@@ -88,6 +88,12 @@ export class Recorder {
   private readonly sentAsText = new WeakSet<object>();
   private readonly sent: Sent[] = [];
   private readonly pending = new Set<Sent>();
+  /** Each branch of a split body, by the other one, and the line of a branch's cancel while it runs. */
+  private readonly branches = new WeakMap<object, object>();
+  private readonly cancelling = new WeakMap<object, { readonly slot: number; readonly calls: string[] }>();
+  /** The text of each response body the code took, until the draft has checked that it is there. */
+  private readonly bodies = new WeakMap<object, string>();
+  private readonly checked = new WeakSet<object>();
   /** How to end each `subscribe` the code made on what the app logged: the call's console, which a listener writes to, ends with the call. */
   private readonly subscriptions: (() => void)[] = [];
   /** Whether `end` stopped the subscriptions: one made later, as from a timer the code left, stops at once. */
@@ -180,6 +186,7 @@ export class Recorder {
   private member(real: object, key: string, text: string): unknown {
     const value: unknown = Reflect.get(real, key, real);
     if (typeof value === 'function') return (...args: unknown[]) => this.call(value, real, text, args);
+    if (key === 'body' && real instanceof Response && value instanceof ReadableStream) this.bodies.set(value, text);
     return this.given(value, text);
   }
 
@@ -213,6 +220,12 @@ export class Recorder {
     const alongside = this.pending.size > 0;
     // What the app logged is read on a root that also acts, such as `app` or a screen the code was given: told by the stream itself, not by how the line reads.
     const logRead = receiver !== undefined && isLogStream(receiver);
+    // A response types its body as possibly null, so strict TypeScript refuses a call on it. The draft checks it once, in a line a JavaScript test can run too.
+    const body = receiver === undefined || this.checked.has(receiver) ? undefined : this.bodies.get(receiver);
+    if (recording && receiver !== undefined && body !== undefined) {
+      this.checked.add(receiver);
+      this.slots.push({ source: `if (${body} === null) throw new Error('the response has no body');`, read: false, value: undefined });
+    }
     let returned: unknown;
     try {
       returned = Reflect.apply(method as (...values: unknown[]) => unknown, receiver, args.map((arg, index) => this.real(arg, 0, requestOptions(index))));
@@ -232,24 +245,34 @@ export class Recorder {
     // Record a clone or a split now. Deferring it to a later line can leave it cloning an already consumed body, or splitting a locked one again for each branch.
     const copied = text.endsWith('.clone') && receiver instanceof Response && returned instanceof Response;
     const split = text.endsWith('.tee') && receiver instanceof ReadableStream && Array.isArray(returned);
+    if (recording && split) {
+      const [first, second] = returned as object[];
+      if (first !== undefined && second !== undefined) this.branches.set(first, second).set(second, first);
+    }
     if (recording && (copied || split)) {
       return this.resolved(returned, this.slots.length, `${called};`, '', text, args, logRead, false);
     }
     if (!isThenable(returned)) return this.given(returned, called);
     const bodyRead = receiver instanceof Response && BODY_READS.has(text.slice(text.lastIndexOf('.') + 1));
     // A line's own strings are written by name where a test has one; a step of a chain, such as the query that finds a field, keeps what it was given.
-    return recording ? this.line(spelled(true), returned, text, args, alongside ? ALONGSIDE : '', logRead, bodyRead) : Promise.resolve(returned).then((value) => this.given(value, called));
+    const branch = receiver !== undefined && text.endsWith('.cancel') && this.branches.has(receiver) ? receiver : undefined;
+    return recording ? this.line(spelled(true), returned, text, args, alongside ? ALONGSIDE : '', logRead, bodyRead, branch) : Promise.resolve(returned).then((value) => this.given(value, called));
   }
 
-  private line(called: string, returned: PromiseLike<unknown>, text: string, args: readonly unknown[], note: string, logRead: boolean, bodyRead: boolean): Promise<unknown> {
-    const source = `await ${called};`;
-    const slot = this.slots.push(undefined) - 1;
+  private line(called: string, returned: PromiseLike<unknown>, text: string, args: readonly unknown[], note: string, logRead: boolean, bodyRead: boolean, branch?: object): Promise<unknown> {
+    // The cancel of one branch of a split ends only once the other branch is cancelled too. Awaited one after the other, a test would stop at the first, so the two are one line.
+    const other = branch === undefined ? undefined : this.cancelling.get(this.branches.get(branch)!);
+    const written = other ?? { slot: this.slots.push(undefined) - 1, calls: [] };
+    written.calls.push(called);
+    if (branch !== undefined && other === undefined) this.cancelling.set(branch, written);
+    const { slot, calls } = written;
+    const source = (): string => (calls.length === 1 ? `await ${calls[0]!};` : `await Promise.all([${calls.join(', ')}]);`);
     const line = new Line<unknown>((resolve, reject) => {
       returned.then((value) => {
         if (value instanceof KeptFailure) {
-          this.slots[slot] = { source, error: classifyError(value.cause) };
+          this.slots[slot] = { source: source(), error: classifyError(value.cause) };
           resolve(undefined);
-        } else resolve(this.resolved(value, slot, source, note, text, args, logRead, bodyRead));
+        } else resolve(other === undefined ? this.resolved(value, slot, source(), note, text, args, logRead, bodyRead) : value);
       }, reject);
     });
     const sent: Sent = { line, failed: undefined, settled: Promise.resolve() };
@@ -259,11 +282,13 @@ export class Recorder {
       line,
       () => {
         this.pending.delete(sent);
+        if (branch !== undefined) this.cancelling.delete(branch);
       },
       (cause: unknown) => {
         this.pending.delete(sent);
+        if (branch !== undefined) this.cancelling.delete(branch);
         sent.failed = { cause };
-        this.slots[slot] = { source, error: classifyError(cause) };
+        this.slots[slot] = { source: source(), error: classifyError(cause) };
       },
     );
     this.sent.push(sent);
@@ -288,7 +313,8 @@ export class Recorder {
         (this.reading.has(rootOf(text)) || logRead) &&
         !ANSWERING_ACTIONS.has(text.slice(text.lastIndexOf('.') + 1)) &&
         !args.some((arg) => holdsFunction(arg, 0));
-      this.slots[slot] = { source: read ? source : `${source}${note}`, read, ...(read && bodyRead ? { kept: true as const } : {}), value };
+      // A body read stays in the draft, so it keeps its note.
+      this.slots[slot] = { source: read && !bodyRead ? source : `${source}${note}`, read, ...(read && bodyRead ? { kept: true as const } : {}), value };
       return value;
     }
     const member = text.slice(text.lastIndexOf('.') + 1);

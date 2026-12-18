@@ -580,19 +580,37 @@ return [response.bodyUsed, copy.bodyUsed, await copy.json()];`);
     expect((await call('test_lines')).text).toContain(clone![0]);
 
     // A split locks the body, so the draft names the pair once: a second `tee()` on replay throws.
+    // One branch's cancel ends only once the other is cancelled too, so the draft cancels both in one line.
     const split = await runCode(`const response = await request.get('/api/flags');
 const [first, second] = response.body.tee();
 await Promise.all([first.cancel(), second.cancel()]);
 return response.bodyUsed;`);
     expect(split.isError, split.text).toBe(false);
     expect(split.text).toContain('Returned: true');
-    const pair = /const (tee\d+) = get\d+\.body\.tee\(\);/.exec(split.text);
+    const pair = /const (tee\d+) = (get\d+)\.body\.tee\(\);/.exec(split.text);
     expect(pair, split.text).not.toBeNull();
-    const drafted = (await call('test_lines')).text;
-    expect(drafted).toContain(pair![0]);
-    expect(drafted).toContain(`await ${pair![1]!}[0].cancel();`);
-    expect(drafted).toContain(`await ${pair![1]!}[1].cancel();`);
+    // A response types its body as possibly null, so the draft checks it before the first call on it, in a line JavaScript runs too.
+    const present = (name: string): string => `if (${name}.body === null) throw new Error('the response has no body');\n`;
+    let drafted = (await call('test_lines')).text;
+    expect(drafted).toContain(`${present(pair![2]!)}${pair![0]}\nawait Promise.all([${pair![1]!}[0].cancel(), ${pair![1]!}[1].cancel()]);\n`);
     expect(drafted).not.toContain('.tee()[');
+
+    // The body is checked once for each response, and a read that ran alongside another says so in the draft.
+    const overlap = await runCode(`const response = await request.get('/api/flags');
+const copy = response.clone();
+await Promise.all([response.text(), copy.text()]);
+const unread = await request.get('/api/flags');
+await unread.body.cancel();
+await unread.body.cancel();`);
+    expect(overlap.isError, overlap.text).toBe(false);
+    const copy = /const (clone\d+) = (get\d+)\.clone\(\);/.exec(overlap.text);
+    const unread = /const (get\d+) = await request\.get\('\/api\/flags'\);\n\d+\. if /.exec(overlap.text);
+    expect(copy && unread, overlap.text).not.toBeNull();
+    drafted = (await call('test_lines')).text;
+    expect(drafted).toContain(
+      `await ${copy![2]!}.text();\nawait ${copy![1]!}.text(); // ran while the line above was still running; a test needs them in one Promise.all\n`,
+    );
+    expect(drafted).toContain(`${present(unread![1]!)}await ${unread![1]!}.body.cancel();\nawait ${unread![1]!}.body.cancel();\n`);
   });
 
   it('keeps undefined header values and refuses to replay an opaque iterable as empty headers', async () => {
