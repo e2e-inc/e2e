@@ -1567,9 +1567,9 @@ bunx e2e doctor --target web --headed
 | `model`, with `agent` | Checks configured `model` and `judge` credentials (`pass`/`fail` for [`e2e login`](/subscriptions) subscriptions, `warn` for missing gateway/OpenRouter keys, `unknown` for custom providers/executors, `skip` when no model is configured). With `--check-model`, sends a live test prompt and reports `pass` or `fail`. |
 
 If a running local agent-device daemon rejects the mobile client's version,
-`daemon-version` reports the two versions. Set `AGENT_DEVICE_STATE_DIR` to a
-separate directory for `e2e doctor` and `e2e run` to leave the other daemon
-running.
+`daemon-version` reports the daemon and client versions. To leave the other
+daemon running, set `AGENT_DEVICE_STATE_DIR` to a separate directory for
+`e2e doctor` and `e2e run`.
 
 By default, doctor prints one line per check: a mark, the check id, the
 target or agent in brackets, and the details. The last line says whether a
