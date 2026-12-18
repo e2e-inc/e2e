@@ -309,7 +309,7 @@ fn pieces(text: &str) -> Vec<Piece> {
 }
 
 /// Where typed text goes.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub enum Route {
     /// Posted to one window: the control that holds its thread's focus.
     Window(HWND),
@@ -317,9 +317,12 @@ pub enum Route {
     Physical,
 }
 
-/// Types text one key at a time. `still` is checked before each key, so a field that lost focus takes no more; a
-/// cancel stops it too, checked again after `still`, which can wait on the app. The failure says whether any key went.
-pub fn type_text(text: &str, route: Route, run: &TypingRun, deadline: Instant, still: &dyn Fn() -> Outcome<()>) -> Outcome<()> {
+/// Types text one key at a time. `still` is called before each key to confirm the target still takes input and return
+/// the route for that key (for example, the window's current focused child HWND); a cancel stops it too, checked again
+/// after `still`, which can wait on the app. After a `Tab` or `Return` with more keys to follow, `after_focus_key`
+/// waits briefly for the app to process any focus or window change before the next key resolves its target. The
+/// failure says whether any key went.
+pub fn type_text(text: &str, run: &TypingRun, deadline: Instant, still: &dyn Fn() -> Outcome<Route>, after_focus_key: &dyn Fn()) -> Outcome<()> {
     let mut sent = false;
     let stop = |failure: Failure, sent: bool| if sent { failure.delivered() } else { failure };
     let going = || -> Outcome<()> {
@@ -331,10 +334,12 @@ pub fn type_text(text: &str, route: Route, run: &TypingRun, deadline: Instant, s
         }
         Ok(())
     };
-    for piece in pieces(text) {
+    let mut iter = pieces(text).into_iter().peekable();
+    while let Some(piece) = iter.next() {
         going().map_err(|failure| stop(failure, sent))?;
-        still().map_err(|failure| stop(failure, sent))?;
+        let route = still().map_err(|failure| stop(failure, sent))?;
         going().map_err(|failure| stop(failure, sent))?;
+        let focus_changing = matches!(piece, Piece::Tab | Piece::Return);
         let key = match piece {
             Piece::Return => Some(VK_RETURN),
             Piece::Tab => Some(VK_TAB),
@@ -367,7 +372,11 @@ pub fn type_text(text: &str, route: Route, run: &TypingRun, deadline: Instant, s
         };
         outcome.map_err(|failure| stop(failure, sent))?;
         sent = true;
-        sleep(Duration::from_millis(2));
+        if focus_changing && iter.peek().is_some() {
+            after_focus_key();
+        } else {
+            sleep(Duration::from_millis(2));
+        }
     }
     Ok(())
 }
