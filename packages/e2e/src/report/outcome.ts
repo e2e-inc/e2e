@@ -77,11 +77,11 @@ export interface Outcome {
   readonly final: AttemptView;
   /** The last attempt that reached the result's verdict, so a retry the run interrupted does not stand for it; otherwise the final one. */
   readonly verdict: AttemptView;
-  /** The last attempt that did not pass before the final one, when there was one: what a flaky test hit. */
+  /** The last attempt the test ran and did not pass before the final one, when there was one: what a flaky test hit. */
   readonly lastFailed: AttemptView | undefined;
   /** Every attempt in order, so a reporter can say whether they failed alike. */
   readonly attempts: readonly AttemptView[];
-  /** Attempts that did not pass before the final one; what a flaky pass cost. */
+  /** Attempts the test ran and did not pass before the final one; what a flaky pass cost. None for a serial member flaky only because a sibling failed its group's attempt. */
   readonly failedAttempts: number;
 }
 
@@ -99,7 +99,8 @@ const NO_ATTEMPT: AttemptView = { id: undefined, startedAt: undefined, ran: fals
 
 export function outcome(result: ReportResult, groups: ReadonlyMap<string, ReportSerialGroup>): Outcome {
   const views = attemptViews(result, groups);
-  const earlier = views.slice(0, -1);
+  // A serial member a group attempt never reached did not fail there: a sibling did.
+  const earlier = views.slice(0, -1).filter((view) => view.ran);
   const final = views.at(-1) ?? NO_ATTEMPT;
   const verdict = views.findLast((view) => !view.cut && reachedVerdict(result.status, view.status)) ?? final;
   return {
@@ -151,7 +152,8 @@ function attemptViews(result: ReportResult, groups: ReadonlyMap<string, ReportSe
       durationMs: member?.durationMs ?? 0,
       // Older reports lack `cutRetry`; infer it from the attempt's status.
       cut: attempt.cutRetry ?? isCutSerialRetry(attempt.status, index, true),
-      error: member?.error ?? attempt.error,
+      // The group's error is often another member's, so a member that passed or skipped never shows it; any other falls back to it.
+      error: member?.status === 'passed' || member?.status === 'skipped' ? member.error : (member?.error ?? attempt.error),
       steps: member?.steps ?? [],
       appLog: member?.appLog ?? [],
       failure: member?.failure,

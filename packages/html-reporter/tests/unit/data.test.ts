@@ -79,7 +79,7 @@ describe('serial members', () => {
     expect(attempts.at(-1)?.durationMs).toBe(0);
   });
 
-  it('show their own error, never the group\'s once they passed, and the group\'s when they have none', () => {
+  it('show their own error, never the group\'s once they passed or skipped, and the group\'s when they failed with none', () => {
     const [group] = REPORT.run.serialGroups;
     const [attempt] = group!.attempts;
     const [member] = attempt!.members;
@@ -108,7 +108,7 @@ describe('serial members', () => {
     expect(model.results.map((each) => [each.testId, model.attempts(each)[0]?.error?.message])).toEqual([
       ['failed', failure.message],
       ['passed', undefined],
-      ['skipped', failure.message],
+      ['skipped', undefined],
       ['failed in afterAll', failure.message],
     ]);
   });
