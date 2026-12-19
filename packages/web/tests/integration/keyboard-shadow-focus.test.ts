@@ -78,6 +78,26 @@ describe.each(ENGINES)('keys for a disabled field in $name', ({ name, options, i
     expect([await focused(), await shown.evaluate(() => document.querySelector<HTMLInputElement>('#inside')!.value)]).toEqual(['inside', '']);
   });
 
+  it.skipIf(!installed)('types only into the top modal dialog, one in a shadow root included', async () => {
+    const { handle } = fields!;
+    await handle.navigate({ url: 'about:blank' }, operation());
+    const shown = await testPage(handle);
+    await shown.setContent('<dialog id="first"><input id="lower"></dialog><dialog id="second"><input id="upper"></dialog><div id="host"></div>');
+    await shown.evaluate(() => {
+      document.querySelector('#host')!.attachShadow({ mode: 'open' }).innerHTML = '<dialog id="third"><input id="shadowed"></dialog>';
+      document.querySelector<HTMLDialogElement>('#first')!.showModal();
+      document.querySelector<HTMLDialogElement>('#second')!.showModal();
+    });
+    const ref = async (selector: string) => (await handle.locate({ kind: 'custom', type: 'selector', value: selector }, operation()))[0]!.ref;
+    const values = () => shown.evaluate(() => [document.querySelector<HTMLInputElement>('#lower')!.value, document.querySelector<HTMLInputElement>('#upper')!.value]);
+    await handle.perform(await ref('#upper'), { kind: 'focus' }, operation());
+    await expect(handle.perform(await ref('#lower'), { kind: 'press', key: 'a' }, call({ timeoutMs: 300 }))).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
+    expect(await values()).toEqual(['', '']);
+    await shown.evaluate(() => { document.querySelector('#host')!.shadowRoot!.querySelector<HTMLDialogElement>('#third')!.showModal(); });
+    await handle.perform(await ref('#host >> #shadowed'), { kind: 'press', key: 'b' }, operation());
+    expect(await shown.evaluate(() => document.querySelector('#host')!.shadowRoot!.querySelector<HTMLInputElement>('#shadowed')!.value)).toBe('b');
+  });
+
   // A Chromium ref holds its node; a WebKit one is a locator, which finds the replacement.
   it.skipIf(!installed || name !== 'Chromium')('reports a disabled field the app replaces during the wait as a stale node to retry', async () => {
     const { handle } = fields!;

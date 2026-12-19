@@ -532,13 +532,20 @@ function isFileInput(element: ElementHandle<Element>): Promise<boolean> {
 }
 
 /**
- * Waits until the target is neither disabled nor inert, before an action
- * focuses it for keys: such an element takes no focus, and the keys would
- * reach the element that held it before, as an action waits for an enabled
- * element. Fails `NOT_ACTIONABLE` at the deadline. Answers the time left of
- * `timeout`, for the input that follows.
+ * Focuses the target for the keys that follow, and checks in the page that
+ * it, or a part of it a composite widget hands focus to, holds focus after:
+ * Playwright's own focus never checks, and an element that takes no focus
+ * (disabled, inert, outside the top modal dialog) would leave the keys to the
+ * element that held it before. Such a target is focused again until it takes
+ * focus, as an action waits for an enabled element, and fails `NOT_ACTIONABLE`
+ * at the deadline. One that takes no focus by nature, such as the page body,
+ * leaves focus where it is, as Playwright does. A disabled or inert target is
+ * not focused at all, so Playwright's blur before it focuses a contenteditable
+ * one cannot move focus off another element. With `press`, an input that just
+ * took focus gets its caret at the start, as Playwright's press gives it.
+ * Answers the time left of `timeout`, for the input that follows.
  */
-async function waitFocusable(target: ActionTarget, timeout: number, signal: AbortSignal): Promise<number> {
+async function focusForKeys(target: ActionTarget, timeout: number, signal: AbortSignal, press: boolean): Promise<number> {
   const deadline = new Deadline(timeout);
   // Playwright reads a timeout of 0 as no timeout at all.
   const remaining = (): number => Math.max(1, deadline.remaining());
@@ -551,14 +558,20 @@ async function waitFocusable(target: ActionTarget, timeout: number, signal: Abor
       const first = firstRead;
       firstRead = false;
       try {
-        return await (target.kind === 'locator' ? target.locator.evaluate(focusable, undefined, { timeout: remaining() }) : target.element.evaluate(focusable));
+        const before = await (target.kind === 'locator' ? target.locator.evaluate(focusBefore, undefined, { timeout: remaining() }) : target.element.evaluate(focusBefore));
+        if (before === 'blocked') return false;
+        // ElementHandle.focus takes no timeout: the element is already resolved.
+        if (target.kind === 'locator') await target.locator.focus({ timeout: remaining() });
+        else await target.element.focus();
+        const reset = press && before === 'unfocused';
+        return await (target.kind === 'locator' ? target.locator.evaluate(focusLanded, reset, { timeout: remaining() }) : target.element.evaluate(focusLanded, reset));
       } catch (cause) {
-        // A read after one that found the target disabled times out only at the deadline, which ends the poll.
+        // A read after one that found the target without focus times out only at the deadline, which ends the poll.
         if (!first && isPwTimeout(cause)) return false;
         throw cause;
       }
     },
-    onTimeout: () => new EngineError('NOT_ACTIONABLE', 'the element cannot take keyboard focus: it is disabled or inert', { retryable: false }),
+    onTimeout: () => new EngineError('NOT_ACTIONABLE', 'the element cannot take keyboard focus: it is disabled, inert, or behind a modal dialog', { retryable: false }),
   });
   // A cancel that came during the last read must stop the input that follows.
   signal.throwIfAborted();
@@ -566,21 +579,47 @@ async function waitFocusable(target: ActionTarget, timeout: number, signal: Abor
 }
 
 /**
- * Runs in the page: whether no wait is needed for `node` to take focus: it is
- * not disabled, and not inert. Inertness is read through the flat tree, so an
- * inert shadow host counts, and an open modal dialog makes everything outside
- * it inert.
+ * Runs in the page, before a focus try: `held` when `node` holds focus,
+ * `blocked` when it is disabled or inert through the flat tree (an inert
+ * shadow host counts), else `unfocused`.
  */
-function focusable(node: Element): boolean {
-  if (node.matches(':disabled')) return false;
-  const modals = [...node.ownerDocument.querySelectorAll('dialog')].filter((dialog) => dialog.matches(':modal'));
+function focusBefore(node: Element): 'held' | 'blocked' | 'unfocused' {
+  const root = node.getRootNode();
+  const active = root instanceof Document || root instanceof ShadowRoot ? root.activeElement : null;
+  if (active !== null && (active === node || node.contains(active))) return 'held';
+  if (node.matches(':disabled')) return 'blocked';
   for (let at: Element | null = node; at !== null; ) {
-    if (at.hasAttribute('inert')) return false;
-    if (modals.some((dialog) => dialog === at)) return true;
-    const root = at.getRootNode();
-    at = at.assignedSlot ?? at.parentElement ?? (root instanceof ShadowRoot ? root.host : null);
+    if (at.hasAttribute('inert')) return 'blocked';
+    const scope = at.getRootNode();
+    at = at.assignedSlot ?? at.parentElement ?? (scope instanceof ShadowRoot ? scope.host : null);
   }
-  return modals.length === 0;
+  return 'unfocused';
+}
+
+/**
+ * Runs in the page, after a focus try: whether the keys that follow go where
+ * `node` sends them: it, or a part of it, holds focus, or it is no element
+ * that takes focus at all (no tabindex, not focusable by default, no editing
+ * host), so focus stays where it was. `reset` puts the caret of an input at
+ * its start.
+ */
+function focusLanded(node: Element, reset: boolean): boolean {
+  const root = node.getRootNode();
+  const active = root instanceof Document || root instanceof ShadowRoot ? root.activeElement : null;
+  if (active !== null && (active === node || node.contains(active))) {
+    if (reset && node instanceof HTMLInputElement) {
+      try {
+        node.setSelectionRange(0, 0);
+      } catch {
+        // Non-text inputs (a number, a date, a checkbox) have no selection range.
+      }
+    }
+    return true;
+  }
+  if (node.hasAttribute('tabindex')) return false;
+  if ((node instanceof HTMLElement || node instanceof SVGElement) && node.tabIndex >= 0) return false;
+  const host = node instanceof HTMLElement && node.isContentEditable && !(node.parentElement instanceof HTMLElement && node.parentElement.isContentEditable);
+  return !host;
 }
 
 /**
@@ -620,7 +659,7 @@ export async function dispatchLocatorAction(
       await locator.fill('', { timeout });
       return;
     case 'press': {
-      const left = await waitFocusable(target, timeout, operation.signal);
+      const left = await focusForKeys(target, timeout, operation.signal, true);
       // Playwright spells keys as the contract grammar does; the harness has
       // already refused anything outside it, so the key is pressed as given.
       await locator.press(action.key, { timeout: left });
@@ -630,13 +669,9 @@ export async function dispatchLocatorAction(
     case 'uncheck':
       await setChecked(target, action.kind === 'check', operation);
       return;
-    case 'focus': {
-      const left = await waitFocusable(target, timeout, operation.signal);
-      // ElementHandle.focus takes no timeout: the element is already resolved.
-      if (target.kind === 'locator') await target.locator.focus({ timeout: left });
-      else await target.element.focus();
+    case 'focus':
+      await focusForKeys(target, timeout, operation.signal, false);
       return;
-    }
     case 'blur':
       if (target.kind === 'locator') {await target.locator.blur({ timeout });}
       else {
