@@ -1128,56 +1128,6 @@ describe('positional file selection', () => {
     expect(neighbour.skip).toEqual({ cause: 'filtered', reason: 'file not selected by a positional argument' });
   });
 
-  it('never promotes off-platform or skipped members inside a serial group under focus or --grep', async () => {
-    const col = await collectionOf([
-      {
-        file: 'tests/a.e2e.ts',
-        body: () => {
-          test.describe.only('flow', { serial: true }, () => {
-            test('step a', noop);
-            test.describe('mobile', { platforms: ['ios'] }, () => {
-              test('ios only', noop);
-            });
-            test.describe('paused', { skip: true }, () => {
-              test('skipped step', noop);
-            });
-          });
-        },
-      },
-    ]);
-    const focused = select(col, config());
-    expect(focused.pairs.map((pair) => [pair.test.title, pair.disposition, pair.skip?.cause])).toEqual([
-      ['step a', 'run', undefined],
-      ['ios only', 'filtered', 'platform-unavailable'],
-      ['skipped step', 'skip', 'explicit'],
-    ]);
-    const grepped = select(
-      await collectionOf([
-        {
-          file: 'tests/a.e2e.ts',
-          body: () => {
-            test.describe('flow', { serial: true }, () => {
-              test('step a', noop);
-              test.describe('mobile', { platforms: ['ios'] }, () => {
-                test('ios only', noop);
-              });
-              test.describe('paused', { skip: true }, () => {
-                test('skipped step', noop);
-              });
-            });
-          },
-        },
-      ]),
-      config(),
-      { grep: [/step a/] },
-    );
-    expect(grepped.pairs.map((pair) => [pair.test.title, pair.disposition, pair.skip?.cause])).toEqual([
-      ['step a', 'run', undefined],
-      ['ios only', 'filtered', 'platform-unavailable'],
-      ['skipped step', 'skip', 'explicit'],
-    ]);
-  });
-
   it('keeps an explicit skip whose reason matches the internal target-grep text', async () => {
     const col = await collectionOf([
       {

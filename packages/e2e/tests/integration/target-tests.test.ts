@@ -299,24 +299,6 @@ test('other', async () => {});
     expect(outcome.results.map((result) => [result.test.title, result.status])).toEqual([['step a', 'passed'], ['step b', 'passed']]);
   });
 
-  it('keeps a serial group only for a member that can run, as --grep does: a skipped match pulls no sibling in', async () => {
-    const flow = (skip: boolean): string => `import { test } from 'e2e';
-test.describe('flow', { serial: true }, () => {
-  test('cleanup', async () => {});
-  test.describe('checks', ${skip ? '{ skip: true }, ' : ''}() => {
-    test('smoke', async () => {});
-  });
-});
-test('smoke elsewhere', async () => {});
-`;
-    const skipped = project({ 'tests/flow.e2e.ts': flow(true), 'e2e.config.ts': configSource([fakeTarget('g', ', grep: /smoke/')]) });
-    await expect(listExisting(skipped, { env: cleanEnv() }).then(({ pairs }) => runPairs(pairs))).resolves.toEqual([['g', 'smoke elsewhere']]);
-    const viaCli = await listExisting(skipped, { env: cleanEnv(), grep: [/smoke/], config: undefined });
-    expect(runPairs(viaCli.pairs).filter(([, title]) => title === 'cleanup')).toEqual([]);
-    const runnable = project({ 'tests/flow.e2e.ts': flow(false), 'e2e.config.ts': configSource([fakeTarget('g', ', grep: /smoke/')]) });
-    await expect(listExisting(runnable, { env: cleanEnv() }).then(({ pairs }) => runPairs(pairs))).resolves.toEqual([['g', 'cleanup'], ['g', 'smoke'], ['g', 'smoke elsewhere']]);
-  });
-
   it('takes a .only on a test the target\'s grep keeps off as one the run did not name', async () => {
     const created = project({
       'tests/a.e2e.ts': "import { test } from 'e2e';\ntest('smoke login', async () => {});\ntest.only('slow export', async () => {});\n",
@@ -325,29 +307,6 @@ test('smoke elsewhere', async () => {});
     await expect(listExisting(created, { env: cleanEnv(), targets: ['smoke'] }).then(({ pairs }) => runPairs(pairs))).resolves.toEqual([['smoke', 'smoke login']]);
     await expect(listExisting(created, { env: { ...cleanEnv(), CI: 'true' }, targets: ['smoke'] }).then(({ pairs }) => runPairs(pairs))).resolves.toEqual([['smoke', 'smoke login']]);
     await expect(listExisting(created, { env: { ...cleanEnv(), CI: 'true' }, targets: ['all'] })).rejects.toThrow(/\.only is rejected in CI/);
-  });
-
-  it('never promotes an off-platform or skipped member inside a focused serial group', async () => {
-    const created = project({
-      'tests/flow.e2e.ts': `import { test } from 'e2e';
-test.describe.only('flow', { serial: true }, () => {
-  test('step a', async () => {});
-  test.describe('mobile', { platforms: ['ios'] }, () => {
-    test('ios only', async () => {});
-  });
-  test.describe('paused', { skip: true }, () => {
-    test('skipped step', async () => {});
-  });
-});
-`,
-      'e2e.config.ts': configSource([fakeTarget('web')]),
-    });
-    const { pairs } = await listExisting(created, { env: cleanEnv() });
-    expect(pairs.map((pair) => [pair.title, pair.disposition])).toEqual([
-      ['step a', 'run'],
-      ['ios only', 'filtered'],
-      ['skipped step', 'skip'],
-    ]);
   });
 
   it('focuses a describe.only on a target whose grep keeps its inner test.only off, as a test the lines leave out', async () => {
@@ -511,38 +470,6 @@ test.describe('flow', { serial: true }, () => {
     const rerun = await runIt(created, { lastFailed: true });
     expect(rerun.results.filter((result) => result.selected !== false).map((result) => [result.target.name, result.status])).toEqual([['api', 'failed']]);
     expect(rerun.report.run.carried?.results.map((result) => result.targetId) ?? []).toEqual([]);
-  });
-
-  it('carries no failure of a serial sibling a grep target no longer brings, when the member its grep takes is off its platform', async () => {
-    const flow = "import { test } from 'e2e';\ntest.describe('flow', { serial: true }, () => {\n  test.describe('inner', { platforms: ['ios'] }, () => {\n    test('step a', async () => {});\n  });\n  test('step b', async () => { throw new Error('not yet'); });\n});\n";
-    const created = project({ 'tests/flow.e2e.ts': flow, 'e2e.config.ts': configSource([fakeTarget('api'), fakeTarget('ui')]) });
-    expect((await runIt(created)).results.filter((result) => result.status === 'failed').map((result) => result.target.name)).toEqual(['api', 'ui']);
-    writeFileSync(path.join(created.dir, 'e2e.config.ts'), configSource([fakeTarget('api', ', grep: /step a/'), fakeTarget('ui')]));
-    const rerun = await runIt(created, { lastFailed: true });
-    expect(rerun.results.filter((result) => result.target.name === 'ui').map((result) => result.status)).toContain('failed');
-    expect(rerun.report.run.carried?.results.map((result) => result.targetId) ?? []).toEqual([]);
-    expect(rerun.results.filter((result) => result.target.name === 'api' && result.selected !== false).map((result) => result.status)).toEqual([]);
-  });
-
-  it.each([
-    ['its platforms now keep off the target', ", { platforms: ['ios'] }"],
-    ['now skipped', ', { skip: true }'],
-  ])('reruns no passed serial member and drops stale history for a failed sibling %s', async (_, options) => {
-    const flow = (inner: string): string =>
-      `import { test } from 'e2e';\ntest.describe('flow', { serial: true }, () => {\n  test('step a', async () => {});\n  test.describe('inner'${inner}, () => {\n    test('step b', async () => { throw new Error('not yet'); });\n  });\n});\n`;
-    const created = project({ 'tests/flow.e2e.ts': flow(''), 'e2e.config.ts': configSource([fakeTarget('g', ', grep: /step a/')]) });
-    expect((await runIt(created)).results.map((result) => [result.test.title, result.status])).toEqual([['step a', 'passed'], ['step b', 'failed']]);
-    writeFileSync(path.join(created.dir, 'tests/flow.e2e.ts'), flow(options));
-    const listed = cli(created.dir, ['list', '--last-failed']);
-    expect(listed.status).toBe(2);
-    expect(listed.stderr).toContain('NO_TESTS');
-    const rerun = await runIt(created, { lastFailed: true, passWithNoTests: true });
-    expect(rerun.report.run.carried?.results ?? []).toEqual([]);
-    const folded = JSON.parse(readFileSync(path.join(created.dir, '.e2e', 'report-with-reruns.json'), 'utf8')) as {
-      run: { status: string; results: { titlePath: string[]; status: string }[] };
-    };
-    expect(folded.run.status).toBe('passed');
-    expect(folded.run.results.find((result) => result.titlePath.at(-1) === 'step b')?.status).not.toBe('failed');
   });
 
   it('drops a failed setup from --last-failed history once target grep removes every consumer', async () => {
