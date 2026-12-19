@@ -1,4 +1,4 @@
-/** Focused typing validates the actual control: a disabled field it waits for, and leaves inside open and recorded closed shadow roots. */
+/** Focused typing validates the actual control inside open and recorded closed shadow roots. */
 import { existsSync } from 'node:fs';
 import { webkit } from 'playwright-core';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
