@@ -613,6 +613,17 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     }
     return hasModals;
   };
+  /** Whether the element takes focus by nature: a tabindex, a control or link focusable by default, or an editing host. */
+  const takesFocus = (target: Element): boolean => {
+    if (elHasAttr(target, 'tabindex')) return true;
+    if (target instanceof HTMLElement || target instanceof SVGElement) {
+      const proto = target instanceof HTMLElement ? HTMLElement.prototype : SVGElement.prototype;
+      const tabIndex = Object.getOwnPropertyDescriptor(proto, 'tabIndex')?.get?.call(target) as number | undefined;
+      if (tabIndex !== undefined && tabIndex >= 0) return true;
+    }
+    const parent = parentElOf(target);
+    return target instanceof HTMLElement && target.isContentEditable && !(parent instanceof HTMLElement && parent.isContentEditable);
+  };
   const holdsFocus = (target: Element): boolean => {
     const root = rootNodeOf(target);
     return (root instanceof Document || root instanceof ShadowRoot) && root.activeElement === target;
@@ -1025,7 +1036,10 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     focus(resetSelection = false) {
       const target = live();
       // A disabled or inert element takes no focus: refused before the blur below can move focus off another element.
-      if (elMatches(target, ':disabled') || isInert(target)) return 'blocked';
+      if (elMatches(target, ':disabled')) return 'blocked';
+      // One that takes no focus anyway (the page body under an open modal, a plain container) leaves focus where it is,
+      // as when it is not inert: its keys go to the element that holds focus, such as the modal's field.
+      if (isInert(target) && takesFocus(target)) return 'blocked';
       const wasFocused = holdsFocus(target);
       // Match Playwright's focusNode: blur any unrelated active element before focusing a contenteditable target or descendant.
       const prevRoot = rootNodeOf(target);

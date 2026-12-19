@@ -98,6 +98,18 @@ describe.each(ENGINES)('keys for a disabled field in $name', ({ name, options, i
     expect(await shown.evaluate(() => document.querySelector('#host')!.shadowRoot!.querySelector<HTMLInputElement>('#shadowed')!.value)).toBe('b');
   });
 
+  it.skipIf(!installed)('sends a key pressed on the page body to the open modal dialog', async () => {
+    const { handle } = fields!;
+    await handle.navigate({ url: 'about:blank' }, operation());
+    const shown = await testPage(handle);
+    await shown.setContent('<dialog id="modal"><input id="inside"></dialog>');
+    await shown.evaluate(() => { document.querySelector<HTMLDialogElement>('#modal')!.showModal(); });
+    const ref = async (selector: string) => (await handle.locate({ kind: 'custom', type: 'selector', value: selector }, operation()))[0]!.ref;
+    await handle.perform(await ref('#inside'), { kind: 'focus' }, operation());
+    await handle.perform(await ref('body'), { kind: 'press', key: 'Escape' }, call({ timeoutMs: 2_000 }));
+    expect(await shown.evaluate(() => document.querySelector<HTMLDialogElement>('#modal')!.open)).toBe(false);
+  });
+
   // A Chromium ref holds its node; a WebKit one is a locator, which finds the replacement.
   it.skipIf(!installed || name !== 'Chromium')('reports a disabled field the app replaces during the wait as a stale node to retry', async () => {
     const { handle } = fields!;
