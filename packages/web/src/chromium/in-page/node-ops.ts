@@ -3319,6 +3319,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     const out: string[] = [];
     let index = 0;
     const len = raw.length;
+    const pairAt = (pair: string, at: number): boolean => raw[at] === pair[0] && raw[at + 1] === pair[1];
     while (index <= len) {
       while (index < len && /\s/.test(raw[index]!)) index += 1;
       const partStart = index;
@@ -3336,7 +3337,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
             else index += 1;
           }
           if (index < len) index += 1;
-          while (index < len && !raw.startsWith('>>', index)) index += 1;
+          while (index < len && !pairAt('>>', index)) index += 1;
         } else if (first === '/') {
           index = bodyStart + 1;
           let inClass = false;
@@ -3350,19 +3351,19 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
             index += 1;
           }
           if (index < len) index += 1;
-          while (index < len && !raw.startsWith('>>', index)) index += 1;
+          while (index < len && !pairAt('>>', index)) index += 1;
         } else {
           while (index < len) {
             if (raw[index] === '\\') {
               index += 2;
               continue;
             }
-            if (raw.startsWith('>>', index)) break;
+            if (pairAt('>>', index)) break;
             index += 1;
           }
         }
         out.push(raw.slice(partStart, index).trim());
-        if (raw.startsWith('>>', index)) {
+        if (pairAt('>>', index)) {
           index += 2;
           continue;
         }
@@ -3370,8 +3371,8 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       }
       const isCss = engine === 'css' || engine === 'css:light' || (
         engine === undefined
-        && !raw.startsWith('//', index)
-        && !raw.startsWith('..', index)
+        && !pairAt('//', index)
+        && !pairAt('..', index)
         && !/^\(+\s*\//.test(raw.slice(index))
         && raw[index] !== '"'
         && raw[index] !== "'"
@@ -3397,11 +3398,11 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         if (ch === '"' || ch === "'") quote = ch;
         else if (ch === '(' || ch === '[') depth += 1;
         else if (ch === ')' || ch === ']') depth -= 1;
-        else if (depth === 0 && raw.startsWith('>>', index)) break;
+        else if (depth === 0 && pairAt('>>', index)) break;
         index += 1;
       }
       out.push(raw.slice(partStart, index).trim());
-      if (raw.startsWith('>>', index)) {
+      if (pairAt('>>', index)) {
         index += 2;
         continue;
       }
@@ -3412,7 +3413,8 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
   let scopes: (QueryRoot | Element)[] = Array.isArray(roots) ? [...(roots as readonly QueryRoot[])] : [roots as QueryRoot];
   const KNOWN_ENGINES = new Set(['css', 'css:light', 'xpath', 'text', 'text:light', 'role', 'id', 'data-testid', 'data-test-id', 'data-test']);
   const parts = splitChain(selector);
-  for (const [index, written] of parts.entries()) {
+  for (let index = 0; index < parts.length; index += 1) {
+    const written = parts[index]!;
     if (written === '') throw new Error(`${JSON.stringify(selector)} has an empty part`);
     const captures = /^\*[a-z][a-z-]*(?::light)?=/.test(written);
     if (captures && index < parts.length - 1) throw new Error('a selector that captures with * (*css=article >> text=Hello) is not supported: use filter({ has }) instead');
@@ -3431,7 +3433,8 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       }
     }
   }
-  for (const [index, written] of parts.entries()) {
+  for (let index = 0; index < parts.length; index += 1) {
+    const written = parts[index]!;
     const captures = /^\*[a-z][a-z-]*(?::light)?=/.test(written);
     const part = captures ? written.slice(1) : written;
     const nth = /^nth=(-?\d+)$/.exec(part);
