@@ -119,10 +119,10 @@ function tabKeyboard(surface: ChromiumSurface, step: EngineStepFactory): WebKeyb
         plainText(key, 'press');
         rejectUnknownOptions('screen.keyboard.press', options, ['timeout']);
       },
-      send: ({ page }, signal, key) => sendKey('screen.keyboard.press', () => page.keyboard.press(key, { signal })),
+      send: ({ page }, signal, key) => page.withInputLock(signal, () => sendKey('screen.keyboard.press', () => page.keyboard.press(key, { signal }))),
     }),
-    down: input<[key: string]>('keyboard.down', { label: keyLabel, check: (key) => plainText(key, 'down'), send: ({ page }, _signal, key) => sendKey('screen.keyboard.down', () => page.keyboard.down(key)) }),
-    up: input<[key: string]>('keyboard.up', { label: keyLabel, check: (key) => plainText(key, 'up'), send: ({ page }, _signal, key) => sendKey('screen.keyboard.up', () => page.keyboard.up(key)) }),
+    down: input<[key: string]>('keyboard.down', { label: keyLabel, check: (key) => plainText(key, 'down'), send: ({ page }, signal, key) => page.withInputLock(signal, () => sendKey('screen.keyboard.down', () => page.keyboard.down(key))) }),
+    up: input<[key: string]>('keyboard.up', { label: keyLabel, check: (key) => plainText(key, 'up'), send: ({ page }, signal, key) => page.withInputLock(signal, () => sendKey('screen.keyboard.up', () => page.keyboard.up(key))) }),
     type: input<[text: string, options?: WebTypeOptions]>('keyboard.type', {
       label: charsLabel,
       // A delay per character can outlast the action timeout: paced typing gets the test's.
@@ -133,9 +133,9 @@ function tabKeyboard(surface: ChromiumSurface, step: EngineStepFactory): WebKeyb
         const delay = options?.delay ?? 0;
         if (typeof delay !== 'number' || !Number.isFinite(delay) || delay < 0) throw new TestError('INVALID_ARGUMENT', `screen.keyboard.type({ delay }) takes a number of milliseconds`);
       },
-      send: ({ page }, signal, text, options) => page.keyboard.type(text, { delay: options?.delay ?? 0, signal }),
+      send: ({ page }, signal, text, options) => page.withInputLock(signal, () => page.keyboard.type(text, { delay: options?.delay ?? 0, signal })),
     }),
-    insertText: input<[text: string]>('keyboard.insertText', { label: charsLabel, check: (text) => plainText(text, 'insertText'), send: ({ page }, _signal, text) => page.keyboard.insertText(text) }),
+    insertText: input<[text: string]>('keyboard.insertText', { label: charsLabel, check: (text) => plainText(text, 'insertText'), send: ({ page }, signal, text) => page.withInputLock(signal, () => page.keyboard.insertText(text)) }),
   };
 }
 

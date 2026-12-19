@@ -209,12 +209,10 @@ async function sendOp<K extends keyof NodeOps>(
   }
 }
 
-/** Retargets a field action from a `<label>` (or text inside one) to its associated control, preserving read-time secure state. */
+/** Retargets a field action from a `<label>` (or text inside one) to its associated control, keeping the read-time `secure` state on `step.home`. */
 async function followLabel(step: Step): Promise<Step> {
   const controlId = await step.page.followLabel(step.frameId, step.registryId);
-  if (controlId === null) return step;
-  const secure = step.home.secure === true || step.registry.isSecure(controlId);
-  return { ...step, registryId: controlId, home: secure ? { ...step.home, secure: true } : step.home };
+  return controlId === null ? step : { ...step, registryId: controlId };
 }
 
 function act(step: Step, action: LocatorAction): Promise<void> {
@@ -306,7 +304,7 @@ export function performAtPoint(page: CdpPage, point: ViewportPoint, action: Poin
  */
 export function dispatchTypeText(page: CdpPage, { text, replace }: EngineTypeOptions, call: EngineCall): Promise<void> {
   const budget = new TabBudget(page, call, 'keyboard.type', classifyCdpInputError);
-  return budget.run(async () => {
+  return budget.run(() => page.withInputLock(budget.call.signal, async () => {
     const objectGroup = newObjectGroup();
     const focused = await requireEditableFocus(page, objectGroup);
     try {
@@ -319,13 +317,17 @@ export function dispatchTypeText(page: CdpPage, { text, replace }: EngineTypeOpt
     } finally {
       page.releaseGroup(focused.frameId, objectGroup);
     }
-  });
+  }, { check: () => budget.check(), remaining: () => budget.deadline.remaining() }));
 }
 
 /** Sends one key, its modifiers held, to whatever holds focus. */
 export function pressKey(page: CdpPage, { key, modifiers = [] }: EnginePressOptions, call: EngineCall): Promise<void> {
   const budget = new TabBudget(page, call, 'keyboard.press', classifyCdpInputError);
-  return budget.run(() => budget.send(() => page.keyboard.press(chord(key, modifiers), gesture(budget))));
+  return budget.run(() => page.withInputLock(
+    budget.call.signal,
+    () => budget.send(() => page.keyboard.press(chord(key, modifiers), gesture(budget))),
+    { check: () => budget.check(), remaining: () => budget.deadline.remaining() },
+  ));
 }
 
 /** A key with its modifiers, in the chord form the keyboard presses. */
@@ -462,7 +464,7 @@ async function guardForeignFrames(
 async function fill(step: Step, value: string, sensitive = false): Promise<void> {
   const { budget, page } = step;
   await waitReady(step, 'checkEditable');
-  await page.withFillLock(budget.call.signal, async () => {
+  await page.withInputLock(budget.call.signal, async () => {
     const dispatchText = (): Promise<void> =>
       value === ''
         ? budget.send(() => page.keyboard.press('Delete', gesture(budget)))
@@ -484,6 +486,7 @@ async function fill(step: Step, value: string, sensitive = false): Promise<void>
     let initGuard: { readonly dispose: () => Promise<void>; readonly check: () => void } | undefined;
     const armedFrames = new Set<string>();
     let targetArmed = false;
+    let dispatched = false;
     let blocked = false;
     let blockReason: SensitiveFillFailureReason | undefined;
     let missedTarget = false;
@@ -492,6 +495,7 @@ async function fill(step: Step, value: string, sensitive = false): Promise<void>
     try {
       initGuard = await page.addTemporaryIsolatedInitScript(
         isolatedSensitiveBlockInit(token),
+        token,
         Math.max(1, budget.waits.remaining()),
         armSignal,
         SENSITIVE_GUARD_CLEANUP_MS,
@@ -504,6 +508,7 @@ async function fill(step: Step, value: string, sensitive = false): Promise<void>
       const outcome = await sendOp(budget, step, 'prepareSensitiveFill', value, step.home.secure === true);
       if (outcome.kind === 'set') {
         if (!outcome.result.ok) throw notActionable(outcome.result.reason);
+        dispatched = true;
       } else if (outcome.kind === 'lostFocus') {
         throw sensitiveFillFailure(outcome.reason);
       } else if (outcome.kind === 'insert') {
@@ -526,6 +531,7 @@ async function fill(step: Step, value: string, sensitive = false): Promise<void>
         } catch {
           throw notActionable('unable to guard new frames on the page during sensitive fill');
         }
+        dispatched = true;
         await dispatchText();
       }
     } catch (cause) {
@@ -552,6 +558,7 @@ async function fill(step: Step, value: string, sensitive = false): Promise<void>
           if (page.frame(frameId) === undefined || isStaleProtocolError(cause) || isDisconnectedError(cause)) {
             return { frameId, res: null };
           }
+          page.recordStrandedSensitiveToken(token);
           throw cause;
         }
       }));
@@ -573,11 +580,14 @@ async function fill(step: Step, value: string, sensitive = false): Promise<void>
       }
     }
     if (primaryError === undefined && cleanupError !== undefined) {
+      if (dispatched) {
+        throw new EngineError('ACTION_MAY_HAVE_COMMITTED', 'sensitive fill guard cleanup failed after input was dispatched', { retryable: false });
+      }
       throw notActionable('sensitive fill guard cleanup failed on a live frame');
     }
     if (blocked) throw sensitiveFillFailure(blockReason);
     if (missedTarget) throw sensitiveFillFailure('undelivered');
-  });
+  }, { check: () => budget.check(), remaining: () => budget.deadline.remaining() });
 }
 
 /** The binding every check reports through, with the id of its own watch: a binding stays in its world once added. */
@@ -747,12 +757,14 @@ function isDetached(cause: unknown): boolean {
 
 async function press(step: Step, key: string): Promise<void> {
   await waitReady(step, 'checkConnected');
-  if ((await sendOp(step.budget, step, 'focus', true)) === 'moved') throw lostFocus();
-  await step.budget.send(() => step.page.afterAction(
-    () => step.page.keyboard.press(key, gesture(step.budget)),
-    Math.max(1, step.deadline.remaining()),
-    step.call.signal,
-  ));
+  await step.page.withInputLock(step.budget.call.signal, async () => {
+    if ((await sendOp(step.budget, step, 'focus', true)) === 'moved') throw lostFocus();
+    await step.budget.send(() => step.page.afterAction(
+      () => step.page.keyboard.press(key, gesture(step.budget)),
+      Math.max(1, step.deadline.remaining()),
+      step.call.signal,
+    ));
+  }, { check: () => step.budget.check(), remaining: () => step.budget.deadline.remaining() });
 }
 
 async function selectOption(step: Step, action: ActionOf<'selectOption'>): Promise<void> {

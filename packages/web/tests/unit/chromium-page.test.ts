@@ -1063,6 +1063,142 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
+  it('ignores synthetic beforeinput, uses fresh label secure state after observe, reports ACTION_MAY_HAVE_COMMITTED with recovery, and serializes typing behind cancelled cleanup', async () => {
+    const own = await tab('/plain');
+    try {
+      // 1. Synthetic beforeinput on a sibling field (and inside a closed shadow root) during input must not fail the sensitive fill or suppress sibling handlers.
+      await own.evaluateMainWorld(own.mainFrame, `(() => {
+        window.__siblingSaw = 0;
+        window.__closedSiblingSaw = 0;
+        document.body.innerHTML = '<input id="pw-synth-bi" type="password"><input id="sib" type="text"><div id="closed-synth-host"></div>';
+        const sib = document.getElementById('sib');
+        sib.addEventListener('beforeinput', () => { window.__siblingSaw += 1; });
+        document.getElementById('pw-synth-bi').addEventListener('input', () => {
+          sib.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, data: 'x' }));
+        });
+        const host = document.getElementById('closed-synth-host');
+        const root = host.attachShadow({ mode: 'closed' });
+        const closedPw = document.createElement('input');
+        closedPw.type = 'password';
+        closedPw.setAttribute('aria-label', 'Closed Synth');
+        const closedSib = document.createElement('input');
+        closedSib.addEventListener('beforeinput', () => { window.__closedSiblingSaw += 1; });
+        closedPw.addEventListener('input', () => {
+          closedSib.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, data: 'y' }));
+        });
+        root.append(closedPw, closedSib);
+        window.__closedSynthPw = closedPw;
+      })()`);
+      const [pwSynthBi] = await nodesOn(own, { kind: 'custom', type: 'selector', value: '#pw-synth-bi' });
+      await performOnNode(own, registry, pwSynthBi!.ref, { kind: 'fill', value: 'synth-secret', sensitive: true }, call());
+      expect(await own.evaluateMainWorld<string>(own.mainFrame, `document.getElementById('pw-synth-bi').value`)).toBe('synth-secret');
+      expect(await own.evaluateMainWorld<number>(own.mainFrame, `window.__siblingSaw`)).toBe(1);
+
+      const [closedSynthPw] = await nodesOn(own, role('textbox', 'Closed Synth'));
+      await performOnNode(own, registry, closedSynthPw!.ref, { kind: 'fill', value: 'closed-secret', sensitive: true }, call());
+      expect(await own.evaluateMainWorld<string>(own.mainFrame, `window.__closedSynthPw.value`)).toBe('closed-secret');
+      expect(await own.evaluateMainWorld<number>(own.mainFrame, `window.__closedSiblingSaw`)).toBe(1);
+
+      // 2. Stale observation from observePage() must not override a fresh label lookup after tapping Show, while a flip AFTER the fresh lookup still blocks.
+      await own.evaluateMainWorld(own.mainFrame, `(() => {
+        document.body.innerHTML = '<label id="show-lbl" for="show-pw">Password</label><input id="show-pw" type="password">';
+      })()`);
+      await observePage(own, registry, { site: origin, testIdAttribute: 'data-testid', base64Transfer: true }, {}, call());
+      await own.evaluateMainWorld(own.mainFrame, `document.getElementById('show-pw').type = 'text'`);
+      const [freshLabelAfterShow] = await nodesOn(own, { kind: 'query', query: { kind: 'text', value: { kind: 'string', value: 'Password', exact: true } } });
+      await performOnNode(own, registry, freshLabelAfterShow!.ref, { kind: 'fill', value: 'visible-secret', sensitive: true }, call());
+      expect(await own.evaluateMainWorld<string>(own.mainFrame, `document.getElementById('show-pw').value`)).toBe('visible-secret');
+
+      // Flipping back to password, locating fresh, then flipping to text before perform must still reject.
+      await own.evaluateMainWorld(own.mainFrame, `(() => { const el = document.getElementById('show-pw'); el.value = ''; el.type = 'password'; })()`);
+      const [freshLabelWhilePw] = await nodesOn(own, { kind: 'query', query: { kind: 'text', value: { kind: 'string', value: 'Password', exact: true } } });
+      await own.evaluateMainWorld(own.mainFrame, `document.getElementById('show-pw').type = 'text'`);
+      await expect(
+        performOnNode(own, registry, freshLabelWhilePw!.ref, { kind: 'fill', value: 'blocked-secret', sensitive: true }, call()),
+      ).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringContaining('changed type') });
+      expect(await own.evaluateMainWorld<string>(own.mainFrame, `document.getElementById('show-pw').value`)).toBe('');
+
+      // 3. Cleanup failure on Page.removeScriptToEvaluateOnNewDocument after dispatch reports ACTION_MAY_HAVE_COMMITTED,
+      //    refuses reuse while removal stays broken, and recovers cleanly once removal succeeds.
+      await own.evaluateMainWorld(own.mainFrame, `document.body.innerHTML = '<input id="pw-clean" type="password">'`);
+      const [pwClean] = await nodesOn(own, { kind: 'custom', type: 'selector', value: '#pw-clean' });
+      const origSend = own.session.send.bind(own.session) as (method: string, params?: unknown) => Promise<unknown>;
+      let failRemovals = 2;
+      own.session.send = (async (method: string, params?: unknown) => {
+        if (method === 'Page.removeScriptToEvaluateOnNewDocument' && failRemovals > 0) {
+          failRemovals -= 1;
+          throw new Error('simulated removeScript failure');
+        }
+        return origSend(method, params);
+      }) as typeof own.session.send;
+      try {
+        await expect(
+          performOnNode(own, registry, pwClean!.ref, { kind: 'fill', value: 'committed-secret', sensitive: true }, call()),
+        ).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
+        expect(await own.evaluateMainWorld<string>(own.mainFrame, `document.getElementById('pw-clean').value`)).toBe('committed-secret');
+
+        // Navigate so the stranded init script actually runs on the new document.
+        await own.navigate(`${origin}/plain`, { timeoutMs: 5_000, waitUntil: 'load' });
+        await own.evaluateMainWorld(own.mainFrame, `document.body.innerHTML = '<input id="post-nav" type="text">'`);
+        const [postNav] = await nodesOn(own, { kind: 'custom', type: 'selector', value: '#post-nav' });
+        // Second failure: reuse is blocked instead of silently writing nothing.
+        await expect(
+          performOnNode(own, registry, postNav!.ref, { kind: 'fill', value: 'blocked-while-broken', sensitive: false }, call()),
+        ).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+        expect(await own.evaluateMainWorld<string>(own.mainFrame, `document.getElementById('post-nav').value`)).toBe('');
+
+        // Now removal succeeds: next plain fill recovers the stranded script + document guard and writes its value.
+        await performOnNode(own, registry, postNav!.ref, { kind: 'fill', value: 'recovered-after-nav', sensitive: false }, call());
+        expect(await own.evaluateMainWorld<string>(own.mainFrame, `document.getElementById('post-nav').value`)).toBe('recovered-after-nav');
+      } finally {
+        own.session.send = origSend as typeof own.session.send;
+      }
+
+      // 4. Pausing script removal, cancelling the fill, and immediately calling dispatchTypeText on a second field
+      //    either rejects on timeout or waits for cleanup and writes the typed text (never resolving with an empty field).
+      await own.evaluateMainWorld(own.mainFrame, `document.body.innerHTML = '<input id="pw-cancel" type="password"><input id="second-type" type="text">'`);
+      const [pwCancel] = await nodesOn(own, { kind: 'custom', type: 'selector', value: '#pw-cancel' });
+      let removePaused!: () => void;
+      const removeEntered = new Promise<void>((resolve) => { removePaused = resolve; });
+      let releaseRemove!: () => void;
+      const removeGate = new Promise<void>((resolve) => { releaseRemove = resolve; });
+      let interceptOnce = true;
+      own.session.send = (async (method: string, params?: unknown) => {
+        if (method === 'Page.removeScriptToEvaluateOnNewDocument' && interceptOnce) {
+          interceptOnce = false;
+          removePaused();
+          await removeGate;
+        }
+        return origSend(method, params);
+      }) as typeof own.session.send;
+      try {
+        const cancelFill = new AbortController();
+        const filling = performOnNode(own, registry, pwCancel!.ref, { kind: 'fill', value: 'cancel-secret', sensitive: true }, { ...call(), signal: cancelFill.signal });
+        await removeEntered;
+        cancelFill.abort();
+        await expect(filling).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
+
+        await own.evaluateMainWorld(own.mainFrame, `document.getElementById('second-type').focus()`);
+        // While cleanup is still paused, a short-timeout typeText rejects instead of silently leaving the field empty.
+        await expect(
+          typeText(own, { text: 'too-soon' }, call(80)),
+        ).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+        expect(await own.evaluateMainWorld<string>(own.mainFrame, `document.getElementById('second-type').value`)).toBe('');
+
+        // A second typeText that outlives cleanup waits for removal + disarm and writes its text cleanly.
+        const typing = typeText(own, { text: 'typed-after-cancel' }, call(5_000));
+        releaseRemove();
+        await typing;
+        expect(await own.evaluateMainWorld<string>(own.mainFrame, `document.getElementById('second-type').value`)).toBe('typed-after-cancel');
+      } finally {
+        releaseRemove();
+        own.session.send = origSend as typeof own.session.send;
+      }
+    } finally {
+      await own.close();
+    }
+  });
+
   it('taps inside frames an ancestor scales, in process and out of it', async () => {
     const own = await tab('/scaled-frames');
     try {

@@ -137,11 +137,6 @@ export class CdpRefRegistry {
     return home.documents;
   }
 
-  /** Whether `id` was observed or located as a secure password field (or its associated `<label>`). */
-  isSecure(id: string): boolean {
-    return this.observed.get(id)?.secure === true || this.located.get(id)?.secure === true;
-  }
-
   /** Keeps one located node, pruning the oldest past the bound. */
   storeLocated(id: string, home: RefHome): void {
     this.located.delete(id);

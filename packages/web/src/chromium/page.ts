@@ -15,7 +15,7 @@ import type { WebMedia } from '../media.ts';
 import { invalidState } from '../support.ts';
 import { ProtocolError, type Connection, type Session } from './cdp/connection.ts';
 import { HeldInput, Keyboard, Mouse, Touchscreen, type DragProbe } from './cdp/input.ts';
-import { isDisconnectedError, isNavigationRaceError, PageScriptError, PRE_MUTATION_DETACHED, stale } from './errors.ts';
+import { isDisconnectedError, isNavigationRaceError, isStaleProtocolError, PageScriptError, PRE_MUTATION_DETACHED, stale } from './errors.ts';
 import { CLOCK_INIT_SCRIPT, clockControl } from './in-page/clock.ts';
 import { nodeOp, type NodeOps, type Readiness, type ScrollAlign } from './in-page/node-ops.ts';
 
@@ -161,13 +161,13 @@ const SENSITIVE_FILL_GUARD_INIT = `(() => {
     outermostClosedHost = undefined;
   };
   const onFocusShift = (event) => {
-    if (mode !== 'target' || activeEvent === null || activeEvent.eventPhase === 0) return;
+    if (mode !== 'target' || !event.isTrusted || activeEvent === null || activeEvent.eventPhase === 0) return;
     if (event.type === 'blur' || event.type === 'focusout' || initial === null || !initial.isConnected || !stillSecure() || host === null || !holdsFocus(host)) {
       block(activeEvent, failReason());
     }
   };
   const onWindowBeforeInputCapture = (event) => {
-    if (mode === 'idle') return;
+    if (mode === 'idle' || !event.isTrusted) return;
     if (mode === 'block') {
       block(event, 'focus');
       return;
@@ -191,7 +191,7 @@ const SENSITIVE_FILL_GUARD_INIT = `(() => {
     if (outermostClosedHost === undefined) delivered = true;
   };
   const onWindowBeforeInputBubble = (event) => {
-    if (mode !== 'target' || activeEvent !== event) return;
+    if (mode !== 'target' || !event.isTrusted || activeEvent !== event) return;
     if (initial === null || host === null || !initial.isConnected || !stillSecure() || !holdsFocus(host)) {
       block(event, failReason());
       return;
@@ -262,7 +262,7 @@ const SENSITIVE_FILL_GUARD_INIT = `(() => {
       closedListeners = closedHosts.map(({ root }, index) => {
         const expectedHost = index > 0 ? closedHosts[index - 1]?.host : undefined;
         const cap = (event) => {
-          if (mode !== 'target') return;
+          if (mode !== 'target' || !event.isTrusted) return;
           if (initial === null || host === null || !initial.isConnected || !stillSecure() || !holdsFocus(host)) {
             block(event, failReason());
             return;
@@ -279,7 +279,7 @@ const SENSITIVE_FILL_GUARD_INIT = `(() => {
           delivered = true;
         };
         const bub = (event) => {
-          if (mode !== 'target' || activeEvent !== event) return;
+          if (mode !== 'target' || !event.isTrusted || activeEvent !== event) return;
           if (initial === null || host === null || !initial.isConnected || !stillSecure() || !holdsFocus(host)) {
             block(event, failReason());
           }
@@ -1800,16 +1800,84 @@ export class CdpPage {
     await Promise.all(this.allSessions().map((session) => session.send('Page.addScriptToEvaluateOnNewDocument', { source }).catch(() => undefined)));
   }
 
-  private fillLock: Promise<void> = Promise.resolve();
+  private inputLock: Promise<void> = Promise.resolve();
+  private readonly strandedInitScripts: { readonly session: Session; readonly identifier: string; readonly token: number }[] = [];
+  private readonly strandedTokens = new Set<number>();
 
-  /** Serializes fills on one tab so concurrent plain and sensitive fills cannot contend over focus or sensitive-fill guards. */
-  async withFillLock<T>(signal: AbortSignal, run: () => Promise<T>): Promise<T> {
-    const previous = this.fillLock;
+  /** Records a sensitive-fill token whose live-frame disarm failed so the next input recovers or refuses reuse. */
+  recordStrandedSensitiveToken(token: number): void {
+    this.strandedTokens.add(token);
+  }
+
+  /** Retries cleanup of any sensitive-fill init scripts or guards whose earlier teardown failed; refuses reuse if any live session/frame still cannot be cleared. */
+  private async recoverStrandedSensitiveGuards(timeoutMs: number, signal: AbortSignal): Promise<void> {
+    if (this.strandedInitScripts.length === 0 && this.strandedTokens.size === 0) return;
+    const scripts = this.strandedInitScripts.splice(0);
+    const remainingScripts: { readonly session: Session; readonly identifier: string; readonly token: number }[] = [];
+    const scriptFailures: unknown[] = [];
+    await Promise.allSettled(scripts.map(async (entry) => {
+      try {
+        await this.raceWait(
+          entry.session.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: entry.identifier }),
+          Math.max(1, timeoutMs),
+          signal,
+          'recovering sensitive fill document guard',
+        );
+      } catch (cause) {
+        if (isDisconnectedError(cause) || !this.sessions.has(entry.session.sessionId)) return;
+        remainingScripts.push(entry);
+        scriptFailures.push(cause);
+      }
+    }));
+    this.strandedInitScripts.push(...remainingScripts);
+    if (scriptFailures.length > 0) {
+      throw new EngineError('ENGINE_FAILURE', 'sensitive fill guard could not be removed from the page; recover or close the tab before sending more input', { retryable: false });
+    }
+    const tokens = [...this.strandedTokens];
+    const frames = this.frames().map((frame) => frame.frameId);
+    const disarmFailures: unknown[] = [];
+    const stillStrandedTokens = new Set<number>();
+    await Promise.allSettled(tokens.flatMap((token) => frames.map(async (frameId) => {
+      try {
+        await this.disarmSensitiveGuard(frameId, token, Math.max(1, timeoutMs));
+      } catch (cause) {
+        if (this.frame(frameId) === undefined || isStaleProtocolError(cause) || isDisconnectedError(cause)) return;
+        stillStrandedTokens.add(token);
+        disarmFailures.push(cause);
+      }
+    })));
+    this.strandedTokens.clear();
+    for (const token of stillStrandedTokens) this.strandedTokens.add(token);
+    if (disarmFailures.length > 0) {
+      throw new EngineError('ENGINE_FAILURE', 'sensitive fill guard could not be cleared from a live frame; recover or close the tab before sending more input', { retryable: false });
+    }
+  }
+
+  /** Serializes text and keyboard input on one tab so typing and fills wait for any active sensitive-fill cleanup and recover stranded guards before reuse. */
+  async withInputLock<T>(
+    signal: AbortSignal,
+    run: () => Promise<T>,
+    options?: { readonly check?: () => void; readonly remaining?: () => number },
+  ): Promise<T> {
+    const previous = this.inputLock;
     let release!: () => void;
     const next = new Promise<void>((resolve) => { release = resolve; });
-    this.fillLock = previous.then(() => next, () => next);
+    this.inputLock = previous.then(() => next, () => next);
     try {
-      await raceAbort(previous, signal, 'waiting for previous fill');
+      const waitTimeout = options?.remaining === undefined ? undefined : Math.max(1, options.remaining());
+      const waited = raceAbort(previous, signal, 'waiting for previous input');
+      if (waitTimeout !== undefined) {
+        await withTimeout(waited, waitTimeout, () => {
+          options?.check?.();
+          return new EngineError('OPERATION_TIMEOUT', 'waiting for previous input timed out', { retryable: false });
+        });
+      } else {
+        await waited;
+      }
+      options?.check?.();
+      const recoverTimeout = options?.remaining === undefined ? 2_000 : Math.min(2_000, Math.max(1, options.remaining()));
+      await this.recoverStrandedSensitiveGuards(recoverTimeout, signal);
+      options?.check?.();
       return await run();
     } finally {
       release();
@@ -1902,6 +1970,7 @@ export class CdpPage {
    */
   async addTemporaryIsolatedInitScript(
     source: string,
+    token: number,
     timeoutMs: number,
     signal: AbortSignal,
     cleanupTimeoutMs = 2_000,
@@ -1923,6 +1992,8 @@ export class CdpPage {
           );
         } catch (cause) {
           if (isDisconnectedError(cause) || !this.sessions.has(session.sessionId)) return;
+          this.strandedInitScripts.push({ session, identifier, token });
+          this.strandedTokens.add(token);
           throw cause;
         }
       }));
@@ -1933,7 +2004,11 @@ export class CdpPage {
       try {
         const { identifier } = await session.send('Page.addScriptToEvaluateOnNewDocument', { source, worldName: WORLD_NAME });
         if (disposed) {
-          await session.send('Page.removeScriptToEvaluateOnNewDocument', { identifier }).catch(() => undefined);
+          await session.send('Page.removeScriptToEvaluateOnNewDocument', { identifier }).catch((cause) => {
+            if (isDisconnectedError(cause) || !this.sessions.has(session.sessionId)) return;
+            this.strandedInitScripts.push({ session, identifier, token });
+            this.strandedTokens.add(token);
+          });
           return;
         }
         installed.push({ session, identifier });
