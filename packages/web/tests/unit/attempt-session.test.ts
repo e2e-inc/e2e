@@ -145,6 +145,83 @@ describe('AttemptSession', () => {
     await owner.close(cleanup());
   });
 
+  it.each(['setup failure', 'cancellation', 'last tab closes'])('keeps an unready background page out of the open tabs on %s', async (reason) => {
+    const current = remote('current');
+    const first = closable('first');
+    current.pages.push(first.page);
+    vi.mocked(connectCdp).mockResolvedValue(current.browser);
+    const owner = session();
+    await owner.start(cleanup());
+    await owner.ensurePage();
+
+    const pending = closable('pending');
+    const controller = new AbortController();
+    const preparing = deferred<void>();
+    const release = deferred<void>();
+    const failure = new Error('background setup failed');
+    const close = vi.fn(async () => { throw new Error('refused to close'); });
+    Object.assign(pending.page, {
+      close,
+      setViewportSize: async () => {
+        preparing.resolve();
+        await release.promise;
+        if (reason === 'setup failure') throw failure;
+      },
+    });
+    current.pages.push(pending.page);
+    const opening = owner.openTab(controller.signal);
+    await preparing.promise;
+    const during = owner.openTabs().map((tab) => tab.page);
+    if (reason === 'last tab closes') {
+      first.close();
+      await owner.tabsSettled();
+    }
+    if (reason === 'cancellation') controller.abort(failure);
+    release.resolve();
+    if (reason === 'last tab closes') {
+      await expect(opening).rejects.toMatchObject({ code: 'NODE_STALE' });
+      expect(owner.current().page).toBeNull();
+    } else {
+      await expect(opening).rejects.toBe(failure);
+      expect(owner.current().page).toBe(first.page);
+    }
+    expect(close).toHaveBeenCalledOnce();
+    expect(owner.openTabs().map((tab) => tab.page)).toEqual(reason === 'last tab closes' ? [] : [first.page]);
+    expect(during).toEqual([first.page]);
+    await owner.close(cleanup());
+  });
+
+  it('publishes background tabs in creation order even when the second finishes setup first', async () => {
+    const current = remote('current');
+    const first = closable('first');
+    current.pages.push(first.page);
+    vi.mocked(connectCdp).mockResolvedValue(current.browser);
+    const owner = session();
+    await owner.start(cleanup());
+    await owner.ensurePage();
+
+    const earlier = closable('earlier');
+    const later = closable('later');
+    const preparing = deferred<void>();
+    const release = deferred<void>();
+    Object.assign(earlier.page, { setViewportSize: async () => { preparing.resolve(); await release.promise; } });
+    current.pages.push(earlier.page);
+    const opening = owner.openTab(cleanup());
+    await preparing.promise;
+    current.pages.push(later.page);
+    const ready = await owner.openTab(cleanup());
+    const during = owner.openTabs().map((tab) => tab.page);
+    const id = owner.idOf(ready);
+    release.resolve();
+    const completed = await opening;
+    expect(during).toEqual([first.page, later.page]);
+    expect(owner.openTabs().map((tab) => tab.page)).toEqual([first.page, earlier.page, later.page]);
+    expect(owner.idOf(ready)).toBe(id);
+    expect(owner.idOf(completed)).not.toBe(id);
+    expect(owner.current().page).toBe(first.page);
+    await owner.close(cleanup());
+  });
+
   it('discards a replacement first tab when its open times out during preparation', async () => {
     const current = remote('current');
     const first = closable('first');

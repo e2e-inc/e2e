@@ -24,9 +24,15 @@ interface SetTab {
   readonly refs: { clear(): void };
 }
 
+/** The creation order of a tab, independent of when its page finishes setup. */
+interface TabPosition {
+  readonly id: string;
+  readonly order: number;
+}
+
 export class TabSet<Tab extends SetTab = AttemptTab> {
   private list: Tab[] = [];
-  private readonly ids = new Map<Tab, string>();
+  private readonly ids = new Map<Tab, TabPosition>();
   private readonly byId = new Map<string, Tab>();
   /** Counts the tabs of the attempt, so an id is never given twice in it. */
   private ordinal = 0;
@@ -43,19 +49,26 @@ export class TabSet<Tab extends SetTab = AttemptTab> {
     return this.list.some((tab) => !tab.page.isClosed());
   }
 
+  /** Reserve a position without making a page visible or addressable. */
+  reserve(): TabPosition {
+    const order = ++this.ordinal;
+    return { id: `tab-${String(order)}`, order };
+  }
+
   /**
    * Takes a tab that opened. One the attempt opened is the first when there
    * has been none, or none is open, whatever closed before it. One the app
    * opened never is: whether it opened before or after the last tab closed
    * is the browser's event order, which decides nothing here.
    */
-  add(tab: Tab, origin: TabOrigin): void {
+  add(tab: Tab, origin: TabOrigin, position = this.reserve()): void {
     if (origin === 'first' || (origin === 'attempt' && (this.first === undefined || !this.anyOpen))) this.first = tab;
-    this.ordinal += 1;
-    const id = `tab-${String(this.ordinal)}`;
-    this.ids.set(tab, id);
-    this.byId.set(id, tab);
-    this.list.push(tab);
+    this.ids.set(tab, position);
+    this.byId.set(position.id, tab);
+    // Most pages join immediately. Only an earlier page can need insertion.
+    const next = position.order === this.ordinal ? -1 : this.list.findIndex((other) => this.ids.get(other)!.order > position.order);
+    if (next < 0) this.list.push(tab);
+    else this.list.splice(next, 0, tab);
   }
 
   /** Only a navigation of the pinned screen replaces a closed first tab while others remain. */
@@ -66,7 +79,7 @@ export class TabSet<Tab extends SetTab = AttemptTab> {
   /** Forgets a tab that closed, with the nodes read on it. */
   drop(tab: Tab): void {
     tab.refs.clear();
-    const id = this.ids.get(tab);
+    const id = this.ids.get(tab)?.id;
     if (id === undefined) return;
     this.ids.delete(tab);
     this.byId.delete(id);
@@ -100,7 +113,7 @@ export class TabSet<Tab extends SetTab = AttemptTab> {
 
   /** The id an open tab has as a screen. */
   idOf(tab: Tab): string {
-    const id = this.ids.get(tab);
+    const id = this.ids.get(tab)?.id;
     if (id === undefined) throw new TestError('ACTION_FAILED', 'the tab has closed');
     return id;
   }
