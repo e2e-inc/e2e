@@ -1480,6 +1480,78 @@ return [(await first) === fallback, second === fallback];`;
     }
   });
 
+  it.each(['direct', 'options', 'step', 'connection', 'budget'])('cancels a connection listener first called after command end via %s', async (shape) => {
+    const connection = AsyncLocalStorage.snapshot();
+    const issued = gate();
+    const release = gate();
+    const delivered = gate();
+    const paths: string[] = [];
+    let cancelled = false;
+    let rejection: unknown;
+    type Callback = () => Promise<void>;
+    const fake = createFakeEngine({
+      onNavigate(url) { paths.push(new URL(url).pathname); },
+      screens: { open: true },
+      extend: () => (_handle, step) => ({
+        context: {
+          issued() { return issued.promise; },
+          listen: step({ name: 'context.listen' }, (call, arg: Callback | { onReady: Callback }) => {
+            const handler = typeof arg === 'function' ? arg : arg.onReady;
+            const deliver = async () => {
+              issued.open();
+              await release.promise;
+              cancelled = call.signal.aborted;
+              void handler().catch((cause: unknown) => { rejection = cause; });
+              delivered.open();
+            };
+            if (shape === 'step') return connection(deliver);
+            if (shape === 'connection') return connection(() => raceAbort(deliver, call.signal, 'listen'));
+            if (shape === 'budget') {
+              const budget = new CallBudget(call, 'listen');
+              return connection(() => budget.run(deliver));
+            }
+            return raceAbort(() => connection(deliver), call.signal, 'listen');
+          }),
+        },
+      }),
+    });
+    const coded = host(() => fake, { cleanupTimeout: 100 });
+    const id = sessionId(await coded.open({}));
+    const run = (code: string) => coded.call(id, 'run_code', { code }, { signal: new AbortController().signal });
+    try {
+      const first = await run(`
+        const resume = Promise.withResolvers();
+        const finished = Promise.withResolvers();
+        globalThis.resumeFirst = () => { resume.resolve(); return finished.promise; };
+        async function listener() {
+          await resume.promise;
+          try { await screen.navigate('/late'); finished.resolve('navigated'); }
+          catch (error) { finished.resolve(error.code); }
+        }
+        await context.waitForScreen(() => Promise.all([
+          context.listen(${shape === 'options' ? '{ onReady: listener }' : 'listener'}),
+          context.issued().then(() => { throw new Error('trigger failed'); }),
+        ]), { timeout: 2_000 });
+      `);
+      expect(first.result.content).toMatchObject([{ text: expect.stringContaining('trigger failed') }]);
+      expect((await run("return 'too early';")).errorCode).toBe('CLEANUP_TIMEOUT');
+      paths.length = 0;
+      release.open();
+      await delivered.promise;
+      await new Promise((resolve) => setImmediate(resolve));
+      const next = await run("await screen.navigate('/echo'); return await globalThis.resumeFirst();");
+      expect(next.result.content).toMatchObject([{ text: expect.stringMatching(/^Returned: "CANCELLED"/) }]);
+      expect(paths).toEqual(['/echo']);
+      expect(cancelled).toBe(true);
+      expect(isAbandonedRejection(rejection)).toBe(true);
+      expect(first.result.content).toMatchObject([{ text: expect.stringContaining('CLEANUP_TIMEOUT') }]);
+    } finally {
+      release.open();
+      Reflect.deleteProperty(globalThis, 'resumeFirst');
+      await coded.closeAll('done');
+    }
+  });
+
   it('removes the same listeners inside and outside triggers in later commands', async () => {
     const listeners = new Set<unknown>();
     const fake = createFakeEngine({

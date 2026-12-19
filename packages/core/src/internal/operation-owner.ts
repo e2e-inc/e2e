@@ -11,6 +11,8 @@ export interface OperationScope {
   } | undefined;
   readonly triggerTimeout?: AbortSignal;
   readonly driverAction?: true;
+  /** A call can still receive a listener after its public step is cancelled. */
+  readonly driverActions?: DriverScope;
   readonly readSignal?: AbortSignal;
   readonly outlives?: true;
 }
@@ -23,7 +25,7 @@ export function operationSlot<T extends OperationScope>() {
 /** The current operation, including any driver action that can outlive cancellation. */
 export const operationOwner = operationSlot<OperationScope>();
 
-type DriverScope = NonNullable<OperationScope['scope']>;
+type DriverScope = Pick<NonNullable<OperationScope['scope']>, 'trackTriggerAction'>;
 const driverOwners = realmSlot<WeakMap<object, DriverScope>>(driverOwnersBrand);
 
 /** A connection can dispatch an engine call outside the async context where it started. */
@@ -31,7 +33,7 @@ function driverScope(key: object): DriverScope | undefined {
   const registered = driverOwners.get(globalThis)?.get(key);
   if (registered !== undefined) return registered;
   const owner = operationOwner.get(globalThis)?.getStore();
-  return owner?.driverAction ? owner.scope : undefined;
+  return owner?.driverAction ? owner.driverActions ?? owner.scope : undefined;
 }
 
 /** Keep a call's command for as long as the engine holds its signal or budget. */
@@ -59,10 +61,13 @@ export function trackDriver(work: Promise<unknown>, key: object): boolean {
 }
 
 /** Keep a trigger's driver work until it settles, even if the engine stops waiting on abort. */
-export function inDriverAction<T>(signal: AbortSignal, run: () => T): T {
+export function inDriverAction<T>(signal: AbortSignal, run: () => Promise<T>): Promise<T> {
   const storage = operationOwner.get(globalThis);
   const owner = storage?.getStore();
   if (storage === undefined || owner?.triggerTimeout === undefined || owner.scope?.trackTriggerAction === undefined) return run();
-  rememberDriver(signal, owner.scope);
-  return storage.run({ ...owner, driverAction: true }, run);
+  rememberDriver(signal, owner.driverActions ?? owner.scope);
+  // The step's own abort race can finish before the engine returns, even without a nested budget.
+  const work = Promise.resolve(storage.run({ ...owner, driverAction: true }, run));
+  trackDriver(work, signal);
+  return work;
 }

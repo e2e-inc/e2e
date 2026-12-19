@@ -346,9 +346,10 @@ Test lines: 2, 1 failed.
   session when they time out.
 - For custom engine steps, pass callbacks directly, in arrays, or in plain
   options objects. `run_code` leaves class instances and `Set` values intact.
-  If a step waits for a callback inside one of them, stop waiting when
-  `call.signal` aborts. Otherwise the session can stay blocked until the
-  callback settles. To track input from a separate connection callback,
+  If a step waits for a callback inside one of them, settle the work that
+  waits for the callback when `call.signal` aborts. Wrapping that work in
+  `raceAbort` alone can leave the session blocked until the callback settles.
+  To track input from a separate connection callback,
   pass the original `call.signal` to `raceAbort` or create the `CallBudget`
   in the step before handing it to the connection.
 - `expect.soft` keeps its failures for the end of the call, which then fails

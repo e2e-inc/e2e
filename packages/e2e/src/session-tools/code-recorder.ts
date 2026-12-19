@@ -113,11 +113,33 @@ export class KeptFailure {
 /** Set while the server runs a function of the code: what that calls is the function's doing, already written in its line. */
 const insideFunction = new AsyncLocalStorage<true>();
 
-/** Only a call still using a listener can lend its trigger to an engine connection. */
-interface ListenerCall {
-  readonly owner: OperationScope | undefined;
-  readonly inCall: ReturnType<typeof AsyncLocalStorage.snapshot>;
-  readonly sentAsText: WeakSet<object>;
+/** A connection can deliver a listener after the step rejects but before its driver work settles. */
+class ListenerCall {
+  readonly inCall = AsyncLocalStorage.snapshot();
+  private pending = 1;
+
+  constructor(
+    readonly owner: OperationScope | undefined,
+    readonly sentAsText: WeakSet<object>,
+    private readonly listeners: Set<Listener>,
+  ) {
+    for (const listener of listeners) listener.calls.add(this);
+  }
+
+  /** Keep the listener for this call's own driver work, independently of other actions in the command. */
+  trackTriggerAction(work: Promise<unknown>): void {
+    this.owner?.scope?.trackTriggerAction?.(work);
+    if (this.pending === 0) return;
+    this.pending++;
+    void work.then(this.release, this.release);
+  }
+
+  /** Release the public call or one of its driver operations. */
+  readonly release = (): void => {
+    if (--this.pending !== 0) return;
+    for (const listener of this.listeners) listener.calls.delete(this);
+    this.listeners.clear();
+  };
 }
 
 interface Listener {
@@ -570,7 +592,8 @@ export class Recorder {
 
   /** A saved handler outlives registration. Only a call still waiting for it owns its connection callback. */
   private invoke(method: object, receiver: object | undefined, text: string, args: unknown[], requestOptions: (index: number) => boolean): unknown {
-    const owner = operationOwner.get(globalThis)?.getStore();
+    const storage = operationOwner.get(globalThis);
+    const owner = storage?.getStore();
     // A saved handler must not borrow cancellation from a wait using the same function.
     const listeners = text === 'context.route' || text === 'context.onDialog' ? undefined : new Set<Listener>();
     const values = args.map((arg, index) => {
@@ -583,21 +606,18 @@ export class Recorder {
     });
     const run = () => Reflect.apply(method as (...values: unknown[]) => unknown, receiver, values);
     if (!listeners?.size) return run();
-    const call = { owner, inCall: listenerContext(owner), sentAsText: this.sentAsText };
-    for (const listener of listeners) listener.calls.add(call);
-    const release = (): void => {
-      for (const listener of listeners) listener.calls.delete(call);
-    };
+    const call = new ListenerCall(owner, this.sentAsText, listeners);
     try {
       // The initial screen listing can finish after the command that started it.
       const fresh = text === 'context.waitForScreen' && owner?.triggerTimeout === undefined && owner?.readSignal === undefined;
       const scope = fresh ? this.triggers?.current : undefined;
-      const result = scope ? runInPollScope(scope, run) : run();
-      if (isPromiseLike(result)) return Promise.resolve(result).finally(release);
-      release();
+      const dispatch = storage && owner?.triggerTimeout !== undefined ? () => storage.run({ ...owner, driverActions: call }, run) : run;
+      const result = scope ? runInPollScope(scope, dispatch) : dispatch();
+      if (isPromiseLike(result)) return Promise.resolve(result).finally(call.release);
+      call.release();
       return result;
     } catch (cause) {
-      release();
+      call.release();
       throw cause;
     }
   }
@@ -641,13 +661,14 @@ export class Recorder {
     const handler = function (this: unknown, ...args: unknown[]): unknown {
       // A nested callback keeps the invoking command, even after another command has started.
       const owner = operationOwner.get(globalThis)?.getStore();
-      const connection = owner?.triggerTimeout === undefined ? waitingCall(calls, triggers) : undefined;
-      const active = connection ?? calls.values().next().value;
-      const timeout = owner?.triggerTimeout ?? connection?.owner?.triggerTimeout;
-      const scope = owner?.scope?.trackTriggerAction ? currentPollScope() : triggers?.current;
       const invoke = () => insideFunction.run(true, () => Reflect.apply(code as (...values: unknown[]) => unknown, this, args));
+      const timeout = owner?.triggerTimeout;
+      const connection = timeout === undefined ? waitingCall(calls) : undefined;
+      if (connection) return callbackResult(connection.inCall(invoke), connection.owner?.scope?.endSignal);
+      const active = calls.values().next().value;
+      const scope = owner?.scope?.trackTriggerAction ? currentPollScope() : triggers?.current;
       const result = (active?.inCall ?? registered)(() => timeout === undefined ? invoke() : runInPollScope(scope, () => inScreenTrigger(timeout, invoke)));
-      return callbackResult(result, (owner?.driverAction ? owner : connection?.owner)?.scope?.endSignal);
+      return callbackResult(result, owner?.driverAction ? owner.scope?.endSignal : undefined);
     };
     // An engine sends a page script as its text, and a handler may be told apart by its arity.
     Object.defineProperties(handler, {
@@ -819,10 +840,10 @@ function memberText(text: string, key: string): string {
 }
 
 /** A function can be both the outer trigger and the listener awaited by a call inside it. */
-function waitingCall(calls: ReadonlySet<ListenerCall>, triggers: SessionTriggers | undefined): ListenerCall | undefined {
+function waitingCall(calls: ReadonlySet<ListenerCall>): ListenerCall | undefined {
   for (const call of calls) {
     const { owner } = call;
-    if (owner?.triggerTimeout && owner.scope && !owner.scope.over && owner.scope === triggers?.current) return call;
+    if (owner?.triggerTimeout !== undefined && owner.scope?.trackTriggerAction) return call;
   }
   return undefined;
 }

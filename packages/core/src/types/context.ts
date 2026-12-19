@@ -105,9 +105,11 @@ export interface WindowScreens<S extends WindowScreen> {
   /** The open screens: the primary window first while it is open, then the others in the order they opened; with `match`, only the ones it picks. */
   screens(match?: ScreenMatcher): Promise<readonly S[]>;
   /**
-   * Runs `trigger` and resolves with the screen it opened: a popup, a new
-   * window. The new screen does not become the active one, and `screen`
-   * stays the first. Rejects with `ACTION_FAILED` when none opens in time.
+   * Runs `trigger` and resolves with the first eligible new screen.
+   * A concurrent `newScreen()` can delay selection of an app popup.
+   * Use a `title` or `url` matcher to wait for a specific popup.
+   * The new screen does not become active, and `screen` stays the first.
+   * Rejects with `ACTION_FAILED` when no screen qualifies in time.
    * `timeout` covers both the trigger and the search for a new screen.
    * Timing out stops the wait. The trigger can keep running, and its
    * calls keep their own timeouts.
