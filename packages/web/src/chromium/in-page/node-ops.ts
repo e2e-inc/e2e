@@ -2792,9 +2792,14 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     const SECTIONING_ROLES = new Set(['article', 'complementary', 'main', 'navigation', 'region']);
     const focusableControls = new Set(['button', 'input', 'select', 'textarea', 'summary']);
     const tableRoles = new Set(['rowgroup', 'row', 'cell', 'gridcell', 'columnheader', 'rowheader']);
+    // Playwright's global ARIA attributes. A `title` is not one: `<span role="none" title="Tip">` stays presentational.
+    const globalAriaAttributes = [
+      'aria-atomic', 'aria-busy', 'aria-controls', 'aria-current', 'aria-describedby', 'aria-details', 'aria-dropeffect',
+      'aria-flowto', 'aria-grabbed', 'aria-hidden', 'aria-keyshortcuts', 'aria-label', 'aria-labelledby', 'aria-live',
+      'aria-owns', 'aria-relevant', 'aria-roledescription',
+    ];
     const hasGlobalAriaOrFocus = (el: Element): boolean => {
-      // A `title` is no global ARIA attribute: `<span role="none" title="Tip">` stays presentational, as in Playwright.
-      if (hasAttr(el, 'aria-label') || hasAttr(el, 'aria-labelledby') || hasAttr(el, 'aria-describedby')) return true;
+      if (globalAriaAttributes.some((name) => hasAttr(el, name))) return true;
       const tabindex = getAttr(el, 'tabindex');
       if (tabindex !== null && tabindex.trim() !== '') return true;
       const tag = tagOf(el).toLowerCase();
