@@ -58,7 +58,6 @@ import { stopProviderRecording, type ProviderRecording } from './provider-record
 import { launchArgumentList, launchArgumentsForOpen, type ResolvedLaunchArguments } from './launch-arguments.ts';
 import {
   isWithin,
-  keyboardElementsTop,
   keyboardBand,
   mayTakeText,
   projectSnapshot,
@@ -71,6 +70,7 @@ import {
   type ProjectedNode,
   type ProjectedSnapshot,
 } from './nodes.ts';
+import { keyboardBoundsIn, keyboardForBounds, keyboardTop, locatorKeyboardTop, requireKeyboardVisibility } from './keyboard-bounds.ts';
 import { deletesFromNode, describeField, keyboardDragStart, keyboardShownIn, sendSoftKey, softKey, typesIntoNode, type KeyboardUnknown, type SoftKey } from './keyboard.ts';
 import type { AgentDeviceClient, ClientFactory, DevicePermission, LaunchPermissions, MobileOptions, MobilePlatform, PermissionState } from './options.ts';
 import { assertPermission, assertPermissions } from './permissions.ts';
@@ -177,21 +177,6 @@ function listsApp(entry: string, app: string): boolean {
 }
 
 /**
- * The top edge of the soft keyboard: the higher of the band the capture's
- * producer measured and the highest keyboard element drawn on screen (a key,
- * the keyboard, or the suggestion strip above it, which a frame derived from
- * the keys leaves out). Undefined when the capture says the keyboard is up
- * but bounds it nowhere, as a visibility probe alone does: the keyboard
- * could reach anywhere, so no point is known to be above it.
- */
-function keyboardTop(raw: RawSnapshot, viewport: ViewportSize): number | undefined {
-  const elements = keyboardElementsTop(raw.nodes ?? [], raw.viewport ?? viewport);
-  const frame = raw.keyboard?.kind === 'visible' || raw.keyboard?.kind === 'derived' ? raw.keyboard.frame.y : undefined;
-  const tops = [frame, elements].filter((top) => top !== undefined);
-  return tops.length === 0 ? undefined : Math.min(viewport.height, ...tops);
-}
-
-/**
  * Clips `rect` to the area above the soft keyboard so drags never start on a
  * key. Returns undefined when the keyboard is up without known bounds.
  */
@@ -218,6 +203,7 @@ type ProjectedScreen = ProjectedSnapshot & {
   readonly screen: ViewportSize | undefined;
   readonly screenReported: boolean;
   readonly density: number | undefined;
+  readonly keyboardTop: () => number | null;
 };
 
 /**
@@ -270,6 +256,8 @@ interface NodeBinding {
   readonly captureViewport: ViewportSize | undefined;
   /** Whether `fill` and `clear` may type into the node, judged with the children `node` leaves out. */
   readonly takesText: boolean;
+  /** A keyboard-dependent query to check again if the device refreshes the target. */
+  readonly keyboardLocator: LocatorExpression | undefined;
 }
 
 /**
@@ -1945,6 +1933,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       originUnknown: raw.warnings?.includes(ORIGIN_WARNING) === true,
       screen,
       screenReported: reported,
+      keyboardTop: locatorKeyboardTop(raw, isTruncated(raw)),
       density: raw.coordinates?.unit === 'dp' ? raw.coordinates.pixelDensity : undefined,
     };
     this.latestScreen = projected;
@@ -2047,8 +2036,12 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     if (raw === undefined) return [];
     const projected = this.project(raw);
     this.traceScreen(raw, projected);
-    const matches = resolveExpression(expression, projected.index, this.options.platform);
-    for (const entry of matches) this.located.set(entry.id, this.bind(entry, projected));
+    let keyboardLocator: LocatorExpression | undefined;
+    const matches = resolveExpression(expression, projected.index, this.options.platform, () => {
+      keyboardLocator = expression;
+      return projected.keyboardTop();
+    });
+    for (const entry of matches) this.located.set(entry.id, this.bind(entry, projected, keyboardLocator));
     for (const oldest of this.located.keys()) {
       if (this.located.size <= MAX_LOCATED_REFS) break;
       this.located.delete(oldest);
@@ -2148,7 +2141,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   /** Copies the fields actions use and pre-resolves a toggle's inner control. */
-  private bind(entry: ProjectedNode, snapshot: ProjectedScreen): NodeBinding {
+  private bind(entry: ProjectedNode, snapshot: ProjectedScreen, keyboardLocator?: LocatorExpression): NodeBinding {
     const { children: _children, ...node } = entry.node;
     const control = this.controlOf(entry, snapshot.index);
     return {
@@ -2160,6 +2153,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       originUnknown: snapshot.originUnknown,
       captureViewport: snapshot.screen,
       takesText: mayTakeText(entry.node),
+      keyboardLocator,
       refsGeneration: snapshot.refsGeneration,
     };
   }
@@ -2172,7 +2166,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     if (found === undefined) {
       throw new EngineError('NODE_STALE', `node ${entry.id} changed since it was located; re-resolve`, { retryable: true });
     }
-    return this.bind(found, latest);
+    return this.rebind(entry, found, latest);
   }
 
   /** The node a binding stands for in a snapshot, when it is still where it was. */
@@ -2339,7 +2333,19 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     if (found === undefined) {
       throw new EngineError('NODE_STALE', `node ${entry.id} changed during transition; re-resolve`, { retryable: true });
     }
-    return this.bind(found, projected);
+    return this.rebind(entry, found, projected);
+  }
+
+  /** A transition can move the keyboard independently of the control. */
+  private rebind(entry: NodeBinding, found: ProjectedNode, screen: ProjectedScreen): NodeBinding {
+    const { keyboardLocator } = entry;
+    if (keyboardLocator !== undefined) {
+      const matches = resolveExpression(keyboardLocator, screen.index, this.options.platform, screen.keyboardTop);
+      if (matches.length !== 1 || matches[0] !== found) {
+        throw new EngineError('NODE_STALE', `node ${entry.id} no longer matches its keyboard locator; re-resolve`, { retryable: true });
+      }
+    }
+    return this.bind(found, screen, keyboardLocator);
   }
 
   /**
@@ -2782,17 +2788,21 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    */
   async keyboardShown(signal: AbortSignal, input: InputBudget): Promise<boolean> {
     this.requireApp();
-    const { shown } = await this.keyboardReading(signal, input);
-    if (typeof shown === 'boolean') return shown;
-    throw new EngineError(shown.code, shown.message, { retryable: false });
+    return requireKeyboardVisibility((await this.keyboardReading(signal, input)).shown);
+  }
+
+  /** Reads visibility and geometry from one capture so they cannot straddle a layout change. */
+  async keyboardBounds(signal: AbortSignal, input: InputBudget): Promise<Rect | null> {
+    this.requireApp();
+    const { raw, shown } = await this.keyboardReading(signal, input, keyboardForBounds);
+    return keyboardBoundsIn(raw, shown, 'read');
   }
 
   /**
-   * A capture and what {@link keyboardShownIn} reads in it, captured again
-   * while the keyboard reads as moving, as long as the budget allows. The
-   * last reading is answered, settled or not.
+   * Repeat a visibility or bounds reading while the keyboard is moving and
+   * another capture fits the budget. Return the last reading even if it never settles.
    */
-  private async keyboardReading(signal: AbortSignal, input: InputBudget): Promise<{ readonly raw: RawSnapshot; readonly shown: boolean | KeyboardUnknown }> {
+  private async keyboardReading(signal: AbortSignal, input: InputBudget, read = keyboardShownIn): Promise<{ readonly raw: RawSnapshot; readonly shown: boolean | KeyboardUnknown }> {
     let reading: { readonly raw: RawSnapshot; readonly shown: boolean | KeyboardUnknown } | undefined;
     let captureMs = 0;
     for (const backoffMs of KEYBOARD_SETTLE_BACKOFF_MS) {
@@ -2806,7 +2816,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       // Drop the cached capture since this raw snapshot supersedes it without being projected.
       this.unchangedCapture = undefined;
       captureMs = Date.now() - startedAt;
-      reading = { raw, shown: keyboardShownIn(raw, isTruncated(raw)) };
+      reading = { raw, shown: read(raw, isTruncated(raw)) };
       if (typeof reading.shown === 'boolean' || reading.shown.settling !== true) return reading;
     }
     return reading!;

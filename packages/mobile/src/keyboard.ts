@@ -134,7 +134,7 @@ function grow(rect: Rect, margin: number): Rect {
 }
 
 /** The parts of a capture the keyboard answer reads. */
-export type KeyboardCapture = Partial<Pick<CaptureSnapshotResult, 'nodes' | 'keyboard' | 'viewport'>>;
+export type KeyboardCapture = Partial<Pick<CaptureSnapshotResult, 'nodes' | 'keyboard' | 'viewport' | 'warnings'>>;
 
 /** Why a capture cannot say whether the keyboard is shown, as the error `context.isKeyboardShown()` fails with. */
 export type KeyboardUnknown = {

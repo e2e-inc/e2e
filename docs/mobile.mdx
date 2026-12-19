@@ -957,8 +957,12 @@ export function cloudDevices(options: { provider: string; plugin: string; device
   so does the focused field. A container stays visible while one of its
   children shows above the keyboard. `toBeVisible()` fails on other covered
   nodes, and a tap on one fails with `ACTION_FAILED`. Call
-  `screen.keyboard.dismiss()` or scroll the node clear first. See
-  [Visibility](/reference/mobile#visibility).
+  `screen.keyboard.dismiss()` or scroll the node clear first.
+  Check that a reply fits above the open keyboard with
+  [`screen.aboveKeyboard(reply)`](/reference/mobile#abovekeyboard). Read the
+  keyboard rectangle with
+  [`screen.keyboard.bounds()`](/reference/mobile#keyboard-bounds).
+  See [Visibility](/reference/mobile#visibility).
 - `doubleTap()` and `screen.doubleTapAt()` on iOS are two taps about 285 to
   335 ms apart. Give a double-tap detector a window of 350 ms or more.
 - On iOS, `context.foregroundApp()` still names the session's app after

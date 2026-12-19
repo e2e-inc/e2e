@@ -5,7 +5,7 @@
  * and carries the next one, so a stale handle must never reach it again.
  */
 
-import { customLocator, type EngineCall, type EngineSessionHandle, type EngineStorageData, type RevocableHandle } from '@e2e-dev/core/engine';
+import { customLocator, TestError, type EngineCall, type EngineSessionHandle, type EngineStorageData, type Locator, type RevocableHandle } from '@e2e-dev/core/engine';
 import { DEVICE_ACTIONS, DEVICE_POINTER_ACTIONS } from './actions.ts';
 import { contextMembers, deviceMetadata } from './device.ts';
 import type { MobileExtension } from './engine.ts';
@@ -109,6 +109,10 @@ export function sessionHandle(held: RevocableHandle<AgentDeviceSurface>): Mobile
         screen: (own, screenStep) => ({
           viewport: screenStep({ name: 'screen.viewport' }, (call) => held.value.viewport(call, held.value.inputBudget('screen.viewport', call))),
           locator: (selector: string) => customLocator(own, { kind: 'custom', type: 'selector', value: selector }),
+          aboveKeyboard: (target: Locator) => {
+            if (target === undefined) throw new TestError('INVALID_LOCATOR', 'screen.aboveKeyboard requires a locator');
+            return customLocator(own, { kind: 'custom', type: 'aboveKeyboard', value: null }, { within: target, api: 'screen.aboveKeyboard' });
+          },
         }),
         keyboard: (core, screenStep) => {
           if (core.dismiss === undefined) throw new Error('Mobile handles require keyboard.dismiss');
@@ -116,6 +120,7 @@ export function sessionHandle(held: RevocableHandle<AgentDeviceSurface>): Mobile
             ...core,
             dismiss: core.dismiss,
             isShown: screenStep({ name: 'screen.keyboard.isShown' }, (call) => held.value.keyboardShown(call.signal, held.value.inputBudget('screen.keyboard.isShown', call))),
+            bounds: screenStep({ name: 'screen.keyboard.bounds' }, (call) => held.value.keyboardBounds(call.signal, held.value.inputBudget('screen.keyboard.bounds', call))),
           };
         },
       };

@@ -1,0 +1,382 @@
+/** Soft keyboard geometry through a mobile screen over a scripted device. */
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { launch } from '@e2e-dev/core';
+import { ORIGIN_WARNING } from '../../src/errors.ts';
+import { autoAdvanceTimers, sleep } from '../helpers/engine.ts';
+import { ANDROID_APP_PACKAGE, ANDROID_ID_SNAPSHOT, SETTINGS_NODES, SETTINGS_SNAPSHOT } from '../helpers/fake-client.ts';
+import { harness, keyboardOn, openHandle } from '../helpers/harness.ts';
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe('screen.keyboard.bounds', () => {
+  const frame = { x: 0, y: 583, width: 390, height: 261 };
+
+  it('requires an open app and reads only the capture that settled', async () => {
+    autoAdvanceTimers();
+    const h = harness();
+    await using context = await launch(h.engine, { app: { bundleId: 'Settings' } });
+    const keys = context.screen.keyboard;
+    await expect(keys.bounds()).rejects.toMatchObject({ code: 'APP_NOT_OPEN' });
+    await context.app.open();
+    let captures = 0;
+    h.fake.respond('capture.snapshot', () => ({
+      ...SETTINGS_SNAPSHOT,
+      keyboard: ++captures === 1 ? { kind: 'tree-rejected', derivation: 'docked-tree' } : { kind: 'visible', frame },
+    }));
+    expect(await keys.bounds()).toEqual(frame);
+    expect(captures).toBe(2);
+    h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, truncated: true }));
+    await expect(keys.bounds()).rejects.toMatchObject({ code: 'ENGINE_FAILURE', retryable: false });
+  });
+
+  it('waits for a rejected frame even when iOS can already see the keyboard', async () => {
+    autoAdvanceTimers();
+    const h = harness({ device: 'iPhone', transition: 0 });
+    await using context = await launch(h.engine, { app: { bundleId: 'Settings' } });
+    await context.app.open();
+    const { screen } = context;
+    const rejected = { kind: 'tree-rejected', derivation: 'docked-tree' } as const;
+    const moving = { ...SETTINGS_SNAPSHOT, keyboard: { ...rejected, visible: true } };
+    h.fake.respond('capture.snapshot', () => moving);
+    expect(await screen.keyboard.isShown()).toBe(true);
+    await expect(screen.keyboard.bounds()).rejects.toMatchObject({ code: 'ENGINE_FAILURE', retryable: false });
+
+    let reads = 0;
+    h.fake.respond('capture.snapshot', () => ++reads === 1 ? moving : { ...SETTINGS_SNAPSHOT, keyboard: { kind: 'visible', frame } });
+    expect(await screen.keyboard.bounds()).toEqual(frame);
+    expect(reads).toBe(2);
+
+    const nodes = [...SETTINGS_NODES, { type: 'Key', rect: { x: 10, y: 710, width: 30, height: 50 } }];
+    h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, nodes, keyboard: { ...rejected, visible: false } }));
+    expect(await screen.keyboard.bounds()).toBeNull();
+  });
+
+  it('names the keyboard read that exceeded its action timeout', async () => {
+    vi.useFakeTimers();
+    const h = harness();
+    const keys = keyboardOn(await openHandle(h));
+    h.fake.respond('capture.snapshot', async () => {
+      await sleep(30_001);
+      return SETTINGS_SNAPSHOT;
+    });
+    const pending = expect(keys.bounds()).rejects.toMatchObject({
+      code: 'OPERATION_TIMEOUT', message: expect.stringContaining('screen.keyboard.bounds'),
+    });
+    await vi.runAllTimersAsync();
+    await pending;
+  });
+
+  it('includes the iOS suggestion strip and reads again after dismissal', async () => {
+    const h = harness({ device: 'iPhone' });
+    await using context = await launch(h.engine, { app: { bundleId: 'Settings' } });
+    await context.app.open();
+    const keys = context.screen.keyboard;
+    const strip = { type: 'Other', identifier: 'SystemInputAssistantView', rect: { x: 0, y: 546, width: 402, height: 44 } };
+    const capture = { ...SETTINGS_SNAPSHOT, nodes: [...SETTINGS_NODES, strip], viewport: { width: 402, height: 874 } };
+    const docked = { x: 12, y: 590, width: 378, height: 284 };
+    const before = h.fake.calls.length;
+    h.fake.respond('capture.snapshot', () => ({ ...capture, keyboard: { kind: 'derived', derivation: 'docked-tree', frame: docked } }));
+    expect(await keys.bounds()).toEqual({ x: 0, y: 546, width: 402, height: 328 });
+    h.fake.respond('capture.snapshot', () => ({ ...capture, keyboard: { kind: 'absent' } }));
+    expect(await keys.bounds()).toBeNull();
+    expect(h.fake.methods().slice(before)).toEqual(['capture.snapshot', 'capture.snapshot']);
+  });
+
+  it('preserves Android coordinates when the keyboard covers half a dp of a reply', async () => {
+    const h = harness({ platform: 'android', device: 'emulator-5554' });
+    await using context = await launch(h.engine, { app: { bundleId: ANDROID_APP_PACKAGE } });
+    await context.app.open();
+    const ime = { x: 0, y: 523.5, width: 390, height: 320.5 };
+    h.fake.respond('capture.snapshot', () => ({
+      ...ANDROID_ID_SNAPSHOT, viewport: { width: 390, height: 844 }, truncated: true,
+      coordinates: { unit: 'dp', pixelDensity: 2 }, keyboard: { kind: 'visible', frame: ime },
+    }));
+    const { screen } = context;
+    const box = await screen.getByTestId('greeting').boundingBox();
+    const keyboard = await screen.keyboard.bounds();
+    expect(keyboard).toEqual(ime);
+    expect(await screen.aboveKeyboard(screen.getByTestId('greet')).count()).toBe(1);
+    expect(box!.y + box!.height - keyboard!.y).toBe(0.5);
+  });
+
+  it('clips a floating keyboard without spanning a gap to a detached strip', async () => {
+    const h = harness();
+    const keys = keyboardOn(await openHandle(h));
+    const strip = { type: 'Other', identifier: 'SystemInputAssistantView' };
+    const floating = { x: 100, y: 300, width: 180, height: 200 };
+    for (const accessory of [
+      { rect: { x: 100, y: 200, width: 180, height: 44 } },
+      { rect: { x: 0, y: 256, width: 100, height: 44 } },
+      { rect: { x: 280, y: 256, width: 100, height: 44 } },
+      { rect: { x: 80, y: 300, width: 220, height: 44 } },
+      { rect: { x: 100, y: 256, width: 180, height: 44 }, visibleToUser: false },
+    ]) {
+      const nodes = [...SETTINGS_NODES, { ...strip, ...accessory }];
+      h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, nodes, keyboard: { kind: 'visible', frame: floating } }));
+      expect(await keys.bounds()).toEqual(floating);
+    }
+    h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, keyboard: { kind: 'visible', frame: { ...floating, x: 300 } } }));
+    expect(await keys.bounds()).toEqual({ ...floating, x: 300, width: 90 });
+  });
+
+  it('refuses to guess a frame when the keyboard is shown but cannot be placed', async () => {
+    const h = harness();
+    await openHandle(h);
+    const keys = keyboardOn(h.handle);
+    for (const [capture, reason] of [
+      [{ keyboard: { kind: 'visibility-only', visible: true } }, 'screen coordinates'],
+      [{ nodes: [...SETTINGS_NODES, { type: 'Key', rect: frame }] }, 'screen coordinates'],
+      [{ nodes: ANDROID_ID_SNAPSHOT.nodes, keyboard: { kind: 'visible', frame } }, 'screen coordinates'],
+      [{ keyboard: { kind: 'visible', frame: { ...frame, x: 390 } } }, 'outside the screen'],
+      [{ keyboard: { kind: 'visible', frame: { ...frame, y: 4583 } } }, 'outside the screen'],
+      [{ keyboard: { kind: 'visible', frame }, warnings: [ORIGIN_WARNING] }, 'window has no known position'],
+    ] as const) {
+      h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, ...capture }));
+      expect(await keys.isShown()).toBe(true);
+      await expect(keys.bounds()).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining(reason) });
+    }
+  });
+});
+
+describe('screen.aboveKeyboard', () => {
+  const viewport = { width: 390, height: 844 };
+
+  it('compares the reply and keyboard in one capture even when their edges move together', async () => {
+    const h = harness({ platform: 'android', device: 'emulator-5554' });
+    await using context = await launch(h.engine, { app: { bundleId: ANDROID_APP_PACKAGE } });
+    await context.app.open();
+    const { screen } = context;
+    const reply = screen.aboveKeyboard(screen.getByTestId('greeting'));
+    let reads = 0;
+    h.fake.respond('capture.snapshot', () => {
+      // The first and third keyboard tops are level with the second reply's bottom.
+      const [top, bottom] = ([[524, 525], [523.5, 524], [524, 525], [524, 524]] as const)[reads++]!;
+      return {
+        ...ANDROID_ID_SNAPSHOT,
+        viewport,
+        keyboard: { kind: 'visible', frame: { x: 0, y: top, width: 390, height: 844 - top } },
+        nodes: ANDROID_ID_SNAPSHOT.nodes.map((node) =>
+          node.identifier === 'greeting' ? { ...node, rect: { x: 10, y: bottom - 44, width: 200, height: 44 } } : node,
+        ),
+      };
+    });
+    for (const count of [0, 0, 0, 1]) expect(await reply.count()).toBe(count);
+    expect(reads).toBe(4);
+  });
+
+  it('rejects a one-point overlap with an iOS suggestion strip identified only by role', async () => {
+    const h = harness();
+    await using context = await launch(h.engine, { app: { bundleId: 'Settings' } });
+    await context.app.open();
+    const { screen } = context;
+    const row = screen.aboveKeyboard(screen.getByTestId('ABOUT'));
+    // The row ends at 164. XCTest can put the suggestion strip outside the frame derived from the keys.
+    const frame = { x: 0, y: 207, width: 390, height: 637 };
+    for (const [role, top, matches] of [
+      ['UIToolbar', 207, 1],
+      ['TUISystemInputAssistantView', 163, 0],
+      ['TUISystemInputAssistantPageView', 163, 0],
+      ['TUIPredictionView', 163, 0],
+      ['TUIPredictionViewCell', 163, 0],
+    ] as const) {
+      const strip = { type: 'Other', role, rect: { x: 0, y: 163, width: 390, height: 44 } };
+      h.fake.respond('capture.snapshot', () => ({
+        ...SETTINGS_SNAPSHOT, viewport, nodes: [...SETTINGS_NODES, strip], keyboard: { kind: 'derived', derivation: 'docked-tree', frame },
+      }));
+      expect(await row.count(), role).toBe(matches);
+      expect((await screen.keyboard.bounds())?.y, role).toBe(top);
+    }
+  });
+
+  it('checks Send again when tapping after a visibility check', async () => {
+    autoAdvanceTimers();
+    const h = harness({ device: 'iPhone', transition: 0 });
+    await using context = await launch(h.engine, { app: { bundleId: 'Settings' } });
+    await context.app.open();
+    const { screen } = context;
+    const send = screen.aboveKeyboard(screen.locator('role=button id=send enabled=true hittable=true'));
+    let reads = 0;
+    h.fake.respond('capture.snapshot', () => {
+      const stale = ++reads === 2;
+      const currentRef = reads === 1 ? '@e2' : '@e4';
+      const button = {
+        index: 1, parentIndex: 0, depth: 1, ref: stale ? '@e3' : currentRef,
+        type: 'button', identifier: 'send', enabled: true, hittable: true,
+        rect: { x: 320, y: stale ? 788 : 502, width: 44, height: 44 },
+      };
+      return {
+        ...SETTINGS_SNAPSHOT,
+        viewport,
+        nodes: [SETTINGS_NODES[0], button, { type: 'Other', identifier: 'SystemInputAssistantView', rect: { x: 0, y: 546, width: 390, height: 44 } }],
+        keyboard: reads === 3
+          ? { kind: 'tree-rejected', derivation: 'docked-tree' }
+          : { kind: 'derived', derivation: 'docked-tree', frame: { x: 0, y: 590, width: 390, height: 254 } },
+      };
+    });
+    expect(await send.isVisible()).toBe(true);
+    await expect(send.tap()).resolves.toBeUndefined();
+    expect(reads).toBe(4);
+    expect(h.fake.methods().filter((name) => name === 'interactions.press')).toHaveLength(1);
+    expect(h.fake.lastArgs('interactions.press')).toMatchObject({ ref: '@e4' });
+  });
+
+  it('waits for a docked frame before pressing even when a key is already on screen', async () => {
+    autoAdvanceTimers();
+    const h = harness({ device: 'iPhone', transition: 0 });
+    await using context = await launch(h.engine, { app: { bundleId: 'Settings' } });
+    await context.app.open();
+    const { screen } = context;
+    const row = screen.aboveKeyboard(screen.getByTestId('ABOUT'));
+    const moving = {
+      ...SETTINGS_SNAPSHOT, viewport,
+      nodes: [...SETTINGS_NODES, { type: 'Key', rect: { x: 10, y: 710, width: 30, height: 50 } }],
+      keyboard: { kind: 'tree-rejected', derivation: 'docked-tree' },
+    };
+    h.fake.respond('capture.snapshot', () => moving);
+    expect(await screen.keyboard.isShown()).toBe(true);
+    await expect(row.tap({ timeout: 400 })).rejects.toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
+    expect(h.fake.methods()).not.toContain('interactions.press');
+
+    let reads = 0;
+    h.fake.respond('capture.snapshot', () => {
+      if (++reads === 1) return moving;
+      const nodes = SETTINGS_NODES.map((node) => node.identifier === 'ABOUT' ? { ...node, ref: '@e42' } : node);
+      return {
+        ...SETTINGS_SNAPSHOT, viewport, nodes,
+        keyboard: { kind: 'derived', derivation: 'docked-tree', frame: { x: 0, y: 590, width: 390, height: 254 } },
+      };
+    });
+    await row.tap();
+    expect(h.fake.lastArgs('interactions.press')).toMatchObject({ ref: '@e42' });
+  });
+
+  it('retries a cut tree before pressing and never presses while the keyboard state is unknown', async () => {
+    autoAdvanceTimers();
+    const h = harness({ device: 'iPhone', transition: 0 });
+    await using context = await launch(h.engine, { app: { bundleId: 'Settings' } });
+    await context.app.open();
+    const { screen } = context;
+    const row = screen.aboveKeyboard(screen.getByTestId('ABOUT'));
+    const cut = { ...SETTINGS_SNAPSHOT, truncated: true };
+    h.fake.respond('capture.snapshot', () => cut);
+    await expect(row.tap({ timeout: 400 })).rejects.toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
+    expect(h.fake.methods()).not.toContain('interactions.press');
+
+    let reads = 0;
+    h.fake.respond('capture.snapshot', () => {
+      if (++reads === 1) return cut;
+      const y = reads === 2 ? 163 : 164;
+      return {
+        ...SETTINGS_SNAPSHOT, viewport,
+        nodes: SETTINGS_NODES.map((node) => node.identifier === 'ABOUT' ? { ...node, ref: `@e${40 + reads}` } : node),
+        keyboard: { kind: 'visible', frame: { x: 0, y, width: 390, height: 844 - y } },
+      };
+    });
+    await row.tap();
+    expect(h.fake.methods().filter((name) => name === 'interactions.press')).toHaveLength(1);
+    expect(h.fake.lastArgs('interactions.press')).toMatchObject({ ref: '@e43' });
+  });
+
+  it('waits for a complete tree when the keys alone could miss a suggestion strip', async () => {
+    autoAdvanceTimers();
+    const h = harness({ device: 'iPhone', transition: 0 });
+    await using context = await launch(h.engine, { app: { bundleId: 'Settings' } });
+    await context.app.open();
+    const { screen } = context;
+    const row = screen.aboveKeyboard(screen.getByTestId('ABOUT'));
+    const frame = { x: 0, y: 207, width: 390, height: 637 };
+    const keys = { type: 'Keyboard', rect: frame };
+    const keyboard = { kind: 'derived', derivation: 'docked-tree', frame };
+    const cut = { ...SETTINGS_SNAPSHOT, viewport, keyboard, nodes: [...SETTINGS_NODES, keys], truncated: true };
+    h.fake.respond('capture.snapshot', () => cut);
+    expect(await screen.keyboard.isShown()).toBe(true);
+    await expect(screen.keyboard.bounds()).rejects.toMatchObject({ code: 'ENGINE_FAILURE', retryable: false });
+    await expect(row.tap({ timeout: 400 })).rejects.toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
+    expect(h.fake.methods()).not.toContain('interactions.press');
+
+    let reads = 0;
+    h.fake.respond('capture.snapshot', () => {
+      if (++reads === 1) return cut;
+      // The strip covers the last point of the row until the keyboard moves down.
+      const y = reads === 2 ? 163 : 164;
+      const strip = { type: 'Other', role: 'TUIPredictionView', rect: { x: 0, y, width: 390, height: 44 } };
+      const nodes = SETTINGS_NODES.map((node) => node.identifier === 'ABOUT' ? { ...node, ref: `@e${40 + reads}` } : node);
+      return { ...SETTINGS_SNAPSHOT, viewport, keyboard, nodes: [...nodes, keys, strip] };
+    });
+    await row.tap();
+    expect(h.fake.lastArgs('interactions.press')).toMatchObject({ ref: '@e43' });
+  });
+
+  it('rechecks clearance when a transition refreshes the target before the press', async () => {
+    autoAdvanceTimers();
+    const h = harness({ transition: 150 });
+    await using context = await launch(h.engine, { app: { bundleId: 'Settings' } });
+    await context.app.open();
+    const { screen } = context;
+    let reads = 0;
+    h.fake.respond('capture.snapshot', () => {
+      // The first resolve is clear. The transition then moves the keyboard up half a point.
+      const y = ++reads === 2 ? 163.5 : 164;
+      return {
+        ...SETTINGS_SNAPSHOT, viewport,
+        nodes: SETTINGS_NODES.map((node) => node.identifier === 'ABOUT' ? { ...node, ref: `@e${40 + reads}` } : node),
+        keyboard: { kind: 'visible', frame: { x: 0, y, width: 390, height: 844 - y } },
+      };
+    });
+    await screen.aboveKeyboard(screen.getByTestId('ABOUT')).tap();
+    expect(h.fake.methods().filter((name) => name === 'interactions.press')).toHaveLength(1);
+    expect(h.fake.lastArgs('interactions.press')).toMatchObject({ ref: '@e43' });
+  });
+
+  it('requires an open, measurable keyboard and positive target area', async () => {
+    const h = harness();
+    await using context = await launch(h.engine, { app: { bundleId: 'Settings' } });
+    await context.app.open();
+    const { screen } = context;
+    const reply = screen.aboveKeyboard(screen.getByTestId('ABOUT'));
+    const capture = { ...SETTINGS_SNAPSHOT, viewport, keyboard: { kind: 'visible', frame: { x: 0, y: 164, width: 390, height: 680 } } };
+    h.fake.respond('capture.snapshot', () => ({ ...capture, keyboard: { kind: 'absent' } }));
+    expect(await reply.count()).toBe(0);
+    for (const rect of [undefined, { x: 0, y: 120, width: 0, height: 44 }, { x: 0, y: 120, width: 390, height: 0 }]) {
+      const nodes = SETTINGS_NODES.map((node) => node.identifier === 'ABOUT' ? { ...node, rect } : node);
+      h.fake.respond('capture.snapshot', () => ({ ...capture, nodes }));
+      expect(await reply.count()).toBe(0);
+    }
+    for (const invalid of [{ warnings: [ORIGIN_WARNING] }, { keyboard: { kind: 'visibility-only', visible: true } }]) {
+      h.fake.respond('capture.snapshot', () => ({ ...capture, ...invalid }));
+      await expect(reply.count()).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    }
+    h.fake.respond('capture.snapshot', () => capture);
+    expect(await reply.getByText('About').count()).toBe(1);
+    expect(await screen.aboveKeyboard(screen.getByRole('button')).first().count()).toBe(1);
+  });
+
+  it('rejects a missing target or a locator from another session', async () => {
+    await using first = await launch(harness().engine, { app: { bundleId: 'Settings' } });
+    await using other = await launch(harness().engine, { app: { bundleId: 'Settings' } });
+    const invalid = expect.objectContaining({ code: 'INVALID_LOCATOR', message: expect.stringContaining('screen.aboveKeyboard') });
+    expect(() => Reflect.apply(first.screen.aboveKeyboard, first.screen, [])).toThrowError(invalid);
+    expect(() => first.screen.aboveKeyboard(other.screen.getByText('About'))).toThrowError(invalid);
+  });
+
+  it('keeps the target selector valid and scoped even while the keyboard is hidden', async () => {
+    const h = harness();
+    await using context = await launch(h.engine, { app: { bundleId: 'Settings' } });
+    await context.app.open();
+    const { screen } = context;
+    const bad = screen.aboveKeyboard(screen.locator('@e3'));
+    const label = screen.aboveKeyboard(screen.getByText('About'));
+    const cell = screen.getByTestId('ABOUT').filter({ has: label });
+    h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, keyboard: { kind: 'absent' } }));
+    await expect(bad.count()).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    expect(await cell.count()).toBe(0);
+    h.fake.respond('capture.snapshot', () => ({
+      ...SETTINGS_SNAPSHOT, viewport, keyboard: { kind: 'visible', frame: { x: 0, y: 164, width: 390, height: 680 } },
+    }));
+    expect(await cell.count()).toBe(1);
+    expect(await label.or(screen.aboveKeyboard(screen.getByTestId('BackButton'))).count()).toBe(2);
+  });
+});

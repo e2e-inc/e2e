@@ -82,6 +82,7 @@ const EXAMPLES: Record<string, string> = {
   'docs/examples/espresso/tests/order-link.e2e.ts': 'docs/migrate/espresso.mdx',
   'docs/examples/xcuitest/e2e.config.ts': 'docs/migrate/xcuitest.mdx',
   'docs/examples/xcuitest/tests/login.e2e.ts': 'docs/migrate/xcuitest.mdx',
+  'docs/examples/xcuitest/tests/send.e2e.ts': 'docs/migrate/xcuitest.mdx',
   'docs/examples/fixtures/tests/fixtures.ts': 'docs/fixtures.mdx',
   'docs/examples/fixtures/tests/tasks.e2e.ts': 'docs/fixtures.mdx',
   'docs/examples/fixtures/platforms/e2e.config.ts': 'docs/fixtures.mdx',

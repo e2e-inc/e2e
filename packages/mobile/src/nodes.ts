@@ -174,14 +174,17 @@ export function keyboardOnScreen(nodes: readonly RawNode[], viewport: ViewportSi
   return screen !== undefined && onScreenRects(drawnKeyboardRects(nodes, (node) => KEYBOARD_KINDS.has(kindOf(node))), screen).length > 0;
 }
 
-/**
- * The top edge of the highest keyboard element drawn on `viewport`, the
- * suggestion strip included, so a drag that starts above it starts on
- * neither the keys nor the strip; undefined when there is none.
- */
-export function keyboardElementsTop(nodes: readonly RawNode[], viewport: ViewportSize): number | undefined {
-  const onScreen = onScreenRects(drawnKeyboardRects(nodes), viewport);
-  return onScreen.length === 0 ? undefined : Math.min(...onScreen.map((rect) => rect.y));
+/** XCTest can report the suggestion bar, a page, or a cell by role alone. */
+const SUGGESTION_ROLES: ReadonlySet<string> = new Set([
+  'TUISystemInputAssistantView', 'TUISystemInputAssistantPageView', 'TUIPredictionView', 'TUIPredictionViewCell',
+]);
+
+/** A suggestion role can extend a measured keyboard. Alone it cannot establish a safe place to drag. */
+export function keyboardElements(nodes: readonly RawNode[], viewport: ViewportSize, measured: boolean): Rect[] {
+  const rects = drawnKeyboardRects(nodes, (node) =>
+    isKeyboardElement(node) || (measured && node.role !== undefined && SUGGESTION_ROLES.has(node.role)),
+  );
+  return onScreenRects(rects, viewport);
 }
 
 /** The rects that overlap a screen of this size. */
@@ -883,7 +886,7 @@ export function viewportOf(raw: readonly RawNode[]): ViewportSize | undefined {
 }
 
 /** The screen's logical size from the largest application or window node; undefined when the tree has none. */
-function screenOf(raw: readonly RawNode[]): ViewportSize | undefined {
+export function screenOf(raw: readonly RawNode[]): ViewportSize | undefined {
   // The largest window, not the first: a system bar can be a window too, and
   // a 63-pixel screen would keep every bar as "too tall to be a bar".
   let screen: ViewportSize | undefined;

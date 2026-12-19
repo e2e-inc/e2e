@@ -275,7 +275,7 @@ on screens with long lists.
 #### `coordinates`
 
 Sets the coordinate unit on Android for element boxes, `screen.viewport()`,
-screenshot clips, points, `context.unstable_raw`, and
+`screen.keyboard.bounds()`, screenshot clips, points, `context.unstable_raw`, and
 `unstable_deviceSession()`. Android only. iOS always uses points, so passing
 `coordinates` on `platform: 'ios'` fails to type-check and throws
 `INVALID_CONFIG` at run time.
@@ -767,10 +767,12 @@ The methods are bounded by `config.actionTimeout` and fail as the
 | [`navigate`](#navigate) | `Promise<void>` |
 | [`back`](#back) | `Promise<void>` |
 | [`locator`](#locator) | `Locator` |
+| [`aboveKeyboard`](#abovekeyboard) | `Locator` |
 | [`viewport`](#viewport) | `Promise<ViewportSize>` |
 | [`keyboard`](#keyboard) | `MobileKeyboard` |
 | [`keyboard.dismiss`](#keyboard-dismiss) | `Promise<void>` |
 | [`keyboard.isShown`](#keyboard-isshown) | `Promise<boolean>` |
+| [`keyboard.bounds`](#keyboard-bounds) | `Promise<{ x: number; y: number; width: number; height: number } \| null>` |
 
 <a id="openlink" />
 
@@ -851,6 +853,37 @@ find ... list` applies:
 An action on a selector that matches several nodes fails, where an
 agent-device action skips an ambiguous `||` alternative.
 </Note>
+
+#### `aboveKeyboard`
+
+```ts
+aboveKeyboard(target: Locator): Locator;
+```
+
+Keep matches with a nonempty box whose bottom edge sits at or above the open
+soft keyboard. A hidden keyboard matches nothing. A floating keyboard applies
+the same top edge to controls beside it too.
+
+```ts
+const reply = screen.getByTestId('latest-reply');
+await expect(screen.aboveKeyboard(reply)).toBeVisible();
+```
+
+The locator reads the control and keyboard in one capture on every lookup. A
+tap checks again when it resolves the target. The usual visibility and tap
+rules still apply.
+
+While the keyboard moves, keys can appear before the device can measure it.
+The locator retries within the current timeout. It also retries when an
+incomplete capture leaves visibility unknown or the device calculates the
+frame from an incomplete tree. A frame measured directly by the device still
+works. The locator sends no input while it waits. If the frame never settles,
+the lookup fails with `LOCATOR_NOT_FOUND`.
+
+A device that cannot measure the keyboard or place the window on screen
+reports [`UNSUPPORTED_CAPABILITY`](#keyboard-bounds). On Android, use
+[physical pixels](#coordinates) for exact edge contact. Converting to dp can
+round the two edges differently.
 
 #### `keyboard`
 
@@ -952,6 +985,35 @@ await expect.poll(() => screen.keyboard.isShown()).toBe(false);
 | --- | --- |
 | `ENGINE_FAILURE` | The capture cannot answer yet, as while the keyboard slides in or out or the tree is still incomplete. Read it again; `expect.poll` does. |
 | `UNSUPPORTED_CAPABILITY` | The tree shows no keyboard or key drawn on screen (the suggestion strip alone is not one), and agent-device did not prove the keyboard absent: for example an Android capture without the input method's window, a WebDriver provider with no keyboard probe, or no keyboard reading at all. The message names the reason. |
+
+#### `keyboard.bounds`
+
+```ts
+bounds(): Promise<{ x: number; y: number; width: number; height: number } | null>;
+```
+
+Returns the on-screen rectangle of the soft keyboard, or `null` when the
+keyboard is hidden. The rectangle includes a suggestion strip touching its
+top edge. The rectangle uses the same [coordinates](#coordinates) as
+`locator.boundingBox()`.
+
+Each call reads the screen again. Use
+[`screen.aboveKeyboard(locator)`](#abovekeyboard) to compare a control and the
+keyboard in one capture. Separate reads can miss an overlap as the keyboard
+moves.
+
+While the keyboard moves, `bounds()` briefly waits for its frame to settle,
+even when keys are already visible. If the device keeps rejecting the frame,
+the call fails with `ENGINE_FAILURE`.
+
+```ts
+const keyboard = await screen.keyboard.bounds();
+```
+
+| Throws | When |
+| --- | --- |
+| `ENGINE_FAILURE` | The keyboard is moving, an incomplete capture cannot tell if the keyboard is visible, or the device calculated keyboard bounds from an incomplete tree. |
+| `UNSUPPORTED_CAPABILITY` | The device cannot tell whether the keyboard is shown or place it on screen. [`isShown()`](#keyboard-isshown) can return `true` even when the device cannot measure the keyboard. |
 
 #### `viewport`
 
