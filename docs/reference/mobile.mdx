@@ -884,8 +884,9 @@ locator that uses it in `.or()`, or in a `filter()` that checks it. A filter
 checks `has` and `hasNot` only on the nodes its source and text options
 leave, so one that leaves none returns zero matches without reading the
 keyboard. A timeout shorter than the wait ends first, as
-`LOCATOR_NOT_FOUND`. A device with a hardware keyboard connected keeps the
-soft keyboard off screen and fails like this.
+`LOCATOR_NOT_FOUND`, or as `ACTION_FAILED` when it cuts off a read in
+progress. A device with a hardware keyboard connected keeps the soft keyboard
+off screen and fails like this.
 
 The wait starts again after each action and after a pause between lookups. A
 keyboard that opens later on its own, such as a field focused after a slow
@@ -897,13 +898,14 @@ await expect.poll(() => screen.keyboard.isShown()).toBe(true);
 
 The locator also retries when an incomplete capture leaves visibility unknown
 or the device calculates the frame from an incomplete tree. Those retries last
-for the current timeout and end as `LOCATOR_NOT_FOUND`. A frame measured
-directly by the device still works.
+for the current timeout and end the same two ways. A frame measured directly
+by the device still works.
 
 While the device cannot read the app's screen, as during a cold start, the
-locator reads again instead of matching nothing. `count()`, `isVisible()`,
-`toHaveCount(0)` and `toBeHidden()` wait for the screen, and fail with
-`LOCATOR_NOT_FOUND` at their timeout if it stays unreadable. A filter with no
+locator waits for it instead of matching nothing. `count()`, `isVisible()`,
+`toHaveCount(0)` and `toBeHidden()` wait too. A screen that stays unreadable
+until the timeout has no room for another read fails the lookup with
+`ENGINE_FAILURE`, and the message gives the device's reason. A filter with no
 source nodes still returns zero matches.
 
 A device that cannot measure the keyboard or place the window on screen

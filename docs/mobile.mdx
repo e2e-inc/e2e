@@ -1053,7 +1053,7 @@ locators and `expect()` wait through cold starts, while immediate reads like
 app that crashed before rendering. Prefer positive `expect(...).toBeVisible()`
 checks after launch. A
 [`screen.aboveKeyboard()`](/reference/mobile#abovekeyboard) lookup waits for
-the screen instead.
+the screen instead, and fails with the device's reason if it stays unreadable.
 
 **Device timeouts.** If a simulator boot, launch, or action times out, e2e
 fails the step instead of retrying an action that might have already landed
