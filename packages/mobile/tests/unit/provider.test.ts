@@ -489,6 +489,23 @@ describe('device provider', () => {
       message: expect.stringContaining('could not lease a device: token missing'),
     });
     expect(released.map((lease) => lease.id)).toEqual(['l-0']);
+
+    // Slots still queued are cancelled: the run fails with the real failure, and a lease granted after the cancel is released.
+    const late: DeviceLease[] = [];
+    const queued: DeviceProvider = {
+      name: 'queued',
+      async acquire(request) {
+        if (request.slot === 1) throw new Error('no capacity');
+        await new Promise((resolve) => request.signal.addEventListener('abort', resolve, { once: true }));
+        if (request.slot === 0) throw request.signal.reason;
+        return { id: `q-${request.slot}`, daemon: { baseUrl: 'https://d.example' } };
+      },
+      async release(lease) {
+        late.push(lease);
+      },
+    };
+    await expect(prepare(harness({ device: queued }), 3)).rejects.toMatchObject({ message: expect.stringContaining('could not lease a device: no capacity') });
+    expect(late.map((lease) => lease.id)).toEqual(['q-2']);
   });
 
   it('keeps the first failure while cancelling a stalled sibling and closing its late boot', async () => {
