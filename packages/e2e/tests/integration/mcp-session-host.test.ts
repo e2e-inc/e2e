@@ -12,12 +12,14 @@
  * every open reports one usage summary when it ends.
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { CallBudget, raceAbort } from '@e2e-dev/core/engine';
+import { isAbandonedRejection } from '@e2e-dev/core/lib/internal/abandoned';
 import { createFakeEngine, FAKE_APP, type FakeEngineBehavior, type FakeEngineHandle } from '../helpers/fake-engine.ts';
 import { freePort } from '../helpers/free-port.ts';
 import { gate } from '../helpers/gate.ts';
@@ -1404,6 +1406,77 @@ return [(await first) === fallback, second === fallback];`;
     }
   });
 
+  it('releases an engine connection callback but cancels its late screen action', async () => {
+    const connection = AsyncLocalStorage.snapshot();
+    let saved: (() => Promise<void>) | undefined;
+    const called = vi.fn();
+    let rejection: unknown;
+    const fake = createFakeEngine({
+      screens: { open: true },
+      extend: () => (_handle, step) => ({
+        context: {
+          remember(listener: () => Promise<void>) { saved = listener; },
+          listen: step({ name: 'context.listen' }, (call, listener: () => Promise<void>) =>
+            raceAbort(() => connection(() => {
+              called(listener === saved);
+              const pending = listener();
+              void pending.then(() => {}).catch((cause: unknown) => { rejection = cause; });
+              return pending;
+            }), call.signal, 'listen')),
+        },
+      }),
+    });
+    const coded = host(() => fake, { cleanupTimeout: 100 });
+    const id = sessionId(await coded.open({}));
+    const run = (code: string) => coded.call(id, 'run_code', { code }, { signal: new AbortController().signal });
+    try {
+      const { result } = await run(`
+        const resume = Promise.withResolvers();
+        const finished = Promise.withResolvers();
+        globalThis.resumeListener = () => { resume.resolve(); return finished.promise; };
+        async function listener() {
+          await resume.promise;
+          try { await context.newScreen(); finished.resolve('opened'); }
+          catch (error) { finished.resolve(error.code); }
+        }
+        context.remember(listener);
+        await context.waitForScreen(() => context.listen(listener), { timeout: 200 });
+      `);
+      expect(called).toHaveBeenCalledWith(true);
+      expect(result.content).toMatchObject([{ text: expect.stringMatching(/^Failed: ACTION_FAILED/) }]);
+      expect(result.content).toMatchObject([{ text: expect.not.stringContaining('CLEANUP_TIMEOUT') }]);
+      expect(isAbandonedRejection(rejection)).toBe(true);
+      const after = await run('return [await globalThis.resumeListener(), (await context.screens()).length];');
+      expect(after.result.content).toMatchObject([{ text: expect.stringMatching(/^Returned: \["CANCELLED",1\]/) }]);
+    } finally {
+      Reflect.deleteProperty(globalThis, 'resumeListener');
+      await coded.close('done');
+    }
+  });
+
+  it('preserves constructor identity in screen trigger assertions', async () => {
+    const coded = host(() => createFakeEngine({ screens: { open: true } }));
+    const id = sessionId(await coded.open({}));
+    try {
+      const { result } = await coded.call(id, 'run_code', { code: `
+        await context.waitForScreen(async () => {
+          function Item() {}
+          for (const Type of [new Proxy(Error, {}), Error.bind(null), Item]) {
+            const value = new Type();
+            expect(value).toBeInstanceOf(Type);
+            expect(value).toEqual(expect.any(Type));
+            expect(() => { throw value; }).toThrow(Type);
+          }
+          await context.newScreen();
+        });
+        return 'matched';
+      ` }, { signal: new AbortController().signal });
+      expect(result.content).toMatchObject([{ text: expect.stringContaining('Returned: "matched"') }]);
+    } finally {
+      await coded.close('done');
+    }
+  });
+
   it.each([
     ['ordinary', 'context.waitForDownload(callback)'],
     ['bound', 'context.waitForDownload(callback.bind(null))'],
@@ -1412,6 +1485,8 @@ return [(await first) === fallback, second === fallback];`;
     ['nested in options', 'context.waitForListener({ listeners: [callback] })'],
     ['bound in options', 'context.waitForListener({ listeners: [callback.bind(null)] })'],
     ['proxied in options', 'context.waitForListener({ listeners: [new Proxy(callback, {})] })'],
+    ['class-prefixed method', 'context.waitForListener({ listeners: [({ classify() { return callback(); } }).classify] })'],
+    ['renamed bound in options', 'context.waitForListener({ listeners: [Object.defineProperty(callback.bind(null), "name", { value: "ordinary" })] })'],
   ])('allows later commands when only a callback in an engine step is still running (%s)', async (_kind, action) => {
     const invoked = vi.fn();
     const release = gate();

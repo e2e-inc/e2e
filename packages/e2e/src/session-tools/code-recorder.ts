@@ -9,9 +9,9 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { ReadableStreamIteratorOptions } from 'node:stream/web';
-import { types } from 'node:util';
+import { markAbandonedRejection } from '@e2e-dev/core/lib/internal/abandoned';
 import { classifyError, type E2EError } from '@e2e-dev/core/lib/internal/errors';
-import { operationOwner } from '@e2e-dev/core/lib/internal/operation-owner';
+import { operationOwner, type OperationScope } from '@e2e-dev/core/lib/internal/operation-owner';
 import { isPlainObject } from '@e2e-dev/core/lib/internal/options';
 import { cancelledError } from '@e2e-dev/core/lib/internal/time';
 import { isPromiseLike } from '../internal/promise-like.ts';
@@ -123,6 +123,8 @@ export class Recorder {
   private readonly sources = new WeakMap<object, string>();
   /** Each function of the code as the real objects hold it. */
   private readonly handlers = new WeakMap<object, object>();
+  /** A connection event can invoke a listener without the async context that passed it to the engine. */
+  private readonly listenerOwners = new WeakMap<object, OperationScope>();
   /** The functions of the code a line was written with, and the ones an engine took as text. */
   private readonly functions: object[] = [];
   private readonly sentAsText = new WeakSet<object>();
@@ -326,8 +328,11 @@ export class Recorder {
     let returned: unknown;
     try {
       const values = args.map((arg, index) => {
-        // A bound trigger looks like a native function, but it still belongs to this command.
-        if (index === 0 && typeof arg === 'function' && TRIGGER_METHODS.has(text)) return this.handler(arg);
+        if (index === 0 && typeof arg === 'function') {
+          // A matcher tests the original constructor's prototype. A callback wrapper has its own.
+          if (expectsConstructor(text)) return this.reals.get(arg) ?? arg;
+          if (TRIGGER_METHODS.has(text)) return this.handler(arg);
+        }
         return this.real(arg, 0, requestOptions(index));
       });
       returned = Reflect.apply(method as (...values: unknown[]) => unknown, receiver, values);
@@ -579,19 +584,25 @@ export class Recorder {
    * it by itself still finds it.
    */
   private handler(code: object): object {
+    const owners = this.listenerOwners;
+    const caller = operationOwner.get(globalThis)?.getStore();
+    if (caller?.triggerTimeout !== undefined) owners.set(code, caller);
     const known = this.handlers.get(code);
     if (known !== undefined) return known;
     // A route registered by a trigger can serve later commands. Keep the call without the registering trigger.
-    const inCall = screenTriggerTimeout() === undefined
+    const inCall = caller?.triggerTimeout === undefined
       ? AsyncLocalStorage.snapshot()
       : runInPollScope(undefined, () => AsyncLocalStorage.snapshot());
     const triggers = this.triggers;
     const handler = function (this: unknown, ...args: unknown[]): unknown {
-      // Keep the trigger that invoked the callback.
-      const timeout = screenTriggerTimeout();
+      // Prefer the invoking trigger. A connection can recover the registering trigger only in the same command.
+      const owner = operationOwner.get(globalThis)?.getStore();
+      const registered = owner?.triggerTimeout === undefined ? owners.get(code) : undefined;
+      const connection = registered && registered.scope === triggers?.current ? registered : undefined;
+      const timeout = owner?.triggerTimeout ?? connection?.triggerTimeout;
       const invoke = () => insideFunction.run(true, () => Reflect.apply(code as (...values: unknown[]) => unknown, this, args));
       const result = inCall(() => timeout === undefined ? invoke() : runInPollScope(triggers?.current, () => inScreenTrigger(timeout, invoke)));
-      return callbackResult(result);
+      return callbackResult(result, (owner?.driverAction ? owner : connection)?.scope?.endSignal);
     };
     // An engine sends a page script as its text, and a handler may be told apart by its arity.
     Object.defineProperties(handler, {
@@ -759,30 +770,32 @@ function memberText(text: string, key: string): string {
   return IDENTIFIER.test(key) ? `${text}.${key}` : `${text}[${JSON.stringify(key)}]`;
 }
 
+/** The three assertion arguments that take a constructor. */
+function expectsConstructor(text: string): boolean {
+  return text === 'expect.any' || (rootOf(text) === 'expect' && (text.endsWith('.toBeInstanceOf') || text.endsWith('.toThrow')));
+}
+
 /** Whether a function is code the caller wrote to be called, and not a class or a built-in passed by name. */
 function isCallback(value: object, inTrigger = false): boolean {
   const source = Function.prototype.toString.call(value);
-  if (source.startsWith('class')) return false;
+  // A method named classify or even class has no prototype of its own.
+  if (source.startsWith('class') && Object.hasOwn(value, 'prototype')) return false;
   if (!/\{\s*\[native code\]\s*\}$/.test(source)) return true;
-  // A proxy or bound callback looks native, but an engine can still wait for its JavaScript.
-  if (!inTrigger) return false;
-  if (types.isProxy(value)) return true;
-  const name: unknown = Object.getOwnPropertyDescriptor(value, 'name')?.value;
-  return typeof name === 'string' && name.startsWith('bound ');
+  // Bound and proxied callbacks have anonymous native source even when the caller changes their name.
+  return inTrigger && /^function\s*\(/.test(source);
 }
 
 /** End only the engine's wait for test code. Driver work alongside the callback still belongs to the command. */
-function callbackResult(result: unknown): unknown {
-  const owner = operationOwner.get(globalThis)?.getStore();
-  if (!owner?.driverAction || !isPromiseLike(result)) return result;
-  const end = owner.scope?.endSignal;
-  if (end === undefined) return result;
+function callbackResult(result: unknown, end: AbortSignal | undefined): unknown {
+  if (end === undefined || !isPromiseLike(result)) return result;
   let cancel: () => void = () => undefined;
   const waiting = new Promise<unknown>((resolve, reject) => {
     cancel = () => {
-      // A listener can ignore its return value. Observe only the cancellation we introduce.
+      // A listener can ignore this promise or a chain derived from it. Only abandon our own cancellation.
       void waiting.catch(() => undefined);
-      reject(cancelledError());
+      const cause = cancelledError();
+      markAbandonedRejection(cause);
+      reject(cause);
     };
     void Promise.resolve(result).then(resolve, reject).finally(() => end.removeEventListener('abort', cancel));
   });
