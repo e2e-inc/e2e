@@ -1546,18 +1546,30 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     const style = styleOf(el);
     if (style === undefined) return true;
     if (isSkippedContent(el)) return true;
-    if (style.display === 'contents') {
-      for (const child of renderedChildrenOf(el)) {
-        if (child instanceof Element && !isHidden(child)) return false;
-        if (child.nodeType === 3 && style.visibility === 'visible' && isVisibleText(child as Text)) return false;
-      }
-      return true;
-    }
+    // A slot's own children are fallback content, which shows only while nothing is assigned to it.
+    if (style.display === 'contents') return !showsAny(el instanceof HTMLSlotElement ? Array.from(childNodesOf(el)) : renderedChildrenOf(el), style);
     if (style.display === 'none' || style.visibility !== 'visible') return true;
     if (isInClosedDetails(el)) return true;
     const rect = rectOf(el);
     return !(rect.width > 0 && rect.height > 0);
   });
+
+  /**
+   * True when one of these nodes, rendered in place of a `display: contents`
+   * element with `style`, shows. A `display: contents` slot among them shows
+   * what it renders: the nodes assigned to it, else its fallback children.
+   */
+  const showsAny = (nodes: readonly Node[], style: CSSStyleDeclaration): boolean => {
+    for (const child of nodes) {
+      if (child instanceof Element) {
+        const slotStyle = child instanceof HTMLSlotElement ? styleOf(child) : undefined;
+        if (slotStyle?.display === 'contents' ? showsAny(renderedChildrenOf(child), slotStyle) : !isHidden(child)) return true;
+      } else if (child.nodeType === 3 && style.visibility === 'visible' && isVisibleText(child as Text)) {
+        return true;
+      }
+    }
+    return false;
+  };
 
   /**
    * Whether a role query leaves the element out as hidden, as Playwright's
