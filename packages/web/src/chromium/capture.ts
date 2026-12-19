@@ -334,15 +334,33 @@ async function placeInFrame(page: CdpPage, frameId: string, selector: string, wa
 /**
  * Takes a frame's masks away in the reverse order, the isolated world's (and
  * its watch) first, waiting for each as long as the call lasts and at least
- * `FRAME_MASK_TIMEOUT_MS` (only that once the call ended, so a cancelled
- * capture lets the page go soon); a world that did not answer in time is undefined.
+ * `FRAME_MASK_TIMEOUT_MS` (only that once the call ended or was cancelled,
+ * also during the step, so a cancelled capture lets the page go soon); a
+ * world that did not answer in time is undefined.
  */
 async function removeFromFrame(page: CdpPage, frameId: string, selector: string, watch: boolean, budget: CallBudget): Promise<FrameLayers> {
-  const step = (world: 'main' | 'isolated', source: string, args: readonly unknown[]): Promise<FrameMasks | undefined> =>
-    inFrame<FrameMasks>(page, frameId, world, source, args, budget.live() ? Math.max(FRAME_MASK_TIMEOUT_MS, budget.deadline.remaining()) : FRAME_MASK_TIMEOUT_MS).catch((cause: unknown) => {
-      if (page.isClosed()) throw cause;
-      return undefined;
+  const { signal } = budget.call;
+  const step = (world: 'main' | 'isolated', source: string, args: readonly unknown[]): Promise<FrameMasks | undefined> => {
+    const work = inFrame<FrameMasks>(page, frameId, world, source, args, budget.live() ? Math.max(FRAME_MASK_TIMEOUT_MS, budget.deadline.remaining()) : FRAME_MASK_TIMEOUT_MS);
+    // A call cancelled while this step waits gives it only FRAME_MASK_TIMEOUT_MS more: the page's next capture waits for it.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let onAbort = (): void => undefined;
+    const cut = new Promise<never>((_resolve, reject) => {
+      onAbort = () => {
+        timer = setTimeout(() => reject(busy()), FRAME_MASK_TIMEOUT_MS);
+      };
+      if (!signal.aborted) signal.addEventListener('abort', onAbort, { once: true });
     });
+    return Promise.race([work, cut])
+      .finally(() => {
+        signal.removeEventListener('abort', onAbort);
+        if (timer !== undefined) clearTimeout(timer);
+      })
+      .catch((cause: unknown) => {
+        if (page.isClosed()) throw cause;
+        return undefined;
+      });
+  };
   const guard = await step('isolated', UNGUARD, [SECURE_FIELD_SELECTOR, watch]);
   const own = await step('main', REMOVE, [selector]);
   return { own, guard };
