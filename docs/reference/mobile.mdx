@@ -880,9 +880,12 @@ open and settle, and sends no input while it waits. Then it fails with
 `ACTION_FAILED` and names the reason, where an empty match would wait out
 the timeout. Every read through the locator fails this way, including
 `count()`, `isVisible()`, `toHaveCount(0)` and `toBeHidden()`, and so does a
-locator that uses it in `.or()` or `filter()`. A timeout shorter than the
-wait ends first, as `LOCATOR_NOT_FOUND`. A device with a hardware keyboard
-connected keeps the soft keyboard off screen and fails like this.
+locator that uses it in `.or()`, or in a `filter()` that checks it. A filter
+checks `has` and `hasNot` only on the nodes its source and text options
+leave, so one that leaves none returns zero matches without reading the
+keyboard. A timeout shorter than the wait ends first, as
+`LOCATOR_NOT_FOUND`. A device with a hardware keyboard connected keeps the
+soft keyboard off screen and fails like this.
 
 The wait starts again after each action and after a pause between lookups. A
 keyboard that opens later on its own, such as a field focused after a slow

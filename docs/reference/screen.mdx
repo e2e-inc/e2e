@@ -1839,7 +1839,8 @@ read.
 
 A mobile [`screen.aboveKeyboard()`](/reference/mobile#abovekeyboard) lookup
 with no soft keyboard open is not zero matches. Each operation above fails
-with `ACTION_FAILED`.
+with `ACTION_FAILED` once the wait for a keyboard has passed. A shorter
+timeout ends first.
 
 ## Related
 

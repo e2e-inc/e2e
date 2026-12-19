@@ -2156,7 +2156,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     if (reading !== null && reading.settling !== true) return requireKeyboardTop(reading, true);
     const now = Date.now();
     const missing = this.keyboardMissing;
-    // Both spans run from the end of one lookup to the start of another, so a slow capture is neither a pause nor part of the wait.
+    // The wait runs from the end of the lookup that first missed the keyboard to the start of this one, so the capture
+    // deciding it was taken after a keyboard had its time to open. A pause is the gap since the last lookup ended.
     const since = missing !== undefined && at - missing.seen <= KEYBOARD_SETTLE_MS ? missing.since : now;
     this.keyboardMissing = { since, seen: now };
     return requireKeyboardTop(reading, at - since < KEYBOARD_SETTLE_MS);
