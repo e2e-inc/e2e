@@ -109,6 +109,22 @@ test('condition false runs on', async () => {
   test.skip(false, 'never');
 });
 
+test('unset condition runs on', async () => {
+  test.skip(undefined as unknown as boolean, 'only on CI');
+});
+
+test('string condition skips with the second argument as the reason', async () => {
+  test.skip('1' as unknown as boolean, 'the real reason');
+});
+
+test('promise condition', async () => {
+  test.skip(Promise.resolve(false) as unknown as boolean, 'async check');
+});
+
+test('function condition', async () => {
+  test.skip((() => false) as unknown as boolean, 'not called');
+});
+
 test('bare skip', async () => {
   test.skip();
 });
@@ -117,6 +133,13 @@ test.setup('sign in', { sessions: ['admin'] }, async ({ session }) => {
   test.skip(true, 'a setup may not skip');
   await session.save('admin');
 });
+
+test.setup('sign in on CI only', { sessions: ['viewer'] }, async ({ session }) => {
+  test.skip(undefined as unknown as boolean, 'only on CI');
+  await session.save('viewer');
+});
+
+test('viewer consumer', { session: 'viewer' }, async () => {});
 
 test('consumer', { session: 'admin' }, async () => {});
 `;
@@ -128,6 +151,26 @@ test('consumer', { session: 'admin' }, async () => {});
       expect(conditional.attempts[0]?.status).toBe('skipped');
       expect(conditional.attempts[0]?.steps.map((step) => step.api)).toEqual(['app.open']);
       expect(resultByTitle(outcome, 'condition false runs on').status).toBe('passed');
+      // The condition is read by truthiness, as in Playwright: an unset env var reads as undefined.
+      expect(resultByTitle(outcome, 'unset condition runs on').status).toBe('passed');
+      // A falsy condition does nothing, so a setup test may make the call.
+      expect(resultByTitle(outcome, 'sign in on CI only').status).toBe('passed');
+      expect(resultByTitle(outcome, 'viewer consumer').status).toBe('passed');
+      const stringCondition = resultByTitle(outcome, 'string condition skips with the second argument as the reason');
+      expect(stringCondition.skip).toEqual({ cause: 'explicit', reason: 'the real reason' });
+      // A Promise is always truthy, so a forgotten await fails the test instead of skipping it.
+      const promise = resultByTitle(outcome, 'promise condition');
+      expect(promise.status).toBe('failed');
+      expect(promise.attempts[0]?.error).toMatchObject({
+        code: 'INVALID_ARGUMENT',
+        message: expect.stringContaining('test.skip() got a Promise'),
+      });
+      const fn = resultByTitle(outcome, 'function condition');
+      expect(fn.status).toBe('failed');
+      expect(fn.attempts[0]?.error).toMatchObject({
+        code: 'INVALID_ARGUMENT',
+        message: expect.stringContaining('test.skip() got a function'),
+      });
       expect(resultByTitle(outcome, 'bare skip').skip).toEqual({ cause: 'explicit', reason: 'skipped' });
       const setup = resultByTitle(outcome, 'sign in');
       expect(setup.status).toBe('failed');
@@ -264,6 +307,14 @@ test('condition false runs on', async () => {
   test.fixme(false);
 });
 
+test('unset condition runs on', async () => {
+  test.fixme(undefined, 'only on CI');
+});
+
+test('promise condition', async () => {
+  test.fixme(Promise.resolve(false), 'async check');
+});
+
 test('bare', async () => {
   test.fixme();
 });
@@ -298,6 +349,14 @@ test('consumer', { session: 'admin' }, async () => {});
       expect(conditional.skip).toEqual({ cause: 'fixme', reason: 'fixme: flaky on webkit' });
       expect(conditional.attempts[0]?.steps.map((step) => step.api)).toEqual(['app.open']);
       expect(resultByTitle(outcome, 'condition false runs on').status).toBe('passed');
+      // The condition is read by truthiness, as in Playwright: an unset env var reads as undefined.
+      expect(resultByTitle(outcome, 'unset condition runs on').status).toBe('passed');
+      const promise = resultByTitle(outcome, 'promise condition');
+      expect(promise.status).toBe('failed');
+      expect(promise.attempts[0]?.error).toMatchObject({
+        code: 'INVALID_ARGUMENT',
+        message: expect.stringContaining('test.fixme() got a Promise'),
+      });
       expect(resultByTitle(outcome, 'bare').skip).toEqual({ cause: 'fixme', reason: 'fixme' });
       expect(resultByTitle(outcome, 'blank reason').skip).toEqual({ cause: 'fixme', reason: 'fixme' });
       expect(resultByTitle(outcome, 'member').skip).toEqual({ cause: 'fixme', reason: 'fixme: hook says not yet' });
@@ -436,6 +495,39 @@ test('never registered', async () => {});
   );
 
   it(
+    'points a Promise condition in a beforeAll hook at the test body, as for any condition',
+    async () => {
+      const file = `import { test } from 'e2e';
+
+test.describe('skips from beforeAll', () => {
+  test.beforeAll(() => {
+    test.skip(Promise.resolve(false), 'async check');
+  });
+  test('skip member', async () => {});
+});
+
+test.describe('fails from beforeAll', () => {
+  test.beforeAll(() => {
+    test.fail(Promise.resolve(false), 'async check');
+  });
+  test('fail member', async () => {});
+});
+`;
+      const { outcome, project } = await runProject({ 'tests/before-all-promise.e2e.ts': file }, {});
+      // A beforeAll has no running test, so the location error wins over the condition.
+      const hookErrors = outcome.report.run.errors.filter((error) => error.code === 'HOOK_FAILED');
+      expect(hookErrors.map((error) => error.scopeId).toSorted()).toEqual(['fails from beforeAll', 'skips from beforeAll']);
+      for (const error of hookErrors) {
+        expect(error.message).toContain('must be called inside a test body');
+        expect(error.message).not.toContain('Promise');
+      }
+      assertValidReport(outcome.report);
+      project.cleanup();
+    },
+    120_000,
+  );
+
+  it(
     'rejects test.skip(condition) outside a test body at collection',
     async () => {
       const file = `import { test } from 'e2e';
@@ -449,6 +541,101 @@ test('never registered', async () => {});
       expect(outcome.report.run.errors[0]?.message).toContain(
         'test.skip(condition, reason) skips the running test and must be called inside a test body; to skip at collection, pass { skip: true } or a reason string as the test option',
       );
+      project.cleanup();
+    },
+    120_000,
+  );
+
+  it('names test.fixme() when it refuses one from an afterEach hook', async () => {
+    const file = `import { afterEach, test } from 'e2e';
+
+afterEach(() => {
+  test.fixme(true, 'too late');
+});
+test('passes before an afterEach fixme', async () => {});
+`;
+    const { outcome, project } = await runProject({ 'tests/late-fixme.e2e.ts': file }, {});
+    try {
+      const result = resultByTitle(outcome, 'passes before an afterEach fixme');
+      expect(result.status).toBe('failed');
+      expect(result.attempts[0]?.error).toMatchObject({
+        code: 'INVALID_ARGUMENT',
+        phase: 'afterEach',
+        message: expect.stringMatching(/test\.fixme\(\) cannot skip a test from an afterEach hook or a fixture teardown/),
+      });
+    } finally {
+      project.cleanup();
+    }
+  }, 120_000);
+
+  it(
+    'refuses test.skip() from an afterEach hook or a fixture teardown with INVALID_ARGUMENT',
+    async () => {
+      const file = `import { afterEach, beforeEach, describe, expect, test as base } from 'e2e';
+
+const test = base.extend<{ resource: number }>({
+  resource: async ({}, use) => {
+    await use(1);
+    test.skip(true, 'too late');
+  },
+});
+
+test('skips from a fixture teardown', async ({ resource }) => {
+  expect(resource).toBe(1);
+});
+
+describe('late', () => {
+  afterEach(() => {
+    base.skip('too late');
+  });
+  base('passes before an afterEach skip', async () => {});
+  base('fails before an afterEach skip', async () => {
+    expect(1).toBe(2);
+  });
+});
+
+describe('skipped first', () => {
+  beforeEach(() => {
+    base.skip(true, 'flag off');
+  });
+  afterEach(() => {
+    base.skip(true, 'flag off');
+  });
+  base('skips in both hooks', async () => {});
+});
+
+describe('soft failure then skip', () => {
+  afterEach(() => {
+    base.skip(true, 'too late');
+  });
+  base('fails softly, then skips', async () => {
+    expect.soft(1).toBe(2);
+    base.skip(true, 'flag off');
+  });
+});
+`;
+      const { outcome, project } = await runProject({ 'tests/late-skip.e2e.ts': file }, {});
+      const late = /test\.skip\(\) cannot skip a test from an afterEach hook or a fixture teardown/;
+      for (const title of ['skips from a fixture teardown', 'passes before an afterEach skip']) {
+        const result = resultByTitle(outcome, title);
+        expect(result.status).toBe('failed');
+        expect(result.skip).toBeUndefined();
+        expect(result.attempts[0]?.error).toMatchObject({ code: 'INVALID_ARGUMENT', phase: 'afterEach', message: expect.stringMatching(late) });
+      }
+      const failed = resultByTitle(outcome, 'fails before an afterEach skip');
+      expect(failed.attempts[0]?.error?.code).toBe('ASSERTION_FAILED');
+      expect(failed.attempts[0]?.secondaryErrors).toEqual([expect.objectContaining({ code: 'INVALID_ARGUMENT', message: expect.stringMatching(late) })]);
+      // A skip in afterEach after a test that already skipped agrees with its verdict.
+      const skippedTwice = resultByTitle(outcome, 'skips in both hooks');
+      expect(skippedTwice.status).toBe('skipped');
+      expect(skippedTwice.skip?.reason).toBe('flag off');
+      expect(skippedTwice.attempts[0]?.error).toBeUndefined();
+      expect(skippedTwice.attempts[0]?.secondaryErrors ?? []).toEqual([]);
+      // A soft failure outranks the body's skip, so the verdict is a failure and the afterEach skip comes too late.
+      const softThenSkip = resultByTitle(outcome, 'fails softly, then skips');
+      expect(softThenSkip.status).toBe('failed');
+      expect(softThenSkip.attempts[0]?.error?.code).toBe('ASSERTION_FAILED');
+      expect(softThenSkip.attempts[0]?.secondaryErrors).toEqual([expect.objectContaining({ code: 'INVALID_ARGUMENT', message: expect.stringMatching(late) })]);
       project.cleanup();
     },
     120_000,
@@ -1343,6 +1530,7 @@ test('queued behind it too', async () => {});
       });
       expect(aborted.exitCode).toBe(2);
       expect(aborted.report.run.errors.map((error) => error.code)).toEqual(['MODEL_UNAVAILABLE']);
+      expect(aborted.report.run.errors[0]?.message).toContain('agent.assert');
       expect(aborted.report.run.summary.discovered).toBe(3);
       expect(['MODEL_UNAVAILABLE', 'INTERRUPTED']).toContain(resultByTitle(aborted, 'needs the model').attempts.at(-1)!.error!.code);
       for (const title of ['queued behind it', 'queued behind it too']) {
