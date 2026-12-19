@@ -12,7 +12,8 @@ import { statSync } from 'node:fs';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { CLOSED_SHADOW_ROOTS_KEY } from '../closed-shadow.ts';
-import { scrollExtent } from '../support.ts';
+import { scrollTimeout } from '../scroll-to.ts';
+import { scrollDelta, scrollExtent } from '../support.ts';
 import { mimeTypeForPath } from './mime.ts';
 import {
   CallBudget,
@@ -333,7 +334,8 @@ function chord(key: string, modifiers: readonly KeyModifier[]): string {
 // --- node actions ---
 
 async function tap(step: Step, action: ActionOf<'tap' | 'doubleTap' | 'secondaryTap' | 'multiTap'>): Promise<void> {
-  const clickCount = action.kind === 'doubleTap' ? 2 : action.kind === 'multiTap' ? action.count : 1;
+  const taps = action.kind === 'multiTap' ? action.count : 1;
+  const clickCount = action.kind === 'doubleTap' ? 2 : taps;
   const modifiers = action.modifiers ?? [];
   if (step.touchscreen && action.kind !== 'secondaryTap' && action.pointer !== 'mouse') return touchTapNode(step, clickCount, modifiers);
   await clickNode(step, await actionableTarget(step, true), { clickCount, button: action.kind === 'secondaryTap' ? 'right' : 'left', modifiers });
@@ -844,6 +846,49 @@ async function dragTo(step: Step, action: ActionOf<'dragTo'>): Promise<void> {
     budget,
     source.point,
     async () => {
+      // If the drop target is clipped by a scroll container or offscreen, resolving it will scroll
+      // the source away before any pointer move runs, preventing Chromium from starting an HTML5 drag.
+      // Check that the destination is still live before nudging so a missing target fails without firing dragstart.
+      let preview: Awaited<ReturnType<NodeOps['dragTargetPreview']>>;
+      try {
+        await verifyUnique(page, registry, otherHome, step.deadline, step.call.signal);
+        preview = await op(other, 'dragTargetPreview');
+      } catch (cause) {
+        if (budget.sent && cause instanceof EngineError && (cause.code === 'NOT_ACTIONABLE' || cause.code === 'NODE_STALE')) {
+          throw new EngineError('ACTION_MAY_HAVE_COMMITTED', `the drop target ${cause.message.replace(/^the element /, '')}, and the source was already pressed`, { retryable: false, cause });
+        }
+        throw cause;
+      }
+      const view = preview.view;
+      const destBox = preview.box;
+      const localCenter = destBox === null ? undefined : { x: destBox.x + destBox.width / 2, y: destBox.y + destBox.height / 2 };
+      const inMainFrame = other.frameId === page.mainFrame;
+      let offset: { readonly x: number; readonly y: number; readonly hit: boolean } | undefined;
+      if (localCenter !== undefined) offset = inMainFrame ? { x: 0, y: 0, hit: true } : await page.frameOffset(other.frameId, localCenter);
+      if (!inMainFrame && localCenter !== undefined && offset === undefined) {
+        throw new EngineError('ACTION_MAY_HAVE_COMMITTED', 'the frame the drop target is in went away, and the source was already pressed', { retryable: false });
+      }
+      const visibleWithoutScroll = view.ratio >= 1 && (inMainFrame || offset?.hit === true);
+      if (!visibleWithoutScroll) {
+        const viewport = await page.viewportSize();
+        const stepToward = (origin: number, delta: number, limit: number): number => {
+          const away = origin >= 10 ? -1 : 1;
+          const dir = delta === 0 ? away : Math.sign(delta);
+          const candidate = origin + dir * 10;
+          return candidate >= 0 && candidate < limit ? candidate : origin - dir * 10;
+        };
+        let start: ViewportPoint;
+        if (localCenter !== undefined && offset !== undefined) {
+          const dx = localCenter.x + offset.x - source.point.x;
+          const dy = localCenter.y + offset.y - source.point.y;
+          start = Math.abs(dx) >= Math.abs(dy)
+            ? whole({ x: stepToward(source.point.x, dx, viewport.width), y: source.point.y })
+            : whole({ x: source.point.x, y: stepToward(source.point.y, dy, viewport.height) });
+        } else {
+          start = whole({ x: stepToward(source.point.x, 1, viewport.width), y: source.point.y });
+        }
+        await budget.send(() => page.mouse.move(start.x, start.y, gesture(budget)));
+      }
       before = await target();
       return before.point;
     },
@@ -872,31 +917,43 @@ async function swipeNode(step: Step, action: ActionOf<'swipe'>): Promise<void> {
  */
 async function scrollTo(step: Step, action: ActionOf<'scrollTo'>, page: boolean): Promise<void> {
   const { edge } = action;
-  if (!page) await waitReady(step, 'checkEnabled', false);
+  if (!page) await waitReady(step, 'checkVisible');
   let jumps = 0;
   let firstExtent: number | undefined;
   let grew = false;
-  const frame = (): Promise<void> => step.page.evaluateMainWorld<void>(step.frameId, nextFrame).catch(() => undefined);
-  // Three causes, three reasons: no jump fit the budget, the end kept moving, or the budget ended before a jump confirmed it.
-  const outOfBudget = (): EngineError => {
-    const done = `${jumps} ${jumps === 1 ? 'jump' : 'jumps'}`;
-    const reason = jumps === 0
-      ? `the budget ran out before the first jump toward the ${edge} edge`
-      : grew
-        ? `more content kept loading at the ${edge} edge after ${done}, until the budget ran out`
-        : `the budget ran out after ${done}, before a jump confirmed the ${edge} edge`;
-    return new EngineError('OPERATION_TIMEOUT', reason, { retryable: false });
+  const outOfBudget = (): EngineError => scrollTimeout(edge, jumps, grew);
+  let group: string | undefined;
+  let containerId: string | undefined;
+  const release = (): void => {
+    if (group !== undefined) step.page.releaseGroup(step.frameId, group);
+    group = undefined;
+    containerId = undefined;
   };
-  for (;;) {
-    if (step.budget.deadline.remaining() < MIN_JUMP_MS) throw outOfBudget();
-    step.call.signal.throwIfAborted();
-    const { atEdge, moved, extent } = await op(step, 'scrollToEdge', edge, page);
-    // At the edge with nothing to move: nothing loaded there since the last jump's frame.
-    if (atEdge && !moved) return;
-    jumps += 1;
-    firstExtent ??= extent;
-    if (extent > firstExtent) grew = true;
-    await frame();
+  try {
+    for (;;) {
+      if (containerId === undefined) {
+        step.call.signal.throwIfAborted();
+        if (step.budget.deadline.remaining() < MIN_JUMP_MS) throw outOfBudget();
+        group = newObjectGroup();
+        const startId = await step.page.resolveRegistryId(step.frameId, step.registryId, group);
+        const found = await step.page.callNodeOpForObject(step.frameId, startId, 'findScrollContainer', group, [edge, page]);
+        if (found === null) return;
+        containerId = found;
+      }
+      if (step.budget.deadline.remaining() < MIN_JUMP_MS) throw outOfBudget();
+      step.call.signal.throwIfAborted();
+      const result = await op({ page: step.page, frameId: step.frameId, objectId: containerId }, 'scrollToEdge', edge);
+      if (result.state === 'settled') return;
+      if (result.state === 'detached') {
+        release();
+        continue;
+      }
+      jumps += 1;
+      firstExtent ??= result.from;
+      if (result.extent > firstExtent) grew = true;
+    }
+  } finally {
+    release();
   }
 }
 
@@ -1086,7 +1143,7 @@ async function swipeAt(page: CdpPage, budget: CallBudget, point: ViewportPoint, 
 async function wheel(page: CdpPage, budget: CallBudget, extent: number, action: { readonly direction: ScrollDirection; readonly distance: number }, point: ViewportPoint): Promise<void> {
   const { direction } = action;
   const distance = Math.max(1, Math.round(extent * action.distance));
-  const [deltaX, deltaY] = direction === 'down' ? [0, distance] : direction === 'up' ? [0, -distance] : direction === 'right' ? [distance, 0] : [-distance, 0];
+  const [deltaX, deltaY] = scrollDelta(direction, distance);
   await budget.send(() => page.mouse.wheelAt(point.x, point.y, deltaX, deltaY));
   // Chromium acknowledges the wheel before the compositor updates the document.
   await page.evaluateMainWorld<void>(page.mainFrame, nextFrame).catch(() => undefined);
@@ -1350,7 +1407,7 @@ async function zoomOf(page: CdpPage): Promise<number> {
 function touchSwipePath(start: Box | ViewportPoint, scroll: number, direction: ScrollDirection, viewport: { readonly width: number; readonly height: number }, zoom: number): SwipePath | undefined {
   const travel = Math.max(1, Math.round(scroll)) + TOUCH_SLOP_PX / zoom;
   // Content scrolls down as the finger moves up.
-  const [dx, dy] = direction === 'down' ? [0, -1] : direction === 'up' ? [0, 1] : direction === 'right' ? [-1, 0] : [1, 0];
+  const [dx, dy] = scrollDelta(direction, -1);
   const inside = (value: number, edge: number, size: number): number => Math.min(edge + size - 1, Math.max(edge + 1, value));
   const from = 'width' in start
     ? whole({ x: inside(start.x + start.width / 2 - (dx * travel) / 2, start.x, start.width), y: inside(start.y + start.height / 2 - (dy * travel) / 2, start.y, start.height) })
