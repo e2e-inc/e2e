@@ -6,14 +6,15 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
-import { EngineError, type EngineCall, type EngineEvent } from '@e2e-dev/core/engine';
+import { EngineError, TestError, type EngineCall, type EngineEvent } from '@e2e-dev/core/engine';
 import { CLOSED_SHADOW_ROOTS_KEY, REGISTRY_KEY } from '@e2e-dev/dom';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CdpPageLogTracker, installCdpAppLog } from '../../src/chromium/app-log.ts';
 import type { Connection, Session } from '../../src/chromium/cdp/connection.ts';
 import { clearCookies, getCookies, setCookies } from '../../src/chromium/cookies.ts';
-import { CdpDownloadManager } from '../../src/chromium/downloads.ts';
+import { CdpDownloadManager, downloadCancelSignal } from '../../src/chromium/downloads.ts';
+import { isNavigationRaceError } from '../../src/chromium/errors.ts';
 import { Ffmpeg } from '../../src/chromium/ffmpeg.ts';
 import * as launch from '../../src/chromium/launch.ts';
 import { CdpNetworkManager } from '../../src/chromium/network.ts';
@@ -1635,6 +1636,30 @@ process.stdin.on('data', (chunk) => {
       .rejects.toMatchObject({ code: 'CANCELLED' });
     expect(trigger).not.toHaveBeenCalled();
     expect(emit).not.toHaveBeenCalled();
+  });
+
+  it('aborts only the signal exposed inside the timed-out download trigger, never unrelated concurrent actions', async () => {
+    let triggerSignal: AbortSignal | undefined;
+    expect(downloadCancelSignal()).toBeUndefined();
+    const downloads = new CdpDownloadManager(connection, contextId, {
+      dir,
+      emit: vi.fn(),
+      ownsFrame: (id) => id === targetId,
+    });
+    await downloads.configure();
+    await expect(downloads.collectDownloads(async () => {
+      triggerSignal = downloadCancelSignal();
+      await new Promise<void>((resolve) => {
+        triggerSignal?.addEventListener('abort', () => resolve(), { once: true });
+      });
+    }, 1, 'context.waitForDownload', call(100))).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+    expect(triggerSignal?.aborted).toBe(true);
+    expect(downloadCancelSignal()).toBeUndefined();
+  });
+
+  it('does not treat an already-classified TestError as a raw navigation race', () => {
+    expect(isNavigationRaceError(new TestError('EVALUATE_FAILED', 'evaluate failed: Execution context was destroyed'))).toBe(false);
+    expect(isNavigationRaceError(new Error('Execution context was destroyed'))).toBe(true);
   });
 
   it('attributes early logs and page errors, filters favicon failures and tracks app navigation', async () => {
