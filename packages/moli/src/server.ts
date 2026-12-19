@@ -23,10 +23,22 @@ const POLL_MS = 50;
 const PROBE_TIMEOUT_MS = 500;
 const STDERR_CAP = 64 * 1024;
 const STDERR_DRAIN_MS = 1_000;
+const startingPorts = new Set<number>();
 
 export async function serveMoli(options: MoliServeOptions): Promise<MoliServer> {
-  throwIfCancelled(options.signal);
-  const port = await availableMoliPort();
+  let port: number | undefined;
+  do {
+    throwIfCancelled(options.signal);
+    port = await reserveMoliPort();
+  } while (port === undefined);
+  try {
+    return await startMoli(options, port);
+  } finally {
+    startingPorts.delete(port);
+  }
+}
+
+async function startMoli(options: MoliServeOptions, port: number): Promise<MoliServer> {
   throwIfCancelled(options.signal);
   const args = [
     'serve', '--host', HOST, '--port', String(port),
@@ -157,14 +169,23 @@ function signalMoliProcess(child: ChildProcess, signal: NodeJS.Signals): void {
   }
 }
 
-function availableMoliPort(): Promise<number> {
+function reserveMoliPort(): Promise<number | undefined> {
   return new Promise((resolve, reject) => {
     const probe = createServer();
     probe.once('error', reject);
     probe.listen(0, HOST, () => {
       const address = probe.address();
       const port = typeof address === 'object' && address !== null ? address.port : undefined;
-      probe.close(() => (port === undefined ? reject(new Error('no free port for Moli')) : resolve(port)));
+      if (port === undefined) {
+        probe.close(() => reject(new Error('no free port for Moli')));
+        return;
+      }
+      if (startingPorts.has(port)) {
+        probe.close(() => resolve(undefined));
+        return;
+      }
+      startingPorts.add(port);
+      probe.close(() => resolve(port));
     });
   });
 }
