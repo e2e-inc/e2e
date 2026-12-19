@@ -236,11 +236,7 @@ function act(step: Step, action: LocatorAction): Promise<void> {
     case 'multiTap':
       return tap(step, action);
     case 'hover':
-      return actionableTarget(step, false).then(async (target) => {
-        step.budget.check();
-        await step.page.mouse.move(target.point.x, target.point.y, gesture(step.budget));
-        await confirmUnderPointer(step, target, false);
-      });
+      return hover(step);
     case 'longPress':
       return step.touchscreen ? touchLongPressNode(step, action.durationMs) : longPressNode(step, action.durationMs);
     case 'focus':
@@ -1086,6 +1082,29 @@ async function holding<T>(page: CdpPage, budget: CallBudget, down: () => Promise
     clearTimeout(timer);
     signal.removeEventListener('abort', end);
   }
+}
+
+/**
+ * Hovers the node: the move is the action, sent once the node is the topmost
+ * element at its point. An app can answer the move by covering the node, as
+ * a tooltip over its button does, and the node took the hover all the same:
+ * a node whose box held still is done. A node whose box changed as the
+ * pointer arrived must still be under it; one that moved away or remounted
+ * is stale, so the harness locates it again and moves to where it is now.
+ */
+async function hover(step: Step): Promise<void> {
+  const target = await actionableTarget(step, false);
+  step.budget.check();
+  await step.page.mouse.move(target.point.x, target.point.y, gesture(step.budget));
+  const before = target.ownBox;
+  const after = before === null ? null : await op(step, 'box');
+  if (before !== null && after !== null && sameBox(before, after)) return;
+  await confirmUnderPointer(step, target, false);
+}
+
+/** Whether two boxes have the same place and size. */
+function sameBox(a: Box, b: Box): boolean {
+  return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
 }
 
 /** Moves the pointer to the locator and checks whether hover invalidated the hit target. */
