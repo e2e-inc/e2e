@@ -69,3 +69,27 @@ it('does not mistake the iframe host for an editable control when its button has
   });
   await expect(surface.keyboard.type({ text: 'lost', replace: false }, operation())).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
 });
+
+describe.each([['Chromium', {}], ['WebKit', { browser: 'webkit' }]] as const)('an iframe editor in %s', (_browser, options) => {
+  let editorWorker: AnyWorker;
+  let editor: OpenedHandle;
+  beforeAll(async () => {
+    ({ worker: editorWorker } = await startWorker(options));
+    editor = await openHandle(editorWorker);
+  }, 60_000);
+  afterAll(async () => {
+    await editor.close();
+    await editorWorker.dispose({ signal: AbortSignal.timeout(30_000) });
+  });
+
+  it('types into the editable body of the frame once it focuses it', async () => {
+    await editor.handle.navigate({ url: 'about:blank' }, operation());
+    const shown = await testPage(editor.handle);
+    await shown.setContent('<iframe srcdoc="<body contenteditable></body>"></iframe>');
+    const [body] = await editor.handle.locate({ kind: 'custom', type: 'frame', value: 'iframe', source: { kind: 'custom', type: 'selector', value: 'body' } }, operation());
+    await editor.handle.perform(body!.ref, { kind: 'focus' }, operation());
+    await editor.handle.observe({}, operation());
+    await editor.handle.keyboard.type({ text: 'Hi', replace: false }, operation());
+    expect(await shown.evaluate(() => document.querySelector('iframe')!.contentDocument!.body.textContent)).toBe('Hi');
+  });
+});
