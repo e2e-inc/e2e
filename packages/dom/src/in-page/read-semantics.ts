@@ -648,7 +648,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   const isUndisplayed = memoized((el: Element): boolean => {
     const style = styleOf(el);
     if (style === undefined || style.display === 'none') return true;
-    const parent = el.parentElement;
+    const parent = parentElOf(el);
     if (parent !== null && shadowRootOf(parent) !== null && slotOf(el) === null) return true;
     const above = flatParentOf(el);
     return above !== null && isUndisplayed(above);
