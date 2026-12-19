@@ -12,6 +12,7 @@ import { isModelUnreachable } from '@e2e-dev/core/lib/agent/error';
 import { withAiTraceScope } from '@e2e-dev/core/lib/internal/ai-trace';
 import { resultId, timestamp, uuidv7 } from '@e2e-dev/core/lib/internal/ids';
 import { abortError, cancelledError, Deadline, waitAtMost, withAbort, withTimeout } from '@e2e-dev/core/lib/internal/time';
+import { drainEvictions } from '@e2e-dev/core/lib/cache/context';
 import { storedRecordingsFor, type StoredRecordings } from '@e2e-dev/core/lib/cache/rekeyed';
 import { inLoadOf } from '../collect/collect-file.ts';
 import type { ModuleRegistration, RegisteredTest } from '../collect/registry.ts';
@@ -280,8 +281,7 @@ export class TargetExecutor implements SerialHost {
   async dispose(options: { readonly reuseSignal?: AbortSignal } = {}): Promise<void> {
     await Promise.all([
       this.activeGuests && waitAtMost(this.activeGuests.closeAll(), this.config.cleanupTimeout),
-      // A worker exits as soon as disposal finishes, even if the last test left a cache request in flight.
-      this.pendingEvictions.size > 0 && waitAtMost(Promise.allSettled(this.pendingEvictions), Math.min(1_000, this.config.cleanupTimeout)),
+      drainEvictions(this.pendingEvictions, this.config.cleanupTimeout),
       this.suiteHooks.tearDownWorkerFixtures(this.options.events?.onWorkerFixtureError).then(() => this.disposeEngine(options)),
     ]);
   }

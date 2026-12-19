@@ -1138,8 +1138,8 @@ describe('settleStagedTraces and a re-recorded flow', () => {
     const removal = gate();
     first.delete = () => removal.promise;
     const keyHash = 'a'.repeat(64);
-    const retry = async (url = '/new') => {
-      const trace: ActionTrace = { actions: [{ name: 'navigate', summary: 'open', url }], executor: { name: 'test' }, summary: 'opened' };
+    const retry = async (endWaitMs = 10_000) => {
+      const trace: ActionTrace = { actions: [{ name: 'navigate', summary: 'open', url: '/new' }], endWaitMs, executor: { name: 'test' }, summary: 'opened' };
       cache.staged.push({ kind: 'write', keyHash, step: { index: 0, firstCheck: 1, completionOrder: 1 }, trace });
       return (await settleStagedTraces(cache, { lastVerifiedStepIndex: 1, implicatesUnconfirmed: true })).get(0);
     };
@@ -1166,7 +1166,7 @@ describe('settleStagedTraces and a re-recorded flow', () => {
       blocked.open();
       return undefined;
     };
-    expect(await retry('/replacement')).toBe('not-written');
+    expect(await retry(12_000)).toBe('not-written');
     expect(await refused).toBe(true);
   });
 

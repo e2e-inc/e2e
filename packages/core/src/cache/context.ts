@@ -2,6 +2,7 @@
 
 import type { CacheStrictSource, ResolvedCacheConfig } from '../config/resolve.ts';
 import { canonicalJson } from '../internal/ids.ts';
+import { waitAtMost } from '../internal/time.ts';
 import { displayPath, insideProjectRoot } from '../internal/paths.ts';
 import { REPLAY_POLICY_VERSION } from './relocate.ts';
 import {
@@ -63,7 +64,7 @@ export interface AgentCacheContext {
   /** The configured mode, except that `cache.strict` is always `read-only`. */
   readonly mode: 'read-only' | 'read-write';
   readonly store: CacheStore;
-  /** Evictions still running when the step returns, for the worker to drain before exiting. */
+  /** Evictions still running when the step returns, for the worker or standalone context to drain on disposal. */
   readonly pendingEvictions?: Set<Promise<boolean>> | undefined;
   /** Whether this attempt may replay; writes are governed by `mode` alone. */
   readonly replayEligible: boolean;
@@ -112,6 +113,11 @@ export interface AgentCacheContext {
  * its size limit).
  */
 export type CacheWrite = 'saved' | 'kept' | 'unconfirmed' | 'evicted' | 'no-change' | 'not-written';
+
+/** A worker can exit and a standalone host can close its store as soon as disposal returns. */
+export async function drainEvictions(pending: ReadonlySet<Promise<boolean>> | undefined, timeoutMs: number): Promise<void> {
+  if (pending?.size) await waitAtMost(Promise.allSettled(pending), Math.min(1_000, timeoutMs));
+}
 
 interface Eviction {
   deleting: boolean;
@@ -174,9 +180,12 @@ export async function evictTrace(store: CacheStore, keyHash: string, recheck?: (
  * rewrite an entry a committed cache directory carries. A replay stops at a
  * gap whatever its rule, which only names the hand-off in the report.
  */
-async function saveTrace(store: CacheStore, keyHash: string, trace: ActionTrace): Promise<CacheWrite> {
-  const existing = await store.read(keyHash);
-  if (existing.status === 'hit' && flowOf(existing.entry.payload) === flowOf(trace)) return 'kept';
+async function saveTrace(store: CacheStore, keyHash: string, trace: ActionTrace, replacingFailed: boolean): Promise<CacheWrite> {
+  // A retry can repair a failed replay's wait time even when it took the same actions.
+  if (!replacingFailed) {
+    const existing = await store.read(keyHash);
+    if (existing.status === 'hit' && flowOf(existing.entry.payload) === flowOf(trace)) return 'kept';
+  }
   return (await store.write(keyHash, trace)) === undefined ? 'not-written' : 'saved';
 }
 
@@ -315,7 +324,7 @@ export async function settleStagedTraces(
         await completeProvenance(context.store, entry.keyHash, entry.recordedFor);
         continue;
       }
-      const write = saveTrace(context.store, entry.keyHash, entry.trace);
+      const write = saveTrace(context.store, entry.keyHash, entry.trace, eviction !== undefined);
       if (eviction !== undefined) eviction.writing = Promise.allSettled([eviction.writing, write]).then(() => undefined);
       const outcome = await write;
       if (eviction !== undefined && outcome !== 'not-written' && pending.get(key) === eviction) pending.delete(key);

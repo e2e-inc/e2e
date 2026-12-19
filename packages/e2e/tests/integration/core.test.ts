@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, aroundEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { StepExecutor, StepExecutorContext } from '@e2e-dev/core/lib/agent/executor';
 import { AgentError } from '@e2e-dev/core/lib/agent/error';
+import { FileCacheStore, MAX_CACHE_WIRE_BYTES } from '@e2e-dev/core/lib/cache/store';
 import { createProjectTools, defineTool, getToolContext } from '@e2e-dev/core/agent';
 import { unique } from '@e2e-dev/core/lib/params';
 import type { AgentParams, AgentTool, ModelInstance } from '@e2e-dev/core/lib/types';
@@ -1359,6 +1360,29 @@ test('needs db', async () => {});
         expect(brain.calls).toBe(1);
       }
       expect(readdirSync(cacheDir, { recursive: true }).filter((file) => String(file).endsWith('.json'))).toHaveLength(1);
+    });
+
+    it('finishes a slow eviction before disposing of a standalone context', async () => {
+      const store = new FileCacheStore({ directory: path.join(dir, 'cache'), writable: true, maxBytes: MAX_CACHE_WIRE_BYTES });
+      const remove = store.delete.bind(store);
+      store.delete = async (key) => {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        await remove(key);
+      };
+      const options = { app: FAKE_APP, agents: { default: { executor: scripted() } }, cache: { store, mode: 'read-write' as const } };
+      const engine = createFakeEngine({ scene: shop }).engine;
+      const seed = await host(engine, options);
+      await seed.screen.navigate('/');
+      await seed.agent.act('checkout with the coupon');
+      await seed.screen.getByRole('status', 'Paid').waitFor();
+      await seed.dispose();
+      expect(await store.keyHashes()).toHaveLength(1);
+
+      const session = await host(engine, options);
+      await session.screen.navigate('/');
+      await expect(session.agent.act('checkout with the coupon', { maxSteps: 1 })).rejects.toMatchObject({ code: 'STEP_BUDGET_EXHAUSTED' });
+      await session.dispose();
+      expect(await store.keyHashes()).toHaveLength(0);
     });
 
     it('replays a recording another host made, since a host\'s token is not part of the key', async () => {

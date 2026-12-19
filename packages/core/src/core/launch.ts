@@ -1,7 +1,7 @@
 /** Standalone automation. A direct launch owns its engine, a prepared one borrows it. */
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
-import { createAgentCacheContext, settleStagedTraces } from '../cache/context.ts';
+import { createAgentCacheContext, drainEvictions, settleStagedTraces } from '../cache/context.ts';
 import { storedRecordingsFor, type StoredRecordings } from '../cache/rekeyed.ts';
 import { checkPlainTools, runLimits } from '../config/agent.ts';
 import { envName } from '../config/secrets.ts';
@@ -382,6 +382,7 @@ async function openSession(family: Family, own: ContextLifetime, options: Contex
     testId: `core:${options.name ?? 'default'}`,
     target: replayIdentity(target, options.overrides),
     recordings: family.recordings,
+    pendingEvictions: new Set(),
   });
   // An engine's open or storage restore can fail with a cause holding a cookie or a proxy password; none of it leaves core.
   const opened = await redactOpening(() => launchSession(family.host, {
@@ -407,8 +408,14 @@ async function openSession(family: Family, own: ContextLifetime, options: Contex
     opened.cancel();
     const errors: ClosingFailure[] = [];
     if (cache) {
-      try { await waitAtMost(settleStagedTraces(cache, settlement), config.cleanupTimeout); }
-      catch (cause) { errors.push(cleanupFailure(cause)); }
+      try {
+        await Promise.all([
+          waitAtMost(settleStagedTraces(cache, settlement), config.cleanupTimeout),
+          drainEvictions(cache.pendingEvictions, config.cleanupTimeout),
+        ]);
+      } catch (cause) {
+        errors.push(cleanupFailure(cause));
+      }
     }
     return [...errors, ...await opened.close()];
   };
