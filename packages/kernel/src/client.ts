@@ -57,14 +57,23 @@ export function kernelBrowsers(apiKey: string): KernelBrowsers {
       request(async () => {
         const { client } = await sdk;
         signal.throwIfAborted();
-        // Check before every SDK retry without aborting a create Kernel may already have accepted.
+        // Let an accepted create return its id for deletion. Only abort the SDK on a failed or unsent request, before it backs off and retries.
+        const retries = new AbortController();
         const creating = client.withOptions({
-          fetch: (url, init) => {
-            signal.throwIfAborted();
-            return fetch(url, init);
+          fetch: async (url, init) => {
+            try {
+              signal.throwIfAborted();
+              const response = await fetch(url, init);
+              if (response.ok || !signal.aborted) return response;
+              void response.body?.cancel().catch(() => undefined);
+              throw signal.reason;
+            } catch (cause) {
+              if (signal.aborted) retries.abort(signal.reason);
+              throw cause;
+            }
           },
         });
-        const created = await creating.browsers.create({ ...params, tags: { ...params.tags } });
+        const created = await creating.browsers.create({ ...params, tags: { ...params.tags } }, { signal: retries.signal });
         return { sessionId: created.session_id, cdpWsUrl: created.cdp_ws_url };
       }),
     delete: (sessionId, signal) =>
