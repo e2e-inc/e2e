@@ -340,8 +340,7 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
   }
   if (document.documentElement === null) {
     const empty = encodeJsonTransfer({ nodes: [], ids: [], truncated: false, href: location.href, title: '', viewport: { width: innerWidth, height: innerHeight }, scroll: { x: scrollX, y: scrollY }, selected: {}, invalid }, base64);
-    if (!enterFrames) return empty;
-    return typeof empty === 'string' ? empty : JSON.stringify(empty);
+    return enterFrames && typeof empty !== 'string' ? [empty] : empty;
   }
   const read = readSemantics(document.documentElement, { ...options, registry: registryKey, keep });
   const listed = new Set(read.ids);
@@ -437,7 +436,10 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
     const primaryLabelsOf = (element) => {
       const labelledByElements = element.ariaLabelledByElements;
       if (labelledByElements && labelledByElements.length > 0) {
-        return Array.from(labelledByElements, (target) => domTextOf(target));
+        // A plain loop: pages replace \`Array.from\` with one that drops its map function (Prototype.js).
+        const texts = [];
+        for (let index = 0; index < labelledByElements.length; index += 1) texts.push(domTextOf(labelledByElements[index]));
+        return texts;
       }
       const labelledBy = getAttr(element, 'aria-labelledby');
       if (labelledBy !== null && labelledBy.trim() !== '') {
@@ -579,8 +581,8 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
     const at = read.nodes[index].frame;
     if (at !== undefined) frames[at] = registry?.get(read.ids[index])?.deref() ?? null;
   }
-  const payload = typeof sent === 'string' ? sent : JSON.stringify(data);
-  return frames.length === 0 ? payload : [payload, ...frames];
+  // An unencoded read stays an object, never the page's own \`JSON.stringify\`: the engine copies it by value.
+  return typeof sent === 'string' && frames.length === 0 ? sent : [sent, ...frames];
 }`;
 
 /** Reads one frame's document in its page's own world, where the reader's document scripts keep closed shadow roots and modal order. */
@@ -621,10 +623,12 @@ export async function readDocument(page: CdpPage, frameId: string, settings: Rea
       if (!/^\d+$/.test(property.name) || property.value === undefined) continue;
       items.set(Number(property.name), property.value);
     }
-    const first = items.get(0)?.value;
-    if (typeof first !== 'string') throw stale('the page answered the read with no data');
+    const first = items.get(0);
+    // The read is JSON text, or an object when the page's serializer was not safe to use. That object is copied by value, which never calls the page's `toJSON`.
+    const encoded = first?.objectId === undefined ? first?.value : await page.callOn<unknown>(frameId, first.objectId, 'function () { return this; }');
+    if (typeof encoded !== 'string' && (typeof encoded !== 'object' || encoded === null)) throw stale('the page answered the read with no data');
     // The reader's own answer; the caller checks that its ids and nodes align.
-    const data = decodeJsonTransfer(first as JsonTransfer<Omit<DocumentRead, 'frameIds'>>);
+    const data = decodeJsonTransfer(encoded as JsonTransfer<Omit<DocumentRead, 'frameIds'>>);
     const frameIds = await Promise.all(
       Array.from({ length: Math.max(0, items.size - 1) }, async (_, index) => {
         const objectId = items.get(index + 1)?.objectId;
