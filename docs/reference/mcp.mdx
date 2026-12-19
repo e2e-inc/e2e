@@ -352,6 +352,11 @@ Test lines: 2, 1 failed.
   To track input from a separate connection callback,
   pass the original `call.signal` to `raceAbort` or create the `CallBudget`
   in the step before handing it to the connection.
+- If a custom engine method runs without `step` and stays pending after a
+  trigger ends, reusing the same callback in a later command can return
+  `CANCELLED` until the first call settles. Wait for that call to settle or
+  pass a different function. To reuse the same callback immediately, implement
+  the method with `step` and end the subscription when `call.signal` aborts.
 - `expect.soft` keeps its failures for the end of the call, which then fails
   with them.
 - The result lists the lines that ran. A read shows its value there when the
