@@ -8,7 +8,7 @@
  * moved, a document with no record of its closed shadow roots) is withheld.
  */
 
-import { CallBudget, ConfigurationError, EngineError, raceAbort, TestError, withTimeout, type EngineCall, type EngineScreenshotOptions, type ObservationPixels, type ScreenshotScale } from '@e2e-dev/core/engine';
+import { CallBudget, callAborted, ConfigurationError, EngineError, raceAbort, TestError, withTimeout, type EngineCall, type EngineScreenshotOptions, type ObservationPixels, type ScreenshotScale } from '@e2e-dev/core/engine';
 import { CLOSED_SHADOW_ROOTS_KEY, placeMasks, removeMasks, SECURE_FIELD_SELECTOR, type MaskState } from '@e2e-dev/dom';
 import type { Session } from './cdp/connection.ts';
 import { translateCdpError } from './errors.ts';
@@ -224,14 +224,14 @@ async function closedFields(session: Session): Promise<ClosedField[]> {
  * that cannot be checked, withholds the capture.
  */
 async function unreachedFields(page: CdpPage, budget: CallBudget): Promise<string | undefined> {
-  const bounded = <T>(work: Promise<T>): Promise<T> => withTimeout(work, Math.max(1, budget.deadline.remaining()), busy);
+  const bounded = <T>(work: Promise<T>): Promise<T> => withTimeout(raceAbort(work, budget.call.signal, 'screenshot masks'), Math.max(1, budget.deadline.remaining()), busy);
   let fields: ClosedField[];
   try {
     // A crashed frame's renderer never answers, and paints no field.
     const live = page.allSessions().filter((session) => !page.sessionCrashed(session));
     fields = (await Promise.all(live.map((session) => bounded(closedFields(session))))).flat();
   } catch (cause) {
-    if (page.isClosed() || isBusy(cause)) throw cause;
+    if (page.isClosed() || endsCapture(cause)) throw cause;
     return UNCHECKED;
   }
   if (fields.length === 0) return undefined;
@@ -246,7 +246,7 @@ async function unreachedFields(page: CdpPage, budget: CallBudget): Promise<strin
       page.releaseGroup(frameId, objectGroup);
     }
   }).map((check) => bounded(check).catch((cause: unknown) => {
-    if (isBusy(cause)) throw cause;
+    if (endsCapture(cause)) throw cause;
     return false;
   })));
   return reached.every(Boolean) ? undefined : UNREACHED;
@@ -287,22 +287,25 @@ function busy(): EngineError {
   return new EngineError('OPERATION_TIMEOUT', 'the screenshot timed out: the page was too busy to place and check its masks in time', { retryable: false });
 }
 
-/** Whether `cause` is a frame that did not answer in time (`busy`). */
-function isBusy(cause: unknown): boolean {
-  return cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT';
+/** Whether `cause` ends the capture: a frame that did not answer in time (`busy`), or a call that timed out or was cancelled. */
+function endsCapture(cause: unknown): boolean {
+  return cause instanceof EngineError && (cause.code === 'OPERATION_TIMEOUT' || cause.code === 'CANCELLED');
 }
 
 /**
- * Runs a mask function in one world of a frame, for at most `timeoutMs`:
- * undefined when the frame answered with a failure, a `busy` rejection
- * when it did not answer in time, and the failure itself once the tab closed.
+ * Runs a mask function in one world of a frame, for at most `timeoutMs`
+ * and, given a `signal`, no longer than it stays live: undefined when the
+ * frame answered with a failure, a `busy` rejection when it did not answer
+ * in time, the call's end once the signal aborted, and the failure itself
+ * once the tab closed.
  */
-function inFrame<T>(page: CdpPage, frameId: string, world: 'main' | 'isolated', source: string, args: readonly unknown[], timeoutMs: number): Promise<T | undefined> {
+function inFrame<T>(page: CdpPage, frameId: string, world: 'main' | 'isolated', source: string, args: readonly unknown[], timeoutMs: number, signal?: AbortSignal): Promise<T | undefined> {
   // With no arguments a source is evaluated as an expression: the function is called in it.
   const run = args.length === 0 ? `(${source})()` : source;
-  const work = world === 'main' ? page.evaluateMainWorld<T>(frameId, run, args) : page.evaluateIsolated<T>(frameId, run, args);
+  const evaluated = world === 'main' ? page.evaluateMainWorld<T>(frameId, run, args) : page.evaluateIsolated<T>(frameId, run, args);
+  const work = signal === undefined ? evaluated : raceAbort(evaluated, signal, 'screenshot masks');
   return withTimeout(work, Math.max(1, timeoutMs), busy).catch((cause: unknown) => {
-    if (page.isClosed() || isBusy(cause)) throw cause;
+    if (page.isClosed() || endsCapture(cause)) throw cause;
     return undefined;
   });
 }
@@ -317,8 +320,10 @@ function inFrame<T>(page: CdpPage, frameId: string, world: 'main' | 'isolated', 
  */
 async function placeInFrame(page: CdpPage, frameId: string, selector: string, watch: boolean, budget: CallBudget): Promise<FrameLayers> {
   const step = <T>(world: 'main' | 'isolated', source: string, args: readonly unknown[]): Promise<T | undefined> => {
+    // A cancelled call fails as cancelled, one that ran out of time as timed out.
+    if (budget.call.signal.aborted) return Promise.reject(callAborted(budget.call.signal, 'screenshot masks'));
     if (!budget.live()) return Promise.reject(busy());
-    return inFrame<T>(page, frameId, world, source, args, budget.deadline.remaining());
+    return inFrame<T>(page, frameId, world, source, args, budget.deadline.remaining(), budget.call.signal);
   };
   const watching = watch ? await step<boolean>('isolated', WATCH, [SECURE_FIELD_SELECTOR]) : true;
   const own = await step<FrameMasks>('main', PLACE, [selector]);
@@ -329,11 +334,12 @@ async function placeInFrame(page: CdpPage, frameId: string, selector: string, wa
 /**
  * Takes a frame's masks away in the reverse order, the isolated world's (and
  * its watch) first, waiting for each as long as the call lasts and at least
- * `FRAME_MASK_TIMEOUT_MS`; a world that did not answer in time is undefined.
+ * `FRAME_MASK_TIMEOUT_MS` (only that once the call ended, so a cancelled
+ * capture lets the page go soon); a world that did not answer in time is undefined.
  */
 async function removeFromFrame(page: CdpPage, frameId: string, selector: string, watch: boolean, budget: CallBudget): Promise<FrameLayers> {
   const step = (world: 'main' | 'isolated', source: string, args: readonly unknown[]): Promise<FrameMasks | undefined> =>
-    inFrame<FrameMasks>(page, frameId, world, source, args, Math.max(FRAME_MASK_TIMEOUT_MS, budget.deadline.remaining())).catch((cause: unknown) => {
+    inFrame<FrameMasks>(page, frameId, world, source, args, budget.live() ? Math.max(FRAME_MASK_TIMEOUT_MS, budget.deadline.remaining()) : FRAME_MASK_TIMEOUT_MS).catch((cause: unknown) => {
       if (page.isClosed()) throw cause;
       return undefined;
     });
