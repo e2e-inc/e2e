@@ -539,6 +539,7 @@ class ActDispatch {
     const feed = this.feed;
     return {
       get traceEligible() { return feed.traceEligible; },
+      get oneTimeCodeShown() { return feed.oneTimeCodeShown; },
       observe: async (mode) => screenOf(await this.feed.probe(mode), this.runtime.app.base?.origin),
       actions: this.bindings.actions,
       callTool: (call: ReplayToolCall) => this.replayTool(call),

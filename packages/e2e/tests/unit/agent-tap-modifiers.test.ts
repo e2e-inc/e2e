@@ -154,6 +154,7 @@ describe('tap modifiers in the grammar tools', () => {
     const tapCalls: { readonly target: unknown; readonly options: unknown }[] = [];
     const host: ReplayHost = {
       traceEligible: true,
+      oneTimeCodeShown: false,
       observe: async () => shot(),
       settle: async () => undefined,
       callTool: async () => ({ status: 'failed', why: 'no project tools' }),

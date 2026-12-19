@@ -1,6 +1,8 @@
 /**
  * Whether a value the executor typed was derived at run time, and by which
- * rule, so the trace must not replay it.
+ * rule, so the trace must not replay it. A bare printable key sent with
+ * `press` or `pressKey` types its character (`typedKey`) and is judged the
+ * same way: a code sent one key per box is typed text.
  *
  * A value the instruction or the params spell out — "Nimbus Paper Co", 4.25,
  * a param's string — is the step's literal input and replays verbatim. A
@@ -47,6 +49,7 @@
  */
 
 import type { DerivedReason } from '../cache/trace.ts';
+import { parseKey } from '../engine/contract.ts';
 import type { SemanticNode } from '../engine/surface.ts';
 import { CLOCK_TIME, DAY_MONTH_DATE, ISO_DATE, MONTH_DAY_DATE } from '../internal/dates.ts';
 import type { JsonValue } from '../types.ts';
@@ -100,6 +103,30 @@ export function derivedReason(
     shownReason(needle, evidence.shown ?? []) ??
     (DATE_OR_TIME.test(value) ? 'date' : undefined)
   );
+}
+
+/**
+ * The text one pressed key types: the character of a bare printable key, a
+ * space for a bare `Space`, or undefined for any other named key or a chord
+ * (`Enter`, `Control+a`), which type none. A code sent one key per box is
+ * typed text, judged as a `type` value is.
+ */
+export function typedKey(key: string): string | undefined {
+  const parsed = parseKey(key);
+  if (parsed === undefined || parsed.modifiers.length > 0) return undefined;
+  if (parsed.key.kind === 'named') return parsed.key.name === 'Space' ? ' ' : undefined;
+  return parsed.key.char;
+}
+
+/**
+ * Whether a pressed key types a character that is never recorded as a key
+ * in a one-time-code field: the same call `derivedReason` gets when such a
+ * press is recorded, so a replay refuses exactly the keys a recording made
+ * now holds as gaps, and still presses the ones it keeps (a space, `Enter`).
+ */
+export function typesOneTimeCodeCharacter(key: string): boolean {
+  const typed = typedKey(key);
+  return typed !== undefined && derivedReason(typed, '', undefined, { inputPurpose: 'one-time-code' }) !== undefined;
 }
 
 /**

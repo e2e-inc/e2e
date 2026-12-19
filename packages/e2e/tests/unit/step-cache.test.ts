@@ -101,6 +101,7 @@ function makeHost(
     // Short enough that a missing anchor is not waited for across the backoff.
     remainingMs: () => 50,
     traceEligible: true,
+    oneTimeCodeShown: false,
     replaying: () => undefined,
   };
 }
@@ -544,6 +545,7 @@ describe('StepTraceSession', () => {
         signal: new AbortController().signal,
         remainingMs: () => 600_000,
         traceEligible: true,
+        oneTimeCodeShown: false,
         replaying: () => undefined,
         callTool: async () => ({ status: 'failed', why: 'no project tools' }),
       };
@@ -600,6 +602,7 @@ describe('StepTraceSession', () => {
       signal: new AbortController().signal,
       remainingMs: () => 600_000,
       traceEligible: true,
+      oneTimeCodeShown: false,
       replaying: () => undefined,
       callTool: async () => ({ status: 'failed', why: 'no project tools' }),
     };

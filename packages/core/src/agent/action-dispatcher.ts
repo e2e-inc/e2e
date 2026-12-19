@@ -25,7 +25,7 @@ import type { CompletedToolCall } from '../cache/recorder.ts';
 import { jsonWords, plainToolOutput, sanitizeToolInput } from '../cache/tool-call.ts';
 import { appNavigation } from '../cache/route.ts';
 import { isTapActionName, type DerivedReason, type NodeActionName, type PointActionName, type PointPathActionName, type RecordedAction } from '../cache/trace.ts';
-import { derivedJoinReason, derivedReason } from './derived.ts';
+import { derivedJoinReason, derivedReason, typedKey } from './derived.ts';
 import { ActionHookError, AgentError, toAgentError } from './error.ts';
 import {
   RUNTIME_CODES,
@@ -107,6 +107,16 @@ interface TypedValue {
 function keepsTypedRun(action: RecordableAction): boolean {
   if (action.name === 'tap' || action.name === 'tapAt') return true;
   return (action.name === 'press' || action.name === 'pressKey') && action.key === 'Tab';
+}
+
+/**
+ * The text an action types, or undefined for one that types none: a `type`
+ * or `typeText` value, or the character one bare printable key types
+ * (`typedKey`).
+ */
+function typedValue(action: RecordableAction): string | undefined {
+  if (action.name === 'type' || action.name === 'typeText') return action.value;
+  return action.name === 'press' || action.name === 'pressKey' ? typedKey(action.key) : undefined;
 }
 
 /** The engine action each node verb performs; also the name its engine event carries. */
@@ -965,23 +975,25 @@ export class ActionDispatcher {
   private recordTrace(action: RecordableAction): void {
     const trace = this.options.trace();
     if (trace === undefined) return;
-    // A typed value the step read off the screen (its tree, or a screenshot
-    // it was shown) or reckoned from the date is this run's data, not the
-    // flow's: it is recorded as a gap so replay hands over before it rather
-    // than typing a value the app may not issue again. A value a replay
-    // types is the recording's own data and stays: an app that kept the last
-    // run's value shows it on the first screen, and no model chose it.
-    if (!this.accounting.replayingTrace && (action.name === 'type' || action.name === 'typeText')) {
-      // `typeText` names no node. Its value may be a one-time code if this step saw such a field.
+    // A typed value, a bare printable key included, that the step read off
+    // the screen (its tree, or a screenshot it was shown) or reckoned from
+    // the date is this run's data, not the flow's: it is recorded as a gap
+    // so replay hands over before it rather than typing a value the app may
+    // not issue again. A value a replay types is the recording's own data
+    // and stays: an app that kept the last run's value shows it on the first
+    // screen, and no model chose it.
+    const typed = this.accounting.replayingTrace ? undefined : typedValue(action);
+    if (typed !== undefined) {
+      // Typing at the focus names no node. Its value may be a one-time code if this step saw such a field.
       const focusedPurpose = this.feed.oneTimeCodeShown ? 'one-time-code' : undefined;
-      const derived = derivedReason(action.value, this.options.instruction, this.options.params, {
+      const derived = derivedReason(typed, this.options.instruction, this.options.params, {
         ...this.feed.evidence(),
-        inputPurpose: action.name === 'type' ? action.node.inputPurpose : focusedPurpose,
+        inputPurpose: action.name === 'type' || action.name === 'press' ? action.node.inputPurpose : focusedPurpose,
       });
       const index = trace.recordedCount;
       if (derived === undefined) trace.record(action);
       else trace.recordDerivedGap(derived);
-      this.joinTyped(trace, index, action.value);
+      this.joinTyped(trace, index, typed);
       return;
     }
     if (!keepsTypedRun(action)) this.typedRun = [];
