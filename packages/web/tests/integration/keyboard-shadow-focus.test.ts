@@ -31,7 +31,7 @@ afterAll(async () => {
   await worker.dispose({ signal: AbortSignal.timeout(30_000) });
 });
 
-describe.each(ENGINES)('keys for a disabled field in $name', ({ options, installed }) => {
+describe.each(ENGINES)('keys for a disabled field in $name', ({ name, options, installed }) => {
   let fieldWorker: AnyWorker | undefined;
   let fields: OpenedHandle | undefined;
   beforeAll(async () => {
@@ -59,6 +59,34 @@ describe.each(ENGINES)('keys for a disabled field in $name', ({ options, install
     await shown.evaluate(() => { setTimeout(() => { document.querySelector<HTMLInputElement>('#refund')!.disabled = false; }, 200); });
     await handle.perform(await ref('refund'), { kind: 'press', key: '5' }, operation());
     expect(await values()).toEqual(['Hi', '5']);
+  });
+
+  it.skipIf(!installed)('leaves focus where it is while an inert target or one behind a modal waits', async () => {
+    const { handle } = fields!;
+    await handle.navigate({ url: 'about:blank' }, operation());
+    const shown = await testPage(handle);
+    await shown.setContent('<input id="subject"><div id="notes" contenteditable inert></div><input id="behind"><dialog id="modal"><input id="inside"></dialog>');
+    const ref = async (id: string) => (await handle.locate({ kind: 'custom', type: 'selector', value: `#${id}` }, operation()))[0]!.ref;
+    const focused = () => shown.evaluate(() => document.activeElement?.id);
+    const short = call({ timeoutMs: 300 });
+    await handle.perform(await ref('subject'), { kind: 'focus' }, operation());
+    await expect(handle.perform(await ref('notes'), { kind: 'press', key: 'a' }, short)).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
+    expect(await focused()).toBe('subject');
+    await shown.evaluate(() => { document.querySelector<HTMLDialogElement>('#modal')!.showModal(); });
+    await handle.perform(await ref('inside'), { kind: 'focus' }, operation());
+    await expect(handle.perform(await ref('behind'), { kind: 'press', key: 'a' }, short)).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
+    expect([await focused(), await shown.evaluate(() => document.querySelector<HTMLInputElement>('#inside')!.value)]).toEqual(['inside', '']);
+  });
+
+  // A Chromium ref holds its node; a WebKit one is a locator, which finds the replacement.
+  it.skipIf(!installed || name !== 'Chromium')('reports a disabled field the app replaces during the wait as a stale node to retry', async () => {
+    const { handle } = fields!;
+    await handle.navigate({ url: 'about:blank' }, operation());
+    const shown = await testPage(handle);
+    await shown.setContent('<input id="refund" disabled>');
+    const [refund] = await handle.locate({ kind: 'custom', type: 'selector', value: '#refund' }, operation());
+    await shown.evaluate(() => { setTimeout(() => { document.querySelector('#refund')!.replaceWith(Object.assign(document.createElement('input'), { id: 'refund' })); }, 200); });
+    await expect(handle.perform(refund!.ref, { kind: 'focus' }, call({ timeoutMs: 2_000 }))).rejects.toMatchObject({ code: 'NODE_STALE', retryable: true });
   });
 });
 

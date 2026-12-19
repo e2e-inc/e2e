@@ -71,8 +71,11 @@ export interface NodeOps {
   hitTest(x: number, y: number): Readiness;
   /** Scrolls the element to `block` along both axes (the viewport's centre by default), or the label that draws it (see `stableBox`). */
   scrollIntoView(block?: ScrollAlign): void;
-  /** Focuses the element: `held` when it holds focus after, `moved` when the app sent focus elsewhere, `none` when it cannot take focus and focus stayed where it was. */
-  focus(resetSelection?: boolean): 'held' | 'moved' | 'none';
+  /**
+   * Focuses the element: `held` when it holds focus after, `moved` when the app sent focus elsewhere, `none` when it
+   * cannot take focus and focus stayed where it was, `blocked`, with nothing done, when it is disabled or inert.
+   */
+  focus(resetSelection?: boolean): 'held' | 'moved' | 'none' | 'blocked';
   blur(): void;
   /** A text field or editing host that is enabled and not read-only. */
   checkEditable(): Readiness;
@@ -1021,6 +1024,8 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     },
     focus(resetSelection = false) {
       const target = live();
+      // A disabled or inert element takes no focus: refused before the blur below can move focus off another element.
+      if (elMatches(target, ':disabled') || isInert(target)) return 'blocked';
       const wasFocused = holdsFocus(target);
       // Match Playwright's focusNode: blur any unrelated active element before focusing a contenteditable target or descendant.
       const prevRoot = rootNodeOf(target);

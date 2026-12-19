@@ -354,13 +354,15 @@ async function focus(step: Step): Promise<void> {
 /**
  * Focuses the step's node for the keys that follow. A disabled or inert node
  * takes no focus, and keys sent then would reach the element that held it
- * before, so the node is waited for until it takes focus, as an action waits
- * for an enabled node. A node that takes none while enabled, such as the page
- * body, leaves focus where it is, as Playwright does.
+ * before, so the focus is tried again until the node takes it, as an action
+ * waits for an enabled node. A refused try changes nothing on the page, so it
+ * counts as no input: a node replaced during the wait stays a stale one to
+ * retry. A node that takes no focus while enabled, such as the page body,
+ * leaves focus where it is, as Playwright does.
  */
 async function focusForKeys(step: Step, resetSelection: boolean): Promise<void> {
   await waitReady(step, 'checkConnected');
-  let reason = '';
+  const alreadySent = step.budget.sent;
   await pollCondition({
     deadline: step.deadline,
     signal: step.call.signal,
@@ -368,13 +370,11 @@ async function focusForKeys(step: Step, resetSelection: boolean): Promise<void> 
     evaluate: async () => {
       const outcome = await sendOp(step.budget, step, 'focus', resetSelection);
       if (outcome === 'moved') throw lostFocus();
-      if (outcome === 'held') return true;
-      const ready = await op(step, 'checkEnabled', true);
-      if (ready.ok) return true;
-      reason = ready.reason;
+      if (outcome !== 'blocked') return true;
+      if (!alreadySent) step.budget.withdraw();
       return false;
     },
-    onTimeout: () => notActionable(`the element cannot take keyboard focus: ${reason}`),
+    onTimeout: () => notActionable('the element cannot take keyboard focus: it is disabled or inert'),
   });
 }
 
