@@ -715,7 +715,7 @@ export class CdpPage {
   }
 
   /** Throws the failure of a call on a page whose renderer crashed, until a navigation or reload commits a new document. */
-  private throwIfCrashed(): void {
+  throwIfCrashed(): void {
     if (this.crashedFlag) throw crashed();
   }
 
@@ -1488,6 +1488,8 @@ export class CdpPage {
           endFlush = resolve;
         });
         await this.raceWait(Promise.race([this.session.send('Page.enable').catch(() => undefined), dialogOpened]), epilogueLeft, waitSignal, 'action epilogue');
+        // A crash ends the flush at once, so it is no sign that the action's effects landed.
+        this.throwIfCrashed();
       }
       if (waitSignal.aborted) throw callAborted(waitSignal, 'navigation after action');
       const frame = this.frameStates.get(this.mainFrameId);

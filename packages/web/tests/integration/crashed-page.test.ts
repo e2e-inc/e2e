@@ -79,6 +79,8 @@ describe('a crashed tab', () => {
     await expect(browser.shown.title()).rejects.toMatchObject(CRASHED);
     await expect(opened.handle.locate(byRole('heading', 'Analytics'), call())).rejects.toMatchObject(CRASHED);
     await expect(opened.handle.perform(button!.ref as NodeRef, { kind: 'tap' }, call())).rejects.toMatchObject(CRASHED);
+    await expect(browser.shown.keyboard.press('Tab')).rejects.toMatchObject(CRASHED);
+    await expect(browser.shown.mouse.move(1, 1)).rejects.toMatchObject(CRASHED);
 
     await browser.shown.navigate('/tickets');
     expect(await opened.handle.locate(byRole('heading', 'Tickets'), call())).toHaveLength(1);
