@@ -777,7 +777,7 @@ describe('CDP session recovery', () => {
     expect(recovered.length).toBeGreaterThan(0);
   });
 
-  it('settles existing out-of-process iframe sessions on reconnect so the first screenshot succeeds', async () => {
+  it('screenshots a page with an out-of-process iframe after each reconnect', async () => {
     const remote = await host(['--site-per-process']);
     const { handle } = await start({ cdpEndpoint: () => remote.endpoint, reconnectEndpoint: () => remote.endpoint });
     const crossOrigin = app.url.replace('127.0.0.1', 'localhost');
