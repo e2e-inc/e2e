@@ -47,24 +47,7 @@ export function urlPattern(expected: TextPattern, base: () => string): UrlPatter
   }
   const glob = resolveUrlGlob(expected.value, base);
   const pattern = new RegExp(urlGlobSource(glob));
-  const explicitPort = /^[a-z]+:\/\/[^/?#]+:\d+(?:[/?#]|$)/i.test(glob);
-  return {
-    matches: (url) => {
-      const href = serialized(url);
-      // The browser drops a default port, which a globbed host such as `http://*.test:80/*` still spells out.
-      return pattern.test(href) || (explicitPort && pattern.test(withDefaultPort(href)));
-    },
-    label: glob,
-  };
-}
-
-const SCHEME_DEFAULT_PORTS: Readonly<Record<string, string>> = { 'http:': '80', 'ws:': '80', 'https:': '443', 'wss:': '443', 'ftp:': '21' };
-
-/** A serialized URL with its scheme's default port written out after the host, or the URL as given. */
-function withDefaultPort(href: string): string {
-  const port = SCHEME_DEFAULT_PORTS[href.slice(0, href.indexOf(':') + 1)];
-  if (port === undefined) return href;
-  return href.replace(/^[a-z]+:\/\/[^/?#]*/, (authority) => /:\d+$/.test(authority) ? authority : `${authority}:${port}`);
+  return { matches: (url) => pattern.test(serialized(url)), label: glob };
 }
 
 /**
@@ -232,6 +215,15 @@ function resolveUrlGlob(glob: string, base: () => string): string {
   return schemeGlob === undefined ? resolved : schemeGlob + resolved.slice(url.protocol.length);
 }
 
+const DEFAULT_PORT_SCHEMES = new Map([['80', '(?:http|ws)'], ['443', '(?:https|wss)'], ['21', 'ftp']]);
+
+/** A written port can also match the end of a portless authority under its own scheme. */
+function portSource(port: string): string {
+  const scheme = DEFAULT_PORT_SCHEMES.get(port);
+  // A host wildcard can consume a non-default port. Check the URL on both sides of the omitted port.
+  return scheme === undefined ? `:${port}` : `:${port}|(?=/)(?<!:\\d+)(?<=^${scheme}://[^/?#]+)`;
+}
+
 /**
  * Compiles a URL glob to a regexp source matching the whole URL, in
  * Playwright's grammar: `*` matches within one path segment, `**` across `/`
@@ -254,6 +246,15 @@ function urlGlobSource(glob: string): string {
       source += literalSource(next);
       i += next.length;
       continue;
+    }
+    if (ch === ':') {
+      // Keep omission local to this alternative. Restoring the port on the URL lets a sibling's wildcard consume it.
+      const port = /^:(?:\d+|\{\d+(?:,\d+)*\})(?=[/?#,}]|$)/.exec(glob.slice(i))?.[0];
+      if (port !== undefined && !(inGroup && port.startsWith(':{'))) {
+        source += `(?:${port.match(/\d+/g)!.map(portSource).join('|')})`;
+        i += port.length - 1;
+        continue;
+      }
     }
     if (ch === '*') {
       const before = glob[i - 1];
