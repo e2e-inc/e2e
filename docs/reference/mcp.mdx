@@ -349,9 +349,12 @@ Test lines: 2, 1 failed.
   If a step waits for a callback inside one of them, settle the work that
   waits for the callback when `call.signal` aborts. Wrapping that work in
   `raceAbort` alone can leave the session blocked until the callback settles.
-  To track input from a separate connection callback,
-  pass the original `call.signal` to `raceAbort` or create the `CallBudget`
-  in the step before handing it to the connection.
+- Track each driver operation separately before combining it with a callback.
+  Use `raceAbort` with the original `call.signal`, or create a `CallBudget` in
+  the step and call `CallBudget.run` or `CallBudget.send`. Pass that signal or
+  budget to a separate connection if it dispatches the input. Wrapping only
+  `Promise.all` or `Promise.race` can let the next command start while input
+  is still in flight.
 - If a custom engine method runs without `step` and stays pending after a
   trigger ends, reusing the same callback in a later command can return
   `CANCELLED` until the first call settles. Wait for that call to settle or
