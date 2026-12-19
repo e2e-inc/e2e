@@ -374,7 +374,7 @@ export async function withAbort<T>(
   if (typeof work === 'function' && signal.aborted) throw abortError(signal, fallback);
   const promise = typeof work === 'function' ? work() : work;
   // A sibling can reject and start command cleanup before the abort race unwinds.
-  trackDriver(promise);
+  trackDriver(promise, signal);
   let listener: (() => void) | undefined;
   try {
     if (signal.aborted) {

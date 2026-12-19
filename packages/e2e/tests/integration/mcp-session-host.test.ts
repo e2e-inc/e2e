@@ -1305,8 +1305,14 @@ return [(await first) === fallback, second === fallback];`;
     ['budget alongside a callback', 'await context.updateTogether(async () => new Promise(() => {}))'],
     ['budget alongside a rejected callback', 'await context.updateTogether(async () => { throw new Error("callback refused"); })'],
     ['input alongside a callback', 'await context.updateTogether(async () => new Promise(() => {}))'],
+    ['connection input alongside a callback', 'await context.updateTogether(async () => new Promise(() => {}))'],
+    ['connection input alongside a rejected callback', 'await context.updateTogether(async () => { throw new Error("callback refused"); })'],
+    ['connection input on a fresh budget alongside a callback', 'await context.updateTogether(async () => new Promise(() => {}))'],
+    ['connection budget alongside a callback', 'await context.updateTogether(async () => new Promise(() => {}))'],
+    ['connection action alongside a callback', 'await context.updateTogether(async () => new Promise(() => {}))'],
     ['tap', 'await screen.getByRole("button", "Submit").tap()'],
   ])('blocks session calls while a cancelled %s is still in the driver', async (action, code) => {
+    const connection = AsyncLocalStorage.snapshot();
     const started = gate();
     const release = gate();
     const finished = gate();
@@ -1340,6 +1346,19 @@ return [(await first) === fallback, second === fallback];`;
             if (action === 'action alongside a detached callback') {
               void callback();
               return budget.run(heldAction);
+            }
+            if (action.startsWith('connection ')) {
+              const nested = new CallBudget({ ...call, signal: AbortSignal.any([call.signal]) }, 'nested');
+              return budget.run(() => connection(async () => {
+                const pending = callback();
+                const dispatch = () => {
+                  if (action.startsWith('connection action')) return raceAbort(heldAction, call.signal, 'connected');
+                  if (action.startsWith('connection budget')) return nested.run(heldAction);
+                  if (action.includes('fresh budget')) return new CallBudget(call, 'connected').send(heldAction);
+                  return budget.send(heldAction);
+                };
+                await Promise.all([pending, dispatch()]);
+              }));
             }
             if (action === 'input alongside a callback') {
               return budget.run(async () => { await Promise.all([callback(), budget.send(heldAction)]); });

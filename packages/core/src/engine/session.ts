@@ -365,7 +365,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
       try {
         const run = () => Reflect.apply(invoke, owner, [...args, call]);
         const dispatch = bound ? () => raceAbort(run, call.signal, what) : run;
-        const result = await (mutates ? inDriverAction(dispatch) : dispatch());
+        const result = await (mutates ? inDriverAction(call.signal, dispatch) : dispatch());
         return read === undefined ? result : await read(result);
       } catch (cause) {
         if (step) pending.throwOver(cause, operation.signal);
@@ -385,7 +385,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
     (stepOptions, run) => {
       const verifies = stepOptions.verifies ?? stepOptions.kind === 'assertion';
       return step(stepOptions, (call, ...args) =>
-        pending.step(call, (watched) => inDriverAction(() => run(watched, ...args)), verifies));
+        pending.step(call, (watched) => inDriverAction(watched.signal, () => run(watched, ...args)), verifies));
     };
 
   let locateRevision = 0;

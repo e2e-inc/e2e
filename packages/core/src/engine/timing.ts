@@ -1,6 +1,6 @@
 /** Cancellation with the engine error taxonomy and shared lifecycle mechanics. */
 import { asEngineError, errorMessage, isE2EError } from '../internal/errors.ts';
-import { trackDriver } from '../internal/operation-owner.ts';
+import { bindDriverBudget, trackDriver } from '../internal/operation-owner.ts';
 import { abortError, Deadline, MAX_TIMER_MS, withAbort, withTimeout } from '../internal/time.ts';
 import { EngineError, isTimeoutReason, type EngineCall } from './contract.ts';
 
@@ -125,6 +125,7 @@ export class CallBudget {
   ) {
     this.deadline = new Deadline(call.timeoutMs);
     this.waits = waitDeadline(call.timeoutMs);
+    bindDriverBudget(this, call.signal);
   }
 
   /** Whether input went out. */
@@ -153,7 +154,7 @@ export class CallBudget {
     // A concurrent callback can end the enclosing operation before the driver acknowledges this input.
     const sent = input();
     // The tracker observes both outcomes. Leave the caller responsible for handling a rejected input.
-    return trackDriver(sent) ? sent.then() : sent;
+    return trackDriver(sent, this) ? sent.then() : sent;
   }
 
   /**
@@ -186,7 +187,7 @@ export class CallBudget {
       // Observed up front so a synchronous throw after aborting inside `work()` never leaves an unhandled rejection.
       aborted.catch(() => undefined);
       const started = work();
-      trackDriver(started);
+      trackDriver(started, this);
       if (signal.aborted) {
         started.catch(() => undefined);
         throw abortError(signal, () => this.aborted());

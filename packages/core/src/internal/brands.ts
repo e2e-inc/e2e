@@ -27,6 +27,8 @@ export declare const engineSurfaceTypes: 'e2e.engine.surface.v2';
 export const locatorBrand = brand('e2e.locator');
 /** Slot on `globalThis` holding the runner's view of which phase owns an `expect.poll`. */
 export const pollScopesBrand: unique symbol = Symbol.for('e2e.pollScopes.v1');
+/** Share the command responsible for a driver call across copies of the engine helpers. */
+export const driverOwnersBrand: unique symbol = Symbol.for('e2e.driverOwners.v1');
 /** Slot on `globalThis` holding the secret values the sessions open in the process share. */
 export const sharedSecretsBrand: unique symbol = Symbol.for('e2e.sharedSecrets.v1');
 /** Slot on `globalThis` holding the rejections of steps already failed as not awaited. */
