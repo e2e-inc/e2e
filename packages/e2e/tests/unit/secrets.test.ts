@@ -101,10 +101,12 @@ describe('secrets.get', () => {
         code: 'INVALID_CONFIG',
         message: expect.stringContaining('secrets.get("API_KEY") is a reference to a secret, not its value'),
       });
-      // oxlint-disable-next-line typescript/restrict-template-expressions -- verifies a secret reference refuses implicit string coercion
+      // oxlint-disable-next-line typescript/restrict-template-expressions, typescript/no-base-to-string -- Verify a secret reference refuses implicit string coercion.
       expect(() => `${ref}`).toThrow(refused);
+      // oxlint-disable-next-line typescript/no-base-to-string -- Verify explicit string coercion refuses to expose a secret reference.
       expect(() => String(ref)).toThrow(refused);
       expect(() => 'key=' + (ref as unknown as string)).toThrow(refused);
+      // oxlint-disable-next-line typescript/no-base-to-string -- Verify explicit toString refuses to expose a secret reference.
       expect(() => ref.toString()).toThrow(refused);
       expect(() => JSON.stringify({ key: ref })).toThrow(refused);
       expect(Object.keys(ref)).toEqual(['name', 'purpose']);

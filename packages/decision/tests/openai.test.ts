@@ -36,7 +36,8 @@ function unanimous(question: WireRequest['questions'][number], choice: string, c
 function openaiDecision(resolve: (request: WireRequest, call: number) => WireAnswer[]) {
   const requests: WireRequest[] = [];
   const fetch = async (_url: string | URL | Request, init?: RequestInit): Promise<Response> => {
-    const request = JSON.parse(String(init?.body)) as WireRequest;
+    if (typeof init?.body !== 'string') throw new TypeError('Expected a JSON request body');
+    const request = JSON.parse(init.body) as WireRequest;
     const answers = resolve(request, requests.length);
     requests.push(request);
     const body = { model: 'gpt-6-luna-2026-09-01', usage: { input_tokens: 321, output_tokens: 0 }, answers };

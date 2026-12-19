@@ -687,6 +687,7 @@ describe('app steering hooks', () => {
       async type() { expect(this).toBe(frozen); },
     });
     const { fixtures: frozenFixtures } = await runtime(engineOf({ extend: () => ({ keyboard: () => frozen }) }));
+    // oxlint-disable-next-line typescript/no-base-to-string -- Exercise string coercion through the frozen fixture proxy without changing the receiver.
     expect(String(frozenFixtures.screen.keyboard)).toBe('[object Object]');
     await frozenFixtures.screen.keyboard.press('Enter');
     await frozenFixtures.screen.keyboard.type('text');

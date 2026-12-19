@@ -312,6 +312,11 @@ describe('fresh module graphs', () => {
 });
 
 describe('load', () => {
+  function compiledText(source: ReturnType<typeof load>['source']): string {
+    if (typeof source !== 'string') throw new TypeError('Expected compiled module source as text');
+    return source;
+  }
+
   const context = (overrides: Partial<LoadHookContext> = {}): LoadHookContext => ({
     conditions: IMPORT,
     format: undefined,
@@ -332,24 +337,24 @@ describe('load', () => {
     const asked: LoadHookContext[] = [];
     const esm = load(`${url('lib/typed.ts')}?e2e=collect-1`, context(), nextFromDisk(asked));
     expect(esm).toMatchObject({ format: 'module', shortCircuit: true });
-    expect(String(esm.source)).toContain('export const n = 1;');
+    expect(compiledText(esm.source)).toContain('export const n = 1;');
     const cjs = load(url('lib/typed.cts'), context({ conditions: REQUIRE }), nextFromDisk(asked));
     expect(cjs).toMatchObject({ format: 'commonjs' });
-    expect(String(cjs.source)).toContain('module.exports = n;');
+    expect(compiledText(cjs.source)).toContain('module.exports = n;');
     expect(asked.map((nextContext) => nextContext.format)).toEqual(['module', 'commonjs']);
   });
 
   it('compiles with the project tsconfig, and an installed package without it', () => {
     write({ 'jsx/tsconfig.json': JSON.stringify({ compilerOptions: { jsx: 'react', jsxFactory: 'h' } }), 'jsx/view.tsx': 'export const a = <b />;\n' });
     write({ 'jsx/node_modules/dep/view.tsx': 'export const a = <b />;\n' });
-    expect(String(load(url('jsx/view.tsx'), context(), nextFromDisk([])).source)).toContain('h("b"');
-    expect(String(load(url('jsx/node_modules/dep/view.tsx'), context(), nextFromDisk([])).source)).toContain('React.createElement("b"');
+    expect(compiledText(load(url('jsx/view.tsx'), context(), nextFromDisk([])).source)).toContain('h("b"');
+    expect(compiledText(load(url('jsx/node_modules/dep/view.tsx'), context(), nextFromDisk([])).source)).toContain('React.createElement("b"');
   });
 
   it('reads a file a chained loader handed on without source, as CommonJS loaders do', () => {
     write({ 'lib/plain-cts.cts': 'export = { v: "h" + "c" };\n' });
     const loaded = load(url('lib/plain-cts.cts'), context(), () => ({ format: 'commonjs', source: undefined }));
-    expect(String(loaded.source)).toContain('module.exports = { v: "h" + "c" }');
+    expect(compiledText(loaded.source)).toContain('module.exports = { v: "h" + "c" }');
   });
 
   it('loads JSON imported without a type attribute as a module exporting the parsed file', async () => {
@@ -358,7 +363,7 @@ describe('load', () => {
     const loaded = load(url('lib/settings.json'), context(), nextFromDisk(asked));
     expect(loaded.format).toBe('module');
     expect(asked[0]).toMatchObject({ format: 'json', importAttributes: { type: 'json' } });
-    const module = (await import(`data:text/javascript,${encodeURIComponent(String(loaded.source))}`)) as { default: Record<string, unknown> };
+    const module = (await import(`data:text/javascript,${encodeURIComponent(compiledText(loaded.source))}`)) as { default: Record<string, unknown> };
     expect(module.default['answer']).toBe(42);
     expect(Object.getPrototypeOf(module.default)).toBe(Object.prototype);
   });

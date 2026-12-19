@@ -460,7 +460,8 @@ export const { describe, beforeEach, afterEach, beforeAll, afterAll } = test;
     /** Serves `routes` by URL prefix as JSON; any other URL is unreachable. */
     function serve(routes: Record<string, unknown>): void {
       vi.mocked(fetch).mockImplementation(async (input) => {
-        const route = Object.keys(routes).find((prefix) => String(input).startsWith(prefix));
+        const url = typeof input === 'object' && 'url' in input ? input.url : String(input);
+        const route = Object.keys(routes).find((prefix) => url.startsWith(prefix));
         if (route === undefined) throw new Error('offline');
         return Response.json(routes[route]);
       });

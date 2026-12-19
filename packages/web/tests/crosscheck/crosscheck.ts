@@ -204,9 +204,9 @@ interface ElementFacts {
 /** The fields of CDP's `Accessibility.AXNode` the check reads. */
 interface AXNode {
   readonly ignored: boolean;
-  readonly role?: { readonly value?: unknown };
-  readonly name?: { readonly value?: unknown };
-  readonly properties?: readonly { readonly name: string; readonly value: { readonly value?: unknown } }[];
+  readonly role?: { readonly value?: string };
+  readonly name?: { readonly value?: string };
+  readonly properties?: readonly { readonly name: string; readonly value: { readonly value?: string | boolean | number } }[];
   readonly backendDOMNodeId?: number;
 }
 
@@ -245,7 +245,7 @@ async function chromeTree(page: Page): Promise<{ byId: Map<string, AXNode>; unta
   }
 }
 
-function property(node: AXNode, name: string): unknown {
+function property(node: AXNode, name: string): string | boolean | number | undefined {
   return node.properties?.find((entry) => entry.name === name)?.value.value;
 }
 
@@ -259,7 +259,7 @@ function compareWithChrome(node: SemanticNode, ax: AXNode, facts: ElementFacts, 
   const role = node.role!;
   const ours = node.name ?? '';
   const label = describe(role, ours);
-  const chromeRole = String(ax.role?.value ?? '');
+  const chromeRole = ax.role?.value ?? '';
   if (ENGINE_ONLY_ROLES.has(role) || (role === 'textbox' && facts.editingHost)) return;
   if (ax.ignored) {
     if (!CHROME_IGNORES.has(role)) into.push({ oracle: 'chrome', field: 'role', ours: role, theirs: `ignored (${chromeRole})`, node: label });
@@ -267,7 +267,7 @@ function compareWithChrome(node: SemanticNode, ax: AXNode, facts: ElementFacts, 
   }
   const accepted = CHROME_ROLES[role] ?? [role];
   if (!accepted.includes(chromeRole)) into.push({ oracle: 'chrome', field: 'role', ours: role, theirs: chromeRole, node: label });
-  const theirs = normalize(String(ax.name?.value ?? '').replace(ICON_GLYPHS, ' '));
+  const theirs = normalize((ax.name?.value ?? '').replace(ICON_GLYPHS, ' '));
   const cut = ours.length >= 250 && theirs.startsWith(ours.slice(0, 200));
   const unnamedByChrome = theirs === '' && (ENGINE_NAMED_ROLES.has(role) || CHROME_UNNAMED_ROLES.has(role));
   if (normalize(ours) !== theirs && !cut && !unnamedByChrome) into.push({ oracle: 'chrome', field: 'name', ours, theirs, node: label });
@@ -320,9 +320,9 @@ export async function crossCheck(page: Page): Promise<CrossCheckResult> {
       if (node.name !== undefined && node.name !== '' && playwrightReads) await compareWithPlaywright(page, node, disagreements);
     }
     for (const ax of chrome.untagged) {
-      const role = String(ax.role?.value ?? '');
+      const role = ax.role?.value ?? '';
       if (ax.ignored || !INTERACTIVE_CHROME_ROLES.has(role)) continue;
-      disagreements.push({ oracle: 'chrome', field: 'missing', ours: 'no node', theirs: role, node: describe(role, normalize(String(ax.name?.value ?? ''))) });
+      disagreements.push({ oracle: 'chrome', field: 'missing', ours: 'no node', theirs: role, node: describe(role, normalize((ax.name?.value ?? ''))) });
     }
     return { compared, disagreements };
   } finally {

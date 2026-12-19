@@ -290,14 +290,14 @@ test('reads the workspace globs pnpm reads', () => {
 test('leaves to legs of their own the packages test:packages leaves out', () => {
   const { scripts } = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as { scripts: Record<string, string> };
   const excluded = [...(scripts['test:packages'] ?? '').matchAll(/--filter "!([^"]+)"/gu)].map((match) => match[1]);
-  assert.deepEqual(excluded.toSorted(), [...OWN_LEGS].toSorted());
+  assert.deepEqual(excluded.toSorted((a, b) => (a ?? '').localeCompare(b ?? '')), [...OWN_LEGS].toSorted());
 });
 
 test('names the packages install-smoke.ts packs', () => {
   const source = readFileSync(join(ROOT, 'scripts/install-smoke.ts'), 'utf8');
   const dirs = /const PACKAGES = \[([^\]]*)\]/u.exec(source)?.[1]?.match(/'[^']+'/gu)?.map((quoted) => `packages/${quoted.slice(1, -1)}`) ?? [];
   const byDir = new Map(WORKSPACE.map((pkg) => [pkg.dir, pkg.name]));
-  assert.deepEqual(dirs.map((dir) => byDir.get(dir)).toSorted(), [...INSTALL_SMOKE].toSorted());
+  assert.deepEqual(dirs.map((dir) => byDir.get(dir)).toSorted((a, b) => (a ?? '').localeCompare(b ?? '')), [...INSTALL_SMOKE].toSorted());
 });
 
 test('refuses a plan that names a package the workspace lacks', () => {

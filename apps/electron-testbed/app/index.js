@@ -18,14 +18,16 @@ if (remembered !== null) {
 form.addEventListener('submit', async (event) => {
   event.preventDefault();
   const data = new FormData(form);
-  const result = await window.testbed.signIn({
-    username: String(data.get('username')),
-    password: String(data.get('password')),
-    plan: String(data.get('plan')),
-    remember: data.get('remember') === 'on',
-  });
+  const username = data.get('username');
+  const password = data.get('password');
+  const plan = data.get('plan');
+  const remember = data.get('remember') === 'on';
+  if (typeof username !== 'string' || typeof password !== 'string' || typeof plan !== 'string') {
+    throw new TypeError('Expected sign-in fields to contain text');
+  }
+  const result = await window.testbed.signIn({ username, password, plan, remember });
   status.textContent = result.message;
-  if (result.ok && data.get('remember') === 'on') localStorage.setItem('remembered-user', String(data.get('username')));
+  if (result.ok && remember) localStorage.setItem('remembered-user', username);
 });
 
 document.getElementById('increment').addEventListener('click', () => {

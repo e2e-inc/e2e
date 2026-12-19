@@ -105,7 +105,8 @@ beforeEach(() => {
   stderrSpy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
   fetchMock.mockReset();
   fetchMock.mockImplementation(async (input) => {
-    const name = decodeURIComponent(String(input).slice('https://registry.npmjs.org/'.length));
+    const url = typeof input === 'object' && 'url' in input ? input.url : String(input);
+    const name = decodeURIComponent(url.slice('https://registry.npmjs.org/'.length));
     const entry = REGISTRY[name];
     if (entry === undefined) return new Response('{"error":"Not found"}', { status: 404 });
     const versions = Object.fromEntries(
@@ -314,7 +315,7 @@ describe('e2e upgrade', () => {
     project({ devDependencies: { e2e: '^0.20.0' } });
     fetchMock.mockRejectedValue(new TypeError('fetch failed'));
     expect((await run(undefined, { env: { npm_config_registry: 'https://npm.example.com' } })).exitCode).toBe(3);
-    expect(String(fetchMock.mock.calls[0]?.[0])).toBe('https://npm.example.com/e2e');
+    expect(fetchMock.mock.calls[0]?.[0]).toBe('https://npm.example.com/e2e');
     expect(written(stderrSpy)).toBe('e2e upgrade: could not reach the registry at https://npm.example.com/: fetch failed\n');
   });
 

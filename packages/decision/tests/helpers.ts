@@ -42,9 +42,10 @@ export function scriptedDecision(resolve: (id: string, keys: string[], call: num
     const answers: Record<string, { type: 'choice'; choice: string; probabilities: Record<string, number> } | { type: 'score'; score: number; probabilities: Record<string, number> }> = {};
     const confidence: Record<string, number> = {};
     for (const [id, question] of Object.entries(call.questions)) {
+      if (typeof question.instructions !== 'string') throw new Error(`Expected text instructions for ${id}`);
       if (question.type === 'score') {
         const levels = (question.criteria as readonly unknown[]).map((_, level) => String(level));
-        questions[id] = { type: question.type, instructions: String(question.instructions), criteria: question.criteria };
+        questions[id] = { type: question.type, instructions: question.instructions, criteria: question.criteria };
         const answer = resolve(id, levels, index);
         const score = answer.score ?? Number(answer.choice);
         const low = Math.floor(score);
@@ -60,7 +61,7 @@ export function scriptedDecision(resolve: (id: string, keys: string[], call: num
       }
       if (question.type !== 'choice') throw new Error('scripted model answers choice and score questions only');
       const criteria = question.criteria as Record<string, unknown>;
-      questions[id] = { type: question.type, instructions: String(question.instructions), criteria };
+      questions[id] = { type: question.type, instructions: question.instructions, criteria };
       const keys = Object.keys(criteria);
       const answer = resolve(id, keys, index);
       if (answer.bare === true) {

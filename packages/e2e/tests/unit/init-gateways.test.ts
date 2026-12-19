@@ -36,6 +36,7 @@ describe('init gateway scaffolds', () => {
       expect(binding, gateway.import).toBeDefined();
       const module = await importSpecifier(specifier!);
       expect(typeof module[binding!], `${specifier} exports ${binding}`).toBe('function');
+      // oxlint-disable-next-line typescript/no-implied-eval -- Verify that the generated gateway expression runs with its generated import binding.
       const model = new Function(binding!, `return ${renderExpression(gateway, {})};`)(module[binding!]) as object;
       const config = resolveConfig(
         { targets: [{ name: 'web', engine: stubEngine('web') }], agents: { default: { model: model as never } } },

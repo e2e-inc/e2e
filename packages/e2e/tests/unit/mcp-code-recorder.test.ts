@@ -163,6 +163,7 @@ describe('run_code recorder', () => {
     const browser = recorder.wrap(
       Object.freeze({
         newTab: () => Promise.resolve(tab),
+        // oxlint-disable-next-line typescript/no-implied-eval -- Recompile the recorded callback to model evaluation without its original closure.
         evaluate: (script: () => number) => Promise.resolve(new Function(`return (${String(script)})()`)() as number),
         route: (pattern: string, handler: (value: number) => number) => {
           calls.push(handler(20));
@@ -281,6 +282,7 @@ describe('run_code recorder', () => {
     await page.use(Object.fromEntries([['__proto__', 'first']]));
     const [source] = sources(recorder.outcomes);
     expect(source).toBe("await page.use({ ['__proto__']: 'first' });");
+    // oxlint-disable-next-line typescript/no-implied-eval -- Execute the generated literal to verify its own property survives compilation.
     const drafted = new Function(`return ${source!.slice('await page.use('.length, -');'.length)};`)() as object;
     expect(Object.hasOwn(drafted, '__proto__')).toBe(true);
   });

@@ -1,3 +1,4 @@
+import { inspect } from 'node:util';
 import { type ChildProcess, fork, spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -64,7 +65,7 @@ it('signals no process that took over the daemon\'s pid after the daemon was ide
     if (file === `/proc/${pid}/stat`) return `${pid} (node) S 1 ${pid} ${pid} 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 ${starts++ === 0 ? 100 : 200} 0`;
     if (file === `/proc/${pid}/cmdline`) return 'node\0agent-device\0';
     if (file === `/proc/${pid}/environ`) return `AGENT_DEVICE_STATE_DIR=${path.join(root, 'state')}\0`;
-    throw new Error(`unexpected read of ${String(file)}`);
+    throw new Error(`unexpected read of ${inspect(file)}`);
   });
   try {
     await mkdir(path.join(root, 'state'));
@@ -98,7 +99,7 @@ it('signals no group through processes read after the daemon\'s pid changed hand
     if (file === `/proc/${pid}/environ`) return `AGENT_DEVICE_STATE_DIR=${path.join(root, 'state')}\0`;
     if (file === `/proc/${member}/stat`) return `${member} (sh) S ${pid} ${pid} ${pid} 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 150 0`;
     if (file === `/proc/${member}/cmdline`) return 'sh\0';
-    throw new Error(`unexpected read of ${String(file)}`);
+    throw new Error(`unexpected read of ${inspect(file)}`);
   });
   try {
     await mkdir(path.join(root, 'state'));

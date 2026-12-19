@@ -30,6 +30,7 @@ class FakeDataTransfer {
 const NOTE = [{ name: 'note.txt', mimeType: 'text/plain', base64: btoa('note') }];
 
 /** `nodeOp` as the page runs it, from its source text, with the fakes as the page's classes. */
+// oxlint-disable-next-line typescript/no-implied-eval -- Recompile the serialized node operation with the globals it receives in the renderer.
 const run: (node: FakeInput, name: 'setFiles' | 'clearFiles', args: readonly unknown[]) => void = new Function('Element', 'HTMLInputElement', 'DataTransfer', `return (${nodeOp.toString()})`)(FakeElement, FakeInput, FakeDataTransfer);
 
 describe('setFiles', () => {

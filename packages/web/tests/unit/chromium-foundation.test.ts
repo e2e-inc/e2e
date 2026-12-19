@@ -320,7 +320,8 @@ describe('browser connection', () => {
     sockets.on('connection', (socket, req) => {
       seen.push([req.url, req.headers.authorization]);
       socket.on('message', (raw) => {
-        const message: Command = JSON.parse(raw.toString());
+        const payload = Array.isArray(raw) ? Buffer.concat(raw) : raw;
+        const message: Command = JSON.parse(new TextDecoder().decode(payload));
         seen.push(message.method);
         const response = req.url === '/error' ? { error: { message: req.headers.authorization } } : { result: { product: 'Chrome/159.1' } };
         socket.send(JSON.stringify({ id: message.id, ...response }));

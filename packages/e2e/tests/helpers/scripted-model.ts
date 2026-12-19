@@ -9,6 +9,7 @@ import type { FinishReason } from 'ai';
 import type { ModelInstance } from '@e2e-dev/core/lib/types';
 
 /** Builds a V4-shaped scripted model instance around one doGenerate body. */
+// oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- Each fake supplies a callback with the options shape that its tests read.
 export function createScriptedInstance<Options>(
   provider: string,
   modelId: string,

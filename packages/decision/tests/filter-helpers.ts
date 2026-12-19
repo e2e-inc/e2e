@@ -39,7 +39,10 @@ export function scriptedJudge(
     supportedQuestionTypes: ['boolean'],
     async doDecide(call: DecideCall): Promise<DecideResult> {
       const json = call.state.find((part) => part.type === 'json');
-      const instructions = Object.fromEntries(Object.entries(call.questions).map(([id, question]) => [id, String(question.instructions)]));
+      const instructions = Object.fromEntries(Object.entries(call.questions).map(([id, question]) => {
+        if (typeof question.instructions !== 'string') throw new Error(`Expected text instructions for ${id}`);
+        return [id, question.instructions];
+      }));
       const request = { state: json?.type === 'json' ? json.value : undefined, instructions, abortSignal: call.abortSignal, providerOptions: call.providerOptions };
       requests.push(request);
       const index = requests.length - 1;

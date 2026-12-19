@@ -15,11 +15,13 @@ type Reply = { status?: number; json?: unknown };
 function stubFetch(respond: (call: Call) => Reply): Call[] {
   const calls: Call[] = [];
   mock.method(globalThis, 'fetch', async (input: string | URL, init?: RequestInit) => {
+    const { body } = init ?? {};
+    if (body != null && typeof body !== 'string') throw new TypeError('Expected a JSON request body');
     const call: Call = {
       url: new URL(String(input)),
       method: init?.method ?? 'GET',
       headers: { ...(init?.headers as Record<string, string>) },
-      body: init?.body === undefined ? undefined : JSON.parse(String(init.body)),
+      body: body == null ? undefined : JSON.parse(body),
     };
     calls.push(call);
     const reply = respond(call);

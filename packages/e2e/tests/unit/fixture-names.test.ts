@@ -6,6 +6,7 @@ import { fixtureNames, type FixtureUserFn } from '../../src/collect/fixture-name
 
 /** A function built from source, so the test controls exactly what `toString()` prints. */
 function written(source: string): FixtureUserFn {
+  // oxlint-disable-next-line typescript/no-implied-eval -- Build callbacks with the parameter syntax the fixture parser receives.
   return new Function(`return (${source});`)() as FixtureUserFn;
 }
 
@@ -87,7 +88,7 @@ describe('fixtureNames', () => {
   });
 
   it('reads what this file compiles to, type annotations included', () => {
-    const typed = async ({ app, screen: renamed }: { app: string; screen: string }): Promise<void> => void [app, renamed];
+    const typed = async ({ app: _app, screen: _renamed }: { app: string; screen: string }): Promise<void> => {};
     expect(names(typed as FixtureUserFn)).toEqual(['app', 'screen']);
   });
 
