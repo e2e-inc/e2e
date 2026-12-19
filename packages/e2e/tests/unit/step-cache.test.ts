@@ -1128,7 +1128,7 @@ describe('settleStagedTraces and a re-recorded flow', () => {
     expect(await readFile(gapFile, 'utf8')).toBe(gapWritten);
   });
 
-  it.each(['custom', 'file'])('skips a retry write while a late %s store eviction can erase it', async (kind) => {
+  it.each(['custom', 'file'])('coordinates a retry write with a pending %s store eviction', async (kind) => {
     const directory = await tempDir('e2e-retry-');
     const fileStore = () => new FileCacheStore({ directory, maxBytes: MAX_CACHE_WIRE_BYTES, writable: true });
     const custom = fakeContext(async () => ({ status: 'miss' }));
@@ -1138,8 +1138,8 @@ describe('settleStagedTraces and a re-recorded flow', () => {
     const removal = gate();
     first.delete = () => removal.promise;
     const keyHash = 'a'.repeat(64);
-    const retry = async () => {
-      const trace: ActionTrace = { actions: [{ name: 'navigate', summary: 'open', url: '/new' }], executor: { name: 'test' }, summary: 'opened' };
+    const retry = async (url = '/new') => {
+      const trace: ActionTrace = { actions: [{ name: 'navigate', summary: 'open', url }], executor: { name: 'test' }, summary: 'opened' };
       cache.staged.push({ kind: 'write', keyHash, step: { index: 0, firstCheck: 1, completionOrder: 1 }, trace });
       return (await settleStagedTraces(cache, { lastVerifiedStepIndex: 1, implicatesUnconfirmed: true })).get(0);
     };
@@ -1156,6 +1156,18 @@ describe('settleStagedTraces and a re-recorded flow', () => {
     expect(await retry()).toBe('saved');
     recheck.open();
     expect(await late).toBe(false);
+
+    const blocked = gate();
+    const refused = evictTrace(first, keyHash, async () => {
+      await blocked.promise;
+      return true;
+    });
+    cache.store.write = async () => {
+      blocked.open();
+      return undefined;
+    };
+    expect(await retry('/replacement')).toBe('not-written');
+    expect(await refused).toBe(true);
   });
 
   it('reports not-written when the store refuses an oversized confirmed recording', async () => {

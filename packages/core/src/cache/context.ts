@@ -113,7 +113,12 @@ export interface AgentCacheContext {
  */
 export type CacheWrite = 'saved' | 'kept' | 'unconfirmed' | 'evicted' | 'no-change' | 'not-written';
 
-type Evictions = Map<string, { deleting: boolean }>;
+interface Eviction {
+  deleting: boolean;
+  writing: Promise<void> | undefined;
+}
+
+type Evictions = Map<string, Eviction>;
 const fileEvictions: Evictions = new Map();
 const storeEvictions = new WeakMap<CacheStore, Evictions>();
 
@@ -134,10 +139,20 @@ export async function evictTrace(store: CacheStore, keyHash: string, recheck?: (
   if (!store.writable || store.delete === undefined) return false;
   const { pending, key } = evictionSlot(store, keyHash);
   if (pending.has(key)) return false;
-  const eviction = { deleting: false };
+  const eviction: Eviction = { deleting: false, writing: undefined };
   pending.set(key, eviction);
   try {
-    if (recheck !== undefined && (!(await recheck()) || pending.get(key) !== eviction)) return false;
+    if (recheck !== undefined) {
+      while (pending.get(key) === eviction) {
+        if (!(await recheck())) return false;
+        const writing = eviction.writing;
+        if (writing === undefined) break;
+        // A failed write may have reached the store. Read again before deleting anything.
+        eviction.writing = undefined;
+        await writing;
+      }
+      if (pending.get(key) !== eviction) return false;
+    }
     eviction.deleting = true;
     await store.delete(keyHash);
     return true;
@@ -150,7 +165,7 @@ export async function evictTrace(store: CacheStore, keyHash: string, recheck?: (
 }
 
 /**
- * Whether the store already holds this flow: the same actions, paths, anchors,
+ * Keep a recording with the same flow: the same actions, paths, anchors,
  * executor, and provenance. The model's summary, the measured end wait, the
  * key context it was recorded under (which an older entry lacks), and
  * the rule that flagged a gap's typed value (`derived`, which follows how the
@@ -159,9 +174,10 @@ export async function evictTrace(store: CacheStore, keyHash: string, recheck?: (
  * rewrite an entry a committed cache directory carries. A replay stops at a
  * gap whatever its rule, which only names the hand-off in the report.
  */
-async function holdsSameFlow(store: CacheStore, keyHash: string, trace: ActionTrace): Promise<boolean> {
+async function saveTrace(store: CacheStore, keyHash: string, trace: ActionTrace): Promise<CacheWrite> {
   const existing = await store.read(keyHash);
-  return existing.status === 'hit' && flowOf(existing.entry.payload) === flowOf(trace);
+  if (existing.status === 'hit' && flowOf(existing.entry.payload) === flowOf(trace)) return 'kept';
+  return (await store.write(keyHash, trace)) === undefined ? 'not-written' : 'saved';
 }
 
 /** The part of a trace that decides what a replay does, as canonical JSON. */
@@ -288,22 +304,22 @@ export async function settleStagedTraces(
       }
       const { pending, key } = evictionSlot(context.store, entry.keyHash);
       // A retry can supersede a pending read, but cannot undo a delete already sent to the store.
-      if (pending.get(key)?.deleting) {
+      const eviction = pending.get(key);
+      if (eviction?.deleting) {
         tell('not-written');
         continue;
       }
-      pending.delete(key);
       if (entry.kind === 'keep') {
+        pending.delete(key);
         tell('kept');
         await completeProvenance(context.store, entry.keyHash, entry.recordedFor);
         continue;
       }
-      if (await holdsSameFlow(context.store, entry.keyHash, entry.trace)) {
-        tell('kept');
-        continue;
-      }
-      const written = await context.store.write(entry.keyHash, entry.trace);
-      tell(written === undefined ? 'not-written' : 'saved');
+      const write = saveTrace(context.store, entry.keyHash, entry.trace);
+      if (eviction !== undefined) eviction.writing = Promise.allSettled([eviction.writing, write]).then(() => undefined);
+      const outcome = await write;
+      if (eviction !== undefined && outcome !== 'not-written' && pending.get(key) === eviction) pending.delete(key);
+      tell(outcome);
     } catch {
       // The cache is disposable; a failed flush is a slower next run only.
       if (entry.kind === 'write' && confirmed) tell('not-written');
