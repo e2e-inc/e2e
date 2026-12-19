@@ -354,27 +354,34 @@ async function focus(step: Step): Promise<void> {
 /**
  * Focuses the step's node for the keys that follow. A disabled or inert node
  * takes no focus, and keys sent then would reach the element that held it
- * before, so the focus is tried again until the node takes it, as an action
- * waits for an enabled node. A refused try changes nothing on the page, so it
- * counts as no input: a node replaced during the wait stays a stale one to
- * retry. A node that takes no focus while enabled, such as the page body,
- * leaves focus where it is, as Playwright does.
+ * before, so the node is read until it can take focus, as an action waits for
+ * an enabled node, and focused then. A refused try changes nothing on the
+ * page, so it counts as no input: a node replaced during the wait stays a
+ * stale one to retry. A node that takes no focus by nature, such as the page
+ * body, leaves focus where it is, as Playwright does.
  */
 async function focusForKeys(step: Step, resetSelection: boolean): Promise<void> {
-  await waitReady(step, 'checkConnected');
   const alreadySent = step.budget.sent;
+  let reason = 'it is disabled or inert';
   await pollCondition({
     deadline: step.deadline,
     signal: step.call.signal,
     negated: false,
     evaluate: async () => {
+      // The wait reads without the focus op: in a child frame that op carries a user gesture, given once it runs.
+      const ready = await op(step, 'checkFocusable');
+      if (!ready.ok) {
+        reason = ready.reason;
+        return false;
+      }
       const outcome = await sendOp(step.budget, step, 'focus', resetSelection);
       if (outcome === 'moved') throw lostFocus();
       if (outcome !== 'blocked') return true;
+      // Refused between the read and the try, which changed nothing on the page.
       if (!alreadySent) step.budget.withdraw();
       return false;
     },
-    onTimeout: () => notActionable('the element cannot take keyboard focus: it is disabled or inert'),
+    onTimeout: () => notActionable(`the element cannot take keyboard focus: ${reason}`),
   });
 }
 

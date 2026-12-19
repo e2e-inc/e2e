@@ -1350,7 +1350,9 @@ await screen.getByLabel('Email').focus();
 
 On the web engine, `focus`, `press`, and `pressSequentially` wait for a
 disabled or inert element to take focus, and fail `ACTION_FAILED` at the
-timeout. The keys never go to the element that had focus before.
+timeout. The keys never go to the element that had focus before. An element
+whose focus handler moves focus to another element fails `ACTION_FAILED` at
+once.
 
 #### `blur`
 

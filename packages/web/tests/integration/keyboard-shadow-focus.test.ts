@@ -65,17 +65,32 @@ describe.each(ENGINES)('keys for a disabled field in $name', ({ name, options, i
     const { handle } = fields!;
     await handle.navigate({ url: 'about:blank' }, operation());
     const shown = await testPage(handle);
-    await shown.setContent('<input id="subject"><div id="notes" contenteditable inert></div><input id="behind"><dialog id="modal"><input id="inside"></dialog>');
+    await shown.setContent('<input id="subject"><div id="notes" contenteditable inert><span id="word">Note</span></div><div id="widget" inert></div><input id="behind"><div id="editor" contenteditable></div><dialog id="modal"><input id="inside"></dialog>');
+    await shown.evaluate(() => { document.querySelector('#widget')!.attachShadow({ mode: 'open', delegatesFocus: true }).innerHTML = '<input>'; });
     const ref = async (id: string) => (await handle.locate({ kind: 'custom', type: 'selector', value: `#${id}` }, operation()))[0]!.ref;
     const focused = () => shown.evaluate(() => document.activeElement?.id);
+    const value = (id: string) => shown.evaluate((field) => document.querySelector<HTMLInputElement>(`#${field}`)!.value, id);
     const short = call({ timeoutMs: 300 });
     await handle.perform(await ref('subject'), { kind: 'focus' }, operation());
-    await expect(handle.perform(await ref('notes'), { kind: 'press', key: 'a' }, short)).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
-    expect(await focused()).toBe('subject');
+    for (const id of ['notes', 'widget']) await expect(handle.perform(await ref(id), { kind: 'press', key: 'a' }, short)).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
+    // An inert element that takes no focus anyway leaves the key to the field that holds focus.
+    await handle.perform(await ref('word'), { kind: 'press', key: 'b' }, operation());
+    expect([await focused(), await value('subject')]).toEqual(['subject', 'b']);
     await shown.evaluate(() => { document.querySelector<HTMLDialogElement>('#modal')!.showModal(); });
     await handle.perform(await ref('inside'), { kind: 'focus' }, operation());
-    await expect(handle.perform(await ref('behind'), { kind: 'press', key: 'a' }, short)).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
-    expect([await focused(), await shown.evaluate(() => document.querySelector<HTMLInputElement>('#inside')!.value)]).toEqual(['inside', '']);
+    for (const id of ['behind', 'editor']) await expect(handle.perform(await ref(id), { kind: 'press', key: 'a' }, short)).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
+    expect([await focused(), await value('inside')]).toEqual(['inside', '']);
+  });
+
+  it.skipIf(!installed)('fails at once on a field the app sends focus on from', async () => {
+    const { handle } = fields!;
+    await handle.navigate({ url: 'about:blank' }, operation());
+    const shown = await testPage(handle);
+    await shown.setContent('<input id="proxy"><input id="real">');
+    await shown.evaluate(() => { document.querySelector('#proxy')!.addEventListener('focus', () => document.querySelector<HTMLInputElement>('#real')!.focus()); });
+    const [proxy] = await handle.locate({ kind: 'custom', type: 'selector', value: '#proxy' }, operation());
+    await expect(handle.perform(proxy!.ref, { kind: 'press', key: 'a' }, call({ timeoutMs: 10_000 }))).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringContaining('the app moved it') });
+    expect(await shown.evaluate(() => document.querySelector<HTMLInputElement>('#real')!.value)).toBe('');
   });
 
   it.skipIf(!installed)('types only into the top modal dialog, one in a shadow root included', async () => {
