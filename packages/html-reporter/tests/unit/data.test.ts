@@ -129,6 +129,27 @@ describe('serial members', () => {
   });
 });
 
+describe('a cache replay that reaches a step limit', () => {
+  it('distinguishes a stopped replay from a live step that hit the same limit', () => {
+    const original = REPORT.run.results[0]!;
+    const attempt = original.attempts[0]!;
+    const act = attempt.steps[0]!;
+    const view = (modelCalls: number) => {
+      const error = { ...attempt.error!, code: 'STEP_TIMEOUT' };
+      const step: Step = {
+        ...act, status: 'failed', error,
+        metrics: { ...act.metrics!, modelCalls },
+        cache: { mode: 'missed', reason: 'action-failed', replayedActions: 0, totalActions: 2 },
+      };
+      const result = { ...original, status: 'failed', attempts: [{ ...attempt, status: 'failed', error, steps: [step] }] } as const;
+      const model = buildModel({ report: { ...REPORT, run: { ...REPORT.run, results: [result] } }, media: { mode: 'none' }, resultsDir: '.e2e/results', traces: {}, sources: {} });
+      return renderToStaticMarkup(createElement(TestView, { model, result, attemptParam: null }));
+    };
+    expect(view(0)).toContain('>replay stopped<');
+    expect(view(1)).toContain('>live<');
+  });
+});
+
 describe('a failed test whose retry the run interrupted', () => {
   it('shows the failure in the list and by default, and keeps the interrupted retry selectable', () => {
     const passed = REPORT.run.results.find((candidate) => candidate.attempts[0]?.error !== undefined)!;
