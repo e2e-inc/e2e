@@ -2932,8 +2932,8 @@ defineConfig<ExpectedConfig>({ targets: [{ name: 'shop', engine: paneEngine }] }
 // @ts-expect-error the expected target is named shop
 defineConfig<ExpectedConfig>({ targets: [{ name: 'blog', engine: paneEngine }] });
 // @ts-expect-error the expected target is named shop, with services given too
-defineConfig<ExpectedConfig>({ targets: [{ name: 'blog', engine: paneEngine }] });
-defineConfig<ExpectedConfig>({ targets: [{ name: 'shop', engine: paneEngine }] });
+defineConfig<ExpectedConfig, { mailbox: typeof mailbox }>({ services: { mailbox }, targets: [{ name: 'blog', engine: paneEngine }] });
+defineConfig<ExpectedConfig, { mailbox: typeof mailbox }>({ services: { mailbox }, targets: [{ name: 'shop', engine: paneEngine }] });
 
 // A target whose engine is one of two has the fixtures of each, told apart
 // by the platform.
