@@ -289,6 +289,7 @@ jobs:
       - name: Unit and integration tests
         env:
           EVENT: ${{ github.event_name }}
+          NODE_VERSION: ${{ matrix.node }}
           SUITE: ${{ matrix.suite }}
           PACKAGES: ${{ needs.changes.outputs.packages }}
         run: |
@@ -321,10 +322,20 @@ jobs:
                 exit 1 ;;
             esac
           }
-          if ! run_suite; then
-            [ "$EVENT" = merge_group ] || exit 1
-            echo "::warning::$SUITE failed on the first try in the merge queue; retrying once"
-            run_suite
+          if run_suite; then
+            exit 0
+          else
+            status=$?
+          fi
+          printf '### %s on Node %s\n\nFirst attempt failed (exit %s).\n\n' "$SUITE" "$NODE_VERSION" "$status" >> "$GITHUB_STEP_SUMMARY"
+          [ "$EVENT" = merge_group ] || exit "$status"
+          echo "::warning::$SUITE failed on the first try in the merge queue; retrying once"
+          if run_suite; then
+            echo 'Merge queue retry passed.' >> "$GITHUB_STEP_SUMMARY"
+          else
+            status=$?
+            printf 'Merge queue retry failed (exit %s).\n' "$status" >> "$GITHUB_STEP_SUMMARY"
+            exit "$status"
           fi
 
   # The built CLI on Bun's newest release with no Node.js on its PATH
