@@ -106,8 +106,7 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
     pin();
     advancing = true;
     arm();
-    // fastForward truncates a fractional span, as Playwright does, so it never reaches a timer past the requested time.
-    const end = Math.ceil(ticks + (jump ? Math.trunc(span) : span));
+    const end = Math.ceil(ticks + span);
     const failures: unknown[] = [];
     // Nested native timeouts are clamped to 4 ms. MessageChannel gives every
     // callback its own task without adding seconds to a busy virtual second.
@@ -156,7 +155,9 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
       controller.setSystemTime(ms);
       controller.resume();
     },
-    fastForward: (ms) => advance(ms, true),
+    // A fractional fastForward is truncated, as Playwright does, so it never reaches a timer past the requested time.
+    // pauseAt keeps its exact span: it must reach the requested time.
+    fastForward: (ms) => advance(Math.trunc(ms), true),
     runFor: (ms) => advance(ms, false),
     pauseAt(ms) {
       pin();
