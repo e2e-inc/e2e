@@ -163,8 +163,13 @@ export interface NodeOps {
 
 /** Runs one of `NodeOps` on `node`. */
 export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Parameters<NodeOps[K]>): ReturnType<NodeOps[K]> {
-  /** Whether `target` is a document, by node type: the page may have replaced its `Document` global (MooTools does). */
-  const isDocument = (target: Node): target is Document => target.nodeType === 9;
+  const docNodeProto: unknown = Object.getPrototypeOf(Element.prototype);
+  const rawDocNodeType = docNodeProto !== null && typeof docNodeProto === 'object' ? Object.getOwnPropertyDescriptor(docNodeProto, 'nodeType')?.get : undefined;
+  /**
+   * Whether `target` is a document, by the native node type getter: the page may have replaced its `Document` global
+   * (MooTools does), and a custom element may define its own `nodeType`.
+   */
+  const isDocument = (target: Node): target is Document => (rawDocNodeType !== undefined ? (rawDocNodeType.call(target) as number) : target.nodeType) === 9;
   const elementOf = (target: Node): Element | null => {
     if (isDocument(target)) return target.documentElement;
     return target instanceof Element ? target : target.parentElement;
@@ -1543,8 +1548,11 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
 export function activeUnder(root: Node = document): Element | null {
   const closed: WeakMap<Element, ShadowRoot> | undefined = Reflect.get(globalThis, Symbol.for('e2e.closedShadowRoots'));
   const rawShadow = Object.getOwnPropertyDescriptor(Element.prototype, 'shadowRoot')?.get;
-  // By node type: the page may have replaced its `Document` global (MooTools does).
-  let active = root.nodeType === 9 || root instanceof ShadowRoot ? (root as Document | ShadowRoot).activeElement : null;
+  const nodeProto: unknown = Object.getPrototypeOf(Element.prototype);
+  const rawNodeType = nodeProto !== null && typeof nodeProto === 'object' ? Object.getOwnPropertyDescriptor(nodeProto, 'nodeType')?.get : undefined;
+  // By the native node type getter: the page may have replaced its `Document` global (MooTools does).
+  const isDocument = (rawNodeType !== undefined ? (rawNodeType.call(root) as number) : root.nodeType) === 9;
+  let active = isDocument || root instanceof ShadowRoot ? (root as Document | ShadowRoot).activeElement : null;
   while (active !== null) {
     const open = rawShadow !== undefined ? rawShadow.call(active) : active.shadowRoot;
     const inner = (open ?? closed?.get(active) ?? null)?.activeElement ?? null;
@@ -3579,11 +3587,13 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
 export function queryXPath(root: QueryRoot, expression: string): Element[] {
   const nodeProto: unknown = Object.getPrototypeOf(Element.prototype);
   const rawOwnerDocument = nodeProto !== null && typeof nodeProto === 'object' ? Object.getOwnPropertyDescriptor(nodeProto, 'ownerDocument')?.get : undefined;
+  const rawNodeType = nodeProto !== null && typeof nodeProto === 'object' ? Object.getOwnPropertyDescriptor(nodeProto, 'nodeType')?.get : undefined;
   const found = new Set<Element>();
   const evaluate = (start: Document | Element, path: string): void => {
     const ownerOf = (el: Element): Document => (rawOwnerDocument !== undefined ? rawOwnerDocument.call(el) : el.ownerDocument) as Document;
-    // By node type: the page may have replaced its `Document` global (MooTools does).
-    const doc = start.nodeType === 9 ? (start as Document) : ownerOf(start as Element);
+    // By the native node type getter: the page may have replaced its `Document` global (MooTools does).
+    const isDocument = (rawNodeType !== undefined ? (rawNodeType.call(start) as number) : start.nodeType) === 9;
+    const doc = isDocument ? (start as Document) : ownerOf(start as Element);
     const result = doc.evaluate(path, start, null, XPathResult.ORDERED_NODE_ITERATOR_TYPE);
     for (let item = result.iterateNext(); item !== null; item = result.iterateNext()) if (item instanceof Element) found.add(item);
   };
