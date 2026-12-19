@@ -72,13 +72,8 @@ If a test fails partway through, e2e still saves any earlier steps that were
 already confirmed, and evicts the broken replay. To preserve setup steps
 while you debug a failing assertion, put a quick `locator.waitFor()` after
 setup. Cancelling a run or hitting the test timeout during replay leaves
-the recording intact. If replay hits the step's own timeout or action budget,
-e2e checks that the recording still matches before requesting deletion.
-It reports `evicted` only if the store confirms the deletion before the
-step returns. If a retry in the same worker tries to save a recording
-while its file is still being deleted, e2e skips the write and reports
-`not-written`. For a custom store, this protection applies when both
-attempts use the same store instance and key.
+the recording intact. In `read-write` mode, e2e evicts the recording if
+replay hits the step's own timeout or action budget.
 
 <Accordion title="Failures where the model couldn't answer">
 If a test fails only because the model couldn't be reached (no model
