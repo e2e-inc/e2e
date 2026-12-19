@@ -415,6 +415,31 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
+  it('fails a capture as a closed tab when the tab closes after the main document outlasted a child frame\'s bound', async () => {
+    const own = await tab('/plain');
+    const real = own.evaluateMainWorld.bind(own);
+    let asked!: () => void;
+    const waiting = new Promise<void>((resolve) => {
+      asked = resolve;
+    });
+    try {
+      // The main document stays busy well past the 2 s a child frame gets, and the capture is waiting on it for its masks.
+      await own.evaluateMainWorld(own.mainFrame, 'setTimeout(() => { const end = Date.now() + 20000; while (Date.now() < end) {} }, 0), true');
+      own.evaluateMainWorld = ((...args: Parameters<typeof real>) => {
+        asked();
+        return real(...args);
+      }) as typeof own.evaluateMainWorld;
+      const capture = captureScreenshot(own, {}, call(30_000));
+      capture.catch(() => undefined);
+      await waiting;
+      await new Promise((resolve) => setTimeout(resolve, 2500));
+      await browser.connection.root.send('Target.closeTarget', { targetId: own.targetId });
+      await expect(capture).rejects.toMatchObject({ code: 'INVALID_STATE', message: expect.stringContaining('the tab closed') });
+    } finally {
+      own.evaluateMainWorld = real;
+    }
+  });
+
   it('lets the next capture through once a call waiting on the main document for its masks is cancelled', async () => {
     const own = await tab('/plain');
     const real = own.evaluateMainWorld.bind(own);

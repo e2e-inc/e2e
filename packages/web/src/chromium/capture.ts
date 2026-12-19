@@ -289,11 +289,14 @@ function inFrame<T>(page: CdpPage, frameId: string, world: 'main' | 'isolated', 
   // With no arguments a source is evaluated as an expression: the function is called in it.
   const run = args.length === 0 ? `(${source})()` : source;
   const work = world === 'main' ? page.evaluateMainWorld<T>(frameId, run, args) : page.evaluateIsolated<T>(frameId, run, args);
-  const late = (): Error => new Error('the frame did not answer in time');
-  // A closed page fails the capture instead of reading as a frame that stayed silent.
+  let timedOut: Error | undefined;
+  const late = (): Error => (timedOut ??= new Error('the frame did not answer in time'));
+  // A closed page fails the capture instead of reading as a frame that stayed silent, and with what closed it: the fixed
+  // bound may have run out first.
   const silent = (cause: unknown): undefined => {
-    if (page.isClosed()) throw cause instanceof AggregateError ? cause.errors[0] : cause;
-    return undefined;
+    if (!page.isClosed()) return undefined;
+    if (!(cause instanceof AggregateError)) throw cause;
+    throw cause.errors.find((error: unknown) => error !== timedOut) ?? cause.errors[0];
   };
   const fixed = withTimeout(work, FRAME_MASK_TIMEOUT_MS, late);
   if (frameId !== page.mainFrame) return fixed.catch(silent);
