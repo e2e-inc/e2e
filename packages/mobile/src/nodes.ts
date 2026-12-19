@@ -27,6 +27,8 @@ export interface ProjectedNode {
   /** Platform element type, lower-cased (`text-field`, `cell`, `navigation-bar`). */
   readonly kind: string;
   readonly raw: RawNode;
+  /** A press at the centre would hit the keyboard, even if a child is visible. */
+  readonly keyboardCovered: boolean;
   readonly node: SemanticNode;
   readonly parent: ProjectedNode | undefined;
 }
@@ -151,37 +153,48 @@ const UNCHECKED_VALUES = new Set(['0', 'off', 'false', 'unchecked']);
 /** Platform element types that are the soft keyboard or one of its keys, as agent-device names them. */
 const KEYBOARD_KINDS: ReadonlySet<string> = new Set(['keyboard', 'key']);
 
-/**
- * Whether a raw node is the soft keyboard: the keyboard element or one of
- * its keys (a capture can list keys with no keyboard around them), or the
- * suggestion strip UIKit draws along its top edge (`UISystemInputAssistantView`),
- * which XCTest lists beside the keyboard, not inside it.
- */
+/** A dock item alone establishes presence but cannot locate the rows of keys. */
+function isKeyboardBody(node: RawNode): boolean {
+  return KEYBOARD_KINDS.has(kindOf(node)) || node.role === '_UIRemoteKeyboardPlaceholderView';
+}
+
+/** XCTest lists the dock and the placeholder around the keys as separate siblings. */
+function isKeyboardSurface(node: RawNode): boolean {
+  return isKeyboardBody(node) || isDockButton(node);
+}
+
+/** A dock button can sit outside the frame reported for the keys. */
+export function isDockButton(node: RawNode): boolean {
+  return node.role === 'UIKeyboardDockItemButton';
+}
+
+/** The suggestion strip can also appear by itself with a hardware keyboard. */
 function isKeyboardElement(node: RawNode): boolean {
-  return KEYBOARD_KINDS.has(kindOf(node)) || node.identifier === 'SystemInputAssistantView';
+  return isKeyboardSurface(node) || node.identifier === 'SystemInputAssistantView';
 }
 
 /**
- * Whether the tree lists the soft keyboard drawn on screen: a keyboard or a
- * key with a nonzero frame that overlaps the screen. The suggestion strip
+ * Whether the keyboard, a key, its dock or its placeholder has a nonzero
+ * frame that overlaps the screen. The suggestion strip
  * alone is not one: with a hardware keyboard, XCTest lists the strip and no
  * keys. A keyboard left in the tree off screen after it was dismissed is not
  * one either, and with no viewport and no window to bound the screen nothing
  * counts, since the tree's own extent would hold the keyboard it is asked
  * about.
  */
-export function keyboardOnScreen(nodes: readonly RawNode[], viewport: ViewportSize | undefined): boolean {
+export function keyboardOnScreen(nodes: readonly RawNode[], viewport: ViewportSize | undefined, part: 'any' | 'body' = 'any'): boolean {
   const screen = viewport ?? screenOf(nodes);
-  return screen !== undefined && onScreenRects(drawnKeyboardRects(nodes, (node) => KEYBOARD_KINDS.has(kindOf(node))), screen).length > 0;
+  return screen !== undefined && onScreenRects(drawnKeyboardRects(nodes, part === 'body' ? isKeyboardBody : isKeyboardSurface), screen).length > 0;
 }
 
 /**
  * The top edge of the highest keyboard element drawn on `viewport`, the
  * suggestion strip included, so a drag that starts above it starts on
- * neither the keys nor the strip; undefined when there is none.
+ * neither the keys nor the strip. A dock button cannot locate the top row.
  */
 export function keyboardElementsTop(nodes: readonly RawNode[], viewport: ViewportSize): number | undefined {
-  const onScreen = onScreenRects(drawnKeyboardRects(nodes), viewport);
+  const rects = drawnKeyboardRects(nodes, node => isKeyboardBody(node) || node.identifier === 'SystemInputAssistantView');
+  const onScreen = onScreenRects(rects, viewport);
   return onScreen.length === 0 ? undefined : Math.min(...onScreen.map((rect) => rect.y));
 }
 
@@ -190,8 +203,8 @@ function onScreenRects(rects: readonly Rect[], screen: ViewportSize): Rect[] {
   return rects.filter((rect) => rect.x < screen.width && rect.x + rect.width > 0 && rect.y < screen.height && rect.y + rect.height > 0);
 }
 
-/** The frames of the tree's drawn nodes (a nonzero frame, not hidden from the user) that `include` picks, by default every keyboard element. */
-function drawnKeyboardRects(nodes: readonly RawNode[], include: (node: RawNode) => boolean = isKeyboardElement): Rect[] {
+/** The frames of the tree's drawn nodes (a nonzero frame, not hidden from the user) that `include` picks. */
+function drawnKeyboardRects(nodes: readonly RawNode[], include: (node: RawNode) => boolean): Rect[] {
   return nodes.flatMap((node) => {
     const { rect } = node;
     if (rect === undefined || !(rect.width > 0 && rect.height > 0)) return [];
@@ -199,29 +212,67 @@ function drawnKeyboardRects(nodes: readonly RawNode[], include: (node: RawNode) 
   });
 }
 
-/**
- * The band the soft keyboard covers: the frame the capture's producer
- * measured or derived, else the keyboard elements in the tree (the keys and
- * the suggestion strip above them), from the highest one's top edge to the
- * bottom of the screen, since the dock under the keys is the keyboard's too.
- * agent-device's iOS simulator capture publishes no frame, only the elements.
- * A producer that saw no docked keyboard (`absent`, a rejected tree, a probe
- * that says hidden) leaves no band, whatever the tree holds.
- */
+// XCTest can omit the 58-point iPhone dock. Allow for rounding, but a
+// full-width iPad keyboard can be undocked even close to the bottom.
+const PHONE_DOCK_HEIGHT = 60;
+const MAX_DOCK_BUTTON_SIZE = 80;
+
+/** Extend the keys only over a connected dock or a missing iPhone dock. */
+function withDock(frame: Rect, screen: ViewportSize | undefined, dock: readonly Rect[], keysOnly: boolean): Rect {
+  if (screen === undefined) return frame;
+  const width = Math.min(screen.width, frame.x + frame.width) - Math.max(0, frame.x);
+  const bottom = frame.y + frame.height;
+  const gap = screen.height - bottom;
+  if (width < screen.width * 0.95 || gap <= 0) return frame;
+  const connected = dock.some(item => item.y <= bottom && item.y + item.height >= screen.height - 1);
+  const compact = Math.min(screen.width, screen.height) < 600;
+  if (!connected && !(compact && (keysOnly || gap <= PHONE_DOCK_HEIGHT))) return frame;
+  return { ...frame, height: screen.height - frame.y };
+}
+
+interface KeyboardRegions {
+  readonly body: Rect | undefined;
+  readonly accessories: readonly Rect[];
+}
+
+/** A suggestion strip can touch the keys or appear alone with a hardware keyboard. */
 export function keyboardBand(
   nodes: readonly RawNode[],
   fact: CaptureSnapshotResult['keyboard'],
   viewport: ViewportSize | undefined,
-): Rect | undefined {
-  if (fact?.kind === 'visible' || fact?.kind === 'derived') return fact.frame;
-  if (fact?.kind === 'absent' || fact?.kind === 'tree-rejected' || (fact?.kind === 'visibility-only' && !fact.visible)) return undefined;
-  const boards = drawnKeyboardRects(nodes);
-  if (boards.length === 0) return undefined;
+): KeyboardRegions | undefined {
+  if (fact?.kind === 'absent' || ((fact?.kind === 'visibility-only' || fact?.kind === 'tree-rejected') && fact.visible === false)) return undefined;
+  const screen = viewport ?? screenOf(nodes);
+  const visible = (include: (node: RawNode) => boolean): Rect[] => {
+    const rects = drawnKeyboardRects(nodes, include);
+    return screen === undefined ? rects : onScreenRects(rects, screen);
+  };
+  const dock = visible(isDockButton);
+  const accessories = [...dock, ...visible(node => node.identifier === 'SystemInputAssistantView')];
+  const boards = visible(isKeyboardBody);
+  const body = fact?.kind === 'visible' || fact?.kind === 'derived' ? fact.frame : enclosingRect(boards);
+  if (body === undefined) return accessories.length === 0 ? undefined : { body, accessories };
+  // Older simulator captures can list only inset keys, with no frame to measure the dock gap from.
+  const keysOnly = fact === undefined && nodes.some((node) => kindOf(node) === 'key') && !nodes.some((node) => kindOf(node) === 'keyboard');
+  const frame = withDock(body, screen, dock, keysOnly);
+  // A placeholder can include the suggestion strip. Extending the key frame
+  // to its top would hide partially exposed controls before an offset tap.
+  for (const rect of boards) {
+    if (rect.y < frame.y || rect.x < frame.x || rect.x + rect.width > frame.x + frame.width || rect.y + rect.height > frame.y + frame.height) {
+      accessories.push(rect);
+    }
+  }
+  return { body: frame, accessories };
+}
+
+/** Smallest rectangle containing the drawn keys. */
+function enclosingRect(rects: readonly Rect[]): Rect | undefined {
+  if (rects.length === 0) return undefined;
   let left = Infinity;
   let right = -Infinity;
   let top = Infinity;
-  let bottom = (viewport ?? viewportOf(nodes))?.height ?? 0;
-  for (const rect of boards) {
+  let bottom = -Infinity;
+  for (const rect of rects) {
     left = Math.min(left, rect.x);
     right = Math.max(right, rect.x + rect.width);
     top = Math.min(top, rect.y);
@@ -671,16 +722,25 @@ function isSystemBar(node: RawNode, screen: ViewportSize | undefined, displayOnl
   return y <= 0 || y + height >= screen.height - 1e-6;
 }
 
-/**
- * Whether the soft keyboard draws over the point a touch on `rect` aims at,
- * its centre: the keyboard sits above every app window, so a touch there
- * lands on a key, and the user sees the keyboard, not the node.
- */
-function underKeyboard(rect: Rect | undefined, keyboard: Rect | undefined): boolean {
-  if (rect === undefined || keyboard === undefined) return false;
-  const x = rect.x + rect.width / 2;
-  const y = rect.y + rect.height / 2;
-  return x >= keyboard.x && x <= keyboard.x + keyboard.width && y >= keyboard.y && y <= keyboard.y + keyboard.height;
+/** Partial coverage can block the default press while leaving a safe locator offset. */
+function keyboardCoverage(rect: Rect | undefined, keyboard: KeyboardRegions | undefined): 'centre' | 'node' | undefined {
+  if (rect === undefined || keyboard === undefined) return undefined;
+  const centre = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+  const { body, accessories } = keyboard;
+  const end = { x: rect.x + rect.width, y: rect.y + rect.height };
+  let coveredCentre = false;
+  if (body && contains(body, centre)) {
+    if (contains(body, rect) && contains(body, end)) return 'node';
+    coveredCentre = true;
+  }
+  for (const cover of accessories) {
+    if (contains(cover, centre)) coveredCentre = true;
+    if (!contains(cover, rect) || end.x > cover.x + cover.width) continue;
+    if (end.y <= cover.y + cover.height) return 'node';
+    // The centre can lie on either side of the seam between the strip and keys.
+    if (body && body.y <= cover.y + cover.height && body.x <= rect.x && contains(body, end)) return 'node';
+  }
+  return coveredCentre ? 'centre' : undefined;
 }
 
 /** A `SemanticNode` built one property at a time, so an absent one is left out rather than spread in. */
@@ -695,9 +755,8 @@ type MutableStates = { -readonly [Key in keyof NodeStates]: NodeStates[Key] };
  * none leaves it to `viewportOf`. Android's system bars are left out with
  * their children, see `isSystemBar`.
  *
- * `keyboard` is the band the soft keyboard covers. A node the keyboard draws
- * over is hidden, as one scrolled off screen is: its centre is in the band
- * and none of its children shows. Exempt are the keyboard's own nodes (see
+ * A node with no visible children is hidden when the keyboard covers the
+ * whole node. Exempt are the keyboard's own nodes (see
  * `keyboardSide`) and the focused node, the field the keyboard types into:
  * the platform keeps it above the keyboard, and on iOS its reported frame can
  * lag behind where it moved to.
@@ -708,7 +767,7 @@ export function projectSnapshot(
     readonly mintId: () => string;
     readonly viewport?: ViewportSize | undefined;
     readonly refsGeneration?: number | undefined;
-    readonly keyboard?: Rect | undefined;
+    readonly keyboard?: KeyboardRegions | undefined;
   },
 ): ProjectedSnapshot {
   const viewport = options.viewport ?? viewportOf(raw);
@@ -727,13 +786,14 @@ export function projectSnapshot(
     else siblings.push(position);
   });
 
-  const keyboard = options.keyboard === undefined ? new Set<number>() : keyboardSide(raw, parents, roots, children, options.keyboard);
+  const body = options.keyboard?.body;
+  const keyboard = body === undefined ? new Set<number>() : keyboardSide(raw, parents, roots, children, body);
   const index: ProjectedNode[] = [];
   const build = (position: number, parent: ProjectedNode | undefined, parentOnKeyboard: boolean): SemanticNode => {
     const source = raw[position] as RawNode;
     const id = options.mintId();
     const kind = kindOf(source);
-    const onKeyboard = parentOnKeyboard || keyboard.has(position) || source.keyboardOwned === true || isKeyboardElement(source);
+    const onKeyboard = parentOnKeyboard || keyboard.has(position) || source.keyboardOwned === true || source.role === 'UIRemoteKeyboardWindow' || isKeyboardElement(source);
     const android = isAndroidClass(source.type);
     // The role React Native spelled into the value outranks the platform's
     // `Other`: it is the role the app declared, and iOS had no trait for it.
@@ -755,12 +815,14 @@ export function projectSnapshot(
     const name = nonEmpty(source.contentDescription) ?? label;
     const placeholder = folded?.placeholder ?? nonEmpty(source.placeholder);
     const attributes = nodeAttributes(source, android, { identifier, placeholder });
+    const coverage = onKeyboard ? undefined : keyboardCoverage(source.rect, options.keyboard);
     const projected: { node: SemanticNode | undefined } = { node: undefined };
     const entry: ProjectedNode = {
       id,
       ref: stripRef(source.ref),
       kind,
       raw: source,
+      keyboardCovered: coverage !== undefined,
       parent,
       get node(): SemanticNode {
         return projected.node as SemanticNode;
@@ -768,7 +830,7 @@ export function projectSnapshot(
     };
     index.push(entry);
     const childNodes = kids.filter((child) => child !== folded?.child).map((child) => build(child, entry, onKeyboard));
-    const covered = !onKeyboard && source.focused !== true && underKeyboard(source.rect, options.keyboard) && childNodes.every((child) => child.states?.hidden === true);
+    const covered = (coverage === 'node' || (android && coverage === 'centre')) && source.focused !== true && childNodes.every((child) => child.states?.hidden === true);
     // An echoing link span takes the disabled state of its `Text`, which
     // React Native sets on the `Text` alone.
     const echoedText = echoes.get(position);
@@ -825,15 +887,9 @@ export function projectSnapshot(
 }
 
 /**
- * The positions whose subtrees belong to the keyboard, beyond the keyboard
- * element itself: the window that holds it, and the nodes after it under
- * the same parent that lie inside the band. Both platforms put the
- * keyboard's dock (the globe and dictation buttons) and suggestion bar there,
- * outside the keyboard element, and agent-device marks them `keyboardOwned`
- * only on some captures. A later sibling that starts above the band is app
- * content, not dock: XCTest lists the keyboard either before the app or after
- * it, so document order alone cannot say which side of the keyboard a node
- * is on.
+ * Older captures give the dock buttons no role or ownership flag. Only
+ * infer them at the bottom edge. App controls can follow the keyboard
+ * under the same parent or share its window.
  */
 function keyboardSide(
   raw: readonly RawNode[],
@@ -847,14 +903,12 @@ function keyboardSide(
     if (kindOf(node) !== 'keyboard') return;
     const parent = parents[position];
     for (const sibling of parent === undefined ? roots : (children.get(parent) ?? [])) {
-      const rect = (raw[sibling] as RawNode).rect;
-      if (sibling > position && rect !== undefined && rect.y >= band.y) side.add(sibling);
-    }
-    for (let ancestor = parent; ancestor !== undefined; ancestor = parents[ancestor]) {
-      if (kindOf(raw[ancestor] as RawNode) === 'window') {
-        side.add(ancestor);
-        break;
-      }
+      const candidate = raw[sibling] as RawNode;
+      if (sibling <= position || candidate.keyboardOwned === false || candidate.identifier !== undefined || candidate.role !== undefined) continue;
+      const rect = candidate.rect;
+      if (kindOf(candidate) !== 'button' || rect === undefined || rect.width > MAX_DOCK_BUTTON_SIZE || rect.height > MAX_DOCK_BUTTON_SIZE) continue;
+      const atCorner = rect.x - band.x <= rect.width || band.x + band.width - (rect.x + rect.width) <= rect.width;
+      if (atCorner && rect.y >= band.y && Math.abs(rect.y + rect.height - (band.y + band.height)) <= 1) side.add(sibling);
     }
   });
   return side;
