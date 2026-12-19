@@ -137,17 +137,33 @@ describe('AI trace inline media', () => {
     if (size > 3) expect(JSON.stringify(recorded.chat)).not.toContain(encoded);
   });
 
-  it('omits tool history bytes on both object generation spans', async () => {
+  it('keeps citations separate from the model text and omits inline source bytes', async () => {
+    const { chat, output } = await record([{ role: 'user', content: 'look' }], [
+      { type: 'text', text: 'answer' },
+      { type: 'source', sourceType: 'url', id: '1', url: 'https://example.com/reference' },
+      { type: 'source', sourceType: 'url', id: '2', url: 'data:text/plain;base64,ZGF0YQ==' },
+      { type: 'source', sourceType: 'document', id: '3', title: 'Report', mediaType: 'application/pdf' },
+    ]);
+    expect(jsonAttribute(chat, 'ai.response.sources')).toMatchObject([
+      { id: '1', url: 'https://example.com/reference' },
+      { id: '2', url: '[binary 4 bytes omitted]' },
+      { id: '3', title: 'Report', mediaType: 'application/pdf' },
+    ]);
+    expect(output).toMatchObject([{ parts: [{ type: 'text', content: 'answer' }] }]);
+  });
+
+  it('omits tool history bytes and serializes transformed object results', async () => {
     const recorder = new AiTraceRecorder(aiTraceOptions);
     const encoded = 'ZGF0YQ==';
     const model = new MockLanguageModelV4({
       doGenerate: async () => ({
-        content: [{ type: 'text', text: '{}' }], finishReason: { unified: 'stop', raw: undefined }, warnings: [],
+        content: [{ type: 'text', text: '{"answer":"1234"}' }], finishReason: { unified: 'stop', raw: undefined }, warnings: [],
         usage: { inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 1, text: 1, reasoning: 0 } },
       }),
     });
     await generateObject({
-      model, schema: z.object({}), telemetry: { integrations: [recorder.telemetry] },
+      model, telemetry: { integrations: [recorder.telemetry] },
+      schema: z.object({ answer: z.string().transform(value => ({ bytes: new TextEncoder().encode(value), id: BigInt(value) })) }),
       prompt: [
         { role: 'user', content: 'look' },
         { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 't', toolName: 'inspect', input: {} }] },
@@ -158,6 +174,10 @@ describe('AI trace inline media', () => {
     });
     const spans = spansOf(recorder.drain());
     expect(spans).toHaveLength(2);
+    const generation = spans.find(span => span.name.startsWith('invoke_agent '))!;
+    expect(jsonAttribute(generation, 'gen_ai.output.messages')).toMatchObject([
+      { parts: [{ content: '{"answer":{"bytes":"[binary 4 bytes omitted]","id":"1234"}}' }] },
+    ]);
     for (const span of spans) expect(JSON.stringify(jsonAttribute(span, 'gen_ai.input.messages'))).toContain('[binary 4 bytes omitted]');
     expect(JSON.stringify(spans)).not.toContain(encoded);
   });

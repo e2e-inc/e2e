@@ -299,6 +299,28 @@ describe('AiTraceRecorder', () => {
     }
   });
 
+  it('ends a disconnected stream with its provider error even without a finish part', async () => {
+    const { recorder, telemetry } = recording(text => text.replaceAll('bad-key', '[secret]'));
+    const model = new MockLanguageModelV4({
+      doStream: async () => ({
+        stream: new ReadableStream({
+          start(controller) {
+            controller.enqueue({ type: 'stream-start', warnings: [] });
+            controller.enqueue({ type: 'error', error: new Error('disconnect bad-key') });
+            controller.close();
+          },
+        }),
+      }),
+    });
+    await streamText({ model, prompt: 'go', maxRetries: 0, telemetry, onError: () => {} }).consumeStream();
+    const spans = spansOf(recorder.drain());
+    const [chat] = chats(spans);
+    expect(chat?.status).toEqual({ code: 2, message: 'disconnect [secret]' });
+    expect(attributesOf(chat!)['error.type']).toBe('_OTHER');
+    expect(BigInt(chat!.endTimeUnixNano)).toBeLessThanOrEqual(BigInt(named(spans, 'step 1').endTimeUnixNano));
+    expect(spansOf(recorder.drain({ all: true }))).toEqual([]);
+  });
+
   it.each([{}, { recordInputs: false }, { recordOutputs: false }].flatMap(options => [
     { failure: 'throw', options }, { failure: 'error part', options },
   ]))('ends a failed stream attempt before backoff for %j', async ({ failure, options }) => {
@@ -341,6 +363,19 @@ describe('AiTraceRecorder', () => {
     expect(BigInt(succeeded!.startTimeUnixNano) - BigInt(failed!.endTimeUnixNano)).toBeGreaterThan(50_000_000n);
     expect(named(spans, 'step 1').status).toEqual({});
     expect(JSON.stringify(spans)).not.toContain('bad-key');
+  });
+
+  it('keeps generations when the runtime context includes a cyclic client', async () => {
+    const { recorder, telemetry } = recording();
+    const client = { pool: {} };
+    Object.assign(client.pool, { client });
+    await generateText({
+      model: scripted([{ text: 'ok' }]), prompt: 'go', runtimeContext: { client },
+      telemetry: { ...telemetry, includeRuntimeContext: { client: true } },
+    });
+    expect(spansOf(recorder.drain()).map(span => span.name).toSorted()).toEqual([
+      `chat ${MODEL}`, `invoke_agent ${MODEL}`, 'step 1',
+    ]);
   });
 
   it('names a step after its API and label; outside a scope a generation is its own trace under the SDK function id', async () => {

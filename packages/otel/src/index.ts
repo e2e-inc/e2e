@@ -7,7 +7,7 @@ import { hrTimeDuration, millisToHrTime } from '@opentelemetry/core';
 import { JsonTraceSerializer } from '@opentelemetry/otlp-transformer';
 import { resourceFromAttributes } from '@opentelemetry/resources';
 import { AlwaysOnSampler, TracerProvider, type ReadableSpan, type Span as SdkSpan } from '@opentelemetry/sdk-trace';
-import { isRecord, jsonData, promptMessages, readableFile, redactedContent, redactedNumber, setTraceField, traceInput, type ToolView } from './ai-trace-content.ts';
+import { isRecord, jsonData, omitDataUrl, promptMessages, readableFile, redactedContent, redactedNumber, setTraceField, traceInput, type ToolView } from './ai-trace-content.ts';
 import pkg from '../package.json' with { type: 'json' };
 
 /** The runner owns the scope. Consumers of the recorder can typecheck without core installed. */
@@ -66,6 +66,12 @@ function spanToolKey({ attributes }: ReadableSpan): string | undefined {
   return typeof call === 'string' && typeof tool === 'string' ? toolKey(call, tool) : undefined;
 }
 
+/** A streaming retry opens a new chat under the same generation ID. */
+function chatCallId({ attributes }: ReadableSpan): string | undefined {
+  const call = attributes['e2e.internal.call'];
+  return typeof call === 'string' && attributes['gen_ai.operation.name'] === 'chat' ? call : undefined;
+}
+
 /** The same attribution goes on the scope and on the spans the AI SDK creates inside it. */
 function attribution(active: ActiveScope | undefined): Attributes {
   if (!active) return {};
@@ -103,7 +109,7 @@ class Recording extends OpenTelemetry {
   readonly tool = new AsyncLocalStorage<Span>();
   readonly tools = new Map<string, Span>();
   readonly views = new Map<string, ToolView[]>();
-  readonly rejections = new Map<string, Rejection>();
+  readonly chats = new Map<string, { span: Span; rejection?: Rejection }>();
   aborting = false;
 
   constructor(options: ConstructorParameters<typeof OpenTelemetry>[0], private readonly describeError: RecorderOptions['providerFailureMessage']) {
@@ -126,14 +132,16 @@ class Recording extends OpenTelemetry {
     },
   ): Promise<T> {
     // generateText retries in the same span. streamText closes it before the next attempt.
-    this.rejections.delete(callId);
+    const chat = this.chats.get(callId);
+    if (!chat) return execute();
+    delete chat.rejection;
     const rejected = (error: unknown) => {
       // Match the SDK's wall-clock timestamps, even after the host wakes from sleep.
-      this.rejections.set(callId, {
+      chat.rejection = {
         time: millisToHrTime(Date.now()),
         statusCode: isRecord(error) && typeof error['statusCode'] === 'number' ? error['statusCode'] : undefined,
         message: recordInputs === false || recordOutputs === false ? undefined : this.describeError(error),
-      });
+      };
     };
     let result: T;
     try {
@@ -162,10 +170,12 @@ class Recording extends OpenTelemetry {
   }
 
   override onStart(event: Parameters<OpenTelemetry['onStart']>[0]): void {
-    if ('prompt' in event && Array.isArray(event.prompt)) {
-      return super.onStart({ ...event, prompt: promptMessages(event.prompt) });
+    // The integration flattens runtime context even when disabled. Clients can contain cycles.
+    const start = { ...event, runtimeContext: {} };
+    if ('prompt' in start && Array.isArray(start.prompt)) {
+      return super.onStart({ ...start, prompt: promptMessages(start.prompt) });
     }
-    super.onStart('messages' in event && event.messages ? { ...event, messages: promptMessages(event.messages) } : event);
+    super.onStart('messages' in start && start.messages ? { ...start, messages: promptMessages(start.messages) } : start);
   }
 
   override onObjectStepStart(event: Parameters<OpenTelemetry['onObjectStepStart']>[0]): void {
@@ -177,7 +187,11 @@ class Recording extends OpenTelemetry {
   }
 
   override experimental_onDecideStart(event: Parameters<OpenTelemetry['experimental_onDecideStart']>[0]): void {
-    super.experimental_onDecideStart(Array.isArray(event.state) ? { ...event, state: event.state.map(readableFile) } : event);
+    super.experimental_onDecideStart({ ...event, runtimeContext: {}, state: Array.isArray(event.state) ? event.state.map(readableFile) : event.state });
+  }
+
+  override experimental_onExtractStart(event: Parameters<OpenTelemetry['experimental_onExtractStart']>[0]): void {
+    super.experimental_onExtractStart({ ...event, runtimeContext: {} });
   }
 
   override experimental_onDecisionModelCallStart(event: Parameters<OpenTelemetry['experimental_onDecisionModelCallStart']>[0]): void {
@@ -188,11 +202,31 @@ class Recording extends OpenTelemetry {
     super.onStepError(this.withProviderMessage(event));
   }
 
+  override onStepEnd(event: Parameters<OpenTelemetry['onStepEnd']>[0]): void {
+    // An error part followed by EOF skips onLanguageModelCallEnd.
+    const chat = this.chats.get(event.callId);
+    if (event.finishReason === 'error' && chat?.rejection) {
+      chat.span.setStatus({ code: SpanStatusCode.ERROR });
+      chat.span.end(chat.rejection.time);
+    }
+    super.onStepEnd(event);
+  }
+
   override onError(event: unknown): void {
     super.onError(event && typeof event === 'object' && 'error' in event ? this.withProviderMessage(event) : event);
   }
 
   override onLanguageModelCallEnd(event: Parameters<OpenTelemetry['onLanguageModelCallEnd']>[0]): void {
+    // The SDK excludes citations from GenAI message parts. Keep them as response metadata.
+    const sources = event.content.filter(part => part.type === 'source');
+    if (sources.length) {
+      this.chats.get(event.callId)?.span.setAttribute('ai.response.sources', JSON.stringify(sources.map(source => {
+        const { sourceType, id, title } = source;
+        return sourceType === 'url'
+          ? { sourceType, id, title, url: omitDataUrl(source.url) }
+          : { sourceType, id, title, mediaType: source.mediaType, filename: source.filename };
+      })));
+    }
     super.onLanguageModelCallEnd({ ...event, content: event.content.map(traceInput) });
   }
 
@@ -211,6 +245,7 @@ class Recording extends OpenTelemetry {
 
   // The tool span already holds the result. Keep the call and the final answer on the generation.
   override onEnd(event: Parameters<OpenTelemetry['onEnd']>[0]): void {
+    if ('object' in event) return super.onEnd({ ...event, object: jsonData(event.object) });
     if (!('content' in event)) return super.onEnd(event);
     const content = event.content.filter(part => part.type !== 'tool-result').map(traceInput);
     super.onEnd({ ...event, content });
@@ -290,6 +325,8 @@ export class AiTraceRecorder {
     spanProcessors: [{
       onStart: span => {
         this.open.set(span.spanContext().spanId, span);
+        const call = chatCallId(span);
+        if (call !== undefined) this.telemetry.chats.set(call, { span });
         const key = spanToolKey(span);
         if (key) this.telemetry.tools.set(key, span);
       },
@@ -300,11 +337,11 @@ export class AiTraceRecorder {
         this.open.delete(span.spanContext().spanId);
         const key = spanToolKey(span);
         if (key) this.telemetry.tools.delete(key);
-        const call = span.attributes['e2e.internal.call'];
+        const call = chatCallId(span);
         let rejection: Rejection | undefined;
-        if (typeof call === 'string' && span.attributes['gen_ai.operation.name'] === 'chat') {
-          if (span.status.code === SpanStatusCode.ERROR) rejection = this.telemetry.rejections.get(call);
-          this.telemetry.rejections.delete(call);
+        if (call !== undefined) {
+          if (span.status.code === SpanStatusCode.ERROR) rejection = this.telemetry.chats.get(call)?.rejection;
+          this.telemetry.chats.delete(call);
         }
         if (!this.disposed) this.ended.push({ span, rejection });
       },
@@ -396,10 +433,7 @@ export class AiTraceRecorder {
       // Neither raw spans nor a serialization error containing their contents can cross IPC.
     } finally {
       this.ended.length = 0;
-      if (!this.open.size) {
-        this.telemetry.views.clear();
-        this.telemetry.rejections.clear();
-      }
+      if (!this.open.size) this.telemetry.views.clear();
     }
     return { resourceSpans: [], failed: true };
   }

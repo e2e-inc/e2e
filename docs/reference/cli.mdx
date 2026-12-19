@@ -1104,9 +1104,9 @@ Each test attempt that calls the model gets one trace.
 | --- | --- |
 | `<test title>` | The attempt. Named agents add ` · as <agent>`. Retries add ` · attempt <n>`, starting at 2. |
 | `agent.act "<label>"` and other agent steps | One step. |
-| `invoke_agent <model>` | One generation of a step: its first prompt, final output, and total token usage. |
+| `invoke_agent <functionId>` or `invoke_agent <model>` | One generation, with its first prompt, final output, and total token usage. The name uses `telemetry.functionId` when set and the model ID otherwise. |
 | `step <n>` | One round of a generation: a model call and the tools it asked for. |
-| `chat <model>` | One model call: system instructions, input and output messages, tool definitions, token usage, finish reason, and provider metadata. |
+| `chat <model>` | One model call with system instructions, input and output messages, tool definitions, token usage, finish reason, and provider metadata. Citations appear in `ai.response.sources`. |
 | `execute_tool <tool>` | One tool the agent ran, with its arguments and result. |
 
 To list spans in order and read one model response, set `SPAN_ID` to the ID of a `chat` span from the first command.

@@ -131,7 +131,7 @@ function omitInlineData(value: unknown): unknown {
 }
 
 /** Only data URLs carry the file itself. */
-function omitDataUrl(value: unknown): unknown {
+export function omitDataUrl(value: unknown): unknown {
   const url = value instanceof URL ? value.href : value;
   return typeof url === 'string' && /^data:/i.test(url) ? omitInlineData(url) : url;
 }
@@ -266,7 +266,7 @@ const WITHOUT_MEDIA: ReadonlyMap<string, typeof messages> = new Map([
 /** Only parse known JSON fields. Error messages, names and labels are always plain text. */
 const JSON_ATTRIBUTES = new Set([
   'gen_ai.system_instructions', 'gen_ai.tool.definitions', 'gen_ai.tool.call.arguments', 'gen_ai.tool.call.result',
-  'ai.response.providerMetadata', 'ai.response.usage', 'ai.prompt.toolChoice', 'ai.decision.questions', 'ai.decision.answers',
+  'ai.response.providerMetadata', 'ai.response.sources', 'ai.response.usage', 'ai.prompt.toolChoice', 'ai.decision.questions', 'ai.decision.answers',
 ]);
 
 /** Redact after unescaping each value. Never fall back to raw content on malformed or overly deep JSON. */
