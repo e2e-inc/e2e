@@ -47,6 +47,7 @@ import { FIRST_SCREEN, type EngineCall } from './contract.ts';
 import { MAX_UNSETTLED, PendingErrors } from './pending-errors.ts';
 import { checkExtension, checkIntersection, checkStorage, handleShapeProblem, withScreenSteps } from './results.ts';
 import { acceptLogEvent, appLogEntry, logEventEntry, createAppLogRoute, createDownloadRoute, createEnvironmentFacts, redactHeardEvent, tell, type LogEvent } from './session-routes.ts';
+import { ScreenOpenings } from './screen-openings.ts';
 import { engineCall, raceAbort } from './timing.ts';
 import {
   EngineError,
@@ -405,6 +406,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
   };
 
   const onHandle = (current: EngineSessionHandle) => current;
+  const openings = new ScreenOpenings();
   const listScreensRaw = guard('screens', (h) => h.screens, (screens) => screens.list, { bound: true });
   const focusScreenRaw = guard('screens', (h) => h.screens, (screens) => screens.focus, { mutates: true });
   const closeScreenRaw = guard('screens', (h) => h.screens, (screens) => screens.close, { mutates: true });
@@ -445,6 +447,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
   /** The open screen at a zero-based index, in the order the screens opened, as the agent counts tabs. */
   const screenAt = async (index: number, operation: EngineCall): Promise<EngineScreen> => {
     const { screens: listed } = await listScreensRaw(operation);
+    openings.listed(listed);
     const screen = Number.isSafeInteger(index) ? listed[index] : undefined;
     if (screen === undefined) throw new TestError('ACTION_FAILED', `there is no tab ${String(index + 1)}: ${String(listed.length)} ${listed.length === 1 ? 'is' : 'are'} open`);
     return checkScreen(screen);
@@ -469,6 +472,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
         done();
       }
       const { screens: listed } = await listScreensRaw(leftSince(operation, startedMs));
+      openings.listed(listed);
       if (listed.length <= 1) throw new TestError('ACTION_FAILED', 'the last open tab cannot be closed');
       const screen = Number.isSafeInteger(index) ? listed[index] : undefined;
       if (screen === undefined) throw new TestError('ACTION_FAILED', `there is no tab ${String(index + 1)}: ${String(listed.length)} are open`);
@@ -687,6 +691,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
   const listWindows = async (operation: SessionCall): Promise<EngineScreenList> => {
     const list = await retryListing(listScreensRaw, operation);
     const listed = list.screens.map(checkScreen);
+    openings.listed(listed);
     forgetClosedScreens(list);
     const first = listed.findIndex((screen) => screen.id === list.primaryId);
     return first <= 0 ? list : { ...list, screens: [listed[first]!, ...listed.slice(0, first), ...listed.slice(first + 1)] };
@@ -857,6 +862,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
       await performAtRaw(operation, point, action);
     },
     windows: {
+      openings,
       get addressable() {
         return handle?.screens !== undefined;
       },

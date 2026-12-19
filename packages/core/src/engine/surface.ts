@@ -23,6 +23,7 @@ import type {
   ViewportSize,
 } from './contract.ts';
 import type { EngineExtension, EngineObserveOptions, EngineScreen, EngineScreenList, EngineScreenshotOptions, EngineSnapshot, EngineStepFactory, EngineStorageData } from './index.ts';
+import type { ScreenOpenings } from './screen-openings.ts';
 import type { LogLevel, LogLocation, ScreenScope } from '../types.ts';
 
 export type * from './contract.ts';
@@ -224,6 +225,8 @@ export interface SessionApp {
  * UNSUPPORTED_CAPABILITY when the engine lacks it.
  */
 export interface SessionWindows {
+  /** Which new tabs a trigger can select while other opens are still pending. */
+  readonly openings: ScreenOpenings;
   /** Whether the engine declared `screens`: only then may an operation name a screen. */
   readonly addressable: boolean;
   /** Whether the engine opens a blank screen on request (`EngineScreens.open`). */

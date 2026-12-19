@@ -269,10 +269,7 @@ function screensMembers(parts: ContextParts): Partial<WindowScreens<WindowScreen
   const { engine, steps } = base;
   const { windows } = engine.session;
 
-  // A listing can see a tab before open returns its id, or while it navigates.
-  let awaitingId = 0;
-  const opening = new Set<string>();
-  const identified = new WeakSet<WindowScreen>();
+  const { openings } = windows;
 
   // One object per screen for the whole attempt, so a test can compare the screens two calls gave.
   const held = new Map<string, WindowScreen>();
@@ -283,21 +280,9 @@ function screensMembers(parts: ContextParts): Partial<WindowScreens<WindowScreen
       screen = buildScreen<WindowScreen>(screenContext, parts.screenExtension, parts.lifecycle, windowMembers(screenContext, listed.id));
       held.set(listed.id, screen);
     }
-    if (awaitingId === 0 && !opening.has(listed.id)) identified.add(screen);
     return screen;
   };
 
-  /** A screen identified before a pending open cannot belong to it. */
-  const available = (id: string) => {
-    if (awaitingId === 0) return !opening.has(id);
-    const screen = held.get(id);
-    return screen !== undefined && identified.has(screen);
-  };
-  const triggerWaits = new Set<Set<string>>();
-  /** A failed tab can appear in a concurrent wait, even when the caller opened it outside the trigger. */
-  const excludeFailedTab = (id: string) => {
-    for (const excluded of triggerWaits) excluded.add(id);
-  };
   const discard = (id: string, timeoutMs = parts.cleanupTimeout) => {
     // A parallel failure can cancel the trigger during the close. Keep the first error.
     return windows.close(id, diagnosticCall({
@@ -311,27 +296,24 @@ function screensMembers(parts: ContextParts): Partial<WindowScreens<WindowScreen
     let abandoned = false;
     let id: string | undefined;
     let opened: WindowScreen | undefined;
-    awaitingId++;
     try {
       opened = await steps.run('screen', 'context.newScreen', '', async () => {
-        const listed = await windows.open(engine.operation());
+        const listed = await openings.open(() => windows.open(engine.operation()));
         // The engine can finish opening after cancellation rejected the public step.
         if (abandoned) {
-          excludeFailedTab(listed.id);
+          openings.failed(listed.id);
           if (trigger !== undefined) await discard(listed.id);
           throw cancelledError();
         }
         id = listed.id;
-        awaitingId--;
-        opening.add(id);
         return screenOf(listed);
       });
       if (url !== undefined) await opened.navigate(url);
-      identified.add(opened);
+      openings.returned(id!);
       return opened;
     } catch (cause) {
       abandoned = true;
-      if (id !== undefined) excludeFailedTab(id);
+      if (id !== undefined) openings.failed(id);
       if (trigger !== undefined) {
         if (id !== undefined) {
           const timeoutMs = trigger.aborted || engine.signal.aborted ? parts.cleanupTimeout : engine.actionTimeout;
@@ -341,9 +323,6 @@ function screensMembers(parts: ContextParts): Partial<WindowScreens<WindowScreen
         await opened.close().catch(() => undefined);
       }
       throw cause;
-    } finally {
-      if (id === undefined) awaitingId--;
-      else opening.delete(id);
     }
   };
 
@@ -408,7 +387,7 @@ function screensMembers(parts: ContextParts): Partial<WindowScreens<WindowScreen
             }
           });
           if (deadline.expired()) throw triggerTimeout();
-          wanted = (each) => !excluded.has(each.id) && available(each.id);
+          wanted = (each) => !excluded.has(each.id) && openings.available(each.id);
         } else {
           wanted = (each) => matches(each, what);
         }
@@ -437,10 +416,8 @@ function screensMembers(parts: ContextParts): Partial<WindowScreens<WindowScreen
       };
       return steps.run('screen', 'context.waitForScreen', '', () => {
         if (typeof what !== 'function') return wait();
-        // A different trigger can discard a tab while this wait is already polling.
-        triggerWaits.add(excluded);
         // A rejection handler on the public step would hide a missing await from the runner.
-        return wait().finally(() => { triggerWaits.delete(excluded); });
+        return openings.watch(excluded, wait);
       });
     },
     // Include the close after cancellation in the command's cleanup.

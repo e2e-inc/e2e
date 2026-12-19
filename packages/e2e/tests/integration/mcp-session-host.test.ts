@@ -979,13 +979,17 @@ return [early, found === expected, await found.isClosed()];`;
     }
   });
 
-  it.each(['screens', 'matcher', 'newScreen'])('takes the first tab identified by %s while a concurrent open has no id', async (source) => {
+  it.each(['screens', 'matcher', 'initial listing', 'status', 'newScreen', 'overlapping opens'])('takes the first tab identified by %s while a concurrent open has no id', async (source) => {
+    const declined = gate();
+    const started = gate();
     const visible = gate();
     const release = gate();
     const fake = createFakeEngine({
       screens: { open: true },
       extend: () => () => ({ context: {
-        popup() { fake.screens!.add('Receipt'); },
+        popup(title: string) { fake.screens!.add(title); },
+        started() { return started.promise; },
+        decline() { declined.open(); },
         listed() { return visible.promise; },
         finishOpen() { release.open(); },
       } }),
@@ -994,10 +998,17 @@ return [early, found === expected, await found.isClosed()];`;
     const hooksFor = windows.hooksFor;
     windows.hooksFor = (handle) => {
       const hooks = hooksFor(handle);
+      let refuse = source === 'overlapping opens';
       let first = true;
       return {
         ...hooks,
         async open(call) {
+          if (refuse) {
+            refuse = false;
+            started.open();
+            await declined.promise;
+            throw new Error('open refused');
+          }
           const tab = await hooks.open!(call);
           if (first) {
             first = false;
@@ -1011,21 +1022,31 @@ return [early, found === expected, await found.isClosed()];`;
     const coded = host(() => fake);
     const id = sessionId(await coded.open({}));
     try {
-      const code = `let slow, ready;
+      const code = `let slow, ready, refused;
 const source = ${JSON.stringify(source)};
 try {
   const found = await context.waitForScreen(async () => {
+    if (source === 'overlapping opens') {
+      refused = context.newScreen().catch(() => undefined);
+      await context.started();
+    }
     if (source !== 'newScreen') {
-      await context.popup();
-      ready = source === 'screens'
-        ? (await context.screens({ title: 'Receipt' }))[0]
-        : await context.waitForScreen({ title: 'Receipt' });
+      await context.popup('First');
+      await context.popup('Second');
+      if (source === 'screens' || refused) await context.screens({ title: 'Second' });
+      if (source === 'matcher') await context.waitForScreen({ title: 'Second' });
+      if (source === 'initial listing') await context.waitForScreen(() => context.popup('Third'));
+      if (source === 'status') await screen.isActive();
     }
     slow = context.newScreen();
     await context.listed();
-    await context.screens();
+    if (refused) {
+      await context.decline();
+      await refused;
+    }
+    const listed = await context.screens();
     const later = await context.newScreen();
-    if (source === 'newScreen') ready = later;
+    ready = source === 'newScreen' ? later : listed[1];
   }, { timeout: 1_000 });
   return found === ready;
 } finally {
@@ -1035,6 +1056,7 @@ try {
       const { result } = await coded.call(id, 'run_code', { code }, { signal: new AbortController().signal });
       expect(result.content).toMatchObject([{ text: expect.stringContaining('Returned: true') }]);
     } finally {
+      declined.open();
       release.open();
       await coded.close('done');
     }
