@@ -23,7 +23,7 @@ import { expandTrace, templateParams, templatesCollide, templateText, templateTr
 import { holdsSecret, jsonWords } from '../cache/tool-call.ts';
 import { targetLabel, type ActionTrace, type DerivedReason, type RecordedModel, type TraceEntry, type TraceTargetDescriptor } from '../cache/trace.ts';
 import { readTraceEntry } from '../cache/trace-read.ts';
-import { Deadline, sleep, withTimeout } from '../internal/time.ts';
+import { sleep, withTimeout } from '../internal/time.ts';
 import type { StepCacheInfo } from '../run/steps.ts';
 import type { JsonValue } from '../types.ts';
 import type { RecordableAction } from './actions.ts';
@@ -799,16 +799,24 @@ export class StepTraceSession {
 
   /** Only a confirmed delete counts as an eviction. */
   private async evict(failedEntry?: TraceEntry): Promise<void> {
-    if (this.cache.store.delete === undefined) return;
-    let timeoutMs: number | undefined;
-    if (failedEntry !== undefined) {
+    const recheck = async () => {
       // Another checkout may have replaced the recording while this replay waited for its deadline.
-      const grace = new Deadline(EVICTION_GRACE_MS);
-      const current = await withTimeout(this.readEntry(), grace.remaining(), () => new Error('cache recheck timed out')).catch(() => undefined);
-      if (current?.status !== 'hit' || !isDeepStrictEqual(current.entry, failedEntry) || grace.expired()) return;
-      timeoutMs = grace.remaining();
-    }
-    if (await evictTrace(this.cache.store, this.keyHash, timeoutMs)) {
+      const current = await this.readEntry();
+      return current.status === 'hit' && isDeepStrictEqual(current.entry, failedEntry);
+    };
+    const removal = evictTrace(this.cache.store, this.keyHash, failedEntry === undefined ? undefined : recheck);
+    const deleted = failedEntry === undefined
+      ? await removal
+      : await withTimeout(removal, EVICTION_GRACE_MS, () => new Error('cache eviction timed out')).catch(() => {
+          const pending = this.cache.pendingEvictions;
+          if (pending !== undefined) {
+            pending.add(removal);
+            const settled = () => pending.delete(removal);
+            void removal.then(settled, settled);
+          }
+          return false;
+        });
+    if (deleted) {
       this.cache.staged.push({ kind: 'decided', outcome: 'evicted', keyHash: this.keyHash, step: this.options.step });
     }
   }

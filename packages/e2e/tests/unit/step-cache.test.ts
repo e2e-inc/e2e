@@ -698,6 +698,7 @@ describe('StepTraceSession', () => {
       if (slowDelete) await new Promise((resolve) => setTimeout(resolve, 20_000));
     };
     const stall = () => new Promise<never>(() => {});
+    const recheck = gate();
     let taps = 0;
     const { engine } = createFakeEngine({
       scene: () => [{ id: 'save', role: 'button', name: 'Save' }],
@@ -705,7 +706,13 @@ describe('StepTraceSession', () => {
         if (++taps === 1) return;
         if (stop === 'timeout after hand-off') throw new Error('Save is disabled');
         if (stop === 'step timeout after another run saved a replacement') cache.store.read = entryContext({ actions: [tap] }).store.read;
-        if (stop === 'step timeout with a stalled store read') cache.store.read = stall;
+        if (stop === 'step timeout with a stalled store read') {
+          const read = cache.store.read;
+          cache.store.read = async (key) => {
+            await recheck.promise;
+            return read(key);
+          };
+        }
         if (stop === 'interrupt') abort.abort();
         return stall();
       },
@@ -723,6 +730,12 @@ describe('StepTraceSession', () => {
     expect(deleted).toEqual(evict ? ['a'.repeat(64)] : []);
     if (slowDelete || stop === 'step timeout with a stalled store read') {
       expect(step.durationMs).toBeLessThan(20_000);
+      expect(cache.staged).toEqual([]);
+    }
+    if (stop === 'step timeout with a stalled store read') {
+      recheck.open();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(deleted).toEqual(['a'.repeat(64)]);
       expect(cache.staged).toEqual([]);
     }
     if (evict) {
@@ -1120,8 +1133,6 @@ describe('settleStagedTraces and a re-recorded flow', () => {
     custom.store.write = async () => ({ bytes: 42 });
     const first = kind === 'file' ? fileStore() : custom.store;
     const cache = { ...custom, store: kind === 'file' ? fileStore() : custom.store };
-    vi.useFakeTimers();
-    vi.setTimerTickMode('nextTimerAsync');
     const removal = gate();
     first.delete = () => removal.promise;
     const keyHash = 'a'.repeat(64);
@@ -1130,11 +1141,19 @@ describe('settleStagedTraces and a re-recorded flow', () => {
       cache.staged.push({ kind: 'write', keyHash, step: { index: 0, firstCheck: 1, completionOrder: 1 }, trace });
       return (await settleStagedTraces(cache, { lastVerifiedStepIndex: 1, implicatesUnconfirmed: true })).get(0);
     };
-    expect(await evictTrace(first, keyHash, 100)).toBe(false);
+    const eviction = evictTrace(first, keyHash);
     expect(await retry()).toBe('not-written');
     removal.open();
-    await vi.advanceTimersByTimeAsync(0);
+    expect(await eviction).toBe(true);
+
+    const recheck = gate();
+    const late = evictTrace(first, keyHash, async () => {
+      await recheck.promise;
+      return true;
+    });
     expect(await retry()).toBe('saved');
+    recheck.open();
+    expect(await late).toBe(false);
   });
 
   it('reports not-written when the store refuses an oversized confirmed recording', async () => {

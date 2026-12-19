@@ -2,7 +2,6 @@
 
 import type { CacheStrictSource, ResolvedCacheConfig } from '../config/resolve.ts';
 import { canonicalJson } from '../internal/ids.ts';
-import { withTimeout } from '../internal/time.ts';
 import { displayPath, insideProjectRoot } from '../internal/paths.ts';
 import { REPLAY_POLICY_VERSION } from './relocate.ts';
 import {
@@ -64,6 +63,8 @@ export interface AgentCacheContext {
   /** The configured mode, except that `cache.strict` is always `read-only`. */
   readonly mode: 'read-only' | 'read-write';
   readonly store: CacheStore;
+  /** Evictions still running when the step returns, for the worker to drain before exiting. */
+  readonly pendingEvictions?: Set<Promise<boolean>> | undefined;
   /** Whether this attempt may replay; writes are governed by `mode` alone. */
   readonly replayEligible: boolean;
   /**
@@ -112,34 +113,39 @@ export interface AgentCacheContext {
  */
 export type CacheWrite = 'saved' | 'kept' | 'unconfirmed' | 'evicted' | 'no-change' | 'not-written';
 
-const deletingFiles = new Set<string>();
-const deletingByStore = new WeakMap<CacheStore, Set<string>>();
+type Evictions = Map<string, { deleting: boolean }>;
+const fileEvictions: Evictions = new Map();
+const storeEvictions = new WeakMap<CacheStore, Evictions>();
 
 /** Retries open a fresh file store for the same directory. Custom stores share only their instance. */
-function evictionSlot(store: CacheStore, keyHash: string): { keys: Set<string>; key: string } {
+function evictionSlot(store: CacheStore, keyHash: string): { pending: Evictions; key: string } {
   const file = store instanceof FileCacheStore ? store.entryPath(keyHash) : undefined;
-  if (file !== undefined) return { keys: deletingFiles, key: file };
-  let keys = deletingByStore.get(store);
-  if (keys === undefined) {
-    keys = new Set();
-    deletingByStore.set(store, keys);
+  if (file !== undefined) return { pending: fileEvictions, key: file };
+  let pending = storeEvictions.get(store);
+  if (pending === undefined) {
+    pending = new Map();
+    storeEvictions.set(store, pending);
   }
-  return { keys, key: keyHash };
+  return { pending, key: keyHash };
 }
 
-/** Wait only for a confirmed eviction. A timed-out delete still owns its key until the store settles. */
-export async function evictTrace(store: CacheStore, keyHash: string, timeoutMs = Number.POSITIVE_INFINITY): Promise<boolean> {
+/** A slow recheck can finish after the step returns, unless a retry has since claimed the entry. */
+export async function evictTrace(store: CacheStore, keyHash: string, recheck?: () => Promise<boolean>): Promise<boolean> {
   if (!store.writable || store.delete === undefined) return false;
-  const { keys, key } = evictionSlot(store, keyHash);
-  if (keys.has(key)) return false;
+  const { pending, key } = evictionSlot(store, keyHash);
+  if (pending.has(key)) return false;
+  const eviction = { deleting: false };
+  pending.set(key, eviction);
   try {
-    const removal = store.delete(keyHash);
-    keys.add(key);
-    await withTimeout(removal.finally(() => keys.delete(key)), timeoutMs, () => new Error('cache eviction timed out'));
+    if (recheck !== undefined && (!(await recheck()) || pending.get(key) !== eviction)) return false;
+    eviction.deleting = true;
+    await store.delete(keyHash);
     return true;
   } catch {
     // The store must not replace the step's own error.
     return false;
+  } finally {
+    if (pending.get(key) === eviction) pending.delete(key);
   }
 }
 
@@ -280,11 +286,13 @@ export async function settleStagedTraces(
         tell(entry.kind === 'keep' && deleted ? 'evicted' : 'unconfirmed');
         continue;
       }
-      const { keys, key } = evictionSlot(context.store, entry.keyHash);
-      if (keys.has(key)) {
+      const { pending, key } = evictionSlot(context.store, entry.keyHash);
+      // A retry can supersede a pending read, but cannot undo a delete already sent to the store.
+      if (pending.get(key)?.deleting) {
         tell('not-written');
         continue;
       }
+      pending.delete(key);
       if (entry.kind === 'keep') {
         tell('kept');
         await completeProvenance(context.store, entry.keyHash, entry.recordedFor);
@@ -318,6 +326,7 @@ export function createAgentCacheContext(options: {
   readonly testId: string;
   readonly target: CacheTargetIdentity;
   readonly replay?: boolean;
+  readonly pendingEvictions?: Set<Promise<boolean>>;
   /** Shared file listing for strict replay. */
   readonly recordings?: StoredRecordings | undefined;
   /**
@@ -352,6 +361,7 @@ export function createAgentCacheContext(options: {
   return {
     mode,
     store,
+    pendingEvictions: options.pendingEvictions,
     replayEligible: strict || options.replay !== false,
     strict:
       options.cache.strict === false

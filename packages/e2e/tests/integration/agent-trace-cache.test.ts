@@ -34,6 +34,7 @@ import type {
   StepExecutor,
   StepExecutorContext,
 } from '@e2e-dev/core/lib/agent/executor';
+import { FileCacheStore, MAX_CACHE_WIRE_BYTES } from '@e2e-dev/core/lib/cache/store';
 import type { ActionTrace, TraceEntry } from '@e2e-dev/core/lib/cache/trace';
 
 const SUITE = `import { test, expect } from 'e2e';
@@ -237,6 +238,25 @@ describe('trace cache: unconfirmed traces are withheld and poisoned entries evic
     expect(records.at(-1)!.calls).toBe(0);
     expect(readdirSync(cacheDir(project))).toHaveLength(0);
   }, 240_000);
+
+  it('finishes a slow cache eviction before the worker exits after its last test', async () => {
+    project?.cleanup();
+    project = createProject({ 'tests/act.e2e.ts': SUITE });
+    await runExisting(project, options());
+    const { file } = readOnlyEntry(project);
+    const store = new FileCacheStore({ directory: cacheDir(project), maxBytes: MAX_CACHE_WIRE_BYTES, writable: true });
+    const read = store.read.bind(store);
+    store.read = async (key) => {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      return read(key);
+    };
+    const { config } = options();
+    const outcome = await runExisting(project, {
+      config: { ...config, agents: { default: { ...config.agents.default, maxSteps: 1 } }, cache: { mode: 'read-write', store } },
+    });
+    expect(actStep(outcome).error?.code).toBe('STEP_BUDGET_EXHAUSTED');
+    expect(existsSync(file)).toBe(false);
+  });
 
   it('keeps a recording whose only check is a screenshot comparison the run ignores', async () => {
     project?.cleanup();

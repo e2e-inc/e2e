@@ -238,6 +238,7 @@ export class TargetExecutor implements SerialHost {
   private readonly models: ModelAdapters;
   /** The file store's listing under `cache.strict`, read once for every attempt here. */
   private readonly storedRecordings: StoredRecordings | undefined;
+  private readonly pendingEvictions = new Set<Promise<boolean>>();
   /** The stored screenshots the run wrote, so no comparison passes against one nobody reviewed. */
   private readonly writtenScreenshots: WrittenScreenshots;
 
@@ -279,6 +280,8 @@ export class TargetExecutor implements SerialHost {
   async dispose(options: { readonly reuseSignal?: AbortSignal } = {}): Promise<void> {
     await Promise.all([
       this.activeGuests && waitAtMost(this.activeGuests.closeAll(), this.config.cleanupTimeout),
+      // A worker exits as soon as disposal finishes, even if the last test left a cache request in flight.
+      this.pendingEvictions.size > 0 && waitAtMost(Promise.allSettled(this.pendingEvictions), Math.min(1_000, this.config.cleanupTimeout)),
       this.suiteHooks.tearDownWorkerFixtures(this.options.events?.onWorkerFixtureError).then(() => this.disposeEngine(options)),
     ]);
   }
@@ -879,6 +882,7 @@ export class TargetExecutor implements SerialHost {
           target: replayIdentity(this.target),
           replay: attemptIndex === 0,
           recordings: this.storedRecordings,
+          pendingEvictions: this.pendingEvictions,
         });
       }
       const cache = contextRecordings?.cache();
