@@ -8,7 +8,7 @@ import { electronBinary } from './electron-binary.ts';
 
 const OPENER = `<title>Opener</title><button onclick="window.open('popup.html')">Open</button>`;
 
-const POPUP = `<title>Popup</title>
+const POPUP = `
 <style>body { margin: 0 } button { display: block; border: 0; width: 200px; height: 60px }</style>
 <button onclick="window.close()">CloseOnClick</button>
 <button onmousedown="window.close()">CloseOnMouseDown</button>
@@ -43,6 +43,7 @@ function quit() {
   const end = Date.now() + 1000;
   while (Date.now() < end);
 }
+document.title = 'Popup';
 </script>`;
 
 const MAIN = `const { app, BrowserWindow } = require('electron');
@@ -76,8 +77,8 @@ describe('a window closed by its own input on Electron', () => {
     await using session = await launch(host);
     await session.app.open();
     for (const [name, input] of inputs) {
-      const popup = await session.waitForScreen(() => session.screen.getByRole('button', 'Open').click());
-      await expect.poll(() => popup.getByRole('checkbox', 'ShadowCloseOnChange').count(), { message: name }).toBe(1);
+      await session.screen.getByRole('button', 'Open').click();
+      const popup = await session.waitForScreen({ title: 'Popup' });
       await input(popup);
       await expect.poll(async () => (await session.screens()).length, { message: name }).toBe(1);
     }
