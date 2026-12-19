@@ -2656,18 +2656,24 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
             }
           }
           // A line break separates words, as the text a locator reads has it; Playwright's DOM text joins them. It adds
-          // no second space beside one the markup already has: a regexp is tested on this text as it is.
-          let broke = false;
+          // no second space beside one the markup already has: a regexp is tested on this text as it is. Its space is
+          // owed until the next text shows whether it brings one, and only the last piece is looked at.
+          let spaced = false;
+          let owed = false;
           for (let child = firstChildOf(root); child !== null; child = nextSiblingOf(child)) {
             if (child.nodeType !== 3 && child.nodeType !== 1) continue;
-            const isBreak = child.nodeType === 1 && nodeNameOf(child) === 'BR';
-            let piece = child.nodeType === 3 ? child.nodeValue ?? '' : domTextOf(child);
-            if (isBreak) piece = /\s$/.test(full) ? '' : ' ';
+            if (child.nodeType === 1 && localOf(child as Element) === 'br' && namespaceOf(child as Element) === 'http://www.w3.org/1999/xhtml') {
+              owed = !spaced;
+              continue;
+            }
+            const piece = child.nodeType === 3 ? child.nodeValue ?? '' : domTextOf(child);
             if (piece === '') continue;
-            if (broke && /^\s/.test(piece)) full = full.slice(0, -1);
-            broke = isBreak;
+            if (owed && !/^\s/.test(piece)) full += ' ';
+            owed = false;
             full += piece;
+            spaced = /\s/.test(piece.charAt(piece.length - 1));
           }
+          if (owed) full += ' ';
           if (root.nodeType === 1) { const open = openShadowOf(root as Element); if (open !== null) full += domTextOf(open); }
           textCache.set(root, full);
           return full;

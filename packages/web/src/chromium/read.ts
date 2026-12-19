@@ -293,16 +293,24 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
         full = root.value;
       } else {
         // The break adds no second space beside one the markup already has: a regexp is tested on this text as it is.
-        let broke = false;
+        // Its space is owed until the next text shows whether it brings one, and only the last piece is looked at.
+        let spaced = false;
+        let owed = false;
         for (let child = firstChildOf(root); child !== null; child = nextSiblingOf(child)) {
-          if (nodeTypeOf(child) !== 3 && nodeTypeOf(child) !== 1) continue;
-          const isBreak = nodeTypeOf(child) === 1 && nodeNameOf(child) === 'BR';
-          const piece = isBreak ? (/\\s$/.test(full) ? '' : lineBreak) : nodeTypeOf(child) === 3 ? child.nodeValue || '' : read(child);
+          const type = nodeTypeOf(child);
+          if (type !== 3 && type !== 1) continue;
+          if (type === 1 && localNameOf(child) === 'br' && namespaceOf(child) === 'http://www.w3.org/1999/xhtml') {
+            owed = !spaced;
+            continue;
+          }
+          const piece = type === 3 ? child.nodeValue || '' : read(child);
           if (piece === '') continue;
-          if (broke && /^\\s/.test(piece)) full = full.slice(0, -1);
-          broke = isBreak;
+          if (owed && !/^\\s/.test(piece)) full += lineBreak;
+          owed = false;
           full += piece;
+          spaced = /\\s/.test(piece.charAt(piece.length - 1));
         }
+        if (owed) full += lineBreak;
         const open = nodeTypeOf(root) === 1 ? openShadowOf(root) : null;
         if (open) full += read(open);
       }
