@@ -546,6 +546,101 @@ test('never registered', async () => {});
     120_000,
   );
 
+  it('names test.fixme() when it refuses one from an afterEach hook', async () => {
+    const file = `import { afterEach, test } from 'e2e';
+
+afterEach(() => {
+  test.fixme(true, 'too late');
+});
+test('passes before an afterEach fixme', async () => {});
+`;
+    const { outcome, project } = await runProject({ 'tests/late-fixme.e2e.ts': file }, {});
+    try {
+      const result = resultByTitle(outcome, 'passes before an afterEach fixme');
+      expect(result.status).toBe('failed');
+      expect(result.attempts[0]?.error).toMatchObject({
+        code: 'INVALID_ARGUMENT',
+        phase: 'afterEach',
+        message: expect.stringMatching(/test\.fixme\(\) cannot skip a test from an afterEach hook or a fixture teardown/),
+      });
+    } finally {
+      project.cleanup();
+    }
+  }, 120_000);
+
+  it(
+    'refuses test.skip() from an afterEach hook or a fixture teardown with INVALID_ARGUMENT',
+    async () => {
+      const file = `import { afterEach, beforeEach, describe, expect, test as base } from 'e2e';
+
+const test = base.extend<{ resource: number }>({
+  resource: async ({}, use) => {
+    await use(1);
+    test.skip(true, 'too late');
+  },
+});
+
+test('skips from a fixture teardown', async ({ resource }) => {
+  expect(resource).toBe(1);
+});
+
+describe('late', () => {
+  afterEach(() => {
+    base.skip('too late');
+  });
+  base('passes before an afterEach skip', async () => {});
+  base('fails before an afterEach skip', async () => {
+    expect(1).toBe(2);
+  });
+});
+
+describe('skipped first', () => {
+  beforeEach(() => {
+    base.skip(true, 'flag off');
+  });
+  afterEach(() => {
+    base.skip(true, 'flag off');
+  });
+  base('skips in both hooks', async () => {});
+});
+
+describe('soft failure then skip', () => {
+  afterEach(() => {
+    base.skip(true, 'too late');
+  });
+  base('fails softly, then skips', async () => {
+    expect.soft(1).toBe(2);
+    base.skip(true, 'flag off');
+  });
+});
+`;
+      const { outcome, project } = await runProject({ 'tests/late-skip.e2e.ts': file }, {});
+      const late = /test\.skip\(\) cannot skip a test from an afterEach hook or a fixture teardown/;
+      for (const title of ['skips from a fixture teardown', 'passes before an afterEach skip']) {
+        const result = resultByTitle(outcome, title);
+        expect(result.status).toBe('failed');
+        expect(result.skip).toBeUndefined();
+        expect(result.attempts[0]?.error).toMatchObject({ code: 'INVALID_ARGUMENT', phase: 'afterEach', message: expect.stringMatching(late) });
+      }
+      const failed = resultByTitle(outcome, 'fails before an afterEach skip');
+      expect(failed.attempts[0]?.error?.code).toBe('ASSERTION_FAILED');
+      expect(failed.attempts[0]?.secondaryErrors).toEqual([expect.objectContaining({ code: 'INVALID_ARGUMENT', message: expect.stringMatching(late) })]);
+      // A skip in afterEach after a test that already skipped agrees with its verdict.
+      const skippedTwice = resultByTitle(outcome, 'skips in both hooks');
+      expect(skippedTwice.status).toBe('skipped');
+      expect(skippedTwice.skip?.reason).toBe('flag off');
+      expect(skippedTwice.attempts[0]?.error).toBeUndefined();
+      expect(skippedTwice.attempts[0]?.secondaryErrors ?? []).toEqual([]);
+      // A soft failure outranks the body's skip, so the verdict is a failure and the afterEach skip comes too late.
+      const softThenSkip = resultByTitle(outcome, 'fails softly, then skips');
+      expect(softThenSkip.status).toBe('failed');
+      expect(softThenSkip.attempts[0]?.error?.code).toBe('ASSERTION_FAILED');
+      expect(softThenSkip.attempts[0]?.secondaryErrors).toEqual([expect.objectContaining({ code: 'INVALID_ARGUMENT', message: expect.stringMatching(late) })]);
+      project.cleanup();
+    },
+    120_000,
+  );
+
   it(
     'runs the named file past broken files it did not name, and fails a run that names one or names none',
     async () => {
@@ -763,13 +858,33 @@ test('fails then cannot retry', { retries: 1 }, async ({ app }) => {
   throw new Error('first attempt fails');
 });
 `;
+      const serialFile = `import { existsSync, writeFileSync } from 'node:fs';
+import { test } from 'e2e';
+
+test.describe('checkout', { serial: true, retries: 1 }, () => {
+  test.beforeAll(() => {
+    if (existsSync(process.env.SERIAL_RETRY_MARKER!)) throw new Error('retry setup unavailable');
+  });
+  test('basket', async () => {});
+  test('pay', async () => {
+    writeFileSync(process.env.SERIAL_RETRY_MARKER!, 'attempted');
+    throw new Error('payment declined');
+  });
+});
+`;
       const marker = path.join('/tmp', `e2e-retryhook-${Date.now()}`);
       process.env['RETRY_MARKER'] = marker;
-      const { outcome, project } = await runProject({ 'tests/retryhook.e2e.ts': file }, {});
+      process.env['SERIAL_RETRY_MARKER'] = `${marker}-serial`;
+      const { outcome, project } = await runProject({ 'tests/retryhook.e2e.ts': file, 'tests/serialretryhook.e2e.ts': serialFile }, {});
       const result = resultByTitle(outcome, 'fails then cannot retry');
       expect(result.status).toBe('failed');
       expect(result.attempts).toHaveLength(1);
       expect(result.attempts[0]!.error?.message).toContain('first attempt fails');
+      // The serial retry's beforeAll ran no member, so the first attempt's verdicts stand.
+      expect(resultByTitle(outcome, 'basket').status).toBe('passed');
+      expect(resultByTitle(outcome, 'pay').status).toBe('failed');
+      expect(outcome.report.run.serialGroups[0]!.attempts.map((attempt) => attempt.error?.code)).toEqual(['ERROR', 'HOOK_FAILED']);
+      expect(outcome.report.run.summary).toMatchObject({ passed: 1, failed: 2 });
       expect(outcome.exitCode).toBe(1);
       project.cleanup();
     },
@@ -1435,6 +1550,7 @@ test('queued behind it too', async () => {});
       });
       expect(aborted.exitCode).toBe(2);
       expect(aborted.report.run.errors.map((error) => error.code)).toEqual(['MODEL_UNAVAILABLE']);
+      expect(aborted.report.run.errors[0]?.message).toContain('agent.assert');
       expect(aborted.report.run.summary.discovered).toBe(3);
       expect(['MODEL_UNAVAILABLE', 'INTERRUPTED']).toContain(resultByTitle(aborted, 'needs the model').attempts.at(-1)!.error!.code);
       for (const title of ['queued behind it', 'queued behind it too']) {

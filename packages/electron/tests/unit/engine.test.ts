@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { EngineAppDeclaration, EngineSessionHandle, EngineValidateOptions, EngineRuntime, Screen } from '@e2e-dev/core/engine';
@@ -6,6 +6,7 @@ import { describe, expect, it, onTestFinished } from 'vitest';
 import { electron } from '../../src/engine.ts';
 import type { ElectronApp, ElectronExtension } from '../../src/fixtures.ts';
 import { checkCwd, checkLaunchArguments, checkLaunchOptions, ownedArgument, resolveOptions } from '../../src/options.ts';
+import { ElectronSurface } from '../../src/surface.ts';
 import { testSteps } from './helpers/steps.ts';
 
 describe('electron()', () => {
@@ -108,6 +109,11 @@ describe('electron()', () => {
     refused({ appPath: 3 }, /app\.appPath must be a path/);
   });
 
+  it('includes touchscreen in replayProfile only when enabled', () => {
+    expect(electron().replayProfile?.({})).toBeUndefined();
+    expect(electron({ touchscreen: true }).replayProfile?.({})).toEqual({ touchscreen: true });
+  });
+
   it('refuses an app key it does not know, naming the nearest one', () => {
     expect(() => electron().validate?.({ appPth: '.' }, {})).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringMatching(/app has unknown key "appPth".*appPath/) }));
     expect(() => electron().validate?.({ appPath: '.', deviceName: 'iPhone' }, {})).toThrow(/app has unknown key "deviceName"/);
@@ -126,6 +132,25 @@ describe('electron()', () => {
     // The runtime closes what it opened and the test did not.
     await runtime.dispose({ signal });
     expect(existsSync(two)).toBe(false);
+  });
+
+  // Root deletes the read-only directory anyway, and Windows ignores its mode.
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('still removes its scratch directory and leaves the runtime when its data directory cannot be removed', async () => {
+    let released = false;
+    const surface = new ElectronSurface(resolveOptions({}), { projectRoot: process.cwd(), app: {}, executable: process.execPath, env: {}, released: () => { released = true; } });
+    const scratch = surface['scratch']();
+    // Stands in for a file a Chromium helper still holds open past the retries.
+    const stuck = path.join(surface.dataDirectory(), 'Default');
+    mkdirSync(stuck);
+    writeFileSync(path.join(stuck, 'Cookies'), '');
+    chmodSync(stuck, 0o500);
+    onTestFinished(() => {
+      chmodSync(stuck, 0o700);
+      rmSync(surface.dataDirectory(), { recursive: true, force: true });
+    });
+    await expect(surface.dispose({ signal })).rejects.toMatchObject({ code: expect.stringMatching(/^(ENOTEMPTY|EACCES|EPERM)$/) });
+    expect(existsSync(scratch)).toBe(false);
+    expect(released).toBe(true);
   });
 
   it('refuses an open once its dispose began, so no app outlives the runtime', async () => {
@@ -154,8 +179,9 @@ describe('electron()', () => {
 
 describe('resolveOptions', () => {
   it('applies the defaults', () => {
-    expect(resolveOptions(undefined)).toEqual({ env: {}, testIdAttribute: 'data-testid', settleMs: 100 });
+    expect(resolveOptions(undefined)).toEqual({ env: {}, testIdAttribute: 'data-testid', settleMs: 100, touchscreen: false });
     expect(resolveOptions({ settle: false }).settleMs).toBe(0);
+    expect(resolveOptions({ touchscreen: true }).touchscreen).toBe(true);
   });
 
   it('refuses unknown keys and values of the wrong shape at config load', () => {
@@ -173,6 +199,7 @@ describe('resolveOptions', () => {
     expect(() => resolveOptions(null as never)).toThrow(/must be an object/);
     expect(() => resolveOptions({ cwd: '' })).toThrow(/electron\(\{ cwd \}\) must be a path/);
     expect(resolveOptions({ cwd: 'app' }).cwd).toBe('app');
+    expect(() => resolveOptions({ touchscreen: 'yes' } as never)).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringMatching(/electron\(\{ touchscreen \}\) must be true or false/) }));
   });
 
   it('refuses empty variable names and variable names holding =', () => {

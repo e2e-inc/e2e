@@ -8,6 +8,7 @@ import {
   stepDepths,
   testTitle,
   timedVideos,
+  verdictAttempt,
   videoPosition,
   type Artifact,
   type AttemptView,
@@ -25,8 +26,8 @@ import { Icon, StatusTag, StepStatusIcon, Tag } from './ui.tsx';
 /** One test: its attempts as tabs, the error, the steps, and the video that plays along with them. */
 export function TestView({ model, result, attemptParam }: { model: ReportModel; result: Result; attemptParam: string | null }) {
   const attempts = model.attempts(result);
-  const chosen = attemptParam === null ? attempts.length - 1 : Number(attemptParam) - 1;
-  const attempt = attempts[chosen] ?? attempts.at(-1);
+  const decided = verdictAttempt(result, attempts);
+  const attempt = attemptParam === null ? decided : (attempts[Number(attemptParam) - 1] ?? decided);
 
   return (
     <article className="flex flex-col gap-e2e-4">
@@ -44,7 +45,9 @@ export function TestView({ model, result, attemptParam }: { model: ReportModel; 
           {result.tags.map((tag) => (
             <Tag key={tag}>{tag}</Tag>
           ))}
-          {result.skip === undefined ? null : <span className="type-caption text-shade-400">skipped: {result.skip.reason}</span>}
+          {result.skip === undefined || result.skip.reason === attempt?.error?.message ? null : (
+            <span className="type-caption text-shade-400">skipped: {result.skip.reason}</span>
+          )}
         </div>
       </header>
       {attempts.length > 1 ? (
@@ -133,7 +136,9 @@ function AttemptPanel({ attempt, model, prompt, platform }: { attempt: AttemptVi
 
   return (
     <div className="flex min-w-0 flex-col gap-e2e-4">
-      {attempt.error === undefined ? null : <ErrorBlock error={attempt.error} model={model} source={failingCall} prompt={prompt} />}
+      {attempt.error === undefined ? null : (
+        <ErrorBlock error={attempt.error} model={model} source={failingCall} {...(attempt.status === 'skipped' ? {} : { prompt })} />
+      )}
       {attempt.secondaryErrors.map((error) => (
         <ErrorBlock key={`${error.code}:${error.message}`} error={error} model={model} secondary />
       ))}

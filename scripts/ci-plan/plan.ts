@@ -62,6 +62,7 @@ export const INSTALL_SMOKE: readonly string[] = [
   '@e2e-dev/core',
   '@e2e-dev/dom',
   'e2e',
+  '@e2e-dev/otel',
   '@e2e-dev/web',
   '@e2e-dev/mobile',
   '@e2e-dev/desktop',
@@ -306,4 +307,23 @@ export function planPullRequest(files: readonly string[], workspace: readonly Wo
 /** Every job, for a push to main, a compatibility run, or a pull request whose files are unknown; `why` says which. */
 export function planEverything(why: string, workspace: readonly WorkspacePackage[]): Plan {
   return fullPlan(why, workspace);
+}
+
+/**
+ * Trims a plan for GitHub's merge queue: keeps `check`, `testbed`, and `test`
+ * on Node 26 for the files the merge group changes, and drops the slower or
+ * platform-specific legs (`bun`, `install`, `crates`, `native`,
+ * `native-windows`, `electron`, `electron-windows`) that already ran on the
+ * pull request and run again on `push` to `main`.
+ */
+export function planMergeQueue(plan: Plan): Plan {
+  return {
+    ...plan,
+    bun: false,
+    install: false,
+    crates: false,
+    native: false,
+    nativeWindows: false,
+    electron: false,
+  };
 }
