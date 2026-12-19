@@ -116,7 +116,7 @@ describe('kernel()', () => {
     const lease = await kernel({ stealth: true, tags: { team: 'qa' } }).acquire(req);
     expect(lease).toEqual({ id: 'b1', cdpEndpoint: 'wss://kernel/b1' });
     expect(sdk.state.created).toEqual([
-      { body: { stealth: true, timeout_seconds: 600, tags: { team: 'qa', e2e_run: 'run-1', e2e_target: 'web', e2e_slot: '1' } }, signal: req.signal },
+      { body: { stealth: true, timeout_seconds: 600, tags: { team: 'qa', e2e_run: 'run-1', e2e_target: 'web', e2e_slot: '1' } }, signal: undefined },
     ]);
     // The live view URL carries tokens that act on the session, so it never enters the run's log.
     expect(req.lines).toEqual(['browser b1']);
@@ -157,6 +157,8 @@ describe('kernel()', () => {
     const controller = new AbortController();
     sdk.state.create = async (body) => {
       controller.abort();
+      // Kernel accepted the create; the real SDK drops the response once a signal it was given aborts.
+      sdk.state.created.at(-1)?.signal?.throwIfAborted();
       return defaultCreate(body);
     };
     await expect(kernel().acquire(request({ signal: controller.signal }))).rejects.toThrow('browser b1 arrived after the request was cancelled; deleted');

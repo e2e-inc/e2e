@@ -19,7 +19,8 @@ interface KernelBrowser {
 }
 
 export interface KernelBrowsers {
-  create(params: KernelBrowserParams, signal: AbortSignal): Promise<KernelBrowser>;
+  /** Takes no abort signal: a create Kernel already accepted must still return the browser's id, so the caller can delete it. */
+  create(params: KernelBrowserParams): Promise<KernelBrowser>;
   /** Deletes the browser; one Kernel no longer knows counts as deleted. Resolves to whether Kernel still knew it. */
   delete(sessionId: string, signal: AbortSignal): Promise<boolean>;
   /** The session ids of the active browsers carrying every one of `tags`. */
@@ -52,10 +53,10 @@ async function request<T>(run: () => Promise<T>): Promise<T> {
 export function kernelBrowsers(apiKey: string): KernelBrowsers {
   const sdk = import('@onkernel/sdk').then((module) => ({ client: new module.Kernel({ apiKey }), NotFoundError: module.NotFoundError }));
   return {
-    create: (params, signal) =>
+    create: (params) =>
       request(async () => {
         const { client } = await sdk;
-        const created = await client.browsers.create({ ...params, tags: { ...params.tags } }, { signal });
+        const created = await client.browsers.create({ ...params, tags: { ...params.tags } });
         return { sessionId: created.session_id, cdpWsUrl: created.cdp_ws_url };
       }),
     delete: (sessionId, signal) =>
