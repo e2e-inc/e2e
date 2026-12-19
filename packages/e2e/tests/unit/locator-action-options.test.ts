@@ -350,7 +350,8 @@ describe('locator action options', () => {
     expect(steps.all()).toEqual([]);
     await screen.getByLabel('Agree').setInputFiles({ ...file, buffer: buffer.subarray(0, limit - 1) });
     const action = actions[0];
-    expect(action).toMatchObject({ kind: 'setInputFilePayloads', files: [{ buffer: { byteLength: limit - 1 } }] });
+    expect(action?.kind).toBe('setInputFilePayloads');
+    expect(action?.kind === 'setInputFilePayloads' ? action.files[0]?.buffer.byteLength : undefined).toBe(limit - 1);
   });
 
   it('rejects mixed file paths and buffers in either order', async () => {
