@@ -3133,6 +3133,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       'caption', 'code', 'definition', 'deletion', 'emphasis', 'generic', 'insertion', 'mark', 'none', 'paragraph', 'presentation', 'strong', 'subscript', 'superscript', 'term', 'time',
     ]);
     const PLACEHOLDER_INPUT_TYPES = new Set(['text', 'password', 'number', 'search', 'tel', 'email', 'url']);
+    const LABELABLE_TAGS = new Set(['button', 'input', 'meter', 'output', 'progress', 'select', 'textarea']);
     const accTextOf = (el: Element, inReference = false, fromContent = false): string => normalizeText(rawAccTextOf(el, new Set(), inReference, includeHidden, false, fromContent));
     const nameOf = (el: Element, role: string): string => {
       if (NAME_PROHIBITED_ROLES.has(role)) return '';
@@ -3159,15 +3160,9 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
           if (btnTitle !== null && btnTitle.trim() !== '') return normalizeText(btnTitle);
         }
       }
-      const isLabelable = isHtmlNs && (
-        local === 'button'
-        || local === 'input'
-        || local === 'meter'
-        || local === 'output'
-        || local === 'progress'
-        || local === 'select'
-        || local === 'textarea'
-      );
+      // Built-in labelable controls and custom elements take label names, as in Playwright (a form-associated custom
+      // element exposes ElementInternals.labels); a <form> is neither, so its named `labels` input never names it.
+      const isLabelable = isHtmlNs && (LABELABLE_TAGS.has(local) || local.includes('-'));
       const labels = isLabelable ? (el as Element & { labels?: NodeListOf<HTMLLabelElement> | null }).labels : null;
       if (labels && labels.length > 0) {
         const joined = Array.from(labels).map((label) => normalizeText(rawAccTextOf(label, new Set([el]), false, includeHidden || isAriaHidden(label), false))).filter(Boolean).join(' ');

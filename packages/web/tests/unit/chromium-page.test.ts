@@ -1212,7 +1212,12 @@ describe('CdpPage regressions on real Chromium', () => {
     try {
       await own.evaluateMainWorld(
         own.mainFrame,
-        `document.body.innerHTML =
+        `customElements.define('x-check', class extends HTMLElement {
+          static formAssociated = true;
+          #internals = this.attachInternals();
+          get labels() { return this.#internals.labels; }
+        });
+        document.body.innerHTML =
           '<p>Before</p><form id="sf" aria-label="Shadowed" style="height:80px;overflow-y:auto">'
           + '<span id="early">Early</span>'
           + '<input name="id"><input name="title"><input name="children"><input name="action">'
@@ -1221,6 +1226,7 @@ describe('CdpPage regressions on real Chromium', () => {
           + '<p>Lead</p><button type="button" id="go" onclick="this.dataset.hit=\\'ok\\'">Go</button><span id="sib">Sib</span>'
           + '<div style="height:300px"></div></form>'
           + '<form role="form"><input name="labels" type="button" value="A"><input name="labels" type="button" value="B"></form>'
+          + '<label for="ce">Accept terms</label><x-check id="ce" role="checkbox"></x-check>'
           + '<div style="position:relative;width:120px;height:40px;margin-top:16px">'
           + '<button id="covered" style="width:120px;height:40px">Covered</button>'
           + '<form style="position:absolute;inset:0"><input name="tagName" style="display:none"><input name="id" style="display:none"></form>'
@@ -1233,6 +1239,9 @@ describe('CdpPage regressions on real Chromium', () => {
       expect((await locate(own, selectorNode('p ~ #sf'), { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes).toHaveLength(1);
       expect((await locate(own, selectorNode('#sf >> #early'), { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes).toHaveLength(1);
       expect((await locate(own, selectorNode('role=form[name="A B"]'), { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes).toHaveLength(0);
+      // A form-associated custom element still takes its name from the label that targets it.
+      expect((await locate(own, selectorNode('role=checkbox[name="Accept terms"]'), { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes).toHaveLength(1);
+      expect((await locate(own, { kind: 'query', query: { kind: 'label', value: { kind: 'string', value: 'Accept', exact: false } } }, { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes).toHaveLength(1);
       await performOnNode(own, reg, formRef, { kind: 'scrollTo', edge: 'bottom' }, call());
       expect(await own.evaluateMainWorld<number>(own.mainFrame, `document.querySelector('#sf').scrollTop`)).toBeGreaterThan(100);
       await performOnNode(own, reg, btnRef, { kind: 'tap' }, call());
