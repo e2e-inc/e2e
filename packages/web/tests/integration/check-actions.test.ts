@@ -9,9 +9,10 @@
  * clicked, on Chromium and WebKit.
  */
 
+import { existsSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { chromium, type Browser, type Page } from 'playwright-core';
+import { chromium, webkit, type Browser, type Page } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { LocatorAction, SemanticNode } from '@e2e-dev/core/engine';
 import { classifyActionError, dispatchLocatorAction } from '../../src/actions.ts';
@@ -538,20 +539,27 @@ describe('an action cancelled while its stand-in read is in flight', () => {
   });
 });
 
-describe.each([['Chromium', {}], ['WebKit', { browser: 'webkit' }]] as const)('a box the app checks while the check waits for it, in %s', (_browser, options) => {
-  let worker: AnyWorker;
-  let opened: OpenedHandle;
+/** Chromium, and WebKit when its build is installed: the run may lack it, as CI does. */
+const ENGINES = [
+  { name: 'Chromium', options: {}, installed: true },
+  { name: 'WebKit', options: { browser: 'webkit' }, installed: existsSync(webkit.executablePath()) },
+] as const;
+
+describe.each(ENGINES)('a box the app checks while the check waits for it, in $name', ({ options, installed }) => {
+  let worker: AnyWorker | undefined;
+  let opened: OpenedHandle | undefined;
   beforeAll(async () => {
+    if (!installed) return;
     ({ worker } = await startWorker(options));
     opened = await openHandle(worker);
   }, 60_000);
   afterAll(async () => {
-    await opened.close();
-    await worker.dispose({ signal: AbortSignal.timeout(30_000) });
+    await opened?.close();
+    await worker?.dispose({ signal: AbortSignal.timeout(30_000) });
   });
 
-  it('clicks nothing, so the state the app set stays', async () => {
-    const { handle } = opened;
+  it.skipIf(!installed)('clicks nothing, so the state the app set stays', async () => {
+    const { handle } = opened!;
     await handle.navigate({ url: 'about:blank' }, call());
     const shown = await testPage(handle);
     await shown.setContent('<input type="checkbox" id="box" disabled onchange="window.saved = this.checked">');
