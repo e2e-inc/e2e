@@ -960,7 +960,8 @@ or the config's [`output`](/reference/config#output)):
   budget. The history drops tests that collection confirms were removed.
   It also drops a test's results on a target that no longer runs it, because
   the target's `tests`, `grep`, or `grepInvert`, or the test's `platforms`
-  or `targets`, changed, or because the config dropped the target. Changing
+  or `targets`, changed, because the test is now marked `skip`, `fixme`, or
+  `todo`, or because the config dropped the target. Changing
   them back doesn't restore those results. Filtering with `--target` keeps
   the other targets' history. A run without `--last-failed` removes the
   history file.

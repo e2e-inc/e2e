@@ -552,8 +552,8 @@ targets: [
   selected target's `tests`, `grep`, or `grepInvert` doesn't focus the run,
   nor narrows a `describe.only` around it, and CI doesn't reject it with
   `ONLY_IN_CI`. A selected target whose own `tests`, `grep`, or `grepInvert`
-  match no ordinary test prints a notice naming it. Any target with no tests
-  to run skips starting its `app.command` and `autoStart: false` services.
+  match no ordinary test prints a notice naming it while another target
+  runs tests.
 
 ```ts
 targets: [
