@@ -57,14 +57,16 @@ export async function prepareLeased(runtime: MobileRuntime, provider: DeviceProv
     held.push(lease as DeviceLease);
     return lease as DeviceLease;
   });
-  for (const request of requests) {
-    void request.catch((cause: unknown) => {
-      first ??= { cause };
+  // Wait for late grants too. A sibling may reject with a failed cleanup instead of the cancellation itself.
+  const settled = await Promise.allSettled(requests.map((request, slot) => request.catch((cause: unknown) => {
+    if (first === undefined) {
+      first = { cause };
       failed.abort();
-    });
-  }
-  // Every request settles before the rollback, so a lease granted despite the abort is released with the rest.
-  const settled = await Promise.allSettled(requests);
+    } else if (cause !== acquireSignal.reason) {
+      log(`slot ${slot + 1} also failed to acquire a device: ${message(cause)}`);
+    }
+    throw cause;
+  })));
   const release = ({ signal, timeoutMs }: EngineDisposeOptions): Promise<void> => releaseAll(provider, held.splice(0), { runId, targetName, env, signal, timeoutMs, log });
   if (first !== undefined) throw await rollback(acquireFailure(provider, first.cause), release, info.log);
   const leases = settled.flatMap((result) => (result.status === 'fulfilled' ? [result.value] : []));
