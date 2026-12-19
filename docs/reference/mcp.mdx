@@ -349,12 +349,15 @@ Test lines: 2, 1 failed.
   If a step waits for a callback inside one of them, settle the work that
   waits for the callback when `call.signal` aborts. Wrapping that work in
   `raceAbort` alone can leave the session blocked until the callback settles.
-- Track each driver operation separately before combining it with a callback.
-  Use `raceAbort` with the original `call.signal`, or create a `CallBudget` in
-  the step and call `CallBudget.run` or `CallBudget.send`. Pass that signal or
-  budget to a separate connection if it dispatches the input. Wrapping only
-  `Promise.all` or `Promise.race` can let the next command start while input
-  is still in flight.
+- In a custom engine step called from a `context.waitForScreen()` trigger,
+  track each driver operation separately before combining it with a callback.
+  Use `raceAbort` with the original `call.signal`, or create a `CallBudget`
+  in the step and call `CallBudget.run` or `CallBudget.send`. Pass that
+  signal or budget to any separate connection that sends the input. Wrapping
+  only `Promise.all` or `Promise.race` can let the next command start before
+  the input finishes. Outside a `context.waitForScreen()` trigger, these
+  helpers alone do not prevent a later command from starting once the
+  original step rejects.
 - If a custom engine method runs without `step` and stays pending after a
   trigger ends, reusing the same callback in a later command can return
   `CANCELLED` until the first call settles. Wait for that call to settle or
