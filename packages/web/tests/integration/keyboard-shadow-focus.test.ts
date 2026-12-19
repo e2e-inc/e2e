@@ -1,6 +1,14 @@
 /** Focused typing validates the actual control inside open and recorded closed shadow roots. */
+import { existsSync } from 'node:fs';
+import { webkit } from 'playwright-core';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { testPage, type TestPage, call, openHandle, startWorker, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
+
+/** Chromium, and WebKit when its build is installed: the run may lack it, as CI does. */
+const ENGINES = [
+  { name: 'Chromium', options: {}, installed: true },
+  { name: 'WebKit', options: { browser: 'webkit' }, installed: existsSync(webkit.executablePath()) },
+] as const;
 
 const operation = () => call({ timeoutMs: 5_000 });
 let worker: AnyWorker;
@@ -70,26 +78,28 @@ it('does not mistake the iframe host for an editable control when its button has
   await expect(surface.keyboard.type({ text: 'lost', replace: false }, operation())).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
 });
 
-describe.each([['Chromium', {}], ['WebKit', { browser: 'webkit' }]] as const)('an iframe editor in %s', (_browser, options) => {
-  let editorWorker: AnyWorker;
-  let editor: OpenedHandle;
+describe.each(ENGINES)('an iframe editor in $name', ({ options, installed }) => {
+  let editorWorker: AnyWorker | undefined;
+  let editor: OpenedHandle | undefined;
   beforeAll(async () => {
+    if (!installed) return;
     ({ worker: editorWorker } = await startWorker(options));
     editor = await openHandle(editorWorker);
   }, 60_000);
   afterAll(async () => {
-    await editor.close();
-    await editorWorker.dispose({ signal: AbortSignal.timeout(30_000) });
+    await editor?.close();
+    await editorWorker?.dispose({ signal: AbortSignal.timeout(30_000) });
   });
 
-  it('types into the editable body of the frame once it focuses it', async () => {
-    await editor.handle.navigate({ url: 'about:blank' }, operation());
-    const shown = await testPage(editor.handle);
+  it.skipIf(!installed)('types into the editable body of the frame once it focuses it', async () => {
+    const { handle } = editor!;
+    await handle.navigate({ url: 'about:blank' }, operation());
+    const shown = await testPage(handle);
     await shown.setContent('<iframe srcdoc="<body contenteditable></body>"></iframe>');
-    const [body] = await editor.handle.locate({ kind: 'custom', type: 'frame', value: 'iframe', source: { kind: 'custom', type: 'selector', value: 'body' } }, operation());
-    await editor.handle.perform(body!.ref, { kind: 'focus' }, operation());
-    await editor.handle.observe({}, operation());
-    await editor.handle.keyboard.type({ text: 'Hi', replace: false }, operation());
+    const [body] = await handle.locate({ kind: 'custom', type: 'frame', value: 'iframe', source: { kind: 'custom', type: 'selector', value: 'body' } }, operation());
+    await handle.perform(body!.ref, { kind: 'focus' }, operation());
+    await handle.observe({}, operation());
+    await handle.keyboard.type({ text: 'Hi', replace: false }, operation());
     expect(await shown.evaluate(() => document.querySelector('iframe')!.contentDocument!.body.textContent)).toBe('Hi');
   });
 });
