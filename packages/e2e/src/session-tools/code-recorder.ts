@@ -16,8 +16,8 @@ import { isPlainObject } from '@e2e-dev/core/lib/internal/options';
 import { cancelledError } from '@e2e-dev/core/lib/internal/time';
 import { isPromiseLike } from '../internal/promise-like.ts';
 import { isLogStream } from '@e2e-dev/core/lib/run/log-stream';
-import { inScreenTrigger, screenTriggerTimeout } from '@e2e-dev/core/lib/run/operation-scope';
-import { runInPollScope } from '../expect/poll-scope.ts';
+import { inScreenTrigger } from '@e2e-dev/core/lib/run/operation-scope';
+import { currentPollScope, runInPollScope } from '../expect/poll-scope.ts';
 import type { SessionTriggers } from './screen-triggers.ts';
 
 /** `kept` marks a read the draft keeps: a response body read is what shows the whole body arrived, since the request line ends at headers. */
@@ -113,6 +113,21 @@ export class KeptFailure {
 /** Set while the server runs a function of the code: what that calls is the function's doing, already written in its line. */
 const insideFunction = new AsyncLocalStorage<true>();
 
+/** Only a call still using a listener can lend its trigger to an engine connection. */
+interface ListenerCall {
+  readonly owner: OperationScope | undefined;
+  readonly inCall: ReturnType<typeof AsyncLocalStorage.snapshot>;
+  readonly sentAsText: WeakSet<object>;
+}
+
+interface Listener {
+  readonly value: object;
+  readonly calls: Set<ListenerCall>;
+}
+
+// A later run_code can remove a listener by reference. Keep the wrapper for the session, not its trigger.
+const sessionListeners = new WeakMap<SessionTriggers, WeakMap<object, Listener>>();
+
 export class Recorder {
   /** One entry per line, in the order the code made them; a line still running holds its place. A gap has its place among them. */
   private readonly slots = new Map<number, Outcome | Gap | undefined>();
@@ -122,9 +137,7 @@ export class Recorder {
   /** The test-line text of an object a get or a call gave the code. */
   private readonly sources = new WeakMap<object, string>();
   /** Each function of the code as the real objects hold it. */
-  private readonly handlers = new WeakMap<object, object>();
-  /** A connection event can invoke a listener without the async context that passed it to the engine. */
-  private readonly listenerOwners = new WeakMap<object, OperationScope>();
+  private readonly handlers: WeakMap<object, Listener>;
   /** The functions of the code a line was written with, and the ones an engine took as text. */
   private readonly functions: object[] = [];
   private readonly sentAsText = new WeakSet<object>();
@@ -154,7 +167,11 @@ export class Recorder {
     /** How a test writes a string it does not spell out, such as a credential's username; a string has no identity, so it is known by its value. */
     private readonly named: (text: string) => string | undefined = () => undefined,
     private readonly triggers?: SessionTriggers,
-  ) {}
+  ) {
+    const shared = triggers && sessionListeners.get(triggers);
+    this.handlers = shared ?? new WeakMap();
+    if (triggers && !shared) sessionListeners.set(triggers, this.handlers);
+  }
 
   /** The roots whose calls that give a value back only read: the test API's own. An engine's fixture may act and answer at once. */
   private readonly reading = new Set<string>();
@@ -327,15 +344,7 @@ export class Recorder {
     const unread = receiver instanceof Response && !receiver.bodyUsed;
     let returned: unknown;
     try {
-      const values = args.map((arg, index) => {
-        if (index === 0 && typeof arg === 'function') {
-          // A matcher tests the original constructor's prototype. A callback wrapper has its own.
-          if (expectsConstructor(text)) return this.reals.get(arg) ?? arg;
-          if (TRIGGER_METHODS.has(text)) return this.handler(arg);
-        }
-        return this.real(arg, 0, requestOptions(index));
-      });
-      returned = Reflect.apply(method as (...values: unknown[]) => unknown, receiver, values);
+      returned = this.invoke(method, receiver, text, args, requestOptions);
     } catch (cause) {
       if (recording) this.reserve({ source: `${called};`, error: classifyError(cause) });
       throw cause;
@@ -554,16 +563,49 @@ export class Recorder {
     return this.given(value, name);
   }
 
+  /** A saved handler outlives registration. Only a call still waiting for it owns its connection callback. */
+  private invoke(method: object, receiver: object | undefined, text: string, args: unknown[], requestOptions: (index: number) => boolean): unknown {
+    const owner = operationOwner.get(globalThis)?.getStore();
+    const listeners = new Set<Listener>();
+    const values = args.map((arg, index) => {
+      if (index === 0 && typeof arg === 'function') {
+        // A matcher tests the original constructor's prototype. A callback wrapper has its own.
+        if (expectsConstructor(text)) return this.reals.get(arg) ?? arg;
+        if (TRIGGER_METHODS.has(text)) return this.handler(arg, listeners);
+      }
+      return this.real(arg, 0, listeners, requestOptions(index));
+    });
+    const run = () => Reflect.apply(method as (...values: unknown[]) => unknown, receiver, values);
+    if (!listeners.size) return run();
+    const call = { owner, inCall: listenerContext(owner), sentAsText: this.sentAsText };
+    for (const listener of listeners) listener.calls.add(call);
+    const release = (): void => {
+      for (const listener of listeners) listener.calls.delete(call);
+    };
+    try {
+      const result = run();
+      if (isPromiseLike(result)) return Promise.resolve(result).finally(release);
+      release();
+      return result;
+    } catch (cause) {
+      release();
+      throw cause;
+    }
+  }
+
   /** An argument as the real object takes it: what the code holds wrapped goes in as itself. */
-  private real(value: unknown, depth: number, requestOptions = false): unknown {
+  private real(value: unknown, depth: number, listeners: Set<Listener>, requestOptions = false): unknown {
     if ((typeof value !== 'object' && typeof value !== 'function') || value === null || depth > MAX_DEPTH) return value;
     const real = this.reals.get(value);
     if (real !== undefined) return real;
     // A constructor or a built-in, such as the `String` of `expect.any(String)`, is known by its identity and has no code of the caller's to run.
-    if (typeof value === 'function') return isCallback(value, screenTriggerTimeout() !== undefined) ? this.handler(value) : value;
+    if (typeof value === 'function') {
+      if (!isCallback(value, true)) return value;
+      return this.handler(value, listeners);
+    }
     // Rebuilt only around something wrapped, so an object the code made, or a secret's handle, goes in as itself.
     if (Array.isArray(value)) {
-      const items = value.map((item) => this.real(item, depth + 1));
+      const items = value.map((item) => this.real(item, depth + 1, listeners));
       return items.every((item, index) => item === value[index]) ? value : items;
     }
     if (!isPlainObject(value)) return value;
@@ -571,51 +613,49 @@ export class Recorder {
     // Rebuilding headers or a streamed body from enumerable properties would lose a custom iterator.
     const entries = Object.entries(value).map(([key, item]) => {
       const keep = requestOptions && (key === 'headers' || (key === 'body' && streamedBody(item) && this.textOf(item) === undefined));
-      return [key, keep ? item : this.real(item, depth + 1)] as const;
+      return [key, keep ? item : this.real(item, depth + 1, listeners)] as const;
     });
     return entries.every(([key, item]) => item === Reflect.get(value, key)) ? value : Object.fromEntries(entries);
   }
 
-  /**
-   * A function of the code as the real object gets it: run in the context of
-   * the call that passed it. An engine calls a handler from its own
-   * connection's context, where an error the handler leaves would belong to
-   * no call and reach the process. One function is one handler, so removing
-   * it by itself still finds it.
-   */
-  private handler(code: object): object {
-    const owners = this.listenerOwners;
-    const caller = operationOwner.get(globalThis)?.getStore();
-    if (caller?.triggerTimeout !== undefined) owners.set(code, caller);
+  /** Keep the same wrapper for registration and removal, even across commands. */
+  private handler(code: object, listeners: Set<Listener>): object {
     const known = this.handlers.get(code);
-    if (known !== undefined) return known;
-    // A route registered by a trigger can serve later commands. Keep the call without the registering trigger.
-    const inCall = caller?.triggerTimeout === undefined
-      ? AsyncLocalStorage.snapshot()
-      : runInPollScope(undefined, () => AsyncLocalStorage.snapshot());
+    if (known) {
+      listeners.add(known);
+      return known.value;
+    }
     const triggers = this.triggers;
+    const calls = new Set<ListenerCall>();
+    const registered = listenerContext(operationOwner.get(globalThis)?.getStore());
     const handler = function (this: unknown, ...args: unknown[]): unknown {
-      // Prefer the invoking trigger. A connection can recover the registering trigger only in the same command.
+      // A nested callback keeps the invoking command, even after another command has started.
       const owner = operationOwner.get(globalThis)?.getStore();
-      const registered = owner?.triggerTimeout === undefined ? owners.get(code) : undefined;
-      const connection = registered && registered.scope === triggers?.current ? registered : undefined;
+      const active = calls.values().next().value;
+      const waiting = owner?.triggerTimeout === undefined ? active?.owner : undefined;
+      const connection = waiting?.triggerTimeout && waiting.scope && !waiting.scope.over && waiting.scope === triggers?.current
+        ? waiting
+        : undefined;
       const timeout = owner?.triggerTimeout ?? connection?.triggerTimeout;
+      const scope = owner?.scope?.trackTriggerAction ? currentPollScope() : triggers?.current;
       const invoke = () => insideFunction.run(true, () => Reflect.apply(code as (...values: unknown[]) => unknown, this, args));
-      const result = inCall(() => timeout === undefined ? invoke() : runInPollScope(triggers?.current, () => inScreenTrigger(timeout, invoke)));
+      const result = (active?.inCall ?? registered)(() => timeout === undefined ? invoke() : runInPollScope(scope, () => inScreenTrigger(timeout, invoke)));
       return callbackResult(result, (owner?.driverAction ? owner : connection)?.scope?.endSignal);
     };
     // An engine sends a page script as its text, and a handler may be told apart by its arity.
     Object.defineProperties(handler, {
       toString: {
         value: () => {
-          this.sentAsText.add(code);
+          calls.values().next().value?.sentAsText.add(code);
           return Function.prototype.toString.call(code);
         },
       },
       name: { value: Reflect.get(code, 'name') },
       length: { value: Reflect.get(code, 'length') },
     });
-    this.handlers.set(code, handler);
+    const listener = { value: handler, calls };
+    this.handlers.set(code, listener);
+    listeners.add(listener);
     return handler;
   }
 
@@ -770,19 +810,24 @@ function memberText(text: string, key: string): string {
   return IDENTIFIER.test(key) ? `${text}.${key}` : `${text}[${JSON.stringify(key)}]`;
 }
 
+/** Keep error reporting in the originating call without binding saved routes to its trigger. */
+function listenerContext(owner: OperationScope | undefined): ReturnType<typeof AsyncLocalStorage.snapshot> {
+  return owner?.triggerTimeout === undefined ? AsyncLocalStorage.snapshot() : runInPollScope(undefined, () => AsyncLocalStorage.snapshot());
+}
+
 /** The three assertion arguments that take a constructor. */
 function expectsConstructor(text: string): boolean {
   return text === 'expect.any' || (rootOf(text) === 'expect' && (text.endsWith('.toBeInstanceOf') || text.endsWith('.toThrow')));
 }
 
 /** Whether a function is code the caller wrote to be called, and not a class or a built-in passed by name. */
-function isCallback(value: object, inTrigger = false): boolean {
+function isCallback(value: object, includeAnonymousNative = false): boolean {
   const source = Function.prototype.toString.call(value);
   // A method named classify or even class has no prototype of its own.
   if (source.startsWith('class') && Object.hasOwn(value, 'prototype')) return false;
   if (!/\{\s*\[native code\]\s*\}$/.test(source)) return true;
   // Bound and proxied callbacks have anonymous native source even when the caller changes their name.
-  return inTrigger && /^function\s*\(/.test(source);
+  return includeAnonymousNative && /^function\s*\(/.test(source);
 }
 
 /** End only the engine's wait for test code. Driver work alongside the callback still belongs to the command. */

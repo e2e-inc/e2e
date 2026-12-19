@@ -1406,7 +1406,7 @@ return [(await first) === fallback, second === fallback];`;
     }
   });
 
-  it('releases an engine connection callback but cancels its late screen action', async () => {
+  it.each(['listener', 'listener.bind(null)', 'new Proxy(listener, {})'])('releases an engine connection callback but cancels its late screen action with %s', async (expression) => {
     const connection = AsyncLocalStorage.snapshot();
     let saved: (() => Promise<void>) | undefined;
     const called = vi.fn();
@@ -1439,8 +1439,9 @@ return [(await first) === fallback, second === fallback];`;
           try { await context.newScreen(); finished.resolve('opened'); }
           catch (error) { finished.resolve(error.code); }
         }
-        context.remember(listener);
-        await context.waitForScreen(() => context.listen(listener), { timeout: 200 });
+        const callback = ${expression};
+        context.remember(callback);
+        await context.waitForScreen(() => context.listen(callback), { timeout: 200 });
       `);
       expect(called).toHaveBeenCalledWith(true);
       expect(result.content).toMatchObject([{ text: expect.stringMatching(/^Failed: ACTION_FAILED/) }]);
@@ -1450,6 +1451,46 @@ return [(await first) === fallback, second === fallback];`;
       expect(after.result.content).toMatchObject([{ text: expect.stringMatching(/^Returned: \["CANCELLED",1\]/) }]);
     } finally {
       Reflect.deleteProperty(globalThis, 'resumeListener');
+      await coded.close('done');
+    }
+  });
+
+  it('removes the same listeners inside and outside triggers in later commands', async () => {
+    const listeners = new Set<unknown>();
+    const fake = createFakeEngine({
+      screens: { open: true },
+      extend: () => () => ({
+        context: {
+          remember(listener: unknown) { listeners.add(listener); },
+          forget(listener: unknown) { listeners.delete(listener); },
+        },
+      }),
+    });
+    const coded = host(() => fake);
+    const id = sessionId(await coded.open({}));
+    const run = async (code: string): Promise<void> => {
+      const { result } = await coded.call(id, 'run_code', { code }, { signal: new AbortController().signal });
+      expect(result.isError).not.toBe(true);
+    };
+    try {
+      await run(`function listener() {}
+        globalThis.savedListeners = [listener, listener.bind(null), new Proxy(listener, {})];
+        for (const fn of globalThis.savedListeners) context.remember(fn);`);
+      expect(listeners.size).toBe(3);
+      await run(`await context.waitForScreen(async () => {
+        for (const fn of globalThis.savedListeners) context.forget(fn);
+        await context.newScreen();
+      });`);
+      expect(listeners.size).toBe(0);
+      await run(`await context.waitForScreen(async () => {
+        for (const fn of globalThis.savedListeners) context.remember(fn);
+        await context.newScreen();
+      });`);
+      expect(listeners.size).toBe(3);
+      await run('for (const fn of globalThis.savedListeners) context.forget(fn);');
+      expect(listeners.size).toBe(0);
+    } finally {
+      Reflect.deleteProperty(globalThis, 'savedListeners');
       await coded.close('done');
     }
   });

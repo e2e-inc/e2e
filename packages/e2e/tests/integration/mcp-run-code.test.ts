@@ -16,6 +16,7 @@ import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
+import { gate } from '../helpers/gate.ts';
 import { startServer } from '../helpers/recording-server.ts';
 import { createProject, type FixtureProject } from '../helpers/run-project.ts';
 import { runRequest } from '../helpers/run-request.ts';
@@ -289,13 +290,20 @@ return (await screen.reload()) === undefined;`);
     expect(result.text).toContain('await screen.reload();\n');
   });
 
-  it.each(['trigger', 'trigger.bind(null)'])('keeps an expired screen trigger from navigating after the next command with %s', async (callback) => {
+  it.each(['trigger', 'trigger.bind(null)', '() => trigger(true)'])('keeps an expired screen trigger from navigating after the next command with %s', async (callback) => {
     const failed = await runCode(`const resume = Promise.withResolvers();
 const finished = Promise.withResolvers();
 globalThis.resumeScreenTrigger = () => { resume.resolve(); return finished.promise; };
-async function trigger() {
+async function trigger(nested) {
   await resume.promise;
-  try { await screen.navigate('/'); finished.resolve('navigated'); }
+  try {
+    if (nested) {
+      let pending;
+      expect(() => { pending = screen.navigate('/'); }).not.toThrow();
+      await pending;
+    } else await screen.navigate('/');
+    finished.resolve('navigated');
+  }
   catch (error) { finished.resolve(error.code); }
 }
 await context.waitForScreen(${callback}, { timeout: 250 });`);
@@ -641,6 +649,55 @@ await first.close();`);
   await context.unrouteAll();
 }`);
     expect(later.text, later.text).toMatch(/^Returned: "\/"\n/);
+  });
+
+  it.each([
+    ['route', 'between'], ['route', 'across'],
+    ['dialog', 'between'], ['dialog', 'across'],
+  ])('keeps a saved %s handler working %s commands', async (kind, when) => {
+    const release = gate();
+    const server = await startServer(async ({ url }, response) => {
+      if (url === '/hold') await release.promise;
+      response.setHeader('Content-Type', 'text/html');
+      response.end('ok');
+    });
+    const register = kind === 'route'
+      ? "await context.route('**/probe', async route => { await decide(); await route.continue(); });"
+      : 'globalThis.offDialog = await context.onDialog(async dialog => { await decide(); await dialog.accept(); });';
+    const fire = kind === 'route' ? "fetch('/probe').then(r => r.text())" : "confirm('Continue?') ? 'ok' : 'dismissed'";
+    try {
+      // Keep the dialog off the opener so the command can observe it while the handler is waiting.
+      const first = await runCode(`await screen.navigate('/');
+const entered = Promise.withResolvers();
+async function decide() {
+  entered.resolve();
+  ${when === 'across' ? `await fetch('${server.url}/hold');` : ''}
+}
+const tab = await context.waitForScreen(async () => {
+  ${register}
+  await context.newScreen(${JSON.stringify(server.url)});
+});
+globalThis.backgroundTab = tab;
+await tab.evaluate(() => {
+  const fire = () => ${fire};
+  void fetch('${when === 'across' ? '/start' : '/hold'}').then(fire)
+    .then(value => fetch('/result/' + value), () => fetch('/result/aborted'));
+});
+${when === 'across' ? 'await entered.promise;' : ''}`);
+      expect(first.isError, first.text).toBe(false);
+      release.open();
+      await vi.waitFor(() => expect(server.requests.some(item => item.url.startsWith('/result/'))).toBe(true), { timeout: 5_000 });
+      expect(server.requests.map(item => item.url)).toContain('/result/ok');
+      const next = await runCode('return new URL(await screen.url()).pathname;');
+      expect(next.text).toMatch(/^Returned: "\/"\n/);
+    } finally {
+      release.open();
+      try {
+        await runCode('await globalThis.offDialog?.(); delete globalThis.offDialog; await context.unrouteAll(); await globalThis.backgroundTab?.close(); delete globalThis.backgroundTab;');
+      } finally {
+        await server.close();
+      }
+    }
   });
 
   it.each(['run_code', 'navigate'])('lets a saved route start a fresh screen wait during %s', async (tool) => {

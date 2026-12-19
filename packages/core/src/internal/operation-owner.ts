@@ -24,9 +24,11 @@ export function operationSlot<T extends OperationScope>() {
 export const operationOwner = operationSlot<OperationScope>();
 
 /** A driver can keep changing the app after its caller stops waiting for it. */
-export function trackDriver(work: Promise<unknown>): void {
+export function trackDriver(work: Promise<unknown>): boolean {
   const owner = operationOwner.get(globalThis)?.getStore();
-  if (owner?.driverAction) owner.scope?.trackTriggerAction?.(work);
+  if (!owner?.driverAction || !owner.scope?.trackTriggerAction) return false;
+  owner.scope.trackTriggerAction(work);
+  return true;
 }
 
 /** Keep a trigger's driver work until it settles, even if the engine stops waiting on abort. */

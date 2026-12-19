@@ -152,8 +152,8 @@ export class CallBudget {
     this.committed = true;
     // A concurrent callback can end the enclosing operation before the driver acknowledges this input.
     const sent = input();
-    trackDriver(sent);
-    return sent;
+    // The tracker observes both outcomes. Leave the caller responsible for handling a rejected input.
+    return trackDriver(sent) ? sent.then() : sent;
   }
 
   /**
