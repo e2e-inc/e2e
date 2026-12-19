@@ -56,7 +56,7 @@ describe('withStallGuard', () => {
     const sentAt: number[] = [];
     const model = createScriptedInstance('fake', 'deaf', async () => {
       sentAt.push(Date.now());
-      if (sentAt.length === 1) return new Promise<never>(() => undefined);
+      if (sentAt.length === 1) return new Promise<never>(() => {});
       return scriptedResult([{ type: 'text', text: 'answered' }], 'stop');
     });
     const result = await generateText({ model: withStallGuard(ai, asSdkLanguageModel(model), () => undefined, 50), prompt: 'hello', maxRetries: 1 });

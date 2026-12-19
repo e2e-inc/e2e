@@ -87,7 +87,9 @@ describe('tabs', () => {
       response.writeHead(page === undefined ? 404 : 200, { 'content-type': 'text/html' });
       response.end(page ?? '');
     });
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    await new Promise<void>((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
     url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     projectRoot = mkdtempSync(path.join(tmpdir(), 'e2e-tabs-'));
     ({ engine, worker } = await startWorker({}, { projectRoot, app: appAt(`${url}/`) }));
@@ -96,7 +98,9 @@ describe('tabs', () => {
   afterAll(async () => {
     for (const response of [...hanging, ...loading]) response.destroy();
     await worker.dispose({ signal: AbortSignal.timeout(10_000) });
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    });
     rmSync(projectRoot, { recursive: true, force: true });
   });
 
@@ -230,7 +234,9 @@ describe('tabs', () => {
         const snapshot = await observe(handle);
         expect(snapshot.location, link).toBe(`${url}/opener`);
         expect(Date.now() - started, link).toBeLessThan(1_000);
-        await new Promise((resolve) => setTimeout(resolve, 500));
+        await new Promise((resolve) => {
+          setTimeout(resolve, 500);
+        });
         expect(await tabsOf(handle), link).toEqual({ count: 1, focused: 0 });
       }
     });

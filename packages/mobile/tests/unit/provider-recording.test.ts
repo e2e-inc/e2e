@@ -181,7 +181,9 @@ describe('device provider recording', () => {
 
   it('cancels a start whose budget ran out, and stops the recording that came up anyway when the handle closes', async () => {
     let arrive: (() => void) | undefined;
-    const cloud = recordingProvider({ start: () => new Promise<void>((resolve) => (arrive = resolve)) });
+    const cloud = recordingProvider({ start: () => new Promise<void>((resolve) => {
+      arrive = resolve;
+    }) });
     const worker = await leasedWorker(cloud.impl);
     const budget = new AbortController();
     const starting = worker.handle.artifacts!.startVideo!(testCall(budget.signal));
@@ -263,7 +265,9 @@ describe('device provider recording', () => {
     await worker.handle.dispose(cleanup());
     const opening = worker.open();
     try {
-      await new Promise<void>((resolve) => setImmediate(resolve));
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
       expect(cloud.stopped).toHaveLength(3);
       expect(cloud.recorded).toHaveLength(1);
       await expect(worker.handle.artifacts!.startVideo!(testCall())).rejects.toThrow('this mobile handle was disposed');
@@ -314,7 +318,9 @@ describe('device provider recording', () => {
     await worker.handle.dispose(cleanup());
     const budget = new AbortController();
     const opening = worker.open({ signal: budget.signal });
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
     budget.abort();
     try {
       await expect(opening).rejects.toMatchObject({ code: 'CANCELLED' });
@@ -491,7 +497,9 @@ describe('device provider recording', () => {
       expect(worker.fake.calls.at(-1)).toEqual({ method: 'sessions.close', args: undefined });
       expect(cloud.stopped).toHaveLength(1);
       stopped.resolve({ url: 'https://toy.example/replay.mp4', mediaType: 'video/mp4' });
-      const nextTurn = new Promise<string>((resolve) => setImmediate(() => resolve('pending')));
+      const nextTurn = new Promise<string>((resolve) => {
+        setImmediate(() => resolve('pending'));
+      });
       expect(await Promise.race([disposing, nextTurn])).toBe('pending');
     } finally {
       stopped.resolve({ url: 'https://toy.example/replay.mp4', mediaType: 'video/mp4' });

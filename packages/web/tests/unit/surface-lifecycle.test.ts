@@ -83,7 +83,9 @@ describe('Chromium lifecycle', () => {
     expect(closing).toHaveBeenCalledOnce();
     expect(chromiumOf(surface).openTabs()).toEqual([]);
     const reopened = surface.openApp(undefined, operation());
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
     expect(chromiumOf(surface).openTabs()).toEqual([]);
     resolveHeld();
     await reopened;
@@ -99,7 +101,9 @@ describe('Chromium lifecycle', () => {
     vi.spyOn(data, 'text').mockReturnValue(reading);
     const restoring = expect(surface.storage!.set({ data }, operation())).rejects.toMatchObject({ code: 'SESSION_INVALID' });
     const closing = surface.closeApp(operation());
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
     expect(chromiumOf(surface).openTabs()).toHaveLength(1);
     release('invalid');
     await restoring;
@@ -266,7 +270,9 @@ describe('Playwright callbacks, recorder and input dispatch', () => {
     } finally {
       release();
     }
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
     const expected = { focus: [], 'select-all': ['ControlOrMeta+A'], delete: ['ControlOrMeta+A', 'Delete'] }[stage];
     expect(press.mock.calls.map(([key]) => key)).toEqual(expected);
     expect(type).not.toHaveBeenCalled();
@@ -315,7 +321,9 @@ describe('Playwright callbacks, recorder and input dispatch', () => {
       release();
     }
     await rejected;
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
     expect(send).not.toHaveBeenCalled();
   });
 

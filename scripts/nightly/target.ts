@@ -231,7 +231,9 @@ async function waitForRun(runId: number, budgetMs: number): Promise<SpecRun> {
     if (run.status === 'completed' || Date.now() >= deadline) return run;
     const sleepMs = Math.min(POLL_INTERVAL_MS, Math.max(0, deadline - Date.now()));
     console.log(`spec.yml run ${runId} on ${run.head_sha} is ${run.status}; waiting ${Math.ceil(sleepMs / 1000)}s`);
-    await new Promise((resolve) => setTimeout(resolve, sleepMs));
+    await new Promise((resolve) => {
+      setTimeout(resolve, sleepMs);
+    });
   }
 }
 

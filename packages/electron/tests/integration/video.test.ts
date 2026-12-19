@@ -28,7 +28,9 @@ afterEach(() => {
 
 /** Lets a recording run for `ms`, the length of the video it makes. */
 async function record(ms: number): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, ms));
+  await new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
 }
 
 /** The file of the one video a recording made. */

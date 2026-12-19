@@ -145,8 +145,12 @@ describe('Codex login', () => {
     const provider = createCodexProvider({ issuer: issuer.url, callbackPort: port });
     await expect(provider.login({ onAuth: () => { throw new Error('no terminal'); }, onPrompt: async () => '' })).rejects.toThrow('no terminal');
     const reuse = createServer();
-    await new Promise<void>((resolve, reject) => reuse.once('error', reject).listen(port, '127.0.0.1', resolve));
-    await new Promise((resolve) => reuse.close(resolve));
+    await new Promise<void>((resolve, reject) => {
+      reuse.once('error', reject).listen(port, '127.0.0.1', resolve);
+    });
+    await new Promise((resolve) => {
+      reuse.close(resolve);
+    });
   });
 
   it('asks for the pasted code when the callback port is taken or the browser never returns', async () => {

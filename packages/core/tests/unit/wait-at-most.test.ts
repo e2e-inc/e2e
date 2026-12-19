@@ -4,7 +4,7 @@ import { waitAtMost } from '../../src/internal/time.ts';
 describe('waitAtMost', () => {
   it('stops waiting on a promise that never settles once the time is up', async () => {
     const started = Date.now();
-    await waitAtMost(new Promise(() => undefined), 50);
+    await waitAtMost(new Promise(() => {}), 50);
     expect(Date.now() - started).toBeLessThan(1_000);
   });
 

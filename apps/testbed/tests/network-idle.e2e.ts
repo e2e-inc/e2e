@@ -117,7 +117,9 @@ test.describe('page network idle', { platforms: ['web'], tags: ['playwright'] },
         </script>
       </body>
     `), { waitUntil: 'networkidle' }).then(() => (done = true));
-    await new Promise((resolve) => setTimeout(resolve, 600));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 600);
+    });
     expect(done).toBe(false);
     await screen.evaluate("() => { document.querySelector('iframe').remove(); }");
     await promise;

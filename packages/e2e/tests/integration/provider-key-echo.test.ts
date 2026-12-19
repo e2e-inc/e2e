@@ -39,7 +39,9 @@ async function echoingProvider(status: number): Promise<{ server: Server; url: s
       response.end(JSON.stringify({ error: { message: `Incorrect API key provided: ${token}`, type: 'invalid_request_error', code: 'invalid_api_key' } }));
     });
   });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  await new Promise<void>((resolve) => {
+    server.listen(0, '127.0.0.1', resolve);
+  });
   const address = server.address();
   if (address === null || typeof address === 'string') throw new Error('expected a TCP address');
   return { server, url: `http://127.0.0.1:${address.port}/v1`, seen };

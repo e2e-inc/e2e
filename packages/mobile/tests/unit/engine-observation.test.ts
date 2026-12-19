@@ -342,7 +342,7 @@ describe('observation', () => {
     await openHandle(h);
     vi.useFakeTimers();
     try {
-      h.fake.respond(method, () => new Promise(() => undefined));
+      h.fake.respond(method, () => new Promise(() => {}));
       const hung = call(h, { ...operation(), origin: 'test', timeoutMs: 2_000 });
       const outcome = expect(hung).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
       await vi.advanceTimersByTimeAsync(10_000);
@@ -364,7 +364,9 @@ describe('observation', () => {
       nodes: SETTINGS_NODES.map((node) => (node.label === 'About' && node.type === 'cell' ? { ...node, rect: { x: 0, y: 400, width: 390, height: 44 } } : node)),
     }));
     const moved = await observed(h, 'About');
-    h.fake.respond('capture.snapshot', () => new Promise((resolve) => setTimeout(() => resolve(SETTINGS_SNAPSHOT), 3_000)));
+    h.fake.respond('capture.snapshot', () => new Promise((resolve) => {
+      setTimeout(() => resolve(SETTINGS_SNAPSHOT), 3_000);
+    }));
     const presses = (): number => h.fake.methods().filter((method) => method === 'interactions.press').length;
     const before = presses();
     await expect(h.handle.perform!(moved.ref, { kind: 'tap' }, { ...operation(), origin: 'test', timeoutMs: 2_000 })).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
@@ -373,7 +375,9 @@ describe('observation', () => {
     // A key on an unfocused field taps it, then types. The tap answers within its grace but past the budget, so the keystroke is not sent.
     h.fake.respond('capture.snapshot', () => SETTINGS_SNAPSHOT);
     const field = await observed(h, 'Search');
-    h.fake.respond('interactions.press', () => new Promise((resolve) => setTimeout(() => resolve({}), 200)));
+    h.fake.respond('interactions.press', () => new Promise((resolve) => {
+      setTimeout(() => resolve({}), 200);
+    }));
     await expect(h.handle.perform!(field.ref, { kind: 'press', key: 'a' }, { ...operation(), timeoutMs: 100 })).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED', cause: expect.objectContaining({ code: 'OPERATION_TIMEOUT' }) });
     expect(h.fake.methods()).not.toContain('interactions.type');
   });
@@ -394,10 +398,12 @@ describe('observation', () => {
     const about = await observed(h, 'About');
     autoAdvanceTimers();
     let settled = false;
-    h.fake.respond('interactions.press', () => new Promise((resolve) => setTimeout(() => {
-      settled = true;
-      resolve({});
-    }, 5_000)));
+    h.fake.respond('interactions.press', () => new Promise((resolve) => {
+      setTimeout(() => {
+        settled = true;
+        resolve({});
+      }, 5_000);
+    }));
     await expect(h.handle.perform!(about.ref, { kind: 'tap' }, { ...operation(), timeoutMs: 2_000 })).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
     expect(settled).toBe(false);
     await h.handle.dispose(cleanup());
@@ -411,20 +417,26 @@ describe('observation', () => {
     const about = { kind: 'query', query: { kind: 'text', value: { kind: 'string', value: 'About', exact: true } } } as const;
     vi.useFakeTimers();
     try {
-      h.fake.respond('capture.snapshot', () => new Promise((resolve) => setTimeout(() => resolve(SETTINGS_SNAPSHOT), 5_000)));
+      h.fake.respond('capture.snapshot', () => new Promise((resolve) => {
+        setTimeout(() => resolve(SETTINGS_SNAPSHOT), 5_000);
+      }));
       const timedOut = h.handle.locate!(about, { ...operation(), timeoutMs: 1_000 });
       const timedOutCheck = expect(timedOut).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
       await vi.advanceTimersByTimeAsync(1_000);
       await timedOutCheck;
 
-      h.fake.respond('capture.snapshot', () => new Promise((resolve) => setTimeout(() => resolve(SETTINGS_SNAPSHOT), 3_000)));
+      h.fake.respond('capture.snapshot', () => new Promise((resolve) => {
+        setTimeout(() => resolve(SETTINGS_SNAPSHOT), 3_000);
+      }));
       const fits = h.handle.locate!(about, { ...operation(), timeoutMs: 3_500 });
       const fitsCheck = expect(fits).resolves.toHaveLength(1);
       await vi.advanceTimersByTimeAsync(3_000);
       await fitsCheck;
 
       h.fake.respond('capture.snapshot', () => SETTINGS_SNAPSHOT);
-      h.fake.respond('capture.screenshot', () => new Promise((resolve) => setTimeout(() => resolve({ path: '' }), 5_000)));
+      h.fake.respond('capture.screenshot', () => new Promise((resolve) => {
+        setTimeout(() => resolve({ path: '' }), 5_000);
+      }));
       const shot = h.handle.artifacts!.screenshot({}, { ...operation(), timeoutMs: 1_000 });
       const shotCheck = expect(shot).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
       await vi.advanceTimersByTimeAsync(1_000);
@@ -460,11 +472,13 @@ describe('observation', () => {
     vi.useFakeTimers();
     try {
       // The snapshot carries its geometry, so the only screenshot is the observation's pixels.
-      h.fake.respond('capture.snapshot', () => new Promise((resolve) => setTimeout(() => resolve({ ...SETTINGS_SNAPSHOT, viewport: { width: 390, height: 844 } }), 1_500)));
+      h.fake.respond('capture.snapshot', () => new Promise((resolve) => {
+        setTimeout(() => resolve({ ...SETTINGS_SNAPSHOT, viewport: { width: 390, height: 844 } }), 1_500);
+      }));
       let screenshots = 0;
       h.fake.respond('capture.screenshot', () => {
         screenshots += 1;
-        return new Promise(() => undefined);
+        return new Promise(() => {});
       });
       const started = Date.now();
       const obs = h.handle.observe!({ pixels: true }, { ...operation(), timeoutMs: 2_000 });
@@ -488,7 +502,7 @@ describe('observation', () => {
       });
       const keyboardUp = { ...SETTINGS_SNAPSHOT, viewport: { width: 390, height: 844 }, keyboard: { kind: 'visible', frame: { x: 0, y: 583, width: 390, height: 261 } } };
       let snapshots = 0;
-      h.fake.respond('capture.snapshot', () => (snapshots++ === 0 ? keyboardUp : new Promise(() => undefined)));
+      h.fake.respond('capture.snapshot', () => (snapshots++ === 0 ? keyboardUp : new Promise(() => {})));
       const dismiss = h.handle.keyboard!.dismiss!({ ...operation(), timeoutMs: 1_000 });
       const assertion = expect(dismiss).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
       await vi.advanceTimersByTimeAsync(1_000);
@@ -509,7 +523,9 @@ describe('observation', () => {
         new AppError('COMMAND_FAILED', 'regular iOS snapshot presentation requires a valid viewport', { reason: 'invalid-viewport' });
       h.fake.respond('capture.snapshot', () => {
         snapshots += 1;
-        return new Promise((_, reject) => setTimeout(() => reject(presentationFailure()), 1_500));
+        return new Promise((_, reject) => {
+          setTimeout(() => reject(presentationFailure()), 1_500);
+        });
       });
       const about = { kind: 'query', query: { kind: 'text', value: { kind: 'string', value: 'About', exact: true } } } as const;
       const read = h.handle.locate!(about, { ...operation(), timeoutMs: 1_000 });
@@ -525,7 +541,7 @@ describe('observation', () => {
   it('cancels a snapshot when the operation aborts', async () => {
     const h = harness();
     await openHandle(h);
-    h.fake.respond('capture.snapshot', () => new Promise(() => undefined));
+    h.fake.respond('capture.snapshot', () => new Promise(() => {}));
     const controller = new AbortController();
     const pending = h.handle.observe!({}, operation(controller.signal));
     controller.abort();
@@ -1116,7 +1132,9 @@ describe('a screen agent-device cannot read yet', () => {
     await openHandle(h);
     vi.useFakeTimers();
     try {
-      h.fake.respond('capture.snapshot', () => new Promise((_, reject) => setTimeout(() => reject(insufficientContent()), 600)));
+      h.fake.respond('capture.snapshot', () => new Promise((_, reject) => {
+        setTimeout(() => reject(insufficientContent()), 600);
+      }));
       const located = h.handle.locate!(ABOUT, { ...operation(), timeoutMs: 1_000 });
       const settled = expect(located).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('insufficient foreground app content') });
       await vi.advanceTimersByTimeAsync(600);

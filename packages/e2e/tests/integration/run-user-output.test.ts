@@ -255,7 +255,9 @@ describe('e2e run redacts what user code prints outside a test', () => {
       printedAt ??= Date.now();
       stdout += chunk;
     });
-    const status = await new Promise<number | null>((resolve) => child.once('close', resolve));
+    const status = await new Promise<number | null>((resolve) => {
+      child.once('close', resolve);
+    });
     expect(status).toBe(0);
     expect(JSON.parse(stdout)).toMatchObject({ schemaVersion: 'report-1' });
     expect(Date.now() - printedAt!).toBeGreaterThan(2000);

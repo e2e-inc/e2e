@@ -38,9 +38,13 @@ async function writeLargeFile(file: string): Promise<void> {
   const str = 'A'.repeat(4 * 1024);
   const stream = fs.createWriteStream(file);
   for (let i = 0; i < 50 * 1024; i++) {
-    await new Promise<void>((fulfill, reject) => stream.write(str, (error) => (error ? reject(error) : fulfill())));
+    await new Promise<void>((fulfill, reject) => {
+      stream.write(str, (error) => (error ? reject(error) : fulfill()));
+    });
   }
-  await new Promise((fulfill) => stream.end(fulfill));
+  await new Promise((fulfill) => {
+    stream.end(fulfill);
+  });
 }
 
 /** The files the server parsed from the form the page posted to `/upload`. */

@@ -35,7 +35,7 @@ describe('masked fallback after a stalled semantic reader', () => {
       const page = await testPage(handle);
       await page.setContent('<style>input{position:absolute;left:20px;top:20px;width:100px;height:30px;border:0;padding:0;background:red}</style><input data-testid="password" type="password" value="private-value">');
       let stalled = false;
-      interceptDocumentReads(handle, () => stalled ? new Promise(() => undefined) : undefined);
+      interceptDocumentReads(handle, () => stalled ? new Promise(() => {}) : undefined);
       const old = await handle.observe({}, operation);
       const [password] = await handle.locate({ kind: 'query', query: { kind: 'testId', value: { kind: 'string', value: 'password', exact: true } } }, operation);
       expect(password).toBeDefined();

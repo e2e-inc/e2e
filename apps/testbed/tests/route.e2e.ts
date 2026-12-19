@@ -206,7 +206,9 @@ test.describe('page route', { platforms: ['web'], tags: ['playwright'] }, () => 
       return status;
     });
     await routed.promise;
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 500);
+    });
     expect(xhrFinished).toBe(false);
     release.resolve();
     expect(await statusPromise).toBe(200);
@@ -227,7 +229,9 @@ test.describe('page route', { platforms: ['web'], tags: ['playwright'] }, () => 
       return status;
     });
     await routed.promise;
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 500);
+    });
     expect(fetchFinished).toBe(false);
     release.resolve();
     expect(await statusPromise).toBe(200);

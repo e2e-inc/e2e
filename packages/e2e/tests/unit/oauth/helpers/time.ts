@@ -14,7 +14,9 @@ export async function onFakeTimeouts<T>(work: () => Promise<T>): Promise<T> {
       () => true,
       () => true,
     );
-    const realTurn = () => new Promise<boolean>((resolve) => setImmediate(() => resolve(false)));
+    const realTurn = () => new Promise<boolean>((resolve) => {
+      setImmediate(() => resolve(false));
+    });
     while (!(await Promise.race([settled, realTurn()]))) await vi.advanceTimersByTimeAsync(50);
     return await result;
   } finally {

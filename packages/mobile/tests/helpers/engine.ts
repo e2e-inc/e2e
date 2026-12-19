@@ -9,7 +9,9 @@ import type { RawNode } from '../../src/nodes.ts';
 import { tvTools } from '../../src/tools.ts';
 import { operation, type Harness } from './harness.ts';
 
-export const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+export const sleep = (ms: number): Promise<void> => new Promise((resolve) => {
+  setTimeout(resolve, ms);
+});
 
 /** Fakes the clock and moves it to each pending timer as soon as the test awaits, so a retry backoff or a transition budget costs no wall time. */
 export function autoAdvanceTimers(): void {

@@ -82,7 +82,9 @@ describe('credentials an agent repeats, through the built CLI', () => {
       response.setHeader('Content-Type', 'text/html');
       response.end('<!doctype html><html><body><h1>Probe</h1><button>Go</button></body></html>');
     });
-    await new Promise<void>((resolve) => app.listen(0, '127.0.0.1', resolve));
+    await new Promise<void>((resolve) => {
+      app.listen(0, '127.0.0.1', resolve);
+    });
     const address = app.address();
     if (address === null || typeof address === 'string') throw new Error('expected a TCP address');
     directory = mkdtempSync(join(tmpdir(), 'e2e-acp-key-echo-'));
@@ -151,7 +153,9 @@ describe('credentials an agent repeats, through the built CLI', () => {
   }, 180_000);
 
   afterAll(async () => {
-    if (app) await new Promise<void>((resolve) => app.close(() => resolve()));
+    if (app) await new Promise<void>((resolve) => {
+      app.close(() => resolve());
+    });
     if (directory) rmSync(directory, { recursive: true, force: true });
   });
 

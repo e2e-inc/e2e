@@ -43,12 +43,16 @@ describe('init scripts', () => {
       response.writeHead(body === undefined ? 404 : 200, { 'content-type': 'text/html' });
       response.end(body ?? 'not found');
     });
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    await new Promise<void>((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
     url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   });
 
   afterAll(async () => {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    });
     rmSync(projectRoot, { recursive: true, force: true });
   });
 

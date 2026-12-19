@@ -673,7 +673,9 @@ describe('a launch() the test left in flight', { timeout: 60_000 }, () => {
       scene,
       // The made context's handle is still opening when the body ends, and ignores the cancellation, as a browser launch does.
       onOpen: async (_options, index) => {
-        if (index === 1) await new Promise((resolve) => setTimeout(resolve, 400));
+        if (index === 1) await new Promise((resolve) => {
+          setTimeout(resolve, 400);
+        });
       },
     });
     const { outcome, project } = await runProject({ 'tests/one.e2e.ts': CANCELLED }, { config: engineConfig(fake.engine, { cleanupTimeout: 5_000 }) });

@@ -570,7 +570,9 @@ describe('CdpPage regressions on real Chromium', () => {
       await expect.poll(() => own.frames().filter((frame) => frame.mainWorldId !== undefined).length).toBe(2);
       await own.evaluateMainWorld<void>(own.mainFrame, `document.querySelector('#busy').contentWindow.postMessage('spin', '*')`);
       // The frame cannot say it started while it spins; it starts within a task of the message.
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 200);
+      });
       const settings: ReadSettings = { testIdAttribute: 'data-testid', site: origin, base64Transfer: true };
       await expect(locate(own, frameNode('#busy', selectorNode('p')), { registry, settings, deadline: Date.now() + 500, signal: new AbortController().signal }))
         .rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
@@ -699,7 +701,9 @@ describe('CdpPage regressions on real Chromium', () => {
         const reply = send(method, params);
         if (method !== 'Input.dispatchMouseEvent' || params?.type !== 'mouseReleased') return reply;
         releases += 1;
-        return reply.then((answer) => new Promise<unknown>((resolve) => setTimeout(() => resolve(answer), 1_200)));
+        return reply.then((answer) => new Promise<unknown>((resolve) => {
+          setTimeout(() => resolve(answer), 1_200);
+        }));
       }) as typeof own.session.send;
       // The call's deadline and its signal both end the gesture while the one release is still unanswered.
       await expect(performAtPoint(own, { x: 20, y: 20 }, { kind: 'dragTo', target: { x: 120, y: 80 } }, call(500))).rejects.toMatchObject({ code: expect.any(String) });
@@ -917,7 +921,7 @@ describe('CdpPage regressions on real Chromium', () => {
     try {
       const events: string[] = [];
       const open = (): Promise<void> => own.evaluateMainWorld<void>(own.mainFrame, 'document.querySelector("#u").click()', [], true);
-      const dead = own.withFileChooser(() => new Promise<void>(() => undefined), async () => {
+      const dead = own.withFileChooser(() => new Promise<void>(() => {}), async () => {
         events.push('dead uploads');
       }, 100).catch((caught: unknown) => caught);
       await own.withFileChooser(open, async () => {
@@ -934,7 +938,9 @@ describe('CdpPage regressions on real Chromium', () => {
     const own = await tab('/plain');
     try {
       // Long idle before the navigation: the quiet before it must not count toward the new document's.
-      await new Promise((resolve) => setTimeout(resolve, 700));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 700);
+      });
       const started = performance.now();
       await own.navigate(`${origin}/plain?again`, { timeoutMs: 10_000, waitUntil: 'networkidle' });
       expect(performance.now() - started).toBeGreaterThanOrEqual(490);
@@ -1024,7 +1030,9 @@ describe('CdpPage regressions on real Chromium', () => {
     try {
       await expect.poll(() => own.frames().filter((frame) => frame.mainWorldId !== undefined).length).toBe(2);
       const remote = own.frames().find((frame) => frame.session !== own.session)!;
-      const crashed = new Promise<void>((resolve) => remote.session.on('Inspector.targetCrashed', () => resolve()));
+      const crashed = new Promise<void>((resolve) => {
+        remote.session.on('Inspector.targetCrashed', () => resolve());
+      });
       // The renderer goes before it can answer.
       void remote.session.send('Page.crash').catch(() => undefined);
       await crashed;
@@ -1047,7 +1055,9 @@ describe('CdpPage regressions on real Chromium', () => {
     const own = await tab('/plain');
     try {
       await own.evaluateMainWorld<void>(own.mainFrame, 'setTimeout(() => { const end = Date.now() + 2_500; while (Date.now() < end); }, 0)');
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 100);
+      });
       // Busy is not unmaskable: the masks go in once the page answers.
       expect((await captureScreenshot(own, {}, call(10_000))).size).toBeGreaterThan(0);
       expect(await own.evaluateMainWorld<unknown>(own.mainFrame, 'typeof globalThis.e2eRemoveMasks')).toBe('undefined');

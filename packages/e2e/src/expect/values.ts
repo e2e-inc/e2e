@@ -575,7 +575,9 @@ async function settled(
   if (typeof then !== 'function') {
     throw new TestError('INVALID_ARGUMENT', `expect(...).${kind} requires a promise, got ${format(actual)}`);
   }
-  const adopted = new Promise<unknown>((resolve, reject) => void Reflect.apply(then, actual, [resolve, reject]));
+  const adopted = new Promise<unknown>((resolve, reject) => {
+    Reflect.apply(then, actual, [resolve, reject]);
+  });
   const settling = adopted.then(
     (value) => ({ value }),
     (error: unknown) => ({ error }),

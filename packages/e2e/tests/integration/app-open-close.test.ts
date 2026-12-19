@@ -17,10 +17,14 @@ describe('app.open() and app.close() on web', { timeout: 60_000 }, () => {
       response.setHeader('content-type', 'text/html');
       response.end(request.url === '/' ? '<title>Page /</title><h1 class="home">Hello</h1>' : '<title>Page other</title><h1 class="popup">Hello</h1>');
     });
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    await new Promise<void>((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
     url = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`;
   });
-  afterAll(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  afterAll(() => new Promise<void>((resolve) => {
+    server.close(() => resolve());
+  }));
 
   it('arms automatic video without opening the app, including after storage.clear()', async () => {
     const suite = `import { expect, test } from 'e2e';

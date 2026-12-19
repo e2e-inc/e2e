@@ -1292,7 +1292,9 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     }
     void this.inTurn(async () => {
       // Let a transport disconnect surface before treating its detached pages as closed tabs.
-      await new Promise<void>((resolve) => setImmediate(resolve));
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
       const tab = this.tabs.open.find((candidate) => candidate.page === page);
       if (tab === undefined || this.binding !== binding || !binding.browser.isConnected()) {
         if (tab === undefined) this.pageLogs.release(page.targetId);

@@ -156,7 +156,9 @@ function toyEngine(
             if (options.withPrepare === 'fail') throw new Error('toolchain missing');
             // Long enough that a clock started after this hook is measurably
             // later than the notice it just logged.
-            await new Promise((resolve) => setTimeout(resolve, 50));
+            await new Promise((resolve) => {
+              setTimeout(resolve, 50);
+            });
             return {
               // One device per worker: core hands worker n entry n.
               resources: [{ device: 'sim-a' }, { device: 'sim-b' }],
@@ -165,7 +167,7 @@ function toyEngine(
                 lifecycle.push('prepare.dispose');
                 if (options.withPrepare === 'hang-dispose') {
                   // Ignores its signal on purpose: the runner must not wait on it.
-                  await new Promise(() => undefined);
+                  await new Promise(() => {});
                 }
               },
             };

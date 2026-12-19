@@ -193,11 +193,15 @@ describe('scrollTo on the device surface', () => {
     let loaded = 0;
     // Each drag takes 100 ms and a read 10 ms, so a pass grows with its drag count: 110, 210, then 310 ms.
     h.fake.respond('interactions.swipe', async (args) => {
-      await new Promise((resolve) => setTimeout(resolve, 100 * (args as { count: number }).count));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 100 * (args as { count: number }).count);
+      });
       return {};
     });
     h.fake.respond('capture.snapshot', async () => {
-      await new Promise((resolve) => setTimeout(resolve, 10));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 10);
+      });
       const base = scrolled(0);
       return { ...base, nodes: base.nodes.map((node) => (node.label === 'About' ? { ...node, label: `About ${(loaded += 1)}` } : node)) };
     });
@@ -217,7 +221,9 @@ describe('scrollTo on the device surface', () => {
     const { root } = await h.handle.observe!({}, operation());
     let loaded = 0;
     h.fake.respond('capture.snapshot', async () => {
-      await new Promise((resolve) => setTimeout(resolve, 60));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 60);
+      });
       const base = scrolled(0);
       return { ...base, nodes: base.nodes.map((node) => (node.label === 'About' ? { ...node, label: `About ${(loaded += 1)}` } : node)) };
     });
@@ -232,7 +238,9 @@ describe('scrollTo on the device surface', () => {
     const h = await opened();
     const { root } = await h.handle.observe!({}, operation());
     h.fake.respond('capture.snapshot', async () => {
-      await new Promise((resolve) => setTimeout(resolve, 60));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 60);
+      });
       return { ...scrolled(0), truncated: true };
     });
     const failure = await h.handle.perform!(root.ref, { kind: 'scrollTo', edge: 'bottom' }, operation(600)).catch((cause: unknown) => cause);

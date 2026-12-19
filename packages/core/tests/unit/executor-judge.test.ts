@@ -63,7 +63,7 @@ describe('the judge an executor answers for', () => {
   });
 
   it('times out an executor that ignores the signal, and cancels with the attempt', async () => {
-    const never = () => new Promise<ExecutorAnswer>(() => undefined);
+    const never = () => new Promise<ExecutorAnswer>(() => {});
     await expect(judge(never).generate(call({ timeoutMs: 20 }))).rejects.toMatchObject({ code: 'STEP_TIMEOUT' });
     const controller = new AbortController();
     const pending = judge(never).generate(call({ signal: controller.signal }));

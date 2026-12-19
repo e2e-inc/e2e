@@ -94,7 +94,9 @@ test.describe('sign-in form on Windows', () => {
       () => undefined,
       (cause: unknown) => cause,
     );
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 500);
+    });
     await expect(screen.getByTestId('status')).toHaveText('Not signed in');
     await dialog.getByRole('button', 'OK').tap();
     expect(await tap).toBeUndefined();

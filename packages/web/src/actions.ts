@@ -86,7 +86,9 @@ export async function closedUnder(page: Page, cause: unknown, timeoutMs: number,
 
   if (!page.isClosed()) return false;
 
-  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  await new Promise<void>((resolve) => {
+    setTimeout(resolve, 0);
+  });
 
   return page.context().browser()?.isConnected() !== false;
 }

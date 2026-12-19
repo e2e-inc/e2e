@@ -52,7 +52,9 @@ const routed = content(`<iframe src="${iframe}"></iframe>`);
 
 /** Waits `ms` milliseconds. */
 function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
 }
 
 test.describe('selectors frame', { platforms: ['web'], tags: ['playwright'] }, () => {

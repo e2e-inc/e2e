@@ -98,7 +98,9 @@ describe('context apps and settings', () => {
       await expect(opening).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
     }
     const ending = action === 'close' ? h.handle.closeApp!(operation()) : appFor(h).uninstall();
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
     expect(h.fake.methods()).not.toContain(`apps.${action}`);
     launch.resolve({ appName: 'Settings', appBundleId: 'com.apple.Preferences' });
     if (action === 'uninstall') await opening;

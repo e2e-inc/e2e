@@ -22,7 +22,9 @@ setInterval(() => {}, 1000);
 process.send('ready');
 `);
   const daemon = spawn(process.execPath, [script], { detached: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'], env: { ...process.env, AGENT_DEVICE_STATE_DIR: stateDir } });
-  await new Promise((resolve) => daemon.once('message', resolve));
+  await new Promise((resolve) => {
+    daemon.once('message', resolve);
+  });
   daemon.disconnect();
   return { daemon, child: async () => Number(await readFile(out, 'utf8')) };
 }

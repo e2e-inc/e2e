@@ -451,7 +451,9 @@ describe('AiTraceRecorder', () => {
     const { recorder, generate } = recording(text => text.replaceAll(MODEL, '[secret]'));
     const release = gate();
     const running = attemptScope(SCOPE, () => withAiTraceStep({ api: 'agent.act', label: 'cut', status: 'passed' }, () => generate({ turns: [release.promise] })));
-    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => {
+      setImmediate(resolve);
+    });
     expect(spansOf(recorder.drain())).toEqual([]);
     const spans = spansOf(recorder.drain({ all: true }));
     expect(spans.map((span) => [span.name, attributesOf(span)['error.type']]).toSorted()).toEqual([
@@ -485,7 +487,9 @@ describe('AiTraceRecorder', () => {
         await release.promise;
       }),
     );
-    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => {
+      setImmediate(resolve);
+    });
     expect(spansOf(recorder.drain()).map((span) => span.name).toSorted()).toEqual([`chat ${MODEL}`, `invoke_agent ${MODEL}`, 'step 1']);
     release.open();
     await running;

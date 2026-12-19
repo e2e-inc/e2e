@@ -677,7 +677,9 @@ describe('e2e session CLI gateway', { timeout: 60_000 }, () => {
       }
       expect(fs.existsSync(marker)).toBe(true);
 
-      const exited = new Promise<number | null>((resolve) => child.once('close', resolve));
+      const exited = new Promise<number | null>((resolve) => {
+        child.once('close', resolve);
+      });
       child.kill('SIGINT');
 
       expect(await exited).toBe(130);
@@ -709,7 +711,9 @@ describe('e2e session CLI gateway', { timeout: 60_000 }, () => {
       const code = `process.getBuiltinModule('node:fs').writeFileSync(${JSON.stringify(marker)}, '1'); await screen.getByText("absent nowhere").waitFor({ timeout: 30000 });`;
       const child = spawn(process.execPath, [CLI, 'session', 'call', 'run_code', '--file', 'code=-', '--json'], { cwd: project.dir, env, stdio: ['pipe', 'pipe', 'pipe'] });
       child.stdin.end(code);
-      const exited = new Promise<number | null>((resolve) => child.once('close', resolve));
+      const exited = new Promise<number | null>((resolve) => {
+        child.once('close', resolve);
+      });
       for (let i = 0; i < 100 && !fs.existsSync(marker); i += 1) await sleep(50);
       expect(fs.existsSync(marker)).toBe(true);
       child.kill('SIGINT');

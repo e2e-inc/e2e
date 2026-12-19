@@ -94,7 +94,9 @@ describe('@e2e-dev/core launch lifecycle', { timeout: 60_000 }, () => {
 
   it('reports a failed close when the runtime arrives after the launch timeout', async () => {
     const fake = createFakeEngine({
-      onStart: ({ signal }) => new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true })),
+      onStart: ({ signal }) => new Promise<void>((resolve) => {
+        signal.addEventListener('abort', () => resolve(), { once: true });
+      }),
       onDispose: () => { throw new Error('late close failed'); },
     });
     const runtime = prepare(fake.engine, { cwd: dir, timeout: 200 });

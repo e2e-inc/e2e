@@ -398,7 +398,9 @@ export class RunnerOutput {
    */
   async drain(): Promise<void> {
     this.end();
-    await Promise.all((['stdout', 'stderr'] as const).map((stream) => new Promise<void>((resolve) => void this.terminal[stream]('', resolve))));
+    await Promise.all((['stdout', 'stderr'] as const).map((stream) => new Promise<void>((resolve) => {
+      this.terminal[stream]('', resolve);
+    })));
   }
 
   /** Runs `hook` with this output's writes passing as `passing`, and every other output's as they are here. */

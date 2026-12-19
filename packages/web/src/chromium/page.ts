@@ -853,7 +853,9 @@ export class CdpPage {
         const stall = this.waitForStall();
         try {
           const read = this.evaluateIsolated<string>(this.mainFrameId, 'document.title');
-          const timer = new Promise<string>((resolve) => setTimeout(() => resolve(''), TITLE_TIMEOUT_MS).unref());
+          const timer = new Promise<string>((resolve) => {
+            setTimeout(() => resolve(''), TITLE_TIMEOUT_MS).unref();
+          });
           const title = await Promise.race([read, timer, stall.promise]);
           read.catch(() => undefined);
           return typeof title === 'string' ? title : '';

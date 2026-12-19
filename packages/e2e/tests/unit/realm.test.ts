@@ -195,7 +195,9 @@ describe('realm hook lifecycle', () => {
   it('times out suite hooks against their budgets and names the file scope', async () => {
     const runErrors: RunError[] = [];
     const realms = manager(runErrors, { timeout: 20, cleanupTimeout: 20 });
-    const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+    const sleep = (ms: number) => new Promise<void>((resolve) => {
+      setTimeout(resolve, ms);
+    });
     const realm = realms.adopt(
       await collectModule(async () => {
         test.beforeAll(() => sleep(500));

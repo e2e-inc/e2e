@@ -26,7 +26,9 @@ import {
   type RunOutcome,
 } from '../helpers/run-project.ts';
 
-const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => {
+  setTimeout(resolve, ms);
+});
 
 /** Holds every step whose label holds `slow` for `ms`, and lets the rest through at once; records what it saw. */
 function holder(ms: number): { held: HeldStep[]; beforeStep: (step: HeldStep, context: StepHoldContext) => Promise<void> } {
@@ -690,7 +692,7 @@ describe('hold.ask ending a hold', () => {
           hold: {
             ask: (_step, { signal }) => {
               signals.push(signal);
-              return new Promise<void>(() => undefined);
+              return new Promise<void>(() => {});
             },
             steps: true,
           },
@@ -734,7 +736,7 @@ describe('hold.ask ending a hold', () => {
             ask: (_step, { signal }) => {
               signals.push(signal);
               interrupt.abort();
-              return new Promise<void>(() => undefined);
+              return new Promise<void>(() => {});
             },
             steps: true,
           },

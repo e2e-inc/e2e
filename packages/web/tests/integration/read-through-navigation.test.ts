@@ -107,7 +107,9 @@ describe.runIf(hasWebKit)('readThroughNavigation', () => {
   afterAll(async () => {
     await worker?.dispose({ signal: AbortSignal.timeout(10_000) });
     server.closeAllConnections();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    });
   });
 
   it('reads the new document once it has loaded, with waitForMainFrameLoad', async () => {

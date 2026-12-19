@@ -236,7 +236,9 @@ describe('initializing standalone projects', () => {
     ]);
 
     const server = createServer((_request, response) => response.end('<p>hello</p>'));
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    await new Promise<void>((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
     try {
       const address = server.address();
       if (address === null || typeof address === 'string') throw new Error('expected TCP listener');
@@ -245,7 +247,9 @@ describe('initializing standalone projects', () => {
       expect(stdout).toContain('1 passed');
       expect(stdout).not.toContain('failed');
     } finally {
-      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+      await new Promise<void>((resolve, reject) => {
+        server.close((error) => error ? reject(error) : resolve());
+      });
     }
   });
 
@@ -254,7 +258,9 @@ describe('initializing standalone projects', () => {
     linkPackages('e2e', 'web');
     linkModules('ai');
     const server = createServer((_request, response) => response.end('<p>hello</p>'));
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    await new Promise<void>((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
     try {
       const address = server.address();
       if (address === null || typeof address === 'string') throw new Error('expected TCP listener');
@@ -275,7 +281,9 @@ describe('initializing standalone projects', () => {
       expect(manifest.devDependencies.ai).toBe('^7.0.0');
       expect(manifest.scripts).toEqual({ 'test:e2e': 'e2e run' });
     } finally {
-      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+      await new Promise<void>((resolve, reject) => {
+        server.close((error) => error ? reject(error) : resolve());
+      });
     }
   });
 

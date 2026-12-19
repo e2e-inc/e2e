@@ -32,7 +32,9 @@ function backedUpTerminal(): { stream: 'stdout' | 'stderr'; release: () => void 
 
 /** Lets every pending callback and timer phase run. */
 async function settle(): Promise<void> {
-  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => {
+    setImmediate(resolve);
+  });
 }
 
 afterEach(() => {

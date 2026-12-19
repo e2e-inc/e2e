@@ -131,7 +131,9 @@ it('cancels stalled uploads and unlocks the source even when cleanup never settl
   const server = createHttpServer((request, response) => {
     if (request.url === '/redirect') request.once('data', () => response.writeHead(302, { location: '/next' }).end());
   });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  await new Promise<void>((resolve) => {
+    server.listen(0, '127.0.0.1', resolve);
+  });
   try {
     const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     await runRequest(`
@@ -176,7 +178,9 @@ it('cancels stalled uploads and unlocks the source even when cleanup never settl
   }`);
   } finally {
     server.closeAllConnections();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    });
   }
 });
 
@@ -246,9 +250,13 @@ it('catches a file open error even before Fetch starts reading the upload', asyn
 
 it('keeps the connection error when a streamed upload cannot reach the server', async () => {
   const server = createServer();
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  await new Promise<void>((resolve) => {
+    server.listen(0, '127.0.0.1', resolve);
+  });
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/upload`;
-  await new Promise<void>((resolve) => server.close(() => resolve()));
+  await new Promise<void>((resolve) => {
+    server.close(() => resolve());
+  });
   const report = await runRequest(`
   const { createReadStream } = await import('node:fs');
   const { once } = await import('node:events');
@@ -267,7 +275,9 @@ it('keeps a late upload failure out of the report after response headers arrive'
   const server = createHttpServer((request, response) => {
     request.once('data', () => response.write('partial'));
   });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  await new Promise<void>((resolve) => {
+    server.listen(0, '127.0.0.1', resolve);
+  });
   try {
     const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/upload`;
     const report = await runRequest(`
@@ -289,6 +299,8 @@ it('keeps a late upload failure out of the report after response headers arrive'
     expect(recorded).not.toContain('private-late-upload-diagnostic');
   } finally {
     server.closeAllConnections();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    });
   }
 });

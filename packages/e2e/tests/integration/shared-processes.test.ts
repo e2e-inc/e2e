@@ -253,7 +253,9 @@ setInterval(() => { if (fs.existsSync('exit-leader')) process.exit(0); }, 10);
     let drainedDone = false;
     const drained = pool.drained().then(() => { drainedDone = true; });
 
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 50);
+    });
     expect(secondStarts).toBe(0);
     expect(drainedDone).toBe(false);
 
@@ -373,12 +375,16 @@ setInterval(() => { if (fs.existsSync('exit-leader')) process.exit(0); }, 10);
       },
       cancel.signal,
     );
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 20);
+    });
     cancel.abort();
 
     const outcome = await Promise.race([
       second.then(() => 'resolved', (cause: { code?: string }) => `rejected:${cause.code ?? 'unknown'}`),
-      new Promise<string>((resolve) => setTimeout(() => resolve('still-blocked'), 250)),
+      new Promise<string>((resolve) => {
+        setTimeout(() => resolve('still-blocked'), 250);
+      }),
     ]);
 
     releaseFirstStop();
@@ -445,7 +451,9 @@ setInterval(() => { if (fs.existsSync('exit-leader')) process.exit(0); }, 10);
       resolveStart = resolve;
     });
     const pending = pool.acquire('app:late-race', () => startGate, cancel.signal);
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 10);
+    });
     // Registered after the pool's own wait on the start, so the abort lands right after the start settled.
     void startGate.then(() => cancel.abort());
     resolveStart({
@@ -478,12 +486,16 @@ setInterval(() => { if (fs.existsSync('exit-leader')) process.exit(0); }, 10);
       const pending = pool.acquire(
         `app:ephemeral-${index}`,
         async (scope) => {
-          await new Promise<void>((resolve) => scope.addEventListener('abort', () => resolve(), { once: true }));
+          await new Promise<void>((resolve) => {
+            scope.addEventListener('abort', () => resolve(), { once: true });
+          });
           return { stop: async () => undefined };
         },
         cancel.signal,
       );
-      await new Promise((resolve) => setTimeout(resolve, 10));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 10);
+      });
       cancel.abort();
       await pending.catch(() => undefined);
     }

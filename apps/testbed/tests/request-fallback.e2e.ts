@@ -45,7 +45,9 @@ test.describe('page request fallback', { platforms: ['web'], tags: ['playwright'
     for (const index of [1, 2, 3]) {
       await context.route('**/empty.html', async (route) => {
         intercepted.push(index);
-        await new Promise((resolve) => setTimeout(resolve, 100));
+        await new Promise((resolve) => {
+          setTimeout(resolve, 100);
+        });
         await route.fallback();
       });
     }

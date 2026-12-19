@@ -99,7 +99,9 @@ describe('screens', () => {
       response.writeHead(page === undefined ? 404 : 200, { 'content-type': 'text/html' });
       response.end(page ?? '');
     });
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    await new Promise<void>((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
     url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     projectRoot = mkdtempSync(path.join(tmpdir(), 'e2e-screens-'));
     ({ worker } = await startWorker({}, { projectRoot, app: appAt(`${url}/`) }));
@@ -107,7 +109,9 @@ describe('screens', () => {
 
   afterAll(async () => {
     await worker.dispose({ signal: AbortSignal.timeout(10_000) });
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    });
     rmSync(projectRoot, { recursive: true, force: true });
   });
 
@@ -561,7 +565,9 @@ describe('screens', () => {
       }
       // The setup ends once the page answers again: the key of the call that failed must not follow it.
       await expect.poll(() => members(popup.id).evaluate('window.innerWidth'), { timeout: 10_000 }).toBe(640);
-      await new Promise((resolve) => setTimeout(resolve, 300));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 300);
+      });
       expect(await members(popup.id).evaluate("document.querySelector('input').value")).toBe('');
     });
   });
@@ -578,7 +584,9 @@ describe('screens', () => {
         stall.release();
       }
       await expect.poll(() => members(popup.id).evaluate('window.innerWidth'), { timeout: 10_000 }).toBe(640);
-      await new Promise((resolve) => setTimeout(resolve, 300));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 300);
+      });
       expect(await members(popup.id).url()).toBe(`${url}/popup`);
     });
   });

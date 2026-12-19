@@ -151,7 +151,9 @@ test('times out in setup', { timeout: 500 }, async ({ slow, later }) => {
       const fake = createFakeEngine({
         observe: async () => {
           // Keep failure capture in flight until the timed-out fixture reaches use().
-          await new Promise((resolve) => setTimeout(resolve, 800));
+          await new Promise((resolve) => {
+            setTimeout(resolve, 800);
+          });
         },
       });
       const { outcome, project } = await runProject({ 'tests/late.e2e.ts': file }, { config: engineConfig(fake.engine) });
@@ -193,7 +195,9 @@ test('times out in hook', { timeout: 100 }, async () => {
       observe: async () => {
         process.emit('e2e-late-hook-release');
         await hookFinished;
-        await new Promise<void>((resolve) => setImmediate(resolve));
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
       },
     });
     try {

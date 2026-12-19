@@ -34,7 +34,9 @@ describe('StepRecorder.recordAppEvent', () => {
   it('keeps a line made inside a running step with that step, though a later one started since', async () => {
     const steps = new StepRecorder('attempt');
     let release: () => void = () => undefined;
-    const held = new Promise<void>((resolve) => (release = resolve));
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
     const first = steps.run('app', 'app.open', '/', async () => {
       await held;
       steps.recordAppEvent(log(ERROR));

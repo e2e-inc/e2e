@@ -441,7 +441,9 @@ describe('toThrow', () => {
         'expected the function to throw, but it returned a promise; for an async function use `await expect(promise).rejects.toThrow()`',
       );
       e2eExpect(async () => declined()).not.toThrow();
-      await new Promise((resolve) => setTimeout(resolve, 5));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 5);
+      });
       vexpect(unhandled).toEqual([]);
     } finally {
       process.off('unhandledRejection', listen);
@@ -522,7 +524,9 @@ describe('resolves', () => {
     try {
       const cut = runInPollScope(scope, () => e2eExpect(Promise.reject(new Error('late'))).rejects.toThrow());
       vexpect(await cut.then(() => undefined, (cause: unknown) => cause)).toMatchObject({ code: 'CANCELLED' });
-      await new Promise((resolve) => setTimeout(resolve, 5));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 5);
+      });
       vexpect(unhandled).toEqual([]);
     } finally {
       process.off('unhandledRejection', listen);
@@ -550,7 +554,9 @@ describe('resolves', () => {
     try {
       let settle: (value: () => void) => void = () => undefined;
       let called = false;
-      const pending = e2eExpect(new Promise<() => void>((resolve) => (settle = resolve))).resolves.toThrow();
+      const pending = e2eExpect(new Promise<() => void>((resolve) => {
+        settle = resolve;
+      })).resolves.toThrow();
       cut.abort();
       settle(() => void (called = true));
       vexpect(await pending.then(() => undefined, (cause: unknown) => cause)).toMatchObject({ code: 'CANCELLED' });
@@ -626,7 +632,7 @@ describe('rejects', () => {
 describe('resolves and rejects inside a test', () => {
   it('fails the phase that returned without awaiting, at the line of the call, and cancels it', async () => {
     const scope = new PollScope('the test body');
-    const never = new Promise<number>(() => undefined);
+    const never = new Promise<number>(() => {});
     const pending = runInPollScope(scope, () => e2eExpect(never).resolves.toBe(1));
     const error = scope.close();
     vexpect(error?.code).toBe('STEP_NOT_AWAITED');
@@ -639,12 +645,14 @@ describe('resolves and rejects inside a test', () => {
 
   it('ends with the poll read that started it, so a caught poll timeout leaves nothing unawaited', async () => {
     const scope = new PollScope('the test body');
-    const never = new Promise<number>(() => undefined);
+    const never = new Promise<number>(() => {});
     const polled = runInPollScope(scope, () => e2eExpect.poll(() => e2eExpect(never).resolves.toBe(1), { timeout: 30 }).toBeUndefined());
     vexpect((await rejectionOf(polled)).code).toBe('ASSERTION_FAILED');
     const passed = runInPollScope(scope, () => e2eExpect(async () => e2eExpect(never).rejects.toThrow()).toPass({ timeout: 30 }));
     vexpect((await rejectionOf(passed)).code).toBe('ASSERTION_FAILED');
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 5);
+    });
     vexpect(scope.close()).toBeUndefined();
   });
 

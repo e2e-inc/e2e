@@ -32,7 +32,9 @@ const host = existsSync(nsPath) ? `${hostname()}/${readlinkSync(nsPath)}` : host
 const heldBy = (pid: number) => `${host} ${pid} other`;
 /** The pid of a process that has exited. */
 const exitedPid = () => spawnSync(process.execPath, ['-e', '']).pid;
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const sleep = (ms: number) => new Promise((resolve) => {
+  setTimeout(resolve, ms);
+});
 /** Sets the file's times `seconds` from now. */
 const age = (file: string, seconds: number) => utimesSync(file, Date.now() / 1000 + seconds, Date.now() / 1000 + seconds);
 const busy = () => new Error('busy');
@@ -280,10 +282,14 @@ describe('withFileLock', () => {
       // Untouched past the stale bound, so a second attempt from this process takes it over.
       age(lock, -60);
       let entered = () => {};
-      const inside = new Promise<void>((resolve) => (entered = resolve));
+      const inside = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
       second = hold(lock, () => {
         entered();
-        return new Promise<void>((resolve) => (finishSecond = resolve));
+        return new Promise<void>((resolve) => {
+          finishSecond = resolve;
+        });
       });
       await inside;
     });

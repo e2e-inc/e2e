@@ -619,7 +619,9 @@ describe('StepTraceSession', () => {
     const deleted: string[] = [];
     const context = entryContext({ endPath: '/customers', endAnchors: [savedAnchor] });
     context.store.delete = async (keyHash) => {
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 20);
+      });
       deleted.push(keyHash);
     };
     const session = recordingSession(context, ['/pricing', '/customers', '/customers']);
@@ -874,7 +876,9 @@ describe('StepTraceSession', () => {
     const written = await snapshot();
     expect(JSON.parse(written.bytes).payload.endAnchors).toEqual([savedAnchor]);
 
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 20);
+    });
     const replayed = await run(['/pricing', '/customers'], [[savedMarker]]);
     expect(replayed.cacheInfo?.mode).toBe('self-finalized');
     expect(await snapshot()).toEqual(written);
@@ -1019,7 +1023,9 @@ describe('settleStagedTraces and a re-recorded flow', () => {
     const written = await snapshot();
     expect(JSON.parse(written.bytes).payload.summary).toBe('saved the record');
 
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 20);
+    });
     await flush('c'.repeat(64), { ...tapTrace('the record reads saved now', 10_137, 1), recordedBy: { provider: 'test', model: 'B' } });
     expect(await snapshot()).toEqual(written);
 

@@ -84,10 +84,12 @@ function windowOf(options: WindowOptions = {}): { readonly window: AppWindow; re
         crashed = true;
         generation += 1;
       }
-      if (type === options.slowAt) await new Promise((resolve) => setTimeout(resolve, 500));
+      if (type === options.slowAt) await new Promise((resolve) => {
+        setTimeout(resolve, 500);
+      });
       if (type === options.hangAt && !hung) {
         hung = true;
-        await new Promise(() => undefined);
+        await new Promise(() => {});
       }
       if (method === 'Page.getLayoutMetrics') return { cssVisualViewport: { clientWidth: VIEWPORT.width, clientHeight: VIEWPORT.height } };
       if (method === 'Accessibility.getPartialAXTree') return { nodes: [] };
@@ -127,7 +129,7 @@ function windowOf(options: WindowOptions = {}): { readonly window: AppWindow; re
       if (closed) return Promise.reject(new Error('Target closed'));
       if (fn === nextFrame) {
         options.onNextFrame?.();
-        if (options.stallFrame) return new Promise<void>(() => undefined);
+        if (options.stallFrame) return new Promise<void>(() => {});
       }
       if (fn === viewportSize) return Promise.resolve(VIEWPORT);
       // No container scrolls in the window, so a swipe of the window measures the window, and starts at the point it
@@ -294,7 +296,9 @@ describe('a touchscreen', () => {
     expect(inputKinds()).toEqual(['TouchEvent touchStart', 'TouchEvent touchCancel']);
     await at(window, { kind: 'tap' });
     releaseFirst();
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 20);
+    });
     expect(inputKinds()).toEqual(['TouchEvent touchStart', 'TouchEvent touchCancel', 'TouchEvent touchStart', 'TouchEvent touchEnd']);
   });
 
@@ -323,7 +327,9 @@ describe('a touchscreen', () => {
     const second = at(window, { kind: 'tap' });
     await expect.poll(() => starts).toBe(2);
     failFirstEnd();
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 20);
+    });
     answerSecondStart();
     await second;
     expect(kinds(sent.filter((event) => event.method.startsWith('Input.')))).toEqual(['TouchEvent touchStart', 'TouchEvent touchEnd', 'TouchEvent touchStart', 'TouchEvent touchEnd']);
@@ -344,7 +350,7 @@ describe('a touchscreen', () => {
 
   it('releases the modifier when point resolution hangs past the step timeout, before the next tap', async () => {
     const { window, sent } = windowOf();
-    const hanging = { callOn: () => new Promise(() => undefined) } as unknown as DevTools;
+    const hanging = { callOn: () => new Promise(() => {}) } as unknown as DevTools;
     const tapWithShift = withBudget(call(200), 'tap', (budget) => performOnNode(context(true, hanging), window, 7, { kind: 'tap', modifiers: ['Shift'] }, budget));
     await expect(tapWithShift).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
     await at(window, { kind: 'tap' });

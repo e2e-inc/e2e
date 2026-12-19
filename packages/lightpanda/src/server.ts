@@ -112,7 +112,9 @@ async function waitForVersion(url: string, timeoutMs: number, signal: AbortSigna
     } catch {
       // Not listening yet.
     }
-    await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+    await new Promise((resolve) => {
+      setTimeout(resolve, POLL_MS);
+    });
   }
 }
 

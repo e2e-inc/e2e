@@ -45,14 +45,18 @@ describe('observation tabs', () => {
       response.writeHead(page === undefined ? 404 : 200, { 'content-type': 'text/html' });
       response.end(page ?? '');
     });
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    await new Promise<void>((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
     url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     ({ engine, worker } = await startWorker({}, { app: appAt(`${url}/`) }));
   });
 
   afterAll(async () => {
     await worker.dispose({ signal: AbortSignal.timeout(10_000) });
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    });
   });
 
   /** Runs `body` on core's session over one web handle at `/home`, its observations and listings watched. */

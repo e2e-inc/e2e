@@ -38,7 +38,9 @@ const routed = content(`<iframe src="${iframe}" name="frame1"></iframe>`);
 
 /** Waits `ms` milliseconds. */
 function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
 }
 
 test.describe('locator frame', { platforms: ['web'], tags: ['playwright'] }, () => {

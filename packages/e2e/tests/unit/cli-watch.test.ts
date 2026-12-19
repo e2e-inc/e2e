@@ -339,7 +339,9 @@ describe('watchSession', () => {
     const run = async (options: RunOptions): Promise<RunOutcome> => {
       runs.push(options);
       // The second run waits, so a change can land while it is in flight.
-      if (runs.length === 2) await new Promise<void>((resolve) => (release = resolve));
+      if (runs.length === 2) await new Promise<void>((resolve) => {
+        release = resolve;
+      });
       return passed(exitCodes[runs.length - 1]!);
     };
     const signals = new SignalLadder();
@@ -442,7 +444,9 @@ describe('watchSession', () => {
       // The run's atomic write of the history, a temp file renamed over timings.json in the flat-watched root, then the rest of its teardown.
       writeFileSync(path.join(root, 'timings.json'), '{}');
       listeners.get(root)!('rename', 'timings.json');
-      await new Promise<void>((resolve) => (release = resolve));
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
       return passed(0);
     };
     const signals = new SignalLadder();
@@ -567,7 +571,9 @@ describe('watchSession', () => {
     await settle();
 
     let answer: ((value: unknown) => void) | undefined;
-    textMock.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    textMock.mockImplementationOnce(() => new Promise((resolve) => {
+      answer = resolve;
+    }));
     stdin.write('t');
     await settle();
     // Keys are the prompt's now; a change is kept for after it.
@@ -581,7 +587,9 @@ describe('watchSession', () => {
     expect(runs[1]).toMatchObject({ files: ['tests/a.e2e.ts'], grep: undefined });
 
     // Ctrl-C inside the prompt: the prompt closes on it, and the session ends too.
-    textMock.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    textMock.mockImplementationOnce(() => new Promise((resolve) => {
+      answer = resolve;
+    }));
     stdin.write('t');
     await settle();
     stdin.write('\x03');
@@ -668,7 +676,7 @@ describe('watchSession', () => {
     const session = start({ base: { files: [], configPath: undefined }, signals, stdin });
     await settle();
     // A prompt that only an answer would close.
-    textMock.mockImplementation(() => new Promise(() => undefined));
+    textMock.mockImplementation(() => new Promise(() => {}));
     let ended = false;
     void session.then(() => (ended = true));
     stdin.write('p\x03');
@@ -685,7 +693,9 @@ describe('watchSession', () => {
     let release: (() => void) | undefined;
     const run = async (_options: RunOptions, cancel: RunCancel): Promise<RunOutcome> => {
       cancels.push(cancel);
-      if (cancels.length === 2) await new Promise<void>((resolve) => (release = resolve));
+      if (cancels.length === 2) await new Promise<void>((resolve) => {
+        release = resolve;
+      });
       return passed(cancels.length === 2 ? 130 : 1);
     };
     const session = start({ signals, run, stdin });
@@ -722,7 +732,9 @@ describe('watchSession', () => {
     const run = async (_options: RunOptions, runCancel: RunCancel, runKeys: typeof keys): Promise<RunOutcome> => {
       cancel = runCancel;
       keys = runKeys;
-      await new Promise<void>((resolve) => (release = resolve));
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
       return passed(130);
     };
     const session = start({ signals, run, stdin });

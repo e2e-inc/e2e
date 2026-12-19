@@ -44,7 +44,9 @@ beforeAll(async () => {
   upstream = createServer((req, res) => {
     seen.push({ path: req.url ?? '', headers: req.headers });
     if (req.url === '/hang') {
-      hangClosed = new Promise((resolve) => res.once('close', resolve));
+      hangClosed = new Promise((resolve) => {
+        res.once('close', resolve);
+      });
       return;
     }
     if (req.url === '/upload/preflight') {
@@ -67,7 +69,9 @@ beforeAll(async () => {
     const accept = createHash('sha1').update(`${req.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
     socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
   });
-  await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+  await new Promise<void>((resolve) => {
+    upstream.listen(0, '127.0.0.1', resolve);
+  });
   ({ port } = upstream.address() as { port: number });
   tunnel = await openTunnel({ host: HOST, trafficToken: TRAFFIC_TOKEN, port, tls: false });
 });
@@ -76,7 +80,9 @@ afterAll(async () => {
   await tunnel.close();
   for (const socket of upgraded) socket.destroy();
   upstream.closeAllConnections();
-  await new Promise<void>((resolve) => upstream.close(() => resolve()));
+  await new Promise<void>((resolve) => {
+    upstream.close(() => resolve());
+  });
 });
 
 describe('tunnel', () => {
@@ -166,8 +172,12 @@ describe('tunnel', () => {
   it('ends the upstream socket when a WebSocket client goes away before it connects', async () => {
     // A TLS tunnel to a server that never answers the handshake: the upstream never connects.
     const silent = createNetServer();
-    const accepted = new Promise<Socket>((resolve) => silent.once('connection', resolve));
-    await new Promise<void>((resolve) => silent.listen(0, '127.0.0.1', resolve));
+    const accepted = new Promise<Socket>((resolve) => {
+      silent.once('connection', resolve);
+    });
+    await new Promise<void>((resolve) => {
+      silent.listen(0, '127.0.0.1', resolve);
+    });
     const stuck = await openTunnel({ host: HOST, trafficToken: TRAFFIC_TOKEN, port: (silent.address() as { port: number }).port, tls: true });
     try {
       const client = netConnect(Number(new URL(stuck.url).port), '127.0.0.1');
@@ -175,13 +185,19 @@ describe('tunnel', () => {
       client.write(`GET /devtools/browser/b2 HTTP/1.1\r\nHost: 127.0.0.1:${new URL(stuck.url).port}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n`);
       const peer = await accepted;
       // The TLS hello arriving means the tunnel is mid-handshake with the client attached.
-      await new Promise((resolve) => peer.once('data', resolve));
-      const ended = new Promise((resolve) => peer.once('close', resolve));
+      await new Promise((resolve) => {
+        peer.once('data', resolve);
+      });
+      const ended = new Promise((resolve) => {
+        peer.once('close', resolve);
+      });
       client.destroy();
       await ended;
     } finally {
       await stuck.close();
-      await new Promise<void>((resolve) => silent.close(() => resolve()));
+      await new Promise<void>((resolve) => {
+        silent.close(() => resolve());
+      });
     }
   });
 
@@ -215,15 +231,21 @@ describe('tunnel', () => {
       client.write('GET /devtools/browser/b4 HTTP/1.1\r\nHost: attacker.test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n');
       client.resetAndDestroy();
     }
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 200);
+    });
     expect((await get('/json/version')).status).toBe(200);
   });
 
   it('closes with a WebSocket still open, ending it', async () => {
     const own = await openTunnel({ host: HOST, trafficToken: TRAFFIC_TOKEN, port, tls: false });
     const socket = new WebSocket(`${own.url.replace(/^http:/, 'ws:')}/devtools/browser/b5`);
-    await new Promise((resolve) => socket.addEventListener('open', resolve));
-    const ended = new Promise((resolve) => socket.addEventListener('close', resolve));
+    await new Promise((resolve) => {
+      socket.addEventListener('open', resolve);
+    });
+    const ended = new Promise((resolve) => {
+      socket.addEventListener('close', resolve);
+    });
     await own.close();
     await ended;
   });

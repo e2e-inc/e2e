@@ -39,7 +39,9 @@ const { credentials, secrets } = (await import(secretsModule)) as typeof import(
 const agentModule = '@e2e-dev/core/lib/agent/public';
 const { defineTool } = (await import(agentModule)) as typeof import('@e2e-dev/core/lib/agent/public');
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const sleep = (ms: number) => new Promise((resolve) => {
+  setTimeout(resolve, ms);
+});
 
 /**
  * Fake engines made one per loaded config, as a config file loaded afresh

@@ -107,7 +107,9 @@ describe('FileCredentialStore', () => {
     const pending = store.set('y', creds).then(() => {
       settled = true;
     });
-    await new Promise((resolve) => setTimeout(resolve, 150));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 150);
+    });
     expect(settled).toBe(false);
     rmSync(`${file}.lock`, { force: true });
     await pending;
@@ -141,7 +143,9 @@ describe('FileCredentialStore', () => {
     const store = new FileCredentialStore(file);
     await store.set('a', creds);
     let finishA = () => {};
-    const first = store.exclusive('a', () => new Promise<void>((resolve) => (finishA = resolve)));
+    const first = store.exclusive('a', () => new Promise<void>((resolve) => {
+      finishA = resolve;
+    }));
     let enteredSecond = false;
     const second = store.exclusive('a', async () => {
       enteredSecond = true;

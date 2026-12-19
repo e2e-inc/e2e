@@ -179,7 +179,9 @@ async function exited(pid: number, withinMs: number): Promise<boolean> {
 }
 
 function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

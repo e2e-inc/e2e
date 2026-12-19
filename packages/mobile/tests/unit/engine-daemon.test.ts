@@ -29,7 +29,7 @@ describe('agent-device daemon start', () => {
   });
 
   it.each(['provision', 'doctor', 'prepare'] as const)('%s settles as cancelled when interrupted during the daemon start', async (step) => {
-    const startDaemon = vi.fn(() => new Promise<void>(() => undefined));
+    const startDaemon = vi.fn(() => new Promise<void>(() => {}));
     const handle = engine(startDaemon);
     const controller = new AbortController();
     const { signal } = controller;

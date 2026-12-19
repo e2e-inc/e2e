@@ -300,7 +300,9 @@ test('needs db', async () => {});
     fake.emit(0, { type: 'network', method: 'GET', url: 'https://app.test/?t=launch-event-token-1', status: 500 });
     fake.emit(0, { type: 'navigation', line: 'navigated to /?t=launch-event-token-1' });
     await context.dispose();
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 20);
+    });
     expect(heard.map((event) => event.type)).toEqual(['console', 'network', 'navigation']);
     expect(JSON.stringify(heard)).not.toContain('launch-event-token-1');
     expect(unhandled).toEqual([]);
@@ -1037,7 +1039,9 @@ test('needs db', async () => {});
         const tool = defineTool({
           inputSchema: z.object({ item: z.string() }),
           execute: async () => {
-            await new Promise((resolve) => setTimeout(resolve, 50));
+            await new Promise((resolve) => {
+              setTimeout(resolve, 50);
+            });
             if (kind === 'throwing') throw new Error('the stock service is down');
             return { stock: 3 };
           },

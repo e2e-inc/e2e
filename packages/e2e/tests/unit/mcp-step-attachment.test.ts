@@ -50,7 +50,9 @@ describe('connectHeldTest', () => {
     });
     server.listen(stepAddress(dir).socket);
     await once(server, 'listening');
-    cleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
+    cleanups.push(() => new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    }));
 
     const attachment = await connectHeldTest(dir, '0.0.0', 'mcp', 'held', uuidv7(), new AbortController().signal, () => undefined);
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });

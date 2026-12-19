@@ -151,7 +151,9 @@ describe('semantic fallback handoff', () => {
       name: 'fallback-fixture', version: '1', platform: 'fixture', start: startWith({ observe: async (options, call) => {
         const permitted = options?.pixelFallback === true;
         captures.push(permitted);
-        await new Promise((resolve) => setTimeout(resolve, Math.min(permitted ? 350 : call.timeoutMs, call.timeoutMs)));
+        await new Promise((resolve) => {
+          setTimeout(resolve, Math.min(permitted ? 350 : call.timeoutMs, call.timeoutMs));
+        });
         if (!permitted || call.timeoutMs < 350 || call.signal.aborted) {
           throw new EngineError('OPERATION_TIMEOUT', 'semantic capture timed out', { retryable: false });
         }

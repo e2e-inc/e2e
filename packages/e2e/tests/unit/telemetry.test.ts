@@ -293,7 +293,9 @@ describe('Telemetry', () => {
 
   it('drops a batch when a config turns telemetry off while the project lookup runs', async () => {
     let lookedUp: (id: string) => void = () => undefined;
-    const { telemetry, sent } = create({ projectId: () => new Promise((resolve) => (lookedUp = resolve)) });
+    const { telemetry, sent } = create({ projectId: () => new Promise((resolve) => {
+      lookedUp = resolve;
+    }) });
     telemetry.session('run', []);
     const flushed = telemetry.flush();
     telemetry.applyConfig({ telemetry: false });
@@ -474,7 +476,7 @@ describe('Telemetry', () => {
   });
 
   it('holds the project lookup to the same deadline as the request', async () => {
-    const stuck = create({ projectId: () => new Promise<string | undefined>(() => undefined) });
+    const stuck = create({ projectId: () => new Promise<string | undefined>(() => {}) });
     stuck.telemetry.session('run', []);
     const started = Date.now();
     await stuck.telemetry.flush(50);

@@ -135,7 +135,7 @@ function hanging(name: string) {
   const seen: TestFilterContext[] = [];
   const filter = filterOf(name, (_tests, context) => {
     seen.push(context);
-    return new Promise<TestFilterResult>(() => undefined);
+    return new Promise<TestFilterResult>(() => {});
   });
   return { filter, seen };
 }

@@ -11,7 +11,7 @@ it('does not wait for exit when a blocked main process never confirmed a quit', 
   vi.useFakeTimers();
   try {
     const app = new AppProcess(resolveOptions({}), new Windows(), new DialogRouter());
-    const blocked = new Promise<never>(() => undefined);
+    const blocked = new Promise<never>(() => {});
     const evaluate = vi.fn(() => blocked);
     Object.assign(app, { app: { main: { evaluate }, process: { exited: blocked } } });
     const budget = new Budget({ timeoutMs: 3_000, signal: new AbortController().signal, origin: 'test' }, 'app.open');
@@ -28,7 +28,9 @@ it('waits for process exit when the inspector disconnects before the first quit 
   vi.useFakeTimers();
   try {
     const app = new AppProcess(resolveOptions({}), new Windows(), new DialogRouter());
-    const exited = new Promise<void>((resolve) => setTimeout(resolve, 50));
+    const exited = new Promise<void>((resolve) => {
+      setTimeout(resolve, 50);
+    });
     const evaluate = vi.fn().mockRejectedValue(new Error('connection closed'));
     Object.assign(app, { app: { main: { evaluate }, process: { exited } } });
     const budget = new Budget({ timeoutMs: 3_000, signal: new AbortController().signal, origin: 'test' }, 'app.open');

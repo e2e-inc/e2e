@@ -4,7 +4,9 @@ import { playWordmark, wordmarkBanner, type WordmarkStream } from '../../src/cli
 
 vi.mock('node:timers/promises', async (importOriginal) => ({
   ...(await importOriginal<typeof import('node:timers/promises')>()),
-  setTimeout: (ms: number) => new Promise<void>((resolve) => globalThis.setTimeout(resolve, ms)),
+  setTimeout: (ms: number) => new Promise<void>((resolve) => {
+    globalThis.setTimeout(resolve, ms);
+  }),
 }));
 
 const ESC = '\u001b';

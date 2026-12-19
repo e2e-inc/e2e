@@ -313,7 +313,7 @@ describe('worker scope', () => {
 
   it('gives a stalling rollback release its 30 second budget while preserving sibling release failures', async () => {
     const cloud = provider({ failSlot: 2, failRelease: true });
-    const release = vi.fn<BrowserProvider['release']>((lease, context) => (lease.id === 'lease-0' ? cloud.impl.release(lease, context) : new Promise(() => undefined)));
+    const release = vi.fn<BrowserProvider['release']>((lease, context) => (lease.id === 'lease-0' ? cloud.impl.release(lease, context) : new Promise(() => {})));
     const notice = vi.fn();
     vi.useFakeTimers();
     try {
@@ -337,7 +337,7 @@ describe('worker scope', () => {
 
   it('stops waiting for a prepared release once the dispose signal aborts, and skips the sweep past its deadline', async () => {
     const cloud = provider({ sweep: 'open' });
-    const { result } = await prepared({ ...cloud.impl, release: () => new Promise(() => undefined) }, 1);
+    const { result } = await prepared({ ...cloud.impl, release: () => new Promise(() => {}) }, 1);
     const abort = new AbortController();
     const disposing = result.dispose!({ signal: abort.signal, timeoutMs: 50 });
     abort.abort();
@@ -762,7 +762,9 @@ describe('attempt scope', () => {
     let requested = false;
     cloud.impl.acquire = async (request) => {
       requested = true;
-      await new Promise((resolve) => request.signal.addEventListener('abort', resolve, { once: true }));
+      await new Promise((resolve) => {
+        request.signal.addEventListener('abort', resolve, { once: true });
+      });
       throw new Error('aborted by the service client');
     };
     const controller = new AbortController();

@@ -76,5 +76,7 @@ function portOf(server: net.Server): number {
 }
 
 function release(server: net.Server): Promise<void> {
-  return new Promise((resolve) => server.close(() => resolve()));
+  return new Promise((resolve) => {
+    server.close(() => resolve());
+  });
 }

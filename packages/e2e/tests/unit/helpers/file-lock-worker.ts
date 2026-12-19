@@ -11,7 +11,9 @@ import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs
 import { withFileLock } from '../../../src/internal/file-lock.ts';
 
 const [lockPath, log, exitedPid, startAt, stop] = process.argv.slice(2) as [string, string, string, string, string];
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const sleep = (ms: number) => new Promise((resolve) => {
+  setTimeout(resolve, ms);
+});
 /** The lock's content, undefined once it is gone. */
 function readLock(): string | undefined {
   try {

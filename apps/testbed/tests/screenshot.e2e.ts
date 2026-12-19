@@ -184,7 +184,9 @@ test.describe('page screenshot', { platforms: ['web'], tags: ['playwright'] }, (
     const box = (await div.boundingBox())!;
     const screenshot = crop(readPng(await screen.screenshot()), box);
     for (let i = 0; i < 10; ++i) {
-      await new Promise((x) => setTimeout(x, 150));
+      await new Promise((x) => {
+        setTimeout(x, 150);
+      });
       const newScreenshot = crop(readPng(await screen.screenshot()), box);
       expect(newScreenshot.equals(screenshot)).toBe(true);
     }
@@ -223,7 +225,9 @@ test.describe('page screenshot', { platforms: ['web'], tags: ['playwright'] }, (
     const screenshot = crop(readPng(await screen.screenshot()), box);
     let hasDifferentScreenshots = false;
     for (let i = 0; !hasDifferentScreenshots && i < 10; ++i) {
-      await new Promise((x) => setTimeout(x, 150));
+      await new Promise((x) => {
+        setTimeout(x, 150);
+      });
       const newScreenshot = crop(readPng(await screen.screenshot()), box);
       hasDifferentScreenshots = !newScreenshot.equals(screenshot);
     }
@@ -270,7 +274,9 @@ test.describe('page screenshot', { platforms: ['web'], tags: ['playwright'] }, (
 
     for (let i = 0; i < 3; i++) {
       await addLine(i);
-      await new Promise((f) => setTimeout(f, 100));
+      await new Promise((f) => {
+        setTimeout(f, 100);
+      });
       const screenshot = readPng(await screen.screenshot());
       for (let step = 0; step < 3; step++) expect(hasLine(screenshot, step)).toBe(step <= i);
     }
@@ -476,9 +482,13 @@ test.describe('page screenshot', { platforms: ['web'], tags: ['playwright'] }, (
 
     test('should work when subframe has stalled navigation', async ({ context, screen }) => {
       let routed!: () => void;
-      const routeReady = new Promise<void>((f) => (routed = f));
+      const routeReady = new Promise<void>((f) => {
+        routed = f;
+      });
       let release!: () => void;
-      const released = new Promise<void>((f) => (release = f));
+      const released = new Promise<void>((f) => {
+        release = f;
+      });
       await context.route('**/subframe.html', async (route) => {
         routed();
         await released;

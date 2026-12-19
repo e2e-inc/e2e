@@ -156,7 +156,9 @@ describe('context.waitForResponse and waitForRequest', () => {
 
   afterAll(async () => {
     await worker.dispose({ signal: AbortSignal.timeout(5_000) });
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    });
   });
 
   /**
@@ -346,14 +348,18 @@ describe('context.waitForResponse and waitForRequest', () => {
     await page.goto(`${origin}/`);
     const [failure] = await Promise.all([
       browser.waitForResponse(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 400));
+        await new Promise((resolve) => {
+          setTimeout(resolve, 400);
+        });
         throw new Error('too late');
       }, { timeout: 200 }).catch((caught: unknown) => caught),
       fire(`await fetch('/api/full');`),
     ]);
     expect(failure).toMatchObject({ code: 'OPERATION_TIMEOUT' });
     // The late throw lands after the wait settled and must not surface anywhere.
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 300);
+    });
   });
 
   it('stops listening once the step is aborted', async () => {

@@ -522,7 +522,9 @@ async function whileIgnoringSignals<T>(install: () => T): Promise<{ result: T; i
   try {
     const result = install();
     // A signal that arrived during the synchronous install is delivered on the next turn of the loop.
-    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => {
+      setImmediate(resolve);
+    });
     return { result, interrupted };
   } finally {
     process.off('SIGINT', hold);

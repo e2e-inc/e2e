@@ -280,7 +280,9 @@ describe('CdpPage history and reload during RenderDocument commit', () => {
     try {
       await expect(page.back({ waitUntil: 'load', timeoutMs: 25 })).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
       answerHistory?.();
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 20);
+      });
       expect(counts.get('Page.navigateToHistoryEntry')).toBeUndefined();
     } finally {
       connection.close();

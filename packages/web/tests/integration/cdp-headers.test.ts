@@ -24,7 +24,9 @@ async function listen(server: Server): Promise<string> {
 /** Closes HTTP connections even when an assertion fails. */
 async function close(server: Server): Promise<void> {
   server.closeAllConnections();
-  await new Promise<void>((resolve, reject) => server.close((cause) => cause ? reject(cause) : resolve()));
+  await new Promise<void>((resolve, reject) => {
+    server.close((cause) => cause ? reject(cause) : resolve());
+  });
 }
 
 it('sends authorization during CDP discovery without adding it to page requests', async () => {

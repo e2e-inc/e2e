@@ -124,7 +124,9 @@ async function waitForDaemonExit(pid: number, timeoutMs = 1_000): Promise<boolea
   const deadline = Date.now() + timeoutMs;
   while (isPidAlive(pid)) {
     if (Date.now() >= deadline) return false;
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 25);
+    });
   }
   return true;
 }
@@ -150,13 +152,17 @@ async function withMockWebDriver(
     }
     res.writeHead(404).end();
   });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  await new Promise<void>((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve());
+  });
   const { port } = server.address() as AddressInfo;
   try {
     await run(`http://127.0.0.1:${port}/wd/hub`);
   } finally {
     server.closeAllConnections?.();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    });
   }
 }
 

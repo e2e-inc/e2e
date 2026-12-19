@@ -14,7 +14,9 @@ describe('AttemptTimeout', () => {
   it('times the race out at once when set below the time already spent', async () => {
     const timeout = attemptTimeout(10_000);
     const body = timeout.race(never(), () => new Error('timed out'));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 20);
+    });
     const set = Date.now();
     timeout.set(10);
     await expect(body).rejects.toThrow('timed out');
@@ -26,7 +28,9 @@ describe('AttemptTimeout', () => {
   it('lets a raised race run past the timeout it started with', async () => {
     const timeout = attemptTimeout(30);
     timeout.set(5_000);
-    const body = timeout.race(new Promise((resolve) => setTimeout(() => resolve('done'), 80)), () => new Error('timed out'));
+    const body = timeout.race(new Promise((resolve) => {
+      setTimeout(() => resolve('done'), 80);
+    }), () => new Error('timed out'));
     await expect(body).resolves.toBe('done');
   });
 
@@ -65,7 +69,9 @@ describe('AttemptHolds', () => {
     const onMoved = vi.fn();
     const timeout = attemptTimeout(10_000, onMoved);
     // The pause waits twice as long as the lowered timeout.
-    const holds = new AttemptHolds({ timeout, signal, ask: () => new Promise<void>((resolve) => setTimeout(resolve, 300)), onResume: () => {} });
+    const holds = new AttemptHolds({ timeout, signal, ask: () => new Promise<void>((resolve) => {
+      setTimeout(resolve, 300);
+    }), onResume: () => {} });
     let leftAfterPause = -1;
     const body = timeout.race(
       (async () => {
@@ -87,7 +93,9 @@ describe('AttemptHolds', () => {
   it('moves a held clock by what test.setTimeout changed, and the release announces it', async () => {
     const signal = new AbortController().signal;
     let release: () => void = () => {};
-    const ask = vi.fn(() => new Promise<void>((resolve) => (release = resolve)));
+    const ask = vi.fn(() => new Promise<void>((resolve) => {
+      release = resolve;
+    }));
     const onMoved = vi.fn();
     const timeout = attemptTimeout(10_000, onMoved);
     const holds = new AttemptHolds({ timeout, signal, ask, onResume: () => {} });

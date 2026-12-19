@@ -1030,7 +1030,9 @@ test('asserts after a degraded pixel request', async ({ screen, agent }) => {
         async observe(operation) {
           observeCalls += 1;
           if (observeCalls !== 2) return;
-          await new Promise((resolve) => setTimeout(resolve, operation.timeoutMs + 50));
+          await new Promise((resolve) => {
+            setTimeout(resolve, operation.timeoutMs + 50);
+          });
           throw engineFailure('ENGINE_FAILURE', 'observation ran out of budget');
         },
       });

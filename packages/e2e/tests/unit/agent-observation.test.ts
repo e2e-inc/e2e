@@ -664,7 +664,9 @@ describe('settleObservation', () => {
     const unchanged = await settle(
       async () => {
         slowCaptures += 1;
-        await new Promise((resolve) => setTimeout(resolve, 400));
+        await new Promise((resolve) => {
+          setTimeout(resolve, 400);
+        });
         return 'old';
       },
       () => ({ changedFrom: { shape: 'old', deadlineMs: Date.now() + 500 }, stableWaitMs: 1_000, pollMs: 100 }),

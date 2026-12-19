@@ -89,7 +89,9 @@ it.each([
     expect(uploads).toHaveLength(2);
   } finally {
     server.closeAllConnections();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    });
     rmSync(cwd, { recursive: true, force: true });
   }
 });
@@ -129,7 +131,9 @@ async function scriptedDaemon(capabilities: readonly string[], platform: 'androi
     requests,
     async [Symbol.asyncDispose]() {
       server.closeAllConnections();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
     },
   };
 }

@@ -106,7 +106,7 @@ describe('a worker attaching over CDP', () => {
       connect: {
         cdpEndpoint: (signal) => {
           seen = signal;
-          return new Promise<string>(() => undefined);
+          return new Promise<string>(() => {});
         },
       },
     }, { signal: controller.signal });

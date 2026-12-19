@@ -141,7 +141,9 @@ export class VideoRecorder implements AttemptVideo {
     const { quality } = this.options;
     const size = this.options.size ?? await currentViewport(page);
     let framedOnce: () => void = () => undefined;
-    const framed = new Promise<void>((resolve) => (framedOnce = resolve));
+    const framed = new Promise<void>((resolve) => {
+      framedOnce = resolve;
+    });
     await page.screencast.start({
       path: absolute,
       size: { width: size.width, height: size.height },
@@ -183,7 +185,9 @@ export class VideoRecorder implements AttemptVideo {
 async function waitForFrame(segment: Segment, timeoutMs: number): Promise<void> {
   let timer: NodeJS.Timeout | undefined;
   try {
-    await Promise.race([segment.framed, new Promise<void>((resolve) => (timer = setTimeout(resolve, timeoutMs)))]);
+    await Promise.race([segment.framed, new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, timeoutMs);
+    })]);
   } finally {
     clearTimeout(timer);
   }

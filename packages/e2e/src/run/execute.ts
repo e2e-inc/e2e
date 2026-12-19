@@ -1182,7 +1182,9 @@ export class TargetExecutor implements SerialHost {
       // once the microtasks drain, which is after the body settled but before
       // the next turn of the event loop; waiting that turn out lands it on
       // this attempt instead of between two.
-      await new Promise<void>((resolve) => setImmediate(resolve));
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
       // A body that skipped itself, timed out, or was interrupted never
       // closed its soft failures; they are settled here so teardown starts
       // with the collection closed either way, and a soft matcher in a hook

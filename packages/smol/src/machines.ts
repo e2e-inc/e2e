@@ -79,7 +79,9 @@ async function createWithDatabaseRetry(create: () => Promise<Machine>): Promise<
       return await create();
     } catch (cause) {
       if (attempt >= 3 || !(cause instanceof Error && /configure pragmas: database is locked/i.test(cause.message))) throw cause;
-      await new Promise((resolve) => setTimeout(resolve, 50 * 2 ** attempt));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 50 * 2 ** attempt);
+      });
     }
   }
 }

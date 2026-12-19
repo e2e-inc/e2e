@@ -498,7 +498,9 @@ describe('device provider', () => {
       async acquire(request) {
         if (request.slot === 1) throw new Error('no capacity');
         if (request.slot === 3) await delay(5_000, undefined, { signal: request.signal });
-        await new Promise((resolve) => request.signal.addEventListener('abort', resolve, { once: true }));
+        await new Promise((resolve) => {
+          request.signal.addEventListener('abort', resolve, { once: true });
+        });
         if (request.slot === 0) throw new Error('could not stop queued session');
         return { id: `q-${request.slot}`, daemon: { baseUrl: 'https://d.example' } };
       },
@@ -523,7 +525,9 @@ describe('device provider', () => {
       ...cloud.impl,
       async acquire(request) {
         queued.resolve();
-        await new Promise((resolve) => request.signal.addEventListener('abort', resolve, { once: true }));
+        await new Promise((resolve) => {
+          request.signal.addEventListener('abort', resolve, { once: true });
+        });
         return cloud.impl.acquire(request);
       },
     };
@@ -634,7 +638,7 @@ describe('device provider', () => {
     const cloud = provider();
     const h = harness({ device: cloud.impl });
     h.fake.respond('devices.boot', () => { throw new Error('boot refused'); });
-    h.fake.respond('sessions.close', () => new Promise(() => undefined));
+    h.fake.respond('sessions.close', () => new Promise(() => {}));
     const log = vi.fn();
     vi.useFakeTimers();
     try {
@@ -655,9 +659,9 @@ describe('device provider', () => {
 
   it.each([false, true])('stops waiting for a prepared release once the dispose signal aborts (close pending: %s)', async (closePending) => {
     const cloud = provider();
-    const h = harness({ device: { ...cloud.impl, release: () => new Promise(() => undefined) } });
+    const h = harness({ device: { ...cloud.impl, release: () => new Promise(() => {}) } });
     const prepared = await prepare(h, 1);
-    if (closePending) h.fake.respond('sessions.close', () => new Promise(() => undefined));
+    if (closePending) h.fake.respond('sessions.close', () => new Promise(() => {}));
     const abort = new AbortController();
     const disposing = prepared.dispose!({ signal: abort.signal });
     abort.abort();
@@ -715,7 +719,9 @@ describe('device provider', () => {
     mixed.impl.release = async (lease, context) => {
       await releaseMixed(lease, context);
       if (lease.id === 'lease-0') throw new ConfigurationError('INVALID_CONFIG', 'TOY_API_KEY was revoked');
-      await new Promise((resolve) => setTimeout(resolve, 10));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 10);
+      });
       throw new Error('stop failed');
     };
     const preparedMixed = await prepare(harness({ device: mixed.impl }), 2);

@@ -111,7 +111,9 @@ it('remembers a failed startup for all independent tests on this worker', async 
 it('retries a timed-out launch on a fresh runtime', async () => {
   const fake = createFakeEngine({
     onOpen: ({ signal }, index) => {
-      if (index === 0) return new Promise<void>((resolve) => signal.addEventListener('abort', () => setTimeout(resolve, 5)));
+      if (index === 0) return new Promise<void>((resolve) => {
+        signal.addEventListener('abort', () => setTimeout(resolve, 5));
+      });
     },
   });
   const { outcome, project } = await runProject({

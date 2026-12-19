@@ -198,7 +198,9 @@ function serve(request: IncomingMessage, response: ServerResponse, state: Fixtur
 export async function startFixtureApp(): Promise<FixtureApp> {
   const state: FixtureState = { searches: 0, feedRequests: 0, hangRequests: 0, todos: new Set(), variant: null, movesReleased: new Set() };
   const server: Server = createServer((request, response) => serve(request, response, state));
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  await new Promise<void>((resolve) => {
+    server.listen(0, '127.0.0.1', resolve);
+  });
   const { port } = server.address() as AddressInfo;
   return {
     url: `http://127.0.0.1:${port}`,

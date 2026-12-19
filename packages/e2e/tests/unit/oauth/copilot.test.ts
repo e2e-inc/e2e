@@ -318,7 +318,9 @@ describe('Copilot endpoint selection', () => {
 
   it('lets one caller give up on the listing without failing the others waiting on it', async () => {
     let release!: () => void;
-    const listed = new Promise<void>((resolve) => (release = resolve));
+    const listed = new Promise<void>((resolve) => {
+      release = resolve;
+    });
     const api = await serve(async (request, response) => {
       if (request.url === '/models') {
         await listed;

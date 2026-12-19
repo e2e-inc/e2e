@@ -14,7 +14,9 @@ function slowWindow(): { readonly window: AppWindow; readonly events: string[]; 
   const session = {
     send: (_method: string, params: { readonly type: string; readonly key: string }) => {
       events.push(`${params.type} ${params.key}`);
-      return new Promise<object>((resolve) => void waiting.push(() => resolve({})));
+      return new Promise<object>((resolve) => {
+        waiting.push(() => resolve({}));
+      });
     },
   } as unknown as Session;
   const window = { page: { keyboard: new Keyboard({ session }, new HeldInput()) } } as unknown as AppWindow;
@@ -52,7 +54,9 @@ describe('withModifiers', () => {
     // The caller stops waiting while the modifier is unanswered; its answer arrives afterwards.
     cancel.abort();
     answer();
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 5);
+    });
     answer();
     expect(await pressed).toMatchObject({ code: 'CANCELLED' });
     expect(events).toEqual(['rawKeyDown Meta', 'keyUp Meta']);
@@ -64,7 +68,9 @@ describe('withModifiers', () => {
     const session = {
       send: (_method: string, params: { readonly type: string; readonly key?: string; readonly modifiers: number }) => {
         events.push(`${params.type} ${params.key ?? ''} ${params.modifiers}`);
-        return new Promise<object>((resolve) => void waiting.push(() => resolve({})));
+        return new Promise<object>((resolve) => {
+          waiting.push(() => resolve({}));
+        });
       },
     } as unknown as Session;
     const page = new PageTarget('target', session, 'about:blank');
@@ -72,10 +78,14 @@ describe('withModifiers', () => {
     const cancel = new AbortController();
     const chord = page.exclusive(() => withModifiers(new Budget(operation(cancel.signal), 'press'), window, ['Meta'], () => page.keyboard.press('Enter')), new Deadline(50)).catch(() => undefined);
     // The modifier is out, unanswered, when the caller stops waiting.
-    await new Promise((resolve) => setTimeout(resolve, 1));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 1);
+    });
     cancel.abort();
     const tap = page.exclusive(() => page.mouse.move(1, 1), new Deadline(50));
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 5);
+    });
     expect(events).toEqual(['rawKeyDown Meta 4']);
     const answering = setInterval(() => waiting.shift()?.(), 1);
     await Promise.all([chord, tap]);
@@ -89,16 +99,22 @@ describe('withModifiers', () => {
     const session = {
       send: (_method: string, params: { readonly type: string; readonly modifiers: number }) => {
         events.push(`${params.type} ${params.modifiers}`);
-        return new Promise<object>((resolve) => void waiting.push(() => resolve({})));
+        return new Promise<object>((resolve) => {
+          waiting.push(() => resolve({}));
+        });
       },
     } as unknown as Session;
     const page = new PageTarget('target', session, 'about:blank');
     // Never answered: the renderer is gone.
     void page.exclusive(() => page.keyboard.down('Meta'), new Deadline(50));
-    await new Promise((resolve) => setTimeout(resolve, 1));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 1);
+    });
     page.crashed();
     const moved = page.exclusive(() => page.mouse.move(1, 1), new Deadline(50));
-    await new Promise((resolve) => setTimeout(resolve, 1));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 1);
+    });
     waiting.at(-1)?.();
     await moved;
     expect(events).toEqual(['rawKeyDown 4', 'mouseMoved 0']);
@@ -106,7 +122,7 @@ describe('withModifiers', () => {
   });
 
   it('gives up its turn a moment after its operation ended, when the page never answers it', async () => {
-    const session = { send: () => new Promise<object>(() => undefined) } as unknown as Session;
+    const session = { send: () => new Promise<object>(() => {}) } as unknown as Session;
     const page = new PageTarget('target', session, 'about:blank');
     void page.exclusive(() => page.keyboard.down('Shift'), new Deadline(1));
     let ran = false;
@@ -114,14 +130,16 @@ describe('withModifiers', () => {
       ran = true;
       return Promise.resolve();
     }, new Deadline(5000));
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 200);
+    });
     expect(ran).toBe(false);
     await next;
     expect(ran).toBe(true);
   }, 5000);
 
   it('keeps the turn of a gesture whose operation has the longest budget a timer takes', async () => {
-    const session = { send: () => new Promise<object>(() => undefined) } as unknown as Session;
+    const session = { send: () => new Promise<object>(() => {}) } as unknown as Session;
     const page = new PageTarget('target', session, 'about:blank');
     void page.exclusive(() => page.keyboard.down('Shift'), new Deadline(2 ** 31 - 1));
     let ran = false;
@@ -129,20 +147,26 @@ describe('withModifiers', () => {
       ran = true;
       return Promise.resolve();
     }, new Deadline(5000));
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 50);
+    });
     expect(ran).toBe(false);
   });
 
   it('lets no gesture past one still holding input, however soon a gesture queued behind it gives up', async () => {
-    const session = { send: () => new Promise<object>(() => undefined) } as unknown as Session;
+    const session = { send: () => new Promise<object>(() => {}) } as unknown as Session;
     const page = new PageTarget('target', session, 'about:blank');
     let release: () => void = () => undefined;
     const order: string[] = [];
-    const holding = page.exclusive(() => new Promise<void>((resolve) => void (release = resolve)).then(() => void order.push('first')), new Deadline(5000));
+    const holding = page.exclusive(() => new Promise<void>((resolve) => {
+      release = resolve;
+    }).then(() => void order.push('first')), new Deadline(5000));
     const impatient = page.exclusive(() => Promise.resolve(void order.push('second')), new Deadline(1));
     const third = page.exclusive(() => Promise.resolve(void order.push('third')), new Deadline(5000));
     // Long past the second gesture's own deadline and grace: the first still holds its turn.
-    await new Promise((resolve) => setTimeout(resolve, 1200));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 1200);
+    });
     expect(order).toEqual([]);
     release();
     await Promise.all([holding, impatient, third]);
@@ -161,9 +185,13 @@ describe('withModifiers across windows', () => {
       ({
         send: (_method: string, params: { readonly type: string; readonly key?: string; readonly text?: string; readonly modifiers: number; readonly buttons?: number }) => {
           events.push(`${label}:${params.type}:${params.key ?? ''}:${params.text ?? ''}:${params.modifiers}:${params.buttons ?? '-'}`);
-          if (label === 'two' && hangTwo) return new Promise<object>(() => undefined);
-          if (label === 'two' && gateTwo) return new Promise<object>((resolve) => void waitingTwo.push(() => resolve({})));
-          if (gated) return new Promise<object>((resolve) => void waitingOne.push(() => resolve({})));
+          if (label === 'two' && hangTwo) return new Promise<object>(() => {});
+          if (label === 'two' && gateTwo) return new Promise<object>((resolve) => {
+            waitingTwo.push(() => resolve({}));
+          });
+          if (gated) return new Promise<object>((resolve) => {
+            waitingOne.push(() => resolve({}));
+          });
           return Promise.resolve({});
         },
       }) as unknown as Session;
@@ -186,7 +214,9 @@ describe('withModifiers across windows', () => {
     events.length = 0;
     gateTwo = true;
     const midCloseChord = withModifiers(new Budget(operation(new AbortController().signal), 'press'), winTwo, ['Shift', 'Control'], () => two.keyboard.press('ArrowLeft'));
-    await new Promise((resolve) => setTimeout(resolve, 2));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 2);
+    });
     // `two` pinned Shift and is awaiting Control keyDown when `third` closes.
     third.emit('close');
     gateTwo = false;
@@ -199,15 +229,21 @@ describe('withModifiers across windows', () => {
     // Overlapping Shift chords on `one` and `two` do not release each other's Shift.
     events.length = 0;
     const chordOne = withModifiers(new Budget(operation(new AbortController().signal), 'press'), winOne, ['Shift'], () => one.keyboard.press('ArrowLeft'));
-    await new Promise((resolve) => setTimeout(resolve, 2));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 2);
+    });
     let releaseTwoBody: () => void = () => undefined;
     const chordTwo = withModifiers(new Budget(operation(new AbortController().signal), 'press'), winTwo, ['Shift'], async () => {
-      await new Promise<void>((resolve) => void (releaseTwoBody = resolve));
+      await new Promise<void>((resolve) => {
+        releaseTwoBody = resolve;
+      });
       await two.keyboard.press('ArrowLeft');
     });
     while (waitingOne.length > 0) {
       waitingOne.shift()?.();
-      await new Promise((resolve) => setTimeout(resolve, 1));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 1);
+      });
     }
     await chordOne;
     releaseTwoBody();
@@ -219,15 +255,21 @@ describe('withModifiers across windows', () => {
     await holder.keyboard.down('Shift');
     events.length = 0;
     const pinnedOne = withModifiers(new Budget(operation(new AbortController().signal), 'press'), winOne, ['Shift'], () => one.keyboard.press('ArrowRight'));
-    await new Promise((resolve) => setTimeout(resolve, 2));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 2);
+    });
     let releasePinnedTwo: () => void = () => undefined;
     const pinnedTwo = withModifiers(new Budget(operation(new AbortController().signal), 'press'), winTwo, ['Shift'], async () => {
-      await new Promise<void>((resolve) => void (releasePinnedTwo = resolve));
+      await new Promise<void>((resolve) => {
+        releasePinnedTwo = resolve;
+      });
       await two.keyboard.press('ArrowRight');
     });
     while (waitingOne.length > 0) {
       waitingOne.shift()?.();
-      await new Promise((resolve) => setTimeout(resolve, 1));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 1);
+      });
     }
     await pinnedOne;
     releasePinnedTwo();
@@ -247,7 +289,7 @@ describe('withModifiers across windows', () => {
     const hangOnMouseDown = (): Session =>
       ({
         send: (_method: string, params: { readonly type: string }) => {
-          if (hangOnPress && params.type === 'mousePressed') return new Promise<object>(() => undefined);
+          if (hangOnPress && params.type === 'mousePressed') return new Promise<object>(() => {});
           return Promise.resolve({});
         },
       }) as unknown as Session;
@@ -260,7 +302,9 @@ describe('withModifiers across windows', () => {
     void pressTarget.keyboard.press('Shift').catch(() => undefined);
     void performAtPoint(actionCtx, { page: longPage } as unknown as AppWindow, { x: 5, y: 5 }, { kind: 'longPress', durationMs: 200 }, new Budget(operation(cancel.signal), 'longPress')).catch(() => undefined);
     void performAtPoint(actionCtx, { page: dragPage } as unknown as AppWindow, { x: 5, y: 5 }, { kind: 'dragTo', target: { x: 15, y: 15 } }, new Budget(operation(cancel.signal), 'dragTo')).catch(() => undefined);
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 5);
+    });
     cancel.abort();
 
     const flushAgain = setInterval(() => waitingOne.shift()?.(), 1);

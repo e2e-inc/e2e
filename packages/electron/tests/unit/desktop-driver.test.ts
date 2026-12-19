@@ -90,7 +90,7 @@ describe('driverCall', () => {
   it('cancels an input once the operation is cancelled, so it sends nothing more', async () => {
     const driver = fakeDriver();
     const controller = new AbortController();
-    const call = driverCall(driver, new Budget(operation(controller.signal), 'press'), true, () => new Promise(() => undefined));
+    const call = driverCall(driver, new Budget(operation(controller.signal), 'press'), true, () => new Promise(() => {}));
     controller.abort();
     void call.catch(() => undefined);
     expect(driver.cancelled).toEqual([1]);

@@ -135,7 +135,9 @@ describe('browser route and waitForResponse decisions', () => {
 
   afterAll(async () => {
     await worker.dispose({ signal: AbortSignal.timeout(5_000) });
-    await Promise.all(servers.map((each) => new Promise<void>((resolve) => each.close(() => resolve()))));
+    await Promise.all(servers.map((each) => new Promise<void>((resolve) => {
+      each.close(() => resolve());
+    })));
     rmSync(projectRoot, { recursive: true, force: true });
   });
 
@@ -386,14 +388,18 @@ describe('browser route and waitForResponse decisions', () => {
       }, 300);
     });
     await expect(browser.waitForDownload(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 350));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 350);
+      });
       const [btn] = await surface.locate({ kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'button', exact: true }, name: { kind: 'string', value: 'Late download', exact: true } } }, call({ timeoutMs: 2_000 }));
       if (btn !== undefined) await surface.perform(btn.ref, { kind: 'tap' }, call({ timeoutMs: 2_000 }));
     }, { timeout: 150 })).rejects.toMatchObject({
       code: 'ACTION_FAILED',
       message: expect.stringContaining('exceeded its timeout'),
     });
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 300);
+    });
     expect(await page.evaluate(() => (window as unknown as { lateClicked: boolean }).lateClicked)).toBe(false);
   });
 

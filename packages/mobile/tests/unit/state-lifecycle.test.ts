@@ -221,7 +221,9 @@ describe('mobile session state lifecycle', () => {
     // Cancellation and timeout.
     const hangingRunner: StateCommandRunner = {
       hostPlatform: 'darwin',
-      execText: (_f, _a, { signal }) => new Promise((_res, rej) => signal.addEventListener('abort', () => rej(new Error('aborted')), { once: true })),
+      execText: (_f, _a, { signal }) => new Promise((_res, rej) => {
+        signal.addEventListener('abort', () => rej(new Error('aborted')), { once: true });
+      }),
       execBuffer: async () => ({ exitCode: 1, stdout: Buffer.alloc(0), stderr: '' }),
       execWithStdin: async () => ({ exitCode: 1, stdout: '', stderr: '' }),
       backupSqlite: async () => undefined,
@@ -439,7 +441,7 @@ describe('DeviceProvider.storage seam', () => {
             return;
           }
           // Second restore never settles within dispose cleanup budget.
-          await new Promise<void>(() => undefined);
+          await new Promise<void>(() => {});
         },
         clear: async () => {
           events.push('clear');
@@ -464,7 +466,9 @@ describe('DeviceProvider.storage seam', () => {
       code: 'OPERATION_TIMEOUT',
     });
     const ending = hLate.dispose({ timeoutMs: 10_000, signal: new AbortController().signal });
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 25);
+    });
     expect(events).toEqual([]);
     releaseLateRestore?.();
     await ending;
@@ -541,7 +545,9 @@ describe('DeviceProvider.storage seam', () => {
 
     // handle dispose waits for the in-flight device command before clearing BOTH com.example.a and com.example.b.
     const ending = handle.dispose({ timeoutMs: 10_000, signal: new AbortController().signal });
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 25);
+    });
     expect(events).toEqual([]);
     releaseOpen?.();
     await ending;

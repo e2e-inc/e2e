@@ -431,7 +431,9 @@ export class Mouse {
         }
       } else {
         // Standalone Mouse without a page probe: yield one turn for an already-queued event.
-        await new Promise((resolve) => setImmediate(resolve));
+        await new Promise((resolve) => {
+          setImmediate(resolve);
+        });
       }
     } finally {
       if (armed && this.dragProbe !== undefined) await this.dragProbe.cancel().catch(() => undefined);

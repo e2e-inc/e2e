@@ -42,7 +42,9 @@ describe('e2e mcp stdout backpressure', { timeout: 60_000 }, () => {
 
   afterAll(async () => {
     server.kill('SIGTERM');
-    await new Promise((resolve) => server.once('exit', resolve));
+    await new Promise((resolve) => {
+      server.once('exit', resolve);
+    });
     project.cleanup();
   });
 

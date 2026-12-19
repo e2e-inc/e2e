@@ -123,11 +123,15 @@ function prepareRun(project: string): PrepareRun {
   onTestFinished(() => void child.kill('SIGKILL'));
   let output = '';
   for (const stream of [child.stdout, child.stderr]) stream.on('data', (chunk: Buffer) => (output += chunk.toString('utf8')));
-  const closed = new Promise<'prepared' | Error>((resolve) => child.on('close', (code) => resolve(code === 0 ? 'prepared' : new Error(output))));
+  const closed = new Promise<'prepared' | Error>((resolve) => {
+    child.on('close', (code) => resolve(code === 0 ? 'prepared' : new Error(output)));
+  });
   return { child, waits: () => output.includes(WAITS), exited: () => Promise.race([closed, sleep(PREPARE_MS).then(() => 'still running' as const)]) };
 }
 
-const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => {
+  setTimeout(resolve, ms);
+});
 
 /** Whether `condition` came true within ten seconds: time for two processes to start on a busy machine. */
 async function eventually(condition: () => boolean): Promise<boolean> {

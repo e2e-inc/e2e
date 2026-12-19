@@ -31,7 +31,7 @@ describe('a dialog nothing answered', () => {
   it('is waited for by flush, which never throws, even when its handler outlasts the call', async () => {
     const errors: unknown[] = [];
     const surface = testSurface({ onEvent: (event) => { if (event.type === 'error') errors.push(event.error); } });
-    surface.onDialog(() => new Promise<void>(() => undefined));
+    surface.onDialog(() => new Promise<void>(() => {}));
     openDialog(surface, 'Stuck?');
     await expect(surface.flush(call(50))).resolves.toBeUndefined();
     expect(errors).toEqual([]);
@@ -56,7 +56,9 @@ describe('app.open({ restart: true }) and context.storage.clear() in their time'
     const file = path.join(surface.dataDirectory(), 'kept');
     writeFileSync(file, 'app data');
     const app = Reflect.get(surface, 'app') as { quit: unknown; launch: unknown };
-    const quit = vi.fn(() => new Promise<void>((resolve) => setTimeout(resolve, quitMs)));
+    const quit = vi.fn(() => new Promise<void>((resolve) => {
+      setTimeout(resolve, quitMs);
+    }));
     const budgets: Budget[] = [];
     app.quit = quit;
     app.launch = vi.fn((_setup: unknown, _operation: unknown, budget: Budget) => {
@@ -135,7 +137,9 @@ describe('app.open({ restart: true }) and context.storage.clear() in their time'
     let settled = false;
     const resetting = surface.reset(operation(1000)).finally(() => { settled = true; });
     resetting.catch(() => undefined);
-    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => {
+      setImmediate(resolve);
+    });
     expect(settled).toBe(false);
     expect(quit).toHaveBeenCalledTimes(1);
     releaseQuit();

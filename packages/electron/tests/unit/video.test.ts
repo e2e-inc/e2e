@@ -76,7 +76,9 @@ afterEach(() => {
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
 
-const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+const wait = (ms: number): Promise<void> => new Promise((resolve) => {
+  setTimeout(resolve, ms);
+});
 
 describe.skipIf(process.platform === 'win32')('Recorder', () => {
   it('starts no screencast for a window switch that the end of the recording left waiting', async () => {

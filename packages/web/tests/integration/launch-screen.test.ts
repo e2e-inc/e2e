@@ -49,13 +49,17 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
       }
       response.end('<!doctype html><title>Form</title><input aria-label="Name">');
     });
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    await new Promise<void>((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
     url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   });
 
   afterAll(async () => {
     server.closeAllConnections();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    });
   });
 
   const open = (timeout?: number) => launch(web(), { app: { url }, cwd: mkdtempSync(path.join(tmpdir(), 'e2e-web-launch-')), ...(timeout === undefined ? {} : { timeout }) });
@@ -148,11 +152,15 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     const context = await open();
     try {
       server.closeAllConnections();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
       await expect(context.app.open()).rejects.toMatchObject({ code: 'APP_UNREACHABLE' });
       await expect(context.screen.title()).rejects.toMatchObject({ code: 'APP_NOT_OPEN' });
       expect(await context.screens()).toHaveLength(0);
-      await new Promise<void>((resolve) => server.listen(Number(new URL(url).port), '127.0.0.1', resolve));
+      await new Promise<void>((resolve) => {
+        server.listen(Number(new URL(url).port), '127.0.0.1', resolve);
+      });
       await context.app.open();
       expect(await context.screen.url()).toBe(`${url}/`);
       await context.app.close();

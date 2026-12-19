@@ -17,7 +17,9 @@ function surfaceWith(downloads: () => Promise<readonly AppDownload[]>, onEvent?:
 describe('context.waitForDownload with no download', () => {
   it('times out as no download, not as an app that did not answer, when the app answers each read in a few milliseconds', async () => {
     // The last read starts at the deadline, with a millisecond to answer in: fewer than this app takes.
-    const surface = surfaceWith(() => new Promise((resolve) => setTimeout(() => resolve([]), 5)));
+    const surface = surfaceWith(() => new Promise((resolve) => {
+      setTimeout(() => resolve([]), 5);
+    }));
     await expect(surface.waitForDownload(() => Promise.resolve(), call(300))).rejects.toMatchObject({
       code: 'ACTION_FAILED',
       message: expect.stringMatching(/^no download finished within 300ms; the trigger resolved after \d+ms$/),
@@ -27,7 +29,7 @@ describe('context.waitForDownload with no download', () => {
   it('says the app did not answer when a read with time left gets no answer', async () => {
     let reads = 0;
     // The first read answers; every later one hangs, as a main process stuck in a loop does.
-    const surface = surfaceWith(() => (reads++ === 0 ? Promise.resolve([]) : new Promise(() => undefined)));
+    const surface = surfaceWith(() => (reads++ === 0 ? Promise.resolve([]) : new Promise(() => {})));
     await expect(surface.waitForDownload(() => Promise.resolve(), call(300))).rejects.toMatchObject({
       code: 'ACTION_FAILED',
       message: 'no download finished within 300ms: the app\'s main process did not answer',

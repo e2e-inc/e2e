@@ -82,7 +82,9 @@ describe('BrowserConnection', () => {
     // waiter goes through the re-acquire once: a flip there cannot cancel
     // out against a second one.
     const relaunch = connection.acquire(launch(true));
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 0);
+    });
     const waiter = connection.acquire(launch(true));
     const [relaunchResult, waiterResult] = await Promise.allSettled([relaunch, waiter]);
     expect(relaunchResult.status).toBe('rejected');

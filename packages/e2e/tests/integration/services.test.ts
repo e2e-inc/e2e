@@ -810,7 +810,9 @@ test('reads each type', async ({ services }) => {
     projects.push(project);
 
     const env = async () => {
-      await new Promise((resolve) => setTimeout(resolve, 300));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 300);
+      });
       return { PORT: '{port}' };
     };
 
@@ -960,7 +962,7 @@ test('reads each type', async ({ services }) => {
             },
           }),
         },
-        targets: [commandTarget(() => new Promise(() => undefined), { startupTimeout: 200 })],
+        targets: [commandTarget(() => new Promise(() => {}), { startupTimeout: 200 })],
       },
     );
 
@@ -987,7 +989,7 @@ test('reads each type', async ({ services }) => {
         targets: [
           commandTarget(() => {
             interrupt.abort();
-            return new Promise(() => undefined);
+            return new Promise(() => {});
           }),
         ],
       },
@@ -1178,7 +1180,9 @@ test('reads each type', async ({ services }) => {
             startupTimeout: 100,
             // oxlint-disable-next-line require-yield -- this service fails or is stopped before it yields, which is what the test checks
             async *start({ signal }) {
-              await new Promise((resolve) => signal.addEventListener('abort', resolve));
+              await new Promise((resolve) => {
+                signal.addEventListener('abort', resolve);
+              });
               reason = signal.reason;
             },
           }),
@@ -1201,7 +1205,9 @@ test('reads each type', async ({ services }) => {
           slow: defineService({
             // oxlint-disable-next-line require-yield -- this service fails or is stopped before it yields, which is what the test checks
             async *start({ signal }) {
-              const done = new Promise((resolve) => signal.addEventListener('abort', resolve));
+              const done = new Promise((resolve) => {
+                signal.addEventListener('abort', resolve);
+              });
               interrupt.abort();
               await done;
               aborted = true;
@@ -1236,10 +1242,14 @@ test('reads each type', async ({ services }) => {
           late: defineService({
             ...options,
             async *start({ signal }) {
-              const aborted = new Promise((resolve) => signal.addEventListener('abort', resolve));
+              const aborted = new Promise((resolve) => {
+                signal.addEventListener('abort', resolve);
+              });
               interrupt.abort();
               await aborted;
-              await new Promise((resolve) => setTimeout(resolve, 100));
+              await new Promise((resolve) => {
+                setTimeout(resolve, 100);
+              });
               events.push('yield late');
               yield {};
               events.push('stop late');
@@ -1275,7 +1285,7 @@ test('reads each type', async ({ services }) => {
             // oxlint-disable-next-line require-yield -- this service never yields, which is what the test checks
             async *start() {
               interrupt.abort();
-              await new Promise(() => undefined);
+              await new Promise(() => {});
             },
           }),
         },
@@ -1407,7 +1417,9 @@ test('reads each type', async ({ services }) => {
           second: defineService({
             async *start({ signal }) {
               yield {};
-              const aborted = new Promise((resolve) => signal.addEventListener('abort', resolve));
+              const aborted = new Promise((resolve) => {
+                signal.addEventListener('abort', resolve);
+              });
               force.abort();
               await aborted;
               events.push('stop second');
@@ -1442,11 +1454,15 @@ test('reads each type', async ({ services }) => {
         services: {
           late: defineService({
             async *start({ signal }) {
-              const aborted = new Promise((resolve) => signal.addEventListener('abort', resolve));
+              const aborted = new Promise((resolve) => {
+                signal.addEventListener('abort', resolve);
+              });
               interrupt.abort();
               await aborted;
               setTimeout(() => force.abort(), 100);
-              await new Promise((resolve) => setTimeout(resolve, 8_000));
+              await new Promise((resolve) => {
+                setTimeout(resolve, 8_000);
+              });
               yield {};
               events.push('stop late');
             },
@@ -1473,7 +1489,9 @@ test('reads each type', async ({ services }) => {
             shutdownTimeout: 100,
             async *start({ signal }) {
               yield {};
-              await new Promise((resolve) => signal.addEventListener('abort', resolve));
+              await new Promise((resolve) => {
+                signal.addEventListener('abort', resolve);
+              });
               aborted = true;
             },
           }),
@@ -1545,7 +1563,9 @@ test('reads each type', async ({ services }) => {
             async *start({ signal }) {
               yield {};
               events.push('stop stuck');
-              await new Promise((resolve) => signal.addEventListener('abort', resolve));
+              await new Promise((resolve) => {
+                signal.addEventListener('abort', resolve);
+              });
               stuckAborted = true;
             },
           }),
@@ -2363,7 +2383,9 @@ test('reads a service', async ({ services }) => {
         output.stderr += chunk.toString();
       });
 
-      const exited = new Promise<number | null>((resolve) => server.once('exit', resolve));
+      const exited = new Promise<number | null>((resolve) => {
+        server.once('exit', resolve);
+      });
       const replies = new Map<number, (message: McpMessage) => void>();
 
       let buffered = '';
@@ -2389,7 +2411,9 @@ test('reads a service', async ({ services }) => {
       const request = async (method: string, params: object) => {
         nextId += 1;
 
-        const reply = new Promise<McpMessage>((resolve) => replies.set(nextId, resolve));
+        const reply = new Promise<McpMessage>((resolve) => {
+          replies.set(nextId, resolve);
+        });
 
         server.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: nextId, method, params })}\n`);
 
@@ -2400,7 +2424,9 @@ test('reads a service', async ({ services }) => {
         nextId += 1;
 
         const id = nextId;
-        const reply = new Promise<McpMessage>((resolve) => replies.set(id, resolve));
+        const reply = new Promise<McpMessage>((resolve) => {
+          replies.set(id, resolve);
+        });
 
         server.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
 
@@ -3138,7 +3164,9 @@ test('runs on ios', { targets: ['ios'] }, async () => {});
           autoStart: false,
           async *start({ signal }) {
             appendFileSync(path.join(dir, 'events.log'), 'start beta\n');
-            await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+            await new Promise((resolve) => {
+              signal.addEventListener('abort', resolve, { once: true });
+            });
             // A slow stop, so alpha stopping before beta is done would show.
             await sleep(100);
             appendFileSync(path.join(dir, 'events.log'), 'stop beta\n');
@@ -3630,7 +3658,9 @@ for (const name of ${JSON.stringify(targets)}) {
       async *start({ signal }) {
         log(project.dir, 'start report');
 
-        const aborted = new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+        const aborted = new Promise((resolve) => {
+          signal.addEventListener('abort', resolve, { once: true });
+        });
 
         interrupt.abort();
         await aborted;
@@ -4310,7 +4340,9 @@ for (const name of ${JSON.stringify(targets)}) {
         });
 
         await vi.waitFor(() => expect(ends).toBe(1));
-        await new Promise((resolve) => setImmediate(resolve));
+        await new Promise((resolve) => {
+          setImmediate(resolve);
+        });
 
         // The first session's close has failed, and the shutdown waits for the second session to stop b.
         expect(eventLines(project).slice(2)).toEqual(['stop a']);
@@ -4387,7 +4419,9 @@ for (const name of ${JSON.stringify(targets)}) {
         });
 
         await vi.waitFor(() => expect(eventLines(project)).toContain('stop a'));
-        await new Promise((resolve) => setImmediate(resolve));
+        await new Promise((resolve) => {
+          setImmediate(resolve);
+        });
 
         expect(settled).toBe(false);
 
@@ -4443,7 +4477,9 @@ for (const name of ${JSON.stringify(targets)}) {
         const abandoned = host.open({ target: 'web' }, cancelled.signal);
 
         await loads[1];
-        await new Promise((resolve) => setImmediate(resolve));
+        await new Promise((resolve) => {
+          setImmediate(resolve);
+        });
         cancelled.abort();
 
         await expect(abandoned).rejects.toMatchObject({ code: 'CANCELLED' });
@@ -4451,7 +4487,9 @@ for (const name of ${JSON.stringify(targets)}) {
         const reopening = host.open({ target: 'web' });
 
         await loads[2];
-        await new Promise((resolve) => setImmediate(resolve));
+        await new Promise((resolve) => {
+          setImmediate(resolve);
+        });
 
         expect(eventLines(project)).toEqual(['start a', 'stopping a']);
 

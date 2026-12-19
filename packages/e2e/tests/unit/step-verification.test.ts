@@ -386,7 +386,9 @@ describe('async step ownership', () => {
     };
     const [recorder, ended] = attempt();
     await ended;
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 0);
+    });
     setFlagsFromString('--expose-gc');
     (runInNewContext('gc') as () => void)();
     expect(left).toHaveLength(1);

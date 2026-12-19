@@ -453,7 +453,7 @@ describe('CDP session recovery', () => {
     let signal: AbortSignal | undefined;
     const { handle } = await start({
       cdpEndpoint: () => remote.endpoint,
-      reconnectEndpoint: (abort) => { signal = abort; return new Promise<string>(() => undefined); },
+      reconnectEndpoint: (abort) => { signal = abort; return new Promise<string>(() => {}); },
     });
     try {
       connectionOf(handle).close();
@@ -475,7 +475,7 @@ describe('CDP session recovery', () => {
     using _ = vi.spyOn(Connection.prototype, 'send').mockImplementation(function (this: Connection, method, params, sessionId) {
       if (this !== dropped && method === 'Target.setAutoAttach' && sessionId === '') {
         stalled.add(this);
-        return new Promise(() => undefined);
+        return new Promise(() => {});
       }
       return send.call(this, method, params, sessionId);
     });
@@ -551,14 +551,18 @@ describe('CDP session recovery', () => {
     const { handle } = await start({
       cdpEndpoint: () => remote.endpoint,
       reconnectEndpoint: async () => {
-        await new Promise((resolve) => setTimeout(resolve, 300));
+        await new Promise((resolve) => {
+          setTimeout(resolve, 300);
+        });
         return remote.endpoint;
       },
     });
     connectionOf(handle).close();
     await expect(fixtureOf(handle, 1_000).shown.evaluate(async () => {
       document.body.dataset['started'] = 'true';
-      await new Promise((resolve) => setTimeout(resolve, 800));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 800);
+      });
       return 'too late';
     })).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
     expect(await (await testPage(handle)).evaluate(() => document.body.getAttribute('data-started'))).toBe('true');

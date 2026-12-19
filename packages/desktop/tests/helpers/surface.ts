@@ -105,7 +105,9 @@ export async function onFakeClock<T>(run: () => Promise<T>): Promise<T> {
     () => true,
     () => true,
   );
-  const turn = () => new Promise<false>((resolve) => setImmediate(() => resolve(false)));
+  const turn = () => new Promise<false>((resolve) => {
+    setImmediate(() => resolve(false));
+  });
   while (!(await Promise.race([settled, turn()]))) {
     if (vi.getTimerCount() > 0) await vi.advanceTimersToNextTimerAsync();
   }
@@ -123,7 +125,9 @@ export async function gone(pid: number, ms = 3_000): Promise<boolean> {
   for (;;) {
     if (!alive(pid)) return true;
     if (Date.now() >= until) return false;
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 50);
+    });
   }
 }
 

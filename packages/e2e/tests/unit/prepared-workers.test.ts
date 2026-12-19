@@ -248,7 +248,9 @@ describe('EngineResources.close', () => {
     let signal: AbortSignal | undefined;
     await engines.provision(targetDisposing((options) => {
       signal = options.signal;
-      return new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(new Error('farm did not release browser lease-1 within 300ms'))));
+      return new Promise((_, reject) => {
+        options.signal.addEventListener('abort', () => reject(new Error('farm did not release browser lease-1 within 300ms')));
+      });
     }), 1, scope);
     const failures: unknown[] = [];
     await engines.close({ timeoutMs: 300, onFailure: (cause) => failures.push(cause) });
@@ -271,13 +273,15 @@ describe('EngineResources.close', () => {
 
   it('reports CLEANUP_TIMEOUT for a dispose that rethrows its aborted signal at the deadline', async () => {
     const engines = new EngineResources();
-    await engines.provision(targetDisposing((options) => new Promise((_, reject) => options.signal.addEventListener('abort', () => {
-      try {
-        options.signal.throwIfAborted();
-      } catch (reason) {
-        reject(reason);
-      }
-    }))), 1, scope);
+    await engines.provision(targetDisposing((options) => new Promise((_, reject) => {
+      options.signal.addEventListener('abort', () => {
+        try {
+          options.signal.throwIfAborted();
+        } catch (reason) {
+          reject(reason);
+        }
+      });
+    })), 1, scope);
     const failures: unknown[] = [];
     await engines.close({ timeoutMs: 50, onFailure: (cause) => failures.push(cause) });
     expect(failures).toEqual([expect.objectContaining({ code: 'CLEANUP_TIMEOUT', message: expect.stringContaining('releasing what engine leasing prepared for target "web" timed out') })]);
@@ -285,7 +289,7 @@ describe('EngineResources.close', () => {
 
   it('abandons a dispose that ignores its signal with CLEANUP_TIMEOUT', async () => {
     const engines = new EngineResources();
-    await engines.provision(targetDisposing(() => new Promise(() => undefined)), 1, scope);
+    await engines.provision(targetDisposing(() => new Promise(() => {})), 1, scope);
     const failures: unknown[] = [];
     await engines.close({ timeoutMs: 50, onFailure: (cause) => failures.push(cause) });
     expect(failures).toEqual([expect.objectContaining({ code: 'CLEANUP_TIMEOUT', message: expect.stringContaining('releasing what engine leasing prepared for target "web" timed out') })]);

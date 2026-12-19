@@ -640,7 +640,9 @@ test('masked button', async ({ screen }) => {
     async () => {
       let screen = screenPng(WHITE, BLUE);
       let delayMs = 0;
-      const { fake } = screenEngine(() => screen, { observe: () => new Promise((resolve) => setTimeout(resolve, delayMs)) });
+      const { fake } = screenEngine(() => screen, { observe: () => new Promise((resolve) => {
+        setTimeout(resolve, delayMs);
+      }) });
       const test = `import { test, expect } from 'e2e';
 
 test('size', async ({ screen }) => {
@@ -701,10 +703,14 @@ test('threshold', async ({ screen }) => {
           if (!armed) return;
           observations += 1;
           if (observations !== hangsAt) {
-            await new Promise((resolve) => setTimeout(resolve, 300));
+            await new Promise((resolve) => {
+              setTimeout(resolve, 300);
+            });
             return;
           }
-          await new Promise((resolve) => setTimeout(resolve, 1_200));
+          await new Promise((resolve) => {
+            setTimeout(resolve, 1_200);
+          });
           throw engineFailure('OPERATION_TIMEOUT', 'the screenshot outlived its budget');
         },
       });

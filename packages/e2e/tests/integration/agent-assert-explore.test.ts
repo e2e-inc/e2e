@@ -310,7 +310,9 @@ it.each(['budget', 'timeout'] as const)('maps a thrown assertion %s hard stop to
         await context.actions.scroll('down');
         await context.actions.scroll('down');
       } else {
-        await new Promise<void>((resolve) => context.signal.addEventListener('abort', () => resolve(), { once: true }));
+        await new Promise<void>((resolve) => {
+          context.signal.addEventListener('abort', () => resolve(), { once: true });
+        });
         throw context.signal.reason;
       }
       return { status: 'passed', summary: 'must not pass' };

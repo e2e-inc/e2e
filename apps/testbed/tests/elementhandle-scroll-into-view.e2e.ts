@@ -21,7 +21,9 @@ import { content } from './helpers.ts';
 async function testWaiting(screen: WebScreen, after: string): Promise<void> {
   let done = false;
   const promise = screen.locator('div').scrollIntoView().then(() => (done = true));
-  await new Promise((resolve) => setTimeout(resolve, 1000));
+  await new Promise((resolve) => {
+    setTimeout(resolve, 1000);
+  });
   expect(done).toBe(false);
   await screen.evaluate(`() => { const div = document.querySelector('div'); (${after})(div); }`);
   await promise;

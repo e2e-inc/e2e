@@ -26,7 +26,9 @@ it('leaves alone a process that took over the pid of a daemon.json, which is not
     await mkdir(path.join(root, 'state'));
     await writeFile(path.join(root, 'state', 'daemon.json'), JSON.stringify({ pid: bystander.pid }));
     await stopDaemon(path.join(root, 'state'), { ...process.env, HOME: root }, new AbortController().signal).catch(() => {});
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 500);
+    });
     expect(bystander.exitCode ?? bystander.signalCode).toBeNull();
   } finally {
     bystander.kill('SIGKILL');
@@ -70,7 +72,9 @@ it('signals no process that took over the daemon\'s pid after the daemon was ide
     await mkdir(path.join(root, 'state'));
     await writeFile(path.join(root, 'state', 'daemon.json'), JSON.stringify({ pid }));
     await stopDaemon(path.join(root, 'state'), { ...process.env, HOME: root }, new AbortController().signal).catch(() => {});
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 500);
+    });
     expect(bystander.exitCode ?? bystander.signalCode).toBeNull();
   } finally {
     Object.defineProperty(process, 'platform', platform);
@@ -104,7 +108,9 @@ it('signals no group through processes read after the daemon\'s pid changed hand
     await mkdir(path.join(root, 'state'));
     await writeFile(path.join(root, 'state', 'daemon.json'), JSON.stringify({ pid }));
     await stopDaemon(path.join(root, 'state'), { ...process.env, HOME: root }, new AbortController().signal).catch(() => {});
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 500);
+    });
     expect(bystander.exitCode ?? bystander.signalCode).toBeNull();
   } finally {
     Object.defineProperty(process, 'platform', platform);
@@ -140,7 +146,9 @@ it('signals no leaderless group that has none of the processes it had while the 
     await writeFile(path.join(root, 'state', 'daemon.json'), JSON.stringify({ pid: daemon.pid }));
     await stopDaemon(path.join(root, 'state'), { ...process.env, HOME: root }, new AbortController().signal).catch(() => {});
     const bystander = await child();
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 500);
+    });
     try {
       expect(running(bystander)).toBe(true);
     } finally {

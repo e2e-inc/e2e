@@ -200,7 +200,9 @@ describe('lifecycle', () => {
     vi.spyOn(surfaceOf(second)!, 'dispose').mockRejectedValueOnce(new Error('scrub failed'));
     const disposal = target.worker.dispose(cleanup());
     try {
-      const nextTurn = new Promise<string>((resolve) => setImmediate(() => resolve('pending')));
+      const nextTurn = new Promise<string>((resolve) => {
+        setImmediate(() => resolve('pending'));
+      });
       await expect(Promise.race([disposal, nextTurn])).resolves.toBe('pending');
     } finally {
       finish.resolve();
@@ -290,7 +292,9 @@ describe('lifecycle', () => {
     // The first boot of iPhone 17 Pro learns its id inside the pool's acquire; the second is the new surface's start.
     h.fake.respond('devices.boot', (args) => {
       if ((args as { device?: string }).device !== 'iPhone 17 Pro' || ++boots !== hung) return {};
-      return new Promise((resolve) => (finish = answers ? () => resolve({}) : () => undefined));
+      return new Promise((resolve) => {
+        finish = answers ? () => resolve({}) : () => undefined;
+      });
     });
     const opening = h.worker.launch({ signal: new AbortController().signal });
     await vi.waitFor(() => expect(finish).toBeDefined());
@@ -637,7 +641,7 @@ describe('lifecycle', () => {
     const h = harness({ device: ['iPhone 17', 'iPhone 17 Pro'] });
     await openHandle(h);
     const second = await h.worker.launch({ signal: new AbortController().signal });
-    h.fake.respond('sessions.close', () => new Promise(() => undefined));
+    h.fake.respond('sessions.close', () => new Promise(() => {}));
     await expect(second.dispose({ signal: AbortSignal.abort() })).resolves.toBeUndefined();
     await expect(h.worker.dispose({ signal: AbortSignal.abort() })).resolves.toBeUndefined();
   });
@@ -808,8 +812,9 @@ describe('lifecycle', () => {
     ios.fake.respond('capture.snapshot', () => {
       iosCalls += 1;
       if (iosCalls === 1) {
-        return new Promise((_, reject) =>
-          setTimeout(() => reject(new AppError('COMMAND_FAILED', "app 'com.apple.Preferences' is not running", { runnerErrorCode: 'APP_NOT_RUNNING' })), 9_800),
+        return new Promise((_, reject) => {
+          setTimeout(() => reject(new AppError('COMMAND_FAILED', "app 'com.apple.Preferences' is not running", { runnerErrorCode: 'APP_NOT_RUNNING' })), 9_800);
+        },
         );
       }
       return SETTINGS_SNAPSHOT;
@@ -843,7 +848,7 @@ describe('lifecycle', () => {
     vi.useFakeTimers();
     const h = harness();
     // Stalled first capture outlasts app.open({ timeout: 350 }).
-    h.fake.respond('capture.snapshot', () => new Promise(() => undefined));
+    h.fake.respond('capture.snapshot', () => new Promise(() => {}));
     await h.start();
     await h.open();
     const firstTimeout = new AbortController();
@@ -865,7 +870,7 @@ describe('lifecycle', () => {
     h.fake.respond('capture.snapshot', () => {
       retryCalls += 1;
       if (retryCalls === 1) throw new AppError('COMMAND_FAILED', "app 'com.apple.Preferences' is not running", { runnerErrorCode: 'APP_NOT_RUNNING' });
-      return new Promise(() => undefined);
+      return new Promise(() => {});
     });
     const retryTimeout = new AbortController();
     const retryTimer = setTimeout(() => retryTimeout.abort(new EngineError('OPERATION_TIMEOUT', 'budget expired', { retryable: false })), 350);

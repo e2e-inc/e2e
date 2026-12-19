@@ -661,7 +661,9 @@ function nextRenderedFrame(): Promise<void> {
   if (document.visibilityState === 'hidden') return Promise.resolve();
   // oxlint-disable-next-line no-underscore-dangle -- Playwright's name for its page clock, which keeps the native timers
   const native = (window as ClockHost).__pwClock?.builtins ?? window;
-  return new Promise((resolve) => native.requestAnimationFrame(() => native.setTimeout(resolve, 0)));
+  return new Promise((resolve) => {
+    native.requestAnimationFrame(() => native.setTimeout(resolve, 0));
+  });
 }
 
 /** Where a wheel reaches a node, and the box it read when it was not blocked. */

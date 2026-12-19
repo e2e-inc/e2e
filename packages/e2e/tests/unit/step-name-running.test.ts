@@ -7,7 +7,7 @@ import { StepRecorder } from '@e2e-dev/core/lib/run/steps';
 
 const closed = (): E2EError => new E2EError('infrastructure', 'CANCELLED', 'the session is closed');
 const cut = (call: string): E2EError => new E2EError('infrastructure', 'CANCELLED', `the session closed while ${call} was running`);
-const never = (): Promise<void> => new Promise(() => undefined);
+const never = (): Promise<void> => new Promise(() => {});
 const failure = (step: Promise<unknown>): Promise<Error | undefined> => step.then(() => undefined, (cause: Error) => cause);
 
 function recorder(): { steps: StepRecorder; end: AbortController } {

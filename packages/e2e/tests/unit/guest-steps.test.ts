@@ -136,7 +136,7 @@ describe('the steps of a context a test drives beside its own', () => {
     const { test, session } = pair('reviewer', { signal: closed.signal });
     let finish = (): void => undefined;
     const own = test.run('locator', 'locator.waitFor', 'Mine', () => new Promise<void>((resolve) => { finish = resolve; }));
-    const theirs = session.run('locator', 'locator.waitFor', 'Theirs', () => new Promise<void>(() => undefined)).catch((error: unknown) => error);
+    const theirs = session.run('locator', 'locator.waitFor', 'Theirs', () => new Promise<void>(() => {})).catch((error: unknown) => error);
     closed.abort(new TestError('CANCELLED', 'context "reviewer" is closed'));
     expect(await theirs).toMatchObject({ code: 'CANCELLED' });
     expect([test.busy, session.busy]).toEqual([true, false]);
@@ -150,7 +150,9 @@ describe('the steps of a context a test drives beside its own', () => {
     const { logs } = session.appLogs.streams({ owner: 'app', steps: session, session: { reportsLogs: true, reportsErrors: true } });
     const seen: string[] = [];
     logs.subscribe((entry) => seen.push(entry.text));
-    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => {
+      setImmediate(resolve);
+    });
     session.appLogs.push({ source: 'console', level: 'info', text: 'before' }, new Date().toISOString());
     let finish = (): void => undefined;
     const running = session.run('locator', 'locator.waitFor', 'Slow', () => {
@@ -263,7 +265,9 @@ describe('what an attempt offers the contexts a test makes', () => {
     seat.wait(new Promise<never>((_resolve, reject) => { cancel = reject; }));
     let settled = false;
     const settling = guests.settle('passed').finally(() => { settled = true; });
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 30);
+    });
     expect([seat.signal.aborted, settled]).toEqual([true, false]);
     // The opening rejects as cancelled once its own cleanup is over: only then is the attempt's.
     cancel(new Error('opening the e2e session was cancelled'));
@@ -274,7 +278,7 @@ describe('what an attempt offers the contexts a test makes', () => {
     const { guests } = attempt({ cleanupTimeout: 20 });
     const retired: string[] = [];
     const late = guests.session(made('late'), () => retired.push('late'));
-    late.wait(new Promise<never>(() => undefined));
+    late.wait(new Promise<never>(() => {}));
     // An opening that ended in time is not waited for again.
     guests.session(made('done'), () => retired.push('done')).wait(Promise.resolve());
     expect((await guests.settle('passed')).map((error) => [error.code, error.message])).toEqual([

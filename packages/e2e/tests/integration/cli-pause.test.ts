@@ -161,7 +161,9 @@ function start(dir: string, args: readonly string[]) {
   child.stderr.on('data', (chunk: string) => {
     stderr += chunk;
   });
-  const exited = new Promise<number | null>((resolve) => child.once('exit', resolve));
+  const exited = new Promise<number | null>((resolve) => {
+    child.once('exit', resolve);
+  });
   return {
     stdout: () => stdout,
     stderr: () => stderr,
@@ -352,7 +354,9 @@ test('pauses after a wait', { timeout: 30_000 }, async ({ screen }) => {
     });
     const answered = once(early, 'close');
     await once(early, 'connect');
-    await new Promise((resolve) => early.write('{"action":"next"}\n', resolve));
+    await new Promise((resolve) => {
+      early.write('{"action":"next"}\n', resolve);
+    });
     // The run drops this connection, so it has read the command above before the next pause.
     const dropped = net.connect(stepAddress(dir).socket);
     dropped.on('error', () => undefined);

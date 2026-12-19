@@ -128,7 +128,9 @@ export async function serveTools(tools: readonly ServedTool[], name: string): Pr
     failed,
     close: async () => {
       stdioEnabled = false;
-      const closed = new Promise<void>((resolve) => http.close(() => resolve()));
+      const closed = new Promise<void>((resolve) => {
+        http.close(() => resolve());
+      });
       const closing = [...relays].map(async ([socket, transport]) => {
         // Close the wire as a disconnect so the SDK does not wait for a departing client to read subscription results.
         await transport.close();

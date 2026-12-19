@@ -234,7 +234,9 @@ it('leaves a runner another process published while it waited for the cache lock
   await writeFile(lock, 'another-host 1 holder');
   await stubRunnerRelease();
   const acquired = argent({ device: 'iPhone 99' }).acquire(request());
-  await new Promise((resolve) => setTimeout(resolve, 500));
+  await new Promise((resolve) => {
+    setTimeout(resolve, 500);
+  });
   // Untouched while the other process holds the lock; it then finishes publishing its runner and lets go.
   expect((await stat(path.join(app, 'being published'))).isFile()).toBe(true);
   await writeFile(path.join(app, 'Info.plist'), 'published elsewhere');

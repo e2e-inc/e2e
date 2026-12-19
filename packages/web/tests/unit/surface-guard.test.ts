@@ -37,7 +37,7 @@ describe('PlaywrightSurface.guard', () => {
     const pending = surface.guard(
       operation(controller.signal),
       'step',
-      () => new Promise<never>(() => undefined),
+      () => new Promise<never>(() => {}),
     );
     controller.abort();
     await expect(pending).rejects.toMatchObject({ code: 'CANCELLED' });

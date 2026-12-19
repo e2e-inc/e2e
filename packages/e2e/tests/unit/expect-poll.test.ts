@@ -303,7 +303,9 @@ describe('expect.poll', () => {
         setTimeout(live.cancel, 30);
         await vexpect(poll).rejects.toMatchObject({ code: 'CANCELLED', category: 'infrastructure' });
         const readsAtCancel = reads;
-        await new Promise((resolve) => setTimeout(resolve, 50));
+        await new Promise((resolve) => {
+          setTimeout(resolve, 50);
+        });
         vexpect(reads).toBe(readsAtCancel);
       } finally {
         live.end();
@@ -391,7 +393,9 @@ describe('expect.poll in a poll scope', () => {
     const scope = new PollScope('the test body');
     const status = counting();
     const poll = runInPollScope(scope, () => e2eExpect.poll(status.read, { timeout: 5000, intervals: [5] }).toBe('done'));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 20);
+    });
     const error = scope.close();
     vexpect(error).toBeInstanceOf(TestError);
     vexpect(error?.code).toBe('STEP_NOT_AWAITED');
@@ -403,7 +407,9 @@ describe('expect.poll in a poll scope', () => {
     vexpect(rejection).toMatchObject({ code: 'CANCELLED' });
     vexpect(isAbandonedRejection(rejection)).toBe(true);
     const readsAtClose = status.reads();
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 30);
+    });
     vexpect(status.reads()).toBe(readsAtClose);
   });
 
@@ -630,7 +636,9 @@ describe('expect(fn).toPass()', () => {
 
     const readsAtCutoff = status.reads();
     vexpect(readsAtCutoff).toBeGreaterThan(0);
-    await new Promise((resolve) => setTimeout(resolve, 600));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 600);
+    });
     vexpect(status.reads()).toBe(readsAtCutoff);
   });
 });

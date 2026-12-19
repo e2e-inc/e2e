@@ -144,7 +144,9 @@ async function pause(dir: string, ...flags: string[]) {
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   runs.push(child);
-  const exited = new Promise<number | null>((resolve) => child.once('close', resolve));
+  const exited = new Promise<number | null>((resolve) => {
+    child.once('close', resolve);
+  });
   let output = '';
   for (const stream of [child.stdout, child.stderr]) {
     stream.setEncoding('utf8').on('data', (chunk: string) => {
@@ -498,7 +500,9 @@ describe('MCP attachments to held tests', { timeout: 60_000 }, () => {
       expect(closed.text).toContain(`Session ${session} closed`);
     } finally {
       peer?.destroy();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
     }
   });
 
@@ -895,7 +899,9 @@ ${CONFIG.replace('  video: true,', `  video: true,
       response.setHeader('content-type', 'application/json');
       response.end(JSON.stringify({ asked: incoming.url }));
     });
-    await new Promise<void>((resolve) => api.listen(0, '127.0.0.1', resolve));
+    await new Promise<void>((resolve) => {
+      api.listen(0, '127.0.0.1', resolve);
+    });
     const url = `http://127.0.0.1:${String((api.address() as AddressInfo).port)}`;
     try {
       const dir = project(`await screen.pause(); ${STEP}`);
@@ -916,7 +922,9 @@ ${CONFIG.replace('  video: true,', `  video: true,
       expect(readFileSync(path.join(dir, '.e2e/report.json'), 'utf8')).not.toContain('request.get');
     } finally {
       api.closeAllConnections();
-      await new Promise((resolve) => api.close(resolve));
+      await new Promise((resolve) => {
+        api.close(resolve);
+      });
     }
   });
 

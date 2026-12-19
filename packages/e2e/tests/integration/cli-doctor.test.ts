@@ -344,7 +344,9 @@ export default defineConfig({
     child.stderr.on('data', (chunk: Buffer) => {
       if (chunk.toString().includes('[checked] checking')) child.kill('SIGINT');
     });
-    const code = await new Promise<number | null>((resolve) => child.once('close', resolve));
+    const code = await new Promise<number | null>((resolve) => {
+      child.once('close', resolve);
+    });
     expect(code).toBe(130);
     const report = JSON.parse(stdout) as DoctorReport;
     expect(report.checks.find((check) => check.target === 'checked')).toMatchObject({ id: 'engine', status: 'fail', code: 'CANCELLED' });
@@ -366,7 +368,9 @@ export default defineConfig({
       child.kill('SIGINT');
     };
     child.stderr.on('data', interrupt);
-    const code = await new Promise<number | null>((resolve) => child.once('close', resolve));
+    const code = await new Promise<number | null>((resolve) => {
+      child.once('close', resolve);
+    });
     expect(code).toBe(130);
     expect((JSON.parse(stdout) as DoctorReport).checks.at(-1)).toMatchObject({ id: 'config', status: 'fail', code: 'CANCELLED' });
   });

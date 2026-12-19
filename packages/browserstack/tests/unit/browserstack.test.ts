@@ -232,7 +232,9 @@ describe('browserstack()', () => {
     process.on('unhandledRejection', unhandled);
     try {
       await provider.acquire(request({ log: () => { throw new Error('log closed'); } }));
-      await new Promise((resolve) => setImmediate(resolve));
+      await new Promise((resolve) => {
+        setImmediate(resolve);
+      });
       expect(unhandled).not.toHaveBeenCalled();
       expect(selectors().providerApp).toBe('bs://UPLOADED');
     } finally {

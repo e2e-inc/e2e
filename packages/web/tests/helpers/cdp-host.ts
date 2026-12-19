@@ -44,7 +44,9 @@ export async function launchRemoteChrome(extraArgs: readonly string[] = []): Pro
     ...extraArgs,
     'about:blank',
   ]);
-  const closed = new Promise<void>((resolve) => proc.once('close', () => resolve()));
+  const closed = new Promise<void>((resolve) => {
+    proc.once('close', () => resolve());
+  });
   const remote = { proc, userDataDir, closed };
   const ready = new Promise<string>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('Chrome never printed a CDP endpoint')), 30_000);

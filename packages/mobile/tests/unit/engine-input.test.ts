@@ -613,7 +613,9 @@ describe('deterministic actions', () => {
     vi.setTimerTickMode('manual');
     try {
       const pending = h.handle.perform!(node.ref, { kind: 'tap' }, test());
-      await new Promise<void>((resolve) => setImmediate(resolve));
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
       expect(vi.getTimerCount()).toBe(0);
       expect(h.fake.lastArgs('interactions.press')).toEqual(expected);
       await pending;

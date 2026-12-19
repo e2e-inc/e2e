@@ -20,7 +20,9 @@ function runBin(args: readonly string[], env: NodeJS.ProcessEnv = {}): ChildProc
 
 /** Resolves with the exit code and signal once `child` exits. */
 function exited(child: ChildProcess): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
-  return new Promise((resolve) => child.once('exit', (code, signal) => resolve({ code, signal })));
+  return new Promise((resolve) => {
+    child.once('exit', (code, signal) => resolve({ code, signal }));
+  });
 }
 
 const cleanups: (() => void)[] = [];
@@ -46,8 +48,12 @@ describe('e2e-web', () => {
       server.close();
       rmSync(browsers, { recursive: true, force: true });
     });
-    const connected = new Promise<Socket>((resolve) => server.once('connection', resolve));
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const connected = new Promise<Socket>((resolve) => {
+      server.once('connection', resolve);
+    });
+    await new Promise<void>((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
     const address = server.address();
     if (address === null || typeof address === 'string') throw new Error('expected a TCP address');
 
@@ -56,7 +62,9 @@ describe('e2e-web', () => {
       PLAYWRIGHT_DOWNLOAD_HOST: `http://127.0.0.1:${String(address.port)}`,
     });
     const download = await connected;
-    const downloadClosed = new Promise<void>((resolve) => download.once('close', () => resolve()));
+    const downloadClosed = new Promise<void>((resolve) => {
+      download.once('close', () => resolve());
+    });
     child.kill('SIGTERM');
 
     expect(await exited(child)).toEqual({ code: 143, signal: null });

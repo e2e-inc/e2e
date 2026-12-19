@@ -477,7 +477,9 @@ describe('direct Chromium services', () => {
       ]);
       // Setup can overlap route changes. Replay and publication must share a single turn.
       if (phase === 'setup') await changes;
-      else await new Promise<void>((resolve) => setImmediate(resolve));
+      else await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
       resume();
       await Promise.all([replacement, changes]);
       const tab = await testPage(surface);
@@ -618,7 +620,9 @@ describe('direct Chromium services', () => {
       const adding = manager.addRoute('/echo', (route) => route.abort(), call());
       await vi.waitFor(() => expect(calls).toEqual(['Fetch.enable', 'Fetch.enable']));
       const clearing = manager.clearRoutes();
-      await new Promise<void>((resolve) => setImmediate(resolve));
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
       expect(calls).toEqual(['Fetch.enable', 'Fetch.enable']);
       release();
       await Promise.all([adding, clearing]);
@@ -1412,7 +1416,9 @@ process.stdin.on('end', () => {
       const deadline = Date.now() + 10_000;
       while (await received(output) < bytes) {
         if (Date.now() > deadline) throw new Error(`${output} got ${String(await received(output))} bytes, expected ${String(bytes)}`);
-        await new Promise((resolve) => setTimeout(resolve, 20));
+        await new Promise((resolve) => {
+          setTimeout(resolve, 20);
+        });
       }
     };
     const stalledDir = await mkdtemp(path.join(tmpdir(), 'e2e-video-stall-'));
@@ -1442,14 +1448,18 @@ process.stdin.on('end', () => {
       try {
         // Tick 1 queues 24 repeats behind the stopped encoder; after yielding, the full pipe keeps them pending so tick 2 queues none.
         vi.advanceTimersByTime(1_000);
-        await new Promise((resolve) => setImmediate(resolve));
+        await new Promise((resolve) => {
+          setImmediate(resolve);
+        });
         vi.advanceTimersByTime(1_000);
       } finally {
         process.kill(pid, 'SIGCONT');
       }
       await until(stalledOutput, 25 * frame);
       // The clock is frozen, so only frames a skipped tick wrongly queued could still arrive.
-      await new Promise((resolve) => setTimeout(resolve, 250));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 250);
+      });
       expect(await received(stalledOutput)).toBe(25 * frame);
     } finally {
       vi.useRealTimers();
@@ -1570,12 +1580,14 @@ process.stdin.on('end', () => {
       const { browserContextId } = await ownerRoot.send('Target.createBrowserContext', { disposeOnDetach: true });
       // The owner lets its page run and holds the shared worker, as if still setting it up.
       let tab: Session | undefined;
-      const worker = new Promise<Session>((resolve) => ownerRoot.on('Target.attachedToTarget', ({ sessionId, targetInfo }) => {
-        const attached = owner.connection.session(sessionId);
-        if (targetInfo.type === 'shared_worker') resolve(attached);
-        else if (targetInfo.browserContextId === browserContextId) tab ??= attached;
-        if (targetInfo.type !== 'shared_worker') void attached.send('Runtime.runIfWaitingForDebugger').catch(() => undefined);
-      }));
+      const worker = new Promise<Session>((resolve) => {
+        ownerRoot.on('Target.attachedToTarget', ({ sessionId, targetInfo }) => {
+          const attached = owner.connection.session(sessionId);
+          if (targetInfo.type === 'shared_worker') resolve(attached);
+          else if (targetInfo.browserContextId === browserContextId) tab ??= attached;
+          if (targetInfo.type !== 'shared_worker') void attached.send('Runtime.runIfWaitingForDebugger').catch(() => undefined);
+        });
+      });
       await ownerRoot.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
       await TargetRouter.of(foreign.connection).enable();
       await ownerRoot.send('Target.createTarget', { url: 'about:blank', browserContextId });

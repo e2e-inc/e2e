@@ -225,7 +225,9 @@ describe('the part of the page captured', () => {
     await context.app.evaluate(async ({ BrowserWindow }, { url, shown, shownMs }) => {
       const window = new BrowserWindow({ show: shown, width: 400, height: 300 });
       await window.loadURL(url);
-      await new Promise((resolve) => setTimeout(resolve, shownMs));
+      await new Promise((resolve) => {
+        setTimeout(resolve, shownMs);
+      });
       window.hide();
     }, { url: page('Blue', 'rgb(0,0,255)'), shown: SHOWN, shownMs: SHOWN_MS });
     const blue = await context.waitForScreen({ title: 'Blue' });

@@ -141,7 +141,9 @@ describe('pollCondition', () => {
       makeOptions({
         evaluate: async () => {
           readsAt.push(Date.now() - startedAt);
-          await new Promise((resolve) => setTimeout(resolve, 300));
+          await new Promise((resolve) => {
+            setTimeout(resolve, 300);
+          });
           return readsAt.length === 3;
         },
       }),
@@ -461,7 +463,9 @@ describe('withTimeout', () => {
 
   it('sets no timer for the infinite budget of a 0 step timeout', async () => {
     vi.useFakeTimers();
-    const pending = withTimeout(new Promise<string>((resolve) => setTimeout(() => resolve('done'), 60_000)), stepTimeout(0, 'tap')!, () => new Error('timed out'));
+    const pending = withTimeout(new Promise<string>((resolve) => {
+      setTimeout(() => resolve('done'), 60_000);
+    }), stepTimeout(0, 'tap')!, () => new Error('timed out'));
     expect(vi.getTimerCount()).toBe(1);
     await vi.advanceTimersByTimeAsync(60_000);
     await expect(pending).resolves.toBe('done');

@@ -43,7 +43,9 @@ test.runIf(process.platform === 'linux')('stops the lease\'s agent-device daemon
   await chmod(client, 0o755);
   // Started for the lease's state directory, leading its own process group as agent-device's daemon does.
   const daemon = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore', env: { AGENT_DEVICE_STATE_DIR: path.join(lease, 'state') } });
-  const daemonExit = new Promise((resolve) => daemon.once('exit', resolve));
+  const daemonExit = new Promise((resolve) => {
+    daemon.once('exit', resolve);
+  });
   try {
     await writeFile(path.join(lease, 'state', 'daemon.json'), JSON.stringify({ pid: daemon.pid }));
     const owner = spawnSync(process.execPath, ['-e', '']).pid;
@@ -52,8 +54,12 @@ test.runIf(process.platform === 'linux')('stops the lease\'s agent-device daemon
       // No `ps` on PATH, as in a slim container.
       env: { PATH: root, HOME: root, ARGENT_LEASE_DIR: lease, ARGENT_LEASE_OWNER: String(owner), ARGENT_CLOUD_SESSION: 'test' },
     });
-    await new Promise((resolve) => watchdog.once('exit', resolve));
-    expect(await Promise.race([daemonExit.then(() => 'stopped'), new Promise((resolve) => setTimeout(resolve, 1000, 'running'))])).toBe('stopped');
+    await new Promise((resolve) => {
+      watchdog.once('exit', resolve);
+    });
+    expect(await Promise.race([daemonExit.then(() => 'stopped'), new Promise((resolve) => {
+      setTimeout(resolve, 1000, 'running');
+    })])).toBe('stopped');
     expect(existsSync(lease)).toBe(false);
   } finally {
     daemon.kill('SIGKILL');
@@ -78,7 +84,9 @@ async function runWatchdog(root: string, pid?: number, env: Record<string, strin
     stdio: 'ignore',
     env: { PATH: process.env.PATH, HOME: root, ARGENT_LEASE_DIR: lease, ARGENT_LEASE_OWNER: String(owner), ARGENT_CLOUD_SESSION: 'test', ...env },
   });
-  const exited = new Promise((resolve) => child.once('exit', resolve));
+  const exited = new Promise((resolve) => {
+    child.once('exit', resolve);
+  });
   let timer: NodeJS.Timeout | undefined;
   const done = await Promise.race([exited.then(() => true), new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), 10_000); })]);
   clearTimeout(timer);
@@ -133,7 +141,9 @@ test.concurrent('signals no leaderless group that has none of the processes it h
   try {
     await runWatchdog(root, daemon.pid!);
     const bystander = await child();
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 500);
+    });
     try {
       expect(running(bystander)).toBe(true);
     } finally {
@@ -153,7 +163,9 @@ function stopGroup(pid: number): void {
 async function until(what: string, check: () => boolean): Promise<void> {
   for (const deadline = Date.now() + 10_000; !check();) {
     if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 50);
+    });
   }
 }
 
@@ -231,7 +243,9 @@ async function startRunner(root: string, onTestFinished: TestContext['onTestFini
     detached: true,
     env: { PATH: `${bin}:${process.env.PATH}`, ARGENT_CLOUD_BIN: path.join(bin, 'argent-cloud'), ARGENT_LEASE_DIR: lease, ARGENT_SHIM_LOG: path.join(root, 'shims.log'), FAKE_DIR: root, FAKE_BANNER_MS: '0', ...env },
   });
-  const exited = new Promise((resolve) => shim.once('exit', resolve));
+  const exited = new Promise((resolve) => {
+    shim.once('exit', resolve);
+  });
   onTestFinished(() => stopGroup(shim.pid!));
   const calls = () => readFileSync(path.join(root, 'calls'), 'utf8').split('\n').filter(Boolean);
   const launched = () => readFileSync(path.join(root, 'launches'), 'utf8').split('\n').filter(Boolean);
@@ -362,7 +376,9 @@ async function startRecording(root: string, onTestFinished: TestContext['onTestF
     detached: true,
     env: { PATH: process.env.PATH, ARGENT_CLOUD_BIN: recorder, ARGENT_LEASE_DIR: root, FAKE_CALLS: path.join(root, 'calls'), FAKE_START_MS: String(startMs), ...(held ? { FAKE_HELD: '1' } : {}) },
   });
-  const exited = new Promise<number | null>((resolve) => shim.once('exit', resolve));
+  const exited = new Promise<number | null>((resolve) => {
+    shim.once('exit', resolve);
+  });
   onTestFinished(() => stopGroup(shim.pid!));
   return { shim, exited, movie, calls: () => readFileSync(path.join(root, 'calls'), 'utf8').split('\n').filter(Boolean) };
 }

@@ -178,7 +178,9 @@ const server = createServer(async (request, response) => {
   }
   if (url.pathname === '/api/expenses' && request.method === 'POST') {
     const body = JSON.parse(await readBody(request));
-    await new Promise((resolve) => setTimeout(resolve, SAVE_DELAY_MS));
+    await new Promise((resolve) => {
+      setTimeout(resolve, SAVE_DELAY_MS);
+    });
     expenses.push({ id: nextId++, description: body.description, amount: body.amount, category: body.category });
     return send(201, JSON.stringify(expenses.at(-1)));
   }

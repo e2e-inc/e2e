@@ -248,7 +248,9 @@ export async function focusOpened(handle: AnySurface, trigger: () => Promise<voi
       return opened.id;
     }
     if (Date.now() > deadline) throw new Error('no tab opened');
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 50);
+    });
   }
 }
 

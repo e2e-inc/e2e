@@ -40,7 +40,9 @@ describe('raceAbort', () => {
       controller.abort();
       await expect(raced).rejects.toMatchObject({ code: 'CANCELLED' });
       reject(new Error('late'));
-      await new Promise((resolve) => setImmediate(resolve));
+      await new Promise((resolve) => {
+        setImmediate(resolve);
+      });
       expect(unhandled).not.toHaveBeenCalled();
     } finally {
       process.off('unhandledRejection', unhandled);
@@ -53,7 +55,7 @@ describe('raceAbort', () => {
     ['a native TimeoutError', () => new DOMException('signal timed out', 'TimeoutError')],
   ] as const)('keeps a timeout reason a timeout: %s', async (_name, reason) => {
     const controller = new AbortController();
-    const raced = raceAbort(new Promise<never>(() => undefined), controller.signal, 'call');
+    const raced = raceAbort(new Promise<never>(() => {}), controller.signal, 'call');
     const timeout = reason();
     controller.abort(timeout);
     const failure = await raced.catch((error: unknown) => error);
@@ -62,7 +64,7 @@ describe('raceAbort', () => {
   });
 
   it('reads AbortSignal.timeout as a timeout, before and after dispatch', async () => {
-    await expect(raceAbort(new Promise<never>(() => undefined), AbortSignal.timeout(5), 'call')).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT', message: 'call timed out' });
+    await expect(raceAbort(new Promise<never>(() => {}), AbortSignal.timeout(5), 'call')).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT', message: 'call timed out' });
     const spent = AbortSignal.timeout(0);
     await sleep(5);
     const work = vi.fn(async () => 'ran');
@@ -170,7 +172,7 @@ describe('CallBudget', () => {
     vi.useFakeTimers();
     const cancelling = new AbortController();
     const budget = new CallBudget(call(60_000, cancelling.signal), 'tap');
-    const waiting = budget.run(() => new Promise<never>(() => undefined));
+    const waiting = budget.run(() => new Promise<never>(() => {}));
     expect(vi.getTimerCount()).toBe(1);
     cancelling.abort();
     await expect(waiting).rejects.toMatchObject({ code: 'CANCELLED' });
@@ -180,7 +182,7 @@ describe('CallBudget', () => {
   it('removes its abort listener from the call\'s signal once its timer ends work that hangs', async () => {
     const controller = new AbortController();
     const budget = new CallBudget(call(20, controller.signal), 'tap');
-    await expect(budget.run(() => new Promise<never>(() => undefined))).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+    await expect(budget.run(() => new Promise<never>(() => {}))).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
     expect(getEventListeners(controller.signal, 'abort')).toEqual([]);
     await expect(new CallBudget(call(1_000, controller.signal), 'tap').run(async () => 'done')).resolves.toBe('done');
     expect(getEventListeners(controller.signal, 'abort')).toEqual([]);
@@ -201,7 +203,7 @@ describe('withinCleanupBudget', () => {
 
   it('resolves at abort while the work still hangs', async () => {
     const controller = new AbortController();
-    const waiting = withinCleanupBudget(new Promise<never>(() => undefined), { signal: controller.signal, timeoutMs: 60_000 });
+    const waiting = withinCleanupBudget(new Promise<never>(() => {}), { signal: controller.signal, timeoutMs: 60_000 });
     controller.abort();
     await expect(waiting).resolves.toBeUndefined();
   });
@@ -209,7 +211,7 @@ describe('withinCleanupBudget', () => {
   it('resolves once the budget elapses while the work still hangs, and not before', async () => {
     vi.useFakeTimers();
     let settled = false;
-    void withinCleanupBudget(new Promise<never>(() => undefined), { signal: new AbortController().signal, timeoutMs: 500 }).then(() => {
+    void withinCleanupBudget(new Promise<never>(() => {}), { signal: new AbortController().signal, timeoutMs: 500 }).then(() => {
       settled = true;
     });
     await vi.advanceTimersByTimeAsync(499);

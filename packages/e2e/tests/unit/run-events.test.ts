@@ -82,7 +82,9 @@ describe('createRunEventEmitter', () => {
     emit(fact(1));
     // The rejection settles on a later tick; quarantine must land before the
     // next emit that follows it.
-    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => {
+      setImmediate(resolve);
+    });
     emit(fact(2));
     emit(fact(3));
     expect(calls).toBe(1);
@@ -98,7 +100,9 @@ describe('createRunEventEmitter', () => {
     const emit = createRunEventEmitter([
       {
         name: 'slow',
-        onEvent: () => new Promise((_resolve, reject) => setImmediate(() => reject(new Error('late'))))
+        onEvent: () => new Promise((_resolve, reject) => {
+          setImmediate(() => reject(new Error('late')));
+        })
       },
       collecting(events),
     ], warn);
@@ -107,7 +111,9 @@ describe('createRunEventEmitter', () => {
     emit(fact(2));
     // Queued behind the two rejections in the same check phase, so it runs once they and their
     // catch handlers have; a zero timer is not ordered against setImmediate and loses under load.
-    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => {
+      setImmediate(resolve);
+    });
     emit(fact(3));
     expect(events).toHaveLength(3);
     expect(stderr.mock.calls.map((call) => String(call[0]))).toEqual([

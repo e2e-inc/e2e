@@ -564,7 +564,9 @@ test('blocked setup', () => test.setTimeout(10_000));
       expect(opened.text).not.toContain("screen.navigate('/about')");
       expect(await observe()).toContain('heading "Home"');
       // Past the time the body's last line would have run: it ran out of budget and opened nothing.
-      await new Promise((resolve) => setTimeout(resolve, 1_500));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 1_500);
+      });
       const observed = await observe();
       expect(observed).toContain('heading "Home"');
       expect(observed).not.toContain('document "About page"');
@@ -796,7 +798,9 @@ test('marks', async ({ screen }) => {
       const cancel = new AbortController();
       const waiting = sessions.open({ test: 'tests/marked.e2e.ts' }, cancel.signal);
       // Long enough for the second session to boot and queue behind the first.
-      await new Promise((resolve) => setTimeout(resolve, 3_000));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 3_000);
+      });
       cancel.abort();
       await expect(waiting).rejects.toMatchObject({ code: 'CANCELLED' });
       release();
@@ -831,7 +835,9 @@ test('marks', async ({ screen }) => {
       // Polls past the end of the held test's body: on that test's budget it would stop there.
       const code = "const started = Date.now(); await expect.poll(() => Date.now() - started > 1_500, { timeout: 10_000 }).toBe(true); return 'polled';";
       const polled = sessions.call(other, 'run_code', { code }, { signal: new AbortController().signal });
-      await new Promise((resolve) => setTimeout(resolve, 300));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 300);
+      });
       release();
       const outcome = (await holding).text;
       expect(outcome).toMatch(/^Test "holds its turn" \(tests\/held\.e2e\.ts:\d+\) passed/);
@@ -853,7 +859,9 @@ test('marks', async ({ screen }) => {
       // Polls past the hook's 2 s deadline: on that hook's budget it would stop there.
       const code = "const started = Date.now(); await expect.poll(() => Date.now() - started > 3_000, { timeout: 10_000 }).toBe(true); return 'polled';";
       const polled = sessions.call(other, 'run_code', { code }, { signal: new AbortController().signal });
-      await new Promise((resolve) => setTimeout(resolve, 300));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 300);
+      });
       release();
       expect((await holding).text).toMatch(/^Test "runs after its hook" \(tests\/held-hook\.e2e\.ts:\d+\) passed/);
       const result = (await polled).result;

@@ -128,7 +128,9 @@ describe.each(BROWSERS)('a popup tab a checkbox closes, in $name', ({ name, inst
   let prepared: PreparedEngine<ReturnType<typeof web>>;
 
   beforeAll(async () => {
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    await new Promise<void>((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
     const address = server.address();
     if (address === null || typeof address === 'string') throw new Error('test server has no port');
     if (installed) prepared = prepare(web({ browser: name }), { app: { url: `http://127.0.0.1:${address.port}` } });
@@ -138,7 +140,9 @@ describe.each(BROWSERS)('a popup tab a checkbox closes, in $name', ({ name, inst
     try {
       await prepared?.dispose();
     } finally {
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
     }
   });
 
@@ -225,7 +229,9 @@ describe('a popup tab a checkbox in an out-of-process frame closes', () => {
   let prepared: PreparedEngine<ReturnType<typeof web>>;
 
   beforeAll(async () => {
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    await new Promise<void>((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
     const address = server.address();
     if (address === null || typeof address === 'string') throw new Error('test server has no port');
     chrome = await launchRemoteChrome(['--site-per-process']);
@@ -237,7 +243,9 @@ describe('a popup tab a checkbox in an out-of-process frame closes', () => {
       await prepared?.dispose();
       if (chrome !== undefined) await closeRemoteChrome(chrome);
     } finally {
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
     }
   });
 
@@ -266,7 +274,9 @@ describe('a browser that goes away while a check waits for its box', () => {
   let prepared: PreparedEngine<ReturnType<typeof web>>;
 
   beforeAll(async () => {
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    await new Promise<void>((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
     const address = server.address();
     if (address === null || typeof address === 'string') throw new Error('test server has no port');
     chrome = await launchRemoteChrome();
@@ -278,7 +288,9 @@ describe('a browser that goes away while a check waits for its box', () => {
       await prepared?.dispose();
       if (chrome !== undefined) await closeRemoteChrome(chrome);
     } finally {
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
     }
   });
 
@@ -331,7 +343,9 @@ describe.each(BROWSERS.filter(({ name }) => name !== 'chromium'))('a $name brows
   let prepared: PreparedEngine<ReturnType<typeof web>>;
 
   beforeAll(async () => {
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    await new Promise<void>((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
     const address = server.address();
     if (address === null || typeof address === 'string') throw new Error('test server has no port');
     if (installed) prepared = prepare(web({ browser: name }), { app: { url: `http://127.0.0.1:${address.port}` } });
@@ -341,7 +355,9 @@ describe.each(BROWSERS.filter(({ name }) => name !== 'chromium'))('a $name brows
     try {
       await prepared?.dispose();
     } finally {
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
     }
   });
 

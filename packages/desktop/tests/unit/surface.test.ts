@@ -636,7 +636,9 @@ describe('DesktopSurface: pixels', () => {
       () => undefined,
       (cause: unknown) => cause,
     );
-    while (fake.of('screenshot').length === 0) await new Promise((resolve) => setTimeout(resolve, 10));
+    while (fake.of('screenshot').length === 0) await new Promise((resolve) => {
+      setTimeout(resolve, 10);
+    });
     controller.abort();
     expect(await observed).toMatchObject({ code: 'CANCELLED' });
   });

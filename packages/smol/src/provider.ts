@@ -147,7 +147,9 @@ async function waitForCdp(endpoint: string, signal: AbortSignal): Promise<void> 
       signal.throwIfAborted();
       last = cause instanceof Error ? cause.message : String(cause);
     }
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 100);
+    });
   }
   throw new Error(`browser at ${endpoint} did not answer within ${CDP_READY_MS / 1000}s (${last})`);
 }
@@ -377,7 +379,9 @@ export function smol(options: SmolOptions = {}): BrowserProvider {
             break;
           } catch (cause) {
             if (attempt < SWEEP_ATTEMPTS && !context.signal.aborted) {
-              await new Promise((resolve) => setTimeout(resolve, SWEEP_RETRY_MS));
+              await new Promise((resolve) => {
+                setTimeout(resolve, SWEEP_RETRY_MS);
+              });
               continue;
             }
             failed.push(`${name} (${cause instanceof Error ? cause.message : String(cause)})`);

@@ -130,7 +130,9 @@ export function createOAuthFetch<Credentials extends OAuthCredentials>(
     for (let attempt = 0; attempt < ROTATION_ATTEMPTS; attempt += 1) {
       const latest = await current();
       if (latest.refresh !== rejected.refresh) return latest;
-      await new Promise((resolve) => setTimeout(resolve, ROTATION_WAIT_MS));
+      await new Promise((resolve) => {
+        setTimeout(resolve, ROTATION_WAIT_MS);
+      });
     }
     return undefined;
   }

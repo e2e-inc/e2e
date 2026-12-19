@@ -28,7 +28,9 @@ describe('SessionOutput', () => {
   it('withholds everything printed while a load that failed was in flight, other loads included', async () => {
     const { out, ledger, text } = output();
     let finishOther!: () => void;
-    const other = out.withholdDuring(() => new Promise<void>((resolve) => (finishOther = resolve)));
+    const other = out.withholdDuring(() => new Promise<void>((resolve) => {
+      finishOther = resolve;
+    }));
     await expect(
       out.withholdDuring(async () => {
         out.write('stderr', `broken: ${TOKEN}\n`);
@@ -47,7 +49,7 @@ describe('SessionOutput', () => {
 
   it('withholds output held for a load still in flight at shutdown, a report of an uncaught error included', () => {
     const { out, text } = output();
-    void out.withholdDuring(() => new Promise<void>(() => undefined));
+    void out.withholdDuring(() => new Promise<void>(() => {}));
     out.write('stdout', `mid-load: ${TOKEN}\n`);
     out.report(`e2e mcp: [error] uncaught: Error: ${TOKEN}`);
     expect(text()).toBe('');
@@ -60,7 +62,9 @@ describe('SessionOutput', () => {
     const { out, ledger, text } = output();
     ledger.register('apiToken', TOKEN);
     let finishOther!: () => void;
-    const other = out.duringCall(() => new Promise<void>((resolve) => (finishOther = resolve)));
+    const other = out.duringCall(() => new Promise<void>((resolve) => {
+      finishOther = resolve;
+    }));
     await out.duringCall(async () => {
       out.write('stdout', `tail: ${TOKEN.slice(0, 6)}`);
     });

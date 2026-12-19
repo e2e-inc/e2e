@@ -84,7 +84,9 @@ async function lastFrame(
 /** Let the new document paint before the recorder takes its final screenshot at close. */
 async function waitForPaint(handle: AnySurface): Promise<void> {
   const page = await testPage(handle);
-  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  await page.evaluate(() => new Promise<void>((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+  }));
 }
 
 /** Starts a worker of `engine` for `app`. */

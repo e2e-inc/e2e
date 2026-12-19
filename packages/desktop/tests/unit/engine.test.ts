@@ -157,7 +157,9 @@ describe('desktop(): runtime and handles', () => {
 
   it.each(['restores the clipboard', 'quits its app'] as const)("keeps the screen taken while a closing context still %s, so its close never quits the next one's app", async (step) => {
     let finish!: () => void;
-    const held = new Promise<void>((resolve) => (finish = resolve));
+    const held = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
     const fake = fakeDriver({
       snapshot: [snapshotAnswer('macos/sign-in-form')],
       ...(step === 'restores the clipboard' ? { releaseClipboard: [{ ok: true, data: { restored: false }, until: held }] } : {}),

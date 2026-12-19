@@ -171,7 +171,9 @@ describe('acp', () => {
     const step = context();
     cleanups.push(step.end);
     // The type is still running when complete_step concludes; the tap queued behind it.
-    step.type.mockImplementation(() => new Promise((resolve) => setTimeout(resolve, 200)));
+    step.type.mockImplementation(() => new Promise((resolve) => {
+      setTimeout(resolve, 200);
+    }));
     await expect(executor.runStep(step.ctx)).resolves.toEqual({ status: 'passed', summary: 'added' });
     expect(step.tap).not.toHaveBeenCalled();
     expect(JSON.stringify(log().find((entry) => entry['call'] === 'tap'))).toContain('The step has ended.');
@@ -769,7 +771,9 @@ describe('acp', () => {
     cleanups.push(step.end);
     // The runner queues a mutating tool behind the action in flight: here, until the verdict is in.
     step.ctx.budgets.runTool = async (_call, body) => {
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 200);
+      });
       return body();
     };
     await expect(executor.extend!({ tools: { seed } }).runStep(step.ctx)).resolves.toMatchObject({ status: 'passed' });
@@ -958,7 +962,9 @@ describe('acp', () => {
       step.end();
       // The agent is still stopping and the removal waits for it, so the
       // directory must still be there.
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 500);
+      });
       // The agent's own log says why when it is gone before its delay is up.
       expect(() => process.kill(pid, 0), JSON.stringify(log().slice(-5))).not.toThrow();
       expect(existsSync(cwd)).toBe(true);
@@ -984,7 +990,9 @@ describe('acp', () => {
     step.end();
     // The immediate removal runs at once on POSIX, so the directory is gone
     // while the agent is still stopping (it exits 1500ms after SIGTERM).
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 500);
+    });
     expect(existsSync(cwd)).toBe(false);
     expect(() => process.kill(pid, 0), JSON.stringify(log().slice(-5))).not.toThrow();
   });

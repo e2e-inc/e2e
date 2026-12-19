@@ -47,7 +47,9 @@ const app = createServer((request, response) => {
       : '<!doctype html><html><body><h1>Todos</h1><label>New todo<input id="name"></label><button id="add">Add</button><ul id="list"></ul><script>document.getElementById("add").onclick = () => { const li = document.createElement("li"); li.textContent = document.getElementById("name").value; document.getElementById("list").appendChild(li); };</script></body></html>',
   );
 });
-await new Promise<void>((resolve) => app.listen(0, '127.0.0.1', resolve));
+await new Promise<void>((resolve) => {
+  app.listen(0, '127.0.0.1', resolve);
+});
 const appUrl = `http://127.0.0.1:${(app.address() as AddressInfo).port}`;
 
 const directory = await mkdtemp(join(tmpdir(), 'e2e-acp-live-'));

@@ -124,7 +124,9 @@ describe('decisionFilter', () => {
       () => 0.9,
       async () => {
         most = Math.max(most, ++inFlight);
-        await new Promise((resolve) => setTimeout(resolve, 20));
+        await new Promise((resolve) => {
+          setTimeout(resolve, 20);
+        });
         inFlight -= 1;
       },
     );
@@ -651,7 +653,9 @@ describe('decisionFilter', () => {
       async (_call, request) => {
         const file = Object.keys(sent(request))[0] ?? '';
         if (files.slice(0, 3).includes(file)) throw new Error(`Unauthorized: no AI Gateway key for ${file}\nsee the docs`);
-        await new Promise((_resolve, reject) => request.abortSignal?.addEventListener('abort', () => reject(new Error('aborted'))));
+        await new Promise((_resolve, reject) => {
+          request.abortSignal?.addEventListener('abort', () => reject(new Error('aborted')));
+        });
       },
     );
     await expect(

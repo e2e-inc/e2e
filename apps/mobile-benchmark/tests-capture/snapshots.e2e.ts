@@ -55,7 +55,9 @@ async function settledSnapshot(context: MobileContext): Promise<Snapshot> {
   const shape = (snap: Snapshot) => JSON.stringify(snap.nodes.map((node) => [node.type, node.label, node.value]));
   let last = await snapshot(context);
   for (let attempt = 0; attempt < 6; attempt += 1) {
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 500);
+    });
     const next = await snapshot(context);
     if (shape(next) === shape(last)) return next;
     last = next;

@@ -80,7 +80,9 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
     // The runner's xcodebuild shim tears its tunnel down through the session's daemon, and an argent-cloud
     // call after `daemon stop` would start another one: wait while the shim or its janitor still runs.
     for (const deadline = Date.now() + 10_000; Date.now() < deadline && !signal.aborted && await shimRunning(resource.dir);) {
-      await new Promise((resolve) => setTimeout(resolve, 250));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 250);
+      });
     }
     // From here on the shim's teardown makes no argent-cloud call; the tunnel goes with the session's daemon.
     await writeFile(path.join(resource.dir, 'released'), '').catch(() => {});

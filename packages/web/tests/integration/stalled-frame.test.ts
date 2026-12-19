@@ -49,7 +49,9 @@ async function pageWithHeldFrame(attributes = ''): Promise<Page> {
   const page = await context.newPage();
   opened = page;
   let routed!: () => void;
-  const routeReady = new Promise<void>((resolve) => (routed = resolve));
+  const routeReady = new Promise<void>((resolve) => {
+    routed = resolve;
+  });
   await page.route('**/held.html', (route) => {
     held.push(route);
     routed();

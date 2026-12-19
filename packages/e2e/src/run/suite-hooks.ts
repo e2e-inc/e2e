@@ -90,7 +90,9 @@ export class SuiteHooks implements SuiteHookRunner {
     } catch (cause) {
       if (cause instanceof TestTimeoutError && hookAbort.signal.aborted) {
         // Let cancelled retries record their last failures before reporting the hook error.
-        await new Promise<void>((resolve) => setImmediate(resolve));
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
         if (retryMessages.length > 0) cause.message += `\n${retryMessages.join('\n')}`;
       }
       throw cause;

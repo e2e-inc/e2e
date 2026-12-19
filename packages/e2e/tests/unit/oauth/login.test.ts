@@ -65,14 +65,18 @@ describe('login and logout during a refresh', () => {
     const api = await serve((_request, response) => json(response, 200, {}));
     let finish!: (credentials: OAuthCredentials) => void;
     let started!: () => void;
-    const refreshing = new Promise<void>((resolve) => (started = resolve));
+    const refreshing = new Promise<void>((resolve) => {
+      started = resolve;
+    });
     const provider = {
       id: 'github-copilot',
       name: 'GitHub Copilot',
       login: async () => old,
       refresh: () => {
         started();
-        return new Promise<OAuthCredentials>((resolve) => (finish = resolve));
+        return new Promise<OAuthCredentials>((resolve) => {
+          finish = resolve;
+        });
       },
       models: async () => [],
     };

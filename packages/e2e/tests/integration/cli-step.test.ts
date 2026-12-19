@@ -74,7 +74,9 @@ async function logShows(dir: string, text: string): Promise<void> {
 /** Starts `e2e run --step next` in `dir` and kills it once step `/two` has run, while it waits. */
 async function nextKilledAfterTwo(dir: string): Promise<void> {
   const killed = spawn(process.execPath, [CLI, 'run', '--step', 'next'], { cwd: dir, env: { ...process.env, CI: '', NO_COLOR: '1' }, stdio: 'ignore' });
-  const exited = new Promise<void>((resolve) => killed.once('close', () => resolve()));
+  const exited = new Promise<void>((resolve) => {
+    killed.once('close', () => resolve());
+  });
   try {
     await logShows(dir, '✓ screen.navigate "/two"');
   } finally {
@@ -207,7 +209,9 @@ test('holds before a slow teardown', async ({ screen }) => {
 
     fs.closeSync(output);
 
-    const exited = new Promise<number | null>((resolve) => run.once('exit', resolve));
+    const exited = new Promise<number | null>((resolve) => {
+      run.once('exit', resolve);
+    });
 
     const contents = () => fs.readFileSync(log, 'utf8');
     await expect.poll(contents, POLL).toContain('✓ screen.navigate "/one"');

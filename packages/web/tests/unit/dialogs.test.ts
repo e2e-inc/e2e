@@ -140,7 +140,9 @@ describe('BackgroundHandlers', () => {
     const router = new DialogRouter(handlers);
     router.add(async (dialog) => {
       await dialog.accept();
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 100);
+      });
       throw new TestError('ASSERTION_FAILED', 'too late to count');
     });
     const dispatched = router.dispatch(fakeDialog().dialog);
@@ -165,7 +167,9 @@ describe('BackgroundHandlers', () => {
       startNext = resolve;
     });
     handlers.track('route', first);
-    void first.then(() => handlers.track('route', new Promise<void>((resolve) => setTimeout(resolve, 50))));
+    void first.then(() => handlers.track('route', new Promise<void>((resolve) => {
+      setTimeout(resolve, 50);
+    })));
     const flushing = handlers.flush(budget());
     startNext();
     await expect(flushing).resolves.toBeUndefined();
@@ -176,12 +180,12 @@ describe('BackgroundHandlers', () => {
     const reported: unknown[] = [];
     const handlers = new BackgroundHandlers((error) => reported.push(error));
     handlers.fail(new TestError('ASSERTION_FAILED', 'landed in time'));
-    handlers.track('route', new Promise<void>(() => undefined));
+    handlers.track('route', new Promise<void>(() => {}));
     expect(reported).toEqual([expect.objectContaining({ code: 'ASSERTION_FAILED' })]);
     const bareReported: unknown[] = [];
     const bare = new BackgroundHandlers((error) => bareReported.push(error));
-    bare.track('route', new Promise<void>(() => undefined));
-    bare.track('dialog', new Promise<void>(() => undefined));
+    bare.track('route', new Promise<void>(() => {}));
+    bare.track('dialog', new Promise<void>(() => {}));
     await bare.flush({ timeoutMs: 20, signal: new AbortController().signal });
     expect(bareReported).toEqual([expect.objectContaining({ message: expect.stringContaining('a dialog and route handler was still running') })]);
   });
@@ -198,7 +202,9 @@ describe('BackgroundHandlers', () => {
     const flushing = handlers.flush(budget());
     let flushed = false;
     void flushing.then(() => (flushed = true));
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 10);
+    });
     expect(flushed).toBe(false);
     release();
     await flushing;

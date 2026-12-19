@@ -55,7 +55,9 @@ const sdk = vi.hoisted(() => {
               if (state.setupFails) throw new CommandExitError(1, '', 'npm ERR! 404');
               if (state.setupHangs) {
                 const signal = runOpts['signal'] as AbortSignal;
-                await new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+                await new Promise((_, reject) => {
+                  signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+                });
               }
               state.abortAfterSetup?.abort(new Error('interrupted'));
               return { exitCode: 0, stdout: '' };

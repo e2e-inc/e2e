@@ -17,7 +17,7 @@ describe('dispose() with a stalled cache flush', { timeout: 60_000 }, () => {
       onNavigate: (url) => {
         if (!url.endsWith('/slow')) return;
         navigating.open();
-        return new Promise<void>(() => undefined);
+        return new Promise<void>(() => {});
       },
     });
     mkdirSync(PROJECTS, { recursive: true });
@@ -48,7 +48,9 @@ describe('dispose() with a stalled cache flush', { timeout: 60_000 }, () => {
     const disposed = (runtime ?? context).dispose().finally(() => {
       settled = true;
     });
-    const timer = new Promise((resolve) => setTimeout(() => resolve('still running'), 5_000).unref());
+    const timer = new Promise((resolve) => {
+      setTimeout(() => resolve('still running'), 5_000).unref();
+    });
     // A flush that ran first would leave the navigation running until the store answered.
     expect(await Promise.race([running, timer])).toMatchObject({ code: 'CANCELLED', message: expect.stringContaining('screen.navigate') });
     await expect.poll(() => flushing).toBe(true);

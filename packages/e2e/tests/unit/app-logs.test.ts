@@ -72,7 +72,9 @@ function expectCutFrom(field: string, whole: string, cap: number): void {
 }
 
 /** Lets each `subscribe` made so far replay what its view held, which it does once it has returned. */
-const settle = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+const settle = (): Promise<void> => new Promise((resolve) => {
+  setImmediate(resolve);
+});
 
 const texts = (entries: readonly LogEntry[]): string[] => entries.map((entry) => entry.text);
 const messages = (errors: readonly AppError[]): string[] => errors.map((error) => error.message);
@@ -401,7 +403,9 @@ describe('subscribe', () => {
       await settle();
       expect(() => report({ source: 'console', level: 'info', text: 'one' })).not.toThrow();
       report({ source: 'console', level: 'info', text: 'two' });
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 20);
+      });
       expect(seen).toEqual(['throwing one', 'async one', 'one', 'throwing two', 'async two', 'two']);
       expect(unhandled).toEqual([]);
     } finally {

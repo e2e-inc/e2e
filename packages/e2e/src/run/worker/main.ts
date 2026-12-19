@@ -155,7 +155,9 @@ let nextHost = 0;
 /** Resource descriptors and cleanup stay local. Only IDs and capacity cross the channel. */
 const reserveHost: ReserveHost = (engine, target) => {
   const id = ++nextHost;
-  const ready = new Promise<HostAvailability>((resolve) => waiting.set(id, resolve));
+  const ready = new Promise<HostAvailability>((resolve) => {
+    waiting.set(id, resolve);
+  });
   void send({ type: 'reserve-host', id, engine, target });
   return {
     ready,
@@ -249,7 +251,9 @@ async function bootstrap(
       serviceCallCount += 1;
 
       const requestId = String(serviceCallCount);
-      const reply = new Promise<ServiceReply>((resolve) => serviceCalls.set(requestId, resolve));
+      const reply = new Promise<ServiceReply>((resolve) => {
+        serviceCalls.set(requestId, resolve);
+      });
 
       void send({ type: 'service-call', requestId, call, args });
 

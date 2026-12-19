@@ -226,7 +226,9 @@ export class Recorder {
     if (this.pending.size > 0) {
       this.turn = 'cut';
       let timer: NodeJS.Timeout | undefined;
-      await Promise.race([settled, new Promise((resolve) => void (timer = setTimeout(resolve, CUT_GRACE_MS)))]);
+      await Promise.race([settled, new Promise((resolve) => {
+        timer = setTimeout(resolve, CUT_GRACE_MS);
+      })]);
       clearTimeout(timer);
     }
     this.unsubscribed = true;

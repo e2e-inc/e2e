@@ -8,7 +8,9 @@ const MARKER = path.join(tmpdir(), 'e2e-stress-flaky-marker');
 
 test('times out after one second', { timeout: 1_000 }, async ({ screen }) => {
   await screen.navigate('/');
-  await new Promise((resolve) => setTimeout(resolve, 10_000));
+  await new Promise((resolve) => {
+    setTimeout(resolve, 10_000);
+  });
 });
 
 test('flakes once then passes', { retries: 1 }, async ({ screen }) => {

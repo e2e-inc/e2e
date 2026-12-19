@@ -153,7 +153,9 @@ describe('HandleSession.close', () => {
     const settled: string[] = [];
     const first = session.close(OP).then(() => void settled.push('first'));
     const second = session.close(OP).then(() => void settled.push('second'));
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 10);
+    });
     expect(settled).toEqual([]);
     release();
     await Promise.all([first, second]);
@@ -209,7 +211,9 @@ describe('HandleSession.close', () => {
       },
       { signal: OP.signal },
     );
-    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => {
+      setImmediate(resolve);
+    });
     const closing = closedDuringInfo.session.close(OP);
     releaseInfo();
     await closing;
@@ -324,7 +328,7 @@ describe('HandleSession pending error events', () => {
     let fail: (error: unknown) => void = () => undefined;
     const opened = await failing({
       extend: (step: EngineStepFactory) => ({
-        context: { waitForURL: step({ name: 'context.waitForURL', verifies: true }, () => new Promise<void>(() => undefined)) },
+        context: { waitForURL: step({ name: 'context.waitForURL', verifies: true }, () => new Promise<void>(() => {})) },
       }),
     });
     fail = opened.fail;
@@ -613,7 +617,9 @@ describe('HandleSession onEvent', () => {
     await hearing([{ type: 'console', level: 'info', text: 'two' }], () => {
       throw new Error('sync listener bug');
     });
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 20);
+    });
     expect(unhandled).toEqual([]);
   });
 });

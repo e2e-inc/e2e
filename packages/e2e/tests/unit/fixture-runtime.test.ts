@@ -445,7 +445,9 @@ describe('project tool dispatch', () => {
     const tools = {
       mutate: defineTool({ inputSchema: z.object({}), execute: async () => {
         started += 1;
-        await new Promise((resolve) => setTimeout(resolve, 5));
+        await new Promise((resolve) => {
+          setTimeout(resolve, 5);
+        });
         return 'done';
       } }, { mutates: true }),
     };
@@ -467,7 +469,9 @@ describe('project tool dispatch', () => {
       await context.observe();
       const tool = context.budgets.runTool({ name: 'mutation', mutates: true }, async () => {
         order.push('start');
-        await new Promise((resolve) => setTimeout(resolve, 5));
+        await new Promise((resolve) => {
+          setTimeout(resolve, 5);
+        });
         order.push('end');
         throw new Error('failed mutation');
       });

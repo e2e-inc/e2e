@@ -38,7 +38,9 @@ describe('a crashed tab', () => {
       response.writeHead(200, { 'content-type': 'text/html' });
       response.end(PAGES[request.url ?? ''] ?? '<!doctype html>');
     });
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    await new Promise<void>((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
     origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     ({ worker } = await startWorker({}, { app: appAt(`${origin}/`) }));
   });
@@ -48,7 +50,9 @@ describe('a crashed tab', () => {
       await worker?.dispose({ signal: AbortSignal.timeout(10_000) });
     } finally {
       server?.closeAllConnections();
-      await new Promise((resolve) => server?.close(resolve));
+      await new Promise((resolve) => {
+        server?.close(resolve);
+      });
     }
   });
 
@@ -66,7 +70,9 @@ describe('a crashed tab', () => {
   /** Crashes the shown tab's renderer and waits until the engine heard of it. */
   async function crash(): Promise<void> {
     const page = chromiumOf(opened.handle).target(undefined).page;
-    const crashed = new Promise<void>((resolve) => page.onCrash(resolve));
+    const crashed = new Promise<void>((resolve) => {
+      page.onCrash(resolve);
+    });
     // The renderer dies before it answers.
     void page.session.send('Page.crash').catch(() => undefined);
     await crashed;
@@ -96,7 +102,9 @@ describe('a crashed tab', () => {
     const [button] = await opened.handle.locate(byRole('button', 'Export everything'), call());
     const tap = opened.handle.perform(button!.ref as NodeRef, { kind: 'tap' }, call());
     // The click starts an endless script, so the tap waits for the renderer when it crashes.
-    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 1_000);
+    });
     await crash();
     await expect(tap).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED', message: expect.stringContaining('the page crashed') });
   });

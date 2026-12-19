@@ -378,7 +378,7 @@ describe('the `session` option', () => {
     const controller = new AbortController();
     h.fake.respond('sessions.list', () => {
       controller.abort();
-      return new Promise(() => undefined);
+      return new Promise(() => {});
     });
     const starts = daemonStarts(h);
     await expect(h.prepare({ signal: controller.signal })).rejects.toMatchObject({ code: 'CANCELLED' });

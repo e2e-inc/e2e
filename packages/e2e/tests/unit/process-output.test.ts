@@ -136,7 +136,9 @@ describe('RunnerOutput', () => {
     out.passThrough(() => out.write('stdout', `handed ${TOKEN}\n`, () => (called += 1)));
     out.showThrough(undefined);
     out.write('stdout', 'after\n', () => (called += 1));
-    await new Promise((resolve) => process.nextTick(resolve));
+    await new Promise((resolve) => {
+      process.nextTick(resolve);
+    });
     expect(shown).toEqual([
       'stderr:reporter: <secret:apiToken>\n',
       'stdout:a line of the runner\n',

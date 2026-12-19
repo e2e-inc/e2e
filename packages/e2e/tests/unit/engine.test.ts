@@ -274,7 +274,9 @@ describe('createHandleSession', () => {
           list: async () => ({ screens: open.filter((screen) => !closed.includes(screen.id)) }),
           focus: async () => undefined,
           close: async ({ id }) => {
-            await new Promise((resolve) => setTimeout(resolve, 10));
+            await new Promise((resolve) => {
+              setTimeout(resolve, 10);
+            });
             closed.push(id);
           },
         },
@@ -295,7 +297,9 @@ describe('createHandleSession', () => {
     const open = ['s1', 's2', 's3'].map((id) => ({ id, title: id }));
     const calls: string[] = [];
     let release = (): void => undefined;
-    const held = new Promise<void>((resolve) => (release = resolve));
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
     const session = await sessionOver(observingHandle({
         screens: {
           list: async () => (calls.push('list'), { screens: open }),
@@ -314,7 +318,9 @@ describe('createHandleSession', () => {
     await expect(second).rejects.toMatchObject({ code });
     // A third close waits for the first, not for the second that gave up.
     const third = session.app.closeTab(1, OP);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 20);
+    });
     expect(calls).toEqual(['list', 'close s3']);
     release();
     await first;
@@ -457,7 +463,7 @@ describe("a handle's facts", () => {
   it('give up on a handle whose info() ignores its budget, and the open still succeeds', async () => {
     const budget = new AbortController();
     const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => (ms === 5000 ? budget.signal : new AbortController().signal));
-    const opening = sessionOver({ info: () => new Promise<never>(() => undefined) });
+    const opening = sessionOver({ info: () => new Promise<never>(() => {}) });
     await vi.waitFor(() => expect(timeout).toHaveBeenCalledWith(5000));
     budget.abort();
     const session = await opening;

@@ -82,7 +82,9 @@ function fakeApp(reads: readonly ScriptedRead[], { foreground = false, attached 
       index += 1;
       // Nothing is sent once the budget is spent, as the surface's driver call refuses it.
       if (budgetMs <= 0) throw new EngineError('OPERATION_TIMEOUT', "list windows: the operation's budget ran out before it was sent", { retryable: false });
-      await new Promise((resolve) => setTimeout(resolve, Math.min(scripted.durationMs, budgetMs)));
+      await new Promise((resolve) => {
+        setTimeout(resolve, Math.min(scripted.durationMs, budgetMs));
+      });
       // A read still running when its budget runs out is cut off, as the driver's call cuts it.
       if (scripted.durationMs > budgetMs) throw new EngineError('OPERATION_TIMEOUT', 'list windows timed out', { retryable: false });
       if (scripted.answer instanceof Error) throw scripted.answer;

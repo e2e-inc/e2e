@@ -221,8 +221,8 @@ describe('whole observation capture ownership', () => {
 
   it('does not spend the capture budget waiting for metadata disposal', async () => {
     const fixture = await setup();
-    fixture.captured.dispose.mockImplementation(() => new Promise(() => undefined));
-    fixture.elements.dispose.mockImplementation(() => new Promise(() => undefined));
+    fixture.captured.dispose.mockImplementation(() => new Promise(() => {}));
+    fixture.elements.dispose.mockImplementation(() => new Promise(() => {}));
     expect((await fixture.surface.observe({}, fixture.operation)).treeUnavailable).toBeUndefined();
     expect(fixture.captured.dispose).toHaveBeenCalledOnce();
     expect(fixture.elements.evaluateHandle).not.toHaveBeenCalled();

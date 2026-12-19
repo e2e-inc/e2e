@@ -76,7 +76,10 @@ export async function startCallbackServer(options: CallbackServerOptions): Promi
     waitForAnswer: (signal, timeoutMs) =>
       new Promise<CallbackAnswer>((resolve, reject) => {
         const cancelled = () => new OAuthError('CANCELLED', 'the login was cancelled');
-        if (signal?.aborted) return reject(cancelled());
+        if (signal?.aborted) {
+          reject(cancelled());
+          return;
+        }
         const timer = setTimeout(() => reject(new OAuthError('TIMEOUT', 'the browser did not return in time')), timeoutMs);
         const onAbort = () => {
           clearTimeout(timer);

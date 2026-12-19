@@ -180,7 +180,9 @@ test.describe('screen.keyboard and a window\'s page', () => {
     const slowTyping = failure(reopened.keyboard.type('abcdefghij', { delay: 120 }));
     const queuedShift = failure(reopened.keyboard.down('Shift'));
     const queuedMouse = failure(reopened.mouse.down());
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 40);
+    });
     await reopened.close();
     expect(await slowTyping).toBeDefined();
     expect(await queuedShift).toBeDefined();
@@ -197,7 +199,9 @@ test.describe('screen.keyboard and a window\'s page', () => {
     const slowTypingForUp = failure(closingForUp.keyboard.type('abcdefghij', { delay: 120 }));
     const rejectedShiftUp = failure(closingForUp.keyboard.up('Shift'));
     const rejectedMouseUp = failure(closingForUp.mouse.up());
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 40);
+    });
     await closingForUp.close();
     expect(await slowTypingForUp).toBeDefined();
     expect(await rejectedShiftUp).toBeDefined();
@@ -216,7 +220,9 @@ test.describe('screen.keyboard and a window\'s page', () => {
     const slowReleaser = failure(releaser.keyboard.type('abcdefghij', { delay: 120 }));
     const doomedShiftUp = failure(releaser.keyboard.up('Shift'));
     const doomedMouseUp = failure(releaser.mouse.up());
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 40);
+    });
     await holder.close();
     await releaser.close();
     await Promise.all([slowReleaser, doomedShiftUp, doomedMouseUp]);

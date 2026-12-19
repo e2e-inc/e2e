@@ -9,9 +9,13 @@ import { resultByTitle, runProject } from '../helpers/run-project.ts';
 /** A URL on a port nothing listens on: one a server held and let go. */
 async function stoppedUrl(): Promise<string> {
   const server = createServer();
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  await new Promise<void>((resolve) => {
+    server.listen(0, '127.0.0.1', resolve);
+  });
   const { port } = server.address() as AddressInfo;
-  await new Promise<void>((resolve) => server.close(() => resolve()));
+  await new Promise<void>((resolve) => {
+    server.close(() => resolve());
+  });
   return `http://127.0.0.1:${String(port)}`;
 }
 

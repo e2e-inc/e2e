@@ -181,7 +181,9 @@ function claim(server: net.Server, address: StepAddress, busyMessage: string): P
  */
 function answerWaiting(waiting: Map<net.Socket, string>, reply: StepReply, sent: Promise<unknown>[]): void {
   for (const [client, note] of waiting) {
-    sent.push(new Promise((resolve) => client.once('close', resolve)));
+    sent.push(new Promise((resolve) => {
+      client.once('close', resolve);
+    }));
     client.end(`${JSON.stringify({ text: note + reply.text, exitCode: reply.exitCode } satisfies StepReply)}\n`);
   }
   waiting.clear();
@@ -478,7 +480,9 @@ function commandServer(options: CommandServerOptions) {
           continue;
         }
 
-        sent.push(new Promise((resolve) => client.once('close', resolve)));
+        sent.push(new Promise((resolve) => {
+          client.once('close', resolve);
+        }));
         closeWithReply({ type: 'ended', reason: 'the run ended' });
       }
     },

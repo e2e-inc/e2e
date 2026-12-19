@@ -103,7 +103,9 @@ async function waitForMoliVersion(url: string, timeoutMs: number, signal: AbortS
     } catch {
       // A listening process can still be starting its CDP handler.
     }
-    await new Promise((resolve) => setTimeout(resolve, Math.min(POLL_MS, Math.max(0, deadline - Date.now()))));
+    await new Promise((resolve) => {
+      setTimeout(resolve, Math.min(POLL_MS, Math.max(0, deadline - Date.now())));
+    });
   }
 }
 
@@ -117,7 +119,9 @@ async function stopMoliProcess(child: ChildProcess, graceMs: number): Promise<vo
   if (child.pid === undefined) return;
   const exited = child.exitCode !== null || child.signalCode !== null
     ? Promise.resolve()
-    : new Promise<void>((resolve) => child.once('exit', () => resolve()));
+    : new Promise<void>((resolve) => {
+      child.once('exit', () => resolve());
+    });
   signalMoliProcess(child, 'SIGTERM');
   const deadline = Date.now() + graceMs;
   while (moliProcessGroupRunning(child)) {

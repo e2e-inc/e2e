@@ -130,7 +130,9 @@ test.describe('sign-in window', () => {
     // Focus went to the field before the time ran out, so the step may have reached the app and is never retried.
     expect(causeCode(refused)).toBe('ACTION_MAY_HAVE_COMMITTED');
     // The focus handler returns after two seconds; a fill still running then would type now.
-    await new Promise((resolve) => setTimeout(resolve, 2500));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 2500);
+    });
     await expect(screen.getByTestId('slow')).toHaveValue('');
   });
 
@@ -153,7 +155,9 @@ test.describe('sign-in window', () => {
     // The time runs out between two keys or under one: either way the step says it timed out, and is never retried.
     expect(['OPERATION_TIMEOUT', 'ACTION_MAY_HAVE_COMMITTED']).toContain(causeCode(refused));
     // Eight keys take 2.4 seconds; typing that went on past the timeout would finish by now.
-    await new Promise((resolve) => setTimeout(resolve, 3000));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 3000);
+    });
     expect((await laggy.inputValue()).length).toBeLessThan(8);
   });
 

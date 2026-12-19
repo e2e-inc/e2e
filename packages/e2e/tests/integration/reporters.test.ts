@@ -142,7 +142,7 @@ describe('reporter objects', () => {
       name: 'hanging',
       onRunFinished: (_run, signal) => {
         hangingSignal = signal;
-        return new Promise(() => undefined);
+        return new Promise(() => {});
       },
     };
     // What untyped JavaScript hands back: not rows.
@@ -213,7 +213,7 @@ describe('reporter objects', () => {
           force.abort();
         }, 50);
         signal.addEventListener('abort', () => void (waited = Date.now() - forcedAt));
-        return new Promise(() => undefined);
+        return new Promise(() => {});
       },
     };
     const outcome = await runExisting(project, {
@@ -303,7 +303,7 @@ describe('reporter objects', () => {
                   aborted = true;
                   waited = Date.now() - started;
                 });
-                return new Promise<never>(() => undefined);
+                return new Promise<never>(() => {});
               },
             },
           ],

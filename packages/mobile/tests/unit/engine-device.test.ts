@@ -438,7 +438,9 @@ describe('context device members', () => {
       const moving = { ...SETTINGS_SNAPSHOT, nodes: FORM_NODES, keyboard: { kind: 'tree-rejected', derivation: 'docked-tree' } };
       const slow = (snapshots: readonly unknown[], ms: number) => {
         let taken = 0;
-        h.fake.respond('capture.snapshot', () => new Promise((resolve) => setTimeout(() => resolve(snapshots[Math.min(taken++, snapshots.length - 1)]), ms)));
+        h.fake.respond('capture.snapshot', () => new Promise((resolve) => {
+          setTimeout(() => resolve(snapshots[Math.min(taken++, snapshots.length - 1)]), ms);
+        }));
       };
       // After the drag the keyboard slides out: a rejected frame and no key, while each capture takes 800 ms of the 5 s budget.
       slow([KEYBOARD_UP, moving], 800);

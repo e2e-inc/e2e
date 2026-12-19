@@ -81,7 +81,9 @@ describe('an iframe a CSS transform draws', () => {
   let prepared: PreparedEngine<ReturnType<typeof web>>;
 
   beforeAll(async () => {
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    await new Promise<void>((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
     const address = server.address();
     if (address === null || typeof address === 'string') throw new Error('test server has no port');
     url = `http://127.0.0.1:${address.port}`;
@@ -90,7 +92,9 @@ describe('an iframe a CSS transform draws', () => {
 
   afterAll(async () => {
     await prepared?.dispose();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    });
   });
 
   it('taps a position in an element of a frame a transform moves, scales, or draws upright, where the element shows', async () => {
@@ -305,7 +309,9 @@ describe('an out-of-process iframe a CSS transform draws', () => {
   let prepared: PreparedEngine<ReturnType<typeof web>>;
 
   beforeAll(async () => {
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    await new Promise<void>((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
     const address = server.address();
     if (address === null || typeof address === 'string') throw new Error('test server has no port');
     chrome = await launchRemoteChrome(['--site-per-process']);
@@ -315,7 +321,9 @@ describe('an out-of-process iframe a CSS transform draws', () => {
   afterAll(async () => {
     await prepared?.dispose();
     if (chrome !== undefined) await closeRemoteChrome(chrome);
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    });
   });
 
   it('taps a position in an element of a frame a transform draws upright', async () => {

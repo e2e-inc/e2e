@@ -7,7 +7,7 @@ import { centringDrags, InputBudget, sanitizeFilename, screenLocation, swipeDrag
 
 describe('support helpers', () => {
   it('sends an input with what is left of its budget, and reports one cut off as possibly committed', async () => {
-    const hung = () => new Promise<never>(() => undefined);
+    const hung = () => new Promise<never>(() => {});
     vi.useFakeTimers();
     try {
       const cut = new InputBudget('tap', 300, (pending) => pending, new AbortController().signal).send(hung);
@@ -16,7 +16,9 @@ describe('support helpers', () => {
       await committed;
 
       // Sent with almost nothing left, a tap still gets time to answer.
-      const late = new InputBudget('tap', 10, (pending) => pending, new AbortController().signal).send(() => new Promise((resolve) => setTimeout(() => resolve('tapped'), 200)));
+      const late = new InputBudget('tap', 10, (pending) => pending, new AbortController().signal).send(() => new Promise((resolve) => {
+        setTimeout(() => resolve('tapped'), 200);
+      }));
       await vi.advanceTimersByTimeAsync(200);
       await expect(late).resolves.toBe('tapped');
 
@@ -53,7 +55,7 @@ describe('support helpers', () => {
   });
 
   it('runs a read with what is left of its budget, and reports one cut off after an input as possibly committed', async () => {
-    const hung = () => new Promise<never>(() => undefined);
+    const hung = () => new Promise<never>(() => {});
     vi.useFakeTimers();
     try {
       await expect(new InputBudget('snapshot', 300, (pending) => pending, new AbortController().signal).read(async () => 'tree')).resolves.toBe('tree');
@@ -173,7 +175,9 @@ describe('support helpers', () => {
     const client = createAgentDeviceClient({ session: 'input-ack', stateDir }, {
       transport: async (request) => {
         delivered += 1;
-        await new Promise((resolve) => setTimeout(resolve, 180));
+        await new Promise((resolve) => {
+          setTimeout(resolve, 180);
+        });
         return request.command === 'type'
           ? { ok: false, error: { code: 'UNSUPPORTED_OPERATION', message: 'Typing is unavailable' } }
           : { ok: true, data: {} };

@@ -400,7 +400,9 @@ describe('perform', () => {
     const h = harness();
     await openHandle(h);
     const toggle = await observed(h, 'Airplane Mode');
-    h.fake.respond('capture.snapshot', () => new Promise((resolve) => setTimeout(() => resolve(SETTINGS_SNAPSHOT), 150)));
+    h.fake.respond('capture.snapshot', () => new Promise((resolve) => {
+      setTimeout(() => resolve(SETTINGS_SNAPSHOT), 150);
+    }));
     await expect(h.handle.perform!(toggle.ref, { kind: 'check' }, { ...operation(), timeoutMs: 600 })).rejects.toMatchObject({
       code: 'NOT_ACTIONABLE',
       message: expect.stringContaining('its checked state did not change'),
@@ -415,7 +417,9 @@ describe('perform', () => {
     // 40 ms reads in a 300 ms budget: the poll at ~180 ms leaves 120 ms, enough for one more read only when the sleep is cut short.
     h.fake.respond('capture.snapshot', () => {
       if (!pressed) return { ...SETTINGS_SNAPSHOT, nodes: airplane.nodes() };
-      return new Promise((resolve) => setTimeout(() => resolve({ ...SETTINGS_SNAPSHOT, nodes: airplane.nodes() }), 40));
+      return new Promise((resolve) => {
+        setTimeout(() => resolve({ ...SETTINGS_SNAPSHOT, nodes: airplane.nodes() }), 40);
+      });
     });
     h.fake.respond('interactions.press', () => {
       pressed = true;
@@ -448,7 +452,9 @@ describe('perform', () => {
     await openHandle(h);
     const toggle = await observed(h, 'Airplane Mode');
     // The launch's transition is long over when the tap goes out.
-    await new Promise((resolve) => setTimeout(resolve, 6_000));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 6_000);
+    });
     await expect(h.handle.perform!(toggle.ref, { kind: 'check' }, { ...operation(), timeoutMs: 300 })).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
     h.fake.respond('capture.snapshot', () => ({
       ...SETTINGS_SNAPSHOT,
@@ -577,7 +583,9 @@ describe('perform', () => {
     h.fake.respond('capture.snapshot', () => {
       if (!pressed) return SETTINGS_SNAPSHOT;
       if (++reads === 1) return SETTINGS_SNAPSHOT;
-      return new Promise((resolve) => setTimeout(() => resolve(SETTINGS_SNAPSHOT), 500));
+      return new Promise((resolve) => {
+        setTimeout(() => resolve(SETTINGS_SNAPSHOT), 500);
+      });
     });
     h.fake.respond('interactions.press', () => {
       pressed = true;
@@ -955,7 +963,9 @@ describe('perform', () => {
   });
 
   it('reports a possibly committed check when the deadline cuts off the first read after the tap', async () => {
-    const run = await checkWithReads(() => new Promise((resolve) => setTimeout(() => resolve(SETTINGS_SNAPSHOT), 500)));
+    const run = await checkWithReads(() => new Promise((resolve) => {
+      setTimeout(() => resolve(SETTINGS_SNAPSHOT), 500);
+    }));
     await expect(run.result).rejects.toMatchObject({
       code: 'ACTION_MAY_HAVE_COMMITTED',
       cause: expect.objectContaining({ code: 'ACTION_MAY_HAVE_COMMITTED' }),
@@ -1171,7 +1181,9 @@ describe('session hooks, viewport swipe, location, artifacts', () => {
         return { appName: 'Settings', appBundleId: 'com.apple.Preferences' };
       });
       const next = h.open();
-      await new Promise((resolve) => setImmediate(resolve));
+      await new Promise((resolve) => {
+        setImmediate(resolve);
+      });
       expect(opened).toBe(false);
       finishCapture!();
       await next;
@@ -1212,7 +1224,9 @@ describe('session hooks, viewport swipe, location, artifacts', () => {
     void next.then(() => {
       nextDone = true;
     });
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 20);
+    });
     expect(nextDone).toBe(false);
     release!();
     await next;
@@ -1220,7 +1234,7 @@ describe('session hooks, viewport swipe, location, artifacts', () => {
     expect(openedAfterSettle).toBe(true);
 
     // A command that never settles fails the launch within its budget instead of racing it.
-    h.fake.respond('interactions.press', () => new Promise<void>(() => undefined));
+    h.fake.respond('interactions.press', () => new Promise<void>(() => {}));
     const stuck = await observed(h, 'About');
     const abort = new AbortController();
     const hung = h.handle.perform!(stuck.ref, { kind: 'tap' }, operation(abort.signal));

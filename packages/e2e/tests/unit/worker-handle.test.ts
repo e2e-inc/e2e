@@ -93,7 +93,9 @@ describe('ChildProcessRunner', () => {
         while (runner.alive && Date.now() < deadline) {
           runner.send({ type: 'interrupt' });
           runner.send({ type: 'terminate' });
-          await new Promise((resolve) => setTimeout(resolve, 10));
+          await new Promise((resolve) => {
+            setTimeout(resolve, 10);
+          });
         }
       } finally {
         // A worker that outlived its second would otherwise hold the channel, and this process, open.

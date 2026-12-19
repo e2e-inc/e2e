@@ -125,7 +125,9 @@ describe('run_code recorder', () => {
     const app = recorder.wrap({ logs }, 'app');
     const seen: string[] = [];
     app.logs.subscribe((entry) => seen.push(entry.text));
-    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => {
+      setImmediate(resolve);
+    });
     report('during the call');
     await recorder.end(new AbortController().signal);
     report('after the call');
@@ -139,7 +141,9 @@ describe('run_code recorder', () => {
     await recorder.end(new AbortController().signal);
     const seen: string[] = [];
     app.logs.subscribe((entry) => seen.push(entry.text));
-    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => {
+      setImmediate(resolve);
+    });
     report('after the call');
     expect(seen).toEqual([]);
   });
@@ -198,7 +202,9 @@ describe('run_code recorder', () => {
 
     const early = recording();
     void early.wrap(fakeScreen(), 'screen', true).getByRole('button').missing();
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 5);
+    });
     expect(await early.end(new AbortController().signal)).toMatchObject({ unawaited: 0, lost: { cause: { code: 'LOCATOR_NOT_FOUND' } } });
 
     const late = recording();
@@ -226,7 +232,9 @@ describe('run_code recorder', () => {
         settled = true;
       }
     })();
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 10);
+    });
     expect({ tries, settled }).toEqual({ tries: 1, settled: false });
     expect(recorder.outcomes).toEqual([]);
   });
@@ -248,7 +256,9 @@ describe('run_code recorder', () => {
     const screen = recorder.wrap(
       {
         fast: () => Promise.resolve(),
-        slow: () => new Promise<void>((_, reject) => void (fail = reject)),
+        slow: () => new Promise<void>((_, reject) => {
+          fail = reject;
+        }),
         poll: (read: () => Promise<string>) => read().then(() => undefined),
         text: () => Promise.resolve('text'),
       },
@@ -305,7 +315,7 @@ describe('run_code recorder', () => {
 
   it('stops waiting on a line the code left when the call is cancelled', async () => {
     const recorder = recording();
-    void recorder.wrap({ hang: () => new Promise<void>(() => undefined) }, 'browser').hang();
+    void recorder.wrap({ hang: () => new Promise<void>(() => {}) }, 'browser').hang();
     const stop = new AbortController();
     const started = Date.now();
     setTimeout(() => stop.abort(), 20);
@@ -358,7 +368,9 @@ describe('run_code recorder', () => {
   it('writes lines in the order the code made them, and says which ran alongside another', async () => {
     const recorder = recording();
     let release = (): void => undefined;
-    const browser = recorder.wrap({ waitForResponse: () => new Promise<void>((resolve) => void (release = resolve)), reload: () => Promise.resolve() }, 'browser');
+    const browser = recorder.wrap({ waitForResponse: () => new Promise<void>((resolve) => {
+      release = resolve;
+    }), reload: () => Promise.resolve() }, 'browser');
     const waited = browser.waitForResponse();
     await browser.reload();
     release();
@@ -417,7 +429,9 @@ describe('run_code recorder', () => {
       bytes += value.byteLength;
     }
     expect(bytes).toBe(65536);
-    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => {
+      setImmediate(resolve);
+    });
     expect(queryObjects(Chunk)).toBe(0);
     expect(recorder.outcomes.filter((line) => 'read' in line && line.read)).toMatchObject([
       { value: { chunks: 64, bytes: 65536 } },

@@ -253,7 +253,9 @@ export class FakeDriver implements DesktopDriver {
     let answer = typeof scripted === 'function' ? scripted(this, args) : scripted;
     if (method === 'snapshot' && (args[0] as { interactive: boolean }).interactive && answer.interactive !== undefined) answer = answer.interactive;
     if (answer.writePng !== undefined) writeFileSync((args[0] as { path: string }).path, blackPng(answer.writePng.width, answer.writePng.height));
-    if (answer.sleepMs !== undefined) await new Promise((resolve) => setTimeout(resolve, answer.sleepMs));
+    if (answer.sleepMs !== undefined) await new Promise((resolve) => {
+      setTimeout(resolve, answer.sleepMs);
+    });
     if (answer.until !== undefined) await answer.until;
     return (answer.ok ? { ok: true, data: answer.data } : { ok: false, error: answer.error ?? { code: 'INTERNAL', message: 'failed' } }) as Envelope<T>;
   }

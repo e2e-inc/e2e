@@ -371,11 +371,13 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
         }),
         slow: step({ name: 'gadget.slow', timeout: (options?: { timeout?: number }) => options?.timeout }, async (_call, options?: { timeout?: number }) => {
           extensionCalls.push('slow');
-          await new Promise((resolve) => setTimeout(resolve, options?.timeout ?? 50));
+          await new Promise((resolve) => {
+            setTimeout(resolve, options?.timeout ?? 50);
+          });
           return 'done';
         }),
         hang: step({ name: 'gadget.hang', timeout: (options?: { timeout?: number }) => options?.timeout }, async (_call, _options?: { timeout?: number }) => {
-          await new Promise(() => undefined);
+          await new Promise(() => {});
         }),
         // Takes the test's time, as a paced `keyboard.type` or a URL wait does.
         pace: step({ name: 'gadget.pace', timeout: 'test' }, async (call, ms: number) => {

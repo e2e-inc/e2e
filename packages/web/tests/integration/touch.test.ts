@@ -297,7 +297,9 @@ describe('web({ touchscreen })', () => {
   let defaultHost: PreparedEngine<ReturnType<typeof web>>;
 
   beforeAll(async () => {
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    await new Promise<void>((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
     const address = server.address();
     if (address === null || typeof address === 'string') throw new Error('test server has no port');
     url = `http://127.0.0.1:${address.port}`;
@@ -308,7 +310,9 @@ describe('web({ touchscreen })', () => {
   afterAll(async () => {
     await touchHost?.dispose();
     await defaultHost?.dispose();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    });
   });
 
   type Session = Context<ReturnType<typeof web>>;

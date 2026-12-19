@@ -55,7 +55,9 @@ export async function holdLock(lockPath: string): Promise<() => void> {
     lock = watch(lock, lockPath);
     turn = watch(turn, `${lockPath}.break`);
     if (abandoned(lock) && breakAbandoned(lockPath, lock, turn)) continue;
-    await new Promise((resolve) => setTimeout(resolve, RETRY_MS));
+    await new Promise((resolve) => {
+      setTimeout(resolve, RETRY_MS);
+    });
   }
 }
 

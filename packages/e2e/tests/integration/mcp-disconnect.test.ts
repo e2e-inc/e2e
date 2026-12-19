@@ -106,7 +106,9 @@ describe('e2e mcp when the client goes away', { timeout: 90_000 }, () => {
   const response = (id: number): Promise<Record<string, unknown>> => pending(id).promise;
 
   const exited = (): Promise<number | null> =>
-    server.exitCode !== null ? Promise.resolve(server.exitCode) : new Promise((resolve) => server.once('exit', (code) => resolve(code)));
+    server.exitCode !== null ? Promise.resolve(server.exitCode) : new Promise((resolve) => {
+      server.once('exit', (code) => resolve(code));
+    });
 
   /** The exit code, or `'running'` when the server outlives `ms`. */
   const exitWithin = (ms: number): Promise<number | null | 'running'> => Promise.race([exited(), sleep(ms).then(() => 'running' as const)]);

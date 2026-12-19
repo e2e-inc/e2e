@@ -116,7 +116,7 @@ describe('createAttemptArtifacts with an ArtifactStore', () => {
     const signals: AbortSignal[] = [];
     const hang = (signal: AbortSignal): Promise<never> => {
       signals.push(signal);
-      return new Promise<never>(() => undefined);
+      return new Promise<never>(() => {});
     };
     const artifacts = createAttemptArtifacts({
       artifactsRoot: root(),

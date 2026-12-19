@@ -458,7 +458,9 @@ class FakeRunner implements UnitRunner {
           this.blocked = true;
           return;
         }
-        await new Promise((resolve) => setTimeout(resolve, SLOW_TEARDOWN_MS));
+        await new Promise((resolve) => {
+          setTimeout(resolve, SLOW_TEARDOWN_MS);
+        });
         if (this.exited) return;
         this.events.onMessage({ type: 'attempt-end' });
       }

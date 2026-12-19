@@ -33,7 +33,9 @@ export function hostedBrowsers(options: { serviceUrl: string; scope?: 'worker' |
           return { id, cdpEndpoint: session.cdpUrl };
         }
         if (session.status !== 'starting') throw new Error(`browser service: session ${id} is ${session.status}`);
-        await new Promise((resolve) => setTimeout(resolve, 2_000));
+        await new Promise((resolve) => {
+          setTimeout(resolve, 2_000);
+        });
       }
     },
     async release(lease, context) {

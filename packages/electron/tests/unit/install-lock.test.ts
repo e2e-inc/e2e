@@ -31,7 +31,9 @@ const host = existsSync(nsPath) ? `${hostname()}/${readlinkSync(nsPath)}` : host
 const heldBy = (pid: number): string => `${host} ${pid} other`;
 /** The pid of a process that has exited. */
 const exitedPid = (): number => spawnSync(process.execPath, ['-e', '']).pid;
-const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => {
+  setTimeout(resolve, ms);
+});
 /** Sets the file's times `seconds` from now. */
 const age = (file: string, seconds: number): void => utimesSync(file, Date.now() / 1000 + seconds, Date.now() / 1000 + seconds);
 

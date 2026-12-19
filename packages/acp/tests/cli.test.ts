@@ -33,7 +33,9 @@ const reportSchema = z.object({
 });
 
 async function listen(server: Server): Promise<string> {
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  await new Promise<void>((resolve) => {
+    server.listen(0, '127.0.0.1', resolve);
+  });
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Expected an HTTP address.');
   return `http://127.0.0.1:${address.port}`;
@@ -140,7 +142,9 @@ describe('acp executor through the built CLI and real Chromium', () => {
   }, 240_000);
 
   afterAll(async () => {
-    if (app) await new Promise<void>((resolve) => app.close(() => resolve()));
+    if (app) await new Promise<void>((resolve) => {
+      app.close(() => resolve());
+    });
     if (directory) await rm(directory, { recursive: true, force: true });
   });
 

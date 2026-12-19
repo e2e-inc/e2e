@@ -116,7 +116,9 @@ async function execute(run) {
     );
     cli.stdout.pipe(log);
     cli.stderr.pipe(log);
-    const exitCode = await new Promise((resolve) => cli.once('exit', (code) => resolve(code ?? -1)));
+    const exitCode = await new Promise((resolve) => {
+      cli.once('exit', (code) => resolve(code ?? -1));
+    });
     return score(run, dir, exitCode, Date.now() - startedAt);
   } finally {
     app.kill();

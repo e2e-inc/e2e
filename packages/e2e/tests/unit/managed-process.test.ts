@@ -50,7 +50,9 @@ describe('ManagedProcess', () => {
       if (phase === 'startup' && requests === 1) response.writeHead(503).end();
       else probing(); // Keep the actual HTTP response pending until cancellation.
     });
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    await new Promise<void>((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
     const address = server.address();
     if (address === null || typeof address === 'string') throw new Error('no port');
     const app = new ManagedProcess('app.command', {
@@ -81,7 +83,9 @@ describe('ManagedProcess', () => {
       server.closeAllConnections();
       await pending;
       await app.stop();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
     }
   });
 
@@ -125,7 +129,9 @@ describe('ManagedProcess', () => {
     const settling = stopsSettled().then(() => {
       settled = true;
     });
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 200);
+    });
     expect(settled).toBe(false);
     await stopped;
     await settling;
@@ -169,7 +175,9 @@ describe('ManagedProcess', () => {
       const secondStop = app.stop().then(() => {
         secondReturned = true;
       });
-      await new Promise((resolve) => setTimeout(resolve, 150));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 150);
+      });
       expect(secondReturned).toBe(false);
       expect(fs.existsSync(stoppedFile)).toBe(false);
       fs.writeFileSync(releaseFile, '1');
@@ -234,7 +242,9 @@ function printThen(lines: readonly string[], exitCode?: number): string {
 /** Resolves once the file at `file` holds `text`, polling on real I/O turns so it works while the clock is faked. */
 async function logged(file: string, text: string): Promise<void> {
   while (!(fs.existsSync(file) && fs.readFileSync(file, 'utf8').includes(text))) {
-    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => {
+      setImmediate(resolve);
+    });
   }
 }
 
@@ -791,7 +801,9 @@ describe('ManagedProcess stall diagnostics', () => {
     );
     const pending = app.start().catch((error: unknown) => error);
     // The preflight probe is a real connection attempt; give it a turn before moving the clock.
-    await new Promise((resolve) => process.nextTick(resolve));
+    await new Promise((resolve) => {
+      process.nextTick(resolve);
+    });
     await vi.advanceTimersByTimeAsync(5_300);
     expect(notices).toEqual(['target "web" command still starting after 5s: waiting for http://127.0.0.1:1/']);
     await vi.advanceTimersByTimeAsync(5_000);
@@ -807,12 +819,16 @@ async function alreadyRunning(): Promise<{ url: string; close: () => Promise<voi
     response.statusCode = 200;
     response.end('ok');
   });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  await new Promise<void>((resolve) => {
+    server.listen(0, '127.0.0.1', resolve);
+  });
   const address = server.address();
   if (address === null || typeof address === 'string') throw new Error('no port');
   return {
     url: `http://127.0.0.1:${address.port}/`,
-    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+    close: () => new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    }),
   };
 }
 
@@ -913,7 +929,9 @@ describe('ManagedProcess reuseExisting', () => {
         response.end('late');
       }, 5_000);
     });
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    await new Promise<void>((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
     const address = server.address();
     if (address === null || typeof address === 'string') throw new Error('no port');
     try {
@@ -935,7 +953,9 @@ describe('ManagedProcess reuseExisting', () => {
       await app.stop();
     } finally {
       server.closeAllConnections();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
     }
   }, 20_000);
 });

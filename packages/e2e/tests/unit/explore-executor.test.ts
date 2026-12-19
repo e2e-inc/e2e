@@ -11,7 +11,9 @@ describe('the finding tool', () => {
   function reporting(state: ExploreState, pending: 'observe' | 'attachScreenshot') {
     const { tool } = createFindingTool(state);
     let release!: () => void;
-    const released = new Promise<void>((resolve) => (release = resolve));
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
     const attached: string[] = [];
     const options = withToolContext({ toolCallId: 'call-1', messages: [] } as unknown as ToolExecutionOptions<unknown>, {
       observe: async () => {
@@ -33,7 +35,9 @@ describe('the finding tool', () => {
       const state = new ExploreState('goal', { maxSteps: 4, timeoutMs: 300_000 });
       state.beginStep('Cart', 'open the cart');
       const { done, release } = reporting(state, pending);
-      await new Promise((resolve) => setImmediate(resolve));
+      await new Promise((resolve) => {
+        setImmediate(resolve);
+      });
       state.endStep('exhausted', 'step timed out', 'STEP_TIMEOUT');
       state.beginStep('Checkout', 'pay');
       release();
@@ -46,7 +50,9 @@ describe('the finding tool', () => {
     const state = new ExploreState('goal', { maxSteps: 4, timeoutMs: 300_000 });
     state.beginStep('Cart', 'open the cart');
     const { done, release } = reporting(state, 'attachScreenshot');
-    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => {
+      setImmediate(resolve);
+    });
     state.endStep('exhausted', 'step timed out', 'STEP_TIMEOUT');
     state.end('time');
     state.close();
@@ -59,7 +65,9 @@ describe('the finding tool', () => {
     const state = new ExploreState('goal', { maxSteps: 4, timeoutMs: 300_000 });
     state.beginStep('Cart', 'open the cart');
     const { done, release, attached } = reporting(state, 'observe');
-    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => {
+      setImmediate(resolve);
+    });
     state.endStep('exhausted', 'step timed out', 'STEP_TIMEOUT');
     state.end('time');
     state.close();

@@ -4,7 +4,9 @@ import { describe, expect, it } from 'vitest';
 import { call, DriverFailure, loadNativeDriver, translate, type DesktopDriver, type Envelope } from '../../src/driver.ts';
 
 const signal = new AbortController().signal;
-const later = <T>(answer: Envelope<T>, ms: number): Promise<Envelope<T>> => new Promise((resolve) => setTimeout(() => resolve(answer), ms));
+const later = <T>(answer: Envelope<T>, ms: number): Promise<Envelope<T>> => new Promise((resolve) => {
+  setTimeout(() => resolve(answer), ms);
+});
 const failed = (code: string, delivery: string, details?: Record<string, unknown>) => new DriverFailure({ code, message: `${code} from the driver`, disposition: { delivery }, ...(details === undefined ? {} : { details }) });
 
 describe('call', () => {

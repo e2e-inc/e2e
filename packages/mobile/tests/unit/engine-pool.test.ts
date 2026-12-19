@@ -511,7 +511,7 @@ describe('prepare', () => {
     const beforeDispose = lines.length;
     custom.fake.respond('sessions.close', vi.fn()
       .mockRejectedValueOnce(new AppError('COMMAND_FAILED', 'daemon refused'))
-      .mockImplementationOnce(() => new Promise(() => undefined)));
+      .mockImplementationOnce(() => new Promise(() => {})));
     await prepared.dispose!({ signal: new AbortController().signal, timeoutMs: 50 });
     expect(lines.slice(beforeDispose)).toEqual([
       'a warmed session did not close: daemon refused',
@@ -527,7 +527,7 @@ describe('prepare', () => {
       return {};
     });
     // The two slots warmed first never close; the failed one's close goes through.
-    h.fake.respond('sessions.close', vi.fn().mockImplementationOnce(() => new Promise(() => undefined)).mockImplementationOnce(() => new Promise(() => undefined)).mockResolvedValue({}));
+    h.fake.respond('sessions.close', vi.fn().mockImplementationOnce(() => new Promise(() => {})).mockImplementationOnce(() => new Promise(() => {})).mockResolvedValue({}));
     const prefix = `${session ?? 'e2e'}-${OWNER}-run_1-${IOS_TARGET}`;
     const pending = [0, 1].map((slot) => `"${prefix}-${slot}" (the close did not finish in time)`).join(', ');
     const recovery = session === undefined ? '. Release each held device with `npx agent-device close --session <name>`' : '';
@@ -552,7 +552,7 @@ describe('prepare', () => {
     const h = harness({ device: undefined });
     h.fake.respond('devices.list', () => [booted('A')]);
     const prepared = await h.prepare();
-    h.fake.respond('sessions.close', () => new Promise(() => undefined));
+    h.fake.respond('sessions.close', () => new Promise(() => {}));
     const budget = new AbortController();
     const disposing = timeoutMs === undefined
       ? prepared.dispose!({ signal: budget.signal })

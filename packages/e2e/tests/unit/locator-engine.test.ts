@@ -285,7 +285,7 @@ describe('LocatorEngine resolve retry contract', () => {
           await sleep(100);
           return [];
         },
-        () => new Promise<readonly NodeRef[]>(() => undefined),
+        () => new Promise<readonly NodeRef[]>(() => {}),
       ] as unknown as Array<() => readonly NodeRef[]>,
     });
     await expect(engine.resolveExactlyOne(EXPRESSION, deadline)).rejects.toMatchObject({ code: 'ACTION_FAILED' });
@@ -862,7 +862,9 @@ describe('locator failure candidate counts', () => {
       async locateNodes(expression: LocatorExpression, operation: EngineCall) {
         resolved.push(describeExpression(expression));
         resolveTimeouts.push(operation.timeoutMs);
-        await new Promise((resolve) => setTimeout(resolve, 300));
+        await new Promise((resolve) => {
+          setTimeout(resolve, 300);
+        });
         return [];
       },
       async perform() {

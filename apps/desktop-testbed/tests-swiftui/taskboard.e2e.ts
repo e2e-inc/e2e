@@ -84,7 +84,9 @@ test.describe('TaskBoard (SwiftUI)', () => {
     // On macOS 27 a system dialog window joins the app a few seconds after such a press; the screen stays the app's.
     await screen.getByRole('button', 'New Task').tap();
     await screen.getByTestId('new-flagged').check();
-    await new Promise((resolve) => setTimeout(resolve, 4_000));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 4_000);
+    });
     await screen.getByTestId('new-title').fill('Still here');
     await screen.getByRole('button', 'Save').tap();
     await expect(screen.getByTestId('status')).toHaveText('Added Still here (flagged)');

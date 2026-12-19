@@ -380,7 +380,9 @@ test.describe('page request continue', { platforms: ['web'], tags: ['playwright'
     <div>Yo!</div>`));
     expect(await screen.locator('div').textContent()).toBe('Yo!');
     await intercepted.promise;
-    await new Promise((resolve) => setTimeout(resolve, 1000));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 1000);
+    });
     expect(interceptedRequests).toBe(1);
   });
 

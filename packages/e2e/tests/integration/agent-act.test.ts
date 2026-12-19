@@ -237,7 +237,7 @@ describe('agent.act verdict mapping', () => {
   it('cuts a hanging executor at the step timeout', async () => {
     const executor: StepExecutor = {
       name: 'hanging-executor',
-      runStep: () => new Promise(() => undefined),
+      runStep: () => new Promise(() => {}),
     };
     const { outcome, project } = await runProject(
       { 'tests/hang.e2e.ts': HANG_SUITE },

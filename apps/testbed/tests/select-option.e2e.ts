@@ -172,7 +172,9 @@ test.describe('page select option', { platforms: ['web'], tags: ['playwright'] }
       </script>
     `));
     const selectPromise = screen.locator('select').selectOption('two');
-    await new Promise((resolve) => setTimeout(resolve, 1000));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 1000);
+    });
     await screen.evaluate('() => window.hydrate()');
     await selectPromise;
     expect(await screen.evaluate('result')).toEqual('two');
@@ -201,7 +203,9 @@ test.describe('page select option', { platforms: ['web'], tags: ['playwright'] }
     expect((error as Error).message).toContain('option being selected is not enabled');
 
     const selectPromise = screen.locator('select').selectOption('two');
-    await new Promise((resolve) => setTimeout(resolve, 1000));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 1000);
+    });
     await screen.evaluate('() => window.hydrate()');
     await selectPromise;
     expect(await screen.evaluate('result')).toEqual('two');
@@ -232,7 +236,9 @@ test.describe('page select option', { platforms: ['web'], tags: ['playwright'] }
     expect((error as Error).message).toContain('option being selected is not enabled');
 
     const selectPromise = screen.locator('select').selectOption('two');
-    await new Promise((resolve) => setTimeout(resolve, 1000));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 1000);
+    });
     await screen.evaluate('() => window.hydrate()');
     await selectPromise;
     expect(await screen.evaluate('result')).toEqual('two');
@@ -268,7 +274,9 @@ test.describe('page select option', { platforms: ['web'], tags: ['playwright'] }
       </script>
     `));
     const selectPromise = screen.locator('select').selectOption('two');
-    await new Promise((resolve) => setTimeout(resolve, 1000));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 1000);
+    });
     await screen.evaluate('() => window.hydrate()');
     await selectPromise;
     await expect(screen.locator('select')).toHaveValue('two');

@@ -230,7 +230,9 @@ describe('StepRecorder.group', () => {
       }, { signal: cut.signal })
       .catch((error: unknown) => error);
     cut.abort();
-    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => {
+      setImmediate(resolve);
+    });
     expect(steps.busy).toBe(true);
     closed.abort(new TestError('CANCELLED', 'the context is closed'));
     expect(await pending).toMatchObject({ code: 'CANCELLED' });
@@ -256,7 +258,9 @@ describe('StepRecorder.group', () => {
       })
       .catch((error: unknown) => error);
     cut.abort(new TestError('CANCELLED', 'the test timed out'));
-    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => {
+      setImmediate(resolve);
+    });
     expect(steps.busy).toBe(true);
     cleaned();
     expect(await pending).toMatchObject({ code: 'CANCELLED' });
@@ -280,7 +284,9 @@ describe('StepRecorder.group', () => {
       .group('Log in', () => tap(steps, 'button', () => new Promise<void>((_, reject) => { endCall = () => reject(new TestError('CANCELLED', 'the engine cut the call')); })), { signal: cut.signal })
       .catch((error: unknown) => error);
     cut.abort();
-    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => {
+      setImmediate(resolve);
+    });
     expect(steps.busy).toBe(true);
     endCall();
     expect(await pending).toMatchObject({ code: 'CANCELLED' });

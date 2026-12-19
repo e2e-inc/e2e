@@ -203,7 +203,9 @@ describe('the look after scrolling to text', () => {
       actions: ['swipe', 'scrollIntoView'],
       perform: async (_ref, action, call) => {
         if (action.kind !== 'scrollIntoView') return;
-        await new Promise((resolve) => setTimeout(resolve, call.timeoutMs));
+        await new Promise((resolve) => {
+          setTimeout(resolve, call.timeoutMs);
+        });
         throw engineFailure('OPERATION_TIMEOUT', 'the element was still moving when the time ran out');
       },
       scene: () => [{ id: 'row', role: 'button', name: 'Final row', rect: { x: 0, y: 20, width: 100, height: 40 } }],

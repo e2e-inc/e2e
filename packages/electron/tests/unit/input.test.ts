@@ -208,14 +208,16 @@ describe('HeldInput across windows', () => {
     const gatedOneSession = {
       send: (_method: string, params: Record<string, unknown> = {}) => {
         first.events.push(params);
-        return hangOne ? new Promise<object>(() => undefined) : Promise.resolve({});
+        return hangOne ? new Promise<object>(() => {}) : Promise.resolve({});
       },
     } as unknown as Session;
     const crashing = new PageTarget('4', gatedOneSession, 'file:///4.html', one);
     void crashing.keyboard.press('Shift');
     crashing.keyboard.pinModifier('Alt');
     void crashing.mouse.down('middle', 1, { local: true });
-    await new Promise((resolve) => setTimeout(resolve, 2));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 2);
+    });
     hangOne = false;
     crashing.crashed();
     first.events.length = 0;
@@ -241,7 +243,9 @@ describe('held input shared across windows', () => {
   it('keeps a newer press, and a newer release, when an older press on a closing window rejects', async () => {
     const rejectPending: (() => void)[] = [];
     const pendingSession = {
-      send: () => new Promise<object>((_resolve, reject) => void rejectPending.push(() => reject(new Error('Target closed')))),
+      send: () => new Promise<object>((_resolve, reject) => {
+        rejectPending.push(() => reject(new Error('Target closed')));
+      }),
     } as unknown as Session;
     for (const later of ['press', 'release'] as const) {
       const first = recorder();
@@ -265,7 +269,9 @@ describe('held input shared across windows', () => {
   it('rolls a rejected press back to none when a closed window let go of the previous last button meanwhile', async () => {
     const rejectPending: (() => void)[] = [];
     const pendingSession = {
-      send: () => new Promise<object>((_resolve, reject) => void rejectPending.push(() => reject(new Error('Target closed')))),
+      send: () => new Promise<object>((_resolve, reject) => {
+        rejectPending.push(() => reject(new Error('Target closed')));
+      }),
     } as unknown as Session;
     const first = recorder();
     const one = new PageTarget('1', first.target.session, 'file:///1.html');

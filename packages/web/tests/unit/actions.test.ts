@@ -301,7 +301,9 @@ describe('dispatchLocatorAction', () => {
     const { target, page, chooser } = stubUpload(false);
     const cancel = new AbortController();
     let openChooser: (value: unknown) => void = () => undefined;
-    page.waitForEvent.mockReturnValue(new Promise((resolve) => (openChooser = resolve)));
+    page.waitForEvent.mockReturnValue(new Promise((resolve) => {
+      openChooser = resolve;
+    }));
     const upload = dispatchLocatorAction(
       target,
       { kind: 'setInputFiles', paths: [UPLOAD] },
@@ -318,7 +320,9 @@ describe('dispatchLocatorAction', () => {
   it('reports a failed click without leaving the chooser wait unhandled', async () => {
     const { element, target, page } = stubUpload(false);
     let rejectChooser: (cause: Error) => void = () => undefined;
-    const pending = new Promise((_, reject) => (rejectChooser = reject));
+    const pending = new Promise((_, reject) => {
+      rejectChooser = reject;
+    });
     // A plain function: a vi.fn handles the promises it returns, which would hide an unhandled rejection.
     Object.assign(page, { waitForEvent: () => pending });
     element.click.mockRejectedValue(new Error('element is not enabled'));
@@ -326,7 +330,9 @@ describe('dispatchLocatorAction', () => {
       dispatchLocatorAction(target, { kind: 'setInputFiles', paths: [UPLOAD] }, OPERATION, lookup),
     ).rejects.toThrow('element is not enabled');
     rejectChooser(Object.assign(new Error('Timeout 7ms exceeded'), { name: 'TimeoutError' }));
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 0);
+    });
   });
 
   it('scrolls a node with a wheel gesture sized by its own box: the agent node scroll', async () => {
@@ -476,7 +482,9 @@ describe('dispatchPointerAction', () => {
     const { page } = stubPage();
     let render!: () => void;
     (page as unknown as { evaluate: (fn: unknown, arg?: unknown) => Promise<unknown> }).evaluate = (_fn, arg) =>
-      arg === undefined ? new Promise((resolve) => (render = () => resolve(undefined))) : Promise.resolve({ extent: 600 });
+      arg === undefined ? new Promise((resolve) => {
+        render = () => resolve(undefined);
+      }) : Promise.resolve({ extent: 600 });
     let done = false;
     const swipe = dispatchPointerAction(page, { x: 10, y: 20 }, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400 }).then(() => (done = true));
     await vi.waitFor(() => expect(render).toBeDefined());

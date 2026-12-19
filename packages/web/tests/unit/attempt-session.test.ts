@@ -433,7 +433,9 @@ describe('AttemptSession', () => {
     await first.close(cleanup());
     await starting;
     endpoint.resolve('late');
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 0);
+    });
     expect(connectCdp).not.toHaveBeenCalled();
   });
 
@@ -482,7 +484,7 @@ describe('AttemptSession', () => {
     const first = session({ reconnect: (signal) => {
       resolverSignal = signal;
       requested.resolve();
-      return new Promise<string>(() => undefined);
+      return new Promise<string>(() => {});
     } });
     await first.start(new AbortController().signal);
     browser.disconnect();
@@ -513,7 +515,7 @@ describe('AttemptSession', () => {
     const browser = remote('current');
     vi.mocked(connectCdp).mockResolvedValue(browser.browser);
     const requested = deferred<void>();
-    const first = session({ reconnect: () => { requested.resolve(); return new Promise<string>(() => undefined); } });
+    const first = session({ reconnect: () => { requested.resolve(); return new Promise<string>(() => {}); } });
     await first.start(new AbortController().signal);
     browser.disconnect();
     const controller = new AbortController();
@@ -550,7 +552,9 @@ describe('AttemptSession', () => {
     const recovered = remote('current');
     vi.mocked(connectCdp).mockResolvedValueOnce(original.browser).mockResolvedValue(recovered.browser);
     const first = session({ reconnect: async () => {
-      await new Promise((resolve) => setTimeout(resolve, 40));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 40);
+      });
       return 'existing';
     } });
     await first.start(new AbortController().signal);

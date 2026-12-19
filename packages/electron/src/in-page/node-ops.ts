@@ -295,7 +295,13 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       };
       // A hidden document renders no frames: its animations still advance, so a frame's time stands in for one.
       const frame = (): Promise<string> =>
-        new Promise((resolve) => (document.visibilityState === 'hidden' ? setTimeout(() => resolve(box()), 16) : requestAnimationFrame(() => resolve(box()))));
+        new Promise((resolve) => {
+          if (document.visibilityState === 'hidden') {
+            setTimeout(() => resolve(box()), 16);
+          } else {
+            requestAnimationFrame(() => resolve(box()));
+          }
+        });
       const before = await frame();
       return (await frame()) === before ? { ok: true } : { ok: false, reason: 'it is not stable (it is still moving)' };
     },
@@ -585,7 +591,9 @@ export function queryAll(selector: string): Element[] {
 /** Resolves after the next frame renders, or at once when the document reports hidden, since it renders none then. Sent as source text: self-contained. */
 export function nextFrame(): Promise<void> {
   if (document.visibilityState === 'hidden') return Promise.resolve();
-  return new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
+  return new Promise((resolve) => {
+    requestAnimationFrame(() => setTimeout(resolve, 0));
+  });
 }
 
 /** The window's inner size in CSS pixels. Sent as source text: self-contained. */

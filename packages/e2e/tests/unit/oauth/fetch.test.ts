@@ -31,7 +31,9 @@ function provider(overrides: Partial<OAuthProvider<OAuthCredentials, never>> = {
     async refresh(credentials: OAuthCredentials): Promise<OAuthCredentials> {
       if (self.refreshes.includes(credentials.refresh)) throw new OAuthError('LOGIN_REQUIRED', `refresh token ${credentials.refresh} was already used`);
       self.refreshes.push(credentials.refresh);
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 20);
+      });
       const n = self.refreshes.length;
       return { access: `fresh-${n}`, refresh: `rt-${n}`, expires: Date.now() + 3_600_000 };
     },
@@ -76,7 +78,9 @@ describe('createOAuthFetch', () => {
     await refreshStarted;
     const active = second(api.url);
     controller.abort();
-    await new Promise(resolve => setImmediate(resolve));
+    await new Promise(resolve => {
+      setImmediate(resolve);
+    });
     try {
       expect(cancelled).toBe(controller.signal.reason);
       expect(api.requests).toEqual([]);
@@ -158,7 +162,9 @@ describe('createOAuthFetch', () => {
         issued += 1;
         live = { access: `at-${issued}`, refresh: `rt-${issued}` };
         // Long enough for every worker to reach the token endpoint while the first refresh is still out.
-        await new Promise((resolve) => setTimeout(resolve, 500));
+        await new Promise((resolve) => {
+          setTimeout(resolve, 500);
+        });
         json(response, 200, { access_token: live.access, refresh_token: live.refresh, expires_in: 3600 });
       });
       const worker = [
@@ -251,7 +257,9 @@ describe('createOAuthFetch', () => {
     // The next read returns what the store held when it started, once released.
     const get = store.get.bind(store);
     let release: (() => void) | undefined;
-    let held: Promise<void> | undefined = new Promise<void>((resolve) => (release = resolve));
+    let held: Promise<void> | undefined = new Promise<void>((resolve) => {
+      release = resolve;
+    });
     store.get = async (id) => {
       const value = await get(id);
       const wait = held;
@@ -290,13 +298,17 @@ describe('createOAuthFetch', () => {
       return value;
     };
     let refreshing: (() => void) | undefined;
-    const refreshed = new Promise<void>((resolve) => (refreshing = resolve));
+    const refreshed = new Promise<void>((resolve) => {
+      refreshing = resolve;
+    });
     let finish: (() => void) | undefined;
     const testProvider = provider({
       async refresh(credentials) {
         testProvider.refreshes.push(credentials.refresh);
         refreshing!();
-        await new Promise<void>((resolve) => (finish = resolve));
+        await new Promise<void>((resolve) => {
+          finish = resolve;
+        });
         return { access: 'fresh-old', refresh: 'rt-fresh-old', expires: Date.now() + 3_600_000 };
       },
     });
@@ -305,7 +317,9 @@ describe('createOAuthFetch', () => {
     const renewing = fetch(api.url);
     await refreshed;
     await store.set('test', { access: 'signed-in', refresh: 'rt-signed-in', expires: Date.now() + 3_600_000 });
-    held = new Promise<void>((resolve) => (release = resolve));
+    held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
     const slow = fetch(api.url);
     // The renewal can't be saved, so it is kept, standing in for the old login.
     finish!();

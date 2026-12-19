@@ -53,7 +53,9 @@ describe('a screen\'s waitForURL while the app quits', () => {
     const waiting = members(surface, screen).waitForURL(/never\.html$/, { timeout: 5_000 }).finally(() => {
       settled = true;
     });
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 200);
+    });
     expect(settled).toBe(false);
     running = false;
     await expect(waiting).rejects.toMatchObject({ code: 'INVALID_STATE', message: expect.stringMatching(/the app is not running/) });
@@ -77,7 +79,9 @@ describe('window titles', () => {
   it('keeps the open titles on the last millisecond of a screen wait', async () => {
     const surface = testSurface();
     for (const title of ['Sign In', 'Settings']) {
-      addPage(surface, 'https://app.example/', () => new Promise((resolve) => setTimeout(resolve, 10, title)));
+      addPage(surface, 'https://app.example/', () => new Promise((resolve) => {
+        setTimeout(resolve, 10, title);
+      }));
     }
     expect((await surface.screens(call(1))).screens.map((window) => window.title)).toEqual(['Sign In', 'Settings']);
   });

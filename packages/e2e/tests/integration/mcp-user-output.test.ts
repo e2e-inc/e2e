@@ -137,7 +137,9 @@ describe('e2e mcp redacts what user code prints', { timeout: 120_000 }, () => {
     transport.stderr!.on('data', (chunk: Buffer) => {
       stderr += chunk.toString();
     });
-    stderrEnded = new Promise((resolve) => transport.stderr!.once('end', resolve));
+    stderrEnded = new Promise((resolve) => {
+      transport.stderr!.once('end', resolve);
+    });
     client = new Client({ name: 'e2e-mcp-user-output-test', version: '0.0.0' });
     await client.connect(transport);
   }, 60_000);

@@ -195,13 +195,17 @@ describe('screen.webMcp', () => {
       response.writeHead(200, { 'content-type': 'text/html' });
       response.end(pages.get(request.url ?? '') ?? TOOLS_PAGE);
     });
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    await new Promise<void>((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
     // `localhost`, not the address: WebMCP needs a secure context, which localhost is.
     origin = `http://localhost:${(server.address() as AddressInfo).port}`;
   });
 
   afterAll(async () => {
-    await new Promise((resolve) => server.close(resolve));
+    await new Promise((resolve) => {
+      server.close(resolve);
+    });
   });
 
   /** Boots one engine into an open context, with no page open yet. */
@@ -459,7 +463,9 @@ describe('screen.webMcp', () => {
       await expect(fixtureOf(engine, 1_000).shown.webMcp.callTool('rename', { title: 'never' })).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
       await busy;
       // The abandoned call must not reach the tool once the page is free again; give a late dispatch time to land.
-      await new Promise((resolve) => setTimeout(resolve, 1_500));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 1_500);
+      });
       expect(await browser.shown.title()).toBe('tools');
     });
   });

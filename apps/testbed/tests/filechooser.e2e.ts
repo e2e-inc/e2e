@@ -59,9 +59,13 @@ test.describe('page filechooser', { platforms: ['web'], tags: ['playwright'] }, 
       const str = 'A'.repeat(1024);
       const stream = fs.createWriteStream(uploadFile);
       for (let i = 0; i < 49 * 1024; i++) {
-        await new Promise<void>((fulfill, reject) => stream.write(str, (error) => (error ? reject(error) : fulfill())));
+        await new Promise<void>((fulfill, reject) => {
+          stream.write(str, (error) => (error ? reject(error) : fulfill()));
+        });
       }
-      await new Promise((fulfill) => stream.end(fulfill));
+      await new Promise((fulfill) => {
+        stream.end(fulfill);
+      });
       const uploadFiles = [uploadFile];
       for (let i = 2; i <= filesCount; i++) {
         const dstFile = path.join(dir, `50MB_${i}.zip`);

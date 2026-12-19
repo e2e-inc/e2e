@@ -47,7 +47,9 @@ async function feedScreen(options: {
     observe: async () => {
       observed.count += 1;
       options.onObserve?.(observed.count);
-      if (options.observeMs !== undefined) await new Promise((resolve) => setTimeout(resolve, options.observeMs));
+      if (options.observeMs !== undefined) await new Promise((resolve) => {
+        setTimeout(resolve, options.observeMs);
+      });
       return snapshot(NODES);
     },
     perform: async (ref: NodeRef, action, operation) => {
@@ -126,7 +128,9 @@ describe('scrollTo', () => {
     const { screen, received, observed } = await feedScreen({
       timeoutMs: 100,
       perform: async (_action, operation) => {
-        await new Promise((resolve) => setTimeout(resolve, operation.timeoutMs + 20));
+        await new Promise((resolve) => {
+          setTimeout(resolve, operation.timeoutMs + 20);
+        });
         throw new EngineError('NODE_STALE', 'the page navigated', { retryable: true });
       },
     });
@@ -227,7 +231,9 @@ describe('scrollTo', () => {
     'says the edge was not reached when the engine reports its cut budget as %s',
     async (code) => {
       const perform = async (_action: LocatorAction, operation: EngineCall): Promise<void> => {
-        await new Promise((resolve) => setTimeout(resolve, operation.timeoutMs + 20));
+        await new Promise((resolve) => {
+          setTimeout(resolve, operation.timeoutMs + 20);
+        });
         throw new EngineError(code, 'still moving', { retryable: false });
       };
       const { screen } = await feedScreen({ perform, timeoutMs: 50 });

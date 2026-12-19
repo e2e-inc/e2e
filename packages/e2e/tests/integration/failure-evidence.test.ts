@@ -381,9 +381,11 @@ describe('failure evidence', () => {
     [
       'honors its cancellation',
       (operation: EngineCall) =>
-        new Promise<void>((_, reject) => operation.signal.addEventListener('abort', () => reject(new Error('observe cancelled')))),
+        new Promise<void>((_, reject) => {
+          operation.signal.addEventListener('abort', () => reject(new Error('observe cancelled')));
+        }),
     ],
-    ['ignores its cancellation', () => new Promise<void>(() => undefined)],
+    ['ignores its cancellation', () => new Promise<void>(() => {})],
   ])(
     'looks once and gives up at the evidence budget when the screen never answers and the engine %s, keeping the original failure',
     async (_, observe) => {

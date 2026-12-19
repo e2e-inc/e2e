@@ -4,7 +4,9 @@ import { kernelBrowsers } from '../../src/client.ts';
 
 it('stops a cancelled create on a 429 without waiting for the SDK retry', async () => {
   const controller = new AbortController();
-  const sent = new Promise<void>((resolve) => controller.signal.addEventListener('abort', () => resolve(), { once: true }));
+  const sent = new Promise<void>((resolve) => {
+    controller.signal.addEventListener('abort', () => resolve(), { once: true });
+  });
   const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
     controller.abort();
     return new Response(null, { status: 429, headers: { 'retry-after': '30' } });

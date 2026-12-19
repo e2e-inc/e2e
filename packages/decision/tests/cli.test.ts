@@ -19,7 +19,9 @@ const reportSchema = z.object({ run: z.object({
 }) });
 /** Starts an actual HTTP server and returns its ephemeral URL. */
 async function listen(server: Server): Promise<string> {
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  await new Promise<void>((resolve) => {
+    server.listen(0, '127.0.0.1', resolve);
+  });
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Expected an HTTP address.');
   return `http://127.0.0.1:${address.port}`;
@@ -183,7 +185,9 @@ describe('decision executor through the built CLI and real Chromium', () => {
     requests = (await readFile(requestsFile, 'utf8').catch(() => '')).split('\n').filter((line) => line.trim() !== '').map((line) => JSON.parse(line));
   }, 180_000);
   afterAll(async () => {
-    if (app) await new Promise<void>((resolve) => app.close(() => resolve()));
+    if (app) await new Promise<void>((resolve) => {
+      app.close(() => resolve());
+    });
     if (directory) await rm(directory, { recursive: true, force: true });
   });
   it('completes the todo flow in plain language', () => {

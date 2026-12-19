@@ -107,9 +107,11 @@ describe('semantic capture fallback', () => {
     const { surface, masks, screenshot } = await setup();
     vi.useFakeTimers();
     vi.setTimerTickMode('nextTimerAsync');
-    masks[0]!.count.mockImplementationOnce(() => new Promise(() => undefined));
+    masks[0]!.count.mockImplementationOnce(() => new Promise(() => {}));
     vi.mocked(captureDocument).mockImplementation(async (_deps, _host, options) => {
-      await new Promise((resolve) => setTimeout(resolve, Math.max(1, options.deadline - Date.now())));
+      await new Promise((resolve) => {
+        setTimeout(resolve, Math.max(1, options.deadline - Date.now()));
+      });
       throw TIMEOUT;
     });
     const captured = await surface.observe({ pixels: true, pixelFallback: true }, operation());

@@ -360,7 +360,9 @@ export class AppProcess {
     // the budget cut short proves nothing, and the launch's record must stay for the next quit or sweep.
     let failed = false;
     while (Date.now() < until && !signal.aborted) {
-      await new Promise((resolve) => setTimeout(resolve, LATE_APP_POLL_MS));
+      await new Promise((resolve) => {
+        setTimeout(resolve, LATE_APP_POLL_MS);
+      });
       const carriers = await this.host.requireDriver().processesCarrying(token);
       if (carriers === null) failed = true;
       else if (carriers.length > 0) return carriers;

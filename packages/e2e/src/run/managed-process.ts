@@ -477,7 +477,9 @@ export class ManagedProcess {
     signalProcessGroup(child, 'SIGTERM');
     const exited = child.exitCode !== null || child.signalCode !== null
       ? Promise.resolve()
-      : new Promise<void>((resolve) => child.once('exit', () => resolve()));
+      : new Promise<void>((resolve) => {
+        child.once('exit', () => resolve());
+      });
     // The timer is cancelled once the process is gone: left pending, it kept
     // the event loop alive for the whole timeout after the run had ended.
     const timer = new AbortController();

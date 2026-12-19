@@ -496,7 +496,7 @@ ${edit}
     const project = fixture(THREE_TESTS);
     const notices: string[] = [];
     const finished: { readonly name: string; readonly outcome: string | undefined }[] = [];
-    const slow: TestFilter = { name: 'slow', filter: () => new Promise(() => undefined) };
+    const slow: TestFilter = { name: 'slow', filter: () => new Promise(() => {}) };
     const boom: TestFilter = { name: 'boom', filter: () => { throw new Error('kaboom'); } };
     const outcome = await runExisting(project, {
       config: { filters: [slow, boom, keepOnly('areas', ['alpha', 'beta'])] },
@@ -798,7 +798,9 @@ describe('interrupting a filter that ignores its signal', () => {
     try {
       await vi.waitFor(() => expect(existsSync(path.join(project.dir, 'filter-started'))).toBe(true), { timeout: 30_000, interval: 20 });
       child.kill('SIGINT');
-      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 1_000);
+      });
       reading = true;
       const readAt = Date.now();
       take();
@@ -828,7 +830,7 @@ describe('interrupting a filter that ignores its signal', () => {
             filter(_tests, { signal }) {
               seen = signal;
               setTimeout(() => controller.abort(), 50);
-              return new Promise(() => undefined);
+              return new Promise(() => {});
             },
           },
         ],

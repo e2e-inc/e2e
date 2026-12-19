@@ -34,7 +34,7 @@ describe('standalone session deadline', { timeout: 30_000 }, () => {
   }
 
   it('cuts an operation the engine never finishes when its timer fires, then opens the next session', async () => {
-    const fake = createFakeEngine({ perform: () => new Promise<never>(() => undefined) });
+    const fake = createFakeEngine({ perform: () => new Promise<never>(() => {}) });
     const opened = await openOn(fake.engine);
     const attempt = await launchSession(opened, { output, signal: new AbortController().signal, timeoutMs: 100 });
     const started = Date.now();

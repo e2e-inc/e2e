@@ -266,7 +266,9 @@ describe('scrolling through the engine', () => {
       response.writeHead(200, { 'content-type': 'text/html' });
       response.end(ENDLESS);
     });
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    await new Promise<void>((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
     origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     ({ worker } = await startWorker({}, { app: appAt(undefined, { site: '127.0.0.1' }) }));
     opened = await openHandle(worker);
@@ -277,7 +279,9 @@ describe('scrolling through the engine', () => {
     await opened?.close();
     await worker?.dispose({ signal: AbortSignal.timeout(30_000) });
     server.closeAllConnections();
-    await new Promise((resolve) => server.close(resolve));
+    await new Promise((resolve) => {
+      server.close(resolve);
+    });
   });
 
   it('pages without measuring non-clipping wrappers on every swipe', async () => {
@@ -499,7 +503,9 @@ describe('scrollTo on a node', () => {
     const pane = page.frameLocator('#frame').locator('#pane');
     await pane.waitFor();
     const done = scrollToEdge(page, { kind: 'locator', locator: pane }, 'bottom', { timeoutMs: 2_000, signal: new AbortController().signal }).then(() => 'resolved');
-    const outcome = await Promise.race([done, new Promise((resolve) => setTimeout(() => resolve('pending'), 1_500))]);
+    const outcome = await Promise.race([done, new Promise((resolve) => {
+      setTimeout(() => resolve('pending'), 1_500);
+    })]);
     expect(outcome).toBe('resolved');
     const offsetsInFrame = await pane.evaluate((element) => ({ top: element.scrollTop, maxTop: element.scrollHeight - element.clientHeight }));
     expect(offsetsInFrame.top).toBe(offsetsInFrame.maxTop);

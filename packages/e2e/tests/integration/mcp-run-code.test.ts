@@ -418,7 +418,9 @@ return await screen.evaluate('document.title');`, 1000);
       const run = (session: string | undefined, code: string): Promise<ToolText> => invoke('call', { tool: 'run_code', session, args: { code } });
       // The failing call starts first, so the calm one is the newest call when the error comes.
       const failed = run(second, "setTimeout(() => { throw new Error('mine alone'); }, 150);\nawait new Promise((resolve) => setTimeout(resolve, 400));\nreturn 'never';");
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 50);
+      });
       const [calm, failing] = await Promise.all([run(sessionId, "await new Promise((resolve) => setTimeout(resolve, 400));\nreturn 'calm';"), failed]);
       expect(calm.text, calm.text).toMatch(/^Returned: "calm"\n/);
       expect(failing.text).toMatch(/^Failed: Error: mine alone/);
@@ -492,7 +494,9 @@ return 'done';`);
       const cancelled = client
         .callTool({ name: 'call', arguments: { tool: 'run_code', args: { code, timeout: 100 } } }, { signal: stop.signal, timeout: 110_000 })
         .catch(() => undefined);
-      await new Promise((resolve) => setTimeout(resolve, 600));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 600);
+      });
       stop.abort();
       await cancelled;
       const started = Date.now();
@@ -888,7 +892,9 @@ return sent.status;`);
         { signal: stop.signal, timeout: 110_000 },
       )
       .catch(() => undefined);
-    await new Promise((resolve) => setTimeout(resolve, 600));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 600);
+    });
     stop.abort();
     await cancelled;
     const started = Date.now();
@@ -938,7 +944,9 @@ return await stream.text();`;
         { signal: stop.signal, timeout: 110_000 },
       )
       .catch(() => undefined);
-    await new Promise((resolve) => setTimeout(resolve, 600));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 600);
+    });
     stop.abort();
     await cancelled;
     const next = await runCode("return await Promise.race([globalThis.__late, new Promise((resolve) => setTimeout(() => resolve('still waiting'), 3000))]);");

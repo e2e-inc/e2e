@@ -334,7 +334,9 @@ describe('electron({ touchscreen: true })', () => {
     const scrollOf = (evaluate: Awaited<ReturnType<typeof launch>>['evaluate']): Promise<number> => evaluate(() => document.getElementById('list')?.scrollTop ?? -1);
     const slowApp = await launch(true);
     await slowApp.handle.perform(await slowApp.find('list', 'Items'), { kind: 'swipe', direction: 'down', distance: 0.65, durationMs: 2_000 }, callOf());
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 500);
+    });
     const slow = await scrollOf(slowApp.evaluate);
     expect(slow).toBeGreaterThanOrEqual(Math.floor(150 * 0.65));
 
@@ -454,7 +456,9 @@ describe('electron({ touchscreen: true })', () => {
         const main = document.getElementById('main');
         const band = document.getElementById('band');
         if (main === null || band === null) throw new Error('the page lost its scroller');
-        const frame = (): Promise<unknown> => new Promise((resolve) => requestAnimationFrame(resolve));
+        const frame = (): Promise<unknown> => new Promise((resolve) => {
+          requestAnimationFrame(resolve);
+        });
         for (let last = -1; main.scrollTop !== last; await frame()) last = main.scrollTop;
         main.style.overflow = touchActions.overflow ?? 'auto';
         main.style.touchAction = touchActions.main;
@@ -585,7 +589,9 @@ describe('electron({ touchscreen: true })', () => {
       'click:touch:tap',
       'dblclick::tap',
     ]);
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 500);
+    });
     const before = (await heard()).length;
     await handle.perform(button, { kind: 'multiTap', count: 3 }, callOf());
     await expect.poll(async () => (await heard()).slice(before).filter((entry) => entry.startsWith('touchstart'))).toEqual(['touchstart::tap', 'touchstart::tap', 'touchstart::tap']);
@@ -903,7 +909,9 @@ describe('electron({ touchscreen: true }) through the public API', () => {
     // Chromium also drops a key that reaches a page before the page commits its first frame, which a busy machine
     // delays past the load: the page draws two frames before the first key.
     await screen.getByRole('button', 'Go').focus();
-    await screen.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(null)))));
+    await screen.evaluate(() => new Promise((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve(null)));
+    }));
     await screen.keyboard.down('Shift');
     await screen.getByRole('button', 'Go').tap();
     await screen.getByRole('button', 'Go').longPress({ duration: 100 });
@@ -922,7 +930,9 @@ describe('electron({ touchscreen: true }) through the public API', () => {
     const { screen } = await openOn('/held-keys');
     // FIXME: focus is given, and two frames drawn, first for the reasons the test above gives.
     await screen.getByRole('button', 'Go').focus();
-    await screen.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(null)))));
+    await screen.evaluate(() => new Promise((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve(null)));
+    }));
     await screen.keyboard.down('Shift');
     await screen.getByRole('button', 'Go').tap({ modifiers: ['Shift'] });
     await screen.getByRole('button', 'Go').tap({ modifiers: ['Shift', 'Alt'] });
@@ -986,7 +996,9 @@ describe('electron({ touchscreen: true }) through the public API', () => {
     const types: string[] = [];
     await session.onDialog(async (dialog) => {
       types.push(dialog.type);
-      await new Promise((resolve) => setTimeout(resolve, 5_000));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 5_000);
+      });
       await dialog.accept();
     });
     const started = performance.now();

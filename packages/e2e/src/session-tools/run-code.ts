@@ -212,7 +212,9 @@ async function runCode(options: RunCodeOptions, args: RunCodeArgs, signal: Abort
   const scope = { ...objects(attempt, recorder, soft, cut), console: logging(logs, plain), queueMicrotask: queueRunCodeMicrotask };
   // An error nothing in the code caught ends the call there, as it ends a process: the code may never settle after it.
   let strayed = (_cause: unknown): void => undefined;
-  const firstStray = new Promise<never>((_, reject) => void (strayed = reject));
+  const firstStray = new Promise<never>((_, reject) => {
+    strayed = reject;
+  });
   firstStray.catch(() => undefined);
   let value: unknown;
   let thrown: { readonly cause: unknown } | undefined;
@@ -220,7 +222,9 @@ async function runCode(options: RunCodeOptions, args: RunCodeArgs, signal: Abort
   // A promise the code left rejected in its last turn is reported once that turn is over.
   let draining: ReturnType<Recorder['end']> | undefined;
   const drain = (): ReturnType<Recorder['end']> =>
-    (draining ??= new Promise((resolve) => setImmediate(resolve)).then(() => recorder.end(cut)));
+    (draining ??= new Promise((resolve) => {
+      setImmediate(resolve);
+    }).then(() => recorder.end(cut)));
   // The limit holds for the lines the code left running too, which the call waits for after the code returned.
   const deadline = setTimeout(() => stop.abort(new TestError('ACTION_FAILED', `run_code: the code did not finish within ${String(PROGRAM_TIMEOUT_MS)} ms`)), PROGRAM_TIMEOUT_MS);
   const { engine, config } = attempt.agentRuntime;

@@ -339,7 +339,9 @@ describe('nested frame locators', () => {
         const found = await handle.locate(within('Gone'), operation).catch(() => []);
         if (found.length === 1) break;
         if (Date.now() >= deadline) throw new Error('timed out waiting for nested clipped frame to load');
-        await new Promise((resolve) => setTimeout(resolve, 25));
+        await new Promise((resolve) => {
+          setTimeout(resolve, 25);
+        });
       }
     });
 

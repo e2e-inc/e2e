@@ -179,7 +179,9 @@ describe('testmu().record()', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     vi.stubGlobal('fetch', (input: string | URL, init: RequestInit = {}) => {
       api.calls.push({ url: new URL(input), authorization: undefined });
-      return new Promise<Response>((_, reject) => init.signal?.addEventListener('abort', () => reject(init.signal?.reason)));
+      return new Promise<Response>((_, reject) => {
+        init.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+      });
     });
     const started = failure(record());
     await vi.advanceTimersByTimeAsync(15_000);
