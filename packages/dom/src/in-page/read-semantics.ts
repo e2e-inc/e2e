@@ -1629,8 +1629,16 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
    * unlisted.
    */
   const hidesSubtree = (el: Element, style: CSSStyleDeclaration | undefined): boolean =>
+    isInert(el, style) || hidesSubtreeOfModal(el, style);
+
+  /**
+   * What takes the element and everything under it out of the tree walk
+   * when an open modal dialog sits under it: `hidesSubtree` short of
+   * inertness, which a modal dialog escapes, so an app that makes the page
+   * `inert` around a dialog it renders inside still shows the dialog.
+   */
+  const hidesSubtreeOfModal = (el: Element, style: CSSStyleDeclaration | undefined): boolean =>
     (getAttr(el, 'aria-hidden') ?? '').toLowerCase() === 'true' ||
-    isInert(el, style) ||
     style === undefined ||
     style.display === 'none' ||
     isInClosedDetails(el);
@@ -2933,11 +2941,12 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     // Read once and share: `isHidden` and the empty-box test both need it, and
     // this walk already pays one `getComputedStyle` per node.
     const style = styleOf(el);
-    if (hidesSubtree(el, style) || slotPathOf(el).dropped) return;
     // Outside an open modal dialog everything is inert (`modalScopeOf`); the
-    // dialog's ancestors are walked to reach it and list nothing of their own.
+    // dialog's ancestors are walked to reach it, inert ones too, and list
+    // nothing of their own.
     const place = modal === undefined ? 'inside' : modal.placeOf(el);
     if (place === 'outside') return;
+    if ((place === 'ancestor' ? hidesSubtreeOfModal(el, style) : hidesSubtree(el, style)) || slotPathOf(el).dropped) return;
     const hidden = isHidden(el);
     // The two elements listed by a rule of their own carry nothing a person
     // sees past their edges: a frame with no box shows none of its document,
@@ -3023,7 +3032,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   // The root is the document the screen shows, listed whatever its own box: a
   // page of fixed controls leaves `<html>` with no height of its own.
   nodes[include(element, -1)]!.states.hidden = false;
-  if (isInert(element, styleOf(element))) return observation() as SemanticResult<Mode, Registry>;
+  if (modal === undefined && isInert(element, styleOf(element))) return observation() as SemanticResult<Mode, Registry>;
   for (const child of childrenOf(element)) walk(child, 0);
 
   return observation() as SemanticResult<Mode, Registry>;

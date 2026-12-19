@@ -262,6 +262,18 @@ describe('an open modal dialog', () => {
     `);
     expect(await buttonNames()).toEqual(['Page button', 'Plain dialog']);
   });
+
+  it('shows a dialog rendered inside an inert ancestor, which a modal dialog escapes as Chrome lets it take focus', async () => {
+    await page.setContent(`
+      <main inert><h2>Behind</h2><dialog id="inside"><button>Confirm</button></dialog></main>
+      <script>document.getElementById('inside').showModal();</script>
+    `);
+    const names = (await captureTree()).map((node) => node.name).filter((name) => name !== undefined);
+    expect(names).toContain('Confirm');
+    expect(names).not.toContain('Behind');
+    await page.setContent('<!doctype html><html inert><body><dialog id="root"><button>Whole page</button></dialog><script>document.getElementById("root").showModal();</script></body></html>');
+    expect(await buttonNames()).toEqual(['Whole page']);
+  });
 });
 
 describe('the tree walk through hidden content', () => {
