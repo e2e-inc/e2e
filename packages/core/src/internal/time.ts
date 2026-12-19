@@ -1,7 +1,7 @@
 /** Deadline and cancellation helpers. */
 
 import { asEngineError, E2EError, isE2EError, TestError } from './errors.ts';
-import { operationOwner } from './operation-owner.ts';
+import { trackDriver } from './operation-owner.ts';
 
 export class Deadline {
   readonly endsAt: number;
@@ -388,8 +388,7 @@ export async function withAbort<T>(
     ]);
   } finally {
     if (listener !== undefined) signal.removeEventListener('abort', listener);
-    // The engine can stop waiting before a dispatched action stops changing the app.
-    if (signal.aborted) operationOwner.get(globalThis)?.getStore()?.trackDriver?.(promise);
+    if (signal.aborted) trackDriver(promise);
   }
 }
 

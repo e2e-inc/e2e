@@ -17,7 +17,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { raceAbort } from '@e2e-dev/core/engine';
+import { CallBudget, raceAbort } from '@e2e-dev/core/engine';
 import { createFakeEngine, FAKE_APP, type FakeEngineBehavior, type FakeEngineHandle } from '../helpers/fake-engine.ts';
 import { freePort } from '../helpers/free-port.ts';
 import { gate } from '../helpers/gate.ts';
@@ -908,6 +908,128 @@ return [(await pending) === fallback, (await context.screens()).length];`;
     }
   });
 
+  it.each(['navigation succeeds', 'navigation fails', 'listed before open returns'])('defers a concurrent tab (%s)', async (outcome) => {
+    const lookup = gate();
+    const visible = gate();
+    const release = gate();
+    let holdNext = false;
+    const fake = createFakeEngine({
+      screens: { open: true },
+      async onNavigate(url) {
+        if (!url.endsWith('/pending')) return;
+        visible.open();
+        await release.promise;
+        if (outcome !== 'navigation succeeds') throw new Error('navigation failed');
+      },
+      extend: () => () => ({
+        context: {
+          holdLookup() { holdNext = true; },
+          inLookup() { return lookup.promise; },
+        },
+      }),
+    });
+    const windows = fake.screens!;
+    const hooksFor = windows.hooksFor;
+    windows.hooksFor = (handle) => {
+      const hooks = hooksFor(handle);
+      return {
+        ...hooks,
+        async open(call) {
+          const tab = await hooks.open!(call);
+          if (outcome === 'listed before open returns') {
+            visible.open();
+            await release.promise;
+          }
+          return tab;
+        },
+        async list(call) {
+          if (!holdNext) return hooks.list(call);
+          holdNext = false;
+          lookup.open();
+          await visible.promise;
+          const listing = await hooks.list(call);
+          // Let the wait process the listing while navigation can still fail.
+          setImmediate(release.open);
+          return listing;
+        },
+      };
+    };
+    const coded = host(() => fake);
+    const id = sessionId(await coded.open({}));
+    try {
+      const code = `let pending = true;
+let early;
+const first = context.waitForScreen(async () => { await context.holdLookup(); })
+  .then(tab => { early = pending; return tab; });
+await context.inLookup();
+let expected;
+try { expected = await context.newScreen('/pending'); }
+catch (error) {
+  if (!error.message.includes('navigation failed')) throw error;
+  expected = await context.newScreen('/fallback');
+}
+pending = false;
+const found = await first;
+return [early, found === expected, await found.isClosed()];`;
+      const { result } = await coded.call(id, 'run_code', { code }, { signal: new AbortController().signal });
+      expect(result.content).toEqual([expect.objectContaining({ text: expect.stringContaining('Returned: [false,true,false]') })]);
+    } finally {
+      release.open();
+      await coded.close('done');
+    }
+  });
+
+  it('takes a returned tab while a concurrent open has not yet returned its id', async () => {
+    const visible = gate();
+    const release = gate();
+    const fake = createFakeEngine({
+      screens: { open: true },
+      extend: () => () => ({ context: {
+        listed() { return visible.promise; },
+        finishOpen() { release.open(); },
+      } }),
+    });
+    const windows = fake.screens!;
+    const hooksFor = windows.hooksFor;
+    windows.hooksFor = (handle) => {
+      const hooks = hooksFor(handle);
+      let first = true;
+      return {
+        ...hooks,
+        async open(call) {
+          const tab = await hooks.open!(call);
+          if (first) {
+            first = false;
+            visible.open();
+            await release.promise;
+          }
+          return tab;
+        },
+      };
+    };
+    const coded = host(() => fake);
+    const id = sessionId(await coded.open({}));
+    try {
+      const code = `let slow, ready;
+try {
+  const found = await context.waitForScreen(async () => {
+    slow = context.newScreen();
+    await context.listed();
+    ready = await context.newScreen();
+  }, { timeout: 1_000 });
+  return found === ready;
+} finally {
+  await context.finishOpen();
+  await slow;
+}`;
+      const { result } = await coded.call(id, 'run_code', { code }, { signal: new AbortController().signal });
+      expect(result.content).toMatchObject([{ text: expect.stringContaining('Returned: true') }]);
+    } finally {
+      release.open();
+      await coded.close('done');
+    }
+  });
+
   it('skips a failed tab in overlapping waits even after the first trigger returns', async () => {
     const listing = gate();
     const resume = gate();
@@ -1140,6 +1262,8 @@ return [(await first) === fallback, second === fallback];`;
     ['extension', 'await context.setViewport({ width: 741, height: 555 })'],
     ['page function', 'await screen.evaluate(() => document.title)'],
     ['page string', 'await screen.evaluate("document.title")'],
+    ['aborted call budget', 'await screen.evaluate("document.title")'],
+    ['expired call budget', 'await screen.evaluate("document.title")'],
     ['action after a callback', 'await context.updateAfterCallback(async () => {})'],
     ['tap', 'await screen.getByRole("button", "Submit").tap()'],
   ])('blocks session calls while a cancelled %s is still in the driver', async (action, code) => {
@@ -1172,6 +1296,8 @@ return [(await first) === fallback, second === fallback];`;
         screen: (_screen, screenStep) => ({
           evaluate: screenStep({ name: 'screen.evaluate' }, (call, script: string | (() => string)) => {
             expect(typeof script).toBe(action === 'page function' ? 'function' : 'string');
+            if (action === 'aborted call budget') return new CallBudget(call, 'evaluate').run(heldAction);
+            if (action === 'expired call budget') return new CallBudget({ ...call, timeoutMs: 50 }, 'evaluate').run(heldAction);
             return raceAbort(heldAction, call.signal, 'evaluate');
           }),
         }),

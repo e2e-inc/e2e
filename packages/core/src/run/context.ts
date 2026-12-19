@@ -281,6 +281,16 @@ function screensMembers(parts: ContextParts): Partial<WindowScreens<WindowScreen
     return screen;
   };
 
+  // A listing can see a tab before open returns its id, or while it navigates.
+  let awaitingId = 0;
+  const opening = new Set<string>();
+  const returned = new WeakSet<WindowScreen>();
+  /** While an id is unknown, only tabs already returned by newScreen are unambiguous. */
+  const available = (id: string) => {
+    if (awaitingId === 0) return !opening.has(id);
+    const screen = held.get(id);
+    return screen !== undefined && returned.has(screen);
+  };
   const triggerWaits = new Set<Set<string>>();
   /** A failed tab can appear in a concurrent wait, even when the caller opened it outside the trigger. */
   const excludeFailedTab = (id: string) => {
@@ -299,24 +309,28 @@ function screensMembers(parts: ContextParts): Partial<WindowScreens<WindowScreen
     let abandoned = false;
     let id: string | undefined;
     let opened: WindowScreen | undefined;
+    awaitingId++;
     try {
       opened = await steps.run('screen', 'context.newScreen', '', async () => {
         const listed = await windows.open(engine.operation());
         // The engine can finish opening after cancellation rejected the public step.
         if (abandoned) {
           excludeFailedTab(listed.id);
-          await discard(listed.id);
+          if (trigger !== undefined) await discard(listed.id);
           throw cancelledError();
         }
         id = listed.id;
+        awaitingId--;
+        opening.add(id);
         return screenOf(listed);
       });
       if (url !== undefined) await opened.navigate(url);
+      returned.add(opened);
       return opened;
     } catch (cause) {
+      abandoned = true;
       if (id !== undefined) excludeFailedTab(id);
       if (trigger !== undefined) {
-        abandoned = true;
         if (id !== undefined) {
           const timeoutMs = trigger.aborted || engine.signal.aborted ? parts.cleanupTimeout : engine.actionTimeout;
           await discard(id, timeoutMs);
@@ -325,6 +339,9 @@ function screensMembers(parts: ContextParts): Partial<WindowScreens<WindowScreen
         await opened.close().catch(() => undefined);
       }
       throw cause;
+    } finally {
+      if (id === undefined) awaitingId--;
+      else opening.delete(id);
     }
   };
 
@@ -389,7 +406,7 @@ function screensMembers(parts: ContextParts): Partial<WindowScreens<WindowScreen
             }
           });
           if (deadline.expired()) throw triggerTimeout();
-          wanted = (each) => !excluded.has(each.id);
+          wanted = (each) => !excluded.has(each.id) && available(each.id);
         } else {
           wanted = (each) => matches(each, what);
         }

@@ -24,6 +24,11 @@ export function operationSlot<T extends OperationScope>() {
 /** The current operation, including any driver action that can outlive cancellation. */
 export const operationOwner = operationSlot<OperationScope>();
 
+/** A driver can keep changing the app after its caller stops waiting for it. */
+export function trackDriver(work: Promise<unknown>): void {
+  operationOwner.get(globalThis)?.getStore()?.trackDriver?.(work);
+}
+
 /** Keep a trigger's driver work until it settles, even if the engine stops waiting on abort. */
 export function inDriverAction<T>(run: () => T, extensionArgs?: readonly unknown[]): T {
   const storage = operationOwner.get(globalThis);
