@@ -54,10 +54,13 @@ describe('serial verdict attempt', () => {
     expect(result.attempts).toHaveLength(2);
   });
 
-  it('charges a flaky member no failure or error from the sibling that kept it from running', () => {
+  it.each([
+    { cause: 'serial-predecessor-failed', reason: 'member 0 failed in this group attempt' },
+    { cause: 'explicit', reason: 'first attempt only' },
+  ] as const)('does not count a skip ($cause) as a failure when a sibling triggers a retry', (skip) => {
     const skipped = serialAttempt(0, 'failed', 0);
     skipped.error = reportError({ message: 'login failed' });
-    skipped.members = [{ ...skipped.members[0]!, status: 'skipped', skip: { cause: 'serial-predecessor-failed', reason: 'member 0 failed in this group attempt' } }];
+    skipped.members = [{ ...skipped.members[0]!, status: 'skipped', skip }];
     const result = serialOutcome([skipped, serialAttempt(1, 'passed', 40)], 'flaky');
     expect(result.failedAttempts).toBe(0);
     expect(result.lastFailed).toBeUndefined();

@@ -8,7 +8,7 @@
 
 import type { SkipInfo } from '../run/records.ts';
 import type { FailureEvidence } from '../run/records.ts';
-import { memberRan } from '../run/records.ts';
+import { isFailedStatus, memberRan } from '../run/records.ts';
 import type { AppLogRecord } from '@e2e-dev/core/lib/run/steps';
 import { isCutSerialRetry } from '../run/retry.ts';
 import type { ReportError, ReportResult, ReportSerialGroup, ReportStep } from './build.ts';
@@ -77,11 +77,11 @@ export interface Outcome {
   readonly final: AttemptView;
   /** The last attempt that reached the result's verdict, so a retry the run interrupted does not stand for it; otherwise the final one. */
   readonly verdict: AttemptView;
-  /** The last attempt the test ran and did not pass before the final one, when there was one: what a flaky test hit. */
+  /** The last failure of this test before its final attempt, if any. */
   readonly lastFailed: AttemptView | undefined;
   /** Every attempt in order, so a reporter can say whether they failed alike. */
   readonly attempts: readonly AttemptView[];
-  /** Attempts the test ran and did not pass before the final one; what a flaky pass cost. None for a serial member flaky only because a sibling failed its group's attempt. */
+  /** Failures of this test before its final attempt. A sibling's failure can trigger a retry without one. */
   readonly failedAttempts: number;
 }
 
@@ -99,17 +99,16 @@ const NO_ATTEMPT: AttemptView = { id: undefined, startedAt: undefined, ran: fals
 
 export function outcome(result: ReportResult, groups: ReadonlyMap<string, ReportSerialGroup>): Outcome {
   const views = attemptViews(result, groups);
-  // A serial member a group attempt never reached did not fail there: a sibling did.
-  const earlier = views.slice(0, -1).filter((view) => view.ran);
+  const failures = views.slice(0, -1).filter((view) => view.ran && isFailedStatus(view.status));
   const final = views.at(-1) ?? NO_ATTEMPT;
   const verdict = views.findLast((view) => !view.cut && reachedVerdict(result.status, view.status)) ?? final;
   return {
     durationMs: verdict.durationMs,
     final,
     verdict,
-    lastFailed: earlier.toReversed().find((attempt) => attempt.status !== 'passed'),
+    lastFailed: failures.at(-1),
     attempts: views,
-    failedAttempts: earlier.filter((attempt) => attempt.status !== 'passed').length,
+    failedAttempts: failures.length,
   };
 }
 
