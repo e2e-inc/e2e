@@ -801,7 +801,8 @@ export class StepTraceSession {
   private async evict(failedEntry?: TraceEntry): Promise<void> {
     const recheck = async () => {
       // Another checkout may have replaced the recording while this replay waited for its deadline.
-      const current = await this.readEntry();
+      let current = await this.readEntry();
+      if (current.status === 'miss' && current.unavailable) current = await this.readEntry();
       return current.status === 'hit' && isDeepStrictEqual(current.entry, failedEntry);
     };
     const removal = evictTrace(this.cache.store, this.keyHash, failedEntry === undefined ? undefined : recheck);

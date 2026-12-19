@@ -662,6 +662,7 @@ describe('StepTraceSession', () => {
   it('evicts a consumed entry on step failure, never on no-verdict, unconsumed miss, or read-only mode', async () => {
     for (const [label, context, outcome, expected] of [
       ['consumed failed', entryContext({ endPath: '/customers', endAnchors: [savedAnchor] }), 'failed', ['a'.repeat(64)]],
+      ['transient read failure', entryContext({ endPath: '/customers', endAnchors: [savedAnchor] }), 'failed', ['a'.repeat(64)]],
       ['consumed no-verdict', entryContext({ endPath: '/customers', endAnchors: [savedAnchor] }), 'no-verdict', []],
       ['miss failed', fakeContext(async () => ({ status: 'miss' })), 'failed', []],
       ['read-only failed', { ...entryContext({ endPath: '/customers', endAnchors: [savedAnchor] }), mode: 'read-only' as const }, 'failed', []],
@@ -670,6 +671,7 @@ describe('StepTraceSession', () => {
       context.store.delete = async (keyHash) => { deleted.push(keyHash); };
       const session = makeSession(context, makeHost(['/pricing', '/customers']));
       await session.begin();
+      if (label === 'transient read failure') context.store.read = vi.fn(context.store.read).mockRejectedValueOnce(new Error('connection reset'));
       await session.conclude(outcome, undefined);
       expect(deleted, label).toEqual(expected);
       expect(context.staged.filter((entry) => entry.kind !== 'decided'), label).toHaveLength(0);
