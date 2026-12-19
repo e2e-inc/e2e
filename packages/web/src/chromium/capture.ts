@@ -12,7 +12,7 @@ import { CallBudget, ConfigurationError, EngineError, raceAbort, TestError, with
 import { CLOSED_SHADOW_ROOTS_KEY, placeMasks, removeMasks, SECURE_FIELD_SELECTOR, type MaskState } from '@e2e-dev/dom';
 import type { Session } from './cdp/connection.ts';
 import { translateCdpError } from './errors.ts';
-import { newObjectGroup, type CdpFrame, type CdpPage } from './page.ts';
+import { newObjectGroup, paintsWithoutWorld, type CdpPage } from './page.ts';
 
 /** Budget for one masked capture of an observation, still capped by its call: a heavy page costs the observation a moment, not the step. */
 const PIXEL_CAPTURE_TIMEOUT_MS = 10_000;
@@ -304,11 +304,6 @@ async function removeFromFrame(page: CdpPage, frameId: string, selector: string,
   return { own, guard };
 }
 
-/** Whether a frame with no world yet has a document that would paint: one that committed anything but an empty `about:blank`. */
-function paintsWithoutWorld(frame: CdpFrame): boolean {
-  return frame.mainWorldId === undefined && frame.url !== '' && frame.url !== 'about:blank';
-}
-
 /** The selector every mask covers: the secure fields, and any the caller adds. */
 function maskSelector(extra: readonly string[]): string {
   return [SECURE_FIELD_SELECTOR, ...extra].join(', ');
@@ -456,7 +451,16 @@ async function takeShot(page: CdpPage, region: Region, scale: 'css' | 'device', 
   }
   // The clip is read in the page's zoomed pixels, and `devicePixelRatio` counts the zoom too.
   const clip = { x: kept.x * zoom, y: kept.y * zoom, width: kept.width * zoom, height: kept.height * zoom, scale: scale === 'css' ? 1 / ratio : 1 };
-  const { data } = await session.send('Page.captureScreenshot', { format: 'png', optimizeForSpeed: true, clip, captureBeyondViewport: true });
+  let data: string;
+  try {
+    ({ data } = await session.send('Page.captureScreenshot', { format: 'png', optimizeForSpeed: true, clip, captureBeyondViewport: true }));
+  } catch (cause) {
+    // The capture's own failure is the one to report.
+    await page.restoreTouchEmulation().catch(() => undefined);
+    throw cause;
+  }
+  // Chromium can clear touch emulation during a beyond-viewport screenshot; restore it as Playwright does.
+  await page.restoreTouchEmulation();
   return { image: Buffer.from(data, 'base64'), logicalWidth: kept.width, ratio, scroll: scrolled };
 }
 

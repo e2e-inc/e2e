@@ -6,6 +6,7 @@ import { discoverConfig, loadConfigModule, missingConfigError } from '../config/
 import { isCiMode, type CliOverrides, type ResolvedTarget } from '../config/project.ts';
 import { resolveConfig, type ResolvedRunConfig, type RunCliOverrides } from '../config/resolve-run.ts';
 import { collect, collectInMemory, collectSetups, type Collection } from '../collect/collect.ts';
+import type { FileSelection } from '../collect/selection.ts';
 import type { ModuleRegistration } from '../collect/registry.ts';
 import {
   consumesSession,
@@ -62,7 +63,7 @@ import { failedSkipIds, recordSinceLastRun, type SinceLastRun } from './since-la
 import { carryForward, fileDurationKey, lastFailedIds, readLastRun, readWithReruns, reportArtifactPaths, retainCollectedHistory, type RerunCollection } from './last-run.ts';
 import { loadTimings, writeTimings } from './timings.ts';
 import { childProcessSpawner } from './worker/handle.ts';
-import { copyServiceValues, neededServices, NO_SERVICES, pickServices, startServices, type RunServices } from './services.ts';
+import { copyServiceValues, NO_SERVICES, pickServices, seenServices, servicesToStart, startServices, type RunServices } from './services.ts';
 import { setSecretRegistry } from '@e2e-dev/core/lib/secrets';
 import type { RecordingMode } from '../types/project.ts';
 import type { BuiltinReporter, E2EConfig, Reporter } from '../run-types.ts';
@@ -117,6 +118,8 @@ export interface RunOptions {
   cwd?: string | undefined;
   configPath?: string | undefined;
   files?: readonly string[] | undefined;
+  /** Exact project-relative test files, or a path to that JSON document. Intersects with `files`. */
+  selection?: FileSelection | undefined;
   tags?: readonly string[] | undefined;
   tagMode?: TagMode | undefined;
   /** Tests carrying any of these tags are left out, whatever else selects them (`--exclude-tag`). */
@@ -339,6 +342,7 @@ export interface ListOptions
     RunOptions,
     | 'cwd'
     | 'files'
+    | 'selection'
     | 'tags'
     | 'tagMode'
     | 'excludeTags'
@@ -442,7 +446,7 @@ export async function listSelection(options: ListOptions, notice: (message: stri
     return loaded;
   };
   const config = await (processOutput === undefined ? loadConfig() : processOutput.withholdDuring(loadConfig));
-  const collection = await collect(config, runOptions.files);
+  const collection = await collect(config, runOptions.files, undefined, runOptions.selection);
   const inputs = await selectionInputs(runOptions, config);
   const first = select(collection, config, inputs.filters, runOptions.passWithNoTests !== undefined ? { passWithNoTests: runOptions.passWithNoTests } : {});
   // With `sinceLastRun`, `list` reads the last run's record and writes none: only a run settles a test.
@@ -1015,7 +1019,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
         debug.time('collect', async () => {
           const collection =
             options.tests === undefined
-              ? await collect(config, options.files, graph)
+              ? await collect(config, options.files, graph, options.selection)
               : collectInMemory(
                   config.projectRoot,
                   options.tests.file,
@@ -1047,7 +1051,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     let selection = planned.selection;
     if (!interrupted.aborted) {
       for (const skipped of collection.uncollected) {
-        const why = options.tests === undefined ? 'which no positional selected' : 'collected only for its setup tests';
+        const why = skippedFileReason(skipped.file, options.tests, collection.includedFiles);
         notice('collect', `skipped ${skipped.file}, ${why} and which failed to collect: ${skipped.reason}`);
       }
     }
@@ -1111,12 +1115,9 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
       durationOf: (targetName, file) => previous?.get(fileDurationKey(targetName, file)),
     };
     plans = orderWorkPlans(plans, order);
-    const timeLimit: TimeLimit | undefined =
-      options.maxDuration !== undefined
-        ? { ms: options.maxDuration, source: '--max-duration' }
-        : config.maxDuration === undefined
-          ? undefined
-          : { ms: config.maxDuration, source: 'maxDuration' };
+    const maxDuration = options.maxDuration ?? config.maxDuration;
+    const source = options.maxDuration === undefined ? 'maxDuration' : '--max-duration';
+    const timeLimit: TimeLimit | undefined = maxDuration === undefined ? undefined : { ms: maxDuration, source };
 
     // Provisioning: an engine that must fetch something onto this machine (a
     // first-run browser download) does it here, once per target, before the
@@ -1190,16 +1191,17 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
 
     // Start configured services before app commands, each as a setup step,
     // because a command's `env` function can read their values. Only a
-    // target with tests to run starts the services it needs.
+    // target with tests to run starts the services it needs, and each
+    // service starts the services it needs.
     const serviceStep = (name: string) => ({ kind: 'service' as const, label: `service "${name}"` });
     const activeNames = new Set(plans.filter((plan) => plan.setupUnits.length + plan.fileUnits.length > 0).map((plan) => plan.target.name));
     const activeTargets = targets.filter((target) => activeNames.has(target.name));
-    const started = new Set(neededServices(config.services, activeTargets).map(([name]) => name));
+    const starting = hasWork ? servicesToStart(config.services, activeTargets.flatMap((target) => target.needs)) : [];
 
     if (hasWork) {
       services = await debug.time('services.start', () =>
         startServices(
-          config.services.filter(([name]) => started.has(name)),
+          starting,
           interrupted,
           forceController.signal,
           {
@@ -1216,13 +1218,14 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     }
 
     // Each target sees the services that start on their own and the ones it
-    // needs, never a service only another target needs. Targets that see the
-    // same services share one copy of their values. A target with no test to
-    // run still starts its app command, and its `env` function doesn't see
-    // the `autoStart: false` services it needs, since none started for it.
+    // needs, never a service only another target or service needs. Targets
+    // that see the same services share one copy of their values. A target
+    // with no test to run still starts its app command, and its `env`
+    // function doesn't see the `autoStart: false` services it needs, since
+    // none started for it.
     const views = new Map<string, ServiceView>();
     const serviceView = (target: ResolvedTarget): ServiceView => {
-      const names = neededServices(config.services, [target]).map(([name]) => name).filter((name) => started.has(name));
+      const names = seenServices(starting, target.needs).map(({ name }) => name);
       const key = JSON.stringify(names);
       const known = views.get(key);
 
@@ -1231,7 +1234,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
       }
 
       const picked = pickServices(services, names);
-      const wire = { ...picked.wire, hiddenNames: config.services.map(([name]) => name).filter((name) => !names.includes(name)) };
+      const wire = { ...picked.wire, hiddenNames: config.services.map(({ name }) => name).filter((name) => !names.includes(name)) };
       const view = { ...picked, wire, values: copyServiceValues(wire, picked.call) };
 
       views.set(key, view);
@@ -1339,7 +1342,16 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
         ...(options.maxFailures === undefined ? {} : { maxFailures: options.maxFailures }),
         ...(timeLimit === undefined ? {} : { timeLimit }),
         spawn,
-        ...(hold === undefined ? {} : { beforeStep: (step, context) => hold.ask(step, { ...context, show: pauses.show }) }),
+        ...(hold === undefined ? {} : {
+          beforeStep: (step, context) => hold.ask(step, {
+            ...context,
+            attach: async (attachId, sessionId, gateway, openingSignal) => {
+              const attached = await context.attach(attachId, sessionId, gateway, openingSignal);
+              return { ...attached, opening: { ...attached.opening, telemetryEnabled: config.telemetry !== false } };
+            },
+            show: pauses.show,
+          }),
+        }),
         interruptGraceMs: config.timeout + config.cleanupTimeout,
         interruptSignal: interrupted,
         externalInterruptSignal: externalInterruptController.signal,
@@ -1455,6 +1467,13 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
   }
 }
 
+/** Explains why a collection failure outside the selected files is only a notice. */
+function skippedFileReason(file: string, tests: InMemoryTests | undefined, includedFiles: ReadonlySet<string> | undefined): string {
+  if (tests !== undefined) return 'collected only for its setup tests';
+  if (includedFiles?.has(file) === false) return 'which selection.include left out';
+  return 'which no positional selected';
+}
+
 /**
  * Runs each target's `provision` hook in turn, before `collected` is emitted and the
  * run's clock starts, each as one `setup` step with the hook's progress lines
@@ -1510,6 +1529,7 @@ type SelectionRunOptions = Pick<
   | 'configPath'
   | 'rawConfig'
   | 'files'
+  | 'selection'
   | 'tags'
   | 'tagMode'
   | 'excludeTags'
@@ -1536,12 +1556,12 @@ type SelectionRunOptions = Pick<
  */
 export function toSelectionRunOptions(options: ListOptions): SelectionRunOptions & Pick<RunOptions, 'cwd' | 'env'> {
   const {
-    config, targets, cwd, files, tags, tagMode, excludeTags, grep, grepInvert, lastFailed, shard, changedSince, sinceLastRun,
+    config, targets, cwd, files, selection, tags, tagMode, excludeTags, grep, grepInvert, lastFailed, shard, changedSince, sinceLastRun,
     passWithNoTests, output, env, ...unlisted
   } = options;
   unlisted satisfies Record<string, never>;
   return {
-    cwd, files, tags, tagMode, excludeTags, grep, grepInvert, lastFailed, shard, changedSince, sinceLastRun, passWithNoTests, output, env,
+    cwd, files, selection, tags, tagMode, excludeTags, grep, grepInvert, lastFailed, shard, changedSince, sinceLastRun, passWithNoTests, output, env,
     ...(typeof config === 'string' ? { configPath: config } : {}),
     ...(config !== undefined && typeof config !== 'string' ? { rawConfig: config } : {}),
     ...(targets !== undefined ? { targetIds: targets } : {}),

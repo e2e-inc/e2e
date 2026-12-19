@@ -7,19 +7,20 @@
  */
 
 import type { Protocol } from 'devtools-protocol';
-import { callAborted, EngineError, raceAbort, TestError, withTimeout } from '@e2e-dev/core/engine';
+import { callAborted, EngineError, raceAbort, sleep, TestError, withTimeout } from '@e2e-dev/core/engine';
 import { READER_INIT_SCRIPTS, REGISTRY_KEY, unreachableReason } from '@e2e-dev/dom';
 import type { ClockCall } from '../clock.ts';
+import { drawnRatio, readFrame, type FrameRead } from '../frame-transform.ts';
 import type { WebMedia } from '../media.ts';
 import { invalidState } from '../support.ts';
-import type { Connection, Session } from './cdp/connection.ts';
-import { HeldInput, Keyboard, Mouse, type DragProbe } from './cdp/input.ts';
+import { ProtocolError, type Connection, type Session } from './cdp/connection.ts';
+import { HeldInput, Keyboard, Mouse, Touchscreen, type DragProbe } from './cdp/input.ts';
 import { isDisconnectedError, isNavigationRaceError, PageScriptError, PRE_MUTATION_DETACHED, stale } from './errors.ts';
 import { CLOCK_INIT_SCRIPT, clockControl } from './in-page/clock.ts';
 import { nodeOp, type NodeOps, type Readiness, type ScrollAlign } from './in-page/node-ops.ts';
 
 /** The isolated world the engine's own reads run in, apart from the app's globals. */
-const WORLD_NAME = '__e2e_web__';
+export const WORLD_NAME = '__e2e_web__';
 
 /** The lifecycle point a navigation waits for, as `screen.navigate({ waitUntil })` names it. */
 export type WaitUntil = 'commit' | 'domcontentloaded' | 'load' | 'networkidle';
@@ -32,6 +33,10 @@ const CONTEXT_WAIT_MS = 10_000;
 
 /** How long `title()` waits on a page that does not answer before it reports no title. */
 const TITLE_TIMEOUT_MS = 1_000;
+
+/** Chromium rejects top-level Page commands with -32000 during the few ms after renderer commit before the browser marks the new RenderFrameHost active. */
+const COMMITTING_PAGE = /Not attached to an active page/;
+const COMMIT_RETRY_MS = 10;
 
 /** Installs isolated-world capture listeners to detect whether a mousemove starts an un-prevented HTML5 drag. */
 const ARM_DRAG_PROBE = `function () {
@@ -469,6 +474,9 @@ const FRAME_BOX = `function (x, y, hitTest, scrollAlign) {
   return { ...point, hit: hitTest ? checkHit(point) : true, box, animated };
 }`;
 
+/** Page-side: `readFrame` on the iframe a handle names. */
+const READ_FRAME = `function () { return (${readFrame.toString()})(this); }`;
+
 /** One frame of the page, in its own document or an out-of-process one. */
 export interface CdpFrame {
   readonly frameId: string;
@@ -549,6 +557,8 @@ export interface PageEmulation {
   readonly userAgent?: string;
   readonly locale?: string;
   readonly timezoneId?: string;
+  /** Whether the page and its frames report a touchscreen (`web({ touchscreen: true })`). */
+  readonly touchscreen?: boolean;
 }
 
 export interface CdpPageOptions extends PageEmulation {
@@ -647,12 +657,12 @@ const browserPlatformInfo = new WeakMap<Connection, Promise<BrowserPlatformInfo>
 function browserInfoFor(connection: Connection): Promise<BrowserPlatformInfo> {
   let info = browserPlatformInfo.get(connection);
   if (info === undefined) {
-    info = connection.root.send('Browser.getVersion').then(({ userAgent }) => ({
-      fonts: userAgent.includes('HeadlessChrome')
-        ? PLATFORM_FONTS[userAgent.includes('Windows') ? 'win' : userAgent.includes('Macintosh') ? 'mac' : 'linux']
-        : undefined,
-      isMac: userAgent.includes('Macintosh'),
-    }), () => ({ fonts: undefined, isMac: process.platform === 'darwin' }));
+    info = connection.root.send('Browser.getVersion').then(({ userAgent }) => {
+      const isMac = userAgent.includes('Macintosh');
+      if (!userAgent.includes('HeadlessChrome')) return { fonts: undefined, isMac };
+      if (userAgent.includes('Windows')) return { fonts: PLATFORM_FONTS.win, isMac };
+      return { fonts: isMac ? PLATFORM_FONTS.mac : PLATFORM_FONTS.linux, isMac };
+    }, () => ({ fonts: undefined, isMac: process.platform === 'darwin' }));
     browserPlatformInfo.set(connection, info);
   }
   return info;
@@ -704,8 +714,8 @@ const CLOCK_REPLAY = `function (call, at) {
       controller.resume();
       replay.paused = false;
     } else {
-      // The time added on the way can pass a pause a millisecond after its target, and a new document starts with 0 ticks.
-      if (call.method === 'pauseAt') controller.setSystemTime(call.ms);
+      // Pin now() to call.ms before pausing so realNow() ticking between calls cannot push current past call.ms and abort the pause.
+      if (call.method === 'pauseAt') controller.setFixedTime(call.ms);
       // No timer is due yet, so a call that advances the clock has nothing to fire: it settles with nothing to report.
       controller[call.method](call.ms)?.catch(() => {});
       if (call.method === 'pauseAt') replay.paused = true;
@@ -764,6 +774,11 @@ function buildUserAgentMetadata(userAgent: string): Protocol.Emulation.UserAgent
   return { mobile: /\bMobile\b/i.test(userAgent), model: '', architecture, platform, platformVersion };
 }
 
+/** Whether a frame with no world yet has a document that would paint: one that committed anything but an empty `about:blank`. */
+export function paintsWithoutWorld(frame: Pick<CdpFrame, 'mainWorldId' | 'url'>): boolean {
+  return frame.mainWorldId === undefined && frame.url !== '' && frame.url !== 'about:blank';
+}
+
 export class CdpPage {
   readonly connection: Connection;
   readonly targetId: string;
@@ -771,6 +786,7 @@ export class CdpPage {
   readonly session: Session;
   readonly keyboard: Keyboard;
   readonly mouse: Mouse;
+  readonly touchscreen: Touchscreen;
   readonly held: HeldInput;
   private mainFrameId: string;
   private readonly frameStates = new Map<string, FrameState>();
@@ -787,8 +803,8 @@ export class CdpPage {
   private readonly runInitScriptsNow: boolean;
   private emulation: PageEmulation;
   private readonly onDialog: ((dialog: CdpDialog) => void) | undefined;
-  /** Dialogs open now, by the session that opened them, oldest first. */
-  private readonly openDialogs: { readonly session: Session; open: boolean }[] = [];
+  /** Dialogs open now, by the session that opened them, oldest first, and whether their handler decided yet. */
+  private readonly openDialogs: { readonly session: Session; open: boolean; decided: boolean }[] = [];
   private closed = false;
   private crashedFlag = false;
   /** True between a main-frame navigation starting and its commit or stop, when Chromium stalls `Runtime.evaluate`. */
@@ -821,6 +837,7 @@ export class CdpPage {
     this.held = options.held ?? new HeldInput();
     this.keyboard = new Keyboard(session, this.held, browserIsMac);
     this.mouse = new Mouse(session, this.keyboard, this.held, this.createDragProbe());
+    this.touchscreen = new Touchscreen(session, this.keyboard, this.mouse);
     this.mainFrameId = options.targetId;
     this.initScripts = [...(options.initScripts ?? [])];
     this.runInitScriptsNow = options.runInitScriptsNow === true;
@@ -831,6 +848,7 @@ export class CdpPage {
       ...(options.userAgent === undefined ? {} : { userAgent: options.userAgent }),
       ...(options.locale === undefined ? {} : { locale: options.locale }),
       ...(options.timezoneId === undefined ? {} : { timezoneId: options.timezoneId }),
+      ...(options.touchscreen === true ? { touchscreen: true } : {}),
     };
     this.onDialog = options.onDialog;
     if (options.onSession !== undefined) this.hooks.add(options.onSession);
@@ -1423,6 +1441,53 @@ export class CdpPage {
     return { x: at.x - start.x, y: at.y - start.y, hit, boxes, animated, ancestorFrameIds };
   }
 
+  /**
+   * The iframe holding `frameId` as `readFrame` reads it in the document
+   * around it, in one read, with how much it draws its document enlarged or
+   * shrunk along each axis in that document's viewport; null scale when it
+   * draws it turned, mirrored, skewed, or tilted, so no scale of the
+   * document's boxes says where it shows. CSS says it for a frame that only
+   * plain scales and moves place. For any other, the session that draws the
+   * document around the frame is asked whether it draws the frame's border
+   * box as one upright rectangle, which its bounding box then is.
+   */
+  async frameGeometry(frameId: string): Promise<FrameRead> {
+    const frame = this.live(frameId);
+    if (frame.parentId === undefined) throw invalidState(`frame ${frameId} has no frame element`);
+    const parent = this.live(frame.parentId);
+    const { session } = parent;
+    const objectGroup = newObjectGroup();
+    try {
+      const { backendNodeId } = await session.send('DOM.getFrameOwner', { frameId: frame.frameId });
+      const owner = await this.resolveBackendNode(parent.frameId, backendNodeId, objectGroup);
+      const laid = await this.callOn<FrameRead>(parent.frameId, owner, READ_FRAME);
+      if (laid.scale !== null || laid.box === null) return laid;
+      if (!(await this.isDrawnUpright(parent, backendNodeId))) return laid;
+      // Drawn upright, the frame's bounding box in its document is its drawn border box, read with its inset in one go.
+      return { ...laid, scale: { x: drawnRatio(laid.box.width, laid.width), y: drawnRatio(laid.box.height, laid.height) } };
+    } finally {
+      // The session captured up front: the frame can detach mid-read, and its group still holds handles in the session.
+      void session.send('Runtime.releaseObjectGroup', { objectGroup }).catch(() => undefined);
+    }
+  }
+
+  /**
+   * Whether `holder`'s session draws the border box of the element
+   * `backendNodeId` names as one upright rectangle; false when the browser
+   * draws no box for it, or draws it turned, mirrored, skewed, or tilted.
+   */
+  private async isDrawnUpright(holder: FrameState, backendNodeId: number): Promise<boolean> {
+    const answer = await holder.session.send('DOM.getBoxModel', { backendNodeId }).catch((cause: unknown) => {
+      if (cause instanceof ProtocolError && /Could not compute box model/i.test(cause.message)) return null;
+      throw cause;
+    });
+    if (answer === null) return false;
+    // The corners start at the element's own top left and go clockwise as laid out, so a turn or a mirror moves them.
+    const [x1 = Number.NaN, y1 = Number.NaN, x2 = Number.NaN, y2 = Number.NaN, x3 = Number.NaN, y3 = Number.NaN, x4 = Number.NaN, y4 = Number.NaN] = answer.model.border;
+    const near = (value: number): boolean => Math.abs(value) < 0.01;
+    return near(y2 - y1) && near(x4 - x1) && near(x3 - x2 - x4 + x1) && near(y3 - y2 - y4 + y1) && x2 > x1 && y4 > y1;
+  }
+
   // --- navigation ---
 
   /** Waits for the main frame's current document to reach `waitUntil`, once a document other than `before` (and at least `expectedLoaderId`, when given) committed. */
@@ -1463,6 +1528,23 @@ export class CdpPage {
     }
   }
 
+  /** Whether any live frame that did not fail setup has committed a non-blank URL without a main execution context yet. */
+  hasPendingFrameWorld(): boolean {
+    for (const frame of this.frameStates.values()) {
+      if (!this.setupFailed(frame.frameId) && paintsWithoutWorld(frame)) return true;
+    }
+    return false;
+  }
+
+  /** Waits until every non-failed non-blank frame has a live main execution context (or detaches). */
+  waitForFrameWorlds(timeoutMs: number, signal?: AbortSignal): Promise<void> {
+    if (!this.hasPendingFrameWorld()) return Promise.resolve();
+    return this.waitFor(() => {
+      if (this.crashedFlag) throw new EngineError('ENGINE_FAILURE', 'screenshot waiting for frames to settle: the page crashed', { retryable: false });
+      return this.hasPendingFrameWorld() ? undefined : true;
+    }, timeoutMs, 'screenshot waiting for frames to settle', signal).then(() => undefined);
+  }
+
   /** Waits for the main frame's current document (or one newer than `beforeLoaderId`) to reach `waitUntil`. */
   waitForLoadState(waitUntil: WaitUntil, timeoutMs: number, signal?: AbortSignal, beforeLoaderId?: string): Promise<void> {
     return this.settle(beforeLoaderId, waitUntil, timeoutMs, signal, 'load state');
@@ -1480,6 +1562,7 @@ export class CdpPage {
     let started = false;
     let stopped = false;
     let beforeUnload = false;
+    let endFlush = (): void => undefined;
     const offStarted = this.session.on('Page.frameStartedLoading', ({ frameId }) => {
       if (frameId === this.mainFrameId) started = true;
     });
@@ -1494,6 +1577,9 @@ export class CdpPage {
     });
     const offDialogOpened = this.session.on('Page.javascriptDialogOpening', ({ type }) => {
       beforeUnload = type === 'beforeunload';
+      // The engine's dialog listener ran first and called the handler. If the handler decided at once,
+      // the dialog closes, the page then answers the flush, and the engine sees any navigation the dialog allowed.
+      if (this.openDialogs.at(-1)?.decided === false) endFlush();
     });
     const offDialogClosed = this.session.on('Page.javascriptDialogClosed', ({ result }) => {
       if (!beforeUnload) return;
@@ -1505,9 +1591,16 @@ export class CdpPage {
     try {
       const result = await action();
       const epilogueLeft = deadline - Date.now();
-      if (!started && !stopped && !this.hasOpenDialog() && !this.closed && epilogueLeft > 0) {
+      const awaitingNavigation = !started && !stopped && !this.hasOpenDialog() && !this.closed;
+      if (awaitingNavigation && epilogueLeft > 0) {
         // Flush pending browser-side Page events so a navigation initiated by the input is observed before returning.
-        await this.raceWait(this.session.send('Page.enable').catch(() => undefined), epilogueLeft, signal, 'action epilogue');
+        // The page answers nothing while a dialog is open. If one is already open when the input finishes,
+        // the engine skips the flush. If a dialog opens before the flush reaches the page and its handler
+        // has not decided yet, the engine ends the flush so a late handler cannot make the step time out.
+        const dialogOpened = new Promise<void>((resolve) => {
+          endFlush = resolve;
+        });
+        await this.raceWait(Promise.race([this.session.send('Page.enable').catch(() => undefined), dialogOpened]), epilogueLeft, signal, 'action epilogue');
       }
       const frame = this.frameStates.get(this.mainFrameId);
       const changedLoader = frame !== undefined && beforeLoader !== undefined && frame.loaderId !== beforeLoader;
@@ -1584,10 +1677,20 @@ export class CdpPage {
   /** Reloads the main frame's document and waits for the new one to reach `waitUntil`. */
   async reload(options: Omit<NavigateOptions, 'checkRouteAbort' | 'appUnreachable' | 'referrer'>): Promise<void> {
     const deadline = Date.now() + options.timeoutMs;
-    const before = this.live(this.mainFrameId).loaderId;
-    const beforeCommit = this.documents;
+    let before = this.live(this.mainFrameId).loaderId;
+    let beforeCommit = this.documents;
     options.signal?.throwIfAborted();
-    await this.raceWait(this.session.send('Page.reload', {}), Math.max(1, deadline - Date.now()), options.signal, 'reload');
+    await this.sendActivePage(
+      () => {
+        // Re-read before each attempt so a navigation finishing during a commit-gap retry cannot satisfy this reload.
+        before = this.live(this.mainFrameId).loaderId;
+        beforeCommit = this.documents;
+        return this.session.send('Page.reload', {});
+      },
+      deadline,
+      options.signal,
+      'reload',
+    );
     await this.settle(before, options.waitUntil ?? 'load', Math.max(1, deadline - Date.now()), options.signal, 'reload', undefined, beforeCommit);
     this.throwIfErrorPage();
   }
@@ -1612,14 +1715,28 @@ export class CdpPage {
   private async traverse(delta: -1 | 1, options: Omit<NavigateOptions, 'checkRouteAbort' | 'appUnreachable' | 'referrer'>): Promise<void> {
     const direction = delta < 0 ? 'back' : 'forward';
     const deadline = Date.now() + options.timeoutMs;
-    const { currentIndex, entries } = await this.raceWait(this.session.send('Page.getNavigationHistory'), Math.max(1, deadline - Date.now()), options.signal, 'navigation');
-    const entry = entries[currentIndex + delta];
-    if (entry === undefined) throw new EngineError('NOT_ACTIONABLE', `the tab has no page to go ${direction} to`, { retryable: false });
-    options.signal?.throwIfAborted();
-    const before = this.live(this.mainFrameId).loaderId;
-    const documents = this.documents;
-    const within = this.withinDocument;
-    await this.raceWait(this.session.send('Page.navigateToHistoryEntry', { entryId: entry.id }), Math.max(1, deadline - Date.now()), options.signal, 'navigation');
+    const { before, documents, within } = await this.sendActivePage(
+      async (attemptSignal) => {
+        const { currentIndex, entries } = await this.session.send('Page.getNavigationHistory');
+        const entry = entries[currentIndex + delta];
+        if (entry === undefined) throw new EngineError('NOT_ACTIONABLE', `the tab has no page to go ${direction} to`, { retryable: false });
+        options.signal?.throwIfAborted();
+        attemptSignal.throwIfAborted();
+        if (Date.now() >= deadline) {
+          throw new EngineError('OPERATION_TIMEOUT', 'navigation timed out', { retryable: false });
+        }
+        const snapshot = {
+          before: this.live(this.mainFrameId).loaderId,
+          documents: this.documents,
+          within: this.withinDocument,
+        };
+        await this.session.send('Page.navigateToHistoryEntry', { entryId: entry.id });
+        return snapshot;
+      },
+      deadline,
+      options.signal,
+      'navigation',
+    );
     // A move to an entry of the same document commits no document: the move itself is the navigation.
     await this.waitFor(() => (this.documents !== documents || this.withinDocument !== within ? true : undefined), Math.max(1, deadline - Date.now()), 'navigation', options.signal);
     if (this.documents === documents) {
@@ -1630,6 +1747,43 @@ export class CdpPage {
     }
     await this.settle(before, options.waitUntil ?? 'load', Math.max(1, deadline - Date.now()), options.signal, 'navigation', undefined, documents);
     this.throwIfErrorPage();
+  }
+
+  /**
+   * Sends a top-level `Page.*` command bounded by `deadline` and `signal`,
+   * retrying across Chromium's brief RenderDocument commit gap where the
+   * browser rejects the command with `Not attached to an active page`.
+   */
+  private async sendActivePage<T>(
+    send: (attemptSignal: AbortSignal) => Promise<T>,
+    deadline: number,
+    signal: AbortSignal | undefined,
+    what: string,
+  ): Promise<T> {
+    let lastCause: unknown;
+    for (let attempt = 0; ; attempt += 1) {
+      if (signal?.aborted) throw callAborted(signal, what);
+      const beforeSend = deadline - Date.now();
+      if (attempt > 0 && beforeSend <= 0) {
+        throw new EngineError('OPERATION_TIMEOUT', `${what} timed out waiting for the page to finish committing`, {
+          retryable: false,
+          cause: lastCause,
+        });
+      }
+      const attemptAbort = new AbortController();
+      try {
+        return await this.raceWait(send(attemptAbort.signal), Math.max(1, beforeSend), signal, what);
+      } catch (cause) {
+        attemptAbort.abort(cause);
+        if (!(cause instanceof ProtocolError) || cause.code !== -32000 || !COMMITTING_PAGE.test(cause.message)) throw cause;
+        lastCause = cause;
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) {
+          throw new EngineError('OPERATION_TIMEOUT', `${what} timed out waiting for the page to finish committing`, { retryable: false, cause });
+        }
+        await sleep(Math.min(COMMIT_RETRY_MS, remaining), signal);
+      }
+    }
   }
 
   /** Bounds a protocol call by a timeout and a signal. */
@@ -1856,7 +2010,7 @@ export class CdpPage {
 
   /** The emulation commands for one session; `main` includes the viewport, which belongs to the page alone. */
   private emulationCommands(session: Session, main: boolean, only?: keyof PageEmulation): Promise<unknown>[] {
-    const { viewport, deviceScaleFactor, media, userAgent, locale, timezoneId } = this.emulation;
+    const { viewport, deviceScaleFactor, media, userAgent, locale, timezoneId, touchscreen } = this.emulation;
     const sends: Promise<unknown>[] = [];
     const wants = (key: keyof PageEmulation): boolean => only === undefined || only === key || (only === 'viewport' && key === 'deviceScaleFactor');
     if (main && wants('viewport') && viewport !== undefined) {
@@ -1889,6 +2043,8 @@ export class CdpPage {
       );
     }
     if (wants('timezoneId') && timezoneId !== undefined) sends.push(session.send('Emulation.setTimezoneOverride', { timezoneId }));
+    // Every frame of its own renderer reports the touchscreen too: `navigator.maxTouchPoints` and touch handlers are per document.
+    if (wants('touchscreen') && touchscreen === true) sends.push(session.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 }));
     return sends;
   }
 
@@ -1910,12 +2066,11 @@ export class CdpPage {
   /** Applies one emulation setting on every session of the page and keeps it for the ones that attach later. */
   private async emulate(change: PageEmulation, key: keyof PageEmulation): Promise<void> {
     this.emulation = { ...this.emulation, ...change };
-    await Promise.all([...this.sessions.values()].flatMap(({ session, info }) =>
-      info.type === 'worker'
-        ? this.workerEmulationCommands(session, key)
-        : info.type === 'page' || info.type === 'iframe'
-          ? this.emulationCommands(session, session === this.session, key)
-          : []));
+    await Promise.all([...this.sessions.values()].flatMap(({ session, info }) => {
+      if (info.type === 'worker') return this.workerEmulationCommands(session, key);
+      if (info.type === 'page' || info.type === 'iframe') return this.emulationCommands(session, session === this.session, key);
+      return [];
+    }));
   }
 
   /** Sizes the viewport in CSS pixels, at `deviceScaleFactor` device pixels each (default 1); null clears the override. */
@@ -1941,6 +2096,21 @@ export class CdpPage {
   /** Emulates a time zone by its IANA id. */
   setTimezone(timezoneId: string): Promise<void> {
     return this.emulate({ timezoneId }, 'timezoneId');
+  }
+
+  /**
+   * Re-applies touch emulation after commands that can clear it in Chromium,
+   * such as a beyond-viewport screenshot. Every page and frame session is
+   * restored on its own: one that closed or detached meanwhile is skipped,
+   * and any other failure is thrown once the rest are done.
+   */
+  async restoreTouchEmulation(): Promise<void> {
+    if (this.emulation.touchscreen !== true) return;
+    const sends = [...this.sessions.values()].flatMap(({ session, info }) =>
+      info.type === 'page' || info.type === 'iframe' ? this.emulationCommands(session, session === this.session, 'touchscreen') : []);
+    for (const result of await Promise.allSettled(sends)) {
+      if (result.status === 'rejected' && !isDisconnectedError(result.reason)) throw result.reason;
+    }
   }
 
   /** Shows the tab in its window. */
@@ -2324,8 +2494,10 @@ export class CdpPage {
         const frame = this.frameOfContext(session, executionContextId);
         if (frame === undefined) return;
         if (frame.mainWorldId === executionContextId) {
+          this.frameChangeCount += 1;
           frame.mainWorldId = undefined;
           frame.functions.clear();
+          this.changed();
         }
         if (frame.isolatedWorldId === executionContextId) {
           frame.isolatedWorldId = undefined;
@@ -2333,7 +2505,16 @@ export class CdpPage {
         }
       }),
       session.on('Runtime.executionContextsCleared', () => {
-        for (const frame of this.frameStates.values()) if (frame.session === session) this.dropContexts(frame);
+        let droppedMain = false;
+        for (const frame of this.frameStates.values()) {
+          if (frame.session !== session) continue;
+          if (frame.mainWorldId !== undefined) droppedMain = true;
+          this.dropContexts(frame);
+        }
+        if (droppedMain) {
+          this.frameChangeCount += 1;
+          this.changed();
+        }
       }),
       session.on('Network.requestWillBeSent', (event) => {
         // A redirect reuses the request id: the request is still the same one in flight.
@@ -2406,7 +2587,7 @@ export class CdpPage {
   }
 
   /** A dialog closed, answered or not: it blocks the page no longer. */
-  private dialogDone(record: { readonly session: Session; open: boolean }): void {
+  private dialogDone(record: { readonly session: Session; open: boolean; decided: boolean }): void {
     if (!record.open) return;
     record.open = false;
     this.openDialogs.splice(this.openDialogs.indexOf(record), 1);
@@ -2415,12 +2596,11 @@ export class CdpPage {
 
   /** Hands a dialog to the caller, or dismisses it when nobody listens. */
   private dialogOpened(session: Session, event: Protocol.Page.JavascriptDialogOpeningEvent): void {
-    const record = { session, open: true };
+    const record = { session, open: true, decided: false };
     this.openDialogs.push(record);
-    let handled = false;
     const answer = async (accept: boolean, promptText?: string): Promise<void> => {
-      if (handled) throw new Error('the dialog was already accepted or dismissed');
-      handled = true;
+      if (record.decided) throw new Error('the dialog was already accepted or dismissed');
+      record.decided = true;
       try {
         await session.send('Page.handleJavaScriptDialog', { accept, ...(promptText === undefined ? {} : { promptText }) });
       } finally {
