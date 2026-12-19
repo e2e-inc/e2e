@@ -1347,7 +1347,8 @@ export class CdpPage {
   /** Whether any live frame that did not fail setup has committed a non-blank URL without a main execution context yet. */
   hasPendingFrameWorld(): boolean {
     for (const frame of this.frameStates.values()) {
-      if (!this.setupFailed(frame.frameId) && paintsWithoutWorld(frame)) return true;
+      // A crashed out-of-process frame never gets a world back until it reloads.
+      if (!this.setupFailed(frame.frameId) && !this.sessionCrashed(frame.session) && paintsWithoutWorld(frame)) return true;
     }
     return false;
   }
