@@ -245,17 +245,24 @@ function requireCoordinates(coordinates: unknown): { latitude: number; longitude
   return { latitude: coordinate(given, 'latitude', 90), longitude: coordinate(given, 'longitude', 180) };
 }
 
-/** Avoid running a caller's object conversion code while reporting an invalid coordinate. */
-function coordinateLabel(value: unknown): string {
+/** Avoid running a caller's object conversion code while reporting an invalid argument. */
+function argumentLabel(value: unknown): string {
   if (typeof value === 'string') return JSON.stringify(value);
+  if (typeof value === 'function') return 'type function';
   return typeof value === 'object' && value !== null ? 'type object' : String(value);
+}
+
+/** Reject invalid JavaScript arguments before a platform shortcut or device command. */
+function requireChoice(method: string, argument: string, value: unknown, choices: readonly (string | boolean)[]): void {
+  if (choices.some((choice) => choice === value)) return;
+  throw new TestError('INVALID_ARGUMENT', `context.${method}: ${argument} must be one of ${choices.join(', ')}, got ${argumentLabel(value)}`);
 }
 
 /** One coordinate within ±`limit`, or `INVALID_ARGUMENT` showing what was given. */
 function coordinate(given: Record<string, unknown>, name: 'latitude' | 'longitude', limit: number): number {
   const value = given[name];
   if (typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= limit) return value;
-  throw new TestError('INVALID_ARGUMENT', `context.setLocation: ${name} must be a finite number from -${limit} to ${limit}, got ${coordinateLabel(value)}`);
+  throw new TestError('INVALID_ARGUMENT', `context.setLocation: ${name} must be a finite number from -${limit} to ${limit}, got ${argumentLabel(value)}`);
 }
 
 /** The raw driver session a surface is bound to: `context.unstable_raw`, and what `unstable_deviceSession()` hands a custom tool. */
@@ -312,13 +319,15 @@ export function contextMembers(held: RevocableHandle<AgentDeviceSurface>, step: 
       return rawSession(held.value);
     },
     setNetwork: resource('setNetwork', async (call, state: 'online' | 'offline') => {
+      requireChoice('setNetwork', 'state', state, ['online', 'offline']);
       if (held.value.options.platform === 'ios') {
         if (state === 'offline') throw unsupported(`context.setNetwork('offline') turns off an Android device's Wi-Fi; ${IOS_OFFLINE}`);
         return;
       }
       await setting(call, 'context.setNetwork', (client) => client.settings.update({ ...held.value.selection(), setting: 'wifi', state: state === 'offline' ? 'off' : 'on' }));
-    }, (state) => state),
+    }, (state) => (typeof state === 'string' ? state : typeof state)),
     setAirplaneMode: resource('setAirplaneMode', async (call, enabled: boolean) => {
+      requireChoice('setAirplaneMode', 'enabled', enabled, [true, false]);
       if (held.value.options.platform === 'ios') {
         if (enabled) throw unsupported(`context.setAirplaneMode(true) cuts an Android device's radios; ${IOS_OFFLINE}`);
         return;
@@ -342,8 +351,9 @@ export function contextMembers(held: RevocableHandle<AgentDeviceSurface>, step: 
       await setting(call, 'context.clearLocation', (client) => client.settings.update({ ...held.value.selection(), setting: 'location', state: 'off' }));
     }),
     setAppearance: resource('setAppearance', async (call, mode: 'light' | 'dark') => {
+      requireChoice('setAppearance', 'mode', mode, ['light', 'dark']);
       await setting(call, 'context.setAppearance', (client) => client.settings.update({ ...held.value.selection(), setting: 'appearance', state: mode }));
-    }, (mode) => mode),
+    }, (mode) => (typeof mode === 'string' ? mode : typeof mode)),
     // A JavaScript caller can pass anything; the label must still be text, so the step records the refusal.
     setLocale: resource('setLocale', async (call, locale: string) => {
       await held.value.setLocale(locale, call.signal);
@@ -355,12 +365,16 @@ export function contextMembers(held: RevocableHandle<AgentDeviceSurface>, step: 
       await held.value.fold(pose, call.signal);
     }, (pose) => pose),
     setBiometrics: resource('setBiometrics', async (call, sensor: BiometricSensor, result: 'match' | 'nonmatch') => {
+      requireChoice('setBiometrics', 'sensor', sensor, ['faceid', 'touchid', 'fingerprint']);
+      requireChoice('setBiometrics', 'result', result, ['match', 'nonmatch']);
       await setting(call, 'context.setBiometrics', (client) =>
         sensor === 'fingerprint'
           ? client.settings.update({ ...held.value.selection(), setting: 'fingerprint', state: result })
           : client.settings.update({ ...held.value.selection(), setting: sensor, state: result }));
     }),
     enrollBiometrics: resource('enrollBiometrics', async (call, sensor: 'faceid' | 'touchid', enrolled: boolean) => {
+      requireChoice('enrollBiometrics', 'sensor', sensor, ['faceid', 'touchid']);
+      requireChoice('enrollBiometrics', 'enrolled', enrolled, [true, false]);
       await setting(call, 'context.enrollBiometrics', (client) => client.settings.update({ ...held.value.selection(), setting: sensor, state: enrolled ? 'enroll' : 'unenroll' }));
     }),
     clearKeychain: resource('clearKeychain', (call) => held.value.clearKeychain(call.signal)),

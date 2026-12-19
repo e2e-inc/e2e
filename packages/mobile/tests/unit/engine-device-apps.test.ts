@@ -643,6 +643,32 @@ describe('context apps and settings', () => {
     expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual(['settings.update']);
   });
 
+  it.each(['android', 'ios'] as const)('rejects invalid device settings before any %s command', async (platform) => {
+    const h = harness({ platform });
+    await openHandle(h);
+    const context = contextFor(h);
+    const before = h.fake.calls.length;
+    const cases = [
+      ['setNetwork', 'off', () => context.setNetwork('off' as never)],
+      ['setAirplaneMode', 'false', () => context.setAirplaneMode('false' as never)],
+      ['setAppearance', 'toggle', () => context.setAppearance('toggle' as never)],
+      ['setBiometrics', 'wifi', () => context.setBiometrics('wifi' as never, 'match')],
+      ['setBiometrics', 'fail', () => context.setBiometrics('faceid', 'fail' as never)],
+      ['enrollBiometrics', 'fingerprint', () => context.enrollBiometrics('fingerprint' as never, true)],
+      ['enrollBiometrics', 'no', () => context.enrollBiometrics('faceid', 'no' as never)],
+    ] as const;
+    for (const [method, value, run] of cases) {
+      const refusal = run();
+      await expect(refusal).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining(`context.${method}`) });
+      await expect(refusal).rejects.toThrow(`"${value}"`);
+    }
+    const object = Object.create(null) as never;
+    expect(labelOf('context.setNetwork', object)).toBe('object');
+    expect(labelOf('context.setAppearance', object)).toBe('object');
+    await expect(context.setAppearance(object)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('type object') });
+    expect(h.fake.calls).toHaveLength(before);
+  });
+
   it('switches Wi-Fi and airplane mode on Android; on iOS, where simctl only repaints the status bar, refuses going offline and restores with no device command', async () => {
     const ios = harness();
     await openHandle(ios);
