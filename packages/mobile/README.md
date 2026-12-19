@@ -76,7 +76,7 @@ the other old app options are `INVALID_CONFIG` naming their key under `app`.
 | `snapshot` | `'full'` (default, includes static text) or `'interactive'` (actionable nodes only). |
 | `coordinates` | Android only, `'dp'` (default) or `'px'`. `'dp'` uses density-independent pixels for element boxes, `screen.viewport()`, screenshot clips, points, `context.unstable_raw`, and `unstable_deviceSession()`, matching iOS points (needs agent-device 0.21.47 or newer). `'px'` keeps the same surfaces in physical pixels for devices without display density (such as Revyl Android), older daemons, or existing suites. Passing `coordinates` on iOS fails to type-check and throws `INVALID_CONFIG`. |
 | `settle` | Milliseconds the UI must hold still after an agent action before the agent observes again, default `150`; `false` skips the wait. A test's steps do not settle, except `screen.back()`; `expect` verifies their outcome. |
-| `transition` | For a test's steps: milliseconds a control that appeared or moved with the last action gets to finish arriving before it is acted on, default `500`. Unmoved controls are acted on immediately only when keyboard visibility is unchanged. Opening or closing the keyboard also uses the remaining budget. Screen swipes in tests wait out the remaining budget before scrolling. |
+| `transition` | For a test's steps: milliseconds a control that appeared or moved with the last action gets to finish arriving before it is acted on, default `500`. Unmoved controls are acted on immediately only when keyboard visibility is unchanged. Opening or closing the keyboard also uses the remaining budget. Screen swipes in tests wait out the remaining budget before scrolling. Point actions (`screen.tapAt`, `screen.doubleTapAt`, `screen.swipe({ from, to })`) wait out the remaining budget before input is sent, even on a still screen, unless the screen was read since the last action (a percentage point, `tap({ position })`, `click({ position })`, and a replayed `tap_at` or `swipe_at` are placed from such a read and go out at once), within the action's timeout; if the timeout cannot fit the wait, the action sends nothing and fails. |
 | `videoTouches` | For recordings the mobile engine makes (not a device provider's own recording), whether the video draws agent-device's touch indicator where a test tapped, default `false`. `true` draws it while every recorded attempt's video stops, which counts against `cleanupTimeout`. |
 
 Every optional `mobile()` value also accepts `undefined`, so a config passes
@@ -102,11 +102,14 @@ spread.
   `UNSUPPORTED_CAPABILITY`.
 - **Location**: every `screen` query, plus agent-device selectors through
   `screen.locator('role=navigation-bar id=General')`.
-- **Viewport swipe**, `screen.back()`, `app.open({ restart: true })`, `context.storage.clear()`, and
-  redacted screenshots under the attempt artifact directory: the bounds of
+- **Viewport swipe**, `screen.back()`, `app.open({ restart: true })`, `context.storage.clear()`,
+  redacted screenshots under the attempt artifact directory (the bounds of
   every secure field are painted black before the file is kept, and a
-  screenshot that cannot be redacted is not written. No `state` capability: a
-  simulator has no portable session snapshot.
+  screenshot that cannot be redacted is not written), and `storage` for local
+  simulators, emulators, and `DeviceProvider`s implementing `storage`
+  (`test.setup` / `session.save()` / `{ session }` and `@e2e-dev/core`
+  `context.storage.get()` / `launch(engine, { app, storage })`). Hosted providers without `storage`,
+  physical iOS devices, non-macOS iOS hosts, and remote daemons omit `storage`.
 
 ## Replay cache
 
