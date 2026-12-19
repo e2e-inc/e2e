@@ -70,6 +70,8 @@ export interface StepCacheOptions {
   /** `redact` for a field cut at its observed limit (`SecretLedger.redactCut`). */
   readonly redactCut: (text: string) => string;
   readonly maxActions: number;
+  /** The call supplied its own timeout. The host tracks how much is left. */
+  readonly hasExplicitTimeout: boolean;
   /** The recorder marks the step complete after the recording is staged. */
   readonly step: Readonly<TraceStep>;
 }
@@ -640,6 +642,7 @@ export class StepTraceSession {
     };
     const matches = (await verifyEndState(this.host, holds, {
       initial: arrived,
+      useStepTimeout: this.cache.strict !== false && this.options.hasExplicitTimeout,
       ...(trace.endWaitMs === undefined ? {} : { waitMs: trace.endWaitMs }),
     })) && this.host.traceEligible;
     return matches ? { matches } : { matches, ...(mismatch === undefined ? {} : { failure: mismatch }) };

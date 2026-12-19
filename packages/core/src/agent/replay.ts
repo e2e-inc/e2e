@@ -29,7 +29,7 @@ import type { SemanticNode, ViewportPoint } from '../engine/surface.ts';
 import type { RedactedNode } from './observation.ts';
 import { hasCause } from '../internal/errors.ts';
 import { clampToViewport, containsPoint, type Box } from '../internal/geometry.ts';
-import { sleep } from '../internal/time.ts';
+import { sleep, withScopedBudget } from '../internal/time.ts';
 import type { JsonValue, ScrollDirection } from '../types.ts';
 import {
   isRuntimeHardStop,
@@ -96,7 +96,7 @@ export interface ReplayHost {
    * replayed action never lands on a screen still reacting to the previous
    * one, and the pacing can never drift from the executor-facing observe.
    */
-  observe(mode: SettleMode): Promise<ObservedScreen>;
+  observe(mode: SettleMode, signal?: AbortSignal): Promise<ObservedScreen>;
   /**
    * Waits for the screen to settle as `mode` asks before a project tool
    * runs. Not one of the screens the replay saw on its way to the end
@@ -497,7 +497,7 @@ export async function replayTrace(
 export async function verifyEndState(
   host: ScreenHost,
   holds: (screen: SemanticScreen) => boolean,
-  options: { readonly waitMs?: number; readonly initial?: SemanticScreen } = {},
+  options: { readonly waitMs?: number; readonly useStepTimeout?: boolean; readonly initial?: SemanticScreen } = {},
 ): Promise<boolean> {
   const startedMs = Date.now();
   try {
@@ -506,14 +506,19 @@ export async function verifyEndState(
       options.initial === undefined ? HELD_STILL : { kind: 'in-hand', screen: options.initial },
     );
     if (present === true) return true;
-    // The settling backoff covers a slow re-render; the recorded run may have
-    // waited far longer than that for its effect — a report that takes half a
-    // minute — and so does the replay, up to what the recording needed, while
-    // the step clock leaves room for a hand-off to act.
-    const deadline = startedMs + Math.min(options.waitMs ?? 0, Math.max(0, host.remainingMs() - END_WAIT_RESERVE_MS));
+    // Normally the recording estimates how long to wait before handing off.
+    // With an explicit timeout, strict replay has no live agent to wait for.
+    // Keep one poll to report a stale recording before a retryable step timeout.
+    const deadline = options.useStepTimeout
+      ? Date.now() + host.remainingMs() - END_WAIT_POLL_MS
+      : startedMs + Math.min(options.waitMs ?? 0, Math.max(0, host.remainingMs() - END_WAIT_RESERVE_MS));
     while (Date.now() < deadline && !host.signal.aborted) {
       await sleep(Math.min(END_WAIT_POLL_MS, deadline - Date.now()), host.signal);
-      const screen = await host.observe('raw');
+      const leftMs = deadline - Date.now();
+      if (options.useStepTimeout && (leftMs <= 0 || !host.traceEligible)) return false;
+      const screen = options.useStepTimeout
+        ? await withScopedBudget(leftMs, host.signal, () => new Error('end state check expired'), (signal) => host.observe('raw', signal))
+        : await host.observe('raw');
       if (screen.kind === 'pixels' || !host.traceEligible) return false;
       if (holds(screen)) return true;
     }
