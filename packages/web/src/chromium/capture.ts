@@ -17,7 +17,7 @@ import { newObjectGroup, paintsWithoutWorld, type CdpPage } from './page.ts';
 /** Budget for one masked capture of an observation, still capped by its call: a heavy page costs the observation a moment, not the step. */
 const PIXEL_CAPTURE_TIMEOUT_MS = 10_000;
 
-/** The most one frame may hold a capture while its masks are placed or taken away. */
+/** The least a capture waits for a frame to take its masks away, past the call's own end if need be: they must not outlive it. */
 const FRAME_MASK_TIMEOUT_MS = 2_000;
 
 /** The most password fields inside closed shadow roots one capture checks one by one; a page with more is withheld. */
@@ -223,15 +223,15 @@ async function closedFields(session: Session): Promise<ClosedField[]> {
  * itself lists is checked against the record, and one outside it, or one
  * that cannot be checked, withholds the capture.
  */
-async function unreachedFields(page: CdpPage): Promise<string | undefined> {
-  const bounded = <T>(work: Promise<T>): Promise<T> => withTimeout(work, FRAME_MASK_TIMEOUT_MS, () => new Error('the document did not answer in time'));
+async function unreachedFields(page: CdpPage, budget: CallBudget): Promise<string | undefined> {
+  const bounded = <T>(work: Promise<T>): Promise<T> => withTimeout(work, Math.max(1, budget.deadline.remaining()), busy);
   let fields: ClosedField[];
   try {
     // A crashed frame's renderer never answers, and paints no field.
     const live = page.allSessions().filter((session) => !page.sessionCrashed(session));
     fields = (await Promise.all(live.map((session) => bounded(closedFields(session))))).flat();
   } catch (cause) {
-    if (page.isClosed()) throw cause;
+    if (page.isClosed() || isBusy(cause)) throw cause;
     return UNCHECKED;
   }
   if (fields.length === 0) return undefined;
@@ -245,7 +245,10 @@ async function unreachedFields(page: CdpPage): Promise<string | undefined> {
     } finally {
       page.releaseGroup(frameId, objectGroup);
     }
-  }).map((check) => bounded(check).catch(() => false)));
+  }).map((check) => bounded(check).catch((cause: unknown) => {
+    if (isBusy(cause)) throw cause;
+    return false;
+  })));
   return reached.every(Boolean) ? undefined : UNREACHED;
 }
 
@@ -279,13 +282,27 @@ function inTurn<T>(page: CdpPage, budget: CallBudget, work: () => Promise<T>): P
   return turn;
 }
 
-/** Runs a mask function in one world of a frame, bounded; undefined when the frame could not answer. */
-function inFrame<T>(page: CdpPage, frameId: string, world: 'main' | 'isolated', source: string, args: readonly unknown[]): Promise<T | undefined> {
+/** What a frame that did not answer in time fails a capture with: a page too busy to answer (a long task) is a timeout, not a page that cannot be masked. */
+function busy(): EngineError {
+  return new EngineError('OPERATION_TIMEOUT', 'the screenshot timed out: the page was too busy to place and check its masks in time', { retryable: false });
+}
+
+/** Whether `cause` is a frame that did not answer in time (`busy`). */
+function isBusy(cause: unknown): boolean {
+  return cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT';
+}
+
+/**
+ * Runs a mask function in one world of a frame, for at most `timeoutMs`:
+ * undefined when the frame answered with a failure, a `busy` rejection
+ * when it did not answer in time, and the failure itself once the tab closed.
+ */
+function inFrame<T>(page: CdpPage, frameId: string, world: 'main' | 'isolated', source: string, args: readonly unknown[], timeoutMs: number): Promise<T | undefined> {
   // With no arguments a source is evaluated as an expression: the function is called in it.
   const run = args.length === 0 ? `(${source})()` : source;
   const work = world === 'main' ? page.evaluateMainWorld<T>(frameId, run, args) : page.evaluateIsolated<T>(frameId, run, args);
-  return withTimeout(work, FRAME_MASK_TIMEOUT_MS, () => new Error('the frame did not answer in time')).catch((cause: unknown) => {
-    if (page.isClosed()) throw cause;
+  return withTimeout(work, Math.max(1, timeoutMs), busy).catch((cause: unknown) => {
+    if (page.isClosed() || isBusy(cause)) throw cause;
     return undefined;
   });
 }
@@ -295,18 +312,33 @@ function inFrame<T>(page: CdpPage, frameId: string, world: 'main' | 'isolated', 
  * when `watch` asks: the page's own masks first, so the caller's selectors
  * never match the isolated world's layer, then the isolated world's over the
  * secure fields, which a page that replaced its own DOM queries cannot hide.
+ * Each step waits for the frame as long as the call lasts, and none is sent
+ * once it ended: a busy frame rejects as `busy`.
  */
-async function placeInFrame(page: CdpPage, frameId: string, selector: string, watch: boolean): Promise<FrameLayers> {
-  const watching = watch ? await inFrame<boolean>(page, frameId, 'isolated', WATCH, [SECURE_FIELD_SELECTOR]) : true;
-  const own = await inFrame<FrameMasks>(page, frameId, 'main', PLACE, [selector]);
-  const guard = await inFrame<FrameMasks>(page, frameId, 'isolated', GUARD, [SECURE_FIELD_SELECTOR]);
+async function placeInFrame(page: CdpPage, frameId: string, selector: string, watch: boolean, budget: CallBudget): Promise<FrameLayers> {
+  const step = <T>(world: 'main' | 'isolated', source: string, args: readonly unknown[]): Promise<T | undefined> => {
+    if (!budget.live()) return Promise.reject(busy());
+    return inFrame<T>(page, frameId, world, source, args, budget.deadline.remaining());
+  };
+  const watching = watch ? await step<boolean>('isolated', WATCH, [SECURE_FIELD_SELECTOR]) : true;
+  const own = await step<FrameMasks>('main', PLACE, [selector]);
+  const guard = await step<FrameMasks>('isolated', GUARD, [SECURE_FIELD_SELECTOR]);
   return { own, guard: watching === true ? guard : undefined };
 }
 
-/** Takes a frame's masks away in the reverse order, the isolated world's (and its watch) first. */
-async function removeFromFrame(page: CdpPage, frameId: string, selector: string, watch: boolean): Promise<FrameLayers> {
-  const guard = await inFrame<FrameMasks>(page, frameId, 'isolated', UNGUARD, [SECURE_FIELD_SELECTOR, watch]);
-  const own = await inFrame<FrameMasks>(page, frameId, 'main', REMOVE, [selector]);
+/**
+ * Takes a frame's masks away in the reverse order, the isolated world's (and
+ * its watch) first, waiting for each as long as the call lasts and at least
+ * `FRAME_MASK_TIMEOUT_MS`; a world that did not answer in time is undefined.
+ */
+async function removeFromFrame(page: CdpPage, frameId: string, selector: string, watch: boolean, budget: CallBudget): Promise<FrameLayers> {
+  const step = (world: 'main' | 'isolated', source: string, args: readonly unknown[]): Promise<FrameMasks | undefined> =>
+    inFrame<FrameMasks>(page, frameId, world, source, args, Math.max(FRAME_MASK_TIMEOUT_MS, budget.deadline.remaining())).catch((cause: unknown) => {
+      if (page.isClosed()) throw cause;
+      return undefined;
+    });
+  const guard = await step('isolated', UNGUARD, [SECURE_FIELD_SELECTOR, watch]);
+  const own = await step('main', REMOVE, [selector]);
   return { own, guard };
 }
 
@@ -380,7 +412,11 @@ async function captureUnderMasks(page: CdpPage, region: Region, scale: 'css' | '
   const frames = all.filter((frame) => frame.mainWorldId !== undefined).map((frame) => frame.frameId);
   // Only a capture past the viewport moves it: a viewport capture paints what is shown, and a scroll the app made just before would withhold it for nothing.
   const watch = region.fullPage;
-  const placed = await Promise.all(frames.map((frameId) => placeInFrame(page, frameId, selector, watch)));
+  // Every frame's placement settles before any removal is sent, so no step of one reaches its frame after its removal did.
+  const placing = await Promise.allSettled(frames.map((frameId) => placeInFrame(page, frameId, selector, watch, budget)));
+  const placed = placing.map((result): FrameLayers => (result.status === 'fulfilled' ? result.value : { own: undefined, guard: undefined }));
+  // A frame too busy to answer, or a tab that closed: the capture fails with it once the masks are taken away.
+  const unplaced = placing.find((result) => result.status === 'rejected');
   // Both worlds cover the secure fields outside closed shadow roots: a frame counts the regions of the world that found more.
   const masked = placed.reduce((sum, { own, guard }) => sum + Math.max(own?.count ?? 0, guard?.count ?? 0), 0);
   const main = placed[frames.indexOf(page.mainFrame)];
@@ -390,8 +426,9 @@ async function captureUnderMasks(page: CdpPage, region: Region, scale: 'css' | '
   let removeError: unknown;
   const shotAbort = new AbortController();
   try {
+    if (unplaced !== undefined) throw unplaced.reason;
     // Read once the masks are in, never beside them: placing them ends the animations, and a field one of those kept from being drawn is drawn from then on.
-    refused ??= await unreachedFields(page);
+    refused ??= await unreachedFields(page, budget);
     if (refused === undefined) {
       // Bounded by the call that asked: a capture Chromium never answers must not keep the masks in the page, or the page's next capture waiting.
       budget.check();
@@ -400,13 +437,13 @@ async function captureUnderMasks(page: CdpPage, region: Region, scale: 'css' | '
       const timeoutMs = Math.max(1, budget.deadline.remaining());
       shot = await withTimeout(raceAbort(taking, budget.call.signal, 'screenshot'), timeoutMs, () => new EngineError('OPERATION_TIMEOUT', `the screenshot timed out after ${timeoutMs}ms`, { retryable: false }));
       // Re-check after capture so a password field in an untracked closed shadow root that became visible during the shot is still caught.
-      refused = await unreachedFields(page);
+      refused = await unreachedFields(page, budget);
     }
   } finally {
     // Stop any timed-out full-page capture from issuing Page.captureScreenshot after masks are removed.
     shotAbort.abort();
     try {
-      after = await Promise.all(frames.map((frameId) => removeFromFrame(page, frameId, selector, watch)));
+      after = await Promise.all(frames.map((frameId) => removeFromFrame(page, frameId, selector, watch, budget)));
     } catch (cause) {
       removeError = cause;
     }
