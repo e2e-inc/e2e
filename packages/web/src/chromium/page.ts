@@ -1477,6 +1477,8 @@ export class CdpPage {
       if (waitSignal.aborted) throw callAborted(waitSignal, 'navigation after action');
       const result = await action();
       if (waitSignal.aborted) throw callAborted(waitSignal, 'navigation after action');
+      // A crashed renderer never answers the flush below.
+      this.throwIfCrashed();
       const epilogueLeft = deadline - Date.now();
       const awaitingNavigation = !started && !stopped && !this.hasOpenDialog() && !this.closed;
       if (awaitingNavigation && epilogueLeft > 0) {
