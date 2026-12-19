@@ -29,6 +29,8 @@ const PAGE = `
   <label><i class="glyph"></i> Phone <input></label>
   <label>Post<br>code <input></label>
   <p data-testid="lines">Line one<br>line two</p>
+  <p>Spaced one <br>spaced two</p>
+  <p>Later one<br> later two</p>
   <h2 data-testid="don't">Don't "quote" a &gt;&gt; b</h2>
 `;
 
@@ -133,6 +135,8 @@ describe('names with CSS generated content', () => {
     expect(await texts(text('Line oneline two'))).toEqual([]);
     expect(await texts(lines('oneline'))).toEqual([]);
     expect(await texts({ kind: 'query', query: { kind: 'text', value: { kind: 'regexp', source: '^Line one line two$', flags: '' } } })).toEqual(['Line one line two']);
+    // A space the markup already has beside the break is not doubled: a regexp sees the text as it is.
+    expect(await texts({ kind: 'query', query: { kind: 'text', value: { kind: 'regexp', source: 'Spaced one spaced two|Later one later two', flags: '' } } })).toEqual(['Spaced one spaced two', 'Later one later two']);
   });
 
   it('keeps generated content out of label text, as getByLabel reads it, and drops a glyph from it', async () => {

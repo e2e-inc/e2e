@@ -2655,10 +2655,17 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
               return full;
             }
           }
+          // A line break separates words, as the text a locator reads has it; Playwright's DOM text joins them. It adds
+          // no second space beside one the markup already has: a regexp is tested on this text as it is.
+          let broke = false;
           for (let child = firstChildOf(root); child !== null; child = nextSiblingOf(child)) {
-            if (child.nodeType === 3) full += child.nodeValue ?? '';
-            // A line break separates words, as the text a locator reads has it; Playwright's DOM text joins them.
-            else if (child.nodeType === 1) full += nodeNameOf(child) === 'BR' ? ' ' : domTextOf(child);
+            if (child.nodeType !== 3 && child.nodeType !== 1) continue;
+            const isBreak = child.nodeType === 1 && nodeNameOf(child) === 'BR';
+            let piece = child.nodeType === 3 ? child.nodeValue ?? '' : domTextOf(child);
+            if (isBreak) piece = /\s$/.test(full) ? '' : ' ';
+            if (broke && /^\s/.test(piece)) full = full.slice(0, -1);
+            broke = isBreak && piece !== '';
+            full += piece;
           }
           if (root.nodeType === 1) { const open = openShadowOf(root as Element); if (open !== null) full += domTextOf(open); }
           textCache.set(root, full);

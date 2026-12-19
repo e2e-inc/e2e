@@ -292,9 +292,15 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
       if (name === 'INPUT' && (root.type === 'submit' || root.type === 'button' || root.type === 'reset')) {
         full = root.value;
       } else {
+        // The break adds no second space beside one the markup already has: a regexp is tested on this text as it is.
+        let broke = false;
         for (let child = firstChildOf(root); child !== null; child = nextSiblingOf(child)) {
-          if (nodeTypeOf(child) === 3) full += child.nodeValue || '';
-          else if (nodeTypeOf(child) === 1) full += nodeNameOf(child) === 'BR' ? lineBreak : read(child);
+          if (nodeTypeOf(child) !== 3 && nodeTypeOf(child) !== 1) continue;
+          const isBreak = nodeTypeOf(child) === 1 && nodeNameOf(child) === 'BR';
+          const piece = isBreak ? (/\\s$/.test(full) ? '' : lineBreak) : nodeTypeOf(child) === 3 ? child.nodeValue || '' : read(child);
+          if (broke && /^\\s/.test(piece)) full = full.slice(0, -1);
+          broke = isBreak && piece !== '';
+          full += piece;
         }
         const open = nodeTypeOf(root) === 1 ? openShadowOf(root) : null;
         if (open) full += read(open);
