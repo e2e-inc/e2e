@@ -215,6 +215,22 @@ describe('URL globs', () => {
     expect(matches('http{,s}://localhost:3000/a/../b', 'https://localhost:3000/b')).toBe(true);
   });
 
+  it('preserves an explicit port for schemes where it is not the default', () => {
+    for (const path of ['/path', '?q=*']) {
+      const glob = `http{,s}://example.com:80${path}`;
+      const urlPath = path.replace('*', 'value');
+      expect(matches(glob, `http://example.com${urlPath}`)).toBe(true);
+      expect(matches(glob, `https://example.com:80${urlPath}`)).toBe(true);
+      expect(matches(glob, `https://example.com${urlPath}`)).toBe(false);
+    }
+  });
+
+  it('keeps a brace alternative when a dot segment would split the group', () => {
+    expect(matches('/{archive/..?page=*,current}', 'http://localhost:3000/current')).toBe(true);
+    expect(matches('/{archive/%2e%2e#page=*,current}', 'http://localhost:3000/current')).toBe(true);
+    expect(matches('/archive/..?page=*', 'http://localhost:3000/?page=2')).toBe(true);
+  });
+
   it('tests a RegExp against the full URL', () => {
     expect(matches(/\/orders\/\d+$/, 'http://localhost:3000/orders/7')).toBe(true);
     expect(matches(/api\/\w+$/, 'http://x.test/api/flags')).toBe(true);

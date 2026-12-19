@@ -11,6 +11,8 @@ import { TestError, type TextPattern } from '@e2e-dev/core/engine';
 
 /** Schemes whose URLs Playwright never resolves against a base, so a glob that starts with one stays as written. */
 const UNRESOLVED_GLOB_SCHEMES = ['about:', 'data:', 'chrome:', 'edge:', 'file:'];
+const SCHEME_AND_PORT = /^((?:[a-z0-9+.*-]|\{[a-z0-9+.*,-]*\})+:)(\/\/[^/?#]*?):(\d+)(?=[/?#]|$)/i;
+const DEFAULT_PORTS = { 'http:': 80, 'ws:': 80, 'https:': 443, 'wss:': 443, 'ftp:': 21 };
 
 /** A URL pattern compiled once against the base URL. */
 interface UrlPattern {
@@ -45,9 +47,37 @@ export function urlPattern(expected: TextPattern, base: () => string): UrlPatter
     const exact = URL.canParse(expected.value, baseHref) ? new URL(expected.value, baseHref).href : expected.value;
     return { matches: (url) => serialized(url) === exact, label: exact };
   }
-  const glob = resolveUrlGlob(expected.value, base);
-  const pattern = new RegExp(urlGlobSource(glob));
+  const { glob, pattern } = resolveUrlPattern(expected.value, base);
+  const authority = SCHEME_AND_PORT.exec(expected.value);
+  const scheme = authority?.[1];
+  if (authority && scheme && isSchemePattern(scheme)) {
+    const schemes = new RegExp(urlGlobSource(scheme.toLowerCase()));
+    const defaults = new Map<string, RegExp>();
+    for (const [protocol, port] of Object.entries(DEFAULT_PORTS)) {
+      if (Number(authority[3]) === port && schemes.test(protocol)) {
+        const concrete = protocol + authority[2] + expected.value.slice(authority[0].length);
+        defaults.set(protocol, resolveUrlPattern(concrete, base).pattern);
+      }
+    }
+    return { label: glob, matches: (url) => {
+      const href = serialized(url);
+      const protocol = href.slice(0, href.indexOf(':') + 1);
+      return (defaults.get(protocol) ?? pattern).test(href);
+    } };
+  }
   return { matches: (url) => pattern.test(serialized(url)), label: glob };
+}
+
+/** Keeps valid alternatives when URL normalization splits a brace group. */
+function resolveUrlPattern(input: string, base: () => string): { glob: string; pattern: RegExp } {
+  const glob = resolveUrlGlob(input, base);
+  try {
+    return { glob, pattern: new RegExp(urlGlobSource(glob)) };
+  } catch (error) {
+    if (!(error instanceof TestError)) throw error;
+    const preserved = resolveUrlGlob(input, base, true);
+    return { glob: preserved, pattern: new RegExp(urlGlobSource(preserved)) };
+  }
 }
 
 /**
@@ -167,7 +197,7 @@ function authoritySegment(segments: readonly string[], baseHref: string | undefi
  * origin and stays as written; so does one that starts with an unresolved
  * scheme, or does not parse against the base.
  */
-function resolveUrlGlob(glob: string, base: () => string): string {
+function resolveUrlGlob(glob: string, base: () => string, preserveDotSegments = false): string {
   if (glob.startsWith('*')) return glob;
   const baseHref = baseFor(glob, base);
   if (UNRESOLVED_GLOB_SCHEMES.some((scheme) => glob.startsWith(scheme))) return glob;
@@ -176,7 +206,10 @@ function resolveUrlGlob(glob: string, base: () => string): string {
   const segments = glob.replace(/^[\x00-\x20]+|[\x00-\x20]+$/g, '').replace(/[\t\n\r]/g, '').split('/');
   const first = segments[0]!;
   const schemeGlob = inSchemePlace(first) && isSchemePattern(first) ? first.toLowerCase() : undefined;
-  if (schemeGlob !== undefined) segments[0] = 'http:';
+  if (schemeGlob !== undefined) {
+    // The placeholder scheme must keep the explicit port for non-default matches.
+    segments[0] = Number(SCHEME_AND_PORT.exec(glob)?.[3]) === DEFAULT_PORTS['http:'] ? 'https:' : 'http:';
+  }
   // The URL parser can create marker text, for example by decoding a hostname.
   const normalizedGlob = URL.parse(segments.join('/'), baseHref)?.href;
   const normalizedBase = baseHref === undefined ? undefined : URL.parse(baseHref)?.href;
@@ -199,6 +232,7 @@ function resolveUrlGlob(glob: string, base: () => string): string {
     const prefix = end === -1 ? segment : segment.slice(0, end);
     const suffix = end === -1 ? '' : segment[end]! + hold(segment.slice(end + 1));
     if (/[*{}\\]/.test(prefix)) return hold(prefix) + suffix;
+    if (preserveDotSegments && /^(?:\.|%2e){1,2}$/i.test(prefix)) return hold(prefix) + suffix;
     if (index === authority) return prefix + suffix;
     // A delimiter in an earlier alternative does not determine the actual
     // component of a literal in this segment. Preserve its spelling.
