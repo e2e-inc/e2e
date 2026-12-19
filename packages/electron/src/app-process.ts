@@ -9,7 +9,7 @@ import { existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import type { Protocol } from 'devtools-protocol';
 import { Deadline, EngineError, OperationQueue, raceAbort, TestError, type EngineCall, type EngineEvent, type LogLocation } from '@e2e-dev/core/engine';
-import { emulateTouch, followOtherRenderers, holdNewWindows, startWindow, touchEmulationError } from './devtools.ts';
+import { emulateTouch, followOtherRenderers, holdFirstWindows, holdNewWindows, startWindow, touchEmulationError } from './devtools.ts';
 import { answerWithin, Budget } from './budget.ts';
 import type { Connection } from './cdp/connection.ts';
 import { HeldInput } from './cdp/input.ts';
@@ -22,7 +22,7 @@ import { ElectronProcess, type ProcessExit } from './launcher.ts';
 import { EvaluateError } from './evaluate.ts';
 import { MainProcess } from './main-process.ts';
 import { REFUSED_ENV, type ElectronAppDeclaration, type ResolvedElectronOptions } from './options.ts';
-import { PageTarget } from './page.ts';
+import { PageTarget, retryWhileCommitting } from './page.ts';
 import { screenId, type AppWindow, type Windows } from './windows.ts';
 
 /**
@@ -328,7 +328,7 @@ export class AppProcess {
       // reads this switch as it starts, so every document has touch events from its first script. The switch alone
       // leaves `navigator.maxTouchPoints` at 0 and the pointer media queries on a mouse, which only emulation changes.
       ...(this.options.touchscreen ? ['--touch-events=enabled'] : []),
-      ...(appPath === undefined ? [] : [path.resolve(setup.projectRoot, appPath)]),
+      ...(appPath === undefined ? [] : [...holdFirstWindows(setup.userDataDir), path.resolve(setup.projectRoot, appPath)]),
       ...(launchArguments ?? []),
       ...(setup.extra?.args ?? []),
     ];
@@ -448,7 +448,9 @@ export class AppProcess {
     });
     void root.send('Target.setDiscoverTargets', { discover: true }).catch(() => undefined);
     // Each new window waits, before its first document runs a script, for the scripts the reader depends on (`follow`).
-    void holdNewWindows(root).catch(() => undefined);
+    void holdNewWindows(root, app.main).catch((cause: unknown) => {
+      if (current() && !closedWindow(cause)) events.log({ type: 'system', level: 'error', text: `Could not attach to the app's windows: ${String(cause)}` });
+    });
     void app.process.exited.then((exit) => {
       for (const page of app.pages.values()) page.emit('close');
       app.pages.clear();
@@ -494,7 +496,8 @@ export class AppProcess {
     // other dialog goes to the handler `context.onDialog` registered.
     session.on('Page.javascriptDialogOpening', ({ type, message }) => {
       const answer = async (accept: boolean): Promise<void> => {
-        await session.send('Page.handleJavaScriptDialog', { accept });
+        // A first script can open the dialog before Chromium marks the new page active in the browser process.
+        await retryWhileCommitting(() => session.send('Page.handleJavaScriptDialog', { accept }), new Deadline(ANSWER_MS));
       };
       if ((type !== 'alert' && type !== 'confirm') || !report.current()) {
         void answer(type === 'beforeunload').catch(() => undefined);
@@ -551,7 +554,6 @@ export class AppProcess {
       session.send('Page.getFrameTree').then(({ frameTree }) => {
         mainFrame ??= frameTree.frame.id;
       }),
-      session.send('Log.enable'),
       // A hidden or background window still takes focus, as the window a user works in does.
       session.send('Emulation.setFocusEmulationEnabled', { enabled: true }),
     ]) {

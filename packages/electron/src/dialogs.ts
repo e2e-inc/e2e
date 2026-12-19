@@ -76,10 +76,6 @@ export class DialogRouter {
       await dialog.answer(false).catch(() => undefined);
       return;
     }
-    if (typeof handler === 'string') {
-      await dialog.answer(handler === 'accept').catch(() => undefined);
-      return;
-    }
     let decided = false;
     let answered = false;
     const answer = async (accept: boolean): Promise<void> => {
@@ -88,7 +84,8 @@ export class DialogRouter {
       answered = true;
     };
     try {
-      await handler({ type, message, accept: () => answer(true), dismiss: () => answer(false) });
+      if (typeof handler === 'string') await answer(handler === 'accept');
+      else await handler({ type, message, accept: () => answer(true), dismiss: () => answer(false) });
       if (decided) return;
       // Left open, it would block the page and surface later as an unrelated timeout.
       await dialog.answer(false).catch(() => undefined);

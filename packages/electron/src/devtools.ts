@@ -4,12 +4,16 @@
  * isolated world, and the DOM snapshot.
  */
 
+import { randomUUID } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
+import path from 'node:path';
 import { EngineError } from '@e2e-dev/core/engine';
 import { decodeJsonTransfer, encodeJsonTransfer, READER_INIT_SCRIPTS, readSemanticsFunction, REGISTRY_KEY, type JsonTransfer, type RawObservedNode, type SemanticMode } from '@e2e-dev/dom';
 import type { Connection, Session } from './cdp/connection.ts';
 import { closedWindow, stale } from './errors.ts';
 import { inView } from './in-page/in-view.ts';
 import { activeUnder, nodeOp, queryAll, type NodeOps } from './in-page/node-ops.ts';
+import type { MainProcess } from './main-process.ts';
 import { thrown, WORLD_NAME, type PageTarget } from './page.ts';
 import { DomSnapshot } from './snapshot.ts';
 
@@ -84,12 +88,56 @@ const PAGE_READ = `(options, selectors, screen) => {
 }`;
 
 /**
+ * Electron's default app loads --require before the app's entry point. Keep
+ * ready listeners and whenReady callers behind the same barrier until the
+ * browser acknowledges auto-attach. Once an inline alert opens without a
+ * Page handler, Chromium cannot report or answer it retroactively.
+ */
+export function holdFirstWindows(directory: string): string[] {
+  const file = path.join(directory, `e2e-start-${randomUUID()}.cjs`);
+  writeFileSync(file, `
+    process.argv.splice(process.argv.indexOf('--require'), 2);
+    require('node:fs').unlinkSync(__filename);
+    if (require('node:inspector').url()) {
+      const { app } = require('electron');
+      const key = Symbol.for('e2e.attached');
+      const attached = new Promise(resolve => { globalThis[key] = resolve; });
+      const original = { emit: app.emit, whenReady: app.whenReady, isReady: app.isReady };
+      let notify;
+      let released = false;
+      const opened = Promise.all([app.whenReady(), attached]).then(([event]) => {
+        released = true;
+        delete globalThis[key];
+        for (const name of Object.keys(held)) {
+          if (app[name] === held[name]) app[name] = original[name];
+        }
+        notify?.();
+        return event;
+      });
+      const held = {
+        whenReady: () => opened,
+        isReady: () => released,
+        emit(event, ...args) {
+          if (released || event !== 'ready') return original.emit.call(this, event, ...args);
+          notify = () => original.emit.call(this, event, ...args);
+          return this.listenerCount(event) > 0;
+        }
+      };
+      Object.assign(app, held);
+    }
+  `, { flag: 'wx', mode: 0o600 });
+  return ['--require', file];
+}
+
+/**
  * Attaches to every window the app opens from here on, each held before its
  * first document runs a script until `startWindow` lets it go. A
  * window already running when this is sent is attached and not held.
  */
-export async function holdNewWindows(root: Session): Promise<void> {
+export async function holdNewWindows(root: Session, main: Promise<MainProcess | undefined>): Promise<void> {
   await root.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true, filter: [{ type: 'page' }] });
+  const client = await main;
+  await client?.evaluate(() => Reflect.get(globalThis, Symbol.for('e2e.attached'))?.(), undefined);
 }
 
 /**
@@ -100,6 +148,7 @@ export async function holdNewWindows(root: Session): Promise<void> {
 export function startWindow(session: Session): Promise<void> {
   const enabled = session.send('Page.enable');
   session.send('Runtime.enable').catch(() => undefined);
+  session.send('Log.enable').catch(() => undefined);
   for (const source of READER_INIT_SCRIPTS) session.send('Page.addScriptToEvaluateOnNewDocument', { source, runImmediately: true }).catch(() => undefined);
   session.send('Runtime.runIfWaitingForDebugger').catch(() => undefined);
   return enabled;

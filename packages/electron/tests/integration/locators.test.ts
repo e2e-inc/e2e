@@ -4,10 +4,17 @@
  * with one window.
  */
 
+import { writeFileSync } from 'node:fs';
+import path from 'node:path';
 import { inspect } from 'node:util';
 import { describe, it } from 'vitest';
 import { expect } from 'e2e';
-import { launchApp, oneWindow, REFUSAL_WAIT } from './app.ts';
+import { DevTools, holdFirstWindows, holdNewWindows, startWindow } from '../../src/devtools.ts';
+import { ElectronProcess } from '../../src/launcher.ts';
+import { MainProcess } from '../../src/main-process.ts';
+import { PageTarget } from '../../src/page.ts';
+import { dataUrl, launchApp, oneWindow, REFUSAL_WAIT, tempFolder } from './app.ts';
+import { electronBinary, launchEnvironment } from './electron-binary.ts';
 
 describe('locators', () => {
   it('finds fields and buttons on a page whose forms have fields named hasAttribute or children', async () => {
@@ -128,6 +135,40 @@ describe('locators', () => {
     const { screen } = context;
 
     await expect(screen.locator('html')).toBeInViewport();
+  });
+
+  it('keeps the closed shadow root from the first script when attaching to the loaded window', async () => {
+    const cwd = tempFolder();
+    const entry = path.join(cwd, 'main.js');
+    const url = dataUrl(`<body><script>document.body.attachShadow({ mode: 'closed' }).innerHTML = '<button>Pay</button>';</script>`);
+    writeFileSync(entry, `const { app, BrowserWindow } = require('electron');
+      app.once('ready', () => new BrowserWindow({ show: false }).loadURL(${JSON.stringify(url)}));`);
+    const app = new ElectronProcess({ executable: electronBinary(), cwd, env: launchEnvironment(), args: [`--user-data-dir=${cwd}`, ...holdFirstWindows(cwd), entry] });
+    const { root } = app.browser;
+    try {
+      // Let Electron finish startup before asking to auto-attach. Without the hold, the first page is already running.
+      const { targetInfos } = await root.send('Target.getTargets', { filter: [{ type: 'page' }] });
+      expect(targetInfos).toEqual([]);
+      const main = MainProcess.connect(await app.inspector, 5_000, () => undefined);
+      const loaded = new Promise<string>((resolve, reject) => {
+        root.on('Target.attachedToTarget', ({ sessionId, targetInfo }) => {
+          const session = app.browser.session(sessionId);
+          session.on('Page.loadEventFired', () => resolve(targetInfo.targetId));
+          void startWindow(session).catch(reject);
+        });
+      });
+      await holdNewWindows(root, main);
+      const targetId = await loaded;
+      // A second session attaches after the inline script has created its root.
+      const { sessionId } = await root.send('Target.attachToTarget', { targetId, flatten: true });
+      const page = new PageTarget(targetId, app.browser.session(sessionId), url);
+      await startWindow(page.session);
+      const read = await new DevTools().read(page, { testIdAttribute: 'data-testid', secureFieldSelector: 'input[type=password]', mode: { kind: 'all', maxNodes: 100, idSeed: 0 } }, ['button']);
+      expect(read.selected['button']).toHaveLength(1);
+    } finally {
+      app.killNow();
+      await app.exited;
+    }
   });
 
   it('matches a CSS locator in the document and in open and script-attached closed shadow roots, one root at a time', async () => {
