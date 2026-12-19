@@ -624,7 +624,7 @@ export async function readDocument(page: CdpPage, frameId: string, settings: Rea
       items.set(Number(property.name), property.value);
     }
     const first = items.get(0);
-    // The read is JSON text, or an object when the page's serializer was not safe to use. That object is copied by value, which never calls the page's `toJSON`.
+    // An object read is copied by value, which never calls the page's `toJSON`.
     const encoded = first?.objectId === undefined ? first?.value : await page.callOn<unknown>(frameId, first.objectId, 'function () { return this; }');
     if (typeof encoded !== 'string' && (typeof encoded !== 'object' || encoded === null)) throw stale('the page answered the read with no data');
     // The reader's own answer; the caller checks that its ids and nodes align.
