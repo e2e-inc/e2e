@@ -350,8 +350,7 @@ describe('locator action options', () => {
     expect(steps.all()).toEqual([]);
     await screen.getByLabel('Agree').setInputFiles({ ...file, buffer: buffer.subarray(0, limit - 1) });
     const action = actions[0];
-    expect(action?.kind).toBe('setInputFilePayloads');
-    if (action?.kind === 'setInputFilePayloads') expect(action.files[0]?.buffer.byteLength).toBe(limit - 1);
+    expect(action).toMatchObject({ kind: 'setInputFilePayloads', files: [{ buffer: { byteLength: limit - 1 } }] });
   });
 
   it('rejects mixed file paths and buffers in either order', async () => {
@@ -381,7 +380,7 @@ describe('locator action options', () => {
     ]);
     file.buffer[0] = 99;
     const action = actions[0];
-    if (action?.kind === 'setInputFilePayloads') expect(action.files[0]?.buffer).toEqual(new Uint8Array([0, 128, 255]));
+    expect(action).toMatchObject({ files: [{ buffer: new Uint8Array([0, 128, 255]) }] });
     expect(JSON.stringify(steps.all())).not.toContain('AID/');
   });
 
