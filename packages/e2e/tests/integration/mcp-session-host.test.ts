@@ -1298,16 +1298,20 @@ return [(await first) === fallback, second === fallback];`;
     ['expired call budget', 'await screen.evaluate("document.title")'],
     ['action after a callback', 'await context.updateAfterCallback(async () => {})'],
     ['action alongside a callback', 'await context.updateTogether(async () => new Promise(() => {}))'],
+    ['action alongside a rejected callback', 'await context.updateTogether(async () => { throw new Error("callback refused"); })'],
     ['action alongside a detached callback', 'await context.updateTogether(async () => new Promise(() => {}))'],
     ['budget alongside a callback', 'await context.updateTogether(async () => new Promise(() => {}))'],
+    ['budget alongside a rejected callback', 'await context.updateTogether(async () => { throw new Error("callback refused"); })'],
     ['input alongside a callback', 'await context.updateTogether(async () => new Promise(() => {}))'],
     ['tap', 'await screen.getByRole("button", "Submit").tap()'],
   ])('blocks session calls while a cancelled %s is still in the driver', async (action, code) => {
     const started = gate();
     const release = gate();
     const finished = gate();
+    const observed = vi.fn();
     let armed = false;
     const hold = async (): Promise<void> => {
+      observed.mockClear();
       started.open();
       await release.promise;
     };
@@ -1317,6 +1321,7 @@ return [(await first) === fallback, second === fallback];`;
     };
     const fake = createFakeEngine({
       screens: { open: true },
+      observe: observed,
       async onNavigate() {
         if (!armed) return;
         await heldAction();
@@ -1339,7 +1344,7 @@ return [(await first) === fallback, second === fallback];`;
             }
             await Promise.all([
               callback(),
-              action === 'budget alongside a callback' ? budget.run(heldAction) : raceAbort(heldAction, call.signal, 'updateTogether'),
+              action.startsWith('budget alongside') ? budget.run(heldAction) : raceAbort(heldAction, call.signal, 'updateTogether'),
             ]);
           }),
         },
@@ -1381,10 +1386,12 @@ return [(await first) === fallback, second === fallback];`;
       await Promise.race([started.promise, first]);
       const queued = run(active);
       const { result: failed } = await first;
-      expect(failed.content).toMatchObject([{ text: expect.stringMatching(/^Failed: ACTION_FAILED/) }]);
+      const firstError = action.endsWith('rejected callback') ? /callback refused/ : /^Failed: ACTION_FAILED/;
+      expect(failed.content).toMatchObject([{ text: expect.stringMatching(firstError) }]);
       expect(failed).toMatchObject(blocked);
       expect(await queued).toMatchObject({ errorCode: 'CLEANUP_TIMEOUT', result: blocked });
       expect(await run(active)).toMatchObject({ errorCode: 'CLEANUP_TIMEOUT', result: blocked });
+      expect(observed).not.toHaveBeenCalled();
       expect(windows.list()[1]?.focused).toBe(false);
       release.open();
       await finished.promise;
@@ -1398,21 +1405,26 @@ return [(await first) === fallback, second === fallback];`;
   });
 
   it.each([
-    ['ordinary', 'callback'],
-    ['bound', 'callback.bind(null)'],
-    ['proxied', 'new Proxy(callback, {})'],
-    ['thenable', '() => ({ then() {} })'],
-  ])('allows later commands when only a callback in an engine step is still running (%s)', async (_kind, argument) => {
+    ['ordinary', 'context.waitForDownload(callback)'],
+    ['bound', 'context.waitForDownload(callback.bind(null))'],
+    ['proxied', 'context.waitForDownload(new Proxy(callback, {}))'],
+    ['thenable', 'context.waitForDownload(() => ({ then() {} }))'],
+    ['nested in options', 'context.waitForListener({ listeners: [callback] })'],
+  ])('allows later commands when only a callback in an engine step is still running (%s)', async (_kind, action) => {
     const invoked = vi.fn();
     const release = gate();
+    const wait = async (callback: () => Promise<void>): Promise<void> => {
+      invoked();
+      await Promise.race([callback(), release.promise]);
+    };
     const fake = createFakeEngine({
       screens: { open: true },
       extend: () => (_handle, step) => ({
         context: {
-          waitForDownload: step({ name: 'context.waitForDownload' }, (call, trigger: () => Promise<void>) => raceAbort(async () => {
-            invoked();
-            await Promise.race([trigger(), release.promise]);
-          }, call.signal, 'download')),
+          waitForDownload: step({ name: 'context.waitForDownload' }, (call, trigger: () => Promise<void>) =>
+            raceAbort(() => wait(trigger), call.signal, 'download')),
+          waitForListener: step({ name: 'context.waitForListener' }, (call, options: { listeners: [() => Promise<void>] }) =>
+            raceAbort(() => wait(options.listeners[0]), call.signal, 'listener')),
         },
       }),
     });
@@ -1422,7 +1434,7 @@ return [(await first) === fallback, second === fallback];`;
     const fallback = setTimeout(release.open, 5_000);
     try {
       const { result: failed } = await run(`const callback = () => new Promise(() => {});
-await context.waitForScreen(() => context.waitForDownload(${argument}), { timeout: 200 });`);
+await context.waitForScreen(() => ${action}, { timeout: 200 });`);
       expect(invoked).toHaveBeenCalledOnce();
       expect(failed.content).toMatchObject([{ text: expect.stringMatching(/^Failed: ACTION_FAILED/) }]);
       expect(failed.content).toMatchObject([{ text: expect.not.stringContaining('CLEANUP_TIMEOUT') }]);

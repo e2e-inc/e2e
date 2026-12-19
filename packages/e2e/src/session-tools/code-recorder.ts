@@ -590,7 +590,7 @@ export class Recorder {
       const timeout = screenTriggerTimeout();
       const invoke = () => insideFunction.run(true, () => Reflect.apply(code as (...values: unknown[]) => unknown, this, args));
       const result = inCall(() => timeout === undefined ? invoke() : runInPollScope(triggers?.current, () => inScreenTrigger(timeout, invoke)));
-      return callbackResult(handler, result);
+      return callbackResult(result);
     };
     // An engine sends a page script as its text, and a handler may be told apart by its arity.
     Object.defineProperties(handler, {
@@ -765,9 +765,9 @@ function isCallback(value: object): boolean {
 }
 
 /** End only the engine's wait for test code. Driver work alongside the callback still belongs to the command. */
-function callbackResult(handler: object, result: unknown): unknown {
+function callbackResult(result: unknown): unknown {
   const owner = operationOwner.get(globalThis)?.getStore();
-  if (!owner?.driverArgs?.includes(handler) || !isPromiseLike(result)) return result;
+  if (!owner?.driverAction || !isPromiseLike(result)) return result;
   const end = owner.scope?.endSignal;
   if (end === undefined) return result;
   let cancel: () => void = () => undefined;

@@ -385,7 +385,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
     (stepOptions, run) => {
       const verifies = stepOptions.verifies ?? stepOptions.kind === 'assertion';
       return step(stepOptions, (call, ...args) =>
-        pending.step(call, (watched) => inDriverAction(() => run(watched, ...args), args), verifies));
+        pending.step(call, (watched) => inDriverAction(() => run(watched, ...args)), verifies));
     };
 
   let locateRevision = 0;

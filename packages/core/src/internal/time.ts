@@ -373,6 +373,8 @@ export async function withAbort<T>(
 ): Promise<T> {
   if (typeof work === 'function' && signal.aborted) throw abortError(signal, fallback);
   const promise = typeof work === 'function' ? work() : work;
+  // A sibling can reject and start command cleanup before the abort race unwinds.
+  trackDriver(promise);
   let listener: (() => void) | undefined;
   try {
     if (signal.aborted) {
@@ -388,7 +390,6 @@ export async function withAbort<T>(
     ]);
   } finally {
     if (listener !== undefined) signal.removeEventListener('abort', listener);
-    if (signal.aborted) trackDriver(promise);
   }
 }
 

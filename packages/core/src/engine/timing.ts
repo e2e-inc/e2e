@@ -183,21 +183,16 @@ export class CallBudget {
         listener = () => reject(abortError(signal, () => this.aborted()));
         signal.addEventListener('abort', listener, { once: true });
       });
-      // The command can finish draining before this race unwinds. Track the driver
-      // at cancellation, in the caller's scope, even if work aborts synchronously.
-      let started: Promise<T> | undefined;
-      const abandoned = () => { if (started !== undefined) trackDriver(started); };
-      aborted.catch(abandoned);
-      started = work();
+      // Observed up front so a synchronous throw after aborting inside `work()` never leaves an unhandled rejection.
+      aborted.catch(() => undefined);
+      const started = work();
+      trackDriver(started);
       if (signal.aborted) {
         started.catch(() => undefined);
         throw abortError(signal, () => this.aborted());
       }
       // One race and one cleanup: whichever of the work, the abort, and the timer ends the call, the timer and the listener both go, so work that never settles holds neither.
-      return await withTimeout(Promise.race([started, aborted]), Math.max(1, this.deadline.remaining()), () => {
-        abandoned();
-        return this.end();
-      });
+      return await withTimeout(Promise.race([started, aborted]), Math.max(1, this.deadline.remaining()), () => this.end());
     } catch (cause) {
       throw this.translate(abortedCause(cause, signal, () => this.aborted()), this.label, this.committed);
     } finally {

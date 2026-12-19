@@ -10,7 +10,7 @@ export interface OperationScope {
     trackTriggerAction?(work: Promise<unknown>): void;
   } | undefined;
   readonly triggerTimeout?: AbortSignal;
-  readonly driverArgs?: readonly unknown[];
+  readonly driverAction?: true;
   readonly readSignal?: AbortSignal;
   readonly outlives?: true;
 }
@@ -26,13 +26,13 @@ export const operationOwner = operationSlot<OperationScope>();
 /** A driver can keep changing the app after its caller stops waiting for it. */
 export function trackDriver(work: Promise<unknown>): void {
   const owner = operationOwner.get(globalThis)?.getStore();
-  if (owner?.driverArgs !== undefined) owner.scope?.trackTriggerAction?.(work);
+  if (owner?.driverAction) owner.scope?.trackTriggerAction?.(work);
 }
 
 /** Keep a trigger's driver work until it settles, even if the engine stops waiting on abort. */
-export function inDriverAction<T>(run: () => T, extensionArgs?: readonly unknown[]): T {
+export function inDriverAction<T>(run: () => T): T {
   const storage = operationOwner.get(globalThis);
   const owner = storage?.getStore();
   if (storage === undefined || owner?.triggerTimeout === undefined || owner.scope?.trackTriggerAction === undefined) return run();
-  return storage.run({ ...owner, driverArgs: extensionArgs ?? [] }, run);
+  return storage.run({ ...owner, driverAction: true }, run);
 }
