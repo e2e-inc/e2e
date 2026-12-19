@@ -692,9 +692,10 @@ describe('StepTraceSession', () => {
     const tap = { name: 'tap', summary: 'tap Save', target: { role: 'button', name: 'Save' } } as const;
     const cache = entryContext({ startPath: `${FAKE_APP_URL}/`, actions: [tap, tap] });
     const deleted: string[] = [];
+    const slowDelete = stop === 'step timeout with a slow store' || stop === 'timeout after hand-off';
     cache.store.delete = async (key) => {
       deleted.push(key);
-      if (stop === 'step timeout with a slow store') await new Promise((resolve) => setTimeout(resolve, 20_000));
+      if (slowDelete) await new Promise((resolve) => setTimeout(resolve, 20_000));
     };
     const stall = () => new Promise<never>(() => {});
     let taps = 0;
@@ -720,7 +721,7 @@ describe('StepTraceSession', () => {
     const step = steps.completed().at(-1)!;
     expect(step.error?.code).toBe(code);
     expect(deleted).toEqual(evict ? ['a'.repeat(64)] : []);
-    if (stop === 'step timeout with a slow store' || stop === 'step timeout with a stalled store read') {
+    if (slowDelete || stop === 'step timeout with a stalled store read') {
       expect(step.durationMs).toBeLessThan(20_000);
       expect(cache.staged).toEqual([]);
     }

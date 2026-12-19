@@ -112,7 +112,7 @@ type StageOutcome = 'staged' | 'no-change' | 'skipped';
 /** Characters of a step's cache detail the report admits. */
 const MAX_CACHE_DETAIL_CHARS = 600;
 
-/** A replay that ran out of time or actions can still finish a local delete, but cannot wait out a store outage. */
+/** A failed step can still finish a local delete, but cannot wait out a store outage. */
 const EVICTION_GRACE_MS = 100;
 
 /**
@@ -449,9 +449,7 @@ export class StepTraceSession {
       case 'no-verdict':
         return;
       case 'failed':
-        if (this.replayProgress !== undefined && this.toolStop?.kind !== 'threw') {
-          await this.evict(stoppedReplay?.entry);
-        }
+        if (this.replayProgress !== undefined && this.toolStop?.kind !== 'threw') await this.evict(this.replayProgress.entry);
         return;
       case 'passed':
         if (this.repairedAfterEndMismatch()) {await this.evict();}
@@ -800,14 +798,14 @@ export class StepTraceSession {
   }
 
   /** Only a confirmed delete counts as an eviction. */
-  private async evict(stoppedEntry?: TraceEntry): Promise<void> {
+  private async evict(failedEntry?: TraceEntry): Promise<void> {
     if (this.cache.store.delete === undefined) return;
     let timeoutMs: number | undefined;
-    if (stoppedEntry !== undefined) {
+    if (failedEntry !== undefined) {
       // Another checkout may have replaced the recording while this replay waited for its deadline.
       const grace = new Deadline(EVICTION_GRACE_MS);
       const current = await withTimeout(this.readEntry(), grace.remaining(), () => new Error('cache recheck timed out')).catch(() => undefined);
-      if (current?.status !== 'hit' || !isDeepStrictEqual(current.entry, stoppedEntry) || grace.expired()) return;
+      if (current?.status !== 'hit' || !isDeepStrictEqual(current.entry, failedEntry) || grace.expired()) return;
       timeoutMs = grace.remaining();
     }
     if (await evictTrace(this.cache.store, this.keyHash, timeoutMs)) {
