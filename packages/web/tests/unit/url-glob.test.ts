@@ -35,6 +35,7 @@ describe('URL globs', () => {
     expect(matches(glob, 'http://a.test/x')).toBe(true);
     expect(matches(glob, 'https://a.test/x')).toBe(false);
     expect(matches(glob, 'https://a.test:80/x')).toBe(true);
+    expect(matches('http{,s}://127.*:80/a/*', 'http://127.0.0.1:8080/a/1')).toBe(false);
     expect(matches('http://*.test:{80,443}/**', 'http://a.test/x')).toBe(true);
     expect(matches('http://*.test:{80,443}/**', 'http://a.test:8080/x')).toBe(false);
   });
