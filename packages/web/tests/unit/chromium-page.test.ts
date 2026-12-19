@@ -1194,6 +1194,25 @@ describe('CdpPage regressions on real Chromium', () => {
         releaseRemove();
         own.session.send = origSend as typeof own.session.send;
       }
+
+      // 5. Sensitive fill into an unfocused <iframe sandbox="allow-scripts"> (srcdoc and src) keeps focus via userGesture.
+      await own.evaluateMainWorld(own.mainFrame, `(() => {
+        document.body.innerHTML = '<input id="host-focus" type="text"><iframe id="sb-srcdoc" sandbox="allow-scripts" srcdoc="<input id=sb-pw type=password aria-label=Sandboxed>"></iframe><iframe id="sb-src" sandbox="allow-scripts" src="${origin}/refuses-insert"></iframe>';
+        document.getElementById('host-focus').focus();
+      })()`);
+      await expect.poll(() => own.frames().filter((frame) => frame.frameId !== own.mainFrame && frame.mainWorldId !== undefined).length).toBe(2);
+      const [sbSrcdocPw] = await nodesOn(own, frameNode('#sb-srcdoc', { kind: 'custom', type: 'selector', value: '#sb-pw' }));
+      await performOnNode(own, registry, sbSrcdocPw!.ref, { kind: 'fill', value: 'sandbox-secret-1', sensitive: true }, call());
+      const srcdocFrame = own.frames().find((frame) => frame.frameId !== own.mainFrame && frame.url === 'about:srcdoc');
+      expect(srcdocFrame).toBeDefined();
+      expect(await own.evaluateMainWorld<string>(srcdocFrame!.frameId, `document.getElementById('sb-pw').value`)).toBe('sandbox-secret-1');
+
+      await own.evaluateMainWorld(own.mainFrame, `document.getElementById('host-focus').focus()`);
+      const [sbSrcInput] = await nodesOn(own, frameNode('#sb-src', { kind: 'custom', type: 'selector', value: '#f' }));
+      await performOnNode(own, registry, sbSrcInput!.ref, { kind: 'fill', value: 'sandbox-secret-2', sensitive: true }, call());
+      const srcFrame = own.frames().find((frame) => frame.url.endsWith('/refuses-insert'));
+      expect(srcFrame).toBeDefined();
+      expect(await own.evaluateMainWorld<string>(srcFrame!.frameId, `document.getElementById('f').value`)).toBe('sandbox-secret-2');
     } finally {
       await own.close();
     }

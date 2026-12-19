@@ -1252,7 +1252,7 @@ export class CdpPage {
       objectId,
       functionDeclaration: node.objectId === undefined ? CALL_REGISTRY_OP : CALL_SELF,
       arguments: [node, { value: op }, { value: args }],
-      userGesture: frameId !== this.mainFrameId && (op === 'fillValue' || op === 'focus' || op === 'selectOption'),
+      userGesture: frameId !== this.mainFrameId && (op === 'fillValue' || op === 'prepareSensitiveFill' || op === 'focus' || op === 'selectOption'),
       returnByValue: true,
       awaitPromise: true,
     }));
