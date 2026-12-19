@@ -182,13 +182,12 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
           const ab = decode(tag.ta.buf);
           if (!(ab instanceof ArrayBuffer)) throw new Error('invalid typed array buffer');
           const offset = tag.ta.o === undefined ? 0 : tag.ta.o;
-          const byteLength = tag.ta.l === undefined ? ab.byteLength - (typeof offset === 'number' ? offset : 0) : tag.ta.l;
-          if (
-            typeof offset !== 'number' || typeof byteLength !== 'number'
-            || !Number.isInteger(offset) || !Number.isInteger(byteLength)
-            || offset < 0 || byteLength < 0 || offset + byteLength > ab.byteLength
-            || offset % bpe !== 0 || byteLength % bpe !== 0
-          ) {
+          if (typeof offset !== 'number' || !Number.isInteger(offset)) throw new Error('invalid typed array bounds');
+          const byteLength = tag.ta.l === undefined ? ab.byteLength - offset : tag.ta.l;
+          if (typeof byteLength !== 'number' || !Number.isInteger(byteLength)) throw new Error('invalid typed array bounds');
+          const inBounds = offset >= 0 && byteLength >= 0 && offset + byteLength <= ab.byteLength;
+          const aligned = offset % bpe === 0 && byteLength % bpe === 0;
+          if (!inBounds || !aligned) {
             throw new Error('invalid typed array bounds');
           }
           view = new ArrayType(ab, offset, ArrayType.BYTES_PER_ELEMENT === undefined ? byteLength : byteLength / bpe);
@@ -246,8 +245,10 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
     req.addEventListener('success', () => resolve(req.result));
     req.addEventListener('error', () => reject(req.error));
   });
-  const key = (keyPath: string | string[] | null): KeyPath =>
-    keyPath === null ? {} : Array.isArray(keyPath) ? { keyPathArray: keyPath } : { keyPath };
+  const key = (keyPath: string | string[] | null): KeyPath => {
+    if (keyPath === null) return {};
+    return Array.isArray(keyPath) ? { keyPathArray: keyPath } : { keyPath };
+  };
   if (seed !== undefined) {
     localStorage.clear();
     for (const { name, value } of seed.localStorage) localStorage.setItem(name, value);
@@ -343,6 +344,9 @@ function storageWorld(session: Session, frameId: string): Promise<Protocol.Page.
   return world;
 }
 
+/** The frame showed another origin by the time its storage was read: it navigated after it was picked for its origin. */
+class StorageOriginChanged extends Error {}
+
 /** Passes saved data as protocol arguments so no saved string becomes JavaScript source. */
 async function storageForFrame(session: Session, frameId: string, origin: string, seed?: Origin): Promise<unknown> {
   const { executionContextId } = await storageWorld(session, frameId);
@@ -351,7 +355,13 @@ async function storageForFrame(session: Session, frameId: string, origin: string
     arguments: [{ value: origin }, ...(seed === undefined ? [] : [{ value: seed }])],
     awaitPromise: true, returnByValue: true,
   });
-  if (exceptionDetails) throw new Error('the browser could not access origin storage');
+  if (exceptionDetails) {
+    // `originStorage` runs from its source text, so its own words are the only way it can name this case.
+    if ((exceptionDetails.exception?.description ?? exceptionDetails.text).includes('storage origin changed')) {
+      throw new StorageOriginChanged('the frame left the origin before its storage was read');
+    }
+    throw new Error('the browser could not access origin storage');
+  }
   return result.value;
 }
 
@@ -372,8 +382,9 @@ export async function exportStorageState(
     }
     for (const child of childFrames ?? []) await visit(session, child);
   };
+  // A frame that closed or navigated away leaves its origin to the background read.
   const ignoreClosedFrame = (cause: unknown) => {
-    if (connection.isClosed() || (!isDisconnectedError(cause) && !isNavigationRaceError(cause))) throw cause;
+    if (connection.isClosed() || (!isDisconnectedError(cause) && !isNavigationRaceError(cause) && !(cause instanceof StorageOriginChanged))) throw cause;
   };
   for (const session of openSessions) {
     await session.send('Page.getFrameTree').then(({ frameTree }) => visit(session, frameTree)).catch(ignoreClosedFrame);
