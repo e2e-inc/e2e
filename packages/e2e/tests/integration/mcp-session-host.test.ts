@@ -979,12 +979,13 @@ return [early, found === expected, await found.isClosed()];`;
     }
   });
 
-  it('takes a returned tab while a concurrent open has not yet returned its id', async () => {
+  it.each(['screens', 'matcher', 'newScreen'])('takes the first tab identified by %s while a concurrent open has no id', async (source) => {
     const visible = gate();
     const release = gate();
     const fake = createFakeEngine({
       screens: { open: true },
       extend: () => () => ({ context: {
+        popup() { fake.screens!.add('Receipt'); },
         listed() { return visible.promise; },
         finishOpen() { release.open(); },
       } }),
@@ -1011,11 +1012,20 @@ return [early, found === expected, await found.isClosed()];`;
     const id = sessionId(await coded.open({}));
     try {
       const code = `let slow, ready;
+const source = ${JSON.stringify(source)};
 try {
   const found = await context.waitForScreen(async () => {
+    if (source !== 'newScreen') {
+      await context.popup();
+      ready = source === 'screens'
+        ? (await context.screens({ title: 'Receipt' }))[0]
+        : await context.waitForScreen({ title: 'Receipt' });
+    }
     slow = context.newScreen();
     await context.listed();
-    ready = await context.newScreen();
+    await context.screens();
+    const later = await context.newScreen();
+    if (source === 'newScreen') ready = later;
   }, { timeout: 1_000 });
   return found === ready;
 } finally {

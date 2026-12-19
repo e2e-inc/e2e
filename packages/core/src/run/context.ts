@@ -269,6 +269,11 @@ function screensMembers(parts: ContextParts): Partial<WindowScreens<WindowScreen
   const { engine, steps } = base;
   const { windows } = engine.session;
 
+  // A listing can see a tab before open returns its id, or while it navigates.
+  let awaitingId = 0;
+  const opening = new Set<string>();
+  const identified = new WeakSet<WindowScreen>();
+
   // One object per screen for the whole attempt, so a test can compare the screens two calls gave.
   const held = new Map<string, WindowScreen>();
   const screenOf = (listed: EngineScreen): WindowScreen => {
@@ -278,18 +283,15 @@ function screensMembers(parts: ContextParts): Partial<WindowScreens<WindowScreen
       screen = buildScreen<WindowScreen>(screenContext, parts.screenExtension, parts.lifecycle, windowMembers(screenContext, listed.id));
       held.set(listed.id, screen);
     }
+    if (awaitingId === 0 && !opening.has(listed.id)) identified.add(screen);
     return screen;
   };
 
-  // A listing can see a tab before open returns its id, or while it navigates.
-  let awaitingId = 0;
-  const opening = new Set<string>();
-  const returned = new WeakSet<WindowScreen>();
-  /** While an id is unknown, only tabs already returned by newScreen are unambiguous. */
+  /** A screen identified before a pending open cannot belong to it. */
   const available = (id: string) => {
     if (awaitingId === 0) return !opening.has(id);
     const screen = held.get(id);
-    return screen !== undefined && returned.has(screen);
+    return screen !== undefined && identified.has(screen);
   };
   const triggerWaits = new Set<Set<string>>();
   /** A failed tab can appear in a concurrent wait, even when the caller opened it outside the trigger. */
@@ -325,7 +327,7 @@ function screensMembers(parts: ContextParts): Partial<WindowScreens<WindowScreen
         return screenOf(listed);
       });
       if (url !== undefined) await opened.navigate(url);
-      returned.add(opened);
+      identified.add(opened);
       return opened;
     } catch (cause) {
       abandoned = true;
