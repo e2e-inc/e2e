@@ -102,4 +102,16 @@ describe.each(ENGINES)('an iframe editor in $name', ({ options, installed }) => 
     await handle.keyboard.type({ text: 'Hi', replace: false }, operation());
     expect(await shown.evaluate(() => document.querySelector('iframe')!.contentDocument!.body.textContent)).toBe('Hi');
   });
+
+  it.skipIf(!installed)('refuses typing while focus is outside the frame of the editor', async () => {
+    const { handle } = editor!;
+    await handle.navigate({ url: 'about:blank' }, operation());
+    const shown = await testPage(handle);
+    await shown.setContent('<button id="stop">Stop</button><iframe srcdoc="<body contenteditable></body>"></iframe>');
+    const [stop] = await handle.locate({ kind: 'custom', type: 'selector', value: '#stop' }, operation());
+    await handle.perform(stop!.ref, { kind: 'focus' }, operation());
+    await handle.observe({}, operation());
+    await expect(handle.keyboard.type({ text: 'lost', replace: false }, operation())).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
+    expect(await shown.evaluate(() => document.querySelector('iframe')!.contentDocument!.body.textContent)).toBe('');
+  });
 });

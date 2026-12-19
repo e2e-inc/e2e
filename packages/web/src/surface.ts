@@ -1056,7 +1056,9 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
             }
             if (active === null) return false;
             // Keys to the page itself are lost, unless the page is being edited: the body of an iframe editor is its editing host.
-            if (active === document.body || active === document.documentElement) return active instanceof HTMLElement && active.isContentEditable;
+            // A frame focus never entered, or has left, keeps its body as its active element, so the body counts only while
+            // the frame's document holds focus.
+            if (active === document.body || active === document.documentElement) return active instanceof HTMLElement && active.isContentEditable && document.hasFocus();
             if (active instanceof HTMLInputElement) {
               return !active.disabled && !active.readOnly && !['button', 'submit', 'reset', 'checkbox', 'radio', 'file', 'image', 'range', 'color'].includes(active.type);
             }
