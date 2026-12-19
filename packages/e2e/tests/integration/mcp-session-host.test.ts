@@ -1406,20 +1406,25 @@ return [(await first) === fallback, second === fallback];`;
     }
   });
 
-  it.each(['listener', 'listener.bind(null)', 'new Proxy(listener, {})'])('releases an engine connection callback but cancels its late screen action with %s', async (expression) => {
+  it.each([
+    ['listener', '() => context.listen(callback)'],
+    ['listener.bind(null)', '() => context.listen(callback)'],
+    ['new Proxy(listener, {})', '() => context.listen(callback)'],
+    ['listener', 'callback'],
+  ])('releases an engine connection callback but cancels its late screen action with %s and trigger %s', async (expression, trigger) => {
     const connection = AsyncLocalStorage.snapshot();
-    let saved: (() => Promise<void>) | undefined;
+    let saved: ((event: string) => Promise<void>) | undefined;
     const called = vi.fn();
     let rejection: unknown;
     const fake = createFakeEngine({
       screens: { open: true },
       extend: () => (_handle, step) => ({
         context: {
-          remember(listener: () => Promise<void>) { saved = listener; },
-          listen: step({ name: 'context.listen' }, (call, listener: () => Promise<void>) =>
+          remember(listener: (event: string) => Promise<void>) { saved = listener; },
+          listen: step({ name: 'context.listen' }, (call, listener: (event: string) => Promise<void>) =>
             raceAbort(() => connection(() => {
               called(listener === saved);
-              const pending = listener();
+              const pending = listener('connected');
               void pending.then(() => {}).catch((cause: unknown) => { rejection = cause; });
               return pending;
             }), call.signal, 'listen')),
@@ -1434,14 +1439,15 @@ return [(await first) === fallback, second === fallback];`;
         const resume = Promise.withResolvers();
         const finished = Promise.withResolvers();
         globalThis.resumeListener = () => { resume.resolve(); return finished.promise; };
-        async function listener() {
+        async function listener(event) {
+          if (event === undefined) return context.listen(callback);
           await resume.promise;
           try { await context.newScreen(); finished.resolve('opened'); }
           catch (error) { finished.resolve(error.code); }
         }
         const callback = ${expression};
         context.remember(callback);
-        await context.waitForScreen(() => context.listen(callback), { timeout: 200 });
+        await context.waitForScreen(${trigger}, { timeout: 200 });
       `);
       expect(called).toHaveBeenCalledWith(true);
       expect(result.content).toMatchObject([{ text: expect.stringMatching(/^Failed: ACTION_FAILED/) }]);

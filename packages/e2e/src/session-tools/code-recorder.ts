@@ -631,16 +631,13 @@ export class Recorder {
     const handler = function (this: unknown, ...args: unknown[]): unknown {
       // A nested callback keeps the invoking command, even after another command has started.
       const owner = operationOwner.get(globalThis)?.getStore();
-      const active = calls.values().next().value;
-      const waiting = owner?.triggerTimeout === undefined ? active?.owner : undefined;
-      const connection = waiting?.triggerTimeout && waiting.scope && !waiting.scope.over && waiting.scope === triggers?.current
-        ? waiting
-        : undefined;
-      const timeout = owner?.triggerTimeout ?? connection?.triggerTimeout;
+      const connection = owner?.triggerTimeout === undefined ? waitingCall(calls, triggers) : undefined;
+      const active = connection ?? calls.values().next().value;
+      const timeout = owner?.triggerTimeout ?? connection?.owner?.triggerTimeout;
       const scope = owner?.scope?.trackTriggerAction ? currentPollScope() : triggers?.current;
       const invoke = () => insideFunction.run(true, () => Reflect.apply(code as (...values: unknown[]) => unknown, this, args));
       const result = (active?.inCall ?? registered)(() => timeout === undefined ? invoke() : runInPollScope(scope, () => inScreenTrigger(timeout, invoke)));
-      return callbackResult(result, (owner?.driverAction ? owner : connection)?.scope?.endSignal);
+      return callbackResult(result, (owner?.driverAction ? owner : connection?.owner)?.scope?.endSignal);
     };
     // An engine sends a page script as its text, and a handler may be told apart by its arity.
     Object.defineProperties(handler, {
@@ -808,6 +805,15 @@ function memberText(text: string, key: string): string {
   }
 
   return IDENTIFIER.test(key) ? `${text}.${key}` : `${text}[${JSON.stringify(key)}]`;
+}
+
+/** A function can be both the outer trigger and the listener awaited by a call inside it. */
+function waitingCall(calls: ReadonlySet<ListenerCall>, triggers: SessionTriggers | undefined): ListenerCall | undefined {
+  for (const call of calls) {
+    const { owner } = call;
+    if (owner?.triggerTimeout && owner.scope && !owner.scope.over && owner.scope === triggers?.current) return call;
+  }
+  return undefined;
 }
 
 /** Keep error reporting in the originating call without binding saved routes to its trigger. */
