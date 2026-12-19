@@ -2793,7 +2793,8 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     const focusableControls = new Set(['button', 'input', 'select', 'textarea', 'summary']);
     const tableRoles = new Set(['rowgroup', 'row', 'cell', 'gridcell', 'columnheader', 'rowheader']);
     const hasGlobalAriaOrFocus = (el: Element): boolean => {
-      if (hasAttr(el, 'aria-label') || hasAttr(el, 'aria-labelledby') || hasAttr(el, 'aria-describedby') || hasAttr(el, 'title')) return true;
+      // A `title` is no global ARIA attribute: `<span role="none" title="Tip">` stays presentational, as in Playwright.
+      if (hasAttr(el, 'aria-label') || hasAttr(el, 'aria-labelledby') || hasAttr(el, 'aria-describedby')) return true;
       const tabindex = getAttr(el, 'tabindex');
       if (tabindex !== null && tabindex.trim() !== '') return true;
       const tag = tagOf(el).toLowerCase();
@@ -2862,7 +2863,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         case 'select':
           return hasAttr(el, 'multiple') || (el as HTMLSelectElement).size > 1 ? 'listbox' : 'combobox';
         case 'img':
-          if (getAttr(el, 'alt') === '' && !hasGlobalAriaOrFocus(el)) return 'presentation';
+          if (getAttr(el, 'alt') === '' && !hasAttr(el, 'title') && !hasGlobalAriaOrFocus(el)) return 'presentation';
           return 'img';
         case 'header':
         case 'footer': {
@@ -3048,7 +3049,9 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       if (ariaLabel !== null && ariaLabel.trim() !== '') return ariaLabel;
       const tag = tagOf(el).toLowerCase();
       if (tag === 'br') return ' ';
-      if (tag === 'img' || (el instanceof HTMLInputElement && el.type === 'image')) {
+      // A `presentation` or `none` element has no text alternative of its own: only its content counts.
+      const presentational = isPresentationalRole(implicitRoleOf(el));
+      if (!presentational && (tag === 'img' || (el instanceof HTMLInputElement && el.type === 'image'))) {
         return getAttr(el, 'alt') ?? getAttr(el, 'title') ?? '';
       }
       if (el instanceof HTMLInputElement && (el.type === 'button' || el.type === 'submit' || el.type === 'reset')) {
@@ -3184,7 +3187,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       const after = pseudoContentOf(el, '::after');
       if (after !== '') parts.push(after);
       const joined = parts.join('');
-      if (joined !== '') return joined;
+      if (joined !== '' || presentational) return joined;
       const title = getAttr(el, 'title');
       return title === null ? '' : title.trim();
     };
