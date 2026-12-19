@@ -3,7 +3,7 @@
 import nodePath from 'node:path';
 import { describeValue } from '../config/validate.ts';
 import { isKeyModifier, KEY_MODIFIERS, SCROLL_EDGES, SCROLL_STEP, type KeyModifier, type ScrollEdge } from '../engine/contract.ts';
-import type { LocatorAction, LocatorExpression, Observation, SemanticNode } from '../engine/surface.ts';
+import type { LocatorAction, LocatorExpression, NodeRef, Observation, SemanticNode } from '../engine/surface.ts';
 import { locatorBrand } from '../internal/brands.ts';
 import { isSecret } from '../secrets.ts';
 import { asEngineError, MAX_STALE_RELOCATIONS, TestError, withHint } from '../internal/errors.ts';
@@ -364,10 +364,20 @@ async function scrollUntilVisible(context: ScreenContext, scope: LocatorExpressi
   // On `screen`, scroll the container under the screen's center. On a locator,
   // scroll that node directly so a container pages without hovering it first.
   // Bound every swipe by the search deadline rather than the action timeout.
-  const swipeStep = (deadline: Deadline, continuation: boolean) =>
-    scope === undefined
-      ? engine.session.swipe(continuation ? { ...step, continuation: true } : step, engine.operationWithin(deadline))
-      : engine.performUntil(scope, step, deadline);
+  const swipeStep = async (
+    deadline: Deadline,
+    continuation: boolean,
+    proceed: (container?: SemanticNode) => Promise<boolean | NodeRef>,
+  ): Promise<boolean> => {
+    if (scope !== undefined) return engine.performUntil(scope, step, deadline, undefined, proceed);
+    const swipe = continuation ? { ...step, continuation: true as const } : step;
+    if (!continuation && engine.supports('swipe')) {
+      await engine.session.rootRef(engine.operationWithin(deadline));
+      if (!(await proceed())) return false;
+    }
+    await engine.session.swipe(swipe, engine.operationWithin(deadline));
+    return true;
+  };
   const label = describeExpression(internals.expression);
   await context.steps.run('screen', 'screen.scrollUntilVisible', label, async () => {
     const deadline = engine.deadline(options?.timeout ?? 30_000);
@@ -384,20 +394,43 @@ async function scrollUntilVisible(context: ScreenContext, scope: LocatorExpressi
     // still visible. Give that read a fresh window even if the deadline
     // expired during scrollIntoView.
     let gaveUp: { readonly cause: unknown } | undefined;
-    for (;;) {
-      const window = gaveUp === undefined ? reads : reads.confirming(POLL_INTERVAL_MS);
-      let node: SemanticNode | null;
+    let foundWhileWaiting: SemanticNode | undefined;
+    let readFailure: { readonly cause: unknown } | undefined;
+    const readTarget = async (window = reads): Promise<SemanticNode | null> => {
       try {
-        ({ node } = await engine.tryRead(internals.expression, window));
+        const { node } = await engine.tryRead(internals.expression, window);
         sampled = true;
+        return node;
       } catch (cause) {
         // If a confirmation read times out before the search deadline, the
         // read itself hung, so surface its timeout instead of notVisible.
-        if (!sampled) throw cause;
         const confirmationTimedOut = gaveUp !== undefined && deadline.expired() && isOperationTimeout(cause);
-        if (window.cutOff(cause) || confirmationTimedOut) throw notVisible(gaveUp?.cause ?? cause);
-        throw cause;
+        const failure = sampled && (window.cutOff(cause) || confirmationTimedOut) ? notVisible(gaveUp?.cause ?? cause) : cause;
+        readFailure = { cause: failure };
+        throw failure;
       }
+    };
+    // A locator can take time to resolve its container. Recheck once it is
+    // ready, and reuse the newer same-node ref if the read superseded it.
+    const stillHidden = async (container?: SemanticNode): Promise<boolean | NodeRef> => {
+      const node = await readTarget();
+      const ref = node?.ref;
+      if (isNodeVisible(node)) {
+        foundWhileWaiting = node;
+        return false;
+      }
+      if (deadline.expired()) {
+        // Recorded so the swipe's handling passes it on as it is.
+        const failure = notVisible();
+        readFailure = { cause: failure };
+        throw failure;
+      }
+      return ref !== undefined && ref.id === container?.ref.id ? ref : true;
+    };
+    for (;;) {
+      const window = gaveUp === undefined ? reads : reads.confirming(POLL_INTERVAL_MS);
+      const node = foundWhileWaiting ?? await readTarget(window);
+      foundWhileWaiting = undefined;
       if (isNodeVisible(node)) {
         // Bring the node into view even on the first read, since a visible row
         // can still be clipped at a container edge or below the fold. Act on
@@ -429,9 +462,9 @@ async function scrollUntilVisible(context: ScreenContext, scope: LocatorExpressi
       if (deadline.expired()) throw notVisible(gaveUp?.cause);
       gaveUp = undefined;
       try {
-        await swipeStep(deadline, swiped);
-        swiped = true;
+        if (await swipeStep(deadline, swiped, stillHidden)) swiped = true;
       } catch (cause) {
+        if (readFailure !== undefined && cause === readFailure.cause) throw cause;
         // A swipe cut by the scroll's deadline is the scroll timing out. The
         // engine's timer can wake a millisecond before this clock reads the
         // deadline, so a swipe that ran out of its budget within a poll

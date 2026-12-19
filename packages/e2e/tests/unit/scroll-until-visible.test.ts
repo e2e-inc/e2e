@@ -91,6 +91,8 @@ interface ScrollScript {
   readonly swipeMs?: number;
   /** The action timeout of the locator engine; default 1000 ms. */
   readonly actionTimeout?: number;
+  /** Time taken by each locator lookup, if configured. */
+  readonly locateMs?: number;
 }
 
 /** A screen over a fake engine that pages through `screens` one swipe at a time and logs every swipe. */
@@ -98,6 +100,8 @@ async function scrollScreen(script: ScrollScript) {
   const swipes: Swipe[] = [];
   const broughtIntoView: string[] = [];
   const located: string[] = [];
+  let locateCount = 0;
+  let observeCount = 0;
   let staleOnce = script.intoViewFails === 'stale';
   let gone = false;
   let hidden = false;
@@ -111,8 +115,13 @@ async function scrollScreen(script: ScrollScript) {
     new EngineError(code, text, { retryable: false, cause: new EngineError('OPERATION_TIMEOUT', 'the drags take longer than the time left', { retryable: false }) });
   const { screen, steps } = await screenOver({
     // The root stays one node whatever is on screen, since a viewport swipe is addressed to it.
-    observe: () => ({ root: { ref: ROOT, role: 'root', children: current() }, viewport: VIEWPORT }),
-    locate: (expression) => {
+    observe: () => {
+      observeCount += 1;
+      return { root: { ref: ROOT, role: 'root', children: current() }, viewport: VIEWPORT };
+    },
+    locate: async (expression) => {
+      locateCount += 1;
+      if (script.locateMs !== undefined) await sleep(script.locateMs);
       if (script.readTimesOutAfterIntoView === true && intoViewFailed) throw new EngineError('OPERATION_TIMEOUT', 'the read did not answer', { retryable: false });
       const found = resolveExpression(expression, current());
       located.push(...found.map((node) => node.ref.id));
@@ -180,7 +189,7 @@ async function scrollScreen(script: ScrollScript) {
     ...(script.attemptMs === undefined ? {} : { attemptMs: script.attemptMs }),
     ...(script.abort === undefined ? {} : { signal: script.abort.signal }),
   });
-  return { screen, steps, swipes, broughtIntoView, located };
+  return { screen, steps, swipes, broughtIntoView, located, get locateCount() { return locateCount; }, get observeCount() { return observeCount; } };
 }
 
 beforeEach(() => {
@@ -200,6 +209,22 @@ describe('screen.scrollUntilVisible', () => {
       { ref: 'feed', direction: 'down', ...STEP },
       { ref: 'feed', direction: 'down', ...STEP },
     ]);
+  });
+
+  it('checks the target after swiping even if the old container no longer matches', async () => {
+    const { screen, swipes } = await scrollScreen({
+      screens: [[feed()], [{ ...feed(TARGET), name: 'Updated feed' }]],
+    });
+    await screen.getByRole('list', { name: 'Feed' }).scrollUntilVisible(screen.getByText('Accept'), { timeout: 500 });
+    expect(swipes.map(({ ref }) => ref)).toEqual(['feed']);
+  });
+
+  it('does not read the target again before a swipe whose container is found at once', async () => {
+    const script = await scrollScreen({ screens: [[feed()], [feed()], [feed(TARGET)]] });
+    await script.screen.getByRole('list', { name: 'Feed' }).scrollUntilVisible(script.screen.getByText('Accept'), { timeout: 500 });
+    expect(script.swipes).toHaveLength(2);
+    // The first target check, then one container lookup and one target check per swipe.
+    expect(script.locateCount).toBe(5);
   });
 
   it('takes a direction, a distance, and a duration for each step, on the screen and on a locator', async () => {
@@ -514,6 +539,32 @@ describe('screen.scrollUntilVisible', () => {
       code: 'UNSUPPORTED_CAPABILITY',
     });
   });
+
+  it('refuses a viewport scroll on an engine without swipes before observing the screen', async () => {
+    const absent = await scrollScreen({ screens: [[]], swipeable: false });
+    const before = absent.observeCount;
+    await expect(absent.screen.scrollUntilVisible(absent.screen.getByText('Accept'))).rejects.toMatchObject({
+      code: 'UNSUPPORTED_CAPABILITY',
+    });
+    expect(absent.observeCount).toBe(before);
+    expect(absent.locateCount).toBe(1);
+  });
+
+  it('reads the target once between viewport swipes', async () => {
+    const script = await scrollScreen({ screens: [[], [], [TARGET]] });
+    await script.screen.scrollUntilVisible(script.screen.getByText('Accept'), { timeout: 500 });
+    expect(script.swipes).toHaveLength(2);
+    // The first check, one more before the first swipe, then one after each swipe.
+    expect(script.locateCount).toBe(4);
+  });
+
+  it('fails once as LOCATOR_NOT_FOUND when the timeout ends during the check before a swipe', async () => {
+    const { screen, swipes } = await scrollScreen({ screens: [[]], locateMs: 60 });
+    const failure = await screen.scrollUntilVisible(screen.getByText('Accept'), { timeout: 100 }).catch((cause: unknown) => cause);
+    expect(swipes).toEqual([]);
+    expect(failure).toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
+    expect(failure).not.toMatchObject({ cause: expect.objectContaining({ code: 'LOCATOR_NOT_FOUND' }) });
+  });
 });
 
 describe('screen.swipe and locator.swipe', () => {
@@ -543,6 +594,71 @@ describe('screen.swipe and locator.swipe', () => {
       code: 'INVALID_ARGUMENT',
     });
     expect(swipes).toEqual([]);
+  });
+});
+
+describe('a screen that changes while a swipe waits for its container', () => {
+  /**
+   * A screen showing `before` until `changeAtMs`, then `after`; every swipe
+   * scrolls it to `scrolled`, which no longer shows the target. Each observe
+   * takes `observeMs`.
+   */
+  async function changingScreen(options: {
+    readonly before: readonly SemanticNode[];
+    readonly after: readonly SemanticNode[];
+    readonly changeAtMs: number;
+    readonly observeMs?: number;
+    readonly bringsIntoView?: boolean;
+  }) {
+    const swipes: string[] = [];
+    const broughtIntoView: string[] = [];
+    const startedMs = Date.now();
+    const current = (): readonly SemanticNode[] => {
+      if (swipes.length > 0) return [feed()];
+      return Date.now() - startedMs >= options.changeAtMs ? options.after : options.before;
+    };
+    const { screen } = await screenOver({
+      observe: async () => {
+        await sleep(options.observeMs ?? 0);
+        return { root: { ref: ROOT, role: 'root', children: current() }, viewport: VIEWPORT };
+      },
+      locate: (expression) => resolveExpression(expression, current()),
+      actions: options.bringsIntoView === true ? ['swipe', 'scrollIntoView'] : ['swipe'],
+      perform: async (ref, action) => {
+        if (action.kind === 'scrollIntoView') {
+          broughtIntoView.push(ref.id);
+          return;
+        }
+        await sleep(SWIPE_MS);
+        swipes.push(ref.id);
+      },
+      timeoutMs: 1_000,
+    });
+    return { screen, swipes, broughtIntoView };
+  }
+
+  it('on a locator, reads the target again once the container shows up, and does not swipe a target now in view', async () => {
+    const { screen, swipes } = await changingScreen({ before: [], after: [feed(TARGET)], changeAtMs: 300 });
+    await screen.getByRole('list', { name: 'Feed' }).scrollUntilVisible(screen.getByText('Accept'), { timeout: 2_000 });
+    expect(swipes).toEqual([]);
+  });
+
+  it('on the screen, reads the target again once the screen is observed, and does not swipe a target now in view', async () => {
+    const { screen, swipes } = await changingScreen({ before: [], after: [TARGET], changeAtMs: 200, observeMs: 300 });
+    await screen.scrollUntilVisible(screen.getByText('Accept'), { timeout: 2_000 });
+    expect(swipes).toEqual([]);
+  });
+
+  it('brings the target into view when it becomes visible while the container is resolving', async () => {
+    const { screen, swipes, broughtIntoView } = await changingScreen({
+      before: [],
+      after: [feed(TARGET)],
+      changeAtMs: 300,
+      bringsIntoView: true,
+    });
+    await screen.getByRole('list', { name: 'Feed' }).scrollUntilVisible(screen.getByText('Accept'), { timeout: 2_000 });
+    expect(swipes).toEqual([]);
+    expect(broughtIntoView).toEqual(['target']);
   });
 });
 
