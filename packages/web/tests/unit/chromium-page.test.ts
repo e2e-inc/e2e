@@ -225,6 +225,18 @@ function evaluate<T>(expression: string): Promise<T> {
 
 beforeAll(async () => {
   server = createServer((request, response) => {
+    if (request.url === '/outer.js' || request.url === '/inner.js') {
+      response.setHeader('content-type', 'text/javascript');
+      response.end(request.url === '/outer.js'
+        ? "new Worker('/inner.js').onmessage = () => postMessage('started')"
+        : "fetch('/stream').then(response => { postMessage('started'); return response.text(); })");
+      return;
+    }
+    if (request.url === '/stream') {
+      // The nested worker can signal receipt of the headers while the body stays open.
+      response.write('pending');
+      return;
+    }
     if (request.url === '/slow') {
       setTimeout(() => response.end('ready'), 1_000);
       return;
@@ -936,6 +948,17 @@ describe('CdpPage regressions on real Chromium', () => {
     try {
       await own.navigate(`${origin}/worker`, { timeoutMs: 5_000, waitUntil: 'networkidle' });
       expect(await own.evaluateMainWorld<string>(own.mainFrame, 'globalThis.worker')).toBe('ready');
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('waits for a nested worker request only until its document goes away', async () => {
+    const own = await tab('/plain');
+    try {
+      await own.evaluateMainWorld(own.mainFrame, 'new Promise(resolve => { new Worker("/outer.js").onmessage = () => resolve(); })');
+      await expect(own.waitForLoadState('networkidle', 1_000)).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+      await own.navigate(`${origin}/plain`, { timeoutMs: 5_000, waitUntil: 'networkidle' });
     } finally {
       await own.close();
     }
