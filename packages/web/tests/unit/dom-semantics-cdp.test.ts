@@ -116,6 +116,21 @@ describe('DOM semantics in-page reader and mask guards under direct Chromium', (
       const { nodes: szNodes } = await locate(own, selectorNode('#sz'), { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal });
       const szRect = await own.evaluateMainWorld<{ x: number; y: number }>(own.mainFrame, `(() => { const r = document.querySelector('#sz').getBoundingClientRect(); return { x: r.x, y: r.y }; })()`);
       expect(szNodes[0]?.origin).toEqual({ x: szRect.x + 20, y: szRect.y });
+
+      // An off-axis 3D rotation and a perspective divide still map the plane linearly; a 3D context does not.
+      const deep: readonly [string, string][] = [
+        ['off-axis rotate3d', '<div id="t" style="margin:60px;width:80px;height:40px;border:10px solid;zoom:2;scale:.5;rotate:1 1 0 60deg"><span id="t-in" style="display:block;width:80px;height:40px"></span></div>'],
+        ['preserve-3d', '<div style="margin:60px;transform-style:preserve-3d;rotate:y 60deg"><div id="t" style="width:80px;height:40px;border:10px solid;rotate:y -60deg"><span id="t-in" style="display:block;width:80px;height:40px"></span></div></div>'],
+        ['perspective', '<div id="t" style="margin:60px;width:80px;height:40px;border:5px solid;transform-origin:40px 20px 100px;transform:perspective(500px) translateZ(150px)"><span id="t-in" style="display:block;width:80px;height:40px"></span></div>'],
+      ];
+      for (const [label, html] of deep) {
+        await own.evaluateMainWorld(own.mainFrame, `document.body.innerHTML = ${JSON.stringify(html)}`);
+        const { nodes } = await locate(own, selectorNode('#t'), { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal });
+        const inner = await own.evaluateMainWorld<{ x: number; y: number }>(own.mainFrame, `(() => { const r = document.getElementById('t-in').getBoundingClientRect(); return { x: r.x, y: r.y }; })()`);
+        expect(nodes[0]?.origin, label).toBeDefined();
+        expect(nodes[0]!.origin!.x, `${label} x`).toBeCloseTo(inner.x, 3);
+        expect(nodes[0]!.origin!.y, `${label} y`).toBeCloseTo(inner.y, 3);
+      }
     } finally {
       await own.close();
     }

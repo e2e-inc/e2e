@@ -1748,8 +1748,11 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     return false;
   };
 
-  /** Cumulative 2x2 linear transform matrix `[a, b, c, d]` for `el` through its flat-tree ancestors, memoized per read. */
-  const transformMatrixOf = memoized((el: Element): readonly [number, number, number, number] => {
+  /**
+   * Cumulative 2x2 linear transform matrix `[a, b, c, d]` for `el` through its flat-tree ancestors, memoized per read.
+   * Null when a 3D rendering context or a perspective makes the map to the viewport non-affine, so no 2x2 matrix fits.
+   */
+  const transformMatrixOf = memoized((el: Element): readonly [number, number, number, number] | null => {
     const parent = isTopLayer(el) ? null : flatParentOf(el);
     const isSvg = namespaceOf(el) === 'http://www.w3.org/2000/svg';
     // Inside an SVG viewport (everything except an outermost `<svg>` — including one directly under `<foreignObject>` —
@@ -1763,7 +1766,12 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
         return [ctm.a / z, ctm.b / z, ctm.c / z, ctm.d / z];
       }
     }
-    let [a, b, c, d] = parent === null ? [1, 0, 0, 1] : transformMatrixOf(parent);
+    const inherited = parent === null ? ([1, 0, 0, 1] as const) : transformMatrixOf(parent);
+    if (inherited === null) return null;
+    // A parent that keeps its children in 3D, or puts them in perspective, composes their transforms with depth.
+    const parentStyle = parent === null ? undefined : styleOf(parent);
+    if (parentStyle !== undefined && (parentStyle.transformStyle === 'preserve-3d' || parentStyle.perspective !== 'none')) return null;
+    let [a, b, c, d] = inherited;
     const atStyle = styleOf(el);
     if (atStyle === undefined) return [a, b, c, d];
     if (atStyle.display === 'contents' || (!isSvg && atStyle.display === 'inline' && !TRANSFORMABLE_INLINE_TAGS.has(localOf(el)))) return [a, b, c, d];
@@ -1783,10 +1791,16 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       if (parts.length > 0) {
         try {
           const m = new DOMMatrix(parts.join(' '));
-          const ma = m.m11;
-          const mb = m.m12;
-          const mc = m.m21;
-          const md = m.m22;
+          // The element's own plane has z = 0 (after `transform-origin`), so its perspective divide w is uniform
+          // unless x or y feed it; a uniform w only rescales the plane, and anything else has no 2x2 matrix.
+          if (m.m14 !== 0 || m.m24 !== 0) return null;
+          const originZ = Number.parseFloat(atStyle.transformOrigin.split(/\s+/)[2] ?? '') || 0;
+          const w = m.m44 - m.m34 * originZ;
+          if (!(w > 0)) return null;
+          const ma = m.m11 / w;
+          const mb = m.m12 / w;
+          const mc = m.m21 / w;
+          const md = m.m22 / w;
           if (Number.isFinite(ma) && Number.isFinite(mb) && Number.isFinite(mc) && Number.isFinite(md)) {
             const na = a * ma + c * mb;
             const nb = b * ma + d * mb;
@@ -2264,7 +2278,10 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
    * Where the padding box of a laid-out element starts in the viewport, or null when it has no border.
    * `getBoundingClientRect()` returns viewport CSS pixels (scaled by effective CSS zoom and transforms),
    * whereas computed border widths are in unscaled element CSS pixels. Read axis scales from CSS
-   * `scale` and `transform` matrices (never AABB width/height ratios, which skew inflates).
+   * `scale` and `transform` matrices (never AABB width/height ratios, which skew inflates). Under a
+   * linear map, each axis of the bounding rect starts at the box corner that minimizes it, so each
+   * inset sums the two borders at that corner, scaled by their matrix terms. With no such map (3D),
+   * the zoomed border widths stand in.
    */
   const originOf = (el: Element, style: CSSStyleDeclaration | undefined, rect: DOMRect): { x: number; y: number } | null => {
     const zoom = cssZoomOf(el);
@@ -2273,17 +2290,9 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     const rawBorderRight = Number.parseFloat(style?.borderRightWidth ?? '') || 0;
     const rawBorderBottom = Number.parseFloat(style?.borderBottomWidth ?? '') || 0;
     if (rawBorderLeft + rawBorderTop + rawBorderRight + rawBorderBottom === 0) return null;
-    let borderLeft = rawBorderLeft * zoom;
-    let borderTop = rawBorderTop * zoom;
-    const [ma, mb, mc, md] = transformMatrixOf(el);
-    const eps = 1e-4;
-    if (Math.abs(mb) < eps && Math.abs(mc) < eps) {
-      borderLeft = (ma < 0 ? rawBorderRight : rawBorderLeft) * Math.abs(ma) * zoom;
-      borderTop = (md < 0 ? rawBorderBottom : rawBorderTop) * Math.abs(md) * zoom;
-    } else if (Math.abs(ma) < eps && Math.abs(md) < eps) {
-      borderLeft = (mc < 0 ? rawBorderBottom : rawBorderTop) * Math.abs(mc) * zoom;
-      borderTop = (mb < 0 ? rawBorderRight : rawBorderLeft) * Math.abs(mb) * zoom;
-    }
+    const [ma, mb, mc, md] = transformMatrixOf(el) ?? [1, 0, 0, 1];
+    const borderLeft = ((ma < 0 ? rawBorderRight : rawBorderLeft) * Math.abs(ma) + (mc < 0 ? rawBorderBottom : rawBorderTop) * Math.abs(mc)) * zoom;
+    const borderTop = ((mb < 0 ? rawBorderRight : rawBorderLeft) * Math.abs(mb) + (md < 0 ? rawBorderBottom : rawBorderTop) * Math.abs(md)) * zoom;
     return borderLeft === 0 && borderTop === 0 ? null : { x: rect.x + borderLeft, y: rect.y + borderTop };
   };
 
