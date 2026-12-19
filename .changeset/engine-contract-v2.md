@@ -7,7 +7,7 @@
 '@e2e-dev/desktop': minor
 ---
 
-**Breaking:** Move engine members flat onto `context`, move `locator()`/`frameLocator()` onto `screen`, move `basicAuth` to `app.basicAuth`, and ship engine contract 2.
+**Breaking:** Move engine members flat onto `context`, move `locator()`/`frameLocator()` onto `screen`, move `basicAuth` into `web({ app })`, and ship engine contract 2.
 
 Engine methods now live directly on `context` (`context.cookies()`, `context.setLocale()`, `context.waitForDownload()`), with `context.platform` narrowing types across multi-engine configs and `context.metadata` exposing runtime details. The runner and MCP `run_code` no longer inject `browser`, `device`, `electron` or `desktop`. User fixtures defined through `test.extend()` can still use those names.
 
@@ -31,17 +31,17 @@ test('exports a report', async ({ screen, context }) => {
 
 ```ts
 // Before: @e2e-dev/core launch()
-await launch(web(), { onNotice: (message) => console.log(message) });
+await launch(web(), { app: { url: 'http://localhost:3000' }, onNotice: (message) => console.log(message) });
 
 // After
-await launch(web(), {
+await launch(web({ app: { url: 'http://localhost:3000' } }), {
   onEvent: (event) => {
     if (event.type === 'notice') console.log(event.message);
   },
 });
 ```
 
-- **`app.basicAuth`**: move `web({ basicAuth })` to `app: { url, basicAuth: { username, password } }` (type `EngineBasicAuth` replaces `WebBasicAuth`; plain passwords must be 6+ chars and are auto-redacted).
+- **`app.basicAuth`**: move `web({ basicAuth })` to `web({ app: { url, basicAuth: { username, password } } })` (`WebBasicAuth` is removed; the password is redacted automatically).
 - **Test-scoped fixtures**: `screen` and `context` are test-scoped on every engine (move mobile `beforeAll`/`afterAll`/worker setup to `beforeEach` or test fixtures keyed on `context.metadata.deviceId`).
 - **Downloads and sessions**: `waitForDownload()` returns an absolute `path` (unredacted test copy, cleaned on context close); recordings and saved sessions keyed on app identities miss once and must be re-recorded under `--strict-cache`.
 - **Report steps and errors**: step names move to `context.*` (`context.setLocale`, etc.), an open is `app.open`, and a navigation is `screen.navigate`; `UNSUPPORTED_ARTIFACT` is removed in favor of `UNSUPPORTED_CAPABILITY`.
@@ -55,4 +55,6 @@ Clean break from contract 1; see [Writing an engine](https://e2e.com/docs/writin
 - Call `start()` once per runtime and `runtime.launch({ overrides })` once per isolated context. Close each handle, then the runtime, with `dispose()`. Engines that need shared installation or allocation can implement `provision({ demand })` and return a `limit` or reserved `resources`. This removes `spiVersion`, `capabilities`, `init`, `startAttempt`, `settleAttempt`, `endAttempt`, `finish`, and the out-of-process engine protocol (`connectEngine`, `serveEngine`, transports, `engine-manifest-v1`).
 - Return device IDs in `reservedResources` from `provision()`. The runner rejects IDs already reserved by the same engine. Use `getReservedResources(signal)` from `start()` each time the runtime needs another device. A launch on another target gets its own runtime and passes `overrides` to `provision()` too. Temporary contention for a runtime slot allows a test retry.
 - Return plain objects for context, app and screen extensions. Set `domClasses: true` on the handle if locators read DOM class attributes, to enable `expect(locator).toHaveClass()`.
-- **Handle operations and extensions**: operations live on `EngineSessionHandle` with `EngineCall` last (`keyboard.*`, `screens.*`, `storage.*`, `artifacts.*`); `extend(step, screen)` replaces `fixtures`/`members`; `navigate({ url })` passes raw URLs (use `resolveNavigationUrl` with `EngineApp.base`); binary payloads (`screenshot`, `VideoSegment`, `storage`, `download`) use `Blob`; progress/unawaited errors use `onEvent`.
+- **App identity**: set `appIdentity` to a stable, non-secret name for the app and `appFingerprint` to a lowercase SHA-256 of its non-secret settings, built with the exported `canonicalDigest`. `portableAppPath` normalizes a build path for `appIdentity`, keeping an absolute path and dropping a trailing slash. Return credentials the engine sends from `redactions()`.
+- **Services**: name a runner service in `service` and read its value in `start({ services })`. `EngineProvisionOptions` has no `services`: provisioning runs while services start.
+- **Handle operations and extensions**: operations live on `EngineSessionHandle` with `EngineCall` last (`keyboard.*`, `screens.*`, `storage.*`, `artifacts.*`); `extend(step, screen)` replaces `fixtures`/`members`; `navigate({ url })` passes raw URLs (use `resolveNavigationUrl` with the app's URL); binary payloads (`screenshot`, `VideoSegment`, `storage`, `download`) use `Blob`; progress/unawaited errors use `onEvent`.

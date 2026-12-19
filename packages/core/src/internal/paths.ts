@@ -9,6 +9,13 @@ import path from 'node:path';
 /** How many dangling symlinks one resolution follows, the limit Linux puts on one path lookup. */
 const MAX_LINK_HOPS = 40;
 
+/** Normalizes the declared build path for identity without resolving it against this machine's working directory. */
+export function portableAppPath(appPath: string | undefined): string | undefined {
+  if (appPath === undefined) return undefined;
+  const posix = appPath.replaceAll('\\', '/');
+  return path.posix.normalize(posix).replace(/(.)\/$/, '$1');
+}
+
 /**
  * `target` with the symlinks of its deepest existing ancestor resolved and the
  * missing tail appended as written. A log file usually does not exist yet,

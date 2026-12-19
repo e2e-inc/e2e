@@ -211,6 +211,7 @@ describe('invokeTool', () => {
       },
       session: {
         artifacts: {} as never,
+        allowPixels: false,
         windows: {
           addressable: true,
           list: async () => ({ screens: [], activeId: undefined, primaryId: undefined }),

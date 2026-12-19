@@ -52,7 +52,7 @@ function buildHints(gateway: SessionGateway) {
       `${cli ? '--engine' : 'engine'} opens a session where there is no config file, and ${found} exists; leave ${cli ? '--engine' : 'engine'} out to open one of its targets, and pass ${cli ? '--path' : 'path'} to open on one page of its app`,
     missingConfigHint: cli
       ? 'pass --engine to e2e session open to open a session without one: --engine @e2e-dev/web --url <app URL>, or --engine \'{"package":"@e2e-dev/mobile","options":{"platform":"ios"}}\' --app \'{"bundleId":"<app>"}\''
-      : 'pass engine to open_session to open a session without one: {engine: "@e2e-dev/web", app: {url: "<app URL>"}}, or {engine: {package: "@e2e-dev/mobile", options: {platform: "ios"}}, app: {bundleId: "<app>"}}',
+      : 'pass engine to open_session to open a session without one: {engine: {package: "@e2e-dev/web", options: {app: {url: "<app URL>"}}}}, or {engine: {package: "@e2e-dev/mobile", options: {platform: "ios", app: {bundleId: "<app>"}}}}',
     rerunTest: (test: string) =>
       cli ? `e2e session close, then e2e session open --test ${JSON.stringify(test)}` : `close_session, then open_session {test: "${test}"}`,
   };
