@@ -16,7 +16,7 @@ import { invalidState } from '../support.ts';
 import { ProtocolError, type Connection, type Session } from './cdp/connection.ts';
 import { HeldInput, Keyboard, Mouse, Touchscreen, type DragProbe } from './cdp/input.ts';
 import { downloadCancelSignal } from './downloads.ts';
-import { isDisconnectedError, isNavigationRaceError, PageScriptError, PRE_MUTATION_DETACHED, stale } from './errors.ts';
+import { isDisconnectedError, isNavigationRaceError, pageCrashed, PageScriptError, PRE_MUTATION_DETACHED, stale } from './errors.ts';
 import { CLOCK_INIT_SCRIPT, clockControl } from './in-page/clock.ts';
 import { mayAffectGeometry, nodeOp, type NodeOps, type Readiness, type ScrollAlign } from './in-page/node-ops.ts';
 
@@ -366,11 +366,6 @@ export class NavigationError extends Error {
   }
 }
 
-/** The failure of a call on a page whose renderer crashed. */
-function crashed(): EngineError {
-  return new EngineError('ENGINE_FAILURE', 'the page crashed', { retryable: false });
-}
-
 /** What a page function threw, as the protocol reports it. */
 function thrown(details: Protocol.Runtime.ExceptionDetails): string {
   return details.exception?.description ?? details.text;
@@ -714,9 +709,13 @@ export class CdpPage {
     return this.crashedFlag;
   }
 
-  /** Throws the failure of a call on a page whose renderer crashed, until a navigation or reload commits a new document. */
-  throwIfCrashed(): void {
-    if (this.crashedFlag) throw crashed();
+  /**
+   * Throws the failure of a call on a page whose renderer crashed, until a
+   * navigation or reload commits a new document. `afterSend` says the call's
+   * input already went out, so it may have reached the app.
+   */
+  throwIfCrashed(afterSend = false): void {
+    if (this.crashedFlag) throw pageCrashed(afterSend);
   }
 
   /** Runs `handler` once the tab closes; returns the unsubscribe. */
@@ -1477,8 +1476,8 @@ export class CdpPage {
       if (waitSignal.aborted) throw callAborted(waitSignal, 'navigation after action');
       const result = await action();
       if (waitSignal.aborted) throw callAborted(waitSignal, 'navigation after action');
-      // A crashed renderer never answers the flush below.
-      this.throwIfCrashed();
+      // A crashed renderer never answers the flush below; the input already went out.
+      this.throwIfCrashed(true);
       const epilogueLeft = deadline - Date.now();
       const awaitingNavigation = !started && !stopped && !this.hasOpenDialog() && !this.closed;
       if (awaitingNavigation && epilogueLeft > 0) {
@@ -1491,7 +1490,7 @@ export class CdpPage {
         });
         await this.raceWait(Promise.race([this.session.send('Page.enable').catch(() => undefined), dialogOpened]), epilogueLeft, waitSignal, 'action epilogue');
         // A crash ends the flush at once, so it is no sign that the action's effects landed.
-        this.throwIfCrashed();
+        this.throwIfCrashed(true);
       }
       if (waitSignal.aborted) throw callAborted(waitSignal, 'navigation after action');
       const frame = this.frameStates.get(this.mainFrameId);
@@ -2067,7 +2066,7 @@ export class CdpPage {
     this.crashedFlag = true;
     this.crashes += 1;
     // The dead renderer never answers what the page's session still waits for (input, worlds, evaluations).
-    this.session.failPending(() => crashed());
+    this.session.failPending(() => pageCrashed(true));
     this.keyboard.reset();
     this.mouse.reset();
     for (const frame of this.frameStates.values()) this.dropContexts(frame);

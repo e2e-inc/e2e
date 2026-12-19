@@ -886,7 +886,8 @@ doesn't, and neither does a tab opened to a URL with `target="_blank"` or
 
 In Chromium, when a tab's renderer crashes, calls on the tab fail at once
 with `ENGINE_FAILURE` until `screen.reload()` or `screen.navigate()` loads a
-new page in it.
+new page in it. An action whose input already went out fails with
+`ACTION_MAY_HAVE_COMMITTED`, since the input may have reached the app.
 
 | Throws | When |
 | --- | --- |

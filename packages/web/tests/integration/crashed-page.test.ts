@@ -1,7 +1,8 @@
 /**
  * A tab whose renderer crashed, on Chromium over CDP: calls on it fail at
- * once with `ENGINE_FAILURE` instead of waiting out their timeout, and a
- * navigation or a reload recovers it, as it does in a browser.
+ * once instead of waiting out their timeout (`ACTION_MAY_HAVE_COMMITTED` for
+ * one whose input went out), and a navigation or a reload recovers it, as it
+ * does in a browser.
  */
 
 import { createServer, type Server } from 'node:http';
@@ -90,13 +91,13 @@ describe('a crashed tab', () => {
     expect(await opened.handle.locate(byRole('heading', 'Tickets'), call())).toHaveLength(1);
   });
 
-  it('fails a tap whose click the renderer crashes in', async () => {
+  it('fails a tap whose click the renderer crashes in as one that may have reached the app', async () => {
     await open('/analytics');
     const [button] = await opened.handle.locate(byRole('button', 'Export everything'), call());
     const tap = opened.handle.perform(button!.ref as NodeRef, { kind: 'tap' }, call());
     // The click starts an endless script, so the tap waits for the renderer when it crashes.
     await new Promise((resolve) => setTimeout(resolve, 1_000));
     await crash();
-    await expect(tap).rejects.toMatchObject(CRASHED);
+    await expect(tap).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED', message: expect.stringContaining('the page crashed') });
   });
 });
