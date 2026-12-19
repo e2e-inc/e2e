@@ -1,4 +1,4 @@
-/** Focused typing validates the actual control inside open and recorded closed shadow roots. */
+/** Focused typing validates the actual control: a disabled field it waits for, and leaves inside open and recorded closed shadow roots. */
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { testPage, type TestPage, call, openHandle, startWorker, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
@@ -21,6 +21,36 @@ beforeEach(async () => { await page.goto('about:blank'); });
 afterAll(async () => {
   await opened.close();
   await worker.dispose({ signal: AbortSignal.timeout(30_000) });
+});
+
+describe.each([['Chromium', {}], ['WebKit', { browser: 'webkit' }]] as const)('keys for a disabled field in %s', (_browser, options) => {
+  let fieldWorker: AnyWorker;
+  let fields: OpenedHandle;
+  beforeAll(async () => {
+    ({ worker: fieldWorker } = await startWorker(options));
+    fields = await openHandle(fieldWorker);
+  }, 60_000);
+  afterAll(async () => {
+    await fields.close();
+    await fieldWorker.dispose({ signal: AbortSignal.timeout(30_000) });
+  });
+
+  it('waits for the field to take focus and never sends its keys to the field focused before it', async () => {
+    const { handle } = fields;
+    await handle.navigate({ url: 'about:blank' }, operation());
+    const shown = await testPage(handle);
+    await shown.setContent('<input id="subject"><input id="refund" disabled>');
+    const ref = async (id: string) => (await handle.locate({ kind: 'custom', type: 'selector', value: `#${id}` }, operation()))[0]!.ref;
+    const values = () => shown.evaluate(() => [...document.querySelectorAll('input')].map((input) => input.value));
+    await handle.perform(await ref('subject'), { kind: 'fill', value: 'Hi', sensitive: false }, operation());
+    const short = call({ timeoutMs: 300 });
+    await expect(handle.perform(await ref('refund'), { kind: 'focus' }, short)).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
+    await expect(handle.perform(await ref('refund'), { kind: 'press', key: 'Backspace' }, short)).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
+    expect(await values()).toEqual(['Hi', '']);
+    await shown.evaluate(() => { setTimeout(() => { document.querySelector<HTMLInputElement>('#refund')!.disabled = false; }, 200); });
+    await handle.perform(await ref('refund'), { kind: 'press', key: '5' }, operation());
+    expect(await values()).toEqual(['Hi', '5']);
+  });
 });
 
 async function focusShadow(shadowMode: ShadowRootMode, markup: string): Promise<void> {

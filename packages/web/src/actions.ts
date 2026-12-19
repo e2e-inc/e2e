@@ -532,6 +532,41 @@ function isFileInput(element: ElementHandle<Element>): Promise<boolean> {
 }
 
 /**
+ * Waits until the target is neither disabled nor inert, before an action
+ * focuses it for keys: such an element takes no focus, and the keys would
+ * reach the element that held it before, as an action waits for an enabled
+ * element. Fails `NOT_ACTIONABLE` at the deadline.
+ */
+async function waitFocusable(target: ActionTarget, timeout: number, signal: AbortSignal): Promise<void> {
+  const deadline = new Deadline(timeout);
+  // Playwright reads a timeout of 0 as no timeout at all.
+  const remaining = (): number => Math.max(1, deadline.remaining());
+  let firstRead = true;
+  await pollCondition({
+    deadline,
+    signal,
+    negated: false,
+    evaluate: async () => {
+      const first = firstRead;
+      firstRead = false;
+      try {
+        return await (target.kind === 'locator' ? target.locator.evaluate(focusable, undefined, { timeout: remaining() }) : target.element.evaluate(focusable));
+      } catch (cause) {
+        // A read after one that found the target disabled times out only at the deadline, which ends the poll.
+        if (!first && isPwTimeout(cause)) return false;
+        throw cause;
+      }
+    },
+    onTimeout: () => new EngineError('NOT_ACTIONABLE', 'the element cannot take keyboard focus: it is disabled or inert', { retryable: false }),
+  });
+}
+
+/** Runs in the page: whether no wait is needed for `node` to take focus: it is neither disabled nor inert. */
+function focusable(node: Element): boolean {
+  return !node.matches(':disabled') && node.closest('[inert]') === null;
+}
+
+/**
  * Dispatches one deterministic locator action onto a Playwright target with the
  * platform's own actionability checks. `lookup` resolves the second ref of a
  * drag; everything else needs only the target.
@@ -568,6 +603,7 @@ export async function dispatchLocatorAction(
       await locator.fill('', { timeout });
       return;
     case 'press':
+      await waitFocusable(target, timeout, operation.signal);
       // Playwright spells keys as the contract grammar does; the harness has
       // already refused anything outside it, so the key is pressed as given.
       await locator.press(action.key, { timeout });
@@ -577,6 +613,7 @@ export async function dispatchLocatorAction(
       await setChecked(target, action.kind === 'check', operation);
       return;
     case 'focus':
+      await waitFocusable(target, timeout, operation.signal);
       // ElementHandle.focus takes no timeout: the element is already resolved.
       if (target.kind === 'locator') await target.locator.focus({ timeout });
       else await target.element.focus();

@@ -348,8 +348,34 @@ async function primaryTap(step: Step): Promise<void> {
 }
 
 async function focus(step: Step): Promise<void> {
+  await focusForKeys(step, false);
+}
+
+/**
+ * Focuses the step's node for the keys that follow. A disabled or inert node
+ * takes no focus, and keys sent then would reach the element that held it
+ * before, so the node is waited for until it takes focus, as an action waits
+ * for an enabled node. A node that takes none while enabled, such as the page
+ * body, leaves focus where it is, as Playwright does.
+ */
+async function focusForKeys(step: Step, resetSelection: boolean): Promise<void> {
   await waitReady(step, 'checkConnected');
-  if ((await sendOp(step.budget, step, 'focus')) === 'moved') throw lostFocus();
+  let reason = '';
+  await pollCondition({
+    deadline: step.deadline,
+    signal: step.call.signal,
+    negated: false,
+    evaluate: async () => {
+      const outcome = await sendOp(step.budget, step, 'focus', resetSelection);
+      if (outcome === 'moved') throw lostFocus();
+      if (outcome === 'held') return true;
+      const ready = await op(step, 'checkEnabled', true);
+      if (ready.ok) return true;
+      reason = ready.reason;
+      return false;
+    },
+    onTimeout: () => notActionable(`the element cannot take keyboard focus: ${reason}`),
+  });
 }
 
 /**
@@ -588,8 +614,7 @@ function isDetached(cause: unknown): boolean {
 }
 
 async function press(step: Step, key: string): Promise<void> {
-  await waitReady(step, 'checkConnected');
-  if ((await sendOp(step.budget, step, 'focus', true)) === 'moved') throw lostFocus();
+  await focusForKeys(step, true);
   await step.budget.send(() => step.page.afterAction(
     () => step.page.keyboard.press(key, gesture(step.budget)),
     Math.max(1, step.deadline.remaining()),
