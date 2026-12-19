@@ -291,8 +291,10 @@ export function smol(options: SmolOptions = {}): BrowserProvider {
       if (prepare !== undefined) await prepare(endpoint);
       return { machine, endpoint };
     } catch (cause) {
+      // An abort during cleanup must not turn a startup failure into a retry for other waiters.
+      const failure: unknown = request.signal.aborted ? request.signal.reason : cause;
       await machines.delete(name).catch(() => false);
-      throw cause;
+      throw failure;
     }
   };
 
@@ -320,7 +322,7 @@ export function smol(options: SmolOptions = {}): BrowserProvider {
       return await booting.browser;
     } catch (cause) {
       // The boot stops with the signal of the attempt that started it; an attempt that only waited on it boots again.
-      if (booting.signal.aborted && !request.signal.aborted) return warmFor(request);
+      if (booting.signal.aborted && cause === booting.signal.reason && !request.signal.aborted) return warmFor(request);
       throw cause;
     }
   };
