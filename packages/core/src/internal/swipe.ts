@@ -4,15 +4,16 @@ import { isInputBudgetTimeout, isOperationTimeout } from './time.ts';
 
 export const SWIPE = { distance: 0.5, durationMs: 400 } as const;
 
-const DIRECTIONS: ReadonlySet<string> = new Set(['up', 'down', 'left', 'right']);
+const DIRECTIONS: ReadonlySet<unknown> = new Set<ScrollDirection>(['up', 'down', 'left', 'right']);
+const isDirection = (value: unknown): value is ScrollDirection => DIRECTIONS.has(value);
 
 export function swipeAction(
   api: string,
-  direction: ScrollDirection,
+  direction: unknown,
   options: { readonly distance?: number; readonly duration?: number } | undefined,
   defaults: { readonly distance: number; readonly durationMs: number },
 ): SwipeAction {
-  if (typeof direction !== 'string' || !DIRECTIONS.has(direction)) {
+  if (!isDirection(direction)) {
     throw new TestError('INVALID_ARGUMENT', `${api} direction must be 'up', 'down', 'left', or 'right', got ${String(direction)}`);
   }
 
