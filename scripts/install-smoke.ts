@@ -75,7 +75,7 @@ try {
   const platformPackage = (name: string, platform: NodeJS.Platform, arch: string): string =>
     process.platform === platform && process.arch === arch ? JSON.stringify(tarball(`e2e-dev-${name}-`)) : '"-"';
   // Hoisting would hide undeclared imports in the recorder's published types.
-  workspaceYaml = `hoist: false\noverrides:\n  '@e2e-dev/core': ${JSON.stringify(tarball('e2e-dev-core-'))}\n  '@e2e-dev/dom': ${JSON.stringify(tarball('e2e-dev-dom-'))}\n  '@e2e-dev/desktop-darwin-arm64': ${platformPackage('desktop-darwin-arm64', 'darwin', 'arm64')}\n  '@e2e-dev/desktop-darwin-x64': ${platformPackage('desktop-darwin-x64', 'darwin', 'x64')}\n  '@e2e-dev/desktop-win32-x64': ${platformPackage('desktop-win32-x64', 'win32', 'x64')}\n${driverVersion ? `  agent-device: ${JSON.stringify(driverVersion)}\n` : ''}`;
+  const workspaceYaml = `hoist: false\noverrides:\n  '@e2e-dev/core': ${JSON.stringify(tarball('e2e-dev-core-'))}\n  '@e2e-dev/dom': ${JSON.stringify(tarball('e2e-dev-dom-'))}\n  '@e2e-dev/desktop-darwin-arm64': ${platformPackage('desktop-darwin-arm64', 'darwin', 'arm64')}\n  '@e2e-dev/desktop-darwin-x64': ${platformPackage('desktop-darwin-x64', 'darwin', 'x64')}\n  '@e2e-dev/desktop-win32-x64': ${platformPackage('desktop-win32-x64', 'win32', 'x64')}\n${driverVersion ? `  agent-device: ${JSON.stringify(driverVersion)}\n` : ''}`;
   writeFileSync(join(project, 'pnpm-workspace.yaml'), workspaceYaml);
   writeFileSync(
     join(project, 'package.json'),
