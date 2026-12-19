@@ -331,6 +331,30 @@ describe('screen.aboveKeyboard', () => {
     expect(h.fake.lastArgs('interactions.press')).toMatchObject({ ref: '@e43' });
   });
 
+  it('rechecks a drag source when the capture for the drop target moves the keyboard over it', async () => {
+    autoAdvanceTimers();
+    const h = harness({ transition: 0 });
+    await using context = await launch(h.engine, { app: { bundleId: 'Settings' } });
+    await context.app.open();
+    const { screen } = context;
+    let reads = 0;
+    let covering = true;
+    h.fake.respond('capture.snapshot', () => {
+      // The source resolves clear. Later captures put the keyboard a point over it until it settles back.
+      const y = ++reads > 1 && covering ? 163 : 164;
+      return { ...SETTINGS_SNAPSHOT, viewport, refsGeneration: reads, keyboard: { kind: 'visible', frame: { x: 0, y, width: 390, height: 844 - y } } };
+    });
+    const source = screen.aboveKeyboard(screen.getByTestId('ABOUT'));
+    const back = screen.getByRole('button', { name: 'Back' });
+    const drags = () => h.fake.methods().filter((name) => name === 'interactions.drag');
+    await expect(source.dragTo(back, { timeout: 1_000 })).rejects.toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
+    expect(drags()).toHaveLength(0);
+
+    covering = false;
+    await source.dragTo(back);
+    expect(drags()).toHaveLength(1);
+  });
+
   it('requires an open, measurable keyboard and positive target area', async () => {
     const h = harness();
     await using context = await launch(h.engine, { app: { bundleId: 'Settings' } });
