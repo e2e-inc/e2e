@@ -12,6 +12,7 @@
  * when replay performed no action.
  */
 
+import { isDeepStrictEqual } from 'node:util';
 import { deltaEvidenced, deltaMismatch, describeDelta, type DeltaMismatch } from '../cache/anchors.ts';
 import { evictTrace, type AgentCacheContext, type ClaimedKey, type TraceStep } from '../cache/context.ts';
 import { decideTraceReplay, opensWithNavigate, type TraceReplayMissReason } from '../cache/decide.ts';
@@ -22,7 +23,7 @@ import { expandTrace, templateParams, templatesCollide, templateText, templateTr
 import { holdsSecret, jsonWords } from '../cache/tool-call.ts';
 import { targetLabel, type ActionTrace, type DerivedReason, type RecordedModel, type TraceEntry, type TraceTargetDescriptor } from '../cache/trace.ts';
 import { readTraceEntry } from '../cache/trace-read.ts';
-import { sleep } from '../internal/time.ts';
+import { Deadline, sleep, withTimeout } from '../internal/time.ts';
 import type { StepCacheInfo } from '../run/steps.ts';
 import type { JsonValue } from '../types.ts';
 import type { RecordableAction } from './actions.ts';
@@ -208,7 +209,7 @@ export class StepTraceSession {
   /** Whether the step called the tool the replay stopped at itself, after the hand-off (`keepsEntryAfterThrow`). */
   private calledStopTool = false;
   /** Set only once replay starts, even if a hard stop prevents it from returning an outcome. */
-  private replayProgress: { replayedActions: number; totalActions: number } | undefined;
+  private replayProgress: { replayedActions: number; entry: TraceEntry } | undefined;
   /** True once the store returned an entry for this step, whether or not it replayed. */
   private readEntryHit = false;
   /** True while `replayTrace` is running recorded actions, before any hand-off to the live executor. */
@@ -439,7 +440,7 @@ export class StepTraceSession {
   async conclude(outcome: StepOutcome, verdictSummary: string | undefined, recordedBy?: RecordedModel): Promise<void> {
     const stoppedReplay = outcome === 'failed' && this.info === undefined ? this.replayProgress : undefined;
     if (stoppedReplay !== undefined) {
-      this.info = { ...this.missed('action-failed', stoppedReplay.totalActions), replayedActions: stoppedReplay.replayedActions };
+      this.info = { ...this.missed('action-failed', stoppedReplay.entry.payload.actions.length), replayedActions: stoppedReplay.replayedActions };
     }
     const recorder = this.recorder;
     if (recorder === undefined) return;
@@ -449,7 +450,7 @@ export class StepTraceSession {
         return;
       case 'failed':
         if (this.replayProgress !== undefined && this.toolStop?.kind !== 'threw') {
-          await this.evict(stoppedReplay === undefined ? undefined : EVICTION_GRACE_MS);
+          await this.evict(stoppedReplay?.entry);
         }
         return;
       case 'passed':
@@ -577,7 +578,7 @@ export class StepTraceSession {
       remainingMs: () => host.remainingMs(),
     };
     this.replayingTrace = true;
-    const progress = { replayedActions: 0, totalActions: trace.actions.length };
+    const progress = { replayedActions: 0, entry };
     this.replayProgress = progress;
     let outcome: ReplayOutcome;
     try {
@@ -799,7 +800,16 @@ export class StepTraceSession {
   }
 
   /** Only a confirmed delete counts as an eviction. */
-  private async evict(timeoutMs?: number): Promise<void> {
+  private async evict(stoppedEntry?: TraceEntry): Promise<void> {
+    if (this.cache.store.delete === undefined) return;
+    let timeoutMs: number | undefined;
+    if (stoppedEntry !== undefined) {
+      // Another checkout may have replaced the recording while this replay waited for its deadline.
+      const grace = new Deadline(EVICTION_GRACE_MS);
+      const current = await withTimeout(this.readEntry(), grace.remaining(), () => new Error('cache recheck timed out')).catch(() => undefined);
+      if (current?.status !== 'hit' || !isDeepStrictEqual(current.entry, stoppedEntry) || grace.expired()) return;
+      timeoutMs = grace.remaining();
+    }
     if (await evictTrace(this.cache.store, this.keyHash, timeoutMs)) {
       this.cache.staged.push({ kind: 'decided', outcome: 'evicted', keyHash: this.keyHash, step: this.options.step });
     }

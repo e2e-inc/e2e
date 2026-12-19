@@ -682,6 +682,8 @@ describe('StepTraceSession', () => {
     ['timeout after hand-off', 'STEP_TIMEOUT', true],
     ['step timeout', 'STEP_TIMEOUT', true],
     ['step timeout with a slow store', 'STEP_TIMEOUT', true],
+    ['step timeout after another run saved a replacement', 'STEP_TIMEOUT', false],
+    ['step timeout with a stalled store read', 'STEP_TIMEOUT', false],
     ['action budget', 'STEP_BUDGET_EXHAUSTED', true],
   ] as const)('settles an agent.act replay stopped by %s', async (stop, code, evict) => {
     vi.useFakeTimers();
@@ -701,6 +703,8 @@ describe('StepTraceSession', () => {
       async perform() {
         if (++taps === 1) return;
         if (stop === 'timeout after hand-off') throw new Error('Save is disabled');
+        if (stop === 'step timeout after another run saved a replacement') cache.store.read = entryContext({ actions: [tap] }).store.read;
+        if (stop === 'step timeout with a stalled store read') cache.store.read = stall;
         if (stop === 'interrupt') abort.abort();
         return stall();
       },
@@ -716,7 +720,7 @@ describe('StepTraceSession', () => {
     const step = steps.completed().at(-1)!;
     expect(step.error?.code).toBe(code);
     expect(deleted).toEqual(evict ? ['a'.repeat(64)] : []);
-    if (stop === 'step timeout with a slow store') {
+    if (stop === 'step timeout with a slow store' || stop === 'step timeout with a stalled store read') {
       expect(step.durationMs).toBeLessThan(20_000);
       expect(cache.staged).toEqual([]);
     }
@@ -989,11 +993,12 @@ function entryContext(overrides: Partial<ActionTrace>): AgentCacheContext {
     summary: 'opened the customers page',
     ...overrides,
   };
+  const entry = buildTraceEntry(payload);
   return {
     mode: 'read-write',
     store: {
       writable: true,
-      read: async () => ({ status: 'hit', entry: buildTraceEntry(payload), bytes: 1 }),
+      read: async () => ({ status: 'hit', entry, bytes: 1 }),
       write: async () => undefined,
     },
     replayEligible: true,
