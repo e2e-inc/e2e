@@ -1,6 +1,14 @@
 /** Focused typing validates the actual control: a disabled field it waits for, and leaves inside open and recorded closed shadow roots. */
+import { existsSync } from 'node:fs';
+import { webkit } from 'playwright-core';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { testPage, type TestPage, call, openHandle, startWorker, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
+
+/** Chromium, and WebKit when its build is installed: the run may lack it, as CI does. */
+const ENGINES = [
+  { name: 'Chromium', options: {}, installed: true },
+  { name: 'WebKit', options: { browser: 'webkit' }, installed: existsSync(webkit.executablePath()) },
+] as const;
 
 const operation = () => call({ timeoutMs: 5_000 });
 let worker: AnyWorker;
@@ -23,20 +31,21 @@ afterAll(async () => {
   await worker.dispose({ signal: AbortSignal.timeout(30_000) });
 });
 
-describe.each([['Chromium', {}], ['WebKit', { browser: 'webkit' }]] as const)('keys for a disabled field in %s', (_browser, options) => {
-  let fieldWorker: AnyWorker;
-  let fields: OpenedHandle;
+describe.each(ENGINES)('keys for a disabled field in $name', ({ options, installed }) => {
+  let fieldWorker: AnyWorker | undefined;
+  let fields: OpenedHandle | undefined;
   beforeAll(async () => {
+    if (!installed) return;
     ({ worker: fieldWorker } = await startWorker(options));
     fields = await openHandle(fieldWorker);
   }, 60_000);
   afterAll(async () => {
-    await fields.close();
-    await fieldWorker.dispose({ signal: AbortSignal.timeout(30_000) });
+    await fields?.close();
+    await fieldWorker?.dispose({ signal: AbortSignal.timeout(30_000) });
   });
 
-  it('waits for the field to take focus and never sends its keys to the field focused before it', async () => {
-    const { handle } = fields;
+  it.skipIf(!installed)('waits for the field to take focus and never sends its keys to the field focused before it', async () => {
+    const { handle } = fields!;
     await handle.navigate({ url: 'about:blank' }, operation());
     const shown = await testPage(handle);
     await shown.setContent('<input id="subject"><input id="refund" disabled>');
