@@ -125,8 +125,13 @@ interface Listener {
   readonly calls: Set<ListenerCall>;
 }
 
-// A later run_code can remove a listener by reference. Keep the wrapper for the session, not its trigger.
-const sessionListeners = new WeakMap<SessionTriggers, WeakMap<object, Listener>>();
+interface SessionListeners {
+  readonly callbacks: WeakMap<object, Listener>;
+  readonly saved: WeakMap<object, Listener>;
+}
+
+// A later run_code can remove a listener by reference. Keep its identity across commands.
+const sessionListeners = new WeakMap<SessionTriggers, SessionListeners>();
 
 export class Recorder {
   /** One entry per line, in the order the code made them; a line still running holds its place. A gap has its place among them. */
@@ -137,7 +142,7 @@ export class Recorder {
   /** The test-line text of an object a get or a call gave the code. */
   private readonly sources = new WeakMap<object, string>();
   /** Each function of the code as the real objects hold it. */
-  private readonly handlers: WeakMap<object, Listener>;
+  private readonly handlers: SessionListeners;
   /** The functions of the code a line was written with, and the ones an engine took as text. */
   private readonly functions: object[] = [];
   private readonly sentAsText = new WeakSet<object>();
@@ -169,7 +174,7 @@ export class Recorder {
     private readonly triggers?: SessionTriggers,
   ) {
     const shared = triggers && sessionListeners.get(triggers);
-    this.handlers = shared ?? new WeakMap();
+    this.handlers = shared ?? { callbacks: new WeakMap(), saved: new WeakMap() };
     if (triggers && !shared) sessionListeners.set(triggers, this.handlers);
   }
 
@@ -566,7 +571,8 @@ export class Recorder {
   /** A saved handler outlives registration. Only a call still waiting for it owns its connection callback. */
   private invoke(method: object, receiver: object | undefined, text: string, args: unknown[], requestOptions: (index: number) => boolean): unknown {
     const owner = operationOwner.get(globalThis)?.getStore();
-    const listeners = new Set<Listener>();
+    // A saved handler must not borrow cancellation from a wait using the same function.
+    const listeners = text === 'context.route' || text === 'context.onDialog' ? undefined : new Set<Listener>();
     const values = args.map((arg, index) => {
       if (index === 0 && typeof arg === 'function') {
         // A matcher tests the original constructor's prototype. A callback wrapper has its own.
@@ -576,7 +582,7 @@ export class Recorder {
       return this.real(arg, 0, listeners, requestOptions(index));
     });
     const run = () => Reflect.apply(method as (...values: unknown[]) => unknown, receiver, values);
-    if (!listeners.size) return run();
+    if (!listeners?.size) return run();
     const call = { owner, inCall: listenerContext(owner), sentAsText: this.sentAsText };
     for (const listener of listeners) listener.calls.add(call);
     const release = (): void => {
@@ -594,7 +600,7 @@ export class Recorder {
   }
 
   /** An argument as the real object takes it: what the code holds wrapped goes in as itself. */
-  private real(value: unknown, depth: number, listeners: Set<Listener>, requestOptions = false): unknown {
+  private real(value: unknown, depth: number, listeners: Set<Listener> | undefined, requestOptions = false): unknown {
     if ((typeof value !== 'object' && typeof value !== 'function') || value === null || depth > MAX_DEPTH) return value;
     const real = this.reals.get(value);
     if (real !== undefined) return real;
@@ -619,10 +625,11 @@ export class Recorder {
   }
 
   /** Keep the same wrapper for registration and removal, even across commands. */
-  private handler(code: object, listeners: Set<Listener>): object {
-    const known = this.handlers.get(code);
+  private handler(code: object, listeners: Set<Listener> | undefined): object {
+    const registry = listeners ? this.handlers.callbacks : this.handlers.saved;
+    const known = registry.get(code);
     if (known) {
-      listeners.add(known);
+      listeners?.add(known);
       return known.value;
     }
     const triggers = this.triggers;
@@ -651,8 +658,8 @@ export class Recorder {
       length: { value: Reflect.get(code, 'length') },
     });
     const listener = { value: handler, calls };
-    this.handlers.set(code, listener);
-    listeners.add(listener);
+    registry.set(code, listener);
+    listeners?.add(listener);
     return handler;
   }
 

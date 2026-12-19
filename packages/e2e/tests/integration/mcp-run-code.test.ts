@@ -652,9 +652,9 @@ await first.close();`);
   });
 
   it.each([
-    ['route', 'between'], ['route', 'across'],
-    ['dialog', 'between'], ['dialog', 'across'],
-  ])('keeps a saved %s handler working %s commands', async (kind, when) => {
+    ['route', 'between commands'], ['route', 'across commands'], ['route', 'during a response wait'],
+    ['dialog', 'between commands'], ['dialog', 'across commands'], ['dialog', 'during a response wait'],
+  ])('keeps a saved %s handler working %s', async (kind, when) => {
     const release = gate();
     const server = await startServer(async ({ url }, response) => {
       if (url === '/hold') await release.promise;
@@ -662,28 +662,39 @@ await first.close();`);
       response.end('ok');
     });
     const register = kind === 'route'
-      ? "await context.route('**/probe', async route => { await decide(); await route.continue(); });"
-      : 'globalThis.offDialog = await context.onDialog(async dialog => { await decide(); await dialog.accept(); });';
+      ? "await context.route('**/probe', handle);"
+      : 'globalThis.offDialog = await context.onDialog(handle);';
     const fire = kind === 'route' ? "fetch('/probe').then(r => r.text())" : "confirm('Continue?') ? 'ok' : 'dismissed'";
+    const between = when === 'between commands';
+    const overlap = when === 'during a response wait';
     try {
       // Keep the dialog off the opener so the command can observe it while the handler is waiting.
       const first = await runCode(`await screen.navigate('/');
 const entered = Promise.withResolvers();
-async function decide() {
+async function handle(event) {
+  if ('url' in event) return event.url.endsWith('/echo');
   entered.resolve();
-  ${when === 'across' ? `await fetch('${server.url}/hold');` : ''}
+  ${between ? '' : `await fetch('${server.url}/hold');`}
+  await event.${kind === 'route' ? 'continue' : 'accept'}();
+}
+async function start(tab) {
+  await tab.evaluate(() => {
+    const fire = () => ${fire};
+    void fetch('${between ? '/hold' : '/start'}').then(fire)
+      .then(value => fetch('/result/' + value), () => fetch('/result/aborted'));
+  });
+  ${between ? '' : 'await entered.promise;'}
 }
 const tab = await context.waitForScreen(async () => {
   ${register}
-  await context.newScreen(${JSON.stringify(server.url)});
+  const background = await context.newScreen(${JSON.stringify(server.url)});
+  ${overlap ? `const matched = context.waitForResponse(handle);
+  await start(background);
+  await screen.evaluate(async () => { await fetch('/echo'); });
+  await matched;` : ''}
 });
 globalThis.backgroundTab = tab;
-await tab.evaluate(() => {
-  const fire = () => ${fire};
-  void fetch('${when === 'across' ? '/start' : '/hold'}').then(fire)
-    .then(value => fetch('/result/' + value), () => fetch('/result/aborted'));
-});
-${when === 'across' ? 'await entered.promise;' : ''}`);
+${overlap ? '' : 'await start(tab);'}`);
       expect(first.isError, first.text).toBe(false);
       release.open();
       await vi.waitFor(() => expect(server.requests.some(item => item.url.startsWith('/result/'))).toBe(true), { timeout: 5_000 });
