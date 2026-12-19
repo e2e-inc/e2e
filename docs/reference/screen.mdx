@@ -1785,7 +1785,8 @@ const actual = await rows.allTextContents();
 - Wait for the page to confirm that loading finished. In the example above,
   `Items loaded` appears only after the final batch.
 - Use [`toHaveText([...])`](/reference/expect#tohavetext-and-tocontaintext)
-  when order matters. Otherwise,
+  when order matters. For a complete list of exact, normalized strings in
+  any order,
   [compare sorted copies](/reference/expect#tohavetext-and-tocontaintext)
   so every occurrence counts.
 
