@@ -1,9 +1,14 @@
 ---
 'e2e': patch
 '@e2e-dev/web': patch
+'@e2e-dev/core': patch
 ---
 
-Add opt-in `--result-cache nextjs` (source mode), `--result-cache nextjs-build` (resolved `.next` production manifests and prerendered pages), and `--explain` on `e2e run`, plus `resultCache` and `explain` on `run()` from `e2e/runner` (with request tracking in `@e2e-dev/web`), to reuse passing test results for Next.js apps when the test, what it visited and requested, and their dependencies haven't changed. Both modes combine static analysis (persisted in `<output>/dependency-graph.json`, with named-export, workspace entry-point, dynamic-import pattern, and per-path routing rules) with observed local HTTP requests, in-project file reads and modules from test workers and managed Node.js `app.command` processes. In source mode (`--result-cache nextjs`), the runner can reuse the saved dependency graph across processes on unchanged runs and eligible page, shared JS/TS, and JSON data edits that keep the same imports, exports, routes, and server requests; broad or other changes and unsupported Git setups can still require full analysis (while `nextjs-build` always runs full analysis and per-test reuse remains possible). On full runs, `nextjs` may run analysis alongside tests and keeps passing results only when inputs can be verified. Eligible scripts and stylesheets can skip formatting-only reruns. Production builds can also reuse passes when a route entry compiles to the same output. Replay recordings and runtime inputs are still checked every run.
+Add opt-in `--result-cache nextjs|nextjs-build` and `--explain` to `e2e run`, plus `resultCache` and `explain` on `run()` from `e2e/runner`, to reuse passing Next.js test results when their inputs stay the same.
+
+Set `app.root` beside `app.command` on a local Chromium target in `@e2e-dev/web` to point to each Next.js app directory. `nextjs` mode reads source files for a dev server and does not save passes from `next start` or other production builds. `nextjs-build` mode reads a `.next` production build and does not save passes from `next dev`.
+
+For each passing test, the cache records Git file hashes of the test, the pages it reaches, their imports, and shared app files, plus package file name lists and `.next` build outputs in `nextjs-build` mode. It also tracks the URL paths each test requests, the env keys the test worker reads, and env values HMAC-hashed with a key under `node_modules/.cache/e2e/`. Requests from test code count for every test in that file. When e2e cannot tell what a test depends on, it fails closed and does not save that test. Changing the e2e version, Node.js version, OS or CPU type, or secrets replaces stored results. Reused results set `cached: true` in `report.json`, and replayed agent steps include `recording` with the recording's SHA-256 hash.
 
 ```bash
 npx e2e run --result-cache nextjs

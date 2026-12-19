@@ -291,7 +291,7 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
           leftOut: (page) => session.isLeftOut(page),
           withScreen: (page, kind, chars, deliver) => { session.withScreen(page, kind, chars, deliver); },
         }, this.browserName);
-        if (options.trackRequests === true) installRequestLog(target, this.emit);
+        if (options.trackRequests === true) installRequestLog(target, this.emit, options.requestHeaders ?? []);
         await installConfiguredHeaders(target, worker.credentialScope, settings.headers);
         if (granted.length > 0) await grantPermissions(target, granted, permissions === 'all');
         for (const stored of routes) await target.route(stored.predicate, stored.handler);

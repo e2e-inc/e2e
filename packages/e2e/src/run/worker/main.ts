@@ -17,7 +17,7 @@ import { DebugTrace } from '@e2e-dev/core/lib/internal/debug';
 import { classifyError, ConfigurationError, serializeError } from '@e2e-dev/core/lib/internal/errors';
 import { StreamRedactor } from '@e2e-dev/core/lib/internal/redact';
 import { ConfigLoadHold, writtenChunk } from '../process-output.ts';
-import { processSecrets, registerStaticSecrets, staticSecretLedger } from '@e2e-dev/core/lib/run/secrecy';
+import { processSecrets, readProviderKeysFrom, registerStaticSecrets, staticSecretLedger } from '@e2e-dev/core/lib/run/secrecy';
 import type { HostAvailability, ReserveHost } from '@e2e-dev/core/lib/run/reservations';
 import { SessionStore } from '../sessions.ts';
 import { copyServiceValues, type ServiceReply } from '../services.ts';
@@ -31,6 +31,7 @@ import type {
 } from './protocol.ts';
 import { inHeldTestToolCall } from './held-test-tool-scope.ts';
 import { TargetWorker, type TargetWorkerDeps } from './session.ts';
+import { frameworkTraits } from '../dependencies/index.ts';
 import { observeReads } from '../runtime-reads.ts';
 import { isAbandonedRejection } from '@e2e-dev/core/lib/internal/abandoned';
 import { claimRunCodeStray } from '../../session-tools/code-strays.ts';
@@ -189,6 +190,12 @@ async function bootstrap(
   // executor that imports the AI SDK itself, and the integration list is
   // process-wide, so calls from either module instance land in one trace.
   if (aiTrace !== undefined) await registerAiTraceRecorder(aiTrace, loadAiSdk);
+  // Before the config loads, so what it reads as it loads counts for every test.
+  if (message.runtimeReads !== undefined) {
+    const env = process.env;
+    observeReads({ env: { root: message.projectRoot, top: message.runtimeReads.top }, origins: message.runtimeReads.origins });
+    readProviderKeysFrom(env);
+  }
   // What the config's top-level code prints is held until its secrets are
   // registered, so it is redacted like a test's output.
   const { config, target } = await configLoad.during(
@@ -215,9 +222,6 @@ async function bootstrap(
     (stream, chunk) => process[stream].write(chunk),
     (line) => process.stderr.write(`e2e: [warning] ${line}\n`),
   );
-
-  // Before any test file loads, so what one reads as it loads counts.
-  if (message.collectVisitedPaths === true) observeReads(config.projectRoot, [config.output, config.cache.dir]);
 
   let collectCounter = 0;
   const importUnit = (unit: RunUnitMessage): Promise<ModuleRegistration> => {
@@ -255,7 +259,7 @@ async function bootstrap(
     loadTests,
     debug,
     holdSteps: message.holdSteps,
-    collectVisitedPaths: message.collectVisitedPaths,
+    resultCacheTraits: message.runtimeReads === undefined ? undefined : frameworkTraits(message.runtimeReads.framework),
     services: copyServiceValues(message.services, (call, args) => {
       serviceCallCount += 1;
 

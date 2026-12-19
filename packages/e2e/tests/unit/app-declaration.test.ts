@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { defineEngine, type EngineAppDeclaration } from '@e2e-dev/core/lib/engine/index';
 import { engineApp } from '@e2e-dev/core/lib/config/app';
@@ -121,5 +122,25 @@ describe('app.basicAuth in validate', () => {
     for (const form of [password, Buffer.from(password).toString('base64'), Buffer.from(`ada:${password}`).toString('base64')]) {
       expect(message).not.toContain(form);
     }
+  });
+});
+
+describe('app.root', () => {
+  const engine = recordingEngine([]);
+
+  it('resolves against the project root, and stays out of what the engine sees', () => {
+    const seen: EngineAppDeclaration[] = [];
+    const checked = checkTargetApp('web', recordingEngine(seen), { url: 'http://127.0.0.1:3000', command: { executable: 'serve' }, root: './app' });
+
+    expect(seen).toEqual([{ url: 'http://127.0.0.1:3000' }]);
+    expect(resolveTargetApp('web', checked, '/project').root).toBe(path.resolve('/project/app'));
+  });
+
+  it('is refused without a command beside it, or outside the project root', () => {
+    expect(() => checkTargetApp('web', engine, { url: 'http://127.0.0.1:3000', root: './app' })).toThrow('target "web" app.root names the source of the app its command serves: declare target "web" app.command beside it');
+
+    const outside = checkTargetApp('web', engine, { url: 'http://127.0.0.1:3000', command: { executable: 'serve' }, root: '../elsewhere' });
+
+    expect(() => resolveTargetApp('web', outside, '/project')).toThrow('target "web" app.root must be a directory inside the project root, got "../elsewhere"');
   });
 });

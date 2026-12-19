@@ -1,32 +1,35 @@
 /**
  * The Next.js apps in a project and which of their files serve a URL path.
- * An app is a directory with an App Router or Pages Router directory
- * (`app/`, `pages/`, or either under `src/`) and a next.config file or a
- * package.json that depends on `next`, or the project root with one when
- * no directory has either. A monorepo can hold several.
+ * An app is the directory a target's `app.root` names, with an App Router
+ * or Pages Router directory (`app/`, `pages/`, or either under `src/`). A
+ * monorepo can hold several.
+ *
+ * Both modes find the routes in the app's files and match a path against
+ * each route's pattern. `nextjs` reads the routing (basePath, rewrites,
+ * middleware matchers) from the config as `next dev` loads it, and
+ * `nextjs-build` from the production build in `.next`, with the files each
+ * page's server output reads at runtime by the build's trace.
  */
 
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { sha256Hex } from '@e2e-dev/core/lib/internal/ids';
-import type { Framework, FrameworkApp, AppResolution } from './index.ts';
+import { isStrictlyInside } from '@e2e-dev/core/lib/internal/paths';
+import type { AppResolution, DeclaredApp, Framework, FrameworkApp } from './index.ts';
 import type { ModuleGraph } from './graph.ts';
-import { readNextBuild, type BuildPage } from './nextjs-build.ts';
-import { DEFAULT_PAGE_EXTENSIONS, describeRouting, readConfig, readMiddleware, type Middleware, type RewriteRule } from './nextjs-routing.ts';
-import type { RequestExport } from './requests.ts';
-import { ANY, RSC_SUFFIX, destinationParts, matchSource, metadataSegment, routeMatches, sourceMayMatch, type Destination, type PathPart } from './route-patterns.ts';
+import { DIST_DIR, readNextBuild, type BuildPage, type NextBuild } from './nextjs-build.ts';
+import { DEFAULT_PAGE_EXTENSIONS, readConfig, type Config, type Rewrite } from './nextjs-config.ts';
+import { middlewareMatcher, middlewareMayRewrite } from './nextjs-middleware.ts';
+import { MIDDLEWARE_NAMES, SHARED_MODULES } from './nextjs-names.ts';
+import { LOOPBACK_HOST } from '../runtime-reads.ts';
 
-/** The exports of Next.js modules that redirect a request or answer it. */
-export const NEXTJS_REQUEST_EXPORTS: readonly RequestExport[] = [
-  { module: 'next/navigation', name: 'redirect', kind: 'redirect' },
-  { module: 'next/navigation', name: 'permanentRedirect', kind: 'redirect' },
-  { module: 'next/server', name: 'NextResponse', kind: 'response' },
-];
-
-/** A URL pattern, one item per path segment (`blog`, `[slug]`, `[...rest]`), and the files that serve it. */
+/** A URL pattern, one item per path segment (`blog`, `[slug]`, `[...rest]`), and the files that serve it, absolute. */
 type Route = {
   readonly pattern: readonly string[];
   readonly files: readonly string[];
+  /** The file that names it, project-relative: a page, route handler, metadata file, or Pages Router page. */
+  readonly file: string;
+  /** The build's name for it, such as `blog/[slug]/page`, or `/blog/[slug]` for the Pages Router; none for one the build names otherwise, such as a metadata file or a page in a slot. */
+  readonly entry?: string;
 };
 
 /** An App Router file that renders pages: a page, or a layout or another file Next.js renders around one. */
@@ -41,13 +44,37 @@ type AppModule = {
 type AppLayout = {
   /** Project-relative, `.` for the project root. */
   readonly root: string;
-  /** Its next.config files, project-relative. */
+  /** The next.config file Next.js loads, project-relative, if any. */
   readonly configs: readonly string[];
+  /** Where in the checkout Next.js looks for a config, absolute, from the root up to the one it finds: one may appear there. */
+  readonly configPaths: readonly string[];
+  /** The directory that holds the router directories, project-relative, where the middleware is. */
+  readonly routerRoot: string;
   readonly appDirectory: string | undefined;
   readonly pagesDirectory: string | undefined;
 };
 
-const CONFIG_FILE = /(?:^|\/)next\.config\.[cm]?[jt]s$/u;
+/** The routes of an app as its files name them, which both modes read. Paths are project-relative. */
+type AppRoutes = {
+  readonly routes: readonly Route[];
+  /** Every file a route serves from, absolute. */
+  readonly entries: readonly string[];
+  /** The modules that run for every request, and the intercepting routes a client navigation may render on any path. */
+  readonly shared: readonly string[];
+  /** The files a path no route serves renders. */
+  readonly notFound: readonly string[];
+  readonly middleware: string | undefined;
+  /** Whether the app has an instrumentation hook beside its router directories. */
+  readonly instrumentation: boolean;
+  /** The files of the public directory, relative to it. */
+  readonly publicFiles: ReadonlySet<string>;
+};
+
+/** What the analysis takes of the config of an app routed by its build, which holds the rest. */
+const BUILT: Config = { problem: undefined, basePath: undefined, i18n: false, fileSystemRoutes: true, pageExtensions: undefined, rewrites: [], middleware: new Map(), unreadable: false, aliases: new Map(), modules: [] };
+
+/** The config files Next.js looks for in a directory, in its order. */
+const CONFIG_NAMES = ['next.config.js', 'next.config.mjs', 'next.config.ts', 'next.config.mts'];
 
 /** App Router files a page in their segment or below renders with, by name without extension. */
 const SEGMENT_FILES = new Set([
@@ -72,20 +99,33 @@ const SEGMENT_FILES = new Set([
 /** App Router metadata files, which Next.js serves at their own URL as well. */
 const METADATA_FILES = new Set(['icon', 'apple-icon', 'favicon', 'opengraph-image', 'twitter-image', 'manifest', 'robots', 'sitemap']);
 
-/** Files beside the router directories that run for every request, named with a page extension. */
-const INSTRUMENTATION_FILES = new Set(['instrumentation', 'instrumentation-client']);
+/** An image metadata file of several in a segment (`icon1`), which counts as the one without its number. */
+const NUMBERED_METADATA = /^(icon|apple-icon|opengraph-image|twitter-image)\d+$/u;
 
-/** The middleware file's names, Next.js 16's first, with a page extension. */
-const MIDDLEWARE_FILES = ['proxy', 'middleware'];
+/**
+ * A route segment of a metadata file (`meta:icon`), which serves `icon`,
+ * `icon.png`, a generated `icon-abc123`, and the segments below one, as
+ * `generateSitemaps` and `generateImageMetadata` serve (`sitemap/0.xml`).
+ */
+const METADATA_SEGMENT = 'meta:';
 
 /** Pages Router error pages, which any page may render in its place. */
 const ERROR_PAGES = new Set(['404', '500']);
 
-/** The env files Next.js loads, which git usually ignores. */
-const ENV_FILE = /^\.env(?:\..+)?$/u;
+/** The env files Next.js may load in an app's root, in any phase, which Git usually ignores: one made later changes what the app reads. */
+const ENV_FILES = ['', '.local', '.development', '.development.local', '.production', '.production.local', '.test', '.test.local'].map((suffix) => `.env${suffix}`);
 
-/** A repository's documents, such as `README.md`, which nothing serves from the root of the repository or a package. */
-const REPOSITORY_DOCUMENT = /^(?:readme|license|licence|changelog|contributing|code_of_conduct|security|authors|notice|history)(?:\.(?:md|markdown|txt|rst|adoc))?$/iu;
+/** The files a middleware file may be, by name, before its page extensions are known. */
+const MIDDLEWARE_FILE = new RegExp(`^(?:${MIDDLEWARE_NAMES.join('|')})\\.[^/]+$`, 'u');
+
+/** The modules a config that reads any file imports. */
+const FS_MODULE = /^(?:node:)?fs(?:\/promises)?$/u;
+
+/** A destination path that names its page as written: no parameter, pattern, or query. */
+const LITERAL_DESTINATION = /^\/[^:()*+?#{}]*$/u;
+
+/** The suffixes of an App Router RSC request (`/blog.rsc`, `/blog.segments/_tree.segment.rsc`) on its page path. */
+const RSC_SUFFIX = /(?:\.segments\/.+\.segment\.rsc|\.rsc)$/u;
 
 /**
  * A Next.js data request for a page (`/_next/data/<build id>/blog/post.json`),
@@ -94,11 +134,6 @@ const REPOSITORY_DOCUMENT = /^(?:readme|license|licence|changelog|contributing|c
  * files, since it serves the pages the test visited.
  */
 const DATA_REQUEST = /^(.*?)\/_next\/data\/[^/]+\/(.+)\.json$/u;
-
-/** A route group, such as `(marketing)`, which adds no URL segment. */
-function isGroup(segment: string): boolean {
-  return segment.startsWith('(') && segment.endsWith(')');
-}
 
 /** An intercepting route, such as `(.)photo` or `(..)(..)photo`, which renders in place of another route on a client navigation. */
 function isInterceptor(segment: string): boolean {
@@ -122,7 +157,7 @@ function rendersWith(module: AppModule, segments: readonly string[]): boolean {
 }
 
 /** `part` decoded, or as it is when it is not valid percent-encoding. */
-function decode(part: string): string {
+function decodeSegment(part: string): string {
   try {
     return decodeURIComponent(part);
   } catch {
@@ -130,207 +165,93 @@ function decode(part: string): string {
   }
 }
 
-/** The URL segments of App Router `segments`, without route groups and slots, decoded as Next.js serves `%5Fname` at `_name`. */
+/** The URL segments of App Router `segments`, without route groups, such as `(marketing)`, and slots, decoded as Next.js serves `%5Fname` at `_name`. */
 function urlSegments(segments: readonly string[]): string[] {
-  return segments.filter((segment) => !isGroup(segment) && !segment.startsWith('@')).map(decode);
+  return segments.filter((segment) => !(segment.startsWith('(') && segment.endsWith(')')) && !segment.startsWith('@')).map(decodeSegment);
 }
 
 /** The decoded segments of `pathname`. */
 function pathParts(pathname: string): string[] {
-  return pathname.split('/').filter((part) => part !== '').map(decode);
+  return pathname.split('/').filter((part) => part !== '').map(decodeSegment);
 }
 
-/** The page path a Next.js data request asks for, or `pathname` itself. */
-function pagePath(pathname: string): string {
-  const data = DATA_REQUEST.exec(pathname);
-  return data === null ? pathname : `${data[1] ?? ''}/${(data[2] ?? '').replace(/(?:^|\/)index$/u, '')}`;
-}
+/** Whether the route `pattern` serves a path whose decoded segments are `parts`. */
+function routeMatches(pattern: readonly string[], parts: readonly string[]): boolean {
+  for (const [index, segment] of pattern.entries()) {
+    const part = parts[index];
 
-/** `pathname` without `basePath`, in every way it may be: when not known, without each number of leading segments. None when the app does not serve it. */
-function withoutBasePath(pathname: string, basePath: string | undefined): string[] {
-  if (basePath === undefined) {
-    const parts = pathname.split('/').filter((part) => part !== '');
-    return parts.map((_, index) => `/${parts.slice(index).join('/')}`).concat('/');
-  }
-
-  if (basePath === '') {
-    return [pathname];
-  }
-
-  return pathname === basePath || pathname.startsWith(`${basePath}/`) ? [pathname.slice(basePath.length) || '/'] : [];
-}
-
-/** `parts` without the segments of `basePath`, in every way they may be, as `withoutBasePath`; as they are when outside it. */
-function partsWithoutBasePath(parts: readonly PathPart[], basePath: string | undefined): (readonly PathPart[])[] {
-  if (basePath === undefined) {
-    return parts.map((_, index) => parts.slice(index)).concat([[]]);
-  }
-
-  const base = pathParts(basePath);
-  return parts[0] !== ANY && base.every((part, index) => parts[index] === part) ? [parts.slice(base.length)] : [parts];
-}
-
-/** Whether the package.json `file` depends on Next.js; not when it does not parse, as it then names no app. */
-function dependsOnNext(file: string): boolean {
-  let manifest: unknown;
-
-  try {
-    manifest = JSON.parse(readFileSync(file, 'utf8'));
-  } catch {
-    return false;
-  }
-
-  return typeof manifest === 'object' && manifest !== null && ['dependencies', 'devDependencies'].some((field) => {
-    const dependencies: unknown = Object.entries(manifest).find(([key]) => key === field)?.[1];
-    return typeof dependencies === 'object' && dependencies !== null && Object.hasOwn(dependencies, 'next');
-  });
-}
-
-/** How many paths one request may be rewritten or redirected to before it counts as any path of any app. */
-const MAX_REWRITTEN = 64;
-
-/** Where one request may be rewritten to. */
-type Rewritten = {
-  /** The page paths of this app, the request's included. */
-  readonly targets: readonly (readonly PathPart[])[];
-  /** Paths on this computer at another origin, which may be another app's. */
-  readonly requests: readonly string[];
-  /** Whether a destination is not known or the paths ran past `MAX_REWRITTEN`, which may be any path of any app. */
-  readonly unknown: boolean;
-};
-
-/** The path of `parts`, undefined with `ANY` in them. */
-function pathOf(parts: readonly PathPart[]): string | undefined {
-  return parts.every((part): part is string => typeof part === 'string') ? `/${parts.join('/')}` : undefined;
-}
-
-/** The parameters `rule` takes from `parts`, or undefined when it does not match them; none for `ANY` among them. */
-function ruleParameters(rule: RewriteRule, parts: readonly PathPart[]): ReadonlyMap<string, string> | undefined {
-  const pathname = pathOf(parts);
-
-  if (rule.source === undefined) {
-    return new Map();
-  }
-
-  if (pathname === undefined) {
-    return sourceMayMatch(rule.source, parts) ? new Map() : undefined;
-  }
-
-  return matchSource(rule.source, pathname);
-}
-
-/** Where `rule` leads with `parameters`: none when a `has` condition may capture its own in their place. */
-function ruleDestination(rule: RewriteRule, parameters: ReadonlyMap<string, string>): Destination<PathPart> | 'external' | 'unknown' {
-  return rule.destination === undefined ? 'unknown' : destinationParts(rule.destination, rule.captures ? new Map() : parameters, rule.open);
-}
-
-/**
- * Every path `requests` may be rewritten to by `rules`, following each
- * rewrite's destination through the rules again, as `beforeFiles`
- * rewrites chain and a middleware rewrite meets the config's. A path with
- * `ANY` in it may match any rule.
- */
-function followRewrites(rules: readonly RewriteRule[], requests: readonly (readonly PathPart[])[], matches: Set<RewriteRule>): Rewritten {
-  const seen = new Map<string, readonly PathPart[]>();
-  const loopback = new Set<string>();
-  const pending = [...requests];
-  const result = (unknown: boolean): Rewritten => ({ targets: [...seen.values()], requests: [...loopback], unknown });
-
-  for (let target = pending.shift(); target !== undefined; target = pending.shift()) {
-    const key = target.map((part) => (part === ANY ? '\u0000' : part)).join('/');
-
-    if (seen.has(key)) {
-      continue;
+    if (segment.startsWith('[[...')) {
+      return true;
     }
 
-    seen.set(key, target);
-
-    if (seen.size > MAX_REWRITTEN) {
-      return result(true);
+    if (part === undefined) {
+      return false;
     }
 
-    for (const rule of rules) {
-      const parameters = ruleParameters(rule, target);
+    if (segment.startsWith('[...')) {
+      return true;
+    }
 
-      if (parameters === undefined) {
-        continue;
-      }
+    if (segment.startsWith(METADATA_SEGMENT)) {
+      const name = segment.slice(METADATA_SEGMENT.length);
+      return part === name || part.startsWith(`${name}.`) || part.startsWith(`${name}-`);
+    }
 
-      matches.add(rule);
-      const destination = ruleDestination(rule, parameters);
-
-      if (destination === 'unknown') {
-        return result(true);
-      }
-
-      if (destination === 'external') {
-        continue;
-      }
-
-      if (destination.origin === 'same') {
-        pending.push(destination.parts);
-        continue;
-      }
-
-      const pathname = pathOf(destination.parts);
-
-      if (pathname === undefined) {
-        return result(true);
-      }
-
-      loopback.add(pathname);
+    if (!segment.startsWith('[') && segment !== part) {
+      return false;
     }
   }
 
-  return result(false);
+  return parts.length === pattern.length;
 }
 
 /**
- * Whether the middleware runs for a request of `requested`, whose page path
- * without basePath is `parts`: for one with `ANY` in it, it may. Next.js
- * matches a source on a request for the page's data or RSC payload too
- * (`/blog.json`, `/blog.rsc`), as it does on the page path.
+ * The routes of the app in `layout`, from `files`, the project's files,
+ * by its page extensions. Next.js looks for its middleware beside the
+ * router directories, in `src/` when they are there, and for the modules
+ * that run for every request there or in the app's root, as `@next/mdx`
+ * tries both, and skips type declarations as pages when `ts` is a page
+ * extension. Throws for a module in a router directory Git ignores, such
+ * as a generated page, or a link there to a folder, or for a
+ * middleware or a module that runs for every request Git ignores beside
+ * them: the routes come from Git's list of files, so they would leave it
+ * out.
  */
-function middlewareRuns(middleware: Middleware, requested: string, parts: readonly PathPart[]): boolean {
-  const pathname = pathOf(parts);
-
-  if (middleware.matchers === undefined || pathname === undefined) {
-    return true;
-  }
-
-  const forms = [requested, pathname, pathname.replace(/\.json$/u, '')];
-  return middleware.matchers.some((matcher) => forms.some((form) => matcher.test(form)));
-}
-
-/**
- * The app read with its routing: its routes, the files every request to it
- * depends on, and how a path resolves to the files that serve it.
- */
-function readApp(projectRoot: string, files: readonly string[], layout: AppLayout, graph: ModuleGraph): FrameworkApp {
-  const { root, configs, appDirectory, pagesDirectory } = layout;
+function readRoutes(projectRoot: string, files: readonly string[], { root, routerRoot, appDirectory, pagesDirectory }: AppLayout, pageExtensions: readonly string[]): AppRoutes {
   const absolute = (relative: string): string => path.join(projectRoot, relative);
-  const appRoot = absolute(root);
-  const envFiles = readdirSync(appRoot)
-    .filter((name) => ENV_FILE.test(name) && statSync(path.join(appRoot, name), { throwIfNoEntry: false })?.isFile() === true)
-    .map((name) => path.join(appRoot, name));
-  const config = readConfig(graph, configs.map(absolute));
-  const extensions = (config.pageExtensions ?? DEFAULT_PAGE_EXTENSIONS).toSorted((a, b) => b.length - a.length);
+  const extensions = pageExtensions.toSorted((a, b) => b.length - a.length);
   const moduleName = (file: string): string | undefined => {
     const base = path.posix.basename(file);
     const extension = extensions.find((candidate) => base.endsWith(`.${candidate}`));
-    return extension === undefined ? undefined : base.slice(0, -extension.length - 1);
+    return extension === undefined || (base.endsWith('.d.ts') && extensions.includes('ts')) ? undefined : base.slice(0, -extension.length - 1);
   };
 
-  // Next.js looks for these beside the router directories: in `src/` when
-  // they are there.
-  const routerRoot = path.posix.dirname(appDirectory ?? pagesDirectory ?? path.posix.join(root, 'app'));
-  const beside = files.filter((file) => path.posix.dirname(file) === routerRoot);
-  const middlewareFile = MIDDLEWARE_FILES.map((name) => beside.find((file) => moduleName(file) === name)).find((file) => file !== undefined);
-  const middleware = middlewareFile === undefined ? undefined : readMiddleware(graph, absolute(middlewareFile));
+  const listed = new Set(files);
+  const walks = [
+    ...[appDirectory, pagesDirectory].flatMap((directory) => (directory === undefined ? [] : [{ directory, recursive: true, counts: (): boolean => true }])),
+    { directory: routerRoot, recursive: false, counts: (name: string): boolean => MIDDLEWARE_NAMES.includes(name) || SHARED_MODULES.includes(name) },
+    { directory: root, recursive: false, counts: (name: string): boolean => SHARED_MODULES.includes(name) },
+  ];
 
-  const shared = [...configs, ...beside.filter((file) => INSTRUMENTATION_FILES.has(moduleName(file) ?? ''))];
+  for (const { directory, recursive, counts } of walks) {
+    for (const entry of readdirSync(absolute(directory), { recursive, withFileTypes: true })) {
+      const file = path.relative(projectRoot, path.join(entry.parentPath, entry.name)).split(path.sep).join('/');
+      const name = moduleName(file);
+
+      // Git lists no file in a folder a link leads to.
+      if (recursive && entry.isSymbolicLink() && statSync(absolute(file), { throwIfNoEntry: false })?.isDirectory() === true) {
+        throw new Error(`${file} is a link to a folder, so the routes it may add are not known`);
+      }
+
+      if ((entry.isFile() || entry.isSymbolicLink()) && name !== undefined && counts(name) && !listed.has(file)) {
+        throw new Error(`Git ignores ${file}, so the routes it may add are not known`);
+      }
+    }
+  }
+
+  const shared = files.filter((file) => (path.posix.dirname(file) === routerRoot || path.posix.dirname(file) === root) && SHARED_MODULES.includes(moduleName(file) ?? ''));
   const routes: Route[] = [];
-  const entries: string[] = middlewareFile === undefined ? [] : [middlewareFile];
+  const entries: string[] = [];
   const notFound: string[] = [];
 
   if (appDirectory !== undefined) {
@@ -355,29 +276,37 @@ function readApp(projectRoot: string, files: readonly string[], layout: AppLayou
       }
 
       if (name === 'route') {
-        routes.push({ pattern: urlSegments(segments), files: [absolute(file)] });
-        entries.push(file);
+        routes.push({ pattern: urlSegments(segments), files: [absolute(file)], file, entry: [...segments, name].join('/') });
       } else if (name === 'page') {
         modules.push({ file, segments, page: true });
-      } else if (SEGMENT_FILES.has(name ?? metadata)) {
+      } else if (SEGMENT_FILES.has((name ?? metadata).replace(NUMBERED_METADATA, '$1'))) {
         modules.push({ file, segments, page: false });
       }
 
-      if (METADATA_FILES.has(metadata)) {
-        routes.push({ pattern: [...urlSegments(segments), metadataSegment(metadata)], files: [absolute(file)] });
-        entries.push(file);
+      if (METADATA_FILES.has(metadata.replace(NUMBERED_METADATA, '$1'))) {
+        routes.push({ pattern: [...urlSegments(segments), `${METADATA_SEGMENT}${metadata}`], files: [absolute(file)], file });
       }
     }
 
+    // A page renders with no other page but one in a slot, so each page is
+    // checked against those alone: an app has far more pages than layouts.
+    const shells = modules.filter((module) => !module.page || module.segments.some((segment) => segment.startsWith('@')));
+
     for (const page of modules.filter((module) => module.page)) {
-      routes.push({
-        pattern: urlSegments(page.segments),
-        files: modules.filter((module) => module === page || rendersWith(module, page.segments)).map((module) => absolute(module.file)),
-      });
+      const rendered = [page, ...shells.filter((module) => module !== page && rendersWith(module, page.segments))].map((module) => absolute(module.file));
+      const slot = page.segments.some((segment) => segment.startsWith('@'));
+
+      routes.push({ pattern: urlSegments(page.segments), files: rendered, file: page.file, ...(slot ? {} : { entry: [...page.segments, 'page'].join('/') }) });
     }
 
+    // A path no page serves may render each not-found module, at any
+    // depth, and each module at the root of the URL space, as in a route
+    // group, which may hold a root layout, with every module each of those
+    // renders with, such as the layouts of its route group.
+    const boundaries = modules.filter((module) => !module.page && (urlSegments(module.segments).length === 0 || moduleName(module.file) === 'not-found'));
+
+    notFound.push(...modules.filter((module) => !module.page && boundaries.some((boundary) => rendersWith(module, boundary.segments))).map((module) => module.file));
     entries.push(...modules.map((module) => module.file));
-    notFound.push(...modules.filter((module) => !module.page && module.segments.length === 0).map((module) => absolute(module.file)));
   }
 
   if (pagesDirectory !== undefined) {
@@ -394,10 +323,7 @@ function readApp(projectRoot: string, files: readonly string[], layout: AppLayou
       const relative = path.posix.join(path.posix.dirname(path.posix.relative(pagesDirectory, file)), name).replace(/^\.\//u, '');
       const pattern = relative.split('/');
 
-      if (relative === 'api' || relative.startsWith('api/')) {
-        routes.push({ pattern: pattern.at(-1) === 'index' ? pattern.slice(0, -1) : pattern, files: [absolute(file)] });
-        entries.push(file);
-      } else if (!relative.includes('/') && (relative.startsWith('_') || ERROR_PAGES.has(relative))) {
+      if (!relative.includes('/') && (relative.startsWith('_') || ERROR_PAGES.has(relative))) {
         common.push(file);
       } else {
         pages.push({ file, pattern: pattern.at(-1) === 'index' ? pattern.slice(0, -1) : pattern });
@@ -405,555 +331,350 @@ function readApp(projectRoot: string, files: readonly string[], layout: AppLayou
     }
 
     for (const page of pages) {
-      routes.push({ pattern: page.pattern, files: [page.file, ...common].map(absolute) });
+      const api = page.pattern[0] === 'api';
+      routes.push({ pattern: page.pattern, files: [page.file, ...(api ? [] : common)].map(absolute), file: page.file, entry: `/${page.pattern.join('/')}` });
     }
 
-    entries.push(...pages.map((page) => page.file), ...common);
-    notFound.push(...common.map(absolute));
+    notFound.push(...common);
+    entries.push(...common);
   }
 
+  const beside = files.filter((file) => path.posix.dirname(file) === routerRoot);
   const publicDirectory = `${path.posix.join(root, 'public')}/`;
-  const publicFiles = new Set(files.filter((file) => file.startsWith(publicDirectory)).map((file) => file.slice(publicDirectory.length)));
-  const { basePath, locales, rewrites, redirects } = config;
-  const rulesHash = (matches?: ReadonlySet<RewriteRule>): string =>
-    sha256Hex(JSON.stringify([redirects, rewrites].map((rules) => rules.filter((rule) => matches === undefined || matches.has(rule)).map((rule) => rule.hash))));
 
-  // The page paths `parts`, without basePath, may be, with the locale in
-  // front left out: Next.js matches a locale in any case.
-  const localized = (parts: readonly PathPart[]): (readonly PathPart[])[] => {
-    const [first] = parts;
+  return {
+    routes,
+    entries: [...new Set([...routes.flatMap((route) => route.files), ...entries.map(absolute)])],
+    shared,
+    notFound,
+    middleware: MIDDLEWARE_NAMES.map((name) => beside.find((file) => moduleName(file) === name)).find((file) => file !== undefined),
+    instrumentation: beside.some((file) => moduleName(file) === 'instrumentation'),
+    publicFiles: new Set(files.filter((file) => file.startsWith(publicDirectory)).map((file) => file.slice(publicDirectory.length))),
+  };
+}
 
-    if (locales === undefined || first === ANY) {
-      return [parts, parts.slice(1)];
+/**
+ * The app in `layout` with its routing: from `config`, or from `build`, its
+ * production build, when there is one. Throws when the build and the
+ * sources disagree on the pages, the middleware, or the instrumentation
+ * hook, as after a page is
+ * added, moved, or deleted without a new build.
+ */
+function readApp(projectRoot: string, files: readonly string[], layout: AppLayout, config: Config, graph: ModuleGraph, build: NextBuild | undefined): FrameworkApp {
+  const absolute = (relative: string): string => path.join(projectRoot, relative);
+  const appRoot = absolute(layout.root);
+  const app = readRoutes(projectRoot, files, layout, build?.pageExtensions ?? config.pageExtensions ?? DEFAULT_PAGE_EXTENSIONS);
+  const middleware = app.middleware === undefined ? undefined : absolute(app.middleware);
+  const stale = (problem: string): Error => new Error(`the production build of the Next.js app in ${layout.root} is out of date: ${problem}. Run \`next build\` for the app before the tests`);
+
+  if (build !== undefined && (build.middleware !== undefined) !== (middleware !== undefined)) {
+    throw stale(middleware === undefined ? 'the build has middleware, and the app has no middleware or proxy file' : `the build has no middleware, and the app has ${app.middleware}`);
+  }
+
+  if (build !== undefined && build.instrumentation !== app.instrumentation) {
+    throw stale(app.instrumentation ? 'the build has no instrumentation hook, and the app has an instrumentation file' : 'the build has an instrumentation hook, and the app has no instrumentation file');
+  }
+
+  // The basePath is undefined when not known, which serves any path from
+  // any page, as does Pages Router i18n. The middleware runs for every
+  // path without matchers.
+  const basePath = build === undefined ? config.basePath : build.basePath;
+  const anyRoute = build === undefined ? config.i18n : build.i18n;
+  const rewrites = build === undefined ? config.rewrites : build.rewrites;
+  const matchers = build === undefined ? (middleware === undefined ? undefined : config.middleware.get(middleware)) : build.middleware;
+
+  // The build's pages by the route they serve. A page no route names, such
+  // as `_app` or an intercepting route, may render on any path, and the
+  // not-found page on any path no route serves.
+  const pagesOf = new Map<Route, BuildPage[]>();
+  const anyPath: BuildPage[] = [];
+  const notFoundPages: BuildPage[] = [];
+  const byEntry = new Map(app.routes.flatMap((route) => (route.entry === undefined ? [] : [[route.entry, route] as const])));
+  const byFile = new Map(app.routes.map((route) => [route.file, route]));
+
+  for (const page of build?.pages ?? []) {
+    let route = byEntry.get(page.entry);
+
+    // The build names a metadata route by its source file in its directory,
+    // generated or static, as `blog/opengraph-image-1a2b3c/route` or
+    // `robots.txt/route`.
+    if (route === undefined && page.router === 'app') {
+      const segments = page.entry.split('/').slice(0, -1).filter((segment) => segment !== '[__metadata_id__]');
+      const name = path.posix.parse(segments.pop() ?? '').name;
+      const directory = path.posix.join(layout.appDirectory ?? '', ...segments);
+      const inDirectory = files.filter((file) => path.posix.dirname(file) === directory);
+
+      route = byFile.get(inDirectory.find((file) => path.posix.parse(file).name === name) ?? inDirectory.find((file) => path.posix.parse(file).name === name.replace(/-\w+$/u, '')) ?? '');
     }
 
-    return first !== undefined && locales.some((locale) => locale.toLowerCase() === first.toLowerCase()) ? [parts.slice(1), parts] : [parts];
-  };
+    if (page.entry === '_not-found/page' || page.entry === '/404') {
+      notFoundPages.push(page);
+    } else if (route !== undefined) {
+      pagesOf.set(route, [...(pagesOf.get(route) ?? []), page]);
+    } else if (page.builtin || page.entry.split('/').some(isInterceptor)) {
+      anyPath.push(page);
+    } else {
+      throw stale(`the build has ${page.entry}, and the app has no file for it`);
+    }
+  }
 
-  // The page paths a middleware rewrite to `target` serves: Next.js takes
-  // the basePath and locale off it as off a request.
-  const targetPaths = (target: readonly PathPart[]): (readonly PathPart[])[] => partsWithoutBasePath(target, basePath).flatMap(localized);
+  for (const route of build === undefined ? [] : byEntry.values()) {
+    if (!pagesOf.has(route)) {
+      throw stale(`${route.file} is not in the build`);
+    }
+  }
 
-  const configName = configs.length === 0 ? `the config of the app in ${root}` : configs.join(' and ');
+  const middlewareRewrites = middleware !== undefined && middlewareMayRewrite(graph, middleware);
+  const publicDirectory = `${path.posix.join(layout.root, 'public')}/`;
 
   const resolve = (requested: string): AppResolution | undefined => {
-    // An App Router RSC request asks for its page path with a suffix, and
-    // one for the root page for `/index.rsc`.
-    const page = pagePath(requested);
-    const transport = page.replace(RSC_SUFFIX, '');
-    const candidates = withoutBasePath(transport, basePath).map((candidate) => (candidate === '/index' && transport !== page ? '/' : candidate));
+    // A config that did not load serves any path from any page.
+    if (basePath === undefined) {
+      return { files: [], everyRoute: true, everyApp: false, framework: false };
+    }
 
-    if (candidates.length === 0) {
+    if (requested !== basePath && !requested.startsWith(`${basePath}/`)) {
       return undefined;
     }
 
     const served = new Set<string>();
-    const matches = new Set<RewriteRule>();
-    const followed = new Set<string>();
-    const reasons = new Set<string>();
-    const pending: (readonly PathPart[])[] = [];
-    const incoming = new Set<string>();
-    let everyRoute = config.pageExtensions === undefined;
-    let unknown = false;
+    const outputs = new Set<string>();
+    let everyRoute = anyRoute;
+    let everyApp = false;
     let mayMiss = false;
-    let ranMiddleware = false;
+    let unread: string | undefined;
 
-    if (everyRoute) {
-      reasons.add(`${configName} sets page extensions this cannot read`);
-    }
-
-    const unknownDestination = (reason: string): void => {
-      unknown = true;
-      reasons.add(reason);
-    };
-
-    for (const candidate of candidates) {
-      const parts = pathParts(candidate);
-      const [first] = parts;
-
-      if (first !== '_next' && first?.startsWith('__nextjs_') !== true) {
-        pending.push(...localized(parts));
-      }
-    }
-
-    // A redirect to this origin is a new request of this app: Next.js puts
-    // the basePath and locale in front of its destination, so it is the
-    // page path, whatever the basePath is.
-    for (let local = pending.shift(); local !== undefined; local = pending.shift()) {
-      const key = local.map((part) => (part === ANY ? '\u0000' : part)).join('/');
-
-      if (incoming.has(key)) {
-        continue;
-      }
-
-      incoming.add(key);
-
-      if (incoming.size > MAX_REWRITTEN) {
-        unknownDestination(`the redirects of ${configName} lead ${requested} to more than ${MAX_REWRITTEN} paths`);
-        break;
-      }
-
-      const requests: (readonly PathPart[])[] = [local];
-
-      for (const rule of redirects) {
-        const parameters = ruleParameters(rule, local);
-        if (parameters === undefined) {
-          continue;
-        }
-
-        matches.add(rule);
-        const destination = ruleDestination(rule, parameters);
-
-        if (destination === 'external') {
-          continue;
-        }
-
-        if (destination === 'unknown') {
-          unknownDestination(`a redirect of ${configName} for ${requested} has a destination this cannot read, which may be another app's`);
-          continue;
-        }
-
-        if (destination.origin === 'same') {
-          pending.push(...localized(destination.parts));
-          continue;
-        }
-
-        const pathname = pathOf(destination.parts);
-
-        if (pathname === undefined) {
-          unknownDestination(`a redirect of ${configName} leads ${requested} to another app on this computer at a path known only at runtime`);
-        } else {
-          followed.add(pathname);
-        }
-      }
-
-      if (middleware !== undefined && middlewareRuns(middleware, requested, local)) {
-        ranMiddleware = true;
-
-        for (const target of middleware.targets ?? []) {
-          const incomingPath = pathOf(local);
-
-          if (incomingPath !== undefined && !requested.includes('%') && !requested.endsWith('/') && target.matches?.(incomingPath) === false) {
-            continue;
-          }
-
-          const pathname = pathOf(target.parts);
-
-          if (target.origin === 'same') {
-            requests.push(...targetPaths(target.appendPath ? [...target.parts, ...local] : target.parts));
-          } else if (pathname === undefined) {
-            unknownDestination(`${middlewareFile ?? 'the middleware'} may rewrite ${requested} to another app on this computer at a path known only at runtime`);
-          } else {
-            followed.add(pathname);
-          }
-        }
-
-        if (middleware.targets === undefined) {
-          unknownDestination(`${middlewareFile ?? 'the middleware'} may rewrite ${requested} to a path this cannot read, which may be another app's`);
-        }
-      }
-
-      const rewritten = followRewrites(rewrites, requests, matches);
-
-      if (rewritten.unknown) {
-        unknownDestination(`the rewrites of ${configName} may lead ${requested} to a path this cannot read, which may be another app's`);
-      }
-
-      for (const request of rewritten.requests) {
-        followed.add(request);
-      }
-
-      // A rule may not apply, so each path it may lead to may be the one
-      // served: one no route serves, or one only in part known, may render
-      // the not-found page.
-      for (const target of rewritten.targets) {
-        let matched = false;
-
-        for (const route of routes) {
-          if (routeMatches(route.pattern, target)) {
-            matched = true;
-
-            for (const file of route.files) {
-              served.add(file);
-            }
-          }
-        }
-
-        if (!target.includes(ANY) && publicFiles.has(target.join('/'))) {
-          matched = true;
-          served.add(absolute(`${publicDirectory}${target.join('/')}`));
-        }
-
-        mayMiss ||= !matched || target.includes(ANY);
-      }
-    }
-
-    if (mayMiss && !everyRoute) {
-      for (const file of notFound) {
+    const render = (sources: readonly string[], pages: readonly BuildPage[]): void => {
+      for (const file of [...sources, ...pages.flatMap((page) => page.traced)]) {
         served.add(file);
       }
+
+      for (const file of pages.flatMap((page) => page.outputs)) {
+        outputs.add(file);
+      }
+
+      unread ??= pages.find((page) => page.unread !== undefined)?.unread;
+    };
+
+    // The middleware runs for a request as it came, or decoded, by matchers
+    // Next.js compiled with the basePath and the paths of a page's data and
+    // RSC payload. Whatever it imports counts on a path it runs for.
+    if (middleware !== undefined && (matchers === undefined || matchers.some((matcher) => matcher.test(requested) || matcher.test(decodeSegment(requested))))) {
+      served.add(middleware);
+      everyRoute ||= middlewareRewrites;
     }
 
-    if (ranMiddleware && middleware !== undefined) {
-      served.add(middleware.file);
+    // A data request asks for its page path in its own, an App Router RSC
+    // request with a suffix, and one for the root page for `/index.rsc`. A
+    // data request names the root page `index`, and puts `/index` in front
+    // of a path that starts with it: one under `/index/` asks for the path
+    // without it, or, for a dynamic route, as written.
+    const data = DATA_REQUEST.exec(requested);
+    const named = `/${data?.[2] ?? ''}`;
+    const dataPaths = named === '/index' ? ['/'] : named.startsWith('/index/') ? [named.slice('/index'.length), named] : [named];
+    const pending = (data === null ? [requested] : dataPaths.map((name) => `${data[1] ?? ''}${name}`)).flatMap((page) => {
+      const transport = page.replace(RSC_SUFFIX, '');
+      const start = transport.slice(basePath.length) || '/';
+      const [first] = pathParts(start);
+
+      return first === '_next' || first?.startsWith('__nextjs_') === true ? [] : [start === '/index' && transport !== page ? '/' : start];
+    });
+    const framework = pending.length === 0;
+
+    // A rewrite may not apply, so the path it rewrites is served by its own
+    // routes as well as by those of its destination. A path no route or
+    // public file serves may render the not-found page.
+    for (const pathname of pending) {
+      const parts = pathParts(pathname);
+      const routed = app.routes.filter(({ pattern }) => routeMatches(pattern, parts));
+      const publicFile = app.publicFiles.has(parts.join('/'));
+
+      for (const route of routed) {
+        render(route.files, pagesOf.get(route) ?? []);
+      }
+
+      for (const file of [...[pathname, `/${parts.join('/')}`].flatMap((name) => build?.prerendered.get(name) ?? []), ...(build?.fallbacks ?? []).filter(({ regex }) => regex.test(pathname)).flatMap((fallback) => fallback.files)]) {
+        outputs.add(file);
+      }
+
+      if (publicFile) {
+        served.add(absolute(`${publicDirectory}${parts.join('/')}`));
+      }
+
+      mayMiss ||= routed.length === 0 && !publicFile;
+
+      const withBasePath: string = `${basePath}${pathname === '/' && basePath !== '' ? '' : pathname}`;
+      const matching: readonly Rewrite[] = rewrites.filter(({ regex }) => regex.test(withBasePath));
+
+      for (const { destination } of matching) {
+        // A rewrite to another origin on this computer, or to a host a
+        // parameter names, may reach any app. One to another host serves no
+        // page of this one.
+        if (!destination.startsWith('/')) {
+          const url = URL.parse(destination);
+          everyApp ||= url === null || LOOPBACK_HOST.test(url.hostname);
+        } else if (!LITERAL_DESTINATION.test(destination)) {
+          everyRoute = true;
+        } else if (destination === basePath || destination.startsWith(`${basePath}/`)) {
+          // A destination under `/_next/` is one of Next.js's own assets, as an `assetPrefix` rewrites to.
+          const next = destination.slice(basePath.length) || '/';
+
+          if (!next.startsWith('/_next/') && !pending.includes(next)) {
+            pending.push(next);
+          }
+        } else {
+          everyApp = true;
+        }
+      }
     }
 
-    everyRoute ||= unknown;
-    const details = new Map<string, string>();
+    if (mayMiss) {
+      render(app.notFound.map(absolute), notFoundPages);
 
-    if (config.scopedConfig !== undefined && incoming.size > 0) {
-      details.set(`routing for ${requested}`, rulesHash(matches));
+      for (const file of ['/_not-found', '/404'].flatMap((name) => build?.prerendered.get(name) ?? [])) {
+        outputs.add(file);
+      }
     }
 
-    const resolved = { files: [...served], everyRoute, details, reasons: [...reasons] };
-
-    if (unknown) {
-      return { ...resolved, requests: 'unknown' };
-    }
-
-    return followed.size === 0 ? resolved : { ...resolved, requests: [...followed] };
+    return { files: [...served], outputs: [...outputs], everyRoute, everyApp, framework, ...(unread === undefined ? {} : { unread }) };
   };
 
-  // Next.js bundles what renders a route, the middleware and
-  // instrumentation, and Node loads the config. A config that sets how the
-  // bundler resolves modules leaves which files it loads to either.
-  const bundled = new Set([...entries, ...shared.filter((file) => !configs.includes(file))].map(absolute));
+  const pages = build?.pages ?? [];
+  const routeUnread = pages.find((page) => page.unread !== undefined)?.unread;
 
   return {
     root: appRoot,
-    entries: entries.map(absolute),
-    shared: [...shared.map(absolute), ...envFiles],
-    scopedConfig: config.scopedConfig,
-    allDetails: new Map([['all routing rules', rulesHash()]]),
-    description: describeRouting(config, middleware),
-    routing: middleware === undefined ? [] : [middleware.file],
+    entries: [...app.entries, ...[...pagesOf.values(), notFoundPages].flat().flatMap((page) => page.traced), ...(middleware === undefined ? [] : [middleware])],
+    shared: [...[...layout.configs, ...app.shared].map(absolute), ...config.modules, ...layout.configPaths, ...anyPath.flatMap((page) => page.traced), ...ENV_FILES.map((name) => path.join(appRoot, name))],
+    configProblem: config.problem,
+    unknownImports: config.unreadable,
+    // The app may read any file as it starts when its config, or what the config imports, imports `fs`.
+    readsAnyFile: layout.configs.some((configFile) => [...graph.closure(absolute(configFile)).files].some((file) => graph.externalImports(file).some((specifier) => FS_MODULE.test(specifier)))),
+    outputs: [...(build?.outputs ?? []), ...anyPath.flatMap((page) => page.outputs)],
+    routeOutputs: [...new Set([...pages.flatMap((page) => page.outputs), ...[...(build?.prerendered.values() ?? [])].flat(), ...(build?.fallbacks ?? []).flatMap((fallback) => fallback.files)])],
+    ...(routeUnread === undefined ? {} : { routeUnread }),
     resolve,
-    bundled: (entry) => !config.customBundler && bundled.has(entry),
   };
 }
 
 /**
- * The app read with its production build: the build's pages, each with the
- * source files that render it, and its routing. Throws when the build and
- * the sources disagree on the pages or the middleware, as after a page is
- * added, moved, or deleted without a new build.
- */
-function readBuildApp(projectRoot: string, files: readonly string[], projectFiles: ReadonlySet<string>, layout: AppLayout, graph: ModuleGraph): FrameworkApp {
-  const { root, configs, appDirectory, pagesDirectory } = layout;
-  const absolute = (relative: string): string => path.join(projectRoot, relative);
-  const appRoot = absolute(root);
-  const build = readNextBuild(projectRoot, appRoot, projectFiles);
-  const stale = (problem: string): Error => new Error(`the production build of the Next.js app in ${root} is out of date: ${problem}. Run \`next build\` for the app before the tests`);
-  const envFiles = readdirSync(appRoot)
-    .filter((name) => ENV_FILE.test(name) && statSync(path.join(appRoot, name), { throwIfNoEntry: false })?.isFile() === true)
-    .map((name) => path.join(appRoot, name));
-  const extensions = build.pageExtensions.toSorted((a, b) => b.length - a.length);
-  // Next.js skips type declarations as pages when `ts` is a page extension.
-  const moduleName = (file: string): string | undefined => {
-    const base = path.posix.basename(file);
-    const extension = extensions.find((candidate) => base.endsWith(`.${candidate}`));
-    return extension === undefined || (base.endsWith('.d.ts') && extensions.includes('ts')) ? undefined : base.slice(0, -extension.length - 1);
-  };
-
-  const routerRoot = path.posix.dirname(appDirectory ?? pagesDirectory ?? path.posix.join(root, 'app'));
-  const beside = files.filter((file) => path.posix.dirname(file) === routerRoot);
-  const middlewareFile = MIDDLEWARE_FILES.map((name) => beside.find((file) => moduleName(file) === name)).find((file) => file !== undefined);
-
-  if (build.middleware !== (middlewareFile !== undefined)) {
-    throw stale(middlewareFile === undefined ? 'the build has middleware, and the app has no middleware or proxy file' : `the build has no middleware, and the app has ${middlewareFile}`);
-  }
-
-  const middleware = middlewareFile === undefined ? undefined : readMiddleware(graph, absolute(middlewareFile));
-
-  // App Router pages and route handlers by their build entry, such as
-  // `(shop)/blog/[slug]/page`, and the files that render around a page.
-  const appEntries = new Map<string, string>();
-  const modules: AppModule[] = [];
-
-  for (const file of appDirectory === undefined ? [] : files.filter((candidate) => candidate.startsWith(`${appDirectory}/`))) {
-    const segments = path.posix.dirname(path.posix.relative(appDirectory ?? '', file)).split('/').filter((segment) => segment !== '.');
-    const name = moduleName(file);
-
-    if (segments.some((segment) => segment.startsWith('_'))) {
-      continue;
-    }
-
-    if (name === 'page' || name === 'route') {
-      appEntries.set([...segments, name].join('/'), file);
-    }
-
-    if (name === 'page' || SEGMENT_FILES.has(name ?? path.posix.parse(file).name)) {
-      modules.push({ file, segments, page: name === 'page' });
-    }
-  }
-
-  // A metadata route's entry names its URL segment, such as
-  // `blog/opengraph-image-1a2b3c/route` or `robots.txt/route`: its file is
-  // the one of that name in its directory, generated or static.
-  const metadataFile = (entry: string): string | undefined => {
-    const segments = entry.split('/').slice(0, -1).filter((segment) => segment !== '[__metadata_id__]');
-    const name = path.posix.parse(segments.pop() ?? '').name;
-    const directory = path.posix.join(appDirectory ?? '', ...segments);
-    const inDirectory = files.filter((file) => path.posix.dirname(file) === directory);
-    return inDirectory.find((file) => path.posix.parse(file).name === name) ?? inDirectory.find((file) => path.posix.parse(file).name === name.replace(/-\w+$/u, ''));
-  };
-
-  // Pages Router pages by their URL pattern, and the files any page may
-  // render in its place or around it.
-  const pageFiles = new Map<string, string>();
-  const common: string[] = [];
-
-  for (const file of pagesDirectory === undefined ? [] : files.filter((candidate) => candidate.startsWith(`${pagesDirectory}/`))) {
-    const name = moduleName(file);
-
-    if (name === undefined) {
-      continue;
-    }
-
-    const relative = path.posix.join(path.posix.dirname(path.posix.relative(pagesDirectory ?? '', file)), name).replace(/^\.\//u, '');
-
-    if (!relative.includes('/') && (relative.startsWith('_') || ERROR_PAGES.has(relative))) {
-      common.push(file);
-    }
-
-    pageFiles.set(`/${relative}`.replace(/\/index$/u, '') || '/', file);
-  }
-
-  // The not-found page renders with the root files and what its build
-  // output reads at runtime.
-  const appNotFound = modules.filter((module) => !module.page && module.segments.length === 0).map((module) => module.file);
-  const notFoundTraces = build.pages.filter((page) => (page.router === 'app' ? page.entry === '_not-found/page' : page.page === '/404')).flatMap((page) => page.traced);
-  const notFound = [...[...appNotFound, ...common].map(absolute), ...notFoundTraces];
-  const built = new Set<string>();
-
-  const sourcesOf = (page: BuildPage): readonly string[] => {
-    built.add(page.router === 'app' ? page.entry : page.page);
-
-    if (page.router === 'pages') {
-      const file = pageFiles.get(page.page);
-
-      if (file === undefined && page.builtin) {
-        return common;
-      }
-
-      if (file === undefined) {
-        throw stale(`the build has the page ${page.page}, and ${pagesDirectory ?? 'the app'} has no file for it`);
-      }
-
-      return page.page === '/api' || page.page.startsWith('/api/') ? [file] : [file, ...common];
-    }
-
-    const file = appEntries.get(page.entry);
-    const segments = page.entry.split('/').slice(0, -1);
-    const handler = path.posix.basename(page.entry) === 'route';
-
-    if (file !== undefined && handler) {
-      return [file];
-    }
-
-    if (file !== undefined) {
-      return modules.filter((module) => module.file === file || rendersWith(module, segments)).map((module) => module.file);
-    }
-
-    if (page.builtin) {
-      return appNotFound;
-    }
-
-    const metadata = handler ? metadataFile(page.entry) : undefined;
-
-    if (metadata === undefined) {
-      throw stale(`the build has the entry ${page.entry}, and ${appDirectory ?? 'the app'} has no file for it`);
-    }
-
-    return [metadata];
-  };
-
-  const sources = new Map(build.pages.map((page) => [page, sourcesOf(page).map(absolute)]));
-  const pages = new Map(build.pages.map((page) => [page, [...(sources.get(page) ?? []), ...page.traced]]));
-
-  // A page a parallel route slot holds is in the build within its parent's
-  // page, not by its own entry, unless it intercepts a route.
-  for (const [entry, file] of appEntries) {
-    if (!built.has(entry) && !entry.split('/').some((segment) => segment.startsWith('@'))) {
-      throw stale(`${file} is not in the build`);
-    }
-  }
-
-  for (const [page, file] of pageFiles) {
-    if (!built.has(page) && !common.includes(file)) {
-      throw stale(`${file} is not in the build`);
-    }
-  }
-
-  const publicDirectory = `${path.posix.join(root, 'public')}/`;
-  const publicFiles = new Set(files.filter((file) => file.startsWith(publicDirectory)).map((file) => file.slice(publicDirectory.length)));
-
-  const resolve = (requested: string): AppResolution | undefined => {
-    const route = build.route(pagePath(requested), { middlewareTargets: middleware?.targets, publicFile: (file) => publicFiles.has(file) });
-
-    if (route === undefined) {
-      return undefined;
-    }
-
-    const served = new Set([...route.pages].flatMap((page) => pages.get(page) ?? []));
-
-    for (const file of route.publicFiles) {
-      served.add(absolute(`${publicDirectory}${file}`));
-    }
-
-    for (const file of route.notFound ? notFound : []) {
-      served.add(file);
-    }
-
-    if (route.middleware && middleware !== undefined) {
-      served.add(middleware.file);
-    }
-
-    if (route.reasons.length > 0) {
-      return { files: [...served], everyRoute: true, requests: 'unknown', reasons: route.reasons };
-    }
-
-    const resolved = { files: [...served], everyRoute: false, details: route.details };
-    return route.requests.size === 0 ? resolved : { ...resolved, requests: [...route.requests] };
-  };
-
-  // The sources of the build's pages, the middleware and instrumentation
-  // are bundled; a file only a trace names is read at runtime, and Node
-  // loads the config. The config's `webpack` function is not in the build,
-  // so its source is read for one.
-  const instrumentation = beside.filter((file) => INSTRUMENTATION_FILES.has(moduleName(file) ?? '')).map(absolute);
-  const config = readConfig(graph, configs.map(absolute));
-  const customBundler = build.customBundler || config.customBundler;
-  const bundled = new Set([...[...sources.values()].flat(), ...[...appNotFound, ...common, ...modules.map((module) => module.file)].map(absolute), ...instrumentation, ...(middleware === undefined ? [] : [middleware.file])]);
-
-  const compiled = new Map<string, string>();
-  const runtime = new Set(build.pages.flatMap((page) => page.traced));
-
-  for (const page of build.pages) {
-    const file = page.router === 'app' ? appEntries.get(page.entry) : pageFiles.get(page.page);
-
-    if (!customBundler && page.compiled !== undefined && file !== undefined && !runtime.has(absolute(file))) {
-      compiled.set(absolute(file), page.compiled);
-    }
-  }
-
-  return {
-    root: appRoot,
-    compiled,
-    entries: [...new Set([...[...pages.values()].flat(), ...notFound, ...modules.map((module) => absolute(module.file)), ...(middleware === undefined ? [] : [middleware.file])])],
-    shared: [...configs.map(absolute), ...instrumentation, ...envFiles],
-    scopedConfig: config.scopedConfig,
-    allDetails: build.allDetails,
-    description: JSON.stringify([build.description, middleware?.targets?.map((target) => [target.origin, target.parts.map((part) => (typeof part === 'string' ? part : null))]) ?? null]),
-    resolve,
-    bundled: (entry) => !customBundler && bundled.has(entry),
-  };
-}
-
-/**
- * The Next.js apps in the project at `projectRoot`, from `files`, its
- * project-relative files; throws when it holds none.
+ * The Next.js apps at the roots `options` declares in the project at
+ * `projectRoot`, from `files`, its project-relative files, routed by the
+ * config as `next dev` loads it, in the checkout `top`; throws for a root
+ * that holds no app or pages directory, or a next.config file Git ignores
+ * or outside the project. Like Next.js, it takes the config of the nearest
+ * directory up from the root that has one, and the first router directory
+ * there is, `app` before `src/app`.
  *
  * A path resolves to every page whose pattern fits it, not only the one
  * Next.js picks first, so a page added beside the matched one changes the
- * digest. It also resolves to each page a config rewrite or the middleware
- * may serve it from, and to the middleware where its matcher runs it. A
- * path no page serves resolves to the app's not-found page. A page renders
- * with the files of its segment and parent segments, route groups
- * included, and with every file of a parallel route slot of those. Config,
+ * digest. It also resolves to each page a rewrite to a literal path may
+ * serve it from, and to the middleware where its matcher runs it. A
+ * rewrite to a destination with parameters, Pages Router i18n, or
+ * middleware that may rewrite, serves it from any page, and a rewrite to
+ * another origin on this computer from any page of any app. A path no page
+ * serves resolves to the app's not-found page. A page renders with the
+ * files of its segment and parent segments, route groups included, and
+ * with every file of a parallel route slot of those. Config,
  * instrumentation, env files and intercepting routes are shared by every
  * path of the app: a client navigation may render an intercepting route.
  * Route handlers, API routes and metadata files are matched by their path.
- */
-export function discoverNextjs(projectRoot: string, files: readonly string[]): Framework {
-  return discover(projectRoot, files, (layout, graph) => readApp(projectRoot, files, layout, graph));
-}
-
-/**
- * The Next.js apps in the project at `projectRoot`, from `files`, its
- * project-relative files, each routed as its production build in `.next`
- * says; throws when the project holds none, or for an app without a
- * production build this can read.
  *
- * A path resolves to the page Next.js matches first, after the redirects,
- * the middleware, and the rewrites of each phase, with the basePath,
- * locales and page extensions the build resolved from the config. A page's
- * files are those `discoverNextjs` finds for it, with the project files its
- * server output reads at runtime by the build's trace.
+ * With `build`, each app is routed by its production build in `.next`
+ * instead, with the basePath, rewrites, middleware matchers and page
+ * extensions it resolved from the config. A page's files are those found
+ * from source, with the project files its server output reads at runtime
+ * by the build's trace. Throws for an app without a production build this
+ * can read.
  */
-export function discoverNextjsBuild(projectRoot: string, files: readonly string[]): Framework {
-  const projectFiles = new Set(files.map((file) => path.join(projectRoot, file)));
-  return discover(projectRoot, files, (layout, graph) => readBuildApp(projectRoot, files, projectFiles, layout, graph), true);
-}
-
-/**
- * The Next.js apps in the project, each read by `read`; throws when it
- * holds none. A directory that only holds another
- * app is no app itself: one without a next.config file or a build of its
- * own, each of whose app and pages directories is another app's root, such
- * as a package whose package.json depends on next, with its app in `app/`.
- * In source mode the inner app must have its own config and the outer
- * app no independent route. In build mode only a build id counts, since
- * running `next` there writes `.next/cache`.
- */
-function discover(projectRoot: string, files: readonly string[], read: (layout: AppLayout, graph: ModuleGraph) => FrameworkApp, built = false): Framework {
-  const roots = new Set(files.filter((file) => CONFIG_FILE.test(file) || (path.posix.basename(file) === 'package.json' && dependsOnNext(path.join(projectRoot, file)))).map((file) => path.posix.dirname(file)));
-  const found = (roots.size === 0 ? ['.'] : [...roots]).flatMap((root): AppLayout[] => {
+export async function discoverNextjs(build: boolean, projectRoot: string, files: readonly string[], options: { readonly apps: readonly DeclaredApp[]; readonly top: string }): Promise<Framework> {
+  const environments = new Map(options.apps.map((app) => [app.root, app.env]));
+  const layouts = [...environments.keys()].map((absolute): AppLayout => {
+    const root = path.relative(projectRoot, absolute).split(path.sep).join('/') || '.';
     const inRoot = (relative: string): string => path.posix.join(root, relative);
-    const directory = (candidates: readonly string[]): string | undefined => candidates.find((candidate) => files.some((file) => file.startsWith(`${candidate}/`)));
+    const directory = (candidates: readonly string[]): string | undefined => candidates.find((candidate) => statSync(path.join(projectRoot, candidate), { throwIfNoEntry: false })?.isDirectory() === true);
     const appDirectory = directory([inRoot('app'), inRoot('src/app')]);
     const pagesDirectory = directory([inRoot('pages'), inRoot('src/pages')]);
-    const configs = files.filter((file) => CONFIG_FILE.test(file) && path.posix.dirname(file) === root);
 
-    return appDirectory === undefined && pagesDirectory === undefined ? [] : [{ root, configs, appDirectory, pagesDirectory }];
+    if (appDirectory === undefined && pagesDirectory === undefined) {
+      throw new Error(`the app root ${root} has no app, src/app, pages, or src/pages directory`);
+    }
+
+    // Next.js takes the first config there is in the root, or else in a
+    // directory above it, up to the file system's root.
+    const configPaths: string[] = [];
+    let config: string | undefined;
+
+    for (let current = absolute; config === undefined; current = path.dirname(current)) {
+      const candidates = CONFIG_NAMES.map((name) => path.join(current, name));
+
+      configPaths.push(...candidates.filter((file) => isStrictlyInside(options.top, file)));
+      config = candidates.find((file) => statSync(file, { throwIfNoEntry: false })?.isFile() === true);
+
+      if (path.dirname(current) === current) {
+        break;
+      }
+    }
+
+    const routerRoot = path.posix.dirname(appDirectory ?? pagesDirectory ?? path.posix.join(root, 'app'));
+
+    if (config === undefined) {
+      return { root, configs: [], configPaths, routerRoot, appDirectory, pagesDirectory };
+    }
+
+    const relative = path.relative(projectRoot, config).split(path.sep).join('/');
+
+    if (!isStrictlyInside(projectRoot, config)) {
+      throw new Error(`Next.js loads ${relative}, outside the project, as the config of the app root ${root}`);
+    }
+
+    if (!files.includes(relative)) {
+      throw new Error(`Git ignores ${relative}, so the config of the app is not known`);
+    }
+
+    return { root, configs: [relative], configPaths, routerRoot, appDirectory, pagesDirectory };
   });
-  const isContainer = (layout: AppLayout): boolean =>
-    layout.configs.length === 0 &&
-    (!built || statSync(path.join(projectRoot, layout.root, '.next', 'BUILD_ID'), { throwIfNoEntry: false }) === undefined) &&
-    [layout.appDirectory, layout.pagesDirectory].every((directory) => {
-      if (directory === undefined) {
-        return true;
+
+  // Each app's config is loaded as its dev server loads it, with the app's
+  // own Next.js. The matcher of a middleware file Next.js compiles with the
+  // config, so each file that may be one is read now, before the config
+  // gives the page extensions that pick it. A build holds what it resolved
+  // from the config, and its output what an alias or a plugin of the
+  // bundler led an import to: its config is not loaded, and an import only
+  // an alias leads somewhere is not known.
+  const apps = await Promise.all(
+    layouts.map(async (layout) => {
+      const root = path.join(projectRoot, layout.root);
+
+      if (build) {
+        return { layout, root, config: BUILT };
       }
 
-      const inner = found.find((other) => other.root === directory);
+      const matchers = new Map(
+        files
+          .filter((file) => path.posix.dirname(file) === layout.routerRoot && MIDDLEWARE_FILE.test(path.posix.basename(file)))
+          .map((file) => path.join(projectRoot, file))
+          .flatMap((file) => {
+            const matcher = middlewareMatcher(file, readFileSync(file, 'utf8'));
+            return matcher === undefined ? [] : [[file, matcher] as const];
+          }),
+      );
+      const config = await readConfig(root, layout.configs.map((file) => path.join(projectRoot, file)), environments.get(root), matchers);
 
-      if (built || inner === undefined) {
-        return inner !== undefined;
+      if (!config.fileSystemRoutes) {
+        throw new Error(`the Next.js app in ${layout.root} turns off \`useFileSystemPublicRoutes\`, so a custom server routes its requests, which result reuse with \`nextjs\` does not read`);
       }
 
-      if (inner.configs.length === 0 || directory === layout.pagesDirectory || inner.appDirectory === undefined) {
-        return false;
-      }
-
-      return !files.some((file) => {
-        if (!file.startsWith(`${directory}/`) || file.startsWith(`${inner.appDirectory}/`) || (inner.pagesDirectory !== undefined && file.startsWith(`${inner.pagesDirectory}/`))) {
-          return false;
-        }
-
-        const { name, ext } = path.posix.parse(file);
-        return METADATA_FILES.has(name) || (DEFAULT_PAGE_EXTENSIONS.includes(ext.slice(1)) && (name === 'page' || name === 'route' || SEGMENT_FILES.has(name)));
-      });
-    });
-  const layouts = found.filter((layout) => !isContainer(layout));
-
-  if (layouts.length === 0) {
-    throw new Error('the project holds no Next.js app: no app or pages directory beside a next.config file or a package.json that depends on next, or in the project root');
-  }
-
-  const packages = new Set([...layouts.map((layout) => layout.root), ...files.filter((file) => path.posix.basename(file) === 'package.json').map((file) => path.posix.dirname(file))].map((directory) => path.join(projectRoot, directory)));
+      return { layout, root, config };
+    }),
+  );
   const generated = new Set(layouts.map((layout) => path.join(projectRoot, layout.root, 'next-env.d.ts')));
-
-  // A document in the project root or above it, or in an app's or a package's root.
-  const isDocument = (file: string): boolean => {
-    const directory = path.dirname(file);
-    return REPOSITORY_DOCUMENT.test(path.basename(file)) && (packages.has(directory) || projectRoot === directory || projectRoot.startsWith(`${directory}${path.sep}`));
-  };
+  const projectFiles = new Set(files.map((file) => path.join(projectRoot, file)));
 
   return {
     appRoots: layouts.map((layout) => path.join(projectRoot, layout.root)),
-    publicDirectories: layouts.map((layout) => path.join(projectRoot, layout.root, 'public')),
-    requestExports: NEXTJS_REQUEST_EXPORTS,
-    excluded: (file) => file.split(path.sep).includes('.next') || generated.has(file) || isDocument(file),
-    apps: (graph) => layouts.map((layout) => read(layout, graph)),
+    aliases: new Map(apps.map(({ root, config }) => [root, config.aliases])),
+    excluded: (file) => file.split(path.sep).includes(DIST_DIR) || generated.has(file),
+    apps: (graph) => apps.map(({ layout, root, config }) => readApp(projectRoot, files, layout, config, graph, build ? readNextBuild(projectRoot, root, projectFiles) : undefined)),
   };
 }

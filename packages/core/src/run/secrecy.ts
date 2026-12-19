@@ -247,9 +247,23 @@ function registerKey(name: string, value: string | null | undefined): void {
   state.values.set(id, [name, key]);
 }
 
+/**
+ * The env `registerProviderKeys` reads when it is given `process.env`, where
+ * `process.env` wraps it to observe each key a test reads, which looks up
+ * the code that reads it each time: the provider keys are e2e's own.
+ */
+let unobservedEnv: Readonly<Record<string, string | undefined>> | undefined;
+
+/** Makes `registerProviderKeys` read `env`, the env `process.env` now wraps, when it is given `process.env`. */
+export function readProviderKeysFrom(env: Readonly<Record<string, string | undefined>>): void {
+  unobservedEnv = env;
+}
+
 /** Registers the provider keys `env` holds, under their variable names. */
 export function registerProviderKeys(env: Readonly<Record<string, string | undefined>>): void {
-  for (const name of PROVIDER_KEY_VARIABLES) registerKey(name, env[name]);
+  const source = env === process.env ? (unobservedEnv ?? env) : env;
+
+  for (const name of PROVIDER_KEY_VARIABLES) registerKey(name, source[name]);
 }
 
 /**

@@ -98,6 +98,8 @@ export interface StepCacheInfo {
   totalActions: number;
   /** The step's cache key, which names its entry file (`<cache.dir>/<entry>.json` in the file store). */
   entry?: string;
+  /** On `self-finalized`: the SHA-256 of the recording the replay read, so a later change to the entry shows. */
+  recording?: string;
   /**
    * Why the replay missed or handed off, past what the reason token says:
    * the recorded action it stopped at and what went wrong there, or the

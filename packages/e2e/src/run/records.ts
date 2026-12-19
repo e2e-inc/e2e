@@ -196,12 +196,18 @@ export interface AttemptRecord {
    */
   visited?: string[] | undefined;
   /**
-   * The project files and local request paths the worker used up to the end of the attempt,
-   * as `observedReads` gives them, for the result cache; absent when the
-   * run does not collect them or the worker could not. The runner's, never
+   * The local request paths and env keys the attempt may have used, as
+   * `notedReads` gives them, for the result cache; absent when the run
+   * does not collect them or the worker could not. The runner's, never
    * in the report.
    */
   runtimeReads?: string[] | undefined;
+  /**
+   * When the worker took `runtimeReads`, once the suite hooks the test was
+   * the last one for had run, in milliseconds. The runner's, never in the
+   * report.
+   */
+  readsEnd?: number | undefined;
   cleanup: 'complete' | 'failed' | 'forced';
 }
 
@@ -265,6 +271,15 @@ export interface SerialGroupRecord {
   status: 'passed' | 'flaky' | 'failed' | 'timed-out' | 'interrupted' | 'skipped';
   skip?: SkipInfo;
   attempts: SerialAttemptRecord[];
+  /**
+   * The local requests and env keys the worker noted by the end of the
+   * group, as `notedReads` gives them, for the result cache; absent when
+   * the run does not collect them or the worker could not. The runner's,
+   * never in the report.
+   */
+  runtimeReads?: string[] | undefined;
+  /** When the worker took `runtimeReads`, in milliseconds. The runner's, never in the report. */
+  readsEnd?: number | undefined;
 }
 
 export type ResultStatus = 'passed' | 'flaky' | 'failed' | 'timed-out' | 'interrupted' | 'skipped';

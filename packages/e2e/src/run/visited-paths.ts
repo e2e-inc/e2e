@@ -6,8 +6,10 @@
  * is not reused.
  */
 
-import type { AppRequest, RequestRoute, TargetSession } from '@e2e-dev/core/lib/engine/surface';
-import { isLoopbackHost, type NormalizedBaseUrl } from '@e2e-dev/core/lib/internal/urls';
+import type { AppRequest } from '@e2e-dev/core/lib/engine/surface';
+import type { NormalizedBaseUrl } from '@e2e-dev/core/lib/internal/urls';
+import type { FrameworkTraits } from './dependencies/index.ts';
+import { sameServer } from './runtime-reads.ts';
 
 /** A tab before its first navigation, or a document the page made itself: no request reaches the app. */
 const LOCAL_PROTOCOLS: ReadonlySet<string> = new Set(['about:', 'data:', 'blob:']);
@@ -16,50 +18,47 @@ const LOCAL_PROTOCOLS: ReadonlySet<string> = new Set(['about:', 'data:', 'blob:'
  * Collects the pathnames on the app's origin that one attempt's session
  * requested, each hop of a redirect and the URL it came from included,
  * every one a frame showed, a client navigation included, and the app path
- * an asset request names in its `url` query key, as an image optimizer's
- * does. The framework's analysis says which files serve each, none for its
- * own build output. Prefetches show nothing the pages that use them do
- * not, unless a hop that is none came from them. A session whose handle
- * cannot report requests, one that may have missed some, and a page or
- * local server on another origin leave the list unknown.
+ * an asset request names (`assetSource`), as an image optimizer's does.
+ * The framework's analysis says which files serve each, none for its own
+ * build output. Prefetches, the engine's and the framework's
+ * (`isPrefetch`), show nothing the pages that use them do not, unless a
+ * hop that is none came from them. Those to the app of another target
+ * of the config are its requests, for the runner to count for that app
+ * (`requests`). Requests to another server, one on another port of this
+ * computer included, are left out, as a database is (`sameServer`). A session whose handle cannot report requests, and one
+ * that may have missed some, leave the list unknown. It hears the session
+ * from its launch on (`saw`), so no request comes before it.
  */
 export class VisitedPaths {
   private readonly paths = new Set<string>();
 
-  /** Each URL a pathname was read from, whole, and the `url` source an asset named: what `finish` checks for secrets. */
+  /** Each URL on the app of another target, as `<origin><pathname>`. */
+  private readonly others = new Set<string>();
+
+  /** Each URL a pathname was read from, whole, and the source an asset named: what `finish` checks for secrets. */
   private readonly locations = new Set<string>();
 
   /** Set once the attempt went somewhere the list cannot name. */
-  private unknown = false;
+  private unknown: boolean;
 
-  private readonly requests: RequestRoute | undefined;
-
+  /** `tracked` is whether the session's engine reports requests, and `origins` are those of the apps of the other targets. */
   constructor(
-    session: TargetSession,
     private readonly base: NormalizedBaseUrl,
+    private readonly origins: readonly string[],
+    private readonly traits: Pick<FrameworkTraits, 'isPrefetch' | 'assetSource'>,
+    tracked: boolean,
   ) {
-    this.requests = session.requests;
-
-    if (this.requests === undefined) {
-      this.unknown = true;
-      return;
-    }
-
-    this.requests.route((request) => {
-      this.saw(request);
-    });
+    this.unknown = !tracked;
   }
 
   /**
-   * Stops listening and returns the pathnames, sorted, each once. Undefined
-   * when the list is unknown, or `redact` replaces a value in a URL a
-   * pathname came from, or in a pathname, as written or decoded: the cache
-   * record keeps the pathnames. The whole URL is checked, since a secret
-   * that runs into its query or hash leaves only its head in the pathname.
+   * Returns the pathnames, sorted, each once. Undefined when the list is
+   * unknown, or `redact` replaces a value in a URL a pathname came from, or
+   * in a pathname, as written or decoded: the cache record keeps the
+   * pathnames. The whole URL is checked, since a secret that runs into its
+   * query or hash leaves only its head in the pathname.
    */
   finish(redact: (text: string) => string): string[] | undefined {
-    this.requests?.route(undefined);
-
     if (this.unknown) {
       return undefined;
     }
@@ -77,24 +76,30 @@ export class VisitedPaths {
     return [...this.locations, ...paths, ...decoded].some((text) => redact(text) !== text) ? undefined : paths;
   }
 
-  private saw(request: AppRequest): void {
-    if (request.kind === 'untracked') {
+  /** The requests to the app of another target, as the `request:` keys a worker notes, sorted: only as good as `finish` says the list is. */
+  requests(): string[] {
+    return [...this.others].map((url) => `request:${url}`).toSorted();
+  }
+
+  /** Takes one request the session reported. */
+  readonly saw = (request: AppRequest): void => {
+    if ('untracked' in request) {
       this.unknown = true;
       return;
     }
 
-    if (request.prefetch) {
+    if (request.prefetch || this.traits.isPrefetch(request)) {
       return;
     }
 
-    this.add(request.kind, request.url);
+    this.add(request.url);
 
     if (request.redirectedFrom !== undefined) {
-      this.add(request.kind, request.redirectedFrom);
+      this.add(request.redirectedFrom);
     }
-  }
+  };
 
-  private add(kind: Exclude<AppRequest['kind'], 'untracked'>, location: string): void {
+  private add(location: string): void {
     let url: URL;
 
     try {
@@ -113,34 +118,40 @@ export class VisitedPaths {
       url.protocol = url.protocol === 'ws:' ? 'http:' : 'https:';
     }
 
-    // Another site's assets and data come from no project file. A page of
-    // it may lead back to the app by a way no request shows, and a server
-    // on this machine may run the project's own code.
-    if (url.origin !== this.base.origin) {
-      if (kind === 'document' || kind === 'navigation' || isLoopbackHost(url.hostname)) {
-        this.unknown = true;
+    const own = sameServer(url, this.base.origin);
+
+    if (!own && !this.origins.some((origin) => sameServer(url, origin))) {
+      return;
+    }
+
+    const keep = (kept: URL, from: string): void => {
+      if (own) {
+        this.paths.add(kept.pathname);
+      } else {
+        this.others.add(`${kept.origin}${kept.pathname}`);
       }
 
-      return;
-    }
+      this.locations.add(from);
+    };
 
-    this.paths.add(url.pathname);
-    this.locations.add(location);
+    keep(url, location);
 
-    // An image optimizer serves the asset its `url` names, which may be a
-    // route of the app. Only that one key is read, and only a path on the
-    // app's origin, never another value of the query.
-    const source = kind === 'asset' ? url.searchParams.get('url') : null;
+    const source = assetPath(this.traits, url);
 
-    if (source === null || !source.startsWith('/') || source.startsWith('//') || source.startsWith('/\\') || !URL.canParse(source, url)) {
-      return;
-    }
-
-    const named = new URL(source, url);
-
-    if (named.origin === url.origin) {
-      this.paths.add(named.pathname);
-      this.locations.add(source);
+    if (source !== undefined) {
+      keep(new URL(source, url), source);
     }
   }
+}
+
+/**
+ * The app path a request to `url` names for the framework to serve, as an
+ * image optimizer serves the asset its query names, which may be a route
+ * of the app: only the path the framework reads, and only one on the same
+ * origin. Undefined for any other request.
+ */
+export function assetPath(traits: Pick<FrameworkTraits, 'assetSource'>, url: URL): string | undefined {
+  const source = traits.assetSource(url);
+
+  return source !== undefined && source.startsWith('/') && !source.startsWith('//') && !source.startsWith('/\\') && URL.canParse(source, url) && new URL(source, url).origin === url.origin ? source : undefined;
 }

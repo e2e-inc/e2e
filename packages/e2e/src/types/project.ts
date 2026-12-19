@@ -81,6 +81,12 @@ export interface TargetApp<Services = Readonly<Record<string, unknown>>> extends
    * `url`, and is required without one. `{port}` in it is the port of `url`.
    */
   readyUrl?: string | undefined;
+  /**
+   * The directory of the app's source, relative to the config file, which
+   * `--result-cache` reads as the app `command` serves, such as `./app` for
+   * a Next.js app there. The result cache reuses no pass of an app without one.
+   */
+  root?: string | undefined;
 }
 
 /**

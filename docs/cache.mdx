@@ -428,9 +428,8 @@ on Chromium with `@e2e-dev/web`, `--result-cache nextjs` (source mode) or
 `--result-cache nextjs-build` (resolved `.next` production manifests) caches
 whole passing test results and reuses previous reporter details when the
 test, the routes and requests it touched, and their dependencies haven't
-changed. Both modes observe local HTTP requests, in-project file reads
-and modules in test workers and managed Node.js `app.command` processes.
-Dynamic URLs count when observed. External or reused servers run without
+changed. Both modes observe local HTTP requests in test workers and managed
+Node.js `app.command` processes. Dynamic URLs count when observed. External or reused servers run without
 this tracking. In `nextjs-build` mode, build
 each app from your current inputs first and serve those exact outputs.
 
@@ -453,8 +452,7 @@ bunx e2e run --result-cache nextjs --explain
 
 Unlike [`--since-last-run`](/reference/cli#since-last-run), which reruns
 everything after any file edit, `--result-cache` tracks changes per visited
-route, and narrows to named exports where it can prove that's safe (falling
-back to the full file for side effects or dynamic patterns). Suppose
+route and the files it depends on. Suppose
 `tests/pricing.e2e.ts` visits `/pricing` and `tests/settings.e2e.ts` visits
 `/settings`:
 
@@ -464,7 +462,7 @@ back to the full file for side effects or dynamic patterns). Suppose
   rerun.
 
 Pass `--explain` with `--result-cache` to see per-test hit and miss
-explanations, changed inputs, and why a broad rerun happened. Unresolved
+explanations and the changed inputs. Unresolved
 rewrites or shared file edits can make every page
 a dependency and rerun more or all tests. Run it against an app served from
 your current source, run without `--result-cache` when external data or

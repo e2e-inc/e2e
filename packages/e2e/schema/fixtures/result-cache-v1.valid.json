@@ -1,99 +1,41 @@
 {
-  "schemaVersion": "result-cache-1",
+  "schemaVersion": "result-cache-5",
   "key": "0000000000000000000000000000000000000000000000000000000000000000",
-  "checkpoint": {
-    "key": "3333333333333333333333333333333333333333333333333333333333333333",
-    "head": "7de37002cc4e21fcc123102093324829cc11981a",
-    "dirty": {
-      "0123456789abcdef01234567": "89abcdef0123456789abcdef",
-      "fedcba9876543210fedcba98": "none"
-    },
-    "inputs": [
-      "0123456789abcdef01234567",
-      "89abcdef0123456789abcdef"
-    ],
-    "guard": {
-      "paths": [
-        "missing:../tsconfig.json"
-      ],
-      "digest": "6666666666666666666666666666666666666666666666666666666666666666"
-    },
-    "digests": {
-      "4444444444444444444444444444444444444444444444444444444444444444": "5555555555555555555555555555555555555555555555555555555555555555"
-    },
-    "recipes": {
-      "4444444444444444444444444444444444444444444444444444444444444444": {
-        "base": "7777777777777777777777777777777777777777777777777777777777777777",
-        "pages": [
-          "89abcdef0123456789abcdef",
-          "fedcba9876543210fedcba98"
-        ],
-        "variants": [
-          0,
-          1
-        ],
-        "exceptions": [
-          "0123456789abcdef01234567"
-        ]
-      }
-    },
-    "pages": {
-      "89abcdef0123456789abcdef": {
-        "structure": "8888888888888888888888888888888888888888888888888888888888888888",
-        "variants": [
-          {
-            "hash": "9999999999999999999999999999999999999999999999999999999999999999",
-            "whole": true,
-            "demands": []
-          }
-        ]
-      },
-      "fedcba9876543210fedcba98": {
-        "structure": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "variants": [
-          {
-            "hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-            "whole": false,
-            "demands": [
-              [0]
-            ]
-          },
-          {
-            "hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-            "whole": false,
-            "demands": [
-              [0, 1],
-              [2]
-            ]
-          }
-        ]
-      }
-    },
-    "unvisited": {
-      "0123456789abcdef01234567": "",
-      "abcdef0123456789abcdef01": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
-    }
-  },
   "keyParts": {
-    "runner": "1111111111111111111111111111111111111111111111111111111111111111",
-    "configText": "2222222222222222222222222222222222222222222222222222222222222222"
+    "e2e version": "1111111111111111111111111111111111111111111111111111111111111111",
+    "config file": "2222222222222222222222222222222222222222222222222222222222222222"
   },
-  "inputs": {
-    "files": [
-      "0123456789abcdef01234567",
-      "89abcdef0123456789abcdef"
+  "inputs": [
+    [
+      "file:app/page.tsx",
+      "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
     ],
-    "sets": {
-      "fedcba9876543210fedcba98": [
-        0,
-        1
-      ]
-    }
-  },
-  "runtime": [
-    "list:content/posts",
-    "probe:.env.local",
-    "read:data/item.json"
+    [
+      "list:.",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    ],
+    [
+      "output:.next/server/app/api/feed.body",
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    ],
+    [
+      "env:BASE_URL,CI,HOME,NEXT_PUBLIC_*,PATH",
+      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+    ],
+    [
+      "file:../../content/pricing.json",
+      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    ],
+    [
+      "list:../../content",
+      "1111111111111111111111111111111111111111111111111111111111111111"
+    ]
+  ],
+  "sets": [
+    [
+      0,
+      1
+    ]
   ],
   "entries": {
     "796f9448ca33432eb89feae732745c219a76c105fc352ee33d9912e10bf09695": {
@@ -101,13 +43,17 @@
       "paths": [
         "/"
       ],
-      "fingerprint": "5d41402abc4b2a76b9719d911017c592",
-      "analysis": "5d41402abc4b2a76b9719d911017c592",
-      "inputs": "fedcba9876543210fedcba98",
-      "runtime": [
-        0,
-        1,
-        2
+      "targets": [
+        "web"
+      ],
+      "sets": [
+        0
+      ],
+      "inputs": [
+        2,
+        3,
+        4,
+        5
       ],
       "attempts": [
         {
@@ -141,5 +87,6 @@
         }
       ]
     }
-  }
+  },
+  "digest": "fcf575a8f1e862f315cd31280c2e2006dfb34e43f29e8749734f28251f2e0759"
 }

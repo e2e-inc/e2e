@@ -10,7 +10,7 @@ import { bound } from '../internal/text.ts';
 import { FIRST_SCREEN } from './contract.ts';
 import type { LogLocation } from '../types.ts';
 import type { EngineEvent, EngineLogOrigin } from './index.ts';
-import type { AppEvent, AppLogEntry, AppLogRoute, AppRequest, DownloadRoute, EnvironmentFacts, RequestRoute } from './surface.ts';
+import type { AppEvent, AppLogEntry, AppLogRoute, AppRequest, DownloadRoute, EnvironmentFacts } from './surface.ts';
 
 /**
  * App log entries one attempt's trace keeps: errors and warnings, and `info`
@@ -30,9 +30,6 @@ const WAITING_LIMITS = { errors: 500, consoleErrorsAndWarnings: 500, consoleInfo
 const MAX_APP_LOG_FIELD_CHARS = 65_536;
 /** Downloads held while no sink takes them. */
 const MAX_WAITING_DOWNLOADS = 50;
-/** Requests held while no sink takes them: a page loading before the runner listens makes dozens. */
-const MAX_WAITING_REQUESTS = 2_000;
-const TRACKED_KINDS: ReadonlySet<unknown> = new Set(['document', 'data', 'asset', 'navigation']);
 const APP_LOG_LEVELS: ReadonlySet<unknown> = new Set(['error', 'warning', 'info']);
 const CONSOLE_LEVELS: ReadonlySet<unknown> = new Set(['error', 'warning', 'info', 'debug']);
 
@@ -125,44 +122,30 @@ function marker(count: number): string {
   return `…[cut: ${count} more characters]`;
 }
 
-/** The session's request route; see `RequestRoute`. `push` takes a `request` event as the engine sent it, and one not well formed is `untracked`. */
-export function createRequestRoute(): RequestRoute & { push(event: Extract<EngineEvent, { readonly type: 'request' }>): void } {
-  let sink: ((request: AppRequest) => void) | undefined;
-  let dropped = false;
-  const waiting: AppRequest[] = [];
+/** The string values of `headers`, an event's, among `names`: one the run did not ask for may hold a credential. */
+function askedHeaders(headers: unknown, names: readonly string[]): Record<string, string> {
+  const kept: Record<string, string> = {};
 
-  return {
-    push(event) {
-      // Engines may be plain JavaScript, so the event's own fields are checked.
-      const request: AppRequest = event.kind !== 'untracked' && TRACKED_KINDS.has(event.kind) && typeof event.url === 'string' && (event.redirectedFrom === undefined || typeof event.redirectedFrom === 'string')
-        ? { kind: event.kind, url: event.url, prefetch: event.prefetch === true, redirectedFrom: event.redirectedFrom }
-        : { kind: 'untracked' };
+  for (const name of names) {
+    const value: unknown = typeof headers === 'object' && headers !== null && Object.hasOwn(headers, name) ? Reflect.get(headers, name) : undefined;
 
-      if (sink !== undefined) {
-        sink(request);
-      } else if (waiting.length < MAX_WAITING_REQUESTS) {
-        waiting.push(request);
-      } else {
-        dropped = true;
-      }
-    },
-    route(next) {
-      sink = next;
+    if (typeof value === 'string') {
+      kept[name] = value;
+    }
+  }
 
-      if (sink === undefined) {
-        return;
-      }
+  return kept;
+}
 
-      if (dropped) {
-        dropped = false;
-        sink({ kind: 'untracked' });
-      }
-
-      for (const request of waiting.splice(0)) {
-        sink(request);
-      }
-    },
-  };
+/**
+ * A `request` event as the session passes it on: one not well formed is
+ * `untracked`, and a request keeps only its headers among `headerNames`.
+ */
+export function appRequest(event: Extract<EngineEvent, { readonly type: 'request' }>, headerNames: readonly string[]): AppRequest {
+  // Engines may be plain JavaScript, so the event's own fields are checked.
+  return !('untracked' in event) && typeof event.url === 'string' && (event.redirectedFrom === undefined || typeof event.redirectedFrom === 'string')
+    ? { url: event.url, prefetch: event.prefetch === true, redirectedFrom: event.redirectedFrom, headers: askedHeaders(event.headers, headerNames) }
+    : { untracked: true };
 }
 
 /**

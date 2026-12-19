@@ -1,7 +1,7 @@
 /** Test-target execution engine. */
 
 import path from 'node:path';
-import type { TargetSession } from '@e2e-dev/core/lib/engine/surface';
+import type { AppRequest, TargetSession } from '@e2e-dev/core/lib/engine/surface';
 import type { ResolvedConfig, ResolvedTarget } from '../config/project.ts';
 import { classifyError, ConfigurationError, E2EError, recordedText, serializeError, TestError, TestTimeoutError, withHint, type SerializedError } from '@e2e-dev/core/lib/internal/errors';
 import { attemptStep, isRuntimeSkip, type CaughtRuntimeSkip } from '../internal/skip.ts';
@@ -60,7 +60,8 @@ import { videoDisposition, type AttemptRecordings, type RecordingSource } from '
 import { EngineHost, type EngineHostOptions } from '@e2e-dev/core/lib/run/engine-host';
 import { numberedAppLogLines } from '../report/failure-text.ts';
 import { VisitedPaths } from './visited-paths.ts';
-import { observedReads } from './runtime-reads.ts';
+import type { FrameworkTraits } from './dependencies/index.ts';
+import { notedReads } from './runtime-reads.ts';
 
 export interface ExecutionEvents {
   onResult?(result: ResultRecord): void;
@@ -152,8 +153,8 @@ export interface TargetExecutorOptions extends EngineHostOptions {
   readonly events?: ExecutionEvents;
   /** The virtual file of tests registered in memory, and the agents they run as; see `InMemoryAttempts`. */
   readonly inMemory?: InMemoryAttempts | undefined;
-  /** Whether each ordinary attempt records the app paths it visited (`AttemptRecord.visited`), for the result cache. */
-  readonly collectVisitedPaths?: boolean | undefined;
+  /** The result cache's framework, whose ordinary attempts each record the app paths they visited (`AttemptRecord.visited`); none without the cache. */
+  readonly resultCacheTraits?: FrameworkTraits | undefined;
 }
 
 /**
@@ -277,12 +278,16 @@ export class TargetExecutor implements SerialHost {
     });
   }
 
-  /** A forced shutdown can reach here while the attempt still owns guest runtimes. */
-  async dispose(options: { readonly reuseSignal?: AbortSignal } = {}): Promise<void> {
-    await Promise.all([
+  /** A forced shutdown can reach here while the attempt still owns guest runtimes. Says whether a worker fixture was torn down. */
+  async dispose(options: { readonly reuseSignal?: AbortSignal } = {}): Promise<boolean> {
+    const [, tornDown] = await Promise.all([
       this.activeGuests && waitAtMost(this.activeGuests.closeAll(), this.config.cleanupTimeout),
-      this.suiteHooks.tearDownWorkerFixtures(this.options.events?.onWorkerFixtureError).then(() => this.disposeEngine(options)),
+      this.suiteHooks.tearDownWorkerFixtures(this.options.events?.onWorkerFixtureError).then(async (torn) => {
+        await this.disposeEngine(options);
+        return torn;
+      }),
     ]);
+    return tornDown;
   }
 
   private async disposeEngine(options: { readonly reuseSignal?: AbortSignal } = {}): Promise<void> {
@@ -308,7 +313,7 @@ export class TargetExecutor implements SerialHost {
   }
 
   /** Load a named setup session only once the handle is ready to restore it. */
-  async launchSession(plan: { attemptId: string; recordings: AttemptRecordings; session: string | undefined; trackRequests?: boolean }, artifactsDir: string, signal: AbortSignal, record: Pick<AttemptRecord, 'cleanup' | 'secondaryErrors'>): Promise<TargetSession> {
+  async launchSession(plan: { attemptId: string; recordings: AttemptRecordings; session: string | undefined; requests?: { readonly headers: readonly string[]; readonly onRequest: (request: AppRequest) => void } | undefined }, artifactsDir: string, signal: AbortSignal, record: Pick<AttemptRecord, 'cleanup' | 'secondaryErrors'>): Promise<TargetSession> {
     // Additional contexts use the current host directly. Only an independent attempt can replace it.
     if (this.engine.needsReplacement) {
       await this.disposeEngine();
@@ -318,7 +323,7 @@ export class TargetExecutor implements SerialHost {
     return this.engine.launchSession({
       attemptId: plan.attemptId,
       traced: plan.recordings.trace !== undefined,
-      trackRequests: plan.trackRequests === true,
+      ...(plan.requests === undefined ? {} : { onRequest: plan.requests.onRequest, requestHeaders: plan.requests.headers }),
       video: plan.recordings.video?.policy,
       onVideoUnavailable: () => this.videoUnavailable(plan.recordings.video?.source),
       session: session === undefined ? undefined : () => this.options.sessionStore.load(session, this.sessionIdentity),
@@ -432,7 +437,8 @@ export class TargetExecutor implements SerialHost {
         continue;
       }
       this.pairStarted(pair);
-      realm = await this.runOrdinaryPair(pair, file, realm);
+      const ran = await this.runOrdinaryPair(pair, file, realm);
+      realm = ran.realm;
       // A pair leaves no realm when an attempt of it failed.
       if (realm === null) failed = true;
       else reusable = realm;
@@ -449,6 +455,21 @@ export class TargetExecutor implements SerialHost {
           realm = null;
         }
       }
+      // Sent once the suite hooks the test was the last one for have run:
+      // an afterAll that reads an env key depends on it as the test does. A
+      // request noted since has no session left to check it for secrets,
+      // so the attempt then keeps no reads. Those its session made, which
+      // the worker does not note, stay.
+      const readsEnd = Date.now();
+      for (const attempt of ran.result.attempts) {
+        const before = attempt.runtimeReads;
+        const after = notedReads();
+        if (before === undefined) continue;
+        const kept = after !== undefined && after.every((key) => !key.startsWith('request:') || before.includes(key));
+        attempt.runtimeReads = kept ? [...new Set([...before, ...after])].toSorted() : undefined;
+        attempt.readsEnd = readsEnd;
+      }
+      this.emit(ran.result);
     }
     if (realm !== null) await this.realms.leave(realm);
     // A suite hook that failed is a run error.
@@ -470,7 +491,7 @@ export class TargetExecutor implements SerialHost {
     pair: TestTargetPair,
     file: FileRef,
     incomingRealm: Realm | null,
-  ): Promise<Realm | null> {
+  ): Promise<{ readonly realm: Realm | null; readonly result: ResultRecord }> {
     const attempts: AttemptRecord[] = [];
     let realm = incomingRealm;
     let hookFailure: SerializedError | undefined;
@@ -508,8 +529,7 @@ export class TargetExecutor implements SerialHost {
       () => !this.engine.startupFailed,
     );
 
-    this.emit(unitResult(pair, finalStatus, attempts, hookFailure));
-    return realm;
+    return { realm, result: unitResult(pair, finalStatus, attempts, hookFailure) };
   }
 
   // --- setup tests ---
@@ -617,8 +637,9 @@ export class TargetExecutor implements SerialHost {
     const attemptId = uuidv7();
     const recordings = pairRecordings(pair, attemptIndex);
     const { trace, video } = recordings;
-    const startedAt = timestamp();
+    // One clock reading: the result cache takes the attempt's end from both.
     const startedMs = Date.now();
+    const startedAt = timestamp(new Date(startedMs));
     // Serial members borrow the group's shared session, open state, artifact
     // directory, and prior-step context; every other attempt owns its own.
     const shared = context.kind === 'serial' ? context.shared : undefined;
@@ -834,12 +855,13 @@ export class TargetExecutor implements SerialHost {
         afterEach: this.realms.hooksFor(realm, registered, 'afterEach'),
       });
       const base = this.target.app.base;
-      const collectsPaths = this.options.collectVisitedPaths === true && context.kind === 'ordinary' && base !== undefined;
+      const traits = context.kind === 'ordinary' && base !== undefined ? this.options.resultCacheTraits : undefined;
+      // Before the session launches, so it hears every request.
+      visits = traits === undefined || base === undefined ? undefined : new VisitedPaths(base, this.config.targets.flatMap(({ name, app }) => (name === this.target.name || app.base === undefined ? [] : [app.base.origin])), traits, this.target.engine.requests === true);
       const session =
         shared?.session ??
-        (await this.launchSession({ attemptId, session: pair.options.session, recordings, trackRequests: collectsPaths }, artifacts.dir, attemptAbort.signal, record));
+        (await this.launchSession({ attemptId, session: pair.options.session, recordings, requests: traits === undefined || visits === undefined ? undefined : { headers: traits.requestHeaders, onRequest: visits.saw } }, artifacts.dir, attemptAbort.signal, record));
       openSession = session;
-      visits = collectsPaths ? new VisitedPaths(session, base) : undefined;
       // A serial group's session serves one member at a time; what the app
       // logs from here is this attempt's.
       session.appLog.route((event, at) => {
@@ -1207,9 +1229,12 @@ export class TargetExecutor implements SerialHost {
       // reached the app in ways the paths of the test's own session miss.
       const visited = visits?.finish(redact);
       if (visited !== undefined && !guests.launched && !paused) record.visited = visited;
-      // The record keeps these paths, so none may hold a secret the attempt knows.
-      const runtimeReads = visits === undefined ? undefined : observedReads();
-      if (runtimeReads?.every((key) => redact(key) === key) === true) record.runtimeReads = runtimeReads;
+      // The record keeps the paths of these requests, so none may hold a secret the attempt knows.
+      const noted = visits === undefined ? undefined : notedReads();
+      const runtimeReads = noted === undefined || visits === undefined ? undefined : [...new Set([...noted, ...visits.requests()])].toSorted();
+      if (runtimeReads?.every((key) => !key.startsWith('request:') || redact(key) === key) === true) {
+        record.runtimeReads = runtimeReads;
+      }
       // A serial member's recording ends with the member, not the group.
       if (openSession !== null && shared !== undefined) {
         await this.engine.stopRunningRecording(openSession, artifacts.sink, cleanupFailure);

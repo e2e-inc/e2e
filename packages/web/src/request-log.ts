@@ -7,28 +7,26 @@
 import type { BrowserContext, Page, Request } from 'playwright-core';
 import type { EngineEvent } from '@e2e-dev/core/engine';
 
-/** Requests whose response the page reads as data; every other kind but a document is an asset. */
-const DATA_TYPES: ReadonlySet<string> = new Set(['fetch', 'xhr', 'eventsource', 'websocket']);
-
 /**
- * Reports each request of every page of `context` with its kind, each
- * frame navigation, and each web socket. A worker, whose requests
- * Playwright reports on no page, is `untracked`. Only Chromium reports
- * service workers, so only a Chromium handle declares `requests`.
+ * Reports each request of every page of `context` with its headers among
+ * `headerNames`, each frame navigation, and each web socket.
+ * A worker, whose requests Playwright reports on no page, is `untracked`.
+ * Only Chromium reports service workers, so only a Chromium handle
+ * declares `requests`.
  */
-export function installRequestLog(context: BrowserContext, emit: (event: EngineEvent) => void): void {
-  const untracked = (): void => emit({ type: 'request', kind: 'untracked' });
+export function installRequestLog(context: BrowserContext, emit: (event: EngineEvent) => void, headerNames: readonly string[]): void {
+  const untracked = (): void => emit({ type: 'request', untracked: true });
   context.on('request', (request) => {
-    const type = request.resourceType();
-    const kind = type === 'document' ? 'document' : DATA_TYPES.has(type) ? 'data' : 'asset';
     const redirectedFrom = request.redirectedFrom()?.url();
+    const headers = request.headers();
+    const picked = Object.fromEntries(headerNames.flatMap((name) => (headers[name] === undefined ? [] : [[name, headers[name]]])));
 
     emit({
       type: 'request',
-      kind,
       url: request.url(),
       ...(isPrefetch(request) ? { prefetch: true } : {}),
       ...(redirectedFrom === undefined ? {} : { redirectedFrom }),
+      ...(headerNames.length > 0 ? { headers: picked } : {}),
     });
   });
 
@@ -39,8 +37,8 @@ export function installRequestLog(context: BrowserContext, emit: (event: EngineE
   }
 
   const watch = (page: Page): void => {
-    page.on('framenavigated', (frame) => emit({ type: 'request', kind: 'navigation', url: frame.url() }));
-    page.on('websocket', (socket) => emit({ type: 'request', kind: 'data', url: socket.url() }));
+    page.on('framenavigated', (frame) => emit({ type: 'request', url: frame.url() }));
+    page.on('websocket', (socket) => emit({ type: 'request', url: socket.url() }));
     page.on('worker', untracked);
 
     if (page.workers().length > 0) {
@@ -58,11 +56,8 @@ export function installRequestLog(context: BrowserContext, emit: (event: EngineE
 /**
  * Whether the page asked for `request` ahead of use: a browser prefetch
  * (`Sec-Purpose: prefetch`, which page scripts cannot set), not a
- * prerender, whose page may be shown as it is, or a Next.js router
- * prefetch (`RSC: 1` with `Next-Router-Prefetch: 1`). Other values of that
- * header mark runtime stages, one of them a navigation's, so they count.
- * So does a Next.js full prefetch, which sends the same request as a
- * navigation: a request that may be either is kept as needed.
+ * prerender, whose page may be shown as it is. A prefetch a page script
+ * marks with headers of its own is the reader's to find in `headers`.
  *
  * A request a redirect led to always counts, whatever headers it kept from
  * the request before it: a click may later show where a prefetch was
@@ -73,12 +68,7 @@ function isPrefetch(request: Request): boolean {
     return false;
   }
 
-  const headers = request.headers();
-  const [purpose, ...purposeParams] = (headers['sec-purpose'] ?? '').split(';').map((item) => item.trim());
+  const [purpose, ...purposeParams] = (request.headers()['sec-purpose'] ?? '').split(';').map((item) => item.trim());
 
-  if (purpose === 'prefetch' && !purposeParams.includes('prerender')) {
-    return true;
-  }
-
-  return headers['rsc'] === '1' && headers['next-router-prefetch'] === '1';
+  return purpose === 'prefetch' && !purposeParams.includes('prerender');
 }

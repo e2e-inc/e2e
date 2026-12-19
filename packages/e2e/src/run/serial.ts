@@ -24,6 +24,7 @@ import { findRegistered, type FileRef, type Realm, RealmManager } from './realm.
 import type { AttemptRecord, ResultRecord, ResultStatus, SerialAttemptRecord, SerialGroupRecord, SerialMemberRecord, FailedStatus } from './records.ts';
 import { isFailedStatus } from './records.ts';
 import { isCutSerialRetry, isRetryEligible, retryVerdict, runWithRetries } from './retry.ts';
+import { notedReads } from './runtime-reads.ts';
 import { interruptedSkip, pairResult } from './units.ts';
 
 /**
@@ -133,6 +134,10 @@ export async function runSerialUnit(
     group.status = finalStatus;
   }
 
+  // Its members' results carry no attempts, and the afterAll hooks of the
+  // group and of its file before it ran past every test's own reads.
+  group.runtimeReads = notedReads();
+  group.readsEnd = Date.now();
   host.emitSerialGroup(group);
   for (const result of memberResults(group, members)) host.emit(result);
   return group;

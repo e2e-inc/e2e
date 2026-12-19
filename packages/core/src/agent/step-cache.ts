@@ -22,6 +22,7 @@ import { expandTrace, templateParams, templatesCollide, templateText, templateTr
 import { holdsSecret, jsonWords } from '../cache/tool-call.ts';
 import { targetLabel, type ActionTrace, type DerivedReason, type RecordedModel, type TraceEntry, type TraceTargetDescriptor } from '../cache/trace.ts';
 import { readTraceEntry } from '../cache/trace-read.ts';
+import { sha256Hex } from '../internal/ids.ts';
 import { sleep } from '../internal/time.ts';
 import type { StepCacheInfo } from '../run/steps.ts';
 import type { JsonValue } from '../types.ts';
@@ -208,6 +209,8 @@ export class StepTraceSession {
   private consumedReplay = false;
   /** True once the store returned an entry for this step, whether or not it replayed. */
   private readEntryHit = false;
+  /** The SHA-256 of the entry the store returned, as `StepCacheInfo.recording` reports it. */
+  private readRecording: string | undefined;
   /** True while `replayTrace` is running recorded actions, before any hand-off to the live executor. */
   private replayingTrace = false;
   /**
@@ -491,6 +494,7 @@ export class StepTraceSession {
     if (read.status === 'invalid') return { status: 'miss', reason: 'invalid-entry' };
     const entry = readTraceEntry(read.entry);
     if (entry === undefined) return { status: 'miss', reason: 'invalid-entry' };
+    this.readRecording = sha256Hex(JSON.stringify(entry));
     // The stored recording has a slot for each `unique()` value; this call's
     // values fill it. A slot this call cannot fill is an entry recorded for
     // another shape, which the key should have kept apart.
@@ -683,6 +687,7 @@ export class StepTraceSession {
       replayedActions: outcome.executed,
       totalActions: outcome.total,
       entry: this.keyHash,
+      ...(this.readRecording === undefined ? {} : { recording: this.readRecording }),
     };
     return { status: 'passed', summary: replaySummary(outcome.executed, trace.summary) };
   }

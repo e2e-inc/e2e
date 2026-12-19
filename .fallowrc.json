@@ -57,6 +57,7 @@
     "packages/acp/tests/live/*.ts",
     "packages/e2e/tests/live/*.ts",
     "packages/e2e/src/config/register.ts",
+    "packages/e2e/src/run/dependencies/nextjs-config-child.ts",
     "plugins/e2e/scripts/claude-mcp.mjs",
     "scripts/docs-sync/cli.ts",
     "scripts/microbench/child.mjs"
@@ -92,7 +93,6 @@
     "dev-dependencies-in-production": "warn"
   },
   "ignoreUnresolvedImports": [
-    "**/dist/**",
-    "./result-cache-validators.cjs"
+    "**/dist/**"
   ]
 }

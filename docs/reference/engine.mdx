@@ -157,7 +157,7 @@ The members with no section of their own:
 | `name` | Shown in diagnostics. |
 | `version` | Recorded in reports and sessions. A saved session never restores across engine versions; a cached trace replays across them and re-finds its nodes. |
 | `platform` | The platform label: `web`, `ios`, `android`, or one of the engine's own. Tests filter on it through `platforms`, read it as `context.platform`, and tool packs are scoped by it; the harness attaches no meaning to any value. A target inherits it. |
-| `requests` | Declares that every handle launched with [`trackRequests`](#launch) reports `request` [events](#events), including `kind: 'untracked'` when requests can't be observed. Set on the engine so the runner can decide before launch, such as for [`--result-cache`](/reference/cli#result-cache). |
+| `requests` | Declares that every handle launched with [`trackRequests`](#launch) reports `request` [events](#events), including `untracked: true` when requests can't be observed. Set on the engine so the runner can decide before launch, such as for [`--result-cache`](/reference/cli#result-cache). |
 
 Use `replayProfile(overrides)` to identify settings that change what the agent
 sees. Return a plain object containing only non-secret values after applying
@@ -727,6 +727,7 @@ export interface EngineLaunchOptions<Options extends object = object> {
   readonly basicAuth?: { readonly username: string; readonly password: string };
   readonly traced?: boolean;
   readonly trackRequests?: boolean;
+  readonly requestHeaders?: readonly string[];
   readonly onTiming?: (phase: string, durationMs: number) => void;
   readonly onEvent?: (event: EngineEvent) => void;
   readonly signal: AbortSignal;
@@ -739,7 +740,8 @@ export interface EngineLaunchOptions<Options extends object = object> {
 | `id` | Opaque client ID for leases and recordings. When the runner opens a test’s own handle, this matches the attempt ID in the report. |
 | `basicAuth` | Resolved HTTP Basic credentials for `app.origin`, when the target's app declares [`basicAuth`](/reference/config#the-app-under-test). The harness has already registered the password and the base64 forms of `username:password` for redaction, so a page echoing its request headers is redacted too. A page that shows the password outside a secure field is not masked in screenshots. |
 | `traced` | The handle keeps a trace: the engine may emit `snapshot` events. |
-| `trackRequests` | Set only by a run that reads `request` events, such as [`--result-cache`](/reference/cli#result-cache). An engine that declares `requests: true` must report `request` events whenever this is set, including `kind: 'untracked'` if tracking is lost, and skip them otherwise since watching every request has overhead. |
+| `trackRequests` | Set only by a run that reads `request` events, such as [`--result-cache`](/reference/cli#result-cache). An engine that declares `requests: true` must report `request` events whenever this is set, including `untracked: true` if tracking is lost, and skip them otherwise since watching every request has overhead. |
+| `requestHeaders` | With `trackRequests`, the lower-case names of the request headers each `request` event reports in `headers`, such as the ones a framework's client router marks its prefetches with. Report only these, since other headers may hold credentials. |
 | `onTiming` | With [`--debug`](/reference/cli#debug-output), records one completed phase in milliseconds. Use a fixed name such as `mobile.snapshot`. Keep arguments and app content out of phase names. |
 | `onEvent` | Reports what the app did on its own, progress, and failures on a path no step awaited. See [Events](#events). |
 | `signal` | Aborts with the attempt, and when `launch` exceeds the launch timeout. |
@@ -772,12 +774,12 @@ export type EngineEvent =
   | { readonly type: 'navigation'; readonly line: string }
   | {
       readonly type: 'request';
-      readonly kind: 'document' | 'data' | 'asset' | 'navigation';
       readonly url: string;
       readonly prefetch?: boolean;
       readonly redirectedFrom?: string;
+      readonly headers?: Readonly<Record<string, string>>;
     }
-  | { readonly type: 'request'; readonly kind: 'untracked' }
+  | { readonly type: 'request'; readonly untracked: true }
   | { readonly type: 'download'; readonly data: Blob; readonly suggestedFilename?: string }
   | { readonly type: 'snapshot'; readonly snapshot: EngineSnapshot }
   | { readonly type: 'error'; readonly error: unknown };
@@ -805,7 +807,7 @@ export interface LogLocation {
 | `network` | A request that failed (`error`) or received an error status. The app log shows the method, URL, and error or status, including the HTTP reason phrase (`statusText`) when present. Statuses from 400 are warnings. Statuses from 500 and failed requests are errors. |
 | `system` | The system the app runs on, such as a crash or an OS log. |
 | `navigation` | Where the app went on its own, as one line such as `navigated to /login`: a navigation the engine did not start, a tab, a frame. Shown under the step that was running. |
-| `request` | A URL the app requested or showed on any screen or frame of the handle, emitted only when launched with `trackRequests`. `kind` is `'document'` (including each redirect hop), `'data'` (fetch, XHR, EventSource, WebSocket), `'asset'` (script, stylesheet, image, font, media, beacon), `'navigation'` (committed frame navigations, including same-document and back-forward cache), or `'untracked'`. `url` is required for tracked kinds and absent on `{ type: 'request', kind: 'untracked' }`. Set `prefetch: true` when the app fetched the URL ahead of use rather than to show it now. Set `redirectedFrom` on each redirect hop to the URL that redirected to it; a non-prefetch hop marks the preceding URL as needed by the app regardless of its own `prefetch` flag. Never traced or forwarded to a program's `onEvent`. |
+| `request` | A URL the app requested or showed on any screen or frame of the handle, emitted only when launched with `trackRequests`: every request, such as a document (including each redirect hop), data (fetch, XHR, EventSource, WebSocket), or an asset, and every committed frame navigation, including same-document and back-forward cache. `url` is required, except on `{ type: 'request', untracked: true }`. Set `prefetch: true` when the app fetched the URL ahead of use rather than to show it now. Set `redirectedFrom` on each redirect hop to the URL that redirected to it; a non-prefetch hop marks the preceding URL as needed by the app regardless of its own `prefetch` flag. Set `headers` to the request's headers named in [`requestHeaders`](#launch), by lower-case name. Never traced or forwarded to a program's `onEvent`. |
 | `download` | A file the app downloaded, as a `Blob`. Core writes it into the attempt's folder, a text file redacted first; see [Redaction](#redaction). `openAsBlob(file)` from `node:fs` hands over a file on disk without reading it into memory; keep the file until the handle is disposed. Core keeps only a known extension of `suggestedFilename`. |
 | `snapshot` | A screen for the trace: the capture a `locate` matched against, or one read right after an action. That read is on the action's path, so bound it and skip it where it is expensive; it never fails the action. Refs in it are not valid for `perform`. Only when `traced` was set. |
 | `error` | A failure on a path no step awaited. See [`flush`](#flush). |
@@ -819,7 +821,7 @@ export interface LogLocation {
   and `request` through [`onEvent`](/reference/core#onevent). Set it on
   `launch(engine, { onEvent })` or, for a shared engine,
   `prepare(engine, { onEvent })`.
-- Emit `{ type: 'request', kind: 'untracked' }` whenever the app may make
+- Emit `{ type: 'request', untracked: true }` whenever the app may make
   requests the handle can't observe, such as from a worker or after a
   listener fails to attach. Consumers such as
   [`--result-cache`](/reference/cli#result-cache) fail closed on `untracked`

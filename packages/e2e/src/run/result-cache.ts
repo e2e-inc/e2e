@@ -1,50 +1,60 @@
 /**
  * `resultCache`: a run reuses a test's passing result instead of running it
  * while nothing the test depends on has changed. A test that passed is kept
- * in `<output>/result-cache.json` (`result-cache-1`) with the app paths it
- * visited and a fingerprint of everything those paths and the test depend
- * on, as the framework's dependency analysis reads it, with the project
- * files the test worker and the app command used at runtime
- * (`runtime-reads.ts`). The next run with the cache fingerprints the same
- * paths and files against the files as they are now, and reports a test
- * whose fingerprint is the same as passed from the cache. The trace cache and `--since-last-run` keep records of their own.
- * Advisory like the timings history: a file that is not a record is no
- * record, and every test runs.
+ * in `<output>/result-cache.json` (`result-cache-5`) with the app paths it
+ * visited and every input it depended on (`result-inputs.ts`): the files
+ * the framework's dependency analysis finds for those paths and the test,
+ * the names of the files of each package that holds one, and the env keys
+ * its apps' commands and the test worker used (`runtime-reads.ts`). The
+ * local requests the test worker and the app command made join the paths
+ * it visited. A file only read at runtime, such as one Git ignores, is no
+ * input. The next run with the cache runs no analysis: it checks each
+ * input the record holds once, against what Git says of the checkout as
+ * the run starts, and reports a test whose every input holds as passed
+ * from the cache. The analysis runs on a worker while the tests run, for
+ * the passes the run keeps. The trace cache
+ * and `--since-last-run` keep records of their own. Advisory like the
+ * timings history: a file that is not a record is no record, and every test
+ * runs.
  */
 
-import { existsSync, readFileSync, statSync } from 'node:fs';
-import { readdir, readFile, realpath, stat } from 'node:fs/promises';
+import { createHmac, randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { connect } from 'node:net';
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
-import type { ValidateFunction } from 'ajv/dist/2020.js';
 import type { CacheStore } from '@e2e-dev/core/lib/cache/store';
-import { errorMessage } from '@e2e-dev/core/lib/internal/errors';
+import { ConfigurationError, errorMessage } from '@e2e-dev/core/lib/internal/errors';
 import { compareCodePoints } from '@e2e-dev/core/lib/internal/globs';
 import { resultId, sha256Hex } from '@e2e-dev/core/lib/internal/ids';
 import { isPlainObject } from '@e2e-dev/core/lib/internal/options';
-import { isStrictlyInside, realpathOfExisting } from '@e2e-dev/core/lib/internal/paths';
-import { isLoopbackHost } from '@e2e-dev/core/lib/internal/urls';
+import { displayPath, realpathOfExisting } from '@e2e-dev/core/lib/internal/paths';
 import { replayIdentity } from '@e2e-dev/core/lib/run/sessions';
-import { isOwnStep, type StepRecord } from '@e2e-dev/core/lib/run/steps';
+import { isOwnStep } from '@e2e-dev/core/lib/run/steps';
 import type { Collection } from '../collect/collect.ts';
 import { consumedSessions, type Selection, type TestTargetPair } from '../collect/select.ts';
 import type { ResolvedRunConfig } from '../config/resolve-run.ts';
+import { bindTargets } from '../config/targets.ts';
+import { withFileLock } from '../internal/file-lock.ts';
 import { reportedStep, type Report1Document } from '../report/build.ts';
 import { runnerInfo } from '../report/run-context.ts';
 import { writeTextReport } from '../report/write.ts';
-import { changedSince as changedSinceOpen, listedUntouched, untouched, type AnalysisAnswer, type AnalysisMessage, type AnalysisQuestion, type AnalysisWorkerData } from './analysis-worker.ts';
-import { analyzeDependencies, checkoutRoot, listRepository, type DependencyAnalysis, type DependencyExplanation, type DependencyRecipe, type ResultCacheFramework } from './dependencies/index.ts';
-import type { GuardEntries } from './dependencies/guard.ts';
-import { checkpointOf, pathToken, takeSnapshot, verifiedCheckpoint, type Checkpoint } from './dependencies/snapshot.ts';
+import type { AnalysisMessage, AnalysisWorkerData, InputsAnswer, InputsQuestion } from './analysis-worker.ts';
+import { frameworkTraits, type AppRequests, type DeclaredApp, type ResultCacheFramework } from './dependencies/index.ts';
+import { childEnv } from './managed-process.ts';
 import { outputLayout } from './output.ts';
 import { pairRecording } from './recording-modes.ts';
-import type { AttemptRecord, ResultRecord } from './records.ts';
+import type { AttemptRecord, ResultRecord, SerialGroupRecord } from './records.ts';
+import type { WorkerFixtureReads } from './worker/protocol.ts';
+import { checkoutRoot, inputName, isInputRow, memo, readEnvKey, readRow, routePathspecs, takeSnapshot, type InputContext, type InputRow, type Snapshot } from './result-inputs.ts';
 import { owedIds, type RunOwes } from './since-last-run.ts';
-import { RUNTIME_READS_SENTINEL, type RuntimeReadKind } from './runtime-reads.ts';
+import { RUNTIME_READS_SENTINEL, sameServer } from './runtime-reads.ts';
 import { pairResult } from './units.ts';
+import { assetPath } from './visited-paths.ts';
 
 /** The `schemaVersion` of a `result-cache.json`; the shape is `schema/result-cache-v1.schema.json`. */
-const SCHEMA_VERSION = 'result-cache-1';
+const SCHEMA_VERSION = 'result-cache-5';
 
 /** Past this a file is not ours to read. */
 const MAX_RECORD_BYTES = 64 * 1024 * 1024;
@@ -56,133 +66,57 @@ const MAX_RECORD_BYTES = 64 * 1024 * 1024;
  */
 const UNTRACKED_STEP = /toHaveScreenshot$|^request\./u;
 
-/**
- * Next.js's hot reload endpoint and the updates it sends after an edit: a
- * page of the app requests them, at a time a test does not decide, so the
- * paths a pass visited would differ from run to run. Each is Next.js's own,
- * which resolves to no file and enters no app the page did not enter.
- */
-const HOT_RELOAD_PATH = /^\/_next\/(?:webpack-hmr|hmr)$|^\/_next\/static\/.+\.hot-update\.(?:js|json)$/u;
+/** How long a run waits for another to finish writing the record before it gives up on writing it. */
+const RECORD_LOCK_WAIT_MS = 30_000;
 
-/** Hex characters of an `inputToken`: two files never share one in practice, and a large record stays small. */
-const INPUT_TOKEN_LENGTH = 24;
-
-/**
- * What the input lists may add to a record, at most: past it, or past what
- * the results leave of `MAX_RECORD_BYTES`, an entry keeps no list, so the
- * lists never make a record too large for the next run to read.
- */
-const MAX_INPUT_BYTES = 16 * 1024 * 1024;
-
-/**
- * What one token, one index, and one entry's set id take in the record as
- * `writeRecord` writes it, at most: the token or an index of up to eight
- * digits with its quotes and comma, and the id with its member name, once
- * in the entry and once more in `sets`.
- */
-const TOKEN_BYTES = INPUT_TOKEN_LENGTH + 3;
-const INDEX_BYTES = 9;
-const SET_ID_BYTES = INPUT_TOKEN_LENGTH + 12;
-
-/** Why a pass is not kept when a file it used at runtime cannot be fingerprinted as the run found it. */
-const CHANGED_RUNTIME = 'a file it used at runtime changed during the run, is outside the project, or could not be read';
-
-/** How many files one entry may have used at runtime: past it, the pass is not kept. */
-const MAX_RUNTIME_INPUTS = 10_000;
-
-/** Past this a file used at runtime is not hashed, and a pass that used it is not kept or reused. */
-const MAX_RUNTIME_FILE_BYTES = 64 * 1024 * 1024;
-
-/**
- * A project-relative path as `runtime-reads.ts` notes it: the project root
- * as `.`, or `/`-separated names, none of them empty, `.`, or `..`, and no
- * Windows drive. Installs, the repository, and build output are no input.
- */
-const RUNTIME_PATH = /^(?:\.|(?![a-zA-Z]:)(?!\.\.?(?:\/|$))[^/\\\0]+(?:\/(?!\.\.?(?:\/|$))[^/\\\0]+)*)$/u;
-const RUNTIME_NOISE = /(?:^|\/)(?:node_modules|\.git|\.next)(?:\/|$)/u;
-
-/** The uses of a path an entry keeps: a write makes the path an output, never an input. */
-const RUNTIME_INPUT_KINDS: ReadonlySet<string> = new Set(['read', 'list', 'tree', 'stat', 'probe', 'module']);
-
-/** How many files a checkpoint may say the analysis read: past it, the record keeps no checkpoint. */
-const MAX_CHECKPOINT_FILES = 200_000;
-
-/** How many paths a tree a process listed whole may hold: past it, a pass that listed it is not kept or reused. */
-const MAX_TREE_ENTRIES = 100_000;
-
-/** How many changed files one explanation names before it counts the rest. */
+/** How many changed inputs one explanation names before it counts the rest. */
 const MAX_NAMED_FILES = 5;
 
-/** How many of the analysis's reasons one explanation gives before it counts the rest, and how many characters of each. */
-const MAX_REASONS = 3;
-const MAX_REASON_CHARACTERS = 240;
+/** A path whose last segment has an extension, as a script, a stylesheet, or an image has, which an explanation names after the pages. */
+const FILE_PATH = /\.[^/]*$/u;
 
-/** What each part of the cache key is, as an explanation names a part that changed. */
-const KEY_PARTS: Readonly<Record<string, string>> = {
-  framework: '--result-cache mode',
-  visitedPaths: 'path collection',
-  runtimeInputs: 'runtime file collection',
-  runner: 'e2e version',
-  configDigest: 'resolved config',
-  configFile: 'config path',
-  configText: 'config file',
-  targets: 'targets',
-  timeout: 'timeout',
-  actionTimeout: 'action timeout',
-  assertionTimeout: 'assertion timeout',
-  ignoreSnapshots: '--ignore-snapshots',
-  cacheMode: 'replay cache mode',
-  headed: '--headed',
-};
-
-/** One passing result the cache keeps: the test, the app paths it visited, their fingerprint, and the attempts a reuse reports. */
+/** One passing result the cache keeps: the test, the app paths it visited, the attempts a reuse reports, and what it depended on. */
 interface CacheEntry {
   readonly testId: string;
   readonly paths: readonly string[];
-  readonly fingerprint: string;
+  /** The names of the targets whose app the pass ran against: its own, and each other one it requested. */
+  readonly targets: readonly string[];
   readonly attempts: readonly AttemptRecord[];
-  /** The analysis part of `fingerprint`, without the recordings, which tells a changed recording from a changed file; for `--explain` alone. */
-  readonly analysis: string | undefined;
-  /** One `inputToken` per input file behind `analysis`, which names the files that changed since; for `--explain` alone. */
-  readonly inputs: readonly string[] | undefined;
-  /** Each `<kind>:<path>` the test worker and the app used at runtime that the fingerprint covers, sorted. */
-  readonly runtime: readonly string[];
+  /** The sets of inputs it shares with other entries, each the same array in all of them. */
+  readonly sets: readonly (readonly InputRow[])[];
+  readonly inputs: readonly InputRow[];
 }
 
-/** One use of a project path an app command noted, at the time it was first noted. */
+/** The app a target's command serves: its origin, its root, absolute, undefined when the target declares none, whether the run reuses a server already on its port, and whether its env is known before it starts. */
+interface ManagedApp {
+  readonly origin: string;
+  readonly root: string | undefined;
+  readonly reuseExisting: boolean;
+  readonly envKnown: boolean;
+  readonly selected: boolean;
+}
+
+/** One local request or listening port an app command noted, at the time it was first noted, with the `NODE_ENV` and the arguments after Node's own of a process that listens. */
 interface AppRead {
   readonly at: number;
-  readonly kind: RuntimeReadKind;
-  readonly file: string;
+  readonly kind: 'request' | 'listen';
+  readonly value: string;
+  readonly nodeEnv?: string;
+  readonly argv?: readonly string[];
 }
 
-/** A `result-cache-1` document and its entries, each as the file holds it, not yet checked. */
-interface StoredRecord {
-  readonly document: Record<string, unknown>;
-  readonly entries: ReadonlyMap<string, unknown>;
-}
-
-/** One entry of a `result-cache-1` document as its schema admits it, its attempts not yet checked against report-1's. */
-interface CheckedEntry {
-  readonly testId: string;
-  readonly paths: string[];
-  readonly fingerprint: string;
-  readonly attempts: unknown[];
-  readonly analysis?: string;
-  readonly inputs?: string;
-  readonly runtime?: number[];
-}
-
-/** A `result-cache-1` document as its schema admits it, its attempts not yet checked against report-1's. */
-interface CheckedDocument {
-  readonly schemaVersion: typeof SCHEMA_VERSION;
+/** A `result-cache-5` record whose digest holds: its key, the digest of each part of the key, and its entries. */
+interface DecodedRecord {
   readonly key: string;
-  readonly keyParts?: { readonly [name: string]: string };
-  readonly checkpoint?: Checkpoint;
-  readonly inputs?: { readonly files: string[]; readonly sets: { readonly [id: string]: number[] } };
-  readonly runtime?: string[];
-  readonly entries: { readonly [resultId: string]: CheckedEntry };
+  readonly keyParts: unknown;
+  readonly entries: ReadonlyMap<string, CacheEntry>;
 }
+
+/** An entry as a record stores it: its inputs as indexes into the record's `sets` and `inputs`. */
+type StoredEntry = Omit<CacheEntry, 'sets' | 'inputs'> & {
+  readonly sets: readonly number[];
+  readonly inputs: readonly number[];
+};
 
 /** The key of a run with the cache, and the digest of each part of it, which names the parts that differ from a record's. */
 interface CacheKey {
@@ -190,41 +124,21 @@ interface CacheKey {
   readonly parts: Readonly<Record<string, string>>;
 }
 
+/** What the tests of a file on a target read, which counts for each of them: the env keys, the requests, and when the worker took the reads of the last one. */
+type FileRead = { readonly env: ReadonlySet<string>; readonly requests: ReadonlySet<string>; readonly end: number };
+
 /** The record a run with the cache found: kept under its key, none yet, one it cannot read, or one kept under another key, with the parts that differ when the record names them. */
 type RecordState =
   | { readonly status: 'kept' | 'missing' | 'unreadable' }
   | { readonly status: 'other-key'; readonly changed: readonly string[] | undefined };
 
-/**
- * The input tokens one open cache has hashed: each by its path and hash,
- * each explanation's inputs in their order, and the id of each set of
- * tokens. The analysis gives many tests one inputs object, such as when
- * every file of a monorepo is an input, and the rest share most files, so
- * each is hashed once.
- */
-interface TokenCache {
-  readonly byInput: Map<string, string>;
-  readonly byInputs: WeakMap<Readonly<Record<string, string>>, readonly string[]>;
-  readonly setIds: WeakMap<readonly string[], string>;
-}
-
-/**
- * The dependency analysis as the cache asks it, on this thread or on a
- * worker's (`analysis-worker.ts`), settled once, since that reads every
- * path it read again.
- */
+/** The dependency analysis as the cache asks it, on a worker (`analysis-worker.ts`): the inputs of each test whose pass the run keeps, asked once as the run ends, and `close`, which stops the worker. */
 type Analysis = {
-  readonly digest: (testFile: string, paths: readonly string[]) => Promise<string | undefined>;
-  readonly explain: (testFile: string, paths: readonly string[]) => Promise<DependencyExplanation | undefined>;
-  readonly recipe: (testFile: string, paths: readonly string[]) => Promise<DependencyRecipe | undefined>;
-  /** What the analysis read, once every lookup is done, since a lookup can read more, with why it may have read a file other than as the run opened it. */
-  readonly settle: () => Promise<{ readonly guard: GuardEntries | undefined; readonly unproven: string | undefined }>;
-  /** The scripts only the routes reach that no lookup served, top-relative, once every lookup is done. */
-  readonly unvisited: () => Promise<readonly string[]>;
-  readonly save: () => Promise<void>;
+  readonly inputs: (questions: readonly InputsQuestion[]) => Promise<readonly InputsAnswer[]>;
+  readonly close: () => Promise<void>;
 };
 
-/** The result cache as one run opened it: its key, the analysis of the files as the run found them, and what it may reuse. */
+/** The result cache as one run opened it: its key, the passes it may reuse, and the analysis of the passes it keeps. */
 export interface ResultCache {
   readonly key: string;
   /** The digest of each part of `key`, kept in the record so a later run can name what changed. */
@@ -233,42 +147,10 @@ export interface ResultCache {
   readonly record: RecordState;
   /** The entries kept under `key`, each checked; none when the record was kept under another key, or holds an entry that does not check. */
   readonly entries: ReadonlyMap<string, CacheEntry>;
-  /** The project's dependency analysis, as the files were when the run opened the cache. */
-  readonly analyze: () => Promise<Analysis>;
-  /** Whether the analysis runs on a worker while the tests run, as for a run whose every eligible test misses. */
-  readonly background: boolean;
-  /** Stops the worker of `background`, if it still runs. */
+  /** The dependency analysis on a worker, started on the first call. */
+  readonly analysis: () => Analysis;
+  /** Stops the analysis's worker, if it runs. */
   readonly close: () => Promise<void>;
-  /** Saves what the analysis parsed, when the run started one, without starting one. */
-  readonly saveAnalysis: () => Promise<void>;
-  /**
-   * The checkpoint of an earlier run whose digests still hold for the files
-   * as they are, which spares this run the analysis: as it was left, or with
-   * the digests its recipes give after edits of its pages alone.
-   */
-  readonly previous: Checkpoint | undefined;
-  /** `previous` as the earlier run left it, before the edits of its pages. */
-  readonly earlier: Checkpoint | undefined;
-  /** The hashes of each page `previous` holds an edit of, project-relative, as `earlier` held each variant and as it is now. */
-  readonly edits: ReadonlyMap<string, readonly (readonly [string, string])[]>;
-  /** Leaves the analysis until a pass needs it after the tests run, when `previous` holds; it then holds only for files as the run found them. */
-  readonly defer: () => void;
-  /** Whether the analysis started. */
-  readonly started: () => boolean;
-  /** The test file and paths of each digest the run asked for, by the hash of both, which the next checkpoint keeps. */
-  readonly lookups: Map<string, { readonly testFile: string; readonly paths: readonly string[] }>;
-  /** The checkpoint this run leaves: the digests of `lookups` from the analysis when it ran, else from `previous`; ask once every lookup is in. */
-  readonly checkpoint: () => Promise<Checkpoint | undefined>;
-  /**
-   * Why the analysis cannot vouch for the files as the run opened them,
-   * worked out with `checkpoint`, after its last lookup: what it read
-   * changed since, or it failed. Undefined when it holds or never ran.
-   */
-  readonly unproven: () => Promise<string | undefined>;
-  /** The entries of this run that the analysis vouches for, which `unproven` takes back. */
-  readonly analyzed: WeakSet<CacheEntry>;
-  /** The input tokens hashed so far, used only to keep and explain entries, never for a hit. */
-  readonly tokens: TokenCache;
   /** The result ids of the selected pairs whose pass the cache may reuse and keep. */
   readonly eligible: ReadonlySet<string>;
   /**
@@ -277,444 +159,241 @@ export interface ResultCache {
    * so such a run asks a model each time.
    */
   readonly recordings: CacheStore | undefined;
-  /** The project root with symlinks resolved, which every file used at runtime must be inside. */
-  readonly root: string;
-  /** The output and trace cache directories, project-relative: what is used in them is no input. */
-  readonly ignored: readonly string[];
-  /** The test file of each test collection found, by its id. */
-  readonly fileOf: ReadonlyMap<string, string>;
-  /** The test files collection found, project-relative. */
-  readonly testFiles: ReadonlySet<string>;
-  /** When the cache opened, which a file used at runtime and changed since was changed during the run. */
-  readonly openedAt: number;
+  /** What reading an input needs: the project's and the checkout's real roots, the framework, and the env. */
+  readonly context: InputContext;
+  /** What Git said of the checkout as the run started, which a kept pass's inputs are checked against. */
+  readonly start: Snapshot;
   /**
-   * What each `<kind>:<path>` used at runtime held, by the input: when the
-   * run opened the cache for the entries it checks, so a file changed
-   * during the run keeps its earlier content in the entry a pass leaves.
+   * The origin and root of the app each target's command serves, by target
+   * name, and whether the run selects the target: a pass is kept only when
+   * its app's requests and the port its processes listen on match it, and
+   * a request to one with no root, or to one the run does not select,
+   * whose server it does not watch, keeps none.
    */
-  readonly runtimeStates: Map<string, Promise<string | undefined>>;
-  /** The run's redaction of its static secrets, which no path an entry keeps may hold. */
+  readonly apps: ReadonlyMap<string, ManagedApp>;
+  /** The run's redaction of the whole values of its static secrets and the provider keys, which no saved result or URL path an entry keeps may hold. */
   readonly redact: (text: string) => string;
+  /** The framework the cache reads the project as. */
+  readonly framework: ResultCacheFramework;
 }
 
 /**
- * Reads the record and analyzes the project's dependencies, for the
- * selection's pairs. The record holds entries only under the key of the
- * same config file, settings, runner, and engines; under another it holds
- * none. Rejects when the analysis cannot read the project.
+ * Reads the record and what Git says of the checkout, and gives the cache
+ * for a collection and the selection of its pairs, which it needs only
+ * then. The record holds entries only under the key of the same config
+ * file, settings, runner, and engines; under another it holds none.
  */
-export async function openResultCache(config: ResolvedRunConfig, framework: ResultCacheFramework, headed: boolean, collection: Collection, selection: Selection, redact: (text: string) => string): Promise<ResultCache> {
-  const openedAt = Date.now();
-  const ignored = [config.output, config.cache.dir];
-  const recordings = config.cache.mode === 'off' ? undefined : (config.cache.store ?? (await replayStore(config.cache.dir)));
-  const files = collection.files.map((file) => file.file);
-  const root = realpathOfExisting(config.projectRoot);
-  const graphFile = path.join(config.output, 'dependency-graph.json');
-  const [key, read, top] = await Promise.all([
-    cacheKey(config, framework, headed),
-    readDocument(outputLayout(config.output).resultCache),
-    checkoutRoot(root),
-  ]);
-  const listing = listRepository(top);
-  const snapshotting = framework === 'nextjs' ? takeSnapshot(top, root, files, [...ignored, path.join(root, '.next')], listing, redact) : Promise.resolve(undefined);
-  const checked = typeof read === 'string' ? Promise.resolve({ record: { status: read }, entries: new Map<string, CacheEntry>(), checkpoint: undefined }) : checkedRecord(read.document, key, recordings);
+export async function openResultCache(config: ResolvedRunConfig, framework: ResultCacheFramework, headed: boolean, redact: (text: string) => string, env: NodeJS.ProcessEnv): Promise<(collection: Collection, selection: Selection) => ResultCache> {
+  const traits = frameworkTraits(framework);
+  const targets = bindTargets(config.targets, config.projectRoot, {});
+  const rooted = targets.flatMap(({ name, app: { command, root } }) => (command === undefined || root === undefined ? [] : [{ name, command, root }]));
 
-  // Without the graph file the next analysis starts over, as deleting it
-  // promises. Edits of files the checkpoint's analysis read leave it only
-  // when each is a page whose structure stayed, which loads what reads it.
-  const [{ record, entries, checkpoint }, snapshot, filesOnDisk, verified] = await Promise.all([
-    checked,
-    snapshotting,
-    listing,
-    framework === 'nextjs' && existsSync(graphFile) ? checked.then(({ checkpoint: saved }) => verifiedCheckpoint(top, snapshotting, saved)) : undefined,
-  ]);
-  const previous = verified === undefined || verified.edited.size === 0 ? verified?.checkpoint : await (await import('./dependencies/page-inputs.ts')).editedCheckpoint(top, verified.checkpoint, verified.edited);
-  const edits = new Map<string, readonly (readonly [string, string])[]>();
+  if (rooted.length === 0) {
+    throw new ConfigurationError('INVALID_CONFIG', `--result-cache ${framework} reads the app at the root a target declares, and no target declares app.root beside app.command: set it to the directory of the app's source, such as root: './app'`);
+  }
 
-  for (const [token, { file }] of previous === undefined ? [] : (verified?.edited ?? [])) {
-    const before = verified?.checkpoint.pages[token]?.variants ?? [];
-    const after = previous?.pages[token]?.variants ?? [];
-    const pairs = before.flatMap((variant, index): (readonly [string, string])[] => {
-      const now = after[index];
-      return now === undefined ? [] : [[variant.hash, now.hash]];
-    });
+  for (const { name, root } of rooted) {
+    const problem = traits.appRootProblem(root);
 
-    if (pairs.length > 0) {
-      edits.set(path.relative(root, path.join(top, file)).split(path.sep).join('/'), pairs);
+    if (problem !== undefined) {
+      throw new ConfigurationError('INVALID_CONFIG', `target "${name}" app.root ${displayPath(config.projectRoot, root)} holds no app for --result-cache ${framework}: ${problem}`);
     }
   }
 
-  const lookups: ResultCache['lookups'] = new Map();
-  const options = { ignored, configFile: config.configPath, graphFile, listing: filesOnDisk, guard: snapshot !== undefined };
-  const eligible = new Set(selection.pairs.filter((pair) => ineligibility(pair) === undefined).map((pair) => resultId(pair.test.id, pair.target.name, pair.agent)));
-  let analysis: Promise<Analysis> | undefined;
-  let deferred = false;
-  let close = async (): Promise<void> => {};
-
-  // An analysis left until after the tests ran reads the files as the run
-  // leaves them, which a test or the app may have changed. It holds only
-  // when Git finds the checkout as the run opened it, before the analysis
-  // and once every lookup is read, and the analysis read the same outside
-  // Git's view as the checkpoint, whose guard held when the run opened.
-  // That a change made and undone meanwhile cannot pass, `settle` checks.
-  const unchanged = async (): Promise<void> => {
-    const now = await takeSnapshot(top, root, files, [...ignored, path.join(root, '.next')], listRepository(top), redact);
-
-    if (snapshot === undefined || previous === undefined || now?.key !== snapshot.key || now.head !== snapshot.head || JSON.stringify([...now.dirty]) !== JSON.stringify([...snapshot.dirty])) {
-      throw new Error('files changed while the tests ran');
-    }
-  };
-
-  const excluded = [...ignored, path.join(root, '.next')].map((directory) => path.relative(top, realpathOfExisting(directory)).split(path.sep).join('/')).filter((directory) => directory !== '' && !directory.startsWith('..'));
-  const deleted = [...(snapshot?.dirty ?? [])].filter(([, state]) => state === 'none').map(([file]) => file);
-  let eager = false;
-  let saving: Promise<void> | undefined;
-
-  // An analysis taken after the tests proves it read the files as the run
-  // opened them, or keeps nothing. One taken before them, as the run
-  // opened, keeps its passes, which an analysis that cannot be checked
-  // keeps too, but leaves a checkpoint only when what it read and what Git
-  // listed are as they were then, as a file changed and changed back while
-  // it read would otherwise bind its digests to the snapshot.
-  const analyze = () => {
-    const start = (prove: (guard: GuardEntries | undefined) => string | undefined) => analyzeDependencies(config.projectRoot, framework, files, { ...options, redact }).then((analyzed) => local(analyzed, prove));
-
-    if (analysis === undefined && !deferred) {
-      eager = true;
-    }
-
-    analysis ??= deferred
-      ? unchanged().then(() => start((guard) => untouched(top, guard, openedAt)))
-      : start((guard) => (guard === undefined ? undefined : (untouched(top, guard, openedAt) ?? listedUntouched(top, filesOnDisk, excluded, new Set(deleted), openedAt))));
-    return analysis;
-  };
-
-  // With no pass to reuse, the tests start at once, and the analysis runs
-  // on a worker meanwhile. It holds only when nothing it read changed since
-  // the run opened, which it checks once done. A record without a
-  // checkpoint is one whose run could not vouch for its analysis, which
-  // then runs before the tests, so a project whose analysis cannot be
-  // checked keeps its passes from the next run on.
-  const background = snapshot !== undefined && previous === undefined && (record.status !== 'kept' || checkpoint !== undefined) && eligible.size > 0 && ![...eligible].some((id) => entries.has(id));
-
-  if (background) {
-    // The config's static values redact what the analysis keeps, as on this thread.
-    const secrets = new Map([...config.allSecrets].filter(([, secret]) => typeof secret.value === 'string'));
-    const worker = workerAnalysis({ resultCacheAnalysis: true, root: config.projectRoot, framework, testFiles: files, options, secrets: secrets.size === 0 ? undefined : secrets, top, openedAt, excluded, deleted });
-
-    analysis = worker.analysis;
-    close = worker.close;
-  }
-
-  // Once every lookup is in: the digests the next run reads, then what
-  // the analysis read, which a lookup can add to, so it is checked last.
-  let settled: Promise<{ readonly checkpoint: Checkpoint | undefined; readonly unproven: string | undefined }> | undefined;
-
-  const settle = () => {
-    settled ??= (async () => {
-      const digests: Record<string, string> = {};
-
-      if (analysis === undefined) {
-        if (snapshot === undefined || previous === undefined || lookups.size === 0) {
-          return { checkpoint: undefined, unproven: undefined };
-        }
-
-        const recipes: Record<string, Checkpoint['recipes'][string]> = {};
-        const pages: Record<string, Checkpoint['pages'][string]> = {};
-
-        // In one order, so a run that changed nothing leaves the checkpoint it found.
-        for (const lookup of [...lookups.keys()].toSorted(compareCodePoints)) {
-          const digest = previous.digests[lookup];
-          const recipe = previous.recipes[lookup];
-
-          if (digest !== undefined) {
-            digests[lookup] = digest;
-          }
-
-          if (digest !== undefined && recipe !== undefined) {
-            recipes[lookup] = recipe;
-
-            for (const token of recipe.pages) {
-              const page = previous.pages[token];
-
-              if (page !== undefined) {
-                pages[token] = page;
-              }
-            }
-          }
-        }
-
-        return { checkpoint: checkpointOf(snapshot, { inputs: previous.inputs, guard: previous.guard, digests, recipes, pages, unvisited: previous.unvisited }), unproven: undefined };
+  // An app and its config read the env its command starts with. A function
+  // env resolves only as the app starts, so it is not known here, and its
+  // pairs are not eligible. A server the run reuses was started with an env
+  // the run never saw, but a pass it served is not kept: no process the run
+  // observed served it. A free port the run assigns is new each run, so the
+  // env counts with the port it asked for, 0, in its place. Each command's
+  // env counts whole for every pass, by the cache key. Targets that share
+  // an app root with different envs read its config in neither.
+  const envOf = new Map(
+    targets.flatMap(({ name, app: { command } }) => {
+      if (command === undefined) {
+        return [];
       }
 
-      try {
-        const analyzed = await analysis;
-        const found = new Map<string, DependencyRecipe>();
+      const { env: declared, ...rest } = command;
 
-        for (const [lookup, { testFile, paths }] of [...lookups].toSorted(([a], [b]) => compareCodePoints(a, b))) {
-          const [digest, recipe] = await Promise.all([analyzed.digest(testFile, paths), analyzed.recipe(testFile, paths)]);
-
-          if (digest !== undefined) {
-            digests[lookup] = digest;
-          }
-
-          if (digest !== undefined && recipe !== undefined) {
-            found.set(lookup, recipe);
-          }
-        }
-
-        const { guard, unproven } = await analyzed.settle();
-
-        if (unproven !== undefined) {
-          return { checkpoint: undefined, unproven: eager ? undefined : unproven };
-        }
-
-        if (deferred) {
-          await unchanged();
-
-          if (guard?.digest !== previous?.guard.digest || JSON.stringify(guard?.paths) !== JSON.stringify(previous?.guard.paths)) {
-            throw new Error('files changed while the tests ran');
-          }
-        }
-
-        if (snapshot === undefined || guard === undefined || guard.files.length > MAX_CHECKPOINT_FILES || lookups.size === 0) {
-          return { checkpoint: undefined, unproven: undefined };
-        }
-
-        // A page Git does not list, or one that is a link, could change
-        // without a change Git sees, so a recipe holds only pages it lists.
-        const unserved = await analyzed.unvisited();
-
-        if (background) {
-          // The worker can write the graph while this thread builds the
-          // checkpoint. saveAnalysis awaits the same write and reports errors.
-          saving = analyzed.save();
-          saving.catch(() => undefined);
-        }
-
-        const listed = new Map(guard.files.map((file) => [file, pathToken(file)]));
-        const token = (file: string) => listed.get(file) ?? pathToken(file);
-        const { checkpointRecipes } = await import('./dependencies/page-inputs.ts');
-        const { recipes, pages } = checkpointRecipes([...found].filter(([, recipe]) => recipe.pages.every(({ file }) => listed.has(file))), token);
-
-        const unvisited = Object.fromEntries(unserved.filter((file) => listed.has(file)).map((file) => [token(file), '']));
-
-        return { checkpoint: checkpointOf(snapshot, { inputs: [...new Set(listed.values())].toSorted(compareCodePoints), guard: { paths: guard.paths, digest: guard.digest }, digests, recipes, pages, unvisited }), unproven: undefined };
-      } catch (cause) {
-        return { checkpoint: undefined, unproven: errorMessage(cause) };
-      }
-    })();
-
-    return settled;
-  };
-
-  return {
-    key: key.key,
-    keyParts: key.parts,
-    record,
-    entries,
-    analyze,
-    background,
-    close: () => close(),
-    saveAnalysis: async () => {
-      await (saving ?? analysis?.then(
-        (analyzed) => analyzed.save(),
-        () => undefined,
-      ));
-    },
-    previous,
-    earlier: verified?.checkpoint,
-    edits,
-    defer: () => {
-      deferred = previous !== undefined && analysis === undefined;
-    },
-    started: () => analysis !== undefined,
-    lookups,
-    checkpoint: async () => (await settle()).checkpoint,
-    unproven: async () => (await settle()).unproven,
-    analyzed: new WeakSet(),
-    tokens: { byInput: new Map(), byInputs: new WeakMap(), setIds: new WeakMap() },
-    eligible,
-    recordings,
-    root,
-    ignored: ignored.map((directory) => path.relative(config.projectRoot, directory).split(path.sep).join('/')),
-    fileOf: new Map(collection.tests.map((test): [string, string] => [test.id, test.file])),
-    testFiles: new Set(collection.files.map((file) => file.file)),
-    openedAt,
-    runtimeStates: new Map(),
-    redact,
-  };
-}
-
-/** `analyzed`, run on this thread, as the cache asks it, which `prove` settles. */
-function local(analyzed: DependencyAnalysis, prove: (guard: GuardEntries | undefined) => string | undefined): Analysis {
-  let settled: { readonly guard: GuardEntries | undefined; readonly unproven: string | undefined } | undefined;
-
-  return {
-    digest: async (testFile, paths) => analyzed(testFile, paths),
-    explain: async (testFile, paths) => analyzed.explain(testFile, paths),
-    recipe: async (testFile, paths) => analyzed.recipe(testFile, paths),
-    unvisited: async () => analyzed.unvisited(),
-    settle: async () => {
-      if (settled === undefined) {
-        const guard = analyzed.guard();
-        settled = { guard, unproven: prove(guard) };
-      }
-
-      return settled;
-    },
-    save: () => analyzed.save(),
-  };
-}
-
-/**
- * The analysis `analysis-worker.ts` runs on a worker thread, which rejects
- * when it fails. An exit or error of the worker rejects every question
- * still open, so nothing waits on a worker that is gone; `close` ends it.
- */
-function workerAnalysis(data: AnalysisWorkerData): { readonly analysis: Promise<Analysis>; readonly close: () => Promise<void> } {
-  const built = new URL('./analysis-worker.js', import.meta.url);
-  const worker = new Worker(existsSync(built) ? built : new URL('./analysis-worker.ts', import.meta.url), { workerData: data });
-  const pending = new Map<number, { readonly resolve: (answer: AnalysisAnswer) => void; readonly reject: (cause: Error) => void }>();
-  const answers = new Map<string, Promise<AnalysisAnswer>>();
-  let next = 0;
-  let failure: Error | undefined;
-  let settle: { readonly resolve: () => void; readonly reject: (cause: Error) => void } | undefined;
-  let settled: Promise<{ readonly guard: GuardEntries | undefined; readonly unproven: string | undefined }> | undefined;
-  const ready = new Promise<void>((resolve, reject) => {
-    settle = { resolve, reject };
-  });
-
-  const fail = (cause: Error): void => {
-    failure ??= cause;
-    settle?.reject(failure);
-
-    for (const { reject } of pending.values()) {
-      reject(failure);
-    }
-
-    pending.clear();
-  };
-
-  worker.on('message', (message: AnalysisMessage) => {
-    if (message.type === 'ready') {
-      settle?.resolve();
-    } else if (message.type === 'failed') {
-      fail(new Error(message.message));
-    } else {
-      const question = pending.get(message.id);
-      pending.delete(message.id);
-
-      if (message.type === 'answer') {
-        question?.resolve(message.answer);
-      } else {
-        question?.reject(new Error(message.message));
-      }
-    }
-  });
-  worker.on('error', fail);
-  worker.on('exit', (code) => fail(new Error(`the dependency analysis stopped (exit code ${code})`)));
-
-  const ask = (question: AnalysisQuestion): Promise<AnalysisAnswer> =>
-    failure === undefined
-      ? new Promise((resolve, reject) => {
-          const id = next++;
-          pending.set(id, { resolve, reject });
-          // A worker thread's `postMessage` takes no target origin, which the rule asks of a window's.
-          // oxlint-disable-next-line unicorn/require-post-message-target-origin
-          worker.postMessage({ id, question });
-        })
-      : Promise.reject(failure);
-
-  // Each lookup is asked once, as `primeEntry` may ask it before the run
-  // keeps the pass, and an explanation is one object, so the input tokens
-  // of each are hashed once.
-  const lookup = (method: 'digest' | 'explain' | 'recipe', testFile: string, paths: readonly string[]): Promise<AnalysisAnswer> => {
-    const key = JSON.stringify([method, testFile, paths]);
-    let answer = answers.get(key);
-
-    if (answer === undefined) {
-      answer = ask({ method, testFile, paths });
-      answers.set(key, answer);
-    }
-
-    return answer;
-  };
-
-  const analysis = ready.then(
-    (): Analysis => ({
-      digest: async (testFile, paths) => {
-        const answer = await lookup('digest', testFile, paths);
-        return answer.method === 'digest' ? answer.value : undefined;
-      },
-      explain: async (testFile, paths) => {
-        const answer = await lookup('explain', testFile, paths);
-        return answer.method === 'explain' ? answer.value : undefined;
-      },
-      recipe: async (testFile, paths) => {
-        const answer = await lookup('recipe', testFile, paths);
-        return answer.method === 'recipe' ? answer.value : undefined;
-      },
-      unvisited: async () => {
-        const answer = await ask({ method: 'unvisited' });
-        return answer.method === 'unvisited' ? answer.value : [];
-      },
-      settle: () => {
-        settled ??= ask({ method: 'settle' }).then((answer) => (answer.method === 'settle' ? answer.value : { guard: undefined, unproven: 'the dependency analysis did not settle' }));
-        return settled;
-      },
-      save: async () => {
-        await ask({ method: 'save' });
-      },
+      return [[name, typeof declared === 'function' ? undefined : childEnv({ ...rest, env: declared }, env).env] as const];
     }),
   );
+  const apps = new Map<string, DeclaredApp>();
+
+  for (const { name, command, root } of rooted) {
+    const known = apps.get(root);
+    const commandEnv = envOf.get(name);
+    const cwd = path.resolve(config.projectRoot, command.cwd ?? '.');
+    const scripts = [command.executable, ...(command.args ?? [])].map((arg) => path.resolve(cwd, arg));
+
+    apps.set(root, { root, env: known === undefined || JSON.stringify(known.env) === JSON.stringify(commandEnv) ? commandEnv : undefined, scripts: [...(known?.scripts ?? []), ...scripts] });
+  }
+
+  const commandEnvs = [...envOf.values()].map((commandEnv) => Object.entries(commandEnv ?? {}).toSorted(([a], [b]) => compareCodePoints(a, b)));
+  const ignored = [config.output, config.cache.dir];
+  let recordings = config.cache.mode === 'off' ? undefined : config.cache.store;
+
+  // The trace cache's own file store, read-only, loaded only by a run with the result cache.
+  if (config.cache.mode !== 'off' && recordings === undefined) {
+    const { FileCacheStore, MAX_CACHE_WIRE_BYTES } = await import('@e2e-dev/core/lib/cache/store');
+    recordings = new FileCacheStore({ directory: config.cache.dir, maxBytes: MAX_CACHE_WIRE_BYTES, writable: false });
+  }
+
+  const root = realpathOfExisting(config.projectRoot);
+  const envKey = readEnvKey(root);
+  const appRoots = [...apps.keys()].map(realpathOfExisting);
+  const [key, read, { top, start }] = await Promise.all([
+    cacheKey(config, framework, headed, envKey, commandEnvs),
+    readRecord(outputLayout(config.output).resultCache),
+    checkoutRoot(root).then(async (checkout) => {
+      // A file system whose clock runs behind this process's, as a network
+      // share's may, stamps a file changed after the run started with an
+      // earlier time: the run starts at the earlier time of the two clocks.
+      const marker = path.join(config.output, `.clock-${randomUUID()}`);
+      const [taken, marked] = await Promise.all([
+        takeSnapshot(checkout, ignored, routePathspecs({ apps: appRoots, traits }, checkout)),
+        mkdir(config.output, { recursive: true })
+          .then(() => writeFile(marker, ''))
+          .then(() => stat(marker))
+          .finally(() => rm(marker, { force: true })),
+      ]);
+
+      return { top: checkout, start: { ...taken, at: Math.min(taken.at, Math.floor(marked.mtimeMs)) } };
+    }),
+  ]);
+  let record: RecordState = { status: 'kept' };
+  let entries: ReadonlyMap<string, CacheEntry> = new Map();
+
+  if (typeof read === 'string') {
+    record = { status: read };
+  } else if (read.key === key.key) {
+    entries = read.entries;
+  } else {
+    const before = read.keyParts;
+    const differs = isPlainObject(before) ? Object.entries(key.parts).filter(([name, digest]) => before[name] !== digest).map(([name]) => name) : undefined;
+
+    // What the env key hashes differs whenever the key does, so a new key
+    // names itself alone.
+    record = { status: 'other-key', changed: differs?.includes('the env hash key was recreated') === true ? differs.filter((name) => name !== 'app command env' && name !== 'secrets and credentials') : differs };
+  }
+
+  const context: InputContext = { root, top, rootInCheckout: path.relative(top, root).split(path.sep).join('/'), apps: [...new Set(appRoots)], traits, env, envKey };
+
+  return (collection, selection) => {
+    let started: Analysis | undefined;
+
+    const analyze = (): Analysis => {
+      started ??= workerAnalysis({
+        root: config.projectRoot,
+        top,
+        framework,
+        testFiles: collection.files.map((file) => file.file),
+        options: { ignored, configFile: config.configPath, apps: [...apps.values()] },
+        start,
+        env,
+        envKey,
+      });
+
+      return started;
+    };
+
+    return {
+      key: key.key,
+      keyParts: key.parts,
+      record,
+      entries,
+      analysis: analyze,
+      close: async () => {
+        await started?.close();
+      },
+      eligible: new Set(selection.pairs.filter((pair) => ineligibility(pair) === undefined).map((pair) => resultId(pair.test.id, pair.target.name, pair.agent))),
+      recordings,
+      context,
+      start,
+      apps: new Map(
+        [...targets.map((target) => ({ target, selected: false })), ...selection.pairs.map(({ target }) => ({ target, selected: true }))].flatMap(({ target: { name, app }, selected }): [string, ManagedApp][] =>
+          app.base === undefined || app.command === undefined ? [] : [[name, { origin: app.base.origin, root: app.root, reuseExisting: app.command.reuseExisting === true, envKnown: typeof app.command.env !== 'function', selected }]],
+        ),
+      ),
+      redact,
+      framework,
+    };
+  };
+}
+
+/**
+ * The analysis `analysis-worker.ts` runs on a worker thread, asked once,
+ * which rejects when it fails or the worker exits or errs before it
+ * answers; `close` ends it.
+ */
+function workerAnalysis(data: AnalysisWorkerData): Analysis {
+  const built = new URL('./analysis-worker.js', import.meta.url);
+  const worker = new Worker(existsSync(built) ? built : new URL('./analysis-worker.ts', import.meta.url), { workerData: data });
+  const answered = new Promise<readonly InputsAnswer[]>((resolve, reject) => {
+    worker.on('message', (message: AnalysisMessage) => (message.type === 'answers' ? resolve(message.answers) : reject(new Error(message.message))));
+    worker.on('error', reject);
+    worker.on('exit', (code) => reject(new Error(`the dependency analysis stopped (exit code ${code})`)));
+  });
 
   // A run that stops before it keeps any pass never asks: its rejection is no error of the run.
-  analysis.catch(() => undefined);
+  answered.catch(() => undefined);
 
   return {
-    analysis,
+    inputs: (questions) => {
+      // A worker thread's `postMessage` takes no target origin, which the rule asks of a window's.
+      // oxlint-disable-next-line unicorn/require-post-message-target-origin
+      worker.postMessage(questions);
+      return answered;
+    },
     close: async () => {
       await worker.terminate();
     },
   };
 }
 
-/** The trace cache's own file store over `directory`, read-only; loaded only by a run with the result cache. */
-async function replayStore(directory: string): Promise<CacheStore> {
-  const { FileCacheStore, MAX_CACHE_WIRE_BYTES } = await import('@e2e-dev/core/lib/cache/store');
-
-  return new FileCacheStore({ directory, maxBytes: MAX_CACHE_WIRE_BYTES, writable: false });
-}
-
 /**
- * The digest of everything outside the test's dependencies that decides
+ * The digest of everything outside the test's inputs that decides
  * whether it passes: the config as its digest and its file's text read it,
  * the timeouts and screenshot and trace cache settings the run resolved,
- * a headed browser, the runner's version, how the visited paths were
- * collected (every request the browser made), and each target as the trace
- * cache tells targets apart: its engine, app, environment, and the
- * engine's replay profile, such as the browser an environment variable
- * picked. A profile an engine cannot give rejects, and nothing is reused.
+ * a headed browser, the runner's version and its Node.js's, the OS and
+ * CPU it runs on, whose builds of native packages differ, and each
+ * target as the trace cache tells targets apart: its engine, app,
+ * environment, and the engine's replay profile, such as the browser an
+ * environment variable picked. A profile an engine cannot give rejects, and nothing is reused.
+ * So does what the config resolved from env keys only e2e reads, which no
+ * pass's env keys hold: whether CI is set, and the static secrets and
+ * credential usernames, and the env each app command starts with
+ * (`commandEnvs`, each sorted by name), by a hash keyed with `envKey` as
+ * env values are. Without the key, no record holds under the run's key
+ * when there are any. A digest of the key itself tells a key made anew
+ * apart from a change of what it hashes.
  */
-async function cacheKey(config: ResolvedRunConfig, framework: ResultCacheFramework, headed: boolean): Promise<CacheKey> {
+async function cacheKey(config: ResolvedRunConfig, framework: ResultCacheFramework, headed: boolean, envKey: string | undefined, commandEnvs: readonly (readonly (readonly [string, string])[])[]): Promise<CacheKey> {
   const configFile = config.configPath === undefined ? undefined : path.relative(config.projectRoot, config.configPath).split(path.sep).join('/');
   const configText = config.configPath === undefined ? undefined : sha256Hex(await readFile(config.configPath, 'utf8'));
+  const secrets = [...[...config.allSecrets.values()].map(({ name, value }) => [name, typeof value === 'string' ? value : null]), ...[...config.credentials.values()].map(({ name, username }) => [`${name}.username`, username])];
+  const keyed = (values: readonly unknown[]): string | null => (values.length === 0 ? null : envKey === undefined ? randomUUID() : createHmac('sha256', envKey).update(JSON.stringify(values)).digest('hex'));
+  // Each part by what an explanation names it as once it changed.
   const parts = {
-    framework,
-    visitedPaths: 'requests',
-    runtimeInputs: 'fs-modules-requests',
-    runner: runnerInfo().version,
-    configDigest: config.configDigest,
-    configFile,
-    configText,
+    '--result-cache mode': framework,
+    'e2e version': runnerInfo().version,
+    'Node.js version': process.version,
+    platform: `${process.platform} ${process.arch}`,
+    'resolved config': config.configDigest,
+    'config path': configFile,
+    'config file': configText,
     targets: config.targets.map((target) => replayIdentity(target)),
     timeout: config.timeout,
-    actionTimeout: config.actionTimeout,
-    assertionTimeout: config.assertionTimeout,
-    ignoreSnapshots: config.ignoreSnapshots,
-    cacheMode: config.cache.mode,
-    headed,
+    'action timeout': config.actionTimeout,
+    'assertion timeout': config.assertionTimeout,
+    '--ignore-snapshots': config.ignoreSnapshots,
+    'replay cache mode': config.cache.mode,
+    '--headed': headed,
+    'the env hash key was recreated': envKey === undefined ? null : createHmac('sha256', envKey).update('result cache env key').digest('hex'),
+    'app command env': keyed(commandEnvs),
+    CI: config.ci,
+    'secrets and credentials': keyed(secrets),
   };
 
   return {
@@ -729,9 +408,10 @@ async function cacheKey(config: ResolvedRunConfig, framework: ResultCacheFramewo
  * expected to fail), run once, keeping no trace or video of a passing
  * attempt, which a reused result could not show. Its engine reports the
  * app's requests, which the visited paths are read from. The app is at an
- * `http(s)` URL the run starts with its command, or on this machine: an
- * app served from elsewhere, such as a staging server, runs code the
- * project's files may not match.
+ * `http(s)` URL the run starts with its command, whose env is known before
+ * it starts, and the target declares its root: an app served otherwise,
+ * such as a staging server, runs code and an env the project's files may
+ * not match.
  */
 function ineligibility(pair: TestTargetPair): string | undefined {
   const { base, command } = pair.target.app;
@@ -746,28 +426,46 @@ function ineligibility(pair: TestTargetPair): string | undefined {
   if (pairRecording(pair, 'video').mode === 'on') return 'video: on';
   if (pair.target.engine.requests !== true) return 'engine reports no requests';
   if (base === undefined || !/^https?:/u.test(base.href)) return 'app has no http(s) URL';
-  if (command === undefined && !isLoopbackHost(new URL(base.href).hostname)) return 'app is not local';
+  if (command === undefined) return 'app has no command';
+  if (typeof command.env === 'function') return 'app env is known only once its command starts';
+  if (pair.target.app.root === undefined) return 'app declares no root';
 
   return undefined;
 }
 
 /**
  * The selection's pairs whose kept pass still holds, each with the result
- * that reports it, by `resultId` with its repeat: the fingerprint of the
- * paths it visited is the one the record keeps. A kept result that holds a
- * value `redact` replaces now is not reused. With `explain`, says for each
- * test that runs why its pass is reused or not.
+ * that reports it, by `resultId` with its repeat: every input the record
+ * keeps for it holds, each input checked once, and every recording its
+ * agent steps replay is as it was. A kept result that holds a value the
+ * run's redaction replaces now is not reused. With `explain`, says for each
+ * test that runs why its pass is reused or not. When a test is left to
+ * run, the analysis starts, so it runs while the tests do.
  */
-export async function cachedResults(selection: Selection, cache: ResultCache, redact: (text: string) => string, explain?: (line: string) => void): Promise<ReadonlyMap<string, ResultRecord>> {
+export async function cachedResults(selection: Selection, cache: ResultCache, explain?: (line: string) => void): Promise<ReadonlyMap<string, ResultRecord>> {
   const hits = new Map<string, ResultRecord>();
   const say = (pair: TestTargetPair, outcome: string): void => explain?.(`result cache: ${testName(pair)}: ${outcome}`);
+  const holds = new Map<InputRow, boolean>();
 
-  if (explain !== undefined) {
-    const summary = recordSummary(cache.record);
+  const held = (row: InputRow): boolean =>
+    memo(holds, row, () => {
+      try {
+        const now = readRow(cache.context, cache.start, row[0]);
+        return typeof now !== 'string' && now[1] === row[1];
+      } catch {
+        // A path this cannot read now, such as a link that leads nowhere,
+        // holds nothing the pass read: the test runs.
+        return false;
+      }
+    });
+  const changes = new Map<readonly InputRow[], readonly InputRow[]>();
 
-    if (summary !== undefined) {
-      explain(`result cache: ${summary}`);
-    }
+  // Entries share each set of rows, so each set is checked once.
+  const changedIn = (rows: readonly InputRow[]): readonly InputRow[] => memo(changes, rows, () => rows.filter((row) => !held(row)));
+  const served = new Map<string, Promise<boolean>>();
+
+  if (cache.record.status !== 'kept') {
+    explain?.(`result cache: ${recordMiss(cache.record)}, running every test`);
   }
 
   let total = 0;
@@ -789,57 +487,57 @@ export async function cachedResults(selection: Selection, cache: ResultCache, re
 
     eligible++;
 
-    if (entry === undefined || entry.testId !== pair.test.id) {
-      say(pair, `miss: ${cache.record.status === 'kept' ? 'no reusable pass' : recordMiss(cache.record)}`);
+    if (entry === undefined) {
+      say(pair, `miss: ${recordMiss(cache.record)}`);
       continue;
     }
 
-    const lookup = sha256Hex(JSON.stringify([pair.test.file, entry.paths]));
-    const saved = cache.previous?.digests[lookup];
-    const analysis = saved ?? (await (await cache.analyze()).digest(pair.test.file, entry.paths));
+    const needed = entry.targets.map((name) => cache.apps.get(name));
 
-    if (analysis !== undefined) {
-      cache.lookups.set(lookup, { testFile: pair.test.file, paths: entry.paths });
+    if (needed.some((app) => app?.selected !== true)) {
+      say(pair, 'miss: a target whose app it requested is not selected');
+      continue;
     }
 
-    const combined = await withRuntime(cache, analysis, entry.runtime, undefined);
-    const fingerprint = await fingerprintOf(cache, combined, entry.attempts);
+    // The run would reuse a server already on an app's port, which may
+    // serve something else than what the pass ran against.
+    if ((await Promise.all(needed.map((app) => app?.reuseExisting === true && memo(served, app.origin, () => listening(new URL(app.origin)))))).includes(true)) {
+      say(pair, 'miss: a process the run did not start serves the app');
+      continue;
+    }
 
-    if (fingerprint !== entry.fingerprint) {
-      if (explain !== undefined) {
-        say(pair, `miss: ${await fingerprintMiss(cache, pair.test.file, entry, analysis, combined, fingerprint)}`);
-      }
+    const changed = [...new Set([...entry.sets, entry.inputs].flatMap(changedIn))];
 
+    if (changed.length > 0) {
+      const named = changed.slice(0, MAX_NAMED_FILES).map(([key]) => inputName(key));
+      const more = changed.length > MAX_NAMED_FILES ? ` and ${changed.length - MAX_NAMED_FILES} more` : '';
+      say(pair, `miss: changed: ${named.join(', ')}${more}`);
+      continue;
+    }
+
+    const recording = await recordingProblem(cache, entry.attempts);
+
+    if (recording !== undefined) {
+      say(pair, `miss: ${recording}`);
       continue;
     }
 
     const text = JSON.stringify(entry.attempts);
 
-    if (redact(text) !== text || entry.runtime.some((input) => redact(input) !== input)) {
+    if (cache.redact(text) !== text) {
       say(pair, 'miss: saved result matches a redaction rule');
       continue;
     }
 
-    if (explain !== undefined) {
-      const explained = saved === undefined ? await (await cache.analyze()).explain(pair.test.file, entry.paths) : undefined;
-      const paths = explained?.paths ?? entry.paths;
-      const more = paths.length > MAX_REASONS ? ` and ${paths.length - MAX_REASONS} more` : '';
-      say(pair, `hit: reused previous pass for ${paths.slice(0, MAX_REASONS).join(', ')}${more}${broadInputs(explained)}`);
-    }
+    const more = entry.paths.length > MAX_NAMED_FILES ? ` and ${entry.paths.length - MAX_NAMED_FILES} more` : '';
+    const named = entry.paths.toSorted((a, b) => Number(FILE_PATH.test(a)) - Number(FILE_PATH.test(b))).slice(0, MAX_NAMED_FILES);
+    say(pair, `hit: reused previous pass for ${named.join(', ')}${more}`);
 
     hits.set(resultId(pair.test.id, pair.target.name, pair.agent, pair.repeat), pairResult(pair, { status: 'passed', selected: true, attempts: [...entry.attempts], cached: true }));
   }
 
-  // A test about to run can visit new paths. Without a checkpoint, take
-  // the analysis before any worker or managed process has a chance to
-  // change files. With one, a pass that needs it after the run proves the
-  // files did not change instead, so the tests start without waiting, as
-  // they do while an analysis runs in the background. A run with no
-  // eligible test to run keeps no pass, so it needs none.
-  if (hits.size < eligible && cache.previous === undefined && !cache.background) {
-    await cache.analyze();
-  } else if (hits.size < eligible) {
-    cache.defer();
+  if (hits.size < eligible) {
+    cache.analysis();
   }
 
   explain?.(`result cache: reused ${hits.size} of ${total}, running ${total - hits.size}`);
@@ -851,24 +549,11 @@ function testName({ test, target, agent }: Pick<ResultRecord, 'test' | 'target' 
   return `${test.file} > ${test.titlePath.join(' > ')} [${target.name}${agent === '' ? '' : `, ${agent}`}]`;
 }
 
-/** What the run found at the record's path, as one line for the whole run, or undefined for a record under the run's key. */
-function recordSummary(record: RecordState): string | undefined {
-  switch (record.status) {
-    case 'kept':
-      return undefined;
-    case 'missing':
-      return 'no record yet, running every test';
-    case 'unreadable':
-      return 'unreadable record, running every test';
-    case 'other-key':
-      return `${recordMiss(record)}, running every test`;
-  }
-}
-
-/** Why a record not under the run's key reuses nothing, as one test's miss says it. */
+/** Why the record has no pass of a test to reuse, as the test's miss says it. */
 function recordMiss(record: RecordState): string {
   switch (record.status) {
     case 'kept':
+      return 'no reusable pass';
     case 'missing':
       return 'no record yet';
     case 'unreadable':
@@ -878,201 +563,9 @@ function recordMiss(record: RecordState): string {
   }
 }
 
-/**
- * Why a kept pass's fingerprint is not the one the files make now: the
- * analysis cannot vouch for its paths, a file it used at runtime cannot be
- * read, a recording its agent steps replay changed or is gone, or the files
- * it depends on changed, named by the pages edited since the checkpoint
- * that held its digest, else by their tokens against those the entry keeps.
- */
-async function fingerprintMiss(cache: ResultCache, testFile: string, entry: CacheEntry, analysis: string | undefined, combined: string | undefined, fingerprint: string | undefined): Promise<string> {
-  if (analysis === undefined) {
-    return 'could not resolve its paths or test file';
-  }
-
-  if (combined === undefined) {
-    return 'a file it used at runtime is outside the project or could not be read';
-  }
-
-  if (combined === entry.analysis) {
-    return fingerprint === undefined ? 'agent recording missing' : 'agent recording changed';
-  }
-
-  const edited = await editedPages(cache, testFile, entry, analysis);
-
-  if (edited !== undefined) {
-    const more = edited.length > MAX_NAMED_FILES ? ` and ${edited.length - MAX_NAMED_FILES} more` : '';
-    return `changed: ${edited.slice(0, MAX_NAMED_FILES).join(', ')}${more}`;
-  }
-
-  const explained = await (await cache.analyze()).explain(testFile, entry.paths);
-
-  if (explained === undefined) {
-    return 'dependencies changed';
-  }
-
-  const runtime = await runtimeTokens(cache, entry.runtime);
-  const changed = changedFiles(cache.tokens, entry.inputs, explained, runtime);
-
-  return `${changed}${broadInputs(explained)}`;
-}
-
-/**
- * The pages whose edits alone make a kept pass's `analysis` differ, sorted
- * and project-relative, from the recipe of the checkpoint `previous` was
- * worked out from, so a miss names them without the analysis. The entry
- * must hold that checkpoint's digest with its runtime as it is now, so
- * only the recipe's pages can differ. Each page whose hash changed is
- * named by the one edit with the same hashes before and now. Undefined
- * when any of that does not hold, so the analysis names the files.
- */
-async function editedPages(cache: ResultCache, testFile: string, entry: CacheEntry, analysis: string): Promise<string[] | undefined> {
-  const { earlier, previous, edits } = cache;
-  const lookup = sha256Hex(JSON.stringify([testFile, entry.paths]));
-  const digest = earlier?.digests[lookup];
-  const recipe = earlier?.recipes[lookup];
-
-  if (earlier === undefined || previous === undefined || digest === undefined || recipe === undefined || previous.digests[lookup] !== analysis) {
-    return undefined;
-  }
-
-  if ((await withRuntime(cache, digest, entry.runtime, undefined)) !== entry.analysis) {
-    return undefined;
-  }
-
-  const files: string[] = [];
-
-  for (const [index, token] of recipe.pages.entries()) {
-    const variant = recipe.variants[index] ?? -1;
-    const before = earlier.pages[token]?.variants[variant]?.hash;
-    const after = previous.pages[token]?.variants[variant]?.hash;
-
-    if (before === undefined || after === undefined) {
-      return undefined;
-    }
-
-    if (before === after) {
-      continue;
-    }
-
-    const matches = [...edits].filter(([, pairs]) => pairs.some(([was, now]) => was === before && now === after));
-    const [match] = matches;
-
-    if (match === undefined || matches.length > 1) {
-      return undefined;
-    }
-
-    files.push(match[0]);
-  }
-
-  return files.length === 0 ? undefined : files.toSorted(compareCodePoints);
-}
-
-/** Why this result also depends on routes or files outside its direct imports. */
-function broadInputs(explained: DependencyExplanation | undefined): string {
-  if (explained === undefined || explained.reasons.length === 0) {
-    return '';
-  }
-
-  const reasons = explained.reasons.slice(0, MAX_REASONS).map((reason) => {
-    const characters = [...reason];
-
-    return characters.length > MAX_REASON_CHARACTERS ? `${characters.slice(0, MAX_REASON_CHARACTERS).join('')}…` : reason;
-  });
-  const more = explained.reasons.length > MAX_REASONS ? `; and ${explained.reasons.length - MAX_REASONS} more` : '';
-  return `. Broad inputs: ${reasons.join('. ')}${more}`;
-}
-
-/** Tokenize the states already read for the fingerprint, keeping contents out of diagnostics. */
-async function runtimeTokens(cache: ResultCache, runtime: readonly string[]): Promise<ReadonlyMap<string, string>> {
-  const states = await Promise.all(runtime.map((input) => cache.runtimeStates.get(input)));
-  return new Map(runtime.map((input, index) => [input, inputToken(`runtime\0${input}`, states[index] ?? '')]));
-}
-
-/**
- * The inputs of `explained` whose token `before` does not hold, by name
- * and why each counts: the files and settings that changed or are new. A
- * file that is gone, or no longer imported, has no name the record keeps,
- * so only how many fewer inputs there are is said.
- */
-function changedFiles(tokenCache: TokenCache, before: readonly string[] | undefined, explained: DependencyExplanation, runtime: ReadonlyMap<string, string>): string {
-  if (before === undefined) {
-    return 'dependencies changed (no earlier file list)';
-  }
-
-  const kept = new Set(before);
-  const files = Object.keys(explained.inputs);
-  const tokens = tokensOf(tokenCache, explained.inputs);
-  const changed = files.filter((_, index) => !kept.has(tokens[index] ?? '')).toSorted(compareCodePoints);
-  const runtimeFiles = new Map<string, string>();
-  const staticChanges = new Set(changed);
-
-  for (const [input, token] of runtime) {
-    const separator = input.indexOf(':');
-    const file = input.slice(separator + 1);
-
-    if (!kept.has(token) && !staticChanges.has(file)) {
-      runtimeFiles.set(file, input.slice(0, separator));
-    }
-  }
-
-  const fewer = kept.size - files.length - runtime.size;
-  const names = [...changed, ...runtimeFiles.keys()];
-  const named = names.slice(0, MAX_NAMED_FILES).map((file) => {
-    const kind = runtimeFiles.get(file);
-
-    if (kind !== undefined) {
-      return `${file} (runtime ${kind})`;
-    }
-
-    const origin = explained.origins[file];
-
-    if (origin === 'route dependency') {
-      const separator = file.indexOf('#');
-      const app = file.slice(0, separator);
-      return `${file.slice(separator + 1)}${app === '.' ? '' : ` in ${app}`}`;
-    }
-
-    return origin === undefined ? file : `${file} (${origin})`;
-  }).join(', ');
-  const more = names.length > MAX_NAMED_FILES ? ` and ${names.length - MAX_NAMED_FILES} more` : '';
-  const lines = [
-    ...(names.length === 0 ? [] : [`changed: ${named}${more}`]),
-    ...(fewer > 0 ? [`${fewer} ${fewer === 1 ? 'input' : 'inputs'} removed`] : []),
-  ];
-
-  return lines.length === 0 ? 'dependency analysis changed' : lines.join('; ');
-}
-
-/**
- * The token of one input file as a record keeps it: a digest of its
- * project-relative path and its content hash together, so the record names
- * no file and holds no hash of a file's content by itself.
- */
-function inputToken(file: string, hash: string): string {
-  return sha256Hex(`${file}\0${hash}`).slice(0, INPUT_TOKEN_LENGTH);
-}
-
-/** The `inputToken` of each of `inputs`, in its order, hashed once per inputs object and once per path and hash. */
-function tokensOf({ byInput, byInputs }: TokenCache, inputs: Readonly<Record<string, string>>): readonly string[] {
-  let tokens = byInputs.get(inputs);
-
-  if (tokens === undefined) {
-    tokens = Object.entries(inputs).map(([file, hash]) => {
-      const key = `${file}\0${hash}`;
-      let token = byInput.get(key);
-
-      if (token === undefined) {
-        token = inputToken(file, hash);
-        byInput.set(key, token);
-      }
-
-      return token;
-    });
-    byInputs.set(inputs, tokens);
-  }
-
-  return tokens;
+/** The app paths a pass asks the analysis for: `paths` without those a page requests by itself, sorted. */
+function lookupPaths(cache: ResultCache, paths: Iterable<string>): string[] {
+  return [...paths].filter((pathname) => !cache.context.traits.backgroundRequests.test(pathname)).toSorted(compareCodePoints);
 }
 
 /** `selection` without the pairs `hits` reuses, which no worker runs. */
@@ -1089,48 +582,111 @@ export function withoutCached(selection: Selection, hits: ReadonlyMap<string, Re
 /**
  * Keeps `<output>/result-cache.json` (`recordPath`) in step with a run's
  * results. A run with the cache (`cache`) keeps each eligible test that
- * passed and owes no other run, with the paths it visited, the entries it
- * reused, and every other entry of a test collection still finds
- * (`collected`, by test id); it drops the rest of the tests it ran. A run
- * without it only takes out of an existing record the tests it owes a run,
- * so a test this one saw fail is not reused, and checks nothing else of the
- * record. Like the timings history the record only narrows a later run, so
- * a failed write is said on stderr and fails nothing. With `explain`, says
- * why each eligible test this run ran is not kept.
+ * passed and owes no other run, with the paths it visited and its inputs,
+ * the entries it reused, and every other entry of a test collection still
+ * finds (`collected`, by test id); it drops the rest of the tests it ran,
+ * also from what another run kept meanwhile. A pass is kept only when none
+ * of its inputs changed since the run started: the analysis reads each
+ * once as it is asked, from `document`, while the run writes its reports.
+ * What a test owes is read again from `report`, the final report, so a
+ * write that failed counts. A run without the cache only takes out of an
+ * existing record the tests it owes a run, so a test this one saw fail is
+ * not reused, and checks nothing else of the record. Like the timings
+ * history the record only narrows a later run, so a failed write is said
+ * on stderr and fails nothing. With `explain`, says why each eligible test
+ * this run ran is not kept. An analysis that failed, so no pass is kept,
+ * is said once with `notice`.
  */
 export async function recordResultCache(
   recordPath: string,
   cache: ResultCache | undefined,
   results: readonly ResultRecord[],
+  serialGroups: readonly SerialGroupRecord[],
+  fixtureReads: readonly WorkerFixtureReads[],
   document: Report1Document,
+  report: Promise<Report1Document>,
   collected: ReadonlySet<string>,
   owes: RunOwes,
   appReads: string | undefined,
+  notice: (line: string) => void,
   explain?: (line: string) => void,
 ): Promise<void> {
   try {
-    const owed = owedIds(document, owes);
-
     if (cache === undefined) {
-      if (owed.size === 0) {
-        return;
+      const owed = owedIds(await report, owes);
+
+      if (owed.size > 0) {
+        await writeChanges(recordPath, undefined, new Map(), owed);
       }
-
-      const record = await readRecord(recordPath);
-
-      if (record === undefined || ![...owed].some((id) => record.entries.has(id))) {
-        return;
-      }
-
-      // Compact, as a run with the cache writes it: indented, a record near the size cap would pass it.
-      await writeTextReport(recordPath, `${JSON.stringify({ ...record.document, entries: sortedEntries([...record.entries].filter(([id]) => !owed.has(id))) })}\n`);
 
       return;
     }
 
-    const entries = new Map([...cache.entries].filter(([, entry]) => collected.has(entry.testId)));
-    const reads = appReads === undefined ? [] : await readAppReads(appReads);
-    const names = new Map<string, string>();
+    const owedSoFar = owedIds(document, owes);
+    const reads = appReads === undefined ? undefined : await readAppReads(appReads);
+
+    // A suite's afterAll runs once its last test in a worker is done, so
+    // what it reads is noted for that test alone, and a run that selects
+    // another test of the suite runs the afterAll after that one. So each
+    // test of a file on a target counts the env keys and the requests any
+    // test of the file read there, eligible or not, and what the app
+    // requested up to the latest time the worker took the reads of one
+    // (`end`). When what a test of the file read is
+    // not known, or holds a read the runner does not know, no test of the
+    // file on the target is kept: null. A serial group's members carry no
+    // reads of their own, so the group holds what the worker noted by its end.
+    const fileReads = new Map<string, { readonly env: Set<string>; readonly requests: Set<string>; end: number } | null>();
+
+    const note = (file: string, target: string, snapshots: readonly (readonly string[] | undefined)[], end = 0): void => {
+      const key = `${file}\0${target}`;
+      const known = fileReads.get(key);
+
+      if (known === null) {
+        return;
+      }
+
+      const noted = snapshots.flatMap((keys) => keys ?? []);
+
+      if (snapshots.some((keys) => keys === undefined) || noted.some((read) => !/^(?:env|request|listen):/u.test(read))) {
+        fileReads.set(key, null);
+        return;
+      }
+
+      const fileRead = known ?? { env: new Set<string>(), requests: new Set<string>(), end: 0 };
+
+      for (const read of noted) {
+        if (read.startsWith('env:')) {
+          fileRead.env.add(read.slice('env:'.length));
+        } else if (read.startsWith('request:')) {
+          fileRead.requests.add(read.slice('request:'.length));
+        }
+      }
+
+      fileRead.end = Math.max(fileRead.end, end);
+      fileReads.set(key, fileRead);
+    };
+
+    for (const result of results) {
+      // A test the run did not observe, as of an app with no URL, notes nothing.
+      if (result.test.kind === 'test' && result.selected && result.cached !== true && result.target.app.base !== undefined) {
+        note(result.test.file, result.target.name, result.attempts.map((attempt) => attempt.runtimeReads), Math.max(0, ...result.attempts.map((attempt) => attempt.readsEnd ?? 0)));
+      }
+    }
+
+    for (const group of serialGroups) {
+      note(group.file, group.targetId, [group.runtimeReads], group.readsEnd);
+    }
+
+    // A worker fixture's teardown runs once the worker's last test is done,
+    // so what the worker noted by then counts for each file it ran.
+    for (const { target, files, runtimeReads, end } of fixtureReads) {
+      for (const file of files) {
+        note(file, target, [runtimeReads], end);
+      }
+    }
+
+    const ran = new Set<string>();
+    const pending: { readonly id: string; readonly name: string; readonly question: InputsQuestion; readonly entry: Omit<CacheEntry, 'sets' | 'inputs'> }[] = [];
 
     for (const result of results) {
       if (result.test.kind !== 'test' || !result.selected || result.repeat !== 0 || result.cached === true) {
@@ -1138,126 +694,115 @@ export async function recordResultCache(
       }
 
       const id = resultId(result.test.id, result.target.name, result.agent);
-      names.set(id, testName(result));
+      ran.add(id);
+
+      if (!cache.eligible.has(id)) {
+        continue;
+      }
 
       // A test the run owes another run is dropped below, so its entry is not worth the analysis.
-      if (cache.eligible.has(id) && owed.has(id)) {
+      if (owedSoFar.has(id)) {
         explain?.(`result cache: ${testName(result)}: not kept: ${result.status === 'passed' ? 'a hook or the run failed' : 'did not pass'}`);
-        entries.delete(id);
         continue;
       }
 
-      // A pass the analysis cannot vouch for, as when files changed during the run, is no pass to keep, nor is the earlier one.
-      const entry = cache.eligible.has(id) ? await entryOf(result, cache, reads).catch((cause: unknown) => errorMessage(cause)) : undefined;
+      const fileRead = fileReads.get(`${result.test.file}\0${result.target.name}`);
 
-      if (typeof entry === 'string') {
-        explain?.(`result cache: ${testName(result)}: not kept: ${entry}`);
+      if (fileRead === null) {
+        explain?.(`result cache: ${testName(result)}: not kept: what a test or hook of its file read is unknown`);
+        continue;
       }
 
-      if (entry === undefined || typeof entry === 'string') {
-        entries.delete(id);
+      const prepared = await preparedEntry(result, cache, reads, fileRead ?? { env: new Set(), requests: new Set(), end: 0 });
+
+      if (typeof prepared === 'string') {
+        explain?.(`result cache: ${testName(result)}: not kept: ${prepared}`);
       } else {
-        entries.set(id, entry);
+        pending.push({ id, name: testName(result), ...prepared });
       }
     }
 
-    for (const id of owed) {
-      entries.delete(id);
-    }
+    const asked =
+      pending.length === 0
+        ? Promise.resolve([])
+        : cache
+            .analysis()
+            .inputs(pending.map(({ question }) => question))
+            .catch((cause: unknown) => {
+              notice(`the result cache kept no pass this run: ${errorMessage(cause)}`);
+              return [];
+            });
 
-    // A test this run did not select keeps its digest in the checkpoint, as
-    // the analysis works it out, else as the checkpoint held it, so the next
-    // run needs no analysis for it either.
-    for (const { testId, paths } of entries.values()) {
-      const testFile = cache.fileOf.get(testId);
+    const owed = owedIds(await report, owes);
 
-      if (testFile === undefined) {
+    // Every test the run ran, or owes another run, whose pass it does not
+    // keep, which another run may have kept meanwhile, and every entry of a
+    // test collection no longer finds.
+    const removed = new Set([...owed, ...ran, ...[...cache.entries].filter(([, entry]) => !collected.has(entry.testId)).map(([id]) => id)]);
+    const kept = new Map<string, CacheEntry>();
+    const answers = await asked;
+
+    for (const [index, { id, name, entry }] of pending.entries()) {
+      const answer = answers[index];
+
+      if (answer === undefined) {
         continue;
       }
 
-      const lookup = sha256Hex(JSON.stringify([testFile, paths]));
-
-      if (!cache.lookups.has(lookup) && (cache.started() || cache.previous?.digests[lookup] !== undefined)) {
-        cache.lookups.set(lookup, { testFile, paths });
+      // A run error after the tests, such as a report that could not be
+      // written, owes the tests another run.
+      if (owed.has(id)) {
+        explain?.(`result cache: ${name}: not kept: a hook or the run failed`);
+        continue;
       }
-    }
 
-    const unproven = await cache.unproven();
-
-    for (const [id, entry] of entries) {
-      if (unproven !== undefined && cache.analyzed.has(entry)) {
-        explain?.(`result cache: ${names.get(id) ?? id}: not kept: ${unproven}`);
-        entries.delete(id);
+      if ('reason' in answer) {
+        explain?.(`result cache: ${name}: not kept: ${answer.reason}`);
+        continue;
       }
+
+      kept.set(id, { ...entry, sets: answer.sets, inputs: answer.rows });
+      removed.delete(id);
     }
 
-    // A run that reused or kept nothing new, without an analysis, leaves the record as it was.
-    const checkpoint = await cache.checkpoint();
-
-    if (!cache.started() && entries.size === cache.entries.size && [...entries].every(([id, entry]) => cache.entries.get(id) === entry) && checkpoint?.key === cache.earlier?.key) {
-      return;
+    // A run that kept nothing new and dropped nothing leaves the record as it was.
+    if (removed.size > 0 || kept.size > 0) {
+      await writeChanges(recordPath, cache, kept, removed);
     }
-
-    // Two files, so the analysis saves what it parsed while the record is written.
-    await Promise.all([writeRecord(recordPath, cache, entries), cache.saveAnalysis()]);
   } catch (cause) {
     process.stderr.write(`e2e: the result cache could not be written: ${errorMessage(cause)}\n`);
   }
 }
 
-/**
- * Starts the lookups keeping `result`'s pass asks of an analysis on a
- * worker, while other tests still run: those of the paths its attempts
- * visited and requested, which `entryOf` asks again once the app's own
- * requests are in, and gets at once when they add none.
- */
-export function primeEntry(cache: ResultCache | undefined, result: ResultRecord): void {
-  if (cache?.background !== true || result.status !== 'passed' || result.cached === true || result.repeat !== 0 || !cache.eligible.has(resultId(result.test.id, result.target.name, result.agent))) {
-    return;
-  }
+/** Whether a process accepts connections on the port of `origin`; one that does not answer in time counts as one. */
+function listening(origin: URL): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = connect({ host: origin.hostname.replace(/^\[|\]$/gu, ''), port: Number(origin.port || (origin.protocol === 'https:' ? 443 : 80)) });
 
-  const paths = new Set<string>();
-
-  for (const attempt of result.attempts) {
-    for (const visited of attempt.visited ?? []) {
-      paths.add(visited);
-    }
-
-    for (const key of attempt.runtimeReads ?? []) {
-      if (key.startsWith('request:')) {
-        paths.add(key.slice('request:'.length));
-      }
-    }
-  }
-
-  const sorted = [...paths].filter((pathname) => !HOT_RELOAD_PATH.test(pathname)).toSorted(compareCodePoints);
-  const { file } = result.test;
-
-  // What fails here fails again, and is said, when the run keeps the pass.
-  cache
-    .analyze()
-    .then((analysis) => Promise.all([analysis.digest(file, sorted), analysis.explain(file, sorted), analysis.recipe(file, sorted)]))
-    .then(([, explanation]) => {
-      if (explanation !== undefined) {
-        tokensOf(cache.tokens, explanation.inputs);
-      }
-    })
-    .catch(() => undefined);
+    socket.setTimeout(1000);
+    socket.once('connect', () => {
+      socket.destroy();
+      resolve(true);
+    });
+    socket.once('timeout', () => {
+      socket.destroy();
+      resolve(true);
+    });
+    socket.once('error', () => resolve(false));
+  });
 }
 
 /**
- * The entry a result leaves, or why its pass is not one to reuse: every
- * attempt is one `unreusable` admits and knew every app path it visited and
- * every file the worker used, the analysis vouches for those paths, and
- * every file the worker and the app used is one to fingerprint.
+ * The entry a result leaves, without its inputs, with what to ask the
+ * analysis of them, or why its pass is not one to reuse: every attempt is
+ * one `unreusable` admits and knew every app path it visited and every env
+ * key the worker read, and each recording its agent steps replayed is as
+ * the replay read it. `fileRead` holds what the tests of its file on its
+ * target read that counts for it as well.
  */
-async function entryOf(result: ResultRecord, cache: ResultCache, reads: readonly AppRead[] | undefined): Promise<CacheEntry | string> {
+async function preparedEntry(result: ResultRecord, cache: ResultCache, reads: readonly AppRead[] | undefined, fileRead: FileRead): Promise<{ readonly question: InputsQuestion; readonly entry: Omit<CacheEntry, 'sets' | 'inputs'> } | string> {
   if (result.status !== 'passed' || result.attempts.length === 0) {
     return 'did not pass';
-  }
-
-  if (result.serialGroupId !== undefined) {
-    return 'serial group';
   }
 
   const paths = new Set<string>();
@@ -1283,204 +828,133 @@ async function entryOf(result: ResultRecord, cache: ResultCache, reads: readonly
     return 'visited no app path';
   }
 
-  const observed = runtimeInputs(result, cache, reads, paths);
+  const requestedOf = requestedPaths(result, cache, reads, paths, fileRead);
 
-  if (typeof observed === 'string') {
-    return observed;
+  if (typeof requestedOf === 'string') {
+    return requestedOf;
   }
 
-  const sorted = [...paths].filter((pathname) => !HOT_RELOAD_PATH.test(pathname)).toSorted(compareCodePoints);
-  const lookup = sha256Hex(JSON.stringify([result.test.file, sorted]));
-  const checkpointed = await checkpointedInputs(cache, cache.entries.get(resultId(result.test.id, result.target.name, result.agent)), lookup, sorted, observed);
-
-  if (typeof checkpointed === 'string') {
-    return checkpointed;
-  }
-
-  if (checkpointed !== undefined) {
-    cache.lookups.set(lookup, { testFile: result.test.file, paths: sorted });
-    const attempts = result.attempts.map(reusable);
-    const fingerprint = await fingerprintOf(cache, checkpointed.analysis, attempts);
-
-    return fingerprint === undefined ? 'agent recording missing' : { testId: result.test.id, paths: sorted, fingerprint, attempts, ...checkpointed };
-  }
-
-  const analyze = await cache.analyze();
-  const analysis = await analyze.digest(result.test.file, sorted);
-
-  if (analysis === undefined) {
-    return 'could not resolve its paths or test file';
-  }
-
-  cache.lookups.set(lookup, { testFile: result.test.file, paths: sorted });
-  const explained = await analyze.explain(result.test.file, sorted);
-  const runtime = observed.filter((input) => !input.startsWith('module:') || explained === undefined || !Object.hasOwn(explained.inputs, input.slice('module:'.length)));
-
-  if (runtime.length > MAX_RUNTIME_INPUTS) {
-    return 'used too many files at runtime';
-  }
-
-  if (runtime.some((input) => cache.redact(input) !== input)) {
-    return 'a path it used at runtime matches a redaction rule';
-  }
-
-  const combined = await withRuntime(cache, analysis, runtime, cache.openedAt);
-
-  if (combined === undefined) {
-    return CHANGED_RUNTIME;
-  }
+  const { requested, targets } = requestedOf;
 
   const attempts = result.attempts.map(reusable);
-  const fingerprint = await fingerprintOf(cache, combined, attempts);
 
-  if (fingerprint === undefined) {
-    return 'agent recording missing';
+  // The store may hold another recording now than the one the replay read.
+  const recording = await recordingProblem(cache, attempts);
+
+  if (recording !== undefined) {
+    return recording;
   }
 
-  const tokens = explained === undefined ? undefined : tokensOf(cache.tokens, explained.inputs);
-  const inputs = tokens === undefined || runtime.length === 0 ? tokens : [...tokens, ...(await runtimeTokens(cache, runtime)).values()];
-  const entry = { testId: result.test.id, paths: sorted, fingerprint, attempts, analysis: combined, inputs, runtime };
+  const requests = [...requested].map(([root, pathnames]): AppRequests => ({ root, paths: lookupPaths(cache, pathnames) }));
 
-  cache.analyzed.add(entry);
-  return entry;
+  return { question: { testFile: result.test.file, requests, env: [...fileRead.env] }, entry: { testId: result.test.id, paths: lookupPaths(cache, paths), targets: [...targets].toSorted(compareCodePoints), attempts } };
 }
 
 /**
- * What a pass whose test file and `paths` the checkpoint holds the digest
- * of, by `lookup`, keeps while the analysis has not started: the digest
- * with what it used at runtime, the tokens of the `earlier` entry for the
- * same paths with each edited page's hashes as they are now, when that
- * entry matches the earlier digest combined with its runtime inputs,
- * else none. Each path the run used
- * counts at runtime, as the analysis would count it: a module that is an
- * input of the digest with the content it has now is left out, one the
- * earlier entry counted at runtime counts again, and any other, which the
- * digest may or may not cover, leaves this undefined, so the analysis
- * runs. A string says why the pass is not kept.
+ * The paths requested of each app, `paths` of the result's own among them,
+ * by the app's root, with the names of the targets of those apps, or why
+ * they are not known: what the workers of its file noted (`notedReads`),
+ * which `fileRead` holds, and what the app requested up to the end of the
+ * last attempt, or of the file (`fileRead.end`), as an afterAll after a
+ * later test, or a serial group's, may request what a
+ * page asks the app for. Only a process the run observed accounts for what an
+ * app requested, so one of them must have served the app's port by then,
+ * which a process the run reused, or one started without the preload, did
+ * not, and the framework must read the app as that process serves it. A
+ * local HTTP request to the app a target's command serves counts for that
+ * app, and keeps no pass when the target declares no root for it, or when
+ * the run does not select the target. One to another origin, another
+ * local server included, is left out, as a database is.
  */
-async function checkpointedInputs(cache: ResultCache, earlier: CacheEntry | undefined, lookup: string, paths: readonly string[], observed: readonly string[]): Promise<Pick<CacheEntry, 'analysis' | 'inputs' | 'runtime'> | string | undefined> {
-  const digest = cache.started() ? undefined : cache.previous?.digests[lookup];
+function requestedPaths(result: ResultRecord, cache: ResultCache, reads: readonly AppRead[] | undefined, paths: Set<string>, fileRead: FileRead): { readonly requested: ReadonlyMap<string, Set<string>>; readonly targets: ReadonlySet<string> } | string {
+  const own = cache.apps.get(result.target.name);
 
-  if (digest === undefined) {
-    return undefined;
+  if (reads === undefined || own?.root === undefined) {
+    return 'could not read the requests the app made';
   }
 
-  const same = earlier !== undefined && JSON.stringify(earlier.paths) === JSON.stringify(paths);
-  const edited = new Map([...cache.edits].flatMap(([file, pairs]) => pairs.map(([before, after]): [string, string] => [inputToken(file, before), inputToken(file, after)])));
-  const previous = cache.earlier?.digests[lookup];
-  let tokens: readonly string[] | undefined;
-  let known: Set<string> | undefined;
+  const requests = new Set(fileRead.requests);
+  const end = Math.max(fileRead.end, ...result.attempts.map((attempt) => Date.parse(attempt.startedAt) + attempt.durationMs));
 
-  if (same && earlier.inputs !== undefined && earlier.analysis !== undefined && previous !== undefined && earlier.analysis === (await withRuntime(cache, previous, earlier.runtime, undefined))) {
-    const runtime = new Set((await runtimeTokens(cache, earlier.runtime)).values());
-    const inputs = runtime.size === 0 ? earlier.inputs : earlier.inputs.filter((token) => !runtime.has(token));
+  const problems = new Map<string, string | null>();
 
-    tokens = edited.size === 0 ? inputs : inputs.map((token) => edited.get(token) ?? token);
+  // Why no process the run observed served `origin` as the framework reads it, or undefined when one did.
+  const unserved = (origin: string): string | undefined =>
+    memo(problems, origin, () => {
+      const { port, protocol } = new URL(origin);
+      const served = port === '' ? (protocol === 'https:' ? '443' : '80') : port;
+      const servers = reads.filter(({ at, kind, value }) => kind === 'listen' && value === served && at <= end);
+
+      return servers.length === 0 ? `no app process the run started and observed served ${origin}` : (servers.map(({ nodeEnv, argv }) => cache.context.traits.serverProblem(nodeEnv, argv ?? [])).find((problem) => problem !== undefined) ?? null);
+    }) ?? undefined;
+
+  const problem = unserved(own.origin);
+
+  if (problem !== undefined) {
+    return problem;
   }
 
-  const before = new Set(same ? earlier.runtime : []);
-  const runtime: string[] = [];
+  const requested = new Map([[own.root, paths]]);
+  const targets = new Set([result.target.name]);
 
-  for (const input of observed) {
-    if (!input.startsWith('module:') || before.has(input)) {
-      runtime.push(input);
+  for (const { at, kind, value } of reads) {
+    if (kind === 'request' && at <= end) {
+      requests.add(value);
+    }
+  }
+
+  for (const url of requests) {
+    const parsed = URL.parse(url);
+
+    // A request whose Host header names another host than the one it
+    // connects to went to a port not known, which may be the app's.
+    if (parsed?.port === '0') {
+      return 'a local request went to a port not known';
+    }
+
+    if (parsed === null) {
       continue;
     }
 
-    known ??= new Set(tokens);
-    const file = path.join(cache.root, input.slice('module:'.length));
+    // The query is not kept, so the app path a request names in it, as an
+    // image optimizer's does, counts as requested as well.
+    const source = assetPath(cache.context.traits, parsed);
 
-    if (statSync(file, { throwIfNoEntry: false })?.isFile() !== true || !known.has(inputToken(input.slice('module:'.length), sha256Hex(await readFile(file))))) {
-      return undefined;
-    }
-  }
-
-  if (runtime.length > MAX_RUNTIME_INPUTS) {
-    return 'used too many files at runtime';
-  }
-
-  if (runtime.some((input) => cache.redact(input) !== input)) {
-    return 'a path it used at runtime matches a redaction rule';
-  }
-
-  const analysis = await withRuntime(cache, digest, runtime, cache.openedAt);
-
-  if (analysis === undefined) {
-    return CHANGED_RUNTIME;
-  }
-
-  const inputs = tokens === undefined || runtime.length === 0 ? tokens : [...tokens, ...(await runtimeTokens(cache, runtime)).values()];
-
-  return { analysis, inputs, runtime };
-}
-
-/**
- * Each `<kind>:<path>` the result's attempts and the app used, sorted, or
- * why they are not known: what each attempt's worker used up to its end,
- * and what the app used up to the end of the last attempt, at its start
- * included, since a process may read a file or load a module once and use
- * it after. Local HTTP requests join the visited paths before analysis,
- * which also accounts for the test files themselves. A path only
- * written is an output, and one in the output or trace cache directory is
- * the runner's. A pass that used a path the run also wrote may have read
- * what it no longer holds, so it is not kept.
- */
-function runtimeInputs(result: ResultRecord, cache: ResultCache, reads: readonly AppRead[] | undefined, paths: Set<string>): string[] | string {
-  if (reads === undefined) {
-    return 'could not read the files the app used';
-  }
-
-  const requests = new Set<string>();
-  const used = new Set<string>();
-  const written = new Set<string>();
-  let end = 0;
-
-  for (const attempt of result.attempts) {
-    if (attempt.runtimeReads === undefined) {
-      return 'files the test worker used unknown';
+    if (source !== undefined) {
+      const named = new URL(source, parsed);
+      requests.add(`${named.origin}${named.pathname}`);
     }
 
-    end = Math.max(end, Date.parse(attempt.startedAt) + attempt.durationMs);
+    const serving = [[result.target.name, own] as const, ...cache.apps].filter(([, { origin }]) => sameServer(parsed, origin));
+    const [name, app] = serving.find(([, { selected }]) => selected) ?? serving[0] ?? [];
 
-    for (const key of attempt.runtimeReads) {
-      if (key.startsWith('request:')) {
-        requests.add(key.slice('request:'.length));
-        continue;
-      }
-
-      if (key.startsWith('glob:')) {
-        return 'the test worker matched a glob at runtime';
-      }
-
-      if (key.startsWith('write:')) {
-        written.add(key.slice('write:'.length));
-      } else {
-        used.add(key);
-      }
-    }
-  }
-
-  for (const { at, kind, file } of reads) {
-    if (kind === 'request') {
-      if (at <= end) {
-        requests.add(file);
-      }
-
+    if (name === undefined || app === undefined) {
       continue;
     }
 
-    if (kind === 'glob' && at <= end) {
-      return 'the app matched a glob at runtime';
+    if (!app.selected) {
+      return `requested ${app.origin}, the app of target "${name}", which this run does not select`;
     }
 
-    if (kind === 'write') {
-      written.add(file);
-    } else if (at <= end) {
-      used.add(`${kind}:${file}`);
+    if (app.root === undefined) {
+      return `requested ${app.origin}, whose target declares no app.root`;
     }
-  }
 
-  for (const pathname of requests) {
+    // The cache key holds no env of a command whose env is known only once it starts.
+    if (!app.envKnown) {
+      return `requested ${app.origin}, whose app env is known only once its command starts`;
+    }
+
+    const other = unserved(app.origin);
+
+    if (other !== undefined) {
+      return other;
+    }
+
+    targets.add(name);
+
+    const pathname = parsed.pathname;
+
     if (!pathname.startsWith('/') || /[?#]/u.test(pathname) || cache.redact(pathname) !== pathname) {
       return 'cannot keep local request path';
     }
@@ -1495,43 +969,18 @@ function runtimeInputs(result: ResultRecord, cache: ResultCache, reads: readonly
       return 'malformed local request path';
     }
 
-    paths.add(pathname);
+    requested.set(app.root, (requested.get(app.root) ?? new Set<string>()).add(pathname));
   }
 
-  const inputs: string[] = [];
-
-  for (const key of used) {
-    const separator = key.indexOf(':');
-    const file = key.slice(separator + 1);
-
-    if (cache.ignored.some((directory) => file === directory || file.startsWith(`${directory}/`))) {
-      continue;
-    }
-
-    if (written.has(file)) {
-      return 'used a file at runtime that the run also wrote';
-    }
-
-    if (key.startsWith('module:') && cache.testFiles.has(file)) {
-      continue;
-    }
-
-    if (!isRuntimeInput(key)) {
-      return 'used a path at runtime that is no project path';
-    }
-
-    inputs.push(key);
-  }
-
-  return inputs.toSorted(compareCodePoints);
+  return { requested, targets };
 }
 
 /**
- * Each use of a project path the app's processes noted in `directory`, or
- * undefined when an app process removed `RUNTIME_READS_SENTINEL` on
- * failing to note a path, a log is not one `runtime-reads-preload.ts`
- * writes, or the logs are too large to read. No log, as from an app the run
- * did not start, is no use.
+ * Each local request and listening port the app's processes noted in
+ * `directory`, or undefined when an app process removed
+ * `RUNTIME_READS_SENTINEL` on failing to note one, a log is not one
+ * `runtime-reads-preload.ts` writes, or the logs are too large to read. No
+ * log, as from an app the run did not start, is none.
  */
 async function readAppReads(directory: string): Promise<readonly AppRead[] | undefined> {
   const reads: AppRead[] = [];
@@ -1552,14 +1001,16 @@ async function readAppReads(directory: string): Promise<readonly AppRead[] | und
         return undefined;
       }
 
-      for (const line of text.split('\n').filter((candidate) => candidate !== '')) {
+      // The app may still run, and write a line as this reads: one with no
+      // end yet notes what it did after the tests did.
+      for (const line of text.slice(0, text.lastIndexOf('\n') + 1).split('\n').filter((candidate) => candidate !== '')) {
         const parsed: unknown = JSON.parse(line);
 
-        if (!Array.isArray(parsed) || parsed.length !== 3 || typeof parsed[0] !== 'number' || !isRuntimeReadKind(parsed[1]) || typeof parsed[2] !== 'string') {
+        if (!Array.isArray(parsed) || typeof parsed[0] !== 'number' || typeof parsed[2] !== 'string' || !(parsed[1] === 'request' ? parsed.length === 3 : parsed[1] === 'listen' && parsed.length === 5 && typeof parsed[3] === 'string' && Array.isArray(parsed[4]) && parsed[4].every((arg) => typeof arg === 'string'))) {
           return undefined;
         }
 
-        reads.push({ at: parsed[0], kind: parsed[1], file: parsed[2] });
+        reads.push({ at: parsed[0], kind: parsed[1], value: parsed[2], ...(parsed[1] === 'listen' ? { nodeEnv: parsed[3], argv: parsed[4] } : {}) });
       }
     }
   } catch {
@@ -1569,158 +1020,12 @@ async function readAppReads(directory: string): Promise<readonly AppRead[] | und
   return reads;
 }
 
-/** Whether `key` is a `<kind>:<path>` an entry may keep: a use of a project path that is no install or build output. */
-function isRuntimeInput(key: string): boolean {
-  const separator = key.indexOf(':');
-  const file = key.slice(separator + 1);
-
-  return RUNTIME_INPUT_KINDS.has(key.slice(0, separator)) && RUNTIME_PATH.test(file) && !RUNTIME_NOISE.test(file);
-}
-
-/** Whether `value` is a kind `runtime-reads.ts` notes. */
-function isRuntimeReadKind(value: unknown): value is RuntimeReadKind {
-  return value === 'request' || value === 'write' || value === 'glob' || (typeof value === 'string' && RUNTIME_INPUT_KINDS.has(value));
-}
-
-/**
- * `analysis` with what each of `runtime` holds, or undefined when either is
- * unknown: a file outside the project, one too large, one that cannot be
- * read, or, with `changedSince`, one changed since then, or no longer what
- * the run read when it opened the cache.
- */
-async function withRuntime(cache: ResultCache, analysis: string | undefined, runtime: readonly string[], changedSince: number | undefined): Promise<string | undefined> {
-  if (analysis === undefined || runtime.length === 0) {
-    return analysis;
-  }
-
-  const states = await Promise.all(
-    runtime.map(async (input) => {
-      const earlier = cache.runtimeStates.get(input);
-
-      if (changedSince === undefined && earlier !== undefined) {
-        return earlier;
-      }
-
-      // A state read when the cache opened, for a kept pass, predates what
-      // the run did: a file changed while it ran, then restored, holds the
-      // same content again. To keep a pass, each input is read again, and
-      // must not have changed since the cache opened, nor differ from then.
-      // Kept under a key no input takes, so each is read once to keep.
-      const key = changedSince === undefined ? input : `\0${input}`;
-      let state = cache.runtimeStates.get(key);
-
-      if (state === undefined) {
-        state = runtimeState(cache.root, input, changedSince).catch(() => undefined);
-        cache.runtimeStates.set(key, state);
-      }
-
-      if (earlier === undefined) {
-        cache.runtimeStates.set(input, state);
-      }
-
-      return earlier === undefined || (await earlier) === (await state) ? state : undefined;
-    }),
-  );
-
-  return states.includes(undefined) ? undefined : sha256Hex(JSON.stringify([analysis, runtime, states]));
-}
-
-/**
- * What one `<kind>:<path>` under `root` holds now, as its kind uses it,
- * with its real path, so a symlink pointed elsewhere changes it too: a
- * file's content hash when it is read or loaded, a directory's names and
- * their types when it is listed, or of the whole tree below it, a path's
- * type, size, and change time when its metadata is read, else whether it
- * is a file, a directory, something else, or nothing. Undefined for a path
- * whose real path is outside `root`, a file too large to hash, a tree too
- * large to list, or, with `changedSince`, one changed since then.
- */
-async function runtimeState(root: string, input: string, changedSince: number | undefined): Promise<string | undefined> {
-  const separator = input.indexOf(':');
-  const kind = input.slice(0, separator);
-  let real: string;
-
-  try {
-    real = await realpath(path.join(root, input.slice(separator + 1)));
-  } catch (cause) {
-    const code = (cause as NodeJS.ErrnoException).code;
-
-    if (code !== 'ENOENT' && code !== 'ENOTDIR') {
-      throw cause;
-    }
-
-    // A path made and removed while the run ran leaves no trace but in the
-    // directory that held it.
-    if (changedSince !== undefined) {
-      for (let directory = path.dirname(path.join(root, input.slice(separator + 1))); ; directory = path.dirname(directory)) {
-        const parent = await stat(directory, { bigint: true }).catch(() => undefined);
-
-        if (parent !== undefined) {
-          return changedSinceOpen(parent, changedSince) ? undefined : 'none';
-        }
-      }
-    }
-
-    return 'none';
-  }
-
-  if (real !== root && !isStrictlyInside(root, real)) {
-    return undefined;
-  }
-
-  const stats = await stat(real, { bigint: true });
-  const type = stats.isFile() ? 'file' : stats.isDirectory() ? 'directory' : 'other';
-  const at = `${path.relative(root, real).split(path.sep).join('/')}\0${type}`;
-
-  if (kind !== 'probe' && changedSince !== undefined && changedSinceOpen(stats, changedSince)) {
-    return undefined;
-  }
-
-  // A probe tells only whether and what a path is: a directory that gained
-  // entries since answers the same, but a path made since, as by a process
-  // that made what the test found missing, or a file changed since, may
-  // not. Without a birth time, a directory made since shows in its parent.
-  if (kind === 'probe' && changedSince !== undefined) {
-    const born = stats.birthtimeNs > 0n ? stats.birthtimeNs >= BigInt(changedSince) * 1_000_000n : undefined;
-
-    if (born === true || (!stats.isDirectory() && changedSinceOpen(stats, changedSince))) {
-      return undefined;
-    }
-
-    if (born === undefined && stats.isDirectory() && real !== root && changedSinceOpen(await stat(path.dirname(real), { bigint: true }), changedSince)) {
-      return undefined;
-    }
-  }
-
-  if (kind === 'stat') {
-    return `${at}\0${stats.size}\0${stats.mtimeNs}`;
-  }
-
-  if ((kind === 'list' || kind === 'tree') && stats.isDirectory()) {
-    const entries = await readdir(real, { withFileTypes: true, recursive: kind === 'tree' });
-
-    if (entries.length > MAX_TREE_ENTRIES) {
-      return undefined;
-    }
-
-    const names = entries.map((entry) => `${path.relative(real, path.join(entry.parentPath, entry.name)).split(path.sep).join('/')}\0${entry.isDirectory() ? 'directory' : entry.isFile() ? 'file' : 'other'}`);
-
-    return `${at}\0${sha256Hex(names.toSorted(compareCodePoints).join('\n'))}`;
-  }
-
-  if ((kind === 'read' || kind === 'module') && stats.isFile()) {
-    return stats.size > BigInt(MAX_RUNTIME_FILE_BYTES) ? undefined : `${at}\0${sha256Hex(await readFile(real))}`;
-  }
-
-  return at;
-}
-
 /**
  * Why an attempt's pass may not be kept and reused, as the run recorded it
  * or as a record keeps it, or undefined when it may: a clean pass, not one
  * expected to fail, with nothing beside it, of the test's own steps alone,
  * none the paths cannot account for (`UNTRACKED_STEP`), and an agent step
- * only when it replays a recording the fingerprint can read (`replays`).
+ * only when it replays a recording the record can check (`replays`).
  */
 function unreusable(attempt: AttemptRecord, replays: boolean): string | undefined {
   if (attempt.status !== 'passed' || attempt.expectedFailure !== undefined) return 'did not pass';
@@ -1730,45 +1035,47 @@ function unreusable(attempt: AttemptRecord, replays: boolean): string | undefine
     if (!isOwnStep(step)) return 'drives another session';
     if (UNTRACKED_STEP.test(step.api)) return `untracked ${step.api} step`;
     if (step.kind === 'agent' && !replays) return 'agent step with replay cache off';
-    if (step.kind === 'agent' && step.cache?.entry === undefined) return 'agent step not replayed';
+    // A step that missed or handed off ran on the model, which this run may not answer the same.
+    if (step.kind === 'agent' && (step.cache?.mode !== 'self-finalized' || step.cache.entry === undefined)) return 'agent step not replayed';
   }
 
   return undefined;
 }
 
 /**
- * The fingerprint of a test's pass: the `analysis` of the test file and the
- * app paths it visited, and the recordings its agent steps replay, as the
- * trace cache's store reads them now, its size cap and checks included.
- * Undefined when the analysis cannot vouch for the paths, or a recording is
- * gone or one the store would not replay.
+ * Why a recording the agent steps of `attempts` replayed is not the one a
+ * reuse would replay, or undefined when each is: the trace cache's store
+ * reads each now, as the replay checks it, whichever store it is, and its
+ * SHA-256 must be the one its step holds. One gone, or one the replay
+ * would not accept, is missing.
  */
-async function fingerprintOf(cache: ResultCache, analysis: string | undefined, attempts: readonly AttemptRecord[]): Promise<string | undefined> {
-  if (analysis === undefined) {
-    return undefined;
-  }
-
-  const entries = new Set(attempts.flatMap((attempt) => attempt.steps.flatMap((step) => (step.cache?.entry === undefined ? [] : [step.cache.entry]))));
-
-  if (entries.size === 0) {
-    return analysis;
-  }
-
+async function recordingProblem(cache: ResultCache, attempts: readonly AttemptRecord[]): Promise<string | undefined> {
+  const replayed = new Map(attempts.flatMap((attempt) => attempt.steps.flatMap((step) => (step.cache?.entry === undefined ? [] : [[step.cache.entry, step.cache.recording] as const]))));
   const store = cache.recordings;
 
-  if (store === undefined) {
+  if (replayed.size === 0) {
     return undefined;
   }
 
-  const recordings = await Promise.all(
-    [...entries].toSorted(compareCodePoints).map(async (entry) => {
-      const read = await store.read(entry);
+  if (store === undefined) {
+    return 'agent recording missing';
+  }
 
-      return read.status === 'hit' ? `${entry}\0${sha256Hex(JSON.stringify(read.entry))}` : undefined;
+  const { readTraceEntry } = await import('@e2e-dev/core/lib/cache/trace-read');
+  const hashes = await Promise.all(
+    [...replayed.keys()].map(async (entry) => {
+      const read = await store.read(entry).catch(() => undefined);
+      const recording = read?.status === 'hit' ? readTraceEntry(read.entry) : undefined;
+
+      return recording === undefined ? undefined : sha256Hex(JSON.stringify(recording));
     }),
   );
 
-  return recordings.includes(undefined) ? undefined : sha256Hex(JSON.stringify([analysis, recordings]));
+  if (hashes.includes(undefined)) {
+    return 'agent recording missing';
+  }
+
+  return [...replayed.values()].some((hash, index) => hash !== hashes[index]) ? 'agent recording changed' : undefined;
 }
 
 /**
@@ -1785,7 +1092,7 @@ function reusable(attempt: AttemptRecord): AttemptRecord {
     status,
     startedAt,
     durationMs,
-    steps: steps.map(reusableStep),
+    steps: steps.map((step) => ({ ...reportedStep(step), artifacts: [] })),
     ...(appLog === undefined ? {} : { appLog }),
     artifacts: [],
     secondaryErrors,
@@ -1794,221 +1101,125 @@ function reusable(attempt: AttemptRecord): AttemptRecord {
   };
 }
 
-/** A step as the report writes it, without its files. */
-function reusableStep(step: StepRecord): StepRecord {
-  return { ...reportedStep(step), artifacts: [] };
+/** Whether `value` is a list of indexes into a list of `length` items. */
+function isIndexList(value: unknown, length: number): value is number[] {
+  return Array.isArray(value) && value.every((index) => Number.isInteger(index) && index >= 0 && index < length);
 }
 
-/** The JSON document at `recordPath`, unchecked: `'missing'` when there is no file, `'unreadable'` when it is too large or no JSON. */
-async function readDocument(recordPath: string): Promise<{ readonly document: unknown } | 'missing' | 'unreadable'> {
+/**
+ * The `result-cache-5` record at `recordPath`: `'missing'` when there is no
+ * file, `'unreadable'` when it is too large, no JSON, or no such record, or
+ * its digest does not hold. The digest is of what this wrote, so a record
+ * whose digest holds is one this wrote, and its rows are not checked again.
+ */
+async function readRecord(recordPath: string): Promise<DecodedRecord | 'missing' | 'unreadable'> {
+  let document: unknown;
+
   try {
     if ((await stat(recordPath)).size > MAX_RECORD_BYTES) {
       return 'unreadable';
     }
 
-    const document: unknown = JSON.parse(await readFile(recordPath, 'utf8'));
-
-    return { document };
+    document = JSON.parse(await readFile(recordPath, 'utf8'));
   } catch (cause) {
-    return (cause as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'unreadable';
-  }
-}
-
-/**
- * The record at `recordPath` as a run without the cache rewrites it: the
- * document and its entries, unchecked, which a run with the cache checks
- * before it reuses any. Undefined when the file is no `result-cache-1`
- * document.
- */
-async function readRecord(recordPath: string): Promise<StoredRecord | undefined> {
-  const read = await readDocument(recordPath);
-
-  if (typeof read === 'string' || !isPlainObject(read.document) || read.document.schemaVersion !== SCHEMA_VERSION) {
-    return undefined;
+    return cause instanceof Error && 'code' in cause && cause.code === 'ENOENT' ? 'missing' : 'unreadable';
   }
 
-  const { document } = read;
-
-  return typeof document.key === 'string' && isPlainObject(document.entries) ? { document, entries: new Map(Object.entries(document.entries)) } : undefined;
-}
-
-/**
- * What a run with the cache finds in `document`: the entries kept under
- * `key`, or none when it is another key's record, with the parts of the key
- * that differ when the record names them, or it does not match
- * `schema/result-cache-v1.schema.json`, or it holds an attempt that is no
- * report-1 attempt or that `unreusable` does not admit, or a runtime input
- * that is no project path. A record under another key loads no validator.
- * An entry's input tokens are its set's in the document, or none when the
- * set is not there whole; they only explain.
- */
-async function checkedRecord(document: unknown, key: CacheKey, recordings: CacheStore | undefined): Promise<{ readonly record: RecordState; readonly entries: ReadonlyMap<string, CacheEntry>; checkpoint?: Checkpoint | undefined }> {
-  const none = new Map<string, CacheEntry>();
-
-  if (!isPlainObject(document) || document.schemaVersion !== SCHEMA_VERSION) {
-    return { record: { status: 'unreadable' }, entries: none };
+  if (!isPlainObject(document) || document.schemaVersion !== SCHEMA_VERSION || typeof document.key !== 'string' || !isPlainObject(document.entries)) {
+    return 'unreadable';
   }
 
-  if (typeof document.key !== 'string' || !isPlainObject(document.entries)) {
-    return { record: { status: 'unreadable' }, entries: none };
+  const { digest, ...rest } = document;
+  const { inputs, sets } = document;
+
+  if (digest !== sha256Hex(JSON.stringify(rest)) || !Array.isArray(inputs) || !inputs.every(isInputRow) || !Array.isArray(sets) || !sets.every((set) => isIndexList(set, inputs.length))) {
+    return 'unreadable';
   }
 
-  if (document.key !== key.key) {
-    const before = document.keyParts;
-    const changed = isPlainObject(before) ? Object.entries(key.parts).filter(([name, digest]) => before[name] !== digest).map(([name]) => KEY_PARTS[name] ?? name) : undefined;
-
-    return { record: { status: 'other-key', changed }, entries: none };
-  }
-
-  const validate = await recordValidators();
-
-  if (!validate.document(document)) {
-    return { record: { status: 'unreadable' }, entries: none };
-  }
-
-  const tokens = document.inputs?.files ?? [];
-  const runtimeTable = document.runtime ?? [];
-
-  if (!runtimeTable.every(isRuntimeInput)) {
-    return { record: { status: 'unreadable' }, entries: none };
-  }
-
-  const sets = new Map<string, readonly string[] | undefined>();
+  const rowSets = sets.map((set) => set.map((index) => inputs[index]).filter((row) => row !== undefined));
   const entries = new Map<string, CacheEntry>();
 
-  for (const [id, { testId, paths, fingerprint, attempts, analysis, inputs, runtime = [] }] of Object.entries(document.entries)) {
-    const checked: AttemptRecord[] = [];
-
-    const used = runtime.map((index) => runtimeTable[index]);
-
-    if (used.includes(undefined)) {
-      return { record: { status: 'unreadable' }, entries: none };
+  for (const [id, value] of Object.entries(document.entries)) {
+    if (!isPlainObject(value) || typeof value.testId !== 'string' || !Array.isArray(value.paths) || !Array.isArray(value.targets) || !Array.isArray(value.attempts) || !isIndexList(value.sets, rowSets.length) || !isIndexList(value.inputs, inputs.length)) {
+      return 'unreadable';
     }
 
-    for (const attempt of attempts) {
-      if (!validate.attempt(attempt) || unreusable(attempt, recordings !== undefined) !== undefined) {
-        return { record: { status: 'unreadable' }, entries: none };
-      }
-
-      checked.push(attempt);
-    }
-
-    if (inputs !== undefined && !sets.has(inputs)) {
-      const indexes = Object.hasOwn(document.inputs?.sets ?? {}, inputs) ? document.inputs?.sets[inputs] : undefined;
-      const resolved = indexes?.map((index) => tokens[index]);
-
-      sets.set(inputs, resolved?.every((token) => token !== undefined) === true ? resolved.filter((token) => token !== undefined) : undefined);
-    }
-
-    entries.set(id, { testId, paths, fingerprint, attempts: checked, analysis, inputs: inputs === undefined ? undefined : sets.get(inputs), runtime: used.filter((input) => input !== undefined) });
+    entries.set(id, {
+      testId: value.testId,
+      paths: value.paths,
+      targets: value.targets,
+      attempts: value.attempts,
+      sets: value.sets.map((index) => rowSets[index]).filter((rows) => rows !== undefined),
+      inputs: value.inputs.map((index) => inputs[index]).filter((row) => row !== undefined),
+    });
   }
 
-  return { record: { status: 'kept' }, entries, checkpoint: document.checkpoint };
+  return { key: document.key, keyParts: document.keyParts, entries };
 }
 
 /**
- * The installed schemas' checks of a `result-cache-1` document and of one
- * report-1 attempt. Loaded only when a run with the cache reads a record
- * under its key, so a run without it never loads a validator.
+ * Takes `removed` out of the record at `recordPath` and puts `kept` in, on
+ * the record as another run may have left it since this one read it, under
+ * the record's lock. A run with the cache writes under its own key, onto
+ * no entries when the record is gone or no longer one under that key, as
+ * another run may have taken out of it a test it saw fail. A run without
+ * the cache only takes its tests out of a record there is.
  */
-async function recordValidators(): Promise<{ readonly document: ValidateFunction<CheckedDocument>; readonly attempt: ValidateFunction<AttemptRecord> }> {
-  const compiled = new URL('./result-cache-validators.cjs', import.meta.url);
+async function writeChanges(recordPath: string, cache: ResultCache | undefined, kept: ReadonlyMap<string, CacheEntry>, removed: ReadonlySet<string>): Promise<void> {
+  await withFileLock(`${recordPath}.lock`, RECORD_LOCK_WAIT_MS, () => new Error('another run kept the record locked'), async () => {
+    const read = await readRecord(recordPath);
+    const latest = typeof read === 'string' ? undefined : read;
+    const key = cache === undefined ? latest : { key: cache.key, keyParts: cache.keyParts };
 
-  // The build compiles these checks to standalone code next to this module (`scripts/build-validators.ts`),
-  // since compiling the schemas here costs over 100ms on every CLI start. Sources have no such file.
-  if (existsSync(compiled)) {
-    return await import(compiled.href);
-  }
-
-  const [{ Ajv2020 }, { default: addFormats }] = await Promise.all([import('ajv/dist/2020.js'), import('ajv-formats')]);
-  const ajv = new Ajv2020({ strict: false });
-  addFormats.default(ajv);
-  const schema = (name: string): object => {
-    const parsed: unknown = JSON.parse(readFileSync(new URL(`../../schema/${name}.schema.json`, import.meta.url), 'utf8'));
-
-    if (!isPlainObject(parsed)) {
-      throw new Error(`the installed ${name} schema is invalid`);
+    if (key === undefined) {
+      return;
     }
 
-    return parsed;
-  };
+    const base = latest?.key === key.key ? latest.entries : new Map<string, CacheEntry>();
 
-  ajv.addSchema(schema('report-v1'));
-
-  return {
-    document: ajv.compile<CheckedDocument>(schema('result-cache-v1')),
-    // An attempt `reusable` wrote is a record in the report's shape: its extra members are optional ones report-1 admits.
-    attempt: ajv.compile<AttemptRecord>({ $ref: 'https://e2e.dev/schema/report-v1.schema.json#/$defs/attempt' }),
-  };
-}
-
-/**
- * Writes `entries` under the cache's key as a `result-cache-1` document,
- * with the key's parts, each runtime input once, and the entries' input
- * tokens, each token once and each set of them once, while they fit
- * `MAX_INPUT_BYTES` and what the rest of the record leaves of
- * `MAX_RECORD_BYTES`.
- */
-async function writeRecord(recordPath: string, cache: ResultCache, entries: ReadonlyMap<string, CacheEntry>): Promise<void> {
-  const runtimeTable = [...new Set([...entries.values()].flatMap((entry) => entry.runtime))].toSorted(compareCodePoints);
-  const runtimeIndexes = new Map(runtimeTable.map((input, index) => [input, index]));
-  const checkpoint = await cache.checkpoint();
-  const header = { schemaVersion: SCHEMA_VERSION, checkpoint, key: cache.key, keyParts: cache.keyParts, ...(runtimeTable.length === 0 ? {} : { runtime: runtimeTable }) };
-  const stored = [...entries].map(([id, { inputs, analysis, runtime, ...entry }]) => ({
-    id,
-    inputs,
-    member: { ...entry, ...(analysis === undefined ? {} : { analysis }), ...(runtime.length === 0 ? {} : { runtime: runtime.map((input) => runtimeIndexes.get(input)) }) },
-  }));
-  const base = Buffer.byteLength(`${JSON.stringify({ ...header, entries: sortedEntries(stored.map(({ id, member }) => [id, member])) })}\n`);
-  // The `inputs` member's own name and brackets take the rest of a kilobyte at most.
-  const budget = Math.min(MAX_INPUT_BYTES, MAX_RECORD_BYTES - base - 1024);
-  const files: string[] = [];
-  const indexes = new Map<string, number>();
-  const sets: Record<string, number[]> = {};
-  let bytes = 0;
-
-  const withInputs = stored.map(({ id, inputs, member }): [string, object] => {
-    let setId = inputs === undefined ? undefined : cache.tokens.setIds.get(inputs);
-
-    if (inputs !== undefined && setId === undefined) {
-      setId = sha256Hex(inputs.join('\n')).slice(0, INPUT_TOKEN_LENGTH);
-      cache.tokens.setIds.set(inputs, setId);
+    if (latest?.key === key.key && kept.size === 0 && ![...removed].some((id) => base.has(id))) {
+      return;
     }
 
-    if (inputs === undefined || setId === undefined) {
-      return [id, member];
-    }
-
-    const added = Object.hasOwn(sets, setId) ? 0 : inputs.filter((token) => !indexes.has(token)).length * TOKEN_BYTES + inputs.length * INDEX_BYTES + SET_ID_BYTES;
-
-    if (bytes + added + SET_ID_BYTES > budget) {
-      return [id, member];
-    }
-
-    bytes += added + SET_ID_BYTES;
-
-    if (!Object.hasOwn(sets, setId)) {
-      sets[setId] = inputs.map((token) => {
-        const existing = indexes.get(token);
-
-        if (existing !== undefined) {
-          return existing;
-        }
-
-        const index = files.push(token) - 1;
-        indexes.set(token, index);
-
-        return index;
-      });
-    }
-
-    return [id, { ...member, inputs: setId }];
+    await writeRecord(recordPath, key, new Map([...[...base].filter(([id]) => !removed.has(id)), ...kept]));
   });
-
-  await writeTextReport(recordPath, `${JSON.stringify({ ...header, inputs: { files, sets }, entries: sortedEntries(withInputs) })}\n`);
 }
 
-/** `entries` as a document's `entries` member, sorted by result id. */
-function sortedEntries(entries: readonly (readonly [string, unknown])[]): Record<string, unknown> {
-  return Object.fromEntries(entries.toSorted(([a], [b]) => compareCodePoints(a, b)));
+/**
+ * Writes `entries` under `key` as a `result-cache-5` document, with the
+ * digest of each part of the key, and each input row and each set of rows
+ * of the entries once, which each entry names by its index. A record past
+ * `MAX_RECORD_BYTES` is one a later run cannot read, so it runs every
+ * test.
+ */
+async function writeRecord(recordPath: string, { key, keyParts }: Pick<DecodedRecord, 'key' | 'keyParts'>, entries: ReadonlyMap<string, CacheEntry>): Promise<void> {
+  const inputs: InputRow[] = [];
+  const sets: number[][] = [];
+  const rowIndex = indexer(inputs, (row: InputRow) => row);
+
+  // Entries share each set object, and a set read from the record and one
+  // the analysis answered may hold the same rows.
+  const setIndex = indexer(sets, (set: readonly InputRow[]) => set.map(rowIndex));
+  const stored = [...entries].map(([id, { sets: shared, inputs: rows, ...entry }]): [string, StoredEntry] => [id, { ...entry, sets: shared.map(setIndex), inputs: rows.map(rowIndex) }]);
+
+  const document = { schemaVersion: SCHEMA_VERSION, key, keyParts, inputs, sets, entries: Object.fromEntries(stored.toSorted(([a], [b]) => compareCodePoints(a, b))) };
+
+  // Compact: indented, a record near the size cap would pass it.
+  await writeTextReport(recordPath, `${JSON.stringify({ ...document, digest: sha256Hex(JSON.stringify(document)) })}\n`);
+}
+
+/**
+ * The index in `list` of what `store` makes of an item, added once: an item
+ * seen before by its identity, and another whose stored form is the same
+ * as one in the list by its JSON.
+ */
+function indexer<Item extends object, Stored>(list: Stored[], store: (item: Item) => Stored): (item: Item) => number {
+  const byItem = new Map<Item, number>();
+  const byText = new Map<string, number>();
+
+  return (item) =>
+    memo(byItem, item, () => {
+      const stored = store(item);
+      return memo(byText, JSON.stringify(stored), () => list.push(stored) - 1);
+    });
 }

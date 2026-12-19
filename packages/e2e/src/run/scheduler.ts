@@ -52,6 +52,7 @@ import {
   type PairStart,
   type StepHoldMessage,
   type WirePair,
+  type WorkerFixtureReads,
   type WorkerToMain,
   decodeResult,
 } from './worker/protocol.ts';
@@ -72,6 +73,8 @@ interface PairIdentity {
 export interface SchedulerEvents {
   onResult(result: ResultRecord): void;
   onSerialGroup(group: SerialGroupRecord): void;
+  /** A worker tore its worker fixtures down, with what it noted by then. */
+  onWorkerFixtureReads?(reads: WorkerFixtureReads): void;
   onRunError(error: RunError): void;
   /** A worker asks the run to stop over a run-level configuration failure. */
   onRunAbort(error: RunError): void;
@@ -1182,6 +1185,7 @@ class Scheduler {
       }
       case 'shutdown-done': {
         for (const runError of message.runErrors) this.options.events.onRunError(runError);
+        if (message.fixtureReads !== undefined) this.options.events.onWorkerFixtureReads?.(message.fixtureReads);
         if (message.debug !== undefined) this.options.events.onDebug?.(message.debug);
         if (message.aiTrace !== undefined) this.options.events.onAiTrace?.(message.aiTrace);
         break;

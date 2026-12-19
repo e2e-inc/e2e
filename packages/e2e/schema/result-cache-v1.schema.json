@@ -1,119 +1,26 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://e2e.dev/schema/result-cache-v1.schema.json",
-  "title": "e2e result-cache-1",
-  "description": "The record `e2e run --result-cache` keeps in `<output>/result-cache.json`: every test whose passing result a later run may reuse, with the app paths it visited and the fingerprint of what it depends on. Advisory: a runner that finds any other document reads no record and runs every test.",
+  "title": "e2e result-cache-5",
+  "description": "The record `e2e run --result-cache` keeps in `<output>/result-cache.json`: every test whose passing result a later run may reuse, with the app paths it visited and each input it depends on. Advisory: a runner that finds any other document reads no record and runs every test.",
   "type": "object",
   "additionalProperties": false,
   "required": [
     "schemaVersion",
     "key",
-    "entries"
+    "inputs",
+    "sets",
+    "entries",
+    "digest"
   ],
   "properties": {
     "schemaVersion": {
-      "const": "result-cache-1"
+      "const": "result-cache-5"
     },
     "key": {
       "description": "The digest of what decides a pass outside the tests' dependencies: the config, its file, the resolved timeouts and screenshot and trace cache settings, a headed browser, the runner, and each target's engine, app, and replay profile. A run under another key reuses no entry.",
       "type": "string",
       "pattern": "^[a-f0-9]{64}$"
-    },
-    "checkpoint": {
-      "description": "The per-test digests of the dependency analysis and the source snapshot they hold for, which spare a later run the analysis while no file it read changed. Git's `HEAD` and the state of each changed path, as tokens, stand for the checkout; `inputs` for the Git-visible files the analysis read; `guard` for what it read outside Git's view. `recipes` and `pages` let a later run update the digests after an edit of pages that leaves what the module graph reads of them as it was. `key` binds every member to the host, checkout, project, test files, analyzer and Git's file listing. The record names no Git-visible file and holds no content.",
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["key", "head", "dirty", "inputs", "guard", "digests", "recipes", "pages", "unvisited"],
-      "properties": {
-        "key": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
-        "head": {
-          "description": "The commit `HEAD` named.",
-          "type": "string",
-          "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
-        },
-        "dirty": {
-          "description": "Each path that differed from `head`, by the first 24 hex characters of the SHA-256 of its path, with the same of its path, mode and blob id, or `none` once deleted.",
-          "type": "object",
-          "propertyNames": { "pattern": "^[a-f0-9]{24}$" },
-          "additionalProperties": { "type": "string", "pattern": "^(?:[a-f0-9]{24}|none)$" }
-        },
-        "inputs": {
-          "description": "Each Git-visible file the analysis read, by the first 24 hex characters of the SHA-256 of its path, sorted.",
-          "type": "array",
-          "uniqueItems": true,
-          "items": { "type": "string", "pattern": "^[a-f0-9]{24}$" }
-        },
-        "guard": {
-          "description": "What the analysis read outside Git's view, as the dependency analysis encodes it, and its digest when the analysis read it.",
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["paths", "digest"],
-          "properties": {
-            "paths": { "type": "array", "items": { "type": "string", "minLength": 1 } },
-            "digest": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
-          }
-        },
-        "digests": {
-          "description": "Each digest of the analysis, by the SHA-256 of its test file and paths.",
-          "type": "object",
-          "propertyNames": { "pattern": "^[a-f0-9]{64}$" },
-          "additionalProperties": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
-        },
-        "recipes": {
-          "description": "How a later run works out each digest that has a recipe after an edit of its pages alone, by the same key as `digests`: the hash of every input but its pages, its pages in order, each as the first 24 hex characters of the SHA-256 of its path, and the index of the variant of each page it reads.",
-          "type": "object",
-          "propertyNames": { "pattern": "^[a-f0-9]{64}$" },
-          "additionalProperties": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["base", "pages", "variants", "exceptions"],
-            "properties": {
-              "base": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
-              "pages": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^[a-f0-9]{24}$" } },
-              "variants": { "description": "The index in `variants` of each of `pages`, in the same order.", "type": "array", "items": { "type": "integer", "minimum": 0 } },
-              "exceptions": {
-                "description": "Each page of another recipe the base holds, which this recipe cannot read as a page, by the same token: an edit of one leaves this recipe out.",
-                "type": "array",
-                "uniqueItems": true,
-                "items": { "type": "string", "pattern": "^[a-f0-9]{24}$" }
-              }
-            }
-          }
-        },
-        "pages": {
-          "description": "Each page of `recipes`, by the same token: the hash of what the module graph reads of it in each of its variants, which an edit must leave as it was, and each way a recipe reads it, with its hash in the digests: its full script, stylesheet or data hash when `whole`, else that of the statements each of `demands` needs, each demand as the indices of the exports it reads, in the page's exports sorted by code point.",
-          "type": "object",
-          "propertyNames": { "pattern": "^[a-f0-9]{24}$" },
-          "additionalProperties": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["structure", "variants"],
-            "properties": {
-              "structure": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
-              "variants": {
-                "type": "array",
-                "minItems": 1,
-                "items": {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "required": ["hash", "whole", "demands"],
-                  "properties": {
-                    "hash": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
-                    "whole": { "type": "boolean" },
-                    "demands": { "type": "array", "items": { "type": "array", "items": { "type": "integer", "minimum": 0 } } }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "unvisited": {
-          "description": "Each script only the routes reach that no lookup served, by the same token as `pages`, with the hash of what the module graph reads of it once an edit worked it out, else empty: an edit that leaves that as it was changes no digest.",
-          "type": "object",
-          "propertyNames": { "pattern": "^[a-f0-9]{24}$" },
-          "additionalProperties": { "type": "string", "pattern": "^(?:[a-f0-9]{64})?$" }
-        }
-      }
     },
     "keyParts": {
       "description": "The SHA-256 of each part of `key`, by name, which `--explain` compares to name the parts that changed. Diagnostic only.",
@@ -124,42 +31,33 @@
       }
     },
     "inputs": {
-      "description": "The input files of the entries, which `--explain` compares to name the files that changed. Diagnostic only: a runner reads an entry whose set is not here whole as one with no list.",
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "files",
-        "sets"
-      ],
-      "properties": {
-        "files": {
-          "description": "Each input file once, as a token: the first 24 hex characters of the SHA-256 of its project-relative path and its content hash together. The record names no file.",
-          "type": "array",
-          "items": {
+      "description": "Each input of the entries once, as `[key, hash]`. The key is `<kind>:<rest>`: a file's content (`file`), the names of the files Git lists, tracked or untracked and not ignored, in a package, by the nearest package.json above each, or the checkout's root (`list`), a build output file (`output`), or the names and contents of the route files Git ignores in an app (`routes`). `env:<names>` is the values of the env keys the test and its hooks used, each name URI-encoded, joined by commas, a name that ends in `*` standing for every key it is the prefix of. Each path is project-relative with `/` separators, `.` for the project root, `..` only before its names for a path outside the project but inside the Git checkout, and never in `node_modules` or `.git`, but for `output` and a `file` the package manager writes as it installs, such as `node_modules/.modules.yaml`. The hash of a file is its Git blob hash, by the checkout's hash algorithm, of a list, output, or the route files of an app the SHA-256 of what it held when the test passed, and of an env input the HMAC-SHA-256 of its values under a random key kept in `node_modules/.cache/e2e/result-cache-env.key`, outside the output directory. A runner writes no other input, and reads no record whose digest does not hold.",
+      "type": "array",
+      "items": {
+        "type": "array",
+        "prefixItems": [
+          {
             "type": "string",
-            "pattern": "^[a-f0-9]{24}$"
+            "pattern": "^(?:file|list|output|env|routes):"
+          },
+          {
+            "type": "string",
+            "pattern": "^[a-f0-9]{40}(?:[a-f0-9]{24})?$"
           }
-        },
-        "sets": {
-          "description": "Each set of input files an entry depends on, once, by its id: indexes into `files`.",
-          "type": "object",
-          "additionalProperties": {
-            "type": "array",
-            "items": {
-              "type": "integer",
-              "minimum": 0
-            }
-          }
-        }
+        ],
+        "minItems": 2,
+        "maxItems": 2
       }
     },
-    "runtime": {
-      "description": "Each project file an entry's test worker or app command used at runtime, once, sorted, as `<kind>:<path>`: a file read (`read`) or loaded as a module (`module`), a directory listed (`list`) or the whole tree below it (`tree`), a path's metadata read (`stat`), or a path probed (`probe`). Each path is project-relative with `/` separators, `.` for the project root, and never in `node_modules`, `.git`, or `.next`. A runner reads no record that holds any other, or an entry with an index past the end.",
+    "sets": {
+      "description": "Each set of inputs entries share once, such as the files of an app every path of it depends on, as indexes into `inputs`.",
       "type": "array",
-      "uniqueItems": true,
       "items": {
-        "type": "string",
-        "pattern": "^(?:read|list|tree|stat|probe|module):(?:\\.|(?![a-zA-Z]:)(?!\\.\\.?(?:/|$))[^/\\\\\\u0000]+(?:/(?!\\.\\.?(?:/|$))[^/\\\\\\u0000]+)*)$"
+        "type": "array",
+        "items": {
+          "type": "integer",
+          "minimum": 0
+        }
       }
     },
     "entries": {
@@ -171,7 +69,9 @@
         "required": [
           "testId",
           "paths",
-          "fingerprint",
+          "targets",
+          "sets",
+          "inputs",
           "attempts"
         ],
         "properties": {
@@ -189,31 +89,34 @@
               "pattern": "^/"
             }
           },
-          "fingerprint": {
-            "description": "The fingerprint of the test file, what it imports, the app files those paths and the app as a whole depend on, as the framework's dependency analysis computed it when the test passed, what each file in `runtime` held when the run that passed began, and the trace cache recordings its agent steps replay.",
-            "type": "string",
-            "minLength": 1
+          "targets": {
+            "description": "The names of the targets whose app the pass ran against: its own, and each other target whose app it requested, sorted. A later run reuses the pass only when it selects each of them.",
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
           },
-          "analysis": {
-            "description": "The dependency analysis and `runtime` part of `fingerprint`, without the trace cache recordings, which tells a changed recording from a changed file for `--explain`. Diagnostic only.",
-            "type": "string",
-            "minLength": 1
-          },
-          "inputs": {
-            "description": "The id of the entry's set of input files in `inputs.sets`, absent when the record keeps no list for it. Diagnostic only.",
-            "type": "string",
-            "pattern": "^[a-f0-9]{24}$"
-          },
-          "runtime": {
-            "description": "The project files the test worker and the app command used at runtime that `fingerprint` covers, as indexes into the record's `runtime`.",
+          "sets": {
+            "description": "The sets of inputs the pass shares with other passes, as indexes into the record's `sets`.",
             "type": "array",
             "items": {
               "type": "integer",
               "minimum": 0
             }
           },
+          "inputs": {
+            "description": "The other inputs the pass depends on, as indexes into the record's `inputs`. With its sets, these are the test file and what it imports, the app files, the file lists of their packages, build outputs and env those paths and the app as a whole depend on, as the framework's dependency analysis read them, and the env keys the test worker used at runtime. A later run reuses the pass only while every one holds.",
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
           "attempts": {
-            "description": "The passing attempts a reuse reports, as the run that passed recorded them, each in the shape a report-1 attempt takes, without artifacts and not expected to fail. A runner checks each against the report-1 attempt schema and reads no record that holds one it rejects.",
+            "description": "The passing attempts a reuse reports, as the run that passed recorded them, each in the shape a report-1 attempt takes, without artifacts and not expected to fail. A runner reads no record that holds one of another shape.",
             "type": "array",
             "minItems": 1,
             "items": {
@@ -230,21 +133,82 @@
                 "cleanup"
               ],
               "properties": {
-                "id": { "type": "string", "minLength": 1 },
-                "index": { "type": "integer", "minimum": 0 },
-                "status": { "const": "passed" },
-                "startedAt": { "type": "string", "format": "date-time" },
-                "durationMs": { "type": "integer", "minimum": 0 },
-                "steps": { "type": "array", "items": { "type": "object", "properties": { "artifacts": { "type": "array", "maxItems": 0 } } } },
-                "artifacts": { "type": "array", "maxItems": 0 },
-                "secondaryErrors": { "type": "array", "maxItems": 0 },
-                "cleanup": { "const": "complete" }
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "index": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "status": {
+                  "const": "passed"
+                },
+                "startedAt": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "durationMs": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "steps": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "artifacts": {
+                        "type": "array",
+                        "maxItems": 0
+                      }
+                    }
+                  }
+                },
+                "artifacts": {
+                  "type": "array",
+                  "maxItems": 0
+                },
+                "secondaryErrors": {
+                  "type": "array",
+                  "maxItems": 0
+                },
+                "cleanup": {
+                  "const": "complete"
+                }
               },
-              "not": { "anyOf": [{ "required": ["expectedFailure"] }, { "required": ["error"] }, { "required": ["failure"] }, { "required": ["skip"] }] }
+              "not": {
+                "anyOf": [
+                  {
+                    "required": [
+                      "expectedFailure"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "error"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "failure"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "skip"
+                    ]
+                  }
+                ]
+              }
             }
           }
         }
       }
+    },
+    "digest": {
+      "description": "The SHA-256 of the rest of the document, as JSON with no space between its members, in the order they appear in it. A runner reads no record whose digest does not hold, as after a hand edit or a write cut short.",
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
     }
   }
 }

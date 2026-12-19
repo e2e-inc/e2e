@@ -99,11 +99,13 @@ export class SuiteHooks implements SuiteHookRunner {
 
   /**
    * Tears the worker fixtures down, last set up first, each within its own
-   * cleanup budget. A failed teardown is a run error.
+   * cleanup budget, and says whether there was one. A failed teardown is a
+   * run error.
    */
-  async tearDownWorkerFixtures(report?: (error: RunError) => void | Promise<void>): Promise<void> {
+  async tearDownWorkerFixtures(report?: (error: RunError) => void | Promise<void>): Promise<boolean> {
     const { config, workerFixtures } = this.context;
-    for (const teardown of workerFixtures.close()) {
+    const teardowns = workerFixtures.close();
+    for (const teardown of teardowns) {
       try {
         const label = `fixture "${teardown.name}" teardown`;
         await this.within(label, config.cleanupTimeout, { name: `a worker ${label}`, settable: false }, () => teardown.run());
@@ -114,5 +116,6 @@ export class SuiteHooks implements SuiteHookRunner {
         else this.context.runErrors.push(error);
       }
     }
+    return teardowns.length > 0;
   }
 }

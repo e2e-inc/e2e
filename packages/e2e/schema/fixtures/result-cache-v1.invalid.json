@@ -1,65 +1,35 @@
 {
-  "schemaVersion": "result-cache-1",
+  "schemaVersion": "result-cache-3",
   "key": "main",
-  "checkpoint": {
-    "key": "3333333333333333333333333333333333333333333333333333333333333333",
-    "head": "main",
-    "dirty": {
-      "src/app/page.tsx": "modified"
-    },
-    "inputs": [
-      "src/app/page.tsx"
-    ],
-    "guard": {
-      "paths": [
-        ""
-      ]
-    },
-    "digests": {
-      "tests/greeting.e2e.ts": "not-a-digest"
-    },
-    "recipes": {
-      "tests/greeting.e2e.ts": {
-        "base": "not-a-digest",
-        "pages": [
-          "src/app/page.tsx"
-        ]
-      }
-    },
-    "pages": {
-      "src/app/page.tsx": {
-        "structure": "not-a-digest",
-        "variants": [
-          {
-            "hash": "not-a-digest",
-            "demands": [
-              [-1]
-            ]
-          }
-        ]
-      }
-    },
-    "unvisited": {
-      "src/app/other.tsx": "not-a-digest"
-    }
-  },
   "keyParts": {
-    "runner": "not-a-digest"
+    "e2e version": "not-a-digest"
   },
-  "inputs": {
-    "files": [
-      "src/app/page.tsx"
+  "inputs": [
+    [
+      "file:/etc/passwd",
+      "not-a-digest"
     ],
-    "sets": {
-      "x": [
-        -1
-      ]
-    }
-  },
-  "runtime": [
-    "read:../outside.txt",
-    "read:/etc/passwd",
-    "write:data/item.json"
+    [
+      "dir:data",
+      "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+    ],
+    [
+      "worker-env:CI",
+      "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+    ],
+    [
+      "file:app/page.tsx",
+      "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+      null
+    ],
+    [
+      "src/app/page.tsx"
+    ]
+  ],
+  "sets": [
+    [
+      -1
+    ]
   ],
   "entries": {
     "796f9448ca33432eb89feae732745c219a76c105fc352ee33d9912e10bf09695": {
@@ -67,7 +37,6 @@
       "paths": [
         "about"
       ],
-      "fingerprint": "",
       "attempts": [
         {
           "id": "018f0f5c-7b2a-7abc-8abc-0123456789ab",
@@ -85,10 +54,13 @@
           "cleanup": "failed"
         }
       ],
-      "inputs": "src/app/page.tsx",
-      "runtime": [
+      "inputs": [
         -1
+      ],
+      "sets": [
+        "zero"
       ]
     }
-  }
+  },
+  "digest": "not-a-digest"
 }

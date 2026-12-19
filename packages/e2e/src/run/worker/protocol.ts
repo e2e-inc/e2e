@@ -21,6 +21,7 @@ import type { StepHold } from '../step-hold.ts';
 import type { StepProgress } from '../records.ts';
 import type { HostAllocation, HostAvailability } from '@e2e-dev/core/lib/run/reservations';
 import type { ServiceReply, ServiceWire } from '../services.ts';
+import type { ResultCacheFramework } from '../dependencies/index.ts';
 
 /** One runnable pair on the wire; the worker resolves the test function. */
 export interface WirePair {
@@ -93,8 +94,13 @@ export interface WorkerBootstrap {
   readonly aiTrace: boolean;
   /** Whether each top-level step waits for the runner's `step-release` (`e2e run --step`). */
   readonly holdSteps: boolean;
-  /** Whether each attempt records the app paths it visited, for the result cache. */
-  readonly collectVisitedPaths?: boolean | undefined;
+  /**
+   * For the result cache: each attempt records the app paths it visited,
+   * by the rules of the cache's `framework`, and the requests of a loopback
+   * host or of one of the run's apps (`origins`) and the env keys the worker used from before the config loads, the project's
+   * code told from installs by the Git checkout `top`.
+   */
+  readonly runtimeReads?: { readonly top: string; readonly framework: ResultCacheFramework; readonly origins: readonly string[] } | undefined;
   /** Serialized service values from the runner for the `services` fixture. */
   readonly services: ServiceWire;
 }
@@ -467,12 +473,26 @@ export interface CleanupErrorMessage {
 }
 
 /**
+ * What a worker noted by the time it tore its worker fixtures down, for
+ * the result cache: its target, the test files of the units it ran, its
+ * `notedReads`, and when it took them, in milliseconds.
+ */
+export type WorkerFixtureReads = {
+  readonly target: string;
+  readonly files: readonly string[];
+  readonly runtimeReads: string[] | undefined;
+  readonly end: number;
+};
+
+/**
  * The worker's last word before it exits: engine disposal happens after the
  * final unit drained its errors, so its outcome rides here.
  */
 export interface ShutdownDoneMessage {
   readonly type: 'shutdown-done';
   readonly runErrors: readonly RunError[];
+  /** What the worker noted once it tore its worker fixtures down, when it had one. */
+  readonly fixtureReads?: WorkerFixtureReads;
   /** Phase timings drained from this worker since the last unit. */
   readonly debug?: DebugSnapshot;
   /** Model calls drained from this worker since the last unit, open ones included. */

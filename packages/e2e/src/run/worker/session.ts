@@ -14,6 +14,7 @@ import { uuidv7 } from '@e2e-dev/core/lib/internal/ids';
 import { abortError, cancelledError } from '@e2e-dev/core/lib/internal/time';
 import { TargetExecutor, type TargetExecutorOptions } from '../execute.ts';
 import { encodeResult } from '../records.ts';
+import { notedReads } from '../runtime-reads.ts';
 import type { HoldReads, StepHold } from '../step-hold.ts';
 import type { HeldTestTools } from './held-test-tools.ts';
 import { countsTowardFailureLimit, disappearedResult } from '../units.ts';
@@ -27,7 +28,7 @@ type LoadTests = (unit: RunUnitMessage, reusable: ModuleRegistration | undefined
 
 export interface TargetWorkerDeps extends Pick<TargetExecutorOptions,
   'config' | 'target' | 'sessionStore' | 'runId' | 'artifactsRoot' | 'rerunDir' | 'headed' | 'resource' |
-  'reserveHost' | 'isolated' | 'debug' | 'inMemory' | 'services' | 'collectVisitedPaths'> {
+  'reserveHost' | 'isolated' | 'debug' | 'inMemory' | 'services' | 'resultCacheTraits'> {
   readonly workerSlot: number;
   readonly loadTests: LoadTests;
   /** Wait for a release at every step in step mode. Pauses always wait. */
@@ -77,6 +78,8 @@ export class TargetWorker {
   private shutdownOnce: Promise<void> | undefined;
   /** Steps and pauses waiting for `step-release`, by hold ID. */
   private readonly holds = new Map<string, WorkerHold>();
+  /** The test files of the units this worker ran. */
+  private readonly files = new Set<string>();
 
   /** Gets any pending hold for a request that names the attachment rather than the hold. */
   private get firstHold(): WorkerHold | undefined {
@@ -370,6 +373,7 @@ export class TargetWorker {
     // failed results for every pair it never heard about. Reporting the unit
     // done first would clear that bookkeeping and drop those tests silently.
     this.answersFailures = message.answersFailures === true;
+    this.files.add(message.file);
     // A setup test owns its realm, so only a file unit runs in an instance an earlier one left.
     const reusable = message.kind === 'file' ? executor.realms.takeReusable(message.file) : undefined;
     const { tests, registration } = await loadTests(message, reusable);
@@ -417,13 +421,12 @@ export class TargetWorker {
     // disposal records run errors after the last unit drained, so they ship
     // on a final message of their own; dispose itself never throws.
     const executor = this.executor;
-    if (executor !== undefined) {
-      // Live until revoked: a forced interrupt or the parent's disconnect during the dispose aborts it.
-      await executor.dispose(this.reuseController.signal.aborted ? {} : { reuseSignal: this.reuseController.signal });
-    }
+    // Live until revoked: a forced interrupt or the parent's disconnect during the dispose aborts it.
+    const tornDown = executor !== undefined && (await executor.dispose(this.reuseController.signal.aborted ? {} : { reuseSignal: this.reuseController.signal }));
     this.host.emit({
       type: 'shutdown-done',
       runErrors: executor === undefined ? [] : executor.runErrors.splice(0),
+      ...(tornDown ? { fixtureReads: { target: executor.target.name, files: [...this.files], runtimeReads: notedReads(), end: Date.now() } } : {}),
     });
     this.host.finished();
   }

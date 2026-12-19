@@ -7,7 +7,7 @@ import { ConfigurationError, InfrastructureError, translateEngineError } from '.
 import { DebugTrace } from '../internal/debug.ts';
 import { engineApp } from '../config/app.ts';
 import { abortError, cancelledError, NEVER_ABORTS, waitAtMost, withAbort, withScopedBudget } from '../internal/time.ts';
-import { createHandleSession, type SessionEvent } from '../engine/session.ts';
+import { createHandleSession, type HandleSessionOptions, type SessionEvent } from '../engine/session.ts';
 import type { ArtifactSink } from './client.ts';
 import { adoptSecrets, registerDerivedSecrets, releaseSessionLedger, resolveSecretValue, sessionLedger, type SavedSecrets } from './secrecy.ts';
 import { EngineError } from '../engine/contract.ts';
@@ -47,8 +47,10 @@ export interface SessionPlan {
   /** Resolve saved state after opening the handle and checking its storage support. */
   readonly session: RestoredState | (() => Promise<RestoredState>) | undefined;
   readonly traced: boolean;
-  /** See `HandleSessionOptions.trackRequests`. */
-  readonly trackRequests?: boolean;
+  /** See `HandleSessionOptions.onRequest`. */
+  readonly onRequest?: HandleSessionOptions['onRequest'];
+  /** See `HandleSessionOptions.requestHeaders`. */
+  readonly requestHeaders?: readonly string[];
   readonly video: VideoPolicy | undefined;
   readonly onVideoUnavailable?: () => void;
 }
@@ -250,7 +252,8 @@ export class EngineHost {
       targetName: this.target.name,
       artifactsDir,
       traced: plan.traced,
-      ...(plan.trackRequests === true ? { trackRequests: true } : {}),
+      ...(plan.onRequest === undefined ? {} : { onRequest: plan.onRequest }),
+      ...(plan.requestHeaders === undefined ? {} : { requestHeaders: plan.requestHeaders }),
       ...(this.debug.enabled ? { onTiming: this.debug.record.bind(this.debug) } : {}),
       onEvent: plan.onEvent ?? this.options.onEvent,
       redact: (text) => sessionLedger(session, this.config.allSecrets).redact(text),

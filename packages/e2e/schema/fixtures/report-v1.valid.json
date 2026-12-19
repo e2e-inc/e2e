@@ -775,6 +775,60 @@
     "carried": {
       "results": [
         {
+          "id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "testId": "tests/example.e2e.ts::reused",
+          "kind": "test",
+          "tags": [],
+          "declarationIndex": 3,
+          "titlePath": [
+            "reused from an earlier run"
+          ],
+          "file": "tests/example.e2e.ts",
+          "source": {
+            "file": "tests/example.e2e.ts",
+            "line": 3,
+            "column": 1
+          },
+          "targetId": "web",
+          "platform": "web",
+          "agent": "default",
+          "repeat": 0,
+          "selected": true,
+          "status": "passed",
+          "cached": true,
+          "attempts": [
+            {
+              "id": "018f0f5c-7b2a-7abc-8abc-4123456789ab",
+              "index": 0,
+              "status": "passed",
+              "startedAt": "2026-07-24T11:00:00.000Z",
+              "durationMs": 900,
+              "steps": [
+                {
+                  "id": "018f0f5c-7b2a-7abc-8abc-4123456789ab:0",
+                  "index": 0,
+                  "kind": "app",
+                  "api": "app.open",
+                  "label": "",
+                  "source": {
+                    "file": "tests/example.e2e.ts",
+                    "line": 3,
+                    "column": 1
+                  },
+                  "status": "passed",
+                  "startedAt": "2026-07-24T11:00:00.010Z",
+                  "durationMs": 400,
+                  "events": [],
+                  "artifacts": []
+                }
+              ],
+              "artifacts": [],
+              "secondaryErrors": [],
+              "cleanup": "complete"
+            }
+          ]
+        },
+        {
           "id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
           "testId": "tests/example.e2e.ts::carried",
           "kind": "test",
@@ -797,7 +851,6 @@
           "repeat": 0,
           "selected": true,
           "status": "passed",
-          "cached": true,
           "attempts": [
             {
               "id": "018f0f5c-7b2a-7abc-8abc-2123456789ab",

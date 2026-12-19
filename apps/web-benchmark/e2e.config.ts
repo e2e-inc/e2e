@@ -22,6 +22,7 @@ export default {
       app: {
         url: 'http://127.0.0.1:4280',
         command: { executable: 'pnpm', args: ['run', 'start'], reuseExisting: true },
+        root: './app',
       },
     },
   ],

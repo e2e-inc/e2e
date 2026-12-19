@@ -535,6 +535,13 @@ export interface EngineLaunchOptions<Options extends object = object> {
   readonly traced?: boolean;
   /** The handle emits `request` events (`Engine.requests`); set only by a run that reads them, as watching every request costs. */
   readonly trackRequests?: boolean;
+  /**
+   * With `trackRequests`, the request headers each `request` event reports
+   * in `headers`, by lower-case name, such as the ones a framework's client
+   * router marks its prefetches with. Only these: another may hold a
+   * credential.
+   */
+  readonly requestHeaders?: readonly string[];
   /** Present with --debug. Use fixed phase names only, never commands, arguments or app content. */
   readonly onTiming?: (phase: string, durationMs: number) => void;
   /** Unprompted events on this handle: what the app did, where it went, what failed. */
@@ -604,19 +611,20 @@ export type EngineEvent =
   | {
       /**
        * One URL the app requested or showed, on any screen or frame of the
-       * handle, only when it was launched with `trackRequests`: a `document`
-       * (each hop of a redirect too), `data` the page reads (fetch, XHR,
-       * event source, web socket), an `asset` (script, stylesheet, image,
-       * font, media, beacon), or a `navigation` a frame committed, one in
-       * the same document or from the back-forward cache included. Never
-       * traced or told to a program's `onEvent`.
+       * handle, only when it was launched with `trackRequests`: a request of
+       * any kind, such as a document and each hop of a redirect, data the
+       * page reads (fetch, XHR, event source, web socket), or an asset, and
+       * a navigation a frame committed, one in the same document or from the
+       * back-forward cache included. Never traced or told to a program's
+       * `onEvent`.
        */
       readonly type: 'request';
-      readonly kind: 'document' | 'data' | 'asset' | 'navigation';
       /** The URL as requested. */
       readonly url: string;
-      /** The app asked for it ahead of use (a prefetch), not to show it now. */
+      /** The app asked for it ahead of use (a prefetch), not to show it now, as the browser marks it (`Sec-Purpose: prefetch`). */
       readonly prefetch?: boolean;
+      /** The request's headers among `EngineLaunchOptions.requestHeaders`, by lower-case name; none without them. */
+      readonly headers?: Readonly<Record<string, string>>;
       /**
        * The URL whose redirect led here, on each hop of a redirect. A hop
        * that is no prefetch makes the URL before it one the app needed,
@@ -627,7 +635,7 @@ export type EngineEvent =
   | {
       /** The app may make requests the handle cannot report, such as a worker's. Sent only with `trackRequests`. */
       readonly type: 'request';
-      readonly kind: 'untracked';
+      readonly untracked: true;
     }
   | {
       readonly type: 'download';

@@ -447,7 +447,7 @@ export function toEventAttempt({ id, index, status, startedAt, durationMs, error
 export function toEventResult(record: ResultRecord): RunEventResult {
   return {
     ...encodeResult(record),
-    attempts: record.attempts.map(({ visited: _visited, runtimeReads: _runtimeReads, ...attempt }) => attempt),
+    attempts: record.attempts.map(({ visited: _visited, runtimeReads: _runtimeReads, readsEnd: _readsEnd, ...attempt }) => attempt),
     target: { name: record.target.name, platform: record.target.platform },
   };
 }

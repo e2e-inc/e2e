@@ -60,12 +60,13 @@ import { processSecrets, redactProviderKeys, registerProviderKeys, registerStati
 import { warnOfNodeDebug } from './node-debug.ts';
 import { nextRerunDir, pruneArtifacts } from './result-paths.ts';
 import { failedSkipIds, recordSinceLastRun, type SinceLastRun } from './since-last-run.ts';
-import { cachedResults, openResultCache, primeEntry, recordResultCache, withoutCached, type ResultCache } from './result-cache.ts';
+import { cachedResults, openResultCache, recordResultCache, withoutCached, type ResultCache } from './result-cache.ts';
 import { RUNTIME_READS_SENTINEL } from './runtime-reads.ts';
 import { isResultCacheFramework, RESULT_CACHE_FRAMEWORKS, type ResultCacheFramework } from './dependencies/index.ts';
 import { carryForward, fileDurationKey, lastFailedIds, readLastRun, readWithReruns, reportArtifactPaths, retainCollectedHistory, type RerunCollection } from './last-run.ts';
 import { loadTimings, writeTimings } from './timings.ts';
 import { childProcessSpawner } from './worker/handle.ts';
+import type { WorkerFixtureReads } from './worker/protocol.ts';
 import { copyServiceValues, neededServices, NO_SERVICES, pickServices, startServices, type RunServices } from './services.ts';
 import { setSecretRegistry } from '@e2e-dev/core/lib/secrets';
 import type { RecordingMode } from '../types/project.ts';
@@ -523,6 +524,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
   const runErrors: RunError[] = [];
   const results: ResultRecord[] = [];
   const serialGroups: SerialGroupRecord[] = [];
+  const fixtureReads: WorkerFixtureReads[] = [];
   /** The app commands the targets declare, once started. */
   let processes: AppProcesses | undefined;
   /** The config's services, once started. */
@@ -903,6 +905,15 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
    */
   let testsStarted = false;
 
+  // The result cache's save, started as the tests end, so its analysis runs
+  // while the run tears down. It drops a test the final report owes another
+  // run, a teardown failure included, once `finish` builds that report.
+  let recording: Promise<void> | undefined;
+  let settleReport: (report: Promise<Report1Document>) => void = () => undefined;
+  const finalReport = new Promise<Report1Document>((resolve) => {
+    settleReport = resolve;
+  });
+
   const finish = async (): Promise<RunOutcome> => {
     const written = testsStarted ? loaded.config : undefined;
     const aiTracePath = written === undefined ? undefined : await writeAiTrace(written);
@@ -911,18 +922,21 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     // Only a failed write, itself a run error, forces a rebuild that records it.
     const document = buildRunReport(currentExitCode());
     const recorded = runErrors.length;
-    const [reportPath, traces] = written === undefined
-      ? [undefined, new Map<string, string>()] as const
-      : await Promise.all([writeReports(written, document), writeTraces(written, document)]);
+    const failedSkips = loaded.config?.failOnSkippedFailure === true ? failedSkipIds(results, serialGroups) : new Set<string>();
+    const writing = written === undefined
+      ? Promise.resolve([undefined, new Map<string, string>()] as const)
+      : Promise.all([writeReports(written, document), writeTraces(written, document)]);
+    const final = writing.then(() => (runErrors.length === recorded ? document : buildRunReport(currentExitCode())));
+    if (recording !== undefined) settleReport(final);
+    const [reportPath, traces] = await writing;
     const exitCode = currentExitCode();
-    const report = runErrors.length === recorded ? document : buildRunReport(exitCode);
+    const report = await final;
     // Whether or not a test started: a run the filters left empty has still
     // judged the change, and one that stopped before its tests owes them a
     // run. From the final report, so a write that just failed counts.
     if (loaded.config !== undefined) {
-      const failedSkips = loaded.config.failOnSkippedFailure ? failedSkipIds(results, serialGroups) : new Set<string>();
       await recordSinceLastRun(outputLayout(loaded.config.output).sinceLastRun, sinceLastRun, report, rerunCollection.testIds, { pairs: selectedPairs, failedSkips });
-      if (testsStarted) await recordResultCache(outputLayout(loaded.config.output).resultCache, resultCache, results, report, rerunCollection.testIds, { pairs: selectedPairs, failedSkips }, appReads, explainCache);
+      await recording;
     }
     // Read back from the report rather than recomputed: the report derives
     // `blocked` from the results, and the outcome and the event must agree
@@ -988,6 +1002,21 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     return finish();
   }
   const config = loaded.config;
+
+  // The result cache reads its record and what Git says of the checkout
+  // while the run sets up and collects the tests, which it needs only
+  // after. A run that stops before it uses the cache never awaits it: its
+  // failure is said where the run does.
+  const framework = options.resultCache;
+  const cacheOff = framework === undefined ? undefined : resultCacheOff(options, config);
+  const opening =
+    framework === undefined || cacheOff !== undefined
+      ? undefined
+      : // Made before the cache opens, as the run writes into it: the analysis then finds the project's root as it leaves it.
+        mkdir(config.output, { recursive: true }).then(() => debug.time('result-cache.open', () => openResultCache(config, framework, options.headed === true, staticOutputLedger(config.allSecrets).redact, env)));
+
+  opening?.catch(() => undefined);
+
   git = redactGit(await (gitPending ?? detectGit(config.projectRoot, env)), redactStaticSecrets(config.allSecrets));
 
   setSecretRegistry(config);
@@ -1130,21 +1159,17 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     // are now, which is what a pass of this run is fingerprinted against.
     // A cache that cannot open is a notice, and every test runs; with
     // `--explain` it is said where the explanations are.
-    const framework = options.resultCache;
     let cached: ReadonlyMap<string, ResultRecord> = new Map();
     const cacheNotice = explainCache ?? ((message: string): void => notice('run', message));
-    const cacheOff = framework === undefined ? undefined : resultCacheOff(options, config);
     if (cacheOff !== undefined) cacheNotice(`the result cache is off for this run: ${cacheOff}`);
-    else if (framework !== undefined) {
+    else if (opening !== undefined) {
       try {
-        // Made before the cache opens, as the run writes into it: the analysis then finds the project's root as it leaves it.
-        await mkdir(config.output, { recursive: true });
-        const cache = await debug.time('result-cache.open', () => openResultCache(config, framework, options.headed === true, collection, selection, redactStaticSecrets(config.allSecrets)));
+        const cache = (await opening)(collection, selection);
         resultCache = cache;
         appReads = await mkdtemp(path.join(tmpdir(), 'e2e-runtime-reads-'));
-        // Before any app command starts: one that fails to note a path removes it.
-        await writeFile(path.join(appReads, RUNTIME_READS_SENTINEL), '');
-        cached = await debug.time('result-cache.lookup', () => cachedResults(selection, cache, redactStaticSecrets(config.allSecrets), explainCache));
+        // Before any app command starts: one that fails to note a use removes it.
+        await writeFile(path.join(appReads, RUNTIME_READS_SENTINEL), JSON.stringify([...cache.apps.values()].map(({ origin }) => origin)));
+        cached = await debug.time('result-cache.lookup', () => cachedResults(selection, cache, explainCache));
       } catch (cause) {
         await resultCache?.close();
         resultCache = undefined;
@@ -1241,7 +1266,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     const processHooks = {
       ci: isCiMode(env),
       env,
-      runtimeReads: resultCache === undefined ? undefined : appReads,
+      runtimeReads: resultCache === undefined || appReads === undefined ? undefined : appReads,
       notice: (message: string) => emit({ type: 'notice', target: 'app', message }),
       commandExited: (targetNames: readonly string[], cause: InfrastructureError) => {
         receiveAppFailure({ targetNames, error: serializeError(cause) });
@@ -1377,7 +1402,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     });
     const workerOptions = {
       runId, artifactsRoot, rerunDir, headed: options.headed ?? false, holdSteps: options.hold?.steps === true,
-      collectVisitedPaths: resultCache !== undefined,
+      runtimeReads: resultCache === undefined ? undefined : { top: resultCache.context.top, framework: resultCache.framework, origins: [...resultCache.apps.values()].map(({ origin }) => origin) },
       reserveHost: reservations.reserve,
       resourceFor: (target: string, slot: number) => allocations.get(target)?.resources?.[slot],
     };
@@ -1425,13 +1450,14 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
           return () => { receiveAppFailure = () => undefined; };
         },
         events: {
-          onResult: (result) => {
-            primeEntry(resultCache, result);
-            recordResult(result);
+          onResult: recordResult,
+          onWorkerFixtureReads: (reads) => {
+            fixtureReads.push(reads);
           },
           onSerialGroup: (group) => {
             serialGroups.push(group);
-            emit({ type: 'serial-group', group });
+            const { runtimeReads: _runtimeReads, readsEnd: _readsEnd, ...shown } = group;
+            emit({ type: 'serial-group', group: shown });
           },
           onRunError: recordRunError,
           onRunAbort: abortRun,
@@ -1509,6 +1535,10 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
       recordFailure(cause);
     }
     for (const result of pendingNonRun) recordResult(result);
+    if (testsStarted) {
+      const failedSkips = config.failOnSkippedFailure === true ? failedSkipIds(results, serialGroups) : new Set<string>();
+      recording = recordResultCache(outputLayout(config.output).resultCache, resultCache, results, serialGroups, fixtureReads, buildRunReport(currentExitCode()), finalReport, rerunCollection.testIds, { pairs: selectedPairs, failedSkips }, appReads, explainCache ?? ((message: string): void => notice('run', message)), explainCache);
+    }
     // Engines finish first: every worker is gone, and what `provision` leased
     // (a cloud device billed by the minute) should not wait on the app's
     // shutdown. Services go down after the apps that depended on them; a
@@ -1846,8 +1876,8 @@ function verdictExitCodes(results: readonly ResultRecord[], serialGroups: readon
  * run, strict replay runs each test to prove its recordings replay,
  * `--last-failed` asks to run again the tests that did not pass, and a
  * secret from a provider has values only a worker learns, which no
- * redaction here could keep out of a path the app reads and the record
- * keeps.
+ * redaction here could keep out of a URL path the app requests and the
+ * record keeps.
  */
 function resultCacheOff(options: Pick<RunOptions, 'rawConfig' | 'tests' | 'hold' | 'lastFailed'>, config: ResolvedRunConfig): string | undefined {
   if (options.rawConfig !== undefined) return 'a config passed as a value has no file to fingerprint';
@@ -1855,7 +1885,7 @@ function resultCacheOff(options: Pick<RunOptions, 'rawConfig' | 'tests' | 'hold'
   if (options.hold?.steps === true) return '--step runs every test it holds';
   if (config.cache.strict !== false) return 'strict replay (cache.strict) runs every test to prove its recordings';
   if (options.lastFailed === true) return '--last-failed runs again every test that did not pass';
-  if ([...config.allSecrets.values()].some((secret) => typeof secret.value !== 'string')) return 'a secret from a provider has a value the runner cannot keep out of the paths the app reads';
+  if ([...config.allSecrets.values()].some((secret) => typeof secret.value !== 'string')) return 'a secret from a provider has a value the runner cannot keep out of the URL paths the app requests';
   return undefined;
 }
 

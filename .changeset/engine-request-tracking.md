@@ -1,11 +1,10 @@
 ---
 '@e2e-dev/core': patch
-'@e2e-dev/mobile': patch
-'@e2e-dev/desktop': patch
-'@e2e-dev/electron': patch
 ---
 
-Add optional request tracking to the engine contract (`requests` on `Engine`, `trackRequests` on `EngineLaunchOptions`, and the `request` `EngineEvent` including `kind: 'untracked'`). This is an optional engine API that currently only the Chromium `@e2e-dev/web` engine implements.
+Add optional request tracking to `@e2e-dev/core/engine` so custom engines can report URLs the app requests or navigates to during a run.
+
+Set `requests: true` on `Engine` to opt in. Runs such as `--result-cache` then launch handles with `trackRequests: true` and optional lower-case header names in `requestHeaders` on `EngineLaunchOptions`. Emit `request` events on `EngineEvent` with `url` and optional `prefetch`, `redirectedFrom`, and matching `headers`, or `{ type: 'request', untracked: true }` when the handle cannot observe every request. Among built-in engines, only fresh local Chromium contexts in `@e2e-dev/web` implement this API.
 
 ```ts
 const engine = defineEngine({
@@ -17,7 +16,7 @@ const engine = defineEngine({
     return {
       async launch(options) {
         if (options.trackRequests) {
-          options.onEvent?.({ type: 'request', kind: 'navigation', url: 'http://localhost:3000/pricing' });
+          options.onEvent?.({ type: 'request', url: 'http://localhost:3000/pricing' });
         }
         return { async dispose() {} };
       },

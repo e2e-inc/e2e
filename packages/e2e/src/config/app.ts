@@ -1,10 +1,12 @@
 import { checkTargetApp as checkApp, isFileApp, nonEmptyString, resolveApp, type TargetAppDeclaration as AppDeclaration, type ResolvedApp as AutomationApp } from '@e2e-dev/core/lib/config/app';
 import { describeValue, httpUrl } from '@e2e-dev/core/lib/config/validate';
+import path from 'node:path';
 import type { Engine } from '@e2e-dev/core/engine';
 import { ConfigurationError } from '@e2e-dev/core/lib/internal/errors';
 import { obj, isRecord } from '@e2e-dev/core/lib/internal/objects';
 import { isPlainObject } from '@e2e-dev/core/lib/internal/options';
 import { didYouMean } from '@e2e-dev/core/lib/internal/suggest';
+import { isStrictlyInside } from '@e2e-dev/core/lib/internal/paths';
 import { portOf } from '@e2e-dev/core/lib/internal/urls';
 import type { CommandConfig } from '../types/project.ts';
 import { checkLog, digestCommand, envVariables, normalizeCommand } from './command.ts';
@@ -12,6 +14,8 @@ import { checkLog, digestCommand, envVariables, normalizeCommand } from './comma
 interface AppProcess {
   readonly command: CommandConfig | undefined;
   readonly readyUrl: string | undefined;
+  /** The app's source directory: as declared, relative to the config file, and absolute once resolved. */
+  readonly root?: string | undefined;
 }
 
 export interface TargetAppDeclaration extends AppDeclaration, AppProcess {}
@@ -20,12 +24,19 @@ export interface ResolvedApp extends AutomationApp, AppProcess {}
 /** Validate the process separately so the engine receives only the app. */
 export function checkTargetApp(name: string, engine: Engine, declared: unknown): TargetAppDeclaration {
   if (declared !== undefined && !isRecord(declared)) throw new ConfigurationError('INVALID_CONFIG', `target "${name}" app must be an object`);
-  const { command, readyUrl, ...app } = declared ?? {};
+  const { command, readyUrl, root, ...app } = declared ?? {};
   const where = `target "${name}" app`;
+  const source = nonEmptyString(root, `${where}.root`);
+
+  if (source !== undefined && command === undefined) {
+    throw new ConfigurationError('INVALID_CONFIG', `${where}.root names the source of the app its command serves: declare ${where}.command beside it`);
+  }
+
   return {
     ...checkApp(name, engine, app),
     command: command === undefined ? undefined : normalizeCommand(command as CommandConfig, `${where}.command`),
     readyUrl: nonEmptyString(readyUrl, `${where}.readyUrl`),
+    root: source,
   };
 }
 
@@ -140,13 +151,19 @@ export function resolveTargetApp(targetName: string, app: TargetAppDeclaration, 
     );
   }
 
+  const root = app.root === undefined ? undefined : path.resolve(projectRoot, app.root);
+
+  if (root !== undefined && root !== path.resolve(projectRoot) && !isStrictlyInside(projectRoot, root)) {
+    throw new ConfigurationError('INVALID_CONFIG', `${where} app.root must be a directory inside the project root, got ${JSON.stringify(app.root)}`);
+  }
+
   if (!command && !base) return { ...resolved, command, readyUrl: undefined };
   const unreachableHint = command === undefined
     ? "start the app there, point the target's app.url at where it runs, or give the target an app.command so the runner starts it"
     : command.reuseExisting === true
       ? "check that the process serving the target's app.url still runs. With reuseExisting the runner may use a process it did not start, and app.command.log captures only a command the runner started"
       : "check the target's app.command output and app.url. Set app.command.log if output is not captured";
-  return { ...resolved, command, readyUrl: command === undefined ? undefined : readyUrl, unreachableHint };
+  return { ...resolved, command, readyUrl: command === undefined ? undefined : readyUrl, root, unreachableHint };
 }
 
 /**

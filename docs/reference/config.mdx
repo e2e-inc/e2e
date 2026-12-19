@@ -599,6 +599,7 @@ targets: [
 | [`permissions`](#permissions) | `Record<string, AppPermissionState \| undefined> \| 'all'` | - |
 | [`command`](#command) | `CommandConfig` | - |
 | [`readyUrl`](#readyurl) | `string` | `url` |
+| [`root`](#root) | `string` | - |
 
 Each engine checks the keys at config load, with `INVALID_CONFIG` naming the
 target. A target with `app` needs an [engine](#engine).
@@ -925,6 +926,23 @@ readyUrl: 'http://localhost:3000/health', // default: url
 - Required without a `url`.
 - `{port}` in it is the port of `url`.
 
+#### `root`
+
+The directory of the app's source that
+[`--result-cache`](/reference/cli#result-cache) reads, relative to the
+config file.
+
+```ts
+root: './app', // a Next.js app in app/
+```
+
+- Needs a `command` beside it, and must be inside the project root.
+- `--result-cache` reuses no pass of a target without one. A test that
+  requests the app of such a target keeps no pass.
+- Without a `root` on any target, the result cache is off for the run.
+- With `--result-cache nextjs`, a root with no `app`, `src/app`, `pages`, or
+  `src/pages` directory turns the result cache off for the run.
+
 #### The app's site
 
 A test or the agent may open any http(s) URL, and `about:blank`. Every other
@@ -1015,8 +1033,7 @@ overrides it for one run.
 | `results/` | One directory per test: its [trace page](/debugging#traces), `trace.md`, when the [`trace`](#trace) mode keeps one, and its screenshots, videos, downloads, and logs, one `attempt-<n>/` per attempt. Cleared once a run's tests start. A `--last-failed` rerun keeps the files the runs before it name and writes its own attempts under each test's `rerun-<n>/` |
 | `sessions/` | The run's encrypted `test.setup` sessions, deleted when it ends |
 | `since-last-run.json` | Written by a [`--since-last-run`](/reference/cli#since-last-run) run, even when it leaves every test out: every test that passed or skipped itself, with the working tree it did so against. A run without the flag takes out the tests it saw fail, did not reach, or whose cleanup failed |
-| `result-cache.json` | Written by a [`--result-cache`](/reference/cli#result-cache) run: saved passing attempts, visited and requested URL paths, project-relative runtime file paths, and an optional checkpoint with repository-relative paths to check ignored files, directories, and links as well as hashes. Delete this file to clear saved results |
-| `dependency-graph.json` | Parser metadata, import specifiers, export and import names, hashes and local import resolution data saved between [`--result-cache`](/reference/cli#result-cache) runs (no URL paths from server calls). `--result-cache nextjs` can reuse the saved graph across processes on unchanged runs and eligible page, shared JS/TS, and JSON data edits, while broad or other changes and unsupported Git setups can still require full analysis and `nextjs-build` always analyzes. On full runs, `nextjs` may run analysis alongside tests and keeps passes only when inputs can be verified. Per-test reuse is still possible after full analysis. Delete this file to force fresh analysis |
+| `result-cache.json` | Written by a [`--result-cache`](/reference/cli#result-cache) run: saved passing attempts, visited and requested URL paths, and the project-relative paths of the files, packages and build outputs each test depends on, with their hashes, and the names of the env keys it depends on. Delete this file to clear saved results |
 | `videos/<session>/` | [`e2e mcp`](/reference/mcp#recording) session recordings |
 
 - A run that stops before its tests start writes nothing here: `NO_TESTS`, a
