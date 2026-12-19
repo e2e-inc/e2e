@@ -158,6 +158,19 @@ const PAGES: Readonly<Record<string, string>> = {
     src.addEventListener('dragend', () => { globalThis.ended += 1; });
     src.addEventListener('dragstart', () => { src.remove(); document.querySelector('#dst').style.display = 'none'; });
   </script></body>`,
+  // Four built-ins as Prototype.js 1.6.1 replaces them, before the engine first reads the page; its frame adds `toJSON` too.
+  '/prototype-builtins': `<!doctype html><head><script>
+    Array.prototype.entries = function () { return this.slice(); };
+    String.prototype.startsWith = function (pattern) { return this.indexOf(pattern) === 0; };
+    Array.from = function (iterable) { return Array.prototype.slice.call(iterable); };
+    Array.prototype.toJSON = function () { return '[]'; };
+  </script></head><body>
+    <h1>Orders</h1>
+    <ul><li data-testid="one">One</li><li data-testid="two">Two</li></ul>
+    <p>Delete account</p><div id="p" data-testid="save">Save</div>
+    <span id="email">Email</span><input aria-labelledby="email" data-testid="email">
+    <iframe srcdoc="<script>Array.prototype.toJSON = function () { return '[]'; };</script><button>Help</button>"></iframe>
+  </body>`,
 };
 
 /** A card and a drop lane that `trigger` on the card replaces with a copy, as a framework re-render does. */
@@ -1398,6 +1411,38 @@ describe('CdpPage regressions on real Chromium', () => {
       const run = (selector: string) => locate(own, selectorNode(selector), { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal });
       await expect(run('li >> nth=1.5')).rejects.toMatchObject({ code: 'INVALID_LOCATOR', message: expect.stringContaining('"nth=" takes an integer index') });
       await expect(run('li >> visible=yes')).rejects.toMatchObject({ code: 'INVALID_LOCATOR', message: expect.stringContaining('"visible=" takes "true" or "false"') });
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('locates by CSS, a >> chain, and an aria-labelledby label on a page whose built-ins Prototype.js replaced', async () => {
+    const own = await tab('/prototype-builtins');
+    try {
+      // `Array.prototype.entries` yields values.
+      expect((await onlyNode(own, '#p')).testId).toBe('save');
+      // `String.prototype.startsWith` ignores its position.
+      expect((await nodesOn(own, selectorNode('ul >> li'))).map((node) => node.testId)).toEqual(['one', 'two']);
+      // `Array.from` drops its map function.
+      const fields = await nodesOn(own, { kind: 'query', query: { kind: 'label', value: { kind: 'string', value: 'Email', exact: false } } });
+      expect(fields.map((node) => node.testId)).toEqual(['email']);
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('observes a page and its frame when both give Array.prototype a toJSON', async () => {
+    const own = await tab('/prototype-builtins');
+    try {
+      const settings: ReadSettings = { testIdAttribute: 'data-testid', site: origin, base64Transfer: true };
+      const snapshot = await observePage(own, registry, settings, undefined, call());
+      const names: string[] = [];
+      const walk = (node: SemanticNode): void => {
+        if (node.name !== undefined) names.push(node.name);
+        for (const child of node.children ?? []) walk(child);
+      };
+      walk(snapshot.root);
+      expect(names).toEqual(expect.arrayContaining(['Orders', 'Help']));
     } finally {
       await own.close();
     }
