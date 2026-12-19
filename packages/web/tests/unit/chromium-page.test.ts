@@ -117,8 +117,6 @@ const PAGES: Readonly<Record<string, string>> = {
   '/frame-resizes': `<!doctype html><body><iframe srcdoc="<input type=password value=hunter2 style='position:absolute;left:0;top:0'>${resizes('150px', '100px')}" style="width:300px;height:100px"></iframe></body>`,
   '/frame-reflows': `<!doctype html><body><iframe srcdoc="<input type=password value=hunter2 style='float:right'>${resizes('150px', '100px')}" style="width:300px;height:100px"></iframe></body>`,
   '/frame-one-pixel': `<!doctype html><body><iframe srcdoc="<input type=password value=hunter2 style='float:right'>${resizes('1px', '1px')}" style="width:300px;height:100px"></iframe></body>`,
-  // The declared closed root's host is drawn only once its animation ends, which placing the masks does.
-  '/declared-closed-animated': `<!doctype html><style>@keyframes hide { from, 99% { display: none } } #host { animation: hide 1000s }</style><body><div id="host"><template shadowrootmode="closed"><input type="password" value="hunter2"></template></div></body>`,
   // An XML document, which names its elements in lower case, given a host whose closed root another document's parser made.
   '/declared-closed.xhtml': `<html xmlns="http://www.w3.org/1999/xhtml"><head><title>XML</title></head><body><script>
     const parsed = Document.parseHTMLUnsafe('&lt;div id="host"&gt;&lt;template shadowrootmode="closed"&gt;&lt;input type="password" value="hunter2"&gt;&lt;/template&gt;&lt;/div&gt;');
@@ -146,6 +144,11 @@ const PAGES: Readonly<Record<string, string>> = {
   // An SVG document whose password field floats to the far edge of a frame resized under the capture, as `/frame-reflows` is.
   '/svg-reflows': '<!doctype html><body><iframe src="/reflows.svg" style="width:300px;height:100px"></iframe></body>',
   '/reflows.svg': `<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%"><foreignObject width="100%" height="100%"><input xmlns="http://www.w3.org/1999/xhtml" type="password" value="hunter2" style="float:right"/></foreignObject><script><![CDATA[${resizes('150px', '100px').replaceAll('&quot;', '"').replace(/^\s*<script>|<\/script>\s*$/g, '')}]]></script></svg>`,
+  // A notice that leaves once its countdown animation ends, and a spinner that never ends.
+  '/countdown': `<!doctype html><style>@keyframes drain { to { opacity: 0 } } @keyframes spin { to { rotate: 1turn } }</style><body>
+    <div id="notice" style="animation: drain 30s linear" onanimationend="globalThis.ended = true; this.remove()">Paid <button>Undo</button></div>
+    <div id="spinner" style="animation: spin 1s linear infinite" onanimationcancel="globalThis.cancelled = true">Loading</div>
+  </body>`,
   // `dragstart` takes the source out of the document and the drop zone off the screen.
   '/drag-loses-both': `<!doctype html><body><div id="src" draggable="true" style="width:60px;height:30px;background:#ccc">Drag</div><div id="dst" ondragover="event.preventDefault()" style="width:60px;height:30px;background:#eee">Drop</div><script>
     globalThis.ended = 0;
@@ -510,7 +513,6 @@ describe('CdpPage regressions on real Chromium', () => {
   });
 
   it.each([
-    ['is drawn only once the masks ended its animation', '/declared-closed-animated'],
     ['is in a document that names elements in lower case', '/declared-closed.xhtml'],
   ])('withholds a capture of a declared closed root\'s password field that %s', async (_case, pathname) => {
     const own = await tab(pathname);
@@ -537,6 +539,24 @@ describe('CdpPage regressions on real Chromium', () => {
     try {
       await expect.poll(() => own.frames().filter((frame) => frame.mainWorldId !== undefined).length).toBe(2);
       await expect(captureScreenshot(own, { fullPage: true }, call())).rejects.toMatchObject({ code: 'POLICY_DENIED', message: expect.stringContaining('away from its mask') });
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('holds the page\'s animations still through a capture, without ending or restarting them', async () => {
+    const own = await tab('/countdown');
+    const times = (): Promise<number[]> => own.evaluateMainWorld<number[]>(own.mainFrame, 'document.getAnimations().map((animation) => animation.currentTime)');
+    try {
+      await expect.poll(async () => Math.min(...await times())).toBeGreaterThan(0);
+      const before = await times();
+      await captureScreenshot(own, {}, call());
+      const after = await times();
+      expect(await own.evaluateMainWorld<unknown>(own.mainFrame, '[globalThis.ended, globalThis.cancelled, document.getAnimations().map((animation) => animation.playState)]')).toEqual([null, null, ['running', 'running']]);
+      // Each one goes on from where it was, not from its start or its end.
+      expect(after[0]).toBeGreaterThan(before[0]!);
+      expect(after[0]).toBeLessThan(10_000);
+      expect(after[1]).toBeGreaterThan(before[1]!);
     } finally {
       await own.close();
     }

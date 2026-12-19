@@ -17,9 +17,10 @@ export interface MaskState {
 
 /**
  * Paints a black box over every element `selector` matches in the document
- * and in each open shadow root, hides the text caret, and stops animations:
- * a finite one jumps to its end, an endless one to its start, so a field an
- * animation moves stays under the box measured for it.
+ * and in each open shadow root, hides the text caret, and holds every
+ * running animation still where it is, so a field an animation moves stays
+ * under the box measured for it. None is ended or cancelled, which would run
+ * the page's own `animationend` or `animationcancel` handlers.
  */
 export function placeMasks(selector: string): MaskState {
   // The cleanup of masks still in place, kept on the global of the realm the masks run in between the two calls. In the page's own realm, where closed shadow roots are recorded, the page can reach it too.
@@ -50,15 +51,19 @@ export function placeMasks(selector: string): MaskState {
 
   // Made in the HTML namespace, so each has a style in any document: in an SVG one, `createElement` makes an element with none.
   const div = (): HTMLElement => document.createElementNS('http://www.w3.org/1999/xhtml', 'div') as HTMLElement;
-  const resume: Animation[] = [];
+  // Each animation the placement paused, by the start time it had: played again from there, it is where it would have been had it never stopped.
+  const resume = new Map<Animation, CSSNumberish | null>();
   const layer = div();
-  /** Takes back what a placement left in the page: the sheets, the layer, and the animations it cancelled. One it finished stays at its end. */
+  /** Takes back what a placement left in the page: the sheets, the layer, and the animations it paused. */
   const undo = (): void => {
     for (const root of adopted) root.adoptedStyleSheets = root.adoptedStyleSheets.filter((sheet) => sheet !== caret);
     layer.remove();
-    for (const animation of resume) {
+    for (const [animation, startTime] of resume) {
+      // One the page cancelled, finished, or played again since is left as the page left it.
+      if (animation.playState !== 'paused') continue;
       try {
         animation.play();
+        if (startTime !== null) animation.startTime = startTime;
       } catch {
         // The animation's element is gone.
       }
@@ -74,18 +79,14 @@ export function placeMasks(selector: string): MaskState {
       for (const animation of root.getAnimations()) animations.add(animation);
     }
     for (const animation of animations) {
-      // A paused animation holds still already; one the capture cancelled is played again after it, which would start it.
-      if (animation.effect === null || animation.playbackRate === 0 || animation.playState === 'paused') continue;
-      const end = animation.effect.getComputedTiming().endTime;
+      // A paused, finished, or idle animation holds still already, and playing one again after the capture would start it.
+      if (animation.playState !== 'running') continue;
       try {
-        if (Number.isFinite(Number(end))) {
-          animation.finish();
-        } else {
-          animation.cancel();
-          resume.push(animation);
-        }
+        const { startTime } = animation;
+        animation.pause();
+        resume.set(animation, startTime);
       } catch {
-        // An animation that cannot be finished or cancelled is left running.
+        // An animation that cannot be paused is left running.
       }
     }
 

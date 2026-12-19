@@ -1,4 +1,4 @@
-/** Mask placement stops animations inside shadow roots too, and restores endless ones afterwards. */
+/** Mask placement holds animations inside shadow roots still too, and plays them again afterwards. */
 
 import { chromium, type Browser, type Page } from 'playwright-core';
 import { afterAll, beforeAll, expect, it } from 'vitest';
@@ -16,7 +16,7 @@ afterAll(async () => {
   await browser.close();
 });
 
-it('cancels an endless animation inside a shadow root while masks are placed, and resumes it after', async () => {
+it('pauses an endless animation inside a shadow root while masks are placed, and resumes it after', async () => {
   await page.setContent('<div id="host"></div>');
   await page.evaluate(() => {
     const shadow = document.getElementById('host')!.attachShadow({ mode: 'open' });
@@ -28,7 +28,7 @@ it('cancels an endless animation inside a shadow root while masks are placed, an
   });
   const state = await page.evaluate(placeMasks, 'input[type=password i]');
   expect(state.count).toBe(1);
-  expect(await page.evaluate(() => (window as unknown as { passwordAnimation: Animation }).passwordAnimation.playState)).toBe('idle');
+  expect(await page.evaluate(() => (window as unknown as { passwordAnimation: Animation }).passwordAnimation.playState)).toBe('paused');
   await page.evaluate(removeMasks, 'input[type=password i]');
   expect(await page.evaluate(() => (window as unknown as { passwordAnimation: Animation }).passwordAnimation.playState)).toBe('running');
 });

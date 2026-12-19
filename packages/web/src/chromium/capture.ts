@@ -1,7 +1,7 @@
 /**
  * Pixels: screenshots of the viewport or the whole page with every secure
  * field painted over, in the main document and in every frame's, the caret
- * hidden and animations stopped by the same placement. Each frame is masked
+ * hidden and animations held still by the same placement. Each frame is masked
  * twice: in the page's own world, which knows its closed shadow roots, and
  * in an isolated world, whose DOM queries the page cannot replace. A capture
  * whose masks did not hold (a navigation under it, a field that appeared or
@@ -401,7 +401,7 @@ async function captureUnderMasks(page: CdpPage, region: Region, scale: 'css' | '
   let removeError: unknown;
   const shotAbort = new AbortController();
   try {
-    // Read once the masks are in, never beside them: placing them ends the animations, and a field one of those kept from being drawn is drawn from then on.
+    // Read once the masks are in, never beside them: placing them holds the animations still, so what is drawn then is what the capture shows.
     refused ??= await unreachedFields(page);
     if (refused === undefined) {
       // Bounded by the call that asked: a capture Chromium never answers must not keep the masks in the page, or the page's next capture waiting.
