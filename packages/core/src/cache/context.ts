@@ -112,19 +112,30 @@ export interface AgentCacheContext {
  */
 export type CacheWrite = 'saved' | 'kept' | 'unconfirmed' | 'evicted' | 'no-change' | 'not-written';
 
-// A store can outlive an attempt. A retry must not replace an entry its predecessor is still deleting.
-const deleting = new WeakMap<CacheStore, Set<string>>();
+const deletingFiles = new Set<string>();
+const deletingByStore = new WeakMap<CacheStore, Set<string>>();
+
+/** Retries open a fresh file store for the same directory. Custom stores share only their instance. */
+function evictionSlot(store: CacheStore, keyHash: string): { keys: Set<string>; key: string } {
+  const file = store instanceof FileCacheStore ? store.entryPath(keyHash) : undefined;
+  if (file !== undefined) return { keys: deletingFiles, key: file };
+  let keys = deletingByStore.get(store);
+  if (keys === undefined) {
+    keys = new Set();
+    deletingByStore.set(store, keys);
+  }
+  return { keys, key: keyHash };
+}
 
 /** Wait only for a confirmed eviction. A timed-out delete still owns its key until the store settles. */
 export async function evictTrace(store: CacheStore, keyHash: string, timeoutMs = Number.POSITIVE_INFINITY): Promise<boolean> {
-  if (store.delete === undefined) return false;
-  const keys = deleting.get(store) ?? new Set<string>();
-  if (keys.has(keyHash)) return false;
+  if (!store.writable || store.delete === undefined) return false;
+  const { keys, key } = evictionSlot(store, keyHash);
+  if (keys.has(key)) return false;
   try {
     const removal = store.delete(keyHash);
-    keys.add(keyHash);
-    deleting.set(store, keys);
-    await withTimeout(removal.finally(() => keys.delete(keyHash)), timeoutMs, () => new Error('cache eviction timed out'));
+    keys.add(key);
+    await withTimeout(removal.finally(() => keys.delete(key)), timeoutMs, () => new Error('cache eviction timed out'));
     return true;
   } catch {
     // The store must not replace the step's own error.
@@ -269,7 +280,8 @@ export async function settleStagedTraces(
         tell(entry.kind === 'keep' && deleted ? 'evicted' : 'unconfirmed');
         continue;
       }
-      if (deleting.get(context.store)?.has(entry.keyHash)) {
+      const { keys, key } = evictionSlot(context.store, entry.keyHash);
+      if (keys.has(key)) {
         tell('not-written');
         continue;
       }

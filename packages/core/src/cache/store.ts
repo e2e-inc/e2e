@@ -147,7 +147,7 @@ export class FileCacheStore implements CacheStore {
    * component and must be a bare digest, so traversal is impossible by
    * construction rather than by canonicalization after the fact.
    */
-  private entryPath(keyHash: string): string | undefined {
+  entryPath(keyHash: string): string | undefined {
     return KEY_HASH.test(keyHash) ? join(this.directory, `${keyHash}.json`) : undefined;
   }
 }

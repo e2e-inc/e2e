@@ -75,9 +75,10 @@ setup. Cancelling a run or hitting the test timeout during replay leaves
 the recording intact. If replay hits the step's own timeout or action budget,
 e2e checks that the recording still matches before requesting deletion.
 It reports `evicted` only if the store confirms the deletion before the
-step returns. If a retry tries to save the same key while that store is
-still deleting it, e2e reports
-`not-written` to avoid losing the new recording to the late delete.
+step returns. If a retry in the same worker tries to save a recording
+while its file is still being deleted, e2e skips the write and reports
+`not-written`. For a custom store, this protection applies when both
+attempts use the same store instance and key.
 
 <Accordion title="Failures where the model couldn't answer">
 If a test fails only because the model couldn't be reached (no model

@@ -734,9 +734,12 @@ describe('StepTraceSession', () => {
     }
   });
 
-  it('does not stage an eviction outcome when deleting a consumed entry rejects', async () => {
-    const context = entryContext({ endPath: '/customers', endAnchors: [savedAnchor] });
-    context.store.delete = async () => { throw new Error('store unavailable'); };
+  it.each(['rejects', 'is read-only'])('does not report an eviction when the store %s', async (failure) => {
+    const hit = entryContext({ endPath: '/customers', endAnchors: [savedAnchor] });
+    const context = { ...hit, store: { ...hit.store, writable: failure !== 'is read-only' } };
+    context.store.delete = async () => {
+      if (context.store.writable) throw new Error('store unavailable');
+    };
     const session = makeSession(context, makeHost(['/pricing', '/customers']));
     await session.begin();
     expect(session.replayedPrefix?.stopReason).toBe('end-mismatch');
@@ -1110,20 +1113,24 @@ describe('settleStagedTraces and a re-recorded flow', () => {
     expect(await readFile(gapFile, 'utf8')).toBe(gapWritten);
   });
 
-  it('skips a retry write until a late eviction can no longer erase it', async () => {
+  it.each(['custom', 'file'])('skips a retry write while a late %s store eviction can erase it', async (kind) => {
+    const directory = await tempDir('e2e-retry-');
+    const fileStore = () => new FileCacheStore({ directory, maxBytes: MAX_CACHE_WIRE_BYTES, writable: true });
+    const custom = fakeContext(async () => ({ status: 'miss' }));
+    custom.store.write = async () => ({ bytes: 42 });
+    const first = kind === 'file' ? fileStore() : custom.store;
+    const cache = { ...custom, store: kind === 'file' ? fileStore() : custom.store };
     vi.useFakeTimers();
     vi.setTimerTickMode('nextTimerAsync');
     const removal = gate();
-    const cache = fakeContext(async () => ({ status: 'miss' }));
-    cache.store.delete = () => removal.promise;
-    cache.store.write = async () => ({ bytes: 42 });
+    first.delete = () => removal.promise;
     const keyHash = 'a'.repeat(64);
     const retry = async () => {
       const trace: ActionTrace = { actions: [{ name: 'navigate', summary: 'open', url: '/new' }], executor: { name: 'test' }, summary: 'opened' };
       cache.staged.push({ kind: 'write', keyHash, step: { index: 0, firstCheck: 1, completionOrder: 1 }, trace });
       return (await settleStagedTraces(cache, { lastVerifiedStepIndex: 1, implicatesUnconfirmed: true })).get(0);
     };
-    expect(await evictTrace(cache.store, keyHash, 100)).toBe(false);
+    expect(await evictTrace(first, keyHash, 100)).toBe(false);
     expect(await retry()).toBe('not-written');
     removal.open();
     await vi.advanceTimersByTimeAsync(0);
