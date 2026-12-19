@@ -144,7 +144,9 @@ function descendantsOf(ancestors: readonly ProjectedNode[], index: readonly Proj
  */
 function matchesShown(text: string, pattern: TextPattern): boolean {
   const shown = (raw: string): string => raw.replace(/[\u200b\u00ad]/g, '');
-  return matchesText(shown(text), pattern.kind === 'string' ? { ...pattern, value: shown(pattern.value) } : pattern);
+  // A regexp reads the text as it is, as on the web.
+  if (pattern.kind !== 'string') return matchesText(text, pattern);
+  return matchesText(shown(text), { ...pattern, value: shown(pattern.value) });
 }
 
 /** Whether the node itself or any of its strict descendants contains the requested text. */

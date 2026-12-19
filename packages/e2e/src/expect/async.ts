@@ -328,7 +328,7 @@ class AsyncExpectationImpl implements AsyncExpectation {
           if (sample.node === null) return 'no node';
           const actual = readField(def, sample.node);
           if (actual === undefined) return `no ${def.field} (not a form control)`;
-          return `${def.field} ${printField(def, actual)}`;
+          return `${def.field} ${printField(def, actual, pattern.kind === 'regexp')}`;
         },
       },
       options?.timeout,
@@ -686,9 +686,9 @@ function describeText(pattern: TextPattern, ignoreCase: boolean | undefined): st
 }
 
 /** The field as the failure message prints it: normalized when the comparison was, so the message shows what got compared. */
-function printField(def: TextMatcherDef, actual: string): string {
+function printField(def: TextMatcherDef, actual: string, regexp = false): string {
   if (!def.normalize) return JSON.stringify(actual);
-  return JSON.stringify(def.rendered === true ? normalizeMatchText(actual) : normalizeText(actual));
+  return JSON.stringify(def.rendered === true && !regexp ? normalizeMatchText(actual) : normalizeText(actual));
 }
 
 /**

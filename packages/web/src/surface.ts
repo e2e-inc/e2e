@@ -153,7 +153,9 @@ function candidateFilter({ displayValue, name }: ProjectedLocator): ((raw: RawNo
   if (name === null) return null;
   // A label is read without the zero-width spaces and soft hyphens no page shows, as the selector that found it reads it.
   const shown = (text: string): string => text.replace(/[\u200b\u00ad]/g, '');
-  const wanted = name.kind === 'string' ? { ...name, value: shown(name.value) } : name;
+  // A regexp reads the label as it is.
+  if (name.kind !== 'string') return (raw) => raw.labels !== null && raw.labels.some((label) => matchesText(label, name));
+  const wanted = { ...name, value: shown(name.value) };
   return (raw) => raw.labels !== null && raw.labels.some((label) => matchesText(shown(label), wanted));
 }
 

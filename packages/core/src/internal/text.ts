@@ -81,9 +81,10 @@ export interface TextComparison {
   /** Compares a string pattern case-insensitively. A RegExp reads case from its flags; `withIgnoreCase` sets them. */
   readonly ignoreCase?: boolean | undefined;
   /**
-   * Reads both sides without zero-width spaces and soft hyphens, for text a
-   * screen draws and an accessible name: a page breaks a word with them and
-   * shows neither. An identifier or a raw value (a test id, a class, an
+   * Reads both sides of a string comparison without zero-width spaces and
+   * soft hyphens, for text a screen draws and an accessible name: a page
+   * breaks a word with them and shows neither. A regexp reads the text with
+   * them, as Playwright's does. An identifier or a raw value (a test id, a class, an
    * attribute, a form value, a title) leaves this off and keeps them.
    */
   readonly rendered?: boolean | undefined;
@@ -133,7 +134,8 @@ export function compileTextMatcher(
     let test: ((input: string) => boolean) | undefined;
     return (actual) => {
       test ??= compilePattern(source, flags);
-      return test(read(actual));
+      // A regexp reads the text with its zero-width spaces and soft hyphens, as Playwright's does: only a string drops them.
+      return test(comparison.normalize ? normalizeText(actual) : actual);
     };
   }
   if (!pattern.exact) {

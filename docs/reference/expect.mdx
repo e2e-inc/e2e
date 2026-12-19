@@ -1152,8 +1152,9 @@ timeout.
 
 - Text comparison is normalized: leading and trailing whitespace is trimmed
   and each run of whitespace collapses to one space. Soft hyphens and
-  zero-width spaces are dropped from both sides, so
+  zero-width spaces are dropped from both sides of a string comparison, so
   `toHaveText('Datenschutzerklärung')` holds for `Datenschutz&shy;erklärung`.
+  A `RegExp` reads the text with them, as Playwright's does.
 - `toHaveText` and `toContainText` read the same rendered text as
   [`textContent()`](/reference/screen#locator-reads), `innerText` on the web.
 - A `TextMatch` string matches exactly. A `RegExp` uses its own source and
