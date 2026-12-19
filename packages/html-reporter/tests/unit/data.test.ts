@@ -106,6 +106,31 @@ describe('serial members', () => {
   });
 });
 
+describe('a failed test whose retry the run interrupted', () => {
+  it('shows the failure in the list and by default, and keeps the interrupted retry selectable', () => {
+    const passed = REPORT.run.results.find((candidate) => candidate.attempts[0]?.error !== undefined)!;
+    const [attempt] = passed.attempts;
+    const result = {
+      ...passed,
+      status: 'failed',
+      attempts: [
+        { ...attempt!, index: 0, status: 'failed', durationMs: 1234, error: { ...attempt!.error!, message: 'card declined' } },
+        { ...attempt!, index: 1, status: 'interrupted', durationMs: 4, error: { ...attempt!.error!, message: 'run interrupted in phase body' } },
+      ],
+    } as const;
+    const model = buildModel({ report: { ...REPORT, run: { ...REPORT.run, results: [result] } }, media: { mode: 'none' }, resultsDir: '.e2e/results', traces: {}, sources: {} });
+    const list = renderToStaticMarkup(createElement(ListView, { model, status: 'all', search: '', target: undefined }));
+    const view = (attemptParam: string | null) => renderToStaticMarkup(createElement(TestView, { model, result, attemptParam }));
+
+    expect(list).toContain('card declined');
+    expect(list).toContain('>1.2s<');
+    expect(list).not.toContain('run interrupted');
+    expect(view(null)).toContain('card declined');
+    expect(view(null)).not.toContain('run interrupted');
+    expect(view('2')).toContain('run interrupted in phase body');
+  });
+});
+
 describe('formatDuration', () => {
   it('rounds before choosing the unit, so the value carries over', () => {
     expect(formatDuration(999.6)).toBe('1.0s');

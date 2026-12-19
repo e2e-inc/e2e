@@ -105,6 +105,16 @@ function attemptViews(result: Result, groups: ReadonlyMap<string, SerialGroup>):
   });
 }
 
+/**
+ * The attempt that decided the result: the last one that reached its verdict,
+ * so a retry the run interrupted does not stand for a failure. Otherwise the final one.
+ */
+export function verdictAttempt(result: Result, attempts: readonly AttemptView[]): AttemptView | undefined {
+  const failed = result.status === 'failed' || result.status === 'timed-out';
+  const reached = (status: AttemptView['status']) => (failed ? status === 'failed' || status === 'timed-out' : status === result.status);
+  return attempts.findLast((attempt) => reached(attempt.status)) ?? attempts.at(-1);
+}
+
 /** The statuses the page filters by, in tab order, each with the results it covers. */
 export const STATUS_FILTERS = {
   all: () => true,
