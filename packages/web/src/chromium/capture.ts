@@ -99,24 +99,37 @@ const WATCH = `function (selector) {
   // In the HTML namespace, so it has a style in an SVG document too.
   const probe = document.createElementNS('http://www.w3.org/1999/xhtml', 'div');
   let observer;
+  let sized;
   state.off = () => {
     for (const target of targets) target.removeEventListener('scroll', note);
     observer?.disconnect();
+    if (sized !== undefined) removeEventListener('resize', sized);
     probe.remove();
   };
   globalThis[key] = state;
   for (const target of targets) target.addEventListener('scroll', note);
   probe.style.cssText = 'all: initial !important; position: fixed !important; inset: 0 !important; visibility: hidden !important; pointer-events: none !important;';
   document.documentElement.append(probe);
-  const placed = probe.getBoundingClientRect();
-  observer = new ResizeObserver(() => {
-    const now = probe.getBoundingClientRect();
+  // An SVG document lays out no HTML element outside a foreignObject: there the probe has no box, and the viewport's own
+  // size is read on every resize event instead, which leaves out the ones Chromium fires for nothing.
+  const drawn = probe.getBoundingClientRect();
+  const unlaid = drawn.width === 0 && drawn.height === 0 && innerWidth > 0 && innerHeight > 0;
+  const size = unlaid ? () => ({ width: innerWidth, height: innerHeight }) : () => probe.getBoundingClientRect();
+  const placed = size();
+  const check = () => {
+    const now = size();
     if ((now.width === placed.width && now.height === placed.height) || onePixel()) return;
     state.resized = true;
     // Before the masks are in, nothing says where they will be.
     if (state.masked === undefined || fields() !== state.masked) state.reflowed = true;
-  });
-  observer.observe(probe);
+  };
+  if (unlaid) {
+    sized = check;
+    addEventListener('resize', sized);
+  } else {
+    observer = new ResizeObserver(check);
+    observer.observe(probe);
+  }
   return true;
 }`;
 

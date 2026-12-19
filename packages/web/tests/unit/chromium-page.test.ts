@@ -143,6 +143,9 @@ const PAGES: Readonly<Record<string, string>> = {
   // An SVG document in a frame and in an object: it has no HTML element, and nothing in it to mask.
   '/svg-frames': '<!doctype html><body><h1>Sales</h1><iframe src="/chart.svg"></iframe><object data="/chart.svg"></object></body>',
   '/chart.svg': '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><rect fill="blue" width="100" height="100"/></svg>',
+  // An SVG document whose password field floats to the far edge of a frame resized under the capture, as `/frame-reflows` is.
+  '/svg-reflows': '<!doctype html><body><iframe src="/reflows.svg" style="width:300px;height:100px"></iframe></body>',
+  '/reflows.svg': `<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%"><foreignObject width="100%" height="100%"><input xmlns="http://www.w3.org/1999/xhtml" type="password" value="hunter2" style="float:right"/></foreignObject><script><![CDATA[${resizes('150px', '100px').replaceAll('&quot;', '"').replace(/^\s*<script>|<\/script>\s*$/g, '')}]]></script></svg>`,
   // `dragstart` takes the source out of the document and the drop zone off the screen.
   '/drag-loses-both': `<!doctype html><body><div id="src" draggable="true" style="width:60px;height:30px;background:#ccc">Drag</div><div id="dst" ondragover="event.preventDefault()" style="width:60px;height:30px;background:#eee">Drop</div><script>
     globalThis.ended = 0;
@@ -524,6 +527,16 @@ describe('CdpPage regressions on real Chromium', () => {
       await expect.poll(() => own.frames().filter((frame) => frame.mainWorldId !== undefined).length).toBe(3);
       expect((await captureScreenshot(own, {}, call())).size).toBeGreaterThan(0);
       expect((await captureScreenshot(own, { fullPage: true }, call())).size).toBeGreaterThan(0);
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('withholds a capture past the viewport that laid a secure field in an SVG document out away from its mask', async () => {
+    const own = await tab('/svg-reflows');
+    try {
+      await expect.poll(() => own.frames().filter((frame) => frame.mainWorldId !== undefined).length).toBe(2);
+      await expect(captureScreenshot(own, { fullPage: true }, call())).rejects.toMatchObject({ code: 'POLICY_DENIED', message: expect.stringContaining('away from its mask') });
     } finally {
       await own.close();
     }
