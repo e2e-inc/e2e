@@ -2542,14 +2542,17 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   /**
    * What a slotted element takes from the shadow tree that draws it: the
    * elements between its slot and the host are above it in the flat tree and
-   * are no ancestors of it in the document.
+   * are no ancestors of it in the document. Under an open modal dialog
+   * (`modal`), one outside the dialog's flat tree sits above the dialog, whose
+   * inertness the dialog escapes (`hidesSubtreeOfModal`).
    */
-  const slotPathOf = (el: Element): { readonly dropped: boolean; readonly ariaHidden: boolean } => {
+  const slotPathOf = (el: Element, modal?: ModalScope): { readonly dropped: boolean; readonly ariaHidden: boolean } => {
     let dropped = false;
     let ariaHidden = false;
     const host = parentElOf(el);
     for (let at = slotOf(el); at !== null && at !== host; at = flatParentOf(at)) {
-      dropped ||= hidesSubtree(at, styleOf(at));
+      const aboveModal = modal !== undefined && modal.placeOf(at) !== 'inside';
+      dropped ||= aboveModal ? hidesSubtreeOfModal(at, styleOf(at)) : hidesSubtree(at, styleOf(at));
       ariaHidden ||= (getAttr(at, 'aria-hidden') ?? '').toLowerCase() === 'true';
     }
     return { dropped, ariaHidden };
@@ -2946,7 +2949,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     // nothing of their own.
     const place = modal === undefined ? 'inside' : modal.placeOf(el);
     if (place === 'outside') return;
-    if ((place === 'ancestor' ? hidesSubtreeOfModal(el, style) : hidesSubtree(el, style)) || slotPathOf(el).dropped) return;
+    if ((place === 'ancestor' ? hidesSubtreeOfModal(el, style) : hidesSubtree(el, style)) || slotPathOf(el, modal).dropped) return;
     const hidden = isHidden(el);
     // The two elements listed by a rule of their own carry nothing a person
     // sees past their edges: a frame with no box shows none of its document,
