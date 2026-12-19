@@ -366,6 +366,11 @@ export class NavigationError extends Error {
   }
 }
 
+/** The failure of a call on a page whose renderer crashed. */
+function crashed(): EngineError {
+  return new EngineError('ENGINE_FAILURE', 'the page crashed', { retryable: false });
+}
+
 /** What a page function threw, as the protocol reports it. */
 function thrown(details: Protocol.Runtime.ExceptionDetails): string {
   return details.exception?.description ?? details.text;
@@ -709,6 +714,11 @@ export class CdpPage {
     return this.crashedFlag;
   }
 
+  /** Throws the failure of a call on a page whose renderer crashed, until a navigation or reload commits a new document. */
+  private throwIfCrashed(): void {
+    if (this.crashedFlag) throw crashed();
+  }
+
   /** Runs `handler` once the tab closes; returns the unsubscribe. */
   onClose(handler: () => void): () => void {
     if (this.closed) handler();
@@ -837,6 +847,8 @@ export class CdpPage {
   async title(options?: { readonly timeoutMs: number; readonly signal: AbortSignal }): Promise<string> {
     if (this.evaluationStalled()) return '';
     if (options === undefined) {
+      // A tab listing still lists a crashed tab, with no title.
+      if (this.crashedFlag) return '';
       for (let tries = 0; tries < 3; tries += 1) {
         const stall = this.waitForStall();
         try {
@@ -846,7 +858,7 @@ export class CdpPage {
           read.catch(() => undefined);
           return typeof title === 'string' ? title : '';
         } catch (cause) {
-          if (this.evaluationStalled()) return '';
+          if (this.evaluationStalled() || this.crashedFlag) return '';
           if (this.closed || !isNavigationRaceError(cause)) throw cause;
         } finally {
           stall.cancel();
@@ -929,8 +941,10 @@ export class CdpPage {
   /** The page's own world in a frame, waiting a moment for one a navigation is about to make. */
   async mainWorld(frameId: string): Promise<number> {
     const frame = this.live(frameId);
+    this.throwIfCrashed();
     if (frame.mainWorldId !== undefined) return frame.mainWorldId;
     return this.waitFor(() => {
+      this.throwIfCrashed();
       const now = this.frameStates.get(frameId);
       if (now === undefined) throw stale(`frame ${frameId} is no longer in the page`);
       return now.mainWorldId;
@@ -940,6 +954,7 @@ export class CdpPage {
   /** The engine's isolated world in a frame, made once per document. */
   ensureIsolatedWorld(frameId: string): Promise<number> {
     const frame = this.live(frameId);
+    this.throwIfCrashed();
     if (frame.isolatedWorldId !== undefined) return Promise.resolve(frame.isolatedWorldId);
     if (frame.isolated === undefined) {
       const made = frame.session
@@ -1423,6 +1438,8 @@ export class CdpPage {
    * immediately without waiting.
    */
   async afterAction<T>(action: () => Promise<T>, timeoutMs: number, signal: AbortSignal): Promise<T> {
+    // A crashed renderer never answers input: the action fails before any goes out.
+    this.throwIfCrashed();
     const deadline = Date.now() + timeoutMs;
     const beforeLoader = this.frameStates.get(this.mainFrameId)?.loaderId;
     let started = false;
@@ -2045,6 +2062,8 @@ export class CdpPage {
     if (this.crashedFlag) return;
     this.crashedFlag = true;
     this.crashes += 1;
+    // The dead renderer never answers what the page's session still waits for (input, worlds, evaluations).
+    this.session.failPending(() => crashed());
     this.keyboard.reset();
     this.mouse.reset();
     for (const frame of this.frameStates.values()) this.dropContexts(frame);
