@@ -3,7 +3,7 @@
 import { types } from 'node:util';
 import { DEFAULT_PASS_OPTIONS } from '@e2e-dev/core/lib/config/validate';
 import { currentAttempt } from './attempt.ts';
-import { errorMessage, TestError } from '@e2e-dev/core/lib/internal/errors';
+import { errorMessage, hasCallerCause, TestError } from '@e2e-dev/core/lib/internal/errors';
 import { abortError, cancelledError, withAbort } from '@e2e-dev/core/lib/internal/time';
 import { testPattern } from '@e2e-dev/core/lib/internal/regexp';
 import { describeIssue, requireStandardSchema } from '@e2e-dev/core/lib/internal/standard-schema';
@@ -19,15 +19,35 @@ import { withMessage } from './heading.ts';
 import { anySignal, checkOptions, retry, track } from './retry.ts';
 import { describeExpected, isInstance, matchesThrown } from './thrown.ts';
 import { isOkStatus } from '../run/http-status.ts';
+import { collectionEquality } from './collection-equality.ts';
 import { vitestExpect } from './vitest-expect.ts';
 
 function fail(message: string): never {
   throw new TestError('ASSERTION_FAILED', message);
 }
 
-/** A RegExp or a URL has no enumerable keys by default, so a subset check alone would accept any value. */
+/**
+ * A subset check walks the enumerable keys of `expected`, so for a value whose state is not in its keys it finds
+ * nothing to compare and accepts `null`, a plain object or an array. RegExp and URL always compare by value; the
+ * built-ins in `isKeylessValue` do when they carry no keys. Inside a `Set` or `Map` this runs before `iterableEquality`, hence passing it here.
+ */
 function keylessEquality(actual: unknown, expected: unknown): boolean | undefined {
-  return types.isRegExp(expected) || expected instanceof URL ? vitestExpect().equals(actual, expected) : undefined;
+  const { equals, iterableEquality } = vitestExpect();
+  if (types.isRegExp(expected) || expected instanceof URL) return equals(actual, expected);
+  return isKeylessValue(expected) ? equals(actual, expected, [iterableEquality]) : undefined;
+}
+
+/**
+ * Built-ins that `toEqual` compares by their contents. Other objects keep the subset check.
+ * `Headers` and `FormData` are missing on Node 22 with `--no-experimental-fetch`, hence the `typeof` checks.
+ */
+function isKeylessValue(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null) return false;
+  const builtIn = types.isDate(value) || types.isNumberObject(value) || types.isBooleanObject(value)
+    || value instanceof URLSearchParams
+    || (typeof Headers === 'function' && value instanceof Headers)
+    || (typeof FormData === 'function' && value instanceof FormData);
+  return builtIn && Object.keys(value).length === 0;
 }
 
 /** A promised expectation of either polarity: one object serves both, as the class below does. */
@@ -106,7 +126,7 @@ class ValueExpectationImpl<T> implements ValueExpectation<T>, NegatedValueExpect
   toEqual(expected: unknown): void {
     const { equals, iterableEquality } = vitestExpect();
     this.check(
-      equals(this.actual, expected, [iterableEquality]),
+      equals(this.actual, expected, [collectionEquality, iterableEquality]),
       () => `expected ${format(this.actual)} to equal ${format(expected)}`,
       () => `expected ${format(this.actual)} not to equal ${format(expected)}`,
     );
@@ -116,7 +136,7 @@ class ValueExpectationImpl<T> implements ValueExpectation<T>, NegatedValueExpect
   toStrictEqual(expected: unknown): void {
     const { arrayBufferEquality, equals, iterableEquality, sparseArrayEquality, typeEquality } = vitestExpect();
     this.check(
-      equals(this.actual, expected, [iterableEquality, typeEquality, sparseArrayEquality, arrayBufferEquality], true),
+      equals(this.actual, expected, [collectionEquality, iterableEquality, typeEquality, sparseArrayEquality, arrayBufferEquality], true),
       () => `expected ${formatStrict(this.actual)} to strictly equal ${formatStrict(expected)}`,
       () => `expected ${formatStrict(this.actual)} not to strictly equal ${formatStrict(expected)}`,
     );
@@ -132,7 +152,7 @@ class ValueExpectationImpl<T> implements ValueExpectation<T>, NegatedValueExpect
     }
     const { equals, iterableEquality, subsetEquality } = vitestExpect();
     this.check(
-      equals(actual, expected, [iterableEquality, keylessEquality, subsetEquality]),
+      equals(actual, expected, [collectionEquality, iterableEquality, keylessEquality, subsetEquality]),
       () => `expected ${format(actual)} to match object ${format(expected)}`,
       () => `expected ${format(actual)} not to match object ${format(expected)}`,
     );
@@ -211,8 +231,17 @@ class ValueExpectationImpl<T> implements ValueExpectation<T>, NegatedValueExpect
     }
     const [value] = expected;
     const { equals, iterableEquality } = vitestExpect();
+    const matches = found.present && equals(found.value, value, [collectionEquality, iterableEquality]);
+    if (found.privateCause) {
+      this.check(
+        matches,
+        () => `expected private property "${label}" to match`,
+        () => `expected private property "${label}" not to match`,
+      );
+      return;
+    }
     this.check(
-      found.present && equals(found.value, value, [iterableEquality]),
+      matches,
       () =>
         found.present
           ? `expected property "${label}" of ${format(this.actual)} to equal ${format(value)}, got ${format(found.value)}`
@@ -453,15 +482,17 @@ function responseSource(url: string): string {
  * so a string has its `length` and indices; `null` and `undefined` have no
  * properties.
  */
-function lookup(value: unknown, keys: readonly (string | number)[]): { present: boolean; value: unknown } {
+function lookup(value: unknown, keys: readonly (string | number)[]): { present: boolean; value: unknown; privateCause: boolean } {
   let current: unknown = value;
+  let privateCause = false;
   for (const key of keys) {
-    if (current === null || current === undefined) return { present: false, value: undefined };
+    if (current === null || current === undefined) return { present: false, value: undefined, privateCause };
     const holder: object = Object(current);
-    if (!(key in holder)) return { present: false, value: undefined };
+    if (!(key in holder)) return { present: false, value: undefined, privateCause };
+    if (key === 'cause' && hasCallerCause(holder)) privateCause = true;
     current = (holder as Record<string | number, unknown>)[key];
   }
-  return { present: true, value: current };
+  return { present: true, value: current, privateCause };
 }
 
 /** `value` as an iterable when it is a collection. Its iterator method is read once: a getter may answer differently the second time. */
@@ -477,7 +508,7 @@ function hasEqualItem(collection: Iterable<unknown>, expected: unknown): boolean
   const { equals, iterableEquality } = vitestExpect();
   // Stops at the first match: a generator may never end.
   for (const item of collection) {
-    if (equals(item, expected, [iterableEquality])) return true;
+    if (equals(item, expected, [collectionEquality, iterableEquality])) return true;
   }
   return false;
 }

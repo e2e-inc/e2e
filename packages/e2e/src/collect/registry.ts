@@ -14,6 +14,8 @@ import { registrarModuleSlot } from '../internal/registrar-modules.ts';
 import { expectedFailureOption, markRunningTestExpectedToFail } from '../internal/expected-failure.ts';
 import { setRunningTestTimeout, slowRunningTest } from '../internal/test-timeout.ts';
 import { runTestStep } from '../internal/test-step.ts';
+import { readCondition } from '../internal/condition.ts';
+import { isPromiseLike } from '../internal/promise-like.ts';
 import { fixmeReason, parseModifierCall, skipRunningTest } from '../internal/skip.ts';
 import { formatEachTitle, readRows } from './each.ts';
 import { isPlainObject, unknownKeyMessage } from '@e2e-dev/core/lib/internal/options';
@@ -338,25 +340,6 @@ class Collector {
   }
 }
 
-/**
- * The truthiness of a `skipIf` or `runIf` condition. A Promise is always
- * truthy, so an unawaited async check would decide nothing; it throws.
- */
-function readCondition(api: string, condition: unknown): boolean {
-  if (isPromiseLike(condition)) {
-    throw new CollectionError(`${api} got a Promise as its condition; await it before the call`);
-  }
-  return Boolean(condition);
-}
-
-function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    typeof (value as { then?: unknown }).then === 'function'
-  );
-}
-
 /** Canonical group-tree walk: the enclosing groups of a node, outermost first. */
 export function groupChain(group: GroupNode | undefined): GroupNode[] {
   const chain: GroupNode[] = [];
@@ -643,6 +626,12 @@ function validateDescribeOptions(options: DescribeOptions, parent: GroupNode | u
   if (options.serial === true && groupChain(parent).some((group) => expectedFailureOption(group.options.fail) !== undefined)) {
     throw new CollectionError('a serial group cannot sit inside a group marked fail; its members cannot be expected to fail');
   }
+  // A describe inside a serial group cannot skip, filter, or reconfigure part of the unit.
+  for (const key of ['skip', 'platforms', 'session'] as const) {
+    if (options[key] !== undefined && insideSerial(parent)) {
+      throw new CollectionError(`describe option "${key}" cannot be set inside a serial group, which runs as one unit; set it on the serial group or a group around it`);
+    }
+  }
   // A describe scoped to other targets would leave the unit with a hole on the rest.
   if (options.targets !== undefined && insideSerial(parent)) {
     throw new CollectionError('describe option "targets" cannot be set inside a serial group, which runs as one unit; set it on the serial group or a group around it');
@@ -692,6 +681,11 @@ export async function collectModule(
     collectorSlot.delete(globalThis);
   }
   return collector.close();
+}
+
+/** The error a `skipIf` or `runIf` condition that cannot be read throws: the call is made at collection. */
+function collectionError(message: string): CollectionError {
+  return new CollectionError(message);
 }
 
 function requireCollector(api: string): Collector {
@@ -1001,8 +995,8 @@ function createTestAPI(
   });
 
   const api: TestAPI = Object.assign(testFunction, {
-    skip(first?: string | boolean, second?: TestBody | string): TestCase | undefined {
-      const call = parseModifierCall(first, second);
+    skip(...args: [first?: string | boolean, second?: TestBody | string]): TestCase | undefined {
+      const call = parseModifierCall(args);
       if (call.kind === 'register') {
         return registrar('test.skip()', true)(call.title, call.fn as TestBody);
       }
@@ -1015,16 +1009,16 @@ function createTestAPI(
       }
       return registerOne('test.todo()', 'todo', title, {}, () => {});
     },
-    fixme(first?: string | boolean, second?: TestBody | string): TestCase | undefined {
-      const call = parseModifierCall(first, second);
+    fixme(...args: [first?: string | boolean, second?: TestBody | string]): TestCase | undefined {
+      const call = parseModifierCall(args);
       if (call.kind === 'register') {
         return registrar('test.fixme()', 'fixme')(call.title, call.fn as TestBody);
       }
       skipRunningTest('test.fixme', call.condition, fixmeReason(call.reason));
       return undefined;
     },
-    fail(first?: string | boolean, second?: TestBody | string): TestCase | undefined {
-      const call = parseModifierCall(first, second);
+    fail(...args: [first?: string | boolean, second?: TestBody | string]): TestCase | undefined {
+      const call = parseModifierCall(args);
       if (call.kind === 'register') {
         return activeCollector('test.fail()').registerTest('test', 'normal', call.title, { fail: true }, [], call.fn as TestBody, chain);
       }
@@ -1034,8 +1028,8 @@ function createTestAPI(
     setTimeout(timeout: number): void {
       setRunningTestTimeout(timeout);
     },
-    slow(first?: string | boolean, second?: TestBody | string): void {
-      const call = parseModifierCall(first, second);
+    slow(...args: [first?: string | boolean, second?: TestBody | string]): void {
+      const call = parseModifierCall(args);
       if (call.kind === 'register') {
         throw new CollectionError(
           'test.slow() takes no test: call test.slow() inside the test body to triple its timeout, or pass { timeout } as the test option',
@@ -1045,10 +1039,10 @@ function createTestAPI(
     },
     step: runTestStep,
     skipIf(condition: unknown): TestRegistrar<object> {
-      return registrar('test.skipIf()', readCondition('test.skipIf()', condition));
+      return registrar('test.skipIf()', readCondition('test.skipIf()', condition, collectionError));
     },
     runIf(condition: unknown): TestRegistrar<object> {
-      return registrar('test.runIf()', !readCondition('test.runIf()', condition));
+      return registrar('test.runIf()', !readCondition('test.runIf()', condition, collectionError));
     },
     each(rows: unknown): EachRegistrar<unknown[]> {
       return eachRegistrar('test.each()', readRows('test.each()', rows), true);

@@ -10,7 +10,7 @@ import { readRecordedModel } from '../cache/trace-fields.ts';
 import { bound } from '../internal/text.ts';
 import { markAbandonedRejection, relocateStack } from '../internal/abandoned.ts';
 import { withAiTraceStep } from '../internal/ai-trace.ts';
-import { asEngineError, classifyError, serializeError, TestError, withHint, type E2EError, type SerializedError } from '../internal/errors.ts';
+import { asEngineError, classifyError, reportedCause, serializeError, TestError, withHint, type E2EError, type SerializedError } from '../internal/errors.ts';
 import { timestamp } from '../internal/ids.ts';
 import { abortError, cancelledError, withAbort } from '../internal/time.ts';
 import { sourceLocation, type SourceLocation } from '../internal/source.ts';
@@ -489,8 +489,9 @@ class FailedSources {
    */
   get(thrown: unknown): SourceLocation | undefined {
     const own = this.of(thrown);
-    if (own !== undefined || !isWeakKey(thrown) || !('cause' in thrown)) return own;
-    return isWeakKey(thrown.cause) ? this.objects.get(thrown.cause) : undefined;
+    if (own !== undefined || !isWeakKey(thrown)) return own;
+    const cause = reportedCause(thrown);
+    return isWeakKey(cause) ? this.objects.get(cause) : undefined;
   }
 
   /** The line reported for `thrown` itself. */
@@ -1089,10 +1090,11 @@ export class StepRecorder {
     const reading = operationSignal();
     const signal = this.cutSignal(reading);
     try {
-      // Model calls made inside the body are attributed to this step.
-      const work = this.inside({ record }, () => withAiTraceStep(record.api, record.label, body));
-      if (step.triggerTimeout !== undefined) trackTriggerAction(work);
-      const result = await (signal === undefined ? work : withAbort(work, signal, () => new TestError('CANCELLED', `${record.api} cancelled`)));
+      const result = await withAiTraceStep(record, () => {
+        const work = this.inside({ record }, body);
+        if (step.triggerTimeout !== undefined) trackTriggerAction(work);
+        return signal === undefined ? work : withAbort(work, signal, () => new TestError('CANCELLED', `${record.api} cancelled`));
+      });
       if (step.abandoned) return result;
       record.durationMs = Date.now() - startedMs;
       if (step.completion !== undefined) {

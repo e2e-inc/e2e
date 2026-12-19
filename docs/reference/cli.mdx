@@ -860,7 +860,7 @@ Test files, directories, or globs relative to the project root:
 
 | Option | Description |
 | --- | --- |
-| `--reporter <ids>` | Replaces the built-in reporters in `config.reporters`, comma-separated: `list`, `dot`, `line`, `json`, `junit`, `markdown`, `ctrf`. Default: the config. A built-in the config configured, such as `junit({ outputFile })`, keeps its options. Beside `json`, `list`, `dot`, and `line` print to stderr. Two of `list`, `dot`, and `line` together are `INVALID_CONFIG`. [Other reporters](/reference/reporters) in the config keep running. |
+| `--reporter <ids>` | Replaces the built-in reporters in `config.reporters`, comma-separated or repeated: `list`, `dot`, `line`, `json`, `junit`, `markdown`, `ctrf`. Default: the config. A built-in the config configured, such as `junit({ outputFile })`, keeps its options. Beside `json`, `list`, `dot`, and `line` print to stderr. Two of `list`, `dot`, and `line` together, in one flag or two, are `INVALID_CONFIG`. [Other reporters](/reference/reporters) in the config keep running. |
 | `--output <dir>` | The results directory for this run, over the config's [`output`](/reference/config#output): the report, the reporter files, the AI trace, `results/`, and `sessions/`. Default: the config, or `.e2e`. Resolved from the project root, and must be a directory inside it, not the root itself; that and the other directories the run cannot own (listed there) are `INVALID_CONFIG`. `results/` is cleared once the tests start; a `--last-failed` rerun keeps what the previous report names. |
 | `--cache-dir <dir>` | The replay cache directory for this run, over [`E2E_CACHE_DIR`](/reference/environment#replay-cache) and [`cache.dir`](/reference/config#cache). Default: `E2E_CACHE_DIR`, then `cache.dir`, then `.e2e/cache`. Resolved from the project root; `~` or a leading `~/` is the home directory. The cache mode stays as configured. With a custom `cache.store` it is `INVALID_CONFIG`. |
 | `--timings <file>` | The [timings history](/ci#cache-the-timings-history) to update when the run ends, over `<output>/timings.json`. With more than one worker, files with no recorded time start first, then the rest longest first. Resolved from the project root. A missing or invalid file is no history, never an error. |
@@ -957,7 +957,9 @@ or the config's [`output`](/reference/config#output)):
   run and every rerun since as one report-1 document, with the same run id
   as `report.json`. It keeps the first run's passes, and each test's
   attempts across the runs, so a test that failed and then passed is
-  `flaky`. The history drops tests that collection confirms were removed. A
+  `flaky`. If a filter leaves out a test that `--max-failures` skipped,
+  the combined report shows `failed` even when the rerun exhausts its step
+  budget. The history drops tests that collection confirms were removed. A
   run without `--last-failed` removes the history file.
 - A test is named per target and agent.
 - No report is `NO_LAST_RUN`. When nothing failed in the previous run, it
@@ -965,7 +967,7 @@ or the config's [`output`](/reference/config#output)):
 
 Out-of-range `--retries` and `--workers` fail with `INVALID_CONFIG` before
 anything starts, as the config value would. `--target`, `--tag`,
-`--exclude-tag`, and `--agent` take each name once. An empty value (`--tag ''`,
+`--exclude-tag`, `--agent`, and `--reporter` take each name once. An empty value (`--tag ''`,
 or `--tag "$TAGS"` with the variable unset) is a usage error, exit 2, never a
 wider selection. An empty `--reporter` is the same usage error, never a run
 with no reporters. A numeric flag (`--retries`, `--workers`,
@@ -1075,30 +1077,64 @@ too.
   the attempt failed on it, as at launch. A member that a failed hook, a
   failed predecessor, or the run's interrupt kept from starting did not.
 
-With `--ai-trace`, the run also writes `<output>/ai-trace.json`, an AI SDK
-devtools database. It holds one run per agent step and one entry per model
-round trip: the exact prompt, tool definitions, response, usage, and provider
-metadata. Observations in it are already redacted, and inline image and file
-bytes become byte counts. Read it with
-[unbox-ai](https://github.com/e2e-inc/unbox-ai) to see prompts, tool calls,
-and token usage:
+With `--ai-trace`, the run writes [OpenTelemetry](https://opentelemetry.io)
+traces to `<output>/ai-trace.json` as one line of OTLP JSON. Model calls use the
+[GenAI semantic conventions](https://github.com/open-telemetry/semantic-conventions-genai).
+
+Install `@e2e-dev/otel` and `ai@^7.1.4` to use `--ai-trace`. The runner
+loads the recorder only when you enable AI tracing. If the package is missing,
+the command exits with code 2 before the tests start. In-process runs exclude
+unrelated calls made by the host.
 
 <CodeGroup>
 ```bash npm
-npx unbox-ai runs .e2e/ai-trace.json
-npx unbox-ai summary .e2e/ai-trace.json --run 0
+npm install -D @e2e-dev/otel ai@^7.1.4
 ```
 
 ```bash pnpm
-pnpm dlx unbox-ai runs .e2e/ai-trace.json
-pnpm dlx unbox-ai summary .e2e/ai-trace.json --run 0
+pnpm add -D @e2e-dev/otel ai@^7.1.4
 ```
 
 ```bash bun
-bunx unbox-ai runs .e2e/ai-trace.json
-bunx unbox-ai summary .e2e/ai-trace.json --run 0
+bun add -d @e2e-dev/otel ai@^7.1.4
 ```
 </CodeGroup>
+
+Each test attempt that calls the model gets one trace.
+
+| Span | Holds |
+| --- | --- |
+| `<test title>` | The attempt. Named agents add ` · as <agent>`. Retries add ` · attempt <n>`, starting at 2. |
+| `agent.act "<label>"` and other agent steps | One step. |
+| `invoke_agent <functionId>` or `invoke_agent <model>` | One generation, with its first prompt, final output, and total token usage. The name uses `telemetry.functionId` when set and the model ID otherwise. |
+| `step <n>` | One round of a generation: a model call and the tools it asked for. |
+| `chat <model>` | One model call with system instructions, input and output messages, tool definitions, token usage, finish reason, and provider metadata. Citations appear in `ai.response.sources`. |
+| `execute_tool <tool>` | One tool the agent ran, with its arguments and result. |
+
+To list spans in order and read one model response, set `SPAN_ID` to the ID of a `chat` span from the first command.
+
+```bash
+jq -r '[.resourceSpans[].scopeSpans[].spans[]] | sort_by(.startTimeUnixNano | tonumber)[] | [.spanId, .name, (.status.code // 0)] | @tsv' .e2e/ai-trace.json
+jq -r --arg id "$SPAN_ID" '.resourceSpans[].scopeSpans[].spans[] | select(.spanId == $id) | .attributes[] | select(.key == "gen_ai.output.messages") | .value.stringValue' .e2e/ai-trace.json
+```
+
+Every span of a test carries `e2e.test.title`, `e2e.test.id`, `e2e.test.attempt`
+(zero-based), and `e2e.target`. Spans of a step add `e2e.step.api` and
+`e2e.step.label`. Inline image and file bytes become byte counts.
+
+e2e redacts secrets in attribute names, JSON keys, and text. If two names
+become identical, e2e adds ` (2)` to the second so both values survive.
+It skips numeric attributes the OTLP exporter can't encode safely and
+replaces unreadable structured values with `[content omitted]`.
+If the trace can't be written, the run reports
+`REPORT_WRITE_FAILED` and still writes the test report.
+
+To load the trace into a viewer, post the file to its OTLP/HTTP JSON receiver.
+
+```bash
+curl -X POST -H 'Content-Type: application/json' \
+  --data-binary @.e2e/ai-trace.json http://localhost:4318/v1/traces
+```
 
 - A replayed step makes no model call and leaves no AI trace. Add
   `--no-cache` to trace the whole flow or rule out a stale
@@ -1857,7 +1893,7 @@ still owes results after a rerun requires its matching folded report.
 | --- | --- |
 | `--output <dir>` | Required. A new directory for `report.json`, copied local artifacts, trace pages, and reporter output. Relative to the project root. With `--config`, the project root is the directory containing that config. |
 | `--config <path>` | Config to load for finished-run reporters. Defaults to the nearest config, if present. With a config in a subdirectory, reporters use the closest default config at or above that directory as the root for source and trace paths. |
-| `--reporter <ids>` | Comma-separated finished-run reporters (`json`, `junit`, `markdown`, or `ctrf`). Overrides built-in choices in the config and keeps configured third-party reporters. `list`, `dot`, and `line` print from a run's live events, so the flag refuses them. One named in the config still loads, and prints only where the other reporters wrote their files. |
+| `--reporter <ids>` | Comma-separated or repeated finished-run reporters (`json`, `junit`, `markdown`, or `ctrf`). Overrides built-in choices in the config and keeps configured third-party reporters. `list`, `dot`, and `line` print from a run's live events, so the flag refuses them. One named in the config still loads, and prints only where the other reporters wrote their files. |
 
 Reporters must implement a finished-run hook. The command reads finished
 reports and does not replay live events. Its terminal verdict goes to
