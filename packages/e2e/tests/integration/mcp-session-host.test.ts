@@ -1410,6 +1410,8 @@ return [(await first) === fallback, second === fallback];`;
     ['proxied', 'context.waitForDownload(new Proxy(callback, {}))'],
     ['thenable', 'context.waitForDownload(() => ({ then() {} }))'],
     ['nested in options', 'context.waitForListener({ listeners: [callback] })'],
+    ['bound in options', 'context.waitForListener({ listeners: [callback.bind(null)] })'],
+    ['proxied in options', 'context.waitForListener({ listeners: [new Proxy(callback, {})] })'],
   ])('allows later commands when only a callback in an engine step is still running (%s)', async (_kind, action) => {
     const invoked = vi.fn();
     const release = gate();

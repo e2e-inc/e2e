@@ -9,6 +9,7 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { ReadableStreamIteratorOptions } from 'node:stream/web';
+import { types } from 'node:util';
 import { classifyError, type E2EError } from '@e2e-dev/core/lib/internal/errors';
 import { operationOwner } from '@e2e-dev/core/lib/internal/operation-owner';
 import { isPlainObject } from '@e2e-dev/core/lib/internal/options';
@@ -554,7 +555,7 @@ export class Recorder {
     const real = this.reals.get(value);
     if (real !== undefined) return real;
     // A constructor or a built-in, such as the `String` of `expect.any(String)`, is known by its identity and has no code of the caller's to run.
-    if (typeof value === 'function') return isCallback(value) ? this.handler(value) : value;
+    if (typeof value === 'function') return isCallback(value, screenTriggerTimeout() !== undefined) ? this.handler(value) : value;
     // Rebuilt only around something wrapped, so an object the code made, or a secret's handle, goes in as itself.
     if (Array.isArray(value)) {
       const items = value.map((item) => this.real(item, depth + 1));
@@ -759,9 +760,15 @@ function memberText(text: string, key: string): string {
 }
 
 /** Whether a function is code the caller wrote to be called, and not a class or a built-in passed by name. */
-function isCallback(value: object): boolean {
+function isCallback(value: object, inTrigger = false): boolean {
   const source = Function.prototype.toString.call(value);
-  return !source.startsWith('class') && !/\{\s*\[native code\]\s*\}$/.test(source);
+  if (source.startsWith('class')) return false;
+  if (!/\{\s*\[native code\]\s*\}$/.test(source)) return true;
+  // A proxy or bound callback looks native, but an engine can still wait for its JavaScript.
+  if (!inTrigger) return false;
+  if (types.isProxy(value)) return true;
+  const name: unknown = Object.getOwnPropertyDescriptor(value, 'name')?.value;
+  return typeof name === 'string' && name.startsWith('bound ');
 }
 
 /** End only the engine's wait for test code. Driver work alongside the callback still belongs to the command. */
