@@ -89,9 +89,18 @@ async function listen() {
       res.end(`onmessage = () => fetch('/offline').then(() => postMessage('online'), () => postMessage('offline'));
         Promise.all([fetch('/worker-data').then(r => r.text()), fetch('/echo').then(r => r.json())])
           .then(([body, echo]) => postMessage([body, echo.headers['x-gate']]))`);
+    } else if (req.url === '/shared.js') {
+      res.writeHead(200, { 'Content-Type': 'application/javascript' });
+      res.end("onconnect = (event) => event.ports[0].postMessage('synced')");
     } else if (req.url === '/worker.js') {
       res.writeHead(200, { 'Content-Type': 'application/javascript' });
       res.end("console.log('worker started')");
+    } else if (req.url === '/identity.js') {
+      res.writeHead(200, { 'Content-Type': 'application/javascript' });
+      res.end(`addEventListener('message', async (event) => {
+        const { headers } = await fetch('/echo').then((response) => response.json());
+        event.source.postMessage([navigator.language, headers['user-agent'], headers['accept-language']]);
+      });`);
     } else if (req.url === '/cross') {
       const dest = req.headers.host === new URL(app.origin).host ? other : app;
       res.writeHead(302, { Location: dest.origin + '/echo' });
@@ -204,6 +213,7 @@ function network(protectedApp = false) {
     resolveUrl, projectPath: (file) => path.join(dir, file), credentialScope: new Set([app.origin]),
     ...(protectedApp ? { headers: { 'X-Gate': 'open' }, basicAuth: { username: 'a', password: 'b' } } : {}),
     step: (_options, run) => (...args) => run(call(), ...args),
+    onDisconnect: (handler) => connection.onClose(handler),
   });
   return { manager, errors };
 }
@@ -722,6 +732,7 @@ describe('direct Chromium services', () => {
       credentialScope: new Set([app.origin, other.origin]),
       handlers: new BackgroundHandlers((cause) => errors.push(cause)),
       step: (_options, run) => (...args) => run(call(), ...args),
+      onDisconnect: (handler) => connection.onClose(handler),
     });
     await scoped.attachSession(session);
     other.preflights.length = 0;
@@ -1277,6 +1288,25 @@ describe('direct Chromium services', () => {
     expect(both.origins).toMatchObject([{ origin, localStorage: [{ name: 'token', value: 'first-party' }] }]);
   });
 
+  it('reads an origin in the background when its tab moves to another origin during the read', async () => {
+    await navigate(session);
+    await evaluate("localStorage.setItem('token', 'saved')");
+    // The tab leaves after the export picked it for its origin, before the read reaches its document, as a redirect or a silent-renew frame does.
+    let left = false;
+    const leaving = Object.assign(Object.create(Object.getPrototypeOf(session)), session, {
+      send: async (method: string, params?: unknown) => {
+        if (method === 'Page.createIsolatedWorld' && !left) {
+          left = true;
+          await navigate(session, other.origin.replace('127.0.0.1', 'localhost'));
+        }
+        return (session.send as (m: string, p?: unknown) => Promise<unknown>)(method, params);
+      },
+    }) as typeof session;
+    const { origins } = await exportStorageState(connection, contextId, [leaving]);
+    expect(left).toBe(true);
+    expect(origins).toMatchObject([{ origin: app.origin, localStorage: [{ name: 'token', value: 'saved' }] }]);
+  });
+
   it('exports local storage and IndexedDB after closing the last tab and before reopening a restored origin', async () => {
     const { worker } = await startWorker({}, { app: appAt(app.origin) });
     try {
@@ -1507,6 +1537,26 @@ process.stdin.on('data', (chunk) => {
     }
   });
 
+  // Its navigator.userAgent stays the browser's own: a service worker takes it as it starts, before any session can override it.
+  it('gives a service worker the configured user agent and locale', async () => {
+    const { worker } = await startWorker({ userAgent: 'Dispatch/23', locale: 'de-DE' }, { app: appAt(app.origin) });
+    try {
+      const tab = await testPage((await openHandle(worker)).handle);
+      await tab.goto(app.origin);
+      expect(await tab.evaluate(async () => {
+        const container = navigator.serviceWorker;
+        await container.register('/identity.js');
+        const { active } = await container.ready;
+        return new Promise((resolve) => {
+          container.addEventListener('message', (event) => resolve(event.data), { once: true });
+          active?.postMessage('identify', []);
+        });
+      })).toEqual(['de-DE', 'Dispatch/23', 'de-DE']);
+    } finally {
+      await worker.dispose({ signal: AbortSignal.timeout(10_000) });
+    }
+  });
+
   it('records service-worker console output from the first script instruction', async () => {
     const { worker } = await startWorker({}, { app: appAt(app.origin) });
     try {
@@ -1517,6 +1567,56 @@ process.stdin.on('data', (chunk) => {
       await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({ type: 'console', text: 'worker started' })));
     } finally {
       await worker.dispose({ signal: AbortSignal.timeout(10_000) });
+    }
+  });
+
+  it('starts a shared worker that no handle sets up', async () => {
+    const { worker } = await startWorker({}, { app: appAt(app.origin) });
+    try {
+      const tab = await testPage((await openHandle(worker)).handle);
+      await tab.goto(app.origin);
+      expect(await tab.evaluate(() => new Promise((resolve) => {
+        const { port } = new SharedWorker('/shared.js');
+        port.addEventListener('message', (event) => resolve(event.data), { once: true });
+        port.start();
+        setTimeout(() => resolve('paused'), 3_000);
+      }))).toBe('synced');
+    } finally {
+      await worker.dispose({ signal: AbortSignal.timeout(10_000) });
+    }
+  });
+
+  it("leaves the resume of another connection's target to that connection", async () => {
+    const owner = await launch.connectChromium({ endpoint: chrome.endpoint }, call());
+    const foreign = await launch.connectChromium({ endpoint: chrome.endpoint }, call());
+    try {
+      const { root: ownerRoot } = owner.connection;
+      const { browserContextId } = await ownerRoot.send('Target.createBrowserContext', { disposeOnDetach: true });
+      // The owner lets its page run and holds the shared worker, as if still setting it up.
+      let tab: Session | undefined;
+      const worker = new Promise<Session>((resolve) => ownerRoot.on('Target.attachedToTarget', ({ sessionId, targetInfo }) => {
+        const attached = owner.connection.session(sessionId);
+        if (targetInfo.type === 'shared_worker') resolve(attached);
+        else if (targetInfo.browserContextId === browserContextId) tab ??= attached;
+        if (targetInfo.type !== 'shared_worker') void attached.send('Runtime.runIfWaitingForDebugger').catch(() => undefined);
+      }));
+      await ownerRoot.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
+      await TargetRouter.of(foreign.connection).enable();
+      await ownerRoot.send('Target.createTarget', { url: 'about:blank', browserContextId });
+      await vi.waitFor(() => expect(tab).toBeDefined());
+      await tab!.send('Page.enable');
+      await navigate(tab!);
+      await evaluate(`window.reply = new Promise(resolve => {
+        const { port } = new SharedWorker('/shared.js');
+        port.addEventListener('message', event => resolve(event.data), { once: true });
+        port.start();
+      }); true`, tab);
+      const held = await worker;
+      expect(await evaluate("Promise.race([reply, new Promise(resolve => setTimeout(() => resolve('held'), 1000))])", tab)).toBe('held');
+      await held.send('Runtime.runIfWaitingForDebugger');
+      expect(await evaluate('reply', tab)).toBe('synced');
+    } finally {
+      await Promise.all([owner.close(), foreign.close()]);
     }
   });
 

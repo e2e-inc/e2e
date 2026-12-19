@@ -31,6 +31,7 @@ type SwipeArea = { readonly ok: true; readonly box: Rect; readonly shown: Rect }
 /** Outcome of a combined `fillValue` operation on an editable element. */
 type FillOutcome =
   | { readonly kind: 'set'; readonly result: Readiness }
+  | { readonly kind: 'applySet'; readonly value: string }
   | { readonly kind: 'inserted' }
   | { readonly kind: 'insert' }
   | { readonly kind: 'lostFocus' };
@@ -54,7 +55,6 @@ export interface NodeOps {
   isVisible(): boolean;
   isHidden(): boolean;
   isEditable(): boolean;
-  clear(): FillOutcome;
   activeUnder(): Element | null;
   followLabel(): Element | null;
   checkControlEnabled(): Readiness;
@@ -76,11 +76,6 @@ export interface NodeOps {
   blur(): void;
   /** A text field or editing host that is enabled and not read-only. */
   checkEditable(): Readiness;
-  /**
-   * Sets the value of an input that takes no typed text, with its input and
-   * change events; null when the value is to be typed instead.
-   */
-  setValue(value: string): Readiness | null;
   /** Focuses the element and selects its whole content; false when the app moved focus away. */
   selectContents(): boolean;
   /**
@@ -154,8 +149,12 @@ export interface NodeOps {
    * view. It hit-tests nothing: a swipe starts away from the centre.
    */
   swipeArea(align?: ScrollAlign): Promise<SwipeArea>;
-  /** Runs `setValue`, else `selectContents` + `insertText`, in one call. */
-  fillValue(value: string): FillOutcome;
+  /** Checks that an owning iframe element is visible, not inert, and has a non-empty content viewport. */
+  checkFrameOwner(): Readiness;
+  /** Runs direct-value focus/validation or `selectContents` + microtask focus confirmation, returning `{ kind: 'applySet' }` so direct writes always go through a budgeted commit step. */
+  fillValue(value: string): Promise<FillOutcome>;
+  /** Re-validates and writes a direct-value input value, dispatching `input`/`change` after post-focus checks pass. */
+  commitSetValue(value: string): Readiness;
   /** Reads checked state and native-radio refusal for `check`/`uncheck` in one call. */
   checkState(want: boolean): CheckState;
   /** Checks whether a node is a file chooser trigger, a busy file input, an invalid file input, or ready for `count` files. */
@@ -600,7 +599,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   const isInert = (target: Element): boolean => {
     const { hasModals, topModal } = resolveModalState(ownerDocOf(target));
     for (let at: Element | null = target; at !== null; at = flatParent(at)) {
-      if (elHasAttr(at, 'inert')) return true;
+      if (elHasAttr(at, 'inert') || getComputedStyle(at).getPropertyValue('interactivity') === 'inert') return true;
       if (hasModals) {
         // Only the resolved topmost modal stays live; if multiple open modals cannot be ordered by any signal,
         // conservatively treat them as inert so actions never mutate a lower modal behind an undecided top modal.
@@ -615,13 +614,21 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     const root = rootNodeOf(target);
     return (root instanceof Document || root instanceof ShadowRoot) && root.activeElement === target;
   };
-  /** Prefer an explicit index or value. A label match wins over a trimmed text match. */
+  /**
+   * Prefer an explicit index or value. An exact label match wins over one with
+   * whitespace normalized on both sides, as Playwright matches labels: a
+   * nonbreaking space in `Next&nbsp;day` matches the space in `Next day`.
+   */
   const optionIndex = (options: readonly HTMLOptionElement[], wanted: WantedOption): number => {
     if (wanted.index !== undefined) return wanted.index >= 0 && wanted.index < options.length ? wanted.index : -1;
     if (wanted.value !== undefined) return options.findIndex((option) => option.value === wanted.value);
-    const byLabel = options.findIndex((option) => option.label === wanted.label);
+    const { label } = wanted;
+    if (label === undefined) return -1;
+    const byLabel = options.findIndex((option) => option.label === label);
     if (byLabel >= 0) return byLabel;
-    return options.findIndex((option) => !option.hasAttribute('label') && option.text.trim() === wanted.label);
+    const normalize = (text: string): string => text.replace(/[\u200b\u00ad]/g, '').trim().replace(/\s+/g, ' ');
+    const needle = normalize(label);
+    return options.findIndex((option) => normalize(option.label) === needle);
   };
 
   /**
@@ -920,6 +927,31 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     if (!hit.ok) return { ok: false, reason: hit.reason, covered: true };
     return { ok: true, point: centre, ownBox: ops.box() };
   };
+  /** Validates and normalizes a direct-value input (`date`, `time`, `color`, `range`, etc.) without mutating the live control. */
+  const validateDirectValue = (
+    element: HTMLInputElement,
+    value: string,
+  ): { readonly ok: true; readonly value: string } | { readonly ok: false; readonly reason: string; readonly final?: true } => {
+    const type = typeOf(element);
+    if (!SET_VALUE_TYPES.has(type)) return { ok: false, reason: `Input of type ${JSON.stringify(type)} cannot be filled`, final: true };
+    // Never the value itself: a sensitive fill's value must not reach a message.
+    const refused = { ok: false as const, reason: `Malformed value for input[type=${type}]` };
+    // As Playwright's fill: the value trimmed, a color in the lower case the input keeps, a range clamped by the input.
+    const set = type === 'color' ? value.trim().toLowerCase() : value.trim();
+    if (set !== '') {
+      if (type === 'range') {
+        if (!/^-?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(set) || !Number.isFinite(Number(set))) return refused;
+      } else {
+        // Tried on a detached input of the same type first: the field would sanitize a malformed value to "" and lose what it held.
+        const probe = element.ownerDocument.createElement('input');
+        probe.type = type;
+        probe.value = set;
+        // A malformed value sanitizes to "" (a color to black); a well-formed one may come back normalized, such as seconds of :00 dropped.
+        if (type === 'color' ? probe.value !== set : probe.value === '') return refused;
+      }
+    }
+    return { ok: true, value: set };
+  };
   const ops: NodeOps = {
     isVisible() {
       return owner?.isConnected === true && visible(owner);
@@ -929,9 +961,6 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     },
     isEditable() {
       return owner?.isConnected === true && ops.checkEditable().ok;
-    },
-    clear() {
-      return ops.fillValue('');
     },
     activeUnder() {
       let active = node instanceof Document || node instanceof ShadowRoot ? node.activeElement : shadowOf(live())?.activeElement ?? null;
@@ -961,6 +990,18 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     },
     checkConnected() {
       live();
+      return { ok: true };
+    },
+    checkFrameOwner() {
+      const element = live();
+      if (isInert(element)) return { ok: false, reason: 'the frame it is in is inert (a modal or the app blocks it)' };
+      if (!visible(element)) return { ok: false, reason: 'the frame it is in is not visible' };
+      const style = getComputedStyle(element);
+      const padX = (Number.parseFloat(style.paddingLeft) || 0) + (Number.parseFloat(style.paddingRight) || 0);
+      const padY = (Number.parseFloat(style.paddingTop) || 0) + (Number.parseFloat(style.paddingBottom) || 0);
+      if (element.clientWidth - padX <= 0 || element.clientHeight - padY <= 0) {
+        return { ok: false, reason: 'the frame it is in is not visible' };
+      }
       return { ok: true };
     },
     checkEnabled(enabled) {
@@ -1041,38 +1082,6 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (field?.readOnly === true || (field === undefined && (readOnly(element) || readOnly(editingHost(element))))) return { ok: false, reason: 'it is read-only' };
       // A value can be set on a field no user reaches; typing into one would fail on its own.
       if (!visible(element)) return { ok: false, reason: 'it is not visible' };
-      return { ok: true };
-    },
-    setValue(value) {
-      const element = live();
-      if (!(element instanceof HTMLInputElement)) return null;
-      const type = typeOf(element);
-      // Never the value itself: a sensitive fill's value must not reach a message.
-      const refused: Readiness = { ok: false, reason: `Malformed value for input[type=${type}]` };
-      if (type === 'number' && value.trim() !== '' && Number.isNaN(Number(value))) return { ok: false, reason: 'Cannot type text into input[type=number]' };
-      if (!SET_VALUE_TYPES.has(type)) return null;
-      // As Playwright's fill: the value trimmed, a color in the lower case the input keeps, a range clamped by the input.
-      const set = type === 'color' ? value.trim().toLowerCase() : value.trim();
-      if (set !== '') {
-        if (type === 'range') {
-          if (!/^-?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(set) || !Number.isFinite(Number(set))) return refused;
-        } else {
-          // Tried on a detached input of the same type first: the field would sanitize a malformed value to "" and lose what it held.
-          const probe = element.ownerDocument.createElement('input');
-          probe.type = type;
-          probe.value = set;
-          // A malformed value sanitizes to "" (a color to black); a well-formed one may come back normalized, such as seconds of :00 dropped.
-          if (type === 'color' ? probe.value !== set : probe.value === '') return refused;
-        }
-      }
-      element.focus();
-      // A focus handler that rendered a new input leaves this one detached, and no value is set on it.
-      live(false);
-      // Use the native prototype setter so React's instance-level value tracker still detects the change on `input`/`change`.
-      const nativeSet = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
-      if (nativeSet !== undefined) nativeSet.call(element, set);
-      else element.value = set;
-      fire(element);
       return { ok: true };
     },
     selectContents() {
@@ -1444,14 +1453,64 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       });
       return shown === null ? { ok: false, reason: 'it is outside the viewport' } : { ok: true, box, shown };
     },
-    fillValue(value) {
+    commitSetValue(value) {
+      const element = live(false);
+      if (!(element instanceof HTMLInputElement)) return { ok: false, reason: 'Element is not an <input>, <textarea> or [contenteditable] element', final: true };
+      const ready = ops.checkEditable();
+      if (!ready.ok) return ready;
+      const checked = validateDirectValue(element, value);
+      if (!checked.ok) return checked;
+      // Use the native prototype setter so React's instance-level value tracker still detects the change on `input`/`change`.
+      const nativeSet = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+      if (nativeSet !== undefined) nativeSet.call(element, checked.value);
+      else element.value = checked.value;
+      fire(element);
+      return { ok: true };
+    },
+    async fillValue(value) {
       const ready = ops.checkEditable();
       if (!ready.ok) return { kind: 'set', result: ready };
-      const set = ops.setValue(value);
-      if (set !== null) return { kind: 'set', result: set };
+      // Drain the full microtask checkpoint via a macrotask so chained focus-handler microtasks
+      // (such as `await Promise.resolve(); queueMicrotask(() => other.focus())`) settle before mutation.
+      const drainMicrotasks = (): Promise<void> =>
+        new Promise<void>((resolve) => {
+          if (typeof MessageChannel === 'function') {
+            const channel = new MessageChannel();
+            channel.port1.addEventListener('message', () => resolve(), { once: true });
+            channel.port1.start();
+            channel.port2.postMessage(null);
+            return;
+          }
+          const view = (owner?.ownerDocument ?? document).defaultView ?? window;
+          const clock: { builtins: Pick<Window, 'setTimeout'> } | undefined = Reflect.get(view, '__pwClock');
+          (clock?.builtins ?? view).setTimeout(resolve, 0);
+        });
+      const initial = live();
+      if (initial instanceof HTMLInputElement) {
+        const type = typeOf(initial);
+        if (type === 'number' && value.trim() !== '' && Number.isNaN(Number(value))) {
+          return { kind: 'set', result: { ok: false, reason: 'Cannot type text into input[type=number]' } };
+        }
+        if (SET_VALUE_TYPES.has(type)) {
+          const checked = validateDirectValue(initial, value);
+          if (!checked.ok) return { kind: 'set', result: checked };
+          initial.focus();
+          await drainMicrotasks();
+          live(false);
+          modalState = undefined;
+          const stillEditable = ops.checkEditable();
+          if (!stillEditable.ok) return { kind: 'set', result: stillEditable };
+          return { kind: 'applySet', value: checked.value };
+        }
+      }
       if (!ops.selectContents()) return { kind: 'lostFocus' };
+      await drainMicrotasks();
+      modalState = undefined;
       const target = live(false);
-      const empty = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement
+      const host = editingHost(target);
+      if (!holdsFocus(host)) return { kind: 'lostFocus' };
+      const isField = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;
+      const empty = isField
         ? target.value === ''
         : firstElChild(target) === null && textContentOf(target) === '';
       if (value === '' && empty) return { kind: 'inserted' };
@@ -3129,11 +3188,36 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       const title = getAttr(el, 'title');
       return title === null ? '' : title.trim();
     };
+    /** Each tree's controls with their `<label>` elements, read once per query from the labels' built-in `control` getter. */
+    const labelsByRoot = new Map<Node, Map<Element, HTMLLabelElement[]>>();
+    /**
+     * A control's `<label>` elements. Reading `labels` element by element walks the whole document for each one, and
+     * the browser gives only a labelable control a label, so a page's own `labels` property on another element is no label.
+     */
+    const labelsOf = (el: Element): readonly HTMLLabelElement[] => {
+      const root = rootNodeOf(el) as Document | ShadowRoot;
+      let byControl = labelsByRoot.get(root);
+      if (byControl === undefined) {
+        byControl = new Map();
+        labelsByRoot.set(root, byControl);
+        const controlOf = Object.getOwnPropertyDescriptor(HTMLLabelElement.prototype, 'control')?.get;
+        if (controlOf !== undefined && typeof root.querySelectorAll === 'function') {
+          for (const label of Array.from(root.querySelectorAll('label'))) {
+            if (label.namespaceURI !== 'http://www.w3.org/1999/xhtml') continue;
+            const control = controlOf.call(label) as Element | null;
+            if (control === null) continue;
+            const labels = byControl.get(control);
+            if (labels === undefined) byControl.set(control, [label]);
+            else labels.push(label);
+          }
+        }
+      }
+      return byControl.get(el) ?? [];
+    };
     const NAME_PROHIBITED_ROLES = new Set([
       'caption', 'code', 'definition', 'deletion', 'emphasis', 'generic', 'insertion', 'mark', 'none', 'paragraph', 'presentation', 'strong', 'subscript', 'superscript', 'term', 'time',
     ]);
     const PLACEHOLDER_INPUT_TYPES = new Set(['text', 'password', 'number', 'search', 'tel', 'email', 'url']);
-    const LABELABLE_TAGS = new Set(['button', 'input', 'meter', 'output', 'progress', 'select', 'textarea']);
     const accTextOf = (el: Element, inReference = false, fromContent = false): string => normalizeText(rawAccTextOf(el, new Set(), inReference, includeHidden, false, fromContent));
     const nameOf = (el: Element, role: string): string => {
       if (NAME_PROHIBITED_ROLES.has(role)) return '';
@@ -3160,12 +3244,9 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
           if (btnTitle !== null && btnTitle.trim() !== '') return normalizeText(btnTitle);
         }
       }
-      // Built-in labelable controls and custom elements take label names, as in Playwright (a form-associated custom
-      // element exposes ElementInternals.labels); a <form> is neither, so its named `labels` input never names it.
-      const isLabelable = isHtmlNs && (LABELABLE_TAGS.has(local) || local.includes('-'));
-      const labels = isLabelable ? (el as Element & { labels?: NodeListOf<HTMLLabelElement> | null }).labels : null;
-      if (labels && labels.length > 0) {
-        const joined = Array.from(labels).map((label) => normalizeText(rawAccTextOf(label, new Set([el]), false, includeHidden || isAriaHidden(label), false))).filter(Boolean).join(' ');
+      const labels = labelsOf(el);
+      if (labels.length > 0) {
+        const joined = labels.map((label) => normalizeText(rawAccTextOf(label, new Set([el]), false, includeHidden || isAriaHidden(label), false))).filter(Boolean).join(' ');
         if (joined !== '') return joined;
       }
       if (isHtmlNs && local === 'input' && (el as Partial<HTMLInputElement>).type === 'file') return 'Choose File';

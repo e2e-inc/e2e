@@ -5,6 +5,7 @@ import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { chromium } from 'playwright-core';
 import { FIRST_SCREEN, type EngineCall, type EngineEvent } from '@e2e-dev/core/engine';
+import { Connection } from '../../src/chromium/cdp/connection.ts';
 import { web, type WebConnectOptions, type WebEngine, type WebOptions } from '../../src/index.ts';
 import { closeRemoteChrome, launchRemoteChrome, type RemoteChrome } from '../helpers/cdp-host.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
@@ -436,6 +437,17 @@ describe('CDP session recovery', () => {
     expect((await handle.screens.list(operation())).activeId).toBe(before.primaryId);
   }, 60_000);
 
+  it('keeps the first tab where it was when app.open is the first call after a drop', async () => {
+    const remote = await host();
+    const { handle } = await start({ cdpEndpoint: () => remote.endpoint, reconnectEndpoint: () => remote.endpoint });
+    await (await testPage(handle)).evaluate(() => { (document.querySelector('input[name=user]') as HTMLInputElement).value = 'unsaved'; });
+    connectionOf(handle).close();
+    await handle.openApp(undefined, operation());
+    const recovered = await testPage(handle);
+    expect(recovered.url()).toBe(`${app.url}/login`);
+    expect(await recovered.evaluate(() => document.querySelector<HTMLInputElement>('input[name=user]')!.value)).toBe('unsaved');
+  }, 60_000);
+
   it('bounds a hung reconnect resolver and propagates cancellation to it', async () => {
     const remote = await host();
     let signal: AbortSignal | undefined;
@@ -447,6 +459,30 @@ describe('CDP session recovery', () => {
       connectionOf(handle).close();
       await expect(handle.observe({}, operation(50))).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
       expect(signal?.aborted).toBe(true);
+    } finally {
+      await handle.worker.dispose(cleanup());
+      await closeRemoteChrome(remote);
+    }
+  }, 60_000);
+
+  it('closes the replacement connection when a reconnect runs out of budget while it binds', async () => {
+    const remote = await host();
+    const { handle } = await start({ cdpEndpoint: () => remote.endpoint, reconnectEndpoint: () => remote.endpoint });
+    const dropped = connectionOf(handle);
+    const send = Connection.prototype.send;
+    const stalled = new Set<Connection>();
+    // The replacement's root auto-attach never answers, so binding it stalls past the budget.
+    using _ = vi.spyOn(Connection.prototype, 'send').mockImplementation(function (this: Connection, method, params, sessionId) {
+      if (this !== dropped && method === 'Target.setAutoAttach' && sessionId === '') {
+        stalled.add(this);
+        return new Promise(() => undefined);
+      }
+      return send.call(this, method, params, sessionId);
+    });
+    try {
+      dropped.close();
+      await expect(handle.observe({}, operation(1_600))).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+      expect([...stalled].map((connection) => connection.isClosed())).toEqual([true]);
     } finally {
       await handle.worker.dispose(cleanup());
       await closeRemoteChrome(remote);

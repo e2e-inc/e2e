@@ -970,8 +970,9 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
    * `<button><img alt="Search"></button>` is the button "Search", an icon
    * whose only child is
    * `<svg aria-labelledby="t"><title id="t">Close</title></svg>` is "Close",
-   * and a hidden `<span>` a button references still names it. Any other form
-   * control's content is its value, not label text, so it contributes nothing.
+   * and a hidden `<span>` a button references still names it. Any other
+   * native form control adds its labels, not its content
+   * (`nativeControlNameOf`), and nothing at all to label text.
    * The title is the fallback only for empty content, untrimmed as Playwright
    * reads it: the spaces a block-level child adds count, so a flex container's
    * blockified icon keeps the container's `title` out of the name, the name
@@ -997,12 +998,49 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       const title = getAttr(el, 'title');
       return title === null ? '' : title.trim();
     }
+    const native = walk.accessible ? nativeControlNameOf(el, walk) : null;
+    if (native !== null) return native;
     if (NAME_OPAQUE_TAGS.has(tagOf(el))) return '';
     if (walk.fromContent && !addsContentToName(el)) return excludedDescendantNameOf(el, walk);
     const content = childrenNameOf(el, walk);
     if (content !== '') return content;
     const title = getAttr(el, 'title');
     return title === null ? '' : title.trim();
+  };
+
+  /** Native form controls Playwright names by their labels, never their content (`nativeControlNameOf`). */
+  const NATIVE_CONTROL_TAGS = ['INPUT', 'TEXTAREA', 'SELECT', 'METER', 'PROGRESS'];
+
+  /**
+   * What a native form control adds to a name computed through another
+   * element when it adds no value (`embeddedControlNameOf`), as Playwright's
+   * role selector reads it: its associated labels, else a file input's
+   * "Choose File", else its `title`, or a text field's placeholder. So a row
+   * holding a checkbox that `<label for="c">Done</label>` names and the cell
+   * "Audit" is the row "Done Audit". Null for any other element.
+   */
+  const nativeControlNameOf = (el: Element, walk: NameWalk): string | null => {
+    if (NATIVE_CONTROL_TAGS.indexOf(tagOf(el)) === -1 || isPresentational(el)) return null;
+    const labels = associatedLabels(el);
+    if (labels.length > 0) {
+      return labels
+        .map((label) =>
+          contentNameOf(label, styleOf(label), {
+            inReference: false,
+            hiddenAllowed: isReferenceHidden(label),
+            visited: walk.visited,
+            accessible: true,
+            fromContent: false,
+          })
+            .replace(/\s+/g, ' ')
+            .trim())
+        .filter((text) => text !== '')
+        .join(' ');
+    }
+    if (el instanceof HTMLInputElement && el.type === 'file') return 'Choose File';
+    const title = (el.getAttribute('title') ?? '').trim();
+    if (title !== '' || !isPlaceholderNamed(el, null)) return title;
+    return (el.getAttribute('placeholder') ?? '').trim();
   };
 
   /**
@@ -1170,11 +1208,40 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     return captionTag === undefined ? undefined : Array.from(el.children).find((child) => tagOf(child).toLowerCase() === captionTag);
   };
 
-  /** The `<label>` elements associated with a labelable element (button, input, meter, output, progress, select, textarea). */
-  const associatedLabels = (el: Element): readonly HTMLLabelElement[] => {
-    const labels = (el as Element & { labels?: NodeListOf<HTMLLabelElement> | null }).labels;
-    return labels === undefined || labels === null ? [] : Array.from(labels);
+  /** Each tree's controls with their `<label>` elements, by tree root (`labelsByControlIn`). */
+  const labelsByRoot = new Map<Node, Map<Element, HTMLLabelElement[]>>();
+
+  /**
+   * The `<label>` elements of every control in one tree (a document or a
+   * shadow root), in tree order, read once per read from each label's
+   * built-in `control` getter. A label names a control in its own tree only,
+   * so this is each control's `labels` list. Reading `labels` element by
+   * element instead walks the whole document for each one in Chromium,
+   * which on a page of many controls takes seconds. The browser gives a
+   * label a labelable control only, so an element that keeps app data in a
+   * `labels` property (`card.labels = ['urgent']`) has none.
+   */
+  const labelsByControlIn = (root: Node): Map<Element, HTMLLabelElement[]> => {
+    const cached = labelsByRoot.get(root);
+    if (cached !== undefined) return cached;
+    const byControl = new Map<Element, HTMLLabelElement[]>();
+    labelsByRoot.set(root, byControl);
+    if (!(root instanceof Document || root instanceof DocumentFragment)) return byControl;
+    const controlOf = Object.getOwnPropertyDescriptor(HTMLLabelElement.prototype, 'control')?.get;
+    if (controlOf === undefined) return byControl;
+    for (const label of Array.from(root.querySelectorAll('label'))) {
+      if (!isHtml(label)) continue;
+      const control = controlOf.call(label) as Element | null;
+      if (control === null) continue;
+      const labels = byControl.get(control);
+      if (labels === undefined) byControl.set(control, [label as HTMLLabelElement]);
+      else labels.push(label as HTMLLabelElement);
+    }
+    return byControl;
   };
+
+  /** The `<label>` elements associated with a labelable element (button, input, meter, output, progress, select, textarea, a form-associated custom element). */
+  const associatedLabels = (el: Element): readonly HTMLLabelElement[] => labelsByControlIn(rootNodeOf(el)).get(el) ?? [];
 
   /** The label sources an exact label query may match; see `RawNodeData.labels`. */
   const labelsOf = (el: Element): string[] | null => {
@@ -1629,8 +1696,16 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
    * unlisted.
    */
   const hidesSubtree = (el: Element, style: CSSStyleDeclaration | undefined): boolean =>
+    isInert(el, style) || hidesSubtreeOfModal(el, style);
+
+  /**
+   * What takes the element and everything under it out of the tree walk
+   * when an open modal dialog sits under it: `hidesSubtree` short of
+   * inertness, which a modal dialog escapes, so an app that makes the page
+   * `inert` around a dialog it renders inside still shows the dialog.
+   */
+  const hidesSubtreeOfModal = (el: Element, style: CSSStyleDeclaration | undefined): boolean =>
     (getAttr(el, 'aria-hidden') ?? '').toLowerCase() === 'true' ||
-    isInert(el, style) ||
     style === undefined ||
     style.display === 'none' ||
     isInClosedDetails(el);
@@ -2534,14 +2609,17 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   /**
    * What a slotted element takes from the shadow tree that draws it: the
    * elements between its slot and the host are above it in the flat tree and
-   * are no ancestors of it in the document.
+   * are no ancestors of it in the document. Under an open modal dialog
+   * (`modal`), one outside the dialog's flat tree sits above the dialog, whose
+   * inertness the dialog escapes (`hidesSubtreeOfModal`).
    */
-  const slotPathOf = (el: Element): { readonly dropped: boolean; readonly ariaHidden: boolean } => {
+  const slotPathOf = (el: Element, modal?: ModalScope): { readonly dropped: boolean; readonly ariaHidden: boolean } => {
     let dropped = false;
     let ariaHidden = false;
     const host = parentElOf(el);
     for (let at = slotOf(el); at !== null && at !== host; at = flatParentOf(at)) {
-      dropped ||= hidesSubtree(at, styleOf(at));
+      const aboveModal = modal !== undefined && modal.placeOf(at) !== 'inside';
+      dropped ||= aboveModal ? hidesSubtreeOfModal(at, styleOf(at)) : hidesSubtree(at, styleOf(at));
       ariaHidden ||= (getAttr(at, 'aria-hidden') ?? '').toLowerCase() === 'true';
     }
     return { dropped, ariaHidden };
@@ -2749,7 +2827,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
               hasAttribute.call(el, 'aria-label') ||
               hasAttribute.call(el, 'aria-labelledby') ||
               labelledByElementsOf(el) !== null ||
-              ((el as Element & { labels?: NodeListOf<HTMLLabelElement> | null }).labels?.length ?? 0) > 0
+              associatedLabels(el).length > 0
             );
           case 'testId': {
             const raw = getAttr(el, options.testIdAttribute);
@@ -2885,7 +2963,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     const requestedByLocator = (el: Element): boolean => {
       if (keep?.has(el) === true || hasAttribute.call(el, options.testIdAttribute) || hasAttribute.call(el, 'placeholder')) return true;
       if (hasAttribute.call(el, 'aria-label') || hasAttribute.call(el, 'aria-labelledby')) return true;
-      return ((el as Element & { labels?: NodeListOf<HTMLLabelElement> | null }).labels?.length ?? 0) > 0;
+      return associatedLabels(el).length > 0;
     };
     // Every element, hidden ones too: a locator finds a hidden element (and `toBeHidden` asks about it); a role query
     // leaves hidden ones out by their state, as the harness's resolver does.
@@ -2948,11 +3026,12 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     // Read once and share: `isHidden` and the empty-box test both need it, and
     // this walk already pays one `getComputedStyle` per node.
     const style = styleOf(el);
-    if (hidesSubtree(el, style) || slotPathOf(el).dropped) return;
     // Outside an open modal dialog everything is inert (`modalScopeOf`); the
-    // dialog's ancestors are walked to reach it and list nothing of their own.
+    // dialog's ancestors are walked to reach it, inert ones too, and list
+    // nothing of their own.
     const place = modal === undefined ? 'inside' : modal.placeOf(el);
     if (place === 'outside') return;
+    if ((place === 'ancestor' ? hidesSubtreeOfModal(el, style) : hidesSubtree(el, style)) || slotPathOf(el, modal).dropped) return;
     const hidden = isHidden(el);
     // The two elements listed by a rule of their own carry nothing a person
     // sees past their edges: a frame with no box shows none of its document,
@@ -3038,7 +3117,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   // The root is the document the screen shows, listed whatever its own box: a
   // page of fixed controls leaves `<html>` with no height of its own.
   nodes[include(element, -1)]!.states.hidden = false;
-  if (isInert(element, styleOf(element))) return observation() as SemanticResult<Mode, Registry>;
+  if (modal === undefined && isInert(element, styleOf(element))) return observation() as SemanticResult<Mode, Registry>;
   for (const child of childrenOf(element)) walk(child, 0);
 
   return observation() as SemanticResult<Mode, Registry>;

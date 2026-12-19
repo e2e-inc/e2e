@@ -416,20 +416,22 @@ const PLATFORM_FONTS: Readonly<Record<'linux' | 'mac' | 'win', FontFamilies>> = 
 interface BrowserPlatformInfo {
   readonly fonts: FontFamilies | undefined;
   readonly isMac: boolean;
+  /** Whether the browser is headless: its windows have no frame around the page. */
+  readonly headless: boolean;
 }
 
 const browserPlatformInfo = new WeakMap<Connection, Promise<BrowserPlatformInfo>>();
 
-/** Headless default fonts and browser OS derived once per connection from `Browser.getVersion`. */
+/** Headless default fonts, headless mode, and browser OS derived once per connection from `Browser.getVersion`. */
 function browserInfoFor(connection: Connection): Promise<BrowserPlatformInfo> {
   let info = browserPlatformInfo.get(connection);
   if (info === undefined) {
     info = connection.root.send('Browser.getVersion').then(({ userAgent }) => {
       const isMac = userAgent.includes('Macintosh');
-      if (!userAgent.includes('HeadlessChrome')) return { fonts: undefined, isMac };
-      if (userAgent.includes('Windows')) return { fonts: PLATFORM_FONTS.win, isMac };
-      return { fonts: isMac ? PLATFORM_FONTS.mac : PLATFORM_FONTS.linux, isMac };
-    }, () => ({ fonts: undefined, isMac: process.platform === 'darwin' }));
+      if (!userAgent.includes('HeadlessChrome')) return { fonts: undefined, isMac, headless: false };
+      if (userAgent.includes('Windows')) return { fonts: PLATFORM_FONTS.win, isMac, headless: true };
+      return { fonts: isMac ? PLATFORM_FONTS.mac : PLATFORM_FONTS.linux, isMac, headless: true };
+    }, () => ({ fonts: undefined, isMac: process.platform === 'darwin', headless: false }));
     browserPlatformInfo.set(connection, info);
   }
   return info;
@@ -541,6 +543,17 @@ function buildUserAgentMetadata(userAgent: string): Protocol.Emulation.UserAgent
   return { mobile: /\bMobile\b/i.test(userAgent), model: '', architecture, platform, platformVersion };
 }
 
+/** The `Emulation.setUserAgentOverride` that reports `userAgent` and `locale`, for a page or a worker; undefined when neither is set. */
+export function userAgentOverride(userAgent: string | undefined, locale: string | undefined): Protocol.Emulation.SetUserAgentOverrideRequest | undefined {
+  if (userAgent === undefined && locale === undefined) return undefined;
+  // An empty userAgent keeps Chromium's own User-Agent and Client Hints when only locale is set.
+  return {
+    userAgent: userAgent ?? '',
+    ...(locale === undefined ? {} : { acceptLanguage: locale }),
+    ...(userAgent === undefined ? {} : { userAgentMetadata: buildUserAgentMetadata(userAgent) }),
+  };
+}
+
 /** Whether a frame with no world yet has a document that would paint: one that committed anything but an empty `about:blank`. */
 export function paintsWithoutWorld(frame: Pick<CdpFrame, 'mainWorldId' | 'url'>): boolean {
   return frame.mainWorldId === undefined && frame.url !== '' && frame.url !== 'about:blank';
@@ -558,6 +571,8 @@ export class CdpPage {
   private mainFrameId: string;
   private readonly frameStates = new Map<string, FrameState>();
   private readonly sessions = new Map<string, { readonly session: Session; readonly info: ChildSessionInfo; readonly offs: (() => void)[] }>();
+  /** The session each child session attached under, by child session id. */
+  private readonly childParents = new Map<string, string>();
   private readonly hooks = new Set<ChildSessionHook>();
   private readonly listeners = new Set<() => void>();
   private readonly closeHandlers = new Set<() => void>();
@@ -600,6 +615,8 @@ export class CdpPage {
   private readonly failedSessions = new WeakSet<Session>();
   /** In-flight child target setups so `CdpPage.attach` waits for existing OOPIFs before returning. */
   private readonly pendingChildren = new Set<Promise<void>>();
+  /** Out-of-process iframe sessions whose renderer crashed while the page's own kept running. */
+  private readonly crashedSessions = new WeakSet<Session>();
   private frameChangeCount = 0;
 
   private constructor(options: CdpPageOptions, session: Session, browserIsMac: boolean) {
@@ -770,6 +787,15 @@ export class CdpPage {
   setupFailed(frameId: string): boolean {
     const frame = this.frameStates.get(frameId);
     return frame !== undefined && this.failedSessions.has(frame.session);
+  }
+
+  /**
+   * Whether `session` is an out-of-process iframe's whose renderer crashed:
+   * its frames paint only the placeholder of a crashed frame, and never
+   * answer a script.
+   */
+  sessionCrashed(session: Session): boolean {
+    return this.crashedSessions.has(session);
   }
 
   /** The frames directly inside `frameId`. */
@@ -1293,6 +1319,30 @@ export class CdpPage {
     return near(y2 - y1) && near(x4 - x1) && near(x3 - x2 - x4 + x1) && near(y3 - y2 - y4 + y1) && x2 > x1 && y4 > y1;
   }
 
+  /** Checks that every ancestor iframe element above `frameId` is visible and not inert (including parent modal dialogs). */
+  async checkFrameAncestors(frameId: string): Promise<Readiness> {
+    let frame = this.frameStates.get(frameId);
+    if (frame === undefined) throw stale('the frame the element is in went away');
+    while (frame.parentId !== undefined) {
+      const parent = this.frameStates.get(frame.parentId);
+      if (parent === undefined) throw stale('the frame the element is in went away');
+      const objectGroup = newObjectGroup();
+      try {
+        const { backendNodeId } = await parent.session.send('DOM.getFrameOwner', { frameId: frame.frameId });
+        const owner = await this.resolveBackendNode(parent.frameId, backendNodeId, objectGroup);
+        const state = await this.callNodeOp(parent.frameId, owner, 'checkFrameOwner', []);
+        if (!state.ok) return state;
+      } catch (cause) {
+        if (this.frameStates.get(frameId) === undefined || isNavigationRaceError(cause)) throw stale('the frame the element is in went away', cause);
+        throw cause;
+      } finally {
+        this.releaseGroup(parent.frameId, objectGroup);
+      }
+      frame = parent;
+    }
+    return { ok: true };
+  }
+
   // --- navigation ---
 
   /** Waits for the main frame's current document to reach `waitUntil`, once a document other than `before` (and at least `expectedLoaderId`, when given) committed. */
@@ -1336,7 +1386,8 @@ export class CdpPage {
   /** Whether any live frame that did not fail setup has committed a non-blank URL without a main execution context yet. */
   hasPendingFrameWorld(): boolean {
     for (const frame of this.frameStates.values()) {
-      if (!this.setupFailed(frame.frameId) && paintsWithoutWorld(frame)) return true;
+      // A crashed out-of-process frame never gets a world back until it reloads.
+      if (!this.setupFailed(frame.frameId) && !this.sessionCrashed(frame.session) && paintsWithoutWorld(frame)) return true;
     }
     return false;
   }
@@ -1765,6 +1816,7 @@ export class CdpPage {
       sends.push(viewport === null
         ? session.send('Emulation.clearDeviceMetricsOverride')
         : session.send('Emulation.setDeviceMetricsOverride', { width: viewport.width, height: viewport.height, deviceScaleFactor: deviceScaleFactor ?? 1, mobile: false, screenWidth: viewport.width, screenHeight: viewport.height }));
+      if (viewport !== null) sends.push(this.sizeWindow(viewport));
     }
     if (wants('media') && media !== undefined) {
       const features: Protocol.Emulation.MediaFeature[] = [];
@@ -1772,15 +1824,8 @@ export class CdpPage {
       if (media.reducedMotion !== undefined) features.push({ name: 'prefers-reduced-motion', value: media.reducedMotion });
       sends.push(session.send('Emulation.setEmulatedMedia', { features }));
     }
-    if ((wants('userAgent') || wants('locale')) && (userAgent !== undefined || locale !== undefined)) {
-      // An empty userAgent keeps Chromium's own User-Agent and Client Hints when only locale is set.
-      const userAgentMetadata = userAgent === undefined ? undefined : buildUserAgentMetadata(userAgent);
-      sends.push(session.send('Emulation.setUserAgentOverride', {
-        userAgent: userAgent ?? '',
-        ...(locale === undefined ? {} : { acceptLanguage: locale }),
-        ...(userAgentMetadata === undefined ? {} : { userAgentMetadata }),
-      }));
-    }
+    const override = userAgentOverride(userAgent, locale);
+    if ((wants('userAgent') || wants('locale')) && override !== undefined) sends.push(session.send('Emulation.setUserAgentOverride', override));
     if (wants('locale') && locale !== undefined) {
       sends.push(
         session.send('Emulation.setLocaleOverride', { locale }).catch((cause: unknown) => {
@@ -1796,19 +1841,29 @@ export class CdpPage {
     return sends;
   }
 
+  /**
+   * Sizes the page's window to the viewport, so `outerWidth` and
+   * `outerHeight` match it as they do in a real window. Only a headless
+   * window has no frame around the page to add. A window the browser does
+   * not let the engine size (a remote target with none, one that is
+   * maximized or minimized) keeps its size: the viewport is set without it.
+   */
+  private async sizeWindow(viewport: { readonly width: number; readonly height: number }): Promise<void> {
+    const { root } = this.connection;
+    try {
+      if (!(await browserInfoFor(this.connection)).headless) return;
+      const { windowId } = await root.send('Browser.getWindowForTarget', { targetId: this.targetId });
+      await root.send('Browser.setWindowBounds', { windowId, bounds: { width: viewport.width, height: viewport.height } });
+    } catch {
+      // The outer size is cosmetic: a window that cannot be sized must not fail the viewport.
+    }
+  }
+
   /** User-agent and accept-language overrides for a dedicated worker session. */
   private workerEmulationCommands(session: Session, only?: keyof PageEmulation): Promise<unknown>[] {
     if (only !== undefined && only !== 'userAgent' && only !== 'locale') return [];
-    const { userAgent, locale } = this.emulation;
-    if (userAgent === undefined && locale === undefined) return [];
-    const userAgentMetadata = userAgent === undefined ? undefined : buildUserAgentMetadata(userAgent);
-    return [
-      session.send('Emulation.setUserAgentOverride', {
-        userAgent: userAgent ?? '',
-        ...(locale === undefined ? {} : { acceptLanguage: locale }),
-        ...(userAgentMetadata === undefined ? {} : { userAgentMetadata }),
-      }).catch(() => undefined),
-    ];
+    const override = userAgentOverride(this.emulation.userAgent, this.emulation.locale);
+    return override === undefined ? [] : [session.send('Emulation.setUserAgentOverride', override).catch(() => undefined)];
   }
 
   /** Applies one emulation setting on every session of the page and keeps it for the ones that attach later. */
@@ -2094,6 +2149,8 @@ export class CdpPage {
       }
     }
     if (navigated) {
+      // A new document runs in a new renderer, so a crash before it is over: its frames are masked as any other's.
+      this.crashedSessions.delete(session);
       // The frames of the document it replaced went with it. Chromium reports each of them detached, but one whose report
       // never arrived reads as a frame that paints with no document to mask, which would withhold every screenshot after.
       for (const child of this.childFrames(frame.id)) this.removeFrame(child.frameId);
@@ -2278,8 +2335,15 @@ export class CdpPage {
         // One wait per chooser, the oldest: two waits never share one.
         this.chooserWaits.shift()?.({ session, frameId, mode, backendNodeId });
       }),
-      session.on('Target.attachedToTarget', (event) => this.trackChildAttached(event)),
+      session.on('Target.attachedToTarget', (event) => this.trackChildAttached(event, session)),
       session.on('Target.detachedFromTarget', ({ sessionId }) => this.childDetached(sessionId)),
+      // An out-of-process iframe's renderer can crash alone, with the page still running; the page's own crash is handled below.
+      session.on('Inspector.targetCrashed', () => {
+        if (session === this.session || this.crashedSessions.has(session)) return;
+        this.crashedSessions.add(session);
+        this.frameChangeCount += 1;
+        this.changed();
+      }),
     ];
     if (session === this.session) {
       offs.push(session.on('Inspector.targetCrashed', () => this.markCrashed()), session.on('Inspector.detached', () => this.markClosed()));
@@ -2288,23 +2352,27 @@ export class CdpPage {
   }
 
   /** Tracks an async iframe-session setup so initial `attach()` settles existing OOPIFs before returning. */
-  private trackChildAttached(event: Protocol.Target.AttachedToTargetEvent): void {
-    const work = this.childAttached(event).catch(() => undefined);
+  private trackChildAttached(event: Protocol.Target.AttachedToTargetEvent, parent: Session): void {
+    const work = this.childAttached(event, parent).catch(() => undefined);
     if (event.targetInfo.type !== 'iframe') return;
     this.pendingChildren.add(work);
     void work.finally(() => this.pendingChildren.delete(work));
   }
 
   /** An out-of-process iframe or a worker attached, held until it is set up. */
-  private async childAttached({ sessionId, targetInfo }: Protocol.Target.AttachedToTargetEvent): Promise<void> {
+  private async childAttached({ sessionId, targetInfo }: Protocol.Target.AttachedToTargetEvent, parent: Session): Promise<void> {
     const child = this.connection.session(sessionId);
+    this.childParents.set(sessionId, parent.sessionId);
     const info: ChildSessionInfo = { targetId: targetInfo.targetId, type: targetInfo.type, url: targetInfo.url };
     if (targetInfo.type !== 'iframe') {
       // A worker has no frames: the hooks and user-agent/locale overrides run before it starts.
+      // The worker's script request starts on the page's session and finishes on the worker's.
       const offs = targetInfo.type === 'worker'
         ? [
-          child.on('Target.attachedToTarget', (event) => this.trackChildAttached(event)),
+          child.on('Target.attachedToTarget', (event) => this.trackChildAttached(event, child)),
           child.on('Target.detachedFromTarget', ({ sessionId: detached }) => this.childDetached(detached)),
+          child.on('Network.loadingFinished', ({ requestId }) => this.requestEnded(child, requestId)),
+          child.on('Network.loadingFailed', ({ requestId, errorText }) => this.requestEnded(child, requestId, errorText)),
         ]
         : [];
       this.sessions.set(sessionId, { session: child, info, offs });
@@ -2313,6 +2381,7 @@ export class CdpPage {
       if (targetInfo.type === 'worker') {
         setup.push(...this.workerEmulationCommands(child));
         setup.push(child.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }).catch(() => undefined));
+        setup.push(child.send('Network.enable').catch(() => undefined));
       }
       await Promise.all([...setup, child.send('Runtime.runIfWaitingForDebugger').catch(() => undefined)]);
       return;
@@ -2328,8 +2397,14 @@ export class CdpPage {
     });
   }
 
-  /** A child session went away: the frames it still held go with it, unless a parent session claimed them back. */
+  /**
+   * A child session went away: the frames it still held go with it, unless a
+   * parent session claimed them back, and so do the sessions attached under
+   * it, which Chromium does not report detached on their own.
+   */
   private childDetached(sessionId: string): void {
+    this.childParents.delete(sessionId);
+    for (const [child, parent] of Array.from(this.childParents)) if (parent === sessionId) this.childDetached(child);
     const entry = this.sessions.get(sessionId);
     if (entry === undefined) return;
     this.sessions.delete(sessionId);
