@@ -298,8 +298,9 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
           if (nodeTypeOf(child) !== 3 && nodeTypeOf(child) !== 1) continue;
           const isBreak = nodeTypeOf(child) === 1 && nodeNameOf(child) === 'BR';
           const piece = isBreak ? (/\\s$/.test(full) ? '' : lineBreak) : nodeTypeOf(child) === 3 ? child.nodeValue || '' : read(child);
+          if (piece === '') continue;
           if (broke && /^\\s/.test(piece)) full = full.slice(0, -1);
-          broke = isBreak && piece !== '';
+          broke = isBreak;
           full += piece;
         }
         const open = nodeTypeOf(root) === 1 ? openShadowOf(root) : null;

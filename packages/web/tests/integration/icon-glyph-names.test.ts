@@ -30,7 +30,7 @@ const PAGE = `
   <label>Post<br>code <input></label>
   <p data-testid="lines">Line one<br>line two</p>
   <p>Spaced one <br>spaced two</p>
-  <p>Later one<br> later two</p>
+  <p>Later one<br><span></span><br> later two</p>
   <h2 data-testid="don't">Don't "quote" a &gt;&gt; b</h2>
 `;
 

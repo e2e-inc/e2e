@@ -2663,8 +2663,9 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
             const isBreak = child.nodeType === 1 && nodeNameOf(child) === 'BR';
             let piece = child.nodeType === 3 ? child.nodeValue ?? '' : domTextOf(child);
             if (isBreak) piece = /\s$/.test(full) ? '' : ' ';
+            if (piece === '') continue;
             if (broke && /^\s/.test(piece)) full = full.slice(0, -1);
-            broke = isBreak && piece !== '';
+            broke = isBreak;
             full += piece;
           }
           if (root.nodeType === 1) { const open = openShadowOf(root as Element); if (open !== null) full += domTextOf(open); }
