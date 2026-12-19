@@ -163,13 +163,13 @@ export interface NodeOps {
 
 /** Runs one of `NodeOps` on `node`. */
 export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Parameters<NodeOps[K]>): ReturnType<NodeOps[K]> {
-  const docNodeProto: unknown = Object.getPrototypeOf(Element.prototype);
-  const rawDocNodeType = docNodeProto !== null && typeof docNodeProto === 'object' ? Object.getOwnPropertyDescriptor(docNodeProto, 'nodeType')?.get : undefined;
+  const nodeProto: unknown = Object.getPrototypeOf(Element.prototype);
+  const rawNodeType = nodeProto !== null && typeof nodeProto === 'object' ? Object.getOwnPropertyDescriptor(nodeProto, 'nodeType')?.get : undefined;
   /**
    * Whether `target` is a document, by the native node type getter: the page may have replaced its `Document` global
    * (MooTools does), and a custom element may define its own `nodeType`.
    */
-  const isDocument = (target: Node): target is Document => (rawDocNodeType !== undefined ? (rawDocNodeType.call(target) as number) : target.nodeType) === 9;
+  const isDocument = (target: Node): target is Document => (rawNodeType !== undefined ? (rawNodeType.call(target) as number) : target.nodeType) === 9;
   const elementOf = (target: Node): Element | null => {
     if (isDocument(target)) return target.documentElement;
     return target instanceof Element ? target : target.parentElement;
@@ -258,7 +258,6 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   const rawAssignedSlot = Object.getOwnPropertyDescriptor(Element.prototype, 'assignedSlot')?.get;
   const rawFirstElementChild = Object.getOwnPropertyDescriptor(Element.prototype, 'firstElementChild')?.get;
   const rawExecCommand = typeof Document.prototype.execCommand === 'function' ? Document.prototype.execCommand : undefined;
-  const nodeProto: unknown = Object.getPrototypeOf(Element.prototype);
   const rawParentElement = nodeProto !== null && typeof nodeProto === 'object' ? Object.getOwnPropertyDescriptor(nodeProto, 'parentElement')?.get : undefined;
   const rawChildNodes = nodeProto !== null && typeof nodeProto === 'object' ? Object.getOwnPropertyDescriptor(nodeProto, 'childNodes')?.get : undefined;
   const rawOwnerDocument = nodeProto !== null && typeof nodeProto === 'object' ? Object.getOwnPropertyDescriptor(nodeProto, 'ownerDocument')?.get : undefined;
