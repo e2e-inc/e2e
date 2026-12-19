@@ -21,6 +21,7 @@ import type { LaunchArguments } from '@e2e-dev/core';
 import {
   Deadline,
   EngineError,
+  isTimeoutReason,
   OperationQueue,
   raceAbort,
   rejectUnknownKeys,
@@ -477,7 +478,7 @@ interface LeaseRecorder {
   readonly targetName: string;
 }
 
-/** Pause between readiness snapshot retries after a launch whose snapshot hit a transient startup state. */
+/** Pause between snapshot retries while the app's screen is in a transient startup state: after a launch, and under a locate. */
 const LAUNCH_READ_RETRY_MS = 200;
 
 /** Cap on repeated `APP_NOT_RUNNING` retries (and default budget for `open_app` tool calls without a budget). */
@@ -1937,23 +1938,37 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   /**
-   * Snapshot for a locate; undefined for a screen agent-device could not read
-   * yet (an app still on its splash, or one iOS does not report running yet
-   * after a launch). The harness polls a locate until its deadline, so that
-   * screen matches nothing and the poll waits for it to render. When what is
-   * left of the budget cannot fit another capture as long as this one, the
-   * locate fails with the reason instead: the budget bounds every capture, so
-   * an unreadable one never outlasts it, and the wait that ends on an
-   * unreadable screen says so.
+   * Snapshot for a locate. An unreadable capture (an Android helper that
+   * returned too little content, or an iOS app the runner does not report
+   * running yet after a launch) is not an empty screen: matching nothing on
+   * it would let `toHaveCount(0)` and `toBeHidden()` pass while the element
+   * is on a screen that has not been read yet. The locate captures again
+   * within its budget instead, as `snapshot` does for a sparse tree. A wait
+   * that ends on an unreadable screen says so: the locate fails with the
+   * reason when what is left of the budget cannot fit the pause and another
+   * capture as long as this one, and when the budget runs out under a retry
+   * that turned out slower. The retries belong to the handle the locate
+   * started on, so one a successor replaced during the pause never reads the
+   * successor's screen.
    */
-  private async locateSnapshot(operation: EngineCall, budget: InputBudget): Promise<RawSnapshot | undefined> {
-    const startedMs = Date.now();
-    try {
-      return await this.snapshotOrEmpty(operation, false, budget);
-    } catch (cause) {
-      const arriving = isUnreadableCapture(cause) || (this.launching && isAppNotRunning(cause));
-      if (operation.signal.aborted || !arriving || budget.remainingMs() < Date.now() - startedMs) throw cause;
-      return undefined;
+  private async locateSnapshot(operation: EngineCall, budget: InputBudget): Promise<RawSnapshot> {
+    const handle = this.handle;
+    let unreadable: unknown;
+    for (;;) {
+      const startedMs = Date.now();
+      try {
+        return await this.snapshotOrEmpty(operation, false, budget);
+      } catch (cause) {
+        const { signal } = operation;
+        // A retry the budget cut off saw nothing new: the locate ends on the reason it was retrying.
+        const spent = signal.aborted ? isTimeoutReason(signal.reason) : cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT';
+        if (unreadable !== undefined && spent) throw unreadable;
+        const arriving = isUnreadableCapture(cause) || (this.launching && isAppNotRunning(cause));
+        if (signal.aborted || !arriving || budget.remainingMs() <= LAUNCH_READ_RETRY_MS + (Date.now() - startedMs)) throw cause;
+        unreadable = cause;
+        await sleep(LAUNCH_READ_RETRY_MS, signal);
+        if (this.handle !== handle) throw invalidState('the handle has closed');
+      }
     }
   }
 
@@ -2109,7 +2124,6 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   async locate(expression: LocatorExpression, operation: EngineCall, budget: InputBudget): Promise<readonly SemanticNode[]> {
     this.requireApp();
     const raw = await this.locateSnapshot(operation, budget);
-    if (raw === undefined) return [];
     const projected = this.project(raw);
     this.traceScreen(raw, projected);
     const matches = resolveExpression(expression, projected.index, this.options.platform);

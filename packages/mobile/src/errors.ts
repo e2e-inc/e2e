@@ -356,7 +356,7 @@ export function isIncompleteAndroidCapture(error: Error): boolean {
 /**
  * True for a translated snapshot agent-device took on Android but found too
  * little foreground content in to read. The screen is still arriving, so a
- * caller that polls may read it as nothing there yet.
+ * locate captures again rather than matching nothing.
  */
 export function isUnreadableCapture(error: unknown): boolean {
   return error instanceof Error && UNREADABLE_CAPTURE_REASONS.has(details(error.cause).androidSnapshotHelperFailureReason);

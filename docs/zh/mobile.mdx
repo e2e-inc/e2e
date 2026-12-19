@@ -621,7 +621,7 @@ export function cloudDevices(options: { provider: string; device: string; osVers
 
 **`device.installApp()` 无法检测 Android 包名。** 如果 agent-device 无法读取 APK 清单，请在配置中显式设置 `app.bundleId`，或导出 `ANDROID_HOME` 并重启 agent-device 守护进程。
 
-**Android 报告前台内容不足 / iOS 报告应用未运行。** 这通常意味着应用仍在冷启动。正在等待的定位器和 `expect()` 会在冷启动期间持续等待，而 `isVisible()` 或 `count()` 等立即读取会返回没有匹配项。因此，屏幕不可读时 `not.toBeVisible()` 可能会通过，包括应用在渲染前就崩溃的情况。启动后优先使用正向的 `expect(...).toBeVisible()` 检查。
+**Android 报告前台内容不足 / iOS 报告应用未运行。** 这通常意味着应用仍在冷启动。定位器、`expect()` 以及 `isVisible()`、`count()` 等立即读取都会等待屏幕变为可读，因此在此期间 `toBeHidden()` 和 `toHaveCount(0)` 不会通过。如果屏幕一直不可读（包括应用在渲染前就崩溃的情况），调用会以 `ENGINE_FAILURE` 失败并附带原因。当剩余时间不够再读取一次时，失败可能略早于超时。
 
 **设备超时。** 如果模拟器启动、应用启动或操作超时，e2e 会使步骤失败，而不会重试可能已在设备上生效的操作。对于 `longPress` 等长按手势，请提高 `actionTimeout` 或传入单次调用的 `timeout`。
 

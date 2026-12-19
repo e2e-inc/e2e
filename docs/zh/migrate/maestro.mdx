@@ -144,7 +144,7 @@ test('asks for the email', async ({ app, agent, screen }) => {
 
 - Maestro 将文本和 ID 视为不区分大小写的正则表达式。`getByText` 和 `getByTestId` 匹配整个字符串，且区分大小写。使用 `getByText(/^mute account$/i)`，或用 `{ exact: false }` 匹配文本子串。
 - Maestro 会点击多个匹配项中的第一项。e2e 会以 `LOCATOR_AMBIGUOUS` 失败，因此如果你想要第一项，就添加 `.first()`。
-- `isVisible()` 替代 `optional` 和 `runFlow: { when }`。它只读取一次屏幕，不等待。匹配多项时会失败，因此可能存在隐藏的重复节点时，添加 `{ visible: true }` 或 `.first()`。
+- `isVisible()` 替代 `optional` 和 `runFlow: { when }`。它只读取一次屏幕，不等待元素出现。匹配多项时会失败，因此可能存在隐藏的重复节点时，添加 `{ visible: true }` 或 `.first()`。应用仍在启动、屏幕尚不可读时，它会等待屏幕可读，而不是返回 `false`。
 - `below`、`above`、`leftOf` 和 `rightOf` 没有对应方法，参阅[尚未支持](#not-yet)。在 iOS 的普通 React Native `View` 上，`filter({ has })` 和链式查询匹配不到任何内容，参阅[已知设备限制](/mobile#known-device-limitations)。
 
 ## e2e 尚未支持的功能

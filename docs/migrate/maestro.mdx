@@ -162,8 +162,10 @@ The device calls on `context` run only on a device, so a test that uses them dec
 - Maestro taps the first of several matches. e2e fails with
   `LOCATOR_AMBIGUOUS`, so add `.first()` when the first match is what you mean.
 - `isVisible()` replaces `optional` and `runFlow: { when }`. It checks the
-  screen once without waiting and fails on multiple matches, so add
-  `{ visible: true }` or `.first()` if a hidden duplicate may exist.
+  screen once without waiting for the element and fails on multiple matches,
+  so add `{ visible: true }` or `.first()` if a hidden duplicate may exist.
+  While the app is still starting and its screen can't be read yet, it waits
+  for the screen instead of answering `false`.
 - `below`, `above`, `leftOf`, and `rightOf` have no port, see
   [Not yet](#not-yet). `filter({ has })` and chaining match nothing on a
   plain React Native `View` on iOS, see [Known device limitations](/mobile#known-device-limitations).

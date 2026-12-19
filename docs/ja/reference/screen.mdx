@@ -963,7 +963,7 @@ await screen.getByRole('list', 'Photos').scrollTo('right');
 | [`allTextContents`](#alltextcontents) | `Promise<string[]>` |
 | [`waitFor`](#waitfor) | `Promise<void>` |
 
-読み取りは[一致のルール](#match-rules)に従います。`count`、`all`、`allTextContents` はその時点の状態を取得し、待機しません。
+読み取りは[一致のルール](#match-rules)に従います。`count`、`all`、`allTextContents` はその時点の状態を取得し、待機しません。デバイスでは、これらと `isVisible`、`isHidden` はまず画面が読み取れるようになるまで最大 `config.actionTimeout` 待ち、[読み取れないまま](/mobile#troubleshooting)なら `ENGINE_FAILURE` をスローします。
 
 機密フィールドでは、`textContent`、`inputValue`、`getAttribute`、`allTextContents` は、対応する [`expect` のマッチャー](/reference/expect#secure-fields)と同じく `POLICY_DENIED` をスローします。`isEnabled`、`isDisabled`、`isChecked`、`boundingBox` は使え、`screenshot` はフィールドをマスキングします。
 

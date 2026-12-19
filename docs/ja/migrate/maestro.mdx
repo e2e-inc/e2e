@@ -153,8 +153,9 @@ test('asks for the email', async ({ app, agent, screen }) => {
 - Maestro は複数一致の先頭をタップします。e2e は `LOCATOR_AMBIGUOUS` で失敗するため、
   先頭の要素を意図しているなら `.first()` を追加してください。
 - `isVisible()` は `optional` と `runFlow: { when }` の代わりになります。
-  画面を一度だけ読み取り、待機しません。複数一致では失敗するため、同じ条件に一致する非表示の要素があり得る場合は
+  画面を一度だけ読み取り、要素の出現は待機しません。複数一致では失敗するため、同じ条件に一致する非表示の要素があり得る場合は
   `{ visible: true }` または `.first()` を追加してください。
+  アプリがまだ起動中で画面を読み取れない間は、`false` を返さず、画面が読み取れるようになるまで待ちます。
 - `below`、`above`、`leftOf`、`rightOf` に対応する機能はありません。[未対応](#not-yet)を参照してください。
   iOS では、通常の React Native `View` に対する `filter({ has })` やクエリの連結は何にも一致しません。
   [既知のデバイス制限](/mobile#known-device-limitations)を参照してください。

@@ -1052,54 +1052,96 @@ describe('Android coordinates', () => {
 describe('a screen agent-device cannot read yet', () => {
   const ABOUT = { kind: 'query', query: { kind: 'text', value: { kind: 'string', value: 'About', exact: true } } } as const;
   const insufficientContent = () =>
-    new AppError('COMMAND_FAILED', 'Android snapshot helper returned insufficient foreground app content', {
+    new AppError('COMMAND_FAILED', 'Android snapshot helper returned insufficient foreground app content (content-poor-app-window)', {
       androidSnapshotHelperFailureReason: 'content-poor-app-window',
     });
-  const unreadable = () => {
-    throw insufficientContent();
+  const notRunning = (): never => {
+    throw new AppError('COMMAND_FAILED', "app 'com.foo' is not running", { runnerErrorCode: 'APP_NOT_RUNNING' });
   };
 
-  it('returns empty for locate while unreadable so polling waits, but fails observe and other snapshot errors', async () => {
+  it('captures again on an unreadable Android capture instead of matching nothing, but fails observe and other snapshot errors', async () => {
     const h = harness({ platform: 'android' });
     await openHandle(h);
-    h.fake.respond('capture.snapshot', unreadable);
-    await expect(h.handle.locate!(ABOUT, operation())).resolves.toEqual([]);
-    await expect(h.handle.observe!({}, operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
-
-    h.fake.respond('capture.snapshot', () => SETTINGS_SNAPSHOT);
+    autoAdvanceTimers();
+    let captures = 0;
+    h.fake.respond('capture.snapshot', () => {
+      captures += 1;
+      if (captures < 3) throw insufficientContent();
+      return SETTINGS_SNAPSHOT;
+    });
     await expect(h.handle.locate!(ABOUT, operation())).resolves.toHaveLength(1);
+    expect(captures).toBe(3);
 
+    h.fake.respond('capture.snapshot', () => {
+      throw insufficientContent();
+    });
+    await expect(h.handle.observe!({}, operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
     h.fake.respond('capture.snapshot', () => {
       throw new AppError('COMMAND_FAILED', 'adb went away');
     });
     await expect(h.handle.locate!(ABOUT, operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
   });
 
-  it('fails a locate whose capture spent the budget with the reason, so the wait ends saying why', async () => {
+  it('fails a locate on a screen that stays unreadable with the reason, before a capture the budget would cut off', async () => {
     const h = harness({ platform: 'android' });
     await openHandle(h);
-    vi.useFakeTimers();
-    try {
-      h.fake.respond('capture.snapshot', () => new Promise((_, reject) => setTimeout(() => reject(insufficientContent()), 600)));
-      const located = h.handle.locate!(ABOUT, { ...operation(), timeoutMs: 1_000 });
-      const settled = expect(located).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('insufficient foreground app content') });
-      await vi.advanceTimersByTimeAsync(600);
-      await settled;
-    } finally {
-      vi.useRealTimers();
-    }
+    autoAdvanceTimers();
+    let captures = 0;
+    h.fake.respond('capture.snapshot', () => {
+      captures += 1;
+      return new Promise((_, reject) => setTimeout(() => reject(insufficientContent()), 510));
+    });
+    await expect(h.handle.locate!(ABOUT, { ...operation(), timeoutMs: 1_050 })).rejects.toMatchObject({
+      code: 'ENGINE_FAILURE',
+      message: expect.stringContaining('content-poor-app-window'),
+    });
+    expect(captures).toBe(1);
   });
 
-  it('treats APP_NOT_RUNNING as empty only while launching after navigate, failing after a snapshot succeeds or after uninstall', async () => {
-    const notRunning = () => {
-      throw new AppError('COMMAND_FAILED', "app 'com.foo' is not running", { runnerErrorCode: 'APP_NOT_RUNNING' });
-    };
+  it('keeps the reason when the budget runs out under a retry slower than the capture before it', async () => {
+    const h = harness({ platform: 'android' });
+    await openHandle(h);
+    autoAdvanceTimers();
+    let captures = 0;
+    h.fake.respond('capture.snapshot', () => {
+      captures += 1;
+      return new Promise((_, reject) => setTimeout(() => reject(insufficientContent()), captures === 1 ? 100 : 800));
+    });
+    await expect(h.handle.locate!(ABOUT, { ...operation(), timeoutMs: 1_050 })).rejects.toMatchObject({
+      code: 'ENGINE_FAILURE',
+      message: expect.stringContaining('content-poor-app-window'),
+    });
+    expect(captures).toBe(2);
+  });
+
+  it('stops retrying once the handle it started on closed, so it never reads the screen of the handle that replaced it', async () => {
+    const h = harness({ platform: 'android' });
+    await openHandle(h);
+    let captures = 0;
+    h.fake.respond('capture.snapshot', () => {
+      captures += 1;
+      if (captures === 1) throw insufficientContent();
+      return SETTINGS_SNAPSHOT;
+    });
+    const located = h.handle.locate!(ABOUT, operation());
+    const settled = expect(located).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    await h.handle.dispose(cleanup());
+    await openHandle(h);
+    const before = captures;
+    await settled;
+    expect(captures).toBe(before);
+  });
+
+  it('captures again on an iOS app not running yet after screen.navigate, and fails on one that exits later', async () => {
     const h = harness();
     await openHandle(h);
     await h.handle.navigate!({ url: 'myapp://orders/42' }, { ...operation(), origin: 'test' });
-    h.fake.respond('capture.snapshot', notRunning);
-    await expect(h.handle.locate!(ABOUT, operation())).resolves.toEqual([]);
-    h.fake.respond('capture.snapshot', () => SETTINGS_SNAPSHOT);
+    autoAdvanceTimers();
+    let captures = 0;
+    h.fake.respond('capture.snapshot', () => {
+      captures += 1;
+      return captures < 2 ? notRunning() : SETTINGS_SNAPSHOT;
+    });
     await expect(h.handle.locate!(ABOUT, operation())).resolves.toHaveLength(1);
     h.fake.respond('capture.snapshot', notRunning);
     await expect(h.handle.locate!(ABOUT, operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });

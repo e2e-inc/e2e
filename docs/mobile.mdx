@@ -1026,12 +1026,13 @@ can't read the APK manifest, either set `app.bundleId` explicitly in your
 config or export `ANDROID_HOME` and restart the agent-device daemon.
 
 **Android reports insufficient foreground content / iOS reports the app
-isn't running.** This usually means the app is still cold-starting. Waiting
-locators and `expect()` wait through cold starts, while immediate reads like
-`isVisible()` or `count()` see no matches. Because of that,
-`not.toBeVisible()` can pass while the screen is unreadable, including on an
-app that crashed before rendering. Prefer positive `expect(...).toBeVisible()`
-checks after launch.
+isn't running.** This usually means the app is still cold-starting. Locators,
+`expect()`, and immediate reads like `isVisible()` and `count()` all wait for
+a screen they can read, so `toBeHidden()` and `toHaveCount(0)` can't pass in
+the meantime. If the screen stays unreadable, including on an app that
+crashed before rendering, the call fails with `ENGINE_FAILURE` and the
+reason. That can happen a little before the timeout, once there's no time
+left for another read.
 
 **Device timeouts.** If a simulator boot, launch, or action times out, e2e
 fails the step instead of retrying an action that might have already landed
