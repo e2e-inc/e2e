@@ -32,32 +32,41 @@ export async function prepareLeased(runtime: MobileRuntime, provider: DeviceProv
   const appPath = info.app.appPath === undefined ? undefined : path.resolve(info.projectRoot, info.app.appPath);
   info.log(`leasing ${slots} ${platform} device(s) from ${provider.name}`);
   const held: DeviceLease[] = [];
-  const settled = await Promise.allSettled(
-    // `async` so an acquire that throws before its first await is a rejection like any other.
-    Array.from({ length: slots }, async (_, slot) => {
-      const lease: unknown = await provider.acquire({
-        platform,
-        runId,
-        targetName,
-        slot,
-        slots,
-        agentDeviceVersion: agentDeviceVersion(),
-        app: info.app.bundleId,
-        appPath,
-        projectRoot: info.projectRoot,
-        env,
-        signal: info.signal,
-        log: (line) => info.log(`${provider.name} (${slot + 1} of ${slots}): ${line}`),
-      });
-      if (!isGrantedLease(lease)) throw new Error(REJECTED_LEASE);
-      // Held from here on whatever its fields: the provider bills for what it granted, and `release` is owed this same object.
-      held.push(lease as DeviceLease);
-      return lease as DeviceLease;
-    }),
-  );
+  // The first slot to fail cancels the others: a request still queued at the provider must not keep the granted leases billed.
+  const failed = new AbortController();
+  const acquireSignal = AbortSignal.any([info.signal, failed.signal]);
+  let first: { cause: unknown } | undefined;
+  // `async` so an acquire that throws before its first await is a rejection like any other.
+  const requests = Array.from({ length: slots }, async (_, slot) => {
+    const lease: unknown = await provider.acquire({
+      platform,
+      runId,
+      targetName,
+      slot,
+      slots,
+      agentDeviceVersion: agentDeviceVersion(),
+      app: info.app.bundleId,
+      appPath,
+      projectRoot: info.projectRoot,
+      env,
+      signal: acquireSignal,
+      log: (line) => info.log(`${provider.name} (${slot + 1} of ${slots}): ${line}`),
+    });
+    if (!isGrantedLease(lease)) throw new Error(REJECTED_LEASE);
+    // Held from here on whatever its fields: the provider bills for what it granted, and `release` is owed this same object.
+    held.push(lease as DeviceLease);
+    return lease as DeviceLease;
+  });
+  for (const request of requests) {
+    void request.catch((cause: unknown) => {
+      first ??= { cause };
+      failed.abort();
+    });
+  }
+  // Every request settles before the rollback, so a lease granted despite the abort is released with the rest.
+  const settled = await Promise.allSettled(requests);
   const release = ({ signal, timeoutMs }: EngineDisposeOptions): Promise<void> => releaseAll(provider, held.splice(0), { runId, targetName, env, signal, timeoutMs, log });
-  const failed = settled.find((result) => result.status === 'rejected');
-  if (failed !== undefined) throw await rollback(acquireFailure(provider, failed.reason), release, info.log);
+  if (first !== undefined) throw await rollback(acquireFailure(provider, first.cause), release, info.log);
   const leases = settled.flatMap((result) => (result.status === 'fulfilled' ? [result.value] : []));
 
   const sessions = new WarmedSessions(info.log);
