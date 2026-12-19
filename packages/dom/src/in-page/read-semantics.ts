@@ -1723,6 +1723,9 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   /** An element's parent in the flat tree: its slot, the tree parent, or the host at a shadow root. */
   const flatParentOf = memoized((el: Element): Element | null => slotOf(el) ?? parentOrHostOf(el));
 
+  /** Non-atomic inline boxes, which CSS transforms skip unless the element is replaced. */
+  const INLINE_BOX_DISPLAYS = new Set(['inline', 'ruby', 'ruby-text']);
+
   /** Replaced / atomic-inline elements that CSS transforms still apply to when `display: inline`. */
   const TRANSFORMABLE_INLINE_TAGS = new Set(['img', 'svg', 'video', 'canvas', 'iframe', 'input', 'select', 'textarea', 'button', 'object', 'embed', 'audio']);
 
@@ -1774,7 +1777,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     let [a, b, c, d] = inherited;
     const atStyle = styleOf(el);
     if (atStyle === undefined) return [a, b, c, d];
-    if (atStyle.display === 'contents' || (!isSvg && atStyle.display === 'inline' && !TRANSFORMABLE_INLINE_TAGS.has(localOf(el)))) return [a, b, c, d];
+    if (atStyle.display === 'contents' || (!isSvg && INLINE_BOX_DISPLAYS.has(atStyle.display) && !TRANSFORMABLE_INLINE_TAGS.has(localOf(el)))) return [a, b, c, d];
     if (typeof DOMMatrix === 'function') {
       const parts: string[] = [];
       const cssRotate = atStyle.getPropertyValue('rotate').trim();
