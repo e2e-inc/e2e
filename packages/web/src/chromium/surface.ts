@@ -877,7 +877,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
   /**
    * Translates a raw failure at the contract boundary. On a persistent browser
    * whose CDP transport dropped mid-call, a disconnect is not a closed tab:
-   * the page is still alive and the next operation will reconnect.
+   * the page is still alive.
    */
   private classifyFailure(cause: unknown, label: string, translate: (cause: unknown, label: string) => Error): Error {
     const error = translate(cause, label);
