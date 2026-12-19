@@ -327,8 +327,12 @@ jobs:
           else
             status=$?
           fi
-          printf '### %s on Node %s\n\nFirst attempt failed (exit %s).\n\n' "$SUITE" "$NODE_VERSION" "$status" >> "$GITHUB_STEP_SUMMARY"
-          [ "$EVENT" = merge_group ] || exit "$status"
+          printf '### %s on Node %s\n\n' "$SUITE" "$NODE_VERSION" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$EVENT" != merge_group ]; then
+            printf 'Failed (exit %s).\n' "$status" >> "$GITHUB_STEP_SUMMARY"
+            exit "$status"
+          fi
+          printf 'First attempt failed (exit %s).\n\n' "$status" >> "$GITHUB_STEP_SUMMARY"
           echo "::warning::$SUITE failed on the first try in the merge queue; retrying once"
           if run_suite; then
             echo 'Merge queue retry passed.' >> "$GITHUB_STEP_SUMMARY"
