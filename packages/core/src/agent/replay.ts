@@ -12,7 +12,7 @@
  * divergence.
  */
 
-import { isRelocatableDescriptor, MAIN_LIST_SHARE, matchedTierRank, relocateDescriptor, relocationGroupCounter, type RelocationFailure, type RelocationResult } from '../cache/relocate.ts';
+import { isIdTarget, isRelocatableDescriptor, MAIN_LIST_SHARE, matchedTierRank, relocateDescriptor, relocationGroupCounter, type RelocationFailure, type RelocationResult } from '../cache/relocate.ts';
 import type { CompletedToolCall } from '../cache/recorder.ts';
 import { toolOutputDigest, type ParamTemplate } from '../cache/template.ts';
 import {
@@ -29,7 +29,7 @@ import type { SemanticNode, ViewportPoint } from '../engine/surface.ts';
 import type { RedactedNode } from './observation.ts';
 import { hasCause } from '../internal/errors.ts';
 import { clampToViewport, containsPoint, type Box } from '../internal/geometry.ts';
-import { sleep } from '../internal/time.ts';
+import { Deadline, isOperationTimeout, POLL_INTERVAL_MS, sleep, withScopedBudget } from '../internal/time.ts';
 import type { JsonValue, ScrollDirection } from '../types.ts';
 import {
   isRuntimeHardStop,
@@ -37,6 +37,7 @@ import {
   type ExecutorTarget,
   type ReplayHandOffReason,
 } from './executor.ts';
+import type { SettleClock } from './observation.ts';
 import { SETTLE_AFTER, type SettleMode } from './settle-policy.ts';
 
 /**
@@ -45,7 +46,7 @@ import { SETTLE_AFTER, type SettleMode } from './settle-policy.ts';
  * far less than that, and a tail of seconds read a debounced search or a
  * slow fetch seconds after it had rendered.
  */
-export const RETRY_DELAYS_MS = [100, 200, 300, 400, 500] as const;
+const RETRY_DELAYS_MS = [100, 200, 300, 400, 500] as const;
 
 /** Ceiling on one poll's total wait, inside whatever the deadline allows. */
 const RETRY_TIMEOUT_MS = 15_000;
@@ -67,7 +68,7 @@ export type ObservedScreen = {
   | { readonly kind: 'pixels' }
 );
 
-/** The only capture variant that can establish trace targets or anchors. */
+/** The only capture variant that can establish trace targets or checks. */
 export type SemanticScreen = Extract<ObservedScreen, { kind: 'semantic' }>;
 
 /** One recorded read-only project-tool call handed to the host during replay. */
@@ -87,6 +88,16 @@ export type ReplayToolResult =
   | { readonly status: 'ok'; readonly output: JsonValue }
   | { readonly status: 'gap' | 'failed'; readonly why: string };
 
+// A screen observed during relocation can disqualify the next action, even on a retry.
+export class ReplayGuardError extends Error {
+  readonly reason: 'end-mismatch' | 'target-not-found' | 'action-failed';
+
+  constructor(message: string, reason: ReplayGuardError['reason'] = 'end-mismatch') {
+    super(message);
+    this.reason = reason;
+  }
+}
+
 /** What the replay engine needs from the dispatch, and nothing more. */
 export interface ReplayHost {
   /** False once any capture in this step loses semantic evidence. */
@@ -96,7 +107,7 @@ export interface ReplayHost {
    * replayed action never lands on a screen still reacting to the previous
    * one, and the pacing can never drift from the executor-facing observe.
    */
-  observe(mode: SettleMode): Promise<ObservedScreen>;
+  observe(mode: SettleMode, target?: TraceTargetDescriptor, clock?: SettleClock): Promise<ObservedScreen>;
   /**
    * Waits for the screen to settle as `mode` asks before a project tool
    * runs. Not one of the screens the replay saw on its way to the end
@@ -318,13 +329,6 @@ export interface ReplayOptions {
    * instead of capturing again: nothing has happened since it was taken.
    */
   readonly initial?: SemanticScreen;
-  /**
-   * Asked before a free action (a navigate, typed text, a key) that follows
-   * another action; true takes the look a targeted action would have taken.
-   * A free action reads no screen, so without it the screen the previous
-   * action left goes unseen.
-   */
-  readonly looksBeforeFree?: () => boolean;
   /** The step's `unique()` values, which a recorded tool output digest holds as placeholders (`toolOutputDigest`). */
   readonly templates?: readonly ParamTemplate[];
 }
@@ -359,6 +363,7 @@ export async function replayTrace(
           const mode = SETTLE_AFTER[previous.name].look;
           await host.settle(mode);
         } catch (cause) {
+          if (cause instanceof ReplayGuardError) return stop(cause.reason, undefined, cause.message);
           if (isReplayFatal(cause, host.signal)) throw cause;
           return stop('action-failed', undefined, firstLine(cause));
         }
@@ -390,7 +395,9 @@ export async function replayTrace(
       summaries.push(action.summary);
       continue;
     }
-    const look = lookBeforeAction(previous, initial);
+    // A step may start on a new record each run. Returning to it must land on this run's record.
+    const onPath = position > 0 && action.onPath !== undefined && action.onPath === trace.startPath ? options.initial?.path ?? action.onPath : action.onPath;
+    const look = { ...lookBeforeAction(previous, initial), onPath };
     const planned = planCall(action, host.actions);
     if (planned.kind === 'gap') {
       return { ...stop('gap'), ...(planned.derived === undefined ? {} : { derived: planned.derived }) };
@@ -402,6 +409,11 @@ export async function replayTrace(
     const partial = (): string | undefined =>
       repeated === 0 || planned.kind !== 'scroll' ? undefined : `${action.summary} (${String(repeated)} of ${String(planned.times)} repeats)`;
     try {
+      // Relocation normally checks the next screen. A key can resubmit,
+      // and scrolling can hide the result before the next relocation.
+      const unscoped = planned.kind === 'free' ||
+        ((planned.kind === 'scroll' || planned.kind === 'scrollUntil') && !planned.list);
+      if (unscoped && (position > 0 || onPath !== undefined)) await checkBeforeDispatch(host, look);
       switch (planned.kind) {
         case 'targeted': {
           const relocated = await relocate(host, planned.descriptor, look);
@@ -410,7 +422,6 @@ export async function replayTrace(
           break;
         }
         case 'free':
-          if (previous !== undefined && options.looksBeforeFree?.() === true) await firstLook(host, look);
           await planned.invoke();
           break;
         case 'scroll': {
@@ -421,8 +432,9 @@ export async function replayTrace(
           // waiting out the relocation backoff again on every repeat.
           let list = planned.list;
           for (let index = 0; index < planned.times; index += 1) {
-            if (list === undefined && index > 0) await host.observe('held-still');
-            const scrolled = await scrollOnce(host, planned.direction, list, index === 0 ? look : HELD_STILL);
+            const repeat = index === 0 ? look : { ...HELD_STILL, onPath };
+            if (list === undefined && index > 0) await checkBeforeDispatch(host, repeat);
+            const scrolled = await scrollOnce(host, planned.direction, list, repeat);
             if (scrolled.kind === 'failed') return stop(scrolled.failure, partial());
             if (scrolled.kind === 'viewport') list = undefined;
             repeated += 1;
@@ -469,6 +481,7 @@ export async function replayTrace(
         }
       }
     } catch (cause) {
+      if (cause instanceof ReplayGuardError) return stop(cause.reason, partial(), cause.message);
       if (isReplayFatal(cause, host.signal)) throw cause;
       if (isUncertainCommit(cause)) {
         // Input may have reached the app (spec 09): the hand-off must name
@@ -484,38 +497,28 @@ export async function replayTrace(
   return { completed: true, executed: summaries.length, total, summaries, toolOutputs };
 }
 
-/**
- * Waits for a trace's recorded end state on the live screen: `holds` (the
- * recorded delta, `cache/anchors.ts`) must be true of one look, or the
- * replay must not pass on its own. Waits on the same settling backoff
- * relocation uses, because the recording run's final look came seconds of
- * model latency after its last action and a replay's comes right away: a
- * save still in flight is a wait, not a divergence. A surface that cannot be
- * observed at all is a mismatch too — the executor gets the step and judges
- * the live state; only runtime hard stops propagate.
- */
+/** Wait for navigation and the result together, within the assertion and step budgets. */
 export async function verifyEndState(
   host: ScreenHost,
-  holds: (screen: SemanticScreen) => boolean,
-  options: { readonly waitMs?: number; readonly initial?: SemanticScreen } = {},
+  holds: (screen: SemanticScreen) => boolean | 'reject',
+  timeoutMs: number,
+  settle = false,
+  strict = false,
 ): Promise<boolean> {
-  const startedMs = Date.now();
+  const remaining = host.remainingMs();
+  // Leave room for a live judgment even on a short step. Strict replay never hands off.
+  const reserve = strict ? 0 : Math.min(20_000, Math.floor(remaining / 2));
+  const deadline = new Deadline(Math.min(timeoutMs, remaining - reserve));
   try {
-    const present = await pollSettled(host, (screen) =>
-      holds(screen) ? true : undefined,
-      options.initial === undefined ? HELD_STILL : { kind: 'in-hand', screen: options.initial },
-    );
-    if (present === true) return true;
-    // The settling backoff covers a slow re-render; the recorded run may have
-    // waited far longer than that for its effect — a report that takes half a
-    // minute — and so does the replay, up to what the recording needed, while
-    // the step clock leaves room for a hand-off to act.
-    const deadline = startedMs + Math.min(options.waitMs ?? 0, Math.max(0, host.remainingMs() - END_WAIT_RESERVE_MS));
-    while (Date.now() < deadline && !host.signal.aborted) {
-      await sleep(Math.min(END_WAIT_POLL_MS, deadline - Date.now()), host.signal);
-      const screen = await host.observe('raw');
-      if (screen.kind === 'pixels' || !host.traceEligible) return false;
-      if (holds(screen)) return true;
+    while (!deadline.expired()) {
+      const present = await pollSettled(host, (screen) => holds(screen) || undefined, { kind: 'capture', settle: 'raw' }, deadline);
+      if (present !== true || !host.traceEligible || deadline.expired()) return false;
+      if (!settle) return true;
+      const settled = await captureBefore(host, 'held-still', deadline);
+      if (settled?.kind !== 'semantic' || !host.traceEligible) return false;
+      const result = holds(settled);
+      if (result !== false) return result === true;
+      await sleep(Math.min(deadline.remaining(), RETRY_DELAYS_MS[0]), host.signal);
     }
     return false;
   } catch (cause) {
@@ -523,11 +526,6 @@ export async function verifyEndState(
     return false;
   }
 }
-
-/** Poll cadence while a replay waits for the recorded end state beyond the settling backoff. */
-const END_WAIT_POLL_MS = 1_000;
-/** Step clock kept back from that wait, so a hand-off still has room to act. */
-const END_WAIT_RESERVE_MS = 20_000;
 
 /**
  * Relocates one descriptor against the settling screen, looking again while
@@ -572,7 +570,7 @@ async function relocate(
     // The look-alikes of an earlier look no longer stand for a node this one found.
     if (!refused) last = { kind: 'failed', failure: 'target-not-found' };
     return undefined;
-  }, look);
+  }, look, undefined, descriptor);
   return settled ?? last;
 }
 
@@ -798,8 +796,7 @@ async function placePoint(
   | { readonly kind: 'failed'; readonly failure: ReplayHandOffReason; readonly why?: string }
 > {
   if (end.within === undefined) {
-    const screen = await firstLook(host, look);
-    if (screen.kind === 'pixels') return { kind: 'failed', failure: 'action-failed' };
+    const screen = await checkBeforeDispatch(host, look);
     if (screen.viewport.width !== viewport.width || screen.viewport.height !== viewport.height) {
       return {
         kind: 'failed',
@@ -874,7 +871,7 @@ async function placePoints(
  */
 function placeWithin(
   relocated: Relocated,
-  planned: { readonly fx: number; readonly fy: number; readonly point: ViewportPoint; readonly viewport: TraceViewport },
+  planned: { readonly descriptor: TraceTargetDescriptor; readonly fx: number; readonly fy: number; readonly point: ViewportPoint; readonly viewport: TraceViewport },
 ): ViewportPoint | undefined {
   const inside = (box: Box, live: TraceViewport): ViewportPoint | undefined => {
     const at = { x: box.x + planned.fx * box.width, y: box.y + planned.fy * box.height };
@@ -887,6 +884,7 @@ function placeWithin(
   }
   // A named match refused as a twin of the recorded node is no choice to
   // settle: the point may sit on the twin.
+  if (isIdTarget(planned.descriptor)) return undefined;
   if (relocated.failure !== 'target-ambiguous' || relocated.twinLeft === true || relocated.screen === undefined) return undefined;
   const { viewport, nodes } = relocated.screen;
   if (viewport.width !== planned.viewport.width || viewport.height !== planned.viewport.height) return undefined;
@@ -971,9 +969,10 @@ async function scrollOnce(
  * happened to since it was captured, or a fresh capture settled as far as
  * the previous action requires.
  */
-type Look =
+type Look = { readonly onPath?: string | undefined } & (
   | { readonly kind: 'in-hand'; readonly screen: SemanticScreen }
-  | { readonly kind: 'capture'; readonly settle: SettleMode };
+  | { readonly kind: 'capture'; readonly settle: SettleMode }
+);
 
 /** A fresh look that proves the screen holds still: the first look of a replay without a start capture, and the look after an action that moved the screen. */
 const HELD_STILL: Look = { kind: 'capture', settle: 'held-still' };
@@ -984,12 +983,26 @@ function lookBeforeAction(previous: RecordedAction | undefined, initial: Semanti
   return initial === undefined ? HELD_STILL : { kind: 'in-hand', screen: initial };
 }
 
-function firstLook(host: ScreenHost, look: Look): Promise<ObservedScreen> {
-  switch (look.kind) {
-    case 'in-hand':
-      return Promise.resolve(look.screen);
-    case 'capture':
-      return host.observe(look.settle);
+async function checkBeforeDispatch(host: ReplayHost, look: Look): Promise<SemanticScreen> {
+  const screen = await pollSettled(host, (current) => current, look);
+  if (!screen) throw new ReplayGuardError('incomplete screen before the next action', 'action-failed');
+  return screen;
+}
+
+/** A timed-out capture must release its queue turn before the live executor can observe. */
+async function captureBefore(host: ScreenHost, mode: SettleMode, deadline: Deadline, target?: TraceTargetDescriptor) {
+  const left = deadline.remaining();
+  if (!left) return undefined;
+  const timeout = new Error('replay capture timed out');
+  try {
+    const screen = await withScopedBudget(left, host.signal, () => timeout, (signal) =>
+      host.observe(mode, target, { signal, remainingMs: () => deadline.remaining() }));
+    return deadline.expired() ? undefined : screen;
+  } catch (cause) {
+    // The engine can hit the same deadline before the outer timer fires.
+    if (isReplayFatal(cause, host.signal)) throw cause;
+    if (cause === timeout || (deadline.remaining() <= POLL_INTERVAL_MS && isOperationTimeout(cause))) return undefined;
+    throw cause;
   }
 }
 
@@ -1008,22 +1021,28 @@ async function pollSettled<T>(
   host: ScreenHost,
   probe: (screen: SemanticScreen) => T | undefined,
   look: Look,
+  deadline = new Deadline(RETRY_TIMEOUT_MS),
+  target?: TraceTargetDescriptor,
 ): Promise<T | undefined> {
-  const startedMs = Date.now();
-  let screen = await firstLook(host, look);
-  for (let attempt = 0; ; attempt += 1) {
-    if (screen.kind === 'pixels' || !host.traceEligible) return undefined;
-    const answer = probe(screen);
+  let screen = look.kind === 'in-hand' ? look.screen : await captureBefore(host, look.settle, deadline, target);
+  let wrongPath = look.onPath !== undefined;
+  for (let attempt = 0; screen && !deadline.expired(); attempt += 1) {
+    if (screen.kind === 'pixels') throw new ReplayGuardError('the target needs a semantic screen', 'target-not-found');
+    if (!host.traceEligible) throw new ReplayGuardError('incomplete screen before the next action', 'action-failed');
+    // A delayed navigation can leave the previous screen visible with an identical Pay button.
+    wrongPath = look.onPath !== undefined && screen.path !== look.onPath;
+    const answer = wrongPath ? undefined : probe(screen);
     if (answer !== undefined) return answer;
     // The backoff's last delay repeats until the wait runs out: the list
     // shapes the first looks, the timeout bounds them, as the docs promise.
-    const delay = RETRY_DELAYS_MS[attempt] ?? RETRY_DELAYS_MS[RETRY_DELAYS_MS.length - 1]!;
-    if (Date.now() - startedMs + delay > RETRY_TIMEOUT_MS || host.remainingMs() <= delay) {
-      return undefined;
-    }
+    const left = deadline.remaining();
+    const delay = Math.min(left, RETRY_DELAYS_MS[attempt] ?? RETRY_DELAYS_MS[RETRY_DELAYS_MS.length - 1]!);
+    if (delay <= 0 || host.remainingMs() <= delay) break;
     await sleep(delay, host.signal);
-    screen = await host.observe('raw');
+    screen = await captureBefore(host, 'raw', deadline, target);
   }
+  if (wrongPath) throw new ReplayGuardError('the recorded screen did not appear before the next action');
+  return undefined;
 }
 
 /** True when any error in the cause chain reports an unknown commit state. */

@@ -445,14 +445,13 @@ export function createStandaloneTestRun(env: AutomationSession, test: Standalone
       }).catch(() => undefined);
     }
     if (recordings !== undefined) {
-      await recordings.settle(
-        status === 'interrupted'
-          ? undefined
-          : {
-              lastVerifiedStepIndex: failure === undefined ? steps.lastVerifiedStepIndex : lastVerifiedAtFailure,
-              implicatesUnconfirmed: failure === undefined || implicatesUnconfirmed,
-            },
-      );
+      await recordings.settle({
+        status,
+        failed: failure !== undefined,
+        lastVerifiedStepIndex: steps.lastVerifiedStepIndex,
+        lastVerifiedAtFailure,
+        implicatesUnconfirmed,
+      });
     }
     // Parked until teardown: a body that outlived its turn finds every harness call refused.
     budget.end();

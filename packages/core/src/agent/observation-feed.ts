@@ -8,14 +8,15 @@
  * the engine; the dispatcher and the pixel tier ask the feed.
  */
 
-import { diagnosticCall, type SemanticNode } from '../engine/surface.ts';
+import { diagnosticCall, EngineError, type SemanticNode } from '../engine/surface.ts';
 import { hasTwinsWithoutTestId, matchedTierRank, relocateDescriptor } from '../cache/relocate.ts';
+import { withAbort } from '../internal/time.ts';
 import { TestError } from '../internal/errors.ts';
 import { checkObservedLocation } from '../internal/urls.ts';
 import { takesText } from '../internal/roles.ts';
 import type { StepAgentDetails, VisionDegradation } from '../run/steps.ts';
 import type { TraceTargetDescriptor } from '../cache/trace.ts';
-import { describeTarget, withinKey, type Placement } from './actions.ts';
+import { describeTarget, recordingTarget, withinKey, type Placement } from './actions.ts';
 import type { StepEvidence } from './derived.ts';
 import { AgentError } from './error.ts';
 import type { ExecutorObservation, ExecutorObserveOptions, ExecutorTarget } from './executor.ts';
@@ -31,6 +32,7 @@ import {
   settleObservation,
   type AgentObservation,
   type PendingChange,
+  type SettleClock,
   type RedactedNode,
   type SemanticAgentObservation,
 } from './observation.ts';
@@ -171,13 +173,13 @@ export class ObservationFeed {
    * look once. Every later capture clears that handoff before starting, even
    * when the later capture fails.
    */
-  probe(mode: SettleMode): Promise<AgentObservation> {
+  probe(mode: SettleMode, clock?: SettleClock): Promise<AgentObservation> {
     return this.queue.run(async () => {
       // Cache probes swallow non-hard-stop errors as cache misses, so preserve pending session errors for the step itself.
-      const observation = await this.observeNow(mode, false, true);
+      const observation = await this.observeNow(mode, false, true, clock);
       if (this.accounting.metrics.actionSteps === 0) this.opening = observation;
       return observation;
-    });
+    }, clock?.signal);
   }
 
   /**
@@ -329,6 +331,17 @@ export class ObservationFeed {
     );
     this.publish(observation);
     if (observation.kind === 'pixels') return undefined;
+    // A retry during replay must stay on the same record even when the old ID is still unique.
+    if (this.accounting.replayingTrace) {
+      const scope = placement?.idScope;
+      if (!this.traceEligible || observation.path !== previous.path || scope === 'ambiguous') return undefined;
+      const target = recordingTarget(scopedBase, scope, this.runtime);
+      if (!target || (scope?.within !== undefined && !target.within)) return undefined;
+      const match = relocateDescriptor(target, observation.nodes);
+      if (match.kind !== 'found' || matchedTierRank(target, observation.nodes) !== 0) return undefined;
+      const node = observation.nodes.get(match.id);
+      return node && { node, observation };
+    }
     // A globally unique testId checks strict matches across the screen first: a unique match follows the control across
     // container labels, and an ambiguous strict match stops instead of falling back to a semantic neighbor in the old container.
     if (base.testId !== undefined && wasUniqueGlobal) {
@@ -402,13 +415,13 @@ export class ObservationFeed {
   }
 
   /** One recorded observation, settled as far as `mode` asks. */
-  private async observeNow(mode: SettleMode, pixels: boolean, diagnostic = false): Promise<AgentObservation> {
+  private async observeNow(mode: SettleMode, pixels: boolean, diagnostic = false, clock?: SettleClock): Promise<AgentObservation> {
     this.opening = undefined;
     this.accounting.checkpoint();
     const observation = await instrumentPhase(
       this.runtime,
       { api: this.accounting.api, kind: 'observation', phase: 'agent.observe' },
-      () => this.captureSettled(mode, pixels, undefined, diagnostic),
+      () => this.captureSettled(mode, pixels, undefined, diagnostic, clock),
       observationDetail,
     );
     this.publish(observation);
@@ -429,15 +442,16 @@ export class ObservationFeed {
     pixels: boolean,
     settledWhen?: (observation: AgentObservation) => boolean,
     diagnostic = false,
+    clock?: SettleClock,
   ): Promise<AgentObservation> {
-    if (mode === 'raw') return this.capture(pixels, diagnostic);
+    if (mode === 'raw') return this.capture(pixels, diagnostic, clock);
     const changedFrom = this.pendingChange;
     const targetTab = changedFrom?.targetTab;
     this.pendingChange = undefined;
     return settleObservation(
-      () => this.capture(pixels, diagnostic),
+      () => this.capture(pixels, diagnostic, clock),
       observationShape,
-      {
+      clock ?? {
         remainingMs: () => this.accounting.remainingMs(),
         // The step's own hard stop must interrupt a settle sleep too: the
         // attempt signal alone would let settling outlive the step by one
@@ -494,17 +508,23 @@ export class ObservationFeed {
   }
 
   /** One raw observation capture: retried at the engine, then redacted and bounded. */
-  private async capture(pixels: boolean, diagnostic = false): Promise<AgentObservation> {
+  private async capture(pixels: boolean, diagnostic = false, clock?: SettleClock): Promise<AgentObservation> {
     this.opening = undefined;
     const raw = await retryingObserve({
       capture: () => {
-        const operation = this.accounting.operation();
-        return this.runtime.engine.session.observe(diagnostic ? diagnosticCall(operation) : operation, { pixels, pixelFallback: this.options.pixelsAllowed });
+        const base = this.accounting.operation();
+        const operation = clock ? { ...base, signal: AbortSignal.any([clock.signal, base.signal]), timeoutMs: Math.min(base.timeoutMs, clock.remainingMs()) } : base;
+        const observe = () => this.runtime.engine.session.observe(diagnostic ? diagnosticCall(operation) : operation, { pixels, pixelFallback: this.options.pixelsAllowed });
+        if (!clock) return observe();
+        if (operation.timeoutMs <= 0) throw new EngineError('OPERATION_TIMEOUT', 'replay capture timed out', { retryable: false });
+        return withAbort(observe, operation.signal, () => new Error('replay capture cancelled'));
       },
       guard: (cause) => this.accounting.checkpoint(cause),
-      signal: this.runtime.engine.signal,
+      signal: clock?.signal ?? this.runtime.engine.signal,
     });
     checkObservedLocation(raw.location, this.runtime.app.base);
+    // An engine cut can hide a second match or an alert. Prompt clipping keeps the full tree.
+    if (raw.kind === 'semantic' && raw.truncated) this.semanticHistory = false;
     if (raw.kind === 'pixels') {
       this.semanticHistory = false;
       this.newest = undefined;

@@ -35,12 +35,22 @@ function makeRecorder(options: { maxActions?: number; secrets?: ReadonlyMap<stri
 }
 
 const conclusion = {
+  verify: [{ text: 'Saved', check: 'visible' }] as const,
   executor: { name: 'example-agent', version: '1' },
   recordedFor: { testId: 'tests/billing.e2e.ts::upgrade', targetId: 'web', instructionDigest: 'c'.repeat(64) },
   summary: 'done',
 };
 
 describe('TraceRecorder', () => {
+  it('keeps numbered locator IDs but refuses credentials in results and known secrets in IDs', () => {
+    const recorder = makeRecorder({ secrets: new Map([['token', 'secret-locator']]) });
+    recorder.record({ name: 'tap', node: upgradeButton });
+    const result = { testId: 'step1Item2Status', within: 'order1Section2', check: 'exact', expected: 'Saved' } as const;
+    expect(recorder.finalize({ ...conclusion, verify: [result] })?.verify).toEqual([result]);
+    expect(recorder.finalize({ ...conclusion, verify: [{ ...result, expected: 'Xk7q-R2p_Lm9Tz4w' }] })).toBeUndefined();
+    expect(recorder.finalize({ ...conclusion, verify: [{ ...result, testId: 'secret-locator' }] })).toBeUndefined();
+  });
+
   it('omits oversized or blank recordedBy identities', () => {
     for (const recordedBy of [
       { provider: 'x'.repeat(301), model: 'A' },
@@ -108,6 +118,7 @@ describe('TraceRecorder', () => {
     expect(trace?.actions[1]?.summary).toBe('tap button "Upgrade"');
     expect(trace?.actions[2]?.summary).toBe('type "yearly" into button "Upgrade"');
     expect(trace?.startPath).toBe('/settings');
+    expect(recorder.finalize({ ...conclusion, summary: 'Generated aB3!kQ9#xZ2$mN7%' })?.summary).toBe('step passed');
     expect(trace?.truncated).toBeUndefined();
   });
 
@@ -199,7 +210,8 @@ describe('TraceRecorder', () => {
     recorder.record({ name: 'scrollUntil', text: 'Row 4322', direction: 'down', node: list, spans: 0.6, screens: 7 });
     recorder.record({ name: 'scrollUntil', text: 'Row 12', direction: 'up', screens: 1 });
     recorder.recordGap('seed_cart');
-    const trace = recorder.finalize(conclusion)!;
+    const trace = recorder.finalize({ ...conclusion, verify: [{ text: 'coupon from tool', check: 'visible' }] })!;
+    expect(trace.verify).toEqual([]);
     expect(trace.actions).toEqual([
       expect.objectContaining({ name: 'scrollUntil', summary: 'scroll down on group "Rows" until "Row 4322" shows (7 screens)', text: 'Row 4322', direction: 'down', spans: 0.6, target: { role: 'group', name: 'Rows' } }),
       { name: 'scrollUntil', summary: 'scroll up until "Row 12" shows (1 screen)', text: 'Row 12', direction: 'up' },
