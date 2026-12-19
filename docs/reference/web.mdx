@@ -884,6 +884,11 @@ In Chromium and WebKit, a new tab keeps `about:blank` in its history, so
 doesn't, and neither does a tab opened to a URL with `target="_blank"` or
 `window.open(url)`.
 
+In Chromium, when a tab's renderer crashes, calls on the tab fail at once
+with `ENGINE_FAILURE` until `screen.reload()` or `screen.navigate()` loads a
+new page in it. An action whose input already went out fails with
+`ACTION_FAILED`, since the input may have reached the app.
+
 | Throws | When |
 | --- | --- |
 | `ACTION_FAILED` | The navigation failed, or `forward` has no page to go to. |
@@ -1302,8 +1307,8 @@ expect(ready.request.method).toBe('GET');
 export interface WebResponse {
   readonly url: string;
   readonly status: number;
-  readonly ok?: boolean;
-  readonly statusText?: string;
+  readonly ok: boolean;
+  readonly statusText: string;
   readonly headers: Readonly<Record<string, string>>;
   body(): Promise<Buffer>;
   json<T = unknown>(): Promise<T>;
@@ -1315,10 +1320,12 @@ export interface PageResponse extends WebResponse {
 }
 ```
 
+Upgrade `@e2e-dev/web` with `e2e`. Older engines may omit `ok` and `statusText`.
+
 | `WebResponse` field | Description |
 | --- | --- |
-| `ok` | `true` for a 2xx status, from 200 to 299. Older engines may omit this property. |
-| `statusText` | The text the server sent with the status. Empty over HTTP/2. Older engines may omit this property. |
+| `ok` | `true` for a 2xx status, from 200 to 299. |
+| `statusText` | The text the server sent with the status. Empty over HTTP/2. |
 | `headers` | Lower-cased names. `waitForResponse` leaves cookie headers out. |
 
 #### `waitForRequest`
@@ -2070,7 +2077,8 @@ of reach.
 The agent doesn't see inert content, so it never aims at a control that
 takes no input:
 
-- An element with the `inert` attribute, and everything under it.
+- An element with the `inert` attribute, and everything under it, except a
+  modal `<dialog>` open inside it, which the browser keeps interactive.
 - Everything outside a modal `<dialog>`, opened with `showModal()` or a
   `show-modal` command. With several open, only the one shown last stays.
   When e2e can't tell which one that is, it leaves out nothing.

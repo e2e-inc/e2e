@@ -328,6 +328,8 @@ and `waitFor()`: what renders, as Playwright reads it.
 - A child that sets `visibility: visible` under a hidden parent is visible.
 - On the web, text directly under a `display: contents` element with
   `visibility: hidden` is hidden, where Playwright calls it visible.
+- On the web, a `display: contents` element around a `<slot>` is visible when
+  an element assigned to the slot is, where Playwright calls it hidden.
 - On the web, everything inside a hidden `<iframe>` is hidden, cross-origin
   frames included.
 - It works with scopes, `filter`, `first`, `last`, and `nth`:
@@ -543,7 +545,8 @@ const header = await screen.screenshot({ clip: { x: 0, y: 0, width: 1280, height
 | --- | --- |
 | `INVALID_ARGUMENT` | An unknown option, a `clip` that is not a rectangle with a positive size, or a `clip` with nothing inside the viewport or page. |
 | `UNSUPPORTED_CAPABILITY` | The engine takes no screenshots, `fullPage` on an engine that can't capture beyond the viewport, `clip` on an engine without `observe` or whose screenshot is not a PNG, or on Electron a full page more than 16384 image pixels on a side (clip it). |
-| `POLICY_DENIED` | On iOS and Android, a secure field on screen has no bounds to mask. |
+| `ACTION_FAILED` | In Chromium, the page stayed too busy to mask, such as in a long script or a third-party widget that never answers, until the action timeout. |
+| `POLICY_DENIED` | On iOS and Android, a secure field on screen has no bounds to mask. In Chromium, a frame on the page can't be masked, or the page changed while the screenshot was taken. The whole screenshot is withheld. |
 | `ENGINE_FAILURE` | The capture failed. |
 
 <Note>
@@ -640,7 +643,10 @@ await screen.tapAt({ x: '50%', y: '50%' });
   same unit as [`boundingBox()`](#boundingbox), or a percentage of the
   viewport from `'0%'` through `'100%'`, rounded to a whole unit (`'100%'`
   is the last one). They may mix: `{ x: '50%', y: 120 }`.
-- Nothing is resolved or waited for; the page decides what the tap lands on.
+- Nothing is resolved; the page decides what the tap lands on. On a mobile
+  target a point given as numbers, with no read of the screen since the last
+  action, first waits out the remaining `transition` budget
+  ([mobile reference](/reference/mobile)), within `actionTimeout`.
 - Uses `config.actionTimeout`.
 - Prefer a locator when the tree lists the control, since a point moves with
   the layout. For a point inside a node, `tap({ position })` reads the node's
@@ -1698,7 +1704,7 @@ const card = await screen.getByTestId('order-summary').screenshot('summary');
 | `LOCATOR_AMBIGUOUS` | More than one match. |
 | `ACTION_FAILED`, `ENGINE_FAILURE` | The scroll or the capture failed or timed out, as on a web match that never stops animating. |
 | `UNSUPPORTED_CAPABILITY` | The engine takes no screenshots, or writes one that is not a PNG. |
-| `POLICY_DENIED` | On iOS and Android, a secure field on screen has no bounds to mask. |
+| `POLICY_DENIED` | On iOS and Android, a secure field on screen has no bounds to mask. In Chromium, a frame on the page can't be masked, or the page changed while the screenshot was taken. The whole screenshot is withheld. |
 
 #### `count`
 

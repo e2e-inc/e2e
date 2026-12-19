@@ -8,7 +8,7 @@ import { ORIGIN_UNKNOWN_BOUNDS, ORIGIN_WARNING } from '../../src/errors.ts';
 import { swipeDrags } from '../../src/support.ts';
 import { SETTINGS_NODES, SETTINGS_SNAPSHOT } from '../helpers/fake-client.ts';
 import { harness, openHandle, operation, type Harness } from '../helpers/harness.ts';
-import { autoAdvanceTimers, observed, screenRootOf, sleep, walk } from '../helpers/engine.ts';
+import { autoAdvanceTimers, observed, screenRootOf, sleep, testIdQuery, walk } from '../helpers/engine.ts';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -251,6 +251,95 @@ describe('deterministic actions', () => {
 
   beforeEach(autoAdvanceTimers);
 
+  /** iOS can report the same stationary text field on either side of the keyboard transition. */
+  function composer(focused: boolean, ref = '@e7') {
+    return {
+      ...SETTINGS_SNAPSHOT,
+      nodes: SETTINGS_NODES.map(node => node.label === 'Search' ? { ...node, identifier: 'composer', focused, ref } : node),
+    };
+  }
+
+  it('keeps the iOS caret on refocus but still taps and switches fields without a second wait', async () => {
+    const h = harness({ transition: 120 });
+    await openHandle(h);
+    const form = composer(true);
+    h.fake.respond('capture.snapshot', () => ({
+      ...form,
+      nodes: [...form.nodes, { ref: '@e20', index: 20, type: 'text-field', label: 'Subject', rect: { x: 20, y: 185, width: 180, height: 30 } }],
+    }));
+    await vi.advanceTimersByTimeAsync(120);
+    const [field] = await h.handle.locate!(testIdQuery('composer'), test());
+    await h.handle.perform!(field!.ref, { kind: 'focus' }, test());
+    await h.handle.perform!(field!.ref, { kind: 'focus' }, test());
+    expect(h.fake.methods()).not.toContain('interactions.press');
+    await h.handle.perform!(field!.ref, { kind: 'tap' }, test());
+    expect(h.fake.lastArgs('interactions.press')).toMatchObject({ ref: '@e7' });
+
+    const subject = await observed(h, 'Subject');
+    const start = Date.now();
+    await h.handle.perform!(subject.ref, { kind: 'focus' }, test());
+    expect(h.fake.lastArgs('interactions.press')).toMatchObject({ ref: '@e20' });
+    expect(Date.now() - start).toBe(0);
+  });
+
+  it('preserves focus acquired after tapping a placeholder even if the first read is slow', async () => {
+    const h = harness({ transition: 120 });
+    await openHandle(h);
+    h.fake.respond('capture.snapshot', () => composer(false));
+    const placeholder = await observed(h, 'About');
+    await h.handle.perform!(placeholder.ref, { kind: 'tap' }, test());
+    h.fake.respond('capture.snapshot', async () => { await sleep(150); return composer(false); });
+    const field = await observed(h, 'Search');
+    h.fake.respond('capture.snapshot', () => composer(true));
+    await expect(h.handle.perform!(field.ref, { kind: 'focus' }, test())).rejects.toMatchObject({ code: 'NODE_STALE', retryable: true });
+    const current = await observed(h, 'Search');
+    await h.handle.perform!(current.ref, { kind: 'focus' }, test());
+    expect(h.fake.lastArgs('interactions.press')).toMatchObject({ ref: '@e4' });
+  });
+
+  it('refocuses an unmoved field that lost focus while the previous action settled', async () => {
+    const h = harness({ transition: 120 });
+    await openHandle(h);
+    h.fake.respond('capture.snapshot', () => composer(true));
+    const other = await observed(h, 'About');
+    await h.handle.perform!(other.ref, { kind: 'tap' }, test());
+    const field = await observed(h, 'Search');
+    h.fake.respond('capture.snapshot', () => composer(false, '@e42'));
+    await expect(h.handle.perform!(field.ref, { kind: 'focus' }, test())).rejects.toMatchObject({ code: 'NODE_STALE', retryable: true });
+    const current = await observed(h, 'Search');
+    await h.handle.perform!(current.ref, { kind: 'focus' }, test());
+    expect(h.fake.lastArgs('interactions.press')).toMatchObject({ ref: '@e42' });
+  });
+
+  it('lets the scoped locator find a second row when another identical field moves into its place', async () => {
+    const h = harness({ transition: 120 });
+    await openHandle(h);
+    const row = (index: number, y: number): RawNode[] => {
+      const rect = { x: 40, y, width: 160, height: 40 };
+      return [
+        { type: 'cell', identifier: `row-${index}`, index, parentIndex: 0, depth: 1, rect },
+        { type: 'text-field', label: 'Quantity', index: index + 1, parentIndex: index, depth: 2, rect, ref: `@e${index + 1}`, focused: index === 9 },
+      ];
+    };
+    let offset = 0;
+    h.fake.respond('capture.snapshot', () => ({
+      ...SETTINGS_SNAPSHOT,
+      nodes: [...SETTINGS_NODES.slice(0, 7), ...row(7, 220 + offset), ...row(9, 280 + offset)],
+    }));
+    const quantity = () => h.handle.locate!({
+      kind: 'query', scope: testIdQuery('row-9'),
+      query: { kind: 'role', value: { kind: 'string', value: 'textbox', exact: true } },
+    }, test());
+    const before = await observed(h, 'About');
+    await h.handle.perform!(before.ref, { kind: 'tap' }, test());
+    const [target] = await quantity();
+    offset = 60;
+    await expect(h.handle.perform!(target!.ref, { kind: 'focus' }, test())).rejects.toMatchObject({ code: 'NODE_STALE', retryable: true });
+    const [next] = await quantity();
+    await h.handle.perform!(next!.ref, { kind: 'focus' }, test());
+    expect(h.fake.methods().filter(method => method === 'interactions.press')).toHaveLength(1);
+  });
+
   it('reports mobile debug phases without device arguments, counting only actual waits and dispatches', async () => {
     const h = harness({ transition: 120 });
     const timings: [string, number][] = [];
@@ -293,6 +382,89 @@ describe('deterministic actions', () => {
 
     expect(Date.now()).toBe(startedAt);
     expect(h.fake.lastArgs('interactions.pan')).toMatchObject({ dx: 0, dy: expect.any(Number), durationMs: 400, settle: true, settleQuietMs: 150 });
+  });
+
+  it.each([
+    ['tap', { kind: 'tap' }, 'interactions.press'],
+    ['doubleTap', { kind: 'doubleTap' }, 'interactions.press'],
+    ['swipeTo', { kind: 'swipeTo', target: { x: 10, y: 300 } }, 'interactions.swipe'],
+  ] as const)('waits out the remaining transition budget before a test %s at a point', async (_name, action, method) => {
+    const h = harness({ transition: 120 });
+    await openHandle(h);
+    await sleep(150);
+    const about = await observed(h, 'About');
+    await h.handle.perform!(about.ref, { kind: 'tap' }, test());
+    const tappedAt = Date.now();
+    await sleep(30);
+
+    await h.handle.performAt!({ x: 10, y: 20 }, action, test());
+
+    expect(Date.now() - tappedAt).toBe(120);
+    expect(h.fake.calls.filter((call) => call.method === method)).toHaveLength(method === 'interactions.press' ? 2 : 1);
+  });
+
+  it('sends no point tap when its timeout covers only the rest of the transition', async () => {
+    const h = harness({ transition: 120 });
+    await openHandle(h);
+    await sleep(150);
+    const about = await observed(h, 'About');
+    await h.handle.perform!(about.ref, { kind: 'tap' }, test());
+    const tappedAt = Date.now();
+    await sleep(30);
+
+    await expect(h.handle.performAt!({ x: 10, y: 20 }, { kind: 'tap' }, { ...test(), timeoutMs: 90 })).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+
+    expect(Date.now() - tappedAt).toBe(120);
+    expect(h.fake.calls.filter((call) => call.method === 'interactions.press')).toHaveLength(1);
+  });
+
+  it('sends a point at once when the screen was read after the last action', async () => {
+    const h = harness({ transition: 120 });
+    await openHandle(h);
+    await sleep(150);
+    const about = await observed(h, 'About');
+    await h.handle.perform!(about.ref, { kind: 'tap' }, test());
+    await observed(h, 'About');
+    const readAt = Date.now();
+
+    await h.handle.performAt!({ x: 10, y: 20 }, { kind: 'tap' }, test());
+
+    expect(Date.now() - readAt).toBeLessThan(60);
+    expect(h.fake.calls.filter((call) => call.method === 'interactions.press')).toHaveLength(2);
+  });
+
+  it('keeps agent-origin point actions immediate', async () => {
+    const h = harness({ transition: 120 });
+    await openHandle(h);
+    const startedAt = Date.now();
+
+    await h.handle.performAt!({ x: 10, y: 20 }, { kind: 'tap' }, operation());
+
+    expect(Date.now()).toBe(startedAt);
+    expect(h.fake.lastArgs('interactions.press')).toEqual({ x: 10, y: 20, settle: true, settleQuietMs: 150 });
+  });
+
+  it('does not tap at a point whose transition wait was cancelled', async () => {
+    const h = harness({ transition: 300 });
+    await openHandle(h);
+    const controller = new AbortController();
+    const pending = h.handle.performAt!({ x: 10, y: 20 }, { kind: 'tap' }, { ...test(), signal: controller.signal });
+    setTimeout(() => controller.abort(), 20);
+
+    await expect(pending).rejects.toMatchObject({ code: 'CANCELLED' });
+    expect(h.fake.methods()).not.toContain('interactions.press');
+  });
+
+  it('ends a point tap transition at its action budget without tapping', async () => {
+    const h = harness({ transition: 160 });
+    await openHandle(h);
+    const startedAt = Date.now();
+
+    await expect(h.handle.performAt!({ x: 10, y: 20 }, { kind: 'tap' }, { ...test(), timeoutMs: 20 })).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+
+    expect(Date.now() - startedAt).toBe(20);
+    await sleep(200);
+    expect(h.fake.methods()).not.toContain('interactions.press');
   });
 
   it('counts captures between consecutive screen swipes toward the transition budget', async () => {
