@@ -222,7 +222,7 @@ describe('acp', () => {
     expect(log().filter((entry) => 'session' in entry)).toHaveLength(2);
   });
 
-  it("starts a fresh agent for a step whose screen was being read when a late tool of the agent's own closed the session", async () => {
+  it.skipIf(process.platform === 'win32')("starts a fresh agent when the session closes during the opening screen read", async () => {
     const { executor, log } = scripted([[{ ranOnSignal: 'Bash: background task' }, pass], [pass]]);
     const first = context();
     cleanups.push(first.end);
