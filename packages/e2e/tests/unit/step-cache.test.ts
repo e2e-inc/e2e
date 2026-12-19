@@ -656,7 +656,7 @@ describe('StepTraceSession', () => {
     expect(scrollDeleted).toEqual(['a'.repeat(64)]);
   });
 
-  it('evicts a consumed entry on step failure, never on no-verdict, unconsumed miss, or read-only mode', async () => {
+  it('evicts a consumed entry on step failure, including a hard stop mid-replay, never on no-verdict, unconsumed miss, or read-only mode', async () => {
     for (const [label, context, outcome, expected] of [
       ['consumed failed', entryContext({ endPath: '/customers', endAnchors: [savedAnchor] }), 'failed', ['a'.repeat(64)]],
       ['consumed no-verdict', entryContext({ endPath: '/customers', endAnchors: [savedAnchor] }), 'no-verdict', []],
@@ -671,6 +671,18 @@ describe('StepTraceSession', () => {
       expect(deleted, label).toEqual(expected);
       expect(context.staged.filter((entry) => entry.kind !== 'decided'), label).toHaveLength(0);
     }
+    // A hard stop mid-replay throws past `replayTrace`'s return.
+    const overBudget = entryContext({ endPath: '/customers', endAnchors: [savedAnchor] });
+    const deleted: string[] = [];
+    overBudget.store.delete = async (keyHash) => { deleted.push(keyHash); };
+    const stop = new AgentError('STEP_BUDGET_EXHAUSTED', 'step budget exhausted');
+    const session = makeSession(overBudget, {
+      ...makeHost(['/pricing']),
+      actions: { navigate: async () => { throw stop; } } as unknown as ExecutorActions,
+    });
+    await expect(session.begin()).rejects.toBe(stop);
+    await session.conclude(failedStepOutcome(stop), undefined);
+    expect(deleted).toEqual(['a'.repeat(64)]);
   });
 
   it('does not stage an eviction outcome when deleting a consumed entry rejects', async () => {

@@ -204,7 +204,7 @@ export class StepTraceSession {
   private toolStop: ReplayOutcome['toolStop'];
   /** Whether the step called the tool the replay stopped at itself, after the hand-off (`keepsEntryAfterThrow`). */
   private calledStopTool = false;
-  /** True once a cached entry's actions were run this step, fully or partly. */
+  /** True once a cached entry's replay started this step, whether it ran all, some, or none of its actions. */
   private consumedReplay = false;
   /** True once the store returned an entry for this step, whether or not it replayed. */
   private readEntryHit = false;
@@ -568,6 +568,9 @@ export class StepTraceSession {
       remainingMs: () => host.remainingMs(),
     };
     this.replayingTrace = true;
+    // Set before the replay runs: a step budget or timeout it hits throws
+    // past the return, and the failed step must still evict the entry.
+    this.consumedReplay = true;
     let outcome: ReplayOutcome;
     try {
       outcome = await replayTrace(watched, trace, {
@@ -578,7 +581,6 @@ export class StepTraceSession {
     } finally {
       this.replayingTrace = false;
     }
-    this.consumedReplay = true;
     this.toolStop = outcome.toolStop;
     // A replayed tool that returned what no recording keeps ends the new
     // recording there: past it, the executor's way around the tool would
