@@ -1,6 +1,5 @@
 ---
-'@e2e-dev/web': patch
 '@e2e-dev/electron': patch
 ---
 
-Fix `app.logs` printing a logged `Date` as `{}` and a `Map` or `Set` as `{size: 2}`; a date, map, set, regular expression, or typed array now prints as its description, such as `Map(2)`.
+Fix Electron console entries in `app.logs` showing a `Date` as `{}` and a `RegExp`, `Map`, `Set`, DOM node, or `Promise` as a list of its internal properties. These arguments now print as V8 describes them, such as the date string, `/^\d+$/g`, or `Map(1)`.

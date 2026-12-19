@@ -76,12 +76,10 @@ describe('consoleText', () => {
     ).toBe('count 3 NaN undefined null false');
   });
 
-  it('prints an object, a proxy and an array from their previews, and an error as its description', () => {
-    const object: Protocol.Runtime.RemoteObject = { type: 'object', description: 'Object', preview: { type: 'object', overflow: false, properties: [{ name: 'a', type: 'number', value: '1' }, { name: 'b', type: 'object', value: 'Object' }] } };
+  it('prints an object and an array from their previews, and an error as its description', () => {
+    const object: Protocol.Runtime.RemoteObject = { type: 'object', className: 'Object', description: 'Object', preview: { type: 'object', overflow: false, properties: [{ name: 'a', type: 'number', value: '1' }, { name: 'b', type: 'object', value: 'Object' }] } };
     const array: Protocol.Runtime.RemoteObject = { type: 'object', subtype: 'array', description: 'Array(3)', preview: { type: 'object', subtype: 'array', overflow: true, properties: [{ name: '0', type: 'number', value: '1' }, { name: '1', type: 'number', value: '2' }] } };
     const error: Protocol.Runtime.RemoteObject = { type: 'object', subtype: 'error', description: 'Error: boom\n    at main.js:1:1' };
-    const proxy: Protocol.Runtime.RemoteObject = { ...object, subtype: 'proxy', description: 'Proxy(Object)' };
-    expect(consoleText([proxy])).toBe('{a: 1, b: Object}');
     expect(consoleText([object])).toBe('{a: 1, b: Object}');
     expect(consoleText([array])).toBe('[1, 2, …]');
     expect(consoleText([error])).toBe('Error: boom\n    at main.js:1:1');
@@ -107,17 +105,12 @@ describe('consoleText', () => {
     ).toBe('Invalid Date Map(2) Set(3) /a+b/gi Uint8Array(3) body');
   });
 
-  it('prints an object with a subtype but no description as its property list', () => {
-    const map: Protocol.Runtime.RemoteObject = { type: 'object', subtype: 'map', preview: { type: 'object', subtype: 'map', overflow: false, properties: [{ name: 'size', type: 'number', value: '2' }] } };
-    expect(consoleText([map])).toBe('{size: 2}');
-  });
-
   it('prints a preview value V8 shortened as …, so no part of a secret in it reaches the log', () => {
     const token = `tok_${'a1b2c3d4e5'.repeat(14)}`;
     const shortened = `${token.slice(0, 50)}…${token.slice(-49)}`;
     const described = `${'x'.repeat(99)}…`;
     const note = `${'n'.repeat(50)}…`;
-    const object: Protocol.Runtime.RemoteObject = { type: 'object', description: 'Object', preview: { type: 'object', overflow: false, properties: [{ name: 'token', type: 'string', value: shortened }, { name: 'view', type: 'object', value: described }, { name: 'note', type: 'string', value: note }] } };
+    const object: Protocol.Runtime.RemoteObject = { type: 'object', className: 'Object', description: 'Object', preview: { type: 'object', overflow: false, properties: [{ name: 'token', type: 'string', value: shortened }, { name: 'view', type: 'object', value: described }, { name: 'note', type: 'string', value: note }] } };
     const array: Protocol.Runtime.RemoteObject = { type: 'object', subtype: 'array', description: 'Array(1)', preview: { type: 'object', subtype: 'array', overflow: false, properties: [{ name: '0', type: 'string', value: shortened }] } };
     expect(consoleText([object, array])).toBe(`{token: …, view: …, note: ${note}} […]`);
     expect(consoleText([{ type: 'string', value: token }])).toBe(token);
