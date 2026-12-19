@@ -2,6 +2,7 @@
 
 import type { CacheStrictSource, ResolvedCacheConfig } from '../config/resolve.ts';
 import { canonicalJson } from '../internal/ids.ts';
+import { withTimeout } from '../internal/time.ts';
 import { displayPath, insideProjectRoot } from '../internal/paths.ts';
 import { REPLAY_POLICY_VERSION } from './relocate.ts';
 import {
@@ -110,6 +111,26 @@ export interface AgentCacheContext {
  * its size limit).
  */
 export type CacheWrite = 'saved' | 'kept' | 'unconfirmed' | 'evicted' | 'no-change' | 'not-written';
+
+// A store can outlive an attempt. A retry must not replace an entry its predecessor is still deleting.
+const deleting = new WeakMap<CacheStore, Set<string>>();
+
+/** Wait only for a confirmed eviction. A timed-out delete still owns its key until the store settles. */
+export async function evictTrace(store: CacheStore, keyHash: string, timeoutMs = Number.POSITIVE_INFINITY): Promise<boolean> {
+  if (store.delete === undefined) return false;
+  const keys = deleting.get(store) ?? new Set<string>();
+  if (keys.has(keyHash)) return false;
+  try {
+    const removal = store.delete(keyHash);
+    keys.add(keyHash);
+    deleting.set(store, keys);
+    await withTimeout(removal.finally(() => keys.delete(keyHash)), timeoutMs, () => new Error('cache eviction timed out'));
+    return true;
+  } catch {
+    // The store must not replace the step's own error.
+    return false;
+  }
+}
 
 /**
  * Whether the store already holds this flow: the same actions, paths, anchors,
@@ -244,9 +265,12 @@ export async function settleStagedTraces(
       if (!confirmed) {
         // A kept entry existed for certain, so deleting it is an eviction; a
         // new recording's delete only clears what an earlier run may have left.
-        const deletes = (failure?.implicates ?? settlement.implicatesUnconfirmed) && context.store.delete !== undefined;
-        const deleted = deletes && await context.store.delete!(entry.keyHash).then(() => true, () => false);
+        const deleted = (failure?.implicates ?? settlement.implicatesUnconfirmed) && await evictTrace(context.store, entry.keyHash);
         tell(entry.kind === 'keep' && deleted ? 'evicted' : 'unconfirmed');
+        continue;
+      }
+      if (deleting.get(context.store)?.has(entry.keyHash)) {
+        tell('not-written');
         continue;
       }
       if (entry.kind === 'keep') {

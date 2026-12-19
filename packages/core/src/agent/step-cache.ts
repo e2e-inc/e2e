@@ -13,7 +13,7 @@
  */
 
 import { deltaEvidenced, deltaMismatch, describeDelta, type DeltaMismatch } from '../cache/anchors.ts';
-import type { AgentCacheContext, ClaimedKey, TraceStep } from '../cache/context.ts';
+import { evictTrace, type AgentCacheContext, type ClaimedKey, type TraceStep } from '../cache/context.ts';
 import { decideTraceReplay, opensWithNavigate, type TraceReplayMissReason } from '../cache/decide.ts';
 import { sameRoute } from '../cache/route.ts';
 import { keyContextChanges, type CacheAgentIdentity } from '../cache/identity.ts';
@@ -110,6 +110,9 @@ type StageOutcome = 'staged' | 'no-change' | 'skipped';
 
 /** Characters of a step's cache detail the report admits. */
 const MAX_CACHE_DETAIL_CHARS = 600;
+
+/** A replay that ran out of time or actions can still finish a local delete, but cannot wait out a store outage. */
+const EVICTION_GRACE_MS = 100;
 
 /**
  * Why `cache.strict` ends a step with `REPLAY_MISSING` rather than
@@ -434,8 +437,9 @@ export class StepTraceSession {
    *   re-records it.
    */
   async conclude(outcome: StepOutcome, verdictSummary: string | undefined, recordedBy?: RecordedModel): Promise<void> {
-    if (outcome === 'failed' && this.info === undefined && this.replayProgress !== undefined) {
-      this.info = { ...this.missed('action-failed', this.replayProgress.totalActions), replayedActions: this.replayProgress.replayedActions };
+    const stoppedReplay = outcome === 'failed' && this.info === undefined ? this.replayProgress : undefined;
+    if (stoppedReplay !== undefined) {
+      this.info = { ...this.missed('action-failed', stoppedReplay.totalActions), replayedActions: stoppedReplay.replayedActions };
     }
     const recorder = this.recorder;
     if (recorder === undefined) return;
@@ -444,7 +448,9 @@ export class StepTraceSession {
       case 'no-verdict':
         return;
       case 'failed':
-        if (this.replayProgress !== undefined && this.toolStop?.kind !== 'threw') await this.evict();
+        if (this.replayProgress !== undefined && this.toolStop?.kind !== 'threw') {
+          await this.evict(stoppedReplay === undefined ? undefined : EVICTION_GRACE_MS);
+        }
         return;
       case 'passed':
         if (this.repairedAfterEndMismatch()) {await this.evict();}
@@ -792,15 +798,11 @@ export class StepTraceSession {
     return 'staged';
   }
 
-  /**
-   * Awaited so the step does not close — and a later read cannot be served
-   * the stale flow — before the eviction has settled. The cache is
-   * disposable; a failed eviction is a slower next run only.
-   */
-  private async evict(): Promise<void> {
-    if (this.cache.store.delete === undefined) return;
-    const deleted = await this.cache.store.delete(this.keyHash).then(() => true, () => false);
-    if (deleted) this.cache.staged.push({ kind: 'decided', outcome: 'evicted', keyHash: this.keyHash, step: this.options.step });
+  /** Only a confirmed delete counts as an eviction. */
+  private async evict(timeoutMs?: number): Promise<void> {
+    if (await evictTrace(this.cache.store, this.keyHash, timeoutMs)) {
+      this.cache.staged.push({ kind: 'decided', outcome: 'evicted', keyHash: this.keyHash, step: this.options.step });
+    }
   }
 
   private countAfterEndMismatch(): void {

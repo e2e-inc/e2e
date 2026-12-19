@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { settleStagedTraces, type AgentCacheContext, type ClaimedKey } from '@e2e-dev/core/lib/cache/context';
+import { evictTrace, settleStagedTraces, type AgentCacheContext, type ClaimedKey } from '@e2e-dev/core/lib/cache/context';
 import { instructionDigest, paramsDigest } from '@e2e-dev/core/lib/cache/identity';
 import { recordedProvenance } from '@e2e-dev/core/lib/cache/recorder';
 import { StoredRecordings } from '@e2e-dev/core/lib/cache/rekeyed';
@@ -16,6 +16,7 @@ import type { ExecutorActions } from '@e2e-dev/core/lib/agent/executor';
 import type { SettleMode } from '@e2e-dev/core/lib/agent/settle-policy';
 import type { RedactedNode } from '@e2e-dev/core/lib/agent/observation';
 import type { SemanticNode } from '@e2e-dev/core/lib/engine/surface';
+import { gate } from '../helpers/gate.ts';
 import { attemptFixtures } from '../helpers/attempt-fixtures.ts';
 import { createFakeEngine, FAKE_APP_URL } from '../helpers/fake-engine.ts';
 import { redacted, redactedNodes } from '../helpers/redacted.ts';
@@ -680,6 +681,7 @@ describe('StepTraceSession', () => {
     ['attempt timeout', 'STEP_TIMEOUT', false],
     ['timeout after hand-off', 'STEP_TIMEOUT', true],
     ['step timeout', 'STEP_TIMEOUT', true],
+    ['step timeout with a slow store', 'STEP_TIMEOUT', true],
     ['action budget', 'STEP_BUDGET_EXHAUSTED', true],
   ] as const)('settles an agent.act replay stopped by %s', async (stop, code, evict) => {
     vi.useFakeTimers();
@@ -688,7 +690,10 @@ describe('StepTraceSession', () => {
     const tap = { name: 'tap', summary: 'tap Save', target: { role: 'button', name: 'Save' } } as const;
     const cache = entryContext({ startPath: `${FAKE_APP_URL}/`, actions: [tap, tap] });
     const deleted: string[] = [];
-    cache.store.delete = async (key) => { deleted.push(key); };
+    cache.store.delete = async (key) => {
+      deleted.push(key);
+      if (stop === 'step timeout with a slow store') await new Promise((resolve) => setTimeout(resolve, 20_000));
+    };
     const stall = () => new Promise<never>(() => {});
     let taps = 0;
     const { engine } = createFakeEngine({
@@ -711,6 +716,10 @@ describe('StepTraceSession', () => {
     const step = steps.completed().at(-1)!;
     expect(step.error?.code).toBe(code);
     expect(deleted).toEqual(evict ? ['a'.repeat(64)] : []);
+    if (stop === 'step timeout with a slow store') {
+      expect(step.durationMs).toBeLessThan(20_000);
+      expect(cache.staged).toEqual([]);
+    }
     if (evict) {
       expect(step.cache).toMatchObject({
         mode: stop === 'timeout after hand-off' ? 'agent-concluded' : 'missed',
@@ -1093,6 +1102,26 @@ describe('settleStagedTraces and a re-recorded flow', () => {
     await flush('d'.repeat(64), gapTrace('pixels'));
     await flush('d'.repeat(64), gapTrace('minted-token'));
     expect(await readFile(gapFile, 'utf8')).toBe(gapWritten);
+  });
+
+  it('skips a retry write until a late eviction can no longer erase it', async () => {
+    vi.useFakeTimers();
+    vi.setTimerTickMode('nextTimerAsync');
+    const removal = gate();
+    const cache = fakeContext(async () => ({ status: 'miss' }));
+    cache.store.delete = () => removal.promise;
+    cache.store.write = async () => ({ bytes: 42 });
+    const keyHash = 'a'.repeat(64);
+    const retry = async () => {
+      const trace: ActionTrace = { actions: [{ name: 'navigate', summary: 'open', url: '/new' }], executor: { name: 'test' }, summary: 'opened' };
+      cache.staged.push({ kind: 'write', keyHash, step: { index: 0, firstCheck: 1, completionOrder: 1 }, trace });
+      return (await settleStagedTraces(cache, { lastVerifiedStepIndex: 1, implicatesUnconfirmed: true })).get(0);
+    };
+    expect(await evictTrace(cache.store, keyHash, 100)).toBe(false);
+    expect(await retry()).toBe('not-written');
+    removal.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await retry()).toBe('saved');
   });
 
   it('reports not-written when the store refuses an oversized confirmed recording', async () => {
