@@ -763,7 +763,8 @@ function applySerialClosure(pairs: readonly TestTargetPair[]): TestTargetPair[] 
     if (!selectedSerialUnits.has(shardItem(pair))) return pair;
     if (pair.disposition === 'run') return pair;
     if (pair.disposition === 'filtered' && pair.skip?.cause === 'filtered') {
-      // Restore the member's own standing so off-platform, off-target, or skipped members never run.
+      // Restore the member's own standing. Members share their group's skip, platforms and targets, so this is
+      // `run` today; it keeps an off-platform, off-target or skipped member from running if that ever changes.
       return standing(pair);
     }
     return pair;

@@ -244,8 +244,20 @@ export function retainCollectedHistory(report: Report1Document, collection: Reru
   const retainedCarried = carried?.results.filter((result) => stillRunnable(result, collection));
   if (retained.length === results.length && retainedCarried?.length === carried?.results.length) return report;
 
-  const groups = new Set([...retained, ...(retainedCarried ?? [])].map((result) => result.serialGroupId));
-  const retainedGroups = serialGroups.filter((group) => groups.has(group.id));
+  const kept = [...retained, ...(retainedCarried ?? [])];
+  const groups = new Set(kept.map((result) => result.serialGroupId));
+  const members = new Set(kept.map((result) => `${result.serialGroupId}\u0000${result.testId}`));
+  // A kept group drops the members whose rows were retired, so its attempts don't report a verdict `results` no longer has.
+  const keepMembers = (group: ReportSerialGroup): ReportSerialGroup => {
+    const has = (testId: string): boolean => members.has(`${group.id}\u0000${testId}`);
+    if (group.memberTestIds.every(has)) return group;
+    return {
+      ...group,
+      memberTestIds: group.memberTestIds.filter(has),
+      attempts: group.attempts.map((attempt) => ({ ...attempt, members: attempt.members.filter((member) => has(member.testId)) })),
+    };
+  };
+  const retainedGroups = serialGroups.filter((group) => groups.has(group.id)).map(keepMembers);
   return {
     ...report,
     run: {
@@ -259,7 +271,7 @@ export function retainCollectedHistory(report: Report1Document, collection: Reru
         : {
             carried: {
               results: retainedCarried,
-              serialGroups: carried.serialGroups.filter((group) => groups.has(group.id)),
+              serialGroups: carried.serialGroups.filter((group) => groups.has(group.id)).map(keepMembers),
               errors: carried.errors.filter((error) => retainedCarried.some((result) => inHookScope(result, error))),
             },
           }),

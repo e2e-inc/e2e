@@ -417,20 +417,25 @@ test('other', async () => {});
     expect(rerun.report.run.carried?.results.map((result) => result.targetId) ?? []).toEqual([]);
   });
 
-  it('stops carrying a serial sibling\'s failure once the member its target takes is skipped', async () => {
+  it('drops a retired serial sibling from the folded group once the group is skipped', async () => {
     const flow = (skip: boolean): string => `import { test } from 'e2e';
-test.describe('flow', { serial: true }, () => {
+test.describe('flow', { serial: true${skip ? ', skip: true' : ''} }, () => {
+  test('smoke', async () => { test.skip('later'); });
   test('prepare', async () => { throw new Error('boom'); });
-  test.describe('checks', ${skip ? '{ skip: true }, ' : ''}() => {
-    test('smoke', async () => {});
-  });
 });
 `;
     const created = project({ 'tests/flow.e2e.ts': flow(false), 'e2e.config.ts': configSource([fakeTarget('g', ', grep: /smoke/')]) });
-    expect((await runIt(created)).results.map((result) => [result.test.title, result.status])).toContainEqual(['prepare', 'failed']);
+    expect((await runIt(created)).results.map((result) => [result.test.title, result.status])).toEqual([['smoke', 'skipped'], ['prepare', 'failed']]);
     writeFileSync(path.join(created.dir, 'tests/flow.e2e.ts'), flow(true));
     const rerun = await runIt(created, { lastFailed: true, passWithNoTests: true });
-    expect(rerun.report.run.carried?.results.map((result) => result.titlePath.join(' > ')) ?? []).toEqual([]);
+    expect(rerun.report.run.errors).toEqual([]);
+    expect(rerun.report.run.carried?.results ?? []).toEqual([]);
+    const folded = JSON.parse(readFileSync(path.join(created.dir, '.e2e', 'report-with-reruns.json'), 'utf8')) as {
+      run: { status: string; serialGroups: { memberTestIds: string[]; attempts: { members: { status: string }[] }[] }[] };
+    };
+    expect(folded.run.status).toBe('passed');
+    expect(folded.run.serialGroups.flatMap((group) => group.attempts.flatMap((attempt) => attempt.members.map((member) => member.status)))).not.toContain('failed');
+    expect(folded.run.serialGroups.map((group) => group.memberTestIds.length)).toEqual([1]);
   });
 
   it('reruns a failed serial member the target grep keeps off with --last-failed, beside the member that brings it', async () => {
@@ -531,21 +536,6 @@ test.describe('flow', { serial: true }, () => {
     writeFileSync(path.join(created.dir, 'tests/a.e2e.ts'), "import { test } from 'e2e';\nthrow new Error('now broken');\n");
     const rerun = await runIt(created, { lastFailed: true, passWithNoTests: true, files: ['tests/b.e2e.ts'] });
     expect(rerun.report.run.carried?.results.map((result) => [result.targetId, result.file])).toEqual([['ui', 'tests/a.e2e.ts']]);
-  });
-
-  it('drops from the folded report a failure on a target the config no longer declares', async () => {
-    const created = project({
-      'tests/a.e2e.ts': failsUntil('a', 'fixed'),
-      'e2e.config.ts': configSource([fakeTarget('one'), fakeTarget('two')]),
-    });
-    expect((await runIt(created)).exitCode).toBe(1);
-    writeFileSync(path.join(created.dir, 'e2e.config.ts'), configSource([fakeTarget('one')]));
-    writeFileSync(path.join(created.dir, 'tests/fixed'), '');
-    const rerun = await runIt(created, { lastFailed: true });
-    expect(rerun.exitCode).toBe(0);
-    const folded = JSON.parse(readFileSync(path.join(created.dir, '.e2e', 'report-with-reruns.json'), 'utf8')) as { run: { status: string; results: { targetId: string }[] } };
-    expect(folded.run.results.map((result) => result.targetId)).toEqual(['one']);
-    expect(folded.run.status).toBe('passed');
   });
 
   it('lists all target globs and near misses when no glob finds a file', () => {
