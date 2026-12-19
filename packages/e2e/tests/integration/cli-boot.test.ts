@@ -85,7 +85,7 @@ it('loads the recorder without resolving a second copy of core', async () => {
   ]);
 });
 
-it('runs without @e2e-dev/otel and explains how to install it when tracing is requested', async () => {
+it('distinguishes a missing recorder from a missing dependency when tracing is requested', async () => {
   const project = createProject({
     'e2e.config.ts': workerFakeConfigSource(1),
     'tests/ok.e2e.ts': "import { test } from 'e2e'; test('ok', async () => {});",
@@ -94,11 +94,14 @@ it('runs without @e2e-dev/otel and explains how to install it when tracing is re
     const args = [...withoutPeer('@e2e-dev/otel'), CLI, 'run'];
     const options = { cwd: project.dir, env: { ...process.env, CI: '', NO_COLOR: '1' } };
     await execFileAsync(process.execPath, args, options);
-    for (const peers of [[], WITHOUT_AI]) {
-      await expect(execFileAsync(process.execPath, [...peers, ...args, '--ai-trace'], options)).rejects.toMatchObject({
-        stdout: expect.stringContaining('npm install -D @e2e-dev/otel ai@^7.1.4'),
-      });
-    }
+    await expect(execFileAsync(process.execPath, [...args, '--ai-trace'], options)).rejects.toMatchObject({
+      code: 2,
+      stdout: expect.stringContaining('npm install -D @e2e-dev/otel ai@^7.1.4'),
+    });
+    await expect(execFileAsync(process.execPath, [...WITHOUT_AI, CLI, 'run', '--ai-trace'], options)).rejects.toMatchObject({
+      code: 2,
+      stdout: expect.stringContaining('Install ai@^7.1.4, which @e2e-dev/otel needs.'),
+    });
   } finally {
     project.cleanup();
   }

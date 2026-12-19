@@ -130,7 +130,7 @@
     "@ai-sdk/openai": "^4.0.0",
     "@ai-sdk/openai-compatible": "^3.0.0",
     "@ai-sdk/xai": "^5.0.0",
-    "@e2e-dev/otel": ">=0.0.0 <1",
+    "@e2e-dev/otel": ">=0.0.1 <1",
     "ai": "^7.0.0"
   },
   "peerDependenciesMeta": {

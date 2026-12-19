@@ -1,5 +1,5 @@
 import { scopeStorage } from '@e2e-dev/core/lib/internal/ai-trace';
-import { ConfigurationError, providerFailureMessage } from '@e2e-dev/core/lib/internal/errors';
+import { ConfigurationError, errorMessage, providerFailureMessage } from '@e2e-dev/core/lib/internal/errors';
 import { processSecrets } from '@e2e-dev/core/lib/run/secrecy';
 import type { AiTraceDocument, AiTraceSnapshot, RecorderOptions } from '@e2e-dev/otel';
 
@@ -12,20 +12,17 @@ export async function loadAiTraceSdk() {
   try {
     return await import('@e2e-dev/otel');
   } catch (cause) {
-    throw aiTraceLoadError(cause);
+    const reason = errorMessage(cause);
+    const missing = cause instanceof Error && 'code' in cause && cause.code === 'ERR_MODULE_NOT_FOUND'
+      ? /^Cannot find package '([^']+)'/.exec(reason)?.[1] : undefined;
+    let message = `--ai-trace could not load @e2e-dev/otel: ${reason}`;
+    if (missing === '@e2e-dev/otel') {
+      message = '--ai-trace requires @e2e-dev/otel. Run "npm install -D @e2e-dev/otel ai@^7.1.4".';
+    } else if (missing === 'ai') {
+      message += '. Install ai@^7.1.4, which @e2e-dev/otel needs.';
+    }
+    throw new ConfigurationError('INVALID_CONFIG', message, { cause });
   }
-}
-
-/** Asks for an install only when @e2e-dev/otel itself is missing, not when it is installed and fails to load (its `ai` peer). */
-export function aiTraceLoadError(cause: unknown): ConfigurationError {
-  const { code, message } = (cause ?? {}) as { code?: unknown; message?: unknown };
-  const text = typeof message === 'string' ? message : String(cause);
-  // The package a bare specifier names; a path (a package whose entry file is gone) names none.
-  const missing = code === 'ERR_MODULE_NOT_FOUND' ? /Cannot find package '((?:@[^/'\\:]+\/)?[^./'\\:][^/'\\:]*)['/]/.exec(text)?.[1] : undefined;
-  const advice = missing === '@e2e-dev/otel'
-    ? '--ai-trace requires @e2e-dev/otel. Run "npm install -D @e2e-dev/otel ai@^7.1.4".'
-    : `--ai-trace could not load @e2e-dev/otel: ${text}${missing === undefined ? '' : `. Install ${missing}, which @e2e-dev/otel needs.`}`;
-  return new ConfigurationError('INVALID_CONFIG', advice, { cause });
 }
 
 /** Concatenate complete OTLP resources in worker arrival order. */

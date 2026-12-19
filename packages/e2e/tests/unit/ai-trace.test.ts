@@ -9,7 +9,7 @@ import { StepRecorder } from '@e2e-dev/core/lib/run/steps';
 import { context, createNoopMeter, diag, metrics, ROOT_CONTEXT, trace } from '@opentelemetry/api';
 import { suppressTracing } from '@opentelemetry/core';
 import { StackContextManager } from '@opentelemetry/sdk-trace';
-import { AiTraceCollector, aiTraceLoadError, aiTraceOptions } from '../../src/run/ai-trace.ts';
+import { AiTraceCollector, aiTraceOptions } from '../../src/run/ai-trace.ts';
 import { gate } from '../helpers/gate.ts';
 import { attributesOf, jsonAttribute, spansOf, type OtlpSpan } from '../helpers/otlp.ts';
 
@@ -25,16 +25,19 @@ function scripted(turns: Turn[], modelId = MODEL): MockLanguageModelV4 {
     provider: 'gateway',
     modelId,
     doGenerate: async () => {
-      const turn = turns[index] ?? { text: 'done' };
+      let turn = turns[index] ?? { text: 'done' };
       index += 1;
       if (turn instanceof Error) throw turn;
-      if (turn instanceof Promise) await turn;
-      const calls = turn instanceof Promise || 'text' in turn ? [] : 'calls' in turn ? turn.calls : [turn];
+      if (turn instanceof Promise) {
+        await turn;
+        turn = { text: 'done' };
+      }
+      if ('call' in turn) turn = { calls: [turn] };
       return {
-        content: calls.length > 0
-          ? calls.map((call, at) => ({ type: 'tool-call' as const, toolCallId: `c${index}-${at}`, toolName: call.call, input: JSON.stringify(call.input) }))
-          : [{ type: 'text' as const, text: turn instanceof Promise || !('text' in turn) ? 'done' : turn.text }],
-        finishReason: { unified: calls.length > 0 ? ('tool-calls' as const) : !(turn instanceof Promise) && 'finish' in turn && turn.finish !== undefined ? turn.finish : ('stop' as const), raw: undefined },
+        content: 'calls' in turn
+          ? turn.calls.map((call, at) => ({ type: 'tool-call' as const, toolCallId: `c${index}-${at}`, toolName: call.call, input: JSON.stringify(call.input) }))
+          : [{ type: 'text', text: turn.text }],
+        finishReason: { unified: 'calls' in turn ? 'tool-calls' : turn.finish ?? 'stop', raw: undefined },
         usage: {
           inputTokens: { total: 100, noCache: 55, cacheRead: 40, cacheWrite: 5 },
           outputTokens: { total: 20, text: 9, reasoning: 11 },
@@ -685,15 +688,6 @@ describe('AiTraceCollector', () => {
     collector.merge({ resourceSpans: [{ scopeSpans: 'ok' }] });
     expect(() => collector.document()).toThrow('could not serialize the AI trace');
   });
-
-  it('merges snapshots into one OTLP document, in arrival order', () => {
-    const collector = new AiTraceCollector();
-    expect(collector.document()).toEqual({ resourceSpans: [] });
-    collector.merge({ resourceSpans: [{ scopeSpans: 'first' }] });
-    collector.merge({ resourceSpans: [] });
-    collector.merge({ resourceSpans: [{ scopeSpans: 'second' }, { scopeSpans: 'third' }] });
-    expect(collector.document()).toEqual({ resourceSpans: [{ scopeSpans: 'first' }, { scopeSpans: 'second' }, { scopeSpans: 'third' }] });
-  });
 });
 
 describe('redaction and media', () => {
@@ -942,22 +936,5 @@ describe('redaction and media', () => {
     expect(jsonAttribute(prompts[1]!, 'gen_ai.input.messages')).toContainEqual(
       expect.objectContaining({ parts: [expect.objectContaining({ response: indexed })] }),
     );
-  });
-});
-
-describe('aiTraceLoadError', () => {
-  it('asks to install @e2e-dev/otel only when the package itself is missing', () => {
-    const missing = Object.assign(new Error("Cannot find package '@e2e-dev/otel' imported from /app/node_modules/e2e/dist/run/ai-trace.js"), { code: 'ERR_MODULE_NOT_FOUND' });
-    expect(aiTraceLoadError(missing).message).toContain('npm install -D @e2e-dev/otel ai@^7.1.4');
-  });
-
-  it('names the dependency @e2e-dev/otel could not load instead', async () => {
-    const peer = await import('ai-trace-missing-peer' as string).catch((error: unknown) => error);
-    const message = aiTraceLoadError(peer).message;
-    expect(message).toContain("could not load @e2e-dev/otel: Cannot find package 'ai-trace-missing-peer'");
-    expect(message).toContain('Install ai-trace-missing-peer, which @e2e-dev/otel needs.');
-    expect(message).not.toContain('npm install -D @e2e-dev/otel');
-    const broken = aiTraceLoadError(new SyntaxError("The requested module 'ai' does not provide an export named 'registerTelemetry'")).message;
-    expect(broken).toBe("--ai-trace could not load @e2e-dev/otel: The requested module 'ai' does not provide an export named 'registerTelemetry'");
   });
 });

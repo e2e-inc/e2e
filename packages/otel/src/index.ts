@@ -7,7 +7,7 @@ import { hrTimeDuration, millisToHrTime } from '@opentelemetry/core';
 import { JsonTraceSerializer } from '@opentelemetry/otlp-transformer';
 import { resourceFromAttributes } from '@opentelemetry/resources';
 import { AlwaysOnSampler, TracerProvider, type ReadableSpan, type Span as SdkSpan } from '@opentelemetry/sdk-trace';
-import { isRecord, jsonData, omitDataUrl, promptMessages, readableFile, redactedContent, redactedNumber, setTraceField, traceInput, type ToolView } from './ai-trace-content.ts';
+import { isRecord, jsonData, omitSpanMedia, promptMessages, readableFile, redactedContent, redactedNumber, setTraceField, traceInput, traceSource, type ToolView } from './ai-trace-content.ts';
 import pkg from '../package.json' with { type: 'json' };
 
 /** The runner owns the scope. Consumers of the recorder can typecheck without core installed. */
@@ -219,14 +219,7 @@ class Recording extends OpenTelemetry {
   override onLanguageModelCallEnd(event: Parameters<OpenTelemetry['onLanguageModelCallEnd']>[0]): void {
     // The SDK excludes citations from GenAI message parts. Keep them as response metadata.
     const sources = event.content.filter(part => part.type === 'source');
-    if (sources.length) {
-      this.chats.get(event.callId)?.span.setAttribute('ai.response.sources', JSON.stringify(sources.map(source => {
-        const { sourceType, id, title } = source;
-        return sourceType === 'url'
-          ? { sourceType, id, title, url: omitDataUrl(source.url) }
-          : { sourceType, id, title, mediaType: source.mediaType, filename: source.filename };
-      })));
-    }
+    if (sources.length) this.chats.get(event.callId)?.span.setAttribute('ai.response.sources', JSON.stringify(sources.map(traceSource)));
     super.onLanguageModelCallEnd({ ...event, content: event.content.map(traceInput) });
   }
 
@@ -326,22 +319,24 @@ export class AiTraceRecorder {
       onStart: span => {
         this.open.set(span.spanContext().spanId, span);
         const call = chatCallId(span);
-        if (call !== undefined) this.telemetry.chats.set(call, { span });
+        if (call !== undefined) this.recording.chats.set(call, { span });
         const key = spanToolKey(span);
-        if (key) this.telemetry.tools.set(key, span);
+        if (key) this.recording.tools.set(key, span);
       },
       onEnding: span => {
-        if (this.telemetry.aborting && span.status.code === SpanStatusCode.UNSET) abortSpan(span, 'the generation was aborted');
+        const call = span.attributes['e2e.internal.call'];
+        omitSpanMedia(span, typeof call === 'string' ? id => this.recording.views.get(toolKey(call, id)) : undefined);
+        if (this.recording.aborting && span.status.code === SpanStatusCode.UNSET) abortSpan(span, 'the generation was aborted');
       },
       onEnd: span => {
         this.open.delete(span.spanContext().spanId);
         const key = spanToolKey(span);
-        if (key) this.telemetry.tools.delete(key);
+        if (key) this.recording.tools.delete(key);
         const call = chatCallId(span);
         let rejection: Rejection | undefined;
         if (call !== undefined) {
-          if (span.status.code === SpanStatusCode.ERROR) rejection = this.telemetry.chats.get(call)?.rejection;
-          this.telemetry.chats.delete(call);
+          if (span.status.code === SpanStatusCode.ERROR) rejection = this.recording.chats.get(call)?.rejection;
+          this.recording.chats.delete(call);
         }
         if (!this.disposed) this.ended.push({ span, rejection });
       },
@@ -350,13 +345,12 @@ export class AiTraceRecorder {
     }],
   }).getTracer('@e2e-dev/otel', pkg.version);
 
-  readonly telemetry: Recording;
-
+  private readonly recording: Recording;
   private readonly redact: RecorderOptions['redact'];
 
   constructor(private readonly options: RecorderOptions) {
     this.redact = options.redact;
-    this.telemetry = new Recording({
+    this.recording = new Recording({
       tracer: {
         startSpan: (name, spanOptions, context) => {
           // Carry the SDK parent alone. Host suppression must not disable local recording.
@@ -372,12 +366,16 @@ export class AiTraceRecorder {
       toolChoice: true,
       experimental_decision: true,
     }, options.providerFailureMessage);
-    Object.defineProperty(this.telemetry, durationHook, { value: () => {} });
+    Object.defineProperty(this.recording, durationHook, { value: () => {} });
+  }
+
+  get telemetry(): Telemetry {
+    return this.recording;
   }
 
   /** Only a generation root needs a parent. The integration parents its own descendants. */
   private parent() {
-    const tool = this.telemetry.tool.getStore();
+    const tool = this.recording.tool.getStore();
     if (tool) return trace.setSpan(ROOT_CONTEXT, tool);
     const scope = this.options.scopeStorage.getStore();
     return scope ? trace.setSpan(ROOT_CONTEXT, this.scopeSpan(scope)) : ROOT_CONTEXT;
@@ -399,8 +397,9 @@ export class AiTraceRecorder {
     const { verdict, startMs, endMs } = active;
     const span = this.scopeSpan(active);
     span.updateName(scopeName(active, this.redact));
-    if (endMs === undefined) abortSpan(span, 'run ended before this did');
-    else if (verdict && verdict.status !== 'passed' && verdict.status !== 'skipped') {
+    if (endMs === undefined) {
+      abortSpan(span, 'run ended before this did');
+    } else if (verdict && verdict.status !== 'passed' && verdict.status !== 'skipped') {
       span.setAttribute('error.type', verdict.error?.code ?? verdict.status);
       const message = this.redact(verdict.error?.message ?? verdict.status).split('\n', 1)[0] ?? '';
       span.setStatus({ code: SpanStatusCode.ERROR, message });
@@ -433,7 +432,7 @@ export class AiTraceRecorder {
       // Neither raw spans nor a serialization error containing their contents can cross IPC.
     } finally {
       this.ended.length = 0;
-      if (!this.open.size) this.telemetry.views.clear();
+      if (!this.open.size) this.recording.views.clear();
     }
     return { resourceSpans: [], failed: true };
   }
@@ -450,7 +449,8 @@ export class AiTraceRecorder {
     if (span.status.code === SpanStatusCode.ERROR && attributes['error.type'] === undefined) {
       const status = attributes['http.response.status_code'];
       const type = span.events.findLast(event => event.name === 'exception')?.attributes?.['exception.type'];
-      attributes['error.type'] = typeof status === 'number' ? String(status) : typeof type === 'string' && type ? type : '_OTHER';
+      const exception = typeof type === 'string' && type ? type : '_OTHER';
+      attributes['error.type'] = typeof status === 'number' ? String(status) : exception;
     }
     const message = span.status.message ?? rejection?.message;
     const endTime = rejection?.time ?? span.endTime;
@@ -480,12 +480,10 @@ export class AiTraceRecorder {
   /** Keep only the scalar and array forms emitted by the integration. */
   private attributes(input: Attributes): Attributes {
     const attributes = new Map<string, AttributeValue>();
-    const call = input['e2e.internal.call'];
-    const views = typeof call === 'string' ? (id: string) => this.telemetry.views.get(toolKey(call, id)) : undefined;
     for (const [key, value] of Object.entries(input)) {
       if (key.startsWith('e2e.internal.')) continue;
       let kept: AttributeValue;
-      if (typeof value === 'string') kept = redactedContent(key, value, this.redact, views) ?? this.redact(value);
+      if (typeof value === 'string') kept = redactedContent(key, value, this.redact) ?? this.redact(value);
       else if (typeof value === 'boolean') kept = value;
       // The serializer emits integers as intValue. Even -(2 ** 63) prints as -9223372036854776000 in JSON.
       else if (typeof value === 'number' && Math.abs(value) < 2 ** 63) kept = redactedNumber(value, this.redact);

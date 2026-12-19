@@ -7,6 +7,8 @@
 
 import { createHash } from 'node:crypto';
 import { isTypedArray } from 'node:util/types';
+import type { Span } from '@opentelemetry/sdk-trace';
+import type { ContentPart, ToolSet } from 'ai';
 
 /** Only records can hold named SDK fields. */
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -38,7 +40,7 @@ const DIGEST_CHUNK = 64 * 1024;
  * a large typed array never becomes a JS array or one JSON string. Reads each
  * index once and runs no custom iterators.
  */
-export function viewDigest(values: Record<number, unknown>, length: number): string {
+function viewDigest(values: Record<number, unknown>, length: number): string {
   const digest = createHash('sha256');
   let chunk = '[';
   for (let i = 0; i < length; i++) {
@@ -126,14 +128,24 @@ function omitInlineData(value: unknown): unknown {
     encoded = value.slice(comma + 1);
     // Each percent escape represents one byte, even when it isn't valid UTF-8.
     if (!/;base64$/i.test(value.slice(0, comma))) return binaryNote(Buffer.byteLength(encoded.replaceAll(/%[\da-f]{2}/gi, 'x')));
-  } else if (/^[a-z][a-z\d+.-]*:/i.test(value)) return value;
+  } else if (/^[a-z][a-z\d+.-]*:/i.test(value)) {
+    return value;
+  }
   return binaryNote(Buffer.byteLength(encoded.replaceAll(/\s/g, ''), 'base64'));
 }
 
 /** Only data URLs carry the file itself. */
-export function omitDataUrl(value: unknown): unknown {
+function omitDataUrl(value: unknown): unknown {
   const url = value instanceof URL ? value.href : value;
   return typeof url === 'string' && /^data:/i.test(url) ? omitInlineData(url) : url;
+}
+
+/** Preserve the citation without copying raw provider metadata. */
+export function traceSource(source: Extract<ContentPart<ToolSet>, { type: 'source' }>) {
+  const { sourceType, id, title } = source;
+  return sourceType === 'url'
+    ? { sourceType, id, title, url: omitDataUrl(source.url) }
+    : { sourceType, id, title, mediaType: source.mediaType, filename: source.filename };
 }
 
 /** The marker that stands for omitted media. */
@@ -171,7 +183,7 @@ function serializedBufferBytes(value: unknown): number | undefined {
  * produces and the AI SDK keeps in its JSON copies. The property is not read
  * again, so an accessor runs once, as without a replacer.
  */
-export function stringify(
+function stringify(
   value: unknown,
   redact: (text: string) => string = text => text,
   views?: ToolView[],
@@ -263,24 +275,31 @@ const WITHOUT_MEDIA: ReadonlyMap<string, typeof messages> = new Map([
   ['ai.decision.state', decisionState],
 ]);
 
+/** Release screenshots when the span ends. Secrets can still be registered until drain. */
+export function omitSpanMedia(span: Span, views?: ToolViews): void {
+  for (const [key, omit] of WITHOUT_MEDIA) {
+    const text = span.attributes[key];
+    if (typeof text !== 'string') continue;
+    try {
+      span.setAttribute(key, JSON.stringify(omit(JSON.parse(text), views)));
+    } catch {
+      span.setAttribute(key, '"[content omitted]"');
+    }
+  }
+}
+
 /** Only parse known JSON fields. Error messages, names and labels are always plain text. */
 const JSON_ATTRIBUTES = new Set([
+  ...WITHOUT_MEDIA.keys(),
   'gen_ai.system_instructions', 'gen_ai.tool.definitions', 'gen_ai.tool.call.arguments', 'gen_ai.tool.call.result',
   'ai.response.providerMetadata', 'ai.response.sources', 'ai.response.usage', 'ai.prompt.toolChoice', 'ai.decision.questions', 'ai.decision.answers',
 ]);
 
 /** Redact after unescaping each value. Never fall back to raw content on malformed or overly deep JSON. */
-export function redactedContent(
-  key: string,
-  text: string,
-  redact: (text: string) => string,
-  views?: ToolViews,
-): string | undefined {
-  const omitMedia = WITHOUT_MEDIA.get(key);
-  if (!omitMedia && !JSON_ATTRIBUTES.has(key)) return undefined;
+export function redactedContent(key: string, text: string, redact: (text: string) => string): string | undefined {
+  if (!JSON_ATTRIBUTES.has(key)) return undefined;
   try {
-    const value: unknown = JSON.parse(text);
-    return stringify(omitMedia ? omitMedia(value, views) : value, redact);
+    return stringify(JSON.parse(text), redact);
   } catch {
     return '"[content omitted]"';
   }
