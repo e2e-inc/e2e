@@ -38,20 +38,40 @@ class CommandTriggers extends PollScope {
   }
 }
 
-/** A saved route can start a wait during any command in this session. */
+/** A saved handler can start a screen wait during a command or between commands. */
 export class SessionTriggers {
-  private command?: CommandTriggers;
+  private phase?: CommandTriggers;
+  private running = false;
 
-  /** Resolve at invocation. A running trigger then keeps this scope for its entire lifetime. */
+  /** Never reopen an ended command or let a new wait bypass overdue cleanup. */
   get current(): CommandTriggers {
-    return this.command ??= new CommandTriggers('run_code');
+    if (!this.phase || (!this.running && this.phase.over && !this.phase.pending)) {
+      this.phase = new CommandTriggers('run_code');
+    }
+    return this.phase;
   }
 
   /** Check inside the session queue, including for calls queued before cleanup timed out. */
   async run(timeoutMs: number, call: () => Promise<McpToolResult>): Promise<McpToolResult> {
-    if (this.command?.pending) throw cleanupTimeout();
-    const phase = new CommandTriggers('run_code');
-    this.command = phase;
+    const previous = this.phase;
+    if (previous?.over && previous.pending) throw cleanupTimeout();
+    this.running = true;
+    try {
+      // A wait started between commands can have input in flight when the next call arrives.
+      if (previous && !previous.over) {
+        previous.close();
+        const cleanup = await previous.settle(timeoutMs);
+        if (cleanup) throw cleanup.cause;
+      }
+      this.phase = new CommandTriggers('run_code');
+      return await this.invoke(this.phase, timeoutMs, call);
+    } finally {
+      this.running = false;
+    }
+  }
+
+  /** Close a command's triggers before another call can use the session. */
+  private async invoke(phase: CommandTriggers, timeoutMs: number, call: () => Promise<McpToolResult>): Promise<McpToolResult> {
     let result: McpToolResult;
     let cleanup: CleanupFailure | undefined;
     try {

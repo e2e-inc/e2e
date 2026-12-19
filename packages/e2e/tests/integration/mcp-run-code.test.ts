@@ -676,6 +676,11 @@ async function handle(event) {
   entered.resolve();
   ${between ? '' : `await fetch('${server.url}/hold');`}
   await event.${kind === 'route' ? 'continue' : 'accept'}();
+  ${overlap ? '' : `try {
+    const child = await context.waitForScreen(async () => { await context.newScreen(); });
+    await child.close();
+    await fetch('${server.url}/wait/opened');
+  } catch (error) { await fetch('${server.url}/wait/' + error.code); }`}
 }
 async function start(tab) {
   await tab.evaluate(() => {
@@ -699,6 +704,10 @@ ${overlap ? '' : 'await start(tab);'}`);
       release.open();
       await vi.waitFor(() => expect(server.requests.some(item => item.url.startsWith('/result/'))).toBe(true), { timeout: 5_000 });
       expect(server.requests.map(item => item.url)).toContain('/result/ok');
+      if (!overlap) {
+        await vi.waitFor(() => expect(server.requests.some(item => item.url.startsWith('/wait/'))).toBe(true), { timeout: 5_000 });
+        expect(server.requests.map(item => item.url)).toContain('/wait/opened');
+      }
       const next = await runCode('return new URL(await screen.url()).pathname;');
       expect(next.text).toMatch(/^Returned: "\/"\n/);
     } finally {

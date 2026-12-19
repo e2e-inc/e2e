@@ -1589,6 +1589,82 @@ await context.waitForScreen(() => ${action}, { timeout: 200 });`);
     }
   });
 
+  it.each(['listing', 'trigger', 'open', 'slow open'])('ends a saved route wait started between commands during %s', async (stage) => {
+    const entered = gate();
+    const release = gate();
+    let route: (() => Promise<string>) | undefined;
+    let holdList = false;
+    const fake = createFakeEngine({
+      screens: { open: true },
+      extend: () => () => ({
+        context: {
+          route(handler: () => Promise<string>) { route = handler; },
+          async pause() { entered.open(); await release.promise; },
+        },
+      }),
+    });
+    const windows = fake.screens!;
+    const hooksFor = windows.hooksFor;
+    const opened = vi.fn();
+    windows.hooksFor = (handle) => {
+      const hooks = hooksFor(handle);
+      return {
+        ...hooks,
+        async list(call) {
+          if (holdList) {
+            holdList = false;
+            entered.open();
+            await release.promise;
+          }
+          return hooks.list(call);
+        },
+        async open(call) {
+          opened();
+          const tab = await hooks.open!(call);
+          if (stage === 'open' || stage === 'slow open') {
+            if (stage === 'open') call.signal.addEventListener('abort', release.open, { once: true });
+            entered.open();
+            await release.promise;
+          }
+          return tab;
+        },
+      };
+    };
+    const coded = host(() => fake, { cleanupTimeout: 100 });
+    const id = sessionId(await coded.open({}));
+    const run = (code: string) => coded.call(id, 'run_code', { code }, { signal: new AbortController().signal });
+    try {
+      const { result } = await run(`await context.route(async () => {
+  try {
+    await context.waitForScreen(async () => {
+      ${stage === 'trigger' ? 'await context.pause();' : ''}
+      await context.newScreen();
+    });
+    return 'opened';
+  } catch (error) { return error.code; }
+});`);
+      expect(result.isError).not.toBe(true);
+      holdList = stage === 'listing';
+      const waiting = route!();
+      expect(await Promise.race([entered.promise.then(() => 'started'), waiting])).toBe('started');
+      const next = await run('return "next";');
+      if (stage === 'slow open') {
+        expect(next.errorCode).toBe('CLEANUP_TIMEOUT');
+        expect((await run('return "blocked";')).errorCode).toBe('CLEANUP_TIMEOUT');
+      } else {
+        expect(next.result.content).toMatchObject([{ text: expect.stringMatching(/^Returned: "next"\n/) }]);
+      }
+      release.open();
+      expect(await waiting).toBe('CANCELLED');
+      await vi.waitFor(() => expect(windows.list()).toHaveLength(1));
+      expect(opened).toHaveBeenCalledTimes(stage === 'open' || stage === 'slow open' ? 1 : 0);
+      expect((await run('return (await context.screens()).length;')).result.content).toMatchObject([{ text: expect.stringMatching(/^Returned: 1\n/) }]);
+    } finally {
+      release.open();
+      await coded.closeAll('done');
+    }
+  });
+
   it.each([false, true])('counts navigation once when a saved route overruns cleanup (navigation failed: %s)', async (failed) => {
     const release = gate();
     let route: (() => Promise<void>) | undefined;

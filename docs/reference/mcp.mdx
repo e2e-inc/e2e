@@ -335,14 +335,22 @@ Test lines: 2, 1 failed.
 - When `context.waitForScreen()` times out while its trigger still runs,
   `run_code` cancels pending e2e actions when the command ends. The trigger
   can still run JavaScript. It cannot start another screen action in a later
-  command. A saved route can start a new wait during the command that fires
-  it.
+  command. A saved route or dialog handler can start a fresh screen wait
+  during a command or between commands. If the wait starts between commands,
+  the next command cancels any trigger actions still running.
 - When cleanup takes longer than `cleanupTimeout`, the reply keeps the
   original error and reports `CLEANUP_TIMEOUT`. Calls on that session fail
   with `CLEANUP_TIMEOUT` while cleanup is pending. Close the session if the
   driver never finishes. For web sessions, upgrade `@e2e-dev/web` together
   with `e2e` so that request, response, and download waits release the
   session when they time out.
+- For custom engine steps, pass callbacks directly, in arrays, or in plain
+  options objects. `run_code` leaves class instances and `Set` values intact.
+  If a step waits for a callback inside one of them, stop waiting when
+  `call.signal` aborts. Otherwise the session can stay blocked until the
+  callback settles. To track input from a separate connection callback,
+  pass the original `call.signal` to `raceAbort` or create the `CallBudget`
+  in the step before handing it to the connection.
 - `expect.soft` keeps its failures for the end of the call, which then fails
   with them.
 - The result lists the lines that ran. A read shows its value there when the

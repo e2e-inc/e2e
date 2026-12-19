@@ -589,7 +589,10 @@ export class Recorder {
       for (const listener of listeners) listener.calls.delete(call);
     };
     try {
-      const result = run();
+      // The initial screen listing can finish after the command that started it.
+      const fresh = text === 'context.waitForScreen' && owner?.triggerTimeout === undefined && owner?.readSignal === undefined;
+      const scope = fresh ? this.triggers?.current : undefined;
+      const result = scope ? runInPollScope(scope, run) : run();
       if (isPromiseLike(result)) return Promise.resolve(result).finally(release);
       release();
       return result;
