@@ -28,6 +28,16 @@ describe('matchesText', () => {
     expect(matchesText('  Sign\n in ', { kind: 'string', value: 'Sign in', exact: true })).toBe(true);
   });
 
+  it('reads rendered text and names without soft hyphens and zero-width spaces, and keeps them in everything else', () => {
+    const rendered = { mode: 'equals', normalize: true, rendered: true } as const;
+    expect(compareText('Datenschutz\u00aderklärung', { kind: 'string', value: 'Datenschutzerklärung', exact: true }, rendered)).toBe(true);
+    expect(compareText('Signin', { kind: 'string', value: 'sign\u200bin', exact: false }, rendered)).toBe(true);
+    // A regexp reads the text as it is, as Playwright's does.
+    expect(compareText('Sign\u200bin', { kind: 'regexp', source: '^Signin$', flags: '' }, rendered)).toBe(false);
+    // What `toHaveClass` and an engine's id matching call: a class or an id is not text a screen draws.
+    expect(matchesText('a\u200bb', { kind: 'string', value: 'ab', exact: true })).toBe(false);
+  });
+
   it('exact:false is case-insensitive substring matching', () => {
     expect(matchesText('Sign In Now', { kind: 'string', value: 'sign in', exact: false })).toBe(true);
     expect(matchesText('Sign In Now', { kind: 'string', value: 'log in', exact: false })).toBe(false);

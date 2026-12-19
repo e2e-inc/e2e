@@ -1151,7 +1151,10 @@ timeout.
 ### Text matching
 
 - Text comparison is normalized: leading and trailing whitespace is trimmed
-  and each run of whitespace collapses to one space.
+  and each run of whitespace collapses to one space. Soft hyphens and
+  zero-width spaces are dropped from both sides of a string comparison, so
+  `toHaveText('Datenschutzerklärung')` holds for `Datenschutz&shy;erklärung`.
+  A `RegExp` reads the text with them, as Playwright's does.
 - `toHaveText` and `toContainText` read the same rendered text as
   [`textContent()`](/reference/screen#locator-reads), `innerText` on the web.
 - A `TextMatch` string matches exactly. A `RegExp` uses its own source and
@@ -1160,7 +1163,7 @@ timeout.
   and the value form of `toHaveAttribute` compares a string case-insensitively
   and adds the `i` flag to a `RegExp`; `ignoreCase: false` removes it.
 - `toHaveAttribute(name, value)` compares like `toHaveText`, after
-  normalization.
+  whitespace normalization, and keeps soft hyphens and zero-width spaces.
 - [`toHaveValue`](#tohavevalue) is the exception: it compares a value as it
   is.
 

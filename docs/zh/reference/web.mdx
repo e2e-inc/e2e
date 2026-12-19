@@ -1424,6 +1424,8 @@ await expect(screen.getByText('Access granted')).toBeVisible();
 - 仅包含图标的控件在具有 `title` 时会被读取为其 `title`。浏览器本身仍按字形命名该控件，因此按该标题调用 `getByRole` 找不到它。请为它添加 `aria-label`，或使用 `browser.locator('[title="Sign out"]')`。
 - `RegExp` 名称匹配的是浏览器的原始名称（包含字形），因此不要加起止锚点：使用 `/Login/`。
 
+与 Playwright 一样，名称还会去掉软连字符和零宽空格：`<button>Datenschutz&shy;erklärung</button>` 是 `button "Datenschutzerklärung"`，无论传入的名称是否带有这个不可见字符，`getByRole` 都能找到它。
+
 ## 语义捕获恢复
 
 语义读取器超时时，智能体观测可以通过新的视口截图恢复。

@@ -844,11 +844,11 @@ last: expected 202 to be 200
 
 ### テキストの照合
 
-- テキストの比較では正規化します。前後の空白を除き、連続する空白を 1 つのスペースにまとめます。
+- テキストの比較では正規化します。前後の空白を除き、連続する空白を 1 つのスペースにまとめます。文字列の比較では、ソフトハイフンとゼロ幅スペースを両方の側から取り除くため、`toHaveText('Datenschutzerklärung')` は `Datenschutz&shy;erklärung` に対して成立します。`RegExp` は Playwright と同じく、これらの文字を残したままのテキストを読みます。
 - `toHaveText` と `toContainText` は、[`textContent()`](/reference/screen#locator-reads) と同じ描画済みテキストを読み取ります。Web では `innerText` です。
 - `TextMatch` の文字列は完全一致です。`RegExp` は自身のパターンとフラグを使います。述語関数など、それ以外は `INVALID_ARGUMENT` です。
 - `toHaveText`、`toContainText`、`toHaveAccessibleName`、値を指定する形式の `toHaveAttribute` で `ignoreCase: true` を使うと、文字列の大文字・小文字を区別せず、`RegExp` に `i` フラグを追加します。`ignoreCase: false` はそのフラグを削除します。
-- `toHaveAttribute(name, value)` は、正規化後に `toHaveText` と同じように比較します。
+- `toHaveAttribute(name, value)` は、空白の正規化後に `toHaveText` と同じように比較し、ソフトハイフンとゼロ幅スペースは残します。
 - [`toHaveValue`](#tohavevalue) は例外で、値をそのまま比較します。
 
 ### 機密フィールド

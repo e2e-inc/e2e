@@ -174,6 +174,8 @@ describe('resolveExpression', () => {
   it('answers display value, placeholder, and test id queries', () => {
     expect(ids(query('displayValue', 'wifi'))).toEqual(['search']);
     expect(ids(query('testId', 'ABOUT'))).toEqual(['about']);
+    // An id is not text a screen draws: a soft hyphen in it is part of the id.
+    expect(ids(query('testId', 'ab'), [node('hyphened', { testId: 'a\u00adb' })])).toEqual([]);
     const field = [node('email', { role: 'textbox', attributes: { placeholder: 'you@example.test' } })];
     expect(ids(query('placeholder', 'you@example.test'), field)).toEqual(['email']);
   });
@@ -271,6 +273,9 @@ describe('resolveExpression', () => {
       node('other', { role: 'row', text: 'final' }),
     ];
     expect(ids({ kind: 'filter', source: query('role', 'row'), hasText: exact('draft') }, rows)).toEqual(['by-value', 'by-name']);
+    // A name is read without a soft hyphen; a value keeps it, as a form value compares.
+    const hyphened = [node('value', { role: 'row', value: 'dr\u00adaft' }), node('name', { role: 'row', name: 'dr\u00adaft' })];
+    expect(ids({ kind: 'filter', source: query('role', 'row'), hasText: exact('draft') }, hyphened)).toEqual(['name']);
   });
 
   it('hands a custom node to the engine hook, and refuses one without it', () => {

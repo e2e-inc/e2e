@@ -286,6 +286,14 @@ export const FIXTURE_PAGES: readonly FixturePage[] = [
     `,
   },
   {
+    name: 'invisible characters',
+    html: `
+      <a href="/privacy">Datenschutz&shy;erklärung</a>
+      <a href="/signin">Sign&#8203;in</a>
+      <button aria-label="&#8203;" title="Save"></button>
+    `,
+  },
+  {
     name: 'hidden content',
     html: `
       <button aria-hidden="true">Aria hidden</button>
