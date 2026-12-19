@@ -147,12 +147,14 @@ function isFoldable(document: Report1Document): boolean {
   );
 }
 
-/** Whether a serial group has the id, repeat, and attempt members the fold and the tally read. */
+/** Whether a serial group has the id, repeat, member ids, and attempt members the fold, the tally, and history retirement read. */
 function isFoldableGroup(group: unknown): boolean {
-  const { id, repeat, attempts } = group as { id?: unknown; repeat?: unknown; attempts?: unknown };
+  const { id, repeat, memberTestIds, attempts } = group as { id?: unknown; repeat?: unknown; memberTestIds?: unknown; attempts?: unknown };
   return (
     typeof id === 'string' &&
     typeof repeat === 'number' &&
+    Array.isArray(memberTestIds) &&
+    memberTestIds.every((testId) => typeof testId === 'string') &&
     Array.isArray(attempts) &&
     attempts.every((attempt) => {
       const { members } = attempt as { members?: unknown };
@@ -248,16 +250,17 @@ export function retainCollectedHistory(report: Report1Document, collection: Reru
   const groups = new Set(kept.map((result) => result.serialGroupId));
   const members = new Set(kept.map((result) => `${result.serialGroupId}\u0000${result.testId}`));
   // A kept group drops the members whose rows were retired, so its attempts don't report a verdict `results` no longer has.
-  const keepMembers = (group: ReportSerialGroup): ReportSerialGroup => {
+  // An attempt left with no member goes too, keeping its siblings' `index`, and a group left with no attempt goes.
+  const keepMembers = (group: ReportSerialGroup): ReportSerialGroup[] => {
     const has = (testId: string): boolean => members.has(`${group.id}\u0000${testId}`);
-    if (group.memberTestIds.every(has)) return group;
-    return {
-      ...group,
-      memberTestIds: group.memberTestIds.filter(has),
-      attempts: group.attempts.map((attempt) => ({ ...attempt, members: attempt.members.filter((member) => has(member.testId)) })),
-    };
+    if (group.memberTestIds.every(has)) return [group];
+    const attempts = group.attempts
+      .map((attempt) => ({ ...attempt, members: attempt.members.filter((member) => has(member.testId)) }))
+      .filter((attempt) => attempt.members.length > 0);
+    if (group.status !== 'skipped' && attempts.length === 0) return [];
+    return [{ ...group, memberTestIds: group.memberTestIds.filter(has), attempts }];
   };
-  const retainedGroups = serialGroups.filter((group) => groups.has(group.id)).map(keepMembers);
+  const retainedGroups = serialGroups.filter((group) => groups.has(group.id)).flatMap(keepMembers);
   return {
     ...report,
     run: {
@@ -271,7 +274,7 @@ export function retainCollectedHistory(report: Report1Document, collection: Reru
         : {
             carried: {
               results: retainedCarried,
-              serialGroups: carried.serialGroups.filter((group) => groups.has(group.id)).map(keepMembers),
+              serialGroups: carried.serialGroups.filter((group) => groups.has(group.id)).flatMap(keepMembers),
               errors: carried.errors.filter((error) => retainedCarried.some((result) => inHookScope(result, error))),
             },
           }),

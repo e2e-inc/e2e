@@ -12,6 +12,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createProject, listExisting, runExistingWithConfigFile, type FixtureProject } from '../helpers/run-project.ts';
+import { assertValidReport } from '../helpers/report-schema.ts';
 
 const CLI = fileURLToPath(new URL('../../dist/cli/bin.js', import.meta.url));
 const projects: FixtureProject[] = [];
@@ -436,6 +437,25 @@ test.describe('flow', { serial: true${skip ? ', skip: true' : ''} }, () => {
     expect(folded.run.status).toBe('passed');
     expect(folded.run.serialGroups.flatMap((group) => group.attempts.flatMap((attempt) => attempt.members.map((member) => member.status)))).not.toContain('failed');
     expect(folded.run.serialGroups.map((group) => group.memberTestIds.length)).toEqual([1]);
+    assertValidReport(folded);
+  });
+
+  it('drops a folded serial attempt a deleted member leaves empty, so the report stays valid', async () => {
+    const flow = (...members: string[]): string =>
+      `import { test } from 'e2e';\ntest.describe('flow', { serial: true }, () => {\n${members.map((member) => `  ${member}\n`).join('')}});\n`;
+    const passes = "test('b', async () => {});";
+    const fails = "test('a', async () => { throw new Error('boom'); });";
+    const created = project({ 'tests/flow.e2e.ts': flow(fails), 'e2e.config.ts': configSource([fakeTarget('g')]) });
+    expect((await runIt(created)).exitCode).toBe(1);
+    writeFileSync(path.join(created.dir, 'tests/flow.e2e.ts'), flow(passes, fails));
+    expect((await runIt(created, { lastFailed: true })).exitCode).toBe(1);
+    writeFileSync(path.join(created.dir, 'tests/flow.e2e.ts'), flow(passes));
+    expect((await runIt(created, { lastFailed: true, passWithNoTests: true })).exitCode).toBe(0);
+    const folded = JSON.parse(readFileSync(path.join(created.dir, '.e2e', 'report-with-reruns.json'), 'utf8')) as {
+      run: { serialGroups: { attempts: { index: number; members: { status: string }[] }[] }[] };
+    };
+    assertValidReport(folded);
+    expect(folded.run.serialGroups.flatMap((group) => group.attempts.map((attempt) => [attempt.index, attempt.members.map((member) => member.status)]))).toEqual([[1, ['passed']]]);
   });
 
   it('reruns a failed serial member the target grep keeps off with --last-failed, beside the member that brings it', async () => {
