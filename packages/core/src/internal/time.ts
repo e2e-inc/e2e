@@ -1,6 +1,6 @@
 /** Deadline and cancellation helpers. */
 
-import { asEngineError, E2EError, isE2EError, TestError } from './errors.ts';
+import { asEngineError, E2EError, errorMessage, isE2EError, TestError } from './errors.ts';
 import { trackDriver } from './operation-owner.ts';
 
 export class Deadline {
@@ -53,7 +53,7 @@ export class StepDeadline extends Deadline {
  */
 export function checkStepTimeout(timeout: unknown, api: string): asserts timeout is number | undefined {
   if (timeout === undefined || (typeof timeout === 'number' && Number.isFinite(timeout) && timeout >= 0)) return;
-  throw new TestError('INVALID_ARGUMENT', `${api} timeout must be a finite number of milliseconds, 0 or more; got ${String(timeout)}`);
+  throw new TestError('INVALID_ARGUMENT', `${api} timeout must be a finite number of milliseconds, 0 or more; got ${errorMessage(timeout)}`);
 }
 
 /**
@@ -148,10 +148,10 @@ export function pollDelay(elapsedMs: number, remainingMs = Infinity): number {
 
 /**
  * The reads of one wait. Each engine read runs until the wait's deadline
- * plus the longest read the wait has finished, capped by `cap` (the running
- * phase's deadline), so a slow last read still finishes. Reads past the
- * deadline share that extra time instead of each getting it again. Without
- * a cap, reads end at the deadline.
+ * plus the longest read the wait has had answered, an error included,
+ * capped by `cap` (the running phase's deadline), so a slow last read still
+ * finishes. Reads past the deadline share that extra time instead of each
+ * getting it again. Without a cap, reads end at the deadline.
  */
 export class ReadWindow {
   readonly deadline: Deadline;
@@ -175,13 +175,20 @@ export class ReadWindow {
     this.lastStartedWithMs = this.deadline.remaining(now);
   }
 
-  /** Runs one engine read on `timeoutMs()`, timing it when it answers. */
+  /** Runs one engine read on `timeoutMs()`, timing it when it answers, with an error too: only a timeout gave no answer. */
   async read<T>(call: (timeoutMs: number) => Promise<T>): Promise<T> {
     const startedAt = Date.now();
     this.starting(startedAt);
-    const value = await call(this.timeoutMs());
-    this.slowestMs = Math.max(this.slowestMs, Date.now() - startedAt);
-    return value;
+    let answered = true;
+    try {
+      return await call(this.timeoutMs());
+    } catch (cause) {
+      // A wait retries a read that keeps failing retryably: its next try takes as long, and needs that time past the deadline.
+      answered = !isOperationTimeout(cause);
+      throw cause;
+    } finally {
+      if (answered) this.slowestMs = Math.max(this.slowestMs, Date.now() - startedAt);
+    }
   }
 
   /**

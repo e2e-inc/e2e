@@ -356,7 +356,7 @@ describe('context.waitForScreen', () => {
       : context.waitForScreen({ title: 'Just in time' }, { timeout: 90 });
     const result = pending.then((popup) => popup.title(), () => 'timed out');
     await vi.advanceTimersByTimeAsync(89);
-    expect(await Promise.race([result, 'pending'])).toBe('Just in time');
+    expect(await Promise.race([result, Promise.resolve('pending')])).toBe('Just in time');
   });
 
   it('reports the last in-time titles when the final listing runs out of time reading them', async () => {
@@ -500,9 +500,9 @@ describe('context.waitForScreen', () => {
     const trigger = new Promise<void>((_, reject) => { rejectTrigger = reject; });
     const result = failure(() => context.waitForScreen(() => trigger, { timeout: 60 }));
     await vi.advanceTimersByTimeAsync(39);
-    expect(await Promise.race([result, 'pending'])).toBe('pending');
+    expect(await Promise.race([result, Promise.resolve('pending')])).toBe('pending');
     await vi.advanceTimersByTimeAsync(1);
-    expect(await Promise.race([result, 'pending'])).toMatchObject({ code: 'ACTION_FAILED' });
+    expect(await Promise.race([result, Promise.resolve('pending')])).toMatchObject({ code: 'ACTION_FAILED' });
     rejectTrigger(new Error('late failure'));
     await vi.advanceTimersByTimeAsync(0);
     expect(apis(steps)).toEqual(['context.waitForScreen:failed']);

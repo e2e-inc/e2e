@@ -426,7 +426,13 @@ type Recording = ScreenRecording | LeaseRecording;
  */
 async function discardVideos(directory: string | undefined, recordings: readonly Recording[]): Promise<void> {
   if (directory === undefined) return;
-  await Promise.allSettled(recordings.map((recording) => recording.stopping));
+  await Promise.allSettled(recordings.flatMap(({ stopping }) => stopping === undefined ? [] : [stopping]));
+  for (const recording of recordings) if (recording.kind === 'lease') recording.discarded = true;
+  removeDirectory(directory);
+}
+
+/** Removes a video directory. One that will not go is left for the system's temp cleanup. */
+function removeDirectory(directory: string): void {
   try {
     rmSync(directory, { recursive: true, force: true });
   } catch {
@@ -467,6 +473,8 @@ interface LeaseRecording {
   readonly started: Promise<ProviderRecording>;
   /** The stop in flight, shared: a retry while a stop that ran out of budget is still running waits for it instead of stopping twice. */
   stopping?: Promise<VideoSegment> | undefined;
+  /** Set once its handle closed and removed the directory: a later stop writes it again, so removes it once settled. */
+  discarded?: boolean;
 }
 
 /** What a worker records its device through when its provider records: the provider, and the lease the slot rides. */
@@ -528,7 +536,7 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 /** What agent-device is told about settling after an action. */
-type SettleOptions = { readonly settle: true; readonly settleQuietMs: number } | Record<never, never>;
+type SettleOptions = { readonly settle: true; readonly settleQuietMs: number } | { readonly settle?: never; readonly settleQuietMs?: never };
 
 /**
  * Whether agent-device holds the next read after a scroll or swipe until the
@@ -536,7 +544,7 @@ type SettleOptions = { readonly settle: true; readonly settleQuietMs: number } |
  * itself, and agent-device otherwise waits up to 3.5 s for a swipe that left
  * the tree unchanged. An agent keeps the wait, since it reads the screen next.
  */
-type GestureStabilizationOptions = { readonly postGestureStabilization: false } | Record<never, never>;
+type GestureStabilizationOptions = { readonly postGestureStabilization?: false };
 
 const DEFAULT_SETTLE_QUIET_MS = 150;
 
@@ -851,7 +859,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   inputBudget(label: string, operation: Pick<EngineCall, 'timeoutMs' | 'signal'>): InputBudget {
     return new InputBudget(label, operation.timeoutMs, (pending, kind) => {
       if (kind !== 'read') {
-        this.timed(kind, pending);
+        void this.timed(kind, pending);
         // Input can change the screen even when it fails or is cut off.
         this.unchangedCapture = undefined;
       }
@@ -1089,6 +1097,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       localeError = cause;
     }
     await this.stateLifecycle.drainAndScrub(options);
+    // oxlint-disable-next-line typescript/only-throw-error -- rethrow the original locale restore error after scrubbing
     if (localeError !== undefined) throw localeError;
   }
 
@@ -1313,14 +1322,18 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const { provider, lease } = video.recorder;
     video.stopping ??= (async () => {
       const recording = await video.started;
-      return stopProviderRecording({
-        startedAt: recording.startedAt,
-        stop: async (context) => {
-          const result = await recording.stop(context);
-          if (this.recording === video) this.recording = undefined;
-          return result;
-        },
-      }, { dir: video.dir, provider: `device provider "${provider.name}"`, leaseId: lease.id, signal });
+      try {
+        return await stopProviderRecording({
+          startedAt: recording.startedAt,
+          stop: async (context) => {
+            const result = await recording.stop(context);
+            if (this.recording === video) this.recording = undefined;
+            return result;
+          },
+        }, { dir: video.dir, provider: `device provider "${provider.name}"`, leaseId: lease.id, signal });
+      } finally {
+        if (video.discarded === true) removeDirectory(path.dirname(video.dir));
+      }
     })().finally(() => {
       video.stopping = undefined;
     });
@@ -1397,7 +1410,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
               },
             );
           });
-          this.track(lateStop);
+          void this.track(lateStop);
         }
       }
     }
@@ -1442,6 +1455,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     }
     if (restoreFailure !== undefined) throw restoreFailure.cause;
     if (stopFailure !== undefined) throw stopFailure.cause;
+    // oxlint-disable-next-line typescript/only-throw-error -- rethrow the original scrub error once cleanup has finished
     if (scrubError !== undefined) throw scrubError;
   }
 
@@ -2574,7 +2588,6 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
           const paced = this.options.platform === 'ios' && (provider === undefined || !PROVIDER_TEXT_BACKENDS.has(provider))
             && action.kind === 'fill' && !action.sensitive && !target.node.states?.secure && /^\d{2,}$/.test(text);
           const options = obj({ ...this.actionTarget(target), text, delayMs: paced ? IOS_DIGIT_DELAY_MS : undefined, ...settle });
-          // oxlint-disable-next-line unicorn/no-array-fill-with-reference-type -- agent-device fill, not Array#fill
           return input.send(() => client.interactions.fill(options), paced ? (text.length - 1) * IOS_DIGIT_DELAY_MS : 0);
         }
         case 'check':
@@ -2676,6 +2689,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         case 'selectOption':
         case 'setInputFiles':
         case 'setInputFilePayloads':
+        case 'secondaryTap':
         case 'blur':
           // Not in DEVICE_ACTIONS (actions.ts), so the harness never sends them; kept exhaustive.
           throw unsupported(`agent-device cannot perform "${action.kind}" on a device surface`);
@@ -3307,7 +3321,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   /**
    * How `redactSecure` places secure bounds on a screenshot: as they are on
    * Android under `coordinates: 'px'`, at the capture's density under dp,
-   * and by the image's width over `viewport`'s otherwise. Under
+   * and by the image's width over `viewport`'s otherwise, where an image
+   * turned 90 degrees from `viewport` is masked at both turns. Under
    * `coordinates: 'px'` the image is checked against the capture's screen,
    * reported or read off its nodes. Under dp it is checked against the
    * screen only when agent-device reported it, and withheld otherwise (see
@@ -3316,7 +3331,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   private maskScale(projected: ProjectedScreen, viewport: ViewportSize | undefined): PointScale {
     if (this.options.coordinates === 'px') return { physical: projected.screen };
     const screen = projected.screenReported ? projected.screen : undefined;
-    if (projected.density === undefined) return { pointWidth: viewport?.width };
+    if (projected.density === undefined) return { pointWidth: viewport?.width, pointHeight: viewport?.height };
     return { density: projected.density, screen };
   }
 }

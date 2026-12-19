@@ -4,10 +4,11 @@
  * isolated world, and the DOM snapshot.
  */
 
+import { EngineError } from '@e2e-dev/core/engine';
 import { decodeJsonTransfer, encodeJsonTransfer, READER_INIT_SCRIPTS, readSemanticsFunction, REGISTRY_KEY, type JsonTransfer, type RawObservedNode, type SemanticMode } from '@e2e-dev/dom';
-import type { Session } from './cdp/connection.ts';
-import { stale } from './errors.ts';
-import { viewportIntersection } from './in-page/in-view.ts';
+import type { Connection, Session } from './cdp/connection.ts';
+import { closedWindow, stale } from './errors.ts';
+import { inView } from './in-page/in-view.ts';
 import { activeUnder, nodeOp, queryAll, type NodeOps } from './in-page/node-ops.ts';
 import { thrown, WORLD_NAME, type PageTarget } from './page.ts';
 import { DomSnapshot } from './snapshot.ts';
@@ -15,7 +16,7 @@ import { DomSnapshot } from './snapshot.ts';
 // The function itself is the receiver. Its arguments cross the protocol as data.
 const CALL = 'function (...args) { return this(...args); }';
 const NODE_OP = nodeOp.toString();
-const VIEWPORT_INTERSECTION = viewportIntersection.toString();
+const IN_VIEW = inView.toString();
 const ACTIVE_UNDER = activeUnder.toString();
 
 /** What one read of a document asks of the reader. */
@@ -104,6 +105,66 @@ export function startWindow(session: Session): Promise<void> {
   return enabled;
 }
 
+/**
+ * Makes a page or frame read as one on a touchscreen (`navigator.maxTouchPoints`,
+ * touch event handlers). Mouse input stays mouse input: no touch is made from
+ * a click.
+ */
+export async function emulateTouch(session: Session): Promise<void> {
+  await session.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
+}
+
+/** Failure surfaced when a live window or cross-origin frame rejects touchscreen emulation. */
+export function touchEmulationError(scope: 'window' | 'frame', cause: unknown): EngineError {
+  const target = scope === 'window' ? 'this window' : 'a cross-origin frame';
+  const detail = cause instanceof Error ? cause.message : String(cause);
+  return new EngineError('ENGINE_FAILURE', `touchscreen emulation failed on ${target}: ${detail}`, { retryable: false, cause });
+}
+
+/**
+ * Counts the navigations of the page's frames that run in renderers of their
+ * own (a frame of another site), which the page's session never reports: each
+ * such frame is attached on a session of its own as it appears, and so are
+ * the frames of other sites inside it. With `touchscreen`, each new frame is
+ * held before its first document runs a script until it emulates a
+ * touchscreen, as its page does, and let go even when that fails. A failure
+ * other than the frame going away, to emulate, to let the frame go, or to
+ * follow the frames inside it, goes to `touchFailed`.
+ */
+export function followOtherRenderers(
+  page: PageTarget,
+  parent: Session,
+  browser: Connection,
+  touchscreen: boolean,
+  touchFailed: (cause: unknown, scope: 'window' | 'frame') => void,
+  isPage = true,
+): void {
+  parent.on('Target.attachedToTarget', ({ sessionId, targetInfo }) => {
+    if (targetInfo.type !== 'iframe') return;
+    const frame = browser.session(sessionId);
+    frame.on('Page.frameNavigated', () => page.navigatedInChildFrame());
+    frame.on('Page.navigatedWithinDocument', () => page.navigatedInChildFrame());
+    followOtherRenderers(page, frame, browser, touchscreen, touchFailed, false);
+    frame.send('Page.enable').catch(() => undefined);
+    if (touchscreen) {
+      void (async () => {
+        try {
+          await emulateTouch(frame);
+        } catch (cause) {
+          if (!closedWindow(cause)) touchFailed(cause, 'frame');
+        } finally {
+          await frame.send('Runtime.runIfWaitingForDebugger').catch((cause: unknown) => {
+            if (!closedWindow(cause)) touchFailed(cause, 'frame');
+          });
+        }
+      })();
+    }
+  });
+  parent.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: touchscreen, flatten: true, filter: [{ type: 'iframe' }] }).catch((cause: unknown) => {
+    if (touchscreen && !closedWindow(cause)) touchFailed(cause, isPage ? 'window' : 'frame');
+  });
+}
+
 let objectGroups = 0;
 
 /** A DevTools object group of one call's own: releasing it frees that call's handles and never another's still in use. */
@@ -169,8 +230,20 @@ export class DevTools {
   }
 
   /** Measures how much of a node's box is visible inside the window and its clipping ancestors, in the Chromium of `chromiumMajor`. */
-  viewportIntersection(page: PageTarget, backendNodeId: number, chromiumMajor: number | undefined): Promise<ReturnType<typeof viewportIntersection>> {
-    return this.callScript(page, backendNodeId, VIEWPORT_INTERSECTION, [chromiumMajor]);
+  async viewportIntersection(page: PageTarget, backendNodeId: number, chromiumMajor: number | undefined): Promise<{ readonly intersects: boolean; readonly ratio: number }> {
+    const { box, shown } = await this.callScript<ReturnType<typeof inView>>(page, backendNodeId, IN_VIEW, [chromiumMajor]);
+    if (shown === null) return { intersects: false, ratio: 0 };
+    return { intersects: true, ratio: Math.min(1, (shown.width * shown.height) / (box.width * box.height)) };
+  }
+
+  /**
+   * The part of a node's box, or for one with no box of its own (`display:
+   * contents`) of the box around what it holds, that its clipping ancestors
+   * and the window leave in view; null when none of it is.
+   */
+  async visibleBox(page: PageTarget, backendNodeId: number): Promise<ReturnType<typeof inView>['shown']> {
+    const { shown } = await this.callScript<ReturnType<typeof inView>>(page, backendNodeId, IN_VIEW, [undefined, true]);
+    return shown;
   }
 
   /**

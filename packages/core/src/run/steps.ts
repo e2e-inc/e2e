@@ -863,14 +863,15 @@ export class StepRecorder {
   private cutAfterCallsInside(group: ActiveGroup, signal: AbortSignal | undefined): { readonly signal: AbortSignal; release(): void } | undefined {
     if (signal === undefined) return undefined;
     const after = new AbortController();
-    const cut = async (): Promise<void> => {
+    const drain = async (): Promise<void> => {
       const cancelled = new TestError('CANCELLED', `${group.record.api} cancelled`);
       if (group.inside.size > 0) group.rethrown.add(cancelled);
       // A body may answer a cut call by starting another.
       while (group.inside.size > 0) await Promise.allSettled(group.inside);
       after.abort(cancelled);
     };
-    if (signal.aborted) void cut();
+    const cut = (): void => void drain();
+    if (signal.aborted) cut();
     else signal.addEventListener('abort', cut, { once: true });
     return { signal: after.signal, release: () => signal.removeEventListener('abort', cut) };
   }
@@ -1092,7 +1093,7 @@ export class StepRecorder {
     try {
       const result = await withAiTraceStep(record, () => {
         const work = this.inside({ record }, body);
-        if (step.triggerTimeout !== undefined) trackTriggerAction(work);
+        if (step.triggerTimeout !== undefined) void trackTriggerAction(work);
         return signal === undefined ? work : withAbort(work, signal, () => new TestError('CANCELLED', `${record.api} cancelled`));
       });
       if (step.abandoned) return result;

@@ -161,6 +161,7 @@ export function retry(
         if (!deadline.expired()) {
           const result = await sample(read, currentDeadline, signal);
           if (signal?.aborted) throw abortError(signal, cancelledError);
+          // oxlint-disable-next-line typescript/only-throw-error -- the attempt runner must receive the original skip verdict
           if ('error' in result && isRuntimeSkip(result.error)) throw result.error;
           if ('cut' in result) {
             if ('error' in result) last = { last: errorMessage(result.error), cause: result.error };
@@ -211,7 +212,7 @@ export function checkOptions(api: string, options: unknown): void {
   if (timeout !== undefined && !(typeof timeout === 'number' && Number.isFinite(timeout) && timeout >= 0)) {
     throw new ConfigurationError(
       'INVALID_CONFIG',
-      `${api} timeout must be a finite number of milliseconds, 0 or more; got ${String(timeout)}`,
+      `${api} timeout must be a finite number of milliseconds, 0 or more; got ${errorMessage(timeout)}`,
     );
   }
   if (timeout !== undefined && timeout > MAX_TIMER_MS) {
@@ -224,7 +225,7 @@ export function checkOptions(api: string, options: unknown): void {
     if (!(typeof interval === 'number' && Number.isFinite(interval) && interval > 0)) {
       throw new ConfigurationError(
         'INVALID_CONFIG',
-        `expect.poll interval must be a finite number of milliseconds above 0; got ${String(interval)}`,
+        `expect.poll interval must be a finite number of milliseconds above 0; got ${errorMessage(interval)}`,
       );
     }
   }

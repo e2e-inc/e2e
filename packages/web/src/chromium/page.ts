@@ -279,7 +279,8 @@ interface FrameState {
 /** A request `networkidle` waits for. */
 interface InflightRequest {
   readonly sessionId: string;
-  readonly frameId: string;
+  /** A worker's own requests belong to no frame: they end with the worker's session. */
+  readonly frameId: string | undefined;
   readonly loaderId: string;
 }
 
@@ -1834,7 +1835,6 @@ export class CdpPage {
 
   /** The latest time a page clock reads across the frames, or undefined before any has one. */
   async clockNow(): Promise<number | undefined> {
-    // oxlint-disable-next-line no-underscore-dangle -- Playwright's name for its page clock, which the clock keeps
     const read = 'globalThis.__pwClock?.controller.now()';
     const times = await Promise.all(this.frames().map(({ frameId }) => this.evaluateMainWorld<number | undefined>(frameId, read).catch(() => undefined)));
     const known = times.filter((time) => typeof time === 'number');
@@ -2231,10 +2231,11 @@ export class CdpPage {
    * document request, whose failure an error page reports.
    */
   private requestStarted(session: Session, event: Protocol.Network.RequestWillBeSentEvent): void {
-    if (event.request.url.startsWith('data:') || event.frameId === undefined) return;
+    if (event.request.url.startsWith('data:')) return;
+    if (event.frameId === undefined && this.sessions.get(session.sessionId)?.info.type !== 'worker') return;
     const key = `${session.sessionId}:${event.requestId}`;
     if (event.type === 'Script' && event.frameId === this.mainFrameId) this.scriptLoader = event.loaderId;
-    if (event.type === 'Document') {
+    if (event.type === 'Document' && event.frameId !== undefined) {
       this.documentRequests.set(key, event.frameId);
       const frame = this.frameStates.get(event.frameId);
       if (frame !== undefined) frame.loadError = undefined;
@@ -2410,6 +2411,7 @@ export class CdpPage {
         ? [
           child.on('Target.attachedToTarget', (event) => this.trackChildAttached(event, child)),
           child.on('Target.detachedFromTarget', ({ sessionId: detached }) => this.childDetached(detached)),
+          child.on('Network.requestWillBeSent', (event) => this.requestStarted(child, event)),
           child.on('Network.loadingFinished', ({ requestId }) => this.requestEnded(child, requestId)),
           child.on('Network.loadingFailed', ({ requestId, errorText }) => this.requestEnded(child, requestId, errorText)),
         ]

@@ -40,7 +40,7 @@ describe('screen recordings', () => {
                 return written.map((relative) => {
                   if (relative.startsWith('https://')) return { url: relative, mediaType: 'video/mp4', startedAt: '2026-10-27T10:00:00.000Z' };
                   mkdirSync(path.dirname(path.join(dir, relative)), { recursive: true });
-                  writeFileSync(path.join(dir, relative), `${String(calls.length)}`);
+                  writeFileSync(path.join(dir, relative), String(calls.length));
                   return { path: relative, startedAt: '2026-10-27T10:00:00.000Z' };
                 });
               },
@@ -131,12 +131,15 @@ describe('screen recordings', () => {
     expect(calls).toEqual(['start', 'stop', 'start']);
   });
 
-  it('refuses a second span and a stop with nothing running', async () => {
+  it('refuses a second span, also while the first one stops, and a stop with nothing running', async () => {
     const recordings = sessionRecordings(session(), 'web');
     await expect(recordings.stopSpan(operation, sink())).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('screen.startRecording()') });
     await recordings.startSpan('one', operation);
     await expect(recordings.startSpan('two', operation)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('already running') });
-    expect(calls).toEqual(['start']);
+    const stopping = recordings.stopSpan(operation, sink());
+    await expect(recordings.startSpan('three', operation)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('already running') });
+    await stopping;
+    expect(calls).toEqual(['start', 'stop']);
   });
 
   it('refuses on an engine without video', async () => {

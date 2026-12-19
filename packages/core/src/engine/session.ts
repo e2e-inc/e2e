@@ -521,7 +521,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
         await writeBlob(path.join(artifactsDir, relative), segment.data, { signal: operation.signal });
       } catch (cause) {
         await Promise.all(
-          written.map((entry) => ('path' in entry ? rm(path.join(artifactsDir, entry.path), { force: true }).catch(() => undefined) : undefined)),
+          written.flatMap((entry) => 'path' in entry ? [rm(path.join(artifactsDir, entry.path), { force: true }).catch(() => undefined)] : []),
         );
         throw cause;
       }

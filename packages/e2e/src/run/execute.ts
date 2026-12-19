@@ -4,7 +4,7 @@ import path from 'node:path';
 import type { TargetSession } from '@e2e-dev/core/lib/engine/surface';
 import type { ResolvedConfig, ResolvedTarget } from '../config/project.ts';
 import { classifyError, ConfigurationError, E2EError, recordedText, serializeError, TestError, TestTimeoutError, withHint, type SerializedError } from '@e2e-dev/core/lib/internal/errors';
-import { attemptStep, isRuntimeSkip, type CaughtRuntimeSkip } from '../internal/skip.ts';
+import { attemptStep, isRuntimeSkip, recordTeardownThrow, type CaughtRuntimeSkip } from '../internal/skip.ts';
 import { lateExpectedFailureError } from '../internal/expected-failure.ts';
 import { settleExpectedFailure } from './expected-failure.ts';
 import type { ExecutorAttempt } from '@e2e-dev/core/lib/agent/executor';
@@ -514,6 +514,10 @@ export class TargetExecutor implements SerialHost {
   /** Runs one setup pair to completion, persisting staged sessions on success. */
   async runSetupUnit(pair: TestTargetPair, freshRegistration?: ModuleRegistration): Promise<void> {
     await preloadVitestExpectIfNeeded();
+    if (this.interruptSignal.aborted) {
+      this.emit(unstartedResult(pair, interruptedSkip(this.interruptSignal)));
+      return;
+    }
     this.pairStarted(pair);
     const file: FileRef = { file: pair.test.file, absolutePath: path.resolve(this.config.projectRoot, pair.test.file) };
     const attempts: AttemptRecord[] = [];
@@ -1077,7 +1081,7 @@ export class TargetExecutor implements SerialHost {
        * didn't await fails the attempt right away.
        * Returns their errors, steps first.
        */
-      const abandonNotAwaited = async (): Promise<TestError[]> => {
+      const abandonNotAwaited = async (): Promise<E2EError[]> => {
         if (attemptEnd.signal.aborted) return [];
         const pollsNotAwaited = bodyPolls.close();
         // Both fail their steps now; the sessions' close is waited for below, after the test's own steps are cut.
@@ -1154,7 +1158,7 @@ export class TargetExecutor implements SerialHost {
         const bodyWork = this.engine.debug.time('test.body', () => timeout.race(body, onTimeout));
 
         await bodyWork.finally(() => {
-          heldTools?.end(new ConfigurationError(
+          void heldTools?.end(new ConfigurationError(
             'NO_SESSION',
             this.interruptSignal.aborted ? 'the run was interrupted' : 'the test attempt ended',
           ));
@@ -1225,7 +1229,9 @@ export class TargetExecutor implements SerialHost {
             hookAbort.abort(),
           );
         } catch (cause) {
-          recordFailure(cause, 'afterEach');
+          // A skip agrees with a verdict that is already a skip; after any other verdict, a failure
+          // that outranks the body's skip included, it comes too late.
+          recordTeardownThrow(cause, skipped !== undefined && failure === undefined, (late) => recordFailure(late, 'afterEach'));
         }
       }
       // Flush callbacks twice even with no teardown. Only user code between the flushes calls for another environment read.

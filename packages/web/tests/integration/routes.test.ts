@@ -688,8 +688,9 @@ describe('browser route and waitForResponse decisions', () => {
     await browser.shown.navigate('/reload-commit-then-beforeunload');
     const seen: string[] = [];
     const off = await browser.onDialog(async (dialog) => {
-      seen.push(dialog.type);
       await dialog.dismiss();
+      // Recorded once dismissed: while the dialog is open the page answers no reads, so its title reads empty.
+      seen.push(dialog.type);
     });
     try {
       const reloading = browser.shown.reload();
@@ -741,6 +742,7 @@ describe('browser route and waitForResponse decisions', () => {
     ['**/api/{quote,flags}', '/api/flags', true],
     ['**/api/{quote,flags}', '/api/other', false],
     ['**/api/quote?id=*', '/api/quote?id=7', true],
+    ['/api/archive/..?page=*', '/api/?page=2', true],
     ['**/api/quote?id=?', '/api/quote?id=7', false],
     ['**/api/q?ote', '/api/quote', false],
     ['**/api/my file*', '/api/my%20file.txt', true],
