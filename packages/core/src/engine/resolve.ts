@@ -176,6 +176,7 @@ function indexTree(roots: readonly SemanticNode[]): TreeIndex {
  * candidates are always one contiguous range: the whole tree, or the
  * descendants of one `filter` match (a subtree within a range is a range).
  */
+// oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
 function resolve(
   expression: LocatorExpression,
   within: Range,
@@ -402,6 +403,7 @@ function compileQueryMatcher(
   };
 }
 
+// oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
 function compileKindMatcher(
   query: SemanticQuery,
   textQuery: NonNullable<ResolveExpressionOptions['textQuery']>,

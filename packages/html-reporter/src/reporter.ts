@@ -138,6 +138,7 @@ export async function renderReport(run: FinishedRun, options: HtmlReporterOption
 }
 
 /** What the page holds for screenshots and videos in each `media` mode. */
+// oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
 async function pageMedia(
   mode: NonNullable<HtmlReporterOptions['media']>,
   run: FinishedRun,

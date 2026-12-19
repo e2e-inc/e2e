@@ -821,6 +821,7 @@ export function scrollExtent({ direction, at, closedRootsKey, touch, page = fals
 }
 
 /** A wheel follows the scroll direction, a finger moves the opposite way. */
+// oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
 export function scrollDelta(direction: ScrollDirection, distance: number): [number, number] {
   switch (direction) {
     case 'down':

@@ -168,7 +168,10 @@ it.each(['normal', 'timed out'])('protects secrets in queued downloads when tear
   const fake = createFakeEngine({
     scene: () => [{ id: 'code', role: 'textbox', name: 'Code', value: '' }],
     onClose(index) {
-      if (index === 1) return closed.open();
+      if (index === 1) {
+        closed.open();
+        return;
+      }
       fake.emit(1, { type: 'download', data: first, suggestedFilename: 'invoice.txt' });
       fake.emit(1, { type: 'download', data: second, suggestedFilename: 'receipt.txt' });
     },

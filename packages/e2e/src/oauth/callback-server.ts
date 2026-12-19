@@ -44,10 +44,19 @@ export async function startCallbackServer(options: CallbackServerOptions): Promi
     };
     // A target such as `//[` reads as an authority with an invalid host, which the URL parser refuses.
     const url = URL.parse(request.url ?? '/', `http://${host}:${options.port}`);
-    if (url === null) return reply(400, 'Bad request', 'This address is not part of the login.');
-    if (url.pathname !== options.path) return reply(404, 'Not found', 'This address is not part of the login.');
+    if (url === null) {
+      reply(400, 'Bad request', 'This address is not part of the login.');
+      return;
+    }
+    if (url.pathname !== options.path) {
+      reply(404, 'Not found', 'This address is not part of the login.');
+      return;
+    }
     // The state binds the answer to this attempt; anything else on the port is ignored.
-    if (url.searchParams.get('state') !== options.state) return reply(400, 'Login failed', 'The state does not match this login attempt.');
+    if (url.searchParams.get('state') !== options.state) {
+      reply(400, 'Login failed', 'The state does not match this login attempt.');
+      return;
+    }
     const error = url.searchParams.get('error');
     if (error !== null) {
       reply(400, 'Login failed', url.searchParams.get('error_description') ?? error);
@@ -76,7 +85,10 @@ export async function startCallbackServer(options: CallbackServerOptions): Promi
     waitForAnswer: (signal, timeoutMs) =>
       new Promise<CallbackAnswer>((resolve, reject) => {
         const cancelled = () => new OAuthError('CANCELLED', 'the login was cancelled');
-        if (signal?.aborted) return reject(cancelled());
+        if (signal?.aborted) {
+          reject(cancelled());
+          return;
+        }
         const timer = setTimeout(() => reject(new OAuthError('TIMEOUT', 'the browser did not return in time')), timeoutMs);
         const onAbort = () => {
           clearTimeout(timer);

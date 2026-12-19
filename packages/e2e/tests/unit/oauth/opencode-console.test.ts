@@ -72,7 +72,7 @@ function workspace(answer?: Partial<typeof config.config.provider>) {
         usage: { input_tokens: 3, output_tokens: 1, total_tokens: 4 },
       });
     }
-    json(response, 404, { error: 'not found' });
+    return json(response, 404, { error: 'not found' });
   });
 }
 
@@ -99,7 +99,7 @@ describe('OpenCode Console login', () => {
       expect(form.get('device_code')).toBe('dc');
       polls += 1;
       if (polls === 1) return json(response, 400, { error: 'authorization_pending', error_description: 'The authorization request is still pending' });
-      json(response, 200, { access_token: 'st_1', refresh_token: 'rt_1', token_type: 'Bearer', expires_in: 2_592_000, org_id: 'org_1' });
+      return json(response, 200, { access_token: 'st_1', refresh_token: 'rt_1', token_type: 'Bearer', expires_in: 2_592_000, org_id: 'org_1' });
     });
     const provider = createOpencodeConsoleProvider({ consoleUrl: `${consoleServer.url}/console` });
     let shown: { url: string; instructions: string; userCode?: string } | undefined;
@@ -249,7 +249,7 @@ describe('opencodeConsole()', () => {
         return configs === 1 ? json(response, 503, { error: 'down' }) : json(response, 200, config);
       }
       if (request.url.endsWith('/chat/completions')) return json(response, 200, chatCompletion);
-      json(response, 200, { id: 'msg_1', type: 'message', role: 'assistant', model: 'claude-sonnet-5', content: [{ type: 'text', text: 'hello' }], stop_reason: 'end_turn', usage: { input_tokens: 3, output_tokens: 1 } });
+      return json(response, 200, { id: 'msg_1', type: 'message', role: 'assistant', model: 'claude-sonnet-5', content: [{ type: 'text', text: 'hello' }], stop_reason: 'end_turn', usage: { input_tokens: 3, output_tokens: 1 } });
     });
     vendor(api, { 'opencode-console': login });
     const model = opencodeConsole('claude-sonnet-5');

@@ -15,7 +15,7 @@ describe('dispose() with a stalled cache flush', { timeout: 60_000 }, () => {
     const fake = createFakeEngine({
       scene: shop,
       onNavigate: (url) => {
-        if (!url.endsWith('/slow')) return;
+        if (!url.endsWith('/slow')) return undefined;
         navigating.open();
         return new Promise<void>(() => undefined);
       },

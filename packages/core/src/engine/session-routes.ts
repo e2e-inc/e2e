@@ -309,6 +309,7 @@ export function appLogEntry(event: Extract<EngineEvent, { type: 'network' | 'sys
       return { source: 'network', level: networkLevel(event), text: `${event.method} ${url}${outcome === '' ? '' : ` ${outcome}`}` };
     }
   }
+  return undefined;
 }
 
 /** Facts `environment` keeps, and the characters of each key and value once redacted. */

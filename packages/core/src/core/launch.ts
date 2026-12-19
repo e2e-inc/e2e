@@ -142,7 +142,10 @@ export function prepare<E extends LaunchEngine>(engine: E, options: PrepareOptio
       if (!running) startup.abort();
       for (const controller of opening.values()) controller.abort(contextDisposed());
       const family = await started?.catch(() => undefined);
-      if (!family) return throwClosingErrors(startupCleanup, 'closing the prepared engine');
+      if (!family) {
+        throwClosingErrors(startupCleanup, 'closing the prepared engine');
+        return;
+      }
       await Promise.allSettled(opening.keys());
       const results = await Promise.allSettled([...family.open].map((own) => closeContext(family, own)));
       const errors: ClosingFailure[] = results.flatMap((result) => result.status === 'rejected' ? classifyErrors(result.reason) : []);

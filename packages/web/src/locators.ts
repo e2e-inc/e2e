@@ -183,6 +183,7 @@ function escapedWords(text: string): string[] {
  * depend on the pattern: exact goes to the `e2e-label` engine, substring
  * stays with Playwright's `getByLabel`.
  */
+// oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
 function candidatesOf(query: SemanticQuery, testIdAttribute: string): Candidates {
   switch (query.kind) {
     case 'role': {
@@ -227,6 +228,7 @@ function candidatesOf(query: SemanticQuery, testIdAttribute: string): Candidates
 }
 
 /** Composes the candidates of one query onto `scope` and the closed shadow roots under it. */
+// oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
 function queryToPw(scope: PwScope, query: SemanticQuery, testIdAttribute: string): PwLocator {
   const candidates = candidatesOf(query, testIdAttribute);
   switch (candidates.kind) {
@@ -370,6 +372,7 @@ const DISPLAY_VALUE_COMPOSITION_MESSAGE =
  * unsupported: a display-value query as the scope of a child query or
  * selector, and as a `has` filter.
  */
+// oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
 function project(scope: PwScope, expression: LocatorExpression, options: ProjectionOptions): ProjectedLocator {
   switch (expression.kind) {
     case 'union': {
@@ -495,6 +498,7 @@ export async function applyPostSteps<T>(
 }
 
 /** Returns every frame selector along an expression, outermost first. */
+// oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
 export function frameSelectors(expression: LocatorExpression): string[] {
   switch (expression.kind) {
     case 'union': {

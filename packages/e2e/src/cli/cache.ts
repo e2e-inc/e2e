@@ -63,6 +63,7 @@ const DIGEST_PREFIX_CHARS = 12;
  * Returns the process exit code: 2 for a config or filesystem error, 0
  * otherwise — an empty or absent cache is a fact, not a failure.
  */
+// oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
 export async function runCacheCommand(command: CacheCommand, options: CacheOptions = {}): Promise<number> {
   let directory: string;
   try {

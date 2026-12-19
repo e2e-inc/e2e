@@ -57,6 +57,7 @@ function keyName(key: ParsedKey['key'], platform: DesktopPlatform): string | und
 }
 
 /** The driver's name for a modifier: `ControlOrMeta` is Command on a Mac and Control on Windows, where `Meta` is the Windows key. */
+// oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
 function modifierName(modifier: KeyModifier, platform: DesktopPlatform): string {
   switch (modifier) {
     case 'Shift':

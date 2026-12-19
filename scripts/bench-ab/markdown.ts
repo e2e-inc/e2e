@@ -51,6 +51,7 @@ function counterTable(rows: readonly CounterRow[]): string[] {
   ];
 }
 
+// oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
 function changeLines(change: CaseChange): string[] {
   switch (change.kind) {
     case 'added':

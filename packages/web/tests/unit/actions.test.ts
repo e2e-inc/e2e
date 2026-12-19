@@ -401,6 +401,7 @@ describe('dispatchPointerAction', () => {
     const evaluate = async (_fn: unknown, along?: { direction: ScrollDirection }) => {
       if (along !== undefined) return { extent: along.direction === 'up' || along.direction === 'down' ? 600 : 800 };
       calls.push('frame');
+      return undefined;
     };
     const page = { mouse, evaluate, viewportSize: () => ({ width: 800, height: 600 }) } as unknown as Page;
     return { page, calls };

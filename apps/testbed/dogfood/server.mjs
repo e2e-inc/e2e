@@ -205,7 +205,7 @@ const server = createServer(async (request, response) => {
     }
     return send(200, JSON.stringify({ seeded: count, total: expenses.length }));
   }
-  send(404, '{"error":"not found"}');
+  return send(404, '{"error":"not found"}');
 });
 
 function readBody(request) {

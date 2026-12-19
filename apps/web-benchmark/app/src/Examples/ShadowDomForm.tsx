@@ -21,7 +21,7 @@ export default function ShadowDomForm() {
   useEffect(() => {
     const host = hostRef.current;
     if (!host) {
-      return;
+      return undefined;
     }
     if (!host.shadowRoot) {
       buildShadowForm(host);

@@ -400,6 +400,7 @@ test.describe('page route', { platforms: ['web'], tags: ['playwright'] }, () => 
     await context.route('**/*', async (route) => {
       if (route.request.url !== `${PREFIX}/redirect_this`) return route.continue();
       await route.fulfill({ status: 301, headers: { location: '/status?body=foo' } });
+      return undefined;
     });
     const text = await screen.evaluate('async (url) => (await fetch(url)).text()', `${PREFIX}/redirect_this`);
     expect(text).toBe('foo');

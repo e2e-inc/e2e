@@ -67,7 +67,8 @@ function run(bin: string, args: readonly string[], env: NodeJS.ProcessEnv, signa
     const collect = (into: Buffer[]) => (chunk: Buffer) => {
       if (kept + chunk.length > MAX_OUTPUT) {
         overflowed = true;
-        return stop(new Error(`printed more than ${MAX_OUTPUT / 1024 / 1024} MiB`));
+        stop(new Error(`printed more than ${MAX_OUTPUT / 1024 / 1024} MiB`));
+        return;
       }
       kept += chunk.length;
       into.push(chunk);

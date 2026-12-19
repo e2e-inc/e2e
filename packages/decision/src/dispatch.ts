@@ -85,6 +85,7 @@ export async function perform(ctx: StepExecutorContext, action: Action): Promise
       await actions.typeText(action.text);
       return undefined;
   }
+  return undefined;
 }
 function node(target: Target): { id: string } {
   return { id: target.id };

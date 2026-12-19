@@ -35,8 +35,14 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     // A server that never answers `/hangs`, so a navigation that waits for `load` waits until its budget ends.
     let loaded = false;
     server = createServer((request, response) => {
-      if (request.url === '/empty') return void response.writeHead(204).end();
-      if (request.url === '/download') return void response.writeHead(200, { 'Content-Disposition': 'attachment; filename="report.csv"' }).end('a,b');
+      if (request.url === '/empty') {
+        response.writeHead(204).end();
+        return;
+      }
+      if (request.url === '/download') {
+        response.writeHead(200, { 'Content-Disposition': 'attachment; filename="report.csv"' }).end('a,b');
+        return;
+      }
       if (request.url === '/hangs') return;
       if (request.url === '/hangs-on-reload') {
         if (loaded) return;

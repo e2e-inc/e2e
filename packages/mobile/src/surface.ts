@@ -729,7 +729,10 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     (signal) => this.settleInflight(signal),
     (signal, label, run) => this.lifecycle(signal, () => run(this.requireStateAppId(label))),
     (closedApp) => {
-      if (closedApp !== undefined) return this.forgetRemovedApp(closedApp, closedApp, true);
+      if (closedApp !== undefined) {
+        this.forgetRemovedApp(closedApp, closedApp, true);
+        return;
+      }
       this.launching = false;
       this.screenReplaced();
     },
@@ -1399,7 +1402,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
           // capture the client so a late confirmation still stops our recording (tracked for claim release).
           const lateClient = this.client;
           const lateStop = recording.starting.then(() => {
-            if (recording.confirmed !== true) return;
+            if (recording.confirmed !== true) return undefined;
             return lateClient.recording.record({ action: 'stop' }).then(
               () => {
                 if (this.recording === recording) this.recording = undefined;
@@ -1753,6 +1756,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         timeout.abort(cause);
         await pending;
       }
+      return undefined;
     });
   }
 
@@ -2694,6 +2698,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
           // Not in DEVICE_ACTIONS (actions.ts), so the harness never sends them; kept exhaustive.
           throw unsupported(`agent-device cannot perform "${action.kind}" on a device surface`);
       }
+      return undefined;
     };
     try {
       await raceAbort(() => this.track(run()), operation.signal, label);

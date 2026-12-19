@@ -132,7 +132,7 @@ function FieldsSection() {
   // `autoFocus` alone does not take when the field mounts from a press on
   // this screen; the next frame's focus() does.
   useEffect(() => {
-    if (!focusShown) return;
+    if (!focusShown) return undefined;
     const frame = requestAnimationFrame(() => autofocusRef.current?.focus());
     return () => cancelAnimationFrame(frame);
   }, [focusShown]);

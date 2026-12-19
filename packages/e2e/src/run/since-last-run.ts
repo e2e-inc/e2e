@@ -297,7 +297,8 @@ export async function recordSinceLastRun(recordPath: string, measured: SinceLast
   try {
     if (measured !== undefined) {
       const { configDigest, configFile } = measured;
-      return await writeRecord(recordPath, { configDigest, configFile, settled: settledAfter(measured, document, collected, owes) });
+      await writeRecord(recordPath, { configDigest, configFile, settled: settledAfter(measured, document, collected, owes) });
+      return;
     }
     const record = await readRecord(recordPath);
     if ('missing' in record) return;

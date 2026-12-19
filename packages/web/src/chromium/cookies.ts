@@ -91,11 +91,12 @@ export async function clearCookies(root: Session, browserContextId: string | und
   const selected = cookies.filter((cookie) => tests.every(({ key, value }) =>
     value === undefined || (typeof value === 'string' ? cookie[key] === value : new RegExp(value).test(cookie[key])),
   ));
-  if (selected.length === 0) return;
+  if (selected.length === 0) return undefined;
   await root.send('Storage.setCookies', {
     ...context,
     cookies: selected.map(({ name, domain, path, secure, httpOnly, partitionKey }) => ({
       name, domain, path, secure, httpOnly, value: '', expires: 1, ...(partitionKey === undefined ? {} : { partitionKey }),
     })),
   });
+  return undefined;
 }

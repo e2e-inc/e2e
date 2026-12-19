@@ -30,6 +30,7 @@ describe('SpaceXSI login', () => {
       if (polls === 1) json(response, 400, { error: 'authorization_pending', error_description: 'User has not yet authorized' });
       else if (polls === 2) json(response, 400, { error: 'slow_down' });
       else json(response, 200, { access_token: fakeJwt({ exp }), refresh_token: 'rt-1', expires_in: 900 });
+      return undefined;
     });
     const provider = createXaiProvider({ issuer: issuer.url, referrer: 'my-tool' });
     let shown: unknown;
@@ -70,7 +71,7 @@ describe('SpaceXSI login', () => {
           usage: { input_tokens: 3, output_tokens: 1, total_tokens: 4 },
         });
       }
-      json(response, 200, {
+      return json(response, 200, {
         id: 'c1',
         object: 'chat.completion',
         created: 1,

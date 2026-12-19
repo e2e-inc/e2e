@@ -127,6 +127,7 @@ describe('@e2e-dev/core launch lifecycle', { timeout: 60_000 }, () => {
       storage: true, maxHandles: 1,
       onOpen: (_, index) => {
         if (index === 1 && stage === 'launch') { blocked.open(); return resume.promise; }
+        return undefined;
       },
       onRestore: () => { blocked.open(); return resume.promise; },
       onClose: async (index) => {

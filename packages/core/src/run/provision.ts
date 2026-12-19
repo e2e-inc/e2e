@@ -167,4 +167,5 @@ async function closeWithin(
     // Abandoned when the grace ran out: its late failure is nobody's to report.
     running.catch(() => undefined);
   }
+  return undefined;
 }

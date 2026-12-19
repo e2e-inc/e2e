@@ -121,6 +121,7 @@ export function attemptKeep(mode: RecordingMode, attemptIndex: number): Keep | u
     case 'on-all-retries':
       return attemptIndex >= 1 ? 'always' : undefined;
   }
+  return undefined;
 }
 
 /** The video an attempt at `attemptIndex` records under `recording`; undefined records none. */

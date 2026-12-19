@@ -228,6 +228,7 @@ async function followLabel(step: Step): Promise<Step> {
   return controlId === null ? step : { ...step, registryId: controlId };
 }
 
+// oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
 function act(step: Step, action: LocatorAction): Promise<void> {
   switch (action.kind) {
     case 'tap':
@@ -303,6 +304,7 @@ export function performAtPoint(page: CdpPage, point: ViewportPoint, action: Poin
         if (touchscreen) return touchSwipePage(page, budget, action, at);
         return swipeAt(page, budget, at, action);
     }
+    return undefined;
   });
 }
 
@@ -348,6 +350,7 @@ async function tap(step: Step, action: ActionOf<'tap' | 'doubleTap' | 'secondary
   const modifiers = action.modifiers ?? [];
   if (step.touchscreen && action.kind !== 'secondaryTap' && action.pointer !== 'mouse') return touchTapNode(step, clickCount, modifiers);
   await clickNode(step, await actionableTarget(step, true), { clickCount, button: action.kind === 'secondaryTap' ? 'right' : 'left', modifiers });
+  return undefined;
 }
 
 /**
@@ -358,8 +361,9 @@ async function tap(step: Step, action: ActionOf<'tap' | 'doubleTap' | 'secondary
 async function primaryTap(step: Step, skip?: () => Promise<boolean>): Promise<void> {
   if (step.touchscreen) return touchTapNode(step, 1, [], skip);
   const target = await actionableTarget(step, true);
-  if (skip !== undefined && (await skip())) return;
+  if (skip !== undefined && (await skip())) return undefined;
   await clickNode(step, target, {});
+  return undefined;
 }
 
 async function focus(step: Step): Promise<void> {
@@ -770,6 +774,7 @@ async function setInputFiles(step: Step, upload: Upload): Promise<void> {
     );
   }
   await withHandle(target, (objectId) => attach(step.budget, { page: target.page, frameId: target.frameId, objectId }, upload, true));
+  return undefined;
 }
 
 /**
@@ -1062,6 +1067,7 @@ async function clickNode(step: Step, target: ActionableTarget, options: ClickOpt
   };
   if (modifiers.length === 0) return run();
   await page.keyboard.withModifiers(modifiers, gesture(budget), run, true);
+  return undefined;
 }
 
 /**

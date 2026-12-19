@@ -68,6 +68,7 @@ export interface WebEngine extends Engine<WebResource, 'web', WebExtension, WebL
  * Chromium driven over the DevTools protocol, Firefox and WebKit through
  * Playwright.
  */
+// oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
 export function web(options: WebOptions = {}): WebEngine {
   const settings = resolveWebSettings(options);
   switch (settings.browserName) {

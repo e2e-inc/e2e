@@ -151,6 +151,7 @@ export function filterSpine(expression: LocatorExpression): LocatorExpression[] 
  * for the query under it, and a custom node for its `source` when it wraps
  * one; a custom node with none has no semantic hint to give.
  */
+// oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
 export function expressionHints(expression: LocatorExpression): Pick<ErrorDetails, 'role' | 'name' | 'testId'> {
   switch (expression.kind) {
     case 'union':
@@ -180,6 +181,7 @@ function patternText(pattern: TextPattern): string {
 const MAX_CUSTOM_VALUE_CHARS = 200;
 
 /** Renders an expression for diagnostics. */
+// oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
 export function describeExpression(expression: LocatorExpression): string {
   switch (expression.kind) {
     case 'union':

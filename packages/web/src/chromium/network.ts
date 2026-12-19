@@ -290,7 +290,10 @@ async function waitFor<T>(
     listener = (request, make) => {
       if (typeof wanted !== 'function' && (!url?.matches(request.url) || !routeMethodMatches(wanted, request.method))) return;
       const candidate = make(signal);
-      if (typeof wanted !== 'function') return resolve(candidate);
+      if (typeof wanted !== 'function') {
+        resolve(candidate);
+        return;
+      }
       // Pass through the predicate's exact rejection, including thrown non-Errors.
       try {
         void Promise.resolve(wanted(candidate.view)).then((accept) => { if (accept) resolve(candidate); }, reject);
@@ -878,7 +881,7 @@ export class CdpNetworkManager {
       const body = async (): Promise<Buffer> => Buffer.from(bytes);
       return webResponse(result.url, result.status, result.statusText, responseHeaders, body);
     } catch (cause) {
-      translateUpstreamError(cause, signal);
+      return translateUpstreamError(cause, signal);
     }
   }
 
@@ -1013,6 +1016,7 @@ export class CdpNetworkManager {
         if (!decision) await abort().catch(() => undefined);
         else await decision.catch(() => undefined);
       }
+      return undefined;
     };
     if (!routes.length) return resume();
     state.activeRoutes += 1;
@@ -1022,5 +1026,6 @@ export class CdpNetworkManager {
       state.activeRoutes -= 1;
       if (state.activeRoutes === 0 && !this.routes.length && this.sessions.get(session) === state) await this.configure(session, state);
     }
+    return undefined;
   }
 }

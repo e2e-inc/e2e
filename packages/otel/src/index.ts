@@ -173,7 +173,8 @@ class Recording extends OpenTelemetry {
     // The integration flattens runtime context even when disabled. Clients can contain cycles.
     const start = { ...event, runtimeContext: {} };
     if ('prompt' in start && Array.isArray(start.prompt)) {
-      return super.onStart({ ...start, prompt: promptMessages(start.prompt) });
+      super.onStart({ ...start, prompt: promptMessages(start.prompt) });
+      return;
     }
     super.onStart('messages' in start && start.messages ? { ...start, messages: promptMessages(start.messages) } : start);
   }
@@ -229,7 +230,10 @@ class Recording extends OpenTelemetry {
 
   override onToolExecutionEnd(event: Parameters<OpenTelemetry['onToolExecutionEnd']>[0]): void {
     const output = event.toolOutput;
-    if (output.type !== 'tool-result') return super.onToolExecutionEnd(event);
+    if (output.type !== 'tool-result') {
+      super.onToolExecutionEnd(event);
+      return;
+    }
     const binary: ToolView[] = [];
     const data = jsonData(output.output, binary);
     if (binary.length) this.views.set(toolKey(event.callId, event.toolCall.toolCallId), binary);
@@ -238,8 +242,14 @@ class Recording extends OpenTelemetry {
 
   // The tool span already holds the result. Keep the call and the final answer on the generation.
   override onEnd(event: Parameters<OpenTelemetry['onEnd']>[0]): void {
-    if ('object' in event) return super.onEnd({ ...event, object: jsonData(event.object) });
-    if (!('content' in event)) return super.onEnd(event);
+    if ('object' in event) {
+      super.onEnd({ ...event, object: jsonData(event.object) });
+      return;
+    }
+    if (!('content' in event)) {
+      super.onEnd(event);
+      return;
+    }
     const content = event.content.filter(part => part.type !== 'tool-result').map(traceInput);
     super.onEnd({ ...event, content });
   }

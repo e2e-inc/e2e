@@ -48,7 +48,10 @@ export function claimRunCodeStray(cause: unknown, warn: (message: string) => voi
  * could not tell which call made it; one a tick throws keeps the context.
  */
 export function queueRunCodeMicrotask(callback: () => void): void {
-  if (typeof callback !== 'function') return queueMicrotask(callback);
+  if (typeof callback !== 'function') {
+    queueMicrotask(callback);
+    return;
+  }
   queueMicrotask(() => {
     try {
       callback();

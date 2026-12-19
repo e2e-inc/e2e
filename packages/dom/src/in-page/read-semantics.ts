@@ -2943,6 +2943,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
         }
       };
       collectTestIdMatchers(filter);
+      // oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
       const matchesSingle = (current: AllCandidateFilter, el: Element, tag: string, listed: boolean): boolean => {
         switch (current.kind) {
           case 'role': {

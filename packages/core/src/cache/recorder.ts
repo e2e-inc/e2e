@@ -236,6 +236,7 @@ export class TraceRecorder {
    * whose poisoning marks the trace non-replayable when a value cannot be
    * kept whole.
    */
+  // oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
   private toRecorded(action: RecordableAction, { target, summary, destination }: DescribedAction): RecordedAction {
     // A targeted commit whose node yields no descriptor a replay could
     // re-find it by (none at all, or an unnamed twin with no named row to

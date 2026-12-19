@@ -34,7 +34,7 @@ describe('Copilot login', () => {
       expect(form.get('device_code')).toBe('dc');
       polls += 1;
       // GitHub answers pending with 200 and an error field.
-      json(response, 200, polls < 3 ? { error: 'authorization_pending' } : { access_token: 'gho_token', token_type: 'bearer', scope: 'read:user' });
+      return json(response, 200, polls < 3 ? { error: 'authorization_pending' } : { access_token: 'gho_token', token_type: 'bearer', scope: 'read:user' });
     });
     const provider = createCopilotProvider({ githubUrl: github.url, githubCliToken: noCli });
     let shown: unknown;
@@ -170,7 +170,7 @@ describe('Copilot requests', () => {
     const wrongEndpoint = { error: { message: 'model "gpt-6-luna" is not accessible via the /chat/completions endpoint', code: 'unsupported_api_for_model' } };
     const api = await serve((request, response) => {
       if (request.url === '/models') return json(response, 200, { data: [] });
-      json(response, 400, request.body.includes('"gpt-6-luna"') ? wrongEndpoint : refused);
+      return json(response, 400, request.body.includes('"gpt-6-luna"') ? wrongEndpoint : refused);
     });
     vendor(api, { 'github-copilot': { access: 'gho_x', refresh: '', expires: 0 } });
     const failed = (modelId: string) => generateText({ model: copilot(modelId), prompt: 'color?' }).then(() => undefined, (cause: unknown) => cause);
@@ -297,7 +297,7 @@ describe('Copilot endpoint selection', () => {
         return json(response, 200, { data: [entry(['/responses'])] });
       }
       if (request.url === '/chat/completions') return json(response, 400, { error: { message: 'model "m" is not accessible via the /chat/completions endpoint', code: 'unsupported_api_for_model' } });
-      json(response, 200, { id: 'resp_1', created_at: 1, model: 'm', output: [{ type: 'message', id: 'msg_1', role: 'assistant', content: [{ type: 'output_text', text: 'ok', annotations: [] }] }], usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } });
+      return json(response, 200, { id: 'resp_1', created_at: 1, model: 'm', output: [{ type: 'message', id: 'msg_1', role: 'assistant', content: [{ type: 'output_text', text: 'ok', annotations: [] }] }], usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } });
     });
     vendor(api, { 'github-copilot': { access: 'gho_x', refresh: '', expires: 0 } });
     const model = copilot('m');
@@ -324,7 +324,7 @@ describe('Copilot endpoint selection', () => {
         await listed;
         return json(response, 200, { data: [{ id: 'm', supported_endpoints: ['/chat/completions'] }] });
       }
-      json(response, 200, { id: 'c', object: 'chat.completion', created: 1, model: 'm', choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }] });
+      return json(response, 200, { id: 'c', object: 'chat.completion', created: 1, model: 'm', choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }] });
     });
     vendor(api, { 'github-copilot': { access: 'gho_x', refresh: '', expires: 0 } });
     const model = copilot('m');

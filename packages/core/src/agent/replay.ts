@@ -216,6 +216,7 @@ function pointEnd({ point, within }: TracePointEnd): PointEnd {
     : { point, within: { descriptor: within.target, fx: within.fx, fy: within.fy } };
 }
 
+// oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
 function planCall(action: Exclude<RecordedAction, { readonly name: 'callTool' }>, actions: ExecutorActions): PlannedCall {
   if (isNodeAction(action)) {
     const { name, modifiers } = action;
@@ -984,6 +985,7 @@ function lookBeforeAction(previous: RecordedAction | undefined, initial: Semanti
   return initial === undefined ? HELD_STILL : { kind: 'in-hand', screen: initial };
 }
 
+// oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
 function firstLook(host: ScreenHost, look: Look): Promise<ObservedScreen> {
   switch (look.kind) {
     case 'in-hand':

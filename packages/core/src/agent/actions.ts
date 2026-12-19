@@ -312,6 +312,7 @@ export function describeAction(action: RecordableAction, redaction: NodeRedactio
   );
   const where = describeForSummary(target);
   const safe = (value: string) => quote(redaction.redact(sanitizeText(value)));
+  // oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
   const prose = (() => {
     if (isNodeAction(action)) {
       const said = NODE_ACTION_PROSE[action.name](where);

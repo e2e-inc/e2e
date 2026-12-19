@@ -282,7 +282,7 @@ const COPY_LABEL = { idle: 'copy prompt', copied: 'copied', failed: 'copy failed
 function CopyPrompt({ prompt }: { prompt: () => string }) {
   const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle');
   useEffect(() => {
-    if (state === 'idle') return;
+    if (state === 'idle') return undefined;
     const timer = setTimeout(() => setState('idle'), 2000);
     return () => clearTimeout(timer);
   }, [state]);

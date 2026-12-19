@@ -112,6 +112,7 @@ it('retries a timed-out launch on a fresh runtime', async () => {
   const fake = createFakeEngine({
     onOpen: ({ signal }, index) => {
       if (index === 0) return new Promise<void>((resolve) => signal.addEventListener('abort', () => setTimeout(resolve, 5)));
+      return undefined;
     },
   });
   const { outcome, project } = await runProject({

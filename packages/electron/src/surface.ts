@@ -565,6 +565,7 @@ export class ElectronSurface {
    * A window that refused to emulate a touchscreen fails, unless `allowFailedTouch`
    * lets a test close it.
    */
+  // oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
   screenWindow(screen: string | undefined, options: { readonly allowFailedTouch?: boolean } = {}): AppWindow {
     if (!this.app.running) throw this.app.notRunning();
     const where = this.windowList.resolve(screen);

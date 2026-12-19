@@ -191,6 +191,7 @@ type TapAction = Extract<LocatorAction, { kind: 'tap' | 'doubleTap' | 'secondary
  * match, `detached` none, `visible` a match that is not hidden, and `hidden`
  * a hidden match or none.
  */
+// oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
 function inWaitForState(node: SemanticNode | null, state: WaitForState): boolean {
   switch (state) {
     case 'attached':

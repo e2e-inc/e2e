@@ -64,7 +64,7 @@ export default function ControlInventory() {
 
   useEffect(() => {
     const footnote = footnoteRef.current;
-    if (!footnote) return;
+    if (!footnote) return undefined;
     const observer = new IntersectionObserver((entries) => {
       const visible = entries[0]?.isIntersecting === true;
       setFootnoteInView(visible);

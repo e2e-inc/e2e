@@ -23,7 +23,7 @@ interface Timer {
 export function clockControl(call?: ClockCall): void | Promise<void> {
   const existing = Reflect.get(globalThis, '__pwClock') as { controller: Controller } | undefined;
   if (existing !== undefined) {
-    if (call === undefined) return;
+    if (call === undefined) return undefined;
     return call.method === 'resume' ? existing.controller.resume() : existing.controller[call.method](call.ms);
   }
 
@@ -301,6 +301,7 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
   };
   window.cancelIdleCallback = clear;
   if (call !== undefined) return call.method === 'resume' ? controller.resume() : controller[call.method](call.ms);
+  return undefined;
 }
 
 /** Inject before replaying clock calls in a new document. */

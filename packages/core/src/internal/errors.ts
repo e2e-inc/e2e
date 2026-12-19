@@ -309,6 +309,7 @@ export class TestTimeoutError extends TestError {
 }
 
 /** Maps a category to its process exit code. */
+// oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
 export function exitCodeForCategory(category: ErrorCategory): 0 | 1 | 2 | 3 | 4 | 130 {
   switch (category) {
     case 'test':

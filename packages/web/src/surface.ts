@@ -974,9 +974,10 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
         } catch (cause) {
           // The input went out and its own tab closed: closing was what it did. A check or uncheck decides that
           // itself, since a click its log names performed can have changed nothing.
-          if (action.kind !== 'check' && action.kind !== 'uncheck' && dispatchedInput(cause) && tab.closed()) return;
+          if (action.kind !== 'check' && action.kind !== 'uncheck' && dispatchedInput(cause) && tab.closed()) return undefined;
           throw cause;
         }
+        return undefined;
       }),
       (cause) => classifyActionError(cause, action),
     ));

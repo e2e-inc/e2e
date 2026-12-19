@@ -697,6 +697,7 @@ export class ActionDispatcher {
         };
       });
     });
+    return undefined;
   }
 
   /**

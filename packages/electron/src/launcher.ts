@@ -129,7 +129,10 @@ export class ElectronProcess {
           stderr?.destroy();
           resolve(exit);
         };
-        if (stderr === null || stderr.readableEnded || stderr.destroyed) return finish();
+        if (stderr === null || stderr.readableEnded || stderr.destroyed) {
+          finish();
+          return;
+        }
         stderr.once('close', finish);
         setTimeout(finish, STDERR_DRAIN_MS).unref();
       };

@@ -26,7 +26,7 @@ export function snapshotJsonOptions(value: object, label: string): object {
 }
 
 function walkJsonValue(value: unknown, label: string, rules: JsonValueRules, snapshot: boolean): unknown {
-  if (value === undefined) return;
+  if (value === undefined) return undefined;
   const onSecret =
     rules.onSecret ??
     ((at: string): never => {
@@ -72,7 +72,7 @@ function walkJsonValue(value: unknown, label: string, rules: JsonValueRules, sna
           if (!snapshot) {
             const entries = Array.isArray(item) ? item : Object.values(item);
             for (const entry of entries) visit(entry, depth + 1);
-            return;
+            return undefined;
           }
           if (Array.isArray(item)) return Array.from(item, (entry) => visit(entry, depth + 1));
           return Object.fromEntries(Object.entries(item)

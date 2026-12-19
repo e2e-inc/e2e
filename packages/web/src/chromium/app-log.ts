@@ -82,7 +82,7 @@ export class CdpPageLogTracker {
 
   /** Limits each kind separately so console chatter cannot evict an error. */
   withScreen(targetId: string, kind: Kind, chars: number, deliver: Deliver): void {
-    if (this.isLeftOut(targetId)) return;
+    if (this.isLeftOut(targetId)) return undefined;
     const entries = this.held.get(targetId);
     if (entries === undefined) return deliver(this.screens.get(targetId));
     entries.push({ kind, chars, deliver });
@@ -95,6 +95,7 @@ export class CdpPageLogTracker {
       count--;
       total -= oldest.chars;
     }
+    return undefined;
   }
 }
 
@@ -144,7 +145,10 @@ export function installCdpAppLog(
     if (main && popup !== undefined) {
       const initial = popup;
       popup = undefined;
-      if (initial === '') return opened(url);
+      if (initial === '') {
+        opened(url);
+        return;
+      }
       if (initial === url) return;
     }
     if (noPlace(url) || url.startsWith('data:')) return;

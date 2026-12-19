@@ -478,6 +478,7 @@ export class Mouse {
       if (this.holds(options.button ?? 'left')) await this.up(options).catch(() => undefined);
       throw cause;
     }
+    return undefined;
   }
 
   /**
@@ -540,6 +541,7 @@ export class Mouse {
       return this.wheel(deltaX, deltaY);
     }
     await Promise.all([this.move(x, y), this.wheel(deltaX, deltaY)]);
+    return undefined;
   }
 
   /** Scrolls at the pointer's current position. */

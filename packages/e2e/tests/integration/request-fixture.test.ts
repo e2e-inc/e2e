@@ -136,7 +136,10 @@ async function runFixture(
 function reportedRequestSteps(report: unknown): { label: string }[] {
   const found: { label: string }[] = [];
   const walk = (node: unknown): void => {
-    if (Array.isArray(node)) return node.forEach(walk);
+    if (Array.isArray(node)) {
+      node.forEach(walk);
+      return;
+    }
     if (node === null || typeof node !== 'object') return;
     const step = node as { api?: unknown; label?: unknown };
     if (typeof step.api === 'string' && step.api.startsWith('request.') && typeof step.label === 'string') found.push({ label: step.label });

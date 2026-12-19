@@ -207,6 +207,7 @@ function hold(ctx: StepExecutorContext, agent: Agent, memoryKey: string): Held {
       if (slot.active === undefined) return session.close();
       slot.active.denied ??= title;
       session.cancel();
+      return undefined;
     },
   });
   const held: Held = { agent: session, slot, tools, offered, attemptId: ctx.attempt.attemptId, turn: undefined };

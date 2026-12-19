@@ -454,12 +454,12 @@ export class ManagedProcess {
 
   /** Gracefully terminates the whole process group, then force-kills. A reused process was never ours to stop. */
   async stop(): Promise<void> {
-    if (this.reusedExisting) return;
+    if (this.reusedExisting) return undefined;
     if (this.stopping !== undefined) return this.stopping;
     this.watching = false;
     const child = this.child;
     this.child = null;
-    if (child === null) return;
+    if (child === null) return undefined;
     const stopped = this.terminate(child);
     this.stopping = stopped;
     stopping.add(stopped);
@@ -469,6 +469,7 @@ export class ManagedProcess {
       stopping.delete(stopped);
       if (this.stopping === stopped) this.stopping = undefined;
     }
+    return undefined;
   }
 
   /** Sends SIGTERM to the process group behind `child`, then SIGKILL once `shutdownTimeout` passes. */

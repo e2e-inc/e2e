@@ -590,7 +590,7 @@ async function settled(
     fail(withMessage(message, `expected the promise to resolve, but it rejected with ${format(outcome.error)}`));
   }
   if ('error' in outcome) return { settledWith: outcome.error };
-  fail(withMessage(message, `expected the promise to reject, but it resolved with ${format(outcome.value)}`));
+  return fail(withMessage(message, `expected the promise to reject, but it resolved with ${format(outcome.value)}`));
 }
 
 /**

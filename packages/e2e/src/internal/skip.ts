@@ -142,7 +142,8 @@ export function skipRunningTest(
  */
 export function recordTeardownThrow(cause: unknown, agrees: boolean, record: (failure: unknown) => void): void {
   if (!isRuntimeSkip(cause)) return record(cause);
-  if (agrees) return;
+  if (agrees) return undefined;
   const call = cause.cause === 'fixme' ? 'test.fixme()' : 'test.skip()';
   record(new TestError('INVALID_ARGUMENT', `${call} cannot skip ${LATE_VERDICT}; call it in the test body or a beforeEach hook`));
+  return undefined;
 }

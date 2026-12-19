@@ -226,6 +226,7 @@ function setSatisfies(version: Version, set: readonly Comparator[]): boolean {
       case '=':
         return order === 0;
     }
+    return undefined;
   });
   if (!holds || version.prerelease.length === 0) return holds;
   return set.some(

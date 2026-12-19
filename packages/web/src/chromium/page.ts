@@ -71,7 +71,7 @@ const CLEANUP_DRAG_PROBE = `function (inspect) {
  * Give their queued work a turn after paint, bounded in case a resource stalls.
  */
 function settleScripts(): Promise<void> | undefined {
-  if (document.hidden || !document.querySelector('script[async][src]')) return;
+  if (document.hidden || !document.querySelector('script[async][src]')) return undefined;
   return new Promise((resolve) => {
     const finish = (): void => {
       clearTimeout(timer);

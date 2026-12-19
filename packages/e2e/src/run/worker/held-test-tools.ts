@@ -85,6 +85,7 @@ export class HeldTestTools {
   }
 
   /** Handles an attachment request and redacts its reply before sending it. */
+  // oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
   async request(requestId: string, request: StepAttachmentRequest): Promise<StepAttachmentResponse> {
     const { redact } = this.options.runtime;
 

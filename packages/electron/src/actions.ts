@@ -107,6 +107,7 @@ interface Size {
 }
 
 /** Performs a locator action on a node of the shown window. */
+// oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
 export function performOnNode(context: ActionContext, window: AppWindow, backendNodeId: number, action: LocatorAction, budget: Budget): Promise<void> {
   const step: Step = { context, devtools: context.devtools, window, backendNodeId, operation: budget.call, deadline: budget.waits, budget };
   switch (action.kind) {
@@ -168,18 +169,19 @@ export async function performAtPoint(context: ActionContext, window: AppWindow, 
     case 'dragTo':
       if (!touch) return drag(budget, window, at, () => Promise.resolve(whole(action.target)));
       await touchDrag(budget, window, { from: at, to: whole(action.target) }, { holdMs: DRAG_HOLD_MS });
-      return;
+      return undefined;
     case 'swipeTo': {
       const to = whole(action.target);
       if (!touch) return drag(budget, window, at, () => Promise.resolve(to), action.durationMs ?? SWIPE_TO_MS);
       if (Math.hypot(to.x - at.x, to.y - at.y) < MIN_TOUCH_SWIPE_PX / (await zoomOf(window))) throw notActionable('the requested touch swipe path is too short for Chromium to read as a pan');
       await touchDrag(budget, window, { from: at, to }, { durationMs: action.durationMs ?? SWIPE_TO_MS });
-      return;
+      return undefined;
     }
     case 'swipe':
       if (touch) return touchSwipeWindow(budget, window, action, at);
       return swipe(budget, window, at, await window.page.evaluate(viewportSize), action);
   }
+  return undefined;
 }
 
 /** A swipe on the window itself, from its centre. */
@@ -187,6 +189,7 @@ export async function swipeWindow(context: ActionContext, window: AppWindow, act
   if (context.touchscreen) return touchSwipeWindow(budget, window, action);
   const size = await window.page.evaluate(viewportSize);
   await swipe(budget, window, whole({ x: size.width / 2, y: size.height / 2 }), size, action);
+  return undefined;
 }
 
 /** Types into the focused element of the shown window, one character at a time: no key goes out once the caller stopped waiting. */
@@ -539,6 +542,7 @@ async function attachFiles(step: Step, count: number, attach: (backendNodeId: nu
   await checkFolderUpload(step, step.backendNodeId, count, directory);
   if (count === 0) await step.budget.send(() => step.devtools.callOn(step.window.page, step.backendNodeId, 'clearFiles', true));
   else await step.budget.send(() => attach(step.backendNodeId, true));
+  return undefined;
 }
 
 /**
@@ -598,6 +602,7 @@ async function dragTo(step: Step, action: ActionOf<'dragTo'>): Promise<void> {
       throw cause;
     }),
   );
+  return undefined;
 }
 
 /**
@@ -679,6 +684,7 @@ async function swipeNode(step: Step, action: ActionOf<'swipe'>): Promise<void> {
   const box = await contentBox(step);
   if (box === undefined) throw notActionable('the element has no box on screen to swipe');
   await swipe(step.budget, step.window, point, box, action);
+  return undefined;
 }
 
 /**

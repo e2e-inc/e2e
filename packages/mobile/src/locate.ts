@@ -18,6 +18,7 @@ import type { MobilePlatform } from './options.ts';
 import { compileSelector } from './selector.ts';
 
 /** Resolves one expression to the nodes it currently matches; `platform` is the one agent-device selectors match for. */
+// oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
 export function resolveExpression(
   expression: LocatorExpression,
   index: readonly ProjectedNode[],
@@ -167,6 +168,7 @@ function roleState(node: SemanticNode, key: (typeof STATE_KEYS)[number]): boolea
  * unless the query says `visible`, which drops hidden nodes for every kind.
  * `withoutPackage` matches a test id by its short form (`ANDROID_RESOURCE_ID`).
  */
+// oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
 function matchesQuery(entry: ProjectedNode, query: SemanticQuery, withoutPackage: boolean): boolean {
   const node = entry.node;
   if (query.visible === true && node.states?.hidden === true) return false;

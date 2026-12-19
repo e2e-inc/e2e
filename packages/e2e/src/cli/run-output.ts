@@ -38,6 +38,7 @@ export function claimRunnerOutput(): RunnerOutput {
 async function drainRunnerOutput(): Promise<void> {
   if (claimed !== undefined) return claimed.drain();
   await Promise.all([process.stdout, process.stderr].map((stream) => new Promise<void>((resolve) => void stream.write('', () => resolve()))));
+  return undefined;
 }
 
 /**

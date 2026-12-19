@@ -246,6 +246,7 @@ export async function locateIn(
   withScreen = false,
 ): Promise<{ readonly nodes: readonly SemanticNode[]; readonly screen: WindowRead | undefined }> {
   const read = await readAll(devtools, window, context, expression, withScreen);
+  // oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
   const hasRoleQuery = (part: LocatorExpression): boolean => {
     switch (part.kind) {
       case 'query':
@@ -310,6 +311,7 @@ export async function locateIn(
       return adjusted;
     };
     adjust(read.root);
+    // oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
     const rewriteRoles = (part: LocatorExpression, roots: readonly SemanticNode[]): LocatorExpression => {
       switch (part.kind) {
         case 'query': {

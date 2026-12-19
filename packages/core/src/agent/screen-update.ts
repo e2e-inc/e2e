@@ -363,6 +363,7 @@ function screenshotNote(pixels: Pick<ExecutorPixels, 'width' | 'height' | 'scale
 }
 
 /** Why pixels did not reach the model, and what to do instead. */
+// oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
 function withheldAdvice(code: VisionDegradation): string {
   switch (code) {
     case 'MASKING_UNPROVEN':
@@ -411,6 +412,7 @@ const NO_LISTED_NODE_CHANGED = 'No listed node changed within the wait after thi
  * identical screenshot backs the tree: the tree alone cannot tell a drawn
  * effect (a filled dot, a color) from none.
  */
+// oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
 function renderUnchanged(since: string, observation: ExecutorObservation, expectedChange: boolean, pixels: PixelEvidence): string {
   const looked = `re-observed as revision ${observation.revision}${describeLocation(observation)}`;
   if (pixels === 'changed') {

@@ -684,6 +684,7 @@ function mapActionText(action: RecordedAction, map: TraceTextMap): RecordedActio
     case 'tool':
       return withSummary(action);
   }
+  return undefined;
 }
 
 /**

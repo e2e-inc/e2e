@@ -67,6 +67,7 @@ function pagePattern(pattern: TextPattern, exact = false, innermost = false): Pa
 }
 
 /** The expressions directly inside a part: a frame's source or a selector's scope, a query's scope, a filter's source and `has` locators, an index's source, a union's sides. */
+// oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
 function partsOf(expression: LocatorExpression): readonly LocatorExpression[] {
   switch (expression.kind) {
     case 'custom': {
@@ -152,6 +153,7 @@ function selectorsOf(expression: LocatorExpression, into: Set<string>, frameInto
  * sides go through different frames is refused before anything is read,
  * since no document holds both.
  */
+// oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
 function framesAlong(expression: LocatorExpression): readonly string[] {
   switch (expression.kind) {
     case 'union': {
@@ -280,6 +282,7 @@ function directFilter(expression: LocatorExpression): AllCandidateFilter | undef
     seen.add(key);
     filters.push(candidate);
   };
+  // oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
   const isSelectorOnly = (part: LocatorExpression): boolean => {
     switch (part.kind) {
       case 'custom': {
@@ -296,6 +299,7 @@ function directFilter(expression: LocatorExpression): AllCandidateFilter | undef
         return false;
     }
   };
+  // oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
   const visit = (part: LocatorExpression, inHas: boolean): boolean => {
     switch (part.kind) {
       case 'index':
@@ -395,6 +399,7 @@ const ARIA_EXPANDED_ROLES: ReadonlySet<string> = new Set([
 const ARIA_LEVEL_ROLES: ReadonlySet<string> = new Set(['heading', 'listitem', 'row', 'treeitem']);
 
 /** Whether an expression's terminal query is `displayValue`, which cannot compose as a scope, `has`/`hasNot`, or `or()` branch in the web engine. */
+// oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
 function isDisplayValueExpression(expression: LocatorExpression): boolean {
   switch (expression.kind) {
     case 'query':
@@ -954,6 +959,7 @@ export async function locate(page: CdpPage, requested: LocatorExpression, option
         expr: LocatorExpression,
         subRoot: SemanticNode,
         override?: ReadonlyMap<string, ReadonlySet<string>>,
+        // oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
       ): Promise<SemanticNode[]> => {
         switch (expr.kind) {
           case 'query': {
@@ -1070,6 +1076,7 @@ export async function locate(page: CdpPage, requested: LocatorExpression, option
      * resolved in the iframe's document, and each scoped selector into a mark
      * whose matches the page found from its scope's.
      */
+    // oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
     const rewrite = async (part: LocatorExpression, scope: string): Promise<LocatorExpression> => {
       switch (part.kind) {
         case 'custom': {

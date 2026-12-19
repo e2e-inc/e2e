@@ -110,6 +110,7 @@ export async function typeText(page: Pick<Page, 'keyboard'>, text: string, delay
     signal.throwIfAborted();
     await page.keyboard.type(character, { delay });
   }
+  return undefined;
 }
 
 /**

@@ -697,6 +697,7 @@ export class LocatorEngine {
       status: 'passed',
       detail: `scrollTo ${action.edge} on the screen`,
     });
+    return undefined;
   }
 
   /** Performs one pointer action at a viewport point, with no node behind it. */

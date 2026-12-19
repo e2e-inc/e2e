@@ -194,7 +194,7 @@ export async function serveSessionDaemon(options: ServeSessionOptions): Promise<
       if (telemetry === undefined) return;
       const ready = guard.loadedConfigs.size === 0 ? readTelemetryOnce(telemetry) : Promise.resolve(telemetry.enabled);
       void ready.then((enabled) => {
-        if (!enabled || !telemetry.enabled) return;
+        if (!enabled || !telemetry.enabled) return undefined;
         telemetry.record(liveSessionEvent(summary));
         return telemetry.sendQueued();
       });
@@ -209,6 +209,7 @@ export async function serveSessionDaemon(options: ServeSessionOptions): Promise<
   const onAbortSignal = (): void => requestStop('signal received');
   options.signal?.addEventListener('abort', onAbortSignal, { once: true });
 
+  // oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
   const dispatch = async (request: DaemonRequest, signal: AbortSignal): Promise<DaemonReply> => {
     switch (request.type) {
       case 'open': {

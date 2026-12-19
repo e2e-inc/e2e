@@ -132,6 +132,7 @@ const MAX_PROVIDER_KEY_DOWNLOAD_BYTES = 16 * 1024 * 1024;
 /** A secret can arrive while an unscanned download is being written. */
 export function scanDownload(file: string, ledger: SecretLedger | undefined) {
   if (ledger && isTextLike(mediaTypeFor(file)) && redactsDownloads(ledger)) return redactDownload(file, ledger);
+  return undefined;
 }
 
 /**

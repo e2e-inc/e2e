@@ -298,7 +298,7 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
         connection.close();
       }
     }
-    return;
+    return undefined;
   }
 
   const databases: Database[] = [];
@@ -427,7 +427,7 @@ async function backgroundStorage(
 ): Promise<unknown> {
   const url = new URL(origin);
   if (!/^https?:$/.test(url.protocol) || url.href !== `${url.origin}/`) throw new Error('invalid storage origin');
-  if (seed && !seed.localStorage.length && !seed.indexedDB?.length) return;
+  if (seed && !seed.localStorage.length && !seed.indexedDB?.length) return undefined;
   const { root } = connection;
   if (router) await raceAbort(() => router.enable(), signal, 'browser storage');
   const disconnected = new AbortController();

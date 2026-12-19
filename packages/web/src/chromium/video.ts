@@ -116,7 +116,7 @@ export class VideoRecorder {
   private async end(closed: boolean, discard = false): Promise<void> {
     const segment = this.current;
     this.current = undefined;
-    if (segment === undefined) return;
+    if (segment === undefined) return undefined;
     const { session, encoder, absolute, startedAt } = segment;
     if (!closed && !discard) await this.snap(segment);
     segment.off();
@@ -127,9 +127,10 @@ export class VideoRecorder {
     } catch (cause) {
       this.failure ??= new EngineError('ENGINE_FAILURE', `video segment ${path.basename(absolute)} could not be finalized: ${cause instanceof Error ? cause.message : String(cause)}`, { retryable: false, cause });
       rmSync(absolute, { force: true });
-      return;
+      return undefined;
     }
     if ((statSync(absolute, { throwIfNoEntry: false })?.size ?? 0) > 0) this.finished.push({ absolute, startedAt });
+    return undefined;
   }
 
   /** Returns file-backed blobs. The attempt owns their directory until collection completes. */

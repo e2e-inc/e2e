@@ -320,6 +320,7 @@ export function detectMobileBuilds(projectDir: string, dependsOn: (name: string)
 }
 
 /** The iOS build's commands and the comment above them; every build leaves the `.app` under `build/`. */
+// oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
 function iosBuild(manager: PackageManager, build: IosBuild): { comment: string; lines: string[] } {
   switch (build.kind) {
     case 'expo':
@@ -344,6 +345,7 @@ function iosBuild(manager: PackageManager, build: IosBuild): { comment: string; 
 }
 
 /** The Android build's commands and the comment above them; every build writes the APK at {@link APK}. */
+// oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
 function androidBuild(manager: PackageManager, build: AndroidBuild): { comment: string; lines: string[] } {
   const gradle = '(cd android && ./gradlew :app:assembleRelease -PreactNativeArchitectures=x86_64)';
   switch (build.kind) {
@@ -370,6 +372,7 @@ function androidBuild(manager: PackageManager, build: AndroidBuild): { comment: 
  * `execCommand` on purpose: CI files use the short forms the CI docs and
  * vendor examples use (`npx`, `bunx`), not `npm exec --` or `bun run`.
  */
+// oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
 function exec(manager: PackageManager, command: string): string {
   switch (manager) {
     case 'npm':
@@ -384,6 +387,7 @@ function exec(manager: PackageManager, command: string): string {
 }
 
 /** The install that fails instead of updating the lockfile. */
+// oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
 function frozenInstall(manager: PackageManager, yarnBerry: boolean): string {
   switch (manager) {
     case 'npm':
@@ -582,6 +586,7 @@ const GITLAB_STORE: Record<PackageManager, string | undefined> = {
 const COREPACK = ['command -v corepack || npm install --global corepack', 'corepack enable'];
 
 /** The commands that install the package manager and the dependencies in a `node` image, with the cache inside the project. */
+// oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
 function gitlabInstall(context: WorkflowContext): string[] {
   const { manager } = context;
   switch (manager) {

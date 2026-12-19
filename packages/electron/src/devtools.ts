@@ -211,7 +211,7 @@ export class DevTools {
     if (world === undefined) return;
     void world
       .then((contextId) => {
-        if (page.isClosed() || page.generation !== generation) return;
+        if (page.isClosed() || page.generation !== generation) return undefined;
         return page.session.send('Runtime.evaluate', {
           expression: `globalThis[Symbol.for(${JSON.stringify(watches)})]?.get(${JSON.stringify(id)})?.()`,
           contextId,

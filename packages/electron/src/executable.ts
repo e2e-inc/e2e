@@ -206,6 +206,7 @@ function locateExecutable(projectRoot: string, executablePath: string | undefine
 }
 
 /** The executable a launch starts, checked: an `executablePath` that runs, or the project's downloaded Electron binary. */
+// oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
 export function resolveExecutable(projectRoot: string, executablePath: string | undefined, env: RunEnv, platform: NodeJS.Platform = process.platform): string {
   const found = locateExecutable(projectRoot, executablePath, env, platform);
   switch (found.kind) {
@@ -278,6 +279,7 @@ async function download(installed: ElectronPackage, env: RunEnv, log: (line: str
 }
 
 /** For `e2e doctor`: what a run would start, without downloading anything. */
+// oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
 export function describeExecutable(projectRoot: string, executablePath: string | undefined, env: RunEnv, platform: NodeJS.Platform = process.platform): { readonly status: 'pass' | 'warn' | 'fail'; readonly message: string } {
   const found = locateExecutable(projectRoot, executablePath, env, platform);
   switch (found.kind) {

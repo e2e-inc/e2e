@@ -610,7 +610,10 @@ class GuardedUpload {
       while (!this.#done) {
         const result = this.#reader ? await this.#reader.read() : await this.#iterator!.next();
         if (this.#done) return;
-        if (result.done) return this.#finish(true);
+        if (result.done) {
+          this.#finish(true);
+          return;
+        }
         const chunk: unknown = result.value;
         if (typeof chunk !== 'string' && !isUint8Array(chunk)) {
           this.invalidChunk = true;

@@ -22,7 +22,7 @@ export default function StaleDom() {
 
   useEffect(() => {
     if (done) {
-      return;
+      return undefined;
     }
     const interval: ReturnType<typeof setInterval> = setInterval(() => {
       setGeneration((previous) => previous + 1);

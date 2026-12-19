@@ -63,6 +63,7 @@ export const DEVICE_POINTER_ACTIONS: readonly PointerActionKind[] = ['tap', 'dou
  * routes only declared kinds. They are refused here so the switch stays
  * exhaustive against the contract.
  */
+// oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
 export function pointerInteraction(
   client: AgentDeviceClient,
   point: ViewportPoint,

@@ -57,6 +57,7 @@ export const NO_FILTERS: WatchFilters = { file: undefined, title: undefined };
  * Each rerun reads the project's files afresh (`freshGraph`), so a saved
  * helper is what the next run collects.
  */
+// oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
 export function planRun(base: RunOptions, filters: WatchFilters, trigger: WatchTrigger): RunOptions {
   if (trigger.kind === 'start') return { ...base, freshGraph: true };
   const filtered: RunOptions = {
@@ -414,6 +415,7 @@ function helpText(pc: ReturnType<typeof picocolors.createColors>, full: boolean)
 }
 
 /** Names the event that caused this run. */
+// oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
 function triggerLabel(trigger: WatchTrigger): string {
   switch (trigger.kind) {
     case 'files':

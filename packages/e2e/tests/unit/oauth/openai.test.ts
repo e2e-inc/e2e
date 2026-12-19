@@ -196,7 +196,7 @@ describe('Codex login', () => {
         expect(form.get('redirect_uri')).toBe(`${issuer.url}/deviceauth/callback`);
         return json(response, 200, tokenReply);
       }
-      json(response, 404, {});
+      return json(response, 404, {});
     });
     const provider = createCodexProvider({ issuer: issuer.url });
     let shown: unknown;

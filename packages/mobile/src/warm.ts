@@ -55,6 +55,7 @@ async function closeSession(client: AgentDeviceClient): Promise<string | undefin
   } catch (cause) {
     if (!isNoSession(cause)) return message(cause);
   }
+  return undefined;
 }
 
 /**

@@ -404,6 +404,7 @@ function watchFailure(placed: FrameLayers, saw: Disturbance | undefined): string
         ? 'the viewport resized while the screenshot was taken, which can move a masked element out from under its mask, so the screenshot is withheld'
         : undefined;
   }
+  return undefined;
 }
 
 /** Why one world's masks, placed as `before`, did not hold through a capture as `now` finds them; undefined when they did. */

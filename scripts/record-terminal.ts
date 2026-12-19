@@ -57,7 +57,7 @@ function parse() {
       },
     });
   } catch (error) {
-    fail(error instanceof Error ? error.message : String(error));
+    return fail(error instanceof Error ? error.message : String(error));
   }
 }
 
@@ -99,7 +99,7 @@ function buildTape(): string {
       ? commandTape({ ...shared, command: shellLine(positionals), timeout })
       : keysTape(shared, readFileSync(path.resolve(options.tape), 'utf8'));
   } catch (error) {
-    abort(error instanceof Error ? error.message : String(error));
+    return abort(error instanceof Error ? error.message : String(error));
   }
 }
 

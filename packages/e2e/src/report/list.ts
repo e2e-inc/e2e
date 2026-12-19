@@ -1502,6 +1502,7 @@ export class ListReporter {
  * runs (`starting service "postgres"`), and the word for its completion
  * (`ready`); a reused process says `reused` instead.
  */
+// oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
 function setupWording(step: SetupStep): { verb: string; subject: string; done: string } {
   switch (step.kind) {
     case 'collect':

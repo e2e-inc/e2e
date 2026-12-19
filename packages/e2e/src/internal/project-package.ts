@@ -52,6 +52,7 @@ function installedSpec(specs: ReturnType<typeof sectionSpecs>, manager: PackageM
     case 'yarn':
       return undefined;
   }
+  return undefined;
 }
 
 /** The nearest package.json from `cwd` up that lists `name`, its package manager, and the spec that manager installs from. */

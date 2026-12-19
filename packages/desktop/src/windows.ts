@@ -73,6 +73,7 @@ export class PointWindows {
       case 'pendingFirst':
         return undefined;
     }
+    return undefined;
   }
 
   /** A point of a call that names no screen is no longer in the coordinates of the window in use. */

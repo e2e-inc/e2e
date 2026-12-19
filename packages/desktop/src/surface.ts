@@ -975,7 +975,7 @@ export class DesktopSurface {
       if (action.kind === 'scrollIntoView') {
         const shown = await this.capture(operation);
         if (shown === undefined || shown.root.states?.hidden === true) throw notActionable('the window is not on screen (minimized, or closed), so it cannot be brought into view');
-        return;
+        return undefined;
       }
       if (action.kind !== 'swipe') throw notActionable(`the window takes swipe and scrollIntoView only, not ${action.kind}; act on a node`);
       // The root is the window as it is now: read it again, since a locate or a restart may have moved on from the last observation.
@@ -1086,6 +1086,7 @@ export class DesktopSurface {
         throw unsupported(`the desktop engine cannot perform ${action.kind}`);
     }
     await this.settle(operation);
+    return undefined;
   }
 
   /** The agent reads the screen right after acting, so its actions let the UI settle first; a test's own steps verify with `expect`. */
@@ -1318,6 +1319,7 @@ export class DesktopSurface {
     await this.sendKey(combo, window, `press ${key}`, operation, owner);
     // As after every other agent action: the app reacts to the key before the agent reads the screen again.
     await this.settle(operation);
+    return undefined;
   }
 
   /** Where a call's keys go; a window it names is made the app's key window first. */

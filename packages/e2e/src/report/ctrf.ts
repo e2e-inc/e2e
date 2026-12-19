@@ -133,6 +133,7 @@ function errorBody(clean: Clean, error: ReportError, actor?: string): string {
 }
 
 /** A result's status as CTRF reads it; `rawStatus` keeps the word itself. */
+// oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
 function resultStatus(status: ReportResult['status']): CtrfStatus {
   switch (status) {
     case 'passed':
@@ -149,6 +150,7 @@ function resultStatus(status: ReportResult['status']): CtrfStatus {
 }
 
 /** An attempt's status as CTRF reads it: a timeout failed, an interrupted attempt reached no verdict. */
+// oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
 function attemptStatus(status: AttemptView['status']): CtrfStatus {
   switch (status) {
     case 'passed':
@@ -164,6 +166,7 @@ function attemptStatus(status: AttemptView['status']): CtrfStatus {
 }
 
 /** A step's status as CTRF reads it: a blocked step ran and was stopped before a verdict, which is not a skip. */
+// oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
 function stepStatus(status: ReportStep['status']): CtrfStatus {
   switch (status) {
     case 'passed':

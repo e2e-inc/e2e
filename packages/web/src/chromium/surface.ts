@@ -237,7 +237,7 @@ function unboundCall(): EngineCall {
 
 /** In the isolated world so a test's paused clock cannot stop a screenshot. */
 function waitForPaint(): Promise<void> | undefined {
-  if (document.hidden || performance.getEntriesByType('paint').length > 0) return;
+  if (document.hidden || performance.getEntriesByType('paint').length > 0) return undefined;
   return new Promise((resolve) => {
     const timer = setTimeout(resolve, 100);
     requestAnimationFrame(() => requestAnimationFrame(() => {

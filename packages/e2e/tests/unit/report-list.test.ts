@@ -164,7 +164,10 @@ const pausesOf = new WeakMap<ListReporter, ReturnType<typeof pauseEvents>>();
 function showStepPrompt(reporter: ListReporter, shown: ShownPrompt | undefined): void {
   const pauses = pausesOf.get(reporter) ?? pauseEvents(reporter.handle, () => undefined);
   pausesOf.set(reporter, pauses);
-  if (shown === undefined) return pauses.show(undefined);
+  if (shown === undefined) {
+    pauses.show(undefined);
+    return;
+  }
   const keys =
     shown.keyboard === false
       ? []

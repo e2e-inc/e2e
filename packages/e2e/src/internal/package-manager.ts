@@ -246,6 +246,7 @@ export function installCommand(manager: PackageManager): { args: string[]; env: 
 }
 
 /** The command that runs the package.json script `name` with the given manager. */
+// oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
 export function runScriptCommand(manager: PackageManager, name: string): string {
   switch (manager) {
     case 'npm':
@@ -265,6 +266,7 @@ export function runScriptCommand(manager: PackageManager, name: string): string 
  * `yarn e2e` runs a package.json script named e2e before the binary, and
  * Yarn 1 takes the binary's flags as its own without the separator.
  */
+// oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
 export function execCommand(manager: PackageManager, command: string): string {
   switch (manager) {
     case 'npm':
@@ -285,6 +287,7 @@ export function execCommand(manager: PackageManager, command: string): string {
  * `bunx` are the forms MCP clients document, and Yarn 1 prints a banner to
  * stdout unless silenced, with a flag Yarn 2 and later refuse.
  */
+// oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
 export function execArgv({ manager, yarnBerry }: Pick<ProjectManager, 'manager' | 'yarnBerry'>): { readonly command: string; readonly args: readonly string[] } {
   switch (manager) {
     case 'npm':
@@ -299,6 +302,7 @@ export function execArgv({ manager, yarnBerry }: Pick<ProjectManager, 'manager' 
 }
 
 /** The command that adds `name` as a dev dependency with the given manager. */
+// oxlint-disable-next-line typescript/consistent-return -- Oxlint does not recognize this exhaustive switch.
 export function addDevDependencyCommand(manager: PackageManager, name: string): string {
   switch (manager) {
     case 'npm':

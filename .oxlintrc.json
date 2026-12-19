@@ -59,7 +59,6 @@
     // Burn down one type-aware rule per PR.
     "typescript/no-unsafe-type-assertion": "off",
     "typescript/unbound-method": "off",
-    "typescript/consistent-return": "off",
     "typescript/no-unnecessary-type-assertion": "off",
     "typescript/no-unnecessary-boolean-literal-compare": "off",
     "typescript/no-misused-spread": "off",

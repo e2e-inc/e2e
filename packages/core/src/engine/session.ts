@@ -840,6 +840,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
       const startedMs = Date.now();
       const observed = (await session.observe(operation)).root;
       await performRaw(leftSince(operation, startedMs), observed, swipe);
+      return undefined;
     },
     async rootRef(operation) {
       return memory(operation).root ?? (await session.observe(operation)).root;
@@ -938,7 +939,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
           signal: openOptions.signal,
         });
       } catch (cause) {
-        return normalize(cause, `opening a handle on engine ${engine.name}`);
+        normalize(cause, `opening a handle on engine ${engine.name}`);
       }
       // Without dispose() the handle could never be closed, so it is refused before anything holds it.
       if (typeof opened !== 'object' || opened === null || typeof (opened as { dispose?: unknown }).dispose !== 'function') {
