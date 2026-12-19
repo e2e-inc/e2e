@@ -1536,8 +1536,9 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
    * (`hidesSubtree`, a role query) while the node still paints, as a spinner
    * marked decorative does. `display: contents` generates no box of its own
    * while every child still paints (Shopify's one-page checkout form is one),
-   * so such an element is shown when some child element or text is, and
-   * hidden when nothing under it is. Its text paints in its own `visibility`,
+   * so such an element is shown when some element or text it renders is (a
+   * slot's assigned nodes, a shadow host's shadow tree), and hidden when
+   * nothing it renders is. Its text paints in its own `visibility`,
    * which a range's box does not reflect, so text under a hidden one is
    * hidden, where Playwright calls it visible.
    */
@@ -1546,7 +1547,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     if (style === undefined) return true;
     if (isSkippedContent(el)) return true;
     if (style.display === 'contents') {
-      for (let child = firstChildOf(el); child !== null; child = nextSiblingOf(child)) {
+      for (const child of renderedChildrenOf(el)) {
         if (child instanceof Element && !isHidden(child)) return false;
         if (child.nodeType === 3 && style.visibility === 'visible' && isVisibleText(child as Text)) return false;
       }

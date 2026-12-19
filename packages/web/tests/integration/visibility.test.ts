@@ -109,6 +109,19 @@ describe('visibility where Playwright reads a range box alone', () => {
   });
 });
 
+describe('a display: contents element around a slot', () => {
+  it('is shown when a node assigned to the slot is, where Playwright reads only the slot\'s own children', async () => {
+    await page.setContent(`
+      <x-tools id="tools"><button>Invite</button></x-tools>
+      <script>
+        document.getElementById('tools').attachShadow({ mode: 'open' }).innerHTML = '<div id="toolbar" role="toolbar" aria-label="Actions" style="display:contents"><slot></slot></div>';
+      </script>
+    `);
+    expect(await hiddenOf('#toolbar')).toEqual({ reader: false, playwright: true });
+    expect((await captureTree()).map((node) => [node.role, node.name])).toContainEqual(['toolbar', 'Actions']);
+  });
+});
+
 describe('the bounding box', () => {
   /** The reader's rect for one element next to Playwright's `boundingBox()`. */
   async function boxOf(selector: string) {
