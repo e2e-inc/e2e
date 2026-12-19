@@ -188,6 +188,9 @@ interface Binding {
   readonly offs: (() => void)[];
 }
 
+/** The largest width or height `Emulation.setDeviceMetricsOverride` accepts: a larger request must not fail the popup's setup. */
+const MAX_REQUESTED_SIDE = 10_000_000;
+
 /** The window size a `window.open` call's features ask for (`width=480`, `height=640`), when they name both. */
 function requestedWindowSize(features: readonly string[]): ViewportSize | undefined {
   const side = (name: string): number => {
@@ -196,7 +199,7 @@ function requestedWindowSize(features: readonly string[]): ViewportSize | undefi
   };
   const width = side('width');
   const height = side('height');
-  return [width, height].every((length) => Number.isInteger(length) && length > 0) ? { width, height } : undefined;
+  return [width, height].every((length) => Number.isInteger(length) && length > 0 && length <= MAX_REQUESTED_SIDE) ? { width, height } : undefined;
 }
 
 /** One navigation the engine has in flight: the tab it navigates, and the document request a test route aborted during it. */
