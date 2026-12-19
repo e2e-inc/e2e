@@ -138,6 +138,8 @@ function attemptViews(result: ReportResult, groups: ReadonlyMap<string, ReportSe
   const attempts = groups.get(result.serialGroupId)?.attempts ?? [];
   return attempts.map((attempt, index) => {
     const member = attempt.members.find((candidate) => candidate.testId === result.testId);
+    // A hook can explain a skip. A sibling's failure belongs only to that sibling.
+    const hideGroupError = member?.status === 'passed' || (member?.status === 'skipped' && member.skip?.cause !== 'hook-failed');
     const ran = member !== undefined && memberRan(member);
     return {
       id: member?.id,
@@ -151,8 +153,7 @@ function attemptViews(result: ReportResult, groups: ReadonlyMap<string, ReportSe
       durationMs: member?.durationMs ?? 0,
       // Older reports lack `cutRetry`; infer it from the attempt's status.
       cut: attempt.cutRetry ?? isCutSerialRetry(attempt.status, index, true),
-      // The group's error is often another member's, so a member that passed or skipped never shows it; any other falls back to it.
-      error: member?.status === 'passed' || member?.status === 'skipped' ? member.error : (member?.error ?? attempt.error),
+      error: member?.error ?? (hideGroupError ? undefined : attempt.error),
       steps: member?.steps ?? [],
       appLog: member?.appLog ?? [],
       failure: member?.failure,
