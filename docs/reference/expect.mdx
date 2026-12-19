@@ -257,26 +257,21 @@ A list form's failure message lists every text observed.
 | `toHaveText([...])` | The match count equals the list length, and the match at each position satisfies the entry there: a string exactly after normalization, a `RegExp` by test. An empty list holds when nothing matches |
 | `toContainText([...])` | Each entry is contained by a distinct match, in list order, as Playwright's does. Extra matches before, between, or after are fine, a repeated entry needs a match of its own, and an empty list always holds |
 
-Both list forms check order. When order does not matter, wait for the list
-to finish loading, read every row in that list with
-[`allTextContents()`](/reference/screen#alltextcontents), and compare sorted
-copies with [`toEqual`](#toequal). That check catches missing or extra rows,
-including duplicates. In the example below, the page shows `Loading` until
-the list is complete.
+Both list forms check order. When order does not matter, wait for the page
+to confirm loading finished. In this example, `Items loaded` appears only
+after the final batch. Polling the rows alone can pass before that batch
+arrives.
+
+Read all rows in the list with
+[`allTextContents()`](/reference/screen#alltextcontents), then compare sorted
+copies with [`toEqual`](#toequal) to catch missing or extra rows, including
+duplicates.
 
 ```ts
 const rows = screen.getByRole('list', 'Items').getByRole('listitem');
-await screen.getByText('Loading').waitFor({ state: 'hidden' });
+await screen.getByText('Items loaded').waitFor();
 const actual = await rows.allTextContents();
 expect([...actual].sort()).toEqual(['Beta', 'Alpha'].sort());
-```
-
-If the list is still changing, use [`expect.poll`](#polling-a-value) to read
-and sort the rows again on each attempt.
-
-```ts
-const rows = screen.getByRole('list', 'Items').getByRole('listitem');
-await expect.poll(async () => (await rows.allTextContents()).sort()).toEqual(['Beta', 'Alpha'].sort());
 ```
 
 <Note>
