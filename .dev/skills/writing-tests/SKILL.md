@@ -33,7 +33,7 @@ Every new or edited test must pass on a loaded CI runner, not only on a quiet la
 - **Stress timing-sensitive tests before shipping.** Run a new or edited test that waits, races, or times out 20 times in a row, ideally alongside the full package suite for CPU load, and fix any failure at the root:
 
   ```bash
-  for i in $(seq 1 20); do pnpm --filter <pkg> exec vitest run <file> || break; done
+  for i in $(seq 1 20); do pnpm --filter <pkg> exec vitest run <file> || exit 1; done
   ```
 
 `e2e/no-test-sleep` enforces the sleep rule in `packages/*/tests/**`: it flags a `new Promise` that only resolves from a non-zero `setTimeout`, and non-zero `setTimeout` or `scheduler.wait` from `node:timers/promises`. A timer that caps an event wait (the executor also passes `resolve` to a listener) is allowed. For a deliberate negative wait, a timer-contract test, a fake-timer-driven delay, or a fake modeling a slow dependency, add `// oxlint-disable-next-line e2e/no-test-sleep -- <reason>`. The legacy baseline in `.oxlintrc.json` only shrinks; never add a file to it.

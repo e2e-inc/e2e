@@ -11,6 +11,8 @@ const sleep = { messageId: 'sleep' };
 tester.run('e2e/no-test-sleep', noTestSleep, {
   valid: [
     'await new Promise((resolve) => setTimeout(resolve, 0));',
+    'await new Promise((resolve) => setTimeout(resolve, +0));',
+    'await new Promise((resolve) => setTimeout(resolve, -0));',
     'await new Promise((resolve) => setTimeout(resolve));',
     'await new Promise((resolve) => setImmediate(resolve));',
     'await new Promise((resolve) => queueMicrotask(resolve));',
@@ -19,6 +21,7 @@ tester.run('e2e/no-test-sleep', noTestSleep, {
     'await new Promise((_resolve, reject) => setTimeout(() => reject(new Error("timed out")), 100));',
     'await new Promise((resolve) => setTimeout(() => console.log("tick"), 100));',
     'await new Promise((resolve) => setTimeout(other, 100));',
+    'await new Promise((resolve) => setTimeout((resolve) => resolve(), 100, done));',
     'await new Promise(() => setTimeout(done, 100));',
     'await vi.waitFor(() => expect(calls).toBe(1));',
     'setTimeout(callback, 100);',
@@ -27,12 +30,14 @@ tester.run('e2e/no-test-sleep', noTestSleep, {
     'await new Promise((resolve) => { const timer = setTimeout(() => resolve(false), 500); socket.on("open", () => { clearTimeout(timer); resolve(true); }); });',
     "import { setTimeout } from 'node:timers/promises'; await setTimeout(0);",
     "import { setTimeout as sleep } from 'node:timers/promises'; await sleep();",
+    "import { setTimeout as sleep } from 'node:timers/promises'; function check(sleep) { sleep(100); }",
     "import { scheduler } from 'node:timers/promises'; await scheduler.yield();",
     "import { setTimeout } from 'node:timers'; setTimeout(callback, 100);",
     'await sleep(100);',
   ],
   invalid: [
     { code: 'await new Promise((resolve) => setTimeout(resolve, 200));', errors: [sleep] },
+    { code: 'await new Promise((resolve) => { pending.forEach((resolve) => resolve()); setTimeout(resolve, 100); });', errors: [sleep] },
     { code: 'await new Promise((r) => setTimeout(r, ms));', errors: [sleep] },
     { code: 'await new Promise<void>((resolve) => { setTimeout(resolve, 50); });', errors: [sleep] },
     { code: 'await new Promise(function (resolve) { setTimeout(resolve, 50); });', errors: [sleep] },

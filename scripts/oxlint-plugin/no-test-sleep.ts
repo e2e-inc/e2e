@@ -1,15 +1,12 @@
-import { defineRule, type ESTree } from '@oxlint/plugins';
+import { defineRule, type ESTree, type SourceCode, type Variable } from '@oxlint/plugins';
 
 type Callback = ESTree.Function | ESTree.ArrowFunctionExpression;
+type TimerImport = 'setTimeout' | 'scheduler' | 'namespace';
 
 const TIMERS_PROMISES = new Set(['node:timers/promises', 'timers/promises']);
 
-/** Local names bound by `node:timers/promises` imports in the current file. */
-interface TimerImports {
-  setTimeout: Set<string>;
-  scheduler: Set<string>;
-  namespace: Set<string>;
-}
+/** Each reference to a timer import, keyed by its identifier node. */
+type TimerImports = Map<ESTree.Node, TimerImport>;
 
 function isCallback(node: ESTree.Node | undefined): node is Callback {
   return node?.type === 'ArrowFunctionExpression' || node?.type === 'FunctionExpression';
@@ -57,35 +54,18 @@ function topLevelExpressions(fn: Callback): ESTree.Expression[] {
   });
 }
 
-function isCallOf(expression: ESTree.Expression, name: string): boolean {
-  return expression.type === 'CallExpression' && expression.callee.type === 'Identifier' && expression.callee.name === name;
+/** True when the timer receives the executor's resolver or a callback that calls it. */
+function resolvesWith(handler: ESTree.Node | undefined, resolve: Variable): boolean {
+  const isResolver = (node: ESTree.Node | undefined) => resolve.references.some(({ identifier }) => identifier === node);
+  if (!isCallback(handler)) return isResolver(handler);
+  return topLevelExpressions(handler).some((expression) => expression.type === 'CallExpression' && isResolver(expression.callee));
 }
 
-/** True when the timer callback is `resolve` itself or a function that calls it. */
-function resolvesWith(handler: ESTree.Node | undefined, resolve: string): boolean {
-  if (handler?.type === 'Identifier') return handler.name === resolve;
-  return isCallback(handler) && topLevelExpressions(handler).some((expression) => isCallOf(expression, resolve));
-}
-
-/** A missing or literal `0` delay only yields to the next macrotask; it does not wait on the clock. */
+/** A missing delay or a literal zero, including signed zero, only yields to the next macrotask. */
 function isZeroDelay(delay: ESTree.Node | undefined): boolean {
-  return delay === undefined || (delay.type === 'Literal' && delay.value === 0);
-}
-
-/** Counts identifier references to `name` under `node`, skipping non-computed member and key names. */
-function countReferences(node: unknown, name: string): number {
-  if (Array.isArray(node)) return node.reduce((sum: number, child) => sum + countReferences(child, name), 0);
-  if (typeof node !== 'object' || node === null || !('type' in node)) return 0;
-  const ast = node as ESTree.Node;
-  if (ast.type === 'Identifier') return ast.name === name ? 1 : 0;
-  let count = 0;
-  for (const [key, child] of Object.entries(ast)) {
-    if (key === 'parent') continue;
-    if (key === 'property' && ast.type === 'MemberExpression' && !ast.computed) continue;
-    if (key === 'key' && ast.type === 'Property' && !ast.computed) continue;
-    count += countReferences(child, name);
-  }
-  return count;
+  if (delay === undefined) return true;
+  if (delay.type === 'UnaryExpression' && (delay.operator === '+' || delay.operator === '-')) delay = delay.argument;
+  return delay.type === 'Literal' && delay.value === 0;
 }
 
 /**
@@ -93,35 +73,39 @@ function countReferences(node: unknown, name: string): number {
  * `resolve` is also used elsewhere (an event listener, a callback), the timer
  * is a cap on a real wait, not a sleep.
  */
-function isSleepExecutor(executor: Callback): boolean {
-  const resolve = executor.params[0];
-  if (resolve?.type !== 'Identifier') return false;
+function isSleepExecutor(executor: Callback, sourceCode: SourceCode): boolean {
+  const param = executor.params[0];
+  if (param?.type !== 'Identifier') return false;
+  const resolve = sourceCode.getScope(executor).set.get(param.name);
+  if (!resolve) return false;
   const timers = topLevelExpressions(executor)
     .map(unwrapTimer)
     .filter(
       (timer): timer is ESTree.CallExpression =>
         timer.type === 'CallExpression' &&
         isSetTimeout(timer.callee) &&
-        resolvesWith(timer.arguments[0], resolve.name) &&
+        resolvesWith(timer.arguments[0], resolve) &&
         !isZeroDelay(timer.arguments[1]),
     );
   if (timers.length === 0) return false;
-  const inTimers = timers.reduce((sum, timer) => sum + countReferences(timer, resolve.name), 0);
-  return countReferences(executor.body, resolve.name) === inTimers;
+  return resolve.references.every(({ identifier }) => timers.some((timer) => timer.range[0] <= identifier.range[0] && identifier.range[1] <= timer.range[1]));
 }
 
-function collectTimerImports(program: ESTree.Program): TimerImports {
-  const imports: TimerImports = { setTimeout: new Set(), scheduler: new Set(), namespace: new Set() };
+/** Only references bound to the import count, even when a nested scope reuses its name. */
+function collectTimerImports(program: ESTree.Program, sourceCode: SourceCode): TimerImports {
+  const imports: TimerImports = new Map();
   for (const statement of program.body) {
     if (statement.type !== 'ImportDeclaration' || !TIMERS_PROMISES.has(String(statement.source.value))) continue;
     for (const specifier of statement.specifiers) {
-      if (specifier.type !== 'ImportSpecifier') {
-        imports.namespace.add(specifier.local.name);
-        continue;
+      let kind: TimerImport = 'namespace';
+      if (specifier.type === 'ImportSpecifier') {
+        const imported = specifier.imported.type === 'Identifier' ? specifier.imported.name : String(specifier.imported.value);
+        if (imported !== 'setTimeout' && imported !== 'scheduler') continue;
+        kind = imported;
       }
-      const imported = specifier.imported.type === 'Identifier' ? specifier.imported.name : String(specifier.imported.value);
-      if (imported === 'setTimeout') imports.setTimeout.add(specifier.local.name);
-      else if (imported === 'scheduler') imports.scheduler.add(specifier.local.name);
+      const [binding] = sourceCode.getDeclaredVariables(specifier);
+      if (!binding) continue;
+      for (const { identifier } of binding.references) imports.set(identifier, kind);
     }
   }
   return imports;
@@ -129,22 +113,17 @@ function collectTimerImports(program: ESTree.Program): TimerImports {
 
 /** `scheduler` or `timers.scheduler` bound to `node:timers/promises`. */
 function isScheduler(node: ESTree.Node, imports: TimerImports): boolean {
-  if (node.type === 'Identifier') return imports.scheduler.has(node.name);
-  return (
-    propertyName(node) === 'scheduler' &&
-    node.type === 'MemberExpression' &&
-    node.object.type === 'Identifier' &&
-    imports.namespace.has(node.object.name)
-  );
+  if (imports.get(node) === 'scheduler') return true;
+  return node.type === 'MemberExpression' && propertyName(node) === 'scheduler' && imports.get(node.object) === 'namespace';
 }
 
 /** `sleep(ms)`, `timers.setTimeout(ms)`, or `scheduler.wait(ms)` from `node:timers/promises`. */
 function isPromiseTimer(callee: ESTree.Node, imports: TimerImports): boolean {
-  if (callee.type === 'Identifier') return imports.setTimeout.has(callee.name);
+  if (imports.get(callee) === 'setTimeout') return true;
   if (callee.type !== 'MemberExpression') return false;
   const name = propertyName(callee);
   if (name === 'wait') return isScheduler(callee.object, imports);
-  return name === 'setTimeout' && callee.object.type === 'Identifier' && imports.namespace.has(callee.object.name);
+  return name === 'setTimeout' && imports.get(callee.object) === 'namespace';
 }
 
 /**
@@ -163,10 +142,10 @@ export const noTestSleep = defineRule({
     },
   },
   createOnce(context) {
-    let imports: TimerImports = { setTimeout: new Set(), scheduler: new Set(), namespace: new Set() };
+    let imports: TimerImports = new Map();
     return {
       Program(node) {
-        imports = collectTimerImports(node);
+        imports = collectTimerImports(node, context.sourceCode);
       },
       CallExpression(node) {
         if (isPromiseTimer(node.callee, imports) && !isZeroDelay(node.arguments[0])) {
@@ -176,7 +155,7 @@ export const noTestSleep = defineRule({
       NewExpression(node) {
         if (node.callee.type !== 'Identifier' || node.callee.name !== 'Promise') return;
         const executor = node.arguments[0];
-        if (isCallback(executor) && isSleepExecutor(executor)) context.report({ node, messageId: 'sleep' });
+        if (isCallback(executor) && isSleepExecutor(executor, context.sourceCode)) context.report({ node, messageId: 'sleep' });
       },
     };
   },
