@@ -1,6 +1,6 @@
 ---
 name: writing-tests
-description: Gate whether a unit or integration test in e2e-inc/e2e earns its place, avoid low-value edge-case slop, and audit or prune unnecessary tests. Use whenever adding, modifying, reviewing, or auditing tests under packages/*/tests/.
+description: Gate whether a unit or integration test in e2e-inc/e2e earns its place and stays deterministic under load, avoid low-value edge-case slop, and audit or prune unnecessary tests. Use whenever adding, modifying, reviewing, auditing, or fixing flaky tests under packages/*/tests/.
 metadata:
   internal: true
 ---
@@ -23,21 +23,20 @@ Answer all four questions before writing a new test, adding a case, or keeping a
 
 ## 2. Determinism gate
 
-A test that passes on a quiet laptop and fails on a loaded CI runner is a bug in the test. Every new or edited test must hold under load.
+Every new or edited test must pass on a loaded CI runner, not only on a quiet laptop. When a test fails only under load, find out whether the test or the product races before changing either.
 
-Never:
+- **Wait on the effect itself, never sleep.** `await new Promise((r) => setTimeout(r, 200))` and `await sleep(200)` from `node:timers/promises` hope the work finished. Wait on the effect you assert with `vi.waitFor`, `expect.poll`, a promise the code resolves, or the signal that proves it happened (`Network.setCookie` or `cookieStore.set` resolving, `waitForRequest`, `Target.targetDestroyed`, `before-quit`). A navigation finishing does not mean a cookie write, a request, or a teardown landed. Read state such as `navigator.userActivation` only after that barrier, as a precondition check.
+- **Use fake timers for time-driven logic.** `vi.useFakeTimers()` replaces real delays. `setTimeout(r, 0)` is a macrotask yield, not a sleep, and stays allowed.
+- **Do not assert wall-clock throughput or byte ratios.** "At least N frames in 1 s" or "output under 2x input" swings with runner speed. Count events and ticks instead.
+- **Size real-browser timeouts for CI load.** A budget that only just fits locally fails on a busy runner. Size it so only the deliberate stall in the test can exhaust it.
+- **Attach diagnostics to status assertions.** `expect(res.status).toBe(200)` fails with `expected 500 to be 200` and nothing else; write `expect(res.status, JSON.stringify(res.error)).toBe(200)`.
+- **Stress timing-sensitive tests before shipping.** Run a new or edited test that waits, races, or times out 20 times in a row, ideally alongside the full package suite for CPU load, and fix any failure at the root:
 
-- **Sleep to synchronize.** `await new Promise((r) => setTimeout(r, 200))` hopes the work finished; `e2e/no-test-sleep` rejects it in `packages/*/tests/**`. Wait on the event or condition (`vi.waitFor`, `expect.poll`, a promise the code resolves) or use `vi.useFakeTimers()`. `setTimeout(r, 0)` is a macrotask yield, not a sleep, and stays allowed. For a deliberate negative wait or a timer-contract test, add `// oxlint-disable-next-line e2e/no-test-sleep -- <reason>`. The legacy baseline in `.oxlintrc.json` only shrinks; never add a file to it.
-- **Wait for signal A, then assert unrelated effect B.** A navigation finishing does not mean a cookie write, a request, or a teardown landed. Wait on B itself.
-- **Assert wall-clock throughput or byte ratios.** "At least N frames in 1 s" or "output under 2x input" swings with runner speed. Use fake timers, or count events and ticks.
-- **Size real-browser timeouts to the happy path.** A budget that only just fits locally fails under CI load. Size it so only the deliberate stall in the test can exhaust it.
-- **Assert a bare status or code.** `expect(res.status).toBe(200)` fails with `expected 500 to be 200` and nothing else.
+  ```bash
+  for i in $(seq 1 20); do pnpm --filter <pkg> exec vitest run <file> || break; done
+  ```
 
-Always:
-
-- **Put a barrier before asserting an async effect.** Use the browser or process signal that proves it happened: `Network.setCookie` or `cookieStore.set` resolving, `waitForRequest`, `Target.targetDestroyed`, `before-quit`, `navigator.userActivation`.
-- **Attach diagnostics to status assertions:** `expect(res.status, JSON.stringify(res.error)).toBe(200)`.
-- **Stress timing-sensitive tests before shipping.** Run a new or edited test that waits, races, or times out 20 times in a row under CPU load (for example, alongside the full package suite) and fix any failure at the root.
+`e2e/no-test-sleep` enforces the sleep rule in `packages/*/tests/**`: it flags a `new Promise` that only resolves from a non-zero `setTimeout`, and non-zero `setTimeout` or `scheduler.wait` from `node:timers/promises`. A timer that caps an event wait (the executor also passes `resolve` to a listener) is allowed. For a deliberate negative wait, a timer-contract test, a fake-timer-driven delay, or a fake modeling a slow dependency, add `// oxlint-disable-next-line e2e/no-test-sleep -- <reason>`. The legacy baseline in `.oxlintrc.json` only shrinks; never add a file to it.
 
 ## 3. Do NOT test (low-value catalog)
 
