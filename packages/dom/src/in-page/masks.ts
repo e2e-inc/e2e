@@ -48,8 +48,10 @@ export function placeMasks(selector: string): MaskState {
   };
   visit(document);
 
+  // Made in the HTML namespace, so each has a style in any document: in an SVG one, `createElement` makes an element with none.
+  const div = (): HTMLElement => document.createElementNS('http://www.w3.org/1999/xhtml', 'div') as HTMLElement;
   const resume: Animation[] = [];
-  const layer = document.createElement('div');
+  const layer = div();
   /** Takes back what a placement left in the page: the sheets, the layer, and the animations it cancelled. One it finished stays at its end. */
   const undo = (): void => {
     for (const root of adopted) root.adoptedStyleSheets = root.adoptedStyleSheets.filter((sheet) => sheet !== caret);
@@ -130,7 +132,7 @@ export function placeMasks(selector: string): MaskState {
     for (const element of elements) {
       const { x, y, width, height } = rawRect.call(element);
       boxes.push([x, y, width, height].map(Math.round).join(','));
-      const box = document.createElement('div');
+      const box = div();
       box.style.cssText = important(['all: initial', 'display: block', 'position: fixed', `left: ${x / zoom}px`, `top: ${y / zoom}px`, `width: ${width / zoom}px`, `height: ${height / zoom}px`, 'background: #000000', 'opacity: 1', 'visibility: visible']);
       layer.append(box);
       // Measured, not assumed: a page can lay the layer out in ways no formula here foresees.

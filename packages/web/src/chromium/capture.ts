@@ -96,7 +96,8 @@ const WATCH = `function (selector) {
   // A scroll made before placement can still dispatch its event under the capture: only one that finds the page elsewhere counts.
   const note = () => { if (!onePixel() && where() !== state.at) state.fired = true; };
   const targets = [window, window.visualViewport].filter((target) => target != null);
-  const probe = document.createElement('div');
+  // In the HTML namespace, so it has a style in an SVG document too.
+  const probe = document.createElementNS('http://www.w3.org/1999/xhtml', 'div');
   let observer;
   state.off = () => {
     for (const target of targets) target.removeEventListener('scroll', note);

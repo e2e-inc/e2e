@@ -140,6 +140,9 @@ const PAGES: Readonly<Record<string, string>> = {
   // The board renders its drop lane anew as the card is pressed, or as its drag starts.
   '/lane-remounts-on-press': remountsLane('mousedown'),
   '/lane-remounts-on-dragstart': remountsLane('dragstart'),
+  // An SVG document in a frame and in an object: it has no HTML element, and nothing in it to mask.
+  '/svg-frames': '<!doctype html><body><h1>Sales</h1><iframe src="/chart.svg"></iframe><object data="/chart.svg"></object></body>',
+  '/chart.svg': '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><rect fill="blue" width="100" height="100"/></svg>',
   // `dragstart` takes the source out of the document and the drop zone off the screen.
   '/drag-loses-both': `<!doctype html><body><div id="src" draggable="true" style="width:60px;height:30px;background:#ccc">Drag</div><div id="dst" ondragover="event.preventDefault()" style="width:60px;height:30px;background:#eee">Drop</div><script>
     globalThis.ended = 0;
@@ -214,7 +217,8 @@ function evaluate<T>(expression: string): Promise<T> {
 beforeAll(async () => {
   server = createServer((request, response) => {
     const { port } = server.address() as AddressInfo;
-    response.setHeader('content-type', request.url?.endsWith('.xhtml') === true ? 'application/xhtml+xml' : 'text/html');
+    const types: Readonly<Record<string, string>> = { xhtml: 'application/xhtml+xml', svg: 'image/svg+xml' };
+    response.setHeader('content-type', types[request.url?.split('.').at(-1) ?? ''] ?? 'text/html');
     // The same server under another host name is another site, so its frames run out of process.
     const own = PAGES[request.url ?? '']?.replaceAll('OTHER_SITE', `http://localhost:${port}`).replaceAll('TOP_SITE', `http://127.0.0.1:${port}`);
     response.end(own ?? (request.url === '/remote' ? REMOTE : MAIN.replace('REMOTE', `http://localhost:${port}/remote`)));
@@ -509,6 +513,17 @@ describe('CdpPage regressions on real Chromium', () => {
     const own = await tab(pathname);
     try {
       await expect(captureScreenshot(own, {}, call())).rejects.toMatchObject({ code: 'POLICY_DENIED', message: expect.stringContaining('no mask reaches') });
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('captures a page that shows an SVG document in a frame and in an object', async () => {
+    const own = await tab('/svg-frames');
+    try {
+      await expect.poll(() => own.frames().filter((frame) => frame.mainWorldId !== undefined).length).toBe(3);
+      expect((await captureScreenshot(own, {}, call())).size).toBeGreaterThan(0);
+      expect((await captureScreenshot(own, { fullPage: true }, call())).size).toBeGreaterThan(0);
     } finally {
       await own.close();
     }
