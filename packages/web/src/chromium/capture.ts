@@ -228,7 +228,8 @@ async function unreachedFields(page: CdpPage): Promise<string | undefined> {
   let fields: ClosedField[];
   try {
     fields = (await Promise.all(page.allSessions().map((session) => bounded(closedFields(session))))).flat();
-  } catch {
+  } catch (cause) {
+    if (page.isClosed()) throw cause;
     return UNCHECKED;
   }
   if (fields.length === 0) return undefined;
@@ -289,10 +290,15 @@ function inFrame<T>(page: CdpPage, frameId: string, world: 'main' | 'isolated', 
   const run = args.length === 0 ? `(${source})()` : source;
   const work = world === 'main' ? page.evaluateMainWorld<T>(frameId, run, args) : page.evaluateIsolated<T>(frameId, run, args);
   const late = (): Error => new Error('the frame did not answer in time');
+  // A closed page fails the capture instead of reading as a frame that stayed silent.
+  const silent = (cause: unknown): undefined => {
+    if (page.isClosed()) throw cause instanceof AggregateError ? cause.errors[0] : cause;
+    return undefined;
+  };
   const fixed = withTimeout(work, FRAME_MASK_TIMEOUT_MS, late);
-  if (frameId !== page.mainFrame) return fixed.catch(() => undefined);
+  if (frameId !== page.mainFrame) return fixed.catch(silent);
   const rest = withTimeout(raceAbort(work, budget.call.signal, 'screenshot'), Math.max(0, budget.deadline.remaining()), late);
-  return Promise.any([fixed, rest]).catch(() => undefined);
+  return Promise.any([fixed, rest]).catch(silent);
 }
 
 /**
@@ -390,7 +396,8 @@ async function captureUnderMasks(page: CdpPage, region: Region, scale: 'css' | '
   const main = placed[frames.indexOf(page.mainFrame)];
   let refused = placementFailure(placed, main);
   let shot: Shot | undefined;
-  let after: FrameLayers[];
+  let after: FrameLayers[] = [];
+  let removeError: unknown;
   const shotAbort = new AbortController();
   try {
     // Read once the masks are in, never beside them: placing them ends the animations, and a field one of those kept from being drawn is drawn from then on.
@@ -408,8 +415,13 @@ async function captureUnderMasks(page: CdpPage, region: Region, scale: 'css' | '
   } finally {
     // Stop any timed-out full-page capture from issuing Page.captureScreenshot after masks are removed.
     shotAbort.abort();
-    after = await Promise.all(frames.map((frameId) => removeFromFrame(page, frameId, selector, watch, budget)));
+    try {
+      after = await Promise.all(frames.map((frameId) => removeFromFrame(page, frameId, selector, watch, budget)));
+    } catch (cause) {
+      removeError = cause;
+    }
   }
+  if (removeError !== undefined) throw removeError;
   if (refused !== undefined || shot === undefined) return { masked, withheld: refused ?? 'the screenshot could not be taken' };
   if (page.frameChanges !== changes) return { masked, withheld: 'a frame attached, went away, or loaded another document while the screenshot was taken, so it is withheld' };
   for (let index = 0; index < frames.length; index += 1) {
