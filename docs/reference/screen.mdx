@@ -1772,15 +1772,21 @@ allTextContents(): Promise<string[]>;
 ```
 
 ```ts
-expect(await screen.getByRole('listitem').allTextContents()).toEqual(['Alpha', 'Beta']);
+const rows = screen.getByRole('list', 'Items').getByRole('listitem');
+await screen.getByText('Loading').waitFor({ state: 'hidden' });
+const actual = await rows.allTextContents();
+expect([...actual].sort()).toEqual(['Beta', 'Alpha'].sort());
 ```
 
 - Text reads as in [`textContent`](#textcontent).
 - It neither waits nor enforces exactly-one: zero matches is an empty array,
   as for [`all`](#all).
-- To check the texts, use
-  [`toHaveText([...])`](/reference/expect#locator-matchers) instead of a
-  loop.
+- Scope the read to the list or table you are checking. In the example above,
+  `Loading` stays visible until the list is complete.
+- If order matters, use
+  [`toHaveText([...])`](/reference/expect#tohavetext-and-tocontaintext).
+  Otherwise compare sorted copies, as shown above, so a missing or extra
+  copy still fails.
 
 #### `waitFor`
 
