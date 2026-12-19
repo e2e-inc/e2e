@@ -1647,13 +1647,21 @@ process.stdin.on('data', (chunk) => {
       ownsFrame: (id) => id === targetId,
     });
     await downloads.configure();
+    let triggerStarted = (): void => undefined;
+    const started = new Promise<void>((resolve) => {
+      triggerStarted = resolve;
+    });
+    // An action that runs alongside the trigger but outside it must see no cancel signal while the trigger waits.
+    const unrelated = started.then(() => downloadCancelSignal());
     await expect(downloads.collectDownloads(async () => {
       triggerSignal = downloadCancelSignal();
+      triggerStarted();
       await new Promise<void>((resolve) => {
         triggerSignal?.addEventListener('abort', () => resolve(), { once: true });
       });
     }, 1, 'context.waitForDownload', call(100))).rejects.toMatchObject({ code: 'ACTION_FAILED' });
     expect(triggerSignal?.aborted).toBe(true);
+    expect(await unrelated).toBeUndefined();
     expect(downloadCancelSignal()).toBeUndefined();
   });
 
