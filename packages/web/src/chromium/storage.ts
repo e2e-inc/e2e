@@ -47,31 +47,31 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
   const buffer = (encoded: string) => Uint8Array.from(atob(encoded), (char) => char.charCodeAt(0)).buffer;
   const readBlobs: (() => Promise<void>)[] = [];
   const pack = (name: 'key' | 'value', data: unknown) => {
-    const bufferUses = new Map<ArrayBufferLike, number>();
+    const uses = new Map<object, number>();
     const walked = new Set<object>();
-    const countBuffers = (item: unknown): void => {
+    const countUses = (item: unknown): void => {
       if (typeof item !== 'object' || item === null) return;
-      if (item instanceof ArrayBuffer) {
-        bufferUses.set(item, (bufferUses.get(item) ?? 0) + 1);
+      if (item instanceof ArrayBuffer || item instanceof Date) {
+        uses.set(item, (uses.get(item) ?? 0) + 1);
         return;
       }
       if (ArrayBuffer.isView(item)) {
-        bufferUses.set(item.buffer, (bufferUses.get(item.buffer) ?? 0) + 1);
+        uses.set(item.buffer, (uses.get(item.buffer) ?? 0) + 1);
         return;
       }
       if (walked.has(item)) return;
       walked.add(item);
       if (Array.isArray(item)) {
-        for (let i = 0; i < item.length; i += 1) if (i in item) countBuffers(item[i]);
+        for (let i = 0; i < item.length; i += 1) if (i in item) countUses(item[i]);
       } else if (item instanceof Map) {
-        for (const [k, v] of item) { countBuffers(k); countBuffers(v); }
+        for (const [k, v] of item) { countUses(k); countUses(v); }
       } else if (item instanceof Set) {
-        for (const v of item) countBuffers(v);
+        for (const v of item) countUses(v);
       } else if (Object.getPrototypeOf(item) === Object.prototype) {
-        for (const v of Object.values(item)) countBuffers(v);
+        for (const v of Object.values(item)) countUses(v);
       }
     };
-    countBuffers(data);
+    countUses(data);
     const refs = new Map<object, number>();
     let plain = true;
     const encode = (item: unknown): unknown => {
@@ -81,14 +81,21 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
       if (typeof item === 'object') {
         const object = Object.getPrototypeOf(item) === Object.prototype;
         if (!object && !Array.isArray(item)) plain = false;
-        if (item instanceof Date) return { d: item.toJSON() };
+        if (item instanceof Date) {
+          const ref = refs.get(item);
+          if (ref !== undefined) return { ref };
+          if ((uses.get(item) ?? 0) <= 1) return { d: item.toJSON() };
+          const id = refs.size + 1;
+          refs.set(item, id);
+          return { id, d: item.toJSON() };
+        }
         if (item instanceof RegExp) return { r: { p: item.source, f: item.flags } };
         if (item instanceof Error) return { e: { n: item.name, m: item.message, s: item.stack ?? '' } };
         if (item instanceof ArrayBuffer) {
           const ref = refs.get(item);
           if (ref !== undefined) return { ref };
           const b = base64(new Uint8Array(item));
-          if ((bufferUses.get(item) ?? 0) <= 1) return { ab: { b } };
+          if ((uses.get(item) ?? 0) <= 1) return { ab: { b } };
           const id = refs.size + 1;
           refs.set(item, id);
           return { id, ab: { b } };
@@ -97,7 +104,7 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
           if (item instanceof ArrayType) {
             const ref = refs.get(item);
             if (ref !== undefined) return { ref };
-            const shared = (bufferUses.get(item.buffer) ?? 0) > 1;
+            const shared = (uses.get(item.buffer) ?? 0) > 1;
             if (!shared && item.byteOffset === 0 && item.byteLength === item.buffer.byteLength) {
               return { ta: { k, b: base64(new Uint8Array(item.buffer, item.byteOffset, item.byteLength)) } };
             }
@@ -163,7 +170,11 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
       if (tag.v === 'undefined') return undefined;
       if (tag.v !== undefined) return Number(tag.v);
       if (tag.bi !== undefined) return BigInt(tag.bi);
-      if (tag.d !== undefined) return new Date(tag.d === null ? Number.NaN : tag.d);
+      if (tag.d !== undefined) {
+        const date = new Date(tag.d === null ? Number.NaN : tag.d);
+        if (tag.id !== undefined) refs.set(tag.id, date);
+        return date;
+      }
       if (tag.u !== undefined) return new URL(tag.u);
       if (tag.r) return new RegExp(tag.r.p, tag.r.f);
       if (tag.e) return Object.assign(new Error(tag.e.m), { name: tag.e.n, stack: tag.e.s });
@@ -344,6 +355,9 @@ function storageWorld(session: Session, frameId: string): Promise<Protocol.Page.
   return world;
 }
 
+/** The frame showed another origin by the time its storage was read: it navigated after it was picked for its origin. */
+class StorageOriginChanged extends Error {}
+
 /** Passes saved data as protocol arguments so no saved string becomes JavaScript source. */
 async function storageForFrame(session: Session, frameId: string, origin: string, seed?: Origin): Promise<unknown> {
   const { executionContextId } = await storageWorld(session, frameId);
@@ -352,7 +366,13 @@ async function storageForFrame(session: Session, frameId: string, origin: string
     arguments: [{ value: origin }, ...(seed === undefined ? [] : [{ value: seed }])],
     awaitPromise: true, returnByValue: true,
   });
-  if (exceptionDetails) throw new Error('the browser could not access origin storage');
+  if (exceptionDetails) {
+    // `originStorage` runs from its source text, so its own words are the only way it can name this case.
+    if ((exceptionDetails.exception?.description ?? exceptionDetails.text).includes('storage origin changed')) {
+      throw new StorageOriginChanged('the frame left the origin before its storage was read');
+    }
+    throw new Error('the browser could not access origin storage');
+  }
   return result.value;
 }
 
@@ -373,8 +393,9 @@ export async function exportStorageState(
     }
     for (const child of childFrames ?? []) await visit(session, child);
   };
+  // A frame that closed or navigated away leaves its origin to the background read.
   const ignoreClosedFrame = (cause: unknown) => {
-    if (connection.isClosed() || (!isDisconnectedError(cause) && !isNavigationRaceError(cause))) throw cause;
+    if (connection.isClosed() || (!isDisconnectedError(cause) && !isNavigationRaceError(cause) && !(cause instanceof StorageOriginChanged))) throw cause;
   };
   for (const session of openSessions) {
     await session.send('Page.getFrameTree').then(({ frameTree }) => visit(session, frameTree)).catch(ignoreClosedFrame);

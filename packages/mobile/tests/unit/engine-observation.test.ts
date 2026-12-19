@@ -44,6 +44,39 @@ describe('observation', () => {
     expect(interactive.fake.lastArgs('capture.snapshot')).toEqual({ interactiveOnly: true });
   });
 
+  it('names the pinned app by the declared identity in the location, and any other app by its own id', async () => {
+    // The device reports the pinned app as `com.apple.Preferences`, the id a build flavor would change.
+    const h = harness({ bundleId: 'Settings', identity: 'settings:app' });
+    await openHandle(h);
+    // Colon-free, so the location never parses as a URL.
+    expect((await h.handle.observe!({}, operation())).location).toBe('settings app / General');
+
+    h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, appName: 'Safari', appBundleId: 'com.apple.mobilesafari' }));
+    expect((await h.handle.observe!({}, operation())).location).toBe('com.apple.mobilesafari / General');
+
+    // A different app that reports the identity as its own id, as a store build would beside a flavor.
+    h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, appName: 'Store build', appBundleId: 'settings app' }));
+    expect((await h.handle.observe!({}, operation())).location).toBe('settings app (another app) / General');
+  });
+
+  it('keeps the declared identity on the pinned build when another build takes over its display name', async () => {
+    const h = harness({ bundleId: 'Example', identity: 'stable' });
+    await openHandle(h);
+    h.fake.respond('apps.open', () => ({ appName: 'Example', appBundleId: 'com.example.pr' }));
+    await h.handle.openApp!(undefined, operation());
+    // An app whose bundle id is the target's display name is still another app.
+    h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, appName: 'Other', appBundleId: 'Example' }));
+    expect((await h.handle.observe!({}, operation())).location).toBe('Example / General');
+
+    h.fake.respond('apps.open', () => ({ appName: 'Example', appBundleId: 'com.example.store' }));
+    await h.handle.openApp!({ app: 'com.example.store' }, operation());
+
+    h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, appName: 'Example', appBundleId: 'com.example.store' }));
+    expect((await h.handle.observe!({}, operation())).location).toBe('com.example.store / General');
+    h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, appName: 'Example', appBundleId: 'com.example.pr' }));
+    expect((await h.handle.observe!({}, operation())).location).toBe('stable / General');
+  });
+
   it('retries sparse snapshots and flags trees agent-device cut or left sparse as truncated', async () => {
     const h = harness();
     await openHandle(h);
@@ -263,6 +296,38 @@ describe('observation', () => {
     expect(unbounded.maskedRegionCount).toBe(0);
     await expect(h.handle.artifacts!.screenshot({}, operation())).rejects.toMatchObject({ category: 'configuration', code: 'POLICY_DENIED' });
     expect(h.fake.methods().filter((method) => method === 'capture.screenshot')).toHaveLength(screenshots);
+  });
+
+  it('masks a secure field on a screenshot that came back turned 90 degrees from the screen', async () => {
+    const h = harness();
+    // An iOS simulator in landscape can capture in portrait: a third of 390x844 for an 844x390 screen.
+    h.fake.respond('capture.screenshot', (args) => {
+      writeFileSync((args as { path: string }).path, encodePng({ width: 130, height: 282, channels: 3, pixels: new Uint8Array(130 * 282 * 3).fill(200) }));
+      return { path: (args as { path: string }).path };
+    });
+    h.fake.respond('capture.snapshot', () => ({
+      viewport: { width: 844, height: 390 },
+      nodes: [
+        { ref: 'e1', index: 0, depth: 0, type: 'application', label: 'Bank', rect: { x: 0, y: 0, width: 844, height: 390 } },
+        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'SecureTextField', label: 'Password', rect: { x: 100, y: 210, width: 300, height: 45 } },
+      ],
+    }));
+    await openHandle(h);
+
+    const capture = await h.handle.observe!({ pixels: true }, operation());
+    expect(capture.maskedRegionCount).toBe(1);
+    const shots = [capture.pixels!.data, new Uint8Array(await (await h.handle.artifacts!.screenshot({}, operation())).arrayBuffer())];
+    for (const shot of shots) {
+      const image = decodePng(shot);
+      const at = (x: number, y: number) => [...image.pixels.subarray((y * image.width + x) * image.channels, (y * image.width + x) * image.channels + 3)];
+      // The field turned clockwise, then counterclockwise: nothing says which way the image is turned.
+      expect(at(50, 80)).toEqual([0, 0, 0]);
+      expect(at(75, 200)).toEqual([0, 0, 0]);
+      expect(at(50, 200)).toEqual([200, 200, 200]);
+      expect(at(75, 80)).toEqual([200, 200, 200]);
+      // Where the field would sit on an upright image is left alone.
+      expect(at(20, 77)).toEqual([200, 200, 200]);
+    }
   });
 
   // Representative input paths under their budget: press, swipe, and navigate's lifecycle queue bridge.

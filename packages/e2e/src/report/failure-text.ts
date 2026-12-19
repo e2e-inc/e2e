@@ -124,6 +124,12 @@ export function toldAttempt(result: ReportResult, final: Outcome): AttemptView {
   return final.verdict;
 }
 
+/** How a flaky test passed: after its own failed attempts, or, for a serial member that failed none, on its group's retry. */
+function flakyLine(final: Outcome): string {
+  if (final.failedAttempts === 0) return 'Its serial group passed on a retry; this test failed in none of its own attempts.  ';
+  return `Passed after ${plural(final.failedAttempts, 'failed attempt')}; this page tells the last failure.  `;
+}
+
 /** A step that did not pass. */
 export type FailedStep = ReportStep & { readonly status: Exclude<ReportStep['status'], 'passed'> };
 
@@ -272,14 +278,15 @@ export function failureScreenshot(told: AttemptView): ReportArtifact | undefined
   return id === undefined ? undefined : told.artifacts.find((artifact) => artifact.id === id);
 }
 
-/** Artifacts of the told attempt by id, the failure's own first, one per kind. */
+/** Artifacts that belong to the told test, the failure's own first, one per kind; a serial member's never include a sibling's. */
 export function evidenceOf(told: AttemptView): ReportArtifact[] {
-  const byId = new Map(told.artifacts.map((artifact) => [artifact.id, artifact]));
+  const owned = told.owned.map(({ artifact }) => artifact);
+  const byId = new Map(owned.map((artifact) => [artifact.id, artifact]));
   const own = [told.failure?.screenshot, told.failure?.screen].flatMap((id) => (id === undefined ? [] : (byId.get(id) ?? [])));
   const seen = new Set(own.map((artifact) => artifact.id));
   const rest: ReportArtifact[] = [];
   const kinds = new Set<string>();
-  for (const artifact of told.artifacts) {
+  for (const artifact of owned) {
     if (seen.has(artifact.id) || kinds.has(artifact.kind) || artifact.kind === 'log') continue;
     kinds.add(artifact.kind);
     rest.push(artifact);
@@ -593,7 +600,7 @@ export function renderTracePage(report: Report1Document, result: ReportResult, f
   if (told.status !== 'skipped' && told.skip !== undefined) lines.push(`Also skipped: ${cell(told.skip.reason)}  `);
   const attempts = attemptsLine(result, final);
   if (attempts !== undefined) lines.push(`${attempts}  `);
-  if (result.status === 'flaky') lines.push(`Passed after ${plural(final.failedAttempts, 'failed attempt')}; this page tells the last failure.  `);
+  if (result.status === 'flaky') lines.push(flakyLine(final));
   if (lines.at(-1) !== '') lines.push('');
 
   const at = failedStepOf(told);

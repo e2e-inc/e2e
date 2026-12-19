@@ -135,6 +135,16 @@ describe('registration', () => {
     expect(() => registry.describe('late', () => {})).toThrow(/describe\(\) can only be called while a test module is being collected/);
   });
 
+  it('rejects a describe body that returns a callable thenable, as it does a Promise', async () => {
+    // oxlint-disable-next-line unicorn/no-thenable -- a function that is a thenable is the case under test
+    const thenable = Object.assign(() => {}, { then: () => {} });
+    await expect(
+      collectModule(async () => {
+        test.describe('bad', (() => thenable) as never);
+      }),
+    ).rejects.toThrow(/synchronously/);
+  });
+
   it('records skip modes, and test.only as the only option', async () => {
     const registration = await collectModule(async () => {
       test.skip('skipped', noop);
@@ -531,6 +541,12 @@ describe('registration', () => {
     await expect(collectModule(async () => { test('x', { retries: 11 }, noop); })).rejects.toThrow(/0 through 10/);
   });
 
+  it('points a Promise condition outside a test body at the body, not at the await', async () => {
+    const pending = Promise.resolve(false) as unknown as boolean;
+    expect(() => test.skip(pending, 'not here')).toThrow(/must be called inside a test body/);
+    expect(() => test.fail(pending, 'not here')).toThrow(/must be called inside a test body/);
+  });
+
   it('accepts trace and video modes on tests, groups, and setups, and rejects invalid or legacy spellings', async () => {
     const modes = 'off, on, retain-on-failure, on-first-retry, on-all-retries';
     for (const kind of ['trace', 'video'] as const) {
@@ -636,7 +652,7 @@ describe('setup tests', () => {
 });
 
 describe('serial groups', () => {
-  it('rejects nested serial groups and nested describe recording overrides', async () => {
+  it('rejects nested serial groups and nested describe overrides of unit-owned options', async () => {
     await expect(
       collectModule(async () => {
         test.describe('outer', { serial: true }, () => {
@@ -646,17 +662,36 @@ describe('serial groups', () => {
         });
       }),
     ).rejects.toThrow(/nested serial/);
-    for (const kind of ['trace', 'video'] as const) {
+    const forbidden = [
+      ['trace', 'off'],
+      ['video', 'off'],
+      ['skip', true],
+      ['platforms', ['web']],
+      ['session', 'author'],
+    ] as const;
+    for (const [key, value] of forbidden) {
       await expect(
         collectModule(async () => {
           test.describe('unit', { serial: true }, () => {
-            test.describe('inner', { [kind]: 'off' }, () => {
+            test.describe('inner', { [key]: value }, () => {
               test('x', noop);
             });
           });
         }),
-      ).rejects.toThrow(`describe option "${kind}" cannot be set inside a serial group`);
+      ).rejects.toThrow(`describe option "${key}" cannot be set inside a serial group`);
     }
+    // A falsy value below a plain describe fails a check that only reads the immediate parent or truthy values.
+    await expect(
+      collectModule(async () => {
+        test.describe('unit', { serial: true }, () => {
+          test.describe('plain', () => {
+            test.describe('inner', { skip: false }, () => {
+              test('x', noop);
+            });
+          });
+        });
+      }),
+    ).rejects.toThrow('describe option "skip" cannot be set inside a serial group');
   });
 
   it('rejects member overrides of unit-owned options inside a serial group', async () => {

@@ -198,14 +198,16 @@ function sameHook(a: ReportError, b: ReportError): boolean {
 }
 
 /**
- * What a rerun's collection found: the tests it collected by id, the files
- * it discovered but could not collect, the targets whose `tests` globs found
- * each uncollected file, and the test-target pairs (`rerunPairKey`) the
- * config can report (`reported`) and run (`runs`).
+ * What a rerun's collection found before its filters apply: the tests it
+ * collected by id, the files it discovered but could not collect, the
+ * targets the config declares, the targets whose `tests` globs found each
+ * uncollected file, and the test-target pairs (`rerunPairKey`) the config
+ * can report (`reported`) and run (`runs`).
  */
 export interface RerunCollection {
   readonly testIds: ReadonlySet<string>;
   readonly uncollectedFiles: ReadonlySet<string>;
+  readonly targetIds: ReadonlySet<string>;
   readonly uncollectedTargets?: ReadonlyMap<string, ReadonlySet<string>>;
   readonly reported?: ReadonlySet<string>;
   readonly runs?: ReadonlySet<string>;
@@ -216,8 +218,9 @@ export function rerunPairKey(testId: string, targetId: string): string {
   return `${targetId}\u0000${testId}`;
 }
 
-/** Whether a result stays in folded history: non-owed skips stay while reported; passed or failed rows stay only while runnable. */
+/** Whether a result stays in folded history: nothing on a deleted target; non-owed skips stay while reported; passed or failed rows stay only while runnable. */
 function retainable(result: ReportResult, collection: RerunCollection): boolean {
+  if (!collection.targetIds.has(result.targetId)) return false;
   if (collection.testIds.has(result.testId)) {
     const allowed = result.status === 'skipped' && !didNotPass(result) ? collection.reported : collection.runs;
     return allowed?.has(rerunPairKey(result.testId, result.targetId)) ?? true;
@@ -225,15 +228,16 @@ function retainable(result: ReportResult, collection: RerunCollection): boolean 
   return collection.uncollectedFiles.has(result.file) && (collection.uncollectedTargets?.get(result.file)?.has(result.targetId) ?? true);
 }
 
-/** Whether an owed result can still run on its target and should be carried forward. */
+/** Whether an owed result can still run on its target and should be carried forward. A filter such as `--target` only leaves it out for one run. */
 function stillRunnable(result: ReportResult, collection: RerunCollection): boolean {
+  if (!collection.targetIds.has(result.targetId)) return false;
   if (collection.testIds.has(result.testId)) {
     return collection.runs?.has(rerunPairKey(result.testId, result.targetId)) ?? true;
   }
   return collection.uncollectedFiles.has(result.file) && (collection.uncollectedTargets?.get(result.file)?.has(result.targetId) ?? true);
 }
 
-/** Retire deleted tests from history before the next fold can carry their old verdicts. */
+/** Retire deleted tests and targets before the next fold can carry their old verdicts. */
 export function retainCollectedHistory(report: Report1Document, collection: RerunCollection): Report1Document {
   const { results, serialGroups, carried, ...run } = report.run;
   const retained = results.filter((result) => retainable(result, collection));
@@ -285,8 +289,7 @@ export function retainCollectedHistory(report: Report1Document, collection: Reru
  */
 export function carryForward(lastRun: Report1Document, current: Report1Document, collected: RerunCollection): ReportCarried | undefined {
   const selected = new Set(current.run.results.filter((result) => result.selected !== false).map(rerunId));
-  const targets = new Set(current.run.targets.map((target) => target.id));
-  const notRun = (result: ReportResult): boolean => !selected.has(rerunId(result)) && stillRunnable(result, collected) && targets.has(result.targetId);
+  const notRun = (result: ReportResult): boolean => !selected.has(rerunId(result)) && stillRunnable(result, collected);
 
   const failedAgain = current.run.errors.filter(isSuiteHookFailure);
   const hooks = [...lastRun.run.errors.filter(isSuiteHookFailure), ...(lastRun.run.carried?.errors ?? [])];
