@@ -18,6 +18,9 @@ describe('URL globs', () => {
     expect(matches('a/*', 'http://localhost:3000/a/b')).toBe(true);
     expect(matches('https://*.example.com/**', 'https://shop.example.com/a')).toBe(true);
     expect(matches('https://*.example.com/**', 'https://example.com/a')).toBe(false);
+    expect(matches('http://127.*:80/a/*', 'http://127.0.0.1/a/1')).toBe(true);
+    expect(matches('https://*.example.com:443/**', 'https://shop.example.com/a')).toBe(true);
+    expect(matches('http://127.*:80/a/*', 'http://127.0.0.1:8080/a/1')).toBe(false);
   });
 
   it('keeps * in one segment, lets ** cross /, and reads {a,b} as either', () => {

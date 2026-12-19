@@ -47,7 +47,23 @@ export function urlPattern(expected: TextPattern, base: () => string): UrlPatter
   }
   const glob = resolveUrlGlob(expected.value, base);
   const pattern = new RegExp(urlGlobSource(glob));
-  return { matches: (url) => pattern.test(serialized(url)), label: glob };
+  return {
+    matches: (url) => {
+      const href = serialized(url);
+      // The browser drops a default port, which a globbed host such as `http://*.test:80/*` still spells out.
+      return pattern.test(href) || pattern.test(withDefaultPort(href));
+    },
+    label: glob,
+  };
+}
+
+const SCHEME_DEFAULT_PORTS: Readonly<Record<string, string>> = { 'http:': '80', 'ws:': '80', 'https:': '443', 'wss:': '443', 'ftp:': '21' };
+
+/** A serialized URL with its scheme's default port written out after the host, or the URL as given. */
+function withDefaultPort(href: string): string {
+  const port = SCHEME_DEFAULT_PORTS[href.slice(0, href.indexOf(':') + 1)];
+  if (port === undefined) return href;
+  return href.replace(/^[a-z]+:\/\/[^/?#]*/, (authority) => /:\d+$/.test(authority) ? authority : `${authority}:${port}`);
 }
 
 /**
