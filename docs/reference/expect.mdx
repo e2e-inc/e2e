@@ -1163,7 +1163,7 @@ timeout.
   and the value form of `toHaveAttribute` compares a string case-insensitively
   and adds the `i` flag to a `RegExp`; `ignoreCase: false` removes it.
 - `toHaveAttribute(name, value)` compares like `toHaveText`, after
-  normalization.
+  whitespace normalization, and keeps soft hyphens and zero-width spaces.
 - [`toHaveValue`](#tohavevalue) is the exception: it compares a value as it
   is.
 

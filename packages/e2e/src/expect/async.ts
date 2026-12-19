@@ -350,9 +350,11 @@ class AsyncExpectationImpl implements AsyncExpectation {
     const patterns = expected.map((entry) =>
       withIgnoreCase(toTextPattern(entry, { exact: true }), comparison.ignoreCase),
     );
+    // A regexp anywhere in the list reads the text as it is, so the message keeps what it read.
+    const regexp = patterns.some((pattern) => pattern.kind === 'regexp');
     const printed = (node: SemanticNode): string => {
       const actual = readField(def, node);
-      return actual === undefined ? `no ${def.field}` : printField(def, actual);
+      return actual === undefined ? `no ${def.field}` : printField(def, actual, regexp);
     };
     const satisfies = (node: SemanticNode, pattern: TextPattern): boolean => {
       const actual = readField(def, node);
