@@ -99,8 +99,6 @@ export function kernel(options: KernelOptions = {}): BrowserProvider {
     ...(scope === undefined ? {} : { scope }),
     async acquire(request: BrowserRequest): Promise<BrowserLease> {
       const client = clientFor(request.env);
-      request.signal.throwIfAborted();
-      // Without the request's signal: an abort after Kernel accepted the create would drop the response and leave its browser running.
       const browser = await client.create(
         {
           ...params,
@@ -113,6 +111,7 @@ export function kernel(options: KernelOptions = {}): BrowserProvider {
             ...(request.attemptId === undefined ? {} : { e2e_attempt: request.attemptId }),
           },
         },
+        request.signal,
       );
       if (request.signal.aborted) {
         const outcome = await client.delete(browser.sessionId, AbortSignal.timeout(10_000)).then(

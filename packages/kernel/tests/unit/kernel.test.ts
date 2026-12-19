@@ -34,6 +34,9 @@ const sdk = vi.hoisted(() => {
     constructor({ apiKey }: { apiKey: string }) {
       state.apiKeys.push(apiKey);
     }
+    withOptions() {
+      return this;
+    }
     browsers = {
       create: async (body: unknown, options?: { signal?: AbortSignal }) => {
         state.created.push({ body, signal: options?.signal });
@@ -163,6 +166,8 @@ describe('kernel()', () => {
     };
     await expect(kernel().acquire(request({ signal: controller.signal }))).rejects.toThrow('browser b1 arrived after the request was cancelled; deleted');
     expect(sdk.state.deleted).toEqual(['b1']);
+    await expect(kernel().acquire(request({ signal: controller.signal }))).rejects.toThrow();
+    expect(sdk.state.created).toHaveLength(1);
   });
 
   it('says so when a browser that arrived after cancellation could not be deleted', async () => {
