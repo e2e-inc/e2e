@@ -300,15 +300,6 @@
       }
     },
     {
-      "files": ["scripts/**/*.test.ts"],
-      "rules": {
-        // Node's test runner owns the promises returned by test and suite registration.
-        "typescript/no-floating-promises": ["error", {
-          "allowForKnownSafeCalls": [{ "from": "package", "package": "@types/node", "name": ["test", "suite"] }]
-        }]
-      }
-    },
-    {
       "files": ["packages/e2e/tests/types/*.ts"],
       "rules": {
         "eslint/no-unused-expressions": "off"
