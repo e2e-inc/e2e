@@ -257,15 +257,22 @@ A list form's failure message lists every text observed.
 | `toHaveText([...])` | The match count equals the list length, and the match at each position satisfies the entry there: a string exactly after normalization, a `RegExp` by test. An empty list holds when nothing matches |
 | `toContainText([...])` | Each entry is contained by a distinct match, in list order, as Playwright's does. Extra matches before, between, or after are fine, a repeated entry needs a match of its own, and an empty list always holds |
 
-Both list forms check order. When order does not matter, wait for the page
-to confirm loading finished. In this example, `Items loaded` appears only
-after the final batch. Polling the rows alone can pass before that batch
-arrives.
+<Note>
+Negated, `toContainText([...])` fails as soon as that ordered subsequence
+exists, so `not.toContainText(['Deleted'])` fails while any match contains
+`Deleted`.
+</Note>
 
-Read all rows in the list with
-[`allTextContents()`](/reference/screen#alltextcontents), then compare sorted
-copies with [`toEqual`](#toequal) to catch missing or extra rows, including
-duplicates.
+Both list forms check order. To ignore order, read every row in the intended
+list with [`allTextContents()`](/reference/screen#alltextcontents) and compare
+sorted copies with [`toEqual`](#toequal). That comparison catches missing or
+extra rows, including duplicates. A single read can miss rows in a paginated
+or virtualized list.
+
+`allTextContents()` does not wait. Wait for the page to confirm that the
+current list finished loading. Polling the rows alone can pass before the
+final batch arrives. In the example below, `Items loaded` appears only after
+that batch.
 
 ```ts
 const rows = screen.getByRole('list', 'Items').getByRole('listitem');
@@ -273,12 +280,6 @@ await screen.getByText('Items loaded').waitFor();
 const actual = await rows.allTextContents();
 expect([...actual].sort()).toEqual(['Beta', 'Alpha'].sort());
 ```
-
-<Note>
-Negated, `toContainText([...])` fails as soon as that ordered subsequence
-exists, so `not.toContainText(['Deleted'])` fails while any match contains
-`Deleted`.
-</Note>
 
 #### `toHaveValue`
 
