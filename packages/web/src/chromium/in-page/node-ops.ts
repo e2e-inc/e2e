@@ -1389,9 +1389,11 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (activeTag === 'IFRAME' || activeTag === 'WEBVIEW') return true;
       if (active instanceof HTMLElement && active.isContentEditable) return true;
       if (active instanceof HTMLTextAreaElement) return !active.readOnly && !active.disabled;
+      // A read-only input drops typed text whatever role it claims, as a select-like picker built on one does.
+      if (active instanceof HTMLInputElement && (active.readOnly || active.disabled)) return false;
       if (TYPEAHEAD_ROLES.has(elGetAttr(active, 'role') ?? '')) return true;
       // A date or time input takes typed digits; a range or color picker takes none.
-      if (active instanceof HTMLInputElement) return (TEXT_INPUT_TYPES.has(typeOf(active)) || TYPED_PICKER_TYPES.has(typeOf(active))) && !active.readOnly && !active.disabled;
+      if (active instanceof HTMLInputElement) return TEXT_INPUT_TYPES.has(typeOf(active)) || TYPED_PICKER_TYPES.has(typeOf(active));
       // Keys to the page itself, a select, a button, or a link (HTML or SVG) are lost or click. Any other element the app made
       // focusable (a canvas, a widget with a tabindex and key handlers of its own) opted into keys, as on the web.
       const activeDoc = ownerDocOf(active);
@@ -2792,8 +2794,14 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     const SECTIONING_ROLES = new Set(['article', 'complementary', 'main', 'navigation', 'region']);
     const focusableControls = new Set(['button', 'input', 'select', 'textarea', 'summary']);
     const tableRoles = new Set(['rowgroup', 'row', 'cell', 'gridcell', 'columnheader', 'rowheader']);
+    // Playwright's global ARIA attributes. A `title` is not one: `<span role="none" title="Tip">` stays presentational.
+    const globalAriaAttributes = [
+      'aria-atomic', 'aria-busy', 'aria-controls', 'aria-current', 'aria-describedby', 'aria-details', 'aria-dropeffect',
+      'aria-flowto', 'aria-grabbed', 'aria-hidden', 'aria-keyshortcuts', 'aria-label', 'aria-labelledby', 'aria-live',
+      'aria-owns', 'aria-relevant', 'aria-roledescription',
+    ];
     const hasGlobalAriaOrFocus = (el: Element): boolean => {
-      if (hasAttr(el, 'aria-label') || hasAttr(el, 'aria-labelledby') || hasAttr(el, 'aria-describedby') || hasAttr(el, 'title')) return true;
+      if (globalAriaAttributes.some((name) => hasAttr(el, name))) return true;
       const tabindex = getAttr(el, 'tabindex');
       if (tabindex !== null && tabindex.trim() !== '') return true;
       const tag = tagOf(el).toLowerCase();
@@ -2862,7 +2870,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         case 'select':
           return hasAttr(el, 'multiple') || (el as HTMLSelectElement).size > 1 ? 'listbox' : 'combobox';
         case 'img':
-          if (getAttr(el, 'alt') === '' && !hasGlobalAriaOrFocus(el)) return 'presentation';
+          if (getAttr(el, 'alt') === '' && !hasAttr(el, 'title') && !hasGlobalAriaOrFocus(el)) return 'presentation';
           return 'img';
         case 'header':
         case 'footer': {
@@ -3048,7 +3056,9 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       if (ariaLabel !== null && ariaLabel.trim() !== '') return ariaLabel;
       const tag = tagOf(el).toLowerCase();
       if (tag === 'br') return ' ';
-      if (tag === 'img' || (el instanceof HTMLInputElement && el.type === 'image')) {
+      // A `presentation` or `none` element has no text alternative of its own: only its content counts.
+      const presentational = isPresentationalRole(implicitRoleOf(el));
+      if (!presentational && (tag === 'img' || (el instanceof HTMLInputElement && el.type === 'image'))) {
         return getAttr(el, 'alt') ?? getAttr(el, 'title') ?? '';
       }
       if (el instanceof HTMLInputElement && (el.type === 'button' || el.type === 'submit' || el.type === 'reset')) {
@@ -3184,15 +3194,40 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       const after = pseudoContentOf(el, '::after');
       if (after !== '') parts.push(after);
       const joined = parts.join('');
-      if (joined !== '') return joined;
+      if (joined !== '' || presentational) return joined;
       const title = getAttr(el, 'title');
       return title === null ? '' : title.trim();
+    };
+    /** Each tree's controls with their `<label>` elements, read once per query from the labels' built-in `control` getter. */
+    const labelsByRoot = new Map<Node, Map<Element, HTMLLabelElement[]>>();
+    /**
+     * A control's `<label>` elements. Reading `labels` element by element walks the whole document for each one, and
+     * the browser gives only a labelable control a label, so a page's own `labels` property on another element is no label.
+     */
+    const labelsOf = (el: Element): readonly HTMLLabelElement[] => {
+      const root = rootNodeOf(el) as Document | ShadowRoot;
+      let byControl = labelsByRoot.get(root);
+      if (byControl === undefined) {
+        byControl = new Map();
+        labelsByRoot.set(root, byControl);
+        const controlOf = Object.getOwnPropertyDescriptor(HTMLLabelElement.prototype, 'control')?.get;
+        if (controlOf !== undefined && typeof root.querySelectorAll === 'function') {
+          for (const label of Array.from(root.querySelectorAll('label'))) {
+            if (label.namespaceURI !== 'http://www.w3.org/1999/xhtml') continue;
+            const control = controlOf.call(label) as Element | null;
+            if (control === null) continue;
+            const labels = byControl.get(control);
+            if (labels === undefined) byControl.set(control, [label]);
+            else labels.push(label);
+          }
+        }
+      }
+      return byControl.get(el) ?? [];
     };
     const NAME_PROHIBITED_ROLES = new Set([
       'caption', 'code', 'definition', 'deletion', 'emphasis', 'generic', 'insertion', 'mark', 'none', 'paragraph', 'presentation', 'strong', 'subscript', 'superscript', 'term', 'time',
     ]);
     const PLACEHOLDER_INPUT_TYPES = new Set(['text', 'password', 'number', 'search', 'tel', 'email', 'url']);
-    const LABELABLE_TAGS = new Set(['button', 'input', 'meter', 'output', 'progress', 'select', 'textarea']);
     const accTextOf = (el: Element, inReference = false, fromContent = false): string => normalizeText(rawAccTextOf(el, new Set(), inReference, includeHidden, false, fromContent));
     const nameOf = (el: Element, role: string): string => {
       if (NAME_PROHIBITED_ROLES.has(role)) return '';
@@ -3219,12 +3254,9 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
           if (btnTitle !== null && btnTitle.trim() !== '') return normalizeText(btnTitle);
         }
       }
-      // Built-in labelable controls and custom elements take label names, as in Playwright (a form-associated custom
-      // element exposes ElementInternals.labels); a <form> is neither, so its named `labels` input never names it.
-      const isLabelable = isHtmlNs && (LABELABLE_TAGS.has(local) || local.includes('-'));
-      const labels = isLabelable ? (el as Element & { labels?: NodeListOf<HTMLLabelElement> | null }).labels : null;
-      if (labels && labels.length > 0) {
-        const joined = Array.from(labels).map((label) => normalizeText(rawAccTextOf(label, new Set([el]), false, includeHidden || isAriaHidden(label), false))).filter(Boolean).join(' ');
+      const labels = labelsOf(el);
+      if (labels.length > 0) {
+        const joined = labels.map((label) => normalizeText(rawAccTextOf(label, new Set([el]), false, includeHidden || isAriaHidden(label), false))).filter(Boolean).join(' ');
         if (joined !== '') return joined;
       }
       if (isHtmlNs && local === 'input' && (el as Partial<HTMLInputElement>).type === 'file') return 'Choose File';

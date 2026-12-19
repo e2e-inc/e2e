@@ -16,7 +16,7 @@ import { invalidState } from '../support.ts';
 import { ProtocolError, type Connection, type Session } from './cdp/connection.ts';
 import { HeldInput, Keyboard, Mouse, Touchscreen, type DragProbe } from './cdp/input.ts';
 import { downloadCancelSignal } from './downloads.ts';
-import { isDisconnectedError, isNavigationRaceError, PageScriptError, PRE_MUTATION_DETACHED, stale } from './errors.ts';
+import { isDisconnectedError, isNavigationRaceError, pageCrashed, PageScriptError, PRE_MUTATION_DETACHED, stale } from './errors.ts';
 import { CLOCK_INIT_SCRIPT, clockControl } from './in-page/clock.ts';
 import { mayAffectGeometry, nodeOp, type NodeOps, type Readiness, type ScrollAlign } from './in-page/node-ops.ts';
 
@@ -589,6 +589,8 @@ export class CdpPage {
   private readonly openDialogs: { readonly session: Session; open: boolean; decided: boolean }[] = [];
   private closed = false;
   private crashedFlag = false;
+  /** How many times the renderer crashed, so a call fails only on a crash that happened while it ran. */
+  private crashes = 0;
   /** True between a main-frame navigation starting and its commit or stop, when Chromium stalls `Runtime.evaluate`. */
   private mainFrameNavigating = false;
   /** Every loader id seen on the main frame, so `navigate()` never settles on an older navigation's document. */
@@ -705,6 +707,15 @@ export class CdpPage {
   /** Whether the renderer crashed since the last document committed. */
   isCrashed(): boolean {
     return this.crashedFlag;
+  }
+
+  /**
+   * Throws the failure of a call on a page whose renderer crashed, until a
+   * navigation or reload commits a new document. `afterSend` says the call's
+   * input already went out, so it may have reached the app.
+   */
+  throwIfCrashed(afterSend = false): void {
+    if (this.crashedFlag) throw pageCrashed(afterSend);
   }
 
   /** Runs `handler` once the tab closes; returns the unsubscribe. */
@@ -835,6 +846,8 @@ export class CdpPage {
   async title(options?: { readonly timeoutMs: number; readonly signal: AbortSignal }): Promise<string> {
     if (this.evaluationStalled()) return '';
     if (options === undefined) {
+      // A tab listing still lists a crashed tab, with no title.
+      if (this.crashedFlag) return '';
       for (let tries = 0; tries < 3; tries += 1) {
         const stall = this.waitForStall();
         try {
@@ -844,7 +857,7 @@ export class CdpPage {
           read.catch(() => undefined);
           return typeof title === 'string' ? title : '';
         } catch (cause) {
-          if (this.evaluationStalled()) return '';
+          if (this.evaluationStalled() || this.crashedFlag) return '';
           if (this.closed || !isNavigationRaceError(cause)) throw cause;
         } finally {
           stall.cancel();
@@ -927,8 +940,10 @@ export class CdpPage {
   /** The page's own world in a frame, waiting a moment for one a navigation is about to make. */
   async mainWorld(frameId: string): Promise<number> {
     const frame = this.live(frameId);
+    this.throwIfCrashed();
     if (frame.mainWorldId !== undefined) return frame.mainWorldId;
     return this.waitFor(() => {
+      this.throwIfCrashed();
       const now = this.frameStates.get(frameId);
       if (now === undefined) throw stale(`frame ${frameId} is no longer in the page`);
       return now.mainWorldId;
@@ -938,6 +953,7 @@ export class CdpPage {
   /** The engine's isolated world in a frame, made once per document. */
   ensureIsolatedWorld(frameId: string): Promise<number> {
     const frame = this.live(frameId);
+    this.throwIfCrashed();
     if (frame.isolatedWorldId !== undefined) return Promise.resolve(frame.isolatedWorldId);
     if (frame.isolated === undefined) {
       const made = frame.session
@@ -1345,7 +1361,12 @@ export class CdpPage {
 
   // --- navigation ---
 
-  /** Waits for the main frame's current document to reach `waitUntil`, once a document other than `before` (and at least `expectedLoaderId`, when given) committed. */
+  /**
+   * Waits for the main frame's current document to reach `waitUntil`, once a
+   * document other than `before` (and at least `expectedLoaderId`, when given)
+   * committed. With `crashesBefore`, only a crash after that count fails the
+   * wait: a navigation that recovers a crashed tab commits a new document.
+   */
   private async settle(
     before: string | undefined,
     waitUntil: WaitUntil,
@@ -1354,12 +1375,15 @@ export class CdpPage {
     what: string,
     expectedLoaderId?: string,
     beforeCommit?: number,
+    crashesBefore?: number,
   ): Promise<void> {
     const event = waitUntil === 'domcontentloaded' ? 'DOMContentLoaded' : 'load';
     let idleTimer: ReturnType<typeof setTimeout> | undefined;
     try {
       await this.waitFor(() => {
-        if (this.crashedFlag) throw new EngineError('ENGINE_FAILURE', `${what}: the page crashed`, { retryable: false });
+        if (this.crashedFlag && (crashesBefore === undefined || this.crashes !== crashesBefore)) {
+          throw new EngineError('ENGINE_FAILURE', `${what}: the page crashed`, { retryable: false });
+        }
         const frame = this.frameStates.get(this.mainFrameId);
         if (frame === undefined) return undefined;
         if (expectedLoaderId !== undefined && !this.seenMainLoaders.has(expectedLoaderId) && frame.loaderId !== expectedLoaderId) return undefined;
@@ -1413,6 +1437,8 @@ export class CdpPage {
    * immediately without waiting.
    */
   async afterAction<T>(action: () => Promise<T>, timeoutMs: number, signal: AbortSignal): Promise<T> {
+    // A crashed renderer never answers input: the action fails before any goes out.
+    this.throwIfCrashed();
     const deadline = Date.now() + timeoutMs;
     const beforeLoader = this.frameStates.get(this.mainFrameId)?.loaderId;
     let started = false;
@@ -1450,6 +1476,8 @@ export class CdpPage {
       if (waitSignal.aborted) throw callAborted(waitSignal, 'navigation after action');
       const result = await action();
       if (waitSignal.aborted) throw callAborted(waitSignal, 'navigation after action');
+      // A crashed renderer never answers the flush below; the input already went out.
+      this.throwIfCrashed(true);
       const epilogueLeft = deadline - Date.now();
       const awaitingNavigation = !started && !stopped && !this.hasOpenDialog() && !this.closed;
       if (awaitingNavigation && epilogueLeft > 0) {
@@ -1461,6 +1489,8 @@ export class CdpPage {
           endFlush = resolve;
         });
         await this.raceWait(Promise.race([this.session.send('Page.enable').catch(() => undefined), dialogOpened]), epilogueLeft, waitSignal, 'action epilogue');
+        // A crash ends the flush at once, so it is no sign that the action's effects landed.
+        this.throwIfCrashed(true);
       }
       if (waitSignal.aborted) throw callAborted(waitSignal, 'navigation after action');
       const frame = this.frameStates.get(this.mainFrameId);
@@ -1492,6 +1522,9 @@ export class CdpPage {
     const aborted = options.checkRouteAbort?.();
     const failure = new NavigationError(errorText, url);
     if (aborted !== undefined) return new TestError('ACTION_FAILED', `navigation failed: a route aborted the request for ${aborted}: ${failure.message}`, { cause: failure });
+    if (errorText === 'net::ERR_ABORTED' || errorText === 'Download is starting') {
+      return new TestError('ACTION_FAILED', `navigation failed: ${failure.message}`, { cause: failure });
+    }
     if (options.appUnreachable === true) {
       const reason = unreachableReason(failure);
       if (reason !== undefined) return new EngineError('APP_UNREACHABLE', reason, { retryable: false, cause: failure });
@@ -1511,11 +1544,12 @@ export class CdpPage {
     const before = frame.loaderId;
     const beforeCommit = this.documents;
     const beforeWithin = this.withinDocument;
+    const crashesBefore = this.crashes;
     options.signal?.throwIfAborted();
     const sent = frame.session.send('Page.navigate', { url, frameId: this.mainFrameId, ...(options.referrer === undefined ? {} : { referrer: options.referrer }) });
     const answer = await this.raceWait(sent, Math.max(1, deadline - Date.now()), options.signal, 'navigation');
     // The browser hands a download to its download manager and aborts the navigation: the page stays where it was.
-    if (answer.isDownload === true) throw new NavigationError('Download is starting', url);
+    if (answer.isDownload === true) throw this.navigationFailure('Download is starting', url, options);
     if (answer.errorText !== undefined && answer.errorText !== '') {
       this.pendingErrorNavigation = answer.errorText !== 'net::ERR_ABORTED' && answer.loaderId !== undefined
         ? { beforeCommit }
@@ -1530,7 +1564,7 @@ export class CdpPage {
       }
       return;
     }
-    await this.settle(before, options.waitUntil ?? 'load', Math.max(1, deadline - Date.now()), options.signal, 'navigation', answer.loaderId, beforeCommit);
+    await this.settle(before, options.waitUntil ?? 'load', Math.max(1, deadline - Date.now()), options.signal, 'navigation', answer.loaderId, beforeCommit, crashesBefore);
     if (options.settleScripts && this.scriptLoader === answer.loaderId) {
       const allowance = Math.min(200, (deadline - Date.now()) / 2);
       if (allowance > 0) {
@@ -1598,6 +1632,7 @@ export class CdpPage {
   /** Reloads the main frame's document and waits for the new one to reach `waitUntil`. */
   async reload(options: Omit<NavigateOptions, 'checkRouteAbort' | 'appUnreachable' | 'referrer'>): Promise<void> {
     const deadline = Date.now() + options.timeoutMs;
+    const crashesBefore = this.crashes;
     options.signal?.throwIfAborted();
     const pendingError = this.pendingErrorNavigation;
     this.pendingErrorNavigation = undefined;
@@ -1637,7 +1672,7 @@ export class CdpPage {
           signal,
           'reload',
         );
-        await this.settle(before, options.waitUntil ?? 'load', Math.max(1, deadline - Date.now()), signal, 'reload', undefined, beforeCommit);
+        await this.settle(before, options.waitUntil ?? 'load', Math.max(1, deadline - Date.now()), signal, 'reload', undefined, beforeCommit, crashesBefore);
       },
       options.signal,
     );
@@ -1668,6 +1703,7 @@ export class CdpPage {
   private async traverse(delta: -1 | 1, options: Omit<NavigateOptions, 'checkRouteAbort' | 'appUnreachable' | 'referrer'>): Promise<void> {
     const direction = delta < 0 ? 'back' : 'forward';
     const deadline = Date.now() + options.timeoutMs;
+    const crashesBefore = this.crashes;
     let targetUrl = this.live(this.mainFrameId).url;
     let before = this.live(this.mainFrameId).loaderId;
     let documents = this.documents;
@@ -1715,7 +1751,7 @@ export class CdpPage {
           }
           return;
         }
-        await this.settle(snapshot.before, options.waitUntil ?? 'load', Math.max(1, deadline - Date.now()), signal, 'navigation', undefined, snapshot.documents);
+        await this.settle(snapshot.before, options.waitUntil ?? 'load', Math.max(1, deadline - Date.now()), signal, 'navigation', undefined, snapshot.documents, crashesBefore);
       },
       options.signal,
       false,
@@ -2031,6 +2067,9 @@ export class CdpPage {
   private markCrashed(): void {
     if (this.crashedFlag) return;
     this.crashedFlag = true;
+    this.crashes += 1;
+    // The dead renderer never answers what the page's session still waits for (input, worlds, evaluations).
+    this.session.failPending(() => pageCrashed(true));
     this.keyboard.reset();
     this.mouse.reset();
     for (const frame of this.frameStates.values()) this.dropContexts(frame);

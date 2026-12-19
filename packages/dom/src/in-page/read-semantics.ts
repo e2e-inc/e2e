@@ -635,11 +635,134 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     return text;
   };
 
+  /** True when an element or one in its light tree hosts an open shadow root. */
+  const holdsOpenShadow = memoized((el: Element): boolean => {
+    if (el.shadowRoot !== null) return true;
+    for (let child = el.firstElementChild; child !== null; child = child.nextElementSibling) {
+      if (holdsOpenShadow(child)) return true;
+    }
+    return false;
+  });
+
+  /** True for an element with no box because it, or something above it in the flat tree, is not displayed, or no slot takes it. */
+  const isUndisplayed = memoized((el: Element): boolean => {
+    const style = styleOf(el);
+    if (style === undefined || style.display === 'none') return true;
+    const parent = el.parentElement;
+    if (parent !== null && shadowRootOf(parent) !== null && slotOf(el) === null) return true;
+    const above = flatParentOf(el);
+    return above !== null && isUndisplayed(above);
+  });
+
+  /** True for an element innerText reads nothing under: not displayed, in skipped content, or folded into a closed `<details>`. */
+  const isUnrendered = (el: Element): boolean => isUndisplayed(el) || isSkippedContent(el) || isInClosedDetails(el);
+
   /** Rendered text as a person sees it: innerText, aria-hidden glyphs included. */
   const textOf = (el: Element): string => {
     if (el instanceof HTMLElement) return el.innerText;
     return textContentOf(el);
   };
+
+  /**
+   * Text in the case its `text-transform` draws it in, by the rules of the
+   * language set on it or above it. `before` is the text it continues, so a
+   * word that began there is not capitalized again.
+   */
+  const casedText = (data: string, transform: string, parent: Element, before: string): string => {
+    if (transform !== 'uppercase' && transform !== 'lowercase' && transform !== 'capitalize') return data;
+    let lang: string | undefined;
+    for (let at: Element | null = parent; at !== null && lang === undefined; at = flatParentOf(at)) lang = at.getAttribute('lang') ?? undefined;
+    const upper = (text: string): string => {
+      try {
+        return text.toLocaleUpperCase(lang);
+      } catch {
+        return text.toUpperCase();
+      }
+    };
+    if (transform === 'uppercase') return upper(data);
+    if (transform === 'capitalize') {
+      const inWord = /[\p{L}\p{N}']$/u.test(before);
+      return data.replace(/(^|[^\p{L}\p{N}'])(\p{L})/gu, (_all, gap: string, letter: string, at: number) =>
+        gap + (at === 0 && gap === '' && inWord ? letter : upper(letter)));
+    }
+    try {
+      return data.toLocaleLowerCase(lang);
+    } catch {
+      return data.toLowerCase();
+    }
+  };
+
+  /**
+   * The text innerText reads from an element that is not HTML: the runs an
+   * SVG `<text>` draws, each on a line of its own, the text of MathML, and
+   * the HTML inside a `<foreignObject>`, without what is hidden in them.
+   */
+  const foreignTextOf = (node: Element, inRun: boolean): string => {
+    if (isUnrendered(node)) return '';
+    if (node instanceof HTMLElement) return isInlineLevel(styleOf(node)!) ? shadowTextOf(node) : `\n${shadowTextOf(node)}\n`;
+    const svg = node.namespaceURI === 'http://www.w3.org/2000/svg';
+    const starts = svg && !inRun && localOf(node) === 'text';
+    const run = inRun || starts || !svg;
+    const shown = styleOf(node)?.visibility === 'visible';
+    let out = '';
+    for (let child = node.firstChild; child !== null; child = child.nextSibling) {
+      if (child.nodeType === 3 && run && shown) out += (child as Text).data;
+      else if (child instanceof Element) out += foreignTextOf(child, run);
+    }
+    return starts ? `\n${out}\n` : out;
+  };
+
+  /**
+   * An element's text read child by child, its light tree and then its open
+   * shadow root as Playwright's text matching orders them, and whether a root
+   * added any: each element no root adds text under is read by its innerText,
+   * and nothing innerText leaves out is read.
+   */
+  const walkedTextOf = memoized((el: Element): { readonly text: string; readonly shadow: boolean } => {
+    if (!(el instanceof HTMLElement) || !holdsOpenShadow(el) || isUnrendered(el)) return { text: textOf(el), shadow: false };
+    let text = '';
+    let shadow = false;
+    const read = (node: Node): void => {
+      if (node.nodeType === 3) {
+        // Text takes its place and its style from its parent in the flat tree: its slot, or the element read.
+        const slot = node.parentNode === el && el.shadowRoot !== null ? (node as Text).assignedSlot : el;
+        if (slot === null || (slot !== el && isUnrendered(slot))) return;
+        const style = styleOf(slot);
+        if (style?.visibility !== 'visible' || skipsContents(slot, style)) return;
+        if (localOf(slot) === 'details' && isHtml(slot) && foldsBody(slot)) return;
+        text += casedText((node as Text).data, style.textTransform, slot, text);
+        return;
+      }
+      if (!(node instanceof Element) || isUnrendered(node)) return;
+      if (!(node instanceof HTMLElement)) {
+        text += foreignTextOf(node, false);
+        return;
+      }
+      // A slot with nodes assigned shows them, read as the host's light children, and not its fallback.
+      if (node instanceof HTMLSlotElement && node.assignedNodes().length > 0) return;
+      const style = styleOf(node)!;
+      if (localOf(node) === 'br') {
+        text += style.visibility === 'visible' ? '\n' : '';
+        return;
+      }
+      const inner = walkedTextOf(node);
+      shadow ||= inner.shadow;
+      text += isInlineLevel(style) ? inner.text : `\n${inner.text}\n`;
+    };
+    el.childNodes.forEach(read);
+    const light = text.length;
+    el.shadowRoot?.childNodes.forEach(read);
+    shadow ||= text.slice(light).trim() !== '';
+    return shadow ? { text, shadow } : { text: textOf(el), shadow };
+  });
+
+  /**
+   * The text a locator reads: `textOf`, with what an open shadow root renders
+   * (`walkedTextOf`), since innerText stops at a shadow root. Where no open
+   * root adds text, this is innerText exactly. A closed root stays unread, as
+   * Playwright leaves it.
+   */
+  const shadowTextOf = (el: Element): string => walkedTextOf(el).text;
 
   /**
    * State of one accname walk. `inReference` is set inside an aria-labelledby
@@ -989,7 +1112,9 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     if (embedded !== null) return embedded;
     const ariaLabel = getAttr(el, 'aria-label');
     if (ariaLabel !== null && ariaLabel.trim() !== '') return ariaLabel.trim();
-    const alternative = altOf(el) ?? svgTitleOf(el);
+    // A `presentation` or `none` element has no text alternative of its own: an icon's `alt` or `title` never names the button around it.
+    const presentational = isPresentational(el);
+    const alternative = (presentational ? null : altOf(el)) ?? svgTitleOf(el);
     if (alternative !== null) return alternative;
     if (isButtonInput(el) && !elMatches(el, options.secureFieldSelector)) {
       if (el.value.trim() !== '') return el.value.trim();
@@ -1003,7 +1128,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     if (NAME_OPAQUE_TAGS.has(tagOf(el))) return '';
     if (walk.fromContent && !addsContentToName(el)) return excludedDescendantNameOf(el, walk);
     const content = childrenNameOf(el, walk);
-    if (content !== '') return content;
+    if (content !== '' || presentational) return content;
     const title = getAttr(el, 'title');
     return title === null ? '' : title.trim();
   };
@@ -1208,11 +1333,40 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     return captionTag === undefined ? undefined : Array.from(el.children).find((child) => tagOf(child).toLowerCase() === captionTag);
   };
 
-  /** The `<label>` elements associated with a labelable element (button, input, meter, output, progress, select, textarea). */
-  const associatedLabels = (el: Element): readonly HTMLLabelElement[] => {
-    const labels = (el as Element & { labels?: NodeListOf<HTMLLabelElement> | null }).labels;
-    return labels === undefined || labels === null ? [] : Array.from(labels);
+  /** Each tree's controls with their `<label>` elements, by tree root (`labelsByControlIn`). */
+  const labelsByRoot = new Map<Node, Map<Element, HTMLLabelElement[]>>();
+
+  /**
+   * The `<label>` elements of every control in one tree (a document or a
+   * shadow root), in tree order, read once per read from each label's
+   * built-in `control` getter. A label names a control in its own tree only,
+   * so this is each control's `labels` list. Reading `labels` element by
+   * element instead walks the whole document for each one in Chromium,
+   * which on a page of many controls takes seconds. The browser gives a
+   * label a labelable control only, so an element that keeps app data in a
+   * `labels` property (`card.labels = ['urgent']`) has none.
+   */
+  const labelsByControlIn = (root: Node): Map<Element, HTMLLabelElement[]> => {
+    const cached = labelsByRoot.get(root);
+    if (cached !== undefined) return cached;
+    const byControl = new Map<Element, HTMLLabelElement[]>();
+    labelsByRoot.set(root, byControl);
+    if (!(root instanceof Document || root instanceof DocumentFragment)) return byControl;
+    const controlOf = Object.getOwnPropertyDescriptor(HTMLLabelElement.prototype, 'control')?.get;
+    if (controlOf === undefined) return byControl;
+    for (const label of Array.from(root.querySelectorAll('label'))) {
+      if (!isHtml(label)) continue;
+      const control = controlOf.call(label) as Element | null;
+      if (control === null) continue;
+      const labels = byControl.get(control);
+      if (labels === undefined) byControl.set(control, [label as HTMLLabelElement]);
+      else labels.push(label as HTMLLabelElement);
+    }
+    return byControl;
   };
+
+  /** The `<label>` elements associated with a labelable element (button, input, meter, output, progress, select, textarea, a form-associated custom element). */
+  const associatedLabels = (el: Element): readonly HTMLLabelElement[] => labelsByControlIn(rootNodeOf(el)).get(el) ?? [];
 
   /** The label sources an exact label query may match; see `RawNodeData.labels`. */
   const labelsOf = (el: Element): string[] | null => {
@@ -1574,8 +1728,9 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
    * (`hidesSubtree`, a role query) while the node still paints, as a spinner
    * marked decorative does. `display: contents` generates no box of its own
    * while every child still paints (Shopify's one-page checkout form is one),
-   * so such an element is shown when some child element or text is, and
-   * hidden when nothing under it is. Its text paints in its own `visibility`,
+   * so such an element is shown when some element or text it renders is (a
+   * slot's assigned nodes, a shadow host's shadow tree), and hidden when
+   * nothing it renders is. Its text paints in its own `visibility`,
    * which a range's box does not reflect, so text under a hidden one is
    * hidden, where Playwright calls it visible.
    */
@@ -1583,18 +1738,30 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     const style = styleOf(el);
     if (style === undefined) return true;
     if (isSkippedContent(el)) return true;
-    if (style.display === 'contents') {
-      for (let child = firstChildOf(el); child !== null; child = nextSiblingOf(child)) {
-        if (child instanceof Element && !isHidden(child)) return false;
-        if (child.nodeType === 3 && style.visibility === 'visible' && isVisibleText(child as Text)) return false;
-      }
-      return true;
-    }
+    // A slot's own children are fallback content, which shows only while nothing is assigned to it.
+    if (style.display === 'contents') return !showsAny(el instanceof HTMLSlotElement ? Array.from(childNodesOf(el)) : renderedChildrenOf(el), style);
     if (style.display === 'none' || style.visibility !== 'visible') return true;
     if (isInClosedDetails(el)) return true;
     const rect = rectOf(el);
     return !(rect.width > 0 && rect.height > 0);
   });
+
+  /**
+   * True when one of these nodes, rendered in place of a `display: contents`
+   * element with `style`, shows. A `display: contents` slot among them shows
+   * what it renders: the nodes assigned to it, else its fallback children.
+   */
+  const showsAny = (nodes: readonly Node[], style: CSSStyleDeclaration): boolean => {
+    for (const child of nodes) {
+      if (child instanceof Element) {
+        const slotStyle = child instanceof HTMLSlotElement ? styleOf(child) : undefined;
+        if (slotStyle?.display === 'contents' ? showsAny(renderedChildrenOf(child), slotStyle) : !isHidden(child)) return true;
+      } else if (child.nodeType === 3 && style.visibility === 'visible' && isVisibleText(child as Text)) {
+        return true;
+      }
+    }
+    return false;
+  };
 
   /**
    * Whether a role query leaves the element out as hidden, as Playwright's
@@ -1667,8 +1834,16 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
    * unlisted.
    */
   const hidesSubtree = (el: Element, style: CSSStyleDeclaration | undefined): boolean =>
+    isInert(el, style) || hidesSubtreeOfModal(el, style);
+
+  /**
+   * What takes the element and everything under it out of the tree walk
+   * when an open modal dialog sits under it: `hidesSubtree` short of
+   * inertness, which a modal dialog escapes, so an app that makes the page
+   * `inert` around a dialog it renders inside still shows the dialog.
+   */
+  const hidesSubtreeOfModal = (el: Element, style: CSSStyleDeclaration | undefined): boolean =>
     (getAttr(el, 'aria-hidden') ?? '').toLowerCase() === 'true' ||
-    isInert(el, style) ||
     style === undefined ||
     style.display === 'none' ||
     isInClosedDetails(el);
@@ -2313,7 +2488,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   const projectedText = (el: Element, style: CSSStyleDeclaration | undefined): string => {
     if (projection.lineText) return lineTextOf(el);
     // Size alone says nothing about visibility. Reading textContent from a zero-sized body could include scripts and styles.
-    return style?.visibility === 'visible' ? textOf(el) : paintableTextOf(el);
+    return style?.visibility === 'visible' ? shadowTextOf(el) : paintableTextOf(el);
   };
 
   /**
@@ -2572,14 +2747,17 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   /**
    * What a slotted element takes from the shadow tree that draws it: the
    * elements between its slot and the host are above it in the flat tree and
-   * are no ancestors of it in the document.
+   * are no ancestors of it in the document. Under an open modal dialog
+   * (`modal`), one outside the dialog's flat tree sits above the dialog, whose
+   * inertness the dialog escapes (`hidesSubtreeOfModal`).
    */
-  const slotPathOf = (el: Element): { readonly dropped: boolean; readonly ariaHidden: boolean } => {
+  const slotPathOf = (el: Element, modal?: ModalScope): { readonly dropped: boolean; readonly ariaHidden: boolean } => {
     let dropped = false;
     let ariaHidden = false;
     const host = parentElOf(el);
     for (let at = slotOf(el); at !== null && at !== host; at = flatParentOf(at)) {
-      dropped ||= hidesSubtree(at, styleOf(at));
+      const aboveModal = modal !== undefined && modal.placeOf(at) !== 'inside';
+      dropped ||= aboveModal ? hidesSubtreeOfModal(at, styleOf(at)) : hidesSubtree(at, styleOf(at));
       ariaHidden ||= (getAttr(at, 'aria-hidden') ?? '').toLowerCase() === 'true';
     }
     return { dropped, ariaHidden };
@@ -2772,7 +2950,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
               hasAttribute.call(el, 'aria-label') ||
               hasAttribute.call(el, 'aria-labelledby') ||
               labelledByElementsOf(el) !== null ||
-              ((el as Element & { labels?: NodeListOf<HTMLLabelElement> | null }).labels?.length ?? 0) > 0
+              associatedLabels(el).length > 0
             );
           case 'testId': {
             const raw = getAttr(el, options.testIdAttribute);
@@ -2908,7 +3086,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     const requestedByLocator = (el: Element): boolean => {
       if (keep?.has(el) === true || hasAttribute.call(el, options.testIdAttribute) || hasAttribute.call(el, 'placeholder')) return true;
       if (hasAttribute.call(el, 'aria-label') || hasAttribute.call(el, 'aria-labelledby')) return true;
-      return ((el as Element & { labels?: NodeListOf<HTMLLabelElement> | null }).labels?.length ?? 0) > 0;
+      return associatedLabels(el).length > 0;
     };
     // Every element, hidden ones too: a locator finds a hidden element (and `toBeHidden` asks about it); a role query
     // leaves hidden ones out by their state, as the harness's resolver does.
@@ -2971,11 +3149,12 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     // Read once and share: `isHidden` and the empty-box test both need it, and
     // this walk already pays one `getComputedStyle` per node.
     const style = styleOf(el);
-    if (hidesSubtree(el, style) || slotPathOf(el).dropped) return;
     // Outside an open modal dialog everything is inert (`modalScopeOf`); the
-    // dialog's ancestors are walked to reach it and list nothing of their own.
+    // dialog's ancestors are walked to reach it, inert ones too, and list
+    // nothing of their own.
     const place = modal === undefined ? 'inside' : modal.placeOf(el);
     if (place === 'outside') return;
+    if ((place === 'ancestor' ? hidesSubtreeOfModal(el, style) : hidesSubtree(el, style)) || slotPathOf(el, modal).dropped) return;
     const hidden = isHidden(el);
     // The two elements listed by a rule of their own carry nothing a person
     // sees past their edges: a frame with no box shows none of its document,
@@ -3061,7 +3240,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   // The root is the document the screen shows, listed whatever its own box: a
   // page of fixed controls leaves `<html>` with no height of its own.
   nodes[include(element, -1)]!.states.hidden = false;
-  if (isInert(element, styleOf(element))) return observation() as SemanticResult<Mode, Registry>;
+  if (modal === undefined && isInert(element, styleOf(element))) return observation() as SemanticResult<Mode, Registry>;
   for (const child of childrenOf(element)) walk(child, 0);
 
   return observation() as SemanticResult<Mode, Registry>;
