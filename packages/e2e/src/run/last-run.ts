@@ -248,11 +248,15 @@ export function retainCollectedHistory(report: Report1Document, collection: Reru
 
   const kept = [...retained, ...(retainedCarried ?? [])];
   const groups = new Set(kept.map((result) => result.serialGroupId));
-  const members = new Set(kept.map((result) => `${result.serialGroupId}\u0000${result.testId}`));
+  const memberKey = (result: ReportResult): string => `${result.serialGroupId}\u0000${result.testId}`;
+  const keptMembers = new Set(kept.map(memberKey));
+  const retiredMembers = new Set(
+    [...results, ...(carried?.results ?? [])].map(memberKey).filter((key) => !keptMembers.has(key)),
+  );
   // A kept group drops the members whose rows were retired, so its attempts don't report a verdict `results` no longer has.
-  // An attempt left with no member goes too, keeping its siblings' `index`, and a group left with no attempt goes.
+  // A member with no row at all stays. An attempt left with no member goes, keeping its siblings' `index`, and so does a group left with no attempt.
   const keepMembers = (group: ReportSerialGroup): ReportSerialGroup[] => {
-    const has = (testId: string): boolean => members.has(`${group.id}\u0000${testId}`);
+    const has = (testId: string): boolean => !retiredMembers.has(`${group.id}\u0000${testId}`);
     if (group.memberTestIds.every(has)) return [group];
     const attempts = group.attempts
       .map((attempt) => ({ ...attempt, members: attempt.members.filter((member) => has(member.testId)) }))
