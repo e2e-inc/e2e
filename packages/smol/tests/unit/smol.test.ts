@@ -304,12 +304,13 @@ describe('smol()', () => {
     expect(sdk.state.created[1]!.config.name).not.toBe(sdk.state.created[0]!.config.name);
   });
 
-  it('aborts an in-VM app launch, deletes the machine, and boots a fresh one on retry', async () => {
+  it('aborts an in-VM app launch, deletes the machine, and boots a fresh one for a retry and a live attempt that waited on it', async () => {
     const provider = smol({ app: { source: process.cwd(), start: 'node server.mjs', port: 3000 } });
     const controller = new AbortController();
     sdk.state.blockAppShell = true;
     const appStarted = new Promise<void>((resolve) => { sdk.state.appShellEntered = resolve; });
     const first = provider.acquire(request({ attemptId: 'a1', signal: controller.signal }));
+    const waiting = provider.acquire(request({ attemptId: 'a3' }));
     await appStarted;
     controller.abort(new Error('launch timed out'));
     sdk.state.blockAppShell = false;
@@ -317,8 +318,11 @@ describe('smol()', () => {
     await expect(first).rejects.toThrow('launch timed out');
     expect(sdk.state.deleted).toEqual([sdk.state.created[0]!.config.name]);
     await replacement;
+    await waiting;
     expect(sdk.state.created).toHaveLength(2);
-    expect(sdk.state.created[1]!.config.name).not.toBe(sdk.state.created[0]!.config.name);
+    const fresh = sdk.state.created[1]!.config.name;
+    expect(fresh).not.toBe(sdk.state.created[0]!.config.name);
+    expect(sdk.state.branches.map(({ source }) => source)).toEqual([fresh, fresh]);
   });
 
   it('sweeps the run and target’s machines, branches before their source, and names what it could not delete', async () => {
