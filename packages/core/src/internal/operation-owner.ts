@@ -10,8 +10,7 @@ export interface OperationScope {
     trackTriggerAction?(work: Promise<unknown>): void;
   } | undefined;
   readonly triggerTimeout?: AbortSignal;
-  readonly trackDriver?: (work: Promise<unknown>) => void;
-  readonly driverCallbacks?: { readonly args: readonly unknown[]; pending: number };
+  readonly driverArgs?: readonly unknown[];
   readonly readSignal?: AbortSignal;
   readonly outlives?: true;
 }
@@ -26,7 +25,8 @@ export const operationOwner = operationSlot<OperationScope>();
 
 /** A driver can keep changing the app after its caller stops waiting for it. */
 export function trackDriver(work: Promise<unknown>): void {
-  operationOwner.get(globalThis)?.getStore()?.trackDriver?.(work);
+  const owner = operationOwner.get(globalThis)?.getStore();
+  if (owner?.driverArgs !== undefined) owner.scope?.trackTriggerAction?.(work);
 }
 
 /** Keep a trigger's driver work until it settles, even if the engine stops waiting on abort. */
@@ -34,12 +34,5 @@ export function inDriverAction<T>(run: () => T, extensionArgs?: readonly unknown
   const storage = operationOwner.get(globalThis);
   const owner = storage?.getStore();
   if (storage === undefined || owner?.triggerTimeout === undefined || owner.scope?.trackTriggerAction === undefined) return run();
-  const track = owner.scope.trackTriggerAction.bind(owner.scope);
-  // A page script is also a function. Only an unfinished local callback can leave the driver waiting on test code.
-  const driverCallbacks = { args: extensionArgs ?? [], pending: 0 };
-  return storage.run({
-    ...owner,
-    driverCallbacks,
-    trackDriver: (work) => { if (driverCallbacks.pending === 0) track(work); },
-  }, run);
+  return storage.run({ ...owner, driverArgs: extensionArgs ?? [] }, run);
 }

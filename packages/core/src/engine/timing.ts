@@ -150,7 +150,10 @@ export class CallBudget {
   send<T>(input: () => Promise<T>): Promise<T> {
     this.check();
     this.committed = true;
-    return input();
+    // A concurrent callback can end the enclosing operation before the driver acknowledges this input.
+    const sent = input();
+    trackDriver(sent);
+    return sent;
   }
 
   /**

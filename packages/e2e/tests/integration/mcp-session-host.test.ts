@@ -1116,7 +1116,7 @@ return [(await first) === fallback, second === fallback];`;
     }
   });
 
-  it.each(['navigation', 'cleanup listing', 'cleanup close'])('closes an unreturned tab when a parallel call fails during the %s', async (stage) => {
+  it.each(['navigation', 'cleanup'])('closes an unreturned tab when a parallel call fails during %s', async (stage) => {
     const cleaning = gate();
     const closes: string[] = [];
     const budgets: number[] = [];
@@ -1147,9 +1147,9 @@ return [(await first) === fallback, second === fallback];`;
       const hooks = hooksFor(handle);
       return {
         ...hooks,
-        // A normal screen.close() checks for an already closed tab before asking the engine to close it.
+        // If cleanup goes back to checking the listing first, cancel there before close can start.
         async list(call) {
-          if (stage === 'cleanup listing' && failedTab !== undefined && closes.length === 0) {
+          if (stage === 'cleanup' && failedTab !== undefined && closes.length === 0) {
             cleaning.open();
             await sleep(0);
             call.signal.throwIfAborted();
@@ -1297,6 +1297,10 @@ return [(await first) === fallback, second === fallback];`;
     ['aborted call budget', 'await screen.evaluate("document.title")'],
     ['expired call budget', 'await screen.evaluate("document.title")'],
     ['action after a callback', 'await context.updateAfterCallback(async () => {})'],
+    ['action alongside a callback', 'await context.updateTogether(async () => new Promise(() => {}))'],
+    ['action alongside a detached callback', 'await context.updateTogether(async () => new Promise(() => {}))'],
+    ['budget alongside a callback', 'await context.updateTogether(async () => new Promise(() => {}))'],
+    ['input alongside a callback', 'await context.updateTogether(async () => new Promise(() => {}))'],
     ['tap', 'await screen.getByRole("button", "Submit").tap()'],
   ])('blocks session calls while a cancelled %s is still in the driver', async (action, code) => {
     const started = gate();
@@ -1323,6 +1327,20 @@ return [(await first) === fallback, second === fallback];`;
           updateAfterCallback: step({ name: 'context.updateAfterCallback' }, async (call, callback: () => Promise<void>) => {
             await callback();
             return raceAbort(heldAction, call.signal, 'updateAfterCallback');
+          }),
+          updateTogether: step({ name: 'context.updateTogether' }, async (call, callback: () => Promise<void>) => {
+            const budget = new CallBudget(call, 'updateTogether');
+            if (action === 'action alongside a detached callback') {
+              void callback();
+              return budget.run(heldAction);
+            }
+            if (action === 'input alongside a callback') {
+              return budget.run(async () => { await Promise.all([callback(), budget.send(heldAction)]); });
+            }
+            await Promise.all([
+              callback(),
+              action === 'budget alongside a callback' ? budget.run(heldAction) : raceAbort(heldAction, call.signal, 'updateTogether'),
+            ]);
           }),
         },
         screen: (_screen, screenStep) => ({

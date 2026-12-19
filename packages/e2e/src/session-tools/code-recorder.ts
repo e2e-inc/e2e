@@ -12,6 +12,7 @@ import type { ReadableStreamIteratorOptions } from 'node:stream/web';
 import { classifyError, type E2EError } from '@e2e-dev/core/lib/internal/errors';
 import { operationOwner } from '@e2e-dev/core/lib/internal/operation-owner';
 import { isPlainObject } from '@e2e-dev/core/lib/internal/options';
+import { cancelledError } from '@e2e-dev/core/lib/internal/time';
 import { isPromiseLike } from '../internal/promise-like.ts';
 import { isLogStream } from '@e2e-dev/core/lib/run/log-stream';
 import { inScreenTrigger, screenTriggerTimeout } from '@e2e-dev/core/lib/run/operation-scope';
@@ -763,12 +764,24 @@ function isCallback(value: object): boolean {
   return !source.startsWith('class') && !/\{\s*\[native code\]\s*\}$/.test(source);
 }
 
-/** A driver may be waiting only for the caller's JavaScript. Nested actions own their driver work separately. */
+/** End only the engine's wait for test code. Driver work alongside the callback still belongs to the command. */
 function callbackResult(handler: object, result: unknown): unknown {
-  const callbacks = operationOwner.get(globalThis)?.getStore()?.driverCallbacks;
-  if (!callbacks?.args.includes(handler) || !isPromiseLike(result)) return result;
-  callbacks.pending++;
-  return Promise.resolve(result).finally(() => { callbacks.pending--; });
+  const owner = operationOwner.get(globalThis)?.getStore();
+  if (!owner?.driverArgs?.includes(handler) || !isPromiseLike(result)) return result;
+  const end = owner.scope?.endSignal;
+  if (end === undefined) return result;
+  let cancel: () => void = () => undefined;
+  const waiting = new Promise<unknown>((resolve, reject) => {
+    cancel = () => {
+      // A listener can ignore its return value. Observe only the cancellation we introduce.
+      void waiting.catch(() => undefined);
+      reject(cancelledError());
+    };
+    void Promise.resolve(result).then(resolve, reject).finally(() => end.removeEventListener('abort', cancel));
+  });
+  if (end.aborted) cancel();
+  else end.addEventListener('abort', cancel, { once: true });
+  return waiting;
 }
 
 /** Whether a value is plain data all the way down, with no members of its own to call. */

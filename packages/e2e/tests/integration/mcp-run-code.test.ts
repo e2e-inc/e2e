@@ -292,28 +292,23 @@ return (await screen.reload()) === undefined;`);
   it.each(['trigger', 'trigger.bind(null)'])('keeps an expired screen trigger from navigating after the next command with %s', async (callback) => {
     const failed = await runCode(`const resume = Promise.withResolvers();
 const finished = Promise.withResolvers();
-const fallback = setTimeout(resume.resolve, 2_000);
-globalThis.resumeScreenTrigger = () => {
-  clearTimeout(fallback);
-  resume.resolve();
-  return finished.promise;
-};
+globalThis.resumeScreenTrigger = () => { resume.resolve(); return finished.promise; };
 async function trigger() {
   await resume.promise;
-  try { await screen.navigate('/'); } finally { finished.resolve(); }
+  try { await screen.navigate('/'); finished.resolve('navigated'); }
+  catch (error) { finished.resolve(error.code); }
 }
 await context.waitForScreen(${callback}, { timeout: 250 });`);
-    expect(failed.isError, failed.text).toBe(true);
-    const next = await runCode("await screen.navigate('/echo');");
-    expect(next.isError, next.text).toBe(false);
-    const after = await runCode(`await globalThis.resumeScreenTrigger();
-delete globalThis.resumeScreenTrigger;
-return new URL(await screen.url()).pathname;`);
-    expect(after.isError, after.text).toBe(false);
-    expect(after.text).toContain('/echo');
-    expect(failed.text).toContain('the trigger did not finish in time');
-    const home = await runCode("await screen.navigate('/');");
-    expect(home.isError, home.text).toBe(false);
+    try {
+      expect(failed.isError, failed.text).toBe(true);
+      expect(failed.text).toContain('the trigger did not finish in time');
+      const next = await runCode("await screen.navigate('/echo');");
+      expect(next.isError, next.text).toBe(false);
+      const after = await runCode('return [await globalThis.resumeScreenTrigger(), new URL(await screen.url()).pathname];');
+      expect(after.text).toMatch(/^Returned: \["CANCELLED","\/echo"\]\n/);
+    } finally {
+      await runCode("delete globalThis.resumeScreenTrigger; await screen.navigate('/');");
+    }
   });
 
   it.each([
