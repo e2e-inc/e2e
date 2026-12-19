@@ -63,8 +63,6 @@ function isNarrowingRead(identifier: ESTree.Node): boolean {
     }
     if (parent.type === 'SwitchStatement' && parent.discriminant === current) return true;
     if (parent.type === 'LogicalExpression' && parent.left === current) return true;
-    if (parent.type === 'UnaryExpression' && parent.operator === 'typeof') return true;
-    if (parent.type === 'BinaryExpression' && (parent.operator === 'in' || parent.operator === 'instanceof')) return true;
     if (parent.type === 'BlockStatement' || parent.type === 'Program' || parent.type === 'FunctionDeclaration' || parent.type === 'FunctionExpression' || parent.type === 'ArrowFunctionExpression') {
       return false;
     }

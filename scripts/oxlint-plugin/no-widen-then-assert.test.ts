@@ -30,6 +30,7 @@ tester.run('e2e/no-widen-then-assert', noWidenThenAssert, {
     { code: 'const value: object = input;\nconst user = value as User;', errors: [widened] },
     { code: 'const value = input as unknown;\nconst user = value as User;', errors: [widened] },
     { code: 'const value: unknown = JSON.parse(raw);\nconsole.log(value);\nconst user = value as User;', errors: [widened] },
+    { code: 'const value: unknown = JSON.parse(raw);\nconsole.debug(typeof value);\nconst user = value as User;', errors: [widened] },
     { code: 'const value: unknown = input;\nconst user = value! as User;', errors: [widened] },
     {
       code: "const value: unknown = input;\nconst length = (value as { length?: unknown }).length;\nif (typeof value === 'string') use(length);",
