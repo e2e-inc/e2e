@@ -203,6 +203,83 @@ describe('describeDelta', () => {
     expect(appeared(nodes([heading]), stable)).toHaveLength(8);
   });
 
+  it('skips server-generated secrets containing punctuation symbols while stable anchors remain', () => {
+    const start = nodes([node('new-user', { role: 'button', name: 'New user' })]);
+    for (const secret of [
+      'aB3!kQ9#xZ2$mN7%',
+      'Xk7q-R2p_Lm9Tz4w',
+      '!9kL@m2$pQ7#xZ',
+      'Xk7qR2p!Lm9Tz4',
+      'xKpq7492!Rtwm5836',
+      'k9!m2@p7#q4$r8%t',
+      'dG9rZW4xMjM0NTY3ODkw+aB/c=',
+      '/aB3+kQ9/xZ2+mN7',
+      '/aB3kQ9/xZ2mN7pQ',
+      'rT5(kL9)mP2[wQ7]',
+      '"aB3!kQ9#xZ2."',
+      'token=aB3!kQ9#xZ2.',
+      'token=aB3+kQ9+xZ2+mN7',
+      'abcd:3!xY9#kQ7',
+      'Temporary password: "aB3!kQ9#xZ2$mN7%".',
+    ]) {
+      const end = nodes([
+        node('title', { role: 'heading', name: 'Temporary password' }),
+        node('secret', { text: secret }),
+        node('done', { role: 'button', name: 'Done' }),
+      ]);
+      expect(describeDelta(start, end, false).appeared).toEqual([
+        { role: 'heading', name: 'Temporary password' },
+        { role: 'button', name: 'Done' },
+      ]);
+    }
+  });
+
+  it('does not mistake emails, URLs, paths, packages, redaction markers, prices, shortcuts, or query strings for symbol secrets', () => {
+    const stable = [
+      'alice2026@example.com',
+      '(alice2026@example.com)',
+      '(alice2026@example.com',
+      'alice2026@example.com)',
+      '"alice2026@example.com."',
+      'Remove alice2026@example.com?',
+      'Alice <alice2026@example.com>',
+      'https://api2.example.com/v1?a=1',
+      '/api/v2/settings',
+      '/api/v2/report3.csv',
+      '/api/v2/userData3.json',
+      '/v2/getUser2FA3.json',
+      '/api/v2/users/{userId}',
+      '/orders/42?status=paid',
+      '/docs/v2#section-1',
+      'src/v2/UserProfile.ts',
+      '/Users/Alice/v2/app.ts',
+      'C:\\Users\\Alice\\v2\\config.json',
+      'Server:10.0.0.1',
+      '<secret:db1>',
+      '@e2e-dev/core',
+      'react-native@0.76.5',
+      'v12.34.56-beta.1',
+      'price=$19.99/mo',
+      'Total: $1,299.00/month!',
+      '$12/user/month',
+      '+$5.00/month',
+      '$1/GB/month',
+      '$0.10/GB/month',
+      'page=1&sort=asc',
+      '?page=2&sort=price+tax',
+      'Ctrl+Shift+F12',
+      '1920x1080@60Hz',
+      '100%Guaranteed!',
+      'Order#1234567',
+      'Step(1/10):Save',
+    ];
+    const start = nodes([heading]);
+    for (const text of stable) {
+      const end = nodes([heading, node('item', { text }), node('ok', { role: 'status', text: 'Saved' })]);
+      expect(appeared(start, end)).toEqual([{ role: 'status', text: 'Saved' }, { text }]);
+    }
+  });
+
   it('keeps alerts regardless of volatile text, and deduplicates alerts whose countdown ticked', () => {
     const withAlert = nodes([heading, node('a', { role: 'alert', text: 'Session expires at 17:42' }), node('n', { text: 'Release pipeline' })]);
     expect(appeared(nodes([heading]), withAlert)).toEqual([{ role: 'alert', text: 'Session expires at 17:42' }, { text: 'Release pipeline' }]);
@@ -396,6 +473,38 @@ describe('deltaMismatch', () => {
     expect(holds([{ role: 'alert', text: 'Due October 3rd, 2026' }], [alert('a', 'Due October 4th, 2027')])).toBe(true);
     expect(holds([{ role: 'alert', text: 'Due 3rd October' }], [alert('a', 'Due 22nd October')])).toBe(true);
     expect(holds([{ role: 'alert', text: 'Due October 26th' }], [alert('x', 'Overdue')])).toBe(false);
+  });
+
+  it('masks symbol-bearing secrets in alerts while preserving prefixes and punctuated structured tokens', () => {
+    const alert = (id: string, text: string) => node(id, { role: 'alert', text });
+    const issued = (id: string, secret: string) => alert(id, `Temporary password: ${secret}`);
+    expect(holds([{ role: 'alert', text: 'Temporary password: aB3!kQ9#xZ2$mN7%' }], [issued('a', 'zY9@pL4$wR8!cT2&')])).toBe(true);
+    expect(holds([{ role: 'alert', text: 'Temporary password: aB3!kQ9#xZ2$mN7!' }], [issued('a', 'zY9@pL4$wR8!cT2%')])).toBe(true);
+    expect(holds([{ role: 'alert', text: 'Temporary password: /aB3+kQ9/xZ2+mN7' }], [issued('a', '/zY9+pL4/wR8+cT2')])).toBe(true);
+    expect(holds([{ role: 'alert', text: 'Temporary password: "aB3!kQ9#xZ2$mN7%".' }], [issued('a', '"zY9@pL4$wR8!cT2&".')])).toBe(true);
+    expect(holds([{ role: 'alert', text: 'Temporary password: "aB3!kQ9#xZ2."' }], [issued('a', '"zY9@pL4$wR8;"')])).toBe(true);
+    expect(holds([{ role: 'alert', text: 'Temporary password: aB3!kQ9#xZ2$mN7%' }], [alert('x', 'Password reset failed')])).toBe(false);
+    // Prefixed alerts keep their label intact so distinct outcomes never collapse to the same shape.
+    expect(holds([{ role: 'alert', text: 'approved:aB3!kQ9#xZ2$mN7%' }], [alert('a', 'approved:zY9@pL4$wR8!cT2&')])).toBe(true);
+    expect(holds([{ role: 'alert', text: 'approved:aB3!kQ9#xZ2$mN7.' }], [alert('a', 'approved:zY9@pL4$wR8!cT2%')])).toBe(true);
+    expect(holds([{ role: 'alert', text: 'approved:aB3!kQ9#xZ2$mN7%' }], [alert('a', 'declined:zY9@pL4$wR8!cT2&')])).toBe(false);
+    expect(holds([{ role: 'alert', text: 'requestFailed:aB3!kQ9#xZ2$mN7%' }], [alert('a', 'requestSucceeded:zY9@pL4$wR8!cT2&')])).toBe(false);
+    // Punctuated structured tokens, relative URLs, paths, queries, labels, and compound prices stay exact in alerts.
+    expect(holds([{ role: 'alert', text: 'Remove alice2026@example.com?' }], [alert('a', 'Remove bob2026@example.com?')])).toBe(false);
+    expect(holds([{ role: 'alert', text: 'Total: $1,299.00/month!' }], [alert('a', 'Total: $99.00/month!')])).toBe(false);
+    expect(holds([{ role: 'alert', text: 'Plan: $12/user/month' }], [alert('a', 'Plan: $99/user/month')])).toBe(false);
+    expect(holds([{ role: 'alert', text: 'Plan: $1/GB/30days' }], [alert('a', 'Plan: $2/GB/60days')])).toBe(false);
+    expect(holds([{ role: 'alert', text: 'Plan: $0.10/GB/month' }], [alert('a', 'Plan: $0.25/GB/month')])).toBe(false);
+    expect(holds([{ role: 'alert', text: 'Addon: +$5.00/month' }], [alert('a', 'Addon: +$9.00/month')])).toBe(false);
+    expect(holds([{ role: 'alert', text: 'Alice <alice2026@example.com>' }], [alert('a', 'Alice <bob2026@example.com>')])).toBe(false);
+    expect(holds([{ role: 'alert', text: 'Account (alice2026@example.com' }], [alert('a', 'Account (bob2026@example.com')])).toBe(false);
+    expect(holds([{ role: 'alert', text: 'Saved /api/v2/userData3.json' }], [alert('a', 'Saved /api/v2/userData4.json')])).toBe(false);
+    expect(holds([{ role: 'alert', text: 'Saved /v2/getUser2FA3.json' }], [alert('a', 'Saved /v2/getUser2FA4.json')])).toBe(false);
+    expect(holds([{ role: 'alert', text: 'GET /orders/42?status=paid' }], [alert('a', 'GET /orders/42?status=failed')])).toBe(false);
+    expect(holds([{ role: 'alert', text: 'Modified src/v2/UserProfile.ts' }], [alert('a', 'Modified src/v2/BillingPage.ts')])).toBe(false);
+    expect(holds([{ role: 'alert', text: 'Query ?page=2&sort=price+tax' }], [alert('a', 'Query ?page=2&sort=price+shipping')])).toBe(false);
+    expect(holds([{ role: 'alert', text: 'Server:10.0.0.1' }], [alert('a', 'Server:10.0.0.2')])).toBe(false);
+    expect(holds([{ role: 'alert', text: 'token=aB3+kQ9+xZ2+mN7' }], [alert('a', 'token=zY9+pL4+wR8+cT2')])).toBe(true);
   });
 
   it('forgives a churned test id when other fields identify the node, and matches minted-id-only anchors by shape for appeared only', () => {

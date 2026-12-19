@@ -225,6 +225,216 @@ const VOLATILE_TEXT: readonly RegExp[] = [
 ];
 
 /**
+ * Structured tokens that combine letters, digits, and punctuation by syntax
+ * rather than randomness: redaction markers (`<secret:name>`), URLs, emails,
+ * scoped or versioned packages, query strings, currency rates, shortcuts, and
+ * display modes.
+ */
+const STRUCTURED_TOKEN: readonly RegExp[] = [
+  /^<secret:[^>]+>$/,
+  /^[A-Za-z][A-Za-z0-9+.-]*:(?:\/\/\S+|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})$/,
+  /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/,
+  /^@[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9._-]+(?:@\S+)?$/,
+  /^[A-Za-z0-9][A-Za-z0-9._-]*@v?\d+(?:\.\d+){1,2}(?:[-+][A-Za-z0-9.-]+)?$/,
+  /^\?[A-Za-z_][A-Za-z0-9_.-]*=[A-Za-z0-9_.~%+-]+(?:&[A-Za-z_][A-Za-z0-9_.-]*=[A-Za-z0-9_.~%+-]+)*$/,
+  /^[A-Za-z_][A-Za-z0-9_.-]*=[A-Za-z0-9_.~%+-]+(?:&[A-Za-z_][A-Za-z0-9_.-]*=[A-Za-z0-9_.~%+-]+)+$/,
+  /^(?:[A-Za-z_]+=)?[+-]?(?:[A-Z]{2,3})?\$\d[\d,]*(?:\.\d+)?(?:\/[A-Za-z0-9-]+)*$/,
+  /^(?:Ctrl|Cmd|Alt|Opt|Shift|Meta)(?:\+[A-Za-z0-9]+)+$/i,
+  /^\d+x\d+@\d+[A-Za-z]+$/,
+];
+
+const SECRET_SYMBOL = /[!@#$%^&*+=?~|\\]/;
+const QUERY_SUFFIX = /^[A-Za-z0-9_.~%+-]+(?:=[A-Za-z0-9_.~%+-]*)?(?:&[A-Za-z0-9_.~%+-]+(?:=[A-Za-z0-9_.~%+-]*)?)*$/;
+const FRAGMENT_SUFFIX = /^[A-Za-z0-9._~:/@-]+$/;
+const ROUTE_PARAM_SEGMENT = /^(?:\{[A-Za-z_][A-Za-z0-9_]*\}|:[A-Za-z_][A-Za-z0-9_]*|\[[A-Za-z_][A-Za-z0-9_]*\])$/;
+
+const MATCHING_DELIMITERS: Readonly<Record<string, string>> = {
+  '(': ')',
+  '[': ']',
+  '{': '}',
+  '<': '>',
+  '"': '"',
+  "'": "'",
+  '`': '`',
+};
+
+const LABEL_PREFIX = /^([A-Za-z][A-Za-z_-]+[:=])(.+)$/;
+
+/** Splits trailing sentence punctuation and balanced outer quotes or brackets off one token. */
+function unwrapToken(raw: string): { readonly lead: string; readonly body: string; readonly trail: string } {
+  let lead = '';
+  let body = raw;
+  let trail = '';
+  while (body.length > 1 && '.,;:'.includes(body[body.length - 1]!)) {
+    trail = `${body[body.length - 1]!}${trail}`;
+    body = body.slice(0, -1);
+  }
+  while (body.length > 2 && MATCHING_DELIMITERS[body[0]!] === body[body.length - 1] && !/^<secret:[^>]+>$/.test(body)) {
+    lead += body[0]!;
+    trail = `${body[body.length - 1]!}${trail}`;
+    body = body.slice(1, -1);
+  }
+  return { lead, body, trail };
+}
+
+function charKind(code: number): number {
+  if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122)) return 0;
+  if (code >= 48 && code <= 57) return 1;
+  return 2;
+}
+
+/** Counts transitions between letters, digits, symbols, and camelCase `a`->`A` jumps. */
+function tokenTransitions(token: string): number {
+  let transitions = 0;
+  for (let index = 1; index < token.length; index += 1) {
+    const prev = token.charCodeAt(index - 1);
+    const curr = token.charCodeAt(index);
+    const isCamelJump = prev >= 97 && prev <= 122 && curr >= 65 && curr <= 90;
+    if (charKind(prev) !== charKind(curr) || isCamelJump) {
+      transitions += 1;
+    }
+  }
+  return transitions;
+}
+
+function isPathSegment(segment: string): boolean {
+  if (ROUTE_PARAM_SEGMENT.test(segment)) return true;
+  if (!/^[A-Za-z0-9._-]+$/.test(segment)) return false;
+  const stem = segment.replace(/\.[A-Za-z0-9]{1,8}$/, '');
+  const hasMixedWithDigit = /[a-z]/.test(stem) && /[A-Z]/.test(stem) && /\d/.test(stem);
+  if (!hasMixedWithDigit || stem.length < 2) return true;
+  const transitions = tokenTransitions(stem);
+  return transitions < 4 || transitions / (stem.length - 1) < 0.55;
+}
+
+/** Linear-time check for Unix/Windows file paths and relative URLs (with optional query/fragment). */
+function isPathLike(token: string): boolean {
+  if (/^[A-Za-z]:\\/.test(token)) {
+    const segments = token.slice(3).split('\\').filter((seg) => seg !== '');
+    return segments.length > 0 && segments.every(isPathSegment);
+  }
+  let pathPart = token;
+  const hashIndex = pathPart.indexOf('#');
+  if (hashIndex !== -1) {
+    const fragment = pathPart.slice(hashIndex + 1);
+    if (fragment.length === 0 || !FRAGMENT_SUFFIX.test(fragment)) return false;
+    pathPart = pathPart.slice(0, hashIndex);
+  }
+  const queryIndex = pathPart.indexOf('?');
+  if (queryIndex !== -1) {
+    const query = pathPart.slice(queryIndex + 1);
+    if (!QUERY_SUFFIX.test(query)) return false;
+    pathPart = pathPart.slice(0, queryIndex);
+  }
+  const prefixMatch = /^(?:\.\.?\/|~\/|\/)/.exec(pathPart);
+  const rest = prefixMatch ? pathPart.slice(prefixMatch[0].length) : pathPart;
+  if (rest.length === 0) return false;
+  const segments = rest.split('/').filter((seg) => seg !== '');
+  if (segments.length === 0) return false;
+  if (!prefixMatch && segments.length < 2) return false;
+  return segments.every(isPathSegment);
+}
+
+function matchesStructuredPattern(token: string): boolean {
+  return STRUCTURED_TOKEN.some((pattern) => pattern.test(token)) || isPathLike(token);
+}
+
+function isStructuredToken(token: string): boolean {
+  if (matchesStructuredPattern(token)) return true;
+  const stripped = token.replace(/^['"`(<[{]+/, '').replace(/['"`>)\]}.,;:!?]+$/, '');
+  return stripped !== token && stripped.length > 0 && matchesStructuredPattern(stripped);
+}
+
+function countDistinctSecretSymbols(token: string): number {
+  const seen = new Set<string>();
+  for (const ch of token) {
+    if (SECRET_SYMBOL.test(ch)) seen.add(ch);
+  }
+  return seen.size;
+}
+
+/**
+ * Whether a token is a server-generated secret or password containing symbols:
+ * 12+ printable ASCII characters with high character-class transition density,
+ * while leaving structured UI tokens (`STRUCTURED_TOKEN` and `isPathLike`) intact.
+ */
+function isSymbolSecret(token: string): boolean {
+  if (token.length < 12 || !/^[!-~]+$/.test(token)) return false;
+  if (!/[A-Za-z]/.test(token) || !/\d/.test(token)) return false;
+  if (!/[^A-Za-z0-9._-]/.test(token)) return false;
+  if (isStructuredToken(token)) return false;
+  const transitions = tokenTransitions(token);
+  const hasMixedCase = /[a-z]/.test(token) && /[A-Z]/.test(token);
+  if (SECRET_SYMBOL.test(token)) {
+    if (hasMixedCase) return transitions >= 4;
+    return transitions >= 5 && countDistinctSecretSymbols(token) >= 2;
+  }
+  return hasMixedCase && transitions >= 8;
+}
+
+function matchSecretBody(raw: string): { readonly prefix: string; readonly suffix: string } | undefined {
+  if (isStructuredToken(raw)) return undefined;
+  const { lead, body, trail } = unwrapToken(raw);
+  if (isStructuredToken(body)) return undefined;
+  if (isSymbolSecret(body)) {
+    const unquotedTrail = lead === '' && trail.length > 0 && /^[.,;:]+$/.test(trail);
+    if (unquotedTrail && isSymbolSecret(raw)) return { prefix: '', suffix: '' };
+    return { prefix: lead, suffix: trail };
+  }
+  if (lead === '' && body.length < 12 && body !== raw && isSymbolSecret(raw)) {
+    return { prefix: '', suffix: '' };
+  }
+  return undefined;
+}
+
+function matchLabeledSecret(
+  raw: string,
+  lead: string,
+  label: string,
+  rest: string,
+  trail: string,
+): { readonly prefix: string; readonly suffix: string } | undefined {
+  const inner = matchSecretBody(rest);
+  if (inner) return { prefix: `${lead}${label}${inner.prefix}`, suffix: `${inner.suffix}${trail}` };
+  const hasSecretChars = SECRET_SYMBOL.test(rest) && /[A-Za-z]/.test(rest) && /\d/.test(rest);
+  if (hasSecretChars && !isStructuredToken(rest) && isSymbolSecret(raw)) {
+    return { prefix: `${lead}${label}`, suffix: trail };
+  }
+  return undefined;
+}
+
+/** Splits one whitespace-delimited token into stable prefix/suffix and a secret body, if present. */
+function matchSymbolSecretToken(raw: string): { readonly prefix: string; readonly suffix: string } | undefined {
+  if (isStructuredToken(raw)) return undefined;
+  const directLabel = LABEL_PREFIX.exec(raw);
+  if (directLabel) {
+    return matchLabeledSecret(raw, '', directLabel[1]!, directLabel[2]!, '');
+  }
+  const { lead, body, trail } = unwrapToken(raw);
+  if (lead.length > 0) {
+    const wrappedLabel = LABEL_PREFIX.exec(body);
+    if (wrappedLabel) {
+      return matchLabeledSecret(body, lead, wrappedLabel[1]!, wrappedLabel[2]!, trail);
+    }
+  }
+  return matchSecretBody(raw);
+}
+
+function hasSymbolSecret(text: string): boolean {
+  for (const match of text.matchAll(/\S+/g)) {
+    if (matchSymbolSecretToken(match[0]) !== undefined) return true;
+  }
+  return false;
+}
+
+function maskSymbolSecrets(text: string): string {
+  return text.replace(/\S+/g, (raw) => {
+    const matched = matchSymbolSecretToken(raw);
+    return matched ? `${matched.prefix}#${matched.suffix}` : raw;
+  });
+}
+
+/**
  * A count that names what it counts: a pagination range, `12 items`, `3
  * records imported`. Such a count is the step's own result when the step
  * made it appear on the screen it acted on, and must read the same again:
@@ -268,7 +478,11 @@ function isVolatileAnchor(anchor: TraceTargetDescriptor, countIsData: (anchor: T
 
 /** Whether an anchor is a clock, date, minted id or bare number: never a step's result, whatever the other side shows. */
 function isTextVolatile(anchor: TraceTargetDescriptor): boolean {
-  return isBareNumber(anchor) || descriptorTiers(anchor).some((tier) => tier.kind === 'shape') || anchorTexts(anchor).some((value) => VOLATILE_TEXT.some((pattern) => pattern.test(value)));
+  return (
+    isBareNumber(anchor) ||
+    descriptorTiers(anchor).some((tier) => tier.kind === 'shape') ||
+    anchorTexts(anchor).some((value) => hasSymbolSecret(value) || VOLATILE_TEXT.some((pattern) => pattern.test(value)))
+  );
 }
 
 /** The texts an anchor can say its text in: its text, name and value. */
@@ -297,7 +511,7 @@ const VOLATILE_SPANS: readonly RegExp[] = VOLATILE_TEXT.map((pattern) => new Reg
  * a replay must neither miss nor mistake for one the recording never saw.
  */
 function alertShape(anchor: TraceTargetDescriptor): TraceTargetDescriptor {
-  const mask = (text: string) => VOLATILE_SPANS.reduce((masked, span) => masked.replace(span, '#'), text);
+  const mask = (text: string) => VOLATILE_SPANS.reduce((masked, span) => masked.replace(span, '#'), maskSymbolSecrets(text));
   return {
     ...anchor,
     ...(anchor.name === undefined ? {} : { name: mask(anchor.name) }),
