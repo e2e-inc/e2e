@@ -79,9 +79,10 @@ export interface PrepareOptions {
    * - `console`, `pageError`, `network`, `system`, `navigation`: what the app
    *   did on its own.
    * - `error`: a failure the engine met on a path no call awaited, such as a
-   *   throwing route handler, as a copy without its `cause`. The next call
-   *   into the app fails with it before the engine runs that call. If no call
-   *   takes it, the context's dispose fails with it.
+   *   throwing route handler, as a copy without its `cause`. The error can
+   *   fail a call already in progress. Otherwise, the next call into that
+   *   context fails before it reaches the engine. If the error is still
+   *   pending at dispose, disposal fails.
    *
    * Every event arrives with the secrets redacted, the `app.basicAuth`
    * password among them. What it throws is ignored.
