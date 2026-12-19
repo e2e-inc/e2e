@@ -105,7 +105,8 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   };
   const elClosest = (el: Element, selector: string): Element | null => rawClosest.call(el, selector);
   const textContentOf = (node: Node): string => (rawTextContent !== undefined ? (rawTextContent.call(node) as string | null) : node.textContent) ?? '';
-  const ownerDocOf = (node: Node): Document => ((rawOwnerDocument !== undefined ? rawOwnerDocument.call(node) : node.ownerDocument) as Document);
+  // Only a Document has no owner document, and the parameter type rules one out.
+  const ownerDocOf = (node: Element | Text): Document => ((rawOwnerDocument !== undefined ? rawOwnerDocument.call(node) : node.ownerDocument) as Document);
   const openShadowOf = (el: Element): ShadowRoot | null => (rawShadowRoot !== undefined ? rawShadowRoot.call(el) : el.shadowRoot);
   const getAttr = (el: Element, name: string): string | null => rawGetAttribute.call(el, name);
   const rootNodeOf = (node: Node): Node => (typeof rawGetRootNode === 'function' ? rawGetRootNode.call(node) : node.getRootNode());
@@ -1474,7 +1475,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   };
 
   /** True for a text node that lays out to a box a person can see. */
-  const isVisibleText = (node: Node): boolean => {
+  const isVisibleText = (node: Text): boolean => {
     const range = ownerDocOf(node).createRange();
     range.selectNode(node);
     const rect = range.getBoundingClientRect();
@@ -1547,7 +1548,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     if (style.display === 'contents') {
       for (let child = firstChildOf(el); child !== null; child = nextSiblingOf(child)) {
         if (child instanceof Element && !isHidden(child)) return false;
-        if (child.nodeType === 3 && style.visibility === 'visible' && isVisibleText(child)) return false;
+        if (child.nodeType === 3 && style.visibility === 'visible' && isVisibleText(child as Text)) return false;
       }
       return true;
     }
@@ -1574,7 +1575,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     if (style.display === 'contents' && !isSlot) {
       for (let child = firstChildOf(el); child !== null; child = nextSiblingOf(child)) {
         if (child instanceof Element && !isHiddenForAria(child)) return false;
-        if (child.nodeType === 3 && isVisibleText(child)) return false;
+        if (child.nodeType === 3 && isVisibleText(child as Text)) return false;
       }
       return true;
     }
