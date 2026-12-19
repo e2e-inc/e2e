@@ -267,7 +267,7 @@ function TestRow({ result, model, tags, showTarget }: { result: Result; model: R
         </span>
         {tagged ? <StatusTag status={result.status} /> : null}
         {retries > 0 ? (
-          <Tag tone="flaky" hint="Ran again after a failed attempt; the last attempt decides the result.">
+          <Tag tone="flaky" hint="Ran again after a failed attempt.">
             {retries === 1 ? '1 retry' : `${retries} retries`}
           </Tag>
         ) : null}

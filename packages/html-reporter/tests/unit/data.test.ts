@@ -2,7 +2,7 @@ import type { Report } from 'e2e';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { buildModel, formatDuration, formatTokens, loadWarnings, selectedTarget, statusTabs, stepDepths, timedVideos, videoName, videoPosition, type Artifact, type Step } from '../../app/data.ts';
+import { buildModel, formatDuration, formatTokens, loadWarnings, selectedTarget, statusTabs, stepDepths, timedVideos, verdictAttempt, videoName, videoPosition, type Artifact, type Step } from '../../app/data.ts';
 import { ListView } from '../../app/list.tsx';
 import { bindRouteListeners, replaceRoute, useRoute } from '../../app/route.ts';
 import { TestView } from '../../app/test.tsx';
@@ -71,6 +71,14 @@ describe('loadWarnings', () => {
 });
 
 describe('serial members', () => {
+  it('keeps the original failure when the retry never reached the member', () => {
+    const model = buildModel({ report: REPORT, media: { mode: 'none' }, resultsDir: '.e2e/results', traces: {}, sources: {} });
+    const result = model.results.find((candidate) => candidate.serialGroupId === 'serial-example')!;
+    const attempts = model.attempts(result);
+    expect(verdictAttempt(result, attempts)?.durationMs).toBe(1250);
+    expect(attempts.at(-1)?.durationMs).toBe(0);
+  });
+
   it('show their own error, never the group\'s once they passed, and the group\'s when they have none', () => {
     const [group] = REPORT.run.serialGroups;
     const [attempt] = group!.attempts;
