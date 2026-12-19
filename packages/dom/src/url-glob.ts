@@ -47,11 +47,12 @@ export function urlPattern(expected: TextPattern, base: () => string): UrlPatter
   }
   const glob = resolveUrlGlob(expected.value, base);
   const pattern = new RegExp(urlGlobSource(glob));
+  const explicitPort = /^[a-z]+:\/\/[^/?#]+:\d+(?:[/?#]|$)/i.test(glob);
   return {
     matches: (url) => {
       const href = serialized(url);
       // The browser drops a default port, which a globbed host such as `http://*.test:80/*` still spells out.
-      return pattern.test(href) || pattern.test(withDefaultPort(href));
+      return pattern.test(href) || (explicitPort && pattern.test(withDefaultPort(href)));
     },
     label: glob,
   };
