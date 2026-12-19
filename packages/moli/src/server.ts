@@ -26,19 +26,25 @@ const STDERR_DRAIN_MS = 1_000;
 const startingPorts = new Set<number>();
 
 export async function serveMoli(options: MoliServeOptions): Promise<MoliServer> {
-  let port: number | undefined;
-  do {
+  const deadline = Date.now() + options.startupTimeoutMs;
+  for (;;) {
     throwIfCancelled(options.signal);
-    port = await reserveMoliPort();
-  } while (port === undefined);
-  try {
-    return await startMoli(options, port);
-  } finally {
-    startingPorts.delete(port);
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new Error(`no free port for Moli within ${options.startupTimeoutMs}ms`);
+    const port = await reserveMoliPort();
+    if (port === undefined) {
+      await sleep(Math.min(POLL_MS, remaining));
+      continue;
+    }
+    try {
+      return await startMoli(options, port, deadline);
+    } finally {
+      startingPorts.delete(port);
+    }
   }
 }
 
-async function startMoli(options: MoliServeOptions, port: number): Promise<MoliServer> {
+async function startMoli(options: MoliServeOptions, port: number, deadline: number): Promise<MoliServer> {
   throwIfCancelled(options.signal);
   const args = [
     'serve', '--host', HOST, '--port', String(port),
@@ -61,7 +67,7 @@ async function startMoli(options: MoliServeOptions, port: number): Promise<MoliS
   const stop = (graceMs: number): Promise<void> => stopMoliProcess(child, graceMs);
   try {
     const answer = await Promise.race([
-      waitForMoliVersion(`${cdpEndpoint}/json/version`, options.startupTimeoutMs, AbortSignal.any([options.signal, polling.signal])),
+      waitForMoliVersion(`${cdpEndpoint}/json/version`, deadline, options.startupTimeoutMs, AbortSignal.any([options.signal, polling.signal])),
       exited,
     ]);
     if (typeof answer !== 'string') {
@@ -106,8 +112,7 @@ function drained(child: ChildProcess, graceMs: number): Promise<void> {
   });
 }
 
-async function waitForMoliVersion(url: string, timeoutMs: number, signal: AbortSignal): Promise<string> {
-  const deadline = Date.now() + timeoutMs;
+async function waitForMoliVersion(url: string, deadline: number, timeoutMs: number, signal: AbortSignal): Promise<string> {
   for (;;) {
     throwIfCancelled(signal);
     const remaining = deadline - Date.now();

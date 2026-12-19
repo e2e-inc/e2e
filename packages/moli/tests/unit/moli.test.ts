@@ -1,9 +1,10 @@
 import { execFileSync } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { BrowserLease, BrowserProvider, BrowserReleaseContext, BrowserRequest } from '@e2e-dev/web';
-import { describe, it } from 'vitest';
+import { describe, it, vi } from 'vitest';
 import { moli } from '../../src/index.ts';
 
 const FAKE_SERVER = `
@@ -123,12 +124,21 @@ describe.skipIf(process.platform === 'win32')('moli()', () => {
     expect((await discovery(lease))?.args.slice(5)).toEqual(['--log-level', 'warn']);
   });
 
-  test.concurrent('starts a separate server for each worker slot', async ({ expect, fixture: { acquire, binary } }) => {
+  test('starts a separate server for each worker slot when a port is offered twice', async ({ expect, fixture: { acquire, binary } }) => {
+    const address = Server.prototype.address;
+    let firstAddress: ReturnType<typeof address> = null;
+    using probe = vi.spyOn(Server.prototype, 'address')
+      .mockImplementationOnce(function (this: Server) {
+        firstAddress = address.call(this);
+        return firstAddress;
+      })
+      .mockImplementationOnce(() => firstAddress);
     const provider = moli({ binary });
     const [first, second] = await Promise.all([
       acquire(provider, browserRequest({ slot: 0, slots: 2 })),
       acquire(provider, browserRequest({ slot: 1, slots: 2 })),
     ]);
+    expect(probe.mock.results[1]?.value).toEqual(firstAddress);
     expect(first.cdpEndpoint).not.toBe(second.cdpEndpoint);
     await provider.release(first, releaseContext);
     expect(await discovery(first)).toBeUndefined();
