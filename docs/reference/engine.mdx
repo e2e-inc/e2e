@@ -1618,7 +1618,7 @@ export interface EngineScreens {
 | `close({ id })` | Closes a screen. The engine focuses another when it was the focused one. |
 | `url` | Reads the selected screen's URL. Implement it to provide `screen.url()` and [browser matchers](#expectations). |
 | `title` | Reads the selected screen's title directly. Without it, `screen.title()` uses the title in `list()`. |
-| `open` | Open a blank screen without focusing it or placing it first. Include the screen in `list()` only after setup succeeds. Omit `open` if only the app opens screens. |
+| `open` | Opens a blank screen, which becomes neither focused nor first. Leave it out where only the app opens screens. |
 
 - A handle that declares `screens` honors `EngineCall.screenId` on every
   call that reads or acts on a screen, without focusing that screen. A call
