@@ -902,11 +902,12 @@ for the current timeout and end the same two ways. A frame measured directly
 by the device still works.
 
 While the device cannot read the app's screen, as during a cold start, the
-locator waits for it instead of matching nothing. `count()`, `isVisible()`,
-`toHaveCount(0)` and `toBeHidden()` wait too. A screen that stays unreadable
-until the timeout has no room for another read fails the lookup with
-`ENGINE_FAILURE`, and the message gives the device's reason. A filter with no
-source nodes still returns zero matches.
+locator reads again instead of matching nothing. `count()`, `isVisible()`,
+`toHaveCount(0)` and `toBeHidden()` wait for the screen too. A screen that
+stays unreadable fails them at their timeout: as `LOCATOR_NOT_FOUND`, as
+`ENGINE_FAILURE` with the device's reason when the timeout has no room for
+another read, or as `ACTION_FAILED` when it cuts off a read in progress. A
+filter with no source nodes still returns zero matches.
 
 A device that cannot measure the keyboard or place the window on screen
 reports [`UNSUPPORTED_CAPABILITY`](#keyboard-bounds). On Android, use

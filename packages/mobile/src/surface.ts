@@ -483,14 +483,6 @@ const LAUNCH_READ_RETRY_MS = 200;
 /** Cap on repeated `APP_NOT_RUNNING` retries (and default budget for `open_app` tool calls without a budget). */
 const LAUNCH_READ_RETRY_CAP_MS = 10_000;
 
-/** The failure of a lookup above the keyboard that waited for a readable screen through its budget, with the device's reason. */
-function stayedUnreadable(cause: Error): EngineError {
-  return new EngineError('ENGINE_FAILURE', `screen.aboveKeyboard waited for the app's screen, but it stayed unreadable: ${cause.message}`, {
-    retryable: false,
-    cause,
-  });
-}
-
 /** Whether a launch readiness snapshot error is a transient startup state that may clear once the app finishes rendering. */
 function isTransientLaunchRead(error: unknown): error is Error {
   return error instanceof Error && (
@@ -1955,49 +1947,23 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   /**
-   * Snapshot for a locate, with when its capture started; undefined for a
-   * screen agent-device could not read yet (an app still on its splash, or one
-   * iOS does not report running yet after a launch). The harness polls a
-   * locate until its deadline, so that screen matches nothing and the poll
-   * waits for it to render. When what is left of the budget cannot fit another
-   * capture as long as this one, the locate fails with the reason instead: the
-   * budget bounds every capture, so an unreadable one never outlasts it, and
-   * the wait that ends on an unreadable screen says so.
-   *
-   * A lookup that compares against the soft keyboard (`aboveKeyboard`) cannot
-   * take that screen for an empty one: no match would pass for a control
-   * hidden under the keyboard. The harness keeps no message of an error it
-   * retries, so this wait is the engine's: it captures again inside the
-   * budget, as `ensureReadable` does after a launch, and ends with the
-   * device's reason while the budget can still deliver it.
+   * Snapshot for a locate; undefined for a screen agent-device could not read
+   * yet (an app still on its splash, or one iOS does not report running yet
+   * after a launch). The harness polls a locate until its deadline, so that
+   * screen matches nothing and the poll waits for it to render. When what is
+   * left of the budget cannot fit another capture as long as this one, the
+   * locate fails with the reason instead: the budget bounds every capture, so
+   * an unreadable one never outlasts it, and the wait that ends on an
+   * unreadable screen says so.
    */
-  private async locateSnapshot(
-    operation: EngineCall,
-    budget: InputBudget,
-    comparesKeyboard: () => boolean,
-  ): Promise<{ readonly raw: RawSnapshot; readonly startedAt: number } | undefined> {
-    const handle = this.handle;
-    let unread: Error | undefined;
-    for (;;) {
-      const startedAt = Date.now();
-      try {
-        return { raw: await this.snapshotOrEmpty(operation, false, budget), startedAt };
-      } catch (cause) {
-        // The budget cut this capture off: the wait ends on the screen it was waiting for.
-        const cut = budget.settle(cause);
-        if (unread !== undefined && cut instanceof EngineError && cut.code === 'OPERATION_TIMEOUT') throw stayedUnreadable(unread);
-        if (operation.signal.aborted || !(cause instanceof Error)) throw cause;
-        if (!isUnreadableCapture(cause) && !(this.launching && isAppNotRunning(cause))) throw cause;
-        const captureMs = Date.now() - startedAt;
-        if (!comparesKeyboard()) {
-          if (budget.remainingMs() < captureMs) throw cause;
-          return undefined;
-        }
-        if (budget.remainingMs() <= LAUNCH_READ_RETRY_MS + captureMs) throw stayedUnreadable(cause);
-        unread = cause;
-        await sleep(LAUNCH_READ_RETRY_MS, operation.signal);
-        if (this.handle !== handle) throw invalidState('the handle has closed');
-      }
+  private async locateSnapshot(operation: EngineCall, budget: InputBudget): Promise<RawSnapshot | undefined> {
+    const startedMs = Date.now();
+    try {
+      return await this.snapshotOrEmpty(operation, false, budget);
+    } catch (cause) {
+      const arriving = isUnreadableCapture(cause) || (this.launching && isAppNotRunning(cause));
+      if (operation.signal.aborted || !arriving || budget.remainingMs() < Date.now() - startedMs) throw cause;
+      return undefined;
     }
   }
 
@@ -2154,9 +2120,16 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   /** Retains only action bindings for matches, independently of the observation generation. */
   async locate(expression: LocatorExpression, operation: EngineCall, budget: InputBudget): Promise<readonly SemanticNode[]> {
     this.requireApp();
-    const screen = await this.locateSnapshot(operation, budget, () => readsKeyboard(expression, this.options.platform));
-    if (screen === undefined) return [];
-    const { raw, startedAt } = screen;
+    const startedAt = Date.now();
+    const raw = await this.locateSnapshot(operation, budget);
+    if (raw === undefined) {
+      // A screen that cannot be read yet shows no keyboard either. A lookup that compares against one reads again,
+      // where an empty match would pass for a control hidden under it.
+      if (readsKeyboard(expression, this.options.platform)) {
+        throw new EngineError('NODE_STALE', 'cannot tell whether the soft keyboard is shown until the screen can be read', { retryable: true });
+      }
+      return [];
+    }
     const projected = this.project(raw);
     this.traceScreen(raw, projected);
     let keyboardLocator: LocatorExpression | undefined;

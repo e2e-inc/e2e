@@ -7,7 +7,7 @@ import { expect as check } from 'e2e';
 import { ORIGIN_WARNING } from '../../src/errors.ts';
 import { autoAdvanceTimers, sleep } from '../helpers/engine.ts';
 import { ANDROID_APP_PACKAGE, ANDROID_ID_SNAPSHOT, SETTINGS_NODES, SETTINGS_SNAPSHOT } from '../helpers/fake-client.ts';
-import { harness, keyboardOn, openHandle, operation } from '../helpers/harness.ts';
+import { harness, keyboardOn, openHandle } from '../helpers/harness.ts';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -500,109 +500,106 @@ describe('screen.aboveKeyboard', () => {
     expect(Date.now() - startedAt).toBeGreaterThanOrEqual(timeout);
   });
 
-  /** Screens the device cannot read yet, by the reason it gives and the detail the engine knows it by. */
-  const UNREADABLE_SCREENS = [
-    { screen: 'an Android screen with too little content to read', platform: 'android', reason: 'Android snapshot helper returned insufficient foreground app content', detail: { androidSnapshotHelperFailureReason: 'content-poor-app-window' } },
-    { screen: 'an iOS app not reported running yet after a link opened it', platform: 'ios', reason: "app 'com.foo' is not running", detail: { runnerErrorCode: 'APP_NOT_RUNNING' } },
-  ] as const;
-  /** How long each capture of such a screen takes, in ms: no time, as long as a device takes, unevenly, and one the timeout cuts off. */
-  const CAPTURE_TIMES = [
-    { times: [0], cutOff: 0 },
-    { times: [600], cutOff: 0 },
-    { times: [60, 80], cutOff: 0 },
-    { times: [50, 5_000], cutOff: 1 },
-  ] as const;
-  const STAYED_UNREADABLE = "screen.aboveKeyboard waited for the app's screen, but it stayed unreadable: snapshot failed:";
-  const LINK = 'myapp://orders/42';
-
-  it.each(UNREADABLE_SCREENS.flatMap((unreadable) => CAPTURE_TIMES.map((capture) => ({ ...unreadable, ...capture }))))(
-    'waits for $screen and says why it stayed unreadable, with captures taking $times ms',
-    async ({ platform, reason, detail, times, cutOff }) => {
-      autoAdvanceTimers();
-      const h = harness({ platform, transition: 0 });
-      await using context = await launch(h.engine, { app: { bundleId: 'Settings' } });
-      await context.app.open();
-      const { screen } = context;
-      if (platform === 'ios') await screen.navigate(LINK);
-      const about = screen.getByTestId('ABOUT');
-      const row = screen.aboveKeyboard(about);
-      const back = screen.getByTestId('BackButton');
-      let reads = 0;
-      /** Captures the device has not answered yet. */
-      let pending = 0;
-      /** Captures that fail as unreadable, the first `count` of them or all. */
-      const unreadableFor = (count = Infinity) => {
-        reads = 0;
-        h.fake.respond('capture.snapshot', () => {
-          const takes = times[reads % times.length] ?? 0;
-          if (reads++ >= count) return { ...SETTINGS_SNAPSHOT, viewport, keyboard: shownKeyboard };
-          const failure = new AppError('COMMAND_FAILED', reason, detail);
-          if (takes === 0) throw failure;
-          pending += 1;
-          return new Promise((_, reject) => setTimeout(() => {
-            pending -= 1;
-            reject(failure);
-          }, takes));
-        });
-      };
-      unreadableFor();
-      // Any other locator matches nothing on a screen that is still arriving, and so does a filter whose source is empty.
-      expect(await about.count()).toBe(0);
-      expect(await back.filter({ hasNot: row }).count()).toBe(0);
-      const timeout = 2_000;
-      // One ending however long a capture takes: the reason, not the text of a read that was retried or cut off.
-      const stayedUnreadable = { code: 'ENGINE_FAILURE', message: `${STAYED_UNREADABLE} ${reason}` };
-      const startedAt = Date.now();
-      await expect(row.waitFor({ state: 'hidden', timeout })).rejects.toMatchObject(stayedUnreadable);
-      const waited = Date.now() - startedAt;
-      // It answers inside the timeout and not before most of it has passed, and starts no capture the timeout would cut off.
-      expect(waited).toBeLessThanOrEqual(timeout);
-      expect(waited).toBeGreaterThan(timeout / 2);
-      expect(pending).toBe(cutOff);
-      await expect(row.tap({ timeout })).rejects.toMatchObject(stayedUnreadable);
-      const uses = [
-        () => row.count(),
-        () => row.isVisible(),
-        () => row.or(back).count(),
-        () => check(row).toHaveCount(0, { timeout }),
-        () => check(row).toBeHidden({ timeout }),
-      ];
-      for (const use of uses) await expect(use()).rejects.toMatchObject(stayedUnreadable);
-      // Any other locator ends as it did, and the same matchers pass on it while the screen is unreadable.
-      await expect(about.tap({ timeout })).rejects.toMatchObject({ message: expect.not.stringContaining(STAYED_UNREADABLE) });
-      await check(about).toBeHidden({ timeout });
-      expect(h.fake.methods()).not.toContain('interactions.press');
-
-      // The screen renders with the keyboard up, and the lookup that was waiting answers.
-      unreadableFor(2);
-      expect(await row.count()).toBe(1);
-      expect(reads).toBe(3);
-    },
-  );
-
   it.each([
-    { when: 'in the pause after a capture', captureMs: 0, cancelAt: 50 },
-    { when: 'during a capture', captureMs: 100, cancelAt: 50 },
-  ])('stops waiting for a readable screen when the lookup is cancelled $when', async ({ captureMs, cancelAt }) => {
+    ['an Android screen with too little content to read', 'android' as const, () => new AppError('COMMAND_FAILED', 'Android snapshot helper returned insufficient foreground app content', { androidSnapshotHelperFailureReason: 'content-poor-app-window' })],
+    ['an iOS app not reported running yet after a link opened it', 'ios' as const, () => new AppError('COMMAND_FAILED', "app 'com.foo' is not running", { runnerErrorCode: 'APP_NOT_RUNNING' })],
+  ])('reads again on %s, where an empty match would pass for a hidden control', async (_screen, platform, unreadable) => {
     autoAdvanceTimers();
-    const [{ platform, reason, detail }] = UNREADABLE_SCREENS;
-    const h = harness({ platform });
-    await openHandle(h);
-    const cancel = new AbortController();
+    const h = harness({ platform, transition: 0 });
+    await using context = await launch(h.engine, { app: { bundleId: 'Settings' } });
+    await context.app.open();
+    const { screen } = context;
+    if (platform === 'ios') await screen.navigate('myapp://orders/42');
+    const about = screen.getByTestId('ABOUT');
+    const row = screen.aboveKeyboard(about);
+    const back = screen.getByTestId('BackButton');
     let reads = 0;
-    h.fake.respond('capture.snapshot', () => {
-      if (++reads === 1) setTimeout(() => cancel.abort(), cancelAt);
-      const failure = new AppError('COMMAND_FAILED', reason, detail);
-      if (captureMs === 0) throw failure;
-      return new Promise((_, reject) => setTimeout(() => reject(failure), captureMs));
-    });
-    const about = { kind: 'query', query: { kind: 'text', value: { kind: 'string', value: 'About', exact: true } } } as const;
-    const aboveKeyboard = { kind: 'custom', type: 'aboveKeyboard', value: null, scope: about } as const;
+    /** Captures that fail as unreadable, the first `count` of them or all. */
+    const unreadableFor = (count = Infinity) => {
+      reads = 0;
+      h.fake.respond('capture.snapshot', () => {
+        if (reads++ < count) throw unreadable();
+        return { ...SETTINGS_SNAPSHOT, viewport, keyboard: shownKeyboard };
+      });
+    };
+    unreadableFor();
+    // Any other locator matches nothing on a screen that is still arriving, and so does a filter whose source is empty.
+    expect(await about.count()).toBe(0);
+    expect(await back.filter({ hasNot: row }).count()).toBe(0);
+    const timeout = 2_000;
+    const stillUnread = { code: 'LOCATOR_NOT_FOUND' };
     const startedAt = Date.now();
-    // Well inside the timeout, so only the cancellation can end it: at once, with no further capture, and not as a screen that stayed unreadable.
-    await expect(h.handle.locate!(aboveKeyboard, operation(cancel.signal, 2_000))).rejects.toMatchObject({ code: 'CANCELLED' });
-    expect(Date.now() - startedAt).toBe(cancelAt);
-    expect(reads).toBe(1);
+    await expect(row.waitFor({ state: 'hidden', timeout })).rejects.toMatchObject(stillUnread);
+    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(timeout);
+    await expect(row.tap({ timeout })).rejects.toMatchObject(stillUnread);
+    const uses = [
+      () => row.count(),
+      () => row.isVisible(),
+      () => row.or(back).count(),
+      () => check(row).toHaveCount(0, { timeout }),
+      () => check(row).toBeHidden({ timeout }),
+    ];
+    for (const use of uses) await expect(use()).rejects.toMatchObject(stillUnread);
+    // The same matchers pass on any other locator while the screen is unreadable.
+    await check(about).toBeHidden({ timeout });
+    expect(h.fake.methods()).not.toContain('interactions.press');
+
+    // The screen renders with the keyboard up, and the lookup that was waiting answers.
+    unreadableFor(2);
+    expect(await row.count()).toBe(1);
+    expect(reads).toBe(3);
+  });
+
+  const CAPTURE_FAILED = 'COMMAND_FAILED';
+  const UNREADABLE_REASON = 'Android snapshot helper returned insufficient foreground app content';
+  const UNREADABLE_DETAIL = { androidSnapshotHelperFailureReason: 'content-poor-app-window' };
+  const APP = 'Settings';
+  const ROW_ID = 'ABOUT';
+  const ABSENT_ID = 'NO_SUCH_ROW';
+  /** How a wait on a screen that stays unreadable ends: at the deadline, with no room left for another read, or cut off during one. */
+  const UNREADABLE_ENDINGS = ['LOCATOR_NOT_FOUND', 'ENGINE_FAILURE', 'ACTION_FAILED'];
+
+  /** Scripts captures that take `captureMs` each and fail as unreadable while `unreadableAt` says so for the time one started. */
+  const scriptUnreadable = (h: ReturnType<typeof harness>, captureMs: number, unreadableAt: (elapsedMs: number) => boolean): void => {
+    const startedAt = Date.now();
+    h.fake.respond('capture.snapshot', async () => {
+      const unreadable = unreadableAt(Date.now() - startedAt);
+      await sleep(captureMs);
+      if (unreadable) throw new AppError(CAPTURE_FAILED, UNREADABLE_REASON, UNREADABLE_DETAIL);
+      return { ...SETTINGS_SNAPSHOT, viewport, keyboard: shownKeyboard };
+    });
+  };
+
+  // The harness owns the deadline of a wait. A wait the engine kept for itself would miss both of the cases below.
+  it.each([
+    { captureMs: 2_000, readableAt: 4_100 },
+    { captureMs: 600, readableAt: 4_900 },
+  ])('lets a $captureMs ms read finish that sees the screen readable from $readableAt ms', async ({ captureMs, readableAt }) => {
+    autoAdvanceTimers();
+    const h = harness({ platform: 'android', transition: 0 });
+    await using context = await launch(h.engine, { app: { bundleId: APP } });
+    await context.app.open();
+    const { screen } = context;
+    scriptUnreadable(h, captureMs, (at) => at < readableAt);
+    // The screen renders inside the timeout. The read that sees it ends after, in the time the harness gives a read as slow as the slowest.
+    await screen.aboveKeyboard(screen.getByTestId(ROW_ID)).waitFor({ state: 'visible', timeout: 5_000 });
+  });
+
+  it.each([[1_500], [3_000], [4_000]])('ends at its timeout after the screen was unreadable for %i ms and turns unreadable again', async (unreadableFor) => {
+    autoAdvanceTimers();
+    const h = harness({ platform: 'android', transition: 0 });
+    await using context = await launch(h.engine, { app: { bundleId: APP } });
+    await context.app.open();
+    const { screen } = context;
+    const timeout = 5_000;
+    const captureMs = 50;
+    const unreadableAgainAt = 4_800;
+    scriptUnreadable(h, captureMs, (at) => at < unreadableFor || at >= unreadableAgainAt);
+    const startedAt = Date.now();
+    const ending: { code?: string } = await screen.aboveKeyboard(screen.getByTestId(ABSENT_ID)).waitFor({ state: 'visible', timeout }).then(() => ({}), (cause: { code?: string }) => cause);
+    expect(UNREADABLE_ENDINGS).toContain(ending.code);
+    // The last read may end one capture after the timeout. The time the screen was unreadable earlier is not added.
+    expect(Date.now() - startedAt).toBeLessThanOrEqual(timeout + captureMs);
   });
 
   it('leaves a keyboard that closed before the press to the next lookup', async () => {
