@@ -23,10 +23,9 @@ import { bounded, failureLine } from '../report/format.ts';
 import type { RecordingMode } from '../types/project.ts';
 import type { BuiltinReporter } from '../run-types.ts';
 import { isRecordingMode, legacyTraceSpelling, RECORDING_MODES } from '../run/recording-modes.ts';
-import { discoverConfig } from '../config/load.ts';
 import { isCiMode } from '@e2e-dev/core/lib/config/ci';
 import { runsFromCheckout } from '../telemetry/checkout.ts';
-import { initCompletedEvent, runCompletedEvent, upgradeCompletedEvent, USAGE_ERROR_CODE } from '../telemetry/events.ts';
+import { USAGE_ERROR_CODE } from '../telemetry/session-event.ts';
 import { Telemetry } from '../telemetry/telemetry.ts';
 import { CACHE_DIR_DESCRIPTION, registerCacheCommand } from './cache-command.ts';
 import { registerMergeReportsCommand } from './merge-reports-command.ts';
@@ -34,18 +33,18 @@ import { registerSessionCommand } from './session-command.ts';
 import { docsLine, examples, helpSection, pc } from './help.ts';
 import { EXIT_CODES } from './exit-codes.ts';
 import type { DoctorReport } from './doctor.ts';
-import { ERROR_CODE_LIMIT, feedback, FEEDBACK_LIMITS, FEEDBACK_TYPES, type FeedbackReport } from './feedback.ts';
+import type { FeedbackReport } from './feedback.ts';
+import { ERROR_CODE_LIMIT, FEEDBACK_LIMITS, FEEDBACK_TYPES } from './feedback-bounds.ts';
 import { resolveInitBaseDir } from './init/cwd.ts';
 import type { InitFlagValues } from './init/flags.ts';
 import { parseList, parseNames } from './parse-names.ts';
 import { SESSION_BOUNDS } from '../session-tools/bounds.ts';
 import { PROVIDER_NAMES } from '../oauth/provider-ids.ts';
 import type { LoginFlags } from '../oauth/cli.ts';
-import { SignalLadder } from './signals.ts';
+import type { SignalLadder } from './signals.ts';
 import { compileTitlePattern } from './title-pattern.ts';
-import { isStepAction, stepAddress } from '../run/step-socket.ts';
 import { UpdateCheck } from './update-check.ts';
-import { telemetry as telemetryCommand, TELEMETRY_ACTIONS, type TelemetryAction } from './telemetry.ts';
+import type { TelemetryAction } from './telemetry.ts';
 import { parseUpgradeTarget, type UpgradeTarget } from './upgrade-target.ts';
 import { wordmarkBanner } from './wordmark.ts';
 
@@ -163,16 +162,17 @@ function rejectForwardedFlags(command: Command, files: readonly string[]): void 
 
 type Reporter = BuiltinReporter;
 
-/** Reporter ids, comma-separated. */
-function parseReporters(value: string): Reporter[] {
+/** Reporter ids, comma-separated or repeated, each once: a repeat adds to the reporters before it. */
+function parseReporters(value: string, previous: Reporter[] = []): Reporter[] {
   const ids = parseList(value);
   if (ids.length === 0) throw new InvalidArgumentError('must name at least one reporter');
-  return ids.map((id) => {
+  const named = ids.map((id) => {
     if (!isBuiltinReporter(id)) {
       throw new InvalidArgumentError(`unknown reporter "${id}"; expected ${BUILTIN_REPORTERS.join(', ')}`);
     }
     return id;
   });
+  return [...new Set([...previous, ...named])];
 }
 
 /**
@@ -257,6 +257,7 @@ function selectionRunOptions(
 
 const LIST_REPORTERS = ['list', 'json'] as const;
 type ListReporter = (typeof LIST_REPORTERS)[number];
+const TELEMETRY_ACTIONS = ['status', 'enable', 'disable'] as const satisfies readonly TelemetryAction[];
 
 /**
  * One `e2e list` line: `file › title [target] #tag`, with the skip reason
@@ -322,12 +323,13 @@ async function runToOutcome(
   command: Command,
   start: (signals: SignalLadder) => Promise<RunOutcome>,
 ): Promise<void> {
+  const { SignalLadder } = await import('./signals.ts');
   const signals = new SignalLadder();
   const release = signals.arm();
   try {
     const outcome = await start(signals);
     process.exitCode = outcome.exitCode;
-    recordOutcome(telemetry, command, outcome);
+    await recordOutcome(telemetry, command, outcome);
   } catch (cause) {
     reportFailure(telemetry, cause);
   } finally {
@@ -393,13 +395,14 @@ async function driveStepped(command: Command, drive: () => Promise<number>): Pro
 async function watchToOutcome(
   telemetry: Telemetry,
   command: Command,
-  start: (signals: SignalLadder, record: (outcome: RunOutcome) => RunOutcome) => Promise<number>,
+  start: (signals: SignalLadder, record: (outcome: RunOutcome) => Promise<RunOutcome>) => Promise<number>,
 ): Promise<void> {
+  const { SignalLadder } = await import('./signals.ts');
   const signals = new SignalLadder();
   const release = signals.arm();
   try {
-    process.exitCode = await start(signals, (outcome) => {
-      recordOutcome(telemetry, command, outcome);
+    process.exitCode = await start(signals, async (outcome) => {
+      await recordOutcome(telemetry, command, outcome);
       // A session that a signal's last rung or the terminal ends never reaches the flush: each run's event goes out as it happens.
       void telemetry.sendQueued();
       return outcome;
@@ -412,7 +415,8 @@ async function watchToOutcome(
 }
 
 /** Records a run for telemetry: the report's own numbers; every run has a report, even one that failed before its first test. */
-function recordOutcome(telemetry: Telemetry, command: Command, outcome: RunOutcome): void {
+async function recordOutcome(telemetry: Telemetry, command: Command, outcome: RunOutcome): Promise<void> {
+  const { runCompletedEvent } = await import('../telemetry/events.ts');
   telemetry.record(runCompletedEvent(outcome.report, { command: commandPath(command), flags: usedFlags(command), config: outcome.config }));
 }
 
@@ -435,6 +439,7 @@ function reportFailure(telemetry: Telemetry, cause: unknown): void {
  */
 async function initBeforeExplore(telemetry: Telemetry, command: Command): Promise<{ readonly proceed: boolean; readonly cwd?: string }> {
   if (process.stdin.isTTY !== true || process.stdout.isTTY !== true) return { proceed: true };
+  const { discoverConfig } = await import('../config/load.ts');
   const processCwd = process.cwd();
   // Always let an existing config (or conflict) at process.cwd() govern explore,
   // so TTY mode and explicit npm workspace selection stay consistent with non-TTY mode.
@@ -453,7 +458,7 @@ async function initBeforeExplore(telemetry: Telemetry, command: Command): Promis
   }
   // The invocation as typed, goal and flags included, for the line that tells the user what to run next.
   const continueWith = ['e2e', ...(command.parent?.args ?? [command.name()])];
-  const { init } = await import('./init.ts');
+  const [{ init }, { initCompletedEvent }] = await Promise.all([import('./init.ts'), import('../telemetry/events.ts')]);
   const { exitCode, ready, ...outcome } = await init(initDir, { interactive: true, continueWith });
   telemetry.record(initCompletedEvent(outcome));
   if (!ready) process.exitCode = exitCode;
@@ -565,7 +570,7 @@ async function createProgram(version: string, telemetry: Telemetry, updateCheck:
       )
       .action(async (directory: string | undefined, options: InitFlagValues, command: Command) => {
         const flags = checkInitFlags(options, command);
-        const { init } = await import('./init.ts');
+        const [{ init }, { initCompletedEvent }] = await Promise.all([import('./init.ts'), import('../telemetry/events.ts')]);
         const baseDir = resolveInitBaseDir(process.cwd());
         const { exitCode, ...outcome } = await init(resolvePath(baseDir, directory ?? '.'), {
           ...flags,
@@ -696,7 +701,7 @@ async function createProgram(version: string, telemetry: Telemetry, updateCheck:
     )
     .addOption(new Option('--step-serve <log>').hideHelp())
     .optionsGroup('Output:')
-    .option('--reporter <ids>', `comma-separated reporters: ${BUILTIN_REPORTERS.join(', ')}`, parseReporters)
+    .option('--reporter <ids>', `reporters, comma-separated or repeated: ${BUILTIN_REPORTERS.join(', ')}`, parseReporters)
     .option('--output <dir>', 'results directory: report, artifacts, sessions (default: output in the config, else .e2e)')
     .option('--cache-dir <dir>', CACHE_DIR_DESCRIPTION)
     .option('--timings <file>', 'the timings history file a run updates when it ends, and with more than one worker starts files longest first by (default: <output>/timings.json)')
@@ -782,14 +787,14 @@ async function createProgram(version: string, telemetry: Telemetry, updateCheck:
       ) => {
         rejectForwardedFlags(command, files);
         // `e2e run --step next`, `rest`, or `stop`: commander reads the word as a file.
-        const stepAction = options.step === true ? files.find(isStepAction) : undefined;
+        const stepAction = options.step === true ? files.find((await import('../run/step-socket.ts')).isStepAction) : undefined;
         if (stepAction !== undefined) {
           const others = command.options.filter((option) => option.attributeName() !== 'step' && command.getOptionValueSource(option.attributeName()) === 'cli');
           if (files.length > 1 || others.length > 0) {
             command.error(`error: --step ${stepAction} takes no files or other flags: it drives the run e2e run --step started`, { exitCode: 2 });
           }
           await driveStepped(command, async () => {
-            const { sendStep } = await import('./step-control.ts');
+            const [{ sendStep }, { stepAddress }] = await Promise.all([import('./step-control.ts'), import('../run/step-socket.ts')]);
             return sendStep(stepAddress(process.cwd()), stepAction);
           });
           return;
@@ -831,7 +836,7 @@ async function createProgram(version: string, telemetry: Telemetry, updateCheck:
         const serveLog = options.step === true ? options.stepServe : undefined;
         if (options.step === true && serveLog === undefined && !hasTerminal()) {
           await driveStepped(command, async () => {
-            const { startStepped } = await import('./step-control.ts');
+            const [{ startStepped }, { stepAddress }] = await Promise.all([import('./step-control.ts'), import('../run/step-socket.ts')]);
             return startStepped(stepAddress(process.cwd()), process.argv.slice(2));
           });
           return;
@@ -873,7 +878,7 @@ async function createProgram(version: string, telemetry: Telemetry, updateCheck:
           await runToOutcome(telemetry, command, async (signals) => {
             const base = { ...runOptions, interruptSignal: signals.interruptSignal, forceSignal: signals.forceSignal, processOutput: output };
             if (serveLog !== undefined) {
-              const { serveSteps } = await import('./step-control.ts');
+              const [{ serveSteps }, { stepAddress }] = await Promise.all([import('./step-control.ts'), import('../run/step-socket.ts')]);
               return serveSteps(base, version, signals, { ...stepAddress(process.cwd()), log: serveLog });
             }
             const { servePauses } = await import('./step-control.ts');
@@ -919,7 +924,7 @@ async function createProgram(version: string, telemetry: Telemetry, updateCheck:
     .optionsGroup('Execution:')
     .option('--headed', 'show the UI while the agent explores, when the engine supports it')
     .optionsGroup('Output:')
-    .option('--reporter <ids>', `comma-separated reporters: ${BUILTIN_REPORTERS.join(', ')}`, parseReporters)
+    .option('--reporter <ids>', `reporters, comma-separated or repeated: ${BUILTIN_REPORTERS.join(', ')}`, parseReporters)
     .option('--output <dir>', 'results directory: report, artifacts, sessions (default: output in the config, else .e2e)')
     .option('--debug', 'print phase timings and the agent step table to stderr')
     .option('--ai-trace', 'record every model call to <output>/ai-trace.json (unbox-ai)')
@@ -1093,7 +1098,7 @@ async function createProgram(version: string, telemetry: Telemetry, updateCheck:
       ['', examples(['e2e doctor', 'e2e doctor --json', 'e2e doctor --check-model', 'e2e doctor --target web --headed']), '', docsLine('/reference/cli#e2e-doctor')].join('\n'),
     )
     .action(async (options: { config?: string; target?: string[]; headed?: boolean; checkModel?: boolean; json?: boolean }) => {
-      const { doctor, formatDoctorReport } = await import('./doctor.ts');
+      const [{ doctor, formatDoctorReport }, { SignalLadder }] = await Promise.all([import('./doctor.ts'), import('./signals.ts')]);
       const output = claimRunnerOutput();
       if (options.json === true) output.leaveStdout();
       // Ctrl-C stops the checks, which then report: an engine releases what
@@ -1169,7 +1174,7 @@ async function createProgram(version: string, telemetry: Telemetry, updateCheck:
       ].join('\n'),
     )
     .action(async (target: UpgradeTarget | undefined, options: { dryRun?: boolean }) => {
-      const { upgrade } = await import('./upgrade.ts');
+      const [{ upgrade }, { upgradeCompletedEvent }] = await Promise.all([import('./upgrade.ts'), import('../telemetry/events.ts')]);
       const { exitCode, ...outcome } = await upgrade({
         target: target ?? { kind: 'tag', tag: 'latest' },
         ...(options.dryRun === undefined ? {} : { dryRun: options.dryRun }),
@@ -1213,6 +1218,7 @@ async function createProgram(version: string, telemetry: Telemetry, updateCheck:
     )
     .action(async (options: FeedbackReport & { dryRun?: boolean; allowOutdated?: boolean }) => {
       const { dryRun, allowOutdated, ...report } = options;
+      const { feedback } = await import('./feedback.ts');
       process.exitCode = await feedback(report, {
         version,
         telemetry,
@@ -1239,6 +1245,7 @@ async function createProgram(version: string, telemetry: Telemetry, updateCheck:
       ].join('\n'),
     )
     .action(async (action: TelemetryAction, options: { config?: string }) => {
+      const { telemetry: telemetryCommand } = await import('./telemetry.ts');
       process.exitCode = await telemetryCommand(action, telemetry, { cwd: process.cwd(), config: options.config });
     });
 

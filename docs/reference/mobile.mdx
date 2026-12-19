@@ -332,9 +332,23 @@ moved. Raise it for slower transitions.
 
 - An unmoved control is acted on at once only when keyboard visibility is
   unchanged. Opening or closing the keyboard also uses the remaining budget.
+- On iOS, `focus()` and `pressSequentially()` can wait for the remaining
+  transition time while focus settles, including on the same text field when
+  it has not moved.
 - A screen swipe in a test waits out the remaining budget. Inside
   `screen.scrollUntilVisible()`, repeat swipes cap that wait at 500 ms. Later
   taps still use `transition`.
+- A test's action at a screen point (`screen.tapAt`, `screen.doubleTapAt`,
+  `screen.swipe({ from, to })`) also waits out the remaining budget when
+  nothing read the screen since the last action: the test chose the point
+  blind, and a point has no control to check for movement, so consecutive
+  blind point actions wait between them even on a still screen.
+- A point placed from a read after the last action goes out at once: a
+  percentage (it reads the viewport), `tap({ position })`, `click({ position })`,
+  and a replayed `tap_at` or `swipe_at`.
+- The wait counts against the action's timeout. A timeout too short for the
+  rest of the budget, or for a swipe's `duration` after it, fails with
+  `ACTION_FAILED` and sends nothing.
 
 If the control changes during the wait, the action finds it again within its timeout before acting.
 
@@ -392,8 +406,9 @@ export default {
   the suite says so. A device provider installs it on the device it leases.
 - Without `bundleId`, the installed bundle id or package becomes the app
   the test launches.
-- Declare an `identity` when the build path changes per run (a version in
-  it), so recordings survive the rename.
+- Declare an `identity` when the build path or the bundle id changes per
+  build (a version in the path, a per-branch bundle id suffix), so
+  recordings survive the rename.
 
 | Throws | When |
 | --- | --- |
@@ -516,17 +531,60 @@ timeout; the next attempt waits for them to finish.
 | Contract member | On a device |
 | --- | --- |
 | `observe` | The accessibility tree with bounds. Element types map to [Roles](#roles); iOS accessibility identifiers and Android resource IDs map to `testId`, and nodes expose `label`, `placeholder`, `resource-id`, `class`, and Android `content-desc` via [`getAttribute`](/reference/screen#getattribute). On Android, coordinates use dp by default, matching iOS points, or physical pixels with [`coordinates: 'px'`](#coordinates). Screenshots mask secure fields. |
-| `perform` | `tap`, `doubleTap`, `multiTap` (up to `count: 200`), `longPress` (default 1 s), `fill`, `clear`, `hover`, `check`, `uncheck` (requires a reported `checked` state, else `UNSUPPORTED_CAPABILITY`), `press` (`Enter`, `Space`, `Backspace`, or one character), `swipe` (timed drags), `scrollTo`, `scrollIntoView` (see [Scrolling](#scrolling)), `dragTo`, and `focus` on editable fields. Unsupported: `blur`, `selectOption`, `setInputFiles`, `secondaryTap`, and key `modifiers`. |
+| `perform` | `tap`, `doubleTap`, `multiTap` (up to `count: 200`), `longPress` (default 1 s), `fill`, `clear`, `hover`, `check`, `uncheck` (requires a reported `checked` state, else `UNSUPPORTED_CAPABILITY`; the new state is confirmed after the tap, see [`check`](/reference/screen#check)), `press` (`Enter`, `Space`, `Backspace`, or one character), `swipe` (timed drags), `scrollTo`, `scrollIntoView` (see [Scrolling](#scrolling)), `dragTo`, and `focus` on editable fields. Unsupported: `blur`, `selectOption`, `setInputFiles`, `secondaryTap`, and key `modifiers`. |
 | `performAt` | `tap`, `doubleTap`, `longPress`, and `swipeTo` at screen coordinates (`screen.tapAt`, `screen.doubleTapAt`, `tap({ position })`, `screen.swipe({ from, to })`). On Android, points are in dp unless [`coordinates: 'px'`](#coordinates) is set. No `hover`, `secondaryTap`, or `dragTo` at a bare point. |
 | `keyboard` | `type` and `press` into the focused field, the agent's `type` and `press` without a target and the fallback of `type_at` and `press_at`, and `dismiss`, the agent's `dismiss_keyboard`. |
 | `locate` | Every `screen` query. Text and label queries answer with the innermost match. On Android a test id query, a string or a RegExp, also matches a resource id without its `<package>:id/` prefix, for any package but the framework's `android`, when nothing on the screen matches the full id. `screen.locator('id=…')` is agent-device's selector and takes the full id. |
 | `validate` | Requires `app.bundleId` or `app.appPath` and refuses `app.url` for now, with a note on reaching this machine from the platform's device. |
 | `navigate`, `back`, `openApp`, `closeApp`, `reset` | `navigate` opens a link in the pinned app. `openApp` launches or foregrounds it. With `{ restart: true }`, it starts a fresh process. `closeApp` quits the app and keeps its storage. `reset` clears storage. |
 | `artifacts` | Redacted screenshots under `screenshots/NNN-<label>.png`; a screenshot that cannot be redacted fails instead of being written. Video, when the attempt's [video mode](/reference/config#video) records, as `video/video.mp4`, or a device provider's own recording. |
-| `location` | `<bundle id> / <screen title>`, the replay cache's anchor. The title is the navigation bar's on iOS and the toolbar's on Android. |
-| `storage` | Not declared. `test.setup` and `session:` are unavailable. |
+| `location` | `<bundle id> / <screen title>`, the replay cache's anchor. iOS uses the navigation bar title. Without a navigation bar, iOS uses the first drawn heading only if it starts in the top third of the screen. Android uses the toolbar title. |
+| `storage` | Built in on supported local devices. Hosted providers opt in with `DeviceProvider.storage` (`get`, `set`, `clear`). |
+
+### Session storage
+
+Set a reverse-DNS `app.bundleId` and install the app on every worker device
+before restore. Restore runs before fixtures that call `app.install()`. Providers
+must call `context.onMutate?.()` before the first write in `set` to invalidate
+stale screen references. [Cleanup](#storage-cleanup) also covers failed provider calls.
+
+Local snapshots use an in-memory `.tar.gz` Blob with a 128 MiB payload limit,
+1 MiB of extra space for the manifest and tar overhead, and a 64 MiB compressed
+limit. Physical iOS devices, non-macOS iOS hosts, remote daemons selected by
+`AGENT_DEVICE_DAEMON_BASE_URL`, and providers without storage omit the capability.
+An [attached agent-device session](#session) also omits save and restore
+because cleanup would wipe data on a device you already have open.
+
+- **iOS:** Use dedicated simulators. Capture reads the live app container,
+  App Groups and preferences, using `sqlite3 .backup` for databases. Restore
+  replaces the **whole simulator keychain** and cleanup resets it. Keep the
+  app installed until cleanup finishes. If you uninstall it, the worker can't
+  verify App Group cleanup and blocks reuse. Reinstall the same build before
+  retrying cleanup.
+- **Android:** User 0 must be active. Capture stops the app and reads
+  `/data/data/<package>` through `run-as` or root, excluding `cache`,
+  `code_cache`, and `lib`. Save last or call `app.open()` again. Restore and
+  cleanup replace all top-level entries except `lib` without `pm clear`.
+  Permissions and Keystore keys remain on the device. Use `workers: 1` for
+  Keystore encryption. External storage, `/data/user_de/0/<package>`, and
+  `AccountManager` accounts are neither captured nor cleared.
 
 </Fold>
+
+### Storage cleanup
+
+The engine schedules cleanup before calling a provider's `get()` or `set()`.
+A failed read or partial write still requires `clear()` before reuse.
+If a provider rejects a malformed snapshot with `ConfigurationError('SESSION_INVALID')`,
+the engine preserves the code and replaces the provider's message.
+
+Before a storage operation, the worker writes a receipt in the OS temporary
+directory. It records pending work and which apps need cleanup, not the
+snapshot. A replacement worker clears those apps before reusing the device.
+If cleanup fails, the worker fails to start with `ENGINE_FAILURE` and retries
+cleanup on the next start. If the receipt is unreadable or a previous worker
+left an operation pending, that slot can't be reused in this run. Check that
+the operation has stopped and clean the device before starting a new run.
 
 ### App
 
@@ -1738,7 +1796,10 @@ failed stop callback does not confirm that the recording stopped.
 The replay cache anchors on the [`location`](#capabilities) a device reports,
 `<bundle id> / <screen title>`. A step recorded on
 `com.apple.Preferences / General` replays only when Settings is on General
-again.
+again. Where a simulator's tree is read through the accessibility service, as
+on [Revyl](/integrations/revyl), it has no navigation bar, and the screen
+title is its first drawn heading, when that heading starts in the top third
+of the screen.
 
 ```ts
 await screen.getByText('General').tap();
@@ -1751,6 +1812,10 @@ await agent.act('Open About and read the iOS version');
 - Switch apps between steps.
 - A step recorded after [`screen.navigate(url)`](#navigate) replays when the link
   lands on the same screen again.
+- With an [`app.identity`](/reference/config#identity), the location names
+  the app under test by that identity instead of its bundle id, so a
+  recording replays on a build with another bundle id, such as
+  `com.example.app.pr123`. Any other app keeps its own bundle id.
 
 ## Related
 
