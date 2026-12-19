@@ -377,11 +377,10 @@ class ActDispatch {
         this.dispatchStep(),
         new Promise<never>((_, reject) => {
           const { signal } = accounting;
-          if (signal.aborted) {
-            reject(signal.reason as Error);
-            return;
-          }
-          signal.addEventListener('abort', () => reject(signal.reason as Error), { once: true });
+          // An attempt can abort with a plain AbortError. It says nothing about the replayed entry.
+          const abort = () => reject(accounting.hardStop ?? new AgentError('CANCELLED', `${this.spec.api} was cancelled`, { cause: signal.reason }));
+          if (signal.aborted) abort();
+          else signal.addEventListener('abort', abort, { once: true });
         }),
       ]);
     } finally {
