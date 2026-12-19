@@ -25,7 +25,7 @@ Author coding agents with merge capability may enqueue/merge a PR without human 
 - Team PR (`e2e team` label) targeting `main` (`baseRefName == "main"`), never community/fork PRs or stacked PRs targeting another branch.
 - The user did not ask to review or hold the PR before merging.
 - `state == OPEN`, `mergeable == MERGEABLE`, not a draft, no `CHANGES_REQUESTED` review, no `needs:compliance` or `needs:maintainer-decision`.
-- Every required CI check and workflow run on current head passed or skipped, and the `public-api` artifact from current head's `spec` run exists (with `pr-public-api` completed and no `public-api` label; if detection errored or the artifact is missing, do not self-merge).
+- Every required CI check and workflow run on current head passed or skipped, and the `public-api` artifact from current head's `spec` run reports `touched: false` (with no `public-api` label; if detection errored or the artifact is missing/unreadable, do not self-merge).
 - Every review thread (human and bot) is answered and resolved.
 - `e2e-oss-bot` approved current head: `e2e bot approved` and `risk:low` labels are on (neither `risk:medium`, `risk:high`, nor `public-api`), and `e2e-oss-bot`'s `<!-- e2e-pr-review -->` comment matches the current 7-char head SHA with `Ship it: yes (<short sha>)`, `Merge risk: low`, and `Public API: none`.
 
