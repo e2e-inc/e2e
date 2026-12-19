@@ -202,8 +202,7 @@ const [receipt] = await context.screens({ title: /^Receipt/ });
 
 #### `waitForScreen`
 
-Runs a trigger and resolves with the screen it opened: a popup, a new tab, a
-new window.
+Runs the trigger and waits for a new screen, such as a popup, tab, or window.
 
 ```ts
 const settings = await context.waitForScreen(
@@ -214,14 +213,17 @@ const settings = await context.waitForScreen(
 
 - The new screen does not become the [active one](#which-screen-a-call-goes-to),
   and `screen` stays the first.
-- The trigger wait selects the first new screen,
-  even if that screen opens after the trigger returns.
-  `context.screens()` lists a new tab
-  only after setup succeeds.
-  When `context.newScreen(url)` navigates a tab, the wait
-  can select that tab only after navigation succeeds.
-  If navigation fails and the engine cannot close the tab,
-  `context.screens()` still lists that tab.
+- The trigger form selects the first eligible new screen, even if it opens
+  after the trigger returns.
+- The web engine lists a tab opened by `context.newScreen()` in
+  `context.screens()` only after setup succeeds. For `context.newScreen(url)`,
+  the trigger form skips that tab until navigation succeeds. If navigation
+  fails and the browser cannot close the tab, `context.screens()` still lists it.
+- While a concurrent `context.newScreen()` call is opening a tab, the wait
+  may be unable to tell it apart from an app popup. Even if `context.screens()`
+  already lists the popup, the wait can delay selecting it, time out, or
+  select a later tab. To wait for a specific popup, use a `title` or `url`
+  [matcher](#screens).
 - The timeout covers the trigger and the search for a new screen. If the
   wait times out while the trigger is still running, the trigger can continue
   and its calls keep their own timeouts. When a test exits the phase that

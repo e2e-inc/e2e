@@ -11,6 +11,8 @@ Keep the original `run_code` error and report `CLEANUP_TIMEOUT` when cleanup exc
 
 #### Migration
 
+While a concurrent `context.newScreen()` call is opening a tab, the trigger wait can delay selecting a popup it cannot distinguish from that tab, time out, or select a later tab. To select a specific popup, use a `title` or `url` matcher.
+
 Upgrade `@e2e-dev/web` together with `e2e` if you use the web engine with MCP or `e2e session`. Without upgrading `@e2e-dev/web`, a session can stay blocked after a screen trigger times out waiting for a request, response, or download.
 
 Give the click a shorter timeout so it can report its own error first.
