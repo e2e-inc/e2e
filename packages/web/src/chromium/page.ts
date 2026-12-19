@@ -1482,11 +1482,14 @@ export class CdpPage {
     }
   }
 
-  /** Runs `work` and fails immediately with `NavigationError` if a `beforeunload` dialog is dismissed (or, when `abortOnStop` is true, if the main frame stops loading without committing). */
+  /**
+   * Runs `work` and fails immediately with `NavigationError` if a `beforeunload` dialog is dismissed (or, when `abortOnStop` is true, if the main frame stops loading without committing).
+   * `work` calls `newAttempt` before it sends the command again, so an earlier navigation's stop cannot abort the new attempt.
+   */
   private async abortOnBeforeUnloadDismissed<T>(
     url: () => string,
     hasCommitted: () => boolean,
-    work: (signal: AbortSignal) => Promise<T>,
+    work: (signal: AbortSignal, newAttempt: () => void) => Promise<T>,
     outerSignal?: AbortSignal,
     abortOnStop = true,
   ): Promise<T> {
@@ -1519,7 +1522,9 @@ export class CdpPage {
       triggerAbort();
     });
     try {
-      return await work(signal);
+      return await work(signal, () => {
+        started = false;
+      });
     } catch (cause) {
       if (aborted && !(cause instanceof EngineError && cause.code === 'NOT_ACTIONABLE')) throw new NavigationError('net::ERR_ABORTED', url());
       throw cause;
@@ -1558,10 +1563,11 @@ export class CdpPage {
     await this.abortOnBeforeUnloadDismissed(
       () => current.url,
       () => this.documents !== beforeCommit || this.frameStates.get(this.mainFrameId)?.loaderId !== before,
-      async (signal) => {
+      async (signal, newAttempt) => {
         await this.sendActivePage(
           () => {
-            // Re-read before each attempt so a navigation finishing during a commit-gap retry cannot satisfy this reload.
+            // Re-read before each attempt so a navigation finishing during a commit-gap retry cannot satisfy or abort this reload.
+            newAttempt();
             current = this.live(this.mainFrameId);
             before = current.loaderId;
             wasErrorPage = current.unreachableUrl !== undefined || current.url.startsWith('chrome-error://');
