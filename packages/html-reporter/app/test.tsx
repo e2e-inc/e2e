@@ -240,7 +240,8 @@ function cacheTag(step: Step): { label: string; hint: string } | undefined {
       return { label: step.cache.replayedActions > 0 ? 'replay stopped' : 'not replayed', hint: STRICT_STOP_HINT };
     }
     const hitLimit = step.error.code === 'STEP_TIMEOUT' || step.error.code === 'STEP_BUDGET_EXHAUSTED';
-    if (hitLimit && step.cache.reason === 'action-failed' && step.metrics?.modelCalls === 0) {
+    // A failed action records its detail before the live executor starts, even if its first call times out.
+    if (hitLimit && step.cache.reason === 'action-failed' && step.cache.detail === undefined && step.metrics?.modelCalls === 0) {
       return { label: 'replay stopped', hint: `Replayed ${step.cache.replayedActions} of ${step.cache.totalActions} actions. No model calls were recorded.` };
     }
   }

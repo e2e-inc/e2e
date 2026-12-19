@@ -134,18 +134,19 @@ describe('a cache replay that reaches a step limit', () => {
     const original = REPORT.run.results[0]!;
     const attempt = original.attempts[0]!;
     const act = attempt.steps[0]!;
-    const view = (modelCalls: number) => {
+    const view = (modelCalls: number, detail?: string) => {
       const error = { ...attempt.error!, code: 'STEP_TIMEOUT' };
       const step: Step = {
         ...act, status: 'failed', error,
         metrics: { ...act.metrics!, modelCalls },
-        cache: { mode: 'missed', reason: 'action-failed', replayedActions: 0, totalActions: 2 },
+        cache: { mode: 'missed', reason: 'action-failed', replayedActions: 0, totalActions: 2, ...(detail === undefined ? {} : { detail }) },
       };
       const result = { ...original, status: 'failed', attempts: [{ ...attempt, status: 'failed', error, steps: [step] }] } as const;
       const model = buildModel({ report: { ...REPORT, run: { ...REPORT.run, results: [result] } }, media: { mode: 'none' }, resultsDir: '.e2e/results', traces: {}, sources: {} });
       return renderToStaticMarkup(createElement(TestView, { model, result, attemptParam: null }));
     };
     expect(view(0)).toContain('>replay stopped<');
+    expect(view(0, 'at action 1 of 2, tap Save: button moved')).toContain('>live<');
     expect(view(1)).toContain('>live<');
   });
 });
