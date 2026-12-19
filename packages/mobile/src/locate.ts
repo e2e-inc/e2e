@@ -22,7 +22,7 @@ export function resolveExpression(
   expression: LocatorExpression,
   index: readonly ProjectedNode[],
   platform: MobilePlatform,
-  keyboardTop?: () => number | null,
+  keyboardTop?: () => number,
 ): ProjectedNode[] {
   /** Keep the capture's keyboard available through nested queries and filters. */
   const resolve = (child: LocatorExpression, entries = index) => resolveExpression(child, entries, platform, keyboardTop);
@@ -74,7 +74,6 @@ export function resolveExpression(
         // Resolve first so a hidden keyboard cannot mask an invalid selector.
         const targets = resolve(expression.scope);
         const top = keyboardTop();
-        if (top === null) return [];
         return targets.filter(({ node: { rect } }) =>
           rect !== undefined && rect.width > 0 && rect.height > 0 && rect.y + rect.height <= top,
         );

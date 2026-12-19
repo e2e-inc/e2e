@@ -1799,6 +1799,10 @@ read.
 | Assertions | Poll until the timeout, then `ASSERTION_FAILED` | `LOCATOR_AMBIGUOUS` |
 | Any of these under a frame that is not in the document | As zero matches for `count()`, `all()`, `allTextContents()`, `isVisible()`, and `isHidden()`; actions and reads poll for the frame until the timeout, then `LOCATOR_NOT_FOUND`; assertions, then `ASSERTION_FAILED` | `LOCATOR_AMBIGUOUS` when several frames match |
 
+A mobile [`screen.aboveKeyboard()`](/reference/mobile#abovekeyboard) lookup
+with no soft keyboard open is not zero matches. Each operation above fails
+with `ACTION_FAILED`.
+
 ## Related
 
 [`expect`](/reference/expect) waits for a locator's state. The

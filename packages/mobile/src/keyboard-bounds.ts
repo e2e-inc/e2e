@@ -40,23 +40,42 @@ export function keyboardForBounds(raw: KeyboardCapture, truncated: boolean): boo
   return keyboardShownIn(raw, truncated);
 }
 
+/** What one capture tells a lookup above the keyboard: its top edge, `null` when hidden, or why a later capture has to answer. */
+export type LocatorKeyboard = number | null | KeyboardUnknown;
+
 /** Lazily measure this capture once, even in a filter applied to many rows. */
-export function locatorKeyboardTop(raw: KeyboardCapture, truncated: boolean): () => number | null {
-  let keyboard: Rect | null | undefined;
+export function locatorKeyboardTop(raw: KeyboardCapture, truncated: boolean): () => LocatorKeyboard {
+  let keyboard: LocatorKeyboard | undefined;
   return () => {
     if (keyboard === undefined) {
-      keyboard = keyboardBoundsIn(raw, keyboardForBounds(raw, truncated), 'locate');
+      const reading = keyboardForBounds(raw, truncated);
+      // A later capture can still answer, so the lookup decides how long to wait for one.
+      const unsettled = typeof reading !== 'boolean' && reading.code === 'ENGINE_FAILURE';
+      keyboard = unsettled ? reading : keyboardBoundsIn(raw, reading)?.y ?? null;
     }
-    return keyboard?.y ?? null;
+    return keyboard;
   };
 }
 
+/**
+ * The edge a lookup above the keyboard compares against. Without one there
+ * is nothing to stay above. The lookup reads again while the keyboard can
+ * still arrive (`waiting`), then fails with the reason, where an empty match
+ * would only run into the timeout.
+ */
+export function requireKeyboardTop(reading: LocatorKeyboard, waiting: boolean): number {
+  if (typeof reading === 'number') return reading;
+  if (waiting) throw new EngineError('NODE_STALE', reading?.message ?? 'the soft keyboard has not opened yet', { retryable: true });
+  const why = reading === null ? 'no soft keyboard is shown. Focus a text field first' : 'the soft keyboard never settled on screen';
+  throw new EngineError(
+    'NOT_ACTIONABLE',
+    `screen.aboveKeyboard needs an open soft keyboard: ${why}. A device with a hardware keyboard connected keeps the soft keyboard off screen`,
+    { retryable: false },
+  );
+}
+
 /** Bound a measured keyboard and any suggestion strip touching its top edge. */
-export function keyboardBoundsIn(raw: KeyboardCapture, reading: boolean | KeyboardUnknown, purpose: 'read' | 'locate'): Rect | null {
-  // A lookup can resolve both edges again before input. Direct reads stay strict.
-  if (purpose === 'locate' && typeof reading !== 'boolean' && reading.code === 'ENGINE_FAILURE') {
-    throw new EngineError('NODE_STALE', reading.message, { retryable: true });
-  }
+export function keyboardBoundsIn(raw: KeyboardCapture, reading: boolean | KeyboardUnknown): Rect | null {
   if (!requireKeyboardVisibility(reading)) return null;
   if (raw.warnings?.includes(ORIGIN_WARNING)) throw unsupported(`cannot measure the keyboard against a control: the ${ORIGIN_UNKNOWN_BOUNDS}`);
   const nodes = raw.nodes ?? [];

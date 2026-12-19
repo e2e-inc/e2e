@@ -70,7 +70,7 @@ import {
   type ProjectedNode,
   type ProjectedSnapshot,
 } from './nodes.ts';
-import { keyboardBoundsIn, keyboardForBounds, keyboardTop, locatorKeyboardTop, requireKeyboardVisibility } from './keyboard-bounds.ts';
+import { keyboardBoundsIn, keyboardForBounds, keyboardTop, locatorKeyboardTop, requireKeyboardTop, requireKeyboardVisibility, type LocatorKeyboard } from './keyboard-bounds.ts';
 import { deletesFromNode, describeField, keyboardDragStart, keyboardShownIn, sendSoftKey, softKey, typesIntoNode, type KeyboardUnknown, type SoftKey } from './keyboard.ts';
 import type { AgentDeviceClient, ClientFactory, DevicePermission, LaunchPermissions, MobileOptions, MobilePlatform, PermissionState } from './options.ts';
 import { assertPermission, assertPermissions } from './permissions.ts';
@@ -203,7 +203,9 @@ type ProjectedScreen = ProjectedSnapshot & {
   readonly screen: ViewportSize | undefined;
   readonly screenReported: boolean;
   readonly density: number | undefined;
-  readonly keyboardTop: () => number | null;
+  readonly keyboardTop: () => LocatorKeyboard;
+  /** This surface's own number for the capture, since agent-device does not number every one. */
+  readonly capture: number;
 };
 
 /**
@@ -258,6 +260,8 @@ interface NodeBinding {
   readonly takesText: boolean;
   /** A keyboard-dependent query to check again if the device refreshes the target. */
   readonly keyboardLocator: LocatorExpression | undefined;
+  /** The surface's number of the capture the binding came from (see `ProjectedScreen.capture`). */
+  readonly capture: number;
 }
 
 /**
@@ -434,6 +438,9 @@ const SPARSE_RETRY_BACKOFF_MS = [0, 1_200, 3_000] as const;
  * taken mid-slide can say neither way.
  */
 const KEYBOARD_SETTLE_BACKOFF_MS = [0, 250, 500, 1_000] as const;
+
+/** How long a keyboard may take to open and settle: the waits above, as one span. */
+const KEYBOARD_SETTLE_MS = KEYBOARD_SETTLE_BACKOFF_MS.reduce<number>((total, backoffMs) => total + backoffMs, 0);
 
 /** Number of parent hops from `entry` up to `ancestor`. */
 function depthBelow(entry: ProjectedNode, ancestor: ProjectedNode): number {
@@ -613,6 +620,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   private generation = new Map<string, NodeBinding>();
   private readonly located = new Map<string, NodeBinding>();
   private idCounter = 0;
+  private captureCounter = 0;
   private appIdentity: string | undefined;
   /** True from a launch until a snapshot succeeds: an app iOS reports not running in between is still starting, not gone. */
   private launching = false;
@@ -661,6 +669,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   readonly settleOptions: SettleOptions;
   /** When this surface last acted on the device (an input or an app launch); the screen may be in transition for a while after. */
   private lastActionAt = 0;
+  /** When the first and the last of the consecutive lookups above the keyboard that found none to compare against ended. */
+  private keyboardMissing: { readonly since: number; readonly seen: number } | undefined;
   /** When a test's swipe or scroll last went out without agent-device's stabilization wait; 0 when nothing is pending. */
   private skippedStabilizationAt = 0;
   /** The screen as last projected before that action, to tell controls that were already there from ones that came with it. */
@@ -1906,6 +1916,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       screen,
       screenReported: reported,
       keyboardTop: locatorKeyboardTop(raw, isTruncated(raw)),
+      capture: (this.captureCounter += 1),
       density: raw.coordinates?.unit === 'dp' ? raw.coordinates.pixelDensity : undefined,
     };
     this.latestScreen = projected;
@@ -2003,6 +2014,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   /** Retains only action bindings for matches, independently of the observation generation. */
   async locate(expression: LocatorExpression, operation: EngineCall, budget: InputBudget): Promise<readonly SemanticNode[]> {
     this.requireApp();
+    const startedAt = Date.now();
     const raw = await this.locateSnapshot(operation, budget);
     if (raw === undefined) return [];
     const projected = this.project(raw);
@@ -2010,7 +2022,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     let keyboardLocator: LocatorExpression | undefined;
     const matches = resolveExpression(expression, projected.index, this.options.platform, () => {
       keyboardLocator = expression;
-      return projected.keyboardTop();
+      return this.keyboardEdge(projected.keyboardTop(), startedAt);
     });
     for (const entry of matches) this.located.set(entry.id, this.bind(entry, projected, keyboardLocator));
     for (const oldest of this.located.keys()) {
@@ -2018,6 +2030,30 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       this.located.delete(oldest);
     }
     return matches.map((entry) => withEmptyState(entry.node));
+  }
+
+  /**
+   * The keyboard edge a lookup started at `at` compares against. A keyboard
+   * that is hidden or still moving can arrive in a later capture, so
+   * consecutive lookups wait for it as long as a keyboard takes to open and
+   * settle. One that stays away longer is refused with the reason: a device
+   * with a hardware keyboard connected reports its soft keyboard as moving
+   * for good. The wait starts again after an action, which can open the
+   * keyboard, and after a longer pause between lookups. An incomplete tree
+   * is still rendering, so it waits within the lookup's own timeout.
+   */
+  private keyboardEdge(reading: LocatorKeyboard, at: number): number {
+    if (typeof reading === 'number') {
+      this.keyboardMissing = undefined;
+      return reading;
+    }
+    if (reading !== null && reading.settling !== true) return requireKeyboardTop(reading, true);
+    const now = Date.now();
+    const missing = this.keyboardMissing;
+    // Both spans run from the end of one lookup to the start of another, so a slow capture is neither a pause nor part of the wait.
+    const since = missing !== undefined && at - missing.seen <= KEYBOARD_SETTLE_MS ? missing.since : now;
+    this.keyboardMissing = { since, seen: now };
+    return requireKeyboardTop(reading, at - since < KEYBOARD_SETTLE_MS);
   }
 
   /**
@@ -2126,13 +2162,19 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       takesText: mayTakeText(entry.node),
       keyboardLocator,
       refsGeneration: snapshot.refsGeneration,
+      capture: snapshot.capture,
     };
   }
 
   /** The same control in the newest capture: the binding itself when it came from that capture, else found there again where it was. */
   private current(entry: NodeBinding): NodeBinding {
     const latest = this.latestScreen;
-    if (latest === undefined || entry.refsGeneration === latest.refsGeneration) return entry;
+    if (latest === undefined) return entry;
+    // Two captures agent-device left unnumbered compare as one, and a keyboard
+    // predicate must hold in the newest, so those are told apart by the surface's own count.
+    const unnumbered = entry.refsGeneration === undefined && entry.keyboardLocator !== undefined;
+    const sameCapture = unnumbered ? entry.capture === latest.capture : entry.refsGeneration === latest.refsGeneration;
+    if (sameCapture) return entry;
     const found = this.samePlace(entry, latest.index);
     if (found === undefined) {
       throw new EngineError('NODE_STALE', `node ${entry.id} changed since it was located; re-resolve`, { retryable: true });
@@ -2299,7 +2341,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   private rebind(entry: NodeBinding, found: ProjectedNode, screen: ProjectedScreen): NodeBinding {
     const { keyboardLocator } = entry;
     if (keyboardLocator !== undefined) {
-      const matches = resolveExpression(keyboardLocator, screen.index, this.options.platform, screen.keyboardTop);
+      // A keyboard that closed since the lookup is for the next lookup to report.
+      const matches = resolveExpression(keyboardLocator, screen.index, this.options.platform, () => requireKeyboardTop(screen.keyboardTop(), true));
       if (matches.length !== 1 || matches[0] !== found) {
         throw new EngineError('NODE_STALE', `node ${entry.id} no longer matches its keyboard locator; re-resolve`, { retryable: true });
       }
@@ -2315,6 +2358,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   private markAction(before: ProjectedScreen | undefined): void {
     this.screenBeforeAction = before;
     this.lastActionAt = Date.now();
+    // An action can open the keyboard, so a lookup above it waits for one afresh.
+    this.keyboardMissing = undefined;
     this.unchangedCapture = undefined;
   }
 
@@ -2749,7 +2794,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   async keyboardBounds(signal: AbortSignal, input: InputBudget): Promise<Rect | null> {
     this.requireApp();
     const { raw, shown } = await this.keyboardReading(signal, input, keyboardForBounds);
-    return keyboardBoundsIn(raw, shown, 'read');
+    return keyboardBoundsIn(raw, shown);
   }
 
   /**

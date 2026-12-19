@@ -89,6 +89,33 @@ test('isKeyboardShown follows the keyboard up and through a dismissal', { platfo
   await expect.poll(() => screen.keyboard.isShown()).toBe(false);
 });
 
+// The keyboard's own frame and the controls above it, on a real keyboard: the
+// focused field clears it, Continue sits under it, and once it is gone a
+// lookup above it is refused with the reason instead of timing out.
+// iOS only, for the same reason as the test above.
+test('keyboard.bounds and aboveKeyboard follow the keyboard up and through a dismissal', { platforms: ['ios'] }, async ({ context, screen }) => {
+  await openScenario(context, 'Sequential Onboarding');
+  const email = screen.getByTestId('email-input');
+  await email.fill('jane@example.com');
+  const viewport = await screen.viewport();
+  // One read answers for the whole frame, so its edges cannot come from two moments of the slide.
+  // One local run read the frame ending 58 points above the screen's bottom edge, so that edge is only bounded.
+  const frame = async () => {
+    const keyboard = await screen.keyboard.bounds();
+    if (keyboard === null) return null;
+    return { x: keyboard.x, width: keyboard.width, onScreen: keyboard.y > 0 && keyboard.height > 0 && keyboard.y + keyboard.height <= viewport.height };
+  };
+  await expect.poll(frame).toEqual({ x: 0, width: viewport.width, onScreen: true });
+  await expect(screen.aboveKeyboard(email)).toBeVisible();
+  await expect(screen.aboveKeyboard(screen.getByTestId('continue-button'))).toHaveCount(0);
+
+  await screen.keyboard.dismiss();
+  await expect.poll(() => screen.keyboard.bounds()).toBe(null);
+  // The refusal comes after the wait for a keyboard to open, so the tap gets room for it on a loaded simulator.
+  const error = await screen.aboveKeyboard(email).tap({ timeout: 20_000 }).catch((e: unknown) => e);
+  expect(error).toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('screen.aboveKeyboard needs an open soft keyboard') });
+});
+
 // With the keyboard up, Continue sits in the keyboard's band, so it reads as
 // hidden, and a tap on it is refused before anything is sent: an action
 // failure, and no key is pressed in its place, so the email stays as typed. Once the keyboard is gone the same
