@@ -92,7 +92,11 @@ const EXIT_WAIT_MS = 2_000;
 /** How long a failed launch waits for each answer it asks the app for, to say why it failed. */
 const FAILURE_ANSWER_MS = 250;
 
-/** Reserve time for the main process and ready-state probes, then shutdown. An early exit only needs its stderr drain. */
+/**
+ * What a failed launch keeps of its time to say why and end the app: the main
+ * process and its ready state asked, then the app killed and its exit waited
+ * for as long again.
+ */
 const FAILURE_REPORT_MS = 3 * FAILURE_ANSWER_MS;
 
 /** How long setting the downloads directory may take of a launch's budget. */
@@ -268,8 +272,8 @@ export class AppProcess {
       // The window that loaded is the one read, not one still on its way.
       this.windows.startOn(this.windows.show(open().indexOf(first)));
     } catch (cause) {
-      // Check before our own quit. Only the exit promise waits for the last line on stderr.
-      const exited = app.process.ended === undefined ? undefined : await app.process.exited;
+      // Read before the engine's own quit, which ends the process too.
+      const exited = app.process.ended;
       const main = exited === undefined ? await answerWithin(app.main, FAILURE_ANSWER_MS) : undefined;
       // Electron can stall before its ready event on a loaded machine; say so rather than blame the app's window.
       const ready = main === undefined ? undefined : await answerWithin(main.evaluate(({ app: electronApp }) => electronApp.isReady(), undefined), FAILURE_ANSWER_MS);
@@ -278,6 +282,8 @@ export class AppProcess {
       // save, and the time is the report's. The next quit waits for the rest.
       await this.quit({ timeoutMs: 0 }, 0, FAILURE_ANSWER_MS);
       if (cause instanceof EngineError) throw cause;
+      // Exit can precede the last line on stderr. Leave time to report the known exit even if a helper holds the pipe open.
+      if (exited !== undefined && !budget.waits.expired()) await answerWithin(app.process.exited, budget.waits.remaining());
       throw launchError(setup, app.process, { exited, ready, stuck, timeout, opened }, cause);
     } finally {
       launched();
