@@ -71,7 +71,8 @@ In the JSON report, `step.cache.write` records what happened to the entry:
 If a test fails partway through, e2e still saves any earlier steps that were
 already confirmed, and evicts the broken replay. To preserve setup steps
 while you debug a failing assertion, put a quick `locator.waitFor()` after
-setup. Cancelling a run leaves the cache untouched.
+setup. Cancelling a run or hitting the test timeout during replay leaves
+the recording intact. Hitting the step's own timeout or action budget evicts it.
 
 <Accordion title="Failures where the model couldn't answer">
 If a test fails only because the model couldn't be reached (no model
@@ -199,7 +200,7 @@ Each `act` step includes cache details in the
 | --- | --- | --- |
 | `replayed` | `self-finalized` | Replayed completely with no model call. |
 | `handed off` | `agent-concluded` | Started replaying, then handed off to the agent. |
-| `missed` | `missed` | Ran live from the start, or failed under [`--strict-cache`](#fail-on-a-stale-recording). |
+| `missed` | `missed` | Ran live from the start, hit a step limit during replay, or failed under [`--strict-cache`](#fail-on-a-stale-recording). |
 
 When a step misses or hands off, the trace shows the reason and which action
 stopped. A `truncated` recording never replays, so the default reporter
@@ -219,7 +220,7 @@ also says so on the step's line, on every run until the step changes:
 | `target-not-found` | A recorded control didn't appear within 15 seconds. For a tap, hover, or drag at a recorded point, that includes a control that stayed hidden or outside the viewport. | If the UI changed, the next passing run updates the cache. Give unnamed controls labels or put them in named containers. |
 | `target-ambiguous` | Multiple controls matched where the recording expected one (or the count of matching controls changed). | Give repeated controls distinct names or use unique test data. |
 | `gap` | An action can't be replayed safely ([see below](#limits-and-gaps)). | Let the agent handle it live, or pass stable values via `params`. |
-| `action-failed` | The app rejected a replayed action. | Check the app. |
+| `action-failed` | A replayed action failed or the step ran out of time or actions. | Check the step error. |
 | `action-uncertain` | A replayed action failed and may have taken effect; the agent checks the screen before acting. | Check the app. |
 | `viewport-changed` | A coordinate tap/hover/drag was recorded at a different viewport size. | Keep the viewport size consistent. |
 | `end-mismatch` | Every action ran, but the expected UI changes didn't match. | Check for leftover data, flaky banners, or a real regression. |

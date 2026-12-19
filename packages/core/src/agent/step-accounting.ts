@@ -11,7 +11,7 @@
 
 import type { EngineCall } from '../engine/surface.ts';
 import { timestamp } from '../internal/ids.ts';
-import type { Deadline } from '../internal/time.ts';
+import type { StepDeadline } from '../internal/time.ts';
 import type { StepMetrics, StepModelInfo } from '../run/steps.ts';
 import type { AgentErrorCode } from '../types.ts';
 import { AgentError, isAgentError } from './error.ts';
@@ -48,7 +48,7 @@ export class StepAccounting {
   readonly timeoutMs: number;
   readonly maxActions: number;
   readonly maxModelCalls: number;
-  readonly deadline: Deadline;
+  readonly deadline: StepDeadline;
   private readonly callSignal: StepAccountingOptions['callSignal'];
   /**
    * The default signal for everything inside a step. It combines attempt

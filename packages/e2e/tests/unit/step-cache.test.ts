@@ -16,6 +16,8 @@ import type { ExecutorActions } from '@e2e-dev/core/lib/agent/executor';
 import type { SettleMode } from '@e2e-dev/core/lib/agent/settle-policy';
 import type { RedactedNode } from '@e2e-dev/core/lib/agent/observation';
 import type { SemanticNode } from '@e2e-dev/core/lib/engine/surface';
+import { attemptFixtures } from '../helpers/attempt-fixtures.ts';
+import { createFakeEngine, FAKE_APP_URL } from '../helpers/fake-engine.ts';
 import { redacted, redactedNodes } from '../helpers/redacted.ts';
 import type { JsonValue } from '@e2e-dev/core/lib/types';
 import { canonicalDigest } from '@e2e-dev/core/lib/internal/ids';
@@ -656,7 +658,7 @@ describe('StepTraceSession', () => {
     expect(scrollDeleted).toEqual(['a'.repeat(64)]);
   });
 
-  it('evicts a consumed entry on step failure, including a hard stop mid-replay, never on no-verdict, unconsumed miss, or read-only mode', async () => {
+  it('evicts a consumed entry on step failure, never on no-verdict, unconsumed miss, or read-only mode', async () => {
     for (const [label, context, outcome, expected] of [
       ['consumed failed', entryContext({ endPath: '/customers', endAnchors: [savedAnchor] }), 'failed', ['a'.repeat(64)]],
       ['consumed no-verdict', entryContext({ endPath: '/customers', endAnchors: [savedAnchor] }), 'no-verdict', []],
@@ -671,18 +673,51 @@ describe('StepTraceSession', () => {
       expect(deleted, label).toEqual(expected);
       expect(context.staged.filter((entry) => entry.kind !== 'decided'), label).toHaveLength(0);
     }
-    // A hard stop mid-replay throws past `replayTrace`'s return.
-    const overBudget = entryContext({ endPath: '/customers', endAnchors: [savedAnchor] });
+  });
+
+  it.each([
+    ['interrupt', 'CANCELLED', false],
+    ['attempt timeout', 'STEP_TIMEOUT', false],
+    ['timeout after hand-off', 'STEP_TIMEOUT', true],
+    ['step timeout', 'STEP_TIMEOUT', true],
+    ['action budget', 'STEP_BUDGET_EXHAUSTED', true],
+  ] as const)('settles an agent.act replay stopped by %s', async (stop, code, evict) => {
+    vi.useFakeTimers();
+    vi.setTimerTickMode('nextTimerAsync');
+    const abort = new AbortController();
+    const tap = { name: 'tap', summary: 'tap Save', target: { role: 'button', name: 'Save' } } as const;
+    const cache = entryContext({ startPath: `${FAKE_APP_URL}/`, actions: [tap, tap] });
     const deleted: string[] = [];
-    overBudget.store.delete = async (keyHash) => { deleted.push(keyHash); };
-    const stop = new AgentError('STEP_BUDGET_EXHAUSTED', 'step budget exhausted');
-    const session = makeSession(overBudget, {
-      ...makeHost(['/pricing']),
-      actions: { navigate: async () => { throw stop; } } as unknown as ExecutorActions,
+    cache.store.delete = async (key) => { deleted.push(key); };
+    const stall = () => new Promise<never>(() => {});
+    let taps = 0;
+    const { engine } = createFakeEngine({
+      scene: () => [{ id: 'save', role: 'button', name: 'Save' }],
+      async perform() {
+        if (++taps === 1) return;
+        if (stop === 'timeout after hand-off') throw new Error('Save is disabled');
+        if (stop === 'interrupt') abort.abort();
+        return stall();
+      },
     });
-    await expect(session.begin()).rejects.toBe(stop);
-    await session.conclude(failedStepOutcome(stop), undefined);
-    expect(deleted).toEqual(['a'.repeat(64)]);
+    const { fixtures, steps } = await attemptFixtures(engine, {
+      cache,
+      signal: abort.signal,
+      // Let the step timer fire first even when the attempt supplied the shorter deadline.
+      budgetMs: stop === 'attempt timeout' || stop === 'timeout after hand-off' ? 5_000 : 20_000,
+      config: { agents: { default: { executor: { name: 'test', runStep: stall } } } },
+    });
+    await expect(fixtures.agent.act('save twice', { maxSteps: stop === 'action budget' ? 1 : 2, timeout: 10_000 })).rejects.toMatchObject({ code });
+    const step = steps.completed().at(-1)!;
+    expect(step.error?.code).toBe(code);
+    expect(deleted).toEqual(evict ? ['a'.repeat(64)] : []);
+    if (evict) {
+      expect(step.cache).toMatchObject({
+        mode: stop === 'timeout after hand-off' ? 'agent-concluded' : 'missed',
+        replayedActions: 1,
+        totalActions: 2,
+      });
+    }
   });
 
   it('does not stage an eviction outcome when deleting a consumed entry rejects', async () => {

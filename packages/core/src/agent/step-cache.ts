@@ -204,8 +204,8 @@ export class StepTraceSession {
   private toolStop: ReplayOutcome['toolStop'];
   /** Whether the step called the tool the replay stopped at itself, after the hand-off (`keepsEntryAfterThrow`). */
   private calledStopTool = false;
-  /** True once a cached entry's replay started this step, whether it ran all, some, or none of its actions. */
-  private consumedReplay = false;
+  /** Set only once replay starts, even if a hard stop prevents it from returning an outcome. */
+  private replayProgress: { replayedActions: number; totalActions: number } | undefined;
   /** True once the store returned an entry for this step, whether or not it replayed. */
   private readEntryHit = false;
   /** True while `replayTrace` is running recorded actions, before any hand-off to the live executor. */
@@ -434,6 +434,9 @@ export class StepTraceSession {
    *   re-records it.
    */
   async conclude(outcome: StepOutcome, verdictSummary: string | undefined, recordedBy?: RecordedModel): Promise<void> {
+    if (outcome === 'failed' && this.info === undefined && this.replayProgress !== undefined) {
+      this.info = { ...this.missed('action-failed', this.replayProgress.totalActions), replayedActions: this.replayProgress.replayedActions };
+    }
     const recorder = this.recorder;
     if (recorder === undefined) return;
     if (this.handedOffMs !== undefined) this.executorCompletedMs = Date.now();
@@ -441,7 +444,7 @@ export class StepTraceSession {
       case 'no-verdict':
         return;
       case 'failed':
-        if (this.consumedReplay && this.toolStop?.kind !== 'threw') await this.evict();
+        if (this.replayProgress !== undefined && this.toolStop?.kind !== 'threw') await this.evict();
         return;
       case 'passed':
         if (this.repairedAfterEndMismatch()) {await this.evict();}
@@ -568,14 +571,14 @@ export class StepTraceSession {
       remainingMs: () => host.remainingMs(),
     };
     this.replayingTrace = true;
-    // Set before the replay runs: a step budget or timeout it hits throws
-    // past the return, and the failed step must still evict the entry.
-    this.consumedReplay = true;
+    const progress = { replayedActions: 0, totalActions: trace.actions.length };
+    this.replayProgress = progress;
     let outcome: ReplayOutcome;
     try {
       outcome = await replayTrace(watched, trace, {
         ...(start?.kind === 'semantic' ? { initial: start } : {}),
         looksBeforeFree: () => !onEndRoute(screens.at(-1)),
+        onProgress: (executed) => { progress.replayedActions = executed; },
         templates: this.options.templates,
       });
     } finally {

@@ -393,7 +393,10 @@ class ActDispatch {
     // A read the verdict did not wait for still ran before it: the recording ends at its gap.
     this.cutToolCalls();
     const model = this.agent.config.model;
-    await this.stepCache?.conclude(outcome, this.explanation, model === undefined ? undefined : { provider: model.provider, model: model.id });
+    // A replay can hit the attempt deadline on the step timer before the attempt aborts.
+    const { replayingTrace, hardStop, deadline } = this.accounting;
+    const cutShort = replayingTrace && hardStop?.code === 'STEP_TIMEOUT' && deadline.capped;
+    await this.stepCache?.conclude(cutShort ? 'no-verdict' : outcome, this.explanation, model === undefined ? undefined : { provider: model.provider, model: model.id });
   }
 
   /**

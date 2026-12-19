@@ -325,6 +325,8 @@ export interface ReplayOptions {
    * action left goes unseen.
    */
   readonly looksBeforeFree?: () => boolean;
+  /** Completed recorded actions, so a deadline can report progress without waiting for this replay to return. */
+  readonly onProgress?: (executed: number) => void;
   /** The step's `unique()` values, which a recorded tool output digest holds as placeholders (`toolOutputDigest`). */
   readonly templates?: readonly ParamTemplate[];
 }
@@ -388,6 +390,7 @@ export async function replayTrace(
       // A changed output is this run's data, as a fresh code is: a gap.
       if (outputDigest !== action.outputDigest) return { ...stop('gap', action.summary, 'tool output changed'), toolStop: { tool: action.tool, kind: 'changed' } };
       summaries.push(action.summary);
+      options.onProgress?.(summaries.length);
       continue;
     }
     const look = lookBeforeAction(previous, initial);
@@ -479,6 +482,7 @@ export async function replayTrace(
       return stop('action-failed', partial(), firstLine(cause));
     }
     summaries.push(action.summary);
+    options.onProgress?.(summaries.length);
     previous = action;
   }
   return { completed: true, executed: summaries.length, total, summaries, toolOutputs };

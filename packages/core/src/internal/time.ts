@@ -33,10 +33,13 @@ export class Deadline {
  */
 export class StepDeadline extends Deadline {
   readonly startedAt: number;
+  /** Whether the enclosing phase runs out first or at the same instant. */
+  readonly capped: boolean;
 
   constructor(timeoutMs: number, cap: Deadline, now: number = Date.now()) {
     super(Math.min(timeoutMs, cap.endsAt - now), now);
     this.startedAt = now;
+    this.capped = cap.endsAt <= now + timeoutMs;
   }
 
   /** Time since the step's timeout started, in ms. */

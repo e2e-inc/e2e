@@ -323,7 +323,7 @@ const CACHE_REASON_TEXT: Readonly<Record<NonNullable<StepCacheInfo['reason']>, s
   'target-not-found': 'a recorded target is not on the screen',
   'target-ambiguous': 'a recorded target cannot be told from its look-alikes',
   'viewport-changed': 'the viewport changed size',
-  'action-failed': 'a recorded action failed',
+  'action-failed': 'a recorded action failed or the step reached its limit',
   'action-uncertain': 'a recorded action may or may not have landed',
   'end-mismatch': 'the recorded end state did not show',
 };
