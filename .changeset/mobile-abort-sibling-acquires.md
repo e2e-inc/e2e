@@ -2,4 +2,4 @@
 '@e2e-dev/mobile': patch
 ---
 
-Fix a `DeviceProvider` run that kept waiting, and kept its granted devices, after one worker slot's `acquire` failed. The other slots' `request.signal` now aborts, and a lease granted after the abort is released before the run fails.
+Fix `DeviceProvider` runs that kept waiting for queued devices after another slot failed. The run now cancels pending requests, releases late leases and reports cleanup failures alongside the original error.

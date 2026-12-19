@@ -194,7 +194,9 @@ export function expoSimulators(options: ExpoSimulatorsOptions = {}): DeviceProvi
         held?.delete(created.id);
         if (held?.size === 0) idleDeadlines.delete(request.runId);
         leaseClients.delete(created.id);
-        const outcome = await client.stop(created.id, AbortSignal.timeout(10_000)).then(
+        // A cancelled slot stops its session here instead of getting the mobile engine's 30s rollback window.
+        const stopTimeout = request.signal.aborted ? 30_000 : 10_000;
+        const outcome = await client.stop(created.id, AbortSignal.timeout(stopTimeout)).then(
           () => 'stopped it',
           (stopCause: unknown) => `stopping it failed, so Expo stops it at its idle or duration limit (${messageOf(stopCause)})`,
         );

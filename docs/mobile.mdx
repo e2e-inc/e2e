@@ -875,7 +875,9 @@ export function hostedDevices(options: { serviceUrl: string; image: string }): D
         }
       } catch (cause) {
         // Until acquire returns a lease, the engine cannot call release for this session.
-        await stop(id, token, AbortSignal.timeout(10_000));
+        await stop(id, token, AbortSignal.timeout(30_000)).catch((cleanup: unknown) => {
+          throw new AggregateError([cause, cleanup], `${String(cause)}\n${String(cleanup)}`, { cause });
+        });
         throw cause;
       }
     },

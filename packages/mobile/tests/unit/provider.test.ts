@@ -6,6 +6,7 @@
  */
 
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AppError } from 'agent-device';
 import { ConfigurationError, type EngineCall, type EngineProvisionResult } from '@e2e-dev/core/engine';
@@ -496,6 +497,7 @@ describe('device provider', () => {
       name: 'queued',
       async acquire(request) {
         if (request.slot === 1) throw new Error('no capacity');
+        if (request.slot === 3) await delay(5_000, undefined, { signal: request.signal });
         await new Promise((resolve) => request.signal.addEventListener('abort', resolve, { once: true }));
         if (request.slot === 0) throw new Error('could not stop queued session');
         return { id: `q-${request.slot}`, daemon: { baseUrl: 'https://d.example' } };
@@ -505,8 +507,12 @@ describe('device provider', () => {
       },
     };
     const log = vi.fn();
-    await expect(prepare(harness({ device: queued }), 3, log)).rejects.toMatchObject({ message: expect.stringContaining('could not lease a device: no capacity') });
+    const preparing = prepare(harness({ device: queued }), 4, log);
+    await expect(preparing).rejects.toThrow('could not lease a device: no capacity');
     expect(log).toHaveBeenCalledWith(expect.stringContaining('could not stop queued session'));
+    expect(log).not.toHaveBeenCalledWith(expect.stringContaining('slot 4'));
+    await expect(preparing).rejects.toThrow('could not stop queued session');
+    await expect(preparing).rejects.not.toThrow('slot 4');
     expect(late.map((lease) => lease.id)).toEqual(['q-2']);
   });
 
