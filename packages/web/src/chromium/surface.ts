@@ -881,20 +881,16 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
    */
   private classifyFailure(cause: unknown, label: string, translate: (cause: unknown, label: string) => Error): Error {
     const error = translate(cause, label);
+    const persistentDropped = this.persistentBinding !== undefined && this.failure === undefined && this.binding?.browser.isConnected() === false;
+    if (!persistentDropped) return error;
+    const tabClosedMessage = /the tab closed/i.test(error.message);
     const closedTabError = (error instanceof EngineError && error.code === 'INVALID_STATE')
-      || (error instanceof TestError && error.code === 'ACTION_FAILED' && /the tab closed/i.test(error.message));
-    if (
-      this.persistentBinding !== undefined &&
-      this.failure === undefined &&
-      this.binding !== undefined &&
-      !this.binding.browser.isConnected() &&
-      closedTabError &&
-      (isDisconnectedError(cause) || /the tab closed/i.test(error.message) || (this.tabs.open.length > 0 && error.message.includes(NO_PAGE_OPEN)))
-    ) {
-      const detail = cause instanceof Error ? cause.message.split('\n')[0] : String(cause);
-      return new EngineError('ENGINE_FAILURE', `${label}: CDP transport disconnected (${detail})`, { retryable: false, cause });
-    }
-    return error;
+      || (error instanceof TestError && error.code === 'ACTION_FAILED' && tabClosedMessage);
+    if (!closedTabError) return error;
+    const noPageWithTabsOpen = this.tabs.open.length > 0 && error.message.includes(NO_PAGE_OPEN);
+    if (!isDisconnectedError(cause) && !tabClosedMessage && !noPageWithTabsOpen) return error;
+    const detail = cause instanceof Error ? cause.message.split('\n')[0] : String(cause);
+    return new EngineError('ENGINE_FAILURE', `${label}: CDP transport disconnected (${detail})`, { retryable: false, cause });
   }
 
   /** Connection recovery and earlier tab changes share the caller's deadline. */
