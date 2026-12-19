@@ -254,7 +254,7 @@ export function retainCollectedHistory(report: Report1Document, collection: Reru
     [...results, ...(carried?.results ?? [])].map(memberKey).filter((key) => !keptMembers.has(key)),
   );
   // A kept group drops the members whose rows were retired, so its attempts don't report a verdict `results` no longer has.
-  // A member with no row at all stays. An attempt left with no member goes, keeping its siblings' `index`, and so does a group left with no attempt.
+  // A member with no row at all stays. An attempt left with no member goes, keeping its siblings' `index`, and so does a group left with no attempt or member.
   const keepMembers = (group: ReportSerialGroup): ReportSerialGroup[] => {
     const has = (testId: string): boolean => !retiredMembers.has(`${group.id}\u0000${testId}`);
     if (group.memberTestIds.every(has)) return [group];
@@ -262,7 +262,11 @@ export function retainCollectedHistory(report: Report1Document, collection: Reru
       .map((attempt) => ({ ...attempt, members: attempt.members.filter((member) => has(member.testId)) }))
       .filter((attempt) => attempt.members.length > 0);
     if (group.status !== 'skipped' && attempts.length === 0) return [];
-    return [{ ...group, memberTestIds: group.memberTestIds.filter(has), attempts }];
+    // A member that left the group since keeps its earlier attempts' records, so those name the group's members when its current list empties.
+    const listed = group.memberTestIds.filter(has);
+    const memberTestIds = listed.length > 0 ? listed : [...new Set(attempts.flatMap((attempt) => attempt.members.map((member) => member.testId)))];
+    if (memberTestIds.length === 0) return [];
+    return [{ ...group, memberTestIds, attempts }];
   };
   const retainedGroups = serialGroups.filter((group) => groups.has(group.id)).flatMap(keepMembers);
   return {

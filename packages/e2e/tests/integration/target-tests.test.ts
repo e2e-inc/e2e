@@ -440,6 +440,21 @@ test.describe('flow', { serial: true${skip ? ', skip: true' : ''} }, () => {
     assertValidReport(folded);
   });
 
+  it('keeps a folded serial group valid once its last member in the group is deleted and a former member moved out', async () => {
+    const passes = "test('a', async () => {});";
+    const fails = "test('b', async () => { throw new Error('boom'); });";
+    const serial = (body: string): string => `test.describe('flow', { serial: true }, () => {\n  ${body}\n});\n`;
+    const plain = `test.describe('flow', () => {\n  ${passes}\n});\n`;
+    const write = (body: string): void => writeFileSync(path.join(created.dir, 'tests/flow.e2e.ts'), `import { test } from 'e2e';\n${body}`);
+    const created = project({ 'tests/flow.e2e.ts': `import { test } from 'e2e';\n${serial(`${passes}\n  ${fails}`)}`, 'e2e.config.ts': configSource([fakeTarget('g')]) });
+    expect((await runIt(created)).exitCode).toBe(1);
+    write(`${plain}${serial(fails)}`);
+    expect((await runIt(created, { lastFailed: true })).exitCode).toBe(1);
+    write(plain);
+    expect((await runIt(created, { lastFailed: true, passWithNoTests: true })).exitCode).toBe(0);
+    assertValidReport(JSON.parse(readFileSync(path.join(created.dir, '.e2e', 'report-with-reruns.json'), 'utf8')));
+  });
+
   it('drops a folded serial attempt a deleted member leaves empty, so the report stays valid', async () => {
     const flow = (...members: string[]): string =>
       `import { test } from 'e2e';\ntest.describe('flow', { serial: true }, () => {\n${members.map((member) => `  ${member}\n`).join('')}});\n`;
