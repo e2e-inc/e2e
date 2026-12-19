@@ -1840,7 +1840,8 @@ read.
 A mobile [`screen.aboveKeyboard()`](/reference/mobile#abovekeyboard) lookup
 with no soft keyboard open is not zero matches. Each operation above fails
 with `ACTION_FAILED` once the wait for a keyboard has passed. A shorter
-timeout ends first.
+timeout ends first. While the app's screen cannot be read yet, the lookup
+waits for it and fails with `LOCATOR_NOT_FOUND` at its timeout.
 
 ## Related
 

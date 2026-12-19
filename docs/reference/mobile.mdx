@@ -900,6 +900,12 @@ or the device calculates the frame from an incomplete tree. Those retries last
 for the current timeout and end as `LOCATOR_NOT_FOUND`. A frame measured
 directly by the device still works.
 
+While the device cannot read the app's screen, as during a cold start, the
+locator reads again instead of matching nothing. `count()`, `isVisible()`,
+`toHaveCount(0)` and `toBeHidden()` wait for the screen, and fail with
+`LOCATOR_NOT_FOUND` at their timeout if it stays unreadable. A filter with no
+source nodes still returns zero matches.
+
 A device that cannot measure the keyboard or place the window on screen
 reports [`UNSUPPORTED_CAPABILITY`](#keyboard-bounds). On Android, use
 [physical pixels](#coordinates) for exact edge contact. Converting to dp can

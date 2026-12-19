@@ -90,6 +90,24 @@ export function resolveExpression(
 }
 
 /**
+ * Whether `expression` compares against the keyboard on a screen with no
+ * nodes, by the resolver's own rule: a filter checks `has` and `hasNot` only
+ * on the nodes its source leaves, so on such a screen it does not.
+ */
+export function readsKeyboard(expression: LocatorExpression, platform: MobilePlatform): boolean {
+  let read = false;
+  try {
+    resolveExpression(expression, [], platform, () => {
+      read = true;
+      return 0;
+    });
+  } catch {
+    // A selector the device refuses is reported by the lookup that reads a screen, as for any other locator.
+  }
+  return read;
+}
+
+/**
  * An Android resource id without its `<package>:id/` prefix. UIAutomator
  * reports a native `android:id` with the package of the resource table, the
  * build's namespace even when `applicationIdSuffix` renames the app, and a

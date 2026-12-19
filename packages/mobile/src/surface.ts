@@ -53,7 +53,7 @@ import { obj } from './objects.ts';
 import type { MobileAppDeclaration } from './app.ts';
 import { appNotInstalled, daemonRequestSent, densityUnknown, isAppNotRunning, isDensityUnknown, isIncompleteAndroidCapture, isNoActiveRecording, isSnapshotPresentationFailure, isUnreadableCapture, ORIGIN_UNKNOWN_BOUNDS, ORIGIN_WARNING, refusedSwipePath, runCommand, staleOr } from './errors.ts';
 import { pointerInteraction, DEFAULT_LONG_PRESS_MS, MAX_TAP_COUNT } from './actions.ts';
-import { resolveExpression } from './locate.ts';
+import { readsKeyboard, resolveExpression } from './locate.ts';
 import { stopProviderRecording, type ProviderRecording } from './provider-recording.ts';
 import { launchArgumentList, launchArgumentsForOpen, type ResolvedLaunchArguments } from './launch-arguments.ts';
 import {
@@ -2122,7 +2122,14 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     this.requireApp();
     const startedAt = Date.now();
     const raw = await this.locateSnapshot(operation, budget);
-    if (raw === undefined) return [];
+    if (raw === undefined) {
+      // A screen that cannot be read yet shows no keyboard either. A lookup that compares against one reads again,
+      // where an empty match would pass for a control hidden under it.
+      if (readsKeyboard(expression, this.options.platform)) {
+        throw new EngineError('NODE_STALE', 'cannot tell whether the soft keyboard is shown until the screen can be read', { retryable: true });
+      }
+      return [];
+    }
     const projected = this.project(raw);
     this.traceScreen(raw, projected);
     let keyboardLocator: LocatorExpression | undefined;

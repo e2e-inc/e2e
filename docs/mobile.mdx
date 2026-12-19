@@ -1051,7 +1051,9 @@ locators and `expect()` wait through cold starts, while immediate reads like
 `isVisible()` or `count()` see no matches. Because of that,
 `not.toBeVisible()` can pass while the screen is unreadable, including on an
 app that crashed before rendering. Prefer positive `expect(...).toBeVisible()`
-checks after launch.
+checks after launch. A
+[`screen.aboveKeyboard()`](/reference/mobile#abovekeyboard) lookup waits for
+the screen instead.
 
 **Device timeouts.** If a simulator boot, launch, or action times out, e2e
 fails the step instead of retrying an action that might have already landed

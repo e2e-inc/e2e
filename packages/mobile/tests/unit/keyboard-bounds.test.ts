@@ -1,7 +1,9 @@
 /** Soft keyboard geometry through a mobile screen over a scripted device. */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AppError } from 'agent-device';
 import { launch } from '@e2e-dev/core';
+import { expect as check } from 'e2e';
 import { ORIGIN_WARNING } from '../../src/errors.ts';
 import { autoAdvanceTimers, sleep } from '../helpers/engine.ts';
 import { ANDROID_APP_PACKAGE, ANDROID_ID_SNAPSHOT, SETTINGS_NODES, SETTINGS_SNAPSHOT } from '../helpers/fake-client.ts';
@@ -496,6 +498,56 @@ describe('screen.aboveKeyboard', () => {
     const startedAt = Date.now();
     await expect(screen.aboveKeyboard(screen.getByTestId('ABOUT')).tap({ timeout })).rejects.toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
     expect(Date.now() - startedAt).toBeGreaterThanOrEqual(timeout);
+  });
+
+  it.each([
+    ['an Android screen with too little content to read', 'android' as const, () => new AppError('COMMAND_FAILED', 'Android snapshot helper returned insufficient foreground app content', { androidSnapshotHelperFailureReason: 'content-poor-app-window' })],
+    ['an iOS app not reported running yet after a link opened it', 'ios' as const, () => new AppError('COMMAND_FAILED', "app 'com.foo' is not running", { runnerErrorCode: 'APP_NOT_RUNNING' })],
+  ])('reads again on %s, where an empty match would pass for a hidden control', async (_screen, platform, unreadable) => {
+    autoAdvanceTimers();
+    const h = harness({ platform, transition: 0 });
+    await using context = await launch(h.engine, { app: { bundleId: 'Settings' } });
+    await context.app.open();
+    const { screen } = context;
+    if (platform === 'ios') await screen.navigate('myapp://orders/42');
+    const about = screen.getByTestId('ABOUT');
+    const row = screen.aboveKeyboard(about);
+    const back = screen.getByTestId('BackButton');
+    let reads = 0;
+    /** Captures that fail as unreadable, the first `count` of them or all. */
+    const unreadableFor = (count = Infinity) => {
+      reads = 0;
+      h.fake.respond('capture.snapshot', () => {
+        if (reads++ < count) throw unreadable();
+        return { ...SETTINGS_SNAPSHOT, viewport, keyboard: shownKeyboard };
+      });
+    };
+    unreadableFor();
+    // Any other locator matches nothing on a screen that is still arriving, and so does a filter whose source is empty.
+    expect(await about.count()).toBe(0);
+    expect(await back.filter({ hasNot: row }).count()).toBe(0);
+    const timeout = 2_000;
+    const stillUnread = { code: 'LOCATOR_NOT_FOUND' };
+    const startedAt = Date.now();
+    await expect(row.waitFor({ state: 'hidden', timeout })).rejects.toMatchObject(stillUnread);
+    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(timeout);
+    await expect(row.tap({ timeout })).rejects.toMatchObject(stillUnread);
+    const uses = [
+      () => row.count(),
+      () => row.isVisible(),
+      () => row.or(back).count(),
+      () => check(row).toHaveCount(0, { timeout }),
+      () => check(row).toBeHidden({ timeout }),
+    ];
+    for (const use of uses) await expect(use()).rejects.toMatchObject(stillUnread);
+    // The same matchers pass on any other locator while the screen is unreadable.
+    await check(about).toBeHidden({ timeout });
+    expect(h.fake.methods()).not.toContain('interactions.press');
+
+    // The screen renders with the keyboard up, and the lookup that was waiting answers.
+    unreadableFor(2);
+    expect(await row.count()).toBe(1);
+    expect(reads).toBe(3);
   });
 
   it('leaves a keyboard that closed before the press to the next lookup', async () => {
