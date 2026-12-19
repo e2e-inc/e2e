@@ -1,19 +1,19 @@
 /**
  * One page target of the app: a window's or a view's web contents, its
  * DevTools session, the isolated world the engine's page-side code runs in,
- * and its keyboard and mouse.
+ * and its keyboard, mouse, and touchscreen.
  */
 
 import { EngineError, sleep, type Deadline } from '@e2e-dev/core/engine';
 import { ProtocolError, type Session } from './cdp/connection.ts';
-import { HeldInput, Keyboard, Mouse, type InputTarget } from './cdp/input.ts';
+import { HeldInput, Keyboard, Mouse, Touchscreen, type InputTarget } from './cdp/input.ts';
 import { callForPlainData } from './evaluate.ts';
 
 /** How long past its operation's end a gesture may still hold the page's input, to release what it pressed. */
 const RELEASE_MS = 1_000;
 
 /** Node's longest timer delay; a longer one fires at once. An operation's budget reaches it for `timeout: 0`. */
-const MAX_TIMER_MS = 2 ** 31 - 1;
+export const MAX_TIMER_MS = 2 ** 31 - 1;
 
 /** The largest stride CDP accepts. Only the act of capturing matters, not the encoded frames. */
 const SKIP_FRAMES = 2 ** 31 - 1;
@@ -70,10 +70,16 @@ export function thrown(details: { readonly text: string; readonly exception?: { 
 export class PageTarget implements InputTarget {
   readonly keyboard: Keyboard;
   readonly mouse: Mouse;
+  readonly touchscreen: Touchscreen;
   readonly held: HeldInput;
   private address: string;
   private closed = false;
   private staysOpen: (() => Promise<boolean>) | undefined;
+  private rendererCrashed = false;
+  /** Why touchscreen emulation failed on the window's own session. */
+  private windowTouchFailure: EngineError | undefined;
+  /** Why touchscreen emulation failed on a frame of another site; kept until the page has another document. */
+  private frameTouchFailure: EngineError | undefined;
   private isolated: Promise<number> | undefined;
   private readonly bindings = new Map<string, Promise<void>>();
   private readonly scripts = new Map<string, { contextId: number | undefined; handle: Promise<string> }>();
@@ -93,11 +99,14 @@ export class PageTarget implements InputTarget {
     /** The window whose page opened this one with `window.open` or a link, when one did. */
     readonly opener?: PageTarget,
     held: HeldInput = opener?.held ?? new HeldInput(),
+    /** Whether this target emulates a touchscreen (`electron({ touchscreen: true })`). */
+    readonly emulatesTouch = false,
   ) {
     this.address = url;
     this.held = held;
     this.keyboard = new Keyboard(this, held);
     this.mouse = new Mouse(this, this.keyboard, held);
+    this.touchscreen = new Touchscreen(this, this.keyboard);
   }
 
   url(): string {
@@ -126,6 +135,21 @@ export class PageTarget implements InputTarget {
   /** Whether the window closed while its app stays open: the browser destroyed the page's own target, and the app is not quitting. */
   async closedAlone(): Promise<boolean> {
     return this.staysOpen !== undefined && (await this.staysOpen());
+  }
+
+  isCrashed(): boolean {
+    return this.rendererCrashed;
+  }
+
+  /** Failure recorded if touchscreen emulation could not be enabled or restored on this live page. */
+  get touchEmulationError(): EngineError | undefined {
+    return this.windowTouchFailure ?? this.frameTouchFailure;
+  }
+
+  /** Marks this page as failed for touchscreen emulation so subsequent steps fail closed instead of running half-emulated. */
+  failTouchEmulation(scope: 'window' | 'frame', error: EngineError): void {
+    if (scope === 'window') this.windowTouchFailure ??= error;
+    else this.frameTouchFailure ??= error;
   }
 
   on(event: PageEvent, handler: () => void): () => void {
@@ -227,10 +251,18 @@ export class PageTarget implements InputTarget {
     this.emit('load');
   }
 
-  /** The page has another document: the isolated world of the last one is dropped, and its nodes are no longer this page's. */
+  /**
+   * The page has another document: the isolated world of the last one is
+   * dropped, and its nodes are no longer this page's. Neither are its frames
+   * of other sites, so a frame's refusal to emulate a touchscreen goes too. A
+   * refusal on the window's own session stays: a new document does not
+   * emulate a touchscreen the window refused.
+   */
   documentChanged(): void {
     this.isolated = undefined;
     this.scripts.clear();
+    this.frameTouchFailure = undefined;
+    this.rendererCrashed = false;
     this.documents += 1;
     this.loaded = false;
     this.emit('document');
@@ -244,6 +276,7 @@ export class PageTarget implements InputTarget {
   crashed(): void {
     this.documentChanged();
     this.bindings.clear();
+    this.rendererCrashed = true;
     this.gestures = Promise.resolve();
     this.keyboard.reset();
     this.mouse.reset();

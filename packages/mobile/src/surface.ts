@@ -51,7 +51,7 @@ import {
 } from '@e2e-dev/core/engine';
 import { obj } from './objects.ts';
 import type { MobileAppDeclaration } from './app.ts';
-import { appNotInstalled, densityUnknown, isAppNotRunning, isDensityUnknown, isIncompleteAndroidCapture, isSnapshotPresentationFailure, isUnreadableCapture, ORIGIN_UNKNOWN_BOUNDS, ORIGIN_WARNING, refusedSwipePath, runCommand, staleOr } from './errors.ts';
+import { appNotInstalled, daemonRequestSent, densityUnknown, isAppNotRunning, isDensityUnknown, isIncompleteAndroidCapture, isNoActiveRecording, isSnapshotPresentationFailure, isUnreadableCapture, ORIGIN_UNKNOWN_BOUNDS, ORIGIN_WARNING, refusedSwipePath, runCommand, staleOr } from './errors.ts';
 import { pointerInteraction, DEFAULT_LONG_PRESS_MS, MAX_TAP_COUNT } from './actions.ts';
 import { resolveExpression } from './locate.ts';
 import { stopProviderRecording, type ProviderRecording } from './provider-recording.ts';
@@ -291,6 +291,11 @@ const GESTURE_STEADY_MS = 2_000;
 /** Pause between the reads that confirm a control stopped moving after a gesture. */
 const GESTURE_STEADY_POLL_MS = 100;
 
+/** Pause between the reads that confirm a toggle took the state a check or uncheck tapped it into. */
+const CHECKED_POLL_MS = 100;
+/** Time left below which a read-back stops, so the last read is not begun just to be cut off. */
+const CHECKED_MARGIN_MS = 50;
+
 /**
  * How long a screen swipe reuses the latest capture to locate its scroll
  * container. Older captures are discarded because the app can update on its
@@ -337,6 +342,50 @@ function sameRect(a: Rect | undefined, b: Rect | undefined): boolean {
   return Math.abs(a.x - b.x) < 1 && Math.abs(a.y - b.y) < 1 && Math.abs(a.width - b.width) < 1 && Math.abs(a.height - b.height) < 1;
 }
 
+/** The nodes of a read that share the entry's role and test id (`named`), and also its name and text (`alike`). */
+function lookalikes(entry: NodeBinding): {
+  named: (nodes: readonly ProjectedNode[]) => ProjectedNode[];
+  alike: (nodes: readonly ProjectedNode[]) => ProjectedNode[];
+} {
+  const { role, testId, name, text } = entry.node;
+  const named = (nodes: readonly ProjectedNode[]): ProjectedNode[] =>
+    nodes.filter((candidate) => candidate.node.role === role && candidate.node.testId === testId);
+  const alike = (nodes: readonly ProjectedNode[]): ProjectedNode[] =>
+    named(nodes).filter((candidate) => candidate.node.name === name && candidate.node.text === text);
+  return { named, alike };
+}
+
+/** Whether `findTapped` can follow the entry at all: it stood alone in the read the tap aimed at. */
+function standsAlone(entry: NodeBinding, before: readonly ProjectedNode[]): boolean {
+  const { named, alike } = lookalikes(entry);
+  return (entry.node.testId !== undefined && named(before).length === 1) || alike(before).length === 1;
+}
+
+/**
+ * The toggle a check or uncheck tapped, in a read taken after the tap, or
+ * `undefined` when the screen cannot tell it (the caller counts that as
+ * replaced and confirms nothing). The tree holds no identity, so only a
+ * toggle that stood alone before the tap is followed: the one node with its
+ * role and test id, else the one with its role, test id, name and text. It
+ * is then looked up by its test id when it has one, wherever it stands and
+ * whatever it reads, else by role, name and text at its old bounds. With
+ * lookalikes on the screen nothing is confirmed, since a row that left, moved
+ * or was refilled cannot be told from the tapped one. Nor can a lookalike
+ * that takes its place at its bounds, or a control on the next screen that
+ * has its test id.
+ */
+function findTapped(entry: NodeBinding, index: readonly ProjectedNode[], before: readonly ProjectedNode[]): ProjectedNode | undefined {
+  const { testId, rect } = entry.node;
+  const { named, alike } = lookalikes(entry);
+  if (testId !== undefined && named(before).length === 1) {
+    const now = named(index);
+    return now.length === 1 ? now[0] : undefined;
+  }
+  const here = alike(index);
+  if (alike(before).length !== 1 || here.length !== 1) return undefined;
+  return sameRect(here[0]?.node.rect, rect) ? here[0] : undefined;
+}
+
 const MAX_LOCATED_REFS = 2048;
 
 /** What one open handle on the surface carries: the events it reports and where its video lands. */
@@ -353,6 +402,8 @@ interface OpenHandle {
   readonly recordings: Recording[];
   /** Each name and id the driver reported maps to the same running app. */
   readonly launched: Map<string, string>;
+  /** The id the pinned app's own launch resolved to. Another app sharing its display name moves the alias, not this. */
+  pinnedId: string | undefined;
   /** Closing the driver session need not terminate every process we launched. */
   session: { readonly id: string | undefined } | undefined;
 }
@@ -368,6 +419,12 @@ type Recording = ScreenRecording | LeaseRecording;
 async function discardVideos(directory: string | undefined, recordings: readonly Recording[]): Promise<void> {
   if (directory === undefined) return;
   await Promise.allSettled(recordings.map((recording) => recording.stopping));
+  for (const recording of recordings) if (recording.kind === 'lease') recording.discarded = true;
+  removeDirectory(directory);
+}
+
+/** Removes a video directory. One that will not go is left for the system's temp cleanup. */
+function removeDirectory(directory: string): void {
   try {
     rmSync(directory, { recursive: true, force: true });
   } catch {
@@ -384,6 +441,13 @@ interface ScreenRecording {
   written?: string;
   /** Whether the start made a session of its own, which the stop ends: a stop after an Android reboot does not say so. */
   recordOnlySession?: boolean;
+  /**
+   * Set when the daemon answered the start with a failure, not when the start
+   * was abandoned or its reply was lost. The device may have begun recording
+   * before the step that failed, so the recording stays marked; a stop the
+   * device then answers with `no active recording` confirms it refused.
+   */
+  startFailed?: boolean;
   /** Set once the device confirms recording started, so attached sessions never stop someone else's recording. */
   confirmed?: boolean;
   /** The start request once dispatched on an attached session, settled either way. */
@@ -401,6 +465,8 @@ interface LeaseRecording {
   readonly started: Promise<ProviderRecording>;
   /** The stop in flight, shared: a retry while a stop that ran out of budget is still running waits for it instead of stopping twice. */
   stopping?: Promise<VideoSegment> | undefined;
+  /** Set once its handle closed and removed the directory: a later stop writes it again, so removes it once settled. */
+  discarded?: boolean;
 }
 
 /** What a worker records its device through when its provider records: the provider, and the lease the slot rides. */
@@ -677,6 +743,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   private screenBeforeAction: ProjectedScreen | undefined;
   /** The most recent projection of the screen, from any observe or locate. */
   private latestScreen: ProjectedScreen | undefined;
+  /** Whether the screen was projected since the last action, so a point placed from it is current. */
+  private observedSinceAction = false;
   /**
    * Latest capture before any further input. Screen swipes read the scroll
    * container and keyboard bounds from it. iOS text fields can keep focus
@@ -987,6 +1055,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       videoDir: undefined,
       recordings: [],
       launched: new Map(),
+      pinnedId: undefined,
       session: undefined,
     };
     this.generation = new Map();
@@ -1148,7 +1217,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
             },
             (cause: unknown) => {
               // On an attached session, a refused start (e.g. the owner is already recording) clears the mark
-              // so cleanup cannot stop someone else's recording. Non-attached runs keep the mark for self-healing.
+              // so cleanup cannot stop someone else's recording. A non-attached run keeps the mark here: the
+              // catch below clears it only when the request never left, and a stop settles the rest.
               if (attached && this.recording === recording) this.recording = undefined;
               throw cause;
             },
@@ -1159,7 +1229,20 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         operation.signal,
       );
     } catch (cause) {
-      if (!dispatched && this.recording === recording) this.recording = undefined;
+      const sent = daemonRequestSent(cause);
+      if (!dispatched || sent === false) {
+        // Nothing reached the device, so there is no recording to stop.
+        if (this.recording === recording) this.recording = undefined;
+        const index = handle.recordings.indexOf(recording);
+        if (index !== -1) handle.recordings.splice(index, 1);
+      } else if (!operation.signal.aborted && sent === undefined) {
+        // The daemon answered the start with a failure, which is not proof
+        // the device refused: it adopts the native recording before steps
+        // that can still fail. A stop settles which it was.
+        recording.startFailed = true;
+      }
+      // A dispatched start stays marked for `close` and a later stop: one
+      // abandoned to a timeout, a cancellation or an unread reply may yet land.
       throw cause;
     }
   }
@@ -1200,6 +1283,11 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         if (this.recording === video) this.recording = undefined;
         if (video.recordOnlySession === true || exported?.recordOnlySession === true) this.screenReplaced();
       }, (cause: unknown) => {
+        // A failed start with nothing to stop was a refusal: forgotten, so the next start is not refused for it.
+        if (video.startFailed === true && isNoActiveRecording(cause)) {
+          if (this.recording === video) this.recording = undefined;
+          return;
+        }
         video.stopping = undefined;
         throw cause;
       }));
@@ -1231,14 +1319,18 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const { provider, lease } = video.recorder;
     video.stopping ??= (async () => {
       const recording = await video.started;
-      return stopProviderRecording({
-        startedAt: recording.startedAt,
-        stop: async (context) => {
-          const result = await recording.stop(context);
-          if (this.recording === video) this.recording = undefined;
-          return result;
-        },
-      }, { dir: video.dir, provider: `device provider "${provider.name}"`, leaseId: lease.id, signal });
+      try {
+        return await stopProviderRecording({
+          startedAt: recording.startedAt,
+          stop: async (context) => {
+            const result = await recording.stop(context);
+            if (this.recording === video) this.recording = undefined;
+            return result;
+          },
+        }, { dir: video.dir, provider: `device provider "${provider.name}"`, leaseId: lease.id, signal });
+      } finally {
+        if (video.discarded === true) removeDirectory(path.dirname(video.dir));
+      }
     })().finally(() => {
       video.stopping = undefined;
     });
@@ -1563,6 +1655,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const id = bundle ?? (target === undefined ? undefined : launched.get(target) ?? target);
     handle.session = { id };
     if (id === undefined || target === undefined) return;
+    if (target === this.pinnedApp) handle.pinnedId = id;
     launched.set(id, id);
     launched.set(target, id);
     if (name !== undefined) launched.set(name, id);
@@ -1698,7 +1791,12 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const installed: InstalledApp = installedIdentity(result, app, resolved, "the target's `app.bundleId` or installApp's `app` option");
     if (options.reinstall === true && app !== undefined) this.forgetRemovedApp(app, installed.app);
     // The engine's own build, installed: without `app`, this is what `app.open()` launches from here on.
-    if (engineBuild) this.installedApp = installed.app;
+    if (engineBuild) {
+      const pinned = this.pinnedApp;
+      this.installedApp = installed.app;
+      // A build under another id is now the pinned app, so the old launch no longer says which app that is.
+      if (this.handle !== undefined && this.pinnedApp !== pinned) this.handle.pinnedId = undefined;
+    }
     return installed;
   }
 
@@ -1710,6 +1808,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const canonical = (name: string | undefined) => name === undefined ? undefined : launched.get(name) ?? name;
     const ids = new Set([canonical(target), canonical(removed)]);
     if (closed || ids.has(handle.session?.id)) handle.session = undefined;
+    if (ids.has(handle.pinnedId)) handle.pinnedId = undefined;
     // A snapshot may know only a display name, so invalidate the old screen even without an id match.
     this.appIdentity = undefined;
     this.launching = false;
@@ -1920,6 +2019,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       density: raw.coordinates?.unit === 'dp' ? raw.coordinates.pixelDensity : undefined,
     };
     this.latestScreen = projected;
+    this.observedSinceAction = true;
     this.unchangedCapture = { raw, projected, at: Date.now() };
     return projected;
   }
@@ -1981,6 +2081,12 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     return logicalScreenSize(result);
   }
 
+  /** Observations and traces use the same title rules, even when the capture lacks screen coordinates. */
+  private locationFor(raw: RawSnapshot, projected: ProjectedScreen, viewport: ViewportSize): string | undefined {
+    const title = screenTitle({ ...projected, viewport: projected.originUnknown ? undefined : viewport }, this.options.platform);
+    return screenLocation(this.locationApp(raw), title);
+  }
+
   /** Reads the screen size in the coordinate space of screen taps. */
   async viewport(operation: EngineCall, budget: InputBudget): Promise<ViewportSize> {
     const raw = await this.snapshotOrEmpty(operation, this.interactiveSnapshots, budget);
@@ -1996,7 +2102,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const projected = this.project(raw);
     this.generation = new Map(projected.index.map((entry) => [entry.id, this.bind(entry, projected)]));
     const viewport = await this.viewportFor(projected.screen, operation.signal, budget);
-    const location = screenLocation(raw.appBundleId ?? raw.appName ?? this.appIdentity, screenTitle(projected));
+    const location = this.locationFor(raw, projected, viewport);
     const capture = options?.pixels === true ? await this.capturePixels(operation, projected, viewport, { normalizeStatusBar: options.comparable === true }, budget) : undefined;
     const keyboardVisible = measuredKeyboard(raw);
     const shown = this.shownViewport(viewport);
@@ -2057,18 +2163,46 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   /**
+   * The app a capture's location names. The pinned app goes by the target's
+   * declared `app.identity`: a recording anchors on the location, and the
+   * bundle id of a build flavor (`com.example.app.pr123`) would keep it from
+   * replaying on any other build the cache key already matched. Any other
+   * app in the foreground keeps its own id, so a step never replays there.
+   * The identity loses its colons, which would let the location parse as a URL.
+   */
+  private locationApp(raw: RawSnapshot): string | undefined {
+    const foreground = raw.appBundleId ?? raw.appName ?? this.appIdentity;
+    const { identity } = this.app;
+    const pinned = this.pinnedApp;
+    if (identity === undefined || foreground === undefined || pinned === undefined) return foreground;
+    const launched = this.handle?.launched;
+    const canonical = (app: string): string => launched?.get(app) ?? app;
+    // Squashed as the location will be, so a foreign app cannot differ from the identity by spacing alone.
+    const squash = (text: string): string => text.replaceAll(/\s+/g, ' ').trim();
+    const named = squash(identity.replaceAll(':', ' '));
+    // An identity of colons alone names nothing; the app keeps its own id.
+    if (named === '') return foreground;
+    const pinnedId = this.handle?.pinnedId ?? canonical(pinned);
+    // A reported bundle id is already an id: read through the aliases, another app whose id is the target's display name would pass.
+    const isPinned = raw.appBundleId === undefined ? canonical(foreground) === pinnedId : raw.appBundleId === pinnedId;
+    if (isPinned) return named;
+    // Another app whose own id is the declared identity (the store build next to a `.pr123` flavor) must not read as the target.
+    return squash(foreground) === named ? `${foreground} (another app)` : foreground;
+  }
+
+  /**
    * Hands a traced handle the capture a locate matched against, as a
    * `snapshot` event: the screen the step acted on, at no cost of another
    * snapshot. A screen whose viewport is not known yet is skipped rather
    * than probed.
    */
-  private traceScreen(raw: RawSnapshot, projected: ProjectedSnapshot): void {
+  private traceScreen(raw: RawSnapshot, projected: ProjectedScreen): void {
     const handle = this.handle;
     const known = this.knownViewport;
     const onEvent = handle?.onEvent;
     if (handle?.traced !== true || onEvent === undefined || known === undefined) return;
     const viewport = this.shownViewport(known);
-    const location = screenLocation(raw.appBundleId ?? raw.appName ?? this.appIdentity, screenTitle(projected));
+    const location = this.locationFor(raw, projected, viewport);
     const snapshot: EngineSnapshot = {
       root: screenRoot(projected.roots, viewport),
       viewport,
@@ -2234,6 +2368,18 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   /**
+   * The transition wait of a test's point action, only for a point placed
+   * blind: with nothing read since the last action, the test chose the point
+   * without seeing what the action did. A point placed from a read after it
+   * (a percentage resolved on the viewport, a `position` inside a control's
+   * box, a replayed `tap_at`) is current, and waiting would send it late.
+   */
+  private async waitOutTransitionAtPoint(operation: EngineCall, budget: InputBudget): Promise<void> {
+    if (this.observedSinceAction) return;
+    await this.waitOutTransition(operation, budget);
+  }
+
+  /**
    * Waits for a control that arrived or moved with the last action, returning
    * whether it needs a fresh capture. Controls already present at the same
    * place need no wait, unless keyboard state changed: a keyboard change can
@@ -2358,6 +2504,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   private markAction(before: ProjectedScreen | undefined): void {
     this.screenBeforeAction = before;
     this.lastActionAt = Date.now();
+    this.observedSinceAction = false;
     // An action can open the keyboard, so a lookup above it waits for one afresh.
     this.keyboardMissing = undefined;
     this.unchangedCapture = undefined;
@@ -2504,7 +2651,17 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
             throw unsupported(`agent-device cannot read whether node ${target.id} is checked; tap it instead`);
           }
           if (checked === wanted) return undefined;
-          return input.press(client, { ...this.actionTarget(target, true), ...settle });
+          if (!wanted && target.node.role === 'radio') {
+            throw notActionable('uncheck cannot clear a radio button; select another radio in its group');
+          }
+          // The read the tap aims at, after any settle or steady read: lookalikes
+          // in `before` may have left since, and a toggle now alone is followed.
+          const pressed = this.latestScreen;
+          await input.press(client, { ...this.actionTarget(target, true), ...settle });
+          // The tap went out whatever the reads find, and the next control's
+          // transition counts from it, not from the end of the reads.
+          this.markAction(before);
+          return this.confirmChecked(target, wanted, pressed, operation, input);
         }
         case 'press':
           return this.pressKey(client, target, action.key, settle, input);
@@ -2598,8 +2755,89 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       }
       throw staleOr(cause, label, this.where);
     }
+    // A check or uncheck marks its tap itself, before it reads the state
+    // back, and one that found the control already set sent nothing to mark.
+    if (action.kind === 'check' || action.kind === 'uncheck') return;
     // Keeping focus or finding the control already in view sends no input.
     if (input.hasSent || (action.kind !== 'focus' && action.kind !== 'scrollIntoView')) this.markAction(before);
+  }
+
+  /**
+   * Re-reads a toggle after the tap of a check or uncheck until it reports
+   * the wanted state, as the web engine does after its click: a tap the app
+   * ignores, or one that lands beside the control, fails at the end of the
+   * budget instead of passing. A control the screen no longer shows (an app
+   * that replaces a picked option, removes a row, or navigates on change) took
+   * the tap, or cannot be told from a lookalike, so nothing is confirmed and
+   * the action is done, as it was before the read-back; only a control found
+   * still in its old state fails. Lookalikes are counted in `pressed`, the
+   * screen the tap aimed at. Reads go on until the budget is nearly spent,
+   * each bounded by what is left of it. When no read showed the control's
+   * state (every capture cut short, unreadable, or failed), the tap's effect
+   * is unknown and the failure is `ACTION_MAY_HAVE_COMMITTED`, so a replay
+   * hands the action off as uncertain instead of failed. Nothing here is
+   * retryable: the tap went out, and a retry reading a state the app has not
+   * reported yet would tap it again and flip it back.
+   */
+  private async confirmChecked(
+    entry: NodeBinding,
+    wanted: boolean,
+    pressed: ProjectedScreen | undefined,
+    operation: EngineCall,
+    budget: InputBudget,
+  ): Promise<void> {
+    const verb = wanted ? 'check' : 'uncheck';
+    const unchanged = (detail = '', cause?: unknown): EngineError => {
+      const error = notActionable(`${verb} tapped node ${entry.id} but its checked state did not change${detail}`);
+      return cause === undefined ? error : new EngineError(error.code, error.message, { retryable: false, cause });
+    };
+    const unconfirmed = (cause?: unknown): EngineError =>
+      new EngineError('ACTION_MAY_HAVE_COMMITTED', `${verb} tapped node ${entry.id} but no read after the tap showed its checked state; the tap may have changed it`, {
+        retryable: false,
+        cause,
+      });
+    // A control that was ambiguous when tapped is never followed, so no read,
+    // truncated or not, can show its state: the action is done, as before the read-back.
+    if (!standsAlone(entry, pressed?.index ?? [])) return;
+    // Whether a read after the tap found the control still in its old state.
+    let seenUnchanged = false;
+    for (;;) {
+      let found: ProjectedNode | undefined;
+      let truncated = false;
+      let unreadable: unknown;
+      try {
+        const raw = await this.snapshot(operation.signal, false, budget);
+        const index = this.project(raw).index;
+        truncated = isTruncated(raw);
+        found = findTapped(entry, index, pressed?.index ?? []);
+      } catch (cause) {
+        if (operation.signal.aborted || (cause instanceof EngineError && cause.code === 'CANCELLED')) throw cause;
+        if (!isUnreadableCapture(cause)) {
+          if (!seenUnchanged) throw unconfirmed(cause);
+          if (cause instanceof EngineError && (cause.code === 'ACTION_MAY_HAVE_COMMITTED' || cause.code === 'OPERATION_TIMEOUT')) {
+            throw unchanged(' before the device answered the last read', cause);
+          }
+          throw cause;
+        }
+        // A capture the app is still drawing says nothing about the toggle.
+        unreadable = cause;
+        truncated = true;
+      }
+      const remainingMs = budget.remainingMs();
+      // A truncated or sparse capture may simply omit the control, so a miss
+      // there says nothing about replacement: read again.
+      if (found === undefined && !truncated) return;
+      const checked = found?.node.states?.checked;
+      if (checked === wanted) return;
+      if (checked !== undefined) seenUnchanged = true;
+      // Read again while a read can still start with a margin to spare: each
+      // read is bounded by the budget, so a slow one cannot overrun it, and
+      // the last one is not begun just to be cut off.
+      if (remainingMs <= CHECKED_MARGIN_MS) throw seenUnchanged ? unchanged('', unreadable) : unconfirmed(unreadable);
+      const sleepMs = Math.min(CHECKED_POLL_MS, remainingMs - CHECKED_MARGIN_MS);
+      await sleep(sleepMs, operation.signal);
+      if (operation.signal.aborted) throw new EngineError('CANCELLED', `${verb} cancelled`, { retryable: false });
+    }
   }
 
   /**
@@ -2735,11 +2973,15 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   /**
    * One pointer action at a screen point in logical pixels, the space every
    * node's bounds are in, with no element resolved behind it. `settle` waits
-   * for the UI to go quiet, as the node taps do.
+   * for the UI to go quiet, as the node taps do. A test's point has no control
+   * to check for movement, so it waits out the remaining transition budget,
+   * as a screen swipe does: the point may belong to a modal still sliding in.
    */
   async performAt(point: ViewportPoint, action: PointerAction, operation: EngineCall, input: InputBudget): Promise<void> {
     this.requireApp();
-    const settle = operation.origin === 'test' ? {} : this.settleOptions;
+    const deterministic = operation.origin === 'test';
+    const settle = deterministic ? {} : this.settleOptions;
+    if (deterministic) await this.waitOutTransitionAtPoint(operation, input);
     const before = this.latestScreen;
     const label = `${action.kind} at point`;
     await this.command(label, (client) => pointerInteraction(client, point, action, settle, gestureStabilization(operation), input).catch(async (cause: unknown) => {
@@ -3132,7 +3374,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   /**
    * How `redactSecure` places secure bounds on a screenshot: as they are on
    * Android under `coordinates: 'px'`, at the capture's density under dp,
-   * and by the image's width over `viewport`'s otherwise. Under
+   * and by the image's width over `viewport`'s otherwise, where an image
+   * turned 90 degrees from `viewport` is masked at both turns. Under
    * `coordinates: 'px'` the image is checked against the capture's screen,
    * reported or read off its nodes. Under dp it is checked against the
    * screen only when agent-device reported it, and withheld otherwise (see
@@ -3141,7 +3384,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   private maskScale(projected: ProjectedScreen, viewport: ViewportSize | undefined): PointScale {
     if (this.options.coordinates === 'px') return { physical: projected.screen };
     const screen = projected.screenReported ? projected.screen : undefined;
-    if (projected.density === undefined) return { pointWidth: viewport?.width };
+    if (projected.density === undefined) return { pointWidth: viewport?.width, pointHeight: viewport?.height };
     return { density: projected.density, screen };
   }
 }

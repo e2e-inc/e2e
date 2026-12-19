@@ -22,7 +22,7 @@ import type { EngineHost } from '@e2e-dev/core/lib/run/engine-host';
 import { isOwnStep, type StepRecord } from '@e2e-dev/core/lib/run/steps';
 import { findRegistered, type FileRef, type Realm, RealmManager } from './realm.ts';
 import type { AttemptRecord, ResultRecord, ResultStatus, SerialAttemptRecord, SerialGroupRecord, SerialMemberRecord, FailedStatus } from './records.ts';
-import { isFailedStatus } from './records.ts';
+import { isFailedStatus, memberRan } from './records.ts';
 import { isCutSerialRetry, isRetryEligible, retryVerdict, runWithRetries } from './retry.ts';
 import { interruptedSkip, pairResult } from './units.ts';
 
@@ -167,7 +167,7 @@ function newSerialGroup(members: readonly TestTargetPair[], target: ResolvedTarg
  * counts. A retry the run interrupted, or one that never reached its
  * members, keeps the verdict before it.
  */
-function memberResults(group: SerialGroupRecord, members: readonly TestTargetPair[]): ResultRecord[] {
+export function memberResults(group: SerialGroupRecord, members: readonly TestTargetPair[]): ResultRecord[] {
   const verdicts = new Map<string, SerialMemberRecord>();
   for (const attempt of group.attempts) {
     if (!attempt.cutRetry) for (const member of attempt.members) verdicts.set(member.testId, member);
@@ -522,7 +522,8 @@ async function runSerialAttempt(
   });
   await artifacts.settle();
   record.durationMs = Date.now() - startedMs;
-  return finishedSerialAttempt(record, true);
+  // A beforeAll that fails before the first member skips them all: the retry never reached its members.
+  return finishedSerialAttempt(record, memberRecords.some(memberRan));
 }
 
 /**

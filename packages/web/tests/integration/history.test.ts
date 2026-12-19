@@ -232,6 +232,15 @@ describe.each(browsers)('history moves in $name', ({ name, installed }) => {
       });
     });
 
+    it.skipIf(!installed)('back to an entry whose popstate handler pushes a new entry passes and ends on the pushed entry', async () => {
+      await attempt(async (browser) => {
+        await browser.shown.navigate('/');
+        await inPage(browser, "history.pushState({}, '', '/next'); addEventListener('popstate', () => history.pushState({}, '', '#redirect'))");
+        await browser.shown.back({ timeout: 5_000 });
+        await expect.poll(() => browser.shown.url()).toBe(`${app.url}/#redirect`);
+      });
+    });
+
     it.skipIf(!installed)('back and forward between entries of one document pass every time while the page keeps calling replaceState', async () => {
       await attempt(async (browser) => {
         await browser.shown.navigate('/');
@@ -274,11 +283,26 @@ describe.each(browsers)('history moves in $name', ({ name, installed }) => {
         await browser.shown.navigate('/');
         await browser.shown.navigate('/form');
         await browser.shown.back();
-        await inPage(browser, "location.href = '/slow'");
-        // Playwright reports the superseded navigation as an error even when the history move succeeds.
-        if (name === 'chromium') await browser.shown.forward();
-        else await expect(browser.shown.forward()).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
-        await expect.poll(() => browser.shown.url()).toBe(`${app.url}/form`);
+        let arrived!: () => void;
+        const requested = new Promise<void>((resolve) => { arrived = resolve; });
+        let release!: () => void;
+        const released = new Promise<void>((resolve) => { release = resolve; });
+        await browser.route('**/slow', async (route) => {
+          arrived();
+          await released;
+          await route.continue().catch(() => undefined);
+        });
+        try {
+          await inPage(browser, "location.href = '/slow'");
+          // The page only asks for the navigation: a move sent before the browser starts it is the one superseded.
+          await requested;
+          // Playwright reports the superseded navigation as an error even when the history move succeeds.
+          if (name === 'chromium') await browser.shown.forward();
+          else await expect(browser.shown.forward()).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+          await expect.poll(() => browser.shown.url()).toBe(`${app.url}/form`);
+        } finally {
+          release();
+        }
       });
     });
 
@@ -290,6 +314,27 @@ describe.each(browsers)('history moves in $name', ({ name, installed }) => {
         // left lands after the timeout, as before, and no public call holds
         // Chromium's history read until the budget is spent.
         await expect(browser.shown.back({ timeout: 1 })).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+      });
+    });
+
+    it.skipIf(!installed)('back reaches a pushState entry after an iframe navigation shifted joint history', async () => {
+      await attempt(async (browser) => {
+        await browser.shown.navigate('/');
+        await inPage(
+          browser,
+          `return new Promise((resolve) => {
+            const frame = document.createElement('iframe');
+            frame.src = '/form';
+            frame.addEventListener('load', () => {
+              frame.addEventListener('load', () => resolve(true), { once: true });
+              setTimeout(() => frame.contentWindow.location.assign('/login'), 0);
+            }, { once: true });
+            document.body.append(frame);
+          })`,
+        );
+        await inPage(browser, "history.pushState(null, '', '#step-1'); history.pushState(null, '', '#step-2');");
+        await browser.shown.back();
+        expect(await browser.shown.url()).toBe(`${app.url}/#step-1`);
       });
     });
   });

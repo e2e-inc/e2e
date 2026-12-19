@@ -18,7 +18,7 @@ import { LocatorEngine, translateLocatorError } from '@e2e-dev/core/lib/locator/
 import { E2EError } from '@e2e-dev/core/lib/internal/errors';
 import { Deadline, sleep, withTimeout } from '@e2e-dev/core/lib/internal/time';
 import { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
-import { defineEngine, LOCATOR_ACTION_KINDS } from '@e2e-dev/core/lib/engine/index';
+import { defineEngine, LOCATOR_ACTION_KINDS, resolveExpression } from '@e2e-dev/core/lib/engine/index';
 import { describeExpression, filterExpression, indexExpression, roleQuery, testIdQuery, textQuery } from '@e2e-dev/core/lib/locator/expression';
 import { openEngineSession } from '../helpers/engine-session.ts';
 import { startWith } from '../helpers/fake-engine.ts';
@@ -44,7 +44,7 @@ function slowResolve(ms: number, refs: readonly NodeRef[]): () => Promise<readon
 }
 
 interface ScreenScript {
-  resolve?: Array<(() => readonly NodeRef[]) | 'stale' | 'frame' | 'failure' | 'foreign-stale'>;
+  resolve?: Array<(() => readonly NodeRef[] | Promise<readonly NodeRef[]>) | 'stale' | 'frame' | 'failure' | 'foreign-stale'>;
   /** The node a resolve answers for each ref it matched, one entry per node; `NODE` past the end. */
   nodes?: Array<() => SemanticNode>;
   perform?: Array<(() => void) | 'stale' | 'committed' | 'not-actionable' | 'foreign-stale'>;
@@ -309,6 +309,20 @@ describe('LocatorEngine resolve retry contract', () => {
     const failure = await engine.resolveExactlyOne(EXPRESSION, deadline).catch((error: unknown) => error);
     expect(failure).toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
     expect((failure as Error).cause).toBeUndefined();
+    expect(calls.resolve).toBe(2);
+  });
+
+  it('ends a wait whose slow resolves keep failing retryably on that failure, not a timeout of the last one', async () => {
+    const deadline = new Deadline(450);
+    const truncated = async (): Promise<readonly NodeRef[]> => {
+      await sleep(200);
+      throw new EngineError('NODE_STALE', 'the window was read only in part', { retryable: true });
+    };
+    const { engine, calls } = makeEngine({ resolve: [truncated, truncated] });
+    await expect(engine.resolveExactlyOne(EXPRESSION, deadline)).rejects.toMatchObject({
+      code: 'LOCATOR_NOT_FOUND',
+      cause: { message: 'the window was read only in part' },
+    });
     expect(calls.resolve).toBe(2);
   });
 
@@ -725,6 +739,36 @@ describe('locator failure candidate counts', () => {
   function answersFor(...entries: Array<[LocatorExpression, readonly NodeRef[] | Error]>): ReadonlyMap<string, readonly NodeRef[] | Error> {
     return new Map(entries.map(([expression, answer]) => [describeExpression(expression), answer]));
   }
+
+  it('suggests only nearby, safe names on a role or text miss', async () => {
+    const nodes: SemanticNode[] = [
+      { role: 'link', name: 'Smooth Collie details' },
+      { role: 'textbox', name: 'Smooth Collie password', states: { secure: true } },
+      { role: 'textbox', name: 'Border Terrier' },
+      { role: 'textbox', name: 'Ajouter « Smooth Collie »' },
+      { role: 'textbox', name: 'Smooth Collie private-token' },
+      { role: 'textbox', name: 'Smooth Collie ' + 'x'.repeat(60) },
+      { role: 'textbox', name: 'Smooth Collie owner' },
+    ].map((node, id) => ({ ...node, ref: { id: String(id), revision: 'rev-1' } }));
+    const { engine } = await screenOver({
+      locate: (expression) => resolveExpression(expression, nodes),
+      observe: () => snapshot(nodes),
+      timeoutMs: 20,
+    });
+    vi.spyOn(engine, 'redact').mockImplementation((text) => text.replace('private-token', '<secret:key>'));
+    const message = await engine.read(roleQuery('textbox', { name: 'Smooth Collie' }, undefined)).catch((error: E2EError) => error.message);
+    expect(message).toContain('"Ajouter « Smooth Collie »", "Smooth Collie <secret:key>", "Smooth Collie ');
+    expect(message).toContain('…');
+    expect(message).not.toMatch(/password|private-token|details|owner|Border/);
+    const textboxes = roleQuery('textbox', undefined, undefined);
+    const filtered = filterExpression(textboxes, { hasText: 'Border Terirer' });
+    await expect(engine.read(filtered)).rejects.toThrow('"Border Terrier"');
+    const excluded = filterExpression(textboxes, { hasText: 'Border', hasNotText: 'Terrier' });
+    await expect(engine.read(excluded)).rejects.toMatchObject({
+      code: 'LOCATOR_NOT_FOUND',
+      message: expect.not.stringContaining('Border Terrier'),
+    });
+  });
 
   it('lists how many candidates each filter step left, counted after the failure', async () => {
     const { engine, resolved, resolveTimeouts } = makeCountingEngine(
