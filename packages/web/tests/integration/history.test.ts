@@ -232,6 +232,15 @@ describe.each(browsers)('history moves in $name', ({ name, installed }) => {
       });
     });
 
+    it.skipIf(!installed)('back to an entry whose popstate handler pushes a new entry passes and ends on the pushed entry', async () => {
+      await attempt(async (browser) => {
+        await browser.shown.navigate('/');
+        await inPage(browser, "history.pushState({}, '', '/next'); addEventListener('popstate', () => history.pushState({}, '', '#redirect'))");
+        await browser.shown.back({ timeout: 5_000 });
+        await expect.poll(() => browser.shown.url()).toBe(`${app.url}/#redirect`);
+      });
+    });
+
     it.skipIf(!installed)('back and forward between entries of one document pass every time while the page keeps calling replaceState', async () => {
       await attempt(async (browser) => {
         await browser.shown.navigate('/');

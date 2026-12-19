@@ -580,6 +580,8 @@ export class CdpPage {
   private pendingErrorNavigation: { readonly beforeCommit: number } | undefined;
   private documents = 0;
   private withinDocument = 0;
+  /** Main-frame moves within the document that `pushState()` or `replaceState()` did not make: fragments and history traversals. */
+  private movedWithinDocument = 0;
   /**
    * Requests in flight, by request id alone (an out-of-process iframe's
    * document request starts on its parent's session and ends on its own),
@@ -1609,18 +1611,6 @@ export class CdpPage {
       () => targetUrl,
       () => reachedEntry || this.documents !== documents || this.frameStates.get(this.mainFrameId)?.loaderId !== before,
       async (signal) => {
-        const readNavIndex = async (): Promise<number | undefined> => {
-          const res = await this.raceWait(
-            this.session.send('Runtime.evaluate', { expression: 'globalThis.navigation?.currentEntry?.index', returnByValue: true }),
-            Math.max(1, deadline - Date.now()),
-            signal,
-            'navigation',
-          ).catch((cause: unknown) => {
-            if (signal.aborted) throw cause;
-            return undefined;
-          });
-          return typeof res?.result.value === 'number' ? res.result.value : undefined;
-        };
         const { entryUrl, snapshot } = await this.sendActivePage(
           async (attemptSignal) => {
             const { currentIndex, entries } = await this.session.send('Page.getNavigationHistory');
@@ -1635,14 +1625,7 @@ export class CdpPage {
             targetUrl = entry.url;
             before = this.live(this.mainFrameId).loaderId;
             documents = this.documents;
-            const targetOrigin = URL.parse(entry.url)?.origin;
-            let expectedNavIndex: number | undefined;
-            if (targetOrigin !== undefined && targetOrigin !== 'null') {
-              let start = targetIndex;
-              while (start > 0 && URL.parse(entries[start - 1]!.url)?.origin === targetOrigin) start -= 1;
-              expectedNavIndex = targetIndex - start;
-            }
-            const snap = { before, documents, within: this.withinDocument, expectedNavIndex, entryId: entry.id };
+            const snap = { before, documents, moved: this.movedWithinDocument };
             await this.session.send('Page.navigateToHistoryEntry', { entryId: entry.id });
             return { entryUrl: entry.url, snapshot: snap };
           },
@@ -1651,35 +1634,17 @@ export class CdpPage {
           'navigation',
         );
         targetUrl = entryUrl;
-        // A move to an entry of the same document commits no document: verify the renderer's committed
-        // `navigation.currentEntry.index` actually moved (while pausing across any open `beforeunload` dialog)
-        // so `history.replaceState()` inside `beforeunload` or an interval cannot falsely satisfy a traversal.
-        let seenWithin = snapshot.within;
-        while (this.documents === snapshot.documents) {
-          await this.waitFor(
-            () => (this.documents !== snapshot.documents || this.withinDocument !== seenWithin ? true : undefined),
-            Math.max(1, deadline - Date.now()),
-            'navigation',
-            signal,
-          );
-          if (this.documents !== snapshot.documents) break;
-          seenWithin = this.withinDocument;
-          const nowIndex = await readNavIndex();
-          if (this.documents !== snapshot.documents) break;
-          if (this.hasOpenDialog()) continue;
-          let matched = snapshot.expectedNavIndex === undefined || nowIndex === snapshot.expectedNavIndex;
-          if (!matched) {
-            const history = await this.raceWait(this.session.send('Page.getNavigationHistory'), Math.max(1, deadline - Date.now()), signal, 'navigation');
-            if (this.documents !== snapshot.documents) break;
-            if (this.hasOpenDialog()) continue;
-            matched = history.entries[history.currentIndex]?.id === snapshot.entryId;
-          }
-          if (matched) {
-            reachedEntry = true;
-            break;
-          }
-        }
+        // A move to an entry of the same document commits no document: the move itself is the navigation.
+        // Chromium reports it as a same-document navigation that is not `historyApi`, so a `pushState()` or
+        // `replaceState()` (in `beforeunload`, a `popstate` handler, or a timer) cannot satisfy or stall the wait.
+        await this.waitFor(
+          () => (this.documents !== snapshot.documents || this.movedWithinDocument !== snapshot.moved ? true : undefined),
+          Math.max(1, deadline - Date.now()),
+          'navigation',
+          signal,
+        );
         if (this.documents === snapshot.documents) {
+          reachedEntry = true;
           if ((options.waitUntil ?? 'load') === 'networkidle') {
             await this.settle(undefined, 'networkidle', Math.max(1, deadline - Date.now()), signal, 'navigation');
           }
@@ -2205,12 +2170,13 @@ export class CdpPage {
         this.committed(frame, session, true);
         this.changed();
       }),
-      session.on('Page.navigatedWithinDocument', ({ frameId, url }) => {
+      session.on('Page.navigatedWithinDocument', ({ frameId, url, navigationType }) => {
         const frame = this.frameStates.get(frameId);
         if (frame !== undefined) frame.url = url;
         if (frameId === this.mainFrameId) {
           this.mainFrameNavigating = false;
           this.withinDocument += 1;
+          if (navigationType !== 'historyApi') this.movedWithinDocument += 1;
         }
         this.changed();
       }),
