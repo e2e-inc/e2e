@@ -10,23 +10,13 @@ interface Rgba {
   readonly data: Uint8Array;
 }
 
-/** The pixel size a PNG's header declares, or undefined for bytes that do not start with a PNG header. */
-export function readPngSize(bytes: Uint8Array): { readonly width: number; readonly height: number } | undefined {
-  const signature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-  if (bytes.length < 24 || signature.some((byte, at) => bytes[at] !== byte)) return undefined;
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const width = view.getUint32(16);
-  const height = view.getUint32(20);
-  return width > 0 && height > 0 ? { width, height } : undefined;
-}
-
 /**
  * How rectangles in logical points map to image pixels: by the image's width
  * over `pointWidth`, by `density` on an image of `screen` at that density, or
  * as they are on an image at least the size of the `physical` screen.
  */
 export type PointScale =
-  | { readonly pointWidth?: number | undefined }
+  | { readonly pointWidth?: number | undefined; readonly pointHeight?: number | undefined }
   | { readonly density: number; readonly screen: ViewportSize | undefined }
   | { readonly physical: ViewportSize | undefined };
 
@@ -41,12 +31,16 @@ export type PointScale =
  * the screen are a system bar the window leaves out. Rectangles in the
  * `physical` screen's pixels are already the image's, wherever a system bar
  * puts the screen in it, and an image smaller than that screen is
- * `size-mismatch`.
+ * `size-mismatch`. An image that is portrait where the `pointWidth` by
+ * `pointHeight` screen is landscape, or the reverse, is that screen turned 90
+ * degrees, as an iOS simulator's capture can be in landscape. Nothing says
+ * which way, so each rectangle is painted where either turn puts it.
  */
 export async function maskPng(bytes: Uint8Array, rects: readonly Rect[], scale: PointScale = {}): Promise<Uint8Array | 'size-mismatch'> {
   if (rects.length === 0) return bytes;
   const image = await decodeRgba(bytes);
   let factor = 1;
+  let turned: ViewportSize | undefined;
   if ('density' in scale) {
     const { density, screen } = scale;
     if (screen === undefined || Math.round(screen.width * density) !== image.width || image.height < Math.round(screen.height * density)) return 'size-mismatch';
@@ -55,9 +49,13 @@ export async function maskPng(bytes: Uint8Array, rects: readonly Rect[], scale: 
     const { physical } = scale;
     if (physical === undefined || image.width < physical.width || image.height < physical.height) return 'size-mismatch';
   } else if (scale.pointWidth !== undefined && Number.isFinite(scale.pointWidth) && scale.pointWidth > 0) {
-    factor = image.width / scale.pointWidth;
+    const { pointHeight } = scale;
+    if (pointHeight !== undefined && pointHeight > 0 && (image.width - image.height) * (scale.pointWidth - pointHeight) < 0) {
+      turned = { width: scale.pointWidth, height: pointHeight };
+    }
+    factor = image.width / (turned?.height ?? scale.pointWidth);
   }
-  for (const points of rects) {
+  for (const points of turned === undefined ? rects : rects.flatMap((rect) => quarterTurns(rect, turned))) {
     const rect = { x: points.x * factor, y: points.y * factor, width: points.width * factor, height: points.height * factor };
     const x0 = Math.max(0, Math.floor(rect.x));
     const y0 = Math.max(0, Math.floor(rect.y));
@@ -69,6 +67,15 @@ export async function maskPng(bytes: Uint8Array, rects: readonly Rect[], scale: 
     for (let y = y0; y < y1; y += 1) image.data.set(row, (y * image.width + x0) * 4);
   }
   return await encodeRgba(image);
+}
+
+/** Where a rectangle on `screen` lands once the screen is turned 90 degrees, clockwise and counterclockwise. */
+function quarterTurns(rect: Rect, screen: ViewportSize): readonly Rect[] {
+  const turned = { width: rect.height, height: rect.width };
+  return [
+    { ...turned, x: screen.height - rect.y - rect.height, y: rect.x },
+    { ...turned, x: rect.y, y: screen.width - rect.x - rect.width },
+  ];
 }
 
 /**

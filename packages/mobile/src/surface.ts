@@ -74,7 +74,7 @@ import {
 import { deletesFromNode, describeField, keyboardDragStart, keyboardShownIn, sendSoftKey, softKey, typesIntoNode, type KeyboardUnknown, type SoftKey } from './keyboard.ts';
 import type { AgentDeviceClient, ClientFactory, DevicePermission, LaunchPermissions, MobileOptions, MobilePlatform, PermissionState } from './options.ts';
 import { assertPermission, assertPermissions } from './permissions.ts';
-import { maskPng, readPngSize, type PointScale } from './png.ts';
+import { maskPng, type PointScale } from './png.ts';
 import { above, clipTo, dragToEdge, EDGE_DIRECTION, regionSignature } from './scroll-to.ts';
 import { deviceKey, deviceLabel, deviceSelection, pinnedApp, type DeviceSelection, type MobileResource, type SlotBinding } from './bindings.ts';
 import { assertAppId, linkLabel } from './links.ts';
@@ -318,9 +318,6 @@ interface ScreenshotCapture {
   /** The status bar in a fixed state (time, battery, signal), for a screenshot compared against a stored one (`comparable`). */
   readonly normalizeStatusBar?: boolean;
 }
-
-/** Masked pixels, the geometry that prevented masking, or undefined for an unreadable image. */
-type MaskedCapture = { data: Uint8Array; masked: number } | 'window' | 'turned' | 'size-mismatch' | 'density-changed' | undefined;
 
 /** A changed field needs fresh authorization before the engine sends text. */
 function sameInputPolicy(before: SemanticNode, after: SemanticNode): boolean {
@@ -2106,7 +2103,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     this.generation = new Map(projected.index.map((entry) => [entry.id, this.bind(entry, projected)]));
     const viewport = await this.viewportFor(projected.screen, operation.signal, budget);
     const location = this.locationFor(raw, projected, viewport);
-    const capture = options?.pixels === true ? await this.capturePixels(operation, projected, { normalizeStatusBar: options.comparable === true }, budget) : undefined;
+    const capture = options?.pixels === true ? await this.capturePixels(operation, projected, viewport, { normalizeStatusBar: options.comparable === true }, budget) : undefined;
     const keyboardVisible = measuredKeyboard(raw);
     const shown = this.shownViewport(viewport);
     return {
@@ -3185,9 +3182,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * A redacted screenshot, as PNG bytes. The device paints secure fields as
    * dots, but the last typed character shows in clear, so every secure
    * node's bounds are painted over first. A secure node without bounds
-   * cannot be masked, so the screenshot is refused with POLICY_DENIED, as is
-   * one whose image is turned 90 degrees from the screen, and an image that
-   * cannot be redacted is not returned at all. A device
+   * cannot be masked, so the screenshot is refused with POLICY_DENIED, and
+   * an image that cannot be redacted is not returned at all. A device
    * captures its screen only: a whole page or a clip of one is
    * `UNSUPPORTED_CAPABILITY`.
    */
@@ -3200,6 +3196,22 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     if (operation.signal.aborted) throw new EngineError('CANCELLED', 'screenshot cancelled', { retryable: false });
     // A copy on a plain `ArrayBuffer`, the only backing a `Blob` takes.
     return new Blob([masked.data.slice()], { type: 'image/png' });
+  }
+
+  /**
+   * Raw device pixels, and the display density agent-device labelled them
+   * with under dp; cleanup follows the capture even when its caller abandons it.
+   */
+  private rawScreenshot(signal: AbortSignal, capture: ScreenshotCapture, budget: InputBudget): Promise<{ data: Uint8Array; density: number | undefined }> {
+    return this.captureScreenshot(
+      signal,
+      async (shot, file) => ({
+        data: new Uint8Array(readFileSync(shot.path ?? file)),
+        density: shot.coordinates?.unit === 'dp' ? shot.coordinates.pixelDensity : undefined,
+      }),
+      capture,
+      budget,
+    );
   }
 
   /**
@@ -3240,18 +3252,13 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     if (secure === undefined) {
       throw new ConfigurationError('POLICY_DENIED', 'a secure field on screen has no bounds to mask, so the screenshot is withheld');
     }
-    const masked = await this.captureAndMask(operation.signal, projected, secure, {}, budget);
-    if (masked === 'window') {
-      throw new ConfigurationError('POLICY_DENIED', 'the app window is not the screen the capture reports, and the screen size this session learned does not match it either, so the secure fields on screen cannot be placed on the image; screenshot withheld');
-    }
-    if (masked === 'turned') {
-      throw new ConfigurationError('POLICY_DENIED', 'the screenshot is turned 90 degrees from the screen size the app reports (a rotated simulator capture, or an app window in another orientation than the screen), so the secure fields on screen cannot be masked; screenshot withheld');
-    }
-    if (masked === 'density-changed') {
+    const shot = await this.rawScreenshot(operation.signal, {}, budget);
+    if (secure.length > 0 && densityChanged(projected, shot.density)) {
       throw new EngineError('ENGINE_FAILURE', 'the display density changed between the screen capture and the screenshot, so the secure fields on it can\'t be placed to mask them; screenshot withheld', {
         retryable: false,
       });
     }
+    const masked = await redactSecure(shot.data, secure, this.maskScale(projected, this.knownViewport));
     if (masked === undefined) {
       throw new EngineError('ENGINE_FAILURE', 'the screenshot could not be read to mask the secure fields on screen; screenshot withheld', {
         retryable: false,
@@ -3267,71 +3274,6 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   /**
-   * One capture, its secure fields masked, for both screenshots and
-   * observations. An Android capture placed by its density or in physical
-   * pixels is checked against its screen by `maskPng`. Any other is placed
-   * by a viewport's width, so its image must not be turned from that
-   * viewport: on iOS the one `maskFrame` picks from the logical size
-   * reported with these pixels, and the tree's own size too; on Android the
-   * screen `learnScreen` settled, since a size read off nodes there may be a
-   * dialog's.
-   */
-  private async captureAndMask(
-    signal: AbortSignal,
-    projected: ProjectedScreen,
-    secure: readonly Rect[],
-    capture: ScreenshotCapture,
-    budget: InputBudget,
-  ): Promise<MaskedCapture> {
-    const { data, screen, density } = await this.captureScreenshot(
-      signal,
-      async (shot, file) => ({
-        data: new Uint8Array(readFileSync(shot.path ?? file)),
-        screen: logicalScreenSize(shot),
-        density: shot.coordinates?.unit === 'dp' ? shot.coordinates.pixelDensity : undefined,
-      }),
-      capture,
-      budget,
-    );
-    if (secure.length > 0 && densityChanged(projected, density)) return 'density-changed';
-    if (this.options.platform === 'android') {
-      const scale = this.maskScale(projected, this.knownViewport);
-      return redactSecure(data, secure, scale, 'pointWidth' in scale ? [this.knownViewport] : []);
-    }
-    const viewport = this.maskFrame(projected.viewport, screen, readPngSize(data));
-    if (viewport === 'window') return secure.length > 0 ? 'window' : { data, masked: 0 };
-    return redactSecure(data, secure, this.maskScale(projected, viewport), [viewport, projected.viewport]);
-  }
-
-  /**
-   * The screen size, in points, that a screenshot's secure bounds are scaled
-   * by. A capture's logical size (simulators only) is the screen: the tree's
-   * size when it is that screen, else the learned size when that is, as for
-   * an app drawn in a smaller window; `window` when neither is, since then
-   * nothing places the bounds on the image. A capture without one (a device)
-   * takes the learned size, or the tree's when the image turned with the tree
-   * (a rotation or fold since the size was learned) and scales evenly onto
-   * it, so a window smaller than the screen never becomes the learned size.
-   */
-  private maskFrame(read: ViewportSize | undefined, screen: ViewportSize | undefined, image: ViewportSize | undefined): ViewportSize | 'window' | undefined {
-    const known = this.knownViewport;
-    if (screen !== undefined) {
-      if (read !== undefined && sameScreen(read, screen)) {
-        this.knownViewport = read;
-        return read;
-      }
-      return known !== undefined && sameScreen(known, screen) ? known : 'window';
-    }
-    if (known === undefined || read === undefined || image === undefined) return known;
-    const turnedWithTree = isTurned(image, known) && !isTurned(image, read);
-    if (turnedWithTree && scalesEvenly(image, read)) {
-      this.knownViewport = read;
-      return read;
-    }
-    return known;
-  }
-
-  /**
    * Viewport pixels for an observation. Best-effort: a screenshot that cannot
    * be produced, or whose secure fields cannot be masked, costs the observation
    * its image, not the step, unless the operation's budget ran out or an
@@ -3339,29 +3281,31 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * changes. A screen
    * with a secure field that has no bounds to mask takes none and reports no
    * regions masked, so the harness knows the pixels were withheld, and so does
-   * one whose image came back turned, whose window cannot be placed on the
-   * screen, whose image is not the size of the screen its labelled bounds
-   * describe, or whose display density changed since the capture.
+   * one whose image is not the size of the screen its labelled bounds describe
+   * or whose display density changed since the capture.
    */
   private async capturePixels(
     operation: EngineCall,
     projected: ProjectedScreen,
+    viewport: ViewportSize,
     capture: ScreenshotCapture,
     budget: InputBudget,
   ): Promise<{ pixels?: ObservationPixels; masked: number } | undefined> {
     const secure = secureBounds(projected);
     if (secure === undefined) return { masked: 0 };
-    let redacted: MaskedCapture;
+    let shot: { data: Uint8Array; density: number | undefined };
     try {
-      redacted = await this.captureAndMask(operation.signal, projected, secure, capture, budget);
+      shot = await this.rawScreenshot(operation.signal, capture, budget);
     } catch (cause) {
       if ((cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT') || isDensityUnknown(cause)) throw cause;
       return undefined;
     }
+    if (secure.length > 0 && densityChanged(projected, shot.density)) return { masked: 0 };
+    const redacted = await redactSecure(shot.data, secure, this.maskScale(projected, viewport));
     // Masking runs off the event loop; a capture cancelled meanwhile is not returned.
     if (operation.signal.aborted) throw new EngineError('CANCELLED', 'screenshot cancelled', { retryable: false });
     if (redacted === undefined) return undefined;
-    if (typeof redacted === 'string') return { masked: 0 };
+    if (redacted === 'size-mismatch') return { masked: 0 };
     // An Android capture is at the density agent-device divided by under dp,
     // and at 1 in physical pixels, whatever the viewport measures: a window
     // beside a side navigation bar is narrower than the whole-display image.
@@ -3375,7 +3319,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   /**
    * How `redactSecure` places secure bounds on a screenshot: as they are on
    * Android under `coordinates: 'px'`, at the capture's density under dp,
-   * and by the image's width over `viewport`'s otherwise. Under
+   * and by the image's width over `viewport`'s otherwise, where an image
+   * turned 90 degrees from `viewport` is masked at both turns. Under
    * `coordinates: 'px'` the image is checked against the capture's screen,
    * reported or read off its nodes. Under dp it is checked against the
    * screen only when agent-device reported it, and withheld otherwise (see
@@ -3384,7 +3329,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   private maskScale(projected: ProjectedScreen, viewport: ViewportSize | undefined): PointScale {
     if (this.options.coordinates === 'px') return { physical: projected.screen };
     const screen = projected.screenReported ? projected.screen : undefined;
-    if (projected.density === undefined) return { pointWidth: viewport?.width };
+    if (projected.density === undefined) return { pointWidth: viewport?.width, pointHeight: viewport?.height };
     return { density: projected.density, screen };
   }
 }
@@ -3418,42 +3363,18 @@ function densityChanged(projected: ProjectedScreen, density: number | undefined)
  * or undefined when the image cannot be read or edited: the caller then
  * withholds the image rather than ship one it could not prove redacted. An
  * image that is not the screen `scale` names is `size-mismatch` (see
- * `maskPng`). Returns `turned` when the image is portrait and one of
- * `upright` landscape, or the reverse: an iOS simulator's simctl
- * capture can come back portrait in landscape, and the engine does not
- * read which way the image is turned (agent-device's `displayRotation`,
- * reported only when the simulator answers in time), so the bounds have no
- * place on it. On iOS `upright` holds the viewport the bounds are scaled by
- * and the size the tree just reported: bounds are in the tree's frame, so a
- * stale learned viewport that happens to match a turned image (a rotation
- * into a split window) does not make them fit.
+ * `maskPng`).
  */
 async function redactSecure(
   data: Uint8Array,
   secure: readonly Rect[],
   scale: PointScale,
-  upright: readonly (ViewportSize | undefined)[],
-): Promise<{ data: Uint8Array; masked: number } | 'turned' | 'size-mismatch' | undefined> {
+): Promise<{ data: Uint8Array; masked: number } | 'size-mismatch' | undefined> {
   if (secure.length === 0) return { data, masked: 0 };
-  const size = readPngSize(data);
-  if (size === undefined) return undefined;
-  if (upright.some((screen) => screen !== undefined && isTurned(size, screen))) return 'turned';
   try {
     const masked = await maskPng(data, secure, scale);
     return masked === 'size-mismatch' ? masked : { data: masked, masked: secure.length };
   } catch {
     return undefined;
   }
-}
-
-/** Whether an image is the whole of a screen at one scale: its width and height over the screen's agree within 1%. */
-function scalesEvenly(image: ViewportSize, screen: ViewportSize): boolean {
-  const across = image.width / screen.width;
-  const down = image.height / screen.height;
-  return Math.abs(across - down) <= 0.01 * Math.max(across, down);
-}
-
-/** Whether an image is portrait where the screen is landscape, or the reverse. */
-function isTurned(image: ViewportSize, screen: ViewportSize): boolean {
-  return (image.width - image.height) * (screen.width - screen.height) < 0;
 }
