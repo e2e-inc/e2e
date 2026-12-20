@@ -80,6 +80,7 @@ describe('clock replay script', () => {
   function replayInAdvancingClock(steps: readonly { readonly call: Parameters<typeof clockScript>[0][number]; readonly at: number }[]): {
     readonly readNow: () => number;
     readonly runFor: (ms: number) => Promise<void>;
+    readonly evaluate: (code: string) => unknown;
   } {
     let perfMs = 100;
     const context: Record<string, unknown> = {
@@ -103,6 +104,7 @@ describe('clock replay script', () => {
     return {
       readNow: () => vm.runInContext('Date.now()', context) as number,
       runFor: (ms: number) => vm.runInContext(`globalThis.__pwClock.controller.runFor(${ms})`, context) as Promise<void>,
+      evaluate: (code: string) => vm.runInContext(code, context),
     };
   }
 
@@ -130,5 +132,38 @@ describe('clock replay script', () => {
     expect(readNow()).toBe(T0 + HOUR);
     await runFor(250);
     expect(readNow()).toBe(T0 + HOUR + 250);
+  });
+
+  it('leaves a timeout past the 32-bit delay limit pending at tick zero and fires it 1 ms later, as Playwright does', async () => {
+    const T0 = Date.parse('2024-02-02T08:00:00Z');
+    const { evaluate, runFor } = replayInAdvancingClock([
+      { call: { method: 'install', ms: T0 }, at: 1_000 },
+      { call: { method: 'pauseAt', ms: T0 }, at: 1_010 },
+    ]);
+    evaluate(`globalThis.reminder = 'scheduled'; setTimeout(() => { reminder = 'due'; }, 50 * 86_400_000);`);
+    await runFor(0);
+    expect(evaluate('reminder')).toBe('scheduled');
+    await runFor(1);
+    expect(evaluate('reminder')).toBe('due');
+  });
+
+  it('runs performance on with Date when a new document replays a clock that has been running', () => {
+    const T0 = Date.parse('2024-02-02T08:00:00Z');
+    const { evaluate } = replayInAdvancingClock([{ call: { method: 'install', ms: T0 }, at: Date.now() - 500 }]);
+    const { wall, origin, monotonic } = JSON.parse(evaluate('JSON.stringify({ wall: Date.now(), origin: performance.timeOrigin, monotonic: performance.now() })') as string) as { wall: number; origin: number; monotonic: number };
+    expect(origin).toBe(T0);
+    expect(monotonic).toBeGreaterThanOrEqual(500);
+    // Each native read in the sandbox advances 5 ms, so the two clocks may differ by a few reads.
+    expect(Math.abs(wall - (origin + monotonic))).toBeLessThan(100);
+  });
+
+  it('keeps the delay of a timer an init script set between two replayed clock calls', async () => {
+    const T0 = Date.parse('2024-02-02T08:00:00Z');
+    const installedAt = Date.now() - 60_000;
+    const { evaluate, runFor } = replayInAdvancingClock([{ call: { method: 'install', ms: T0 }, at: installedAt }]);
+    evaluate(`globalThis.reminder = 'scheduled'; setTimeout(() => { reminder = 'due'; }, 10_000);`);
+    evaluate(clockScript([{ method: 'pauseAt', ms: T0 + 5_000 }], installedAt + 5_000));
+    await runFor(10_000);
+    expect(evaluate('reminder')).toBe('due');
   });
 });

@@ -159,7 +159,8 @@ function tabMouse(surface: ChromiumSurface, step: EngineStepFactory): WebMouse {
 
 /** Asks the page's main frame for its WebMCP tools, and calls one given `call`. */
 async function ask(page: CdpPage, label: string, call: PageCall | null): Promise<ReadyAnswer> {
-  return webMcpAnswer(await page.evaluateMainWorld(page.mainFrame, askModelContext, [call]), label);
+  // A tool runs with the activation Playwright's evaluate gives, so it can open a tab or go fullscreen.
+  return webMcpAnswer(await page.evaluateMainWorld(page.mainFrame, askModelContext, [call], call !== null), label);
 }
 
 /** The tools of `page`, read again once a document the page loaded on its own has loaded. */
@@ -223,7 +224,14 @@ export function chromiumScreenHooks(surface: ChromiumSurface, resolveUrl: (url: 
         isNavigationRace: isNavigationRaceError,
       }),
       ...selectorQueries(screen),
-      waitForURL: waitForUrlStep((call) => surface.screens.url(call), step, resolveUrl),
+      waitForURL: waitForUrlStep((call) => surface.screens.url(call), step, resolveUrl, (call, seen) => {
+        try {
+          return surface.target(call.screenId).page.onUrl(seen);
+        } catch {
+          // A tab the call cannot reach has nothing to watch: the wait's first read fails with the reason.
+          return () => undefined;
+        }
+      }),
     }),
     keyboard: (_core, step) => tabKeyboard(surface, step),
   } satisfies Pick<WebExtension, 'screen' | 'keyboard'>;

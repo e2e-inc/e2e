@@ -311,7 +311,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
    * field the keyboard reaches, not a textbox; see `NON_HOST_TAGS`.
    */
   const isEditingHost = (el: Element): boolean =>
-    el instanceof HTMLElement &&
+    isHtml(el) &&
     el.isContentEditable &&
     NON_HOST_TAGS.indexOf(tagOf(el).toLowerCase()) === -1 &&
     !((parentElOf(el)?.isContentEditable) === true);
@@ -667,7 +667,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
 
   /** Rendered text as a person sees it: innerText, aria-hidden glyphs included. */
   const textOf = (el: Element): string => {
-    if (el instanceof HTMLElement) return el.innerText;
+    if (isHtml(el)) return el.innerText;
     return textContentOf(el);
   };
 
@@ -922,11 +922,17 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     return alt !== null && alt.trim() !== '' ? alt.trim() : null;
   };
 
+  // HTML-AAM: a native option's `label` names it in place of its content.
+  const optionLabelOf = (el: Element): string | null => {
+    const label = el instanceof HTMLOptionElement ? getAttr(el, 'label') : null;
+    return label !== null && label.trim() !== '' ? label.trim() : null;
+  };
+
   /**
    * The `<title>` child an SVG element is named by (SVG-AAM), as Playwright
    * reads it: `<svg><title>Close</title></svg>` is the image "Close". An svg
-   * marked `presentation` or `none` takes no name of its own from it, though
-   * the title still names a link or button around it.
+   * marked `presentation` or `none` takes no name from it, and adds none to a
+   * link or button around it.
    */
   const svgTitleOf = (el: Element): string | null => {
     if (!(el instanceof SVGElement)) return null;
@@ -1123,8 +1129,10 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     if (ariaLabel !== null && ariaLabel.trim() !== '') return ariaLabel.trim();
     // A `presentation` or `none` element has no text alternative of its own: an icon's `alt` or `title` never names the button around it.
     const presentational = isPresentational(el);
-    const alternative = (presentational ? null : altOf(el)) ?? svgTitleOf(el);
+    const alternative = presentational ? null : (altOf(el) ?? svgTitleOf(el));
     if (alternative !== null) return alternative;
+    const optionLabel = optionLabelOf(el);
+    if (optionLabel !== null) return optionLabel;
     if (isButtonInput(el) && !elMatches(el, options.secureFieldSelector)) {
       if (el.value.trim() !== '') return el.value.trim();
       if (el.type === 'submit') return 'Submit';
@@ -1230,7 +1238,8 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
         out += child.nodeValue ?? '';
         continue;
       }
-      if (!(child instanceof Element)) continue;
+      // An SVG `<title>` or `<desc>` never renders: it names its parent, not what holds it.
+      if (!(child instanceof Element) || child instanceof SVGTitleElement || child instanceof SVGDescElement) continue;
       const style = styleOf(child);
       const token = contentNameOf(child, style, walk);
       const block = tagOf(child) === 'BR' || (style?.display ?? 'inline') !== 'inline';
@@ -1562,7 +1571,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       if (joined !== '') return joined;
     }
     if (accnameOnly && el instanceof HTMLInputElement && el.type === 'file') return 'Choose File';
-    const alternative = altOf(el) ?? (isPresentational(el) ? null : svgTitleOf(el));
+    const alternative = altOf(el) ?? (isPresentational(el) ? null : svgTitleOf(el)) ?? optionLabelOf(el);
     if (alternative !== null) return alternative;
     const caption = namingChildOf(el);
     if (caption !== undefined) {
@@ -1669,8 +1678,23 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     }
     if (!isEditingHost(el)) return null;
     const selection = ownerDocOf(el).getSelection();
-    if (selection === null || selection.rangeCount === 0 || selection.isCollapsed) return null;
-    if (!el.contains(selection.getRangeAt(0).commonAncestorContainer)) return null;
+    if (selection === null || selection.rangeCount === 0) return null;
+    const roots: ShadowRoot[] = [];
+    for (let root = rootNodeOf(el); root instanceof ShadowRoot; root = rootNodeOf(root.host)) roots.push(root);
+    if (roots.length === 0) {
+      if (selection.isCollapsed || !el.contains(selection.getRangeAt(0).commonAncestorContainer)) return null;
+    } else {
+      // The document's range is retargeted to the outermost host, where it reads collapsed; a composed range given
+      // the shadow roots on the way keeps its ends inside the editor.
+      let range: StaticRange | undefined;
+      try {
+        range = selection.getComposedRanges({ shadowRoots: roots })[0];
+      } catch {
+        // A browser without `getComposedRanges`, or with its older form that takes the roots as arguments.
+        return null;
+      }
+      if (range === undefined || !el.contains(range.startContainer) || !el.contains(range.endContainer)) return null;
+    }
     const text = selection.toString();
     return text === '' ? null : text;
   };
@@ -1907,8 +1931,11 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     return found;
   };
 
-  /** Whether `node` is an HTML element; an SVG `slot` or a foreign `summary` does nothing. */
-  const isHtml = (node: Element): boolean => node.namespaceURI === 'http://www.w3.org/1999/xhtml';
+  /**
+   * Whether `node` is an HTML element; an SVG `slot` or a foreign `summary` does nothing. Known by namespace, not
+   * `instanceof`: an element adopted from another frame or window keeps that realm's prototype.
+   */
+  const isHtml = (node: Element): node is HTMLElement => namespaceOf(node) === 'http://www.w3.org/1999/xhtml';
 
   /**
    * A tracked closed root's HTML slots, read once per root in a read: by
@@ -2455,7 +2482,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     if (ariaRole !== null && ARIA_READONLY_ROLES.indexOf(ariaRole) !== -1) {
       return (getAttr(el, 'aria-readonly') ?? '').toLowerCase() === 'true';
     }
-    if (el instanceof HTMLElement && el.isContentEditable) return false;
+    if (isHtml(el) && el.isContentEditable) return false;
     return null;
   };
 
@@ -2547,14 +2574,15 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       // An editor's document is its value, as a textarea's text is: kept as
       // rendered, spaces and newlines included. An empty editor renders
       // `<p><br></p>`, which innerText reads as a newline, so a document with
-      // no text nodes, or with only markup whitespace that renders as that one
-      // newline, is an empty value; typed spaces are text nodes and stay. The
-      // zero-width no-break space Slate and Quill pad an empty line with
-      // renders nothing, so it is no text either. Cut like text in the
-      // model-bound projection.
+      // no text, or with only markup whitespace, that renders as that one
+      // newline or as nothing is an empty value; typed spaces are text nodes
+      // and stay, and so do the blank lines Enter adds. The zero-width
+      // no-break space Slate and Quill pad an empty line with renders
+      // nothing, so it is no text either. Cut like text in the model-bound
+      // projection.
       const rendered = textOf(el).replace(/﻿/g, '');
       const text = textContentOf(el).replace(/﻿/g, '');
-      value = text === '' || (text.trim() === '' && rendered === '\n') ? '' : rendered;
+      value = text.trim() === '' && (rendered === '' || rendered === '\n') ? '' : rendered;
       if (projection.textLimit !== null) value = value.slice(0, projection.textLimit);
     } else if (
       projection.rangeValue && RANGE_ROLES.indexOf(implicitRole(el) ?? '') !== -1 &&

@@ -115,3 +115,39 @@ describe.each(ENGINES)('an iframe editor in $name', ({ options, installed }) => 
     expect(await shown.evaluate(() => document.querySelector('iframe')!.contentDocument!.body.textContent)).toBe('');
   });
 });
+
+it('types into a focused listbox or dropdown, which picks the option the text starts', async () => {
+  await page.evaluate(() => {
+    document.body.innerHTML = '<select size="3"><option>Design</option><option>Engineering</option><option>Support</option></select><select><option>Design</option><option>Support</option></select>';
+  });
+  for (const index of [0, 1]) {
+    await page.evaluate((at) => document.querySelectorAll('select')[at]!.focus(), index);
+    await surface.keyboard.type({ text: 'su', replace: false }, operation());
+  }
+  expect(await page.evaluate(() => [...document.querySelectorAll('select')].map((select) => select.value))).toEqual(['Support', 'Support']);
+});
+
+it('types into a field the app replaced between reading focus and checking the focused field', async () => {
+  await page.evaluate(() => {
+    document.body.innerHTML = '<input>';
+    const first = document.querySelector('input')!;
+    let rendered = false;
+    // The engine reads the focused element's tag; the app re-renders the field just after that read, as a live form does on a timer.
+    Object.defineProperty(first, 'tagName', {
+      get() {
+        if (!rendered) {
+          rendered = true;
+          queueMicrotask(() => {
+            const next = document.createElement('input');
+            first.replaceWith(next);
+            next.focus();
+          });
+        }
+        return 'INPUT';
+      },
+    });
+    first.focus();
+  });
+  await surface.keyboard.type({ text: '12', replace: false }, operation());
+  expect(await page.evaluate(() => document.querySelector('input')!.value)).toBe('12');
+});

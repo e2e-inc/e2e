@@ -90,6 +90,9 @@ function settleScripts(): Promise<void> | undefined {
 /** The function a cached page function is called through: the function itself is the receiver. */
 const CALL_SELF = 'function (...args) { return this(...args); }';
 
+/** The node ops that apply a person's choice of an option or of files. */
+const CHOICE_OPS: ReadonlySet<keyof NodeOps> = new Set(['selectOption', 'setFiles', 'clearFiles']);
+
 const NODE_OP_SOURCE = `((mayAffectGeometry) => (${nodeOp.toString()}))(${mayAffectGeometry.toString()})`;
 const CALL_REGISTRY_OP = `function (id, op, args) {
   const element = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})]?.get(id)?.deref();
@@ -458,26 +461,25 @@ const CLOCK_REPLAY_KEY = 'e2e.clockReplay';
  * has run on since: the time between the call before and this one is added
  * ahead of it, and the time since this one after it, so a reload or a new
  * tab finds the clock where the tabs already open have it, never back at
- * its first install. A paused clock, or one with a fixed time, stays where
- * the call left it. The time is read off the native `Date` the first clock
- * script of the document kept, and nothing has a timer yet, so the clock is
- * moved without firing any.
+ * its first install. That time moves `performance` with `Date`, as it did
+ * in the tabs already open; a fixed time holds `Date` only. A paused clock
+ * stays where the call left it. The time is read off the native `Date` the
+ * first clock script of the document kept, and nothing has a timer yet, so
+ * the clock is moved without firing any.
  */
 const CLOCK_REPLAY = `function (call, at) {
   const key = Symbol.for(${JSON.stringify(CLOCK_REPLAY_KEY)});
   let replay = globalThis[key];
   if (replay === undefined) {
     const NativeDate = Date;
-    replay = { realNow: '__pwClock' in globalThis ? undefined : () => NativeDate.now(), at: undefined, ahead: 0, paused: false, fixed: false };
+    replay = { realNow: '__pwClock' in globalThis ? undefined : () => NativeDate.now(), at: undefined, ahead: 0, paused: false };
     Object.defineProperty(globalThis, key, { value: replay });
   }
   ${CLOCK_INSTALL}
   const controller = globalThis.__pwClock.controller;
-  const running = () => !replay.paused && !replay.fixed;
-  const shift = (ms) => { if (ms !== 0) controller.setSystemTime(controller.now() + ms); };
   try {
     // What the call before ran ahead to reach this moment comes back off: only the time up to this call passed before it.
-    if (running() && replay.at !== undefined) shift(Math.max(0, at - replay.at) - replay.ahead);
+    if (!replay.paused && replay.at !== undefined) controller.shift(Math.max(0, at - replay.at) - replay.ahead);
     replay.ahead = 0;
     replay.at = at;
     if (call.method === 'resume') {
@@ -490,11 +492,10 @@ const CLOCK_REPLAY = `function (call, at) {
       controller[call.method](call.ms)?.catch(() => {});
       if (call.method === 'pauseAt') replay.paused = true;
       if (call.method === 'install') replay.paused = false;
-      if (call.method !== 'fastForward' && call.method !== 'runFor') replay.fixed = call.method === 'setFixedTime';
     }
-    if (running() && replay.realNow !== undefined) {
+    if (!replay.paused && replay.realNow !== undefined) {
       replay.ahead = Math.max(0, replay.realNow() - at);
-      shift(replay.ahead);
+      controller.shift(replay.ahead);
     }
   } catch {}
 }`;
@@ -578,6 +579,7 @@ export class CdpPage {
   private readonly listeners = new Set<() => void>();
   private readonly closeHandlers = new Set<() => void>();
   private readonly crashHandlers = new Set<() => void>();
+  private readonly urlHandlers = new Set<(url: string) => void>();
   /** The waits for a file chooser, oldest first: each chooser the page opens answers one. */
   private readonly chooserWaits: ((chooser: FileChooser) => void)[] = [];
   /** The page's chooser-opened upload in progress, which the next one waits for. */
@@ -730,6 +732,12 @@ export class CdpPage {
   onCrash(handler: () => void): () => void {
     this.crashHandlers.add(handler);
     return () => void this.crashHandlers.delete(handler);
+  }
+
+  /** Runs `handler` with the main frame's URL at each commit and each move within its document; returns the unsubscribe. */
+  onUrl(handler: (url: string) => void): () => void {
+    this.urlHandlers.add(handler);
+    return () => void this.urlHandlers.delete(handler);
   }
 
   /**
@@ -1079,7 +1087,11 @@ export class CdpPage {
     return this.runNodeOp(frameId, { value: registryId }, op, args, dispatch);
   }
 
-  /** Chromium requires activation to move focus into a sandboxed child document. */
+  /**
+   * A choice a person makes runs with activation, as Playwright's evaluate
+   * gives it, so its handler can go fullscreen or open a tab. Chromium
+   * requires activation to move focus into a sandboxed child document.
+   */
   private async runNodeOp<K extends keyof NodeOps>(
     frameId: string,
     node: Protocol.Runtime.CallArgument,
@@ -1094,7 +1106,7 @@ export class CdpPage {
       objectId,
       functionDeclaration: node.objectId === undefined ? CALL_REGISTRY_OP : CALL_SELF,
       arguments: [node, { value: op }, { value: args }],
-      userGesture: frameId !== this.mainFrameId && (op === 'fillValue' || op === 'focus' || op === 'selectOption'),
+      userGesture: CHOICE_OPS.has(op) || (frameId !== this.mainFrameId && (op === 'fillValue' || op === 'focus')),
       returnByValue: true,
       awaitPromise: true,
     }));
@@ -1320,6 +1332,26 @@ export class CdpPage {
   }
 
   /**
+   * The quads the browser draws the content box of the element a registry
+   * id names in, turned or skewed as it lays them out, as x, y pairs in the
+   * viewport of its frame's document; none when it draws no box.
+   */
+  async contentQuads(frameId: string, registryId: string): Promise<readonly (readonly number[])[]> {
+    const { session } = this.live(frameId);
+    const objectGroup = newObjectGroup();
+    try {
+      const objectId = await this.resolveRegistryId(frameId, registryId, objectGroup);
+      const answer = await session.send('DOM.getContentQuads', { objectId }).catch((cause: unknown) => {
+        if (cause instanceof ProtocolError && /Could not compute content quads/i.test(cause.message)) return { quads: [] };
+        throw cause;
+      });
+      return answer.quads;
+    } finally {
+      this.releaseGroup(frameId, objectGroup);
+    }
+  }
+
+  /**
    * Whether `holder`'s session draws the border box of the element
    * `backendNodeId` names as one upright rectangle; false when the browser
    * draws no box for it, or draws it turned, mirrored, skewed, or tilted.
@@ -1433,15 +1465,17 @@ export class CdpPage {
 
   /**
    * Runs `action` and, if it started a main-frame navigation during dispatch,
-   * waits for that navigation to reach `DOMContentLoaded` (or stop loading, as
-   * on a download or 204) within `timeoutMs`. Non-navigating actions return
-   * immediately without waiting.
+   * waits for that navigation to commit its document (or stop loading, as on
+   * a download or 204) within `timeoutMs`, as Playwright does: a streamed page
+   * is usable before its HTML finishes, and the next step waits for what it
+   * needs. Non-navigating actions return immediately without waiting.
    */
   async afterAction<T>(action: () => Promise<T>, timeoutMs: number, signal: AbortSignal): Promise<T> {
     // A crashed renderer never answers input: the action fails before any goes out.
     this.throwIfCrashed();
     const deadline = Date.now() + timeoutMs;
     const beforeLoader = this.frameStates.get(this.mainFrameId)?.loaderId;
+    const beforeDocuments = this.documents;
     let started = false;
     let stopped = false;
     let beforeUnload = false;
@@ -1506,7 +1540,7 @@ export class CdpPage {
         const now = this.frameStates.get(this.mainFrameId);
         if (now === undefined) return true;
         if (beforeLoader !== undefined && now.loaderId === beforeLoader) return undefined;
-        return now.lifecycle.has('DOMContentLoaded') ? true : undefined;
+        return this.documents !== beforeDocuments ? true : undefined;
       }, left, 'navigation after action', waitSignal);
       return result;
     } finally {
@@ -1682,6 +1716,11 @@ export class CdpPage {
       const stayedOffline = wasErrorPage && ended.loadError === 'net::ERR_INTERNET_DISCONNECTED';
       if (!stayedOffline) this.throwIfErrorPage();
     }
+  }
+
+  /** Whether the main frame shows the browser's own error page (`chrome-error://`) in place of a document that failed to load. */
+  showsErrorPage(): boolean {
+    return this.frameStates.get(this.mainFrameId)?.unreachableUrl !== undefined;
   }
 
   /** Fails a navigation that ended on the browser's own error page (`chrome-error://`), as one the browser refused up front does. */
@@ -2188,6 +2227,8 @@ export class CdpPage {
       }
     }
     if (navigated) {
+      // A new document never saw the pointer arrive, so a press where it rests moves there first, as a person's does.
+      this.mouse.clearPlaced();
       // A new document runs in a new renderer, so a crash before it is over: its frames are masked as any other's.
       this.crashedSessions.delete(session);
       // The frames of the document it replaced went with it. Chromium reports each of them detached, but one whose report
@@ -2279,6 +2320,7 @@ export class CdpPage {
           if (frame.loaderId !== '') this.seenMainLoaders.add(frame.loaderId);
         }
         this.committed(frame, session, true);
+        if (frame.id === this.mainFrameId) for (const handler of this.urlHandlers) handler(this.url());
         this.changed();
       }),
       session.on('Page.navigatedWithinDocument', ({ frameId, url, navigationType }) => {
@@ -2288,6 +2330,7 @@ export class CdpPage {
           this.mainFrameNavigating = false;
           this.withinDocument += 1;
           if (navigationType !== 'historyApi') this.movedWithinDocument += 1;
+          for (const handler of this.urlHandlers) handler(url);
         }
         this.changed();
       }),
@@ -2297,8 +2340,8 @@ export class CdpPage {
         this.changed();
       }),
       session.on('Page.lifecycleEvent', ({ frameId, loaderId, name }) => {
-        const frame = this.frameStates.get(frameId);
-        if (frame === undefined) return;
+        // Chrome replays a loaded document's lifecycle as lifecycle events are enabled, before the frame tree claims its frames.
+        const frame = this.frameStates.get(frameId) ?? this.upsertFrame(frameId, undefined, session);
         if (name === 'init') {
           if (frame.loaderId !== loaderId) this.frameChangeCount += 1;
           if (frameId === this.mainFrameId && loaderId !== '') this.seenMainLoaders.add(loaderId);
@@ -2407,15 +2450,19 @@ export class CdpPage {
     if (targetInfo.type !== 'iframe') {
       // A worker has no frames: the hooks and user-agent/locale overrides run before it starts.
       // The worker's script request starts on the page's session and finishes on the worker's.
-      const offs = targetInfo.type === 'worker'
-        ? [
-          child.on('Target.attachedToTarget', (event) => this.trackChildAttached(event, child)),
-          child.on('Target.detachedFromTarget', ({ sessionId: detached }) => this.childDetached(detached)),
-          child.on('Network.requestWillBeSent', (event) => this.requestStarted(child, event)),
-          child.on('Network.loadingFinished', ({ requestId }) => this.requestEnded(child, requestId)),
-          child.on('Network.loadingFailed', ({ requestId, errorText }) => this.requestEnded(child, requestId, errorText)),
-        ]
-        : [];
+      const offs = [
+        // Chromium holds a worker it restarts after a crash, as a service worker's update does, until it is resumed again.
+        child.on('Inspector.targetReloadedAfterCrash', () => void child.send('Runtime.runIfWaitingForDebugger').catch(() => undefined)),
+        ...targetInfo.type === 'worker'
+          ? [
+            child.on('Target.attachedToTarget', (event) => this.trackChildAttached(event, child)),
+            child.on('Target.detachedFromTarget', ({ sessionId: detached }) => this.childDetached(detached)),
+            child.on('Network.requestWillBeSent', (event) => this.requestStarted(child, event)),
+            child.on('Network.loadingFinished', ({ requestId }) => this.requestEnded(child, requestId)),
+            child.on('Network.loadingFailed', ({ requestId, errorText }) => this.requestEnded(child, requestId, errorText)),
+          ]
+          : [],
+      ];
       this.sessions.set(sessionId, { session: child, info, offs });
       // A worker has no frame to mark and nothing to report to: it runs whatever its hooks did.
       const setup: Promise<unknown>[] = [this.runHooks(child, info).catch(() => undefined)];

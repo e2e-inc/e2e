@@ -173,6 +173,49 @@ function framesAlong(expression: LocatorExpression): readonly string[] {
   }
 }
 
+// A has/hasNot locator built from the same frameLocator() as the locator it filters names that frame chain again.
+// Playwright reads it inside each candidate, so the shared frames (`path`, outermost first) come off; undefined when
+// some part does not go through those very frames.
+function insideFrames(expression: LocatorExpression, path: readonly string[]): LocatorExpression | undefined {
+  if (path.length === 0) return hasFrame(expression) ? undefined : expression;
+  switch (expression.kind) {
+    case 'custom': {
+      const node = webNode(expression);
+      if (node.kind === 'frame') return node.selector === path[0] ? insideFrames(node.source, path.slice(1)) : undefined;
+      if (node.scope === undefined) return undefined;
+      const scope = insideFrames(node.scope, path);
+      return scope === undefined ? undefined : { ...expression, scope };
+    }
+    case 'query': {
+      if (expression.scope === undefined) return undefined;
+      const scope = insideFrames(expression.scope, path);
+      return scope === undefined ? undefined : { ...expression, scope };
+    }
+    case 'index': {
+      const source = insideFrames(expression.source, path);
+      return source === undefined ? undefined : { ...expression, source };
+    }
+    case 'filter': {
+      const source = insideFrames(expression.source, path);
+      const has = expression.has === undefined ? undefined : relativeTo(expression.has, path);
+      const hasNot = expression.hasNot === undefined ? undefined : relativeTo(expression.hasNot, path);
+      const branchLost = (expression.has !== undefined && has === undefined) || (expression.hasNot !== undefined && hasNot === undefined);
+      if (source === undefined || branchLost) return undefined;
+      return { ...expression, source, ...(has === undefined ? {} : { has }), ...(hasNot === undefined ? {} : { hasNot }) };
+    }
+    case 'union': {
+      const left = insideFrames(expression.left, path);
+      const right = insideFrames(expression.right, path);
+      return left === undefined || right === undefined ? undefined : { ...expression, left, right };
+    }
+  }
+}
+
+// A has/hasNot locator with no frame of its own already reads from each candidate.
+function relativeTo(branch: LocatorExpression, path: readonly string[]): LocatorExpression | undefined {
+  return hasFrame(branch) ? insideFrames(branch, path) : branch;
+}
+
 /**
  * Page-side: the ids the read stamped on every element `selector` reaches
  * from the elements a read listed under `ids` (a scope's matches), each
@@ -474,7 +517,7 @@ function normalizeWebRoleName(raw: string): string {
   return raw.replace(/[\u200b\u00ad]/g, '').trim().replace(/\s+/g, ' ');
 }
 
-/** Matches a role query's `name` per the web contract: raw RegExp, or glyph-tolerant Unicode `u`/`iu` string match on the browser's normalized accessible name. */
+/** Matches a role query's `name` per the web contract: raw RegExp, or glyph-tolerant string match of the normalized query on the browser's normalized accessible name, whole and case-sensitive or an upper-cased substring. */
 function compileWebRoleNameMatcher(pattern: TextPattern): (raw: string) => boolean {
   if (pattern.kind === 'regexp') {
     const re = new RegExp(pattern.source, pattern.flags);
@@ -484,14 +527,17 @@ function compileWebRoleNameMatcher(pattern: TextPattern): (raw: string) => boole
     };
   }
   const gap = '[\\s\\p{Co}]';
-  const body = pattern.value
-    .trim()
-    .split(/\s+/u)
+  // A substring compares upper-cased text, as Playwright's does: RegExp case folding cannot match "ß" to "SS" or "ı" to "I".
+  const query = pattern.exact ? pattern.value : pattern.value.toUpperCase();
+  const body = normalizeWebRoleName(query)
+    .split(' ')
     .map((word) => word.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&'))
     .join(`${gap}+`);
-  const re = pattern.exact
-    ? new RegExp(body === '' ? `^${gap}*$` : `^${gap}*${body}${gap}*$`, 'u')
-    : new RegExp(body, 'iu');
+  if (!pattern.exact) {
+    const re = new RegExp(body, 'u');
+    return (raw) => re.test(normalizeWebRoleName(raw).toUpperCase());
+  }
+  const re = new RegExp(body === '' ? `^${gap}*$` : `^${gap}*${body}${gap}*$`, 'u');
   return (raw) => re.test(normalizeWebRoleName(raw));
 }
 
@@ -880,11 +926,15 @@ export async function locate(page: CdpPage, requested: LocatorExpression, option
       const { hasText, hasNotText } = part;
       const kept = hasText === undefined && hasNotText === undefined ? source : textFilterOf(source, hasText, hasNotText);
       if (part.has === undefined && part.hasNot === undefined) return kept;
-      for (const branch of [part.has, part.hasNot]) {
-        if (branch !== undefined && hasFrame(branch)) {
-          throw unsupported("a filter's has or hasNot locator must be in the same frame as the locator it filters");
-        }
-      }
+      const path = framesAlong(part.source);
+      const relative = (branch: LocatorExpression | undefined): LocatorExpression | undefined => {
+        if (branch === undefined) return undefined;
+        const found = relativeTo(branch, path);
+        if (found === undefined) throw unsupported("a filter's has or hasNot locator must be in the same frame as the locator it filters");
+        return found;
+      };
+      const has = relative(part.has);
+      const hasNot = relative(part.hasNot);
       const baseRoots = documentRoots(inside, scopeRoots.get(inside) ?? []);
       const candidates = resolveExpression(kept, baseRoots, resolveOptions(inside));
       if (candidates.length === 0) return markOf([], inside);
@@ -922,8 +972,8 @@ export async function locate(page: CdpPage, requested: LocatorExpression, option
             break;
         }
       };
-      collectDirectSelectors(part.has);
-      collectDirectSelectors(part.hasNot);
+      collectDirectSelectors(has);
+      collectDirectSelectors(hasNot);
       const rootRegistryId = registry.lookup(read.tree.ref).registryId;
       const idByNode = new Map<string, string>();
       const registryIds: string[] = [];
@@ -1059,8 +1109,8 @@ export async function locate(page: CdpPage, requested: LocatorExpression, option
       const keptCandidates: SemanticNode[] = [];
       for (const candidate of candidates) {
         const override = overridesFor(candidate);
-        if (part.has !== undefined && (await evalInSubtree(part.has, candidate, override)).length === 0) continue;
-        if (part.hasNot !== undefined && (await evalInSubtree(part.hasNot, candidate, override)).length > 0) continue;
+        if (has !== undefined && (await evalInSubtree(has, candidate, override)).length === 0) continue;
+        if (hasNot !== undefined && (await evalInSubtree(hasNot, candidate, override)).length > 0) continue;
         keptCandidates.push(candidate);
       }
       return markOf(keptCandidates, inside);
@@ -1142,7 +1192,7 @@ export async function locate(page: CdpPage, requested: LocatorExpression, option
     };
     // A walk its deadline cut short left frames unread: it timed out, as a read of the main document does, and a frame
     // or match missing from it says nothing about the page. A missing frame here would end a wait as not found.
-    if (read.truncated && !read.truncatedByLimit && Date.now() >= deadline) {
+    if (read.truncatedByDeadline && !read.truncatedByLimit) {
       throw new EngineError('OPERATION_TIMEOUT', 'reading the page timed out', { retryable: false });
     }
     let resolved: LocatorExpression;

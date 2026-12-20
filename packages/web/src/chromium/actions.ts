@@ -364,7 +364,18 @@ async function primaryTap(step: Step, skip?: () => Promise<boolean>): Promise<vo
 
 async function focus(step: Step): Promise<void> {
   await waitReady(step, 'checkConnected');
-  if ((await sendOp(step.budget, step, 'focus')) === 'moved') throw lostFocus();
+  await focusNode(step, false);
+}
+
+async function focusNode(step: Step, resetSelection: boolean): Promise<void> {
+  const first = !step.budget.sent;
+  const outcome = await sendOp(step.budget, step, 'focus', resetSelection);
+  if (outcome === 'moved') throw lostFocus();
+  if (outcome === 'replaced') {
+    // An app that builds its editor on first focus swaps the element out: no key went out yet, so the harness may locate the replacement and focus it again.
+    if (first) step.budget.withdraw();
+    throw stale('the app replaced the element as it took focus');
+  }
 }
 
 /**
@@ -619,7 +630,7 @@ function isDetached(cause: unknown): boolean {
 
 async function press(step: Step, key: string): Promise<void> {
   await waitReady(step, 'checkConnected');
-  if ((await sendOp(step.budget, step, 'focus', true)) === 'moved') throw lostFocus();
+  await focusNode(step, true);
   await step.budget.send(() => step.page.afterAction(
     () => step.page.keyboard.press(key, gesture(step.budget)),
     Math.max(1, step.deadline.remaining()),
@@ -806,18 +817,18 @@ async function attach(budget: CallBudget, input: { page: CdpPage; frameId: strin
   const frame = input.page.frame(input.frameId);
   if (frame === undefined) throw new EngineError('NODE_STALE', 'the frame the file input is in went away', { retryable: true });
   if (upload.directory) {
-    // Chromium enumerates `webkitdirectory` files asynchronously after `DOM.setFileInputFiles` resolves; wait for its `change` event.
+    // Chromium enumerates `webkitdirectory` files asynchronously after `DOM.setFileInputFiles` resolves; wait for the
+    // events it then fires. Capture listeners on the input run before the app's own, which may stop the event.
     const armed = frame.session.send('Runtime.callFunctionOn', {
       objectId: input.objectId,
       functionDeclaration: `function () {
+        const events = ['input', 'change', 'cancel'];
         this.__e2eDirDone = new Promise((resolve) => {
           const onDone = () => { cleanup(); resolve(true); };
           const cleanup = () => {
-            this.removeEventListener('change', onDone);
-            this.removeEventListener('cancel', onDone);
+            for (const type of events) this.removeEventListener(type, onDone, true);
           };
-          this.addEventListener('change', onDone, { once: true });
-          this.addEventListener('cancel', onDone, { once: true });
+          for (const type of events) this.addEventListener(type, onDone, true);
           this.__e2eDirCleanup = cleanup;
         });
       }`,
@@ -875,26 +886,35 @@ async function dropTarget(step: Step, home: RefHome, scroll = true): Promise<Dro
   }
 }
 
+/** Whether the element a drag's drop target names now is visible and not inert. */
+async function dropTargetShown(step: Step, home: RefHome): Promise<boolean> {
+  const { frameId, registryId } = await currentMatch(step.page, step.registry, home, step.deadline, step.call.signal);
+  return (await op({ page: step.page, frameId, registryId }, 'checkVisible')).ok;
+}
+
 /**
  * Drags the node onto another using trusted pointer input. Chromium's drag
  * interception (`Input.setInterceptDrags`) delivers trusted `pointerdown`,
  * `dragstart`, `dragenter`, `dragover`, `drop`, and `dragend` events for
- * draggable elements, and regular pointer events otherwise. The target is
- * waited for with the pointer over the source before the source is
- * pressed, measured again once it is, and re-checked after the first move
- * in case `dragstart` shifted, hid, or replaced the drop zone.
+ * draggable elements, and regular pointer events otherwise. A shown target
+ * is waited for with the pointer over the source before the source is
+ * pressed; the target is measured again once it is, and re-checked after the
+ * first move in case `dragstart` shifted, hid, or replaced the drop zone.
  */
 async function dragTo(step: Step, action: ActionOf<'dragTo'>): Promise<void> {
   const { page, budget, registry } = step;
   const otherHome = registry.lookup(action.target);
   let source = await actionableTarget(step, true);
   await moveOverNode(step, source);
-  // A drag given up with the source pressed is released where it was pressed, which clicks the source: wait for the
-  // target first, with the pointer over the source, since a drop zone can show only while the source is hovered.
-  await dropTarget(step, otherHome);
-  // Scrolling the target into view can take the source from under the pointer.
-  source = await actionableTarget(step, true);
-  await moveOverNode(step, source);
+  // Wait for a shown target before pressing, with the pointer over the source since a drop zone can show only while
+  // the source is hovered, so a covered one fails with nothing pressed. A hidden one is waited for once the source is
+  // pressed, which can be what shows it; a press given up then releases without activating the source.
+  if (await dropTargetShown(step, otherHome)) {
+    await dropTarget(step, otherHome);
+    // Scrolling the target into view can take the source from under the pointer.
+    source = await actionableTarget(step, true);
+    await moveOverNode(step, source);
+  }
   let before: DropTarget | undefined;
   const target = async (): Promise<ViewportPoint> => {
     before = await dropTarget(step, otherHome);
@@ -955,10 +975,15 @@ async function dragTo(step: Step, action: ActionOf<'dragTo'>): Promise<void> {
     undefined,
     async () => {
       if (before === undefined) return target();
-      // `dragstart` can move, hide, or replace the drop zone: find it again when it no longer sits at the earlier point.
+      // `dragstart` or the first move's `dragenter` can move, hide, or replace the drop zone, or move or cover the frame it
+      // is in: find it again unless a drop at the earlier point still reaches it through every frame.
       const { node, found } = before;
       const still = await op(node, 'hitTest', found.local.x, found.local.y).catch(() => undefined);
-      return still?.ok === true ? found.point : target();
+      if (still?.ok !== true) return target();
+      const placed = await toPage(page, node.frameId, found.local).catch(() => undefined);
+      if (placed?.hit !== true) return target();
+      const now = whole(placed.point);
+      return now.x === found.point.x && now.y === found.point.y ? found.point : target();
     },
   );
 }
@@ -1161,13 +1186,13 @@ async function longPressNode(step: Step, durationMs: number | undefined): Promis
 async function longPress(page: CdpPage, budget: CallBudget, at: ViewportPoint, durationMs = DEFAULT_LONG_PRESS_MS): Promise<void> {
   const { mouse } = page;
   const down = () => (mouse.isAt(at.x, at.y) ? mouse.down() : mouse.downAt(at.x, at.y));
-  const held = await holding(page, budget, down, async () => {
+  await holding(page, budget, down, async () => {
     const time = Math.min(durationMs, Math.max(0, budget.deadline.remaining() - RELEASE_MARGIN_MS));
     await sleep(time, budget.call.signal);
-    return time;
+    // Thrown with the button still down so `holding` releases it cancelled: a press cut short must not click.
+    if (time < durationMs) throw new EngineError('OPERATION_TIMEOUT', `the press was released after ${Math.round(time)}ms of ${durationMs}ms: the step's timeout ran out`, { retryable: false });
   });
   budget.check();
-  if (held < durationMs) throw new EngineError('OPERATION_TIMEOUT', `the press was released after ${Math.round(held)}ms of ${durationMs}ms: the step's timeout ran out`, { retryable: false });
 }
 
 /**

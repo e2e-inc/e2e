@@ -10,6 +10,7 @@ interface Controller {
   resume(): void;
   setFixedTime(ms: number): void;
   setSystemTime(ms: number): void;
+  shift(ms: number): void;
 }
 
 interface Timer {
@@ -87,7 +88,9 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
   /** Registers one page callback on the elapsed-time axis. */
   const schedule = (callback: () => void, delay: number, recurring = false): number => {
     const id = nextId++;
-    const ms = Number.isFinite(delay) && delay <= 2_147_483_647 ? Math.max(0, delay) : 0;
+    let ms = Number.isFinite(delay) ? Math.max(0, delay) : 0;
+    // Playwright reads a delay past the 32-bit limit as 1 ms, so a zero-tick run leaves it pending.
+    if (ms > 2_147_483_647) ms = 1;
     // A zero-delay timer created by a callback must not keep this tick alive forever.
     const due = elapsed() + Math.max(ms, advancing ? 1 : 0);
     timers.set(id, { id, due, interval: recurring ? Math.max(1, ms) : undefined, fire: callback });
@@ -183,6 +186,13 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
       fixed = undefined;
       origin = ms - Math.floor(elapsed());
       timeOrigin ??= ms;
+    },
+    // Replay in a new document moves elapsed time, back as well. An init script between two clock scripts may
+    // already have set a timer, and it moves along so it keeps its delay, as Playwright's lazy replay leaves it.
+    shift(ms) {
+      ticks += ms;
+      for (const timer of timers.values()) timer.due += ms;
+      arm();
     },
   };
   Reflect.set(globalThis, '__pwClock', { builtins, controller });

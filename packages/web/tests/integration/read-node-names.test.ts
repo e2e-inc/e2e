@@ -166,6 +166,8 @@ describe('names from content and precedence', () => {
       <input type="image" src="${PIXEL}" alt="Go" data-testid="image-input">
       <button data-testid="presentational-alt"><img src="${PIXEL}" role="presentation" alt="icon">Dismiss</button>
       <button data-testid="presentational-title"><span role="none" title="Tip"></span>Open</button>
+      <button data-testid="presentational-svg"><svg role="presentation" width="10" height="10"><title>Star icon</title></svg>Bookmark guide</button>
+      <button data-testid="svg-desc"><svg role="presentation" width="10" height="10"><desc>Five points</desc></svg>Save</button>
     `);
     const { tree } = await capture();
     const byTestId = new Map(flatten(tree).map((node) => [node.testId, node]));
@@ -184,6 +186,8 @@ describe('names from content and precedence', () => {
       // A presentational icon has no alt or title of its own to add.
       ['presentational-alt', 'button', 'Dismiss'],
       ['presentational-title', 'button', 'Open'],
+      ['presentational-svg', 'button', 'Bookmark guide'],
+      ['svg-desc', 'button', 'Save'],
     ];
     for (const [testId, role, name] of cases) {
       expect(byTestId.get(testId), testId).toMatchObject({ role, name });
@@ -198,6 +202,7 @@ describe('names from content and precedence', () => {
       <button data-testid="textarea">Note <textarea>hi</textarea> end</button>
       <button data-testid="aria-label-ignored">Name <input aria-label="ignored" value="v"> end</button>
       <button data-testid="select">Pick <select><option>A</option><option selected>B</option></select> now</button>
+      <button data-testid="option-label">Pick <select><option label="Large">L</option></select> now</button>
       <div role="button" data-testid="no-selection">Choose <select><option>A</option><option>B</option></select> now</div>
       <div role="button" data-testid="multiple">Pick <select multiple><option selected>A</option><option selected>B</option></select> now</div>
       <div role="button" data-testid="aria-listbox">Pick <div role="listbox"><div role="option" aria-selected="true">X</div><div role="option">Y</div></div> now</div>
@@ -228,6 +233,7 @@ describe('names from content and precedence', () => {
       // An embedded control's value comes before its aria-label.
       ['aria-label-ignored', 'button', 'Name v end'],
       ['select', 'button', 'Pick B now'],
+      ['option-label', 'button', 'Pick Large now'],
       ['no-selection', 'button', 'Choose A now'],
       ['multiple', 'button', 'Pick A B now'],
       ['aria-listbox', 'button', 'Pick X now'],

@@ -74,6 +74,8 @@ export class HeldInput {
 export class Keyboard {
   /** Keys currently held on this tab, in press order (`id -> name`). */
   private readonly heldKeys = new Map<string, string>();
+  /** Cancels the tab's HTML drag, if one is in progress. */
+  private cancelDrag: (() => Promise<boolean>) | undefined;
 
   constructor(
     private readonly session: Session,
@@ -110,9 +112,16 @@ export class Keyboard {
     this.held.keyboards.delete(this);
   }
 
+  /** Lets Escape cancel the HTML drag `cancel` reports, as the system's drag loop does. */
+  cancelsDrag(cancel: () => Promise<boolean>): void {
+    this.cancelDrag = cancel;
+  }
+
   /** Presses a physical key, or a Unicode character with no physical key on a US keyboard. */
   async down(name: string): Promise<void> {
     const key = this.describe(name);
+    // An intercepted drag runs no drag loop in the browser to take Escape: cancel it here, and the page gets no keydown, as with a person's drag.
+    if (key.code === 'Escape' && this.cancelDrag !== undefined && await this.cancelDrag()) return;
     const id = key.code || key.key;
     const previous = this.heldKeys.get(id);
     this.heldKeys.set(id, name);
@@ -308,7 +317,9 @@ export class Mouse {
     private readonly keyboard: Keyboard,
     private readonly held = keyboard.held,
     private readonly dragProbe?: DragProbe,
-  ) {}
+  ) {
+    keyboard.cancelsDrag(() => this.cancelDrag());
+  }
 
   /** The buttons this tab's pointer holds, in the order they went down. */
   pressed(): readonly MouseButton[] {
@@ -325,7 +336,7 @@ export class Mouse {
     return this.placed && this.x === x && this.y === y;
   }
 
-  /** Forgets where the pointer is, once other input such as a touch moved the browser's pointer, so the next press moves there first. */
+  /** Forgets where the pointer is, once other input such as a touch moved the browser's pointer or a new document came under it, so the next press moves there first. */
   clearPlaced(): void {
     // A move still on its way must not mark the pointer placed once it is answered.
     this.moveSeq += 1;
@@ -482,8 +493,10 @@ export class Mouse {
 
   /**
    * Releases a button at the current position: the drop of an HTML drag in
-   * progress. The button stays held until the browser took the release, so
-   * `HeldInput.release` sends it again after a failure.
+   * progress. With `cancel`, for a gesture given up, the release drops
+   * nothing and activates nothing that was pressed. The button stays held
+   * until the browser took the release, so `HeldInput.release` sends it
+   * again after a failure.
    */
   async up({ button = 'left', clickCount = 1, cancel = false }: ButtonOptions & { readonly cancel?: boolean } = {}): Promise<void> {
     const data = button === 'left' ? this.dragData : undefined;
@@ -491,10 +504,25 @@ export class Mouse {
     if (data !== undefined) {
       this.dragData = undefined;
       await this.session.send('Input.dispatchDragEvent', { type: cancel ? 'dragCancel' : 'drop', x: state.x, y: state.y, data, modifiers: state.modifiers });
+    } else if (cancel) {
+      // Released off the page, as a user drags off a control to abort a press: the release and its click go to the
+      // document element instead of what was pressed. The pointer is no longer where it was moved.
+      await this.session.send('Input.dispatchMouseEvent', { type: 'mouseReleased', button, clickCount, ...state, x: -1, y: -1 });
+      this.clearPlaced();
     } else {
       await this.session.send('Input.dispatchMouseEvent', { type: 'mouseReleased', button, clickCount, ...state });
     }
     this.drop(button);
+  }
+
+  /** Cancels the HTML drag in progress, if any: the page gets `dragend` with no drop, and the button stays held until `up`. */
+  private async cancelDrag(): Promise<boolean> {
+    const data = this.dragData;
+    if (data === undefined) return false;
+    this.dragData = undefined;
+    const { x, y, modifiers } = this.state();
+    await this.session.send('Input.dispatchDragEvent', { type: 'dragCancel', x, y, data, modifiers });
+    return true;
   }
 
   /** Clicks with the requested modifiers and consecutive click counts. */

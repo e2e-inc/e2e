@@ -47,6 +47,19 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
         response.end('<title>Ready</title><img src="/hangs">');
         return;
       }
+      if (request.url === '/lazy-editor') {
+        // An editor built on first focus: the field is swapped for a copy that takes focus in its place.
+        response.end(`<!doctype html><label>Formula bar <input value="Total"></label><script>
+          const original = document.querySelector('input');
+          original.addEventListener('focus', () => {
+            const upgraded = original.cloneNode();
+            upgraded.value = original.value;
+            original.replaceWith(upgraded);
+            upgraded.focus();
+          }, { once: true });
+        </script>`);
+        return;
+      }
       response.end('<!doctype html><title>Form</title><input aria-label="Name">');
     });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -175,6 +188,13 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     await expect(failure).rejects.not.toHaveProperty('cause');
   });
 
+  it('keeps the page of a first screen.navigate() whose load wait timed out after the document committed', async () => {
+    await using context = await open();
+    await expect(context.screen.navigate('/stalled', { waitUntil: 'load', timeout: 2_000 })).rejects.toMatchObject({ category: 'test' });
+    expect(await context.screen.title()).toBe('Ready');
+    expect(await context.screen.url()).toBe(`${url}/stalled`);
+  });
+
   it('keeps the original screen extension pointed at the new first tab after restart', async () => {
     await using context = await open();
     const { screen } = context;
@@ -231,6 +251,35 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     const elapsed = Date.now() - started;
     expect(elapsed).toBeGreaterThanOrEqual(1_000);
     expect(elapsed).toBeLessThan(TIMEOUT_MS + 2_000);
+  });
+
+  it('matches in screen.waitForURL() a URL the tab shows for less than one read', async () => {
+    await using context = await open();
+    await context.screen.navigate('/');
+    await Promise.all([
+      context.screen.waitForURL(/\?step=review$/, { timeout: 5_000 }),
+      context.screen.evaluate(() => {
+        history.pushState({}, '', '?step=review');
+        history.replaceState({}, '', '?step=pay');
+        return null;
+      }),
+    ]);
+    expect(await context.screen.url()).toBe(`${url}/?step=pay`);
+  });
+
+  it('locates again a field the app replaces as it takes focus, for focus() and press()', async () => {
+    await using context = await open();
+    const formula = context.screen.getByRole('textbox', { name: 'Formula bar' });
+    const focusedSelection = () => context.screen.evaluate(() => {
+      const input = document.querySelector('input')!;
+      return [document.activeElement === input, input.selectionStart, input.selectionEnd];
+    });
+    await context.screen.navigate('/lazy-editor');
+    await formula.focus();
+    expect(await focusedSelection()).toEqual([true, 0, 0]);
+    await context.screen.navigate('/lazy-editor');
+    await formula.press('ControlOrMeta+a');
+    expect(await focusedSelection()).toEqual([true, 0, 5]);
   });
 
   it('presses Playwright key names and a character off the US layout on screen.keyboard', async () => {
