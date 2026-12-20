@@ -409,9 +409,10 @@ async function scrollIntoView(step: Step): Promise<void> {
  * Date, time, color, and range inputs take their value directly; a text
  * field is focused and selected in the page (draining async focus redirects
  * and re-checking ancestor iframes before input), then filled through CDP
- * `Input.insertText` (or `Delete` when clearing), which dispatches a trusted,
- * cancellable `beforeinput` event without sending keystrokes to page key
- * listeners.
+ * `Input.insertText`, which dispatches a trusted, cancellable `beforeinput`
+ * event without sending keystrokes to page key listeners. Clearing inserts
+ * nothing the same way, and falls back to a `Delete` key for a field that
+ * refused it and for a contenteditable editor.
  */
 async function fill(step: Step, value: string): Promise<void> {
   const { budget, page } = step;
@@ -433,8 +434,13 @@ async function fill(step: Step, value: string): Promise<void> {
     if (!committed.ok) throw notActionable(committed.reason);
     return;
   }
-  if (value === '') await budget.send(() => page.keyboard.press('Delete', gesture(budget)));
-  else await budget.send(() => page.keyboard.insertText(value));
+  if (value !== '' || outcome.field) {
+    await budget.send(() => page.keyboard.insertText(value));
+    // A field's app may refuse an empty insert, as a digits-only mask does, and still take a Delete.
+    if (value !== '' || !(await sendOp(budget, step, 'fieldKeepsText'))) return;
+  }
+  // An editor such as Draft.js deletes only on the key.
+  await budget.send(() => page.keyboard.press('Delete', gesture(budget)));
 }
 
 /** The binding every check reports through, with the id of its own watch: a binding stays in its world once added. */

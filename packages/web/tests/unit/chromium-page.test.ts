@@ -1884,7 +1884,7 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
-  it('clears inputs, keydown-driven contenteditable editors, empty ProseMirror blocks, and prefix-restoring fields via trusted Delete', async () => {
+  it('clears inputs with no key event, keydown-driven contenteditable editors via trusted Delete, empty ProseMirror blocks, and prefix-restoring fields', async () => {
     const own = await tab('/plain');
     try {
       await own.evaluateMainWorld(
@@ -1896,14 +1896,21 @@ describe('CdpPage regressions on real Chromium', () => {
             + '<div id="ce" contenteditable="true"><p>First</p><p>Second <b>bold</b></p></div>'
             + '<div id="pm-empty" contenteditable="true"><p><br></p></div>'
             + '<div id="draftjs" contenteditable="true">Old</div>'
-            + '<input id="trusted-veto" value="123">';
+            + '<input id="trusted-veto" value="123">'
+            + '<input id="tags" value="Design">';
           window.draftDeletes = 0;
+          window.fieldKeys = 0;
           document.querySelector('#prefix').addEventListener('input', (e) => { if (e.target.value === '') e.target.value = '$'; });
           document.querySelector('#draftjs').addEventListener('keydown', (e) => {
             if (e.isTrusted && e.key === 'Delete') window.draftDeletes += 1;
           });
           document.querySelector('#trusted-veto').addEventListener('beforeinput', (e) => {
-            if (e.isTrusted && e.inputType === 'deleteContentForward') e.preventDefault();
+            if (e.isTrusted) e.preventDefault();
+          });
+          // A tag editor that takes Delete as a shortcut of its own.
+          for (const id of ['#draft', '#tags']) document.querySelector(id).addEventListener('keydown', (e) => {
+            window.fieldKeys += 1;
+            if (e.key === 'Delete') e.preventDefault();
           });
         })()`,
       );
@@ -1916,6 +1923,7 @@ describe('CdpPage regressions on real Chromium', () => {
       await performOnNode(own, reg, await findRef('#pm-empty'), { kind: 'clear' }, call());
       await performOnNode(own, reg, await findRef('#draftjs'), { kind: 'clear' }, call());
       await performOnNode(own, reg, await findRef('#trusted-veto'), { kind: 'clear' }, call());
+      await performOnNode(own, reg, await findRef('#tags'), { kind: 'clear' }, call());
       const ceRef = await findRef('#ce');
       await performOnNode(own, reg, ceRef, { kind: 'fill', value: '', sensitive: false }, call());
       expect(await own.evaluateMainWorld(own.mainFrame, `[
@@ -1924,7 +1932,9 @@ describe('CdpPage regressions on real Chromium', () => {
         document.querySelector('#ce').innerHTML,
         window.draftDeletes,
         document.querySelector('#trusted-veto').value,
-      ]`)).toEqual(['', '$', '<p><br></p>', 1, '123']);
+        document.querySelector('#tags').value,
+        window.fieldKeys,
+      ]`)).toEqual(['', '$', '<p><br></p>', 1, '123', '', 0]);
       await own.keyboard.type('New');
       expect(await own.evaluateMainWorld(own.mainFrame, `document.querySelector('#ce').innerHTML`)).toBe('<p>New</p>');
       await performOnNode(own, reg, ceRef, { kind: 'fill', value: '', sensitive: false }, call());

@@ -33,7 +33,7 @@ type FillOutcome =
   | { readonly kind: 'set'; readonly result: Readiness }
   | { readonly kind: 'applySet'; readonly value: string }
   | { readonly kind: 'inserted' }
-  | { readonly kind: 'insert' }
+  | { readonly kind: 'insert'; readonly field: boolean }
   | { readonly kind: 'lostFocus' };
 
 /** Outcome of checking a control before toggling its checked state. */
@@ -155,6 +155,8 @@ export interface NodeOps {
   fillValue(value: string): Promise<FillOutcome>;
   /** Re-validates and writes a direct-value input value, dispatching `input`/`change` after post-focus checks pass. */
   commitSetValue(value: string): Readiness;
+  /** Whether a cleared field still holds text and focus, so a `Delete` would reach it. */
+  fieldKeepsText(): boolean;
   /** Reads checked state and native-radio refusal for `check`/`uncheck` in one call. */
   checkState(want: boolean): CheckState;
   /** Checks whether a node is a file chooser trigger, a busy file input, an invalid file input, or ready for `count` files. */
@@ -1522,7 +1524,11 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
         ? target.value === ''
         : firstElChild(target) === null && textContentOf(target) === '';
       if (value === '' && empty) return { kind: 'inserted' };
-      return { kind: 'insert' };
+      return { kind: 'insert', field: isField };
+    },
+    fieldKeepsText() {
+      if (owner?.isConnected !== true || !(owner instanceof HTMLInputElement || owner instanceof HTMLTextAreaElement)) return false;
+      return owner.value !== '' && holdsFocus(editingHost(owner));
     },
     checkState(want) {
       const now = ops.readChecked();
