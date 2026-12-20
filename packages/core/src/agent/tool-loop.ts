@@ -23,7 +23,7 @@ import {
 } from './model/tool-choice.ts';
 import { missingCredentialError, withMissingCredentialNamed } from './model/missing-credential.ts';
 import { withStallGuard } from './model/stall.ts';
-import { providerHints, type ProviderHints, type ProviderModelRef } from './model/provider-hints.ts';
+import { providerHints, type ProviderHints } from './model/provider-hints.ts';
 import { isScreenOutput, reportsNoEffect, toolResultTexts } from './screen-update.ts';
 import { shapeOf } from './message-shape.ts';
 import { compactScreenHistory } from './transcript-compaction.ts';
@@ -276,7 +276,7 @@ class LoopRun {
         }),
       },
     });
-    this.hints = providerHints(model as ProviderModelRef);
+    this.hints = providerHints(model);
     this.maxTurns = context.budgets.maxModelCalls;
     this.clockWindDownMs = Math.min(
       CLOCK_WIND_DOWN_MS,

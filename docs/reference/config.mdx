@@ -2023,8 +2023,8 @@ A retry usually skips replay, and a failed retry cannot save a new
 recording. Calling `test.skip` or `test.fixme` after a check passes still
 allows the confirmed step to replace a stale recording.
 
-A broken replay can still be evicted. Canceling a run leaves the cache
-untouched.
+A broken replay can still be evicted. Canceling a run discards pending writes
+without undoing earlier evictions.
 
 #### `store`
 
