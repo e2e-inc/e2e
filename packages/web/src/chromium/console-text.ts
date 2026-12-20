@@ -19,8 +19,32 @@ function argumentText(arg: Protocol.Runtime.RemoteObject): string {
 
 function previewText(preview: Protocol.Runtime.ObjectPreview): string {
   const more = preview.overflow ? ', …' : '';
-  if (preview.subtype === 'array') return `[${preview.properties.map(propertyText).join(', ')}${more}]`;
+  if (preview.subtype === 'array') return `[${arrayItems(preview).join(', ')}${more}]`;
   return `{${preview.properties.map((property) => `${property.name}: ${propertyText(property)}`).join(', ')}${more}}`;
+}
+
+const ARRAY_INDEX = /^(?:0|[1-9]\d*)$/;
+
+function arrayItems(preview: Protocol.Runtime.ObjectPreview): string[] {
+  const items: string[] = [];
+  const named: string[] = [];
+  const holes = (count: number) => {
+    if (count > 0) items.push(count === 1 ? 'empty' : `empty x ${count}`);
+  };
+  let next = 0;
+  for (const property of preview.properties) {
+    if (!ARRAY_INDEX.test(property.name)) {
+      named.push(`${property.name}: ${propertyText(property)}`);
+      continue;
+    }
+    const index = Number(property.name);
+    holes(index - next);
+    items.push(propertyText(property));
+    next = index + 1;
+  }
+  const length = /\((\d+)\)$/.exec(preview.description ?? '')?.[1];
+  if (!preview.overflow && length !== undefined) holes(Number(length) - next);
+  return [...items, ...named];
 }
 
 function propertyText({ value, type }: Protocol.Runtime.PropertyPreview): string {
