@@ -368,7 +368,7 @@ describe('role mapping', () => {
     expect(nodes.get('tooltip')?.name).toBe('Saves the draft');
   });
 
-  it('lists what aria-owns names under its owner, one with no box of its own included, each element once, and in place when its owner is hidden', async () => {
+  it('lists what aria-owns names under its owner the way Playwright ariaSnapshot() does', async () => {
     await page.setContent(`
       <div role="tree" aria-label="Pinned guides" aria-owns="pinned" data-testid="tree"></div>
       <div role="group" aria-label="A" id="a" aria-owns="b" data-testid="a"><button>In A</button></div>
@@ -376,6 +376,8 @@ describe('role mapping', () => {
       <div role="treeitem" id="pinned" aria-level="1" tabindex="0" data-testid="pinned">Deployment</div>
       <div role="group" aria-label="Actions"><button id="first">First</button><button>Second</button></div>
       <div hidden aria-owns="first"></div>
+      <div role="group" aria-label="G" aria-owns="covered"><button>Own</button></div>
+      <div aria-hidden="true"><button id="covered">Covered</button></div>
     `);
     const { tree } = await capture();
     const shape = (node: SemanticNode): unknown[] => [node.name, ...(node.children ?? []).map(shape)];
@@ -383,6 +385,7 @@ describe('role mapping', () => {
       ['Pinned guides', ['Deployment']],
       ['A', ['In A'], ['B', ['In B']]],
       ['Actions', ['First'], ['Second']],
+      ['G', ['Own']],
     ]);
     expect(tree.children?.[0]?.states?.hidden).toBeUndefined();
   });

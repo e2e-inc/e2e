@@ -2341,6 +2341,14 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     return owned;
   };
 
+  const isDroppedAbove = (target: Element): boolean => {
+    for (let at = flatParentOf(target); at !== null && at !== element; at = flatParentOf(at)) {
+      const style = styleOf(at);
+      if (modal !== undefined && modal.placeOf(at) === 'ancestor' ? hidesSubtreeOfModal(at, style) : hidesSubtree(at, style)) return true;
+    }
+    return false;
+  };
+
   const walk = (el: Element, parent: number): void => {
     if (truncated || walked.has(el)) return;
     walked.add(el);
@@ -2407,7 +2415,9 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     if (shadow !== null) {
       for (const child of childrenOf(shadow)) walk(child, nextParent);
     }
-    for (const target of owned) walk(target, nextParent);
+    for (const target of owned) {
+      if (!isDroppedAbove(target)) walk(target, nextParent);
+    }
   };
 
   const modal = modalScopeOf(ownerDocOf(element));
