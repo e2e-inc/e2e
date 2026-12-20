@@ -668,6 +668,170 @@ function wrapperVisibility(child: RawNode, inherited: HiddenAbove): HiddenAbove 
   return false;
 }
 
+type LandmarkInfo = NonNullable<ReturnType<typeof landmarkSignature>>;
+
+interface SiblingSignatures {
+  readonly namedUnread: ReadonlySet<string>;
+  readonly contentLabels: ReadonlyMap<RawNode, string>;
+  readonly contentCounts: ReadonlyMap<string, number>;
+  readonly textKeys: ReadonlyMap<RawNode, string>;
+  readonly textCounts: ReadonlyMap<string, number>;
+  readonly landmarks: ReadonlyMap<RawNode, LandmarkInfo>;
+  readonly landmarkCounts: ReadonlyMap<string, number>;
+  readonly headingCounts: ReadonlyMap<string, number>;
+  readonly contentSigs: ReadonlyMap<RawNode, string>;
+  readonly contentSigCounts: ReadonlyMap<string, number>;
+}
+
+interface ChildKeyContext {
+  readonly plainKey: string;
+  readonly namedKey: string;
+  readonly plainCount: number;
+  readonly namedCount: number;
+  readonly namedIndex: number;
+  readonly contentKey: string | undefined;
+  readonly textKey: string | undefined;
+  readonly landmarkKey: string | undefined;
+  readonly contentSigKey: string | undefined;
+}
+
+function isUnread(child: RawNode): boolean {
+  return child.states?.includes('unread') === true;
+}
+
+function indexLookAlikeSiblings(kept: readonly RawNode[], named: ReadonlyMap<string, number>): SiblingSignatures {
+  const namedUnread = new Set<string>();
+  const contentLabels = new Map<RawNode, string>();
+  const contentCounts = new Map<string, number>();
+  const textKeys = new Map<RawNode, string>();
+  const textCounts = new Map<string, number>();
+  const landmarks = new Map<RawNode, LandmarkInfo>();
+  const landmarkCounts = new Map<string, number>();
+  const headingCounts = new Map<string, number>();
+  const contentSigs = new Map<RawNode, string>();
+  const contentSigCounts = new Map<string, number>();
+  for (const child of kept) {
+    const namedKey = identityOf(child, true);
+    const namedCount = named.get(namedKey) ?? 0;
+    if (isUnread(child)) {
+      if (namedCount > 1) namedUnread.add(namedKey);
+      continue;
+    }
+    if (namedCount <= 1) {
+      if (isUnnamed(child) && DISPLAY_CONTAINER_ROLES.has(child.role)) {
+        const display = displayLabel(child);
+        if (display !== undefined) {
+          contentLabels.set(child, display);
+          const contentKey = JSON.stringify(['content', namedKey, display]);
+          contentCounts.set(contentKey, (contentCounts.get(contentKey) ?? 0) + 1);
+        }
+      }
+      continue;
+    }
+    if (TEXT_ROLES.has(child.role) && (child.children?.length ?? 0) === 0 && !childrenCut(child)) {
+      const shown = shownText(child);
+      if (shown !== undefined && shown.length <= MAX_LABEL_CHARS) {
+        const textKey = JSON.stringify(['text', namedKey, shown]);
+        textKeys.set(child, textKey);
+        textCounts.set(textKey, (textCounts.get(textKey) ?? 0) + 1);
+      }
+      continue;
+    }
+    const display = displayLabel(child);
+    if (display !== undefined) {
+      contentLabels.set(child, display);
+      const contentKey = JSON.stringify(['content', namedKey, display]);
+      contentCounts.set(contentKey, (contentCounts.get(contentKey) ?? 0) + 1);
+      continue;
+    }
+    const lm = landmarkSignature(child);
+    if (lm !== undefined) {
+      landmarks.set(child, lm);
+      const landmarkKey = JSON.stringify(['landmarks', namedKey, lm.key]);
+      landmarkCounts.set(landmarkKey, (landmarkCounts.get(landmarkKey) ?? 0) + 1);
+      for (const heading of lm.headings) {
+        const headingKey = `${namedKey}\0${heading}`;
+        headingCounts.set(headingKey, (headingCounts.get(headingKey) ?? 0) + 1);
+      }
+    }
+    const cs = contentSignature(child);
+    if (cs !== undefined) {
+      contentSigs.set(child, cs);
+      const contentSigKey = JSON.stringify(['content-sig', namedKey, cs]);
+      contentSigCounts.set(contentSigKey, (contentSigCounts.get(contentSigKey) ?? 0) + 1);
+    }
+  }
+  return {
+    namedUnread,
+    contentLabels,
+    contentCounts,
+    textKeys,
+    textCounts,
+    landmarks,
+    landmarkCounts,
+    headingCounts,
+    contentSigs,
+    contentSigCounts,
+  };
+}
+
+function canUseLandmarkKey(
+  child: RawNode,
+  namedKey: string,
+  lm: LandmarkInfo | undefined,
+  landmarkKey: string | undefined,
+  sigs: SiblingSignatures,
+): boolean {
+  if (lm === undefined || landmarkKey === undefined) return false;
+  if (!isUnnamed(child) || sigs.landmarkCounts.get(landmarkKey) !== 1) return false;
+  if (LAYOUT_PANE_ROLES.has(child.role)) return true;
+  if (child.role !== 'group' || lm.capped) return false;
+  if (!lm.hasContent && lm.key !== '[]') return true;
+  return lm.hasInput && !lm.hasAction && lm.headings.some((heading) => sigs.headingCounts.get(`${namedKey}\0${heading}`) === 1);
+}
+
+function resolveSiblingKey(
+  child: RawNode,
+  ctx: ChildKeyContext,
+  sigs: SiblingSignatures,
+  prior: string | undefined,
+  priorIdOf: ((identity: string) => string | undefined) | undefined,
+): { readonly seen: string | undefined; readonly intrinsic: boolean } {
+  if (isUnread(child)) return { seen: undefined, intrinsic: false };
+  if (ctx.plainCount === 1) {
+    if (ctx.contentKey !== undefined && prior !== undefined && priorIdOf?.(`${prior}/${ctx.contentKey}`) !== undefined) {
+      return { seen: ctx.contentKey, intrinsic: false };
+    }
+    return { seen: ctx.plainKey, intrinsic: true };
+  }
+  if (ctx.namedCount === 1) return { seen: ctx.namedKey, intrinsic: true };
+  if (sigs.namedUnread.has(ctx.namedKey)) return { seen: undefined, intrinsic: false };
+  if (ctx.contentKey !== undefined && sigs.contentCounts.get(ctx.contentKey) === 1) return { seen: ctx.contentKey, intrinsic: false };
+  if (ctx.textKey !== undefined && sigs.textCounts.get(ctx.textKey) === 1) return { seen: ctx.textKey, intrinsic: false };
+  if (canUseLandmarkKey(child, ctx.namedKey, sigs.landmarks.get(child), ctx.landmarkKey, sigs)) return { seen: ctx.landmarkKey, intrinsic: false };
+  if (ctx.contentSigKey !== undefined && sigs.contentSigCounts.get(ctx.contentSigKey) === 1) return { seen: ctx.contentSigKey, intrinsic: false };
+  if (isNonInteractiveLeaf(child)) return { seen: JSON.stringify(['nth', ctx.namedKey, ctx.namedCount, ctx.namedIndex]), intrinsic: false };
+  return { seen: undefined, intrinsic: false };
+}
+
+function notifyLookAlikes(
+  prior: string | undefined,
+  ctx: ChildKeyContext,
+  sigs: SiblingSignatures,
+  onLookAlike: ((identity: string, nthGroup?: string) => void) | undefined,
+): void {
+  if (prior === undefined || onLookAlike === undefined) return;
+  if (ctx.plainCount > 1) onLookAlike(`${prior}/${ctx.plainKey}`);
+  if (ctx.namedCount <= 1) return;
+  const namedIdentity = `${prior}/${ctx.namedKey}`;
+  onLookAlike(namedIdentity, namedIdentity);
+  const hasUnread = sigs.namedUnread.has(ctx.namedKey);
+  if (ctx.contentKey !== undefined && (hasUnread || (sigs.contentCounts.get(ctx.contentKey) ?? 0) > 1)) onLookAlike(`${prior}/${ctx.contentKey}`);
+  if (ctx.textKey !== undefined && (hasUnread || (sigs.textCounts.get(ctx.textKey) ?? 0) > 1)) onLookAlike(`${prior}/${ctx.textKey}`);
+  if (ctx.landmarkKey !== undefined && (hasUnread || (sigs.landmarkCounts.get(ctx.landmarkKey) ?? 0) > 1)) onLookAlike(`${prior}/${ctx.landmarkKey}`);
+  if (ctx.contentSigKey !== undefined && (hasUnread || (sigs.contentSigCounts.get(ctx.contentSigKey) ?? 0) > 1)) onLookAlike(`${prior}/${ctx.contentSigKey}`);
+}
+
 /**
  * Projects one snapshot. `idFor` turns a node's identity (its parent's id,
  * and its own role and developer id or name) into the id the harness sees:
@@ -780,7 +944,6 @@ export function projectSnapshot(
     // A row read without its content (`unread`) has lost the name its content gives it, so it could take the identity
     // another row held while that one was the scrolled-out row: it gets none. It still counts toward its siblings'
     // look-alikes, so a sibling it shares an identity with does not take that identity over while it is unread.
-    const unread = (child: RawNode): boolean => child.states?.includes('unread') === true;
     const tally = (named: boolean): Map<string, number> => {
       const counts = new Map<string, number>();
       for (const child of kept) counts.set(identityOf(child, named), (counts.get(identityOf(child, named)) ?? 0) + 1);
@@ -796,77 +959,7 @@ export function projectSnapshot(
     // buttons) key on unique structural landmarks; remaining look-alike containers key on full content-and-control
     // signatures; named text leaves with distinct values key on their displayed text; only non-interactive leaves
     // fall back to count and order.
-    const namedUnread = new Set<string>();
-    const contentLabels = new Map<RawNode, string>();
-    const contentCounts = new Map<string, number>();
-    const textKeys = new Map<RawNode, string>();
-    const textCounts = new Map<string, number>();
-    const landmarks = new Map<
-      RawNode,
-      {
-        readonly key: string;
-        readonly headings: readonly string[];
-        readonly hasContent: boolean;
-        readonly hasInput: boolean;
-        readonly hasAction: boolean;
-        readonly capped: boolean;
-      }
-    >();
-    const landmarkCounts = new Map<string, number>();
-    const headingCounts = new Map<string, number>();
-    const contentSigs = new Map<RawNode, string>();
-    const contentSigCounts = new Map<string, number>();
-    for (const child of kept) {
-      const namedKey = identityOf(child, true);
-      const namedCount = named.get(namedKey) ?? 0;
-      if (unread(child)) {
-        if (namedCount > 1) namedUnread.add(namedKey);
-        continue;
-      }
-      if (namedCount <= 1) {
-        if (isUnnamed(child) && DISPLAY_CONTAINER_ROLES.has(child.role)) {
-          const display = displayLabel(child);
-          if (display !== undefined) {
-            contentLabels.set(child, display);
-            const contentKey = JSON.stringify(['content', namedKey, display]);
-            contentCounts.set(contentKey, (contentCounts.get(contentKey) ?? 0) + 1);
-          }
-        }
-        continue;
-      }
-      if (TEXT_ROLES.has(child.role) && (child.children?.length ?? 0) === 0 && !childrenCut(child)) {
-        const shown = shownText(child);
-        if (shown !== undefined && shown.length <= MAX_LABEL_CHARS) {
-          const textKey = JSON.stringify(['text', namedKey, shown]);
-          textKeys.set(child, textKey);
-          textCounts.set(textKey, (textCounts.get(textKey) ?? 0) + 1);
-        }
-        continue;
-      }
-      const display = displayLabel(child);
-      if (display !== undefined) {
-        contentLabels.set(child, display);
-        const contentKey = JSON.stringify(['content', namedKey, display]);
-        contentCounts.set(contentKey, (contentCounts.get(contentKey) ?? 0) + 1);
-        continue;
-      }
-      const lm = landmarkSignature(child);
-      if (lm !== undefined) {
-        landmarks.set(child, lm);
-        const landmarkKey = JSON.stringify(['landmarks', namedKey, lm.key]);
-        landmarkCounts.set(landmarkKey, (landmarkCounts.get(landmarkKey) ?? 0) + 1);
-        for (const heading of lm.headings) {
-          const headingKey = `${namedKey}\0${heading}`;
-          headingCounts.set(headingKey, (headingCounts.get(headingKey) ?? 0) + 1);
-        }
-      }
-      const cs = contentSignature(child);
-      if (cs !== undefined) {
-        contentSigs.set(child, cs);
-        const contentSigKey = JSON.stringify(['content-sig', namedKey, cs]);
-        contentSigCounts.set(contentSigKey, (contentSigCounts.get(contentSigKey) ?? 0) + 1);
-      }
-    }
+    const sigs = indexLookAlikeSiblings(kept, named);
     const namedCursor = new Map<string, number>();
     // A node whose children the read cut off lists only some of them: one that looks unique may have a twin the read did not reach, so none takes an id.
     const cut = childrenCut(node) || wrapperCut;
@@ -883,62 +976,24 @@ export function projectSnapshot(
       const namedCount = named.get(namedKey) ?? 0;
       const namedIndex = namedCursor.get(namedKey) ?? 0;
       namedCursor.set(namedKey, namedIndex + 1);
-      const display = contentLabels.get(child);
-      const contentKey = display === undefined ? undefined : JSON.stringify(['content', namedKey, display]);
-      const textKey = textKeys.get(child);
-      const lm = landmarks.get(child);
-      const landmarkKey = lm === undefined ? undefined : JSON.stringify(['landmarks', namedKey, lm.key]);
-      const canUseLandmarks =
-        lm !== undefined &&
-        landmarkKey !== undefined &&
-        isUnnamed(child) &&
-        landmarkCounts.get(landmarkKey) === 1 &&
-        (LAYOUT_PANE_ROLES.has(child.role) ||
-          (child.role === 'group' &&
-            !lm.capped &&
-            ((!lm.hasContent && lm.key !== '[]') ||
-              (lm.hasInput && !lm.hasAction && lm.headings.some((heading) => headingCounts.get(`${namedKey}\0${heading}`) === 1)))));
-      const cs = contentSigs.get(child);
-      const contentSigKey = cs === undefined ? undefined : JSON.stringify(['content-sig', namedKey, cs]);
-      let seen: string | undefined;
-      let intrinsic = false;
-      if (!unread(child)) {
-        if (plainCount === 1) {
-          if (contentKey !== undefined && prior !== undefined && priorIdOf?.(`${prior}/${contentKey}`) !== undefined) {
-            seen = contentKey;
-          } else {
-            seen = plainKey;
-            intrinsic = true;
-          }
-        } else if (namedCount === 1) {
-          seen = namedKey;
-          intrinsic = true;
-        } else if (!namedUnread.has(namedKey)) {
-          if (contentKey !== undefined && contentCounts.get(contentKey) === 1) {
-            seen = contentKey;
-          } else if (textKey !== undefined && textCounts.get(textKey) === 1) {
-            seen = textKey;
-          } else if (canUseLandmarks) {
-            seen = landmarkKey;
-          } else if (contentSigKey !== undefined && contentSigCounts.get(contentSigKey) === 1) {
-            seen = contentSigKey;
-          } else if (isNonInteractiveLeaf(child)) {
-            seen = JSON.stringify(['nth', namedKey, namedCount, namedIndex]);
-          }
-        }
-      }
+      const display = sigs.contentLabels.get(child);
+      const lm = sigs.landmarks.get(child);
+      const cs = sigs.contentSigs.get(child);
+      const ctx: ChildKeyContext = {
+        plainKey,
+        namedKey,
+        plainCount,
+        namedCount,
+        namedIndex,
+        contentKey: display === undefined ? undefined : JSON.stringify(['content', namedKey, display]),
+        textKey: sigs.textKeys.get(child),
+        landmarkKey: lm === undefined ? undefined : JSON.stringify(['landmarks', namedKey, lm.key]),
+        contentSigKey: cs === undefined ? undefined : JSON.stringify(['content-sig', namedKey, cs]),
+      };
+      const { seen, intrinsic } = resolveSiblingKey(child, ctx, sigs, prior, priorIdOf);
       const identity = cut ? undefined : seen;
       // An identity two siblings share may pass on to neither, even where their names or content tell them apart now.
-      if (prior !== undefined && plainCount > 1) onLookAlike?.(`${prior}/${plainKey}`);
-      if (prior !== undefined && namedCount > 1) {
-        const namedIdentity = `${prior}/${namedKey}`;
-        onLookAlike?.(namedIdentity, namedIdentity);
-        const hasUnread = namedUnread.has(namedKey);
-        if (contentKey !== undefined && (hasUnread || (contentCounts.get(contentKey) ?? 0) > 1)) onLookAlike?.(`${prior}/${contentKey}`);
-        if (textKey !== undefined && (hasUnread || (textCounts.get(textKey) ?? 0) > 1)) onLookAlike?.(`${prior}/${textKey}`);
-        if (landmarkKey !== undefined && (hasUnread || (landmarkCounts.get(landmarkKey) ?? 0) > 1)) onLookAlike?.(`${prior}/${landmarkKey}`);
-        if (contentSigKey !== undefined && (hasUnread || (contentSigCounts.get(contentSigKey) ?? 0) > 1)) onLookAlike?.(`${prior}/${contentSigKey}`);
-      }
+      notifyLookAlikes(prior, ctx, sigs, onLookAlike);
       // A child's id is built on its parent's: under an unkeyed parent (cut or unread), no identity is kept so reads never pile them up.
       const childKeyed = keyed && identity !== undefined;
       const childStable = stable && intrinsic && identity !== undefined;
