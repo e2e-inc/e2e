@@ -3078,7 +3078,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         const btnTitle = getAttr(el, 'title');
         return btnTitle === null ? '' : btnTitle.trim();
       }
-      if (tag === 'svg') {
+      if (!presentational && tag === 'svg') {
         for (let child = firstElChild(el); child !== null; child = nextElSibling(child)) {
           if (tagOf(child).toLowerCase() === 'title') return textContentOf(child);
         }
@@ -3179,6 +3179,8 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
           if (v !== '') parts.push(v);
         } else if (nodeTypeOf(child) === 1) {
           const childEl = child as Element;
+          // An SVG `<title>` or `<desc>` never renders: it names its parent, not what holds it.
+          if (childEl instanceof SVGTitleElement || childEl instanceof SVGDescElement) continue;
           const childStyle = getComputedStyle(childEl);
           if (!hiddenAllowed) {
             if (getAttr(childEl, 'aria-hidden')?.toLowerCase() === 'true') continue;
