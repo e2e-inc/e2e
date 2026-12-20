@@ -916,7 +916,9 @@ a fresh checkout, as in CI, there is no record and every test runs.
   of its own, so its passes leave out no test of a run that compares. A run
   keeps one of its own for each set of targets that have
   [`failOnAppError`](/reference/config#failonapperror) on, so turning it on
-  or off for a target runs every test again.
+  or off for a target runs every test again. Switching `--no-model` on or
+  off runs every selected test again. With `--no-model`, changing the cache
+  directory or turning replay on or off also reruns them.
 - A test the run does not select, as under `--grep`, a positional,
   `--target`, or `--last-failed`, keeps its tree, so a later run still runs
   it once a file has changed since.

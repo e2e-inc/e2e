@@ -43,7 +43,7 @@ export interface SinceLastRun extends LastRunRecord {
   readonly missing: string | undefined;
 }
 
-export function measureSinceLastRun(config: Pick<ResolvedRunConfig, 'projectRoot' | 'output' | 'cache' | 'configDigest' | 'configPath' | 'ignoreSnapshots' | 'targets'>, interrupt: AbortSignal, budgetMs = RECORD_BUDGET_MS): Promise<SinceLastRun> {
+export function measureSinceLastRun(config: Pick<ResolvedRunConfig, 'projectRoot' | 'output' | 'cache' | 'configDigest' | 'configPath' | 'ignoreSnapshots' | 'noModel' | 'targets'>, interrupt: AbortSignal, budgetMs = RECORD_BUDGET_MS): Promise<SinceLastRun> {
   return withGitBudget(
     interrupt,
     budgetMs,
@@ -51,7 +51,14 @@ export function measureSinceLastRun(config: Pick<ResolvedRunConfig, 'projectRoot
       const root = await repositoryRoot(onDiskPath(config.projectRoot), signal);
       const [tree, record] = await Promise.all([recordWorkingTree(root, [config.output, config.cache.dir], signal), readRecord(outputLayout(config.output).sinceLastRun)]);
       const failing = config.targets.filter((target) => target.failOnAppError).map((target) => target.name);
-      const marks = [...(config.ignoreSnapshots ? ['ignoreSnapshots'] : []), ...(failing.length === 0 ? [] : [`failOnAppError ${JSON.stringify(failing)}`])];
+      const marks: string[] = [];
+      if (config.ignoreSnapshots) marks.push('ignoreSnapshots');
+      if (config.noModel) {
+        marks.push('noModel');
+        if (config.cache.mode === 'off') marks.push('noCache');
+        else if (config.cache.store === undefined) marks.push(`cacheDir ${JSON.stringify(path.relative(config.projectRoot, config.cache.dir))}`);
+      }
+      if (failing.length > 0) marks.push(`failOnAppError ${JSON.stringify(failing)}`);
       const configDigest = marks.length === 0 ? config.configDigest : sha256Hex([config.configDigest, ...marks].join('\n'));
       const own = { configDigest, configFile: config.configPath === undefined ? undefined : path.relative(config.projectRoot, config.configPath).split(path.sep).join('/') };
       if ('missing' in record) return { tree, ...own, settled: new Map(), missing: record.missing };

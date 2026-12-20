@@ -3,6 +3,7 @@ import path from 'node:path';
 import { afterAll, aroundAll, beforeAll, describe, expect, it } from 'vitest';
 import { withAcceleratedClock } from '../helpers/accelerated-clock.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
+import { initRepo } from '../helpers/git-repo.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
 import { nodeIdFor } from '../helpers/fake-loop-model.ts';
 import { createScriptedInstance } from '../helpers/scripted-model.ts';
@@ -683,6 +684,31 @@ describe('trace cache: --strict-cache never writes the cache', () => {
     },
     runOptions: { strictCache },
   });
+
+  it.each([
+    { change: { cacheDir: '.e2e/empty' }, code: 'REPLAY_MISSING' },
+    { change: { noCache: true }, code: 'MODEL_DISALLOWED' },
+  ])('rechecks a previous --no-model replay under --since-last-run when $code now applies', async ({ change, code }) => {
+    const project = createProject({ 'tests/act.e2e.ts': SUITE, '.gitignore': '.e2e/\n' });
+    try {
+      initRepo(project.dir);
+      const recording = await runExisting(project, options({ calls: 0, prefixes: [] }, false));
+      expect(recording.exitCode).toBe(0);
+      const record: ExecutorRecord = { calls: 0, prefixes: [] };
+      const { config } = options(record, false);
+      const replay = { noModel: true, sinceLastRun: true };
+      const first = await runExisting(project, { config, runOptions: replay });
+      expect(actStep(first).cache?.replayedActions).toBe(2);
+      const same = await runExisting(project, { config, runOptions: { ...replay, cacheDir: '.e2e/./cache' } });
+      expect(same.report.run.results[0]?.selected).toBe(false);
+      const blocked = await runExisting(project, { config, runOptions: { ...replay, ...change } });
+      expect(blocked.exitCode).toBe(2);
+      expect(actStep(blocked).error?.code).toBe(code);
+      expect(record.calls).toBe(0);
+    } finally {
+      project.cleanup();
+    }
+  }, 180_000);
 
   it('replays on a retry and leaves the entry exactly as recorded when the first attempt fails', async () => {
     const project = createProject({ 'tests/act.e2e.ts': FAILS_FIRST_ATTEMPT_SUITE });
