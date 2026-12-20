@@ -11,6 +11,16 @@ import fixture from '../../../e2e/schema/fixtures/report-v1.valid.json' with { t
 const REPORT = fixture as unknown as Report;
 
 describe('the run summary', () => {
+  it('marks the estimate as partial when older runs lack call counts', () => {
+    const usage = { ...REPORT.run.usage };
+    delete usage.modelCalls;
+    delete usage.pricedModelCalls;
+    const report = { ...REPORT, run: { ...REPORT.run, usage } };
+    const model = buildModel({ report, media: { mode: 'none' }, resultsDir: '.e2e/results', traces: {}, sources: {} });
+    const page = createElement(ListView, { model, status: 'all', search: '', target: undefined });
+    expect(renderToStaticMarkup(page)).toContain('$0.25 (partial)');
+  });
+
   it('shows the recorded run duration. For older reports the duration comes from the timestamps', () => {
     const report = { ...REPORT, run: { ...REPORT.run, durationMs: 765 } };
     const model = buildModel({ report, media: { mode: 'none' }, resultsDir: '.e2e/results', traces: {}, sources: {} });
@@ -154,6 +164,13 @@ describe('a failed test whose retry the run interrupted', () => {
 });
 
 describe('formatCost', () => {
+  it('labels a known gap without inventing an unpriced count for mixed report versions', () => {
+    expect(formatCost(0.25, undefined, undefined, 'partial')).toBe('$0.25 (partial)');
+    expect(formatCost(undefined, undefined, undefined, 'partial')).toBe('cost unavailable');
+    expect(formatCost(undefined, undefined, undefined, 'overflow')).toBe('cost unavailable');
+    expect(formatCost(0.25, undefined, undefined, 'overflow')).toBe('cost unavailable');
+  });
+
   it('distinguishes partial, missing, free and legacy amounts', () => {
     expect(formatCost(0.25, 1, 2)).toBe('$0.25 (partial, 1 unpriced)');
     expect(formatCost(undefined, 0, 2)).toBe('cost unavailable');

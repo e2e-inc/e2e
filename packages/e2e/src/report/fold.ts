@@ -66,7 +66,12 @@ export function combineReportUsage(a: ReportRun['usage'], b: ReportRun['usage'],
   const optional = (x: number | undefined, y: number | undefined): number | undefined => (x === undefined && y === undefined ? undefined : (x ?? 0) + (y ?? 0));
   const cachedTokens = optional(a.modelCachedTokens, b.modelCachedTokens);
   const cost = optional(a.estimatedCostUsd, b.estimatedCostUsd);
-  const overflowed = [a, b].some((usage) => (usage.pricedModelCalls ?? 0) > 0 && usage.estimatedCostUsd === undefined);
+  const inputs = [a, b];
+  const overflowed = (cost !== undefined && !Number.isFinite(cost)) ||
+    inputs.some((usage) => usage.modelCostStatus === 'overflow' || ((usage.pricedModelCalls ?? 0) > 0 && usage.estimatedCostUsd === undefined));
+  const missingCounts = inputs.some((usage) => usage.modelCalls === undefined || usage.pricedModelCalls === undefined);
+  const partial = inputs.some((usage) => usage.modelCostStatus === 'partial' ||
+    (usage.modelCalls !== undefined && usage.pricedModelCalls !== undefined && usage.pricedModelCalls < usage.modelCalls));
   return {
     discoveredResults,
     maxAgentContextBytes: Math.max(a.maxAgentContextBytes, b.maxAgentContextBytes),
@@ -83,7 +88,8 @@ export function combineReportUsage(a: ReportRun['usage'], b: ReportRun['usage'],
     maxModelCallsInStep: Math.max(a.maxModelCallsInStep, b.maxModelCallsInStep),
     maxActionStepsInStep: Math.max(a.maxActionStepsInStep, b.maxActionStepsInStep),
     ...(cachedTokens === undefined ? {} : { modelCachedTokens: cachedTokens }),
-    ...(cost === undefined || overflowed || !Number.isFinite(cost) ? {} : { estimatedCostUsd: cost }),
+    ...(cost === undefined || overflowed ? {} : { estimatedCostUsd: cost }),
+    ...(missingCounts && (partial || overflowed) ? { modelCostStatus: overflowed ? 'overflow' : 'partial' } : {}),
   };
 }
 

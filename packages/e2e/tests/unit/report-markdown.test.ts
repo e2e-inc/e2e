@@ -159,6 +159,12 @@ function spent(document: Report1Document): Report1Document {
 }
 
 describe('renderMarkdownReport', () => {
+  it('does not present an amount from a report that flags a cost overflow', () => {
+    const body = renderMarkdownReport(page({ usage: { ...page().run.usage, estimatedCostUsd: 0.25, modelCostStatus: 'overflow' } }));
+    expect(body).toContain('cost unavailable');
+    expect(body).not.toContain('$0.25');
+  });
+
   it("leads with the counts and the spend, blocks each failure with its step and the agent's word, folds the flaky tests, and folds every test by file", () => {
     const body = renderMarkdownReport(spent(page({ status: 'failed', results: [passing, failing, flaky, skipped, judged] })), links);
     expect(body).toBe(

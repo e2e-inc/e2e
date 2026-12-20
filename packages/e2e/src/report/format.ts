@@ -71,9 +71,10 @@ export function formatTokens(count: number): string {
   return `${(count / 1_000_000).toFixed(1)}M`;
 }
 
-export function formatCost(costUsd: number, priced?: number, calls?: number): string {
+export function formatCost(costUsd: number, priced?: number, calls?: number, partial = false): string {
   const price = `$${costUsd.toFixed(costUsd < 0.1 ? 4 : 2)}`;
-  return priced !== undefined && calls !== undefined && priced < calls ? `${price} (partial, ${calls - priced} unpriced)` : price;
+  if (priced !== undefined && calls !== undefined && priced < calls) return `${price} (partial, ${calls - priced} unpriced)`;
+  return partial ? `${price} (partial)` : price;
 }
 
 export function padTitle(pc: Colors, title: string): string {

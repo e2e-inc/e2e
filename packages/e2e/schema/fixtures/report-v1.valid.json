@@ -772,6 +772,7 @@
       "modelCachedTokens": 0,
       "modelCalls": 2,
       "pricedModelCalls": 1,
+      "modelCostStatus": "partial",
       "estimatedCostUsd": 0.25,
       "noModel": false,
       "strictCache": false,

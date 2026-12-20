@@ -107,7 +107,7 @@ function RunHeader({ model, counts, target }: { model: ReportModel; counts: Reco
       usage.modelTokens > 0 ? `${formatTokens(usage.modelTokens)} tokens` : undefined,
       usage.modelCalls ? `${usage.modelCalls} model ${usage.modelCalls === 1 ? 'call' : 'calls'}` : undefined,
       usage.noModel && usage.modelCalls === 0 ? '0 model calls ($0.00)' : undefined,
-      formatCost(usage.estimatedCostUsd, usage.pricedModelCalls, usage.modelCalls),
+      formatCost(usage.estimatedCostUsd, usage.pricedModelCalls, usage.modelCalls, usage.modelCostStatus),
     ],
     version: `e2e ${run.runner.version}`,
   };

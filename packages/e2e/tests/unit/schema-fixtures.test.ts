@@ -39,6 +39,7 @@ describe.each(schemas)('%s schema', (name) => {
         expect.objectContaining({ instancePath: '/run/durationMs', keyword: 'minimum' }),
         expect.objectContaining({ instancePath: '/run/usage/modelCalls', keyword: 'minimum' }),
         expect.objectContaining({ instancePath: '/run/usage/pricedModelCalls', keyword: 'type' }),
+        expect.objectContaining({ instancePath: '/run/usage/modelCostStatus', keyword: 'enum' }),
         expect.objectContaining({ instancePath: '/run/usage/noModel', keyword: 'type' }),
         expect.objectContaining({ instancePath: '/run/usage/strictCache', keyword: 'type' }),
         expect.objectContaining({ instancePath: '/run/results/0/attempts/0/steps/1/model/pricedCalls', keyword: 'minimum' }),

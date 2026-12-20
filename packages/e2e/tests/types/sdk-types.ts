@@ -2853,6 +2853,7 @@ declare const report: Report;
 report.run.durationMs satisfies number | undefined;
 report.run.usage.modelCalls satisfies number | undefined;
 report.run.usage.pricedModelCalls satisfies number | undefined;
+report.run.usage.modelCostStatus satisfies 'partial' | 'overflow' | undefined;
 report.run.usage.noModel satisfies boolean | undefined;
 report.run.usage.strictCache satisfies boolean | undefined;
 report.run.results[0]!.attempts[0]!.steps[0]!.model?.pricedCalls satisfies number | undefined;

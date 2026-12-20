@@ -438,6 +438,8 @@ export interface ReportUsage {
   /** Logical model turns over all attempts and participating filters. Older reports omit these fields. */
   modelCalls?: number;
   pricedModelCalls?: number;
+  /** Preserves known gaps in pricing or a numeric overflow when combining reports without exact call counts. */
+  modelCostStatus?: 'partial' | 'overflow';
   noModel?: boolean;
   strictCache?: boolean;
   maxModelCallsInStep: number;

@@ -242,7 +242,9 @@ calls they report. Transport retries within a turn do not add calls. Compare
 `pricedModelCalls` with `modelCalls` to see how many turns contributed to
 `estimatedCostUsd`. For a partial cost, the summary shows the number of
 unpriced calls. If no estimate is available, the summary says
-`cost unavailable`.
+`cost unavailable`. When reports include older runs without call counts, the
+summary can mark the cost as partial without stating how many calls were
+unpriced.
 
 `run.usage.noModel` records the ban on live model calls. `strictCache`
 records whether the runner required strict replay. With `--no-model`,

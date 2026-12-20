@@ -245,10 +245,12 @@ export function formatClock(seconds: number): string {
   return `${Math.floor(tenths / 600)}:${((tenths % 600) / 10).toFixed(1).padStart(4, '0')}`;
 }
 
-export function formatCost(usd: number | undefined, priced: number | undefined, calls: number | undefined): string {
-  if (usd === undefined) return priced !== undefined && calls ? 'cost unavailable' : '';
+export function formatCost(usd: number | undefined, priced: number | undefined, calls: number | undefined, status?: Run['usage']['modelCostStatus']): string {
+  if (status === 'overflow') return 'cost unavailable';
+  if (usd === undefined) return status !== undefined || (priced !== undefined && calls) ? 'cost unavailable' : '';
   const cost = usd < 0.01 ? `$${usd.toFixed(4)}` : `$${usd.toFixed(2)}`;
-  return priced !== undefined && calls !== undefined && priced < calls ? `${cost} (partial, ${calls - priced} unpriced)` : cost;
+  if (priced !== undefined && calls !== undefined && priced < calls) return `${cost} (partial, ${calls - priced} unpriced)`;
+  return status === 'partial' ? `${cost} (partial)` : cost;
 }
 
 export function formatTokens(tokens: number): string {

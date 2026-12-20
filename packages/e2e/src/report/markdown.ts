@@ -180,25 +180,28 @@ function modelInput(run: ReportRun): { input: number; cached: number } {
     input += step.model?.inputTokens ?? 0;
     cached += step.model?.cacheReadTokens ?? 0;
   }
-  return { input, cached: run.usage.modelCalls === undefined || run.usage.modelCalls === calls ? cached : 0 };
+  const covered = run.usage.modelCalls === undefined ? run.usage.modelCostStatus === undefined : run.usage.modelCalls === calls;
+  return { input, cached: covered ? cached : 0 };
 }
 
 function spendLine(run: ReportRun, entries: readonly Entry[]): string | undefined {
   const totals = agentTotals(entries.flatMap((entry) => entry.final.final.steps));
-  const calls = run.usage.modelCalls ?? totals.calls;
-  if (totals.steps === 0 && run.usage.modelTokens === 0 && calls === 0 && !run.usage.noModel) return undefined;
+  const { modelCalls: reportedCalls, pricedModelCalls, modelCostStatus, estimatedCostUsd } = run.usage;
+  const calls = reportedCalls ?? (modelCostStatus === undefined ? totals.calls : undefined);
+  const hasActivity = totals.steps > 0 || run.usage.modelTokens > 0 || (calls ?? 0) > 0;
+  if (!hasActivity && !run.usage.noModel && estimatedCostUsd === undefined && modelCostStatus === undefined) return undefined;
   const parts = [plural(totals.steps, 'agent step')];
   if (totals.replayed > 0) parts.push(`${totals.replayed} replayed from cache`);
-  if (calls > 0) parts.push(plural(calls, 'model call'));
+  if (calls !== undefined && calls > 0) parts.push(plural(calls, 'model call'));
   else if (run.usage.noModel) parts.push('0 model calls ($0.00)');
   if (run.usage.modelTokens > 0) {
     const { input, cached } = modelInput(run);
     const share = cached === 0 || input === 0 ? '' : ` (${Math.round((cached / input) * 100)}% cached)`;
     parts.push(`${formatTokens(run.usage.modelTokens)} tokens${share}`);
   }
-  if (run.usage.estimatedCostUsd !== undefined) {
-    parts.push(formatCost(run.usage.estimatedCostUsd, run.usage.pricedModelCalls, calls));
-  } else if (calls > 0 && run.usage.pricedModelCalls !== undefined) {
+  if (estimatedCostUsd !== undefined && modelCostStatus !== 'overflow') {
+    parts.push(formatCost(estimatedCostUsd, pricedModelCalls, reportedCalls, modelCostStatus === 'partial'));
+  } else if (modelCostStatus !== undefined || (calls !== undefined && calls > 0 && pricedModelCalls !== undefined)) {
     parts.push('cost unavailable');
   }
   return parts.join(' · ');

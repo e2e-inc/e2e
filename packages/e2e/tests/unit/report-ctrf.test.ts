@@ -37,6 +37,17 @@ function artifact(id: string, overrides: { [K in keyof Artifact]?: Artifact[K] |
 }
 
 describe('renderCtrfReport', () => {
+  it('keeps a partial cost when older reports lack pricing counters', () => {
+    const document = render(doc({ usage: { ...doc().run.usage, estimatedCostUsd: 0.25, modelCostStatus: 'partial' } }));
+    expect(document.extra[KEY].usage).toMatchObject({ estimatedCostUsd: 0.25, modelCostStatus: 'partial' });
+  });
+
+  it('omits the amount when an input flags a cost overflow', () => {
+    const document = render(doc({ usage: { ...doc().run.usage, estimatedCostUsd: 0.25, modelCostStatus: 'overflow' } }));
+    expect(document.extra[KEY].usage.modelCostStatus).toBe('overflow');
+    expect(document.extra[KEY].usage).not.toHaveProperty('estimatedCostUsd');
+  });
+
   it('renders an empty run as a CTRF 0.3.0 document naming e2e, its run id and the run in extra', () => {
     const document = render(
       doc({
