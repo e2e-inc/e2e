@@ -59,14 +59,27 @@ export function withAiTraceStep<T>(
     startMs: Date.now(),
     verdict: record,
   };
-  return runTracedStep(active, work);
-}
-
-/** Settle one microtask after the body so a cancelled poll doesn't report the step as unawaited. */
-async function runTracedStep<T>(active: ActiveScope, work: () => Promise<T>): Promise<T> {
-  try {
-    return await scopeStorage.run(active, work);
-  } finally {
+  const end = (): void => {
     active.endMs = Date.now();
+  };
+  // Not `await` in an async function: its frame, on every step, pushes the test's line past the ten frames Node keeps in a
+  // failure's stack, so the report names the step's call instead of the line the failure unwound through. Not `finally`
+  // either: its extra turns let a poll that cut the step return first and report the step as not awaited.
+  let pending: Promise<T>;
+  try {
+    pending = scopeStorage.run(active, work);
+  } catch (cause) {
+    end();
+    return Promise.reject(cause);
   }
+  return pending.then(
+    (value) => {
+      end();
+      return value;
+    },
+    (cause: unknown) => {
+      end();
+      throw cause;
+    },
+  );
 }

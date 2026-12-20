@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { EngineError, type EngineCall } from '../../src/engine/index.ts';
+import { withAiTraceScope } from '../../src/internal/ai-trace.ts';
 import { TestError } from '../../src/internal/errors.ts';
 import { timeoutOption } from '../../src/internal/options.ts';
-import { Deadline, sleep } from '../../src/internal/time.ts';
+import { Deadline } from '../../src/internal/time.ts';
 import type { LocatorEngine } from '../../src/locator/engine.ts';
 import { AttemptBudget } from '../../src/run/budget.ts';
 import { engineStepFactory, type StepEnvironment } from '../../src/run/engine-steps.ts';
@@ -65,24 +66,29 @@ describe('a step on the test budget', () => {
   });
 });
 
-it('keeps the test frame when a step fails after a timer and more than ten awaits', async () => {
+it.each([
+  { code: 'ASSERTION_FAILED', createError: () => new TestError('ASSERTION_FAILED', 'expected two buttons') },
+  { code: 'ENGINE_FAILURE', createError: () => new EngineError('ENGINE_FAILURE', 'read failed', { retryable: false }) },
+])('keeps the test frame for $code after a timer and more than ten awaits', async ({ code, createError }) => {
   const steps = new StepRecorder('attempt');
-  const nested = async (depth: number, createError: () => Error): Promise<void> => {
-    if (depth > 0) return await nested(depth - 1, createError);
-    await sleep(1);
+  const nested = async (depth: number): Promise<void> => {
+    if (depth > 0) return await nested(depth - 1);
+    await new Promise((resolve) => setTimeout(resolve, 0));
     throw createError();
   };
-  const userTest = async (createError: () => Error) => {
-    await steps.run('assertion', 'expect.toHaveCount', 'button', () => nested(11, createError));
+  const userTest = async () => {
+    await steps.run('assertion', 'expect.toHaveCount', 'button', () => nested(11));
   };
+  const scope = { test: 'count', testId: 'count', target: 'web', agent: 'none', attempt: 1 };
   const limit = Error.stackTraceLimit;
   try {
     Error.stackTraceLimit = 10;
-    await expect(userTest(() => new TestError('ASSERTION_FAILED', 'expected two buttons'))).rejects.toMatchObject({ code: 'ASSERTION_FAILED' });
-    expect(Error.stackTraceLimit).toBe(10);
-    expect(steps.all()[0]?.error?.stack).toContain('userTest');
-    await expect(userTest(() => new EngineError('ENGINE_FAILURE', 'read failed', { retryable: false }))).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
-    expect(steps.all()[1]?.error?.stack).toContain('userTest');
+    await withAiTraceScope(scope, async () => {
+      await expect(userTest()).rejects.toMatchObject({ code });
+      expect(Error.stackTraceLimit).toBe(10);
+      expect(steps.all()[0]?.error?.stack).toContain('userTest');
+      return { status: 'passed' };
+    });
   } finally {
     Error.stackTraceLimit = limit;
   }
