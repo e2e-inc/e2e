@@ -1325,6 +1325,8 @@ describe('context apps and settings', () => {
 
       const closeAbort = new AbortController();
       const pendingClose = h.handle.closeApp!(operation(closeAbort.signal));
+      // Wait for closeApp() to enter its lifecycle body and block on openingDeviceSession before aborting.
+      await new Promise<void>((resolve) => setImmediate(resolve));
       closeAbort.abort();
       await expect(pendingClose).rejects.toMatchObject({ code: 'CANCELLED' });
 
