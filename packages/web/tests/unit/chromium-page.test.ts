@@ -461,6 +461,29 @@ describe('CdpPage regressions on real Chromium', () => {
     expect(scrubbed.message).toContain('[redacted]');
   });
 
+  it('refuses number text the field would empty or mangle, leaving its value, and fills a decimal one', async () => {
+    const own = await tab('/plain');
+    try {
+      await own.evaluateMainWorld(own.mainFrame, `(() => {
+        document.body.innerHTML = '<input id="n" type="number" value="200">';
+        globalThis.inputs = [];
+        document.querySelector('#n').addEventListener('input', (event) => globalThis.inputs.push(event.target.value));
+      })()`);
+      const field = (await onlyNode(own, '#n')).ref;
+      for (const value of ['Infinity', '0x10']) {
+        await expect(performOnNode(own, registry, field, { kind: 'fill', value, sensitive: false }, call())).rejects.toMatchObject({
+          code: 'NOT_ACTIONABLE',
+          message: expect.stringContaining('Cannot type text into input[type=number]'),
+        });
+      }
+      expect(await own.evaluateMainWorld(own.mainFrame, `[document.querySelector('#n').value, globalThis.inputs]`)).toEqual(['200', []]);
+      await performOnNode(own, registry, field, { kind: 'fill', value: '-1.5e2', sensitive: false }, call());
+      expect(await own.evaluateMainWorld(own.mainFrame, `document.querySelector('#n').value`)).toBe('-1.5e2');
+    } finally {
+      await own.close();
+    }
+  });
+
   it('withholds a capture when a frame could not be masked, even once that frame went away', async () => {
     const own = await tab('/mask-fails');
     try {

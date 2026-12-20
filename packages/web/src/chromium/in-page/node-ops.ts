@@ -1496,7 +1496,9 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const initial = live();
       if (initial instanceof HTMLInputElement) {
         const type = typeOf(initial);
-        if (type === 'number' && value.trim() !== '' && Number.isNaN(Number(value))) {
+        const number = value.trim();
+        // Typed text the field cannot parse leaves it empty or mangled (Infinity clears it, 0x10 reads 010), where Playwright checks only Number().
+        if (type === 'number' && number !== '' && (!/^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(number) || !Number.isFinite(Number(number)))) {
           return { kind: 'set', result: { ok: false, reason: 'Cannot type text into input[type=number]' } };
         }
         if (SET_VALUE_TYPES.has(type)) {
