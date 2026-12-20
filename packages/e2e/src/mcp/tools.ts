@@ -37,7 +37,7 @@ function listAppsSpec(host: McpSessionHost): McpToolSpec {
     inputSchema: z.object({
       engine: z
         .union([z.string().min(1), FactoryRefSchema])
-        .describe('The engine package to query, e.g. "@e2e-dev/desktop", or a factory call {package, export?, options?}'),
+        .describe('Only where the project has no config file: the engine package to query, e.g. "@e2e-dev/desktop", or a factory call {package, export?, options?}'),
       query: z
         .string()
         .min(1)
