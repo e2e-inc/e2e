@@ -334,6 +334,7 @@ describe('invokeTool', () => {
         windows: {
           addressable: true,
           list: async () => ({ screens: [], activeId: undefined, primaryId: undefined }),
+          focus: async () => undefined,
         },
       },
       tools: {},
