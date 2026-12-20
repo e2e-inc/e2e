@@ -135,7 +135,7 @@ pub(super) fn drag_on(entry: &Entry, target_entry: &Entry) -> Outcome<()> {
     let to = center(&target_entry.element)?;
     aimed(aim_at(&entry.element, from.0, from.1), true, "before the move", "drag")?;
     aimed(aim_at(&target_entry.element, to.0, to.1), false, "before the move", "drag")?;
-    input::drag(from, to, None, &|phase| match phase {
+    input::drag(from, to, &|phase| match phase {
         crate::drag::DragPhase::Move => go("drag"),
         crate::drag::DragPhase::Down => {
             go("drag")?;
@@ -289,11 +289,9 @@ pub fn pointer_at(x: f64, y: f64, kind: &str, input_id: Option<u32>, deadline: I
 /// has not passed. With `target`, the drag starts only while that window still takes input at `from` and shows at
 /// `to`. With `source_ref` or `target_ref`, the respective endpoint must also land on that element rather than a
 /// covering control. If cancelled or timed out mid-drag, `input::drag` always releases the left mouse button before returning.
-#[expect(clippy::too_many_arguments, reason = "endpoints, step count, cancellation, target window, and optional source/target refs")]
 pub fn drag_at(
     from: (f64, f64),
     to: (f64, f64),
-    steps: Option<u32>,
     input_id: Option<u32>,
     deadline: Instant,
     target: Option<PointTarget>,
@@ -321,7 +319,7 @@ pub fn drag_at(
         if let Some(target_entry) = target_entry.as_ref() {
             aimed(aim_at(&target_entry.element, to.0, to.1), false, "before the move", "drag")?;
         }
-        input::drag(from, to, steps, &|phase| match phase {
+        input::drag(from, to, &|phase| match phase {
             crate::drag::DragPhase::Move => go("drag"),
             crate::drag::DragPhase::Down => {
                 go("drag")?;
