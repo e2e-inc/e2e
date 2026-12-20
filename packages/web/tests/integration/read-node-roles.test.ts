@@ -194,14 +194,17 @@ describe('role mapping', () => {
         <a href="/offices/rome" aria-label="Rome office" data-testid="rome"><circle cx="60" cy="20" r="14"/></a>
         <text x="100" y="30" data-testid="label">Paris</text>
       </svg>
+      <svg width="40" height="40" data-testid="marker"><circle cx="20" cy="20" r="14" data-testid="pin"/></svg>
     `);
     const { tree } = await capture();
-    const map = flatten(tree).find((node) => node.testId === 'map');
+    const nodes = flatten(tree);
+    const map = nodes.find((node) => node.testId === 'map');
     expect(map?.children?.map((node) => [node.testId, node.role, node.name ?? node.text])).toEqual([
       ['berlin', 'button', 'Berlin'],
       ['rome', 'link', 'Rome office'],
       ['label', undefined, 'Paris'],
     ]);
+    expect(nodes.find((node) => node.testId === 'marker')?.children?.map((node) => node.testId)).toEqual(['pin']);
   });
 
   it('ignores a presentational role a focusable control or a global ARIA attribute contradicts, as getByRole does', async () => {
