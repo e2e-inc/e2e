@@ -578,18 +578,18 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
         return data.replace(/(^|[^\p{L}\p{N}'])(\p{L})/gu, (_all, gap: string, letter: string, at: number) =>
           gap + (at === 0 && gap === '' && inWord ? letter : upper(letter)));
       }
-      const previous = Array.from(before.slice(-2)).pop() ?? ' ';
+      const previous = /\p{L}$/u.test(before) ? 'a' : ' ';
       let cased = '';
+      let from = 0;
       for (const { segment, index } of segmenter.segment(`${previous}${data}`.replace(/\u00a0/g, ' '))) {
-        const start = index - previous.length;
-        if (start < 0) {
-          cased += data.slice(0, start + segment.length);
-          continue;
-        }
-        const first = String.fromCodePoint(data.codePointAt(start)!);
-        cased += upper(first) + data.slice(start + first.length, start + segment.length);
+        const first = /[\p{L}\p{N}]/u.exec(segment);
+        const at = first === null ? -1 : index - previous.length + first.index;
+        if (at < 0) continue;
+        const letter = String.fromCodePoint(data.codePointAt(at)!);
+        cased += data.slice(from, at) + upper(letter);
+        from = at + letter.length;
       }
-      return cased;
+      return cased + data.slice(from);
     }
     try {
       return data.toLocaleLowerCase(lang);
