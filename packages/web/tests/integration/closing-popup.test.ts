@@ -61,6 +61,9 @@ const ROUTES: Readonly<Record<string, string>> = {
     <label><input type="checkbox" onchange="this.checked = false; window.close()">Revert</label>
     <label><input type="checkbox" class="window-revert">Revert on window</label>
     <label><input type="checkbox" onclick="this.dispatchEvent(new Event('change', { bubbles: true })); event.preventDefault(); window.close()">Send own change</label>
+    <label><input type="checkbox" onchange="event.stopPropagation(); window.close()">Stopped</label>
+    <div onchange="event.stopPropagation()"><label><input type="checkbox" onchange="window.close()">Grouped</label></div>
+    <div onchange="event.stopPropagation(); event.target.checked = false; window.close()"><label><input type="checkbox">Set back by its group</label></div>
     <div id="host"></div>
     <script>
       window.addEventListener('change', (event) => {
@@ -108,7 +111,10 @@ const BROWSERS: readonly { readonly name: BrowserName; readonly installed: boole
 
 type Screen = Awaited<ReturnType<typeof launch>>['screen'];
 
-/** Changes whose box closes its popup tab: a box by role, in a shadow root, and through its label text. */
+/**
+ * Changes whose box closes its popup tab: a box by role, in a shadow root,
+ * through its label text, and one whose change the box or an ancestor stops.
+ */
 const CLOSING_CHANGES: readonly (readonly [string, (popup: Screen) => Promise<void>])[] = [
   ['check', (popup) => popup.getByRole('checkbox', 'Done').check()],
   ['uncheck', (popup) => popup.getByRole('checkbox', 'Keep open').uncheck()],
@@ -116,6 +122,8 @@ const CLOSING_CHANGES: readonly (readonly [string, (popup: Screen) => Promise<vo
   ['label text', (popup) => popup.getByText('Done').check()],
   ['span in a label', (popup) => popup.getByText('Span done').check()],
   ['radio', (popup) => popup.getByRole('radio', 'Radio done').check()],
+  ['change the box stops', (popup) => popup.getByRole('checkbox', 'Stopped').check()],
+  ['change an ancestor stops', (popup) => popup.getByRole('checkbox', 'Grouped').check()],
 ];
 
 describe.each(BROWSERS)('a popup tab a checkbox closes, in $name', ({ name, installed, reportsClose, covered, disabled }) => {
@@ -165,7 +173,7 @@ describe.each(BROWSERS)('a popup tab a checkbox closes, in $name', ({ name, inst
   it.skipIf(!installed)('fails a check whose box refuses the click or is set back as its popup tab closes', async () => {
     await using session = await launch(prepared);
     await session.screen.navigate('/opener');
-    for (const box of ['Refuse', 'Refuse now', 'Revert', 'Revert on window', 'Send own change']) {
+    for (const box of ['Refuse', 'Refuse now', 'Revert', 'Revert on window', 'Set back by its group', 'Send own change']) {
       const popup = await session.waitForScreen(() => session.screen.getByRole('button', 'Open').click());
       await expect(popup.getByRole('checkbox', box).check(), box).rejects.toMatchObject({ code: 'ACTION_FAILED' });
     }

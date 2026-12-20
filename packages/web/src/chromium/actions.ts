@@ -544,9 +544,9 @@ async function watchChecked(control: Step): Promise<{ readonly reported: () => b
  * click went out, as a popup whose Done checkbox closes it does, cannot be
  * read: the click counts as done only when the page reported the native box
  * in the wanted state on its change (`reportChecked`). A box that cancelled
- * the click, one whose change handler set it back or stopped the change, a
- * control that is no native box, and a tab that closes after a read found
- * the control unchanged, fail the action.
+ * the click, one whose change handler set it back, a control that is no
+ * native box, and a tab that closes after a read found the control
+ * unchanged, fail the action.
  */
 async function setChecked(step: Step, want: boolean): Promise<void> {
   const { page, budget } = step;

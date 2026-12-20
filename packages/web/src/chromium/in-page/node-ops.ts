@@ -1630,31 +1630,36 @@ export function nextFrame(): Promise<void> {
  * on the first trusted change of the native box `input`, until `ms` passes or
  * the returned cleanup function runs. Runs in the engine's isolated world, the
  * one world the binding is in, so the page can neither call it nor see it. The
- * change is read as it bubbles to its last stop, the window or the shadow root
- * it stops at, after the app's own change handlers on the way. A handler that
+ * change is read at the last node it reaches, after the app's own change
+ * handlers there and on the way: the window or the shadow root it stops at,
+ * or the box or ancestor whose handler stopped its propagation. A handler that
  * closes the window still lets this run, since a window closes only after the
  * event, and the report reaches the engine before the page's target goes
- * away. A box that cancels its click fires no change, and an app that stops
- * the change on the way leaves no report. A control that is no native input
- * returns `null` and never reports. Sent as source text: self-contained.
+ * away. A box that cancels its click fires no change, and a handler that
+ * stops the change immediately, before this listener on the same node, leaves
+ * no report. A control that is no native input returns `null` and never
+ * reports. Sent as source text: self-contained.
  */
 export function reportChecked(input: Node, binding: string, id: string, ms: number): (() => void) | null {
   if (!(input instanceof HTMLInputElement)) return null;
   const report: unknown = Reflect.get(globalThis, binding);
   if (typeof report !== 'function') throw new Error(`this world has no ${binding} binding to report through`);
-  const root = input.getRootNode();
-  const last = root instanceof ShadowRoot ? root : window;
+  const path: EventTarget[] = [];
+  for (let node: Node | null = input; node !== null; node = node.parentNode) path.push(node);
+  if (input.getRootNode() instanceof Document) path.push(window);
+  const last = path.at(-1);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const cleanup = (): void => {
     clearTimeout(timer);
-    last.removeEventListener('change', changed);
+    for (const node of path) node.removeEventListener('change', changed);
   };
   const changed = (event: Event): void => {
     if (!event.isTrusted || event.target !== input) return;
+    if (event.currentTarget !== last && !event.cancelBubble) return;
     report(`${id}:${input.checked ? '1' : '0'}`);
     cleanup();
   };
-  last.addEventListener('change', changed);
+  for (const node of path) node.addEventListener('change', changed);
   timer = setTimeout(cleanup, ms);
   return cleanup;
 }

@@ -330,19 +330,22 @@ function checkedState(control: Element, roles: readonly string[]): CheckedState 
  * returns `{ promise, stop }`, or `null` when `control` is no native input
  * (holding no listener or timer). `promise` resolves with the box's checked
  * state when it changes, or `null` after `ms` or when `stop()` runs. The
- * listener is on the window, or the shadow root a `change` event stops at, in
- * the bubble phase, so it runs after the app's own change handlers on the box
- * and reads the state they left. A handler that closes the page still lets
- * this run, since a window closes only after the event, and the answer
- * reaches the engine before the page's target goes away. A box that cancels
- * its click fires no change. The timer is the native one, which a paused
- * Playwright clock does not hold.
+ * state is read in the bubble phase at the last node the change reaches, after
+ * the app's own change handlers there and on the way: the window or the shadow
+ * root it stops at, or the box or ancestor whose handler stopped its
+ * propagation. A handler that closes the page still lets this run, since a
+ * window closes only after the event, and the answer reaches the engine
+ * before the page's target goes away. A box that cancels its click fires no
+ * change. The timer is the native one, which a paused Playwright clock does
+ * not hold.
  */
 function watchChange(control: Element, ms: number): ChangeWatch | null {
   if (!(control instanceof HTMLInputElement)) return null;
   const input = control;
-  const root = input.getRootNode();
-  const scope = root instanceof ShadowRoot ? root : window;
+  const path: EventTarget[] = [];
+  for (let node: Node | null = input; node !== null; node = node.parentNode) path.push(node);
+  if (input.getRootNode() instanceof Document) path.push(window);
+  const last = path.at(-1);
   // oxlint-disable-next-line no-underscore-dangle -- Playwright's name for its page clock, which keeps the native timers
   const timers = (window as { __pwClock?: { builtins?: Pick<Window, 'setTimeout' | 'clearTimeout'> } }).__pwClock?.builtins ?? window;
   let resolve: (state: boolean | null) => void = () => undefined;
@@ -350,16 +353,16 @@ function watchChange(control: Element, ms: number): ChangeWatch | null {
     resolve = r;
   });
   const done = (state: boolean | null): void => {
-    scope.removeEventListener('change', changed);
+    for (const node of path) node.removeEventListener('change', changed);
     timers.clearTimeout(timer);
     resolve(state);
   };
   // Only the browser's own change counts: one a click handler dispatches itself reads the box before a click it
   // then cancels is rolled back.
   const changed = (event: Event): void => {
-    if (event.isTrusted && event.target === input) done(input.checked);
+    if (event.isTrusted && event.target === input && (event.currentTarget === last || event.cancelBubble)) done(input.checked);
   };
-  scope.addEventListener('change', changed);
+  for (const node of path) node.addEventListener('change', changed);
   const timer = timers.setTimeout(() => done(null), ms);
   return { promise, stop: () => done(null) };
 }
