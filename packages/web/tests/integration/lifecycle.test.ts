@@ -736,7 +736,7 @@ describe('web engine lifecycle', () => {
       });
     });
 
-    it('swipes the viewport by its own size when the pane under the centre is at its end, unless the pane stops the scroll from chaining, in either text direction', async () => {
+    it('swipes the viewport by its own size when the pane under the centre is at its end, unless the pane stops the scroll from chaining, in either text direction or flex order', async () => {
       await inHandle(async (handle) => {
         await handle.navigate({ url: `${app.url}/` }, operation());
         const page = await testPage(handle);
@@ -776,6 +776,17 @@ describe('web engine lifecycle', () => {
         const rtl = await handle.observe({}, operation());
         await handle.perform(rtl.root.ref, { ...swipe, direction: 'left' }, operation());
         await expect.poll(() => page.evaluate(() => document.querySelector('#pane')?.scrollLeft)).toBe(-300);
+
+        // A bottom-anchored feed starts at its bottom edge, with its earlier entries above.
+        await page.setContent(`
+          <body style="margin: 0">
+            <div id="pane" style="position: fixed; top: 310px; left: 0; right: 0; height: 100px; overflow: auto; display: flex; flex-direction: column-reverse">
+              <div style="flex: 0 0 1000px"></div>
+            </div>
+          </body>`);
+        const feed = await handle.observe({}, operation());
+        await handle.perform(feed.root.ref, { ...swipe, direction: 'up' }, operation());
+        await expect.poll(() => page.evaluate(() => document.querySelector('#pane')?.scrollTop)).toBe(-50);
       });
     });
 
