@@ -86,7 +86,7 @@ export interface NodeOps {
   findScrollContainer(edge: 'top' | 'bottom' | 'left' | 'right', fromCenter?: boolean): Element | null;
   scrollToEdge(edge: 'top' | 'bottom' | 'left' | 'right'): Promise<{ readonly state: 'settled' | 'moved' | 'detached'; readonly from: number; readonly extent: number }>;
   probeActionable(enabled: boolean, scrolls: boolean, align?: ScrollAlign): Promise<ActionableProbe>;
-  swipeBox(align?: ScrollAlign): ActionableProbe;
+  swipeBox(vertical: boolean, align?: ScrollAlign): ActionableProbe;
   swipeArea(align?: ScrollAlign): Promise<SwipeArea>;
   checkFrameOwner(): Readiness;
   fillValue(value: string): Promise<FillOutcome>;
@@ -764,6 +764,38 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     context.fillStyle = value;
     return context.fillStyle !== '#010203';
   };
+  const wheelAim = (aimed: ActionableProbe & { readonly ok: true }, box: NonNullable<ReturnType<NodeOps['box']>>, vertical: boolean): ActionableProbe => {
+    const element = live();
+    const scrollsAlong = (at: Element): boolean => {
+      const range = vertical ? at.scrollHeight - at.clientHeight : at.scrollWidth - at.clientWidth;
+      if (range < 1) return false;
+      const style = getComputedStyle(at);
+      return /auto|scroll|overlay/.test(vertical ? style.overflowY : style.overflowX);
+    };
+    const doc = ownerDocOf(element);
+    if (element === doc.scrollingElement || !scrollsAlong(element)) return aimed;
+    const reaches = (x: number, y: number): boolean => {
+      if (!ops.hitTest(x, y).ok) return false;
+      for (let at = deepAt(doc, x, y); at !== null && at !== element; at = flatParent(at)) {
+        if (scrollsAlong(at)) return false;
+      }
+      return true;
+    };
+    if (reaches(aimed.point.x, aimed.point.y)) return aimed;
+    const left = Math.max(0, box.x);
+    const top = Math.max(0, box.y);
+    const right = Math.min(viewWidth(), box.x + box.width);
+    const bottom = Math.min(viewHeight(), box.y + box.height);
+    const shares = [0.5, 0.25, 0.75, 0.05, 0.95];
+    const candidates = shares.flatMap((x) => shares.map((y) => ({ x, y })))
+      .toSorted((a, b) => Math.hypot(a.x - 0.5, a.y - 0.5) - Math.hypot(b.x - 0.5, b.y - 0.5));
+    for (const share of candidates) {
+      const x = Math.floor(left + (right - left) * share.x);
+      const y = Math.floor(top + (bottom - top) * share.y);
+      if (reaches(x, y)) return { ...aimed, point: { x, y } };
+    }
+    return aimed;
+  };
   const validateDirectValue = (
     element: HTMLInputElement,
     value: string,
@@ -1215,13 +1247,16 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (!settledState.ok) return { ok: false, reason: settledState.reason };
       return aim(box);
     },
-    swipeBox(align) {
+    swipeBox(vertical, align) {
       const ready = ops.checkEnabled(false);
       if (!ready.ok) return ready;
       if (align !== undefined) ops.scrollIntoView(align);
       else ops.scrollIntoViewIfNeeded();
       const box = ops.box();
-      if (box !== null) return aim(box);
+      if (box !== null) {
+        const aimed = aim(box);
+        return aimed.ok ? wheelAim(aimed, box, vertical) : aimed;
+      }
       return getComputedStyle(live()).display === 'contents'
         ? { ok: false, reason: 'it has no box on screen to swipe', final: true }
         : { ok: false, reason: 'it has no box on screen to swipe' };
