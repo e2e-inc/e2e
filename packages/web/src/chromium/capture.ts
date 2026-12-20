@@ -33,7 +33,20 @@ interface FrameLayers {
 
 const VIEWPORT_WATCH_KEY = 'e2e.captureViewportWatch';
 
-const WATCH = `function (selector) {
+const PARSED = `function () {
+  if (document.documentElement !== null) return;
+  return new Promise((resolve) => {
+    const observer = new MutationObserver(() => {
+      if (document.documentElement === null) return;
+      observer.disconnect();
+      resolve();
+    });
+    observer.observe(document, { childList: true });
+  });
+}`;
+
+const WATCH = `async function (selector) {
+  await (${PARSED})();
   const key = Symbol.for(${JSON.stringify(VIEWPORT_WATCH_KEY)});
   globalThis[key]?.off();
   delete globalThis[key];
@@ -78,7 +91,8 @@ const WATCH = `function (selector) {
   return true;
 }`;
 
-const PLACE = `function (selector) {
+const PLACE = `async function (selector) {
+  await (${PARSED})();
   const tracked = Symbol.for(${JSON.stringify(CLOSED_SHADOW_ROOTS_KEY)}) in globalThis;
   return { ...(${placeMasks.toString()})(selector), tracked };
 }`;
