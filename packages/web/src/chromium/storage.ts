@@ -292,6 +292,24 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
               const id = 'key' in record ? record.key : unpack(record.keyEncoded);
               target.add(value, id as IDBValidKey | undefined);
             }
+            const last = (store.keyGeneratorValue ?? 1) - 1;
+            if (!store.autoIncrement || last < 1) continue;
+            // A key generator only moves past an explicit key, so a placeholder at the key before the next one moves it there.
+            const taken = target.count(last);
+            taken.addEventListener('success', () => {
+              if (taken.result > 0) return;
+              if (store.keyPath === undefined) {
+                target.add(null, last);
+              } else {
+                const placeholder: Record<string, unknown> = {};
+                let at = placeholder;
+                const path = store.keyPath.split('.');
+                for (const part of path.slice(0, -1)) at = (at[part] = {}) as Record<string, unknown>;
+                at[path.at(-1)!] = last;
+                target.add(placeholder);
+              }
+              target.delete(last);
+            });
           }
         });
       } finally {
@@ -376,7 +394,22 @@ async function storageForFrame(session: Session, frameId: string, origin: string
     }
     throw new Error('the browser could not access origin storage');
   }
-  return result.value;
+  const value: unknown = result.value;
+  if (seed === undefined && isOrigin(value)) await readKeyGenerators(session, value);
+  return value;
+}
+
+// A page cannot read a store's key generator, and its records alone would restart it after the largest kept key.
+async function readKeyGenerators(session: Session, origin: Origin): Promise<void> {
+  for (const db of origin.indexedDB ?? []) {
+    for (const store of db.stores) {
+      if (!store.autoIncrement) continue;
+      const { keyGeneratorValue } = await session.send('IndexedDB.getMetadata', {
+        storageKey: `${origin.origin}/`, databaseName: db.name, objectStoreName: store.name,
+      });
+      store.keyGeneratorValue = keyGeneratorValue;
+    }
+  }
 }
 
 /** Prefer live frames and read closed origins in a background target of the same context. */

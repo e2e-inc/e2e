@@ -1047,6 +1047,45 @@ describe('direct Chromium services', () => {
     ])`, tab.session)).toEqual(['Blob', 'image/png', [0, 255, 7], true, 'File', 'photo.png', 'image/png', 12345, [0, 255, 7]]);
   });
 
+  it('keeps the next auto-increment key of an IndexedDB store across a snapshot', async () => {
+    await navigate(session);
+    await evaluate(`new Promise((resolve, reject) => {
+      const open = indexedDB.open('queue');
+      open.onupgradeneeded = () => {
+        const jobs = open.result.createObjectStore('jobs', { autoIncrement: true });
+        jobs.add('csv');
+        jobs.add('csv');
+        jobs.delete(IDBKeyRange.lowerBound(0));
+        const drafts = open.result.createObjectStore('drafts', { keyPath: 'meta.id', autoIncrement: true });
+        drafts.add({ title: 'kept' });
+        drafts.add({ title: 'cancelled' });
+        drafts.add({ title: 'cancelled' });
+        drafts.delete(IDBKeyRange.lowerBound(2));
+        open.result.createObjectStore('fresh', { autoIncrement: true });
+      };
+      open.onsuccess = () => { open.result.close(); resolve(true); };
+      open.onerror = () => reject(open.error);
+    })`);
+    const saved = await exportStorageState(connection, contextId, [session]);
+    const restored = await context();
+    await importStorageState(connection, restored, parseStorageState(await serializeStorageState(saved).text()));
+    const tab = await page(restored);
+    await navigate(tab.session);
+    expect(await evaluate(`new Promise((resolve, reject) => {
+      const open = indexedDB.open('queue');
+      open.onsuccess = () => {
+        const transaction = open.result.transaction(['jobs', 'drafts', 'fresh'], 'readwrite');
+        const job = transaction.objectStore('jobs').add('csv');
+        const draft = transaction.objectStore('drafts').add({ title: 'next' });
+        const fresh = transaction.objectStore('fresh').add('first');
+        const kept = transaction.objectStore('drafts').getAll();
+        transaction.oncomplete = () => resolve([job.result, draft.result, fresh.result, kept.result.map((record) => record.title)]);
+        transaction.onerror = () => reject(transaction.error);
+      };
+      open.onerror = () => reject(open.error);
+    })`, tab.session)).toEqual([3, 4, 1, ['kept', 'next']]);
+  });
+
   it('preserves invalid Dates and sparse array holes across IndexedDB snapshots', async () => {
     await navigate(session);
     await evaluate(`new Promise((resolve, reject) => {

@@ -33,6 +33,8 @@ interface KeyPath {
 interface Store extends KeyPath {
   name: string;
   autoIncrement: boolean;
+  // Chromium only: the key the store's generator hands out next, which deleted records leave above the largest kept key.
+  keyGeneratorValue?: number;
   indexes: (KeyPath & { name: string; unique: boolean; multiEntry: boolean })[];
   records: { key?: unknown; keyEncoded?: unknown; value?: unknown; valueEncoded?: unknown }[];
 }
@@ -321,6 +323,7 @@ function isStore(entry: unknown): boolean {
     isRecord(entry) &&
     typeof entry['name'] === 'string' &&
     typeof entry['autoIncrement'] === 'boolean' &&
+    (entry['keyGeneratorValue'] === undefined || (Number.isInteger(entry['keyGeneratorValue']) && (entry['keyGeneratorValue'] as number) >= 1)) &&
     isKeyPath(entry) &&
     everyOf(entry['records'], isRecord) &&
     everyOf(entry['indexes'], (index) => isRecord(index) && typeof index['name'] === 'string' && typeof index['multiEntry'] === 'boolean' && typeof index['unique'] === 'boolean' && isKeyPath(index))
