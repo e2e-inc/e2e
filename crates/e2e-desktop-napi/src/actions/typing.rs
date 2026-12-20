@@ -86,15 +86,83 @@ fn holds_typing_window<W: PartialEq + Clone>(typing_in: &mut Option<W>, focused:
     }
 }
 
+/// Maximum ancestor hops when an element reports no `AXWindow` attribute and ownership is checked via `AXParent`.
+const MAX_WINDOW_PARENT_HOPS: usize = 64;
+
+/// Whether `candidate`, a window element owning a focused control, belongs to the target `window` (and the pinned
+/// `typing_in` window once confirmed). When typing began in a sheet (`typing_in != window`), controls inside that sheet
+/// may report either the sheet or its parent `window` as their `AXWindow`.
+fn matches_target_window<W: PartialEq>(candidate: &W, window: &W, typing_in: Option<&W>, holds_window: impl FnOnce(&W) -> Outcome<bool>) -> Outcome<bool> {
+    match typing_in {
+        Some(pinned) => Ok(candidate == pinned || candidate == window),
+        None => {
+            if candidate == window {
+                Ok(true)
+            } else {
+                holds_window(candidate)
+            }
+        }
+    }
+}
+
+/// Verifies that a native focused element `live` belongs to `window` (or its pinned `typing_in` sheet). Checks identity
+/// with the target window first, then `ax_window` (`AXWindow`), and only when `AXWindow` is absent walks `ax_parent`
+/// (`AXParent`) up to `MAX_WINDOW_PARENT_HOPS` so elements in another window or a status-item popover (under
+/// `AXExtrasMenuBar`, in no window) are refused.
+fn owns_focused_element<E: PartialEq + Clone>(
+    live: &E,
+    window: &E,
+    typing_in: Option<&E>,
+    ax_window: impl FnOnce(&E) -> Outcome<Option<E>>,
+    mut ax_parent: impl FnMut(&E) -> Outcome<Option<E>>,
+    holds_window: impl FnOnce(&E) -> Outcome<bool>,
+) -> Outcome<bool> {
+    if live == window || typing_in.is_some_and(|pinned| live == pinned) {
+        return Ok(true);
+    }
+    if let Some(owner) = ax_window(live)? {
+        return matches_target_window(&owner, window, typing_in, holds_window);
+    }
+    let mut current = live.clone();
+    for _ in 0..MAX_WINDOW_PARENT_HOPS {
+        let Some(parent) = ax_parent(&current)? else {
+            return Ok(false);
+        };
+        if &parent == window || typing_in.is_some_and(|pinned| &parent == pinned) {
+            return Ok(true);
+        }
+        if parent == current {
+            return Ok(false);
+        }
+        current = parent;
+    }
+    Ok(false)
+}
+
+/// Whether `live` belongs to `window` (or its pinned `typing_in` sheet).
+fn element_in_window(live: &Element, window: &Element, typing_in: Option<&Element>) -> Outcome<bool> {
+    owns_focused_element(
+        live,
+        window,
+        typing_in,
+        |element| element_attribute(element, "AXWindow", "type"),
+        |element| element_attribute(element, "AXParent", "type"),
+        |owner| holds(owner, window, "type"),
+    )
+}
+
 /// Revalidates the focused control after `AXFocusedWindow` is read. On the first key, a named control must still hold
-/// focus and any live target is rechecked for disabled state; on later keys of window-only typing, a control that took
-/// focus during the window read is checked for disabled state and replaces `previous`.
+/// focus and any live target is rechecked for window ownership and disabled state; on later keys of window-only typing,
+/// a control that took focus during the window read is checked for window ownership and disabled state and replaces
+/// `previous`.
+#[allow(clippy::too_many_arguments)]
 fn confirm_live_target<E: PartialEq + Clone>(
     first_key: bool,
     expected: Option<&E>,
     previous: Option<E>,
     confirmed_app_focused: Option<E>,
     expected_focused: impl FnOnce() -> Outcome<bool>,
+    in_window: impl FnOnce(&E) -> Outcome<bool>,
     disabled: impl FnOnce(&E) -> Outcome<bool>,
 ) -> Outcome<(Option<E>, bool)> {
     let next = match (confirmed_app_focused, expected) {
@@ -116,11 +184,23 @@ fn confirm_live_target<E: PartialEq + Clone>(
     let changed = next != previous;
     if (changed || first_key)
         && let Some(live) = &next
-        && disabled(live)?
     {
-        let message =
-            if first_key { "the control that has keyboard focus is disabled; nothing was typed" } else { "the control that has keyboard focus is disabled" };
-        return Err(Failure::refused(codes::ACTION_FAILED, message));
+        if !in_window(live)? {
+            let message = if first_key {
+                "the control that has keyboard focus belongs to another window or status item; nothing was typed"
+            } else {
+                "typing stopped: keyboard focus moved to another window or status item"
+            };
+            return Err(Failure::refused(codes::ACTION_FAILED, message));
+        }
+        if disabled(live)? {
+            let message = if first_key {
+                "the control that has keyboard focus is disabled; nothing was typed"
+            } else {
+                "the control that has keyboard focus is disabled"
+            };
+            return Err(Failure::refused(codes::ACTION_FAILED, message));
+        }
     }
     Ok((next, changed))
 }
@@ -159,12 +239,18 @@ fn type_into(pid: i32, window: &Element, element: Option<&Element>, text: &str, 
     let typing_in = std::cell::RefCell::new(initial_window);
     // Coming forward can run a handler that opens a sheet or another window, and the app can move focus on: the keys
     // would then go there. When typing targets a specific control, it must hold the app's focus before the first key;
-    // a disabled focused control receives nothing even when typing through the window (for example below `maxDepth`).
+    // whenever a native focused element exists, verify it belongs to the target window (not another window or a
+    // status-item popover) and is enabled even when typing through the window (for example below `maxDepth`).
     let initial_focus = element_attribute(&Element::application(pid), "AXFocusedUIElement", "type")?;
     if let Some(expected) = element
         && !element_holds_focus(expected, initial_focus.as_ref())?
     {
         return Err(Failure::refused(codes::ACTION_FAILED, "the field lost keyboard focus before typing began, so nothing was typed"));
+    }
+    if let Some(live) = initial_focus.as_ref()
+        && !element_in_window(live, window, typing_in.borrow().as_ref())?
+    {
+        return Err(Failure::refused(codes::ACTION_FAILED, "the control that has keyboard focus belongs to another window or status item; nothing was typed"));
     }
     if let Some(target) = initial_focus.as_ref().or(element)
         && is_disabled(target)?
@@ -234,10 +320,18 @@ fn type_into(pid: i32, window: &Element, element: Option<&Element>, text: &str, 
             None => Ok(false),
         })?;
         let mut count = target.as_ref().and_then(&length);
-        if let Some(target) = &target
-            && is_disabled(target)?
-        {
-            return Err(Failure::refused(codes::ACTION_FAILED, "the control that has keyboard focus is disabled"));
+        if let Some(target) = &target {
+            if !element_in_window(target, window, typing_in.borrow().as_ref())? {
+                let message = if last.is_none() {
+                    "the control that has keyboard focus belongs to another window or status item; nothing was typed"
+                } else {
+                    "typing stopped: keyboard focus moved to another window or status item"
+                };
+                return Err(Failure::refused(codes::ACTION_FAILED, message));
+            }
+            if is_disabled(target)? {
+                return Err(Failure::refused(codes::ACTION_FAILED, "the control that has keyboard focus is disabled"));
+            }
         }
         let focused = element_attribute(&Element::application(pid), "AXFocusedWindow", "type")?;
         let held = holds_typing_window(&mut typing_in.borrow_mut(), focused.as_ref(), |focused| holds(focused, window, "type"))?;
@@ -245,8 +339,8 @@ fn type_into(pid: i32, window: &Element, element: Option<&Element>, text: &str, 
         if held && forward {
             if last.is_none() || element.is_none() {
                 // Re-read focus after `AXFocusedWindow` (which waits on the app): before the first key a handler may
-                // have moved focus to another field, and on the window-only path a disabled control may have taken
-                // focus during the window read.
+                // have moved focus to another field, and on the window-only path a disabled or foreign-window control
+                // may have taken focus during the window read.
                 let confirmed = focused_checked()?;
                 let (next_target, changed) = confirm_live_target(
                     last.is_none(),
@@ -257,6 +351,7 @@ fn type_into(pid: i32, window: &Element, element: Option<&Element>, text: &str, 
                         Some(expected) => element_holds_focus(expected, None),
                         None => Ok(false),
                     },
+                    |live| element_in_window(live, window, typing_in.borrow().as_ref()),
                     is_disabled,
                 )?;
                 target = next_target;
@@ -295,7 +390,7 @@ fn type_into(pid: i32, window: &Element, element: Option<&Element>, text: &str, 
 
 #[cfg(test)]
 mod tests {
-    use super::{confirm_live_target, holds_typing_window, matches_focus, resolve_live_target, type_window};
+    use super::{confirm_live_target, holds_typing_window, matches_focus, owns_focused_element, resolve_live_target, type_window};
     use crate::failure::{Delivery, Failure, codes};
     use crate::runs::cancel_input;
     use std::time::{Duration, Instant};
@@ -345,23 +440,89 @@ mod tests {
     }
 
     #[test]
-    fn revalidates_focused_control_and_disabled_state_after_window_read() {
+    fn verifies_native_focused_element_belongs_to_target_window() {
+        // Element is the target window itself -> owned without reading AXWindow.
+        assert!(
+            owns_focused_element(&1, &1, Some(&1), |_| panic!("no AXWindow needed"), |_| panic!("no AXParent needed"), |_| panic!("no holds needed")).unwrap()
+        );
+
+        // Element inside the target window via AXWindow -> owned.
+        assert!(owns_focused_element(&10, &1, Some(&1), |_| Ok(Some(1)), |_| panic!("no AXParent needed"), |_| panic!("no holds needed")).unwrap());
+
+        // Element inside a sheet that was focused from the start (typing_in = Some(2)) may report either the sheet or
+        // its parent window (1) as AXWindow.
+        assert!(owns_focused_element(&20, &1, Some(&2), |_| Ok(Some(2)), |_| panic!("no AXParent"), |_| panic!("no holds")).unwrap());
+        assert!(owns_focused_element(&20, &1, Some(&2), |_| Ok(Some(1)), |_| panic!("no AXParent"), |_| panic!("no holds")).unwrap());
+
+        // Element inside a newly opened sheet (2) after typing began in window (1) -> refused.
+        assert!(!owns_focused_element(&20, &1, Some(&1), |_| Ok(Some(2)), |_| panic!("no AXParent"), |_| panic!("no holds")).unwrap());
+
+        // Element in another normal window or a status-item popover with its own window (3) -> refused.
+        assert!(!owns_focused_element(&30, &1, Some(&1), |_| Ok(Some(3)), |_| panic!("no AXParent"), |_| panic!("no holds")).unwrap());
+        assert!(!owns_focused_element(&30, &1, None, |_| Ok(Some(3)), |_| panic!("no AXParent"), |w| Ok(*w == 1)).unwrap());
+
+        // Element in a status-item popover with no AXWindow whose AXParent chain leads to AXExtrasMenuBar (99) -> None -> refused.
+        let status_parent = |node: &i32| match *node {
+            40 => Ok(Some(41)), // AXPopover
+            41 => Ok(Some(99)), // AXExtrasMenuBar
+            _ => Ok(None),
+        };
+        assert!(!owns_focused_element(&40, &1, Some(&1), |_| Ok(None), status_parent, |_| panic!("no holds")).unwrap());
+
+        // Custom element inside the target window with no AXWindow whose AXParent chain reaches window (1) -> owned.
+        let window_parent = |node: &i32| match *node {
+            50 => Ok(Some(51)),
+            51 => Ok(Some(1)),
+            _ => Ok(None),
+        };
+        assert!(owns_focused_element(&50, &1, Some(&1), |_| Ok(None), window_parent, |_| panic!("no holds")).unwrap());
+
+        // A stall reading AXWindow fails closed as APP_UNRESPONSIVE.
+        let stall = owns_focused_element(
+            &60,
+            &1,
+            Some(&1),
+            |_| Err(Failure::refused(codes::APP_UNRESPONSIVE, "stalled")),
+            |_| panic!("no AXParent"),
+            |_| panic!("no holds"),
+        )
+        .expect_err("propagates stall");
+        assert_eq!(stall.code, codes::APP_UNRESPONSIVE);
+    }
+
+    #[test]
+    fn revalidates_focused_control_window_ownership_and_disabled_state_after_window_read() {
         // Window-only path: a disabled control taking focus during AXFocusedWindow is refused on key 1 and later keys.
-        let key1 = confirm_live_target(true, None, None, Some(2), || panic!("no expected"), |el| Ok(*el == 2)).expect_err("refuses disabled control on key 1");
+        let key1 = confirm_live_target(true, None, None, Some(2), || panic!("no expected"), |_| Ok(true), |el| Ok(*el == 2))
+            .expect_err("refuses disabled control on key 1");
         assert_eq!(key1.code, codes::ACTION_FAILED);
-        let key2 =
-            confirm_live_target(false, None, Some(1), Some(2), || panic!("no expected"), |el| Ok(*el == 2)).expect_err("refuses disabled control on key 2");
+        let key2 = confirm_live_target(false, None, Some(1), Some(2), || panic!("no expected"), |_| Ok(true), |el| Ok(*el == 2))
+            .expect_err("refuses disabled control on key 2");
         assert_eq!(key2.code, codes::ACTION_FAILED);
 
-        // Window-only path: unchanged control on key 2+ skips redundant AXEnabled read.
-        assert_eq!(confirm_live_target(false, None, Some(1), Some(1), || panic!("no expected"), |_| panic!("unchanged")).unwrap(), (Some(1), false));
-        // Window-only path: newly focused enabled control updates target and flags changed.
-        assert_eq!(confirm_live_target(false, None, None, Some(2), || panic!("no expected"), |_| Ok(false)).unwrap(), (Some(2), true));
+        // Window-only path: an enabled focused control belonging to a status popover or another window is refused on key 1 and key 2+.
+        let foreign_key1 = confirm_live_target(true, None, None, Some(9), || panic!("no expected"), |_| Ok(false), |_| panic!("foreign fails before disabled"))
+            .expect_err("refuses foreign focused control on key 1");
+        assert_eq!(foreign_key1.code, codes::ACTION_FAILED);
+        let foreign_key2 =
+            confirm_live_target(false, None, Some(1), Some(9), || panic!("no expected"), |_| Ok(false), |_| panic!("foreign fails before disabled"))
+                .expect_err("refuses foreign focused control on key 2");
+        assert_eq!(foreign_key2.code, codes::ACTION_FAILED);
+
+        // Window-only path: unchanged control on key 2+ skips redundant ownership and AXEnabled reads.
+        assert_eq!(
+            confirm_live_target(false, None, Some(1), Some(1), || panic!("no expected"), |_| panic!("unchanged"), |_| panic!("unchanged")).unwrap(),
+            (Some(1), false)
+        );
+        // Window-only path: newly focused enabled control in the target window updates target and flags changed.
+        assert_eq!(confirm_live_target(false, None, None, Some(2), || panic!("no expected"), |_| Ok(true), |_| Ok(false)).unwrap(), (Some(2), true));
 
         // Named control path on key 1: focus moving to another control or control becoming disabled is refused.
-        let moved = confirm_live_target(true, Some(&1), Some(1), Some(2), || panic!("app focus authoritative"), |_| Ok(false)).expect_err("focus moved");
+        let moved =
+            confirm_live_target(true, Some(&1), Some(1), Some(2), || panic!("app focus authoritative"), |_| Ok(true), |_| Ok(false)).expect_err("focus moved");
         assert_eq!(moved.code, codes::ACTION_FAILED);
-        let disabled = confirm_live_target(true, Some(&1), Some(1), Some(1), || panic!("app focus authoritative"), |_| Ok(true)).expect_err("disabled");
+        let disabled =
+            confirm_live_target(true, Some(&1), Some(1), Some(1), || panic!("app focus authoritative"), |_| Ok(true), |_| Ok(true)).expect_err("disabled");
         assert_eq!(disabled.code, codes::ACTION_FAILED);
     }
 
