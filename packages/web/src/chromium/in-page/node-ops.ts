@@ -786,13 +786,17 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     const top = Math.max(0, box.y);
     const right = Math.min(viewWidth(), box.x + box.width);
     const bottom = Math.min(viewHeight(), box.y + box.height);
-    const shares = [0.5, 0.25, 0.75, 0.05, 0.95];
-    const candidates = shares.flatMap((x) => shares.map((y) => ({ x, y })))
-      .toSorted((a, b) => Math.hypot(a.x - 0.5, a.y - 0.5) - Math.hypot(b.x - 0.5, b.y - 0.5));
-    for (const share of candidates) {
-      const x = Math.floor(left + (right - left) * share.x);
-      const y = Math.floor(top + (bottom - top) * share.y);
-      if (reaches(x, y)) return { ...aimed, point: { x, y } };
+    const along = (low: number, high: number): number[] => {
+      const span = high - low;
+      const inset = Math.min(2, span / 2);
+      return [...[0.5, 0.25, 0.75, 0.05, 0.95].map((share) => low + span * share), low + inset, high - 1 - inset].map(Math.floor);
+    };
+    const offCentre = (x: number, y: number): number =>
+      Math.hypot((x - (left + right) / 2) / (right - left), (y - (top + bottom) / 2) / (bottom - top));
+    const candidates = along(left, right).flatMap((x) => along(top, bottom).map((y) => ({ x, y })))
+      .toSorted((a, b) => offCentre(a.x, a.y) - offCentre(b.x, b.y));
+    for (const point of candidates) {
+      if (reaches(point.x, point.y)) return { ...aimed, point };
     }
     return aimed;
   };
