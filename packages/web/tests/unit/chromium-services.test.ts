@@ -92,6 +92,15 @@ async function listen() {
     } else if (req.url === '/shared.js') {
       res.writeHead(200, { 'Content-Type': 'application/javascript' });
       res.end("onconnect = (event) => event.ports[0].postMessage('synced')");
+    } else if (req.url === '/presence.js') {
+      res.writeHead(200, { 'Content-Type': 'application/javascript' });
+      res.end(`onconnect = ({ ports: [port] }) => {
+        port.onmessage = () => fetch('/offline').then(() => port.postMessage('online'), () => port.postMessage('offline'));
+        Promise.all([fetch('/worker-data').then(r => r.text()), fetch('/echo').then(r => r.json())])
+          .then(([body, { headers }]) => port.postMessage([body, headers['x-gate'], headers['user-agent'], headers['accept-language'], navigator.language]));
+        console.warn('presence offline');
+        throw new Error('presence timeout');
+      }`);
     } else if (req.url === '/worker.js') {
       res.writeHead(200, { 'Content-Type': 'application/javascript' });
       res.end("console.log('worker started')");
@@ -1546,17 +1555,36 @@ process.stdin.on('end', () => {
     }
   });
 
-  it('starts a shared worker that no handle sets up', async () => {
-    const { worker } = await startWorker({}, { app: appAt(app.origin) });
+  // Its navigator.userAgent stays the browser's own, as a service worker's does: Chromium fixes it as it creates the worker.
+  it('sets up a shared worker as the context\'s: routes, headers, identity, connectivity, logs and errors', async () => {
+    const { worker } = await startWorker({ headers: { 'X-Gate': 'open' }, userAgent: 'Dispatch/23', locale: 'de-DE' }, { app: appAt(app.origin) });
     try {
-      const tab = await testPage((await openHandle(worker)).handle);
+      const { handle, events } = await openHandle(worker);
+      const surface = chromiumOf(handle);
+      const tab = await testPage(surface);
       await tab.goto(app.origin);
-      expect(await tab.evaluate(() => new Promise((resolve) => {
-        const { port } = new SharedWorker('/shared.js');
-        port.addEventListener('message', (event) => resolve(event.data), { once: true });
-        port.start();
-        setTimeout(() => resolve('paused'), 3_000);
-      }))).toBe('synced');
+      await surface.route('/worker-data', (route) => route.fulfill({ body: 'routed' }), call());
+      const [request, result] = await Promise.all([
+        surface.network().waitForRequest('/worker-data', undefined, call()),
+        tab.evaluate(() => new Promise((resolve) => {
+          const { port } = new SharedWorker('/presence.js');
+          Object.assign(window, { port });
+          port.addEventListener('message', (event) => resolve(event.data), { once: true });
+          port.start();
+        })),
+      ]);
+      expect(request.url).toBe(resolveUrl('/worker-data'));
+      expect(result).toEqual(['routed', 'open', 'Dispatch/23', 'de-DE', 'de-DE']);
+      await vi.waitFor(() => expect(events).toEqual(expect.arrayContaining([
+        expect.objectContaining({ type: 'console', text: 'presence offline', level: 'warning' }),
+        expect.objectContaining({ type: 'pageError', error: expect.objectContaining({ message: 'presence timeout' }) }),
+      ])));
+      await surface.unrouteAll();
+      await surface.network().setOffline(true);
+      expect(await tab.evaluate(`new Promise(resolve => {
+        port.onmessage = event => resolve(event.data);
+        port.postMessage('check');
+      })`)).toBe('offline');
     } finally {
       await worker.dispose({ signal: AbortSignal.timeout(10_000) });
     }

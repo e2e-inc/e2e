@@ -660,16 +660,18 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
   /** A page of the binding's context attached: a page the engine is creating, the app's, or, while the binding opens, one the browser had. */
   private attached(binding: Binding, event: Protocol.Target.AttachedToTargetEvent): void {
     const { targetInfo, sessionId } = event;
-    if (targetInfo.type === 'service_worker') {
+    if (targetInfo.type === 'service_worker' || targetInfo.type === 'shared_worker') {
+      const { type } = targetInfo;
       const { connection } = binding.browser;
       const session = connection.session(sessionId);
+      // A service worker's requests and errors stay out of the app log; a shared worker's are the app's own, as a dedicated worker's are.
       installCdpAppLog(session, targetInfo.targetId, (entry) => {
-        if (entry.type === 'console') this.emit(entry);
+        if (type === 'shared_worker' || entry.type === 'console') this.emit(entry);
       }, this.pageLogs, { ownNavigation: () => false, testPage: () => undefined });
       // Sent ahead of the resume, which the session runs after it, as a dedicated worker's is.
       const override = userAgentOverride(this.settings.userAgent, this.settings.locale);
       if (override !== undefined) void session.send('Emulation.setUserAgentOverride', override).catch(() => undefined);
-      void binding.network.attachServiceWorker(session).catch(() => releaseTarget(connection, sessionId));
+      void binding.network.attachWorker(session, type).catch(() => releaseTarget(connection, sessionId));
       return;
     }
     const { targetId } = targetInfo;

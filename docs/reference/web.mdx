@@ -2029,8 +2029,9 @@ frame, and worker in the context, and exposes them through
 [`app.logs`](/reference/app#logs) and [`app.errors`](/reference/app#errors),
 as well as that tab's
 [`screen.logs` and `screen.errors`](/reference/context#screen-logs-and-screen-errors).
-A service worker runs outside any single tab, so its console messages appear
-only in `app.logs`. Its uncaught errors aren't collected.
+A service worker or a shared worker runs outside any single tab, so its
+console messages and errors appear only in `app.logs` and `app.errors`. A
+service worker's uncaught errors aren't collected.
 
 - Console methods map to log levels: `console.error()` and
   `console.assert()` produce `error`, `console.warn()` produces `warning`,

@@ -61,6 +61,7 @@ interface SessionState {
   readonly worker: boolean;
   /** A service worker's: routed, but out of the request and response waits, which hear pages only. */
   readonly serviceWorker: boolean;
+  readonly page: boolean;
   readonly requests: Map<string, InFlight>;
   readonly paused: Map<string, Interception>;
   readonly redirects: Map<string, { headers: HeadersMap; replace: boolean }>;
@@ -504,10 +505,10 @@ export class CdpNetworkManager {
   }
 
   /** Installs listeners before enabling delivery, including when a popup is paused on startup. */
-  async attachSession(session: Session, type: 'page' | 'worker' | 'service_worker' = 'page'): Promise<void> {
+  async attachSession(session: Session, type: 'page' | 'worker' | 'service_worker' | 'shared_worker' = 'page'): Promise<void> {
     if (this.sessions.has(session)) return;
     const state: SessionState = {
-      worker: type === 'worker', serviceWorker: type === 'service_worker', requests: new Map(), paused: new Map(), redirects: new Map(), fetchIds: new Map(), authAttempts: new Set(),
+      worker: type === 'worker', serviceWorker: type === 'service_worker', page: type === 'page', requests: new Map(), paused: new Map(), redirects: new Map(), fetchIds: new Map(), authAttempts: new Set(),
       off: [], activeRoutes: 0, intercepting: false, bypassing: false, cacheDisabled: false,
     };
     this.sessions.set(session, state);
@@ -629,10 +630,10 @@ export class CdpNetworkManager {
     state.registrationBlock = identifier;
   }
 
-  /** Apply connectivity and routes before the worker runs, keeping its own fetches out of page request waits. */
-  async attachServiceWorker(session: Session): Promise<void> {
+  /** Apply connectivity and routes before a service or shared worker runs. */
+  async attachWorker(session: Session, type: 'service_worker' | 'shared_worker'): Promise<void> {
     const enabled = Promise.all([session.send('Network.enable'), session.send('Runtime.enable')]);
-    await Promise.all([enabled, this.attachSession(session, 'service_worker')]);
+    await Promise.all([enabled, this.attachSession(session, type)]);
     await session.send('Runtime.runIfWaitingForDebugger');
   }
 
@@ -735,7 +736,7 @@ export class CdpNetworkManager {
     // Fetch.disable would resume a paused request when its own handler removes the last route.
     if (!detach && state.activeRoutes > 0 && !this.routes.length) return Promise.resolve();
     // Bypassing service workers is a page's setting.
-    const bypass = !detach && this.headers !== undefined && !state.serviceWorker;
+    const bypass = !detach && this.headers !== undefined && state.page;
     const disableCache = bypass || (!detach && this.routes.length > 0);
     const handleAuthRequests = !detach && this.settings.basicAuth !== undefined;
     const intercept = disableCache || handleAuthRequests;
