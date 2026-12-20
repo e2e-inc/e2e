@@ -123,6 +123,7 @@ describe.each<BrowserProviderScope>(['worker', 'attempt'])('downloads through a 
     remoteDisk = mkdtempSync(path.join(tmpdir(), 'e2e-browser-stalled-'));
     chrome = await launchRemoteChrome();
     let readSignal: AbortSignal | undefined;
+    let checked = false;
     const provider: BrowserProvider = {
       name: 'stalled-remote', scope,
       acquire: async () => ({ id: 'stalled-lease', cdpEndpoint: chrome!.endpoint }),
@@ -132,6 +133,7 @@ describe.each<BrowserProviderScope>(['worker', 'attempt'])('downloads through a 
         async read(_lease, file, { signal: readCancellation }) {
           readSignal = readCancellation;
           expect((await readFile(file)).toString()).toBe('stalled provider body');
+          checked = true;
           return new Promise<Uint8Array>((_resolve, reject) => {
             if (readCancellation.aborted) reject(new Error('provider read canceled'));
             else readCancellation.addEventListener('abort', () => reject(new Error('provider read canceled')), { once: true });
@@ -163,6 +165,7 @@ describe.each<BrowserProviderScope>(['worker', 'attempt'])('downloads through a 
       ]);
       expect(readSignal).toBeDefined();
       expect(result).toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('did not finish') });
+      expect(checked).toBe(true);
       expect(readSignal?.aborted).toBe(true);
       expect(events.filter((event) => event.type === 'download')).toEqual([]);
     } finally { clearTimeout(watchdog); }
