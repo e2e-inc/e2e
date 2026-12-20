@@ -187,9 +187,11 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
       origin = ms - Math.floor(elapsed());
       timeOrigin ??= ms;
     },
-    // Replay in a new document moves elapsed time, back as well, with no page timer registered yet to fire.
+    // Replay in a new document moves elapsed time, back as well. An init script between two clock scripts may
+    // already have set a timer, and it moves along so it keeps its delay, as Playwright's lazy replay leaves it.
     shift(ms) {
       ticks += ms;
+      for (const timer of timers.values()) timer.due += ms;
       arm();
     },
   };

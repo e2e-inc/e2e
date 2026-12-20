@@ -156,4 +156,14 @@ describe('clock replay script', () => {
     // Each native read in the sandbox advances 5 ms, so the two clocks may differ by a few reads.
     expect(Math.abs(wall - (origin + monotonic))).toBeLessThan(100);
   });
+
+  it('keeps the delay of a timer an init script set between two replayed clock calls', async () => {
+    const T0 = Date.parse('2024-02-02T08:00:00Z');
+    const installedAt = Date.now() - 60_000;
+    const { evaluate, runFor } = replayInAdvancingClock([{ call: { method: 'install', ms: T0 }, at: installedAt }]);
+    evaluate(`globalThis.reminder = 'scheduled'; setTimeout(() => { reminder = 'due'; }, 10_000);`);
+    evaluate(clockScript([{ method: 'pauseAt', ms: T0 + 5_000 }], installedAt + 5_000));
+    await runFor(10_000);
+    expect(evaluate('reminder')).toBe('due');
+  });
 });
