@@ -10,8 +10,8 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { closedScreenError, defineEngine, EngineError, FIRST_SCREEN, resolveExpression, TestError, type EngineCall, type EngineEvent, type SemanticNode } from '@e2e-dev/core/engine';
+import { afterEach, describe, expect, it } from 'vitest';
+import { closedScreenError, customLocator, defineEngine, EngineError, FIRST_SCREEN, resolveExpression, scopeScreen, TestError, type EngineCall, type EngineEvent, type Locator, type SemanticNode } from '@e2e-dev/core/engine';
 import { localArtifacts } from '@e2e-dev/core/lib/run/artifacts';
 import { launchSession, type AutomationSession } from '@e2e-dev/core/lib/run/automation-session';
 import { startHost, type StandaloneHost } from '@e2e-dev/core/lib/run/standalone';
@@ -52,6 +52,7 @@ function createStartupWindowEngine() {
   let extendCalls = 0;
   let spoofedRuns = 0;
   let storedBlob: Blob = new Blob(['{}'], { type: 'application/json' });
+  let onAfterType: ((event: { readonly windowId: string; readonly text: string }) => void) | undefined;
   const open: WindowState[] = [];
   const keyboardEvents: { readonly windowId: string; readonly method: 'press' | 'type'; readonly value: string }[] = [];
   const videoEvents: ('start' | 'stop')[] = [];
@@ -159,7 +160,17 @@ function createStartupWindowEngine() {
             },
             async locate(expression, call: EngineCall) {
               const win = resolveWindow(call.screenId);
-              return resolveExpression(expression, [treeOf(win)]);
+              return resolveExpression(expression, [treeOf(win)], {
+                custom(customExpr, candidates, resolveInner) {
+                  if (customExpr.type === 'scoped' && customExpr.source !== undefined) {
+                    return resolveInner(customExpr.source);
+                  }
+                  if (customExpr.type === 'byName') {
+                    return candidates.filter((node) => node.name === customExpr.value);
+                  }
+                  return [];
+                },
+              });
             },
             async perform(ref, action, call: EngineCall) {
               const win = resolveWindow(call.screenId);
@@ -197,6 +208,7 @@ function createStartupWindowEngine() {
                 const win = resolveWindow(call.screenId);
                 keyboardEvents.push({ windowId: win.id, method: 'type', value: text });
                 win.text = replace === true ? text : `${win.text}${text}`;
+                onAfterType?.({ windowId: win.id, text });
               },
             },
             screens: {
@@ -242,9 +254,14 @@ function createStartupWindowEngine() {
                 storedBlob = data;
               },
             },
-            extend: () => {
+            extend: (_step, focused) => {
               extendCalls += 1;
               return {
+                context: {
+                  scoped: () => scopeScreen(focused, (expression) => ({ kind: 'custom', type: 'scoped', value: 'doc', source: expression })),
+                  byName: (name: string, within?: Locator) =>
+                    customLocator(focused, { kind: 'custom', type: 'byName', value: name }, { within, api: 'context.byName' }),
+                },
                 screen: (_shown, step) => ({
                   customTitle: step({ name: 'screen.customTitle', kind: 'resource' }, async (call) => resolveWindow(call.screenId).title),
                   spoofedMutation: step({ name: 'screen.spoofedMutation', kind: 'resource' }, async () => {
@@ -277,6 +294,7 @@ function createStartupWindowEngine() {
     setFirstDelayMs: (ms: number) => { firstDelayMs = ms; },
     setFirstInaccessible: (value: boolean) => { firstInaccessible = value; },
     setFailCloseKeyAsCommitted: (value: boolean) => { failCloseKeyAsCommitted = value; },
+    setOnAfterType: (hook: ((event: { readonly windowId: string; readonly text: string }) => void) | undefined) => { onAfterType = hook; },
     emit: (event: EngineEvent) => emitEvent?.(event),
     addWindow,
     closeWindowById,
@@ -709,23 +727,71 @@ return { firstLogs, firstErrors, replacementLogs, replacementErrors };
 
     fake.addWindow('Other', 'Save', true);
     const firstWinId = fake.open[0]!.id;
-    // Close the first window while pressSequentially is between characters: remaining characters must not leak into Other.
-    const typing = runCode("await screen.getByRole('textbox', 'Document').pressSequentially('ABC', { delay: 60 });");
-    await vi.waitFor(() => expect(fake.open[0]?.text).toBe('A'));
-    fake.closeWindowById(firstWinId);
-    const midClose = await typing;
+    // Close the first window deterministically right after 'A' lands so remaining characters must not leak into Other.
+    fake.setOnAfterType(({ windowId, text }) => {
+      if (windowId === firstWinId && text === 'A') {
+        fake.closeWindowById(firstWinId);
+      }
+    });
+    const midClose = await runCode("await screen.getByRole('textbox', 'Document').pressSequentially('ABC', { delay: 0 });");
+    fake.setOnAfterType(undefined);
     expect(midClose.failed).toBe(true);
     expect(midClose.text).toContain('ACTION_FAILED');
     expect(fake.open).toHaveLength(1);
     expect(fake.open[0]?.title).toBe('Other');
     expect(fake.open[0]?.text).toBe('');
+    expect(fake.keyboardEvents.filter((event) => event.method === 'type')).toEqual([
+      { windowId: firstWinId, method: 'type', value: 'A' },
+    ]);
 
     // Starting pressSequentially after the first window already closed targets the replacement window and annotates the line.
-    const afterClose = await runCode("await screen.getByRole('textbox', 'Document').pressSequentially('XY', { delay: 10 });");
+    const afterClose = await runCode("await screen.getByRole('textbox', 'Document').pressSequentially('XY', { delay: 0 });");
     expect(afterClose.failed, afterClose.text).toBe(false);
     expect(fake.open[0]?.text).toBe('XY');
     expect(await testLines()).toContain(
-      "await screen.getByRole('textbox', 'Document').pressSequentially('XY', { delay: 10 }); // the first screen closed; in a test take the new screen with context.waitForScreen() or context.screens()",
+      "await screen.getByRole('textbox', 'Document').pressSequentially('XY', { delay: 0 }); // the first screen closed; in a test take the new screen with context.waitForScreen() or context.screens()",
+    );
+  });
+
+  it('combines engine customLocator and scopeScreen locators with run_code screen even when reusing attempt.client extension', async () => {
+    const fake = createStartupWindowEngine();
+    const { attempt, runCode } = await openHarness(fake.engine);
+
+    // Initialize the engine extension through attempt.client first so its focused ScreenScope holds the unwrapped session.
+    expect(attempt.client.context.platform).toBe('macos');
+    expect(fake.extendCalls()).toBe(1);
+
+    const beforeFallback = await runCode(`
+const unionFromScreen = await screen.getByRole('button', 'New Document').or(context.byName('Document')).count();
+const filterWithScoped = await screen.getByRole('window').filter({ has: context.scoped().getByRole('textbox', 'Document') }).count();
+const customWithinScreen = await context.byName('Document', screen.getByRole('window')).count();
+const unionFromScoped = await context.scoped().getByRole('textbox', 'Document').or(screen.getByRole('button', 'New Document')).count();
+return { unionFromScreen, filterWithScoped, customWithinScreen, unionFromScoped };
+`);
+    expect(beforeFallback.failed, beforeFallback.text).toBe(false);
+    expect(beforeFallback.text).toContain(
+      'Returned: {"unionFromScreen":2,"filterWithScoped":1,"customWithinScreen":1,"unionFromScoped":2}',
+    );
+    expect(fake.extendCalls()).toBe(1);
+
+    // After the startup window closes, combined locators keep working through the fallback screen.
+    fake.replaceStartupWithDocument('Untitled');
+    const afterFallback = await runCode(`
+const unionFromScreen = await screen.getByRole('button', 'Save').or(context.byName('Document')).count();
+const filterWithScoped = await screen.getByRole('window').filter({ has: context.scoped().getByRole('textbox', 'Document') }).count();
+await context.byName('Document', screen.getByRole('window')).fill('Combined edit');
+const unionFromScoped = await context.scoped().getByRole('textbox', 'Document').or(screen.getByRole('button', 'Save')).count();
+return { unionFromScreen, filterWithScoped, unionFromScoped };
+`);
+    expect(afterFallback.failed, afterFallback.text).toBe(false);
+    expect(afterFallback.text).toContain('Returned: {"unionFromScreen":2,"filterWithScoped":1,"unionFromScoped":2}');
+    expect(fake.open[0]?.text).toBe('Combined edit');
+
+    // A locator from a different engine session is still rejected with INVALID_LOCATOR.
+    const other = await openHarness(createStartupWindowEngine().engine);
+    const adaptedScreen = runCodeSession(attempt).attempt(undefined).client.screen;
+    expect(() => adaptedScreen.getByRole('textbox').or(other.attempt.client.screen.getByRole('textbox'))).toThrowError(
+      expect.objectContaining({ code: 'INVALID_LOCATOR' }),
     );
   });
 

@@ -32,6 +32,11 @@ export function firstScreenFallbackStepWrapper(session: TargetSession): ((inner:
   return fallbackStepWrappers.get(session);
 }
 
+/** Returns the underlying unadapted session for a first-screen fallback adapter, or `session` itself. */
+export function unwrapFirstScreenSession(session: TargetSession): TargetSession {
+  return unwrappedSessions.get(session) ?? session;
+}
+
 /**
  * Runs `focus()` while observing whether `FIRST_SCREEN` fallback triggered,
  * then returns the unwrapped session and concrete `screenId` so subsequent
@@ -263,7 +268,7 @@ export function followClosedFirstScreen(session: TargetSession, options?: FirstS
   };
 
   fallbackStepWrappers.set(adapted, wrapStep);
-  unwrappedSessions.set(adapted, session);
+  unwrappedSessions.set(adapted, unwrapFirstScreenSession(session));
 
   return adapted;
 }
