@@ -65,7 +65,6 @@ export function encodeArgument(arg: unknown): unknown {
 }
 
 function pageArgumentDecoder(): (wire: unknown) => unknown {
-  const { defineProperty } = ({}).constructor as ObjectConstructor;
   const built: object[] = [];
   const decode = (wire: unknown): unknown => {
     if (typeof wire !== 'object' || wire === null) return wire;
@@ -73,15 +72,21 @@ function pageArgumentDecoder(): (wire: unknown) => unknown {
     const kind = node[0];
     if (kind === 2) return built[node[1] as number];
     const parts = node[1] as readonly unknown[];
-    const value: object = kind === 0 ? [] : {};
-    built[built.length] = value;
-    const define = (key: PropertyKey, item: unknown) => defineProperty(value, key, { value: decode(item), writable: true, enumerable: true, configurable: true });
     if (kind === 0) {
-      for (let i = 0; i < parts.length; i++) define(i, parts[i]);
-    } else {
-      for (let i = 0; i < parts.length; i += 2) define(parts[i] as string, parts[i + 1]);
+      const list: unknown[] = [];
+      built[built.length] = list;
+      for (let i = 0; i < parts.length; i++) list[i] = decode(parts[i]);
+      return list;
     }
-    return value;
+    const record: Record<string, unknown> = {};
+    built[built.length] = record;
+    for (let i = 0; i < parts.length; i += 2) {
+      const key = parts[i] as string;
+      const item = decode(parts[i + 1]);
+      if (key === '__proto__') (({}).constructor as ObjectConstructor).defineProperty(record, key, { value: item, writable: true, enumerable: true, configurable: true });
+      else record[key] = item;
+    }
+    return record;
   };
   return decode;
 }
