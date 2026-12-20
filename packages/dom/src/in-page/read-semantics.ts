@@ -87,7 +87,10 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   const nextSiblingOf = (node: Node): ChildNode | null => (rawNextSibling !== undefined ? rawNextSibling.call(node) : node.nextSibling);
   const childNodesOf = (node: Node): NodeListOf<ChildNode> => (rawChildNodes !== undefined ? rawChildNodes.call(node) : node.childNodes);
   const attributesOf = (el: Element): NamedNodeMap => (rawAttributes !== undefined ? rawAttributes.call(el) : el.attributes);
-  const clientRectsOf = (el: Element): DOMRectList => rawGetClientRects.call(el);
+  const clientRectsOf = (el: Element): DOMRectList => {
+    layOutSkippedContent();
+    return rawGetClientRects.call(el);
+  };
   const cssZoomOf = (el: Element): number => {
     const value: unknown = rawCurrentCSSZoom !== undefined
       ? rawCurrentCSSZoom.call(el)
@@ -551,8 +554,9 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   const isUnrendered = (el: Element): boolean => isUndisplayed(el) || isSkippedContent(el) || isInClosedDetails(el);
 
   const textOf = (el: Element): string => {
-    if (isHtml(el)) return rawInnerText !== undefined ? (rawInnerText.call(el) as string) : el.innerText;
-    return textContentOf(el);
+    if (!isHtml(el)) return textContentOf(el);
+    layOutSkippedContent();
+    return rawInnerText !== undefined ? (rawInnerText.call(el) as string) : el.innerText;
   };
 
   const wordSegmenters = new Map<string | undefined, Intl.Segmenter | null>();
@@ -677,10 +681,40 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     readonly spacesBlocks: boolean;
   }
 
-  const styleOf = memoized((el: Element): CSSStyleDeclaration | undefined =>
-    ownerDocOf(el).defaultView?.getComputedStyle(el));
+  const styleOf = memoized((el: Element): CSSStyleDeclaration | undefined => {
+    const style = ownerDocOf(el).defaultView?.getComputedStyle(el);
+    if (style !== undefined) noteSkippedContent(el, style);
+    return style;
+  });
 
-  const rectOf = memoized((el: Element): DOMRect => rawGetBoundingClientRect.call(el));
+  const rectOf = memoized((el: Element): DOMRect => {
+    layOutSkippedContent();
+    return rawGetBoundingClientRect.call(el);
+  });
+
+  const unlaidTrees = new Set<Node>();
+  const laidOutTrees = new Set<Node>();
+  const noteSkippedContent = (el: Element, style: CSSStyleDeclaration): void => {
+    if (options.mode.kind === 'node' || options.mode.kind === 'hidden') return;
+    if (style.display === 'none' || style.display === 'contents') return;
+    const tree = rootNodeOf(el);
+    if (laidOutTrees.has(tree) || unlaidTrees.has(tree)) return;
+    if (typeof el.checkVisibility !== 'function' || el.checkVisibility({ contentVisibilityAuto: true })) return;
+    const above = flatParentOf(el);
+    if (above === null || !isUndisplayed(above)) unlaidTrees.add(tree);
+  };
+  const layOutSkippedContent = (): void => {
+    if (unlaidTrees.size === 0) return;
+    for (const tree of unlaidTrees) {
+      laidOutTrees.add(tree);
+      try {
+        const range = ownerDocOf(element).createRange();
+        range.selectNodeContents(tree === rootNodeOf(element) ? element : tree);
+        range.getBoundingClientRect();
+      } catch {}
+    }
+    unlaidTrees.clear();
+  };
 
   type Box = { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
   type Affine = readonly [a: number, b: number, c: number, d: number, e: number, f: number];
