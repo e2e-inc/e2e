@@ -1,7 +1,8 @@
 import vm from 'node:vm';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { clockInstallLabel, clockTicks, clockTicksLabel, clockTime, clockTimeLabel, translateClockError } from '../../src/clock.ts';
 import { clockScript } from '../../src/chromium/page.ts';
+import { CLOCK_INIT_SCRIPT } from '../../src/chromium/in-page/clock.ts';
 
 describe('clock arguments', () => {
   it('reads ticks as Playwright does: milliseconds, or ss, mm:ss, hh:mm:ss with fields under 60', () => {
@@ -160,5 +161,36 @@ describe('clock replay script', () => {
     evaluate(clockScript([{ method: 'pauseAt', ms: T0 + 5_000 }], installedAt + 5_000));
     await runFor(10_000);
     expect(evaluate('reminder')).toBe('due');
+  });
+});
+
+describe('running clock', () => {
+  it('fires every page timer due at one native alarm before the next, and leaves a later one to its own alarm', async () => {
+    let real = 0;
+    const alarms: (() => void)[] = [];
+    const context: Record<string, unknown> = {
+      performance: { now: () => real },
+      setTimeout: (alarm: () => void) => alarms.push(alarm),
+      clearTimeout: () => undefined,
+      requestAnimationFrame: () => 0,
+      cancelAnimationFrame: () => undefined,
+      MessageChannel: globalThis.MessageChannel,
+    };
+    context['window'] = context;
+    vm.createContext(context);
+    vm.runInContext(CLOCK_INIT_SCRIPT, context);
+    vm.runInContext(`
+      globalThis.rows = 0;
+      globalThis.indicator = 'loading';
+      for (let i = 0; i < 250; i++) setTimeout(() => { rows += 1; }, 50);
+      setTimeout(() => { indicator = 'shown'; }, 100);
+    `, context);
+    real = 50;
+    alarms.at(-1)!();
+    await vi.waitFor(() => expect(context['rows']).toBe(250));
+    expect(context['indicator']).toBe('loading');
+    real = 100;
+    alarms.at(-1)!();
+    await vi.waitFor(() => expect(context['indicator']).toBe('shown'));
   });
 });

@@ -46,6 +46,7 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
   let paused = false;
   let advancing = false;
   let wake: number | undefined;
+  let draining: MessageChannel | undefined;
 
   const elapsed = (): number => ticks + (paused || advancing ? 0 : realNow() - anchor);
   const now = (): number => fixed ?? origin + Math.floor(elapsed());
@@ -66,17 +67,36 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
   const arm = (): void => {
     builtins.clearTimeout(wake);
     wake = undefined;
-    if (paused || advancing) return;
+    if (paused || advancing || draining !== undefined) return;
     const first = next();
     if (first === undefined) return;
     wake = builtins.setTimeout(() => {
+      wake = undefined;
       pin();
-      try {
-        if (first.due <= ticks && timers.has(first.id)) fire(first);
-      } finally {
-        arm();
-      }
+      drain(ticks);
     }, Math.max(0, Math.ceil(first.due - elapsed())));
+  };
+  const drain = (until: number): void => {
+    pin();
+    const timer = paused || advancing ? undefined : next();
+    if (timer === undefined || timer.due > until) {
+      draining?.port1.close();
+      draining?.port2.close();
+      draining = undefined;
+      arm();
+      return;
+    }
+    if (draining === undefined) {
+      draining = new MessageChannel();
+      draining.port1.addEventListener('message', () => drain(until));
+      draining.port1.start();
+    }
+    const { port2 } = draining;
+    try {
+      fire(timer);
+    } finally {
+      port2.postMessage(null);
+    }
   };
   const schedule = (callback: () => void, delay: number, recurring = false): number => {
     const id = nextId++;
