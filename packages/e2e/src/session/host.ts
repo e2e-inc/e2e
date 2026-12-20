@@ -244,7 +244,7 @@ export class SessionHost {
     if (ended !== undefined) lines.push(`The session ended with: ${errorMessage(ended)}`);
     for (const error of cleanupErrors) {
       const hook = error.phase === 'afterEach' || error.phase === 'afterAll' ? ` (${error.phase})` : '';
-      const message = live.engineRef === undefined ? error.message : formatEngineOptionHints(error.message, live.engineRef, live.target.engine.name);
+      const message = live.engineRef === undefined ? error.message : formatEngineOptionHints(error.message, live.engineRef, live.target.engine.name, this.hints.gateway);
       lines.push(`Cleanup${hook}: ${error.code}: ${message}`);
     }
     return processSecrets.redact(lines.join('\n'));
@@ -338,7 +338,7 @@ export class SessionHost {
       (cause: unknown) => {
         const classified = classifyError(cause);
         live.usage.failed(classified.code);
-        const formatted = live.engineRef === undefined ? cause : translateEngineOptionHints(cause, live.engineRef, live.target.engine.name);
+        const formatted = live.engineRef === undefined ? cause : translateEngineOptionHints(cause, live.engineRef, live.target.engine.name, this.hints.gateway);
         return {
           sessionId: live.id,
           outputDir: live.outputDir,
@@ -419,13 +419,13 @@ export class SessionHost {
     const opening = AbortSignal.any([this.shutdown.signal, ...(request === undefined ? [] : [request])]);
     const source = this.configSource(options);
     const engineRef = 'engine' in source ? source.engine : undefined;
-    const testLines = options.testLines ?? 'file' in source;
+    const testLines = options.testLines ?? ('file' in source || this.hints.gateway === 'cli');
     this.sessions.claimConfig(id, 'file' in source ? `config ${source.file}` : ENGINE_DEFAULTS);
     const graph = `${this.hints.gateway}-${id}`;
     const config = 'file' in source
       ? await this.options.loadConfig(source.file, graph)
       : await this.options.loadEngineConfig(source.engine).catch((cause: unknown) => {
-          throw translateEngineOptionHints(cause, source.engine);
+          throw translateEngineOptionHints(cause, source.engine, undefined, this.hints.gateway);
         });
     registerStaticSecrets(config.allSecrets);
     if (opening.aborted) throw abortError(opening, cancelledError);
@@ -511,7 +511,7 @@ export class SessionHost {
         adHoc: engineRef !== undefined,
         ...(engineRef === undefined
           ? {}
-          : { formatError: (text: string) => formatEngineOptionHints(text, engineRef, target.engine.name) }),
+          : { formatError: (text: string) => formatEngineOptionHints(text, engineRef, target.engine.name, this.hints.gateway) }),
         locator: commands.locator,
         warn: (message) => this.log('warning', message),
         onActionFailed: (cause) => {
@@ -579,7 +579,7 @@ export class SessionHost {
         this.log('warning', `cleanup after a failed open: ${error.code}: ${error.message}`);
       }
 
-      throw engineRef === undefined ? cause : translateEngineOptionHints(cause, engineRef, target.engine.name);
+      throw engineRef === undefined ? cause : translateEngineOptionHints(cause, engineRef, target.engine.name, this.hints.gateway);
     }
   }
 
@@ -668,7 +668,7 @@ export class SessionHost {
           throw new E2EError(category, code, cleanMessage, { retryable });
         }
         const scrubbed = scrub(errorMessage(cause));
-        const reason = live.engineRef === undefined ? scrubbed : formatEngineOptionHints(scrubbed, live.engineRef, live.target.engine.name);
+        const reason = live.engineRef === undefined ? scrubbed : formatEngineOptionHints(scrubbed, live.engineRef, live.target.engine.name, this.hints.gateway);
         return `Opening ${shown} failed: ${reason}\nUse navigate once the app is reachable.`;
       }
       if (live.testLines) live.catalog.lines.opened(path);
@@ -682,7 +682,7 @@ export class SessionHost {
         if (base === undefined || !canNavigate) throw cause;
         const shownBase = navigationLabel(base, base) || 'the app';
         const scrubbed = redactUrlsInText(errorMessage(cause));
-        const reason = live.engineRef === undefined ? scrubbed : formatEngineOptionHints(scrubbed, live.engineRef, live.target.engine.name);
+        const reason = live.engineRef === undefined ? scrubbed : formatEngineOptionHints(scrubbed, live.engineRef, live.target.engine.name, this.hints.gateway);
         return `Opening ${shownBase} failed: ${reason}\nUse navigate once the app is reachable.`;
       } finally {
         setOpening(false);
