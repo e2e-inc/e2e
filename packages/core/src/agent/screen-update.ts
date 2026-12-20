@@ -329,16 +329,23 @@ export class ScreenPresenter {
    * Records that a screenshot is going to the model; from here on the step is
    * in pixel mode. Returns what it says against the screenshot the model
    * held, which is how an unchanged tree is kept from being read as no effect.
+   * When any observation omits pixels, clears the stored digest so a later
+   * screenshot is never compared against an older frame (even if the app
+   * repainted independently during a pixel-less look or refusal).
    */
   private attach(observation: ExecutorObservation): PixelEvidence {
     // Masking can be proven again on the next screen; an engine without capture never captures.
     if (observation.pixelsWithheld === 'UNSUPPORTED_CAPABILITY') this.pixelsDenied = true;
-    if (observation.pixels === undefined) return 'none';
+    if (observation.pixels === undefined) {
+      this.screenshotDigest = undefined;
+      return 'none';
+    }
     const digest = pixelDigest(observation.pixels.data);
     const previous = this.screenshotDigest;
+    const hadScreenshot = this.screenshot !== undefined;
     this.screenshot = { pixels: observation.pixels, viewport: observation.viewport };
     this.screenshotDigest = digest;
-    if (previous === undefined) return 'none';
+    if (previous === undefined) return hadScreenshot ? 'uncompared' : 'none';
     return digest === previous ? 'unchanged' : 'changed';
   }
 
@@ -391,10 +398,12 @@ function describeScreen(observation: ExecutorObservation): string {
 
 /**
  * What the screenshot going out with an update says against the one the
- * model held: `none` when there is no pair to compare (no screenshot, or the
- * step's first), `unavailable` when the step can get no screenshot at all.
+ * model held: `none` when there is no screenshot (or the step's first),
+ * `uncompared` when a fresh screenshot arrived after an earlier update
+ * invalidated the baseline digest, and `unavailable` when the step can get no
+ * screenshot at all.
  */
-type PixelEvidence = 'changed' | 'unchanged' | 'none' | 'unavailable';
+type PixelEvidence = 'changed' | 'unchanged' | 'uncompared' | 'none' | 'unavailable';
 
 /**
  * How each update that reports an action as having no visible effect opens
@@ -416,12 +425,20 @@ function renderUnchanged(since: string, observation: ExecutorObservation, expect
   if (pixels === 'changed') {
     return `Since revision ${since} (${looked}): listed nodes unchanged; the screenshot changed. Read the effect off the image (a focus ring alone is no effect); the ids you have stay valid.`;
   }
+  if (pixels === 'uncompared' && !expectedChange) {
+    return `Since revision ${since} (${looked}): listed nodes unchanged; no prior screenshot baseline was available to compare against. Read the attached screenshot to verify any drawn change; the ids you have stay valid.`;
+  }
   if (!expectedChange) return `Screen unchanged since revision ${since} (${looked}); the ids you have stay valid.`;
   switch (pixels) {
     case 'unchanged':
       return `${SCREEN_DID_NOT_CHANGE} (${looked}); the ids you have stay valid. If a change was expected and the control commits something (a save, a submit), it may still have gone through: check before you commit again by any route. Otherwise, if a change was expected, the control had no visible effect here: look for another way rather than repeating it.`;
     case 'unavailable':
       return `${NO_LISTED_NODE_CHANGED} (${looked}); the ids you have stay valid. No screenshot can be taken in this step, so the listing is the only evidence. If a change was expected and the control commits something (a save, a submit), it may still have gone through: check before you commit again by any route. Otherwise, if a change was expected, look for another way rather than repeating it.`;
+    case 'uncompared':
+      // Intentionally opens with NO_LISTED_NODE_CHANGED so reportsNoEffect stays true
+      // and a no-op after a pixel-omitting action cannot pass a same-turn verdict before
+      // the model inspects the attached screenshot.
+      return `${NO_LISTED_NODE_CHANGED} (${looked}); the ids you have stay valid. No prior screenshot baseline was available to compare against: read the attached screenshot to verify any drawn change.`;
     case 'none':
       return `${NO_LISTED_NODE_CHANGED} (${looked}); the ids you have stay valid. The listing shows only what the tree describes: a drawn change needs a screenshot to see.`;
   }

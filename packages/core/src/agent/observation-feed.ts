@@ -22,8 +22,10 @@ import type { ExecutorObservation, ExecutorObserveOptions, ExecutorTarget } from
 import type { AgentContext } from './invocation.ts';
 import {
   changeShape,
+  interactiveNodeCount,
   isTransitionalObservation,
   observationShape,
+  pixelDigest,
   pixelsForModel,
   prepareObservation,
   observationDetail,
@@ -104,7 +106,18 @@ export class ObservationFeed {
    * a tap on a link reads the old page, stable and wrong, and the model
    * repairs what already worked.
    */
-  private pendingChange: (PendingChange & { readonly targetTab: AgentObservation['tabs'] }) | undefined;
+  private pendingChange: (PendingChange & { readonly hasPixels: boolean; readonly targetTab: AgentObservation['tabs'] }) | undefined;
+  /**
+   * Pixel digest paired with the semantic shape of the most recent screenshot
+   * observation, kept across untouched pixel-less looks (such as pre-dispatch
+   * point refusals) so a bare canvas's next change wait still waits for pixels
+   * to leave the displayed frame.
+   */
+  private lastPixelBaseline:
+    | { readonly textShape: string; readonly digest: string; readonly committedActions: number }
+    | undefined;
+  /** Number of committed or potentially committed mutations; unlike actionSteps, excludes pre-dispatch refusals. */
+  private committedActions = 0;
   /** The last pixel decision recorded on this step: `allowed`, or the withheld reason. */
   private pixelsDecided: string | undefined;
   /** Why requested pixels did not become model input, when they did not. */
@@ -229,6 +242,11 @@ export class ObservationFeed {
     };
   }
 
+  /** Records that a mutating action or tool completed or may have reached the app. */
+  noteCommitted(): void {
+    this.committedActions += 1;
+  }
+
   /**
    * Gives the screen `waitMs` from this completed action to leave the newest
    * observation's shape. Captures and time before the next observation count
@@ -238,14 +256,27 @@ export class ObservationFeed {
    */
   armChange(waitMs: number, targetTab?: number): void {
     if (this.newest === undefined) return;
-    const shape = changeShape(this.newest);
+    let shape = changeShape(this.newest);
+    const isBareSemantic =
+      shape !== undefined &&
+      this.newest.kind === 'semantic' &&
+      interactiveNodeCount(this.newest) === 0;
+    let hasPixels = isBareSemantic && this.newest.pixels !== undefined;
+    const baseline = this.lastPixelBaseline;
+    if (isBareSemantic && this.newest.pixels === undefined && baseline !== undefined && baseline.textShape === shape) {
+      shape = `${shape}\n<pixels ${baseline.digest}>`;
+      hasPixels = true;
+    }
     const { tabs } = this.newest;
+    const nextTargetTab =
+      this.pendingChange === undefined && tabs !== undefined && targetTab !== undefined && targetTab !== tabs.active
+        ? { active: targetTab, count: tabs.count }
+        : undefined;
     this.pendingChange = shape === undefined ? undefined : {
       shape,
+      hasPixels,
       deadlineMs: Date.now() + waitMs,
-      targetTab: this.pendingChange === undefined && tabs !== undefined && targetTab !== undefined && targetTab !== tabs.active
-        ? { active: targetTab, count: tabs.count }
-        : undefined,
+      targetTab: nextTargetTab,
     };
   }
 
@@ -433,6 +464,7 @@ export class ObservationFeed {
     if (mode === 'raw') return this.capture(pixels, diagnostic);
     const changedFrom = this.pendingChange;
     const targetTab = changedFrom?.targetTab;
+    const changeShapeOf = changedFrom?.hasPixels === false ? textChangeShape : changeShape;
     this.pendingChange = undefined;
     return settleObservation(
       () => this.capture(pixels, diagnostic),
@@ -448,7 +480,7 @@ export class ObservationFeed {
         changedFrom,
         stableWaitMs: mode === 'held-still' ? HELD_STILL_MS : 0,
         ...(mode === 'held-still' && settledWhen !== undefined ? { settledWhen } : {}),
-        changeShapeOf: changeShape,
+        changeShapeOf,
         confirmsChange: targetTab === undefined ? undefined : (previous, current) =>
           previous.tabs?.active === targetTab.active && previous.tabs.count === targetTab.count &&
           current.tabs?.active === targetTab.active && current.tabs.count === targetTab.count,
@@ -460,6 +492,24 @@ export class ObservationFeed {
   /** Makes an observation the newest, remembers it among the recent ones, and books its size. */
   private publish(observation: AgentObservation): void {
     this.newest = observation;
+    if (observation.kind === 'pixels') {
+      this.lastPixelBaseline = undefined;
+    } else {
+      const textShape = textChangeShape(observation);
+      if (observation.pixels !== undefined && textShape !== undefined) {
+        this.lastPixelBaseline = {
+          textShape,
+          digest: pixelDigest(observation.pixels.data),
+          committedActions: this.committedActions,
+        };
+      } else if (
+        this.lastPixelBaseline !== undefined &&
+        (this.lastPixelBaseline.textShape !== textShape ||
+          this.lastPixelBaseline.committedActions !== this.committedActions)
+      ) {
+        this.lastPixelBaseline = undefined;
+      }
+    }
     if (observation.kind === 'semantic' && observation.truncated) {
       this.observationTruncated = true;
     }
@@ -575,6 +625,11 @@ export class ObservationFeed {
     return relocated.kind === 'found' ? latest.nodes.get(relocated.id) : undefined;
   }
 
+}
+
+/** The tree-only shape of an observation, used when an armed change baseline has no pixel digest. */
+function textChangeShape(observation: AgentObservation): string | undefined {
+  return observation.kind === 'pixels' ? undefined : observationShape({ ...observation, pixels: undefined });
 }
 
 /** A node whose name or text is what was put into it, not what the screen says. */
