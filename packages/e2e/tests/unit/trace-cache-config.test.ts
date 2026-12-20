@@ -183,6 +183,7 @@ describe('REPLAY_STALE advice', () => {
     const relative = adviceFor({ cache: { strict: true, dir: 'recordings/replays' } }, { cacheStrict: true });
     expect(relative).toContain('without --strict-cache');
     expect(relative).toContain('with cache.strict set to false');
+    expect(relative).toContain('the test must pass without an expected failure');
     expect(relative).toMatch(/commit .* under recordings\/replays$/u);
 
     const dir = path.resolve('/shared/e2e').split(path.sep).join('/');

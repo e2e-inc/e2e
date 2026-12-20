@@ -560,6 +560,32 @@ describe('ListReporter', () => {
   });
 
   describe('summary', () => {
+    it.each([false, true])('omits model attribution when a dispatched step is abandoned (other identified step: %s)', (mixed) => {
+      const { lines, output } = capture();
+      const reporter = plainReporter(output);
+      reporter.handle(runStarted({ model: 'test/unused' }));
+      reporter.handle(plan([{ file: 'tests/a.e2e.ts', tests: 1 }]));
+      const abandoned: AttemptRecord['steps'][number] = {
+        id: 'act', index: 0, kind: 'agent', api: 'agent.act', label: 'sign in',
+        status: 'failed', startedAt: new Date(0).toISOString(), durationMs: 10, events: [], artifacts: [],
+        metrics: { modelCalls: 1, actionSteps: 0, observationBytes: 0, contextBytes: 0, ledgerBytes: 0 },
+      };
+      const steps = [abandoned];
+      if (mixed) steps.push({
+        ...abandoned, id: 'judged', index: 1, status: 'passed',
+        model: {
+          provider: 'test', model: 'named', endpoint: 'local', adapterVersion: '1', policyVersion: '1',
+          calls: 1, tokenAccounting: 'provider', peakTokensPerCall: 100, inputTokens: 100, outputTokens: 0,
+        },
+      });
+      reporter.handle(finished(result({ status: 'failed', file: 'tests/a.e2e.ts', attempts: [attempt({ steps })] })));
+      const usage = { ...reportDocument().run.usage, modelCalls: steps.length, modelTokens: mixed ? 100 : 0 };
+      reporter.handle({ ...runFinished({ reportPath: 'r.json' }), usage });
+      const ai = lines.find((line) => line.trimStart().startsWith('AI '));
+      expect(ai).toContain(`${steps.length} model call`);
+      expect(ai).not.toContain('test/');
+    });
+
     it.each([0, 900])('shows a prompt cache percentage only when the step inputs cover the run (%i filter tokens)', (filterTokens) => {
       const { lines, output } = capture();
       const reporter = plainReporter(output);
@@ -580,6 +606,7 @@ describe('ListReporter', () => {
       const ai = lines.find((line) => line.trimStart().startsWith('AI '));
       expect(ai).toContain(filterTokens ? '1.0k tokens' : '100 tokens · 100% cached');
       expect(ai?.includes('% cached')).toBe(filterTokens === 0);
+      expect(ai?.includes('test/cached')).toBe(filterTokens === 0);
     });
 
     it.each([

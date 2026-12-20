@@ -1251,7 +1251,8 @@ export class StepRecorder {
       label: record.label,
       status: record.status,
       durationMs: record.durationMs,
-      modelCalls: record.events.filter((event) => event.kind === 'model').length,
+      // A dispatched turn can fail before a model event carries its answer.
+      modelCalls: record.metrics?.modelCalls ?? record.events.filter((event) => event.kind === 'model').length,
       ...(record.cache === undefined ? {} : { cache: { mode: record.cache.mode, ...(record.cache.reason === undefined ? {} : { reason: record.cache.reason }) } }),
       ...(record.error === undefined ? {} : { error: record.error }),
       ...(record.explanation === undefined ? {} : { explanation: record.explanation }),

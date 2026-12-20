@@ -75,6 +75,12 @@ normally skips replay, so e2e saves a new flow from that retry only if the
 retry succeeds and a later check confirms the step. A broken replay can
 still be evicted. Cancelling a run leaves the cache untouched.
 
+A stale entry can keep sending a step to the agent, even when a later check
+passes. A failure covered by `test.fail` still blocks replacement. Fix the
+underlying failure and run in `read-write` mode with strict replay off and
+model calls allowed. To replace the entry, a later check must confirm the
+step, and the test must pass without an expected failure.
+
 <Accordion title="Failures where the model couldn't answer">
 If a test fails only because the model couldn't be reached (no model
 configured, rejected API key, rate limit, or provider outage), e2e doesn't

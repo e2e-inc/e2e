@@ -376,8 +376,11 @@ function recordingAdvice(cache: ResolvedCacheConfig, source: CacheStrictSource, 
     ...(source.noModel ? ['without --no-model'] : []),
     ...(source.config ? ['with cache.strict set to false'] : []),
   ].join(' and ');
-  const run = `${recording === 'stale' ? 're-record' : 'record'} it with a read-write run ${off}`;
-  if (cache.store?.writable === false) return `configure a writable cache.store and ${run}`;
+  const setup = cache.store?.writable === false ? 'configure a writable cache.store and ' : '';
+  const run = recording === 'stale'
+    ? `to replace the recording, a later check must confirm the step and the test must pass without an expected failure. You can ${setup}re-record it with a read-write run ${off}`
+    : `${setup}record it with a read-write run ${off}`;
+  if (cache.store?.writable === false) return run;
   if (cache.store !== undefined) return `${run}; the run writes the new entry to the configured cache.store`;
   const where = displayPath(projectRoot, cache.dir);
   return insideProjectRoot(projectRoot, cache.dir)

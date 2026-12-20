@@ -1119,6 +1119,14 @@ export class ListReporter {
     });
   }
 
+  /** A filter or an abandoned step can contribute calls without identifying their model. */
+  private summaryModels(calls: number, legacy: boolean): string | undefined {
+    if (legacy) return modelsText(this.runModels) ?? this.models;
+    let named = 0;
+    for (const count of this.runModels.values()) named += count;
+    return named === calls ? modelsText(this.runModels) : undefined;
+  }
+
   /**
    * vitest's padded summary, shared by the live window and the final report:
    * files, tests, model usage, the trace cache's part, run errors, start
@@ -1150,7 +1158,7 @@ export class ListReporter {
     };
     const ai = usageText(usage, totals?.pricedModelCalls !== undefined);
     if (ai !== undefined) {
-      const models = stepsCoverRun ? modelsText(this.runModels) ?? this.models : undefined;
+      const models = this.summaryModels(usage.calls, final && totals?.modelCalls === undefined);
       rows.push(padTitle(pc, 'AI') + `${ai} · ${usage.calls} model calls${models === undefined ? '' : ` · ${models}`}`);
     }
     if (totals?.noModel && usage.calls === 0) rows.push(padTitle(pc, 'AI') + '0 model calls ($0.00)');

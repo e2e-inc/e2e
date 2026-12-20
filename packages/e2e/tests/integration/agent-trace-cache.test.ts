@@ -227,11 +227,8 @@ describe('trace cache: unconfirmed traces are withheld and poisoned entries evic
     project.cleanup();
   }, 120_000);
 
-  it.each([
-    { code: 'ASSERTION_FAILED', marked: false },
-    { code: 'ASSERTION_FAILED', marked: true },
-    { code: 'UNEXPECTED_PASS', marked: true },
-  ])('does not promote a replacement after a check passes but the attempt ends with $code (marked $marked)', async ({ code, marked }) => {
+  /** Attempt to repair a stale target and keep the original entry through the final verdict. */
+  async function expectWithheldReplacement(code: string, marked: boolean) {
     project = createProject({ 'tests/act.e2e.ts': SUITE });
     await runExisting(project, options());
     rewriteOnlyEntry(project, (payload) => ({
@@ -251,8 +248,36 @@ describe('trace cache: unconfirmed traces are withheld and poisoned entries evic
     expect((attempt.error ?? attempt.expectedFailure?.error)?.code).toBe(code);
     expect(actStep(failed).cache).toMatchObject({ mode: 'missed', reason: 'target-not-found', write: 'unconfirmed' });
     expect(entryFileState(project)).toEqual(previous);
+    return previous;
+  }
+
+  it.each([
+    { code: 'ASSERTION_FAILED', marked: false },
+    { code: 'UNEXPECTED_PASS', marked: true },
+  ])('does not promote a replacement after a check passes but the attempt ends with $code (marked $marked)', async ({ code, marked }) => {
+    await expectWithheldReplacement(code, marked);
     project.cleanup();
-  });
+  }, 120_000);
+
+  it('a covered failure leaves the stale recording in place until a passing run replaces it', async () => {
+    const previous = await expectWithheldReplacement('ASSERTION_FAILED', true);
+    const blocked = await runExisting(project, { ...options(), runOptions: { noModel: true } });
+    expect(blocked.exitCode).toBe(2);
+    expect(stepErrorCode(blocked, 'agent.act')).toBe('REPLAY_STALE');
+    expect(records.at(-1)!.calls).toBe(0);
+    expect(entryFileState(project)).toEqual(previous);
+
+    writeFileSync(path.join(project.dir, 'tests', 'act.e2e.ts'), SUITE);
+    const fixed = await runExisting(project, options());
+    expect(fixed.exitCode).toBe(0);
+    expect(actStep(fixed).cache?.write).toBe('saved');
+    expect(entryFileState(project)).not.toEqual(previous);
+    const replayed = await runExisting(project, { ...options(), runOptions: { noModel: true } });
+    expect(replayed.exitCode).toBe(0);
+    expect(actStep(replayed).cache?.mode).toBe('self-finalized');
+    expect(records.at(-1)!.calls).toBe(0);
+    project.cleanup();
+  }, 120_000);
 
   it('evicts a previously good entry once its flow is implicated in a failure', async () => {
     project = createProject({ 'tests/act.e2e.ts': SUITE });
@@ -379,7 +404,15 @@ describe('trace cache: a model that never answered implicates nothing', () => {
       requests += 1;
       throw new Error('provider unavailable');
     });
+    const ended: number[] = [];
     const outcome = await runExisting(project, {
+      runOptions: {
+        onEvent(event) {
+          if (event.type === 'step' && event.progress.api === 'agent.act' && event.progress.phase === 'end') {
+            ended.push(event.progress.modelCalls);
+          }
+        },
+      },
       config: {
         tests: 'tests/**/*.e2e.ts',
         targets: [counterTarget('counter')],
@@ -392,6 +425,7 @@ describe('trace cache: a model that never answered implicates nothing', () => {
     expect(stepErrorCode(outcome, 'agent.act')).toBe('MODEL_PROVIDER_FAILED');
     expect(entryFileState(project)).toEqual(handedOff);
     expect(requests).toBe(1);
+    expect(ended).toEqual([requests]);
     expect(actStep(outcome).metrics?.modelCalls).toBe(requests);
     expect(outcome.report.run.usage).toMatchObject({ modelCalls: requests, pricedModelCalls: 0 });
     project.cleanup();

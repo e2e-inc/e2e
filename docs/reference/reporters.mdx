@@ -664,7 +664,7 @@ type RunEventFact =
   | { type: 'run-error'; error: SerializedError }
   | { type: 'run-interrupted'; mode: 'graceful' | 'forced' }
   | { type: 'run-stopped'; failures; limit }
-  | { type: 'run-finished'; status; exitCode; durationMs?; reportPath?; aiTracePath?; traces?; systemLoad? };
+  | { type: 'run-finished'; status; exitCode; durationMs?; reportPath?; aiTracePath?; traces?; systemLoad?; usage? };
 ```
 
 - `run-started` comes first. After `run-finished` only two events can
@@ -725,6 +725,9 @@ type RunEventFact =
   when no such interval is open.
 - `durationMs` and [`systemLoad`](#system-load) on `run-finished` match the
   report's `run.durationMs` and `run.systemLoad`.
+- The optional `usage` field on `run-finished` includes model calls,
+  tokens and reported cost across attempts and test filters, plus the
+  effective replay settings.
 - `test-finished` carries the full result record, including every attempt's
   artifacts.
 - `explore` appears only in an `e2e explore` run: `started`, `planning`,
