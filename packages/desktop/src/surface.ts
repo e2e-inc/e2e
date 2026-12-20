@@ -549,10 +549,14 @@ export class DesktopSurface {
     return where.id;
   }
 
-  /** Where a call goes, by its `EngineCall.screenId`, against the same filtered window list `screens()` reports. */
+  /** Where a call goes, by its `EngineCall.screenId`, excluding attached sheets while keeping unreadable open windows retryable. */
   private named({ screenId }: Pick<EngineCall, 'screenId'>, windows: readonly RawWindow[]): CallWindow {
     if (screenId === undefined) return { kind: 'active' };
-    return this.openWindows.resolve(screenId, this.openWindows.inOrder(windows, this.activeChoice(windows)));
+    const sheets = this.openWindows.attachedIds(windows, this.activeChoice(windows));
+    return this.openWindows.resolve(
+      screenId,
+      windows.filter((window) => !sheets.has(window.id)),
+    );
   }
 
   /**
