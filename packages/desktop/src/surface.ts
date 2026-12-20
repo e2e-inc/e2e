@@ -1268,7 +1268,6 @@ export class DesktopSurface {
     const owner = this.handle;
     // A call that names a window types into that one: it is made the key window before its focused field is read.
     const where = await this.keyWindow('type', operation);
-    if (where.kind === 'pendingFirst') await this.noWindowForKey();
     const read = await this.readWindows(operation);
     const screen = this.readable(read);
     if (screen === undefined) {
@@ -1339,17 +1338,10 @@ export class DesktopSurface {
     const pid = this.appProcess.pid;
     if (pid === undefined) throw invalidState('the app is not running; open it with app.open()');
     const physical = this.options.physicalInput;
-    const inputId = this.requireDriver().inputId();
     // The handle the call began under closed during its reads: its keys must not reach the app the next handle uses.
     if (this.handle !== owner) throw invalidState('type: the context that asked to type closed before the keys went to the driver; nothing was sent');
     try {
-      await this.input((driver, timeoutMs) => driver.typeText({ pid, windowId: window, text, physical, inputId, timeoutMs }), {
-        label: 'type',
-        input: true,
-        signal: operation.signal,
-        timeoutMs: operation.timeoutMs,
-        onCutOff: () => this.driver?.cancelInput(inputId),
-      });
+      await this.input('type', operation, (driver, inputId, timeoutMs) => driver.typeText({ pid, windowId: window, text, physical, inputId, timeoutMs }));
     } catch (cause) {
       if (cause instanceof DriverFailure && cause.notDelivered && cause.details.cause === 'exact_window_focus_unconfirmed') {
         throw notActionable("type: the window is not the app's key window, so keys sent to the app would land in another; nothing was sent");
