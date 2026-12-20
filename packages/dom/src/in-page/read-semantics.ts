@@ -652,8 +652,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
         if (style?.visibility !== 'visible' || skipsContents(slot, style)) return;
         if (localOf(slot) === 'details' && isHtml(slot) && foldsBody(slot)) return;
         const data = (node as Text).data;
-        if (data.trim() === '' && !drawsBox(node as Text)) return;
-        add(casedText(data, style.textTransform, slot, text));
+        add(casedText(data, style.textTransform, slot, text), data.trim() !== '' || drawsBox(node as Text));
         return;
       }
       if (!(node instanceof Element) || isUnrendered(node)) return;

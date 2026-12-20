@@ -11,6 +11,7 @@ const PAGE = `
   <plain-host data-testid="unslotted"><span>Never shown</span></plain-host>
   <closed-total data-testid="closed"></closed-total>
   <p data-testid="separated">Shared by<x-gap></x-gap><span>Mina</span></p>
+  <p data-testid="wrapped" style="width: 60px"><a>Terms</a> <a>Policy</a> <shipping-cost></shipping-cost></p>
   <p data-testid="tight">Save<x-gap style="display: inline-block"><i></i></x-gap>All</p>
   <button data-testid="save" style="text-transform: uppercase">Save<br>all <x-icon></x-icon></button>
   <button data-testid="localized" lang="ja" style="text-transform: capitalize">日本語help don't _id «&#x202f;bonjour&#x202f;» <span>ab_</span>test <span>日本語</span>help <x-icon></x-icon></button>
@@ -83,6 +84,7 @@ describe('text an open shadow root renders', () => {
     expect(await texts(byTestId('unslotted'))).toEqual(['Only shadow']);
     expect(await texts(byTestId('separated'))).toEqual(['Shared by Mina']);
     expect(await texts(byTestId('tight'))).toEqual(['SaveAll']);
+    expect(await texts(byTestId('wrapped'))).toEqual(['Terms Policy $4.00']);
   });
 
   it('keeps reading an element around a host as innerText does: its case, its line breaks, and no slot the root hides', async () => {
