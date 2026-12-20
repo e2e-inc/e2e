@@ -2204,19 +2204,21 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
-  it('fills an editing host whose aria-readonly has no role to apply to, and refuses a read-only textbox', async () => {
+  it('fills an editing host whose aria-readonly has no role to apply to, and refuses a read-only textbox or grid cell', async () => {
     const own = await tab('/plain');
     try {
       await own.evaluateMainWorld(
         own.mainFrame,
-        `document.body.innerHTML = '<div id="note" contenteditable="true" aria-readonly="true">Existing</div><div id="box" role="textbox" contenteditable="true" aria-readonly="true">Locked</div>'`,
+        `document.body.innerHTML = '<div id="note" contenteditable="true" aria-readonly="true">Existing</div><div id="box" role="textbox" contenteditable="true" aria-readonly="true">Locked</div><table role="grid"><tr><td id="cell" contenteditable="true" aria-readonly="true">Fixed</td></tr></table>'`,
       );
       await performOnNode(own, registry, (await onlyNode(own, '#note')).ref, { kind: 'fill', value: 'Revised', sensitive: false }, call());
-      await expect(performOnNode(own, registry, (await onlyNode(own, '#box')).ref, { kind: 'fill', value: 'Revised', sensitive: false }, call(300))).rejects.toMatchObject({
-        code: 'NOT_ACTIONABLE',
-        message: expect.stringContaining('read-only'),
-      });
-      expect(await own.evaluateMainWorld(own.mainFrame, `[document.querySelector('#note').textContent, document.querySelector('#box').textContent]`)).toEqual(['Revised', 'Locked']);
+      for (const selector of ['#box', '#cell']) {
+        await expect(performOnNode(own, registry, (await onlyNode(own, selector)).ref, { kind: 'fill', value: 'Revised', sensitive: false }, call(300))).rejects.toMatchObject({
+          code: 'NOT_ACTIONABLE',
+          message: expect.stringContaining('read-only'),
+        });
+      }
+      expect(await own.evaluateMainWorld(own.mainFrame, `['#note', '#box', '#cell'].map((selector) => document.querySelector(selector).textContent)`)).toEqual(['Revised', 'Locked', 'Fixed']);
     } finally {
       await own.close();
     }
