@@ -192,6 +192,14 @@ describe('REPLAY_STALE advice', () => {
 
     expect(adviceFor({ cache: { strict: true, store: memoryStore() } })).toContain('configured cache.store');
   });
+
+  it('requires a writable store in recording advice when the configured store is read-only', () => {
+    const store = { ...memoryStore(), writable: false };
+    expect(adviceFor({ cache: { strict: true, store } })).toContain('configure a writable cache.store');
+    const advice = adviceFor({ cache: { store } }, { noModel: true });
+    expect(advice).toContain('configure a writable cache.store');
+    expect(advice).toContain('without --no-model');
+  });
 });
 
 describe('settleStagedTraces', () => {

@@ -175,8 +175,8 @@ test('cached step increments twice', async ({ app, agent, screen }) => {
 
 const WRONG_EXPECT_WITH_TEARDOWN_SUITE = `import { test, expect } from 'e2e';
 
-test.afterEach(async ({ app }) => {
-  await app.open();
+test.afterEach(async ({ screen }) => {
+  await expect(screen.getByRole('status')).toHaveText('2');
 });
 
 test('cached step increments twice', async ({ app, agent, screen }) => {
@@ -215,12 +215,14 @@ describe('trace cache: unconfirmed traces are withheld and poisoned entries evic
     await app?.close();
   });
 
-  it('teardown steps passing after the failure cannot confirm the implicated trace', async () => {
-    project = createProject({ 'tests/act.e2e.ts': WRONG_EXPECT_WITH_TEARDOWN_SUITE });
+  it.each([false, true])('teardown checks passing after the failure cannot confirm the implicated trace (marked %s)', async (marked) => {
+    const suite = marked ? WRONG_EXPECT_WITH_TEARDOWN_SUITE.replace("test('cached", "test.fail('cached") : WRONG_EXPECT_WITH_TEARDOWN_SUITE;
+    project = createProject({ 'tests/act.e2e.ts': suite });
     const outcome = await runExisting(project, options());
-    expect(outcome.exitCode).not.toBe(0);
-    // The afterEach hook's app.open passes with a higher step index than the
-    // failed assertion; confirmation must stop at the failure, not at it.
+    expect(outcome.exitCode).toBe(marked ? 0 : 1);
+    const attempt = resultByTitle(outcome, 'cached step increments twice').attempts[0]!;
+    expect((attempt.error ?? attempt.expectedFailure?.error)?.code).toBe('ASSERTION_FAILED');
+    expect(attempt.steps.at(-1)).toMatchObject({ phase: 'afterEach', status: 'passed' });
     expect(existsSync(cacheDir(project))).toBe(false);
     project.cleanup();
   }, 120_000);

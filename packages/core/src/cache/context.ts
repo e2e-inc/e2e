@@ -377,6 +377,7 @@ function recordingAdvice(cache: ResolvedCacheConfig, source: CacheStrictSource, 
     ...(source.config ? ['with cache.strict set to false'] : []),
   ].join(' and ');
   const run = `${recording === 'stale' ? 're-record' : 'record'} it with a read-write run ${off}`;
+  if (cache.store?.writable === false) return `configure a writable cache.store and ${run}`;
   if (cache.store !== undefined) return `${run}; the run writes the new entry to the configured cache.store`;
   const where = displayPath(projectRoot, cache.dir);
   return insideProjectRoot(projectRoot, cache.dir)
