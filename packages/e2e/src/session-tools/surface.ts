@@ -40,7 +40,7 @@ function buildHints(gateway: SessionGateway) {
         ? `config ${file}, read with the session daemon's environment.`
         : `config ${file}, read with the e2e mcp server's environment, not your shell's.`,
     originEngine: (pkg: string) =>
-      `no config file: one target on ${pkg}, every other setting at its default. e2e run and ${cli ? 'e2e session open --test' : 'open_session {test}'} need an e2e.config.ts (npx e2e init writes one).`,
+      `ad-hoc engine session (no config file loaded): one target on ${pkg}, every other setting at its default. To use a project config or run tests (e2e run, ${cli ? 'e2e session open --test' : 'open_session {test}'}), omit ${cli ? '--engine' : 'engine'} (or create e2e.config.ts with npx e2e init).`,
     writingGuide: cli
       ? `Before you write or edit a test, read the e2e skill: ${CLI_SKILL_GUIDE}.`
       : 'Before you write or edit a test, read the e2e skill: the resource e2e://guide, or .agents/skills/e2e/SKILL.md.',
@@ -48,8 +48,6 @@ function buildHints(gateway: SessionGateway) {
     detachHint: `Use ${closeName} to detach. The test stays held until you press Enter in its terminal or run npx e2e run --step next.`,
     closeSessionFirst: (id: string) => (cli ? `e2e session close --session ${id} first` : `close_session ${id} first`),
     closeOneFirst: cli ? 'run e2e session close --session <id> first' : 'close_session one first',
-    engineWithConfig: (found: string) =>
-      `${cli ? '--engine' : 'engine'} opens a session where there is no config file, and ${found} exists; leave ${cli ? '--engine' : 'engine'} out to open one of its targets, and pass ${cli ? '--path' : 'path'} to open on one page of its app`,
     missingConfigHint: cli
       ? 'pass --engine to e2e session open to open a session without one: --engine @e2e-dev/web --url <app URL>, or --engine \'{"package":"@e2e-dev/mobile","options":{"platform":"ios"}}\' --app \'{"bundleId":"<app>"}\''
       : 'pass engine to open_session to open a session without one: {engine: "@e2e-dev/web", app: {url: "<app URL>"}}, or {engine: {package: "@e2e-dev/mobile", options: {platform: "ios"}}, app: {bundleId: "<app>"}}',

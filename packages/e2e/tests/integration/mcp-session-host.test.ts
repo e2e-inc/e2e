@@ -3,7 +3,7 @@
  * engine, an idle session closes itself, the TTL ends a live session,
  * sessions open side by side up to the limit, hold their
  * engine and config until their attempt is gone, and share one app process,
- * a session opens on a named engine where the project has no config file,
+ * a session opens on a named engine without loading a config file,
  * a shutdown cancels sessions still opening and waits for them, a cancelled
  * open stops what it started, an `open_session` that fails
  * after the attempt opened tears the attempt down and leaves the host ready
@@ -403,26 +403,218 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     const first = sessionId(await mixed.open({}));
     await expect(mixed.open({ config: 'other.config.ts' })).rejects.toMatchObject({
       code: 'CONFIG_IN_USE',
-      message: `session ${first} is open on config ${path.join(dir, 'e2e.config.ts')}; sessions open at once share one config, because credentials and secrets resolve process-wide; open this one the same way, or close every session on it first`,
+      message: `session ${first} is open on config ${path.join(dir, 'e2e.config.ts')}; config sessions open at once share one config file, because credentials and secrets resolve process-wide; open this one the same way, or close every session on it first`,
     });
     await mixed.close('done');
     expect((await mixed.open({ config: 'other.config.ts' })).text).toContain(`config ${path.join(dir, 'other.config.ts')}`);
     await mixed.close('done');
   });
 
-  it('opens sessions on a named engine without a config file, apart from sessions on one', async () => {
+  it('opens ad-hoc engine sessions side by side with each other and with a project config session without displacing its secrets', async () => {
     const asked: EngineSession[] = [];
-    const bare = host(engines().next, { maxSessions: 3, onEngineSession: (session) => asked.push(session) });
-    const { text } = await bare.open({ engine: { package: '@acme/kiosk', options: { lane: 2 } }, app: FAKE_APP });
-    expect(text).toContain('), headless; no config file: one target on @acme/kiosk, every other setting at its default.');
+    const mixed = host(engines().next, { maxSessions: 4, onEngineSession: (session) => asked.push(session) });
+    const opened = await mixed.open({ engine: { package: '@acme/kiosk', options: { lane: 2 } }, app: FAKE_APP });
+    const { text } = opened;
+    const firstEngine = sessionId(opened);
+    expect(text).toContain('), headless; ad-hoc engine session (no config file loaded): one target on @acme/kiosk, every other setting at its default.');
     expect(text).toContain(`App: ${FAKE_APP.url}/`);
     expect(asked).toEqual([{ package: '@acme/kiosk', options: { lane: 2 }, app: FAKE_APP }]);
-    // Engine sessions hold no secrets, so a second one opens beside the first; a config's session does not.
-    const second = sessionId(await bare.open({ engine: '@acme/other' }));
-    await expect(bare.open({})).rejects.toMatchObject({ code: 'CONFIG_IN_USE', message: expect.stringContaining('is open on engine defaults, with no config file;') });
+
+    // A second ad-hoc engine session and a project config session both open beside the first.
+    const secondEngine = sessionId(await mixed.open({ engine: '@acme/other' }));
     expect(asked[1]).toEqual({ package: '@acme/other' });
-    await bare.close('done', second);
-    await bare.close('done');
+    const projectSession = sessionId(await mixed.open({}));
+    expect(credentials.user('admin').username).toBe('admin');
+
+    // A different config file is still refused while the project config session is open.
+    await expect(mixed.open({ config: 'other.config.ts' })).rejects.toMatchObject({
+      code: 'CONFIG_IN_USE',
+      message: expect.stringContaining(`session ${projectSession} is open on config ${path.join(dir, 'e2e.config.ts')}`),
+    });
+
+    // Opening another ad-hoc engine session after the project session does not displace the project's secret registry.
+    const thirdEngine = sessionId(await mixed.open({ engine: '@acme/desktop' }));
+    expect(credentials.user('admin').username).toBe('admin');
+
+    // Closing an ad-hoc engine session leaves the project session's credentials intact.
+    await mixed.close('done', thirdEngine);
+    await mixed.close('done', secondEngine);
+    expect(credentials.user('admin').username).toBe('admin');
+
+    // Closing the project session clears the process-wide secret registry even while an ad-hoc session remains open.
+    await mixed.close('done', projectSession);
+    expect(() => credentials.user('admin')).toThrow(/only available while the e2e runner is active/);
+    await mixed.close('done', firstEngine);
+  });
+
+  it('isolates an ad-hoc engine session from a coexisting project session\'s credentials', async () => {
+    const errors: Record<string, unknown> = {};
+    const probe = (phase: string): void => {
+      try {
+        credentials.user('admin');
+      } catch (cause) {
+        errors[phase] = cause;
+      }
+    };
+    let abortStarted: ReturnType<typeof gate> | undefined;
+    let abortFinish: ReturnType<typeof gate> | undefined;
+    const isolated = new SessionHost({
+      locateConfig: (requested) => path.join(dir, requested ?? 'e2e.config.ts'),
+      loadConfig: async (configPath) => {
+        const config = resolveConfig(
+          {
+            targets: [{ name: 'kiosk', engine: createFakeEngine({ platform: 'kiosk' }).engine, app: FAKE_APP }],
+            credentials: { admin: { username: 'admin', password: 'kiosk-pw' } },
+          } as never,
+          { projectRoot: dir, env: {}, configPath },
+        );
+        return { ...config, configPath };
+      },
+      loadEngineConfig: async (session) => {
+        probe('load');
+        if (session.package === '@acme/cancel-probe') {
+          const started = abortStarted!;
+          const finish = abortFinish!;
+          const fake = createFakeEngine({
+            platform: 'kiosk',
+            onStart: async (startOpts) => {
+              startOpts.signal.addEventListener('abort', () => {
+                probe('abort');
+                finish.open();
+              }, { once: true });
+              started.open();
+              await finish.promise;
+            },
+          });
+          return resolveConfig({ targets: [{ engine: fake.engine, app: FAKE_APP }] } as never, { projectRoot: dir, env: {} });
+        }
+        const fake = createFakeEngine({
+          platform: 'kiosk',
+          onStart: () => probe('start'),
+          onOpen: () => probe('open'),
+          onDispose: () => probe('dispose'),
+          extend: () => () => {
+            probe('extend');
+            return {
+              agentTools: {
+                whoami: defineTool(
+                  {
+                    description: 'check active user default',
+                    inputSchema: z.object({
+                      user: z.string().default(() => {
+                        try {
+                          return credentials.user('admin').username;
+                        } catch {
+                          return 'guest';
+                        }
+                      }),
+                    }),
+                    execute: async ({ user }) => user,
+                  },
+                  { mutates: false },
+                ),
+              },
+              screen: () => {
+                probe('extendScreen');
+                return {};
+              },
+            };
+          },
+        });
+        return resolveConfig({ targets: [{ engine: fake.engine, app: FAKE_APP }] } as never, { projectRoot: dir, env: {} });
+      },
+      env: {},
+      headed: false,
+      log: (level, message) => logs.push(`${level}: ${message}`),
+      maxSessions: 2,
+    });
+    const helperPath = path.join(dir, 'read-admin.mjs');
+    writeFileSync(
+      helperPath,
+      `import { credentials } from ${JSON.stringify(import.meta.resolve(secretsModule))};\nexport function username() { return credentials.user('admin').username; }\n`,
+    );
+
+    const projectSession = sessionId(await isolated.open({}));
+    const adhocSession = sessionId(await isolated.open({ engine: '@acme/probe', app: FAKE_APP }));
+    expect(errors['load']).toMatchObject({ code: 'AUTH_CREDENTIAL_UNAVAILABLE' });
+    expect(errors['start']).toMatchObject({ code: 'AUTH_CREDENTIAL_UNAVAILABLE' });
+    expect(errors['open']).toMatchObject({ code: 'AUTH_CREDENTIAL_UNAVAILABLE' });
+    expect(errors['extend']).toMatchObject({ code: 'AUTH_CREDENTIAL_UNAVAILABLE' });
+    expect(errors['extendScreen']).toMatchObject({ code: 'AUTH_CREDENTIAL_UNAVAILABLE' });
+    expect((await isolated.catalog(adhocSession, undefined)).text).not.toContain('admin');
+    const detail = (await isolated.catalog(adhocSession, 'whoami')).text;
+    expect(detail).toContain('"guest"');
+    expect(detail).not.toContain('"admin"');
+
+    const { result: adhocHelper } = await isolated.call(
+      adhocSession,
+      'run_code',
+      { code: `const { username } = await import(${JSON.stringify(helperPath)}); return username();` },
+      { signal: new AbortController().signal },
+    );
+    expect(adhocHelper.isError).toBe(true);
+    expect(adhocHelper.content.map((part) => ('text' in part ? part.text : '')).join('\n')).toContain('AUTH_CREDENTIAL_UNAVAILABLE');
+
+    const { result: projectHelper } = await isolated.call(
+      projectSession,
+      'run_code',
+      { code: `const { username } = await import(${JSON.stringify(helperPath)}); return username();` },
+      { signal: new AbortController().signal },
+    );
+    expect(projectHelper.isError).not.toBe(true);
+    expect(projectHelper.content.map((part) => ('text' in part ? part.text : '')).join('\n')).toContain('"admin"');
+
+    // Background work spawned by a project config session's run_code loses credential access once the project session closes.
+    const bgSlot = Symbol.for('e2e.test.bg-secret-check');
+    const closeGate = gate();
+    let afterCloseResult: unknown;
+    (globalThis as Record<PropertyKey, unknown>)[bgSlot] = {
+      waitForClose: closeGate.promise,
+      record: (value: unknown) => {
+        afterCloseResult = value;
+      },
+    };
+    try {
+      const { result: scheduled } = await isolated.call(
+        projectSession,
+        'run_code',
+        {
+          code: [
+            `const { username } = await import(${JSON.stringify(helperPath)});`,
+            `const slot = globalThis[Symbol.for('e2e.test.bg-secret-check')];`,
+            `void slot.waitForClose.then(() => {`,
+            `  try { slot.record({ username: username() }); }`,
+            `  catch (cause) { slot.record({ code: cause?.code, message: String(cause) }); }`,
+            `});`,
+            `return 'scheduled';`,
+          ].join('\n'),
+        },
+        { signal: new AbortController().signal },
+      );
+      expect(scheduled.isError).not.toBe(true);
+
+      await isolated.close('done', adhocSession);
+      expect(errors['dispose']).toMatchObject({ code: 'AUTH_CREDENTIAL_UNAVAILABLE' });
+
+      // Cancelling an ad-hoc startup dispatches abort listeners inside the ad-hoc session's empty registry.
+      abortStarted = gate();
+      abortFinish = gate();
+      const cancelRequest = new AbortController();
+      const cancelledOpen = isolated.open({ engine: '@acme/cancel-probe', app: FAKE_APP }, cancelRequest.signal);
+      await abortStarted.promise;
+      cancelRequest.abort();
+      await expect(cancelledOpen).rejects.toMatchObject({ code: 'CANCELLED' });
+      expect(errors['abort']).toMatchObject({ code: 'AUTH_CREDENTIAL_UNAVAILABLE' });
+
+      expect(credentials.user('admin').username).toBe('admin');
+      await isolated.close('done', projectSession);
+      closeGate.open();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(afterCloseResult).toMatchObject({ code: 'AUTH_CREDENTIAL_UNAVAILABLE' });
+    } finally {
+      delete (globalThis as Record<PropertyKey, unknown>)[bgSlot];
+      await isolated.closeAll('done');
+    }
   });
 
   it.each([

@@ -657,8 +657,8 @@ bunx e2e mcp [--config <path>] [--target <name>] [--headed] [--max-sessions <n>]
 
 | Option | Description |
 | --- | --- |
-| `--config <path>` | The config every session loads unless `open_session` names one. Default: the nearest `e2e.config.ts`, `.mts`, `.js`, or `.mjs`. |
-| `--target <name>` | The target every session opens on. Default: the only target, or the one `open_session` names. |
+| `--config <path>` | The config every config session loads unless `open_session` names one (ignored by ad-hoc `engine` sessions). Default: the nearest `e2e.config.ts`, `.mts`, `.js`, or `.mjs`. |
+| `--target <name>` | The target every config session opens on (ignored by ad-hoc `engine` sessions). Default: the only target, or the one `open_session` names. |
 | `--headed` | Shows the UI in sessions whose `open_session` does not set `headed`, when the engine supports it. |
 | `--max-sessions <n>` | Sessions open at once, each with its own browser or device, 1 through 16. Default: 4. On [Bun](#bun), 1. |
 
@@ -702,7 +702,7 @@ bunx e2e session close [--session <id>] [--all]
 
 | Subcommand | Description |
 | --- | --- |
-| `open` | Opens a session on a target from `e2e.config.ts`, a held test (`--attach <id>`), or an engine package without a config (`--engine` with `--url` or `--app <json>`). Also accepts `--config`, `--target`, `--headed`, `--path`, `--test`, and `--json`. |
+| `open` | Opens a session on a target from `e2e.config.ts`, a held test (`--attach <id>`), or an ad-hoc engine session without loading a config file (`--engine` with `--url` or `--app <json>`, with or without `e2e.config.ts`). Also accepts `--config`, `--target`, `--headed`, `--path`, `--test`, and `--json`. |
 | `list` | Lists open sessions for the current scope. `list --json` includes `scope` for each session. `--all` queries every live daemon, adds a `SCOPE` column in text, and includes `skipped` in JSON if a daemon could not be queried. `--all` excludes `--config`. |
 | `tools [tool]` | Lists every tool available for the open session's config and engine, or prints one tool's full description and JSON Schema. Pass `--json` for machine-readable output. |
 | `call <tool> [args]` | Validates arguments against the tool's schema, runs the tool, and prints its redacted result. Pass a JSON object or `-` to read JSON from stdin; pass `--file <field=path>` (or `field=-` for stdin) for multi-line values such as `run_code` (which executes unconfined in the daemon or held test worker, like `e2e mcp`). Inline images from `screenshot` are saved at mode `0600` to `--out <path>` (a client-side path, unlike `screenshot`'s project-relative `path` argument) or the session artifact directory and printed as file paths. |

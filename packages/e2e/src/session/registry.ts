@@ -30,10 +30,11 @@ type Phase<S> =
 interface Entry<S> {
   phase: Phase<S>;
   /**
-   * The config the session loads, as a message names it: `config <path>`, or
-   * the engine defaults of a session opened without one. Credentials resolve
-   * through one process-wide registry, so every session shares one config;
-   * claimed before the file evaluates so concurrent opens cannot split it.
+   * The config file the session loads, as a message names it (`config <path>`),
+   * or `undefined` for an ad-hoc `engine` session or an attached session.
+   * Credentials resolve through one process-wide registry, so every config
+   * session shares one config file; claimed before the file evaluates so
+   * concurrent opens cannot split it.
    */
   config: string | undefined;
   /** The target's engine instance, which runs one attempt at a time. */
@@ -104,7 +105,7 @@ export class SessionRegistry<S extends NamedSession> {
       const [holderId, entry] = holder;
       throw new ConfigurationError(
         'CONFIG_IN_USE',
-        `session ${holderId} is open on ${entry.config}; sessions open at once share one config, because credentials and secrets resolve process-wide; open this one the same way, or close every session on it first`,
+        `session ${holderId} is open on ${entry.config}; config sessions open at once share one config file, because credentials and secrets resolve process-wide; open this one the same way, or close every session on it first`,
       );
     }
     this.require(id).config = config;

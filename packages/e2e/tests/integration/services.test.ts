@@ -26,6 +26,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { defineTool } from '@e2e-dev/core/lib/agent/tool';
 import { InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
+import { withSecretRegistry } from '@e2e-dev/core/lib/secrets';
 import { credentials, defineService, secrets } from '../../src/index.ts';
 import type { AgentToolEntry, CommandConfig, E2EConfig, RunEvent, Service, ServiceNeeds } from '../../src/index.ts';
 import { createFakeEngine, FAKE_APP } from '../helpers/fake-engine.ts';
@@ -2319,6 +2320,82 @@ test('reads a service', async ({ services }) => {
       await host.close('done', sessionId(await host.open({})));
 
       expect(reads).toEqual(['start ada apiKey', 'stop ada apiKey']);
+    });
+
+    it('keeps a shared service startup registry when a later session without that credential closes last', async () => {
+      const project = createProject({ 'server.cjs': SERVER });
+
+      projects.push(project);
+
+      const reads: string[] = [];
+      let loads = 0;
+
+      const host = new SessionHost({
+        locateConfig: () => path.join(project.dir, 'e2e.config.ts'),
+        loadConfig: async (configPath) => {
+          loads += 1;
+          const config: E2EConfig = {
+            ...(loads === 1 ? { credentials: { admin: { username: 'ada', password: 'admin-password-1' } } } : {}),
+            services: {
+              inbox: defineService({
+                async *start() {
+                  reads.push(`start ${credentials.user('admin').username}`);
+                  yield {};
+                  reads.push(`stop ${credentials.user('admin').username}`);
+                },
+              }),
+            },
+            targets: [{ name: 'fake', engine: createFakeEngine().engine, app: FAKE_APP }],
+          };
+          return { ...resolveConfig(config, { projectRoot: project.dir, env: {}, configPath }), configPath };
+        },
+        loadEngineConfig: async () => {
+          throw new Error('no engine sessions here');
+        },
+        env: {},
+        headed: false,
+        log: () => undefined,
+        maxSessions: 2,
+      });
+
+      const first = sessionId(await host.open({}));
+      const second = sessionId(await host.open({}));
+      await host.close('done', first);
+      const summary = await host.close('done', second);
+
+      expect(summary).not.toContain('SERVICE_STOP_FAILED');
+      expect(reads).toEqual(['start ada', 'stop ada']);
+    });
+
+    it('lets a programmatic run resolve its own service credentials even inside an outer empty withSecretRegistry scope', async () => {
+      const project = createProject({
+        'tests/smoke.e2e.ts': `import { test } from 'e2e';\ntest('ok', async () => {});\n`,
+      });
+
+      projects.push(project);
+
+      const reads: string[] = [];
+      const config: E2EConfig = {
+        credentials: { admin: { username: 'suite-admin', password: 'suite-password-1' } },
+        services: {
+          inbox: defineService({
+            async *start() {
+              reads.push(`start ${credentials.user('admin').username}`);
+              yield {};
+              reads.push(`stop ${credentials.user('admin').username}`);
+            },
+          }),
+        },
+        targets: [{ name: 'fake', engine: createFakeEngine().engine, app: FAKE_APP }],
+      };
+
+      const outcome = await withSecretRegistry(
+        { credentials: new Map(), secrets: new Map(), allSecrets: new Map() },
+        () => runExisting(project, { config }),
+      );
+
+      expect(outcome.report.run.status).toBe('passed');
+      expect(reads).toEqual(['start suite-admin', 'stop suite-admin']);
     });
 
     it('starts the services again for a session that opens after the last one closed', async () => {

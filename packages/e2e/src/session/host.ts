@@ -18,6 +18,7 @@ import { NO_HELD_TEST, type HeldTestAttachment } from '../run/step-attachment-wi
 import { SharedProcesses } from '../run/process-pool.ts';
 import { outputLayout } from '../run/output.ts';
 import { processSecrets, registerStaticSecrets } from '@e2e-dev/core/lib/run/secrecy';
+import { withConfigSecretReferences, withSecretRegistry } from '@e2e-dev/core/lib/secrets';
 import { openStandaloneSession, type StandaloneSession } from './standalone.ts';
 import { ServicePool } from './service-pool.ts';
 import type { ResolvedRunConfig } from '../config/resolve-run.ts';
@@ -76,6 +77,8 @@ interface LiveSession {
   readonly outputDir: string;
   readonly openedAt: string;
   lastActivityAt: string;
+  /** True for ad-hoc `engine` sessions that isolate `credentials.user()` via `withSecretRegistry` instead of holding the process-wide slot. */
+  readonly scopedSecrets: boolean;
   readonly owner: StandaloneSession;
   readonly commands: ReturnType<typeof openInteractiveSession>;
   readonly screen: ScreenPresenter;
@@ -114,9 +117,6 @@ type Session = LiveSession | AttachedSession;
 /** Where a session's config comes from: the project's file, or the engine package the call names. */
 type ConfigSource = { readonly file: string } | { readonly engine: EngineSession };
 
-/** What sessions opened with `engine` claim as their config: they hold no secrets, so they share it whatever the engine. */
-const ENGINE_DEFAULTS = 'engine defaults, with no config file';
-
 export interface SessionHostOptions {
   /** Supply a connector to enable attachments from the caller's working directory. */
   readonly connectAttachment?: (id: string, sessionId: string, signal: AbortSignal, cwd?: string) => Promise<HeldTestAttachment>;
@@ -128,7 +128,7 @@ export interface SessionHostOptions {
    * loaded in `graph`, where the session's test files load too.
    */
   readonly loadConfig: (configPath: string, graph: string) => Promise<LoadedConfig>;
-  /** Builds the config of a session opened with `engine`; throws where the project has a config file. */
+  /** Builds the config of an ad-hoc session opened with `engine`. */
   readonly loadEngineConfig: (session: EngineSession) => Promise<ResolvedRunConfig>;
   /** Holds what the process prints while `load` evaluates a config and registers its secrets; by default nothing is held. */
   readonly withholdOutput?: (<T>(load: () => Promise<T>) => Promise<T>) | undefined;
@@ -137,7 +137,7 @@ export interface SessionHostOptions {
   readonly env: NodeJS.ProcessEnv;
   /** Whether a session shows its UI when `open_session` does not say, from `--headed`. */
   readonly headed: boolean;
-  /** The target every session opens on, from `--target`; a call may still name one. */
+  /** The target every config session opens on, from `--target`; a call may still name one. Ignored by ad-hoc `engine` sessions. */
   readonly defaultTarget?: string | undefined;
   readonly log: (level: 'info' | 'warning' | 'error', message: string) => void;
   readonly idleMs?: number | undefined;
@@ -286,15 +286,18 @@ export class SessionHost {
 
     let saved: string | undefined;
     let ended: unknown;
-    let cleanupErrors;
+    let cleanupErrors: Awaited<ReturnType<StandaloneSession['close']>> = [];
     try {
-      await live.commands.close();
-      // A recording may still be saving when the session deadline interrupts a call.
-      saved = await live.recorder?.saveOnClose().catch((cause: unknown) =>
-        `The running recording could not be saved: ${errorMessage(cause)}`,
-      );
-      ended = live.commands.signal.reason;
+      await this.withSessionSecrets(live, async () => {
+        await live.commands.close();
+        // A recording may still be saving when the session deadline interrupts a call.
+        saved = await live.recorder?.saveOnClose().catch((cause: unknown) =>
+          `The running recording could not be saved: ${errorMessage(cause)}`,
+        );
+        ended = live.commands.signal.reason;
+      });
     } finally {
+      // Called outside `withSessionSecrets`: config sessions stop shared services that hold their own startup registry, while ad-hoc sessions already scope `finish()` inside `openStandaloneSession`.
       cleanupErrors = await live.owner.close().finally(reportEnd);
     }
     const lines = [`Session ${live.id} closed (${reason}); ${live.actions} tool calls ran.`];
@@ -319,15 +322,17 @@ export class SessionHost {
     if (live.kind === 'attached') {
       return attachedCatalogInfo({ id: live.id, targetName: live.target.name, attachment: live.attachment }, this.hints, tool);
     }
-    return standaloneCatalogInfo(
-      {
-        id: live.id,
-        targetName: live.target.name,
-        catalog: live.catalog,
-        redact: live.owner.automation.agentRuntime.redact,
-      },
-      this.hints,
-      tool,
+    return this.withSessionSecrets(live, () =>
+      standaloneCatalogInfo(
+        {
+          id: live.id,
+          targetName: live.target.name,
+          catalog: live.catalog,
+          redact: live.owner.automation.agentRuntime.redact,
+        },
+        this.hints,
+        tool,
+      ),
     );
   }
 
@@ -491,15 +496,22 @@ export class SessionHost {
     // here when installed. Without it the catalog reads the tools' Standard
     // Schemas, and only a model-backed call needs the package.
     await loadAiSdkIfInstalled();
-    // Claim the config before it evaluates so open sessions stay on one config
-    // (credentials resolve through a single process-wide registry).
+    // Claim the config before it evaluates so open config sessions stay on one
+    // config (credentials resolve through a single process-wide registry).
+    // Ad-hoc engine sessions load no config file and do not touch that registry,
+    // so they coexist cleanly with project config sessions.
     const source = this.configSource(options);
-    this.sessions.claimConfig(id, 'file' in source ? `config ${source.file}` : ENGINE_DEFAULTS);
+    if ('file' in source) {
+      this.sessions.claimConfig(id, `config ${source.file}`);
+    }
     const withhold = this.options.withholdOutput ?? ((load) => load());
     // The session's own module graph: a test it runs sees every project file as it is now.
     const graph = `${this.hints.gateway}-${id}`;
     const loaded = await withhold(async () => {
-      const fresh = 'file' in source ? await this.options.loadConfig(source.file, graph) : await this.options.loadEngineConfig(source.engine);
+      // Hide any active config session's registry even when a custom loadEngineConfig is injected.
+      const fresh = 'file' in source
+        ? await this.options.loadConfig(source.file, graph)
+        : await withConfigSecretReferences(() => this.options.loadEngineConfig(source.engine));
       // Known to the process before anything can fail with one, so an open
       // failure and what the config printed while it loaded are redacted
       // like any other text; a session registers them only once its engine
@@ -520,7 +532,9 @@ export class SessionHost {
     if (opening.aborted) throw abortError(opening, cancelledError);
     const ttlMs = this.options.ttlMs ?? SESSION_TTL_MS;
     const abort = new AbortController();
-    const cancel = (): void => abort.abort();
+    const adHoc = !('file' in source);
+    const scoped = <T>(body: () => T): T => (adHoc ? withSecretRegistry(config, body) : body());
+    const cancel = (): void => scoped(() => abort.abort());
     if (opening.aborted) cancel();
     else opening.addEventListener('abort', cancel, { once: true });
     let owner: StandaloneSession | undefined;
@@ -541,7 +555,7 @@ export class SessionHost {
         signal: abort.signal,
         timeoutMs: ttlMs + CLOSE_GRACE_MS,
         processes: this.apps,
-        ...('file' in source && { services: { file: source.file, pool: this.services } }),
+        ...('file' in source ? { services: { file: source.file, pool: this.services } } : { holdSecrets: false }),
         notice: (scope, message, level = 'info') => {
           if (openingApp && scope === target.name) opened.push(message);
           this.log(level, `${scope}: ${message}`);
@@ -557,13 +571,13 @@ export class SessionHost {
         }
         openingApp = true;
         try {
-          openedApp = await openInitialApp(attempt.client.app);
+          openedApp = await scoped(() => openInitialApp(attempt.client.app));
         } finally {
           openingApp = false;
         }
       }
       const ran = await owner.test?.run();
-      commands = openInteractiveSession(
+      const interactive = openInteractiveSession(
         attempt.agentRuntime,
         sessionSecretParams(config),
         ttlMs,
@@ -575,15 +589,16 @@ export class SessionHost {
           onWork: this.options.trackWork,
         },
       );
+      commands = interactive;
       const screen = sessionScreen();
       const recorder = this.recorder(id, config, attempt);
       let liveRef: LiveSession | undefined;
       const recordFailure = (code: string, category: ErrorCategory): void => {
         if (liveRef !== undefined) liveRef.lastFailure = { code, category };
       };
-      const catalog = createSessionCatalog({
+      const catalog = scoped(() => createSessionCatalog({
         gateway: this.hints.gateway,
-        context: commands.context,
+        context: interactive.context,
         screen,
         session: attempt.session,
         tools: attempt.agentRuntime.withEngineTools(resolveAgentTools(config.agent.tools, attempt.client.services, `agents.${config.agentNames[0]}`), `agents.${config.agentNames[0]}`),
@@ -595,7 +610,7 @@ export class SessionHost {
         fills: sessionFills(config),
         testRan: test === undefined ? undefined : testLocation(test.pair.test),
         hasAgent: config.agent.model !== undefined || config.agent.executor !== undefined,
-        locator: commands.locator,
+        locator: interactive.locator,
         warn: (message) => this.log('warning', message),
         onActionFailed: (cause) => {
           const { code, category } = classifyError(cause);
@@ -606,7 +621,7 @@ export class SessionHost {
         },
         // Another session's test or hook may have its turn while this code runs.
         runCode: { attempt: () => attempt, outsideAttempt: true },
-      });
+      }));
       const now = new Date().toISOString();
       const live: LiveSession = {
         kind: 'standalone',
@@ -617,8 +632,9 @@ export class SessionHost {
         outputDir: config.output,
         openedAt: now,
         lastActivityAt: now,
+        scopedSecrets: adHoc,
         owner,
-        commands,
+        commands: interactive,
         screen,
         catalog,
         recorder,
@@ -634,16 +650,18 @@ export class SessionHost {
       // The code frame reads the test file as it is on disk, so the text passes the session's ledger like a tool result.
       const outcome = test === undefined || ran === undefined ? undefined : attempt.agentRuntime.redact(describeTestOutcome(test, ran, config.projectRoot, this.hints.gateway));
       // The screen a test stopped on is the one to show; only a fresh session opens the app.
-      const screenLine = await this.firstScreen(live, outcome === undefined, options.path, (active) => {
-        openingApp = active;
-      });
-      const text = this.openingText(live, config, screenLine, outcome);
+      const screenLine = await scoped(() =>
+        this.firstScreen(live, outcome === undefined, options.path, (active) => {
+          openingApp = active;
+        }),
+      );
+      const text = scoped(() => this.openingText(live, config, screenLine, outcome));
       // A first screen that came back despite the cancel must not become a live session nobody asked for.
       if (abort.signal.aborted) throw new InfrastructureError('CANCELLED', `opening session ${id} was cancelled`);
-      commands.signal.throwIfAborted();
+      interactive.signal.throwIfAborted();
       opening.removeEventListener('abort', cancel);
       this.sessions.activate(live);
-      const { signal } = commands;
+      const { signal } = interactive;
       signal.addEventListener('abort', () => this.endOnItsOwn(live, errorMessage(signal.reason), 'step'), { once: true });
       this.touch(live);
       return {
@@ -658,7 +676,7 @@ export class SessionHost {
     } catch (cause) {
       opening.removeEventListener('abort', cancel);
 
-      await commands?.close().catch((error: unknown) => this.log('warning', errorMessage(error)));
+      await scoped(() => commands?.close().catch((error: unknown) => this.log('warning', errorMessage(error))));
       for (const error of await owner?.close() ?? []) {
         this.log('warning', `cleanup after a failed open: ${error.code}: ${error.message}`);
       }
@@ -667,7 +685,7 @@ export class SessionHost {
     }
   }
 
-  /** The project's config file, or the engine the call names for a project without one; `open` refused what cannot go with an engine. */
+  /** The project's config file, or the engine the call names for an ad-hoc session without one; `open` refused what cannot go with an engine. */
   private configSource(options: OpenSessionOptions): ConfigSource {
     const { engine, app } = options;
     if (engine === undefined) return { file: this.options.locateConfig(options.config) };
@@ -839,11 +857,18 @@ export class SessionHost {
     live.idleTimer.unref();
   }
 
+  /** Runs `body` with the session's own empty secret registry for ad-hoc sessions; config sessions use the process-wide hold. */
+  private withSessionSecrets<T>(live: LiveSession, body: () => T): T {
+    return live.scopedSecrets ? withSecretRegistry(live.owner.automation.agentRuntime.config, body) : body();
+  }
+
   /** Counts a tool request when received, including one cancelled before execution. */
   private run<T>(live: LiveSession, name: string, body: (signal: AbortSignal) => Promise<T>, signal?: AbortSignal): Promise<T> {
     this.touch(live);
     live.actions += 1;
-    return live.commands.run(name, body, signal);
+    return this.withSessionSecrets(live, () =>
+      live.commands.run(name, (callSignal) => this.withSessionSecrets(live, () => body(callSignal)), signal),
+    );
   }
 }
 

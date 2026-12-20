@@ -1,9 +1,9 @@
 /** A project the server serves: its config, loaded fresh on every use. */
 
 import path from 'node:path';
+import { withConfigSecretReferences } from '@e2e-dev/core/lib/secrets';
 import { discoverConfig, loadConfigModule, missingConfigError } from '../config/load.ts';
 import { resolveConfig, type ResolvedRunConfig } from '../config/resolve-run.ts';
-import { ConfigurationError } from '@e2e-dev/core/lib/internal/errors';
 import type { TargetApp } from '../types/project.ts';
 import { sessionHints, type SessionGateway } from '../session-tools/surface.ts';
 import { loadEngine, type EngineLookup, type FactoryRef } from './default-engine.ts';
@@ -26,7 +26,7 @@ export function locateProjectConfig(options: ProjectOptions & { readonly gateway
   return configPath;
 }
 
-/** What `open_session` names to open a session where the project has no config file: the engine's factory call, and the app. */
+/** What `open_session` names to open an ad-hoc session without loading a config file: the engine's factory call, and the app. */
 export interface EngineSession extends FactoryRef {
   /**
    * The target's app, as the call wrote it: any key of a config target's
@@ -36,27 +36,18 @@ export interface EngineSession extends FactoryRef {
   readonly app?: Readonly<Record<string, unknown>> | undefined;
 }
 
-/** Throws where `cwd` has a config file: a session with `engine` opens only where there is none. */
-export function refuseEngineWithConfig(cwd: string, configPath: string | undefined, gateway: SessionGateway = 'mcp'): void {
-  const found = discoverConfig(cwd, configPath).configPath;
-  if (found === undefined) return;
-  const hints = sessionHints(gateway);
-  throw new ConfigurationError('INVALID_ARGUMENT', `${hints.openName}: ${hints.engineWithConfig(found)}`);
-}
-
 /**
- * The config of a session opened with `engine`: one target on that engine
- * package, with the app the call names and every other setting at its
- * default. The project root is `cwd`. Refused where a config file exists,
- * since that file is what a session on the project loads.
+ * The config of an ad-hoc session opened with `engine`: one target on that
+ * engine package, with the app the call names and every other setting at its
+ * default. The project root is `cwd`. Works whether or not a config file
+ * exists in `cwd`.
  */
 export async function loadEngineConfig(
-  options: ProjectOptions & { readonly env: NodeJS.ProcessEnv; readonly gateway?: SessionGateway | undefined } & Pick<EngineLookup, 'enginesDir'>,
+  options: EngineLookup & { readonly env: NodeJS.ProcessEnv; readonly gateway?: SessionGateway | undefined },
   session: EngineSession,
 ): Promise<ResolvedRunConfig> {
   const gateway = options.gateway ?? 'mcp';
-  refuseEngineWithConfig(options.cwd, options.configPath, gateway);
-  const engine = await loadEngine(session, { cwd: options.cwd, enginesDir: options.enginesDir, gateway });
+  const engine = await withConfigSecretReferences(() => loadEngine(session, { cwd: options.cwd, enginesDir: options.enginesDir, gateway }));
   return resolveConfig(
     { targets: [{ engine, ...(session.app === undefined ? {} : { app: session.app as TargetApp }) }] },
     { projectRoot: path.resolve(options.cwd), env: options.env },
