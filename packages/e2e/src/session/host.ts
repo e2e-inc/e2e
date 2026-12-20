@@ -9,7 +9,7 @@ import { openInteractiveSession } from '../agent/interactive-session.ts';
 import type { ScreenPresenter } from '@e2e-dev/core/lib/agent/screen-update';
 import type { ResolvedConfig, ResolvedTarget } from '../config/project.ts';
 import { isAgentError } from '@e2e-dev/core/lib/agent/error';
-import { classifyError, ConfigurationError, E2EError, errorMessage, InfrastructureError, translateEngineError, type ErrorCategory } from '@e2e-dev/core/lib/internal/errors';
+import { asEngineError, classifyError, ConfigurationError, E2EError, errorMessage, InfrastructureError, isE2EError, type ErrorCategory } from '@e2e-dev/core/lib/internal/errors';
 import { openInitialApp } from '@e2e-dev/core/lib/run/app';
 import { resolveAgentTools } from '@e2e-dev/core/lib/config/agent';
 import { abortError, cancelledError, withAbort } from '@e2e-dev/core/lib/internal/time';
@@ -140,8 +140,8 @@ export interface SessionHostOptions {
   readonly loadConfig: (configPath: string, graph: string) => Promise<LoadedConfig>;
   /** Builds the config of a session opened with `engine`; throws where the project has a config file. */
   readonly loadEngineConfig: (session: EngineSession) => Promise<ResolvedRunConfig>;
-  /** Loads an engine directly for read-only discovery such as `list_apps`. */
-  readonly loadEngine?: ((ref: FactoryRef) => Promise<Engine>) | undefined;
+  /** Loads an engine directly for `list_apps`; throws where the project has a config file. */
+  readonly loadEngine: (ref: FactoryRef) => Promise<Engine>;
   /** Holds what the process prints while `load` evaluates a config and registers its secrets; by default nothing is held. */
   readonly withholdOutput?: (<T>(load: () => Promise<T>) => Promise<T>) | undefined;
   /** Tracks background command draining so stream redaction does not flush prematurely while cancelled work writes. */
@@ -255,19 +255,18 @@ export class SessionHost {
     });
   }
 
-  /** Lists installed or running apps reported by an engine's read-only `listApps` hook. */
+  /** Lists installed or running apps reported by an engine's `listApps` hook. */
   async listApps(options: ListAppsOptions, signal?: AbortSignal): Promise<string> {
-    const loader = this.options.loadEngine;
-    if (loader === undefined) {
-      throw new ConfigurationError('UNSUPPORTED_CAPABILITY', 'list_apps is not configured on this server');
-    }
     const effectiveSignal = signal === undefined ? this.shutdown.signal : AbortSignal.any([this.shutdown.signal, signal]);
     if (effectiveSignal.aborted) {
       throw abortError(effectiveSignal, cancelledError);
     }
     const ref: FactoryRef = typeof options.engine === 'string' ? { package: options.engine } : options.engine;
     const withhold = this.options.withholdOutput ?? ((load) => load());
-    const engine = await withAbort(withhold(() => loader(ref)), effectiveSignal, cancelledError);
+    const loadPending = Promise.resolve(withhold(() => this.options.loadEngine(ref)));
+    // Absorb a late rejection if `withAbort` abandons a slow loader after cancellation.
+    void loadPending.catch(() => undefined);
+    const engine = await withAbort(loadPending, effectiveSignal, cancelledError);
     if (effectiveSignal.aborted) {
       throw abortError(effectiveSignal, cancelledError);
     }
@@ -276,12 +275,18 @@ export class SessionHost {
     }
     let rawApps: unknown;
     try {
-      rawApps = await engine.listApps({ signal: effectiveSignal });
+      const listPending = Promise.resolve(engine.listApps({ signal: effectiveSignal }));
+      // Absorb a late rejection if `withAbort` abandons a hook that ignores `signal`.
+      void listPending.catch(() => undefined);
+      rawApps = await withAbort(listPending, effectiveSignal, cancelledError);
     } catch (cause) {
-      throw translateEngineError(cause);
+      throw translateListAppsError(cause);
+    }
+    if (effectiveSignal.aborted) {
+      throw abortError(effectiveSignal, cancelledError);
     }
     const apps = validateDiscoveredApps(engine.name, rawApps);
-    return formatDiscoveredApps(engine.name, ref, apps, options.query, options.runningOnly === true);
+    return formatDiscoveredApps(engine.name, apps, options.query, options.runningOnly === true);
   }
 
   /** Closes one session, the only one when `session` is omitted, and returns what happened; a session already closing returns that close. */
@@ -888,6 +893,25 @@ export class SessionHost {
   }
 }
 
+/** Translates a `listApps` failure outside any live session, preserving cancellation and capability codes while mapping session-only engine codes to `ENGINE_FAILURE`. */
+function translateListAppsError(cause: unknown): E2EError {
+  if (isE2EError(cause)) return classifyError(cause);
+  const engineError = asEngineError(cause);
+  if (engineError !== undefined) {
+    switch (engineError.code) {
+      case 'CANCELLED':
+        return new InfrastructureError('CANCELLED', engineError.message || 'operation cancelled', { cause });
+      case 'UNSUPPORTED_CAPABILITY':
+        return new ConfigurationError('UNSUPPORTED_CAPABILITY', engineError.message, { cause });
+      case 'APP_UNREACHABLE':
+        return new InfrastructureError('APP_UNREACHABLE', engineError.message, { cause });
+      default:
+        return new InfrastructureError('ENGINE_FAILURE', engineError.message || errorMessage(cause), { cause });
+    }
+  }
+  return new InfrastructureError('ENGINE_FAILURE', errorMessage(cause), { cause });
+}
+
 /** Validates the untyped result of a third-party engine's `listApps` hook at the runner boundary. */
 function validateDiscoveredApps(engineName: string, value: unknown): readonly EngineDiscoveredApp[] {
   if (!Array.isArray(value)) {
@@ -923,77 +947,117 @@ function validateDiscoveredApps(engineName: string, value: unknown): readonly En
   });
 }
 
-/** Normalizes an app name or query with NFC, Unicode whitespace folding (e.g. U+00A0), and Unicode case folding (`ß` -> `ss`, `ς` -> `σ`). */
-function normalizeAppSearchKey(text: string): string {
-  return text
-    .normalize('NFC')
-    .trim()
-    .replace(/\s+/gu, ' ')
-    .toLowerCase()
-    .replaceAll('ß', 'ss')
-    .replaceAll('ς', 'σ');
+/** Applies full Unicode case folding (matching Rust `case_fold` and `CaseFolding.txt` C+F equivalence classes). */
+function caseFold(text: string): string {
+  const upper = text.includes('\u0131')
+    ? text.replace(/[^\u0131]+/gu, (segment) => segment.toUpperCase())
+    : text.toUpperCase();
+  return upper.toLowerCase().replaceAll('ß', 'ss').replaceAll('ς', 'σ').normalize('NFC');
 }
 
-/** Extracts the bundle or executable filename stem from `appPath` (for example `/Applications/Visual Studio Code.app` -> `Visual Studio Code`). */
-function appPathStem(appPath: string | undefined): string | undefined {
+/** Normalizes an app name or query with NFC, Unicode `Cf` format-character removal (e.g. `U+00AD` soft hyphen), whitespace folding (e.g. `U+00A0` NBSP), and full Unicode case folding. */
+function normalizeAppSearchKey(text: string): string {
+  const cleaned = text.normalize('NFC').replace(/\p{Cf}/gu, '').trim().replace(/\s+/gu, ' ');
+  return caseFold(cleaned);
+}
+
+/** Strips a single trailing `.app` or `.exe` suffix (case-insensitively). */
+function stripAppSuffix(text: string): string {
+  return text.replace(/\.(?:app|exe)$/iu, '');
+}
+
+/** Extracts the bundle or executable basename from `appPath` (for example `/Applications/Visual Studio Code.app` -> `Visual Studio Code.app`). */
+function appPathBase(appPath: string | undefined): string | undefined {
   if (appPath === undefined || appPath.trim() === '') return undefined;
   const trimmed = appPath.replace(/[/\\]+$/u, '');
-  const base = trimmed.slice(Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\')) + 1);
-  const stem = base.replace(/\.(?:app|exe)$/iu, '').trim();
+  const base = trimmed.slice(Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\')) + 1).trim();
+  return base === '' ? undefined : base;
+}
+
+/** Extracts the bundle or executable filename stem from a basename (for example `Visual Studio Code.app` -> `Visual Studio Code`). */
+function appPathStem(base: string | undefined): string | undefined {
+  if (base === undefined) return undefined;
+  const stem = stripAppSuffix(base).trim();
   return stem === '' ? undefined : stem;
 }
 
-/** Formats discovered apps for the `list_apps` MCP tool, filtering by NFC whitespace- and case-folded substring and running state. */
+/** Escapes control characters and Unicode line separators so untrusted bundle metadata stays on one line and cannot inject spoofed entries. */
+function escapeInlineField(text: string): string {
+  // oxlint-disable-next-line no-control-regex -- escaping control characters is the point
+  return text.normalize('NFC').replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/gu, (ch) => {
+    switch (ch) {
+      case '\n':
+        return '\\n';
+      case '\r':
+        return '\\r';
+      case '\t':
+        return '\\t';
+      default:
+        return `\\u${ch.codePointAt(0)!.toString(16).padStart(4, '0')}`;
+    }
+  });
+}
+
+/** Formats discovered apps for the `list_apps` MCP tool, filtering by NFC format-stripped, whitespace- and case-folded substring and running state. */
 function formatDiscoveredApps(
   engineName: string,
-  ref: FactoryRef,
   apps: readonly EngineDiscoveredApp[],
   query: string | undefined,
   runningOnly: boolean,
 ): string {
+  const safeEngineName = escapeInlineField(engineName);
   const trimmedQuery = query?.normalize('NFC').trim();
-  const needle = trimmedQuery !== undefined && trimmedQuery !== '' ? normalizeAppSearchKey(trimmedQuery) : undefined;
+  const hasQuery = trimmedQuery !== undefined && trimmedQuery !== '';
+  const needle = hasQuery ? normalizeAppSearchKey(trimmedQuery) : undefined;
+  const strippedQuery = hasQuery ? stripAppSuffix(trimmedQuery).trim() : undefined;
+  const strippedNeedle =
+    strippedQuery !== undefined && strippedQuery !== '' && strippedQuery !== trimmedQuery
+      ? normalizeAppSearchKey(strippedQuery)
+      : undefined;
   const filtered = apps.filter((app) => {
     if (runningOnly && !app.running) return false;
-    if (needle === undefined) return true;
-    return [app.name, app.localizedName, appPathStem(app.appPath), app.bundleId].some(
-      (field) => field !== undefined && normalizeAppSearchKey(field).includes(needle),
-    );
+    if (!hasQuery) return true;
+    if (needle === undefined || needle === '') return false;
+    const base = appPathBase(app.appPath);
+    const stem = appPathStem(base);
+    if ([app.name, app.localizedName, base, stem, app.bundleId].some((field) => field !== undefined && normalizeAppSearchKey(field).includes(needle))) {
+      return true;
+    }
+    if (strippedNeedle !== undefined && strippedNeedle !== '') {
+      return [app.name, app.localizedName, stem].some((field) => field !== undefined && normalizeAppSearchKey(field).includes(strippedNeedle));
+    }
+    return false;
   });
   if (filtered.length === 0) {
     const scope = runningOnly ? 'running apps' : 'apps';
-    const filter = needle === undefined ? '' : ` matching ${JSON.stringify(trimmedQuery)}`;
-    return `No ${scope}${filter} found on engine "${engineName}".`;
+    const filter = !hasQuery ? '' : ` matching ${JSON.stringify(trimmedQuery)}`;
+    return `No ${scope}${filter} found on engine "${safeEngineName}".`;
   }
   const runningCount = filtered.filter((app) => app.running).length;
   const noun = filtered.length === 1 ? 'app' : 'apps';
   const filterParts = [
     ...(runningOnly ? ['running only'] : []),
-    ...(needle === undefined ? [] : [`matching ${JSON.stringify(trimmedQuery)}`]),
+    ...(!hasQuery ? [] : [`matching ${JSON.stringify(trimmedQuery)}`]),
   ];
   const filterClause = filterParts.length === 0 ? '' : ` (${filterParts.join(', ')})`;
   const runningClause = runningOnly ? '' : `, ${runningCount} running`;
-  const attachHint =
-    ref.export === undefined && ref.options === undefined
-      ? `pass engine: {package: ${JSON.stringify(ref.package)}, options: {attach: true}}`
-      : 'reuse this engine reference with attach: true merged into its options';
-  const header = `${filtered.length} ${noun} on ${engineName}${filterClause}${runningClause}. Pass app: {bundleId: "<id>"} to open_session (or set app.bundleId in e2e.config.ts); for a [running] app on engines that support attaching, ${attachHint}:`;
+  const header = `${filtered.length} ${noun} on ${safeEngineName}${filterClause}${runningClause}. Pass app: {bundleId: "<id>"} to open_session:`;
   const lines = filtered.map((app) => {
     const display = formatAppDisplay(app);
     const status = app.running ? ' [running]' : '';
-    return `- ${display} (${app.bundleId})${status}`;
+    return `- ${display} (${escapeInlineField(app.bundleId)})${status}`;
   });
   return [header, ...lines].join('\n');
 }
 
-/** Formats one app's label, showing its localized name alongside its canonical name when they differ. */
+/** Formats one app's label, escaping control characters and showing its localized name alongside its canonical name when they differ. */
 function formatAppDisplay(app: EngineDiscoveredApp): string {
-  const name = app.name.normalize('NFC');
-  const localized = app.localizedName?.normalize('NFC').trim();
-  if (localized === undefined || localized === '' || normalizeAppSearchKey(localized) === normalizeAppSearchKey(name)) {
+  const name = escapeInlineField(app.name);
+  const localizedRaw = app.localizedName?.normalize('NFC').trim();
+  if (localizedRaw === undefined || localizedRaw === '' || normalizeAppSearchKey(localizedRaw) === normalizeAppSearchKey(app.name)) {
     return name;
   }
-  return `${localized} / ${name}`;
+  return `${escapeInlineField(localizedRaw)} / ${name}`;
 }
 
 /** Selects the named target, or the only one the config declares. */
