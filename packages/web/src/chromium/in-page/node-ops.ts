@@ -79,6 +79,8 @@ export interface NodeOps {
     readonly view: { readonly intersects: boolean; readonly ratio: number };
   };
   box(): { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null;
+  watchPointer(): Element;
+  pointerReached(): { readonly reached: boolean; readonly connected: boolean; readonly box: { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null };
   stableBox(): Promise<{ readonly box: { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null; readonly moving: boolean }>;
   scrollIntoViewIfNeeded(label?: boolean): boolean;
   selectAll(): boolean;
@@ -132,6 +134,14 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   const FOLLOW_LABEL_STOPS = 'a, input, textarea, button, select';
   const FOLLOW_LABEL_ROLES = new Set(['link', 'button', 'checkbox', 'switch', 'radio']);
   const explicitRole = (element: Element): string => (Element.prototype.getAttribute.call(element, 'role') ?? '').trim().split(/\s+/).map((token) => token.toLowerCase()).find((token) => VALID_ARIA_ROLES.has(token)) ?? '';
+  const pointerWatches = (): WeakMap<Element, { reached: boolean; readonly stop: () => void }> => {
+    const key = Symbol.for('e2e.pointerWatches');
+    const known = Reflect.get(globalThis, key) as WeakMap<Element, { reached: boolean; readonly stop: () => void }> | undefined;
+    if (known !== undefined) return known;
+    const created = new WeakMap<Element, { reached: boolean; readonly stop: () => void }>();
+    Reflect.set(globalThis, key, created);
+    return created;
+  };
   const live = (beforeMutation = true): Element => {
     if (owner?.isConnected !== true) {
       throw new Error(beforeMutation ? 'Node is detached before action: it is no longer in the document' : 'Node is detached: it is no longer in the document');
@@ -998,6 +1008,33 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     },
     box() {
       return firstArea(Array.from(clientRectsOf(live())));
+    },
+    watchPointer() {
+      const element = live();
+      const watches = pointerWatches();
+      watches.get(element)?.stop();
+      const types = ['pointerover', 'pointermove'];
+      const watch = {
+        reached: false,
+        stop: () => {
+          for (const type of types) element.removeEventListener(type, record, true);
+        },
+      };
+      const record = (): void => {
+        watch.reached = true;
+        watch.stop();
+      };
+      for (const type of types) element.addEventListener(type, record, true);
+      watches.set(element, watch);
+      return element;
+    },
+    pointerReached() {
+      const watches = pointerWatches();
+      const watch = owner === null ? undefined : watches.get(owner);
+      watch?.stop();
+      if (owner !== null) watches.delete(owner);
+      const connected = owner?.isConnected === true;
+      return { reached: watch?.reached === true, connected, box: connected ? ops.box() : null };
     },
     dragTargetPreview() {
       const element = live();
