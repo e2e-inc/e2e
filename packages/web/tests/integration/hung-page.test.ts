@@ -140,7 +140,7 @@ describe('operations on a hung page', () => {
     await handle.navigate({ url: `${origin}/typing` }, operation());
     await handle.observe({}, operation());
     const typed = await bounded(() => handle.keyboard.type({ text: '0123456789', replace: false }, operation()));
-    expect(typed.error).toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED', message: expect.stringContaining('after typing 3 of 10 characters') });
+    expect(typed.error).toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED', message: expect.stringContaining('after starting 3 of 10 characters') });
   });
 
   it('reports which element blocked a tap before the deadline', async () => {
