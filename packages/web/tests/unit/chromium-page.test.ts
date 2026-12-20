@@ -946,6 +946,7 @@ describe('CdpPage regressions on real Chromium', () => {
       ['a copy after its change', `onchange="this.outerHTML = '<input id=box type=checkbox>'"`, undefined],
       ['a checked copy from its click handler', `onclick="this.outerHTML = '<input id=box type=checkbox checked>'"`, undefined],
       ['an unchecked copy after cancelling the click', `onclick="event.preventDefault(); this.outerHTML = '<input id=box type=checkbox disabled>'"`, unchanged],
+      ['a label around a checked copy', `onclick="this.outerHTML = '<label id=box><input type=checkbox checked></label>'"`, undefined],
     ] as const;
     for (const [replaced, handler, outcome] of cases) {
       const own = await tab('/plain');
@@ -959,6 +960,18 @@ describe('CdpPage regressions on real Chromium', () => {
       } finally {
         await own.close();
       }
+    }
+    const own = await tab('/plain');
+    try {
+      await own.evaluateMainWorld(own.mainFrame, `new Promise((loaded) => {
+        document.body.innerHTML = ${JSON.stringify(`<iframe id="consent" srcdoc="<div role=checkbox aria-checked=false onclick='frameElement.remove()'>Agree</div>"></iframe>`)};
+        document.querySelector('#consent').onload = loaded;
+      })`);
+      const [agree] = await nodesOn(own, frameNode('#consent', role('checkbox', 'Agree')));
+      await expect(performOnNode(own, registry, agree!.ref, { kind: 'check' }, call(1_000))).resolves.toBeUndefined();
+      expect(await own.evaluateMainWorld(own.mainFrame, `document.querySelector('#consent')`)).toBeNull();
+    } finally {
+      await own.close();
     }
   });
 

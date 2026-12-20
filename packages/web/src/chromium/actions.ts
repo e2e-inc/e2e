@@ -477,7 +477,7 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
           if (!isStaleProtocolError(cause) && !isDetached(cause)) throw cause;
           if (!firstRead) throw unchanged(' before the control was replaced');
           if (watch?.reported() === want) return true;
-          const replacement = await replacementOf(step, control !== step);
+          const replacement = await replacementOf(step);
           if (replacement === undefined) return true;
           current = replacement;
           first = true;
@@ -491,17 +491,16 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
   }
 }
 
-async function replacementOf(step: Step, followed: boolean): Promise<Step | undefined> {
+async function replacementOf(step: Step): Promise<Step | undefined> {
   if (step.home.unique === undefined) return undefined;
   let match: Pick<RefHome, 'frameId' | 'registryId'>;
   try {
     match = await currentMatch(step.page, step.registry, step.home, step.deadline, step.call.signal);
   } catch (cause) {
-    if (cause instanceof EngineError && cause.code === 'NODE_STALE') return undefined;
+    if (cause instanceof EngineError && (cause.code === 'NODE_STALE' || cause.code === 'FRAME_NOT_FOUND' || cause.code === 'FRAME_AMBIGUOUS')) return undefined;
     throw cause;
   }
-  const located: Step = { ...step, frameId: match.frameId, registryId: match.registryId };
-  return followed ? followLabel(located) : located;
+  return followLabel({ ...step, frameId: match.frameId, registryId: match.registryId });
 }
 
 function isDetached(cause: unknown): boolean {
