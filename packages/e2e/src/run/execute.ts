@@ -190,13 +190,18 @@ export function classifyAttemptStatus(
   return 'failed';
 }
 
-/** A caught refusal under --no-model cannot stand in for an expected product failure. */
-function retainModelRefusal(record: AttemptRecord, steps: StepRecorder): void {
+/** A denied step still has a recorded error when the test catches the exception. */
+function modelRefusal(steps: StepRecorder): SerializedError | undefined {
   const refused = steps.all().find(({ kind, error }) =>
     kind === 'agent' && (error?.code === 'MODEL_DISALLOWED' || error?.code === 'REPLAY_MISSING' || error?.code === 'REPLAY_STALE'),
   );
-  if (refused?.error === undefined) return;
-  const error: SerializedError = { ...refused.error, phase: refused.phase ?? 'body' };
+  return refused?.error === undefined ? undefined : { ...refused.error, phase: refused.phase ?? 'body' };
+}
+
+/** A caught refusal under --no-model cannot stand in for an expected product failure. */
+function retainModelRefusal(record: AttemptRecord, error: SerializedError): void {
+  // Keep the original failure and its evidence, even when the refusal determines retry and exit.
+  record.modelRefused = true;
   if (record.error?.code === error.code || record.secondaryErrors.some((other) => other.code === error.code)) return;
   if (record.error !== undefined) {
     record.secondaryErrors.push(error);
@@ -756,7 +761,7 @@ export class TargetExecutor implements SerialHost {
     // Captured the moment the primary failure lands: steps that pass later —
     // afterEach cleanup, teardown — must not confirm traces the failure
     // implicated (a cleanup assertion says nothing about the failed flow).
-    let lastVerifiedAtFailure = -1;
+    let lastVerifiedAtFailure: number | undefined;
     // What had been verified when the body ended with an uncaught app error:
     // an afterEach assertion that passes later says nothing about the flow
     // that threw, whether the verdict is the app error or a teardown failure,
@@ -789,7 +794,7 @@ export class TargetExecutor implements SerialHost {
     // Once per attempt: a screen that yielded nothing within the budget is
     // not asked again, so a hung app costs the budget once.
     let evidenceTried = false;
-    const captureEvidence = async (error = failure): Promise<void> => {
+    const captureEvidence = async (error: E2EError | SerializedError | undefined = failure): Promise<void> => {
       if (error === undefined || evidenceTried || openSession === null || this.interruptSignal.aborted) return;
       // An exploration refused before its first step would capture an unrelated screen.
       if (inMemory !== undefined && error.code === 'UNSUPPORTED_CAPABILITY' && steps.all().length === 0) return;
@@ -835,11 +840,11 @@ export class TargetExecutor implements SerialHost {
       } else {
         record.status = classifyAttemptStatus(failure, timedOut, this.interruptSignal.aborted);
         record.error = serializeError(failure, { phase: failurePhase ?? phase, projectRoot: this.config.projectRoot, redact, stepSource: failureSource });
-        // A failure that first landed in teardown has had no look yet.
-        await captureEvidence();
       }
-      if (this.config.noModel) retainModelRefusal(record, steps);
-      // The cache below still settles on what the attempt did, read off `failure`.
+      const refusal = this.config.noModel ? modelRefusal(steps) : undefined;
+      if (refusal !== undefined) retainModelRefusal(record, refusal);
+      // A failure that first landed in teardown has had no look yet.
+      if (failure !== undefined || refusal !== undefined) await captureEvidence(failure ?? refusal);
       settleExpectedFailure(record, expectedFailure, {
         serialize: (error) => serializeError(error, { phase: 'body', projectRoot: this.config.projectRoot, redact }),
         redact,
@@ -1232,6 +1237,10 @@ export class TargetExecutor implements SerialHost {
         }
       }
 
+      if (this.config.noModel && !evidenceTried) {
+        const refusal = modelRefusal(steps);
+        if (refusal !== undefined) await captureEvidence(refusal);
+      }
       enter('afterEach');
       // Each teardown gets its own cleanup budget: a body that timed out or
       // was cancelled must not leave the hook with dead fixtures, and a hook
@@ -1286,23 +1295,13 @@ export class TargetExecutor implements SerialHost {
     const appLog = steps.appLog();
     if (appLog.length > 0) record.appLog = [...appLog];
 
-    // Settled only after the status is classified. An interrupted attempt
-    // implicates nothing: it writes nothing and evicts nothing, so Ctrl-C can
-    // never evict a good entry. On a failure, confirmation stops at what had
-    // been verified when the failure landed; later teardown steps prove
-    // nothing about the flow. An attempt whose every failure is that no model
-    // answered implicates nothing unconfirmed, so a provider outage evicts no
-    // entry.
     if (contextRecordings) {
-      const settlement =
-        record.status === 'interrupted'
-          ? undefined
-          : {
-              failed: failure !== undefined,
-              lastVerifiedStepIndex: failure === undefined ? steps.lastVerifiedStepIndex : lastVerifiedAtFailure,
-              implicatesUnconfirmed: failure === undefined || implicatesUnconfirmed,
-            };
-      const writes = await contextRecordings.settle(settlement);
+      const writes = await contextRecordings.settle({
+        status: record.status,
+        lastVerifiedStepIndex: steps.lastVerifiedStepIndex,
+        lastVerifiedAtFailure,
+        implicatesUnconfirmed,
+      });
       for (const step of record.steps) {
         const write = writes.get(step.index);
         if (step.cache !== undefined && write !== undefined) step.cache.write = write;

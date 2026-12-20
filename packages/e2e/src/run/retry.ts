@@ -1,7 +1,6 @@
 /** Shared retry policy for ordinary tests, setup tests, and serial groups. */
 
-import type { SerializedError } from '@e2e-dev/core/lib/internal/errors';
-import type { AttemptStatus, ResultStatus, SerialAttemptRecord } from './records.ts';
+import type { AttemptRecord, ResultStatus, SerialAttemptRecord } from './records.ts';
 
 /**
  * Whether a retry's member records are not the verdict. True when the retry
@@ -12,19 +11,18 @@ export function isCutSerialRetry(status: SerialAttemptRecord['status'], index: n
   return index > 0 && (status === 'interrupted' || !reachedMembers);
 }
 
-/** The status-and-error slice of an attempt the retry policy inspects. */
-export interface RetryAttempt {
-  readonly status: AttemptStatus;
-  readonly error?: SerializedError | undefined;
-}
+/** The part of an attempt the retry policy inspects. */
+export type RetryAttempt = Readonly<Pick<AttemptRecord, 'status' | 'error' | 'modelRefused'>>;
 
 /**
- * A test or infrastructure failure and every timeout consume retry budget, an
+ * A model refusal under --no-model ends retries even beside another error.
+ * Otherwise a test or infrastructure failure and every timeout consume retry budget, an
  * unexpected pass of a `test.fail` test included. A configuration failure
  * fails the same way on every attempt, and an internal one is a runner bug a
  * later pass must not hide.
  */
 export function isRetryEligible(attempt: RetryAttempt): boolean {
+  if (attempt.modelRefused) return false;
   if (attempt.status === 'timed-out') return true;
   const category = attempt.error?.category;
   return category === 'test' || category === 'infrastructure';

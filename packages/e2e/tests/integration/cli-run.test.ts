@@ -164,7 +164,8 @@ import { installFakeModel, judgment } from '../../helpers/fake-model.ts';
     const ran = cli({
       'e2e.config.ts': fakeConfig('{}', '', 'read-only'),
       'tests/negative.e2e.ts': `import { expect, test } from 'e2e';
-test('judgment', async ({ agent }) => {
+test('judgment', async ({ agent, app }) => {
+  await app.open();
   await expect(agent.assert('ready')).rejects.toThrow();
 });
 test('missing', async ({ agent }) => {
@@ -184,7 +185,35 @@ test('independent', () => {});`,
       ['failed', 'ASSERTION_FAILED'],
       ['passed', undefined],
     ]);
+    expect(run.results[0]?.attempts[0]?.failure?.screen).toBeDefined();
     expect(run.results[2]?.attempts[0]?.secondaryErrors).toMatchObject([{ code: 'MODEL_DISALLOWED' }]);
+    expect(run.usage?.modelCalls).toBe(0);
+  });
+
+  it.each([false, true])('does not retry a caught --no-model refusal beside another failure (serial %s)', (serial) => {
+    const ran = cli({
+      'e2e.config.ts': fakeConfig('{}', '', 'read-only'),
+      'tests/retry.e2e.ts': `import { expect, test } from 'e2e';
+import { existsSync, writeFileSync } from 'node:fs';
+test.describe('group', { serial: ${serial}, retries: 1 }, () => {
+  test('blocked', async ({ agent }) => {
+    if (existsSync('retried')) return;
+    writeFileSync('retried', '');
+    await agent.assert('ready').catch(() => {});
+    expect(1).toBe(2);
+  });
+});`,
+    }, ['run', '--no-model']);
+    expect(ran.exitCode, ran.output).toBe(2);
+    const { run } = reportOf(ran.project);
+    const attempts = serial ? run.serialGroups[0]?.attempts : run.results[0]?.attempts;
+    expect(attempts).toHaveLength(1);
+    const attempt = serial ? run.serialGroups[0]?.attempts[0]?.members[0] : run.results[0]?.attempts[0];
+    expect(attempt).toMatchObject({
+      status: 'failed',
+      error: { code: 'ASSERTION_FAILED' },
+      secondaryErrors: [{ code: 'MODEL_DISALLOWED' }],
+    });
     expect(run.usage?.modelCalls).toBe(0);
   });
 

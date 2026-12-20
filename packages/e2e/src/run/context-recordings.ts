@@ -4,6 +4,7 @@ import { canonicalDigest } from '@e2e-dev/core/lib/internal/ids';
 import { replayIdentity } from '@e2e-dev/core/lib/run/sessions';
 import type { ResolvedTarget } from '@e2e-dev/core/lib/config/resolve';
 import { createAgentCacheContext, settleStagedTraces, type AgentCacheContext, type AttemptSettlement, type CacheWrite } from '@e2e-dev/core/lib/cache/context';
+import { isFailedStatus, type AttemptStatus } from './records.ts';
 
 /** What keys the attempt's recordings: `createAgentCacheContext`'s options, but for the context's name. */
 type AttemptCacheIdentity = Omit<Parameters<typeof createAgentCacheContext>[0], 'actor'>;
@@ -29,12 +30,21 @@ export class ContextRecordings {
     return cache;
   }
 
-  /**
-   * Settles what every context's agent steps recorded, by how the attempt
-   * ended. Returns what became of each recording, by its step's index. Call it once the contexts are closed; `settlement` is
-   * undefined for an interrupted attempt.
-   */
-  async settle(settlement: AttemptSettlement | undefined): Promise<ReadonlyMap<number, CacheWrite>> {
+  /** Settle every context after the final verdict, retaining the first failure's verification boundary. */
+  async settle(outcome: {
+    status: AttemptStatus;
+    lastVerifiedStepIndex: number;
+    lastVerifiedAtFailure: number | undefined;
+    implicatesUnconfirmed: boolean;
+  }): Promise<ReadonlyMap<number, CacheWrite>> {
+    // A marked test can fail despite a clean body, or pass despite a real failure.
+    // Neither may replace a recording. An interrupt leaves the cache untouched.
+    const { status, lastVerifiedAtFailure } = outcome;
+    const settlement: AttemptSettlement | undefined = status === 'interrupted' ? undefined : {
+      failed: lastVerifiedAtFailure !== undefined || isFailedStatus(status),
+      lastVerifiedStepIndex: lastVerifiedAtFailure ?? outcome.lastVerifiedStepIndex,
+      implicatesUnconfirmed: lastVerifiedAtFailure === undefined || outcome.implicatesUnconfirmed,
+    };
     const writes = new Map<number, CacheWrite>();
     for (const cache of this.held) {
       for (const [index, write] of await settleStagedTraces(cache, settlement)) writes.set(index, write);

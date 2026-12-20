@@ -225,7 +225,11 @@ describe('trace cache: unconfirmed traces are withheld and poisoned entries evic
     project.cleanup();
   }, 120_000);
 
-  it('does not promote a replacement after an early check passes and a later one fails', async () => {
+  it.each([
+    { code: 'ASSERTION_FAILED', marked: false },
+    { code: 'ASSERTION_FAILED', marked: true },
+    { code: 'UNEXPECTED_PASS', marked: true },
+  ])('does not promote a replacement after a check passes but the attempt ends with $code (marked $marked)', async ({ code, marked }) => {
     project = createProject({ 'tests/act.e2e.ts': SUITE });
     await runExisting(project, options());
     rewriteOnlyEntry(project, (payload) => ({
@@ -235,13 +239,17 @@ describe('trace cache: unconfirmed traces are withheld and poisoned entries evic
         : action),
     }));
     const previous = entryFileState(project);
-    const stricter = SUITE.replace("toHaveText('2');", `toHaveText('2');
+    const suite = marked ? SUITE.replace("test('cached", "test.fail('cached") : SUITE;
+    const changed = code === 'UNEXPECTED_PASS' ? suite : suite.replace("toHaveText('2');", `toHaveText('2');
   await expect(screen.getByRole('status')).toHaveText('3', { timeout: 500 });`);
-    writeFileSync(path.join(project.dir, 'tests', 'act.e2e.ts'), stricter);
+    writeFileSync(path.join(project.dir, 'tests', 'act.e2e.ts'), changed);
     const failed = await runExisting(project, options());
-    expect(failed.exitCode).toBe(1);
+    const attempt = resultByTitle(failed, 'cached step increments twice').attempts[0]!;
+    expect(failed.exitCode).toBe(marked && code === 'ASSERTION_FAILED' ? 0 : 1);
+    expect((attempt.error ?? attempt.expectedFailure?.error)?.code).toBe(code);
     expect(actStep(failed).cache).toMatchObject({ mode: 'missed', reason: 'target-not-found', write: 'unconfirmed' });
     expect(entryFileState(project)).toEqual(previous);
+    project.cleanup();
   });
 
   it('evicts a previously good entry once its flow is implicated in a failure', async () => {

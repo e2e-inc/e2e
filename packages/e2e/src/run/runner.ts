@@ -1736,6 +1736,7 @@ function verdictExitCodes(results: readonly ResultRecord[], serialGroups: readon
         codes.push(1);
         for (const attempt of verdict.attempts) {
           if (attempt.error !== undefined) codes.push(exitCodeForCategory(attempt.error.category));
+          if (attempt.modelRefused) codes.push(exitCodeForCategory('configuration'));
         }
         break;
       case 'interrupted':

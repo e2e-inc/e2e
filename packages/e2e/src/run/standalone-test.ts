@@ -279,7 +279,7 @@ export function createStandaloneTestRun(env: AutomationSession, test: Standalone
     let timedOut = false;
     // As in a run's attempt: confirmation stops at what was verified when the
     // failure landed, and a failure only a missing model explains implicates nothing.
-    let lastVerifiedAtFailure = -1;
+    let lastVerifiedAtFailure: number | undefined;
     let implicatesUnconfirmed = false;
     const fail = (cause: unknown, phase: RunPhase): void => {
       const classified = classifyError(cause);
@@ -444,17 +444,6 @@ export function createStandaloneTestRun(env: AutomationSession, test: Standalone
         interrupt: env.signal,
       }).catch(() => undefined);
     }
-    if (recordings !== undefined) {
-      await recordings.settle(
-        status === 'interrupted'
-          ? undefined
-          : {
-              failed: failure !== undefined,
-              lastVerifiedStepIndex: failure === undefined ? steps.lastVerifiedStepIndex : lastVerifiedAtFailure,
-              implicatesUnconfirmed: failure === undefined || implicatesUnconfirmed,
-            },
-      );
-    }
     // Parked until teardown: a body that outlived its turn finds every harness call refused.
     budget.end();
     const verdict: { status: StandaloneTestOutcome['status']; error?: SerializedError; skip?: string; secondaryErrors: SerializedError[]; expectedFailure?: ExpectedFailureInfo } = {
@@ -464,6 +453,12 @@ export function createStandaloneTestRun(env: AutomationSession, test: Standalone
       secondaryErrors,
     };
     settleExpectedFailure(verdict, expectedFailure, { serialize: (error) => serialize(error, 'body'), redact: env.redact });
+    await recordings?.settle({
+      status: verdict.status,
+      lastVerifiedStepIndex: steps.lastVerifiedStepIndex,
+      lastVerifiedAtFailure,
+      implicatesUnconfirmed,
+    });
     const outcome: StandaloneTestOutcome = {
       status: verdict.status,
       ...(verdict.error === undefined ? {} : { error: verdict.error }),

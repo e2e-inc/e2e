@@ -471,6 +471,7 @@ async function runSerialAttempt(
     if (memberAttempt.cleanup === 'failed') {
       record.cleanup = 'failed';
     }
+    if (memberAttempt.modelRefused) record.modelRefused = true;
     finishMember({
       id: memberId,
       index: memberIndex,
