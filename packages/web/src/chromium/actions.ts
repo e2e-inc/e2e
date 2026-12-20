@@ -955,10 +955,12 @@ async function dragTo(step: Step, action: ActionOf<'dragTo'>): Promise<void> {
     undefined,
     async () => {
       if (before === undefined) return target();
-      // `dragstart` can move, hide, or replace the drop zone: find it again when it no longer sits at the earlier point.
+      // `dragstart` or the first move's `dragenter` can move, hide, or replace the drop zone, or move the frame it is in:
+      // find it again when it no longer sits at the earlier point.
       const { node, found } = before;
       const still = await op(node, 'hitTest', found.local.x, found.local.y).catch(() => undefined);
-      return still?.ok === true ? found.point : target();
+      if (still?.ok !== true) return target();
+      return (await frameMoved(page, node.frameId, found).catch(() => true)) ? target() : found.point;
     },
   );
 }
@@ -1120,14 +1122,14 @@ async function hover(step: Step): Promise<void> {
   await step.page.mouse.move(target.point.x, target.point.y, gesture(step.budget));
   const before = target.ownBox;
   const after = before === null ? null : await op(step, 'box');
-  if (before !== null && after !== null && sameBox(before, after) && !(await frameMoved(step, target))) return;
+  if (before !== null && after !== null && sameBox(before, after) && !(await frameMoved(step.page, step.frameId, target))) return;
   await confirmUnderPointer(step, target, false);
 }
 
-/** Whether the frame the node is in moved in the page since `target` was measured: the node's own box in its frame does not show it. */
-async function frameMoved(step: Step, target: ActionableTarget): Promise<boolean> {
-  if (step.frameId === step.page.mainFrame) return false;
-  const now = whole((await toPage(step.page, step.frameId, target.local)).point);
+/** Whether the frame `frameId` moved in the page since `target` was measured in it: the node's own box in its frame does not show it. */
+async function frameMoved(page: CdpPage, frameId: string, target: ActionableTarget): Promise<boolean> {
+  if (frameId === page.mainFrame) return false;
+  const now = whole((await toPage(page, frameId, target.local)).point);
   return now.x !== target.point.x || now.y !== target.point.y;
 }
 
