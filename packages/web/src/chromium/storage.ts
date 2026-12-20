@@ -324,7 +324,9 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
     }
   }
   await Promise.all(readBlobs.map((read) => read()));
-  const entries = Object.keys(localStorage).filter((name) => !name.startsWith('__pwCoverage.'))
+  // Not `Object.keys`: a key named like a `Storage` member (`length`, `key`) is no own property.
+  const entries = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i)!)
+    .filter((name) => !name.startsWith('__pwCoverage.'))
     .map((name) => ({ name, value: localStorage.getItem(name)! }));
   return { origin, localStorage: entries, indexedDB: databases };
 }

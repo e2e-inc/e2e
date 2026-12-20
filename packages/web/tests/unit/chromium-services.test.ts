@@ -970,6 +970,7 @@ describe('direct Chromium services', () => {
     await evaluate(`(async () => {
       document.cookie = 'test=yes';
       localStorage.setItem('theme', 'dark');
+      localStorage.setItem('length', '25');
       await new Promise((resolve, reject) => {
         const open = indexedDB.open('notes', 2);
         open.onupgradeneeded = () => {
@@ -985,7 +986,7 @@ describe('direct Chromium services', () => {
     const state = await exportStorageState(connection, contextId, [session, session]);
     expect(state.cookies).toMatchObject([{ name: 'test', value: 'yes' }]);
     expect(state.origins).toMatchObject([{
-      origin: app.origin, localStorage: [{ name: 'theme', value: 'dark' }],
+      origin: app.origin, localStorage: [{ name: 'theme', value: 'dark' }, { name: 'length', value: '25' }],
       indexedDB: [{ name: 'notes', version: 2, stores: [
         { name: 'bytes', records: [{ key: 'k', valueEncoded: { id: 1, o: [
           { k: 'data', v: { ta: { b: 'AP8=', k: 'ui8' } } },
