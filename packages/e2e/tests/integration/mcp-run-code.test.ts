@@ -290,6 +290,75 @@ return (await screen.reload()) === undefined;`);
     expect(result.text).toContain('await screen.reload();\n');
   });
 
+  it.each(['block', 'block.bind(null)', 'new Proxy(block, {})'])('refuses a step resumed after toPass timed out with %s', async (callback) => {
+    const result = await runCode(`const before = (await context.screens()).length;
+const resume = Promise.withResolvers();
+const done = Promise.withResolvers();
+async function block() {
+  await resume.promise;
+  let tab;
+  try { tab = await context.newScreen(); }
+  catch (error) { done.resolve(error.code); return; }
+  await tab.close();
+  done.resolve('opened');
+}
+let failure;
+try { await expect(${callback}).toPass({ timeout: 150 }); }
+catch (error) { failure = error.code; }
+resume.resolve();
+return [failure, await done.promise, (await context.screens()).length - before];`);
+    expect(result.isError, result.text).toBe(false);
+    expect(result.text).toMatch(/^Returned: \["ASSERTION_FAILED","CANCELLED",0\]\n/);
+  });
+
+  it.each(['read', 'read.bind(null)', 'new Proxy(read, {})'])('keeps a failed poll read separate from the next read in a screen trigger with %s', async (callback) => {
+    const result = await runCode(`const resume = Promise.withResolvers();
+let late;
+async function read() {
+  if (!late) {
+    late = resume.promise.then(async () => {
+      let extra;
+      try { extra = await context.newScreen(); }
+      catch (error) { return error.code; }
+      await extra.close();
+      return 'opened';
+    });
+    throw new Error('try again');
+  }
+  await context.newScreen();
+  return true;
+}
+let outcome;
+const tab = await context.waitForScreen(async () => {
+  await expect.poll(${callback}, { timeout: 3000 }).toBe(true);
+  resume.resolve();
+  outcome = await late;
+});
+await tab.close();
+return outcome;`);
+    expect(result.isError, result.text).toBe(false);
+    expect(result.text).toMatch(/^Returned: "CANCELLED"\n/);
+  });
+
+  it('reuses the same inner poll callback after an outer try fails', async () => {
+    const result = await runCode(`const actions = [];
+async function read() {
+  try {
+    const tab = await context.newScreen();
+    await tab.close();
+    actions.push('opened');
+  } catch (error) { actions.push(error.code); }
+  return true;
+}
+await expect(async () => {
+  await expect.poll(read, { timeout: 2000 }).toBe(true);
+  if (actions.length === 1) throw new Error('try again');
+}).toPass({ timeout: 4000 });
+return actions;`);
+    expect(result.isError, result.text).toBe(false);
+    expect(result.text).toMatch(/^Returned: \["opened","opened"\]\n/);
+  });
+
   it.each(['trigger', 'trigger.bind(null)', '() => trigger(true)'])('keeps an expired screen trigger from navigating after the next command with %s', async (callback) => {
     const failed = await runCode(`const resume = Promise.withResolvers();
 const finished = Promise.withResolvers();

@@ -16,8 +16,8 @@ import { isPlainObject } from '@e2e-dev/core/lib/internal/options';
 import { cancelledError } from '@e2e-dev/core/lib/internal/time';
 import { isPromiseLike } from '../internal/promise-like.ts';
 import { isLogStream } from '@e2e-dev/core/lib/run/log-stream';
-import { inScreenTrigger } from '@e2e-dev/core/lib/run/operation-scope';
-import { currentPollScope, runInPollScope } from '../expect/poll-scope.ts';
+import { inScreenTrigger, operationSignal } from '@e2e-dev/core/lib/run/operation-scope';
+import { currentPollScope, pollRead, runInPollScope } from '../expect/poll-scope.ts';
 import type { SessionTriggers } from './screen-triggers.ts';
 
 /** `kept` marks a read the draft keeps: a response body read is what shows the whole body arrived, since the request line ends at headers. */
@@ -661,7 +661,14 @@ export class Recorder {
     const handler = function (this: unknown, ...args: unknown[]): unknown {
       // A nested callback keeps the invoking command, even after another command has started.
       const owner = operationOwner.get(globalThis)?.getStore();
-      const invoke = () => insideFunction.run(true, () => Reflect.apply(code as (...values: unknown[]) => unknown, this, args));
+      const run = () => insideFunction.run(true, () => Reflect.apply(code as (...values: unknown[]) => unknown, this, args));
+      const invoke = () => {
+        // The retry started after registration. Its cutoff and the restored call's cancellation both apply.
+        const read = owner?.readSignal;
+        if (!read) return run();
+        const signal = operationSignal();
+        return pollRead(run, signal && signal !== read ? AbortSignal.any([signal, read]) : read);
+      };
       const timeout = owner?.triggerTimeout;
       const connection = timeout === undefined ? waitingCall(calls) : undefined;
       if (connection) return callbackResult(connection.inCall(invoke), connection.owner?.scope?.endSignal);
@@ -848,9 +855,10 @@ function waitingCall(calls: ReadonlySet<ListenerCall>): ListenerCall | undefined
   return undefined;
 }
 
-/** Keep error reporting in the originating call without binding saved routes to its trigger. */
+/** Keep error reporting in the originating call without binding a reusable callback to one trigger or retry. */
 function listenerContext(owner: OperationScope | undefined): ReturnType<typeof AsyncLocalStorage.snapshot> {
-  return owner?.triggerTimeout === undefined ? AsyncLocalStorage.snapshot() : runInPollScope(undefined, () => AsyncLocalStorage.snapshot());
+  if (owner?.triggerTimeout === undefined && owner?.readSignal === undefined) return AsyncLocalStorage.snapshot();
+  return runInPollScope(undefined, () => AsyncLocalStorage.snapshot());
 }
 
 /** The three assertion arguments that take a constructor. */
