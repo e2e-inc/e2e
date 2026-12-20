@@ -103,7 +103,7 @@ export function createSessionCatalog(options: CatalogOptions): SessionCatalog {
   const gateway = options.gateway ?? 'mcp';
   const lines = new SessionTestLines({
     query: locateQuery,
-    resolve: (expression) => locator.readAllNow(expression),
+    resolve: (expression, probe) => locator.readAllNow(expression, undefined, undefined, probe),
     isPrimary: async () => {
       const { windows } = options.session;
       if (!windows.addressable) return undefined;
