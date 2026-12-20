@@ -219,13 +219,15 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
   it('fails screen.navigate() and the history steps at the launch timeout, not before', async () => {
     const context = await open(TIMEOUT_MS);
     try {
-      await context.screen.navigate('/other', { waitUntil: 'load' });
-      await expect(context.screen.navigate('/other', { waitUntil: 'invalid' } as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
       const started = Date.now();
       await expect(context.screen.navigate('/hangs')).rejects.toMatchObject({ category: 'test' });
       expect(Date.now() - started).toBeGreaterThanOrEqual(AT_TIMEOUT_MS);
       expect(Date.now() - started).toBeLessThan(TIMEOUT_MS + 2_000);
+      await expect(context.screen.title()).rejects.toMatchObject({ code: 'APP_NOT_OPEN' });
+      expect(await context.screens()).toHaveLength(0);
 
+      await context.screen.navigate('/other', { waitUntil: 'load' });
+      await expect(context.screen.navigate('/other', { waitUntil: 'invalid' } as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
       await context.screen.navigate('/hangs-on-reload', { waitUntil: 'load' });
       const reloading = Date.now();
       await expect(context.screen.reload()).rejects.toBeInstanceOf(Error);

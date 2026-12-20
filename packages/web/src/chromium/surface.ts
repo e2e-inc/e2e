@@ -1113,17 +1113,21 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
         if (tab === undefined) this.pageLogs.release(page.targetId);
         return;
       }
-      this.tabs.drop(tab);
-      if (this.shown !== tab) return;
-      const next = this.returnTo(tab);
-      if (next === undefined) {
-        this.invalidate();
-        this.shown = undefined;
-      } else {
-        this.publish(next);
-      }
-      await this.video.pageClosed(next?.page.session);
+      await this.forget(tab);
     });
+  }
+
+  private forget(tab: ChromiumTab): Promise<void> {
+    this.tabs.drop(tab);
+    if (this.shown !== tab) return Promise.resolve();
+    const next = this.returnTo(tab);
+    if (next === undefined) {
+      this.invalidate();
+      this.shown = undefined;
+    } else {
+      this.publish(next);
+    }
+    return this.video.pageClosed(next?.page.session);
   }
 
   private returnTo(closed: ChromiumTab): ChromiumTab | undefined {
@@ -1370,14 +1374,21 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
   ): Promise<void> {
     const watch: NavigationWatch = {};
     let uncommitted: ChromiumTab | undefined;
+    let committed = (): boolean => false;
+    const retire = (): void => {
+      if (uncommitted === undefined || committed() || !this.tabs.has(uncommitted)) return;
+      void this.forget(uncommitted).catch(() => undefined);
+    };
+    operation.signal.addEventListener('abort', retire, { once: true });
     const binding = this.current();
     const offAbort = binding.network.onRouteAbort((url, _requestId, frameId, resourceType) => {
       if (frameId === watch.targetId && resourceType === 'Document') watch.url ??= url;
     });
     const run = async ({ page, tab }: ChromiumTabTarget): Promise<void> => {
       watch.targetId = page.targetId;
-      if (options.openPage === true && tab.needsNavigation) uncommitted = tab;
       const before = page.generation;
+      committed = () => page.generation !== before && !page.showsErrorPage();
+      if (options.openPage === true && tab.needsNavigation) uncommitted = tab;
       const off = options.settleScripts ? page.session.on('Page.domContentEventFired', () => {
         if (page.generation !== before) this.navigations.delete(watch);
       }) : undefined;
@@ -1385,7 +1396,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
         await work(page, () => watch.url);
       } finally {
         off?.();
-        if (uncommitted !== undefined && page.generation !== before && !page.showsErrorPage()) {
+        if (uncommitted !== undefined && this.tabs.has(uncommitted) && committed()) {
           uncommitted.needsNavigation = false;
           uncommitted = undefined;
         }
@@ -1413,6 +1424,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
       }
       throw cause;
     } finally {
+      operation.signal.removeEventListener('abort', retire);
       this.navigations.delete(watch);
       offAbort();
       if (uncommitted !== undefined) {
