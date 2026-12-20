@@ -71,10 +71,11 @@ export function textResult(text: string): McpToolResult {
 
 /**
  * A failure as a tool result the agent can react to, never a protocol error:
- * the code and message are what a test would have reported.
+ * the code and message are what a test would have reported. Cleanup that
+ * failed behind the call follows `cause`, each failure as its own text.
  */
-export function errorResult(cause: unknown): McpToolResult {
-  return { content: [{ type: 'text', text: codedMessage(cause) }], isError: true };
+export function errorResult(cause: unknown, behind: readonly unknown[] = []): McpToolResult {
+  return { content: [cause, ...behind].map((failure) => ({ type: 'text', text: codedMessage(failure) })), isError: true };
 }
 
 /**

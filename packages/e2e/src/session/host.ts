@@ -378,6 +378,7 @@ export class SessionHost {
     }
     const redact = live.owner.automation.agentRuntime.redact;
     let recordedFailure: CallFailureRecord | undefined;
+    const overdue: unknown[] = [];
     return this.run(
       live,
       name,
@@ -387,7 +388,7 @@ export class SessionHost {
           return await live.catalog.invoke(async () => {
             const result = await invokeTool(name, tool, args, { signal: activeSignal }, this.hints.gateway);
             return actionResult(name, result, live.lastFailure !== undefined);
-          });
+          }, (cleanup) => { overdue.push(cleanup); });
         } finally {
           recordedFailure = live.lastFailure;
           live.lastFailure = undefined;
@@ -412,7 +413,7 @@ export class SessionHost {
         return {
           sessionId: live.id,
           outputDir: live.outputDir,
-          result: redactResult(errorResult(cause), redact),
+          result: redactResult(errorResult(cause, overdue), redact),
           errorCode: classified.code,
           errorCategory: classified.category,
         };

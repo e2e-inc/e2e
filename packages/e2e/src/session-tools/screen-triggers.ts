@@ -51,8 +51,11 @@ export class SessionTriggers {
     return this.phase;
   }
 
-  /** Check inside the session queue, including for calls queued before cleanup timed out. */
-  async run(timeoutMs: number, call: () => Promise<McpToolResult>): Promise<McpToolResult> {
+  /**
+   * Check inside the session queue, including for calls queued before cleanup timed out.
+   * `overdue` gets the cleanup failure a call that throws would otherwise hide.
+   */
+  async run(timeoutMs: number, call: () => Promise<McpToolResult>, overdue: (cleanup: unknown) => void): Promise<McpToolResult> {
     const previous = this.phase;
     if (previous?.over && previous.pending) throw cleanupTimeout();
     this.running = true;
@@ -64,24 +67,35 @@ export class SessionTriggers {
         if (cleanup) throw cleanup.cause;
       }
       this.phase = new CommandTriggers('run_code');
-      return await this.invoke(this.phase, timeoutMs, call);
+      return await this.invoke(this.phase, timeoutMs, call, overdue);
     } finally {
       this.running = false;
     }
   }
 
   /** Close a command's triggers before another call can use the session. */
-  private async invoke(phase: CommandTriggers, timeoutMs: number, call: () => Promise<McpToolResult>): Promise<McpToolResult> {
+  private async invoke(
+    phase: CommandTriggers,
+    timeoutMs: number,
+    call: () => Promise<McpToolResult>,
+    overdue: (cleanup: unknown) => void,
+  ): Promise<McpToolResult> {
     let result: McpToolResult;
     let cleanup: CleanupFailure | undefined;
+    let threw = false;
     try {
       result = await call();
+    } catch (failure) {
+      threw = true;
+      throw failure;
     } finally {
       // run_code ends its scope before observing the screen. Other tools can also fire a route.
       if (!phase.over) {
         phase.close();
         cleanup = await phase.settle(timeoutMs);
       }
+      // The call still rejects with its own failure, so the caller adds this one to the reply.
+      if (threw && cleanup !== undefined) overdue(cleanup.cause);
     }
     if (cleanup === undefined) return result;
     // Keep the action's failure first so the session reports its original error once.

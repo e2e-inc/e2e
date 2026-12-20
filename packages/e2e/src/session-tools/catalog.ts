@@ -48,8 +48,11 @@ export function isGrammarVerb(name: string): boolean {
 }
 
 export interface SessionCatalog {
-  /** Run a tool in the scope of the command that is now at the front of the queue. */
-  readonly invoke: (call: () => Promise<McpToolResult>) => Promise<McpToolResult>;
+  /**
+   * Run a tool in the scope of the command that is now at the front of the queue.
+   * When `call` throws and its screen trigger cleanup runs out of time, `overdue` gets the cleanup failure.
+   */
+  readonly invoke: (call: () => Promise<McpToolResult>, overdue: (cleanup: unknown) => void) => Promise<McpToolResult>;
   /** Every tool `call` can run, in the order `tools` lists them. */
   readonly tools: ToolSet;
   /** The tools that change nothing on the app. */
@@ -140,7 +143,7 @@ export function createSessionCatalog(options: CatalogOptions): SessionCatalog {
   const recording = options.recorder === undefined ? {} : recordingTools(options.recorder);
   const triggers = new SessionTriggers();
   const code = options.runCode;
-  const invoke: SessionCatalog['invoke'] = (call) => code === undefined ? call() : triggers.run(code.cleanupTimeout, call);
+  const invoke: SessionCatalog['invoke'] = (call, overdue) => code === undefined ? call() : triggers.run(code.cleanupTimeout, call, overdue);
   const builtIn: ToolSet = {
     observe: fullObserveTool(context, screen),
     ...lines.wrap(verbs),

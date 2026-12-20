@@ -123,6 +123,7 @@ export class HeldTestTools {
 
         case 'call': {
           const { attachment, catalog } = this.catalogFor(request.attachmentId);
+          const overdue: unknown[] = [];
 
           try {
             return await this.run(requestId, attachment, async (signal) => {
@@ -130,7 +131,7 @@ export class HeldTestTools {
               const output = await catalog.invoke(async () => {
                 const result = await invokeTool(request.name, this.tool(attachment, catalog, request.name), request.args, { signal }, attachment.gateway);
                 return actionResult(request.name, result, store?.errorCode !== undefined);
-              });
+              }, (cleanup) => { overdue.push(cleanup); });
 
               return {
                 kind: 'call',
@@ -145,7 +146,7 @@ export class HeldTestTools {
             return {
               kind: 'call',
               tool: redact(request.name),
-              result: redactResult(errorResult(cause), redact),
+              result: redactResult(errorResult(cause, overdue), redact),
               errorCode: redact(classified.code),
               errorCategory: classified.category,
             };

@@ -1868,6 +1868,66 @@ await context.waitForScreen(() => ${action}, { timeout: 200 });`);
     expect(summaries[0]).toMatchObject({ failedCalls: 1, errorCodes: new Map([[failed ? 'APP_UNREACHABLE' : 'CLEANUP_TIMEOUT', 1]]) });
   });
 
+  it('reports overdue cleanup in the reply of a project tool that throws', async () => {
+    const release = gate();
+    const refusal = 'tool refused';
+    let route: (() => Promise<void>) | undefined;
+    const fake = createFakeEngine({
+      screens: { open: true },
+      extend: () => () => ({ context: { route: (handler: () => Promise<void>) => { route = handler; } } }),
+    });
+    const windows = fake.screens!;
+    const hooksFor = windows.hooksFor;
+    windows.hooksFor = (handle) => {
+      const hooks = hooksFor(handle);
+      return {
+        ...hooks,
+        async open(call) {
+          const tab = await hooks.open!(call);
+          await release.promise;
+          return tab;
+        },
+      };
+    };
+    const summaries: McpSessionSummary[] = [];
+    const coded = host(() => fake, {
+      cleanupTimeout: 100,
+      onSessionEnd: (summary) => summaries.push(summary),
+      tools: {
+        // A tool can reach the app on its own, and the app's request then runs the saved route.
+        refuse: defineTool({
+          description: 'Run the saved route, then fail.',
+          inputSchema: z.object({}),
+          execute: async () => {
+            await route?.();
+            throw new Error(refusal);
+          },
+        }, { mutates: true }),
+      },
+    });
+    const id = sessionId(await coded.open({}));
+    const extra = { signal: new AbortController().signal };
+    const fallback = setTimeout(release.open, 5_000);
+    try {
+      const code = `await context.route(async () => {
+  try { await context.waitForScreen(async () => { await context.newScreen(); }, { timeout: 200 }); }
+  catch (error) { if (error.code !== 'ACTION_FAILED') throw error; }
+});`;
+      const { result: registered } = await coded.call(id, 'run_code', { code }, extra);
+      expect(registered.isError).not.toBe(true);
+      const { result, errorCode } = await coded.call(id, 'refuse', {}, extra);
+      expect(errorCode).toBe('ACTION_FAILED');
+      expect(result.isError).toBe(true);
+      expect(result.content).toMatchObject([{ text: expect.stringContaining(refusal) }, { text: expect.stringContaining('CLEANUP_TIMEOUT') }]);
+      expect(await coded.call(id, 'observe', {}, extra)).toMatchObject({ errorCode: 'CLEANUP_TIMEOUT' });
+    } finally {
+      clearTimeout(fallback);
+      release.open();
+      await coded.closeAll('done');
+    }
+    expect(summaries[0]).toMatchObject({ failedCalls: 2, errorCodes: new Map([['ACTION_FAILED', 1], ['CLEANUP_TIMEOUT', 1]]) });
+  });
+
   it('cancels an in-flight run_code call on its signal without breaking later calls or double-counting failures', async () => {
     const summaries: McpSessionSummary[] = [];
     const started = gate();
