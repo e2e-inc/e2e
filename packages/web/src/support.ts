@@ -753,13 +753,16 @@ export function scrollExtent({ direction, at, closedRootsKey, touch, page = fals
     return parent !== null && parent.nodeType === 11 && 'host' in parent ? (parent as ShadowRoot).host : null;
   };
 
-  // A container whose content starts at its far edge (right-to-left, or a reversed flex direction) scrolls from 0 at
-  // that edge to negative values. At 0 the offset alone cannot tell it from a container at its start.
+  // A container whose content starts at its far edge scrolls from 0 at that edge to negative values, and at 0 the offset
+  // alone cannot tell it from a container at its start. `direction` and `row` flex directions act on the inline axis,
+  // `-rl` writing modes and `column` flex directions on the block axis; the writing mode maps each to a physical axis.
   const reversed = (node: Element, style: CSSStyleDeclaration): boolean => {
     const position = vertical ? node.scrollTop : node.scrollLeft;
     if (position !== 0) return position < 0;
+    const inline = vertical !== style.writingMode.startsWith('horizontal');
+    const startsAtFarEdge = inline ? (style.direction === 'rtl') !== (style.writingMode === 'sideways-lr') : style.writingMode.endsWith('-rl');
     const flexDirection = style.display.includes('flex') ? style.flexDirection : '';
-    return vertical ? flexDirection === 'column-reverse' : (style.direction === 'rtl') !== (flexDirection === 'row-reverse');
+    return startsAtFarEdge !== (flexDirection === (inline ? 'row-reverse' : 'column-reverse'));
   };
 
   const containerOf = (start: Element | null): Element | null => {
