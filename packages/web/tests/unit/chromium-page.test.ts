@@ -114,6 +114,8 @@ const PAGES: Readonly<Record<string, string>> = {
   '/zoomed-frame': `<!doctype html><body style="margin:0">
     <iframe id="z" style="zoom:2;display:block;width:200px;height:150px;border:0" srcdoc="<body style='margin:0'><button id='wrong' style='position:absolute;left:25px;top:25px;width:40px;height:30px' onclick=&quot;this.dataset.hit='wrong'&quot;>Wrong</button><button id='right' style='position:absolute;left:80px;top:70px;width:40px;height:30px' onclick=&quot;this.dataset.hit='right'&quot;>Right</button></body>"></iframe>
   </body>`,
+  // Turned about its left edge, which starts off-screen: the box's centre is past the viewport, its visible half is not.
+  '/rotated-clipped': `<!doctype html><body><button style="position:fixed;left:-64px;top:90px;width:160px;height:26px;transform:rotate(45deg);transform-origin:left center" onclick="this.textContent = 'Clicked'">Release</button></body>`,
   '/upload': '<!doctype html><body><input id="u" type="file"></body>',
   // A closed shadow root the parser made: no script attached it, so nothing recorded it.
   '/declared-closed': '<!doctype html><body><div><template shadowrootmode="closed"><input type="password" value="hunter2"></template></div></body>',
@@ -842,6 +844,17 @@ describe('CdpPage regressions on real Chromium', () => {
       const [button] = await nodesOn(own, frameNode('#z', role('button', 'Right')));
       await performOnNode(own, registry, button!.ref, { kind: 'tap' }, call());
       expect(await own.evaluateMainWorld<string[]>(own.mainFrame, `[document.querySelector('#z').contentDocument.querySelector('#wrong').dataset.hit ?? '', document.querySelector('#z').contentDocument.querySelector('#right').dataset.hit ?? '']`)).toEqual(['', 'right']);
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('taps the visible part of a rotated button whose box centre lies outside the viewport', async () => {
+    const own = await tab('/rotated-clipped');
+    try {
+      const [button] = await nodesOn(own, role('button', 'Release'));
+      await performOnNode(own, registry, button!.ref, { kind: 'tap' }, call());
+      expect(await nodesOn(own, role('button', 'Clicked'))).toHaveLength(1);
     } finally {
       await own.close();
     }
