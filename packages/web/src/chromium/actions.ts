@@ -500,7 +500,11 @@ async function replacementOf(step: Step): Promise<Step | undefined> {
     if (cause instanceof EngineError && (cause.code === 'NODE_STALE' || cause.code === 'FRAME_NOT_FOUND' || cause.code === 'FRAME_AMBIGUOUS')) return undefined;
     throw cause;
   }
-  return followLabel({ ...step, frameId: match.frameId, registryId: match.registryId });
+  const replacement = { ...step, frameId: match.frameId, registryId: match.registryId };
+  return followLabel(replacement).catch((cause: unknown) => {
+    if (isStaleProtocolError(cause) || isDetached(cause)) return replacement;
+    throw cause;
+  });
 }
 
 function isDetached(cause: unknown): boolean {
