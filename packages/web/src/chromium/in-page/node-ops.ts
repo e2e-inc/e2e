@@ -1014,10 +1014,12 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const watches = pointerWatches();
       watches.get(element)?.stop();
       const types = ['pointerover', 'pointermove'];
+      const label = drawingLabel(element);
+      const subjects = label === null ? [element] : [element, label];
       const watch = {
         reached: false,
         stop: () => {
-          for (const type of types) element.removeEventListener(type, record, true);
+          for (const subject of subjects) for (const type of types) subject.removeEventListener(type, record, true);
         },
       };
       const record = (event: Event): void => {
@@ -1025,7 +1027,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
         watch.reached = true;
         watch.stop();
       };
-      for (const type of types) element.addEventListener(type, record, true);
+      for (const subject of subjects) for (const type of types) subject.addEventListener(type, record, true);
       watches.set(element, watch);
       return element;
     },
