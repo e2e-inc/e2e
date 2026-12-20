@@ -106,7 +106,7 @@ export class ObservationFeed {
    * a tap on a link reads the old page, stable and wrong, and the model
    * repairs what already worked.
    */
-  private pendingChange: (PendingChange & { readonly targetTab: AgentObservation['tabs'] }) | undefined;
+  private pendingChange: (PendingChange & { readonly hasPixels: boolean; readonly targetTab: AgentObservation['tabs'] }) | undefined;
   /**
    * Pixel digest paired with the semantic shape of the most recent screenshot
    * observation, kept across untouched pixel-less looks (such as pre-dispatch
@@ -257,28 +257,26 @@ export class ObservationFeed {
   armChange(waitMs: number, targetTab?: number): void {
     if (this.newest === undefined) return;
     let shape = changeShape(this.newest);
-    if (
+    const isBareSemantic =
       shape !== undefined &&
       this.newest.kind === 'semantic' &&
-      this.newest.pixels === undefined &&
-      interactiveNodeCount(this.newest) === 0
-    ) {
-      if (this.lastPixelBaseline !== undefined && this.lastPixelBaseline.textShape === shape) {
-        shape = `${shape}\n<pixels ${this.lastPixelBaseline.digest}>`;
-      } else {
-        // Without a pixel digest on a bare canvas, comparing a text-only baseline
-        // against the next pixel-bearing capture would treat the mere presence of
-        // pixels as an immediate change and short-circuit the redraw wait.
-        shape = undefined;
-      }
+      interactiveNodeCount(this.newest) === 0;
+    let hasPixels = isBareSemantic && this.newest.pixels !== undefined;
+    const baseline = this.lastPixelBaseline;
+    if (isBareSemantic && this.newest.pixels === undefined && baseline !== undefined && baseline.textShape === shape) {
+      shape = `${shape}\n<pixels ${baseline.digest}>`;
+      hasPixels = true;
     }
     const { tabs } = this.newest;
+    const nextTargetTab =
+      this.pendingChange === undefined && tabs !== undefined && targetTab !== undefined && targetTab !== tabs.active
+        ? { active: targetTab, count: tabs.count }
+        : undefined;
     this.pendingChange = shape === undefined ? undefined : {
       shape,
+      hasPixels,
       deadlineMs: Date.now() + waitMs,
-      targetTab: this.pendingChange === undefined && tabs !== undefined && targetTab !== undefined && targetTab !== tabs.active
-        ? { active: targetTab, count: tabs.count }
-        : undefined,
+      targetTab: nextTargetTab,
     };
   }
 
@@ -466,6 +464,7 @@ export class ObservationFeed {
     if (mode === 'raw') return this.capture(pixels, diagnostic);
     const changedFrom = this.pendingChange;
     const targetTab = changedFrom?.targetTab;
+    const changeShapeOf = changedFrom?.hasPixels === false ? textChangeShape : changeShape;
     this.pendingChange = undefined;
     return settleObservation(
       () => this.capture(pixels, diagnostic),
@@ -481,7 +480,7 @@ export class ObservationFeed {
         changedFrom,
         stableWaitMs: mode === 'held-still' ? HELD_STILL_MS : 0,
         ...(mode === 'held-still' && settledWhen !== undefined ? { settledWhen } : {}),
-        changeShapeOf: changeShape,
+        changeShapeOf,
         confirmsChange: targetTab === undefined ? undefined : (previous, current) =>
           previous.tabs?.active === targetTab.active && previous.tabs.count === targetTab.count &&
           current.tabs?.active === targetTab.active && current.tabs.count === targetTab.count,
@@ -496,7 +495,7 @@ export class ObservationFeed {
     if (observation.kind === 'pixels') {
       this.lastPixelBaseline = undefined;
     } else {
-      const textShape = observationShape({ ...observation, pixels: undefined });
+      const textShape = textChangeShape(observation);
       if (observation.pixels !== undefined && textShape !== undefined) {
         this.lastPixelBaseline = {
           textShape,
@@ -626,6 +625,11 @@ export class ObservationFeed {
     return relocated.kind === 'found' ? latest.nodes.get(relocated.id) : undefined;
   }
 
+}
+
+/** The tree-only shape of an observation, used when an armed change baseline has no pixel digest. */
+function textChangeShape(observation: AgentObservation): string | undefined {
+  return observation.kind === 'pixels' ? undefined : observationShape({ ...observation, pixels: undefined });
 }
 
 /** A node whose name or text is what was put into it, not what the screen says. */
