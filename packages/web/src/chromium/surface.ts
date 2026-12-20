@@ -76,7 +76,7 @@ import { captureScreenshot } from './capture.ts';
 import { HeldInput } from './cdp/input.ts';
 import type { Session } from './cdp/connection.ts';
 import { CdpDownloadManager, downloadCancelSignal } from './downloads.ts';
-import { isDisconnectedError, isNavigationRaceError, translateCdpError, translateReadError } from './errors.ts';
+import { isDisconnectedError, isNavigationRaceError, isTabClosedError, translateCdpError, translateReadError } from './errors.ts';
 import type { LaunchedChromium } from './launch.ts';
 import { locate } from './locate.ts';
 import { CdpNetworkManager } from './network.ts';
@@ -1044,7 +1044,13 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
             continue;
           }
           found.delete(tab.page.targetId);
-          tab.page = await this.setUpPage(binding, tab.page.targetId, sessionId, { childSettleDeadline, childSettleSignal: budget.signal });
+          try {
+            tab.page = await this.setUpPage(binding, tab.page.targetId, sessionId, { childSettleDeadline, childSettleSignal: budget.signal });
+          } catch (cause) {
+            if (binding.browser.connection.isClosed() || !isTabClosedError(cause)) throw cause;
+            if (tab.page.targetId === attached.targetId) throw recoveryFailed('the original page no longer exists');
+            this.tabs.drop(tab);
+          }
         }
         // pageClosed ignores closes while this.binding is still the old binding, so sweep the tabs that closed during the loop.
         const original = this.tabs.open.find((tab) => tab.page.targetId === attached.targetId);

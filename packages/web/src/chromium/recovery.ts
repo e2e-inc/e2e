@@ -112,6 +112,9 @@ export function attachPersistentChromium(
       // A background tab may have closed. Never inspect a page another client opened in its place.
       const owned = new Set([targetId, ...previous.otherTargetIds ?? []]);
       const pages = targetInfos.filter((info) => info.type === 'page' && owned.has(info.targetId));
+      // Root sees the detach even when it lands before the attach reply registers the session.
+      const detachedIds = new Set<string>();
+      const offDetached = root.on('Target.detachedFromTarget', ({ sessionId }) => detachedIds.add(sessionId));
       await Promise.all(pages.map(async (page) => {
         if (page.browserContextId !== browserContextId) throw recoveryFailed('a page belongs to a different context');
         // A page that closes under the check counts as closed before it: the original fails recovery, a background tab is skipped.
@@ -126,22 +129,16 @@ export function attachPersistentChromium(
           if (!isDisconnectedError(cause)) throw cause;
           return gone(cause);
         }
-        const session = connection.session(sessionId);
-        let detached = false;
-        const offDetach = session.onDetach(() => {
-          detached = true;
-        });
         try {
-          await verifyFrames(connection, session);
+          await verifyFrames(connection, connection.session(sessionId));
         } catch (cause) {
           // Only the page's own session detaching means the page closed; an iframe detaching does not.
-          if (!detached) throw cause;
+          if (!detachedIds.has(sessionId)) throw cause;
           gone(cause);
         } finally {
-          offDetach();
           await root.send('Target.detachFromTarget', { sessionId }).catch(() => undefined);
         }
-      }));
+      })).finally(offDetached);
       remaining();
       const target = {
         targetId, ...(browserContextId === undefined ? {} : { browserContextId }), ...(openerId === undefined ? {} : { openerId }),
