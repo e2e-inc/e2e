@@ -229,9 +229,13 @@ describe('console messages and uncaught errors', () => {
     await screen.evaluate((source) => {
       document.body.append(Object.assign(document.createElement('script'), { textContent: source }));
       return null;
-    }, "class DeviceError extends Error { get name() { return 'Media Error'; } }\nsetTimeout(() => { throw new DeviceError('Audio disconnected'); });");
+    }, "class DeviceError extends Error { get name() { return 'Media Error'; } }\nsetTimeout(() => { throw new DeviceError('Audio disconnected'); });\nsetTimeout(() => { throw new DeviceError('Audio disconnected: '.repeat(6)); });");
 
-    await expect.poll(() => errorsOf(entries()).map((entry) => [entry.error?.name, entry.error?.message])).toEqual([['Media Error', 'Audio disconnected']]);
+    // V8 shortens a message of more than 100 characters in the preview.
+    await expect.poll(() => errorsOf(entries()).map((entry) => [entry.error?.name, entry.error?.message])).toEqual([
+      ['Media Error', 'Audio disconnected'],
+      ['Media Error', 'Audio disconnected: '.repeat(6)],
+    ]);
   });
 
   it('reports the values a worker throws and rejects with in Chromium at once', async () => {
