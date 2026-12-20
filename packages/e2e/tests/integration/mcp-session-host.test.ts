@@ -1733,7 +1733,7 @@ await context.waitForScreen(() => ${action}, { timeout: 200 });`);
     }
   });
 
-  it.each(['listing', 'trigger', 'open', 'slow open'])('ends a saved route wait started between commands during %s', async (stage) => {
+  it.each(['listing', 'poll listing', 'trigger', 'open', 'slow open'])('ends a saved route wait started between commands during %s', async (stage) => {
     const entered = gate();
     const release = gate();
     let route: (() => Promise<string>) | undefined;
@@ -1779,16 +1779,25 @@ await context.waitForScreen(() => ${action}, { timeout: 200 });`);
     const run = (code: string) => coded.call(id, 'run_code', { code }, { signal: new AbortController().signal });
     try {
       const { result } = await run(`await context.route(async () => {
-  try {
-    await context.waitForScreen(async () => {
-      ${stage === 'trigger' ? 'await context.pause();' : ''}
-      await context.newScreen();
-    });
-    return 'opened';
-  } catch (error) { return error.code; }
+  const wait = async () => {
+    try {
+      await context.waitForScreen(async () => {
+        ${stage === 'trigger' ? 'await context.pause();' : ''}
+        await context.newScreen();
+      });
+      return 'opened';
+    } catch (error) { return error.code; }
+  };
+  if (${stage !== 'poll listing'}) return wait();
+  let outcome;
+  await expect.poll(async () => {
+    outcome = await wait();
+    return true;
+  }).toBe(true);
+  return outcome;
 });`);
       expect(result.isError).not.toBe(true);
-      holdList = stage === 'listing';
+      holdList = stage === 'listing' || stage === 'poll listing';
       const waiting = route!();
       expect(await Promise.race([entered.promise.then(() => 'started'), waiting])).toBe('started');
       const next = await run('return "next";');

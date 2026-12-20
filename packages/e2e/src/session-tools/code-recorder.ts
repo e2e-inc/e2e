@@ -609,10 +609,11 @@ export class Recorder {
     const call = new ListenerCall(owner, this.sentAsText, listeners);
     try {
       // The initial screen listing can finish after the command that started it.
-      const fresh = text === 'context.waitForScreen' && owner?.triggerTimeout === undefined && owner?.readSignal === undefined;
+      const fresh = text === 'context.waitForScreen' && owner?.triggerTimeout === undefined;
       const scope = fresh ? this.triggers?.current : undefined;
       const dispatch = storage && owner?.triggerTimeout !== undefined ? () => storage.run({ ...owner, driverActions: call }, run) : run;
-      const result = scope ? runInPollScope(scope, dispatch) : dispatch();
+      const read = owner?.readSignal;
+      const result = scope ? runInPollScope(scope, () => read ? pollRead(dispatch, read) : dispatch()) : dispatch();
       if (isPromiseLike(result)) return Promise.resolve(result).finally(call.release);
       call.release();
       return result;
