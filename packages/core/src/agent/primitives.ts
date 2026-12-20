@@ -1068,7 +1068,7 @@ interface ActionOutcome {
 
 /** Step handlers that report every model round trip to the harness budgets. */
 export interface ModelCallTracker {
-  /** Count one logical turn across retries and start its timer. */
+  /** Start a logical turn. Repeated starts before onStepEnd count as retries of that turn. */
   onStepStart(): void;
   /**
    * Pass as `onStepEnd` (or `onStepFinish`); records the turn's usage, cost,

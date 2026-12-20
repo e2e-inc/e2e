@@ -140,6 +140,18 @@ jobs:
         with:
           node-version: 26
           cache: pnpm
+      # A missing credential fails every agent step with MODEL_UNAVAILABLE,
+      # which reads as a product defect. Say what is actually wrong instead.
+      - name: Require model credential
+        env:
+          E2E_API_KEY: ${{ secrets.E2E_API_KEY }}
+          AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
+        run: |
+          if [ -z "$E2E_API_KEY" ] && [ -z "$AI_GATEWAY_API_KEY" ]; then
+            echo "::error::Neither E2E_API_KEY nor AI_GATEWAY_API_KEY is set for this repository." \
+              "The agentic suite needs a real provider credential."
+            exit 1
+          fi
       - uses: ./.github/actions/workspace-install
         with:
           agent-device-version: ${{ inputs.agent-device-version }}
@@ -152,8 +164,14 @@ jobs:
       - name: Run test:agent
         id: strict
         env:
+          E2E_API_KEY: ${{ secrets.E2E_API_KEY }}
+          AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
+          # The reporter posts the comment with the job's token.
           GITHUB_TOKEN: ${{ inputs.agent-device-version == '' && github.token || '' }}
-        run: pnpm --filter @e2e-dev/web-benchmark run test:agent --no-model --exclude-tag live
+        # --strict-cache: an agent.act replays its committed recording or
+        # fails the job, and never calls the model. The tests tagged `live`
+        # cannot replay whole, so the next step runs them with it.
+        run: pnpm --filter @e2e-dev/web-benchmark run test:agent --strict-cache --exclude-tag live
       # Also after a red strict pass, so one run shows both; not when the job never got that far.
       - name: Run the live tests
         if: ${{ !cancelled() && (steps.strict.outcome == 'success' || steps.strict.outcome == 'failure') }}
@@ -163,13 +181,7 @@ jobs:
           AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
           GITHUB_TOKEN: ${{ inputs.agent-device-version == '' && github.token || '' }}
           E2E_WEB_BENCHMARK_COMMENT: web agent live
-        run: |
-          if [ -z "$E2E_API_KEY" ] && [ -z "$AI_GATEWAY_API_KEY" ]; then
-            echo "::error::Neither E2E_API_KEY nor AI_GATEWAY_API_KEY is set for this repository." \
-              "The live tests need a real provider credential."
-            exit 1
-          fi
-          node node_modules/e2e/dist/cli/bin.js run --config e2e.agent.config.ts --tag live --output .e2e/live
+        run: node node_modules/e2e/dist/cli/bin.js run --config e2e.agent.config.ts --tag live --output .e2e/live
       - name: Upload report
         if: ${{ !cancelled() }}
         continue-on-error: true

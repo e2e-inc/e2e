@@ -28,17 +28,16 @@ Inventory, and the harder ones listed under "Harder scenarios" below.
   in the title. A scenario the deterministic API cannot finish keeps its test
   declared with `{ skip: '<reason>' }`, so the gap stays visible.
 - `e2e.agent.config.ts` + `tests-agent/`: the agentic suite, derived from the
-  deterministic config. CI first runs `--no-model --exclude-tag live`
-  against committed recordings in `.e2e/cache/`. Missing or stale actions
-  fail that pass. A separate pass runs `--tag live` with `E2E_API_KEY` or
-  `AI_GATEWAY_API_KEY` for judgments and steps that cannot replay in full.
-  `scenarios.e2e.ts`
+  deterministic config. It gates every PR too. Each step spends real model
+  calls (cents per run) and needs `AI_GATEWAY_API_KEY`. `scenarios.e2e.ts`
   drives every task scenario the accessibility tree can carry with one
   `agent.act` per scenario and checks the success message deterministically;
   scenarios the grammar cannot finish yet are declared and skipped with the
   reason. `planted-bugs.e2e.ts` asserts that an `agent.assert` of the correct
   behavior fails on a bug-book scenario, so a passing judgment there is a
-  missed bug. When a scenario or a step changes,
+  missed bug. Its recordings under `.e2e/cache/` are committed: CI replays
+  them read-only and calls the model only for a step with no recording, so
+  the gate runs at deterministic speed. When a scenario or a step changes,
   re-record locally with the `test:agent` command below and commit the
   changed entries in the same pull request.
 
@@ -52,7 +51,6 @@ does not exist yet at install time, and CI installs before it builds.
 pnpm build                                          # from the repo root, once
 pnpm --filter @e2e-dev/web-benchmark test            # build the app, run tests/
 pnpm --filter @e2e-dev/web-benchmark test:headed
-pnpm --filter @e2e-dev/web-benchmark test:agent --no-model --exclude-tag live
 AI_GATEWAY_API_KEY=... pnpm --filter @e2e-dev/web-benchmark test:agent
 pnpm --filter @e2e-dev/web-benchmark dev             # browse the scenarios on :4280
 ```
@@ -146,10 +144,13 @@ stands, so opening either scenario again starts it fresh; Support Refund's
 record lasts across a reopen in the same browser.
 
 Their agentic tests are declared and skipped with the `UNRECORDED` reason
-(`tests-agent/recordings.ts`). To enable a task scenario, remove its skip,
-pass it in a keyed `test:agent` run, and commit the recordings that run
-writes. Tag tests that require a judgment (`agent.assert`) with `LIVE`.
-Each enabled judgment calls the model on every live pass.
+(`tests-agent/recordings.ts`): CI replays read-only and would otherwise call
+the model live for their unrecorded steps on every pull request. To enable a
+task scenario, remove its skip, pass it in a keyed `test:agent` run, and
+commit the recordings that run writes. The two bug-book tests are judgments
+(`agent.assert`), which are never recorded: once enabled they call the model
+on every run, as the existing bug-book judgments do, so enabling them is a
+decision to pay for that, made after a keyed run passes them.
 
 In the Profile Settings and Audit Log tests plain locator steps reach the
 view that shows the bug, deterministic checks confirm it is that view, and

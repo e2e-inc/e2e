@@ -166,7 +166,7 @@ export interface FailureEvidence {
 
 /** Internal policy for retries and exit status. The underlying errors stay on the attempt or member. */
 interface AttemptPolicy {
-  /** Internal retry and exit policy. Set even when the test catches a refusal under --no-model. */
+  /** Set even when the test catches a refusal under --no-model. */
   modelRefused?: true;
 }
 
