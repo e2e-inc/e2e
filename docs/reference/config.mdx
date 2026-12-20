@@ -2015,6 +2015,17 @@ cache: 'read-write', // default: 'read-write' locally, 'read-only' in CI
   CI restores the cache from its own cache service.
 - `--no-cache` wins over both and disables caching for the run.
 
+In `read-write` mode, a failed attempt cannot replace a recording it saw
+while replaying or saving, even if `test.fail` covers the failure. The same
+step can keep calling the agent until a later run refreshes the entry.
+
+A retry usually skips replay, and a failed retry cannot save a new
+recording. Calling `test.skip` or `test.fixme` after a check passes still
+allows the confirmed step to replace a stale recording.
+
+A broken replay can still be evicted. Canceling a run leaves the cache
+untouched.
+
 #### `store`
 
 A custom entry store that replaces the file store.

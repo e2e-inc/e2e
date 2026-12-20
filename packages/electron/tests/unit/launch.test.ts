@@ -15,12 +15,6 @@ import { ElectronProcess, processArguments, type LaunchCommand } from '../../src
 
 vi.mock('../../src/launcher.ts', async (original) => ({ ...(await original<typeof import('../../src/launcher.ts')>()), ElectronProcess: vi.fn() }));
 
-/**
- * Launches an app from its path on a stand-in for the Electron binary: it
- * runs the `--require` module it is given against a stand-in `app`, as
- * Electron's default app does before the app's own code, and answers the
- * browser's `Target.setAutoAttach` with `attach`. It never opens a window.
- */
 function launchOnStandIn(attach: () => Promise<void>, timeoutMs: number) {
   const app = Object.assign(new EventEmitter(), { whenReady: () => started, isReady: () => ready });
   let ready = false;
@@ -29,6 +23,7 @@ function launchOnStandIn(attach: () => Promise<void>, timeoutMs: number) {
     start = resolve;
   });
   const uncaught: unknown[] = [];
+  let browser!: Connection;
   let ended: object | undefined;
   let exit!: (value: object) => void;
   const exited = new Promise<object>((resolve) => {
@@ -52,7 +47,7 @@ function launchOnStandIn(attach: () => Promise<void>, timeoutMs: number) {
       new Function('require', '__filename', 'process', readFileSync(file, 'utf8'))((name: string) => (name === 'electron' ? { app } : own(name)), file, fakeProcess);
     }
     let deliver: (message: string) => void = () => undefined;
-    const browser = new Connection({
+    browser = new Connection({
       send(raw) {
         const { id, method } = JSON.parse(raw) as { id: number; method: string };
         if (method !== 'Target.setAutoAttach') return;
@@ -70,7 +65,7 @@ function launchOnStandIn(attach: () => Promise<void>, timeoutMs: number) {
     return {
       browser,
       exited,
-      inspector: new Promise<never>(() => undefined),
+      inspector: Promise.reject(new Error('no inspector')),
       onWaitingForInspector: () => undefined,
       get ended() {
         return ended;
@@ -89,13 +84,12 @@ function launchOnStandIn(attach: () => Promise<void>, timeoutMs: number) {
     { signal: controller.signal, timeoutMs, origin: 'test' },
   );
   launching.catch(() => undefined);
-  /** Electron finishing its start: the ready promise resolves, then the ready event goes out. */
   const becomeReady = (): void => {
     ready = true;
     start();
     app.emit('ready');
   };
-  return { app, becomeReady, uncaught, launching, stop: () => controller.abort() };
+  return { app, browser, becomeReady, uncaught, launching, stop: () => controller.abort() };
 }
 
 describe('starting an app launched from its path', () => {
@@ -107,20 +101,49 @@ describe('starting an app launched from its path', () => {
     const seen: string[] = [];
     standIn.app.on('ready', () => {
       seen.push('ready');
+      void standIn.app.whenReady().then(() => seen.push('inside ready'));
       throw new Error('listener broke');
     });
     standIn.becomeReady();
     void standIn.app.whenReady().then(() => seen.push('whenReady'));
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await new Promise((resolve) => setImmediate(resolve));
     expect(seen).toEqual([]);
     expect(standIn.app.isReady()).toBe(false);
 
     attach();
-    await vi.waitFor(() => expect(seen).toEqual(['ready', 'whenReady']));
+    await vi.waitFor(() => expect(seen).toEqual(['ready', 'whenReady', 'inside ready']));
     expect(standIn.app.isReady()).toBe(true);
     expect(standIn.uncaught).toMatchObject([{ message: 'listener broke' }]);
     standIn.stop();
     await expect(standIn.launching).rejects.toThrow();
+  });
+
+  it('waits for the target to confirm about:blank and opens as soon as its URL changes', async () => {
+    const standIn = launchOnStandIn(async () => {}, 10_000);
+    standIn.becomeReady();
+    await standIn.app.whenReady();
+    const targetInfo = { type: 'page', targetId: 'T1', url: '' };
+    vi.spyOn(standIn.browser, 'send').mockImplementation(async (method) => {
+      if (method === 'Runtime.evaluate') return { result: { value: ['complete', 'about:blank'] } };
+      if (method === 'Target.getTargetInfo') return { targetInfo };
+      if (method === 'Browser.getVersion') return { product: 'Chrome/1', userAgent: 'Electron/1' };
+      return {};
+    });
+    const opened = vi.fn();
+    void standIn.launching.then(opened);
+    vi.useFakeTimers();
+    try {
+      standIn.browser.root.emit('Target.attachedToTarget', { sessionId: 'S1', targetInfo });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(opened).not.toHaveBeenCalled();
+
+      targetInfo.url = 'about:blank';
+      standIn.browser.root.emit('Target.targetInfoChanged', { targetInfo });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(opened).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('fails at once with the reason when it cannot attach to the windows', async () => {
@@ -132,18 +155,44 @@ describe('starting an app launched from its path', () => {
   });
 });
 
-it('does not wait for exit when a blocked main process never confirmed a quit', async () => {
+it('does not wait for exit when a blocked main process never said it quit', async () => {
   vi.useFakeTimers();
   try {
     const app = new AppProcess(resolveOptions({}), new Windows(), new DialogRouter());
     const blocked = new Promise<never>(() => undefined);
     const evaluate = vi.fn(() => blocked);
-    Object.assign(app, { app: { main: { evaluate }, process: { exited: blocked } } });
+    Object.assign(app, { app: { main: { evaluate }, process: { exited: blocked }, quitting: false } });
     const budget = new Budget({ timeoutMs: 3_000, signal: new AbortController().signal, origin: 'test' }, 'app.open');
     const wait = expect(budget.run(() => app.waitForPendingExit(budget))).resolves.toBeUndefined();
     await vi.advanceTimersByTimeAsync(3_000);
     await wait;
     expect(evaluate).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each([
+  { said: 'reported its quit', reported: true, answers: [] },
+  { said: 'answered once that it was quitting, with no binding to report it on', reported: false, answers: [true] },
+])('waits until exit for a main process that $said and is then too busy to answer', async ({ reported, answers }) => {
+  vi.useFakeTimers();
+  try {
+    const app = new AppProcess(resolveOptions({}), new Windows(), new DialogRouter());
+    const exited = new Promise<void>((resolve) => setTimeout(resolve, 2_000));
+    const evaluate = () => (answers.length > 0 ? Promise.resolve(answers.shift()) : new Promise<never>(() => undefined));
+    const running = { main: { evaluate }, process: { exited }, quitting: false };
+    Object.assign(app, { app: running });
+    const budget = new Budget({ timeoutMs: 5_000, signal: new AbortController().signal, origin: 'test' }, 'app.open');
+    const finished = vi.fn();
+    const wait = budget.run(() => app.waitForPendingExit(budget)).then(finished);
+    await vi.advanceTimersByTimeAsync(100);
+    if (reported) running.quitting = true;
+    await vi.advanceTimersByTimeAsync(1_899);
+    expect(finished).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await wait;
+    expect(finished).toHaveBeenCalledOnce();
   } finally {
     vi.useRealTimers();
   }
@@ -155,7 +204,7 @@ it('waits for process exit when the inspector disconnects before the first quit 
     const app = new AppProcess(resolveOptions({}), new Windows(), new DialogRouter());
     const exited = new Promise<void>((resolve) => setTimeout(resolve, 50));
     const evaluate = vi.fn().mockRejectedValue(new Error('connection closed'));
-    Object.assign(app, { app: { main: { evaluate }, process: { exited } } });
+    Object.assign(app, { app: { main: { evaluate }, process: { exited }, quitting: false } });
     const budget = new Budget({ timeoutMs: 3_000, signal: new AbortController().signal, origin: 'test' }, 'app.open');
     const finished = vi.fn();
     const wait = budget.run(() => app.waitForPendingExit(budget)).then(finished);
@@ -176,7 +225,7 @@ it('keeps waiting for a confirmed quit past two seconds, until exit, veto or cal
     let resolveExited!: (value: object) => void;
     const exited = new Promise<object>((resolve) => { resolveExited = resolve; });
     let quitting = true;
-    Object.assign(app, { app: { main: { evaluate: async () => quitting }, process: { exited: exited } } });
+    Object.assign(app, { app: { main: { evaluate: async () => quitting }, process: { exited }, quitting: false } });
     const wait = (timeoutMs: number) => {
       const budget = new Budget({ timeoutMs, signal: new AbortController().signal, origin: 'test' }, 'app.open');
       return budget.run(() => app.waitForPendingExit(budget));
@@ -213,7 +262,6 @@ describe('launchEnv', () => {
     const layers = [{ TESTBED_MODE: 'engine', KEPT: '1' }, { testbed_mode: 'test' }];
     expect(launchEnv({ Path: 'C:\\bin' }, layers, 'win32')).toEqual({ Path: 'C:\\bin', KEPT: '1', testbed_mode: 'test' });
     expect(launchEnv({ Path: 'C:\\bin' }, [{ PATH: 'C:\\app' }], 'win32')).toEqual({ PATH: 'C:\\app' });
-    // Elsewhere the two names are two variables.
     expect(launchEnv({}, layers, 'linux')).toEqual({ TESTBED_MODE: 'engine', KEPT: '1', testbed_mode: 'test' });
     expect(launchEnv({}, [{ MODE: 'engine' }, { MODE: 'test' }], 'linux')).toEqual({ MODE: 'test' });
   });

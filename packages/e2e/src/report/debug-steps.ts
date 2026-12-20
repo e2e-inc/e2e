@@ -1,20 +1,8 @@
-/**
- * `--debug` presentation of agent steps, derived entirely from the step
- * records every run already collects for the report. There is no separate
- * debug telemetry channel for agent steps: the timeline is the single account
- * of what happened.
- */
-
 import { formatMs, table } from '@e2e-dev/core/lib/internal/debug';
 import type { ResultRecord, SerialGroupRecord } from '../run/records.ts';
 import type { StepRecord } from '@e2e-dev/core/lib/run/steps';
 import { modelsText, stepModelLabel, stepsModelTally, stepsUsage } from './format.ts';
 
-/**
- * Renders one aligned table of every agent step in the run, in execution
- * order, with per-phase splits summed from the step's child events. Returns
- * the empty string when the run performed no agent steps.
- */
 export function agentStepTable(
   results: readonly ResultRecord[],
   serialGroups: readonly SerialGroupRecord[],
@@ -61,12 +49,10 @@ export function agentStepTable(
   );
 }
 
-/** The model a step reported, as the `via` column names it; undefined for a step with no model or no provenance. */
 function viaLabel(step: StepRecord): string | undefined {
   return step.model === undefined ? undefined : stepModelLabel(step.model);
 }
 
-/** Agent steps from every attempt and serial member, in record order. */
 function collectAgentSteps(
   results: readonly ResultRecord[],
   serialGroups: readonly SerialGroupRecord[],
@@ -93,10 +79,6 @@ function eventMs(step: StepRecord, kind: 'model' | 'observation' | 'engine'): nu
     .reduce((total, event) => total + event.durationMs, 0);
 }
 
-/**
- * The share of the step's input the provider served from its prompt cache,
- * `38% (5700)`; `-` when the provider reports no cache split.
- */
 function cachedShare(step: StepRecord): string {
   const model = step.model;
   if (model?.cacheReadTokens === undefined) return '-';

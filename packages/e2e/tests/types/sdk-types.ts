@@ -1,9 +1,3 @@
-/**
- * Compile-time assertions on the public SDK surface. Never executed: `tsc`
- * (the package `typecheck` script) is the test, and every `@ts-expect-error`
- * below must stay necessary.
- */
-
 import { createReadStream } from 'node:fs';
 import { z } from 'zod';
 import { ctrf, json, junit, line, list as listReporter, markdown } from '../../src/reporters.ts';
@@ -195,17 +189,14 @@ declare const asyncExpectation: AsyncExpectation;
 declare const screen: Screen;
 declare const engine: Engine;
 declare const targets: readonly Target[];
-// The worker of the toy engines below: an engine's start returns a worker, and its open, a handle with the operations.
 declare const toyWorker: EngineRuntime;
 const toyStart = async (): Promise<EngineRuntime> => toyWorker;
 type ToyEngine = Engine<undefined>;
-/** A start whose every handle adds what `extend` builds, as a handle's own `extend` does. */
 declare function startExtending<const Extension extends EngineExtension>(extend: (step: EngineStepFactory, screen: Screen) => Extension): () => Promise<EngineRuntime<Extension>>;
 
 void (async () => {
   await screen.startRecording({ name: 'dialog' });
   const [video] = await screen.stopRecording();
-  // A recording returns at least one video, so the first needs no undefined check.
   if ('path' in video) video.path satisfies string;
   else video.url satisfies string;
   // @ts-expect-error a video is a file or a link; narrow before reading the path
@@ -221,7 +212,6 @@ void (screen.pause() satisfies Promise<void>);
 void screen.getByRole('list').pause();
 // @ts-expect-error pause doesn't take options
 void screen.pause({ timeout: 1000 });
-// A viewport point is the screen's: a point inside a node is tap({ position }), relative to the node.
 void (screen.tapAt({ x: 1, y: 1 }) satisfies Promise<void>);
 void (screen.getByRole('list').tap({ position: { x: 1, y: 1 } }) satisfies Promise<void>);
 // @ts-expect-error tapAt taps the viewport, not a point of the locator
@@ -234,12 +224,10 @@ void screen.getByRole('list').debug();
 screen.getByRole('list').keyboard;
 // @ts-expect-error a locator swipes in a direction; a path between viewport points is the screen's
 void screen.getByRole('list').swipe({ from: { x: 1, y: 1 }, to: { x: 1, y: 9 } });
-// The scoped gestures stay on a locator.
 void (screen.getByRole('list').swipe({ direction: 'down', timeout: 1000 }) satisfies Promise<void>);
 void (screen.getByRole('list').scrollTo('bottom') satisfies Promise<void>);
 void (screen.getByRole('list').scrollUntilVisible(screen.getByText('Last')) satisfies Promise<void>);
 
-// Every dispose takes the same options: a cleanup signal and its budget, and on a worker handed to its replacement, reuseSignal.
 declare const disposeOptions: EngineDisposeOptions;
 disposeOptions.reuseSignal satisfies AbortSignal | undefined;
 ({ signal: disposeOptions.signal, reuseSignal: new AbortController().signal }) satisfies EngineDisposeOptions;
@@ -247,16 +235,12 @@ disposeOptions.reuseSignal satisfies AbortSignal | undefined;
 ({ signal: disposeOptions.signal, reuseSignal: true }) satisfies EngineDisposeOptions;
 // @ts-expect-error reuse permission cannot be reassigned by an engine.
 disposeOptions.reuseSignal = new AbortController().signal;
-// The signal still aborts a dispose; the budget it aborts at is told too, so a dispose can split it.
 disposeOptions.timeoutMs satisfies number | undefined;
 ({ signal: disposeOptions.signal, timeoutMs: 100 }) satisfies EngineDisposeOptions;
-// An engine starts a worker, and each test's handle is one the worker opens: the handle's dispose ends it.
 ({ name: 'toy', version: '1.0.0', platform: 'web', start: toyStart }) satisfies ToyEngine;
-// An engine without start opens handles that declare nothing, for tests that drive no UI.
 ({ name: 'toy', version: '1.0.0', platform: 'web' }) satisfies ToyEngine;
 // @ts-expect-error there is no attempt lifecycle: open begins a handle and its dispose ends it
 ({ name: 'toy', version: '1.0.0', platform: 'web', start: toyStart, async endAttempt() {} }) satisfies ToyEngine;
-// Every operation is a member of the handle open returns, and takes its call last.
 ({ back: async (call: EngineCall) => { call.timeoutMs; }, dispose: async () => {} }) satisfies EngineSessionHandle;
 // @ts-expect-error CSS inspection is outside the engine contract
 'readStyle' satisfies keyof EngineSessionHandle;
@@ -279,13 +263,11 @@ declare const engineSnapshot: EngineSnapshot;
 engineSnapshot.treeUnavailable satisfies true | undefined;
 // @ts-expect-error unavailable semantics are explicitly true or absent, never a separate false state.
 ({ ...engineSnapshot, treeUnavailable: false }) satisfies EngineSnapshot;
-// The measured keyboard is a yes or no, or absent when the engine did not measure it.
 engineSnapshot.keyboardVisible satisfies boolean | undefined;
 customExecutorObservation.keyboardVisible satisfies boolean | undefined;
 // @ts-expect-error the keyboard state carries no band or reason, only whether one is showing.
 ({ ...engineSnapshot, keyboardVisible: { kind: 'visible' } }) satisfies EngineSnapshot;
 
-// There is no implicit target: a config names at least one, and the type says so before the loader does.
 // @ts-expect-error targets is required
 ({ cache: 'read-write' }) satisfies E2EConfig;
 ({ targets, cache: 'read-write' }) satisfies E2EConfig;
@@ -324,7 +306,6 @@ customExecutorObservation.keyboardVisible satisfies boolean | undefined;
 ({ targets: [{ engine, platform: 'ios' }] }) satisfies E2EConfig;
 // @ts-expect-error specVersion is gone; the runner version is the format version
 ({ targets, specVersion: '0.1' }) satisfies E2EConfig;
-// A target takes its platform from its engine.
 ({ targets: [{ engine }] }) satisfies E2EConfig;
 ({
   targets: [{ engine, app: { url: 'http://localhost:3000', command: { executable: 'pnpm', args: ['dev'] }, readyUrl: 'http://localhost:3000/health' } }],
@@ -339,7 +320,6 @@ customExecutorObservation.keyboardVisible satisfies boolean | undefined;
 ({ targets: [{ engine, app: { bundleId: 'dev.shop.app', permissions: 'every' } }] }) satisfies E2EConfig;
 // @ts-expect-error launch arguments are the strings the launch command takes
 ({ targets: [{ engine, app: { bundleId: 'dev.shop.app', launchArguments: [1] } }] }) satisfies E2EConfig;
-// An object value is a string, number, boolean, or list of strings, or undefined straight from the environment.
 declare const tokenFromEnv: string | undefined;
 ({
   targets: [{ engine, app: { bundleId: 'dev.shop.app', launchArguments: { AppleLanguages: ['fr'], AppleLocale: 'fr_FR', e2e: true, retries: 3, token: tokenFromEnv } } }],
@@ -348,14 +328,12 @@ declare const tokenFromEnv: string | undefined;
 ({ targets: [{ engine, app: { bundleId: 'dev.shop.app', launchArguments: { locale: { language: 'fr' } } } }] }) satisfies E2EConfig;
 // @ts-expect-error a list value holds strings only
 ({ targets: [{ engine, app: { bundleId: 'dev.shop.app', launchArguments: { languages: [1] } } }] }) satisfies E2EConfig;
-// An engine reads the app as the target declares it: core resolves only the origin and site of its url.
 declare const engineApp: EngineApp;
 engineApp.origin satisfies string | undefined;
 engineApp.declared.url satisfies string | undefined;
 engineApp.declared['launchArguments'] satisfies unknown;
 // @ts-expect-error launch arguments are the engine's to read off the declaration, never resolved for it
 engineApp.launchArgumentValues;
-// An engine is told at validate when the target's app is a file, and refuses it there if it cannot open one.
 ({
   name: 'toy', version: '1.0.0', platform: 'web', start: toyStart,
   validate: (app, { fileApp }) => { [app.url, fileApp satisfies boolean | undefined]; },
@@ -367,7 +345,6 @@ engineApp.launchArgumentValues;
 ({ targets: [{ engine, url: 'http://localhost:3000' }] }) satisfies E2EConfig;
 // @ts-expect-error an engine only drives the app: the target declares it
 ({ name: 'toy', version: '1.0.0', platform: 'web', start: toyStart, app: { url: 'http://localhost:3000' } }) satisfies ToyEngine;
-// validate checks the declaration at config load and may name the app a saved session binds to.
 ({
   name: 'toy', version: '1.0.0', platform: 'ios', start: toyStart,
   validate: (app) => ({ appIdentity: String(app['bundleId']) }),
@@ -376,7 +353,6 @@ engineApp.launchArgumentValues;
 ({ name: 'toy', version: '1.0.0', platform: 'ios', start: toyStart, validateApp: () => {} }) satisfies ToyEngine;
 // @ts-expect-error there is no grantsAllPermissions: an engine reads app.permissions as declared, 'all' included
 ({ name: 'toy', version: '1.0.0', platform: 'ios', start: toyStart, grantsAllPermissions: true }) satisfies ToyEngine;
-// provision allocates at most demand entries. Each worker receives its entry in start as Resource.
 const leasedEngine = defineEngine({
   name: 'leased', version: '1.0.0', platform: 'ios',
   provision: async ({ demand }) => ({ resources: Array.from({ length: demand }, (_, slot) => ({ slot })) }),
@@ -386,7 +362,6 @@ const leasedEngine = defineEngine({
   },
 });
 leasedEngine satisfies Engine<{ slot: number }, 'ios', {}>;
-// A local runtime may own objects that never cross process boundaries.
 defineEngine({
   name: 'local', version: '1.0.0', platform: 'ios',
   provision: async () => ({ resources: [{ connect: () => undefined }] }),
@@ -400,7 +375,6 @@ interface DeviceEntry {
   readonly lock?: string | undefined;
   readonly ports: readonly number[];
 }
-// An interface of JSON fields, optional ones included, is worker data.
 defineEngine({
   name: 'leased', version: '1.0.0', platform: 'ios', start: async () => toyWorker,
   provision: async (): Promise<{ resources: DeviceEntry[] }> => ({ resources: [{ device: 'A', ports: [4723] }] }),
@@ -410,7 +384,6 @@ defineEngine({
 // @ts-expect-error a target declares its app; there is no services list in this version
 ({ targets: [{ engine, app: { url: 'http://localhost:3000' }, services: [] }] }) satisfies E2EConfig;
 declare const model: ModelInstance;
-// A model is the live AI SDK object: every LanguageModelV2 through V4 assigns, and so does a subscription constructor.
 declare const modelV2: LanguageModelV2;
 declare const modelV3: LanguageModelV3;
 declare const modelV4: LanguageModelV4;
@@ -422,9 +395,7 @@ subscriptionModel satisfies ModelInstance;
 // @ts-expect-error the three id strings alone are not a model; the loader rejects an object without doGenerate
 ({ specificationVersion: 'v4', provider: 'openai', modelId: 'gpt-5.6-luna' }) satisfies ModelInstance;
 
-// Secrets: a bare value or a provider; every handle is the same opaque Secret.
 ({ targets, secrets: { key: 'sk_test', totp: () => '123456' } }) satisfies E2EConfig;
-// A secret may be undefined, like an env variable that may be unset: E2E_SECRET_KEY gives the value, or the config load fails.
 ({ targets, secrets: { key: process.env['STRIPE_KEY'] } }) satisfies E2EConfig;
 // @ts-expect-error a secret is a string or a provider
 ({ targets, secrets: { key: 42 } }) satisfies E2EConfig;
@@ -433,7 +404,6 @@ secrets.get('key') satisfies Secret;
 ({ name: 'gated', version: '1.0.0', platform: 'web', start: toyStart, secrets: [secrets.get('key')] }) satisfies ToyEngine;
 declare const openOptions: EngineLaunchOptions;
 openOptions.basicAuth?.password satisfies string | undefined;
-// An engine reports what the app did as events on the handle open made: a closed set of types and levels.
 openOptions.onEvent?.({ type: 'network', method: 'GET', url: '/api/todos', status: 500, statusText: 'Internal Server Error' });
 openOptions.onEvent?.({ type: 'console', level: 'error', text: 'boom' });
 openOptions.onEvent?.({ type: 'console', level: 'debug', text: 'boom', screenId: 'tab-1', firstScreen: true });
@@ -465,7 +435,6 @@ void screen.getByLabel('Key').fill(secrets.get('key'));
 void screen.getByLabel('Key').pressSequentially(secrets.get('key'));
 void screen.getByLabel('City').pressSequentially('War', { delay: 50 });
 void agent.act('use the key', { params: { apiKey: secrets.get('key') } });
-// A run-unique value is marked, not inferred; the model still sees the string.
 unique('E2E Company') satisfies Unique;
 void agent.act('create {name}', { params: { name: unique(`E2E ${Date.now()}`), owner: { email: unique('a@b.test') } } });
 // @ts-expect-error unique() marks a string.
@@ -499,7 +468,6 @@ unique(7);
 // @ts-expect-error trace is a mode, not a boolean
 ({ targets: [{ name: 'phone', engine, trace: true }] }) satisfies E2EConfig;
 ({ put: async (artifact) => ({ ref: artifact.startedAt ?? artifact.sha256 }) }) satisfies ArtifactStore;
-// A store streams the file and hands the run's signal to its request; `bytes` stays readable while deprecated.
 ({ put: async (artifact, { signal }) => ({ ref: `${artifact.file}:${String(signal.aborted)}:${artifact.bytes.byteLength}` }) }) satisfies ArtifactStore;
 // @ts-expect-error the file path is read-only
 ((artifact: StoredArtifact) => { artifact.file = '/tmp/x'; });
@@ -525,7 +493,6 @@ declare const reporter: Reporter;
   onRunFinished: async (finished) => [{ label: 'Results', text: finished.report.run.id }],
 }) satisfies Reporter;
 declare const runEvent: RunEvent;
-// The CI service is an open set of names, not a closed union.
 'jenkins' satisfies NonNullable<NonNullable<Extract<RunEvent, { type: 'run-started' }>['ci']>['provider']>;
 if (runEvent.type === 'step') {
   runEvent.progress.identity?.attemptId satisfies string | undefined;
@@ -543,7 +510,6 @@ if (runEvent.type === 'step') {
 ({ onRunFinished: async () => undefined }) satisfies Reporter;
 // @ts-expect-error reporter ids are a closed union
 ({ targets, reporters: ['xunit'] }) satisfies E2EConfig;
-// The built-ins are factories on the same contract, beside ids and a project's own reporters.
 ({ targets, reporters: [listReporter(), json(), junit({ outputFile: 'reports/junit.xml' }), markdown(), 'junit', reporter] }) satisfies E2EConfig;
 // @ts-expect-error the junit reporter takes an outputFile, nothing else
 junit({ output: 'reports' });
@@ -556,7 +522,6 @@ ctrf({ output: 'reports' });
   onEvent: (event) => {
     if (event.type === 'output') {
       void process[event.stream].write(`${event.target ?? 'runner'} ${event.pair?.testId ?? ''} ${event.text}`);
-      // The runner's own output names no test.
       if (event.target === undefined) event.pair satisfies undefined;
     }
     if (event.type === 'collected') {
@@ -594,7 +559,6 @@ ctrf({ output: 'reports' });
 // @ts-expect-error a report file holds text
 ({ name: 'pages', reportFiles: () => [{ path: 'run.bin', content: new Uint8Array() }] }) satisfies Reporter;
 
-// A test filter is a named object under filters; it answers with the tests to leave out, each with a reason.
 const areas = {
   name: 'areas',
   filter: (tests) => ({
@@ -620,7 +584,6 @@ const jev = {
 ({ targets, filters: [{ filter: () => ({ exclude: {} }) }] }) satisfies E2EConfig;
 // @ts-expect-error a filter leaves tests out by id with a reason; it never lists the ones to keep
 ({ name: 'jev', filter: () => ({ keep: [] }) }) satisfies TestFilter;
-// A filter may also score the tests it was handed, by id, from 0 to 1, so the likeliest to fail start first.
 ({ name: 'jev', filter: (tests) => ({ exclude: {}, relevance: Object.fromEntries(tests.map((candidate) => [candidate.id, 0.8])), note: 'one call' }) }) satisfies TestFilter;
 // @ts-expect-error a score is a number, not a label
 ({ name: 'jev', filter: () => ({ exclude: {}, relevance: { 'tests/a.e2e.ts::a': 'high' } }) }) satisfies TestFilter;
@@ -640,12 +603,10 @@ filterContext.configFile satisfies string | undefined;
 filterContext.startModelCall?.()({ inputTokens: 10, outputTokens: 4, estimatedCostUsd: 0.25 });
 // @ts-expect-error a filter takes its tests read-only: the runner freezes them
 ({ name: 'sorts', filter: (tests: TestFilterCandidate[]) => ({ exclude: {}, note: `${tests.push(filterCandidate)}` }) }) satisfies TestFilter;
-// Every name a public signature uses is importable, so a reporter or an executor can annotate what it reads.
 declare const finishedRun: FinishedRun;
 finishedRun.status satisfies RunStatus;
 finishedRun.exitCode satisfies RunExitCode;
 finishedRun.lastRun satisfies FinishedRun['report'] | undefined;
-// A reporter folds a --last-failed rerun into the runs before it the way the runner does.
 foldLastRun(finishedRun.report, finishedRun.lastRun ?? finishedRun.report) satisfies Report;
 finishedRun.report.run.shard?.index satisfies number | undefined;
 finishedRun.report.run.merge?.shardDurationMs satisfies number | undefined;
@@ -690,11 +651,9 @@ void executorContext.actions.drag({ id: 'n1' });
 executorContext.attachTurns([{ index: 1, calls: ['tap({"target":"n19"})'], outcome: 'the form opened' } satisfies StepTurn]);
 // @ts-expect-error attribute values must be text matches
 void asyncExpectation.toHaveAttribute('x', 42);
-// A test id takes a RegExp, as the text queries do.
 void (screen.getByTestId(/^total-/) satisfies Locator);
 // @ts-expect-error a test id is a text match
 screen.getByTestId(42);
-// Set reads answer with lists and never wait; the list form of a text matcher takes strings and RegExps.
 void (screen.getByTestId('todo').all() satisfies Promise<Locator[]>);
 void (screen.getByTestId('todo').allTextContents() satisfies Promise<string[]>);
 void (screen.getByTestId('todo').isHidden() satisfies Promise<boolean>);
@@ -713,7 +672,6 @@ void screen.getByRole('button').waitFor({ state: 'attached' });
 void screen.getByRole('button').waitFor({ state: 'detached', timeout: 1000 });
 // @ts-expect-error waitFor takes Playwright's four states
 void screen.getByRole('button').waitFor({ state: 'gone' });
-// Playwright's state flags and ignoreCase are taken where Playwright takes them, and nowhere else.
 void asyncExpectation.toBeChecked({ checked: false });
 void asyncExpectation.toBeVisible({ visible: false, timeout: 1000 });
 void asyncExpectation.toBeInViewport({ ratio: 0 });
@@ -730,7 +688,6 @@ void asyncExpectation.toBeInViewport({ threshold: 0.5 });
 void asyncExpectation.toHaveValue('a', { ignoreCase: true });
 // @ts-expect-error presence has no case to ignore
 void asyncExpectation.toHaveAttribute('data-kind', { ignoreCase: true });
-// toHaveRole takes a timeout and nothing else; a role comes from the vocabulary, ARIA's img included.
 void (asyncExpectation.not.toHaveRole('img', { timeout: 1000 }) satisfies Promise<void>);
 // @ts-expect-error a Playwright role the vocabulary does not carry stays out of toHaveRole too
 void asyncExpectation.toHaveRole('paragraph');
@@ -738,7 +695,6 @@ void asyncExpectation.toHaveRole('paragraph');
 void asyncExpectation.toHaveRole(/button/);
 // @ts-expect-error a role has no case to ignore
 void asyncExpectation.toHaveRole('button', { ignoreCase: true });
-// toBeEditable takes Playwright's editable flag and a timeout.
 void (asyncExpectation.not.toBeEditable({ editable: false, timeout: 1000 }) satisfies Promise<void>);
 // @ts-expect-error the flag is a boolean
 void asyncExpectation.toBeEditable({ editable: 'yes' });
@@ -754,7 +710,6 @@ void (screen.getByRole('row').filter({ hasText: 'Invoice', hasNot: screen.getByT
 // @ts-expect-error hasNot takes a locator, not text
 void screen.getByRole('row').filter({ hasNot: 'Paid' });
 
-// expect.poll carries every value matcher and no other, each resolving to void.
 declare const pollMatcherNames: Exclude<keyof PollExpectation<string>, 'not'>;
 declare const valueMatcherNames: Exclude<keyof ValueExpectation<string>, 'not' | 'resolves' | 'rejects'>;
 pollMatcherNames satisfies typeof valueMatcherNames;
@@ -768,7 +723,6 @@ void (expect(block, 'eventually').toPass({ intervals: [10, 50], timeout: 500 }) 
 void (expect(block).not.toPass() satisfies Promise<void>);
 void (expect.soft(block).toPass() satisfies Promise<void>);
 void (expect.soft(block).not.toPass() satisfies Promise<void>);
-// A kept failure resolves to nothing, through any number of `.not`.
 void (expect.soft(block).not.resolves.not.toMatchSchema(z.string()) satisfies Promise<string | undefined>);
 expect(block).toBe(block);
 // @ts-expect-error A function is required for toPass.
@@ -785,7 +739,6 @@ void expect.poll(() => 'x').toBe(1);
 void expect.poll('x').toBe('x');
 // @ts-expect-error the synchronous matchers take no options; a value that is still settling goes through expect.poll
 expect('x').toBe('x', { timeout: 1000 });
-// expect(screen) and expect(locator) compare screenshots; screen gets no locator matcher.
 void (expect(screen).toHaveScreenshot('home.png') satisfies Promise<void>);
 void (expect(screen).not.toHaveScreenshot({ maxDiffPixelRatio: 0.01, scale: 'device', mask: [screen.getByTestId('clock')] }) satisfies Promise<void>);
 void (expect(screen.getByRole('button')).toHaveScreenshot({ threshold: 0.1, maxDiffPixels: 10, scale: 'css', maskColor: '#000000', timeout: 1000 }) satisfies Promise<void>);
@@ -794,7 +747,6 @@ void expect(screen).toHaveScreenshot({ scale: 'native' });
 // @ts-expect-error scale is 'css' or 'device' on locators too
 void expect(screen.getByRole('button')).toHaveScreenshot({ scale: 'native' });
 void (expect.soft(screen).toHaveScreenshot() satisfies Promise<void>);
-// The screen compares the whole page or a part of it; a locator compares its match's box only.
 void (expect(screen).toHaveScreenshot('page', { fullPage: true, clip: { x: 0, y: 0, width: 200, height: 100 } }) satisfies Promise<void>);
 // @ts-expect-error a locator's screenshot is its match's box, so it takes no fullPage
 void expect(screen.getByRole('button')).toHaveScreenshot({ fullPage: true });
@@ -808,7 +760,6 @@ void expect(screen).toHaveScreenshot({ mask: ['#clock'] });
 void expect(screen).toBeVisible();
 screen.getByRole('button', { name: 'Save', visible: true });
 screen.getByRole('heading', { name: 'Dashboard', level: 1 });
-// The vocabulary names composite widgets and structure, and takes ARIA's img as an alias of image.
 screen.getByRole('img', { name: 'Logo' });
 screen.getByRole('tablist', { name: 'Filter' }).getByRole('tab', { selected: true });
 screen.getByRole('menu').getByRole('menuitemcheckbox', { checked: true });
@@ -826,10 +777,8 @@ screen.getByRole('text', 'Words');
 'img' satisfies Role;
 'image' satisfies Role;
 'img' satisfies RoleAlias;
-// A message names a value check; the synchronous matchers still take no options.
 expect(1, 'why this holds').toBe(1);
 expect(1, 'why this holds').not.toBeCloseTo(2, 0);
-// The Jest-shaped matchers, each also on expect.poll through the derived type.
 expect([1]).toHaveLength(1);
 expect({ a: 1 }).toMatchObject({ a: expect.any(Number) });
 expect({ a: { b: 1 } }).toHaveProperty('a.b');
@@ -841,7 +790,6 @@ void (expect.poll(() => [1]).not.toHaveLength(2) satisfies Promise<void>);
 expect({ a: 1 }).toMatchObject(1);
 // @ts-expect-error a property path is dotted text or a key array
 expect({ a: 1 }).toHaveProperty({ a: 1 });
-// The asymmetric matchers stand in for a value anywhere a structural matcher compares one.
 expect(1).toEqual(expect.any(Number));
 expect(1n).toEqual(expect.any(BigInt));
 expect(Symbol('s')).toEqual(expect.any(Symbol));
@@ -854,7 +802,6 @@ expect.any(1);
 expect.arrayContaining('a');
 // @ts-expect-error expect.stringContaining takes text
 expect.stringContaining(/a/);
-// The unit-runner matchers: strict equality, containment, instances, thrown errors, and closeTo.
 class TypedError extends Error {}
 expect({ a: 1 }).toStrictEqual({ a: 1 });
 expect([{ a: 1 }]).toContainEqual({ a: expect.closeTo(1, 5) });
@@ -872,7 +819,6 @@ expect(1).toBeInstanceOf(new TypedError());
 expect(() => 1).toThrow(1);
 // @ts-expect-error expect.closeTo takes a number
 expect.closeTo('1');
-// resolves and rejects carry every value matcher, typed by what the promise settles with, each a promise.
 void (expect(Promise.resolve(1)).resolves.toBe(1) satisfies Promise<void>);
 void (expect(Promise.resolve(1)).resolves.not.toBeGreaterThan(1) satisfies Promise<void>);
 void (expect(Promise.resolve(1)).not.resolves.toBe(2) satisfies Promise<void>);
@@ -888,10 +834,8 @@ valueMatcherNames satisfies typeof promisedMatcherNames;
 void expect(Promise.resolve('x')).resolves.toBe(1);
 // @ts-expect-error toPass retries a function; it is not a matcher on a settled promise
 void expect(Promise.resolve(block)).resolves.toPass();
-// expect.soft has the expect call's three shapes and no poll of its own.
 expect.soft(1, 'why this holds').toBe(1);
 void (expect.soft(screen.getByRole('button')).toBeVisible() satisfies Promise<void>);
-// A message names a locator check too, on every locator matcher and through .not and soft.
 void (expect(screen.getByRole('button'), 'the cart is empty').toBeVisible() satisfies Promise<void>);
 void (expect(screen.getByRole('button'), 'the cart is empty').not.toHaveText('Checkout') satisfies Promise<void>);
 void (expect.soft(screen.getByRole('button'), 'the cart is empty').toBeHidden() satisfies Promise<void>);
@@ -903,7 +847,6 @@ void expect(screen.getByRole('button'), 1);
 expect.soft.poll(() => 1);
 // @ts-expect-error soft has no statics either
 expect.soft.any(Number);
-// Inside a body, skip takes a condition and a reason, or a reason alone; registration keeps its title and body.
 test.skip(true, 'not today');
 test.skip('not today');
 test.skip('later', async () => {});
@@ -917,7 +860,6 @@ test.skip(() => true, 'not today');
 test.fixme(Promise.resolve(true), 'not today');
 // @ts-expect-error a Promise condition is always truthy; await it first
 test.slow(Promise.resolve(true), 'large import');
-// skipIf and runIf take any condition and return test's two registration forms, typed with the test's fixtures.
 test.skipIf(process.platform === 'win32')('file watcher', async () => {}) satisfies ReturnType<typeof test>;
 test.runIf(process.env['CI'])('inotify', { tags: ['@fs'], skip: 'reason' }, async () => {}) satisfies ReturnType<typeof test>;
 void (test.skipIf(1) satisfies TestRegistrar);
@@ -956,7 +898,6 @@ test.setup('scoped setup', { sessions: ['member'], targets: ['chromium'] }, asyn
 test('scoped', { targets: 'chromium' }, async () => {});
 // @ts-expect-error the registrar registers a test, it is not test.skip
 test.skipIf(true)(true, 'reason');
-// A condition of any non-Promise type passes, an unknown one included; a Promise must be awaited first.
 declare const anyCondition: unknown;
 declare const isFeatureOn: () => Promise<boolean>;
 void test.skipIf(anyCondition);
@@ -967,7 +908,6 @@ void test.skipIf(isFeatureOn());
 void test.runIf(Promise.resolve(true));
 // @ts-expect-error a union with a Promise could still be a Promise
 void test.runIf(isFeatureOn() as Promise<boolean> | boolean);
-// fixme takes exactly skip's shapes: a registration returns a TestCase, a call inside a body returns nothing.
 test.fixme('not yet', async () => {}) satisfies ReturnType<typeof test>;
 test.todo('not yet') satisfies ReturnType<typeof test>;
 // @ts-expect-error todo takes a title only, with no body
@@ -987,7 +927,6 @@ test.fixme(true, async () => {});
 void (test.fixme('not yet', async () => {}) satisfies void);
 // @ts-expect-error a group cannot be fixme; mark each test
 test.describe.fixme('later', () => {});
-// each spreads an array row before the fixtures and passes any other row whole; for never spreads. Both register one test per row.
 test.each([{ user: 'Ada' }])('signs in as $user', async ({ user }, { app }) => { user satisfies string; app; }) satisfies readonly ReturnType<typeof test>[];
 test.each([[1, 'one']])('%i is %s', async (n, word, { platform }) => { n satisfies number; word satisfies string; platform satisfies string; });
 test.each(['a', 'b'])('letter %s', { tags: ['@each'] }, async (letter, { app }) => { letter satisfies string; app; });
@@ -999,10 +938,8 @@ test.each([[1, 'one']] as const)('%i is %s', async (n, word, { app }) => { n sat
 declare const pairs: ReadonlyArray<readonly [number, string]>;
 test.each(pairs)('%i is %s', async (n, word, { app }) => { n satisfies number; word satisfies string; app; });
 test.for(pairs)('%i is %s', async ([n, word], { app }) => { n satisfies number; word satisfies string; app; });
-// A table that mixes array and non-array rows is never spread, as at run time.
 declare const mixed: ReadonlyArray<readonly [number, string] | { user: string }>;
 test.each(mixed)('row %#', async (row, { app }) => { row satisfies readonly [number, string] | { user: string }; app; });
-// An unknown row may be spread or not at run time, so test.for, which never spreads, is the way to take the fixtures.
 declare const loose: unknown[];
 test.for(loose)('row %#', async (row, { app }) => { row satisfies unknown; app; });
 // @ts-expect-error an unknown row may be spread, so the second argument is not known to be the fixtures
@@ -1017,13 +954,11 @@ test.for([1])('no body');
 test.each([[1, 'one']])('%i', async (_n, { app }) => { app; });
 // @ts-expect-error test.for passes the row whole, not spread
 test.for([[1, 'one']])('%i', async (n: number) => { n; });
-// fail takes the same three shapes and returns nothing inside a body; a group takes it as an option or describe.fail, setup never.
 test.fail(true, 'known gap');
 test.fail('known gap');
 test.setTimeout(60_000);
 // @ts-expect-error the timeout is a number of milliseconds
 test.setTimeout('60s');
-// slow takes the runtime shapes of skip and fail, and no registration form.
 test.slow() satisfies void;
 test.slow(true, 'imports a large file');
 test.slow('imports a large file');
@@ -1031,7 +966,6 @@ test.slow('imports a large file');
 test.slow('slow', async () => {});
 // @ts-expect-error the condition is a boolean
 test.slow(1);
-// step resolves to what its body returns, sync or async.
 void (test.step('Log in', async () => 7) satisfies Promise<number>);
 void (test.step('Read the title', () => 'Home') satisfies Promise<string>);
 // @ts-expect-error a step needs a body
@@ -1048,7 +982,6 @@ describe.fail('gaps', { tags: ['legacy'] }, () => {});
 describe.fail('gaps', { fail: 'legacy checkout' }, () => {});
 // @ts-expect-error describe.fail registration must be synchronous
 test.describe.fail('asynchronous', async () => {});
-// A group is focused by describe.only or the only option; describe.only takes no only of its own.
 test.describe.only('checkout', () => {}) satisfies void;
 describe.only('checkout', { tags: ['smoke'] }, () => {});
 test.describe('checkout', { only: true }, () => {});
@@ -1071,7 +1004,6 @@ type SwipeAction = Extract<import('../../src/engine/index.ts').LocatorAction, { 
 
 declare const payloadUploadAction: Extract<import('../../src/engine/index.ts').LocatorAction, { kind: 'setInputFilePayloads' }>;
 payloadUploadAction.files[0]!.buffer satisfies Uint8Array;
-// Existing engines can keep reading paths after narrowing the original action kind.
 declare const pathUploadAction: Extract<import('../../src/engine/index.ts').LocatorAction, { kind: 'setInputFiles' }>;
 pathUploadAction.paths satisfies readonly string[];
 void screen.getByLabel('Receipt').setInputFiles({ name: 'receipt.txt', mimeType: 'text/plain', buffer: Buffer.from('receipt') });
@@ -1090,11 +1022,9 @@ void screen.getByLabel('Plan').selectOption({ value: 'pro', index: 1 });
 // @ts-expect-error role queries never match hidden nodes; visible is the one visibility knob
 screen.getByRole('button', { hidden: true });
 
-// A locator's screenshot is a file path under a label, as screen.screenshot's is.
 void (screen.getByTestId('summary').screenshot('summary') satisfies Promise<string>);
 // @ts-expect-error the file goes with the attempt's artifacts; there is no path option.
 void screen.getByTestId('summary').screenshot({ path: 'summary.png' });
-// screen.screenshot takes the whole page or a clip, with a label or without one.
 void (screen.screenshot('home', { fullPage: true }) satisfies Promise<string>);
 void (screen.screenshot({ clip: { x: 0, y: 0, width: 320, height: 200 } }) satisfies Promise<string>);
 // @ts-expect-error the file goes with the attempt's artifacts; there is no path option.
@@ -1102,7 +1032,6 @@ void screen.screenshot({ path: 'home.png' });
 // @ts-expect-error a clip is a rectangle in CSS pixels
 void screen.screenshot({ clip: { x: 0, y: 0 } });
 
-// Coordinate input: a viewport point on screen, a node-relative one on a locator.
 declare const point: import('../../src/index.ts').Point;
 void (executorContext.actions.tapAt(point) satisfies Promise<PointTapResult>);
 void (executorContext.actions.hitTest(point) satisfies Promise<PointHit>);
@@ -1173,7 +1102,6 @@ void screen.tapAt({ x: 1 });
 void screen.swipe({ from: point });
 // @ts-expect-error a swipe is a direction or a path, never both.
 void screen.swipe({ direction: 'up', to: point });
-// Viewport points also take percentages of the viewport, mixed with pixels; a Point is a ScreenPoint.
 void screen.tapAt({ x: '50%', y: '50%' });
 void screen.doubleTapAt({ x: '12.5%', y: 40 }, { timeout: 1_000 });
 void screen.swipe({ from: { x: '50%', y: '90%' }, to: { x: '50%', y: '10%' }, duration: 300 });
@@ -1253,7 +1181,6 @@ test.describe('synchronous', () => {});
 // @ts-expect-error describe registration must be synchronous
 test.describe('asynchronous', async () => {});
 
-// A pin names one configured agent, or lists several to run the test once per agent.
 test.describe('as one persona', { agent: 'buyer' }, () => {});
 test.describe('as each persona', { agent: ['buyer', 'admin'] }, () => {});
 test('as each persona', { agent: ['buyer', 'admin'] }, async () => {});
@@ -1263,7 +1190,6 @@ declare const condition: boolean;
 // @ts-expect-error a conditionally async describe is still asynchronous
 test.describe('conditionally asynchronous', () => condition ? undefined : Promise.resolve());
 
-// test.extend defines fixtures with setup and teardown; the body and the hooks see them typed.
 interface Workspace {
   readonly id: string;
   cleanup(): Promise<void>;
@@ -1284,7 +1210,6 @@ withWorkspace('renames it', async ({ workspace, app }) => {
 withWorkspace.beforeEach(async ({ workspace }) => {
   workspace.id satisfies string;
 });
-// A fixture names the fixtures it needs: the ones of the test it extends, and the ones declared beside it, in any order.
 withWorkspace.extend<{ member: string }>({
   member: async ({ workspace }, use) => {
     await use(workspace.id);
@@ -1329,7 +1254,6 @@ test.extend<{ agent: string }>({ agent: async ({}, use) => { await use('x'); } }
 // @ts-expect-error the value handed to use() has the declared fixture type
 test.extend<{ count: number }>({ count: async ({}, use) => { await use('one'); } });
 
-// The context fixture: the test's own client of the app, and the saved sessions a test starts more contexts from.
 test('uses its context', { session: 'author', sessions: ['reviewer'] }, async ({ context, launch: launchClient }) => {
   context.name satisfies string;
   context.target satisfies string;
@@ -1354,10 +1278,8 @@ test.describe('reviews', { sessions: ['reviewer'] }, () => {});
 test('lists one session', { sessions: 'reviewer' }, async () => {});
 // @ts-expect-error context is a built-in fixture: it cannot be declared with another type
 test.extend<{ context: string }>({ context: async ({}, use) => { await use('x'); } });
-// The zero-argument form still types an engine's contributed fixtures without defining them.
 test.extend<{ device: unknown }>()('types a device', async ({ device }) => { device satisfies unknown; });
 
-// A worker fixture is [fn, { scope: 'worker' }], typed by the second argument, and sees worker fixtures only.
 interface Database {
   seed(): Promise<void>;
 }
@@ -1375,7 +1297,6 @@ withDatabase('reads both scopes', async ({ database, workspace }) => {
   await database.seed();
   workspace.id satisfies string;
 });
-// Suite hooks see worker fixtures: the database, not the workspace or the screen.
 withDatabase.beforeAll(async ({ database, platform }) => {
   await database.seed();
   platform satisfies string;
@@ -1395,17 +1316,13 @@ withWorkspace.extend<{}, { cache: string }>({
 // @ts-expect-error a worker fixture needs its scope
 withWorkspace.extend<{}, { cache: string }>({ cache: async ({}, use) => { await use('c'); } });
 withWorkspace.extend<{}, { cache: string; region: string }>({
-  // A worker fixture sees the worker fixtures declared beside it.
   cache: [async ({ region }, use) => { await use(region); }, { scope: 'worker' }],
   region: [async ({}, use) => { await use('eu'); }, { scope: 'worker' }],
 });
-// Without type arguments the test fixtures are inferred from the definitions.
 test.extend({ count: async ({}, use: (value: number) => Promise<void>) => { await use(1); } })('infers', async ({ count }) => {
   count satisfies number;
 });
-// A test fixture may say its scope too.
 test.extend<{ page: string }>({ page: [async ({}, use) => { await use('p'); }, { scope: 'test' }] });
-// auto: true sets a fixture up whether or not anything names it, in either scope.
 test.extend<{ watch: undefined }, { install: undefined }>({
   watch: [async ({ app }, use) => { app; await use(undefined); }, { auto: true }],
   install: [async ({ platform }, use) => { platform; await use(undefined); }, { scope: 'worker', auto: true }],
@@ -1415,7 +1332,6 @@ test.extend<{ watch: undefined }>({ watch: [async ({}, use) => { await use(undef
 test.extend<{ watch: undefined }>({ watch: [async ({}, use) => { await use(undefined); }, { auto: 'yes' }] });
 // @ts-expect-error auto does not make a worker fixture: it still needs its scope
 test.extend<{}, { install: undefined }>({ install: [async ({}, use) => { await use(undefined); }, { auto: true }] });
-// A worker fixture of the project's own (a device) reaches the suite hooks through the second type argument.
 const deviceTest = test.extend<{}, { device: { reset(): Promise<void> } }>();
 deviceTest.beforeAll(async ({ device }) => {
   await device.reset();
@@ -1423,7 +1339,6 @@ deviceTest.beforeAll(async ({ device }) => {
 // @ts-expect-error a suite hook opens no engine handle: app is a test fixture
 deviceTest.beforeAll(async ({ app }) => { await app.open(); });
 
-// A fixture named like a built-in extends it: its own name is the built-in, and it keeps the built-in's type. Its scope is the one it declares, else test.
 test.extend({ app: async ({ app, screen: s }, use) => { await s.navigate('/'); await use(app); } })('opens first', async ({ app }) => {
   await app.open({ restart: true });
 });
@@ -1432,11 +1347,9 @@ test.extend({ screen: [async ({ screen: s }, use) => { await use(s); }, { scope:
 test.extend({ app: async ({}, use) => { await use('not an app'); } });
 // @ts-expect-error app is a test fixture on this test: its override cannot be a worker fixture
 test.extend({ app: [async ({ app }, use) => { await use(app); }, { scope: 'worker' }] });
-// The override of a worker fixture is a test fixture unless it declares scope 'worker', so it sees test fixtures.
 test.extend({ platform: async ({ platform, app }, use) => { app; await use(platform.toUpperCase()); } });
 // @ts-expect-error a worker-scoped override does not see test fixtures
 test.extend({ platform: [async ({ platform, app }, use) => { app; await use(platform); }, { scope: 'worker' }] });
-// A worker-scoped override of a worker fixture reaches the suite hooks.
 deviceTest.extend({ device: [async ({ device }, use) => { await device.reset(); await use(device); }, { scope: 'worker' }] }).beforeAll(async ({ device }) => {
   await device.reset();
 });
@@ -1444,17 +1357,12 @@ const testScopedDevice = deviceTest.extend({ device: async ({ device, agent: tes
 testScopedDevice('resets the device', async ({ device }) => { await device.reset(); });
 // @ts-expect-error a test-scoped override doesn't reach the suite hooks
 testScopedDevice.beforeAll(async ({ device }) => { await device.reset(); });
-// With type arguments for new fixtures, an override sits beside them and sees them.
 test.extend<{ draft: string }>({
   draft: async ({ app }, use) => { app; await use('draft'); },
   app: async ({ app, draft, screen: s }, use) => { await s.navigate(`/${draft}`); await use(app); },
 });
-// A fixture of an earlier extend is extended the same way.
 withWorkspace.extend({ workspace: async ({ workspace }, use) => { await use(workspace); } });
 
-// With the config type as the third argument, each target's context has the
-// members its engine's extend() adds. A member only other targets have is
-// missing until a platform check.
 interface Pane { goto(url: string): Promise<void> }
 interface Handset { closeApp(): Promise<void> }
 declare function createPane(): Pane;
@@ -1488,7 +1396,6 @@ configTest('narrows on context.platform', async ({ context }) => {
   context.platform satisfies 'web';
   await context.goto('/');
 });
-// Each target's context carries its engine's metadata.
 interface PaneMetadata { readonly browser: string; readonly version: string }
 const browserEngine = defineEngine({
   name: 'browser', version: '1.0.0', platform: 'web',
@@ -1515,7 +1422,6 @@ browserTest.extend<{ browser: string; device: number }>({
   browser satisfies string;
   device satisfies number;
 });
-// Every target's context keeps the core members.
 configTest('reads the core context', async ({ context }) => { context.screen satisfies Screen; });
 // @ts-expect-error handset is missing on the web target
 configTest('reads a member without a check', async ({ context }) => { await context.closeApp(); });
@@ -1524,7 +1430,6 @@ configTest('compares a platform no target has', async ({ platform }) => { (platf
 configTest.beforeAll(async ({ platform }) => { platform satisfies 'web' | 'ios'; });
 // @ts-expect-error a context is the test's: engine members never reach a suite hook
 configTest.beforeAll(async ({ context }) => { context; });
-// The context is narrowed by a platform check inside a definition in the same extend call.
 test.extend<{ start: () => Promise<void> }, {}, typeof mixedConfig>({
   start: async ({ platform, context }, use) => {
     await use(async () => {
@@ -1543,19 +1448,15 @@ test.extend<{}, { warmed: boolean }, typeof mixedConfig>({
   // @ts-expect-error a worker fixture never sees a context: engine members are the test's
   warmed: [async ({ context }, use) => { context; await use(true); }, { scope: 'worker' }],
 });
-// A fixture a base test declares keeps its type on every target: only app, screen, context, services, and engine members are per target.
 const sharedBase = test.extend<{ shared: Pane }>().extend<{}, {}, typeof mixedConfig>();
 sharedBase('reads a base fixture on any target', async ({ shared }) => { await shared.goto('/'); });
-// A base fixture named like a member an engine adds keeps its type on every target: the member is the context's alone.
 const paneBase = test.extend<{ pane: Pane }>().extend<{}, {}, typeof mixedConfig>();
 paneBase('reads a base fixture an engine member shares a name with', async ({ pane }) => { await pane.goto('/'); });
-// A test's platforms option narrows the context to the targets it keeps.
 configTest('runs on web', { platforms: ['web'] }, async ({ platform, context }) => {
   platform satisfies 'web';
   await context.goto('/');
 });
 configTest('runs on ios', { platforms: ['ios'] }, async ({ context }) => { await context.closeApp(); });
-// Options given as a type argument narrow the same way.
 configTest<{ targets: ['ios'] }>('runs on ios by type argument', { targets: ['ios'] }, async ({ context }) => { await context.closeApp(); });
 // @ts-expect-error a test has no tiemout option
 configTest<{ targets: ['ios']; tiemout: 1000 }>('runs on time', { targets: ['ios'], tiemout: 1000 }, async () => {});
@@ -1579,13 +1480,11 @@ configTest('an optional platform filter may be absent', conditionalPlatforms, as
 configTest.runIf(true)('runs on a named target after runIf', { targets: ['ios'] }, async ({ context }) => { await context.closeApp(); });
 // @ts-expect-error the web target's context has no closeApp
 configTest('runs on both targets', { targets: ['web', 'ios'] }, async ({ context }) => { await context.closeApp(); });
-// A target the config doesn't name leaves no fixtures: the run fails it with COLLECTION_ERROR.
 // @ts-expect-error no target is named phone
 configTest('runs on an unknown target', { targets: ['phone'] }, async ({ context }) => { await context.closeApp(); });
 const options: TestOptions = { platforms: ['ios'] };
 // @ts-expect-error options typed as TestOptions keep every target
 configTest('takes options', options, async ({ context }) => { await context.closeApp(); });
-// A helper can forward options typed by a type parameter. They keep every target.
 function registerForwarded<Options extends TestOptions, Setup extends SetupOptions>(forwarded: Options, setup: Setup) {
   configTest('takes forwarded options', forwarded, async ({ context }) => {
     // @ts-expect-error forwarded options keep every target
@@ -1602,7 +1501,6 @@ function registerForwarded<Options extends TestOptions, Setup extends SetupOptio
   configTest.setup('signs in with forwarded options', setup, async ({ session }) => { await session.save('buyer'); });
 }
 registerForwarded;
-// A helper generic over a test's fixtures can register a body typed with them.
 function registerGeneric<Fixtures>(registering: TestAPI<Fixtures>, body: (fixtures: Fixtures) => void, suiteBody: (fixtures: WorkerFixtures) => void) {
   registering('runs the body', body);
   registering.setup('saves the session', { sessions: ['buyer'] }, body);
@@ -1620,20 +1518,17 @@ configTest.for([1])('takes a misspelled option %i', { tiemout: 1000 }, async () 
 configTest.setup('takes a misspelled option', { sessions: ['buyer'], tiemout: 1000 }, async () => {});
 // @ts-expect-error a fixture in the first type argument still needs a definition
 test.extend<{ start: () => Promise<void> }, {}, typeof mixedConfig>({});
-// An override of the context hands over each target's own.
 configTest.extend({ context: async ({ context }, use) => { await use(context); } })('narrows the override', async ({ platform, context }) => {
   if (platform === 'ios') await context.closeApp();
 });
 // @ts-expect-error the context is the target's, so a string can't be passed to use
 configTest.extend({ context: async ({}, use) => { await use('not a context'); } });
-// With a string platform, every target still has app and screen.
 const stringEngine: ToyEngine = defineEngine({ name: 'plain', version: '1.0.0', platform: 'plain', start: toyStart });
 const plainConfig = { targets: [{ engine: stringEngine }, { engine: handsetEngine }] } satisfies E2EConfig;
 test.extend<{}, {}, typeof plainConfig>()('opens on a string platform', async ({ app, screen: view }) => {
   await app.open();
   view;
 });
-// With engines that declare a literal platform, a platform check narrows the context.
 const apiEngine = defineEngine({ name: 'api', version: '1.0.0', platform: 'api', start: toyStart });
 const plainEngine = defineEngine({ name: 'plain', version: '1.0.0', platform: 'plain', start: toyStart });
 const constConfig = {
@@ -1648,7 +1543,6 @@ test.extend<{}, {}, typeof constConfig>()('narrows a target platform', async ({ 
   if (platform === 'ios') await context.closeApp();
   platform satisfies 'api' | 'plain' | 'ios';
 });
-// With an E2EConfig type annotation, the config has no target types, so test.extend rejects it.
 const annotatedConfig: E2EConfig = mixedConfig;
 // @ts-expect-error the annotated config type is rejected
 test.extend<{}, {}, typeof annotatedConfig>();
@@ -1658,7 +1552,6 @@ const annotatedTarget: Target = { engine: paneEngine };
 const spreadConfig = { targets: [{ ...annotatedTarget, name: 'one' }, { ...annotatedTarget, name: 'two' }] } as const satisfies E2EConfig;
 // @ts-expect-error a target spread from an annotated Target has no engine type either
 test.extend<{}, {}, typeof spreadConfig>();
-// A spread target that adds its own app is still annotated, and so is a helper's Target with a required app.
 const appSpreadConfig = { targets: [{ ...annotatedTarget, app: { url: 'http://localhost:3000' } }] } as const satisfies E2EConfig;
 // @ts-expect-error an annotated target with an app of its own has no engine type either
 test.extend<{}, {}, typeof appSpreadConfig>();
@@ -1666,7 +1559,6 @@ declare function appTarget(): Target & { app: TargetApp };
 const helperConfig = { targets: [appTarget()] } satisfies E2EConfig;
 // @ts-expect-error a target from a helper typed Target has no engine type either
 test.extend<{}, {}, typeof helperConfig>();
-// A target spread from an annotated one that sets an inferred engine of its own has engine types again.
 interface Kiosk { print(text: string): Promise<void> }
 declare function createKiosk(): Kiosk;
 const kioskEngine = defineEngine({
@@ -1679,7 +1571,6 @@ test.extend<{}, {}, typeof sharedConfig>()('prints on a kiosk spread from a shar
   await context.print('receipt');
   platform satisfies 'kiosk';
 });
-// A target the config writes is inferred, whether it spreads an app in or not.
 declare const serveApp: boolean;
 const conditionalConfig = { targets: [{ engine: paneEngine, ...(serveApp ? { app: { url: 'http://localhost:3000' } } : {}) }] } satisfies E2EConfig;
 test.extend<{}, {}, typeof conditionalConfig>()('opens a pane beside a conditional app', async ({ context }) => { await context.goto('/'); });
@@ -1698,7 +1589,6 @@ defineEngine({ name: 'tv', version: '1.0.0', start: toyStart });
 // @ts-expect-error an engine declares no fixtures: extend() adds members to the test's context
 defineEngine({ name: 'tv', version: '1.0.0', platform: 'tv', start: toyStart, fixtures: {} });
 
-// createTest(config) infers the config's target, platform, and service types directly from its argument.
 const mixedDefined = defineConfig({
   targets: [
     { name: 'pane', engine: paneEngine },
@@ -1728,7 +1618,6 @@ createdTest('narrows with platforms option', { platforms: ['web'] }, async ({ co
 });
 // @ts-expect-error context is a test fixture and unavailable in beforeAll
 createdTest.beforeAll(async ({ context }) => { context; });
-// Custom fixtures chain onto createTest(config) via .extend().
 createdTest.extend<{ extra: string }>({
   extra: async ({ platform, context }, use) => {
     if (platform === 'web') await context.goto('/');
@@ -1739,7 +1628,6 @@ createdTest.extend<{ extra: string }>({
   extra satisfies string;
   if (context.platform === 'ios') await context.closeApp();
 });
-// createTest works with inline literals, `as const satisfies E2EConfig`, and plain `satisfies E2EConfig` too.
 createTest({ targets: [{ name: 'pane', engine: paneEngine }] })('infers inline literal targets', async ({ context, platform }) => {
   platform satisfies 'web';
   await context.goto('/');
@@ -1752,7 +1640,6 @@ createTest(mixedConfig)('infers satisfies config targets', async ({ context }) =
   if (context.platform === 'web') await context.goto('/');
   else await context.closeApp();
 });
-// createTest rejects annotated configs, annotated targets, and non-config values.
 // @ts-expect-error the annotated config type is rejected
 createTest(annotatedConfig);
 // @ts-expect-error a target spread from an annotated Target has no engine type either
@@ -1766,7 +1653,6 @@ createTest({});
 // @ts-expect-error createTest requires a config object
 createTest(42);
 
-// Calling a union of launch signatures must stay tractable with many targets.
 const webTarget = { engine: webEngine(), app: { url: 'https://shop.example' } };
 const multiTarget = createTest(defineConfig({
   targets: [
@@ -1811,7 +1697,6 @@ multiTarget('restores a session on the selected target', { targets: ['shop'], se
   await launchClient({ name: 'guest', target: 'phone', session: 'auth' });
 });
 
-// Engines that differ in screens/waitForScreen and MultiContext preserve their narrowed context and launch() type through createTest.
 declare const singleContextWindowWorker: EngineRuntime<EngineExtensionOf<ContextBase & WindowScreens<WindowScreen>, false>>;
 const singleContextWindowEngine = defineEngine({ name: 'desktop-like', version: '1.0.0', platform: 'macos', start: async () => singleContextWindowWorker });
 const mixedContextTest = createTest(defineConfig({
@@ -1842,9 +1727,6 @@ mixedContextTest('preserves engine members on a same-target launch', { platforms
 // @ts-expect-error context is unavailable in beforeAll on mixed configs too
 mixedContextTest.beforeAll(async ({ context }) => { context; });
 
-// defineConfig types the services an app.command.env function receives from
-// the config's services. Data keeps its type, and each function of a
-// service's value becomes an async function.
 const mailbox = defineService({
   async *start({ signal }) {
     signal satisfies AbortSignal;
@@ -1873,7 +1755,6 @@ const servicesConfig = defineConfig({
             checkType(services.mailbox.clear() satisfies Promise<void>);
             checkType(services.mailbox.count('ada') satisfies Promise<number>);
             checkType(services.mailbox.admin.reset() satisfies Promise<boolean>);
-            // An async function's promise isn't wrapped in a second one.
             void services.mailbox.admin.reset().then((reset) => reset satisfies boolean);
             services.mailbox.sentAt[0] satisfies Date | undefined;
             // @ts-expect-error the config has no service called sms
@@ -1889,7 +1770,6 @@ const servicesConfig = defineConfig({
   ],
 });
 
-// The config type passed to test.extend types the services fixture in tests, hooks, and fixtures of both scopes.
 const servicesTest = test.extend<{}, {}, typeof servicesConfig>();
 createTest(servicesConfig)('infers service types through createTest', async ({ services, context }) => {
   services.mailbox.url satisfies string;
@@ -1929,14 +1809,12 @@ test.extend<{ inbox: string }, { resetAll: () => Promise<boolean> }, typeof serv
   ],
 });
 
-// Without the config type, services is a record of unknown values.
 test('reads a service without the config type', async ({ services }) => {
   services satisfies Readonly<Record<string, unknown>>;
   // @ts-expect-error a service's value is unknown without the config type
   services['mailbox'].url;
 });
 
-// A config without services hands env and tests an empty record.
 defineConfig({
   targets: [
     {
@@ -1957,7 +1835,6 @@ defineConfig({
   ],
 });
 
-// satisfies E2EConfig still takes a config with services, and env sees them untyped.
 ({
   services: { mailbox },
   targets: [
@@ -1974,11 +1851,8 @@ defineConfig({
   ],
 } satisfies E2EConfig);
 
-// A config from defineConfig is still an E2EConfig.
 servicesConfig satisfies E2EConfig;
 
-// A SharedArrayBuffer can't be copied to a test. defineService refuses it,
-// and its type in a test is never.
 const counters = defineService({
   // @ts-expect-error a SharedArrayBuffer can't be copied to a test
   async *start() {
@@ -1998,8 +1872,6 @@ defineService({
   },
 });
 
-// defineService takes data, maps, sets, and functions whose arguments and
-// results are data, including interfaces.
 interface SentEmail {
   to: string;
   subject: string;
@@ -2019,7 +1891,6 @@ defineService({
   },
 });
 
-// defineService refuses values that can't be copied to a test.
 defineService({
   // @ts-expect-error a Promise can't be copied to a test
   async *start() {
@@ -2108,18 +1979,15 @@ defineConfig({
   ],
 });
 
-// defineConfig refuses a key a target doesn't have, as satisfies E2EConfig does, and keeps the target's engine type.
 // @ts-expect-error a target's platform is its engine's; the target declares none
 defineConfig({ targets: [{ engine: paneEngine, platform: 'web' }] });
 // @ts-expect-error a target that sets platform on one branch of a condition is refused too
 defineConfig({ targets: [serveApp ? { engine: paneEngine, platform: 'web' } : { engine: paneEngine }] });
 const paneDefined = defineConfig({ targets: [{ name: 'pane', engine: paneEngine }] });
 test.extend<{}, {}, typeof paneDefined>()('keeps the pane through defineConfig', async ({ context }) => { await context.goto('/'); });
-// defineConfig takes the config's type as its first type argument.
 type PaneOnlyConfig = { readonly targets: readonly [{ readonly engine: typeof paneEngine }] };
 defineConfig<PaneOnlyConfig>({ targets: [{ engine: paneEngine }] });
 
-// defineConfig refuses a key E2EConfig doesn't have, as satisfies E2EConfig does, and still types env from services.
 defineConfig({
   services: { mailbox },
   targets: [
@@ -2143,7 +2011,6 @@ defineConfig({ reporter: ['list'], targets: [{ engine: paneEngine }] });
 // @ts-expect-error E2EConfig has no key called service
 defineConfig({ service: { mailbox }, targets: [{ engine: paneEngine }] });
 
-// A service configured behind a condition may be missing from the fixture.
 declare const withMailbox: boolean;
 const optionalServicesConfig = {
   services: withMailbox ? { mailbox } : {},
@@ -2155,7 +2022,6 @@ test.extend<{}, {}, typeof optionalServicesConfig>()('reads an optional service'
   services.mailbox?.url;
 });
 
-// A service set to undefined starts nothing, and the fixture's value is undefined.
 const disabledServiceConfig = defineConfig({
   services: { mailbox: withMailbox ? mailbox : undefined },
   targets: [{ engine: paneEngine }],
@@ -2166,7 +2032,6 @@ test.extend<{}, {}, typeof disabledServiceConfig>()('reads a service set to unde
   services.mailbox?.url;
 });
 
-// defineService keeps whether a service starts on its own: true when unset.
 const payments = defineService({
   autoStart: false,
   async *start() {
@@ -2189,9 +2054,6 @@ defineService({ autoStart: 'no', async *start() { yield {}; } });
 
 declare const chargeTool: ReturnType<typeof defineTool>;
 
-// A target's env function sees a service with autoStart: false when the
-// target needs it, and possibly undefined otherwise. Tool factories see it
-// when every target needs it.
 const neededConfig = defineConfig({
   services: { mailbox, payments, switched },
   targets: [
@@ -2249,7 +2111,6 @@ neededTest('reads a service another target needs', async ({ services }) => {
   services.payments.url;
   services.payments?.url satisfies string | undefined;
 });
-// A test's targets and platforms options narrow the services to the targets they keep.
 neededTest('charges on the shop', { targets: ['shop'] }, async ({ services, platform }) => {
   platform satisfies 'web';
   (await services.payments.charge(1)) satisfies boolean;
@@ -2286,7 +2147,6 @@ neededTest.extend({
   services.payments.url satisfies string;
 });
 
-// A service every target needs is never undefined, in tests and in tool factories.
 const everyTargetConfig = defineConfig({
   services: { mailbox, payments },
   targets: [{ engine: paneEngine, needs: { payments } }, { engine: handsetEngine, needs: { payments, mailbox } }],
@@ -2305,7 +2165,6 @@ test.extend<{}, {}, typeof everyTargetConfig>()('charges on every target', async
   (await services.payments.charge(1)) satisfies boolean;
 });
 
-// A needs key is the name of a service the config always defines, and its value is that service.
 defineConfig({
   services: { mailbox, payments },
   // @ts-expect-error the config defines no sms service
@@ -2331,10 +2190,8 @@ defineConfig({
   targets: [{ engine: paneEngine, needs: { payments } }],
 });
 defineConfig({ services: { mailbox, payments }, targets: [{ engine: paneEngine, needs: {} }] });
-// A target typed by an annotation keeps its needs typed loosely, which the runner checks.
 const neededTarget: Target = { engine: paneEngine, needs: { payments } };
 defineConfig({ services: { mailbox, payments }, targets: [{ ...neededTarget, engine: paneEngine }] });
-// needs typed as a union is checked for the names of every member.
 declare const pickedSms: { readonly payments: typeof payments; readonly sms: typeof mailbox } | { readonly payments: typeof payments };
 defineConfig({
   services: { payments },
@@ -2351,9 +2208,6 @@ defineConfig({
   targets: [{ engine: paneEngine, needs: { payments: undefined } }],
 });
 
-// A service lists the services it uses in needs. start receives their
-// values as tests do, and a needed service is never undefined, even with
-// autoStart: false.
 const backend = defineService({
   autoStart: false,
   async *start() {
@@ -2394,8 +2248,6 @@ defineService({
 defineService<{ id: number }>({ needs: ['backend'], async *start() { yield { id: 1 }; } });
 // @ts-expect-error needs holds services on a service typed as Service too
 ({ needs: 'backend', async *start() { yield {}; } }) satisfies Service;
-// A start that reads a service needs doesn't list is refused, such as the
-// start of another service.
 // @ts-expect-error the start of seed reads backend and mailbox
 defineService({ start: seed.start });
 defineService({
@@ -2404,8 +2256,6 @@ defineService({
     yield { url: services.payments.url };
   },
 });
-// A service whose needs depend on a condition may not receive a service it
-// needs on one branch.
 defineService({
   needs: withMailbox ? { backend } : {},
   async *start({ services }) {
@@ -2416,7 +2266,6 @@ defineService({
   },
 });
 
-// defineConfig checks the needs of each service as it checks a target's.
 defineConfig({
   // @ts-expect-error the config defines no service named backend
   services: { mailbox, seed },
@@ -2433,7 +2282,6 @@ defineConfig({
 // @ts-expect-error needs holds services from defineService
 ({ services: { seed: { needs: { backend: 'http://127.0.0.1:4000' }, async *start() { yield {}; } } }, targets: [{ engine: paneEngine }] }) satisfies E2EConfig;
 
-// A service whose needs depend on a condition registers like any other.
 const maybeSeed = defineService({
   needs: withMailbox ? { backend } : {},
   async *start({ services }) {
@@ -2446,7 +2294,6 @@ test.extend<{}, {}, typeof maybeSeedConfig>()('reads a service whose needs depen
 });
 // @ts-expect-error needs lists a service that starts nothing
 defineService({ needs: { backend: undefined }, async *start() { yield {}; } });
-// A service registered on a condition is checked on each branch.
 defineConfig({
   // @ts-expect-error the config defines no service named backend
   services: { mailbox, seed: withMailbox ? seed : undefined },
@@ -2459,25 +2306,18 @@ defineConfig({
 });
 defineConfig({ services: withMailbox ? { mailbox, backend, seed } : {}, targets: [{ engine: paneEngine }] });
 defineConfig({ services: { mailbox, backend, seed: withMailbox ? seed : undefined }, targets: [{ engine: paneEngine }] });
-// needs is required when a type argument names services start reads.
 // @ts-expect-error needs is missing
 defineService<{ user: { id: number } }, false, { backend: typeof backend; mailbox: typeof mailbox }>({ autoStart: false, start: seed.start });
-// An entry written in services is checked against its needs too.
 defineConfig({
   // @ts-expect-error the start of seed reads backend and mailbox, which the entry doesn't need
   services: { mailbox, backend, copied: { start: seed.start } },
   targets: [{ engine: paneEngine }],
 });
 defineConfig({ services: { mailbox, backend, copied: { needs: { backend, mailbox }, start: seed.start } }, targets: [{ engine: paneEngine }] });
-// A copy of a service keeps its needs, with other options or without, and a
-// service typed with needs must have them.
 defineService({ ...seed }) satisfies Service<{ user: { id: number } }, false, { backend: typeof backend; mailbox: typeof mailbox }>;
 defineService({ ...seed, shutdownTimeout: 1000 });
 // @ts-expect-error needs is missing
 ({ autoStart: false, start: seed.start }) satisfies typeof seed;
-// The start of an entry written in services gets its signal, and services
-// whose values are untyped objects that may be undefined, since only
-// defineService types them from needs.
 defineConfig({
   services: {
     backend,
@@ -2497,8 +2337,6 @@ defineConfig({
   },
   targets: [{ engine: paneEngine }],
 });
-// Such an entry leaves a target's needs to be checked by name only, in a
-// target list a condition picks too.
 defineConfig({
   services: { backend, written: { async *start({ signal }) { yield { aborted: signal.aborted }; } } },
   targets: [{ engine: paneEngine, needs: { backend } }],
@@ -2517,16 +2355,12 @@ defineConfig({
   // @ts-expect-error the config defines no service named mailbox
   targets: withMailbox ? [{ name: 'shop', engine: paneEngine, needs: { mailbox } }, { name: 'blog', engine: paneEngine }] : [{ name: 'blog', engine: paneEngine }],
 });
-// An entry whose needs may be missing, as a spread on a condition gives, is
-// checked as a service that needs nothing too.
 defineConfig({
   // @ts-expect-error the start of seed reads backend and mailbox, which the entry may not need
   services: { mailbox, backend, copied: { ...(withMailbox ? { needs: { backend, mailbox } } : {}), start: seed.start } },
   targets: [{ engine: paneEngine }],
 });
 
-// A service defined in services, or in a map that satisfies ServiceMap,
-// starts on its own like any other without autoStart.
 const inlineServiceConfig = defineConfig({
   services: { inbox: defineService({ async *start() { yield { url: 'http://127.0.0.1:4070' }; } }) },
   targets: [{ engine: paneEngine }],
@@ -2540,8 +2374,6 @@ test.extend<{}, {}, typeof mappedServicesConfig>()('reads a service from a map t
   services.inbox.url satisfies string;
 });
 
-// A target sees the services it lists in needs and the ones that start on
-// their own, not the ones only its services need.
 const seededConfig = defineConfig({
   services: { mailbox, backend, seed },
   targets: [
@@ -2572,7 +2404,6 @@ test.extend<{}, {}, typeof seededConfig>()('reads the seeded user', async ({ ser
   services.backend?.url satisfies string | undefined;
 });
 
-// A service typed without autoStart starts on its own, however it is written.
 declare const typedService: Service<{ url: string }>;
 const makeService = (): Service<{ url: string }> => defineService({ async *start() { yield { url: 'http://127.0.0.1:4040' }; } });
 const satisfiedService = { async *start() { yield { url: 'http://127.0.0.1:4050' }; } } satisfies Service<{ url: string }>;
@@ -2587,8 +2418,6 @@ test.extend<{}, {}, typeof shapesConfig>()('reads services typed without autoSta
   services.inline.url satisfies string;
 });
 
-// A needs object whose keys aren't known when the config is written doesn't
-// make a service with autoStart: false certain to start.
 declare const pickedNeeds: { readonly payments: typeof payments } | { readonly mailbox: typeof mailbox };
 const listedNeeds: ServiceNeeds = { payments };
 const dynamicConfig = defineConfig({
@@ -2636,18 +2465,15 @@ test.extend<{}, {}, typeof satisfiedNeedsConfig>()('reads payments from a config
   services.payments.url satisfies string;
 });
 
-// needs names only the services every branch of a conditional services defines.
 defineConfig({
   services: withMailbox ? { payments } : {},
   // @ts-expect-error payments is missing when the condition is false
   targets: [{ engine: paneEngine, needs: { payments } }],
 });
 
-// A target in a variable is refused for a key Target doesn't have, too.
 const misspelledTarget = { engine: paneEngine, platfrom: 'web' };
 // @ts-expect-error a target has no platfrom
 defineConfig({ targets: [misspelledTarget] });
-// A wrong option is reported on its own line, without errors on the rest of the config.
 defineConfig({
   // @ts-expect-error timeout is a number
   timeout: 'soon',
@@ -2668,7 +2494,6 @@ defineConfig({
   }],
 });
 
-// Two targets on one platform: platforms keeps both, targets picks one.
 const storefrontConfig = defineConfig({
   services: { payments },
   targets: [{ name: 'shop', engine: paneEngine, needs: { payments } }, { name: 'blog', engine: paneEngine }],
@@ -2713,7 +2538,6 @@ neededTest.for([{ cents: 1 }])('charges $cents on the phone', { platforms: ['ios
   services.payments.url;
 });
 
-// A target whose name may be missing is named by its name or its platform.
 const optionalNameConfig = defineConfig({
   services: { payments },
   targets: [{ ...(withMailbox ? { name: 'shop' } : {}), engine: paneEngine, needs: { payments } }],
@@ -2726,15 +2550,11 @@ optionalNameTest('charges on the unnamed target', { targets: ['web'] }, async ({
   services.payments.url satisfies string;
 });
 
-// A targets list that depends on a condition may hold a different number of
-// targets in each branch. Each target's env then sees a service with
-// autoStart: false as possibly undefined.
 const shopTarget = { name: 'shop', engine: paneEngine, needs: { payments } } as const;
 const blogTarget = { name: 'blog', engine: paneEngine };
 const docsTarget = { name: 'docs', engine: paneEngine };
 defineConfig({ services: { payments }, targets: withMailbox ? [shopTarget, blogTarget, docsTarget] : [shopTarget] });
 defineConfig({ services: { payments }, targets: withMailbox ? [blogTarget] as const : [shopTarget, blogTarget] as const });
-// Each branch may hold targets that need different services, or none.
 const textTarget = { name: 'text', engine: paneEngine, needs: { mailbox } } as const;
 defineConfig({ services: { payments, mailbox }, targets: withMailbox ? [shopTarget, textTarget] : [shopTarget] });
 defineConfig({ services: { payments }, targets: withMailbox ? [{ name: 'docs', engine: paneEngine, needs: {} }, shopTarget] : [shopTarget] });
@@ -2759,15 +2579,12 @@ defineConfig({
   // @ts-expect-error the config defines no service named mailbox
   targets: withMailbox ? [{ name: 'shop', engine: paneEngine, needs: { mailbox } }, blogTarget] : [blogTarget],
 });
-// The same holds for one target on each branch, where only one sets needs.
 defineConfig({
   services: { payments },
   // @ts-expect-error the config defines no service named mailbox
   targets: withMailbox ? [{ name: 'shop', engine: paneEngine, needs: { mailbox } }] : [blogTarget],
 });
 defineConfig({ services: { payments }, targets: withMailbox ? [{ name: 'shop', engine: paneEngine, needs: { payments } }] : [blogTarget] });
-// A conditional services map with one branch empty compiles beside a
-// conditional target list.
 defineConfig({
   services: withMailbox ? { mailbox, payments } : {},
   targets: withMailbox ? [{ name: 'shop', engine: paneEngine, needs: { mailbox } }] : [blogTarget],
@@ -2776,7 +2593,6 @@ defineConfig({
   services: withMailbox ? {} : { mailbox },
   targets: withMailbox ? [{ name: 'shop', engine: paneEngine, needs: { mailbox } }] : [blogTarget],
 });
-// needs is still an object of services when the config always defines none.
 defineConfig({
   // @ts-expect-error needs holds services
   targets: withMailbox ? [{ name: 'shop', engine: paneEngine, needs: { payments: 5 } }] : [blogTarget],
@@ -2800,7 +2616,6 @@ defineConfig({
   targets: withMailbox ? [{ name: 'shop', engine: paneEngine, needs: 'payments' }] : [blogTarget],
 });
 
-// An app whose env reads a service is checked against each target that uses it.
 const paymentsApp = {
   url: 'http://127.0.0.1:0',
   command: { executable: 'node', env: ({ services }: { readonly services: ServiceValues<{ payments: typeof payments }, { payments: typeof payments }> }) => ({ PAYMENTS_URL: services.payments.url }) },
@@ -2809,9 +2624,6 @@ defineConfig({ services: { payments }, targets: [{ name: 'shop', engine: paneEng
 // @ts-expect-error the blog target doesn't need payments, so env may read undefined
 defineConfig({ services: { payments }, targets: [{ name: 'blog', engine: paneEngine, app: paymentsApp }] });
 
-// A needs object that depends on a condition may be empty, so the target's
-// env, the tool factories, and the target's tests see the service as
-// possibly undefined.
 const maybeNeedsConfig = defineConfig({
   services: { payments },
   targets: [{
@@ -2883,11 +2695,6 @@ test.extend<{}, {}, typeof maybeNeedsListConfig>()('charges if the listed shop n
   services.payments.url;
 });
 
-// A needs object spread in on a condition may be missing, so the target's
-// tests see the service as possibly undefined.
-// FIXME: the target's env and the tool factories still see it as defined.
-// TypeScript drops the optional modifier of a spread property when it
-// infers needs from it. `needs: ci ? { payments } : {}` types all three.
 const spreadNeedsConfig = defineConfig({
   services: { payments },
   targets: [{ name: 'shop', engine: paneEngine, ...(withMailbox ? { needs: { payments } } : {}) }],
@@ -2897,7 +2704,6 @@ test.extend<{}, {}, typeof spreadNeedsConfig>()('charges if the shop needs payme
   services.payments.url;
 });
 
-// Options that may leave targets or platforms out keep every target.
 storefrontTest('charges on the shop if asked', withMailbox ? { targets: ['shop'] } : {}, async ({ services }) => {
   // @ts-expect-error the test may run on the blog target
   services.payments.url;
@@ -2930,7 +2736,6 @@ neededTest('charges on the web if asked', withMailbox ? { platforms: ['web'] } :
 // @ts-expect-error a test has no tiemout option
 storefrontTest('charges on time', { tiemout: 1000 }, async () => {});
 
-// A config type given as a type argument checks the targets against it.
 type ExpectedConfig = { readonly targets: readonly [{ readonly name: 'shop'; readonly engine: typeof paneEngine }] };
 defineConfig<ExpectedConfig>({ targets: [{ name: 'shop', engine: paneEngine }] });
 // @ts-expect-error the expected target is named shop
@@ -2939,8 +2744,6 @@ defineConfig<ExpectedConfig>({ targets: [{ name: 'blog', engine: paneEngine }] }
 defineConfig<ExpectedConfig, { mailbox: typeof mailbox }>({ services: { mailbox }, targets: [{ name: 'blog', engine: paneEngine }] });
 defineConfig<ExpectedConfig, { mailbox: typeof mailbox }>({ services: { mailbox }, targets: [{ name: 'shop', engine: paneEngine }] });
 
-// A target whose engine is one of two has the fixtures of each, told apart
-// by the platform.
 const switchedEngineConfig = defineConfig({ targets: [{ name: 'device', engine: withMailbox ? paneEngine : handsetEngine }] });
 const switchedEngineTest = test.extend<{}, {}, typeof switchedEngineConfig>();
 switchedEngineTest('narrows on the platform', async ({ context }) => {
@@ -2954,8 +2757,6 @@ switchedEngineTest('runs on the phone', { platforms: ['ios'] }, async ({ context
 // @ts-expect-error the device target may be on the web, where the context has no closeApp
 switchedEngineTest('runs on the device', async ({ context }) => { await context.closeApp(); });
 
-// No fixture names the target a test runs on, and a test extended with
-// another config takes that config's targets.
 const adminConfig = defineConfig({ targets: [{ name: 'admin', engine: paneEngine }] });
 storefrontTest.extend<{}, {}, typeof adminConfig>()('opens the admin pane', async ({ context, platform }) => {
   platform satisfies 'web';
@@ -2972,7 +2773,6 @@ storefrontTest.extend({
   },
 });
 
-// A test, a group, and a call each pin a configured agent by name.
 test('as the buyer', { agent: 'buyer' }, async () => {});
 test('traced on retries', { trace: 'on-all-retries', video: 'retain-on-failure' }, async () => {});
 test.describe('untraced', { trace: 'off' }, () => {});
@@ -2981,22 +2781,17 @@ test('traced', { trace: 'all' }, async () => {});
 test.describe('admin flows', { agent: 'admin' }, () => {});
 await agent.act('approve it', { agent: 'admin' });
 await agent.assert('it is approved', { agent: 'buyer' });
-// An agents entry is one plain object: model, how it works, the app's vocabulary, and its tools.
 declare const seedCart: ReturnType<typeof defineTool>;
 ({ targets, agents: { default: { model, judge: model, system: 'Be thorough.', context: 'Plans are called tiers.', tools: { seedCart }, providerOptions: { openai: { reasoningEffort: 'low' } } } } }) satisfies E2EConfig;
 // @ts-expect-error context is one string
 ({ targets, agents: { default: { model, context: ['Plans are called tiers.'] } } }) satisfies E2EConfig;
-// A custom brain goes under executor, and keeps the model, judge, context, and budgets.
 declare const brain: StepExecutor;
 ({ targets, agents: { default: { executor: brain, model, judge: model, context: 'Plans are called tiers.', maxModelCalls: 10 } } }) satisfies E2EConfig;
-// An executor that declares vision receives the assert option as step.vision.
 ({ name: 'seeing', vision: true, runStep: async (ctx) => ({ status: 'passed', summary: ctx.step.vision === 'only' ? 'pixels' : 'tree' }) }) satisfies StepExecutor;
-// An act call takes tools for itself, and an executor that declares tools receives them as step.tools.
 await agent.act('seed the cart', { tools: { seedCart, skipped: undefined } });
 // @ts-expect-error a tool comes from defineTool: one act call takes no tool factory
 await agent.act('seed the cart', { tools: { seedCart: () => seedCart } });
 ({ name: 'tooled', tools: true, runStep: async (ctx) => ({ status: 'passed', summary: String(ctx.step.tools?.['seedCart']?.annotations.mutates) }) }) satisfies StepExecutor;
-// An executor may answer judgment questions on its own model, and take an extension.
 ({
   name: 'answering',
   runStep: async () => ({ status: 'passed', summary: '' }),
@@ -3022,21 +2817,17 @@ brain.extend?.({ system: 'More rules.', tools: { seedCart } }) satisfies StepExe
 ({ targets, agents: { default: brain } }) satisfies E2EConfig;
 // @ts-expect-error maxTurns left createToolLoopExecutor: the agent's maxModelCalls bounds its turns
 createToolLoopExecutor({ name: 'brain', tools: () => ({}), buildPrompt: () => 'go', maxTurns: 3 });
-// A custom loop keeps the built-in actions: the grammar tools take the loop's guard, and their rules are text.
 createToolLoopExecutor({ name: 'brain', system: BASE_RULES, buildPrompt: () => 'go', tools: (ctx, { guard }) => createGrammarTools(ctx, { guard }) });
 // @ts-expect-error the screen presenter stays internal: a caller's first observe shows the whole screen
 createGrammarTools(executorContext, { screen: undefined });
 // @ts-expect-error failure causes stay internal: e2e mcp counts them, a caller reads the result text
 createGrammarTools(executorContext, { onActionFailed: () => undefined });
-// An executor outside the AI SDK loop keeps the built-in verdict: complete_step as a tool, its rules as text, and the verdict it collected.
 const conclusion = createVerdictTool();
 ({ complete_step: conclusion.tool }) satisfies ToolSet;
 conclusion.verdict() satisfies StepVerdict | undefined;
 VERDICT_RULES satisfies string;
-// A runtime hard stop narrows to the AgentError the step rethrows untouched.
 declare const thrown: unknown;
 if (isRuntimeHardStop(thrown)) thrown.code satisfies string;
-// An executor registers a key by name and value, or an environment's, and redacts text it cuts itself.
 registerProviderKey('agent.key', 'value') satisfies void;
 registerProviderKeys({ OPENAI_API_KEY: 'value', UNSET: undefined }) satisfies void;
 registerProviderKeys(process.env) satisfies void;
@@ -3049,7 +2840,6 @@ registerProviderKey('value');
 redactSecrets({ text: 'text' });
 // @ts-expect-error text is redacted for a step: the step's context comes first
 redactStepText('text');
-// A grammar tool's result is a rendered screen: text, or text with its screenshot.
 declare const rendered: ScreenOutput;
 if (typeof rendered !== 'string') rendered.pixels.mediaType satisfies string;
 // @ts-expect-error limits left the config: maxInputTokens and maxContextBytes are per agent, the rest are fixed by the runner
@@ -3064,20 +2854,14 @@ report.run.usage.strictCache satisfies boolean | undefined;
 report.run.results[0]!.attempts[0]!.steps[0]!.model?.pricedCalls satisfies number | undefined;
 // @ts-expect-error the field may be absent in older reports
 report.run.durationMs satisfies number;
-// Every result carries its tags, an empty list when the test declares none.
 report.run.results[0]!.tags satisfies readonly string[];
-// Every result says which `--repeat-each` run it is, 0 without the flag.
 report.run.results[0]!.repeat satisfies number;
-// Interrupted tests are counted on their own, never in failed.
 report.run.summary.interrupted satisfies number;
-// The report carries the exploration record only on an explore run; a finding's evidence is one of the attempt's artifacts.
 report.run.explore satisfies { goal: string; findings: readonly { severity: 1 | 2 | 3 | 4 | 5; artifactId?: string | undefined }[] } | undefined;
-// A --last-failed rerun carries what it owed and left out as full results, groups, and hook errors, never a looser shape.
 report.run.carried satisfies
   | { results: Report['run']['results']; serialGroups: Report['run']['serialGroups']; errors: Report['run']['errors'] }
   | undefined;
 
-// A run test filters narrowed records each filter by name, and every row one left out names it.
 report.run.filters satisfies readonly { name: string; candidates: number; excluded: number; note?: string | undefined }[] | undefined;
 report.run.results[0]!.skip?.filter satisfies string | undefined;
 report.run.results[0]!.expectedFailure?.reason satisfies string | undefined;
@@ -3087,23 +2871,19 @@ report.run.filters?.[0]?.outcome satisfies 'failed' | 'timed-out' | undefined;
 ({ cause: 'todo', reason: 'todo' }) satisfies NonNullable<Report['run']['results'][number]['skip']>;
 // @ts-expect-error only a filtered skip names the test filter that left the test out
 ({ cause: 'explicit', reason: 'not on CI', filter: 'jev' }) satisfies NonNullable<Report['run']['results'][number]['skip']>;
-// The change the filters judged is counts only, never a file list: base and files together once git measured it, else why no filter ran.
 report.run.changes satisfies
   | { base: string; files: number; skipped?: string | undefined }
   | { skipped: string; base?: undefined; files?: undefined }
   | undefined;
 // @ts-expect-error a change git never measured has no file count
 ({ files: 0, skipped: '--last-failed' }) satisfies NonNullable<Report['run']['changes']>;
-// A filter deciding what runs is a setup step named by the filter's name.
 if (runEvent.type === 'setup' && runEvent.step.kind === 'filter') runEvent.step.name satisfies string;
 
-// An explore run's events narrow to the exploration's progress.
 if (runEvent.type === 'explore') {
   runEvent.progress.phase satisfies 'started' | 'planning' | 'step-started' | 'step-finished' | 'finding' | 'finished';
   if (runEvent.progress.phase === 'finding') runEvent.progress.finding.severity satisfies 1 | 2 | 3 | 4 | 5;
 }
 
-// e2e/oauth/*: a constructor takes the model id alone; the login comes from e2e login or E2E_OAUTH_CREDENTIALS.
 chatgpt('gpt-5.6-luna') satisfies LanguageModelV4;
 copilot('gpt-4.1') satisfies LanguageModelV4;
 grok('grok-4') satisfies LanguageModelV4;
@@ -3117,7 +2897,6 @@ grok('grok-4', {});
 // @ts-expect-error a constructor takes the model id alone
 opencodeConsole('go/deepseek-v4.1-flash', {});
 
-// agents.<name>: the judge slot beside model, and every budget in one entry.
 ({ targets: [{ engine }], agents: { default: { model, judge: model, judgmentTimeout: 30_000, maxSteps: 5, maxModelCalls: 10, maxObservationBytes: 1000, maxInputTokens: 32_000, maxContextBytes: 32_768 } } }) satisfies E2EConfig;
 // @ts-expect-error the judge is an AI SDK instance like model; a string names no gateway model
 ({ targets: [{ engine }], agents: { default: { model, judge: 'openai/gpt-5.6-luna-fast' } } }) satisfies E2EConfig;
@@ -3126,13 +2905,11 @@ opencodeConsole('go/deepseek-v4.1-flash', {});
 // @ts-expect-error timeout is now judgmentTimeout, and maxTurns is maxModelCalls
 ({ targets: [{ engine }], agents: { default: { model, timeout: 30_000 } } }) satisfies E2EConfig;
 
-// getByRole takes the accessible name as its second argument, with the other options after it.
 void (screen.getByRole('button', 'Sign in') satisfies Locator);
 void (screen.getByRole('button', /sign in/i, { exact: false, disabled: false }) satisfies Locator);
 // @ts-expect-error a name given positionally cannot be given again in the options
 screen.getByRole('button', 'Sign in', { name: 'Sign out' });
 
-// toMatchSchema returns the schema's output, typed; negated, soft, and polled forms follow suit.
 declare const userSchema: StandardSchemaV1<unknown, { id: number }>;
 expect(JSON.parse('{}') as unknown).toMatchSchema(userSchema).id satisfies number;
 expect(1).not.toMatchSchema(userSchema) satisfies void;
@@ -3145,14 +2922,12 @@ void (expect.poll(() => 1).toMatchSchema(userSchema) satisfies Promise<{ id: num
 void (expect.poll(() => 1).not.toMatchSchema(userSchema) satisfies Promise<void>);
 // @ts-expect-error a schema is a Standard Schema, not a plain object
 expect(1).toMatchSchema({ id: 'number' });
-// A return-only generic (an engine's `response.json<T>()`) infers no locator or screen from `expect`, and `any` (a DOM `Response.json()`) is a value.
 declare function readBody<T = unknown>(): Promise<T>;
 void (expect(await readBody()).toMatchSchema(userSchema) satisfies { id: number });
 void (expect.soft(await readBody()).toMatchSchema(userSchema) satisfies { id: number } | undefined);
 void (expect(JSON.parse('{}')).toMatchSchema(userSchema) satisfies { id: number });
 void (expect.soft(JSON.parse('{}')).toMatchSchema(userSchema) satisfies { id: number } | undefined);
 
-// The request fixture returns a Fetch Response. Browser responses keep their own readers.
 test('request', async ({ request }) => {
   request satisfies APIRequest;
   const created = await request.post('/api/orders', { json: { sku: 'A1' }, headers: { authorization: 'Bearer t' } });
@@ -3255,7 +3030,6 @@ test('request', async ({ request }) => {
     // @ts-expect-error the request failure code is read-only
     failed.code = 'ACTION_FAILED';
   }
-  // toBeOK takes a response, on every expect form, and not a union that may hold something else.
   const maybe = created as Response | undefined;
   // @ts-expect-error a response or undefined is not a response
   expect(maybe).toBeOK();
@@ -3265,7 +3039,6 @@ test('request', async ({ request }) => {
   expect.soft(maybe).toBeOK();
   // @ts-expect-error a response or undefined is not a response, polled too
   void expect.poll(() => maybe).toBeOK();
-  // A rejection is unknown, so the check is left to the run.
   void (expect(Promise.reject(created)).rejects.toBeOK() satisfies Promise<void>);
   expect(created).toBeOK() satisfies void;
   expect(created).not.toBeOK() satisfies void;
@@ -3287,7 +3060,6 @@ test.extend<{}, { seeded: number }>({ seeded: [async ({ request }, use) => { req
 // @ts-expect-error A function isn't inferred from a return-only generic.
 void expect(await readBody()).toPass();
 
-// describe and the hooks are top-level imports too, typed as their test.* forms.
 describe('group', { tags: ['smoke'] }, () => {
   beforeEach(async ({ screen: hookScreen }) => { hookScreen; });
   afterEach(async ({ app }) => { app; });
@@ -3300,7 +3072,6 @@ describe('async group', async () => {});
 beforeAll((fixtures) => { fixtures.screen; });
 beforeAll((fixtures) => { fixtures satisfies WorkerFixtures; });
 
-// Suite execution accepts selection, progress, and cancellation; execution settings live in config.
 declare const runResult: RunResult;
 void (run() satisfies Promise<RunResult>);
 void run({
@@ -3329,7 +3100,6 @@ runResult.aiTracePath satisfies string | undefined;
 void run({ rawConfig: { targets } });
 // @ts-expect-error targetIds is an internal runner option
 void run({ targetIds: ['web'] });
-// Suite execution selects with every list option, under the same names.
 void run({
   targets: ['web'], tags: ['smoke'], tagMode: 'all', excludeTags: ['slow'], grep: [/^plain$/], grepInvert: [/other/],
   lastFailed: false, shard: { index: 1, total: 2 }, passWithNoTests: true, output: 'out', env: {},
@@ -3350,7 +3120,6 @@ runResult.config;
 // @ts-expect-error progress callbacks consume RunEvent, not arbitrary strings
 void run({ onEvent: (_event: string) => {} });
 
-// Exploration takes the goal and its budgets beside the project, progress, and cancellation; output settings live in config.
 declare const exploreResult: ExploreResult;
 void (explore() satisfies Promise<ExploreResult>);
 void explore({
@@ -3379,7 +3148,6 @@ void explore({ forceSignal: new AbortController().signal });
 // @ts-expect-error outcomes do not expose live resolved configuration
 exploreResult.config;
 
-// `e2e/runner` lists a selection in process. `config` is a path or a config value; `grep` is RegExp[].
 void list({
   cwd: '.', config: 'e2e.config.ts', files: ['tests/a.e2e.ts'], tags: ['smoke'], tagMode: 'all', excludeTags: ['slow'],
   grep: [/^plain$/], grepInvert: [/other/], lastFailed: false, shard: { index: 1, total: 2 }, passWithNoTests: true,
@@ -3395,7 +3163,6 @@ void list({ grep: ['plain'] });
 // @ts-expect-error disposition is run, skip, or filtered
 const disposition: ListedPair['disposition'] = 'pending';
 disposition;
-// A pair a test filter left out names it.
 declare const listedPair: ListedPair;
 listedPair.filter satisfies string | undefined;
 
@@ -3404,7 +3171,6 @@ if (stepProgress.phase === 'end') stepProgress.cache?.mode satisfies 'self-final
 declare const serializedError: SerializedError;
 serializedError.code satisfies string;
 
-/** Serial verdict provenance is optional on reports written by older runners. */
 type SerialReportAttempt = Report['run']['serialGroups'][number]['attempts'][number];
 declare const serialReportAttempt: SerialReportAttempt;
 const cutSerialRetry: boolean | undefined = serialReportAttempt.cutRetry;
@@ -3418,7 +3184,6 @@ void screen.getByRole('tab').or('tab');
 
 await agent.assert('all settings are reachable', { explore: true, maxSteps: 10, maxModelCalls: 6, vision: 'only' });
 
-// @e2e-dev/core: an engine's extend() types the context its sessions hold.
 interface Gadget { poke(label: string): Promise<void> }
 declare function createGadget(step: EngineStepFactory): Gadget;
 const gadgetEngine = defineEngine({
@@ -3433,7 +3198,6 @@ const gadgetEngine = defineEngine({
 });
 // @ts-expect-error extend returns the members the engine's type names
 defineEngine<undefined, 'web', EngineExtensionOf<ContextBase & { readonly gadget: Gadget }>>({ name: 'gadget', version: '1.0.0', platform: 'web', start: startExtending(() => ({ context: { gadget: { poke: 'no' } } })) });
-// A step extend() builds is one recorded, budgeted step: run gets the call first, then the member's arguments.
 const steppedEngine = defineEngine({
   name: 'stepped', version: '1.0.0', platform: 'web',
   start: startExtending((step) => ({
@@ -3450,13 +3214,11 @@ defineEngine({
     context: { poke: step({}, async () => {}) },
   })),
 });
-// An engine offers the agent its own tools beside the grammar, by the name the model calls each.
 declare const engineTool: ReturnType<typeof defineTool>;
 defineEngine({ name: 'tooled', version: '1.0.0', platform: 'web', start: startExtending(() => ({ agentTools: { engineTool } })) });
 // @ts-expect-error an engine's agent tool is a defineTool value, never a factory
 defineEngine({ name: 'tooled', version: '1.0.0', platform: 'web', start: startExtending(() => ({ agentTools: { engineTool: () => engineTool } })) });
 gadgetEngine satisfies Engine;
-// launch() opens a context typed with the engine's members, flat.
 const gadgetContext = await launch(gadgetEngine);
 gadgetContext satisfies Context<typeof gadgetEngine>;
 await gadgetContext.gadget.poke('typed without an argument');
@@ -3507,11 +3269,8 @@ void launch(gadgetEngine, { storage: new Blob(), agents: { default: { model } },
 // @ts-expect-error launch() starts no services, so an agent's tool is the tool, never a factory of one
 void launch(gadgetEngine, { agents: { default: { model, tools: { readInbox: () => defineTool({ inputSchema: z.object({}), execute: async () => 'found' }, { mutates: false }) } } } });
 coreSecrets satisfies CoreSecrets;
-// A brand's key is typed by its name, never `unique symbol`: a project that updates `e2e` or an engine alone holds two
-// copies of @e2e-dev/core, and their branded types (a locator under `expect`, secrets) must still agree.
 locatorBrand satisfies 'e2e.locator';
 secretBrand satisfies 'e2e.secret';
-// A launch and a test share agent options, tools and stores.
 gadgetContext.agent satisfies Agent;
 (await gadgetContext.agent.act('checkout', { agent: 'shop' })).summary satisfies string;
 // @ts-expect-error a context name scopes recordings
@@ -3537,7 +3296,6 @@ void prepare(gadgetEngine, { app: { environment: 'staging' } });
 // @ts-expect-error app.environment takes the same values as a config target
 void launch(gadgetEngine, { app: { environment: 'preview' } });
 
-// An agent's tool may be a factory that builds it from the services, typed from the config's own services.
 const lookupTool = defineTool({ inputSchema: z.object({}), execute: async () => 'found' }, { mutates: false });
 const toolServicesConfig = defineConfig({
   services: { mailbox },
@@ -3555,7 +3313,6 @@ const toolServicesConfig = defineConfig({
 
           return defineTool({ inputSchema: z.object({}), execute: async () => services.mailbox.count('ada') }, { mutates: false });
         },
-        // A tool behind a condition may be left out.
         maybe: withMailbox ? lookupTool : undefined,
       },
     },
@@ -3563,7 +3320,6 @@ const toolServicesConfig = defineConfig({
 });
 toolServicesConfig satisfies E2EConfig;
 test.extend<{}, {}, typeof toolServicesConfig>();
-// satisfies E2EConfig takes a factory too, and the factory sees the services untyped.
 ({
   services: { mailbox },
   targets: [{ engine: paneEngine }],
@@ -3580,7 +3336,6 @@ test.extend<{}, {}, typeof toolServicesConfig>();
     },
   },
 } satisfies E2EConfig);
-// A factory written in another file names the services it reads.
 type MailboxServices = ServiceValues<{ mailbox: typeof mailbox }>;
 const inboxTool = ({ services }: { readonly services: MailboxServices }): ReturnType<typeof defineTool> =>
   defineTool({ inputSchema: z.object({}), execute: async () => services.mailbox.url }, { mutates: false });
@@ -3596,7 +3351,6 @@ const numericUrlTool = ({ services }: { readonly services: { readonly mailbox: {
   defineTool({ inputSchema: z.object({}), execute: async () => services.mailbox.url }, { mutates: false });
 // @ts-expect-error the factory reads the mailbox's url as a number, and the service yields a string
 defineConfig({ services: { mailbox }, targets: [{ engine: paneEngine }], agents: { default: { tools: { numericUrlTool } } } });
-// A factory that reads a service the config may leave out is refused.
 // @ts-expect-error mailbox is missing when the condition is false
 defineConfig({ services: withMailbox ? { mailbox } : {}, targets: [{ engine: paneEngine }], agents: { default: { tools: { inboxTool } } } });
 // @ts-expect-error nullable agents still checks tool factories
@@ -3609,12 +3363,10 @@ defineConfig({ targets: [{ engine: paneEngine }], agents: { default: withMailbox
 defineConfig({ targets: [{ engine: paneEngine }], agents: { default: { tools: withMailbox ? { inboxTool } : {} } } });
 // @ts-expect-error a union agents map whose other member is empty still checks tool factories
 defineConfig({ targets: [{ engine: paneEngine }], agents: withMailbox ? { default: { tools: { inboxTool } } } : {} });
-// A factory returns its tool synchronously.
 // @ts-expect-error a tool factory can't return a promise
 defineConfig({ targets: [{ engine: paneEngine }], agents: { default: { tools: { later: async () => lookupTool } } } });
 // @ts-expect-error a tool factory can't return a promise
 ({ targets: [{ engine: paneEngine }], agents: { default: { tools: { later: async () => lookupTool } } } } satisfies E2EConfig);
-// An executor entry still takes no tools, factories included.
 // @ts-expect-error a custom executor brings its own tools
 defineConfig({ targets: [{ engine: paneEngine }], agents: { default: { executor: coreExecutor, tools: { lookup: () => lookupTool } } } });
 void launch(gadgetEngine, { agents: { default: { model, tools: { lookupTool } } } });
@@ -3628,7 +3380,6 @@ void blurTarget.blur('input');
 
 true satisfies (Exclude<import('e2e/engine').LocatorActionKind, (typeof import('@e2e-dev/core/lib/engine/contract').KNOWN_LOCATOR_ACTION_KINDS)[number]> extends never ? true : false);
 
-// An engine's extension types its screens and app too, so launch() and a config's test.extend read them without a hand-written type.
 const mixedContext = await launch(Math.random() > 0.5 ? webEngine() : mobile({ platform: 'ios' }));
 // @ts-expect-error A mobile context cannot open tabs.
 void mixedContext.newScreen();
@@ -3653,7 +3404,6 @@ void (webContext.newScreen() satisfies Promise<WebScreen>);
 webContext.target;
 // @ts-expect-error saved test sessions belong to the runner
 await launch(webEngine(), { name: 'guest', session: 'saved' });
-// web() refuses a launch() without app.url, so its context's baseUrl is a string.
 webContext.app.baseUrl satisfies string;
 // @ts-expect-error the resolved base URL is read-only
 webContext.app.baseUrl = 'http://127.0.0.1:3000/';
@@ -3694,7 +3444,6 @@ await expect(webContext.screen.frameLocator('iframe')).toHaveTitle('Home');
 // @ts-expect-error reads are the screen's
 void webContext.url();
 await webContext.screen.waitForURL('/done');
-// The engine's metadata replaces core's open record: a key it does not declare is a mistake.
 webContext.metadata.browser satisfies string;
 // @ts-expect-error web metadata names its fields
 webContext.metadata.nope;
@@ -3702,7 +3451,6 @@ webContext.metadata.nope;
 void launch(webEngine(), { app: { url: 'http://localhost:3000', command: 'pnpm dev' } });
 // @ts-expect-error nor does it wait on a readyUrl
 void launch(webEngine(), { app: { url: 'http://localhost:3000', readyUrl: 'http://localhost:3000/health' } });
-// An engine on a bare EngineExtension, whose context members are any string, keeps core's members on its context.
 declare const bareWorker: EngineRuntime;
 const bareEngine = defineEngine({ name: 'bare', version: '1.0.0', platform: 'web', start: async () => bareWorker });
 const bareContext = await launch(bareEngine);
@@ -3750,7 +3498,6 @@ test.extend<{}, {}, typeof webConfig>()('reads the web screens', async ({ app, c
   guest.app.baseUrl satisfies string;
   void (guest.storage.set(await context.storage.get()) satisfies Promise<void>);
 });
-// An engine whose app opens windows, as desktop() and electron() hold them: screens() and waitForScreen(), but no newScreen().
 declare const windowsWorker: EngineRuntime<EngineExtensionOf<ContextBase & WindowScreens<WindowScreen> & { screen: WindowScreen }>>;
 const windowsEngine = defineEngine({ name: 'windows', version: '1.0.0', platform: 'macos', start: async () => windowsWorker });
 const windowsContext = await launch(windowsEngine);
@@ -3774,7 +3521,6 @@ test.extend<{}, {}, typeof windowsConfig>()('reads the windows on the target tha
 });
 // @ts-expect-error an engine that leaves its screens untyped holds one: no screens()
 void gadgetContext.screens();
-// The call primitives engines share, exported through e2e/engine.
 declare const primitiveCall: EngineCall;
 const callBudget = new CallBudget(primitiveCall, 'kiosk tap');
 void (callBudget.run(() => callBudget.send(async () => 'sent')) satisfies Promise<string>);
@@ -3788,7 +3534,6 @@ const callTranslation: CallFailureTranslation = translateCallFailure;
 new CallBudget(primitiveCall, 'kiosk tap', (cause, label, committed) => callTranslation(cause, label, committed)) satisfies CallBudget;
 // @ts-expect-error a translation returns an Error
 new CallBudget(primitiveCall, 'kiosk tap', () => 'failed') satisfies CallBudget;
-// The app's console and its uncaught errors: on the app and on a window screen, never on a plain screen or a locator.
 declare const windowScreen: WindowScreen;
 void (appFixture.logs.snapshot() satisfies Promise<readonly import('../../src/index.ts').LogEntry[]>);
 void (appFixture.errors.snapshot() satisfies Promise<readonly import('../../src/index.ts').AppError[]>);
@@ -3820,7 +3565,6 @@ screen.getByRole('button').errors;
 void appFixture.logs.snapshot({ level: 'error' });
 // @ts-expect-error subscribe takes only a signal
 appFixture.logs.subscribe(() => undefined, { once: true });
-// A handle reports structured console lines and errors as its events, and declares that it does.
 ({ type: 'console', level: 'debug', text: 'tick', screenId: 'tab-1', firstScreen: true, location: { url: 'https://shop.test/app.js', line: 3, column: 7 } }) satisfies EngineEvent;
 ({ type: 'pageError', error: { name: 'TypeError', message: 'x', stack: 'TypeError: x\n    at f' } }) satisfies EngineEvent;
 ({ type: 'console', level: 'warning', text: 'engine notice', traceOnly: true }) satisfies EngineEvent;
