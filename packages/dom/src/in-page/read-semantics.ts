@@ -2332,6 +2332,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   };
 
   const walked = new Set<Element>();
+  const emittedOptions = new Set<Element>();
   const unwalkedOwnedOf = (owner: Element): Element[] => {
     const owned: Element[] = [];
     for (const id of (getAttr(owner, 'aria-owns') ?? '').trim().split(/\s+/)) {
@@ -2388,6 +2389,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
           return;
         }
         nextParent = include(el, parent, style);
+        if (tag === 'option') emittedOptions.add(el);
         if (drawnByLabel || drawnByOwned) nodes[nextParent]!.states.hidden = false;
       }
     }
@@ -2395,13 +2397,14 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       let offered = 0;
       for (const option of Array.from((el as HTMLSelectElement).options)) {
         if (offered >= MAX_SELECT_OPTIONS) break;
-        if (!isOfferedOption(option)) continue;
+        if (!isOfferedOption(option) || emittedOptions.has(option)) continue;
         offered += 1;
         if (nodes.length >= maxNodes) {
           truncated = true;
           return;
         }
         const index = include(option, nextParent, styleOf(option));
+        walked.add(option);
         const node = nodes[index]!;
         node.states.hidden = false;
         node.value = null;
