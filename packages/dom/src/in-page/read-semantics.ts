@@ -71,6 +71,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   const rawInnerText = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'innerText')?.get;
   const rawGetCTM = typeof SVGGraphicsElement === 'function' ? SVGGraphicsElement.prototype.getCTM : undefined;
   const rawGetBBox = typeof SVGGraphicsElement === 'function' ? SVGGraphicsElement.prototype.getBBox : undefined;
+  const rawCheckVisibility = typeof Element.prototype.checkVisibility === 'function' ? Element.prototype.checkVisibility : undefined;
   const tagOf = (el: Element): string => (rawTagName !== undefined ? rawTagName.call(el) : el.tagName);
   const localOf = (el: Element): string => (rawLocalName !== undefined ? rawLocalName.call(el) : el.localName);
   const namespaceOf = (el: Element): string | null => (rawNamespaceURI !== undefined ? rawNamespaceURI.call(el) : el.namespaceURI);
@@ -699,7 +700,12 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     if (style.display === 'none' || style.display === 'contents') return;
     const tree = rootNodeOf(el);
     if (laidOutTrees.has(tree) || unlaidTrees.has(tree)) return;
-    if (typeof el.checkVisibility !== 'function' || el.checkVisibility({ contentVisibilityAuto: true })) return;
+    if (rawCheckVisibility === undefined) return;
+    try {
+      if (rawCheckVisibility.call(el, { contentVisibilityAuto: true })) return;
+    } catch {
+      return;
+    }
     const above = flatParentOf(el);
     if (above === null || !isUndisplayed(above)) unlaidTrees.add(tree);
   };

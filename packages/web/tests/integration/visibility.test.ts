@@ -395,4 +395,21 @@ describe('a read of content the page skips', () => {
     expect(buttons.map((node) => [node.name, node.states.hidden])).toContainEqual(['Inner 59', true]);
     expect(after - before).toBeLessThan(10);
   });
+
+  it('reads past a custom element whose own checkVisibility throws', async () => {
+    await page.setContent(`
+      <probe-host><button>Inside</button></probe-host>
+      <script>
+        customElements.define('probe-host', class extends HTMLElement {
+          checkVisibility() { throw new Error('page checkVisibility'); }
+        });
+      </script>
+    `);
+    const { nodes } = await page.locator('html').evaluate(readSemanticsFunction<{ kind: 'all'; maxNodes: number; idSeed: number }>, {
+      testIdAttribute: 'data-testid',
+      secureFieldSelector: SECURE_FIELD_SELECTOR,
+      mode: { kind: 'all' as const, maxNodes: 10_000, idSeed: 1 },
+    });
+    expect(nodes.filter((node) => node.role === 'button').map((node) => [node.name, node.states.hidden])).toEqual([['Inside', false]]);
+  });
 });
