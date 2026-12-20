@@ -265,13 +265,18 @@ export function combineExitCodes(codes: readonly number[]): 0 | 1 | 2 | 3 | 4 | 
   return 0;
 }
 
-export function translateEngineError(cause: unknown, suffix = ''): E2EError {
+function staleReason(message: string): string {
+  const reason = message.trim();
+  return reason === '' ? '' : ` (${reason})`;
+}
+
+export function translateEngineError(cause: unknown, suffix = '', waited = false): E2EError {
   if (isE2EError(cause)) return classifyError(cause);
   const engineError = asEngineError(cause);
   if (engineError !== undefined) {
     switch (engineError.code) {
       case 'NODE_STALE':
-        return new TestError('LOCATOR_NOT_FOUND', `node became stale${suffix}`, { cause });
+        return new TestError('LOCATOR_NOT_FOUND', `node became stale${waited ? staleReason(engineError.message) : ''}${suffix}`, { cause });
       case 'FRAME_NOT_FOUND':
         return new TestError('LOCATOR_NOT_FOUND', `${engineError.message}${suffix}`, { cause });
       case 'FRAME_AMBIGUOUS':
