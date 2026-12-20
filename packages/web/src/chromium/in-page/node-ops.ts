@@ -685,6 +685,18 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     }
     return host;
   };
+  const selectWhole = (target: Element): void => {
+    if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
+      target.select();
+      return;
+    }
+    const doc = ownerDocOf(target);
+    const range = doc.createRange();
+    range.selectNodeContents(target);
+    const selection = doc.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+  };
   const fire = (target: Element): void => {
     // The page may have replaced its global `Event`: the document still makes native events, whose prototype names the real constructor.
     const NativeEvent: typeof Event = typeof Event === 'function' ? Event : Object.getPrototypeOf(ownerDocOf(target).createEvent('Event')).constructor;
@@ -1097,16 +1109,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (host instanceof HTMLElement) host.focus();
       live(false);
       if (!holdsFocus(host)) return false;
-      if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
-        target.select();
-        return true;
-      }
-      const doc = ownerDocOf(target);
-      const range = doc.createRange();
-      range.selectNodeContents(target);
-      const selection = doc.getSelection();
-      selection?.removeAllRanges();
-      selection?.addRange(range);
+      selectWhole(target);
       return true;
     },
     insertText(text) {
@@ -1517,6 +1520,8 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const target = live(false);
       const host = editingHost(target);
       if (!holdsFocus(host)) return { kind: 'lostFocus' };
+      // Selected again: a focus handler's microtask may have moved the caret, as a formatted field that puts it at the end does.
+      selectWhole(target);
       const isField = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;
       const empty = isField
         ? target.value === ''

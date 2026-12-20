@@ -1990,6 +1990,21 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
+  it('replaces the value of a field whose focus handler moves the caret to the end in a microtask', async () => {
+    const own = await tab('/plain');
+    try {
+      await own.evaluateMainWorld(own.mainFrame, `(() => {
+        document.body.innerHTML = '<input id="phone" value="555 0100">';
+        const phone = document.querySelector('#phone');
+        phone.addEventListener('focus', () => queueMicrotask(() => phone.setSelectionRange(phone.value.length, phone.value.length)));
+      })()`);
+      await performOnNode(own, registry, (await onlyNode(own, '#phone')).ref, { kind: 'fill', value: '555 0199', sensitive: false }, call());
+      expect(await own.evaluateMainWorld(own.mainFrame, `document.querySelector('#phone').value`)).toBe('555 0199');
+    } finally {
+      await own.close();
+    }
+  });
+
   it('clears nested blockquotes, multi-paragraph, and table contenteditable hosts and keeps them editable', async () => {
     const own = await tab('/plain');
     try {
