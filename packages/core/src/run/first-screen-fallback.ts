@@ -25,7 +25,7 @@ interface FirstScreenFallbackOptions {
 const fallbackStepWrappers = new WeakMap<TargetSession, (inner: EngineStepFactory) => EngineStepFactory>();
 const unwrappedSessions = new WeakMap<TargetSession, TargetSession>();
 /** Tracks whether a compound locator action's initial focus step triggered `FIRST_SCREEN` fallback. */
-const compoundFallbackScope = new AsyncLocalStorage<{ fellBack: boolean }>();
+const compoundFallbackScope = new AsyncLocalStorage<{ fellBack: boolean; screenId: string | undefined }>();
 
 /** Returns the step-factory wrapper for an adapted session, or `undefined` for an unadapted session. */
 export function firstScreenFallbackStepWrapper(session: TargetSession): ((inner: EngineStepFactory) => EngineStepFactory) | undefined {
@@ -41,7 +41,7 @@ export function firstScreenFallbackStepWrapper(session: TargetSession): ((inner:
 export async function resolveCompoundTarget(
   session: TargetSession,
   screen: string | undefined,
-  operation: () => EngineCall,
+  _operation: () => EngineCall,
   focus: () => Promise<void>,
 ): Promise<{ readonly session: TargetSession; readonly screenId: string | undefined }> {
   const raw = unwrappedSessions.get(session);
@@ -49,20 +49,12 @@ export async function resolveCompoundTarget(
     await focus();
     return { session, screenId: screen };
   }
-  const scope = { fellBack: false };
+  const scope: { fellBack: boolean; screenId: string | undefined } = { fellBack: false, screenId: undefined };
   await compoundFallbackScope.run(scope, focus);
   if (!scope.fellBack) {
     return { session: raw, screenId: FIRST_SCREEN };
   }
-  if (!raw.windows.addressable) return { session: raw, screenId: undefined };
-  try {
-    const { screenId: _screen, ...op } = operation();
-    const listed = await raw.windows.list(diagnosticCall(op));
-    const active = listed.activeId !== undefined && listed.screens.some((each) => each.id === listed.activeId) ? listed.activeId : undefined;
-    return { session: raw, screenId: active };
-  } catch {
-    return { session: raw, screenId: undefined };
-  }
+  return { session: raw, screenId: scope.screenId };
 }
 
 /** Strips `screenId` from an operation so the engine targets the active screen. */
@@ -107,6 +99,10 @@ async function withFirstFallback<T, O extends SessionCall>(
   run: (next: O) => Promise<T>,
 ): Promise<T> {
   if (operation.screenId !== FIRST_SCREEN) return run(operation);
+  const scope = compoundFallbackScope.getStore();
+  if (scope?.screenId !== undefined) {
+    return run({ ...operation, screenId: scope.screenId });
+  }
   if (operation.diagnostic !== true) session.throwPending();
   const startedAt = Date.now();
   try {
@@ -114,8 +110,17 @@ async function withFirstFallback<T, O extends SessionCall>(
   } catch (cause) {
     if (operation.signal.aborted || !canFallbackOnError(cause)) throw cause;
     const remaining = leftSince(operation, startedAt);
-    const scope = compoundFallbackScope.getStore();
-    if (scope !== undefined) scope.fellBack = true;
+    if (scope !== undefined) {
+      scope.fellBack = true;
+      if (session.windows.addressable) {
+        const listed = await session.windows.list(diagnosticCall(withoutScreen(remaining)));
+        const active = listed.activeId !== undefined && listed.screens.some((each) => each.id === listed.activeId) ? listed.activeId : undefined;
+        if (active === undefined) throw cause;
+        scope.screenId = active;
+        onFallback?.();
+        return run({ ...leftSince(operation, startedAt), screenId: active });
+      }
+    }
     onFallback?.();
     return run(withoutScreen(remaining));
   }
