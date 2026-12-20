@@ -22,6 +22,7 @@ interface Encoded {
   r?: { p: string; f: string };
   ab?: { b: string };
   blob?: { b: string; type: string; file?: { name: string; lastModified: number } };
+  fileList?: unknown[];
   ta?: { k: string; b?: string; buf?: unknown; o?: number; l?: number };
   a?: unknown[];
   o?: { k: string; v: unknown }[];
@@ -129,6 +130,7 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
           readBlobs.push(async () => { blob.b = base64(new Uint8Array(await item.arrayBuffer())); });
           return { id, blob };
         }
+        if (item instanceof FileList) return { id, fileList: [...item].map(encode) };
         if (Array.isArray(item)) {
           const out: unknown[] = [];
           for (let i = 0; i < item.length; i += 1) {
@@ -221,6 +223,17 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
         const blob = file ? new File([bytes], file.name, { type, lastModified: file.lastModified }) : new Blob([bytes], { type });
         refs.set(id, blob);
         return blob;
+      }
+      if (tag.fileList) {
+        // A FileList has no constructor; a DataTransfer is the only way to build one.
+        const transfer = new DataTransfer();
+        for (const entry of tag.fileList) {
+          const file = decode(entry);
+          if (!(file instanceof File)) throw new Error('invalid FileList entry');
+          transfer.items.add(file);
+        }
+        refs.set(id, transfer.files);
+        return transfer.files;
       }
       if (tag.a) {
         const array: unknown[] = [];

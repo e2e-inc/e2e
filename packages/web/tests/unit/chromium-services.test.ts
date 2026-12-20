@@ -1016,14 +1016,16 @@ describe('direct Chromium services', () => {
     expect(() => parseStorageState(opfsState)).not.toThrow();
   });
 
-  it('restores IndexedDB Blob and File bytes, metadata and shared references', async () => {
+  it('restores IndexedDB Blob, File and FileList bytes, metadata and shared references', async () => {
     await navigate(session);
     await evaluate(`new Promise((resolve, reject) => {
       const open = indexedDB.open('assets');
       open.onupgradeneeded = () => {
         const blob = new Blob([new Uint8Array([0, 255, 7])], {type:'image/png'});
         const file = new File([blob], 'photo.png', {type:'image/png', lastModified:12345});
-        open.result.createObjectStore('images').add({blob, file, copy:blob}, 'key');
+        const picked = new DataTransfer();
+        picked.items.add(new File(['ID'], 'a.csv', {type:'text/csv'}));
+        open.result.createObjectStore('images').add({blob, file, copy:blob, picked:picked.files}, 'key');
       };
       open.onsuccess = () => { open.result.close(); resolve(true); };
       open.onerror = () => reject(open.error);
@@ -1041,10 +1043,19 @@ describe('direct Chromium services', () => {
         read.onerror = () => reject(read.error);
       };
       open.onerror = () => reject(open.error);
-    }).then(async ({blob, file, copy}) => [
-      blob.constructor.name, blob.type, [...new Uint8Array(await blob.arrayBuffer())], blob === copy,
-      file.constructor.name, file.name, file.type, file.lastModified, [...new Uint8Array(await file.arrayBuffer())]
-    ])`, tab.session)).toEqual(['Blob', 'image/png', [0, 255, 7], true, 'File', 'photo.png', 'image/png', 12345, [0, 255, 7]]);
+    }).then(async ({blob, file, copy, picked}) => {
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.files = picked;
+      return [
+        blob.constructor.name, blob.type, [...new Uint8Array(await blob.arrayBuffer())], blob === copy,
+        file.constructor.name, file.name, file.type, file.lastModified, [...new Uint8Array(await file.arrayBuffer())],
+        Object.prototype.toString.call(picked), [...input.files].map((f) => [f.name, f.type]), await input.files[0].text(),
+      ];
+    })`, tab.session)).toEqual([
+      'Blob', 'image/png', [0, 255, 7], true, 'File', 'photo.png', 'image/png', 12345, [0, 255, 7],
+      '[object FileList]', [['a.csv', 'text/csv']], 'ID',
+    ]);
   });
 
   it('preserves invalid Dates and sparse array holes across IndexedDB snapshots', async () => {
@@ -1260,7 +1271,8 @@ describe('direct Chromium services', () => {
     const secretKind = makeSnapshot({ ta: { k: 'secret-kind-token', b: Buffer.from([1, 2]).toString('base64') } });
     const dvSnap = makeSnapshot({ ta: { k: 'dv', b: Buffer.from([1, 2]).toString('base64') } });
     const blobSnap = makeSnapshot({ id: 1, blob: { b: Buffer.from([1, 2]).toString('base64'), type: 'application/octet-stream' } });
-    for (const snapshot of [secretKind, dvSnap, blobSnap]) {
+    const fileListSnap = makeSnapshot({ id: 1, fileList: [{ id: 2, blob: { b: Buffer.from([1, 2]).toString('base64'), type: 'text/csv', file: { name: 'a.csv', lastModified: 1 } } }] });
+    for (const snapshot of [secretKind, dvSnap, blobSnap, fileListSnap]) {
       const setStorageState = vi.fn();
       const err = await restoreStorage({ setStorageState } as never, snapshot).catch((caught: unknown) => caught);
       expect(err).toMatchObject({ code: 'SESSION_INVALID' });

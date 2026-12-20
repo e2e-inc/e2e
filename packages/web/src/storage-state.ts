@@ -205,6 +205,11 @@ function normalizeEncodedForPlaywright(root: unknown): unknown {
         m: node.m.map((entry) => (isRecord(entry) ? { ...entry, k: rewrite(entry.k), v: rewrite(entry.v) } : entry)),
       };
     }
+    // Playwright has no FileList tag; restore one as the plain object it reads into.
+    if (Array.isArray(node.fileList)) {
+      const { fileList, ...rest } = node;
+      return { ...rest, o: [...fileList.map((file, index) => ({ k: String(index), v: rewrite(file) })), { k: 'length', v: fileList.length }] };
+    }
     if (node.blob !== undefined) {
       throw new ConfigurationError('SESSION_INVALID', 'IndexedDB Blob and File values cannot be restored into Firefox or WebKit');
     }
