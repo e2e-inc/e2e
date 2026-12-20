@@ -637,12 +637,14 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
 
   type Box = { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
   type Affine = readonly [a: number, b: number, c: number, d: number, e: number, f: number];
+  type Point = readonly [x: number, y: number];
   const PATH_TOKEN = /[MmZzLlHhVvCcSsQqTtAa]|[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/g;
-  const pathShapeOf = (el: Element, style: CSSStyleDeclaration): string => {
+  const pathDataOf = (el: Element, style: CSSStyleDeclaration): string => {
     const computed = style.getPropertyValue('d');
-    const data = computed === '' ? getAttr(el, 'd') ?? '' : (/^path\(["'](.*)["']\)$/s.exec(computed)?.[1] ?? '');
-    return Array.from(data.matchAll(PATH_TOKEN), ([token]) => (/^[A-Za-z]$/.test(token) ? token.toUpperCase() : 'n')).join('');
+    return computed === '' ? getAttr(el, 'd') ?? '' : (/^path\(["'](.*)["']\)$/s.exec(computed)?.[1] ?? '');
   };
+  const pathShapeOf = (el: Element, style: CSSStyleDeclaration): string =>
+    Array.from(pathDataOf(el, style).matchAll(PATH_TOKEN), ([token]) => (/^[A-Za-z]$/.test(token) ? token.toUpperCase() : 'n')).join('');
   const affineOf = (matrix: DOMMatrix): Affine => [matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f];
   const inverseOf = ([a, b, c, d, e, f]: Affine): Affine | null => {
     const det = a * d - b * c;
@@ -650,13 +652,79 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   };
   const productOf = ([a, b, c, d, e, f]: Affine, [a2, b2, c2, d2, e2, f2]: Affine): Affine =>
     [a * a2 + c * b2, b * a2 + d * b2, a * c2 + c * d2, b * c2 + d * d2, a * e2 + c * f2 + e, b * e2 + d * f2 + f];
-  const mappedBox = ([a, b, c, d, e, f]: Affine, box: Box, grow: number): Box => {
+  const mappedPoint = ([a, b, c, d, e, f]: Affine, [x, y]: Point): Point => [a * x + c * y + e, b * x + d * y + f];
+  const boxAround = (points: readonly Point[]): Box => {
+    let [left, top, right, bottom] = [Infinity, Infinity, -Infinity, -Infinity];
+    for (const [x, y] of points) {
+      left = Math.min(left, x);
+      top = Math.min(top, y);
+      right = Math.max(right, x);
+      bottom = Math.max(bottom, y);
+    }
+    return { x: left, y: top, width: right - left, height: bottom - top };
+  };
+  const mappedBox = (matrix: Affine, box: Box, grow: number): Box => {
     const xs = [box.x - grow, box.x + box.width + grow];
     const ys = [box.y - grow, box.y + box.height + grow];
-    const points = xs.flatMap((x) => ys.map((y) => [a * x + c * y + e, b * x + d * y + f] as const));
-    const left = Math.min(...points.map(([x]) => x));
-    const top = Math.min(...points.map(([, y]) => y));
-    return { x: left, y: top, width: Math.max(...points.map(([x]) => x)) - left, height: Math.max(...points.map(([, y]) => y)) - top };
+    return boxAround(xs.flatMap((x) => ys.map((y) => mappedPoint(matrix, [x, y]))));
+  };
+  const PATH_ARITY: Readonly<Record<string, number>> = { M: 2, L: 2, H: 1, V: 1, C: 6, S: 4, Q: 4, T: 2, A: 7, Z: 0 };
+  const pathPointsOf = (data: string): Point[] | null => {
+    const tokens = Array.from(data.matchAll(PATH_TOKEN), ([token]) => token);
+    const points: Point[] = [];
+    let at: Point = [0, 0];
+    let start: Point = at;
+    let command = '';
+    let previous = '';
+    let lastControl: Point = at;
+    const reflected = (kinds: string): Point => (previous !== '' && kinds.includes(previous) ? [2 * at[0] - lastControl[0], 2 * at[1] - lastControl[1]] : at);
+    for (let i = 0; i < tokens.length; ) {
+      const letter = /^[A-Za-z]$/.test(tokens[i]!);
+      if (letter) command = tokens[i++]!;
+      const kind = command.toUpperCase();
+      const arity = PATH_ARITY[kind];
+      if (arity === undefined || (arity === 0 && !letter)) break;
+      if (kind === 'A') return null;
+      const args = tokens.slice(i, i + arity).map(Number);
+      if (args.length < arity || args.some(Number.isNaN)) break;
+      i += arity;
+      const [ox, oy] = command === kind ? [0, 0] : at;
+      const point = (k: number): Point => [ox + args[k]!, oy + args[k + 1]!];
+      if (kind !== 'M') points.push(at);
+      if (kind === 'C' || kind === 'S') {
+        points.push(kind === 'C' ? point(0) : reflected('CS'));
+        lastControl = point(arity - 4);
+        points.push(lastControl);
+      } else if (kind === 'Q' || kind === 'T') {
+        lastControl = kind === 'Q' ? point(0) : reflected('QT');
+        points.push(lastControl);
+      }
+      if (kind === 'Z') at = start;
+      else if (kind === 'H') at = [ox + args[0]!, at[1]];
+      else if (kind === 'V') at = [at[0], oy + args[0]!];
+      else at = point(arity - 2);
+      if (kind === 'M') {
+        start = at;
+        command = command === 'm' ? 'l' : 'L';
+      } else {
+        points.push(at);
+      }
+      previous = kind;
+    }
+    return points;
+  };
+  const geometryBoxOf = (el: Element, tag: string, style: CSSStyleDeclaration, box: Box, matrix: Affine): Box => {
+    let points: Point[] | null = null;
+    if (tag === 'path') {
+      points = pathPointsOf(pathDataOf(el, style));
+    } else if (tag === 'line') {
+      const line = el as SVGLineElement;
+      points = [[line.x1.animVal.value, line.y1.animVal.value], [line.x2.animVal.value, line.y2.animVal.value]];
+    } else if (tag === 'polyline' || tag === 'polygon') {
+      const list = (el as SVGPolylineElement).points;
+      points = Array.from({ length: list.numberOfItems }, (_, k): Point => [list.getItem(k).x, list.getItem(k).y]);
+    }
+    return points === null || points.length === 0 ? mappedBox(matrix, box, 0) : boxAround(points.map((point) => mappedPoint(matrix, point)));
   };
 
   const strokeRectOf = (el: Element, style: CSSStyleDeclaration | undefined): Box | undefined => {
@@ -705,7 +773,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     const toViewport: Affine = [a, b, c, d, 0, 0];
     const fromViewport = inverseOf(toViewport);
     if (fromViewport === null) return undefined;
-    return mappedBox(screen, mappedBox(fromViewport, mappedBox(toViewport, box, 0), grow), 0);
+    return mappedBox(screen, mappedBox(fromViewport, geometryBoxOf(el, tag, style, box, toViewport), grow), 0);
   };
 
   const BOXES_THAT_SKIP_NOTHING = new Set(['contents', 'inline', 'inline list-item', 'table', 'inline-table', 'table-row', 'table-row-group', 'table-header-group', 'table-footer-group', 'ruby', 'ruby-text']);

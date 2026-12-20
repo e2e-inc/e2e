@@ -174,6 +174,8 @@ describe('the bounding box', () => {
     ['a stroked path with no data', '<path id="box" stroke="red" stroke-width="12"/>', { width: 0, height: 0 }],
     ['a moveto-only path, which Chromium grows by the miter limit', '<path id="box" d="M30,40" stroke="red" stroke-width="12"/>', { width: 48, height: 48 }],
     ['a single-segment path from CSS d', '<path id="box" style="d: path(\'M20 70 H240\')" stroke="red" stroke-width="12"/>', { width: 232, height: 12 }],
+    ['a diagonal non-scaling stroke under a rotation, measured on the rotated line', '<g transform="translate(60 20) rotate(45)"><line id="box" x1="0" y1="0" x2="100" y2="100" stroke="teal" stroke-width="10" vector-effect="non-scaling-stroke"/></g>', { width: 161.42, height: 161.42 }],
+    ['a curved non-scaling stroke under a rotation, measured on its control points', '<g transform="translate(60 20) rotate(30)"><path id="box" d="M0 0 c0 100 100 100 100 0" fill="none" stroke="teal" stroke-width="10" stroke-linejoin="round" vector-effect="non-scaling-stroke"/></g>', { width: 273.56, height: 273.56 }],
     ['a non-scaling stroke under a root viewBox', '<svg width="300" height="200" viewBox="0 0 150 100"><line id="box" x1="10" x2="140" y1="50" y2="50" stroke="teal" stroke-width="8" vector-effect="non-scaling-stroke"/></svg>', { width: 268, height: 8 }],
   ])('of an SVG shape: %s', async (_case, shape, size) => {
     await page.setContent(`<body style="margin:8px"><div style="zoom:2">${shape.startsWith('<svg') ? shape : `<svg width="300" height="200">${shape}</svg>`}</div></body>`);
