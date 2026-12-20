@@ -344,25 +344,6 @@ Test lines: 2, 1 failed.
   driver never finishes. For web sessions, upgrade `@e2e-dev/web` together
   with `e2e` so that request, response, and download waits release the
   session when they time out.
-- For custom engine steps, pass callbacks directly, in arrays, or in plain
-  options objects. `run_code` leaves class instances and `Set` values intact.
-  If a step waits for a callback inside one of them, settle the work that
-  waits for the callback when `call.signal` aborts. Wrapping that work in
-  `raceAbort` alone can leave the session blocked until the callback settles.
-- In a custom engine step called from a `context.waitForScreen()` trigger,
-  track each driver operation separately before combining it with a callback.
-  Use `raceAbort` with the original `call.signal`, or create a `CallBudget`
-  in the step and call `CallBudget.run` or `CallBudget.send`. Pass that
-  signal or budget to any separate connection that sends the input. Wrapping
-  only `Promise.all` or `Promise.race` can let the next command start before
-  the input finishes. Outside a `context.waitForScreen()` trigger, these
-  helpers alone do not prevent a later command from starting once the
-  original step rejects.
-- If a custom engine method runs without `step` and stays pending after a
-  trigger ends, reusing the same callback in a later command can return
-  `CANCELLED` until the first call settles. Wait for that call to settle or
-  pass a different function. To reuse the same callback immediately, implement
-  the method with `step` and end the subscription when `call.signal` aborts.
 - `expect.soft` keeps its failures for the end of the call, which then fails
   with them.
 - The result lists the lines that ran. A read shows its value there when the
