@@ -673,13 +673,18 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
-  it('releases the source without a click when the press covers the drop target', async () => {
+  it('releases a given-up press without a click: a drag whose press covers the drop target, or a long press cut short', async () => {
     const own = await tab('/drop-locks-on-press');
     try {
       const source = await onlyNode(own, '#card');
       const target = await onlyNode(own, '#lane');
       await expect(performOnNode(own, registry, source.ref, { kind: 'dragTo', target: target.ref }, call(900))).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
       await expect.poll(() => own.mouse.pressed()).toEqual([]);
+      expect(await own.evaluateMainWorld<string[]>(own.mainFrame, 'globalThis.sourceEvents')).toEqual(['mousedown']);
+
+      await own.evaluateMainWorld(own.mainFrame, 'globalThis.sourceEvents = []');
+      await expect(performOnNode(own, registry, source.ref, { kind: 'longPress', durationMs: 5_000 }, call(900))).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
+      expect(own.mouse.pressed()).toEqual([]);
       expect(await own.evaluateMainWorld<string[]>(own.mainFrame, 'globalThis.sourceEvents')).toEqual(['mousedown']);
     } finally {
       await own.close();
