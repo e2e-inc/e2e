@@ -382,6 +382,8 @@ describe('role mapping', () => {
       <select size="2" aria-label="Choices"><option id="picked">One</option><option>Two</option></select>
       <select size="2" aria-label="Late"><option id="late">Three</option><option>Four</option></select>
       <div role="group" aria-label="Later" aria-owns="late"><button>Reset</button></div>
+      <button id="early">Early</button>
+      <div role="tree" aria-label="Late tree" aria-owns="early"></div>
     `);
     const { tree } = await capture();
     const shape = (node: SemanticNode): unknown[] => [node.name, ...(node.children ?? []).map(shape)];
@@ -394,6 +396,8 @@ describe('role mapping', () => {
       ['Choices', ['Two']],
       ['Late', ['Three'], ['Four']],
       ['Later', ['Reset']],
+      ['Early'],
+      ['Late tree'],
     ]);
     expect(tree.children?.[0]?.states?.hidden).toBeUndefined();
   });

@@ -2333,11 +2333,11 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
 
   const walked = new Set<Element>();
   const emittedOptions = new Set<Element>();
-  const unwalkedOwnedOf = (owner: Element): Element[] => {
+  const ownedTargetsOf = (owner: Element): Element[] => {
     const owned: Element[] = [];
     for (const id of (getAttr(owner, 'aria-owns') ?? '').trim().split(/\s+/)) {
       const target = id === '' ? null : referencedElementOf(owner, id);
-      if (target !== null && !walked.has(target) && owned.indexOf(target) === -1 && !isInFlatTree(element, target)) owned.push(target);
+      if (target !== null && owned.indexOf(target) === -1 && !isInFlatTree(element, target)) owned.push(target);
     }
     return owned;
   };
@@ -2379,7 +2379,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
 
     let nextParent = parent;
     const drawnByLabel = hidden && isDrawnByLabel(el, style);
-    const owned = unwalkedOwnedOf(el);
+    const owned = ownedTargetsOf(el);
     const drawnByOwned = hidden && !drawnByLabel && style?.visibility === 'visible' && owned.some((target) => !isHidden(target));
     const isVisible = !hidden || drawnByLabel || drawnByOwned;
     if (place !== 'ancestor' && isVisible) {
@@ -2419,7 +2419,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       for (const child of childrenOf(shadow)) walk(child, nextParent);
     }
     for (const target of owned) {
-      if (!isDroppedAbove(target)) walk(target, nextParent);
+      if (!walked.has(target) && !isDroppedAbove(target)) walk(target, nextParent);
     }
   };
 
