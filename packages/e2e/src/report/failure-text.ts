@@ -233,7 +233,7 @@ const CACHE_REASON_TEXT: Readonly<Record<NonNullable<StepCacheInfo['reason']>, s
 const CACHE_WRITE_TEXT: Readonly<Record<NonNullable<StepCacheRecord['write']>, string>> = {
   saved: 'recording saved',
   kept: 'recording kept',
-  unconfirmed: 'recording not saved. Confirm the step with a later check. A failure blocks replacement even if test.fail covers it',
+  unconfirmed: 'recording not saved unless a later check confirms the step, and a failed attempt cannot replace an existing recording, even if test.fail covers the failure',
   evicted: 'recording deleted: its replay ended in a failure or a repair, or no check confirmed it',
   'no-change': 'nothing recorded: the step changed nothing a replay could check',
   'not-written': 'recording not saved: the cache store did not write it',

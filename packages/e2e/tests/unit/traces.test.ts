@@ -146,7 +146,8 @@ describe('the steps on a trace page', () => {
     const [page] = await pagesOf(reportResult({ status: 'failed', attempts: [reportAttempt({ status: 'failed', steps: [step] })] }));
     const [cache] = stepLines(page!.text, 1);
     expect(cache).toContain('a later check');
-    expect(cache).toContain('A failure blocks replacement even if test.fail covers it');
+    expect(cache).toContain('an existing recording');
+    expect(cache).toContain('even if test.fail covers the failure');
   });
 
   it('say a replay that cache.strict stopped partway got no hand-off to the agent', async () => {
