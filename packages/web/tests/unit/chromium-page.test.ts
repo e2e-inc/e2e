@@ -1240,6 +1240,37 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
+  it('leaves no masks in a frame whose root comes only after the capture that waited for it timed out and took its masks away', async () => {
+    const own = await tab('/plain');
+    try {
+      const held = new Promise<ServerResponse>((resolve) => {
+        holdLateBody = resolve;
+      });
+      await own.evaluateMainWorld<void>(own.mainFrame, `document.body.replaceChildren(Object.assign(document.createElement('iframe'), { src: '/late-body' }))`);
+      const body = await held;
+      await expect.poll(() => own.frames().filter((frame) => frame.mainWorldId !== undefined).length).toBe(2);
+      const frame = own.frames().find((candidate) => candidate.frameId !== own.mainFrame)!;
+      let removed!: () => void;
+      const taken = new Promise<void>((resolve) => {
+        removed = resolve;
+      });
+      const send = own.session.send.bind(own.session) as (method: string, params?: Record<string, unknown>) => Promise<unknown>;
+      own.session.send = ((method: string, params?: Record<string, unknown>) => {
+        const sent = send(method, params);
+        if (method === 'Runtime.callFunctionOn' && params?.executionContextId === frame.mainWorldId && String(params?.functionDeclaration).includes('function removeMasks')) void sent.then(removed, removed);
+        return sent;
+      }) as typeof own.session.send;
+      await expect(captureScreenshot(own, {}, call(1_000))).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+      await taken;
+      body.end('<!doctype html><body><input type="password"></body>');
+      await expect.poll(() => own.evaluateMainWorld<string>(frame.frameId, 'document.readyState')).toBe('complete');
+      expect(await own.evaluateMainWorld<number>(frame.frameId, 'document.adoptedStyleSheets.length + document.querySelectorAll("[data-e2e-mask]").length')).toBe(0);
+    } finally {
+      holdLateBody = undefined;
+      await own.close();
+    }
+  });
+
   it('captures a page whose out-of-process frame crashed, and masks that frame again once it reloads', async () => {
     const own = await tab('/crashing-frame');
     const shot = async (options: { fullPage?: boolean } = {}) => decodePng(await blobBytes(captureScreenshot(own, options, call(5_000))));
