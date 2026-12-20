@@ -115,6 +115,10 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   const TEXT_INPUT_TYPES = new Set(['', 'text', 'password', 'email', 'search', 'tel', 'url', 'number']);
   const SET_VALUE_TYPES = new Set(['date', 'time', 'datetime-local', 'month', 'week', 'color', 'range']);
   const CHECKED_ROLES = new Set(['checkbox', 'menuitemcheckbox', 'menuitemradio', 'option', 'radio', 'switch', 'treeitem']);
+  const ARIA_READONLY_ROLES = new Set([
+    'checkbox', 'combobox', 'grid', 'gridcell', 'listbox', 'radiogroup', 'slider', 'spinbutton', 'textbox',
+    'columnheader', 'rowheader', 'searchbox', 'switch', 'treegrid',
+  ]);
   const VALID_ARIA_ROLES = new Set([
     'alert', 'alertdialog', 'application', 'article', 'banner', 'blockquote', 'button', 'caption', 'cell', 'checkbox',
     'code', 'columnheader', 'combobox', 'complementary', 'contentinfo', 'definition', 'deletion', 'dialog', 'directory',
@@ -903,7 +907,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (isDisabled(element)) return { ok: false, reason: 'it is disabled' };
       if (field === undefined && !isEditableEl(element)) return { ok: false, reason: 'Element is not an <input>, <textarea> or [contenteditable] element', final: true };
       if (isInert(element)) return { ok: false, reason: 'it is inert (a modal or the app blocks it)' };
-      const readOnly = (at: Element): boolean => elGetAttr(at, 'aria-readonly')?.toLowerCase() === 'true';
+      const readOnly = (at: Element): boolean => ARIA_READONLY_ROLES.has(explicitRole(at)) && elGetAttr(at, 'aria-readonly')?.toLowerCase() === 'true';
       if (field?.readOnly === true || (field === undefined && (readOnly(element) || readOnly(editingHost(element))))) return { ok: false, reason: 'it is read-only' };
       if (!visible(element)) return { ok: false, reason: 'it is not visible' };
       return { ok: true };
