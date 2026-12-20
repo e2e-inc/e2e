@@ -1,4 +1,8 @@
+import type * as Dom from '@e2e-dev/dom';
 import type { ClockHost } from '../../clock.ts';
+
+declare const readSemanticsFunction: typeof Dom.readSemanticsFunction;
+declare const SECURE_FIELD_SELECTOR: typeof Dom.SECURE_FIELD_SELECTOR;
 
 export type Readiness = { readonly ok: true } | { readonly ok: false; readonly reason: string; readonly final?: true };
 
@@ -202,13 +206,6 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     }
     return null;
   };
-  const ARIA_DISABLED_ROLES = new Set([
-    'application', 'button', 'composite', 'gridcell', 'group', 'input', 'link', 'menuitem', 'scrollbar',
-    'separator', 'tab', 'checkbox', 'columnheader', 'combobox', 'grid', 'listbox', 'menu', 'menubar',
-    'menuitemcheckbox', 'menuitemradio', 'option', 'radio', 'radiogroup', 'row', 'rowheader', 'searchbox',
-    'select', 'slider', 'spinbutton', 'switch', 'tablist', 'textbox', 'toolbar', 'tree', 'treegrid', 'treeitem',
-  ]);
-  const ARIA_DISABLED_TAGS = 'a[href], area[href], button, input, select, textarea, option, optgroup, fieldset, details, tr, th, hr';
   const widgetOf = (target: Element): Element => {
     if (isEditableEl(target)) return editingHost(target);
     if (elMatches(target, 'input, textarea, select')) return target;
@@ -221,11 +218,10 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     const control = elClosest(target, 'button, input, select, textarea, option, optgroup');
     if (control !== null && elMatches(control, ':disabled')) return true;
     const widget = widgetOf(target);
-    const ariaDisabled = above(widget, '[aria-disabled]');
-    if (ariaDisabled === null || elGetAttr(ariaDisabled, 'aria-disabled')?.toLowerCase() !== 'true') return false;
-    if (ariaDisabled === widget || isEditableEl(widget)) return true;
-    const role = explicitRole(widget);
-    return role !== '' && role !== 'none' && role !== 'presentation' ? ARIA_DISABLED_ROLES.has(role) : elMatches(widget, ARIA_DISABLED_TAGS);
+    return (
+      above(widget, '[aria-disabled="true" i]') !== null &&
+      readSemanticsFunction(widget, { testIdAttribute: '', secureFieldSelector: SECURE_FIELD_SELECTOR, mode: { kind: 'node' } }).states.disabled
+    );
   };
   const closedRoots = (globalThis as Record<symbol, (WeakMap<Element, ShadowRoot> & { readonly count?: number }) | undefined>)[Symbol.for('e2e.closedShadowRoots')];
   const modalOrder = (globalThis as Record<symbol, WeakMap<Element, number> | undefined>)[Symbol.for('e2e.modalDialogOrder')];

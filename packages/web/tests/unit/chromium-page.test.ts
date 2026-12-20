@@ -726,10 +726,11 @@ describe('CdpPage regressions on real Chromium', () => {
     try {
       await own.evaluateMainWorld(own.mainFrame, `document.body.innerHTML = '<div role="group" aria-disabled="true">'
         + '<span id="help" onclick="this.textContent = \\'Terms\\'">See terms</span><button>Buy</button>'
-        + '<div role="button" tabindex="0"><span id="part">Gift</span></div></div>'`);
+        + '<div role="button" tabindex="0"><span id="part">Gift</span></div></div>'
+        + '<table role="grid" aria-disabled="true"><tr><td id="cell">Row</td></tr></table>'`);
       await performOnNode(own, registry, (await onlyNode(own, '#help')).ref, { kind: 'tap' }, call(2_000));
       expect(await own.evaluateMainWorld<string>(own.mainFrame, 'document.querySelector("#help").textContent')).toBe('Terms');
-      for (const selector of ['button', '#part']) {
+      for (const selector of ['button', '#part', '#cell']) {
         await expect(performOnNode(own, registry, (await onlyNode(own, selector)).ref, { kind: 'tap' }, call(500)), selector).rejects.toMatchObject({
           code: 'NOT_ACTIONABLE',
           message: expect.stringContaining('it is disabled'),
