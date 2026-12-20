@@ -146,6 +146,13 @@ const PAGES: Readonly<Record<string, string>> = {
     document.querySelector('#src').addEventListener('dragstart', (event) => event.dataTransfer.setData('text/plain', 'Pasta'));
     document.addEventListener('dragenter', () => { document.querySelector('#f').style.top = '120px'; });
   </script></body>`,
+  // An upload scrim over the whole page shows on `dragenter` and takes any drop, the frame of meal slots included.
+  '/frame-covered-on-dragenter': `<!doctype html><body style="margin:0"><div id="src" draggable="true" style="width:100px;padding:20px">Pasta</div>
+    <iframe id="f" style="position:absolute;left:300px;top:20px;border:0;width:180px;height:200px" srcdoc="<body style='margin:0' ondragover='event.preventDefault()' ondrop=&quot;event.preventDefault(); event.target.textContent = event.dataTransfer.getData('text/plain')&quot;><div id='lunch' style='height:100px'>Lunch</div><div id='dinner' style='height:100px'>Dinner</div></body>"></iframe>
+    <div id="scrim" hidden style="position:fixed;inset:0;background:#0003" ondragover="event.preventDefault()" ondrop="event.preventDefault(); this.dataset.dropped = 'yes'">Drop to upload</div><script>
+    document.querySelector('#src').addEventListener('dragstart', (event) => event.dataTransfer.setData('text/plain', 'Pasta'));
+    document.addEventListener('dragenter', () => { document.querySelector('#scrim').hidden = false; });
+  </script></body>`,
   // The drop zone sits under a lock from the start; a click opens the card.
   '/blocked-drop': `<!doctype html><body><style>#card, #lane, #lock { position: absolute; top: 60px; width: 120px; height: 60px } #lane, #lock { left: 300px } #lock { background: #ffed96 }</style>
     <button id="card" draggable="true" ondragstart="event.dataTransfer.setData('text/plain', 'dispatch')">Open dispatch</button><div id="lane">Assigned</div><div id="lock">Lane locked</div><script>
@@ -667,6 +674,21 @@ describe('CdpPage regressions on real Chromium', () => {
       await performOnNode(own, registry, source.ref, { kind: 'dragTo', target: target!.ref }, call());
       const slots = `[...document.querySelector('#f').contentDocument.querySelectorAll('div')].map((slot) => slot.textContent)`;
       expect(await own.evaluateMainWorld<string[]>(own.mainFrame, slots)).toEqual(['Lunch', 'Pasta']);
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('drops nothing on a cover the drag\'s first move put over the frame of the target', async () => {
+    const own = await tab('/frame-covered-on-dragenter');
+    try {
+      await expect.poll(() => own.frames().filter((frame) => frame.mainWorldId !== undefined).length).toBe(2);
+      const source = await onlyNode(own, '#src');
+      const [target] = await nodesOn(own, frameNode('#f', selectorNode('#dinner')));
+      await expect(performOnNode(own, registry, source.ref, { kind: 'dragTo', target: target!.ref }, call(1_500))).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
+      expect(await own.evaluateMainWorld<string | null>(own.mainFrame, `document.querySelector('#scrim').dataset.dropped ?? null`)).toBeNull();
+      const slots = `[...document.querySelector('#f').contentDocument.querySelectorAll('div')].map((slot) => slot.textContent)`;
+      expect(await own.evaluateMainWorld<string[]>(own.mainFrame, slots)).toEqual(['Lunch', 'Dinner']);
     } finally {
       await own.close();
     }
