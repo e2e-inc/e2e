@@ -167,7 +167,7 @@ describe('names from content and precedence', () => {
       <button data-testid="presentational-alt"><img src="${PIXEL}" role="presentation" alt="icon">Dismiss</button>
       <button data-testid="presentational-title"><span role="none" title="Tip"></span>Open</button>
       <button data-testid="presentational-svg"><svg role="presentation" width="10" height="10"><title>Star icon</title></svg>Bookmark guide</button>
-      <button data-testid="svg-desc"><svg width="10" height="10"><desc>Five points</desc></svg>Save</button>
+      <button data-testid="svg-desc"><svg role="presentation" width="10" height="10"><desc>Five points</desc></svg>Save</button>
     `);
     const { tree } = await capture();
     const byTestId = new Map(flatten(tree).map((node) => [node.testId, node]));
