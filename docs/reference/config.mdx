@@ -2019,6 +2019,11 @@ In `read-write` mode, a failed attempt cannot replace a recording it saw
 while replaying or saving, even if `test.fail` covers the failure. The same
 step can keep calling the agent until a later run refreshes the entry.
 
+A failed cleanup also stops e2e from replacing an existing recording, even
+if the test passes. In a serial group, e2e waits for the shared session to
+close before replacing recordings. If cleanup succeeds, a later test
+failure does not block a confirmed replacement from a passing test.
+
 A retry usually skips replay, and a failed retry cannot save a new
 recording. Calling `test.skip` or `test.fixme` after a check passes still
 allows the confirmed step to replace a stale recording.

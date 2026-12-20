@@ -3,4 +3,4 @@ e2e: patch
 '@e2e-dev/core': patch
 ---
 
-Honor `cache.store.writable: false` for writes and evictions. Prevent a failed attempt from replacing a recording it saw during replay or at settlement, even if an earlier check passed. In a standalone `@e2e-dev/core` session, a caught agent step failure also blocks replacing recordings from earlier steps.
+Enforce `cache.store.writable: false` when writing or evicting cached recordings. Prevent a test attempt from replacing an existing recording if the attempt or its cleanup fails. This rule covers recordings found during replay or when updating the cache, even when an earlier check passed. In a standalone `@e2e-dev/core` session, a caught agent step failure also blocks replacing existing recordings from earlier steps.

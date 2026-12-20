@@ -29,6 +29,7 @@ export interface SharedSerialSession {
   readonly attemptId: string;
   readonly artifactSegments: readonly string[];
   readonly priorSteps: StepRecord[];
+  readonly pendingRecordings: ((cleanup: SerialAttemptRecord['cleanup']) => Promise<void>)[];
   readonly memory: Map<string, unknown>;
 }
 
@@ -322,6 +323,7 @@ async function runSerialAttempt(
       attemptId,
       artifactSegments,
       priorSteps: [],
+      pendingRecordings: [],
       memory: new Map(),
     };
   } catch (cause) {
@@ -418,6 +420,7 @@ async function runSerialAttempt(
     record.secondaryErrors.push(serializeError(classifyError(cause), { phase: 'cleanup' }));
   });
   await artifacts.settle();
+  for (const settle of shared.pendingRecordings) await settle(record.cleanup);
   record.durationMs = Date.now() - startedMs;
   return finishedSerialAttempt(record, memberRecords.some(memberRan));
 }

@@ -245,6 +245,48 @@ describe('trace cache: unconfirmed traces are withheld and poisoned entries evic
     project.cleanup();
   }, 120_000);
 
+  function serialSuite(next: string) {
+    return SUITE.replace("test('cached", "test.describe('group', { serial: true }, () => {\ntest('cached") + next + '});\n';
+  }
+
+  it.each([false, true])('withholds a confirmed replacement when session cleanup fails (serial: %s)', async (serial) => {
+    const previous = await stageStaleRecording(serial ? serialSuite('') : SUITE);
+    const failing = options();
+    failing.config.targets = [counterTarget('counter', {
+      storage: true,
+      onClose() { throw new Error('close failed'); },
+    })];
+    const outcome = await runExisting(project, failing);
+    expect(outcome.exitCode).toBe(3);
+    const { run } = outcome.report;
+    const attempt = serial ? run.serialGroups[0]!.attempts[0]! : run.results[0]!.attempts[0]!;
+    expect(attempt).toMatchObject({ status: 'passed', cleanup: 'failed' });
+    const { steps } = 'members' in attempt ? attempt.members[0]! : attempt;
+    expect(steps.find((step) => step.api === 'agent.act')?.cache).toMatchObject({ reason: 'target-not-found', write: 'unconfirmed' });
+    expect(entryFileState(project)).toEqual(previous);
+    expect((await runExisting(project, options())).exitCode).toBe(0);
+    expect(entryFileState(project).bytes).not.toBe(previous.bytes);
+    project.cleanup();
+  }, 120_000);
+
+  it('saves a confirmed repair from a passing serial member when only a later member fails', async () => {
+    const previous = await stageStaleRecording(serialSuite(''));
+    writeFileSync(path.join(project.dir, 'tests', 'act.e2e.ts'), serialSuite(`
+test('second member', async ({ screen }) => {
+  await expect(screen.getByRole('status')).toHaveText('3', { timeout: 500 });
+});
+`));
+    const outcome = await runExisting(project, options());
+    expect(outcome.exitCode).toBe(1);
+    const attempt = outcome.report.run.serialGroups[0]!.attempts[0]!;
+    expect(attempt.cleanup).toBe('complete');
+    expect(attempt.members.map((member) => member.status)).toEqual(['passed', 'failed']);
+    const step = attempt.members[0]!.steps.find((candidate) => candidate.api === 'agent.act');
+    expect(step?.cache).toMatchObject({ reason: 'target-not-found', write: 'saved' });
+    expect(entryFileState(project).bytes).not.toBe(previous.bytes);
+    project.cleanup();
+  }, 120_000);
+
   it('preserves a stale recording when setup passes its checks but omits a required session', async () => {
     const setup = `import { test, expect } from 'e2e';
 test.setup('cached step increments twice', { sessions: ['user'] }, async ({ app, agent, screen, session }) => {
