@@ -165,13 +165,17 @@ describe('clock replay script', () => {
 });
 
 describe('running clock', () => {
-  it('fires every page timer due at one native alarm before the next, and leaves a later one to its own alarm', async () => {
+  it('fires every page timer due at one native alarm before the next, and leaves a later one to a fresh alarm', async () => {
     let real = 0;
-    const alarms: (() => void)[] = [];
+    let lastAlarm = 0;
+    const alarms = new Map<number, () => void>();
     const context: Record<string, unknown> = {
       performance: { now: () => real },
-      setTimeout: (alarm: () => void) => alarms.push(alarm),
-      clearTimeout: () => undefined,
+      setTimeout: (alarm: () => void) => {
+        alarms.set(++lastAlarm, alarm);
+        return lastAlarm;
+      },
+      clearTimeout: (id: number) => alarms.delete(id),
       requestAnimationFrame: () => 0,
       cancelAnimationFrame: () => undefined,
       MessageChannel: globalThis.MessageChannel,
@@ -185,12 +189,18 @@ describe('running clock', () => {
       for (let i = 0; i < 250; i++) setTimeout(() => { rows += 1; }, 50);
       setTimeout(() => { indicator = 'shown'; }, 100);
     `, context);
-    real = 50;
-    alarms.at(-1)!();
-    await vi.waitFor(() => expect(context['rows']).toBe(250));
+    const ring = (at: number): void => {
+      expect(alarms.size).toBe(1);
+      const [[id, alarm]] = [...alarms] as [[number, () => void]];
+      alarms.delete(id);
+      real = at;
+      alarm();
+    };
+    ring(50);
+    await vi.waitFor(() => expect(alarms.size).toBe(1));
+    expect(context['rows']).toBe(250);
     expect(context['indicator']).toBe('loading');
-    real = 100;
-    alarms.at(-1)!();
+    ring(100);
     await vi.waitFor(() => expect(context['indicator']).toBe('shown'));
   });
 });
