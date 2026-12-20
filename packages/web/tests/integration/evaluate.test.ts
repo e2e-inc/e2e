@@ -94,6 +94,10 @@ describe('screen.evaluate error boundaries', () => {
     Object.defineProperty(sparse, 2, { get: () => receipt.number, enumerable: true });
     await expect(browser.shown.evaluate((rows: number[]) => rows.length, sparse)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     expect(serial).toBe(1001);
+    const invalid = [{ total: Number.NaN }];
+    Object.defineProperty(invalid, 1, { get: () => receipt.number, enumerable: true });
+    await expect(browser.shown.evaluate((rows: unknown[]) => rows.length, invalid)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    expect(serial).toBe(1001);
     await expect(browser.shown.evaluate((row: unknown) => row !== null, { token: secrets.get('key') } as never)).rejects.toMatchObject({ code: 'POLICY_DENIED' });
   });
 

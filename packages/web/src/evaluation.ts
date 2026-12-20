@@ -33,9 +33,14 @@ export function pageFunctionSource(fn: (...args: never[]) => unknown): string {
 }
 
 export function evaluateArgument(arg: unknown): JsonValue | undefined {
+  const label = 'evaluate argument';
   const copies = new Map<object, unknown>();
+  const leaf = (value: unknown): unknown => {
+    validateJsonValue(value, label);
+    return value;
+  };
   const copy = (value: unknown): unknown => {
-    if (typeof value !== 'object' || value === null || isSecret(value)) return value;
+    if (typeof value !== 'object' || value === null || isSecret(value)) return leaf(value);
     if (copies.has(value)) return copies.get(value);
     if (Array.isArray(value)) {
       const items: unknown[] = [];
@@ -48,7 +53,7 @@ export function evaluateArgument(arg: unknown): JsonValue | undefined {
       return items;
     }
     const prototype: unknown = Object.getPrototypeOf(value);
-    if (prototype !== Object.prototype && prototype !== null) return value;
+    if (prototype !== Object.prototype && prototype !== null) return leaf(value);
     const record: Record<string, unknown> = prototype === null ? (Object.create(null) as Record<string, unknown>) : {};
     copies.set(value, record);
     for (const key of Object.keys(value)) {
@@ -57,7 +62,7 @@ export function evaluateArgument(arg: unknown): JsonValue | undefined {
     return record;
   };
   const snapshot = copy(arg);
-  validateJsonValue(snapshot, 'evaluate argument');
+  validateJsonValue(snapshot, label);
   return snapshot as JsonValue | undefined;
 }
 
