@@ -1223,8 +1223,9 @@ await context.setOrientation('landscape-left');
   default. On a local Android 12 or newer device, e2e enables
   `wm fixed-to-user-rotation` automatically before rotating such an activity,
   and restores the previous mode when the attempt ends.
-- Activities that lock orientation to one axis (such as `portrait`,
-  `landscape`, or `nosensor`) are not overridden.
+- `setOrientation()` does not enable the override for activities that lock
+  orientation to one axis (such as `portrait`, `landscape`, or `nosensor`), and
+  restores an active override before rotating one.
 
 | Throws | When |
 | --- | --- |
