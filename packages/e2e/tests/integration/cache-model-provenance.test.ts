@@ -69,6 +69,19 @@ describe('model attribution on replay', () => {
     expect(uncached.results[0]?.attempts[0]?.steps.some((step) => step.api === 'agent.act')).toBe(false);
   });
 
+  it('enforces --no-model on a hit and a miss even with a configured model', async () => {
+    const config = { targets: [counterTarget('counter')], agents: { default: { model: counterModel('model-A') } } };
+    const replayed = await runExisting(project, { config, runOptions: { noModel: true } });
+    expect(replayed.exitCode).toBe(0);
+    expect(onlyActStep(replayed, TITLE).cache?.mode).toBe('self-finalized');
+    expect(replayed.report.run.usage).toMatchObject({ modelCalls: 0, noModel: true, strictCache: true });
+    const missed = await runExisting(project, { config, runOptions: { noModel: true, cacheDir: 'empty-cache' } });
+    expect(missed.exitCode).toBe(2);
+    expect(onlyActStep(missed, TITLE).error?.code).toBe('REPLAY_MISSING');
+    expect(loopCalls).toHaveLength(0);
+    assertValidReport(missed.report);
+  });
+
   it.each(['same', 'different', 'legacy', 'null', 'invalid-model', 'missing-provider', 'blank-model', 'oversized-provider', 'oversized-model'])('reports recording attribution without changing replay, %s', async (mode) => {
     const { file, entry } = recording;
     const known = mode === 'same' || mode === 'different';

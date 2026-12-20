@@ -692,6 +692,7 @@ async function createProgram(version: string, telemetry: Telemetry, updateCheck:
     .option('--repeat-each <n>', 'run every selected test this many times, each run its own result (pair with --no-cache to exercise the model each time)', parsePositiveInt)
     .option('--ignore-snapshots', 'pass every toHaveScreenshot without comparing, for a machine with no stored screenshots of its own')
     .option('--no-cache', 'run with the replay cache off, whatever the config says')
+    .option('--no-model', 'Replay recorded actions only. Fail before a live agent, judgment or test filter runs.')
     .option('--strict-cache', 'agent.act replays or fails, with no model call: REPLAY_STALE for a recording that no longer replays, REPLAY_MISSING for a step with none; never writes the cache')
     .option('-u, --update-snapshots', 'write the stored screenshots toHaveScreenshot finds missing or different, and pass')
     .option('-w, --watch', 'run, then run again whenever a test or source file or the config changes or a key asks: a (all), r (current), f (failed), u, p, t, q; not in CI')
@@ -773,6 +774,7 @@ async function createProgram(version: string, telemetry: Telemetry, updateCheck:
           /** Commander negation: `--no-cache` parses as `cache: false`. */
           cache?: boolean;
           strictCache?: boolean;
+          model?: boolean;
           updateSnapshots?: boolean;
           watch?: boolean;
           step?: boolean;
@@ -825,6 +827,7 @@ async function createProgram(version: string, telemetry: Telemetry, updateCheck:
           ignoreSnapshots: options.ignoreSnapshots,
           noCache: options.cache === false,
           strictCache: options.strictCache,
+          noModel: options.model === false,
           updateSnapshots: options.updateSnapshots,
           debug: options.debug,
           aiTrace: options.aiTrace,

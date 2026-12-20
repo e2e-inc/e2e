@@ -220,6 +220,17 @@ describe('settleStagedTraces', () => {
   const KEY_A = 'a'.repeat(64);
   const KEY_B = 'b'.repeat(64);
 
+  it('honors a read-only custom store even when the run requested writes and eviction', async () => {
+    const store = memoryStore();
+    const original = JSON.stringify(buildTraceEntry(trace('existing')));
+    store.entries.set(KEY_B, original);
+    const context = contextWith({ ...store, writable: false });
+    context.staged.push({ kind: 'write', keyHash: KEY_A, trace: trace('new'), step: completed(1) });
+    context.staged.push({ kind: 'keep', keyHash: KEY_B, step: completed(3), recordedFor: STEP });
+    await settleStagedTraces(context, { lastVerifiedStepIndex: 2, implicatesUnconfirmed: true });
+    expect([...store.entries]).toEqual([[KEY_B, original]]);
+  });
+
   it('writes only traces confirmed by a later verification step, and evicts unconfirmed implicated ones', async () => {
     const store = memoryStore();
     store.entries.set(KEY_B, JSON.stringify(buildTraceEntry(trace('stale trailing flow'))));

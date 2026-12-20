@@ -33,7 +33,9 @@ export type CacheReadResult =
 
 /** Where the replay cache keeps its entries: the file store by default, or a host's own through `cache.store`. */
 export interface CacheStore {
+  /** False prevents the runner from calling either write or delete. */
   readonly writable: boolean;
+  /** A hit returns the trace-1 envelope with schemaVersion, createdAt, and the stored trace as payload. */
   read(keyHash: string): Promise<CacheReadResult>;
   /** Persists one trace, returning its size, or undefined when not written. */
   write(keyHash: string, payload: ActionTrace): Promise<{ bytes: number } | undefined>;

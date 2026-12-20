@@ -9,7 +9,7 @@ import type { ExecutorQuestion, StepExecutor } from '@e2e-dev/core/lib/agent/exe
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { extracted, judgment } from '../helpers/fake-model.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
-import { resultByTitle, runProject, type FixtureProject, type RunOutcome } from '../helpers/run-project.ts';
+import { resultByTitle, runExisting, runProject, type FixtureProject, type RunOutcome } from '../helpers/run-project.ts';
 
 const SUITE = `import { test, expect } from 'e2e';
 import { z } from 'zod';
@@ -74,6 +74,19 @@ describe('judgments on a custom executor', () => {
   afterAll(async () => {
     project?.cleanup();
     await app?.close();
+  });
+
+  it('blocks both executor entry points without a configured model when --no-model is set', async () => {
+    const initial = [stepAttempts.length, questions.length];
+    const denied = await runExisting(project, {
+      appUrl: app.url,
+      config: { agents: { default: { executor: answering } } },
+      runOptions: { noModel: true, noCache: true },
+    });
+    expect(denied.exitCode).toBe(2);
+    expect(denied.results.map((result) => result.attempts[0]?.error?.code)).toEqual(['MODEL_DISALLOWED', 'MODEL_DISALLOWED']);
+    expect([stepAttempts.length, questions.length]).toEqual(initial);
+    expect(denied.report.run.usage.modelCalls).toBe(0);
   });
 
   it('passes with no model configured', () => {

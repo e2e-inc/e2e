@@ -96,6 +96,13 @@ function cells(table: string): string[][] {
 }
 
 describe('agentStepTable', () => {
+  it('marks partial prices within a single step and in the total', () => {
+    const partial = { ...model('provider', 'model', 2), pricedCalls: 1, estimatedCostUsd: 0.25 };
+    const table = agentStepTable([result('pays', [step('s1', 'pay', { model: partial })])], []);
+    expect(table).toContain('total $0.25+');
+    expect(cells(table)[1]?.at(-1)).toBe('$0.25+');
+  });
+
   it('adds a via column labelled through the shared helper when the steps named several models, serial members included', () => {
     const acted = model('typesafe-ai', 'jev', 2);
     const judged = model('fake-loop', 'scripted-loop', 1);

@@ -530,7 +530,7 @@ class ActDispatch {
         `executor "${this.agent.executor.name}" declares cache: 'off', so this step has no recording, and cache.strict hands no step to the agent; run this executor without cache.strict, or use one that records`,
       );
     }
-    requireLiveModel(this.agent, this.spec.api);
+    requireLiveModel(this.runtime, this.agent, this.spec.api);
     return this.agent.executor.runStep(this.context());
   }
 

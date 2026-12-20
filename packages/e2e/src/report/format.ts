@@ -118,8 +118,9 @@ export function formatTokens(count: number): string {
 }
 
 /** USD with enough precision for sub-cent model calls. */
-export function formatCost(costUsd: number): string {
-  return `$${costUsd.toFixed(costUsd < 0.1 ? 4 : 2)}`;
+export function formatCost(costUsd: number, priced?: number, calls?: number): string {
+  const price = `$${costUsd.toFixed(costUsd < 0.1 ? 4 : 2)}`;
+  return priced !== undefined && calls !== undefined && priced < calls ? `${price} (partial, ${calls - priced} unpriced)` : price;
 }
 
 /** One padded summary title, right-aligned like vitest's `Test Files` column. */
@@ -204,6 +205,7 @@ export function stateString(pc: Colors, counters: Counters): string {
 
 export interface AiUsage {
   calls: number;
+  pricedCalls: number;
   /** Input plus output tokens. */
   tokens: number;
   /** Input tokens alone; the denominator of the cached share. */
@@ -214,11 +216,12 @@ export interface AiUsage {
 }
 
 export function emptyUsage(): AiUsage {
-  return { calls: 0, tokens: 0, inputTokens: 0, cachedTokens: 0, costUsd: undefined };
+  return { calls: 0, pricedCalls: 0, tokens: 0, inputTokens: 0, cachedTokens: 0, costUsd: undefined };
 }
 
 export function addUsage(into: AiUsage, usage: AiUsage): void {
   into.calls += usage.calls;
+  into.pricedCalls += usage.pricedCalls;
   into.tokens += usage.tokens;
   into.inputTokens += usage.inputTokens;
   into.cachedTokens += usage.cachedTokens;
@@ -228,13 +231,17 @@ export function addUsage(into: AiUsage, usage: AiUsage): void {
 /** Accumulates the model usage of one step list into a running total. */
 function addStepsUsage(usage: AiUsage, steps: readonly StepRecord[]): void {
   for (const step of steps) {
+    usage.calls += step.metrics?.modelCalls ?? step.model?.calls ?? 0;
     if (step.model === undefined) continue;
-    usage.calls += step.model.calls;
+    usage.pricedCalls += step.model.pricedCalls ?? 0;
     usage.tokens += step.model.inputTokens + step.model.outputTokens;
     usage.inputTokens += step.model.inputTokens;
     usage.cachedTokens += step.model.cacheReadTokens ?? 0;
     if (step.model.estimatedCostUsd !== undefined) {
       usage.costUsd = (usage.costUsd ?? 0) + step.model.estimatedCostUsd;
+    } else if (step.model.pricedCalls) {
+      // A priced step with no sum overflowed. Later turns cannot restore the missing amount.
+      usage.costUsd = Infinity;
     }
   }
 }
@@ -259,13 +266,16 @@ export function sumUsage(items: readonly { readonly usage: AiUsage }[]): AiUsage
  * the provider served from its prompt cache, and appears only when that part
  * is not empty.
  */
-export function usageText(usage: AiUsage): string | undefined {
+export function usageText(usage: AiUsage, reportMissingCost = false): string | undefined {
   if (usage.calls === 0) return undefined;
   const cached =
     usage.cachedTokens > 0 && usage.inputTokens > 0
       ? ` · ${String(Math.round((usage.cachedTokens / usage.inputTokens) * 100))}% cached`
       : '';
-  const cost = usage.costUsd === undefined ? '' : ` · ${formatCost(usage.costUsd)}`;
+  let cost = reportMissingCost ? ' · cost unavailable' : '';
+  if (usage.costUsd !== undefined && Number.isFinite(usage.costUsd)) {
+    cost = ` · ${formatCost(usage.costUsd, usage.pricedCalls, usage.calls)}`;
+  }
   return `${formatTokens(usage.tokens)} tokens${cached}${cost}`;
 }
 

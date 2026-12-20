@@ -783,7 +783,7 @@ export class StepTraceSession {
     }
     const templated = templateTrace(trace, this.options.templates);
     if (templated === undefined) return 'skipped';
-    this.cache.staged.push({ kind: 'write', keyHash: this.keyHash, trace: templated, step: this.options.step });
+    this.cache.staged.push({ kind: 'write', keyHash: this.keyHash, trace: templated, step: this.options.step, replacement: this.readEntryHit });
     return 'staged';
   }
 

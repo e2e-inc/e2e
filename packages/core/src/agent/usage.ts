@@ -18,6 +18,7 @@ interface Usage {
 /** A provider total is authoritative only when every call reports both token counts. */
 export class ModelUsage {
   private records = 0;
+  private pricedCalls = 0;
   private inputTokens = 0;
   private outputTokens = 0;
   private peakTokensPerCall = 0;
@@ -45,7 +46,9 @@ export class ModelUsage {
       this.accounting = 'adapter-upper-bound';
     }
     const cost = usage.estimatedCostUsd;
-    if (this.estimatedCostUsd !== null && cost !== undefined && Number.isFinite(cost) && cost >= 0) {
+    if (cost !== undefined && Number.isFinite(cost) && cost >= 0) {
+      this.pricedCalls += 1;
+      if (this.estimatedCostUsd === null) return tokens;
       const total = (this.estimatedCostUsd ?? 0) + cost;
       this.estimatedCostUsd = Number.isFinite(total) ? total : null;
     }
@@ -66,11 +69,19 @@ export class ModelUsage {
       ...provenance,
       calls,
       tokenAccounting: calls > this.records ? 'adapter-upper-bound' : this.accounting,
-      inputTokens: this.inputTokens,
-      outputTokens: this.outputTokens,
+      ...this.totals(),
       peakTokensPerCall: this.peakTokensPerCall,
       ...(this.cacheReadTokens === undefined ? {} : { cacheReadTokens: this.cacheReadTokens }),
       ...(this.cacheWriteTokens === undefined ? {} : { cacheWriteTokens: this.cacheWriteTokens }),
+    };
+  }
+
+  /** Usage shared by agent steps and test filters, including turns with no reported price. */
+  totals(): Pick<StepModelInfo, 'inputTokens' | 'outputTokens' | 'pricedCalls' | 'estimatedCostUsd'> {
+    return {
+      inputTokens: this.inputTokens,
+      outputTokens: this.outputTokens,
+      pricedCalls: this.pricedCalls,
       ...(typeof this.estimatedCostUsd === 'number' ? { estimatedCostUsd: this.estimatedCostUsd } : {}),
     };
   }

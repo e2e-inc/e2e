@@ -225,6 +225,25 @@ describe('trace cache: unconfirmed traces are withheld and poisoned entries evic
     project.cleanup();
   }, 120_000);
 
+  it('does not promote a replacement after an early check passes and a later one fails', async () => {
+    project = createProject({ 'tests/act.e2e.ts': SUITE });
+    await runExisting(project, options());
+    rewriteOnlyEntry(project, (payload) => ({
+      ...payload,
+      actions: payload.actions.map((action) => action.name === 'tap'
+        ? { ...action, target: { ...action.target, name: 'Old label' } }
+        : action),
+    }));
+    const previous = entryFileState(project);
+    const stricter = SUITE.replace("toHaveText('2');", `toHaveText('2');
+  await expect(screen.getByRole('status')).toHaveText('3', { timeout: 500 });`);
+    writeFileSync(path.join(project.dir, 'tests', 'act.e2e.ts'), stricter);
+    const failed = await runExisting(project, options());
+    expect(failed.exitCode).toBe(1);
+    expect(actStep(failed).cache).toMatchObject({ mode: 'missed', reason: 'target-not-found', write: 'unconfirmed' });
+    expect(entryFileState(project)).toEqual(previous);
+  });
+
   it('evicts a previously good entry once its flow is implicated in a failure', async () => {
     project = createProject({ 'tests/act.e2e.ts': SUITE });
     await runExisting(project, options());

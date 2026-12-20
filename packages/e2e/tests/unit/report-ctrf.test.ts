@@ -48,7 +48,7 @@ describe('renderCtrfReport', () => {
         runner: { name: 'e2e', version: '1.2.3' },
         environment: { trustNoticeShown: false, os: 'darwin 25.1.0', arch: 'arm64', runtime: 'node' },
         git: { commit: 'a'.repeat(40), branch: 'main' },
-        usage: { ...doc().run.usage, modelTokens: 10, modelCachedTokens: 4, estimatedCostUsd: 0.5 },
+        usage: { ...doc().run.usage, modelTokens: 10, modelCalls: 3, pricedModelCalls: 2, modelCachedTokens: 4, estimatedCostUsd: 0.5 },
       }),
     );
     expect(document).toMatchObject({
@@ -63,7 +63,7 @@ describe('renderCtrfReport', () => {
         tests: [],
         environment: { commit: 'a'.repeat(40), branchName: 'main', osPlatform: 'darwin', osRelease: '25.1.0' },
       },
-      extra: { [KEY]: { runId: RUN_ID, status: 'passed', exitCode: 0, configDigest: '0'.repeat(64), usage: { modelTokens: 10, modelCachedTokens: 4, estimatedCostUsd: 0.5 } } },
+      extra: { [KEY]: { runId: RUN_ID, status: 'passed', exitCode: 0, configDigest: '0'.repeat(64), usage: { modelTokens: 10, modelCalls: 3, pricedModelCalls: 2, modelCachedTokens: 4, estimatedCostUsd: 0.5 } } },
     });
     expect(document).not.toHaveProperty('runId');
     expect(document.results).not.toHaveProperty('errors');

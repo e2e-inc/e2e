@@ -13,6 +13,21 @@ function pass(id: string, systemLoad?: ReportSystemLoad) {
   return reportDocument({ id, ...(systemLoad === undefined ? {} : { systemLoad }) });
 }
 
+describe('foldLastRun model usage', () => {
+  it('counts both runs without extending the model prohibition to a prior live run', () => {
+    const first = pass('first');
+    const second = pass('second');
+    Object.assign(first.run.usage, { modelCalls: 3, pricedModelCalls: 1, estimatedCostUsd: 0.5, noModel: false, strictCache: true });
+    Object.assign(second.run.usage, { modelCalls: 0, pricedModelCalls: 0, noModel: true, strictCache: true });
+    expect(foldLastRun(second, first).run.usage).toMatchObject({
+      modelCalls: 3, pricedModelCalls: 1, estimatedCostUsd: 0.5, noModel: false, strictCache: true,
+    });
+    const legacy = foldLastRun(second, pass('older')).run.usage;
+    expect(legacy.modelCalls).toBeUndefined();
+    expect(legacy.noModel).toBeUndefined();
+  });
+});
+
 describe('foldLastRun system load', () => {
   it("keeps the first pass's warning when the rerun ran quiet", () => {
     const first = warned('first pass ran hot');

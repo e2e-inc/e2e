@@ -66,6 +66,7 @@ import { copyServiceValues, NO_SERVICES, pickServices, seenServices, servicesToS
 import { setSecretRegistry } from '@e2e-dev/core/lib/secrets';
 import type { RecordingMode } from '../types/project.ts';
 import type { BuiltinReporter, E2EConfig, Reporter } from '../run-types.ts';
+import { ModelUsage } from '@e2e-dev/core/lib/agent/usage';
 import { checkAgentTools, modelLabel } from '@e2e-dev/core/lib/config/agent';
 import { boundedInt, describeValue, positiveInt, timerMs } from '@e2e-dev/core/lib/config/validate';
 import { detectGit, redactGit, type GitInfo } from '../internal/git-info.ts';
@@ -217,6 +218,8 @@ export interface RunOptions {
   ignoreSnapshots?: boolean | undefined;
   /** Turns `cache.strict` on (`--strict-cache`): an `agent.act` replays its recording or fails, and never calls a model. */
   strictCache?: boolean | undefined;
+  /** Forbid live agent execution and judgment, and refuse dynamic test filters (`--no-model`). */
+  noModel?: boolean | undefined;
   /** Rewrites the stored screenshots `toHaveScreenshot` finds different (`--update-snapshots`). */
   updateSnapshots?: boolean | undefined;
   /**
@@ -527,6 +530,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
   if (options.ignoreSnapshots === true) cli.ignoreSnapshots = true;
   if (options.noCache === true) cli.cache = 'off';
   if (options.strictCache === true) cli.cacheStrict = true;
+  if (options.noModel === true) cli.noModel = true;
   if (options.updateSnapshots === true) cli.updateSnapshots = true;
   if (options.output !== undefined) cli.output = options.output;
   if (options.cacheDir !== undefined) cli.cacheDir = options.cacheDir;
@@ -693,6 +697,8 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
   let sinceLastRun: SinceLastRun | undefined;
   // What each test filter decided, once they ran, and the change they judged.
   let filterReport: readonly ReportFilter[] = [];
+  let filterCalls = 0;
+  const filterUsage = new ModelUsage();
   let changesReport: ReportChanges | undefined;
   // The results of the pairs that never run (skipped, filtered by a flag, or
   // left out by a filter), from selection until the scheduler starts and
@@ -719,6 +725,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
       runErrors,
       changes: changesReport,
       filters: filterReport,
+      filterUsage: { calls: filterCalls, ...filterUsage.totals() },
       explore: options.tests?.explore?.snapshot(),
       // Only a shard the config load validated is recorded.
       shard: loaded.config === undefined ? undefined : options.shard,
@@ -884,6 +891,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     pauses.end();
     emit({
       type: 'run-finished',
+      usage: report.run.usage,
       status,
       exitCode,
       durationMs: report.run.durationMs,
@@ -1070,6 +1078,19 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
           notice: (message) => notice('filter', message),
           step: (name, work) => setupStep({ kind: 'filter', name }, () => debug.time('filter', work), (call) => (call.outcome === 'answered' ? undefined : call.outcome)),
           timeoutMs: options.filterTimeout,
+          startModelCall: () => {
+            filterCalls += 1;
+            let finished = false;
+            return ({ inputTokens, outputTokens, estimatedCostUsd }) => {
+              if (finished) return;
+              finished = true;
+              filterUsage.record({
+                ...(inputTokens === undefined ? {} : { inputTokens }),
+                ...(outputTokens === undefined ? {} : { outputTokens }),
+                estimatedCostUsd,
+              });
+            };
+          },
         });
         selection = filtered.selection;
         relevance = filtered.relevance;

@@ -743,6 +743,10 @@
       "events": 0,
       "modelTokens": 0,
       "modelCachedTokens": 0,
+      "modelCalls": 0,
+      "pricedModelCalls": 0,
+      "noModel": true,
+      "strictCache": true,
       "maxModelCallsInStep": 0,
       "maxActionStepsInStep": 0
     },

@@ -407,6 +407,7 @@ export function runCompletedEvent(report: Report1Document, context: RunContext):
   const recorded = [...scopes(report)];
   const steps = recorded.flatMap((scope) => scope.steps ?? []);
   const models = steps.flatMap((step) => (step.model === undefined ? [] : [step.model]));
+  const calls = run.usage.modelCalls ?? models.reduce((total, model) => total + model.calls, 0);
   const first = models[0];
   const firstModel = first === undefined ? undefined : splitModel(first);
   // Run-level first, then each scope's in the order it recorded them: the first is the one that decided the status.
@@ -463,12 +464,12 @@ export function runCompletedEvent(report: Report1Document, context: RunContext):
       model_gateway: first?.provider ?? null,
       model_provider: firstModel?.provider ?? null,
       model_id: firstModel === undefined ? null : plainToken(firstModel.id),
-      model_calls: models.reduce((total, model) => total + model.calls, 0),
+      model_calls: calls,
       ...modelCallsByApi(steps),
       model_tokens: run.usage.modelTokens,
       model_cached_tokens: run.usage.modelCachedTokens ?? null,
       estimated_cost_usd: run.usage.estimatedCostUsd ?? null,
-      cost_source: costSource(run.usage, models.length),
+      cost_source: costSource(run.usage, calls),
       artifact_bytes: run.usage.artifactBytes,
       errors: run.errors.length,
       primary_error_code: primary === undefined ? null : errorCodeToken(primary.code),

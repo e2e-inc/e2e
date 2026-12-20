@@ -6,6 +6,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import picocolors from 'picocolors';
 import { resultId } from '@e2e-dev/core/lib/internal/ids';
 import { visibleWidth } from '../../src/report/format.ts';
+import { reportDocument } from '../helpers/report.ts';
 import { DotProgress } from '../../src/report/dot.ts';
 import { LineProgress } from '../../src/report/line.ts';
 import { ListReporter } from '../../src/report/list.ts';
@@ -199,7 +200,7 @@ function runFinished(
     aiTracePath?: string;
     systemLoad?: ReportSystemLoad;
   } = {},
-): RunEventFact {
+): RunEventOf<'run-finished'> {
   return {
     type: 'run-finished',
     status: overrides.status ?? 'passed',
@@ -559,6 +560,19 @@ describe('ListReporter', () => {
   });
 
   describe('summary', () => {
+    it.each([
+      [{ noModel: true, modelCalls: 0, pricedModelCalls: 0 }, '0 model calls ($0.00)'],
+      [{ noModel: false, modelCalls: 2, pricedModelCalls: 0 }, 'cost unavailable · 2 model calls'],
+      [{ noModel: false, modelCalls: 3, pricedModelCalls: 2, estimatedCostUsd: 0.25 }, '$0.25 (partial, 1 unpriced) · 3 model calls'],
+    ] as const)('includes the final totals even for calls before the first test step %j', (usage, expected) => {
+      const { lines, output } = capture();
+      const reporter = plainReporter(output);
+      reporter.handle(runStarted());
+      const end = runFinished({ reportPath: 'r.json' });
+      reporter.handle({ ...end, usage: { ...reportDocument().run.usage, ...usage } });
+      expect(lines.find((line) => line.trimStart().startsWith('AI '))).toContain(expected);
+    });
+
     it('closes with each failed test after the reporter rows: its file and failing line, else its declaration, the error, and the trace page', () => {
       /** A failed attempt whose error the runner located at `file:line`. */
       const thrownAt = (message: string, file: string, line: number): AttemptRecord => {
@@ -2262,7 +2276,7 @@ function agentStepRecord(
     events: [],
     artifacts: [],
     ...(cache === undefined ? {} : { cache }),
-    model: usage,
+    model: { ...usage, pricedCalls: usage.estimatedCostUsd === undefined ? 0 : usage.calls },
   } as unknown as AttemptRecord['steps'][number];
 }
 

@@ -1690,6 +1690,7 @@ A filter is `{ name, filter(tests, context) }`. `filter` gets one
 | `TestFilterContext.projectRoot` | Absolute project root, spelled as on disk like `changes.root`. |
 | `TestFilterContext.configFile` | The config file the run loaded, relative to `changes.root` like `changes.files`. `undefined` for a config object or a file outside the repository. |
 | `TestFilterContext.signal` | Aborts when the run is interrupted, or with a `TimeoutError` after 5 minutes. |
+| `TestFilterContext.startModelCall` | Optional during a run. Call before sending a model request, then call the returned function once with its usage. See [custom filters](/filters). |
 | `TestFilterContext.log` | Prints one progress line. |
 | `TestFilterContext.redact` | Replaces every fixed-value secret and credential password in `text`, and any run of 8 or more consecutive characters of one. |
 | `TestFilterChanges.base` | The merge base of the `--changed-since` ref and `HEAD`. |
@@ -2023,7 +2024,11 @@ cache: { store: createStore(cacheUrl) },
 ```
 
 - Each worker constructs its own.
-- Exempt from the CI demotion: it states its own trust through `writable`.
+- CI honors your configured mode. Setting `writable: false` prevents all
+  writes and deletes, including evictions and metadata updates.
+- A `read` hit returns `{ status: 'hit', entry, bytes }`. Store the trace
+  passed to `write` as `entry.payload`, with `entry.schemaVersion` set to
+  `'trace-1'` and `entry.createdAt` set to an ISO timestamp.
 - `--cache-dir` beside it is `INVALID_CONFIG`, and `E2E_CACHE_DIR` is ignored.
 - `write` persists one trace and returns `{ bytes: number }`, or `undefined`
   when not written.

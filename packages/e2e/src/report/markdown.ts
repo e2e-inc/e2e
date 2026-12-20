@@ -253,16 +253,22 @@ function modelInput(run: ReportRun): { input: number; cached: number } {
  */
 function spendLine(run: ReportRun, entries: readonly Entry[]): string | undefined {
   const totals = agentTotals(entries.flatMap((entry) => entry.final.final.steps));
-  if (totals.steps === 0 && run.usage.modelTokens === 0) return undefined;
+  const calls = run.usage.modelCalls ?? totals.calls;
+  if (totals.steps === 0 && run.usage.modelTokens === 0 && calls === 0 && !run.usage.noModel) return undefined;
   const parts = [plural(totals.steps, 'agent step')];
   if (totals.replayed > 0) parts.push(`${totals.replayed} replayed from cache`);
-  if (totals.calls > 0) parts.push(plural(totals.calls, 'model call'));
+  if (calls > 0) parts.push(plural(calls, 'model call'));
+  else if (run.usage.noModel) parts.push('0 model calls ($0.00)');
   if (run.usage.modelTokens > 0) {
     const { input, cached } = modelInput(run);
     const share = cached === 0 || input === 0 ? '' : ` (${Math.round((cached / input) * 100)}% cached)`;
     parts.push(`${formatTokens(run.usage.modelTokens)} tokens${share}`);
   }
-  if (run.usage.estimatedCostUsd !== undefined) parts.push(formatCost(run.usage.estimatedCostUsd));
+  if (run.usage.estimatedCostUsd !== undefined) {
+    parts.push(formatCost(run.usage.estimatedCostUsd, run.usage.pricedModelCalls, calls));
+  } else if (calls > 0 && run.usage.pricedModelCalls !== undefined) {
+    parts.push('cost unavailable');
+  }
   return parts.join(' · ');
 }
 

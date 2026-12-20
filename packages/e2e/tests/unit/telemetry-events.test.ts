@@ -39,6 +39,12 @@ function reportWithAttempts(...attempts: Parameters<typeof reportAttempt>[0][]) 
 }
 
 describe('telemetry events', () => {
+  it('counts filter turns even when no test step has a model record', () => {
+    const report = reportWithAttempts({});
+    report.run.usage.modelCalls = 2;
+    expect(runCompletedEvent(report, RUN).properties).toMatchObject({ model_calls: 2, cost_source: 'none' });
+  });
+
   it('the session event carries the command and the flag names only, and how it ended once known', () => {
     expect(cliSessionEvent('cache ls', ['--config'])).toEqual({
       name: EVENT_CLI_SESSION,

@@ -71,6 +71,7 @@ export interface CliOverrides {
   cache?: CacheMode;
   /** `--strict-cache`: turns `cache.strict` on for the run. */
   cacheStrict?: boolean;
+  noModel?: boolean;
   /** `--update-snapshots`: `toHaveScreenshot` rewrites a stored screenshot that differs. */
   updateSnapshots?: boolean;
   /** `--output <dir>`: the results directory for this run, over the config's `output`. */
@@ -274,6 +275,7 @@ function resolveConfig(raw: ProjectConfig, options: ConfigOptions): ResolvedConf
     agent,
     agents,
     cache,
+    noModel: cli.noModel === true,
     updateSnapshots: cli.updateSnapshots === true,
     limits,
     ignoreSnapshots: cli.ignoreSnapshots === true || configIgnoreSnapshots === true,

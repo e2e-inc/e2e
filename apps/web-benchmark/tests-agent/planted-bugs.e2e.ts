@@ -29,7 +29,7 @@ test('cart totals: a judgment catches the stale order summary', { tags: [LIVE] }
   expect(caught).toBe(true);
 });
 
-test('checkout review: a judgment catches the broken copy', async ({ screen, agent }) => {
+test('checkout review: a judgment catches the broken copy', { tags: [LIVE] }, async ({ screen, agent }) => {
   await screen.navigate('/e/checkout-review');
   const caught = await caughtTheBug(() =>
     agent.assert('the greeting addresses the customer by a real first name and the delivery estimate names a date'),

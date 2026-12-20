@@ -107,6 +107,7 @@ export function combineReportUsage(a: ReportRun['usage'], b: ReportRun['usage'],
   const optional = (x: number | undefined, y: number | undefined): number | undefined => (x === undefined && y === undefined ? undefined : (x ?? 0) + (y ?? 0));
   const cachedTokens = optional(a.modelCachedTokens, b.modelCachedTokens);
   const cost = optional(a.estimatedCostUsd, b.estimatedCostUsd);
+  const overflowed = [a, b].some((usage) => (usage.pricedModelCalls ?? 0) > 0 && usage.estimatedCostUsd === undefined);
   return {
     discoveredResults,
     maxAgentContextBytes: Math.max(a.maxAgentContextBytes, b.maxAgentContextBytes),
@@ -115,11 +116,16 @@ export function combineReportUsage(a: ReportRun['usage'], b: ReportRun['usage'],
     artifactBytes: a.artifactBytes + b.artifactBytes,
     downloads: a.downloads + b.downloads,
     events: a.events + b.events,
-    modelTokens: a.modelTokens + b.modelTokens,
+    modelTokens: Math.min(Number.MAX_SAFE_INTEGER, a.modelTokens + b.modelTokens),
+    // A missing counter in a legacy report cannot prove zero calls in the fold.
+    ...(a.modelCalls === undefined || b.modelCalls === undefined ? {} : { modelCalls: a.modelCalls + b.modelCalls }),
+    ...(a.pricedModelCalls === undefined || b.pricedModelCalls === undefined ? {} : { pricedModelCalls: a.pricedModelCalls + b.pricedModelCalls }),
+    ...(a.noModel === undefined || b.noModel === undefined ? {} : { noModel: a.noModel && b.noModel }),
+    ...(a.strictCache === undefined || b.strictCache === undefined ? {} : { strictCache: a.strictCache && b.strictCache }),
     maxModelCallsInStep: Math.max(a.maxModelCallsInStep, b.maxModelCallsInStep),
     maxActionStepsInStep: Math.max(a.maxActionStepsInStep, b.maxActionStepsInStep),
     ...(cachedTokens === undefined ? {} : { modelCachedTokens: cachedTokens }),
-    ...(cost === undefined ? {} : { estimatedCostUsd: cost }),
+    ...(cost === undefined || overflowed || !Number.isFinite(cost) ? {} : { estimatedCostUsd: cost }),
   };
 }
 

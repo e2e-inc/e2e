@@ -447,6 +447,8 @@ export function renderCtrfReport(report: Report1Document, options: CtrfReportOpt
         configDigest: run.project.configDigest,
         usage: {
           modelTokens: run.usage.modelTokens,
+          ...(run.usage.modelCalls === undefined ? {} : { modelCalls: run.usage.modelCalls }),
+          ...(run.usage.pricedModelCalls === undefined ? {} : { pricedModelCalls: run.usage.pricedModelCalls }),
           ...(run.usage.modelCachedTokens === undefined ? {} : { modelCachedTokens: run.usage.modelCachedTokens }),
           ...(run.usage.estimatedCostUsd === undefined ? {} : { estimatedCostUsd: run.usage.estimatedCostUsd }),
         },

@@ -8,7 +8,7 @@
 import { formatMs, table } from '@e2e-dev/core/lib/internal/debug';
 import type { ResultRecord, SerialGroupRecord } from '../run/records.ts';
 import type { StepRecord } from '@e2e-dev/core/lib/run/steps';
-import { stepModelLabel } from './format.ts';
+import { stepModelLabel, stepsUsage } from './format.ts';
 
 /**
  * Renders one aligned table of every agent step in the run, in execution
@@ -32,21 +32,14 @@ export function agentStepTable(
     formatMs(eventMs(step, 'model')),
     formatMs(eventMs(step, 'observation')),
     formatMs(eventMs(step, 'engine')),
-    String(step.model?.calls ?? 0),
+    String(step.metrics?.modelCalls ?? step.model?.calls ?? 0),
     `${String(step.model?.inputTokens ?? 0)}/${String(step.model?.outputTokens ?? 0)}`,
     cachedShare(step),
-    step.model?.estimatedCostUsd === undefined ? '-' : formatUsd(step.model.estimatedCostUsd),
+    step.model?.estimatedCostUsd === undefined ? '-' : formatUsd(step.model.estimatedCostUsd, step.model.pricedCalls, step.model.calls),
   ]);
 
-  const knownCosts = steps
-    .map((step) => step.model?.estimatedCostUsd)
-    .filter((cost): cost is number => cost !== undefined);
-  const total =
-    knownCosts.length === 0
-      ? ''
-      : `, total ${formatUsd(knownCosts.reduce((sum, cost) => sum + cost, 0))}${
-          knownCosts.length < steps.length ? '+' : ''
-        }`;
+  const { calls, pricedCalls, costUsd } = stepsUsage([steps]);
+  const total = costUsd === undefined || !Number.isFinite(costUsd) ? '' : `, total ${formatUsd(costUsd, pricedCalls, calls)}`;
   const sharedModel = mixedModels || models.size === 0 ? '' : `, model ${[...models][0] ?? ''}`;
 
   return table(
@@ -117,9 +110,9 @@ function truncate(value: string, maxLength: number): string {
   return `${value.slice(0, maxLength - 1)}…`;
 }
 
-function formatUsd(value: number): string {
+function formatUsd(value: number, priced: number | undefined, calls: number): string {
   const digits = value >= 0.1 ? 2 : 6;
   const trimmed = value.toFixed(digits).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
-  return `$${trimmed}`;
+  return `$${trimmed}${priced !== undefined && priced < calls ? '+' : ''}`;
 }
 

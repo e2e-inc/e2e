@@ -68,6 +68,7 @@ export interface StepModelInfo {
    */
   cacheReadTokens?: number;
   cacheWriteTokens?: number;
+  pricedCalls?: number;
   estimatedCostUsd?: number;
 }
 

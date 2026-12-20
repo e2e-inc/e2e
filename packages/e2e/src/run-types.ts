@@ -215,6 +215,12 @@ export interface TestFilterContext {
    * 5 minutes; hand it to every model and network call.
    */
   readonly signal: AbortSignal;
+  /** Count a logical model call before sending it. Give the returned callback its usage once the provider answers. */
+  startModelCall?(): (usage: {
+    inputTokens?: number | undefined;
+    outputTokens?: number | undefined;
+    estimatedCostUsd?: number | undefined;
+  }) => void;
   /** Prints one progress line as a run notice. */
   log(line: string): void;
   /** Replaces every fixed-value secret and credential password in `text`, and any run of 8 or more consecutive characters of one. */

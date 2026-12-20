@@ -2,7 +2,7 @@ import type { Report } from 'e2e';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { buildModel, formatDuration, formatTokens, loadWarnings, selectedTarget, statusTabs, stepDepths, timedVideos, verdictAttempt, videoName, videoPosition, type Artifact, type Step } from '../../app/data.ts';
+import { buildModel, formatCost, formatDuration, formatTokens, loadWarnings, selectedTarget, statusTabs, stepDepths, timedVideos, verdictAttempt, videoName, videoPosition, type Artifact, type Step } from '../../app/data.ts';
 import { ListView } from '../../app/list.tsx';
 import { bindRouteListeners, replaceRoute, useRoute } from '../../app/route.ts';
 import { TestView } from '../../app/test.tsx';
@@ -151,6 +151,15 @@ describe('a failed test whose retry the run interrupted', () => {
     expect(view(null)).toContain('card declined');
     expect(view(null)).not.toContain('run interrupted');
     expect(view('2')).toContain('run interrupted in phase body');
+  });
+});
+
+describe('formatCost', () => {
+  it('distinguishes partial, missing, free and legacy amounts', () => {
+    expect(formatCost(0.25, 1, 2)).toBe('$0.25 (partial, 1 unpriced)');
+    expect(formatCost(undefined, 0, 2)).toBe('cost unavailable');
+    expect(formatCost(0, 2, 2)).toBe('$0.0000');
+    expect(formatCost(0.25, undefined, undefined)).toBe('$0.25');
   });
 });
 

@@ -21,7 +21,7 @@
 import type { ExploreProgress } from '../explore/progress.ts';
 import { errorMessage, type SerializedError } from '@e2e-dev/core/lib/internal/errors';
 import { timestamp } from '@e2e-dev/core/lib/internal/ids';
-import type { FilterOutcome, ReportSystemLoad } from '../report/build.ts';
+import type { FilterOutcome, ReportSystemLoad, ReportUsage } from '../report/build.ts';
 import type { MachineInfo, RunnerInfo } from '../report/run-context.ts';
 import type { CiInfo } from '../internal/ci.ts';
 import type { GitInfo } from '../internal/git-info.ts';
@@ -389,6 +389,7 @@ export type RunEventFact =
     }
   | {
       readonly type: 'run-finished';
+      readonly usage?: ReportUsage;
       readonly status: RunStatus;
       readonly exitCode: RunExitCode;
       /** The report's run time in milliseconds, excluding intervals when all running workers were held. */

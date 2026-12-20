@@ -312,8 +312,11 @@ export function formatClock(seconds: number): string {
   return `${Math.floor(tenths / 600)}:${((tenths % 600) / 10).toFixed(1).padStart(4, '0')}`;
 }
 
-export function formatCost(usd: number): string {
-  return usd < 0.01 ? `$${usd.toFixed(4)}` : `$${usd.toFixed(2)}`;
+/** The runner reports the sum of known prices, which can cover fewer turns than it ran. */
+export function formatCost(usd: number | undefined, priced: number | undefined, calls: number | undefined): string {
+  if (usd === undefined) return priced !== undefined && calls ? 'cost unavailable' : '';
+  const cost = usd < 0.01 ? `$${usd.toFixed(4)}` : `$${usd.toFixed(2)}`;
+  return priced !== undefined && calls !== undefined && priced < calls ? `${cost} (partial, ${calls - priced} unpriced)` : cost;
 }
 
 export function formatTokens(tokens: number): string {

@@ -10,6 +10,38 @@ import { snapshot } from '../helpers/snapshot.ts';
 import { startWith } from '../helpers/fake-engine.ts';
 
 describe('reported model usage', () => {
+  it('blocks live judgments before dispatch even without a replay cache or on a retryable run', async () => {
+    const project = createProject({ 'tests/usage.e2e.ts': `import { test } from 'e2e';
+      test('assert', ({ agent }) => agent.assert('ready'));
+      test('wait', ({ agent }) => agent.waitFor('ready'));
+      test('extract', ({ agent }) => agent.extract('status', {
+        schema: { '~standard': { version: 1, vendor: 'test', validate: (value) => ({ value }) } },
+      }));` });
+    let dispatches = 0;
+    const model = createScriptedInstance('test', 'usage', async () => {
+      dispatches += 1;
+      return scriptedResult([{ type: 'text', text: JSON.stringify(judgment(true, 'ready')) }], 'stop');
+    });
+    try {
+      const outcome = await runExisting(project, {
+        config: {
+          targets: [{ name: 'fake', engine: defineEngine({ platform: 'custom',
+            name: 'fake', version: '1', start: startWith({ observe: async () => snapshot([]) }),
+          }) }], agents: { default: { model } },
+        },
+        runOptions: { noModel: true, noCache: true, retries: 2 },
+      });
+      expect(dispatches).toBe(0);
+      expect(outcome.exitCode).toBe(2);
+      expect(outcome.results.map((result) => result.attempts.map((attempt) => attempt.error?.code)))
+        .toEqual([['MODEL_DISALLOWED'], ['MODEL_DISALLOWED'], ['MODEL_DISALLOWED']]);
+      expect(outcome.report.run.usage).toMatchObject({ noModel: true, strictCache: false, modelCalls: 0 });
+      assertValidReport(outcome.report);
+    } finally {
+      project.cleanup();
+    }
+  });
+
   it('keeps run totals representable when separate steps overflow their sum', async () => {
     const project = createProject({ 'tests/usage.e2e.ts': `import { test } from 'e2e';
       test('judge twice', async ({ agent }) => {
@@ -30,6 +62,7 @@ describe('reported model usage', () => {
       expect(outcome.status).toBe('passed');
       assertValidReport(outcome.report);
       assertValidReport(JSON.parse(readFileSync(path.join(project.dir, '.e2e/report.json'), 'utf8')));
+      expect(outcome.report.run.usage).toMatchObject({ modelCalls: 2, pricedModelCalls: 2 });
       expect(outcome.report.run.usage.modelTokens).toBe(Number.MAX_SAFE_INTEGER);
       expect(outcome.report.run.usage).not.toHaveProperty('estimatedCostUsd');
       expect(outcome.results[0]!.attempts[0]!.steps.map((step) => step.model?.estimatedCostUsd))

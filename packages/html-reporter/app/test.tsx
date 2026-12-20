@@ -365,7 +365,9 @@ function StepRow({
               <p className="type-code-s text-shade-300">
                 {step.model.provider}/{step.model.model} · {step.model.calls} {step.model.calls === 1 ? 'call' : 'calls'} · {formatTokens(step.model.inputTokens)} in
                 {step.model.cacheReadTokens === undefined ? '' : ` (${formatTokens(step.model.cacheReadTokens)} cached)`} · {formatTokens(step.model.outputTokens)} out
-                {step.model.estimatedCostUsd === undefined ? '' : ` · ${formatCost(step.model.estimatedCostUsd)}`}
+                {step.model.estimatedCostUsd !== undefined || step.model.pricedCalls !== undefined
+                  ? ` · ${formatCost(step.model.estimatedCostUsd, step.model.pricedCalls, step.model.calls)}`
+                  : ''}
               </p>
             </Detail>
           )}
