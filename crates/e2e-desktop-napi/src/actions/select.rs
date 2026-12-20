@@ -45,29 +45,59 @@ pub(super) fn row_label(element: &Element) -> Result<Option<String>, AXError> {
     Ok(crate::snapshot::content_name(&texts))
 }
 
+/// Whether an element's `AXValue` may contribute to its option label. Secure text fields (`AXSecureTextField` role or
+/// subrole) are always excluded, matching `snapshot.rs`, so secrets never leak into option matching or `available:`
+/// error messages.
+pub(super) fn value_text_allowed(ax_role: &str, subrole: Option<&str>, include_textfield: bool) -> bool {
+    if roles::is_secure_field(ax_role, subrole) {
+        return false;
+    }
+    let role = roles::role(ax_role, subrole);
+    roles::text(role) || (include_textfield && role == "textfield")
+}
+
+/// Resolves an element's own name from its AX role, subrole, title, label element text, and description, only invoking
+/// `read_value` when no explicit label exists and `value_text_allowed` permits reading `AXValue`.
+pub(super) fn own_label_from(
+    ax_role: &str,
+    subrole: Option<&str>,
+    title: Option<String>,
+    labelled: Option<String>,
+    description: Option<String>,
+    include_textfield: bool,
+    read_value: impl FnOnce() -> Result<Option<Value>, AXError>,
+) -> Result<Option<String>, AXError> {
+    let non_empty = |text: String| (!text.trim().is_empty()).then_some(text);
+    if let Some(own) = title.and_then(non_empty).or(labelled).or_else(|| description.and_then(non_empty)) {
+        return Ok(Some(own));
+    }
+    if value_text_allowed(ax_role, subrole, include_textfield) {
+        return Ok(read_value()?.and_then(|value| value.display()).and_then(non_empty));
+    }
+    Ok(None)
+}
+
 /// An element's own name, as the snapshot gives it: its title, else the text of the element that labels it
-/// (`AXTitleUIElement`), else its description, else, for a text (or a text field when `include_textfield` is true, as
-/// in an AppKit combo box's dropdown rows), its value.
+/// (`AXTitleUIElement`), else its description, else, for a text (or a non-secure text field when `include_textfield` is
+/// true, as in an AppKit combo box's dropdown rows), its value.
 fn own_label_with(element: &Element, include_textfield: bool) -> Result<Option<String>, AXError> {
-    let values = match element.attributes(&["AXRole", "AXTitle", "AXDescription", "AXValue", "AXTitleUIElement"]) {
+    let values = match element.attributes(&["AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXTitleUIElement"]) {
         Ok(values) => values,
         Err(ax::AX_CANNOT_COMPLETE) => return Err(ax::AX_CANNOT_COMPLETE),
         Err(_) => return Ok(None),
     };
-    let text = |index: usize| values[index].as_ref().and_then(Value::text).map(str::to_owned).filter(|text| !text.trim().is_empty());
-    let role = roles::role(values[0].as_ref().and_then(Value::text).unwrap_or_default(), None);
+    let text = |index: usize| values[index].as_ref().and_then(Value::text).map(str::to_owned);
+    let ax_role = values[0].as_ref().and_then(Value::text).unwrap_or_default();
+    let subrole = values[1].as_ref().and_then(Value::text);
     let labelled = match &values[4] {
         Some(Value::Element(label)) => crate::snapshot::label_of(label)?,
         _ => None,
     };
-    let value_text = || {
-        if roles::text(role) || (include_textfield && role == "textfield") {
-            values[3].as_ref().and_then(Value::display).filter(|text| !text.trim().is_empty())
-        } else {
-            None
-        }
-    };
-    Ok(text(1).or(labelled).or_else(|| text(2)).or_else(value_text))
+    own_label_from(ax_role, subrole, text(2), labelled, text(3), include_textfield, || match element.attribute("AXValue") {
+        Ok(value) => Ok(Some(value)),
+        Err(ax::AX_CANNOT_COMPLETE) => Err(ax::AX_CANNOT_COMPLETE),
+        Err(_) => Ok(None),
+    })
 }
 
 /// An element's own name, as the snapshot gives it: its title, else the text of the element that labels it
@@ -292,18 +322,21 @@ fn open_popup(entry: &Entry, deadline: Instant) -> Outcome<Element> {
     } else {
         "AXPress"
     };
-    let has_fallback = primary != "AXShowMenu" && names.iter().any(|name| name == "AXShowMenu");
+    let has_fallback = should_fallback_to_show_menu("AXPopUpButton", primary, &names, false, false) && !in_web_area(element);
     let before = windows::open_menus(entry.pid);
+    let before_regular = has_fallback.then(|| windows::menu_windows_and_regular(entry.pid).1.len());
     perform(element, primary, "open the list")?;
     let first_wait = if has_fallback { deadline.min(Instant::now() + menu_clicks::MENU_FALLBACK_WAIT) } else { deadline };
     if let Some(menu) = wait_popup_menu(entry, before, first_wait) {
         return Ok(menu);
     }
-    if has_fallback && go("open the list").is_ok() {
+    let opened_other = || shows_popup_child(element) || before_regular.is_some_and(|count| windows::menu_windows_and_regular(entry.pid).1.len() > count);
+    if has_fallback && !opened_other() && go("open the list").is_ok() {
         if let Some(menu) = opened_popup_menu(entry, before, deadline) {
             return Ok(menu);
         }
-        if perform(element, "AXShowMenu", "open the list").is_ok()
+        if !opened_other()
+            && perform(element, "AXShowMenu", "open the list").is_ok()
             && let Some(menu) = wait_popup_menu(entry, before, deadline)
         {
             return Ok(menu);
@@ -392,24 +425,36 @@ pub(super) fn close_combo_with<B>(
     press_toggle: impl FnOnce(B),
     mut wait_until: impl FnMut(&dyn Fn() -> bool) -> bool,
 ) -> bool {
-    if closed() || stopped() {
-        return closed();
+    if closed() {
+        return true;
+    }
+    if stopped() {
+        return false;
     }
     if expanded_settable() {
-        if stopped() || closed() {
-            return closed();
+        if closed() {
+            return true;
+        }
+        if stopped() {
+            return false;
         }
         collapse_expanded();
         if wait_until(&closed) {
             return true;
         }
     }
-    if closed() || stopped() {
-        return closed();
+    if closed() {
+        return true;
+    }
+    if stopped() {
+        return false;
     }
     if let Some(button) = find_toggle() {
-        if stopped() || closed() {
-            return closed();
+        if closed() {
+            return true;
+        }
+        if stopped() {
+            return false;
         }
         press_toggle(button);
         if wait_until(&closed) {
@@ -427,6 +472,25 @@ pub(super) fn confirm_combo_closed(label: &str, closed: bool) -> Outcome<()> {
     } else {
         Err(unclosed(Failure::unconfirmed(codes::ACTION_FAILED, format!("chose \"{label}\", but the combo box's dropdown did not close")), false))
     }
+}
+
+/// Whether `focused` (`AXFocusedWindow`) is the combo box's own window or its dropdown list's window. Unlike
+/// `windows::holds_focus`, a sheet stacked over the combo box's window does not match, so Return sent to
+/// `Route::Process(pid)` cannot activate a sheet's default button or another window's focused control.
+pub(super) fn focused_matches_combo_window<T: PartialEq>(focused: &T, entry_window: &T, combo_window: Option<&T>, list_window: Option<&T>) -> bool {
+    let target = combo_window.unwrap_or(entry_window);
+    focused == target || list_window == Some(focused)
+}
+
+/// Whether `entry`'s combo box window (or its open `list`'s own window) is the app's exact `AXFocusedWindow`.
+fn combo_owns_keyboard_window(entry: &Entry, element: &Element, list: &Element) -> Outcome<bool> {
+    let window = window_of(entry, "choose the option")?;
+    let Some(focused) = element_attribute(&Element::application(entry.pid), "AXFocusedWindow", "read the app's key window")? else {
+        return Ok(false);
+    };
+    let combo_window = element_attribute(element, "AXWindow", "read the combo box's window")?;
+    let list_window = element_attribute(list, "AXWindow", "read the combo box's dropdown window")?;
+    Ok(focused_matches_combo_window(&focused, &window, combo_window.as_ref(), list_window.as_ref()))
 }
 
 /// Selects a preset option from an `AXComboBox` (editable or non-editable) by opening its dropdown list, matching
@@ -530,9 +594,10 @@ fn select_combo_box(entry: &Entry, label: &str, deadline: Instant) -> Outcome<()
     if stalled {
         return Err(unchosen(unread(ax::AX_CANNOT_COMPLETE, "read the list's options")));
     }
-    let Some(item) = found.into_iter().next() else {
+    if found.is_empty() {
         return Err(unchosen(Failure::refused(codes::ELEMENT_NOT_FOUND, combo_missing_message(label, &available, editable))));
-    };
+    }
+    let item = enabled_of(&found, deadline, label).map_err(unchosen)?;
     if settable(&list, "AXSelectedChildren", "select").map_err(unchosen)? {
         go("select").map_err(unchosen)?;
         list.set_elements("AXSelectedChildren", std::slice::from_ref(&item))
@@ -556,19 +621,37 @@ fn select_combo_box(entry: &Entry, label: &str, deadline: Instant) -> Outcome<()
                 if has_confirm {
                     go("choose the option").map_err(|failure| failure.delivered())?;
                     let _ = perform(element, "AXConfirm", "choose the option");
-                } else if combo_list(element).ok().flatten().is_some() {
-                    go("choose the option").map_err(|failure| failure.delivered())?;
-                    // Non-editable NSComboBox exposes neither settable AXValue nor AXConfirm; while its popup window is
-                    // open, AppKit's NSComboBoxWindow intercepts Return to copy the highlighted row into AXValue, and a
-                    // second Return while still expanded dismisses the popup tracking loop cleanly (closing solely via
-                    // AXExpanded = false can leave the next open's first Return closing the stale tracking state).
-                    let _ = input::parse_combo("enter").and_then(|combo| input::press(&combo, Route::Process(entry.pid)));
-                    let _ = until(deadline.min(Instant::now() + MENU_CLOSE_WAIT), || value_text(element).as_deref() == Some(label));
-                    if element.boolean("AXExpanded") == Some(true) && combo_list(element).ok().flatten().is_some() && go("close the combo box").is_ok() {
+                } else if let Some((open_list, _)) = combo_list(element).ok().flatten() {
+                    if !combo_owns_keyboard_window(entry, element, &open_list).map_err(|failure| unclosed(failure.delivered(), close_combo(element)))? {
+                        return Err(unclosed(
+                            Failure::unconfirmed(
+                                codes::ACTION_FAILED,
+                                "the combo box's window is not the app's key window, so Return was not sent to commit the option",
+                            )
+                            .with_details(serde_json::json!({ "cause": "exact_window_focus_unconfirmed" })),
+                            close_combo(element),
+                        ));
+                    }
+                    if combo_list(element).ok().flatten().is_some() {
+                        go("choose the option").map_err(|failure| unclosed(failure.delivered(), close_combo(element)))?;
+                        // Non-editable NSComboBox exposes neither settable AXValue nor AXConfirm; while its popup window is
+                        // open and its window is key, AppKit's NSComboBoxWindow intercepts Return to copy the highlighted
+                        // row into AXValue, and a second Return while still expanded dismisses the popup tracking loop
+                        // cleanly (closing solely via AXExpanded = false can leave the next open's first Return closing
+                        // the stale tracking state).
                         let _ = input::parse_combo("enter").and_then(|combo| input::press(&combo, Route::Process(entry.pid)));
-                        let _ = until(deadline.min(Instant::now() + MENU_CLOSE_WAIT), || {
-                            element.boolean("AXExpanded") != Some(true) && combo_list(element).ok().flatten().is_none()
-                        });
+                        let _ = until(deadline.min(Instant::now() + MENU_CLOSE_WAIT), || value_text(element).as_deref() == Some(label));
+                        if element.boolean("AXExpanded") == Some(true)
+                            && let Some((still_open, _)) = combo_list(element).ok().flatten()
+                            && combo_owns_keyboard_window(entry, element, &still_open).unwrap_or(false)
+                            && combo_list(element).ok().flatten().is_some()
+                            && go("close the combo box").is_ok()
+                        {
+                            let _ = input::parse_combo("enter").and_then(|combo| input::press(&combo, Route::Process(entry.pid)));
+                            let _ = until(deadline.min(Instant::now() + MENU_CLOSE_WAIT), || {
+                                element.boolean("AXExpanded") != Some(true) && combo_list(element).ok().flatten().is_none()
+                            });
+                        }
                     }
                 }
             }

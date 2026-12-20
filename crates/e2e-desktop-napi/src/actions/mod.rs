@@ -448,11 +448,50 @@ pub(super) fn click_action(ax_role: &str, names: &[String]) -> Option<&'static s
     None
 }
 
+/// Whether any ancestor role up to the window is `AXWebArea`. Web controls with `aria-haspopup` map to
+/// `AXPopUpButton`/`AXMenuButton` and expose `AXShowMenu` for their context menu, never for opening a web dropdown.
+pub(super) fn has_web_area_ancestor(mut next_parent_role: impl FnMut() -> Option<String>) -> bool {
+    for _ in 0..64 {
+        let Some(role) = next_parent_role() else {
+            return false;
+        };
+        if role == "AXWebArea" {
+            return true;
+        }
+        if matches!(role.as_str(), "AXWindow" | "AXApplication") {
+            return false;
+        }
+    }
+    false
+}
+
+/// Whether `element` sits inside an `AXWebArea`.
+pub(super) fn in_web_area(element: &Element) -> bool {
+    let mut cursor = element.element("AXParent");
+    has_web_area_ancestor(|| {
+        let current = cursor.take()?;
+        cursor = current.element("AXParent");
+        Some(current.text("AXRole").unwrap_or_default())
+    })
+}
+
+/// Whether `element` currently exposes an open `AXMenu` or `AXPopover` child, or reports `AXExpanded == true`.
+pub(super) fn shows_popup_child(element: &Element) -> bool {
+    if element.boolean("AXExpanded") == Some(true) {
+        return true;
+    }
+    element
+        .elements("AXChildren", 32)
+        .ok()
+        .is_some_and(|children| children.iter().any(|child| matches!(child.text("AXRole").as_deref(), Some("AXMenu" | "AXPopover"))))
+}
+
 /// Whether a click on `ax_role` that sent `primary` without opening a menu should fall back to `AXShowMenu`.
-/// Only menu/pop-up buttons that were closed beforehand and also expose `AXShowMenu` fall back: an ordinary
-/// toolbar `AXButton` exposes `AXShowMenu` for toolbar customization, never for a primary click.
-pub(super) fn should_fallback_to_show_menu(ax_role: &str, primary: &str, names: &[String], already_open: bool) -> bool {
-    is_menu_button(ax_role) && primary != "AXShowMenu" && !already_open && names.iter().any(|candidate| candidate == "AXShowMenu")
+/// Only native (non-`AXWebArea`) menu/pop-up buttons that were closed beforehand and also expose `AXShowMenu` fall
+/// back: ordinary toolbar `AXButton`s expose `AXShowMenu` for toolbar customization, and web `aria-haspopup` buttons
+/// inside `AXWebArea` expose `AXShowMenu` for their context menu, never for a primary click.
+pub(super) fn should_fallback_to_show_menu(ax_role: &str, primary: &str, names: &[String], already_open: bool, in_web_area: bool) -> bool {
+    is_menu_button(ax_role) && primary != "AXShowMenu" && !already_open && !in_web_area && names.iter().any(|candidate| candidate == "AXShowMenu")
 }
 
 /// Resolves the `AXShowMenu` fallback after `AXPress` acknowledged a menu-button click without opening a menu.
@@ -487,8 +526,10 @@ fn click_shown(entry: &Entry, deadline: Instant) -> Outcome<()> {
     if let Some(action) = click_action(&ax_role, &names) {
         let opens_menu = is_menu_button(&ax_role);
         // Only a press that opens a menu waits for it, so only it counts the open menus, a read of every window there is.
-        let already_open = opens_menu && select::current_menu(element).ok().flatten().is_some();
+        let already_open = opens_menu && (select::current_menu(element).ok().flatten().is_some() || shows_popup_child(element));
+        let allow_fallback = should_fallback_to_show_menu(&ax_role, action, &names, already_open, false) && !in_web_area(element);
         let before = opens_menu.then(|| windows::open_menus(entry.pid));
+        let before_regular = allow_fallback.then(|| windows::menu_windows_and_regular(entry.pid).1.len());
         // A press on an item of a status menu changes what is open: it closes the menu, or shows the item's submenu.
         // Hosted status items (MenuBarAgent) draw their menu window under the host's PID, not the target app's.
         let picked_from = (in_status_items && ax_role == "AXMenuItem").then(|| element.pid().unwrap_or(entry.pid)).and_then(|pid| {
@@ -497,11 +538,13 @@ fn click_shown(entry: &Entry, deadline: Instant) -> Outcome<()> {
         });
         perform(element, action, "click")?;
         if let Some(before) = before {
-            if should_fallback_to_show_menu(&ax_role, action, &names, already_open) {
-                if !menu_clicks::shown_within(entry.pid, Some(element), before, menu_clicks::MENU_FALLBACK_WAIT, deadline)
-                    && go("click").is_ok()
-                    && !menu_clicks::is_shown(entry.pid, Some(element), before)
-                {
+            if allow_fallback {
+                let opened = || {
+                    menu_clicks::is_shown(entry.pid, Some(element), before)
+                        || shows_popup_child(element)
+                        || before_regular.is_some_and(|count| windows::menu_windows_and_regular(entry.pid).1.len() > count)
+                };
+                if !until(deadline.min(Instant::now() + menu_clicks::MENU_FALLBACK_WAIT), opened) && go("click").is_ok() && !opened() {
                     fallback_show_menu_outcome(perform(element, "AXShowMenu", "click"), || menu_clicks::is_shown(entry.pid, Some(element), before))?;
                     menu_clicks::shown(entry.pid, Some(element), before, deadline);
                 }
@@ -1650,8 +1693,8 @@ mod tests {
     }
 
     #[test]
-    fn opens_menu_buttons_via_press_or_show_menu_and_never_falls_back_on_plain_buttons() {
-        use super::{click_action, should_fallback_to_show_menu};
+    fn opens_menu_buttons_via_press_or_show_menu_and_never_falls_back_on_plain_or_web_buttons() {
+        use super::{click_action, has_web_area_ancestor, should_fallback_to_show_menu};
         let list = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
 
         // Menu / pop-up buttons that only expose AXShowMenu still click via AXShowMenu.
@@ -1660,15 +1703,28 @@ mod tests {
         // Plain buttons exposing only AXShowMenu do not open a context menu on a primary click.
         assert_eq!(click_action("AXButton", &list(&["AXShowMenu"])), None);
 
-        // When both AXPress and AXShowMenu exist, AXPress runs first; menu buttons fall back to AXShowMenu only if closed.
+        // When both AXPress and AXShowMenu exist, AXPress runs first; native menu buttons fall back only if closed.
         let both = list(&["AXShowMenu", "AXPress"]);
         assert_eq!(click_action("AXMenuButton", &both), Some("AXPress"));
-        assert!(should_fallback_to_show_menu("AXMenuButton", "AXPress", &both, false));
-        assert!(should_fallback_to_show_menu("AXPopUpButton", "AXPress", &both, false));
-        assert!(!should_fallback_to_show_menu("AXMenuButton", "AXPress", &both, true), "already open menu should not re-open");
-        assert!(!should_fallback_to_show_menu("AXMenuButton", "AXShowMenu", &both, false));
+        assert!(should_fallback_to_show_menu("AXMenuButton", "AXPress", &both, false, false));
+        assert!(should_fallback_to_show_menu("AXPopUpButton", "AXPress", &both, false, false));
+        assert!(!should_fallback_to_show_menu("AXMenuButton", "AXPress", &both, true, false), "already open menu should not re-open");
+        assert!(!should_fallback_to_show_menu("AXMenuButton", "AXShowMenu", &both, false, false));
+        // Web aria-haspopup buttons inside AXWebArea expose AXShowMenu for context menus, never primary click fallback.
+        assert!(!should_fallback_to_show_menu("AXMenuButton", "AXPress", &both, false, true));
+        assert!(!should_fallback_to_show_menu("AXPopUpButton", "AXPress", &both, false, true));
         // Ordinary toolbar AXButtons expose AXShowMenu for toolbar customization, never for a primary click.
-        assert!(!should_fallback_to_show_menu("AXButton", "AXPress", &both, false));
+        assert!(!should_fallback_to_show_menu("AXButton", "AXPress", &both, false, false));
+
+        // Ancestor walk identifies AXWebArea and stops at AXWindow / AXApplication.
+        let walk = |roles: &[&str]| {
+            let mut iter = roles.iter().map(|role| (*role).to_owned());
+            has_web_area_ancestor(|| iter.next())
+        };
+        assert!(walk(&["AXGroup", "AXWebArea", "AXScrollArea", "AXWindow"]));
+        assert!(!walk(&["AXGroup", "AXToolbar", "AXWindow", "AXWebArea"]));
+        assert!(!walk(&["AXGroup", "AXToolbar", "AXApplication"]));
+        assert!(!walk(&[]));
     }
 
     #[test]
@@ -1756,11 +1812,106 @@ mod tests {
         assert!(!closed);
         assert!(!toggled.get());
 
+        // Cancellation arriving during closed() right before collapse_expanded prevents collapse_expanded and press_toggle.
+        let cancelled = Cell::new(false);
+        let checks = Cell::new(0);
+        let collapsed = Cell::new(false);
+        let toggled = Cell::new(false);
+        let closed = close_combo_with(
+            || cancelled.get(),
+            || {
+                let count = checks.get() + 1;
+                checks.set(count);
+                if count == 2 {
+                    cancelled.set(true);
+                }
+                false
+            },
+            || true,
+            || collapsed.set(true),
+            || Some(()),
+            |()| toggled.set(true),
+            |_| false,
+        );
+        assert!(!closed);
+        assert!(!collapsed.get());
+        assert!(!toggled.get());
+
+        // Cancellation arriving during closed() right before press_toggle prevents press_toggle.
+        let cancelled = Cell::new(false);
+        let checks = Cell::new(0);
+        let toggled = Cell::new(false);
+        let closed = close_combo_with(
+            || cancelled.get(),
+            || {
+                let count = checks.get() + 1;
+                checks.set(count);
+                if count == 3 {
+                    cancelled.set(true);
+                }
+                false
+            },
+            || false,
+            || {},
+            || Some(()),
+            |()| toggled.set(true),
+            |_| false,
+        );
+        assert!(!closed);
+        assert!(!toggled.get());
+
         // Unclosed dropdown after selection reports Delivery::Unknown with menu: "open".
         assert!(confirm_combo_closed("12", true).is_ok());
         let failure = confirm_combo_closed("12", false).unwrap_err();
         assert_eq!(failure.code, codes::ACTION_FAILED);
         assert_eq!(failure.delivery, Delivery::Unknown);
         assert_eq!(failure.details.and_then(|details| details.get("menu").cloned()), Some(serde_json::json!("open")));
+    }
+
+    #[test]
+    fn never_reads_or_exposes_secure_field_values_in_option_labels() {
+        use super::{own_label_from, value_text_allowed};
+        use crate::ax::Value;
+
+        // Regular AXTextField exposes its value only when include_textfield is true (combo box dropdown rows).
+        assert!(value_text_allowed("AXTextField", None, true));
+        assert!(!value_text_allowed("AXTextField", None, false));
+        assert!(value_text_allowed("AXStaticText", None, false));
+        let plain = own_label_from("AXTextField", None, None, None, None, true, || Ok(Some(Value::Text("24".into())))).unwrap();
+        assert_eq!(plain.as_deref(), Some("24"));
+
+        // Secure fields by raw AXRole or AXSubrole never read or expose AXValue, even with include_textfield = true.
+        for (ax_role, subrole) in [("AXSecureTextField", None), ("AXTextField", Some("AXSecureTextField"))] {
+            assert!(!value_text_allowed(ax_role, subrole, true));
+            assert!(!value_text_allowed(ax_role, subrole, false));
+            let untitled =
+                own_label_from(ax_role, subrole, None, None, None, true, || panic!("must never read AXValue of a secure text field ({ax_role}, {subrole:?})"))
+                    .unwrap();
+            assert_eq!(untitled, None);
+            // Public title is still usable without touching AXValue.
+            let titled = own_label_from(ax_role, subrole, Some("Password".into()), None, None, true, || {
+                panic!("must never read AXValue of a secure text field ({ax_role}, {subrole:?})")
+            })
+            .unwrap();
+            assert_eq!(titled.as_deref(), Some("Password"));
+        }
+    }
+
+    #[test]
+    fn sends_combo_return_only_when_combo_or_dropdown_window_is_key() {
+        use super::focused_matches_combo_window;
+
+        // Window 1 holds the combo box; Return is allowed only when Window 1 (or the dropdown's own window) is focused.
+        assert!(focused_matches_combo_window(&1, &1, Some(&1), Some(&1)));
+        assert!(focused_matches_combo_window(&1, &1, None, None));
+        assert!(focused_matches_combo_window(&99, &1, Some(&1), Some(&99)), "dropdown popup window owns focus");
+
+        // Another window or a sheet stacked over Window 1 does not match.
+        assert!(!focused_matches_combo_window(&2, &1, Some(&1), Some(&1)), "rival window is key");
+        assert!(!focused_matches_combo_window(&3, &1, Some(&1), Some(&1)), "sheet over window 1 is key");
+
+        // A combo box inside a sheet matches only while that sheet is key.
+        assert!(focused_matches_combo_window(&3, &1, Some(&3), Some(&3)));
+        assert!(!focused_matches_combo_window(&1, &1, Some(&3), Some(&3)));
     }
 }
