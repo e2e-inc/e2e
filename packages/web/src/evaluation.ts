@@ -1,5 +1,5 @@
 import type { JsonValue } from '@e2e-dev/core';
-import { TestError } from '@e2e-dev/core/engine';
+import { isSecret, TestError, validateJsonValue } from '@e2e-dev/core/engine';
 import { message } from './support.ts';
 
 export const KEEP_NAMES_HELPER = "const __name = ((define) => (target, value) => define(target, 'name', { value, configurable: true }))(({}).constructor.defineProperty);";
@@ -30,6 +30,31 @@ export function pageFunctionSource(fn: (...args: never[]) => unknown): string {
       throw new TestError('EVALUATE_FAILED', 'page function cannot be serialized', { cause });
     }
   }
+}
+
+export function evaluateArgument(arg: unknown): JsonValue | undefined {
+  const copies = new Map<object, unknown>();
+  const copy = (value: unknown): unknown => {
+    if (typeof value !== 'object' || value === null || isSecret(value)) return value;
+    if (copies.has(value)) return copies.get(value);
+    if (Array.isArray(value)) {
+      const items: unknown[] = [];
+      copies.set(value, items);
+      for (let index = 0; index < value.length; index += 1) items.push(copy(value[index]));
+      return items;
+    }
+    const prototype: unknown = Object.getPrototypeOf(value);
+    if (prototype !== Object.prototype && prototype !== null) return value;
+    const record: Record<string, unknown> = prototype === null ? (Object.create(null) as Record<string, unknown>) : {};
+    copies.set(value, record);
+    for (const key of Object.keys(value)) {
+      Object.defineProperty(record, key, { value: copy((value as Record<string, unknown>)[key]), enumerable: true, writable: true, configurable: true });
+    }
+    return record;
+  };
+  const snapshot = copy(arg);
+  validateJsonValue(snapshot, 'evaluate argument');
+  return snapshot as JsonValue | undefined;
 }
 
 type EvaluationReport =
