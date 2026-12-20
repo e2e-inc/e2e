@@ -1596,13 +1596,13 @@ export class DesktopSurface {
     if (screen.truncated) {
       // One that ran out of time and saw no secure field may read whole next time: a capture that failed, not a refusal.
       if (screen.cutShort && secure.length === 0) throw new EngineError('ENGINE_FAILURE', 'the window was read only in part, as the read ran out of time, so it cannot be shown to hold no secure field', { retryable: false });
-      throw unmasked(
-        screen.cutShort
-          ? 'the snapshot did not read the whole window, so a secure field may be missing from it'
-          : screen.truncationReasons?.includes('max_depth') === true
-            ? `the window is deeper than desktop({ maxDepth }) reads (${this.options.maxDepth} levels), so a secure field may be missing from the read`
-            : 'part of the window could not be read whole, so a secure field may be missing from the read',
-      );
+      if (screen.cutShort) {
+        throw unmasked('the snapshot did not read the whole window, so a secure field may be missing from it');
+      }
+      if (screen.truncationReasons?.includes('max_depth') === true) {
+        throw unmasked(`the window is deeper than desktop({ maxDepth }) reads (${this.options.maxDepth} levels), so a secure field may be missing from the read`);
+      }
+      throw unmasked('part of the window could not be read whole, so a secure field may be missing from the read');
     }
     // Keep the unmasked capture in the private directory until cleanup below.
     const directory = await mkdtemp(path.join(this.appProcess.home ?? tmpdir(), 'shot-'));
