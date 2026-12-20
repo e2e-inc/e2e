@@ -553,9 +553,10 @@ fn run(reference: &str, action: Action, deadline: Instant) -> Outcome<()> {
                 return Err(Failure::refused(codes::ACTION_NOT_SUPPORTED, "this element has no context menu"));
             }
             let scrolled = reveal(element, deadline, "right click")?;
-            let before = windows::open_menus(entry.pid);
+            let menu_pid = element.pid().unwrap_or(entry.pid);
+            let before = windows::open_menus(menu_pid);
             after_scroll(scrolled, perform(element, "AXShowMenu", "right click"))?;
-            menu_clicks::shown(entry.pid, before, deadline);
+            menu_clicks::shown(menu_pid, before, deadline);
             Ok(())
         }
         Action::Focus => focus(element, deadline),
