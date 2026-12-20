@@ -407,8 +407,10 @@ function displayLabel(node: RawNode): string | undefined {
  * replacing items at the same count cannot silently redirect an action to
  * another control.
  */
-function isNonInteractiveLeaf(node: RawNode): boolean {
+function isNonInteractiveLeaf(node: RawNode, interactive: boolean): boolean {
   if (!NON_INTERACTIVE_LEAF_ROLES.has(node.role)) return false;
+  // Interactive reads can strip display children from container roles like `layoutitem`, leaving them empty.
+  if (interactive && DISPLAY_CONTAINER_ROLES.has(node.role)) return false;
   if ((node.children?.length ?? 0) > 0 || childrenCut(node)) return false;
   const actions = node.available_actions;
   return actions === undefined || actions.every((action) => PASSIVE_ACTIONS.has(action));
@@ -781,11 +783,13 @@ function canUseLandmarkKey(
   lm: LandmarkInfo | undefined,
   landmarkKey: string | undefined,
   sigs: SiblingSignatures,
+  interactive: boolean,
 ): boolean {
   if (lm === undefined || landmarkKey === undefined) return false;
   if (!isUnnamed(child) || sigs.landmarkCounts.get(landmarkKey) !== 1) return false;
   if (LAYOUT_PANE_ROLES.has(child.role)) return true;
-  if (child.role !== 'group' || lm.capped) return false;
+  // Interactive reads prune statictext, heading, and image leaves before projection, so unnamed groups cannot rely on landmark-only matching.
+  if (interactive || child.role !== 'group' || lm.capped) return false;
   if (!lm.hasContent && lm.key !== '[]') return true;
   return lm.hasInput && !lm.hasAction && lm.headings.some((heading) => sigs.headingCounts.get(`${namedKey}\0${heading}`) === 1);
 }
@@ -796,6 +800,7 @@ function resolveSiblingKey(
   sigs: SiblingSignatures,
   prior: string | undefined,
   priorIdOf: ((identity: string) => string | undefined) | undefined,
+  interactive: boolean,
 ): { readonly seen: string | undefined; readonly intrinsic: boolean } {
   if (isUnread(child)) return { seen: undefined, intrinsic: false };
   if (ctx.plainCount === 1) {
@@ -808,9 +813,9 @@ function resolveSiblingKey(
   if (sigs.namedUnread.has(ctx.namedKey)) return { seen: undefined, intrinsic: false };
   if (ctx.contentKey !== undefined && sigs.contentCounts.get(ctx.contentKey) === 1) return { seen: ctx.contentKey, intrinsic: false };
   if (ctx.textKey !== undefined && sigs.textCounts.get(ctx.textKey) === 1) return { seen: ctx.textKey, intrinsic: false };
-  if (canUseLandmarkKey(child, ctx.namedKey, sigs.landmarks.get(child), ctx.landmarkKey, sigs)) return { seen: ctx.landmarkKey, intrinsic: false };
+  if (canUseLandmarkKey(child, ctx.namedKey, sigs.landmarks.get(child), ctx.landmarkKey, sigs, interactive)) return { seen: ctx.landmarkKey, intrinsic: false };
   if (ctx.contentSigKey !== undefined && sigs.contentSigCounts.get(ctx.contentSigKey) === 1) return { seen: ctx.contentSigKey, intrinsic: false };
-  if (isNonInteractiveLeaf(child)) return { seen: JSON.stringify(['nth', ctx.namedKey, ctx.namedCount, ctx.namedIndex]), intrinsic: false };
+  if (isNonInteractiveLeaf(child, interactive)) return { seen: JSON.stringify(['nth', ctx.namedKey, ctx.namedCount, ctx.namedIndex]), intrinsic: false };
   return { seen: undefined, intrinsic: false };
 }
 
@@ -990,7 +995,7 @@ export function projectSnapshot(
         landmarkKey: lm === undefined ? undefined : JSON.stringify(['landmarks', namedKey, lm.key]),
         contentSigKey: cs === undefined ? undefined : JSON.stringify(['content-sig', namedKey, cs]),
       };
-      const { seen, intrinsic } = resolveSiblingKey(child, ctx, sigs, prior, priorIdOf);
+      const { seen, intrinsic } = resolveSiblingKey(child, ctx, sigs, prior, priorIdOf, interactive);
       const identity = cut ? undefined : seen;
       // An identity two siblings share may pass on to neither, even where their names or content tell them apart now.
       notifyLookAlikes(prior, ctx, sigs, onLookAlike);

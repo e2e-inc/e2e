@@ -1215,4 +1215,68 @@ describe('projectSnapshot', () => {
     expect(leafIds(same)).toEqual(leafIds(before));
     expect(leafIds(grown).some((id) => leafIds(before).includes(id))).toBe(false);
   });
+
+  it('disables unnamed-group landmark keys and display-container nth keys on interactive snapshots', () => {
+    const prunedCards = (snap: string): RawSnapshot => ({
+      snapshot_id: snap,
+      complete: true,
+      tree: {
+        role: 'window',
+        name: 'Posts',
+        children: [
+          {
+            role: 'scrollarea',
+            ref_id: `@${snap}:sb`,
+            available_actions: ['Scroll'],
+            scroll_axes: ['vertical'],
+            children: [{ role: 'outline', ref_id: `@${snap}:out`, children: [{ role: 'treeitem', name: 'Drafts', ref_id: `@${snap}:ti` }] }],
+          },
+          {
+            role: 'scrollarea',
+            ref_id: `@${snap}:main`,
+            available_actions: ['Scroll'],
+            scroll_axes: ['vertical'],
+            children: [
+              {
+                role: 'group',
+                ref_id: `@${snap}:c1`,
+                children: [
+                  { role: 'button', name: 'Publish', ref_id: `@${snap}:p1`, available_actions: ['Click'] },
+                  { role: 'button', name: 'Delete', ref_id: `@${snap}:d1`, available_actions: ['Click'] },
+                ],
+              },
+              {
+                role: 'group',
+                ref_id: `@${snap}:c2`,
+                children: [
+                  { role: 'button', name: 'Unpublish', ref_id: `@${snap}:u2`, available_actions: ['Click'] },
+                  { role: 'button', name: 'Delete', ref_id: `@${snap}:d2`, available_actions: ['Click'] },
+                ],
+              },
+              { role: 'layoutitem', ref_id: `@${snap}:li1`, available_actions: ['ScrollTo'] },
+              { role: 'layoutitem', ref_id: `@${snap}:li2`, available_actions: ['ScrollTo'] },
+              { role: 'scrollbar', ref_id: `@${snap}:bar1` },
+              { role: 'scrollbar', ref_id: `@${snap}:bar2` },
+            ],
+          },
+        ],
+      },
+    });
+    const mint = minter();
+    const first = projectSnapshot(prunedCards('s1'), mint, { interactive: true });
+    const second = projectSnapshot(prunedCards('s2'), mint, { interactive: true });
+    // Layout panes still keep landmark ids on interactive reads.
+    expect(second.root.children?.[0]?.ref.id).toBe(first.root.children?.[0]?.ref.id);
+    expect(second.root.children?.[1]?.ref.id).toBe(first.root.children?.[1]?.ref.id);
+    // Unnamed group cards and their controls get fresh ids because pruned text leaves could differ across reads.
+    const main = (screen: typeof first) => screen.root.children?.[1]?.children ?? [];
+    const deleteIds = (screen: typeof first) => main(screen).slice(0, 2).map((card) => card.children?.find((node) => node.name === 'Delete')?.ref.id);
+    expect(deleteIds(second).some((id) => deleteIds(first).includes(id))).toBe(false);
+    // Display-container roles like layoutitem do not get positional nth keys when interactive pruning may have emptied them.
+    const layoutItemIds = (screen: typeof first) => main(screen).filter((node) => node.role === 'layoutitem').map((node) => node.ref.id);
+    expect(layoutItemIds(second).some((id) => layoutItemIds(first).includes(id))).toBe(false);
+    // Non-display passive leaves (scrollbars) still keep nth keys on interactive reads.
+    const scrollbarIds = (screen: typeof first) => main(screen).filter((node) => node.role === 'scrollbar').map((node) => node.ref.id);
+    expect(scrollbarIds(second)).toEqual(scrollbarIds(first));
+  });
 });
