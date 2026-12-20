@@ -365,6 +365,7 @@ export function createStandaloneTestRun(env: AutomationSession, test: Standalone
     settleExpectedFailure(verdict, expectedFailure, { serialize: (error) => serialize(error, 'body'), redact: env.redact });
     await recordings?.settle({
       status: verdict.status,
+      signal: env.signal,
       lastVerifiedStepIndex: steps.lastVerifiedStepIndex,
       lastVerifiedAtFailure,
       implicatesUnconfirmed,

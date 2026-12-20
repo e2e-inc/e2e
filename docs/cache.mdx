@@ -294,8 +294,8 @@ committing or sharing them. See [cache trust](/reference/security#cache-trust).
 
 | Mode | Replays | Records | Default |
 | --- | --- | --- | --- |
-| `'read-write'` | yes | yes | locally |
-| `'read-only'` | yes | no | in CI when `cache` is unset |
+| `'read-write'` | yes | yes | locally and for custom stores in CI |
+| `'read-only'` | yes | no | for the file store in CI |
 | `'off'` | no | no | `--no-cache` for one run |
 
 ```ts title="e2e.config.ts fragment"

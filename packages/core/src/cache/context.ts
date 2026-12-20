@@ -82,15 +82,16 @@ function flowOf(trace: ActionTrace): string {
   });
 }
 
-async function completeProvenance(store: CacheStore, keyHash: string, recordedFor: TraceProvenance): Promise<void> {
+async function completeProvenance(store: CacheStore, keyHash: string, recordedFor: TraceProvenance, signal?: AbortSignal): Promise<void> {
   const existing = await store.read(keyHash);
-  if (existing.status !== 'hit') return;
+  if (existing.status !== 'hit' || signal?.aborted) return;
   const stored = existing.entry.payload.recordedFor;
   const complete = stored?.callIndex !== undefined && stored.identityDigest === recordedFor.identityDigest;
   if (!complete) await store.write(keyHash, { ...existing.entry.payload, recordedFor });
 }
 
 export interface AttemptSettlement {
+  readonly signal?: AbortSignal;
   readonly failed?: boolean;
   readonly lastVerifiedStepIndex: number;
   readonly implicatesUnconfirmed: boolean;
@@ -130,7 +131,7 @@ export async function settleStagedTraces(
       tell(entry.outcome);
       continue;
     }
-    if (settlement === undefined || context.mode !== 'read-write') continue;
+    if (settlement === undefined || context.mode !== 'read-write' || settlement.signal?.aborted) continue;
     const failure = settlement.survived && recordingFailure(entry.step, settlement.survived);
     const confirmed = failure === undefined && firstCheck <= settlement.lastVerifiedStepIndex;
     try {
@@ -142,10 +143,11 @@ export async function settleStagedTraces(
       }
       if (entry.kind === 'keep') {
         tell('kept');
-        await completeProvenance(context.store, entry.keyHash, entry.recordedFor);
+        await completeProvenance(context.store, entry.keyHash, entry.recordedFor, settlement.signal);
         continue;
       }
       const existing = await context.store.read(entry.keyHash);
+      if (settlement.signal?.aborted) continue;
       if (holdsSameFlow(existing, entry.trace)) {
         tell('kept');
         continue;

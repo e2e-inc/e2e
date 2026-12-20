@@ -269,6 +269,30 @@ describe('trace cache: unconfirmed traces are withheld and poisoned entries evic
     project.cleanup();
   }, 120_000);
 
+  it('discards a confirmed repair when the serial group is interrupted', async () => {
+    const previous = await stageStaleRecording(serialSuite("test('second member', async () => {});\n"));
+    const controller = new AbortController();
+    const outcome = await runExisting(project, {
+      ...options(),
+      runOptions: {
+        interruptSignal: controller.signal,
+        onEvent(event) {
+          if (event.type === 'test-started' && event.title === 'group > second member') controller.abort();
+        },
+      },
+    });
+    expect(outcome.exitCode).toBe(130);
+    const attempt = outcome.report.run.serialGroups[0]!.attempts[0]!;
+    expect(attempt.status).toBe('interrupted');
+    const first = attempt.members[0]!;
+    expect(first.status).toBe('passed');
+    const step = first.steps.find((candidate) => candidate.api === 'agent.act');
+    expect(step?.cache?.reason).toBe('target-not-found');
+    expect(entryFileState(project)).toEqual(previous);
+    expect(step?.cache?.write).toBeUndefined();
+    project.cleanup();
+  }, 120_000);
+
   it('saves a confirmed repair from a passing serial member when only a later member fails', async () => {
     const previous = await stageStaleRecording(serialSuite(''));
     writeFileSync(path.join(project.dir, 'tests', 'act.e2e.ts'), serialSuite(`

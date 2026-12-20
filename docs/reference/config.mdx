@@ -121,7 +121,7 @@ export default {
 | [`agents`](#agents) | `Record<string, AgentConfig \| undefined>` | `default`, no model |
 | [`filters`](#filters) | `TestFilter[]` | - |
 | [`services`](#services) | `ServiceMap` | - |
-| [`cache`](#cache) | `CacheMode \| CacheConfig` | `'read-write'`, `'read-only'` in CI |
+| [`cache`](#cache) | `CacheMode \| CacheConfig` | `'read-write'`, or `'read-only'` for the file store in CI |
 | [`credentials`](#credentials) | `Record<string, CredentialConfig \| undefined>` | - |
 | [`secrets`](#secrets) | `Record<string, SecretConfig \| undefined>` | - |
 | [`telemetry`](#telemetry) | `boolean` | `true` |
@@ -1992,7 +1992,7 @@ A bare string is shorthand for `{ mode }`: `cache: 'read-only'`. See
 
 | Option | Type | Default |
 | --- | --- | --- |
-| [`mode`](#mode) | `CacheMode` | `'read-write'`, `'read-only'` in CI |
+| [`mode`](#mode) | `CacheMode` | `'read-write'`, or `'read-only'` for the file store in CI |
 | [`store`](#store) | `CacheStore` | the file store at `dir` |
 | [`dir`](#dir) | `string` | `'.e2e/cache'` |
 | [`strict`](#strict) | `boolean` | `false` |
@@ -2002,7 +2002,7 @@ A bare string is shorthand for `{ mode }`: `cache: 'read-only'`. See
 What the replay cache reads and writes.
 
 ```ts
-cache: 'read-write', // default: 'read-write' locally, 'read-only' in CI
+cache: 'read-write', // The file store defaults to 'read-only' in CI.
 ```
 
 | Mode | Does |
@@ -2028,8 +2028,13 @@ A retry usually skips replay, and a failed retry cannot save a new
 recording. Calling `test.skip` or `test.fixme` after a check passes still
 allows the confirmed step to replace a stale recording.
 
-A broken replay can still be evicted. Canceling a run discards pending writes
-without undoing earlier evictions.
+The runner can still evict a broken replay. Canceling a run discards pending
+cache changes. A store operation already in progress can still finish, and
+earlier evictions remain in effect.
+
+If a worker exits unexpectedly, the report can omit writes that reached
+the store. Rerun the serial group in `read-write` mode to restore missing
+recordings.
 
 #### `store`
 
@@ -2040,8 +2045,9 @@ cache: { store: createStore(cacheUrl) },
 ```
 
 - Each worker constructs its own.
-- CI honors your configured mode. Setting `writable: false` prevents all
-  writes and deletes, including evictions and metadata updates.
+- A custom store defaults to `'read-write'` even in CI. Set `mode: 'read-only'`
+  to replay without writing. Set `writable: false` on the store to prevent
+  all writes and deletes, including evictions and metadata updates.
 - A `read` hit returns `{ status: 'hit', entry, bytes }`. Store the trace
   passed to `write` as `entry.payload`, with `entry.schemaVersion` set to
   `'trace-1'` and `entry.createdAt` set to an ISO timestamp.
@@ -2092,8 +2098,8 @@ See [Fail on a stale recording](/cache#fail-on-a-stale-recording).
 #### Commit the replay cache
 
 `e2e init` adds `.e2e/cache/` to `.gitignore`, so committing entries is
-opt-in. Remove that line to share replays with CI and teammates. CI stays
-`read-only` unless `cache: 'read-write'` is set. See
+opt-in. Remove that line to share recordings with CI and teammates. The file
+store defaults to `'read-only'` in CI unless you set a mode. See
 [Caching](/cache#commit-the-replay-cache).
 
 </Fold>
@@ -2146,7 +2152,7 @@ CI mode is on unless `CI` is unset, blank, `0`, or `false`.
 | --- | --- | --- |
 | `retries` | `0` | `1` |
 | `workers` | half the cores | `1` |
-| `cache` | `read-write` | `read-only` when unset |
+| `cache` | `read-write` | `read-only` for the file store, `read-write` for a custom store |
 | `test.only`, `describe.only` | allowed | `ONLY_IN_CI`, exit code 2 |
 | `command.reuseExisting` | honored | ignored, with a notice |
 

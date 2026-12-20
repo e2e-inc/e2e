@@ -1035,13 +1035,18 @@ export class TargetExecutor implements SerialHost {
     if (contextRecordings) {
       const settle = contextRecordings.settle.bind(contextRecordings, {
         status: record.status,
+        signal: this.interruptSignal,
         steps: record.steps,
         lastVerifiedStepIndex: steps.lastVerifiedStepIndex,
         lastVerifiedAtFailure,
         implicatesUnconfirmed,
       });
-      if (shared === undefined) await settle(record.cleanup);
-      else shared.pendingRecordings.push(settle);
+      if (shared === undefined) {
+        await settle(record.cleanup);
+      } else {
+        contextRecordings.reportDecisions(record.steps);
+        shared.pendingRecordings.push(settle);
+      }
     }
     return record;
   }

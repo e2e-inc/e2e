@@ -139,6 +139,7 @@ describe('cache config resolution', () => {
     expect(resolve({ ...APP, cache: 'off' }, ci).cache.mode).toBe('off');
     expect(resolve({ ...APP, cache: 'read-write' }, ci).cache.mode).toBe('read-write');
     expect(resolve({ ...APP, cache: { mode: 'read-write' } }, ci).cache.mode).toBe('read-write');
+    expect(resolve({ ...APP, cache: { store } }, ci).cache).toMatchObject({ mode: 'read-write', store });
     expect(resolve({ ...APP, cache: { mode: 'read-write', store } }, ci).cache).toMatchObject({ mode: 'read-write', store });
   });
 
@@ -233,6 +234,32 @@ describe('settleStagedTraces', () => {
     context.staged.push({ kind: 'keep', keyHash: KEY_B, step: completed(3), recordedFor: STEP });
     await settleStagedTraces(context, { lastVerifiedStepIndex: 2, implicatesUnconfirmed: true });
     expect([...store.entries]).toEqual([[KEY_B, original]]);
+  });
+
+  it.each(['write', 'keep'] as const)('discards the pending %s and later eviction when interrupted during a store read', async (kind) => {
+    const store = memoryStore();
+    const controller = new AbortController();
+    const original = JSON.stringify(buildTraceEntry(trace('existing')));
+    store.entries.set(KEY_B, original);
+    const context = contextWith({
+      ...store,
+      async read(key) {
+        const result = await store.read(key);
+        controller.abort();
+        return result;
+      },
+    });
+    if (kind === 'keep') {
+      store.entries.set(KEY_A, original);
+      context.staged.push({ kind, keyHash: KEY_A, step: completed(1), recordedFor: { ...STEP, identityDigest: 'a'.repeat(64) } });
+    } else {
+      context.staged.push({ kind, keyHash: KEY_A, step: completed(1), trace: trace('new') });
+    }
+    context.staged.push({ kind: 'keep', keyHash: KEY_B, step: completed(3), recordedFor: STEP });
+    const before = [...store.entries];
+    await settleStagedTraces(context, { lastVerifiedStepIndex: 2, implicatesUnconfirmed: true, signal: controller.signal });
+    expect(controller.signal.aborted).toBe(true);
+    expect([...store.entries]).toEqual(before);
   });
 
   it('writes only traces confirmed by a later verification step, and evicts unconfirmed implicated ones', async () => {
