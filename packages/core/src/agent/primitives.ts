@@ -650,20 +650,25 @@ export function grammarTools(
         ),
     });
   }
+  const screenKind = context.target.screenKind ?? 'tab';
   if (verbs.has('switchTab')) {
     tools['switch_tab'] = screenTool({
       description:
-        'Show another open tab. When more than one tab is open, the screen header says which tab you are on and how many there are, numbered from 1 in the order they opened. A tab the app opens stays in the background until you switch to it.',
-      inputSchema: z.object({ tab: z.number().int().min(1).describe('The tab number, from 1 in the order the tabs opened.') }),
-      execute: ({ tab }) => acting({ done: `Switched to tab ${String(tab)}.`, attempt: `switch_tab ${String(tab)}` }, () => context.actions.switchTab(tab)),
+        screenKind === 'window'
+          ? 'Show another open window. When more than one window is open, the screen header says which window you are on and how many there are, numbered from 1 in the order they opened. Use this when the window you need is not already on screen.'
+          : 'Show another open tab. When more than one tab is open, the screen header says which tab you are on and how many there are, numbered from 1 in the order they opened. A tab the app opens stays in the background until you switch to it.',
+      inputSchema: z.object({ tab: z.number().int().min(1).describe(`The ${screenKind} number, from 1 in the order the ${screenKind}s opened.`) }),
+      execute: ({ tab }) => acting({ done: `Switched to ${screenKind} ${String(tab)}.`, attempt: `switch_tab ${String(tab)}` }, () => context.actions.switchTab(tab)),
     });
   }
   if (verbs.has('closeTab')) {
     tools['close_tab'] = screenTool({
       description:
-        'Close an open tab, numbered as switch_tab counts them. Closing the tab on screen shows the tab that opened it, else the tab shown before it. The last open tab cannot be closed.',
-      inputSchema: z.object({ tab: z.number().int().min(1).describe('The tab number, from 1 in the order the tabs opened.') }),
-      execute: ({ tab }) => acting({ done: `Closed tab ${String(tab)}.`, attempt: `close_tab ${String(tab)}` }, () => context.actions.closeTab(tab)),
+        screenKind === 'window'
+          ? 'Close an open window, numbered as switch_tab counts them. Closing the window on screen shows another open window. The last open window cannot be closed.'
+          : 'Close an open tab, numbered as switch_tab counts them. Closing the tab on screen shows the tab that opened it, else the tab shown before it. The last open tab cannot be closed.',
+      inputSchema: z.object({ tab: z.number().int().min(1).describe(`The ${screenKind} number, from 1 in the order the ${screenKind}s opened.`) }),
+      execute: ({ tab }) => acting({ done: `Closed ${screenKind} ${String(tab)}.`, attempt: `close_tab ${String(tab)}` }, () => context.actions.closeTab(tab)),
     });
   }
   // The pixel verbs are the fallback for a target the tree does not list: a
@@ -986,7 +991,7 @@ function createPointTools(
  */
 function verbKit(context: ActionContext, options: GrammarToolSetup) {
   const guard = options.guard ?? (<T>(body: () => Promise<T>) => body());
-  const screen: ScreenPresenter = options.screen ?? new ScreenPresenter();
+  const screen: ScreenPresenter = options.screen ?? new ScreenPresenter({ screenKind: context.target.screenKind ?? 'tab' });
   const queue = new OperationQueue();
   const inOrder = <T>(body: () => Promise<T>): Promise<T> => queue.run(body);
   /** The screen after an action: the changes since the one the model holds and, once the step shows pixels, a fresh screenshot. */

@@ -9,7 +9,7 @@
  * summary, a live event line, and a relocation candidate can never drift.
  */
 
-import type { ViewportPoint, ViewportSize } from '../engine/surface.ts';
+import type { ScreenKind, ViewportPoint, ViewportSize } from '../engine/surface.ts';
 import { redactNode, type NodeRedaction, type RedactedNode } from './observation.ts';
 import {
   isNodeAction,
@@ -302,7 +302,7 @@ function actionEnds(action: RecordableAction): { target?: ActionEnd; destination
  * nodes pass the ledger again as it is now: a secret resolved after the
  * capture (inside the action itself) masks what the capture still shows.
  */
-export function describeAction(action: RecordableAction, redaction: NodeRedaction): DescribedAction {
+export function describeAction(action: RecordableAction, redaction: NodeRedaction, screenKind: ScreenKind = 'tab'): DescribedAction {
   const { target: targetPlace, destination: destinationPlace } = actionEnds(action);
   const target = describePlaced(targetPlace, redaction);
   const destination = describePlaced(destinationPlace, redaction);
@@ -348,9 +348,9 @@ export function describeAction(action: RecordableAction, redaction: NodeRedactio
       case 'resize':
         return `resize the viewport to ${String(action.size.width)}x${String(action.size.height)}`;
       case 'switchTab':
-        return `switch to tab ${String(action.tab + 1)}`;
+        return `switch to ${screenKind} ${String(action.tab + 1)}`;
       case 'closeTab':
-        return `close tab ${String(action.tab + 1)}`;
+        return `close ${screenKind} ${String(action.tab + 1)}`;
       case 'typeText':
         return `type ${safe(action.value)} into the focused field${action.replace ? ', replacing its value' : ''}`;
       case 'pressKey':

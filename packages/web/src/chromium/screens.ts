@@ -25,6 +25,7 @@ async function describe(surface: ChromiumSurface, tab: ChromiumTab): Promise<Eng
 /** The `screens` group of `surface`'s handle: a call that names a tab reads or acts on it in the background. */
 export function chromiumScreensOf(surface: ChromiumSurface): Required<EngineScreens> {
   return {
+    screenKind: 'tab',
     url: (call) => readTab(surface, call, 'url'),
     title: (call) => readTab(surface, call, 'title'),
     list: (call) => surface.guard(call, 'screens', async () => {

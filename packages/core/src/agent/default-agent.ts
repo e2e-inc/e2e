@@ -61,7 +61,7 @@ const presenters = new WeakMap<StepExecutorContext, ScreenPresenter>();
 function presenterFor(context: StepExecutorContext): ScreenPresenter {
   let presenter = presenters.get(context);
   if (presenter === undefined) {
-    presenter = new ScreenPresenter();
+    presenter = new ScreenPresenter({ screenKind: context.target.screenKind ?? 'tab' });
     presenters.set(context, presenter);
   }
   return presenter;

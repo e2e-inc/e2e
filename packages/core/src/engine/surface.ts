@@ -22,12 +22,12 @@ import type {
   ViewportPoint,
   ViewportSize,
 } from './contract.ts';
-import type { EngineExtension, EngineObserveOptions, EngineScreen, EngineScreenList, EngineScreenshotOptions, EngineSnapshot, EngineStepFactory, EngineStorageData } from './index.ts';
+import type { EngineExtension, EngineObserveOptions, EngineScreen, EngineScreenList, EngineScreenshotOptions, EngineSnapshot, EngineStepFactory, EngineStorageData, ScreenKind } from './index.ts';
 import type { LogLevel, LogLocation, ScreenScope } from '../types.ts';
 
 export type * from './contract.ts';
 export { EngineError } from './contract.ts';
-export type { EngineObserveOptions, EngineScreen, EngineStorageData } from './index.ts';
+export type { EngineObserveOptions, EngineScreen, EngineStorageData, ScreenKind } from './index.ts';
 
 /**
  * An `EngineCall` as the harness hands it to the session. `diagnostic` marks a
@@ -228,6 +228,8 @@ export interface SessionWindows {
   readonly addressable: boolean;
   /** Whether the engine opens a blank screen on request (`EngineScreens.open`). */
   readonly opens: boolean;
+  /** How the engine names an open screen in agent prompts, headers, and session errors (`EngineScreens.screenKind`, defaulting to `'tab'`). */
+  readonly screenKind: ScreenKind;
   /** The open screens, the first one (`primaryId`) at the front, the rest in the engine's order. */
   list(operation: SessionCall): Promise<EngineScreenList>;
   focus(id: string, operation: EngineCall): Promise<void>;

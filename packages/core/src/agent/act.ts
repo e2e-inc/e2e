@@ -297,6 +297,7 @@ class ActDispatch {
             redactCut: runtime.redactCut,
             maxActions: this.accounting.maxActions,
             step,
+            screenKind: runtime.target.screenKind ?? 'tab',
           });
   }
 

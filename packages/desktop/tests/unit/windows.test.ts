@@ -1,7 +1,7 @@
 import { FIRST_SCREEN } from '@e2e-dev/core/engine';
 import { describe, expect, it } from 'vitest';
 import type { RawWindow } from '../../src/driver.ts';
-import { OpenWindows, PointWindows } from '../../src/windows.ts';
+import { OpenWindows, PointWindows, byPreference } from '../../src/windows.ts';
 
 const MAIN: RawWindow = { id: '101', title: 'Main', is_focused: true };
 const PANEL: RawWindow = { id: '102', title: 'Panel' };
@@ -114,6 +114,47 @@ describe('OpenWindows', () => {
     expect(open.firstId).toBeUndefined();
     open.see([PANEL]);
     expect(open.firstId).toBe('102');
+  });
+
+  it('excludes attached children by parent_id within maxDepth, honors explicit exclude in byPreference, and never hides windows without parent_id', () => {
+    const { open } = openWindows();
+    const withSheet: RawWindow = { ...MAIN, sheet_focused: true, sheet_id: '205' };
+    const sheet: RawWindow = { id: '205', title: 'Save', is_focused: true, parent_id: '101', parent_depth: 1 };
+    open.see([MAIN]);
+    open.see([sheet, withSheet]);
+    expect(open.inOrder([sheet, withSheet]).map(({ id }) => id)).toEqual(['101']);
+    expect(byPreference([sheet, withSheet]).map(({ id }) => id)).toEqual(['101']);
+    // A genuine second window beside the sheet stays listed.
+    open.see([sheet, withSheet, PANEL]);
+    expect(open.inOrder([sheet, withSheet, PANEL]).map(({ id }) => id)).toEqual(['101', '102']);
+    // A focused panel without parent_id is never excluded via sheet_id alone.
+    const uninlinedPanel: RawWindow = { id: '206', title: 'Inspector', is_focused: true };
+    const ownerWithSheetId: RawWindow = { ...MAIN, sheet_focused: true, sheet_id: '206' };
+    expect(open.inOrder([uninlinedPanel, ownerWithSheetId]).map(({ id }) => id)).toEqual(['101', '206']);
+    // parent_id excludes an attached sheet even when unfocused.
+    const attachedByParent: RawWindow = { id: '207', title: 'Save', parent_id: '101', parent_depth: 1 };
+    expect(open.inOrder([{ ...MAIN, is_focused: false }, attachedByParent, { ...PANEL, is_focused: true }]).map(({ id }) => id)).toEqual(['101', '102']);
+    // When exclude is passed to byPreference, it is the complete exclusion set (preserving the first-window exemption).
+    const firstWithParent: RawWindow = { ...MAIN, parent_id: '102', parent_depth: 1 };
+    const attached = open.attachedIds([firstWithParent, PANEL]);
+    expect(attached.has('101')).toBe(false);
+    expect(byPreference([firstWithParent, PANEL], attached).map(({ id }) => id)).toEqual(['101', '102']);
+    // A child is excluded only while cumulative depth + 1 < maxDepth from its retained ancestor (including through excluded sheets).
+    const shallow = new OpenWindows({ locked: () => false, appName: () => 'Form' }, 3);
+    const directSheet: RawWindow = { id: '208', title: 'Sheet', parent_id: '101', parent_depth: 1 };
+    const boundaryPopover: RawWindow = { id: '209', title: 'Popover', parent_id: '101', parent_depth: 2 };
+    const nestedPopover: RawWindow = { id: '210', title: 'Nested Popover', parent_id: '208', parent_depth: 1 };
+    shallow.see([MAIN, directSheet, boundaryPopover, nestedPopover]);
+    expect(shallow.inOrder([MAIN, directSheet, boundaryPopover, nestedPopover]).map(({ id }) => id)).toEqual(['101', '209', '210']);
+    // A returning missing first window is restored even when it reappears with a parent_id.
+    const returning = openWindows().open;
+    returning.see([MAIN, PANEL]);
+    returning.see([PANEL]);
+    expect(returning.firstId).toBeUndefined();
+    const reattachedFirst: RawWindow = { ...MAIN, parent_id: '102', parent_depth: 1 };
+    returning.see([reattachedFirst, PANEL]);
+    expect(returning.firstId).toBe('101');
+    expect(returning.resolve(FIRST_SCREEN, [reattachedFirst, PANEL])).toEqual(window('101'));
   });
 });
 

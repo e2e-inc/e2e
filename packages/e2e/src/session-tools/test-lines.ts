@@ -399,9 +399,10 @@ export class SessionTestLines {
     } catch {
       return { reason: 'could not confirm which screen was active; check context.screens()' };
     }
+    const kind = this.context?.target.screenKind ?? 'tab';
     if (tab === undefined) return { reason: "it ran on another screen, not the test's pinned screen. Find the screen with context.screens()" };
-    if (tab === 1) return { reason: "it ran on tab 1, which may not be the test's pinned screen. Find the tab with context.screens()" };
-    return { reason: `it ran on tab ${String(tab)}, and a test's screen and app stay on the first tab; take that tab from context.screens() and call it on that screen` };
+    if (tab === 1) return { reason: `it ran on ${kind} 1, which may not be the test's pinned screen. Find the ${kind} with context.screens()` };
+    return { reason: `it ran on ${kind} ${String(tab)}, and a test's screen and app stay on the first ${kind}; take that ${kind} from context.screens() and call it on that screen` };
   }
 
   /** Records a performed action's line and puts it after the result's lead; a failed action gets none. */
@@ -467,10 +468,14 @@ export class SessionTestLines {
         return { line: 'await screen.back();' };
       case 'resize_viewport':
         return { reason: `set ${String(input['width'])}x${String(input['height'])} with the context's viewport method` };
-      case 'switch_tab':
-        return { reason: `a test's screen stays on the first tab; take tab ${String(input['tab'])} from context.screens() and act on that screen` };
-      case 'close_tab':
-        return { reason: `take tab ${String(input['tab'])} from context.screens() and close() it` };
+      case 'switch_tab': {
+        const kind = this.context?.target.screenKind ?? 'tab';
+        return { reason: `a test's screen stays on the first ${kind}; take ${kind} ${String(input['tab'])} from context.screens() and act on that screen` };
+      }
+      case 'close_tab': {
+        const kind = this.context?.target.screenKind ?? 'tab';
+        return { reason: `take ${kind} ${String(input['tab'])} from context.screens() and close() it` };
+      }
       case 'tap_at':
       case 'hover_at':
         return this.pointVerb(name, input);
