@@ -7,8 +7,8 @@
  * `physicalInput`.
  */
 
-import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
+import { constants, existsSync } from 'node:fs';
+import { mkdtemp, open as openFile, opendir, readFile, realpath, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
@@ -181,6 +181,74 @@ function isDisambiguatedKey(childKey: string): boolean {
   );
 }
 
+/**
+ * Anchors a declared `app.openFiles` entry against `projectRoot`. On POSIX,
+ * avoids lexically collapsing `..` segments so the OS resolves symlinks before
+ * parent traversal (e.g. `fixtures/current/../doc.txt`). On Windows, uses
+ * Win32 path resolution against `projectRoot` and refuses drive-relative paths
+ * targeting a different drive.
+ */
+function anchorOpenFile(projectRoot: string, entry: string): string {
+  if (process.platform === 'win32') {
+    if (/^[a-zA-Z]:(?![\\/])/.test(entry)) {
+      const rootDrive = /^[a-zA-Z]:/.exec(projectRoot)?.[0]?.toLowerCase();
+      if (rootDrive !== entry.slice(0, 2).toLowerCase()) {
+        throw new EngineError('ENGINE_FAILURE', `app.openFiles path ${entry} is drive-relative to another drive; use an absolute path`, { retryable: false });
+      }
+    }
+    return path.win32.resolve(projectRoot, entry);
+  }
+  if (path.posix.isAbsolute(entry)) return entry;
+  const base = projectRoot.endsWith('/') ? projectRoot : `${projectRoot}/`;
+  return `${base}${entry}`;
+}
+
+/**
+ * Resolves one `app.openFiles` entry on disk, verifies it is a regular file or
+ * directory, and verifies read access without blocking on special files such as
+ * FIFOs. Fails with `ENGINE_FAILURE`, distinguishing missing paths from
+ * unsupported or inaccessible ones.
+ */
+async function resolveOpenFile(projectRoot: string, entry: string): Promise<string> {
+  const target = anchorOpenFile(projectRoot, entry);
+  try {
+    const resolved = await realpath(target);
+    if (process.platform === 'win32') {
+      const info = await stat(resolved);
+      if (!info.isFile() && !info.isDirectory()) {
+        throw new EngineError('ENGINE_FAILURE', `app.openFiles path ${target} is not a regular file or directory`, { retryable: false });
+      }
+      if (info.isFile()) {
+        // On Windows `access(R_OK)` ignores ACLs; opening a read handle checks real read access.
+        const handle = await openFile(resolved, constants.O_RDONLY);
+        await handle.close();
+      } else {
+        // Opening the directory checks Windows ACL directory-listing access.
+        const dir = await opendir(resolved);
+        await dir.close();
+      }
+    } else {
+      // `O_NONBLOCK` prevents blocking indefinitely on a FIFO before checking the opened descriptor's type.
+      const handle = await openFile(resolved, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+      try {
+        const info = await handle.stat();
+        if (!info.isFile() && !info.isDirectory()) {
+          throw new EngineError('ENGINE_FAILURE', `app.openFiles path ${target} is not a regular file or directory`, { retryable: false });
+        }
+      } finally {
+        await handle.close();
+      }
+    }
+    return resolved;
+  } catch (cause) {
+    if (cause instanceof EngineError) throw cause;
+    const code = (cause as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') {
+      throw new EngineError('ENGINE_FAILURE', `app.openFiles path ${target} does not exist`, { retryable: false, cause });
+    }
+    throw new EngineError('ENGINE_FAILURE', `app.openFiles path ${target} cannot be accessed: ${(cause as Error).message}`, { retryable: false, cause });
+  }
+}
 export class DesktopSurface {
   private driver: DesktopDriver | undefined;
   private app: DesktopApp = {};
@@ -226,11 +294,12 @@ export class DesktopSurface {
     return this.loadedDriverVersion;
   }
 
-  /** `loadDriver` is how the native driver is loaded; tests pass a scripted one. */
+  /** `loadDriver` is how the native driver is loaded; tests pass a scripted one. `resolveFile` resolves one `app.openFiles` entry on disk. */
   constructor(
     readonly options: ResolvedDesktopOptions,
     readonly platform: DesktopPlatform,
     private readonly loadDriver: () => DesktopDriver = loadNativeDriver,
+    private readonly resolveFile: (projectRoot: string, entry: string) => Promise<string> = resolveOpenFile,
   ) {}
 
   // --- lifecycle ---
@@ -393,6 +462,36 @@ export class DesktopSurface {
       const checked = existsSync(bundle) ? await checkAppPath(bundle, app.bundleId, this.platform, info.signal) : { problem: `app.appPath ${bundle} does not exist; build the app or fix the path` };
       checks.push('problem' in checked ? { id: 'app-path', status: 'fail', message: checked.problem } : { id: 'app-path', status: 'pass', message: bundle });
     }
+    if (app.openFiles !== undefined && app.openFiles.length > 0) {
+      const problems: string[] = [];
+      const aborted = Symbol('aborted');
+      for (const entry of app.openFiles) {
+        if (info.signal.aborted) break;
+        const check = this.resolveFile(info.projectRoot, entry);
+        // Drop a late rejection if doctor is cancelled while the fs lookup is still pending.
+        check.catch(() => undefined);
+        let onAbort: (() => void) | undefined;
+        const cancelled = new Promise<typeof aborted>((resolve) => {
+          onAbort = () => resolve(aborted);
+          info.signal.addEventListener('abort', onAbort, { once: true });
+        });
+        try {
+          const outcome = await Promise.race([check, cancelled]);
+          if (outcome === aborted) break;
+        } catch (cause) {
+          problems.push((cause as Error).message);
+        } finally {
+          if (onAbort !== undefined) info.signal.removeEventListener('abort', onAbort);
+        }
+      }
+      if (!info.signal.aborted) {
+        checks.push(
+          problems.length === 0
+            ? { id: 'open-files', status: 'pass', message: `${app.openFiles.length} ${app.openFiles.length === 1 ? 'file' : 'files'} to open on launch` }
+            : { id: 'open-files', status: 'fail', message: problems.join('; ') },
+        );
+      }
+    }
     return checks;
   }
 
@@ -428,14 +527,17 @@ export class DesktopSurface {
   private async launchFresh(operation: EngineCall): Promise<void> {
     const target = this.launchTarget;
     if (target === undefined) throw unsupported("launching the app needs the target's app.bundleId or app.appPath");
+    const launchArgs = launchArgumentList(this.app, this.platform);
+    const hasOpenFiles = (this.app.openFiles?.length ?? 0) > 0;
     if (this.options.attach) {
       const copy = await this.appProcess.attach(target, operation);
       this.forget();
       if (copy !== undefined) {
-        // The copy runs with the arguments the user started it with: a session that needs its own cannot have them, so it fails rather than drive a copy set up otherwise.
-        if (launchArgumentList(this.app, this.platform).length > 0) {
+        // The copy runs with the arguments and documents the user started it with: a session that needs its own cannot have them, so it fails rather than drive a copy set up otherwise.
+        if (launchArgs.length > 0 || hasOpenFiles) {
           this.appProcess.drop();
-          throw invalidState(`${copy.app || target.label} is already running (process ${copy.pid}), and desktop({ attach: true }) cannot give a running copy the target's launchArguments; quit the app, or remove launchArguments`);
+          const what = attachRefusalReason(launchArgs.length > 0, hasOpenFiles);
+          throw invalidState(`${copy.app || target.label} is already running (process ${copy.pid}), and desktop({ attach: true }) ${what}`);
         }
         this.notice(`attached to the copy of ${this.appProcess.appName ?? target.label} the user already runs (process ${copy.pid}), with the user's own documents and accounts; closing the session leaves it open`);
         await this.reopenAttached(copy, operation);
@@ -443,10 +545,59 @@ export class DesktopSurface {
         return;
       }
     }
-    const launched = await this.appProcess.launch(target, { arguments: launchArgumentList(this.app, this.platform), macos: this.platform === 'macos', environment: this.appEnv, activate: this.foreground }, operation);
+    const openFiles = await this.resolveOpenFiles(operation);
+    const launched = await this.appProcess.launch(target, { arguments: launchArgs, openFiles, macos: this.platform === 'macos', environment: this.appEnv, activate: this.foreground }, operation);
     this.forget();
     // A checkout's addon built before the driver reported them answers without the list.
-    await this.waitReadable(operation, target.label, { attached: false, runningBefore: launched.running_before ?? [] });
+    await this.waitReadable(operation, target.label, {
+      attached: false,
+      runningBefore: launched.running_before ?? [],
+      launchArguments: launchArgs.length > 0,
+      openFiles: hasOpenFiles,
+      attachable: this.platform === 'macos',
+    });
+  }
+
+  /**
+   * Resolves `app.openFiles` against `projectRoot` and verifies each entry
+   * exists and is readable on disk before launching the app, bounded by the
+   * operation's deadline and abort signal so a stalled filesystem lookup
+   * cannot hold the launch queue past cancellation or timeout.
+   */
+  private async resolveOpenFiles(operation: Pick<EngineCall, 'signal' | 'timeoutMs'>): Promise<readonly string[]> {
+    const declared = this.app.openFiles;
+    if (declared === undefined || declared.length === 0) return [];
+    const label = 'resolve app.openFiles';
+    if (operation.signal.aborted) throw abortError(operation.signal, label);
+    if (operation.timeoutMs <= 0) throw new EngineError('OPERATION_TIMEOUT', `${label} timed out`, { retryable: false, cause: NOT_SENT });
+    const work = (async (): Promise<readonly string[]> => {
+      const resolved: string[] = [];
+      for (const entry of declared) {
+        if (operation.signal.aborted) throw abortError(operation.signal, label);
+        if (operation.timeoutMs <= 0) throw new EngineError('OPERATION_TIMEOUT', `${label} timed out`, { retryable: false });
+        resolved.push(await this.resolveFile(this.projectRoot, entry));
+      }
+      return resolved;
+    })();
+    // Drop a late rejection from a stalled fs call after timeout or cancellation.
+    work.catch(() => undefined);
+    let timer: NodeJS.Timeout | undefined;
+    let onAbort: (() => void) | undefined;
+    const cutOff = new Promise<'timeout' | 'aborted'>((resolve) => {
+      timer = setTimeout(() => resolve('timeout'), operation.timeoutMs);
+      onAbort = () => resolve('aborted');
+      operation.signal.addEventListener('abort', onAbort, { once: true });
+    });
+    let outcome: readonly string[] | 'timeout' | 'aborted';
+    try {
+      outcome = await Promise.race([work, cutOff]);
+    } finally {
+      clearTimeout(timer);
+      if (onAbort !== undefined) operation.signal.removeEventListener('abort', onAbort);
+    }
+    if (outcome === 'aborted') throw abortError(operation.signal, label);
+    if (outcome === 'timeout') throw new EngineError('OPERATION_TIMEOUT', `${label} timed out`, { retryable: false });
+    return outcome;
   }
 
   /**
@@ -482,7 +633,11 @@ export class DesktopSurface {
   }
 
   /** Waits until the window of the app the engine launched or attached to can be read, as `windowReadable` says. */
-  private async waitReadable(operation: EngineCall, label: string, opened: { readonly attached: boolean; readonly runningBefore: readonly number[] }): Promise<void> {
+  private async waitReadable(
+    operation: EngineCall,
+    label: string,
+    opened: { readonly attached: boolean; readonly runningBefore: readonly number[]; readonly launchArguments?: boolean; readonly openFiles?: boolean; readonly attachable?: boolean },
+  ): Promise<void> {
     let shown: string | undefined;
     await windowReadable(operation, {
       ...opened,
@@ -1677,4 +1832,14 @@ async function afterChange(label: string, run: () => Promise<unknown>): Promise<
     const message = cause instanceof DriverFailure ? `${label}: ${cause.message}` : (cause as Error).message;
     throw new EngineError('ACTION_MAY_HAVE_COMMITTED', `${message} (an earlier command of this step changed the app)`, { retryable: false, cause });
   }
+}
+
+function attachRefusalReason(hasLaunchArgs: boolean, hasOpenFiles: boolean): string {
+  if (hasLaunchArgs && hasOpenFiles) {
+    return "cannot give a running copy the target's launchArguments or openFiles; quit the app, or remove launchArguments and openFiles";
+  }
+  if (hasLaunchArgs) {
+    return "cannot give a running copy the target's launchArguments; quit the app, or remove launchArguments";
+  }
+  return "does not open the target's openFiles in a running copy; quit the app, or remove openFiles";
 }
