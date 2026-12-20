@@ -461,7 +461,7 @@ const MAX_INDENT_DEPTH = 10;
 const MAX_HREF_LENGTH = 256;
 
 /**
- * Renders one node as `#id role "name" text="..." value="..." selection="..." (N more out of view) [states]`. Role-less text
+ * Renders one node as `#id role "name" text="..." column="..." value="..." selection="..." (N more out of view) [states]`. Role-less text
  * holders omit the role token entirely: on a large screen they are half the
  * lines, and the model needs their text, not a filler word. A link target on
  * `appOrigin`, the app base URL's, renders as its path.
@@ -491,6 +491,10 @@ export function describeNode(node: RedactedNode, appOrigin?: string, ignoreState
   const placeholder = node.attributes?.['placeholder'];
   if (placeholder !== undefined && placeholder !== '' && (node.name ?? '') === '') {
     parts.push(`placeholder=${JSON.stringify(placeholder)}`);
+  }
+  const column = node.attributes?.['column'] === undefined ? '' : collapseText(node.attributes['column']);
+  if (column !== '' && column !== node.name) {
+    parts.push(`column=${JSON.stringify(column)}`);
   }
   if (node.states?.secure === true) {
     parts.push('value=<secure>');
