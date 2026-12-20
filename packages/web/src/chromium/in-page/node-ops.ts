@@ -202,11 +202,30 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     }
     return null;
   };
+  const ARIA_DISABLED_ROLES = new Set([
+    'application', 'button', 'composite', 'gridcell', 'group', 'input', 'link', 'menuitem', 'scrollbar',
+    'separator', 'tab', 'checkbox', 'columnheader', 'combobox', 'grid', 'listbox', 'menu', 'menubar',
+    'menuitemcheckbox', 'menuitemradio', 'option', 'radio', 'radiogroup', 'row', 'rowheader', 'searchbox',
+    'select', 'slider', 'spinbutton', 'switch', 'tablist', 'textbox', 'toolbar', 'tree', 'treegrid', 'treeitem',
+  ]);
+  const ARIA_DISABLED_TAGS = 'a[href], area[href], button, input, select, textarea, option, optgroup, fieldset, details, tr, th, hr';
+  const widgetOf = (target: Element): Element => {
+    if (isEditableEl(target)) return editingHost(target);
+    if (elMatches(target, 'input, textarea, select')) return target;
+    for (let at: Element | null = target; at !== null; at = parentElOf(at)) {
+      if (elMatches(at, 'button') || ['button', 'checkbox', 'switch', 'radio'].includes(explicitRole(at))) return at;
+    }
+    return target;
+  };
   const isDisabled = (target: Element): boolean => {
     const control = elClosest(target, 'button, input, select, textarea, option, optgroup');
     if (control !== null && elMatches(control, ':disabled')) return true;
-    const ariaDisabled = above(target, '[aria-disabled]');
-    return ariaDisabled !== null && elGetAttr(ariaDisabled, 'aria-disabled')?.toLowerCase() === 'true';
+    const widget = widgetOf(target);
+    const ariaDisabled = above(widget, '[aria-disabled]');
+    if (ariaDisabled === null || elGetAttr(ariaDisabled, 'aria-disabled')?.toLowerCase() !== 'true') return false;
+    if (ariaDisabled === widget || isEditableEl(widget)) return true;
+    const role = explicitRole(widget);
+    return role !== '' && role !== 'none' && role !== 'presentation' ? ARIA_DISABLED_ROLES.has(role) : elMatches(widget, ARIA_DISABLED_TAGS);
   };
   const closedRoots = (globalThis as Record<symbol, (WeakMap<Element, ShadowRoot> & { readonly count?: number }) | undefined>)[Symbol.for('e2e.closedShadowRoots')];
   const modalOrder = (globalThis as Record<symbol, WeakMap<Element, number> | undefined>)[Symbol.for('e2e.modalDialogOrder')];
@@ -511,14 +530,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   };
   const labelled = (): Element => {
     let element = live();
-    if (!elMatches(element, 'input, textarea, select') && !isEditableEl(element)) {
-      for (let at: Element | null = element; at !== null; at = parentElOf(at)) {
-        if (elMatches(at, 'button') || ['button', 'checkbox', 'switch', 'radio'].includes(explicitRole(at))) {
-          element = at;
-          break;
-        }
-      }
-    }
+    if (!elMatches(element, 'input, textarea, select') && !isEditableEl(element)) element = widgetOf(element);
     if (elMatches(element, FOLLOW_LABEL_STOPS) || FOLLOW_LABEL_ROLES.has(explicitRole(element)) || isEditableEl(element)) return element;
     const label = elClosest(element, 'label');
     return label !== null && isHtmlEl(label) ? ((label as HTMLLabelElement).control ?? element) : element;
