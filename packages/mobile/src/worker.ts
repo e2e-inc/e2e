@@ -13,6 +13,7 @@ import { deviceHolder } from './errors.ts';
 import { sessionHandle, type MobileHandle } from './handle.ts';
 import type { ClientFactory, MobileOptions, MobilePlatform } from './options.ts';
 import { isLocal, type DevicePool } from './pool.ts';
+import type { AdbShellRunner } from './orientation.ts';
 import type { StateCommandRunner } from './state/index.ts';
 import { pruneDirtySlotLedger, receiptDirectory } from './state/lifecycle.ts';
 import { AgentDeviceSurface, type SurfaceSettings } from './surface.ts';
@@ -29,6 +30,8 @@ export interface MobileRuntime<Platform extends MobilePlatform = MobilePlatform>
   readonly ensureDaemon: (signal: AbortSignal) => Promise<void>;
   /** Host tools for local session storage, overridden by the unit test harness. */
   readonly stateRunner?: StateCommandRunner | undefined;
+  /** Runs local `adb shell` commands for Android workarounds; omitted in unit tests unless injected. */
+  readonly adbShell?: AdbShellRunner | undefined;
 }
 
 /** How long giving back what a start or an open took may take once it failed or its worker went. */
@@ -72,7 +75,7 @@ async function startOnFreeDevice(
     const skip = new Set([...excluded, ...reserved]);
     const binding = await runtime.pool.acquire(start.session, skip, signal, notice, { primary: start.primary, device: start.device, ...(reserve === undefined ? {} : { reserve }) });
     if (binding === undefined) return undefined;
-    const surface = new AgentDeviceSurface(runtime.options, runtime.createClient, runtime.pool, runtime.settings, runtime.stateRunner);
+    const surface = new AgentDeviceSurface(runtime.options, runtime.createClient, runtime.pool, runtime.settings, runtime.stateRunner, runtime.adbShell);
     try {
       const { session, runId, targetName, receiptDir } = start;
       await surface.start({ app: start.app, projectRoot: start.projectRoot, resource: { binding, session, runId, targetName, receiptDir }, signal });
@@ -126,7 +129,7 @@ export async function startWorker(runtime: MobileRuntime, options: EngineStartOp
     // A provider's lease brings its own daemon; an attached session's daemon is the user's.
     await runtime.ensureDaemon(signal);
   }
-  const primary = new AgentDeviceSurface(runtime.options, runtime.createClient, runtime.pool, runtime.settings, runtime.stateRunner);
+  const primary = new AgentDeviceSurface(runtime.options, runtime.createClient, runtime.pool, runtime.settings, runtime.stateRunner, runtime.adbShell);
   try {
     await primary.start({ app, projectRoot, resource, signal });
   } catch (cause) {
