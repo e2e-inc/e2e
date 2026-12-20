@@ -170,8 +170,13 @@ describe('the bounding box', () => {
     ['a rotated line', '<g transform="rotate(30 60 60)"><line id="box" x1="20" x2="100" y1="60" y2="60" stroke="teal" stroke-width="10"/></g>', { width: 82.94, height: 53.66 }],
     ['a non-scaling stroke in a scaled page', '<g transform="scale(3)"><line id="box" x1="10" x2="60" y1="20" y2="20" stroke="teal" stroke-width="4" vector-effect="non-scaling-stroke"/></g>', { width: 154, height: 4 }],
     ['a stroke width in percent', '<line id="box" x1="20" x2="240" y1="70" y2="70" stroke="teal" stroke-width="5%"/>', { width: 232.75, height: 12.75 }],
+    ['a stroked rect with no height, which Chromium does not paint', '<rect id="box" x="30" y="40" width="20" height="0" stroke="teal" stroke-width="1"/>', { width: 0, height: 0 }],
+    ['a stroked path with no data', '<path id="box" stroke="red" stroke-width="12"/>', { width: 0, height: 0 }],
+    ['a moveto-only path, which Chromium grows by the miter limit', '<path id="box" d="M30,40" stroke="red" stroke-width="12"/>', { width: 48, height: 48 }],
+    ['a single-segment path from CSS d', '<path id="box" style="d: path(\'M20 70 H240\')" stroke="red" stroke-width="12"/>', { width: 232, height: 12 }],
+    ['a non-scaling stroke under a root viewBox', '<svg width="300" height="200" viewBox="0 0 150 100"><line id="box" x1="10" x2="140" y1="50" y2="50" stroke="teal" stroke-width="8" vector-effect="non-scaling-stroke"/></svg>', { width: 268, height: 8 }],
   ])('of an SVG shape: %s', async (_case, shape, size) => {
-    await page.setContent(`<body style="margin:8px"><div style="zoom:2"><svg width="300" height="200">${shape}</svg></div></body>`);
+    await page.setContent(`<body style="margin:8px"><div style="zoom:2">${shape.startsWith('<svg') ? shape : `<svg width="300" height="200">${shape}</svg>`}</div></body>`);
     const { reader, playwright } = await boxOf('#box');
     for (const key of ['x', 'y', 'width', 'height'] as const) expect(reader![key], key).toBeCloseTo(playwright![key], 1);
     expect(reader!.width / 2).toBeCloseTo(size.width, 1);

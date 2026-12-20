@@ -69,6 +69,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   const rawMatches = Element.prototype.matches;
   const rawGetScreenCTM = typeof SVGGraphicsElement === 'function' ? SVGGraphicsElement.prototype.getScreenCTM : undefined;
   const rawInnerText = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'innerText')?.get;
+  const rawGetCTM = typeof SVGGraphicsElement === 'function' ? SVGGraphicsElement.prototype.getCTM : undefined;
   const rawGetBBox = typeof SVGGraphicsElement === 'function' ? SVGGraphicsElement.prototype.getBBox : undefined;
   const tagOf = (el: Element): string => (rawTagName !== undefined ? rawTagName.call(el) : el.tagName);
   const localOf = (el: Element): string => (rawLocalName !== undefined ? rawLocalName.call(el) : el.localName);
@@ -636,8 +637,12 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
 
   type Box = { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
   type Affine = readonly [a: number, b: number, c: number, d: number, e: number, f: number];
-  const NUMBER = String.raw`[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?`;
-  const SINGLE_SEGMENT_PATH = new RegExp(String.raw`^\s*[Mm]\s*${NUMBER}[\s,]*${NUMBER}[\s,]*(?:[Ll]?\s*${NUMBER}[\s,]*${NUMBER}|[HhVv]\s*${NUMBER})\s*$`);
+  const PATH_TOKEN = /[MmZzLlHhVvCcSsQqTtAa]|[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/g;
+  const pathShapeOf = (el: Element, style: CSSStyleDeclaration): string => {
+    const computed = style.getPropertyValue('d');
+    const data = computed === '' ? getAttr(el, 'd') ?? '' : (/^path\(["'](.*)["']\)$/s.exec(computed)?.[1] ?? '');
+    return Array.from(data.matchAll(PATH_TOKEN), ([token]) => (/^[A-Za-z]$/.test(token) ? token.toUpperCase() : 'n')).join('');
+  };
   const affineOf = (matrix: DOMMatrix): Affine => [matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f];
   const inverseOf = ([a, b, c, d, e, f]: Affine): Affine | null => {
     const det = a * d - b * c;
@@ -655,8 +660,23 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   };
 
   const strokeRectOf = (el: Element, style: CSSStyleDeclaration | undefined): Box | undefined => {
-    if (style === undefined || style.stroke === 'none' || rawGetBBox === undefined || rawGetScreenCTM === undefined) return undefined;
+    if (rawGetBBox === undefined || rawGetScreenCTM === undefined || rawGetCTM === undefined) return undefined;
+    if (style === undefined || style.stroke === 'none') return undefined;
     if (typeof SVGGeometryElement !== 'function' || !(el instanceof SVGGeometryElement) || clientRectsOf(el).length === 0) return undefined;
+    const box = rawGetBBox.call(el);
+    const tag = localOf(el);
+    let joins = false;
+    if (tag === 'path') {
+      const shape = pathShapeOf(el, style).replace(/^(?:Mnn)+(?=M)/, '');
+      if (!shape.startsWith('M')) return undefined;
+      joins = !/^Mnn(?:L?nn|[HV]n)$/.test(shape);
+    } else if (tag === 'polyline' || tag === 'polygon') {
+      const points = (el as SVGPolylineElement).points.numberOfItems;
+      if (points === 0) return undefined;
+      joins = tag === 'polygon' || points !== 2;
+    } else if (tag !== 'line' && (box.width <= 0 || box.height <= 0)) {
+      return undefined;
+    }
     let width = Number.parseFloat(style.strokeWidth);
     if (style.strokeWidth.endsWith('%')) {
       const viewport = el.ownerSVGElement;
@@ -667,25 +687,25 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       width = (width / 100) * Math.sqrt((w * w + h * h) / 2);
     }
     if (!(width > 0)) return undefined;
-    const tag = localOf(el);
     let factor = 1;
     if (tag !== 'rect' && tag !== 'circle' && tag !== 'ellipse' && style.strokeLinecap === 'square') factor = Math.SQRT2;
-    const joins = tag === 'polygon'
-      || (tag === 'polyline' && (el as SVGPolylineElement).points.numberOfItems > 2)
-      || (tag === 'path' && !SINGLE_SEGMENT_PATH.test(getAttr(el, 'd') ?? ''));
     if (joins && style.strokeLinejoin === 'miter') factor = Math.max(factor, Number.parseFloat(style.strokeMiterlimit) || 4);
     const grow = (width / 2) * factor;
-    const screen = rawGetScreenCTM.call(el);
-    if (screen === null) return undefined;
-    const box = rawGetBBox.call(el);
-    if (style.vectorEffect !== 'non-scaling-stroke') return mappedBox(affineOf(screen), box, grow);
+    const screenCTM = rawGetScreenCTM.call(el);
+    if (screenCTM === null) return undefined;
+    const screen = affineOf(screenCTM);
+    if (style.vectorEffect !== 'non-scaling-stroke') return mappedBox(screen, box, grow);
     let root = el.ownerSVGElement;
     while (root?.ownerSVGElement) root = root.ownerSVGElement;
     const rootScreen = root === null ? null : rawGetScreenCTM.call(root);
-    const toScreen = rootScreen === null ? null : affineOf(rootScreen);
-    const fromScreen = toScreen === null ? null : inverseOf(toScreen);
-    if (toScreen === null || fromScreen === null) return undefined;
-    return mappedBox(toScreen, mappedBox(productOf(fromScreen, affineOf(screen)), box, 0), grow);
+    const rootViewBox = root === null ? null : rawGetCTM.call(root);
+    const fromScreen = rootScreen === null ? null : inverseOf(affineOf(rootScreen));
+    if (rootViewBox === null || fromScreen === null) return undefined;
+    const [a, b, c, d] = productOf(productOf(affineOf(rootViewBox), fromScreen), screen);
+    const toViewport: Affine = [a, b, c, d, 0, 0];
+    const fromViewport = inverseOf(toViewport);
+    if (fromViewport === null) return undefined;
+    return mappedBox(screen, mappedBox(fromViewport, mappedBox(toViewport, box, 0), grow), 0);
   };
 
   const BOXES_THAT_SKIP_NOTHING = new Set(['contents', 'inline', 'inline list-item', 'table', 'inline-table', 'table-row', 'table-row-group', 'table-header-group', 'table-footer-group', 'ruby', 'ruby-text']);
