@@ -741,7 +741,7 @@ async function typeIntoNode(
   target: { readonly id: string },
   value: string,
   label: string,
-  onKeyboardFallback?: (stage: 'unlisted' | 'dispatched') => void,
+  onKeyboardFallback?: (stage: 'action' | 'dispatched') => void,
 ): Promise<ActionOutcome | undefined> {
   try {
     await context.actions.type(target, value);
@@ -749,7 +749,7 @@ async function typeIntoNode(
   } catch (cause) {
     if (isRuntimeHardStop(cause) || !context.target.verbs.has('typeText') || !isNotFillable(cause)) throw cause;
   }
-  onKeyboardFallback?.('unlisted');
+  onKeyboardFallback?.('action');
   await context.actions.tap(target);
   onKeyboardFallback?.('dispatched');
   await context.actions.typeText(value, { replace: false });
@@ -784,12 +784,18 @@ function mayHaveCommitted(cause: unknown): boolean {
   return hasCause(cause, ({ code }) => code === 'ACTION_MAY_HAVE_COMMITTED');
 }
 
-/** True when a point tool failed on validation, policy, or capability before dispatching input. */
+/** True when a point tool failed on validation, capability, policy, or target resolution before dispatching input. */
 function isPreDispatchPointRefusal(cause: unknown): boolean {
   if (mayHaveCommitted(cause)) return false;
   return hasCause(
     cause,
-    ({ code }) => code === 'UNSUPPORTED_CAPABILITY' || code === 'INVALID_ARGUMENT' || code === 'POLICY_DENIED',
+    ({ code }) =>
+      code === 'UNSUPPORTED_CAPABILITY' ||
+      code === 'INVALID_ARGUMENT' ||
+      code === 'POLICY_DENIED' ||
+      code === 'LOCATOR_NOT_FOUND' ||
+      code === 'LOCATOR_AMBIGUOUS' ||
+      code === 'NOT_ACTIONABLE',
   );
 }
 
@@ -835,37 +841,34 @@ function createPointTools(
    * comes: the screenshot it reads is the one the model held when the verb
    * ran, not when it was queued. Point verbs omit fresh screenshots only when
    * they resolved by id to a listed accessibility node or failed before
-   * touching unlisted content, keeping screenshots for bare-point actions,
-   * keyboard fallbacks, and post-dispatch failures.
+   * dispatching input, keeping screenshots for bare-point actions, keyboard
+   * fallbacks, and post-dispatch failures.
    */
   const atPoint = (
     verb: string,
     px: number,
     py: number,
-    action: (point: ViewportPoint, mark: (state: 'listed' | 'unlisted' | 'dispatched') => void) => Promise<string | ActionOutcome | void>,
+    action: (point: ViewportPoint, mark: (phase: 'action' | 'dispatched') => void) => Promise<string | ActionOutcome | void>,
   ): Promise<ScreenOutput | string> =>
     inOrder(() => {
       const point = pointOf(px, py, verb);
       if (typeof point === 'string') return Promise.resolve(point);
-      let state: 'none' | 'listed' | 'unlisted' = 'none';
-      // Tracks that an earlier sub-action (such as a focus tap) already ran, so
-      // a subsequent key/text validation or capability refusal cannot suppress the
-      // post-action screenshot or preserve a stale pre-tap pixel baseline.
-      let dispatchedUnlisted = false;
+      // 'before-action': hit-test or precondition failed before any engine action ran.
+      // 'action': an engine action (listed or bare-point) was invoked; keep fresh pixels on post-dispatch failures.
+      // 'dispatched': an earlier sub-action (such as a focus tap) already ran; keep fresh pixels on any later error.
+      let phase: 'before-action' | 'action' | 'dispatched' = 'before-action';
       return perform(
         pointAttempt(verb, at(px, py)),
         () =>
           action(point, (next) => {
-            if (next === 'dispatched') {
-              state = 'unlisted';
-              dispatchedUnlisted = true;
-            } else if (state !== 'unlisted') {
-              state = next;
-            }
+            if (next === 'dispatched') phase = 'dispatched';
+            else if (phase === 'before-action') phase = next;
           }),
         {
           pixelsOnFailure: (cause) =>
-            mayHaveCommitted(cause) || dispatchedUnlisted || (state === 'unlisted' && !isPreDispatchPointRefusal(cause)),
+            mayHaveCommitted(cause) ||
+            phase === 'dispatched' ||
+            (phase === 'action' && !isPreDispatchPointRefusal(cause)),
         },
       );
     });
@@ -894,14 +897,14 @@ function createPointTools(
     px: number,
     py: number,
     verb: string,
-    mark: (state: 'listed' | 'unlisted' | 'dispatched') => void,
+    mark: (phase: 'action' | 'dispatched') => void,
   ) => {
     const hit = await context.actions.hitTest(point);
     if (hit.control !== undefined) return { kind: 'control' as const, control: hit.control, summary: hit.summary };
     if (!keyboard) {
       throw new Error(`${hit.summary}; ${verb} needs a control the screen lists. Tap the target first, or aim at the control itself.`);
     }
-    if (verbs.has('tapAt')) mark('unlisted');
+    mark('action');
     await context.actions.tapAt(point);
     mark('dispatched');
     return { kind: 'focused' as const, summary: `the field at ${at(px, py)} (tapped to focus it; ${hit.summary})` };
@@ -918,10 +921,9 @@ function createPointTools(
       inputSchema: z.object({ x, y }),
       execute: ({ x: px, y: py }) =>
         atPoint(tool, px, py, async (point, mark) => {
-          const bare = verbs.has(verb);
-          mark(bare ? 'unlisted' : 'listed');
+          mark('action');
           const result = await context.actions[verb](point);
-          return { lead: result.summary, pixels: bare || result.target === undefined };
+          return { lead: result.summary, pixels: verbs.has(verb) || result.target === undefined };
         }),
     });
   }
@@ -930,7 +932,6 @@ function createPointTools(
     verb: string,
     { x: px, y: py, to_x: qx, to_y: qy }: { x: number; y: number; to_x: number; to_y: number },
     action: (from: ViewportPoint, to: ViewportPoint) => Promise<PointDragResult>,
-    canDispatchBare: boolean,
     attachPixels: (result: PointDragResult) => boolean,
   ): Promise<ScreenOutput | string> =>
     inOrder(() => {
@@ -945,7 +946,7 @@ function createPointTools(
           return { lead: result.summary, pixels: attachPixels(result) };
         },
         {
-          pixelsOnFailure: (cause) => mayHaveCommitted(cause) || (canDispatchBare && !isPreDispatchPointRefusal(cause)),
+          pixelsOnFailure: (cause) => mayHaveCommitted(cause) || !isPreDispatchPointRefusal(cause),
         },
       );
     });
@@ -966,7 +967,6 @@ function createPointTools(
           'drag_at',
           input,
           (from, to) => context.actions.dragAt(from, to),
-          verbs.has('dragAt'),
           (result) => verbs.has('dragAt') || result.source === undefined || result.destination === undefined,
         ),
     });
@@ -983,7 +983,7 @@ function createPointTools(
         to_x: z.number().describe('x of the point the swipe ends on in the latest screenshot, pixels from the left edge'),
         to_y: z.number().describe('y of the point the swipe ends on in the latest screenshot, pixels from the top edge'),
       }),
-      execute: (input) => between('swipe_at', input, (from, to) => context.actions.swipeAt(from, to), true, () => true),
+      execute: (input) => between('swipe_at', input, (from, to) => context.actions.swipeAt(from, to), () => true),
     });
   }
   if (verbs.has('type') || keyboard) {
@@ -1001,7 +1001,7 @@ function createPointTools(
         atPoint('type_at', px, py, async (point, mark) => {
           const found = await focusAt(point, px, py, 'type_at', mark);
           if (found.kind === 'control') {
-            mark('listed');
+            mark('action');
             const note = await typeIntoNode(context, found.control, value, found.summary, mark);
             if (note !== undefined) return { ...note, pixels: true };
             return { lead: `Typed into ${found.summary}.`, pixels: false };
@@ -1022,7 +1022,7 @@ function createPointTools(
         atPoint('press_at', px, py, async (point, mark) => {
           const found = await focusAt(point, px, py, 'press_at', mark);
           if (found.kind === 'control') {
-            mark('listed');
+            mark('action');
             await context.actions.press(found.control, key);
             return { lead: `Pressed ${key} on ${found.summary}.`, pixels: false };
           }
@@ -1039,7 +1039,7 @@ function createPointTools(
       execute: ({ x: px, y: py, value }) =>
         atPoint('select_at', px, py, async (point, mark) => {
           const hit = await controlAt(point, 'select_at');
-          mark('listed');
+          mark('action');
           await context.actions.select(hit.control, value);
           return { lead: `Selected "${value}" in ${hit.summary}.`, pixels: false };
         }),
@@ -1083,8 +1083,9 @@ function verbKit(context: ActionContext, options: GrammarToolSetup) {
       let outcome: ActionOutcome = { lead: label.done, expectChange, pixels };
       try {
         const returned = await action();
-        if (typeof returned === 'string') outcome = { lead: returned, expectChange, pixels };
-        else if (returned !== undefined) {
+        if (typeof returned === 'string') {
+          outcome = { lead: returned, expectChange, pixels };
+        } else if (returned !== undefined) {
           outcome = {
             lead: returned.lead,
             expectChange: returned.expectChange ?? expectChange,
