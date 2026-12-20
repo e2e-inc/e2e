@@ -541,6 +541,37 @@ pub fn click(kind: Pointer, ready: &dyn Fn() -> Outcome<()>) -> Outcome<()> {
     Ok(())
 }
 
+/// Drags with the real pointer from `from` to `to` in physical pixels across interpolated steps.
+/// Once the left button is pressed, it is always released before returning—even when `proceed`
+/// or a drag step fails—so the pointer is never left stuck pressed.
+pub fn drag(from: (f64, f64), to: (f64, f64), proceed: &dyn Fn(crate::drag::DragPhase) -> Outcome<()>) -> Outcome<()> {
+    crate::drag::run_drag(
+        from,
+        to,
+        proceed,
+        |at| {
+            move_to(at.0, at.1)?;
+            sleep(Duration::from_millis(30));
+            Ok(())
+        },
+        |_at| {
+            send(&[mouse(MOUSEEVENTF_LEFTDOWN)])?;
+            sleep(Duration::from_millis(15));
+            Ok(())
+        },
+        |at, _prev| {
+            move_to(at.0, at.1)?;
+            sleep(Duration::from_millis(15));
+            cursor_at(at.0, at.1)
+        },
+        |_at| {
+            send(&[mouse(MOUSEEVENTF_LEFTUP)])?;
+            sleep(Duration::from_millis(15));
+            Ok(())
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Modifier, Piece, Route, parse_combo, pieces, posted_key_for_scan, type_text};

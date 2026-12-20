@@ -223,6 +223,58 @@ export interface DriverCall {
   readonly label: string;
   /** Runs when the budget or the signal cuts the call off, to stop work the driver would otherwise go on with. */
   readonly onCutOff?: () => void;
+  /**
+   * When set, waits up to this many milliseconds after `onCutOff` for the native
+   * call to settle before rejecting (for example so an aborted drag finishes
+   * posting mouse-up before returning control to JavaScript).
+   */
+  readonly settleOnCutOffMs?: number;
+  /**
+   * When provided alongside `settleOnCutOffMs`, keeps waiting past `settleOnCutOffMs`
+   * (up to a safety ceiling) while this returns `true`, for example while the
+   * native drag still holds the physical mouse button pressed.
+   */
+  readonly isCleanupPending?: () => boolean;
+}
+
+/** Upper bound on waiting for a pressed physical mouse button to finish releasing after cut-off. */
+const MAX_PRESSED_CLEANUP_MS = 5_000;
+
+/**
+ * Waits for `pending` to settle after `onCutOff`, bounded by `settleMs` unless
+ * `isCleanupPending()` reports that the native call still holds a physical button pressed.
+ */
+async function awaitCutOffCleanup<T>(
+  pending: Promise<Envelope<T>>,
+  settleMs: number,
+  isCleanupPending?: () => boolean,
+): Promise<Envelope<T> | undefined> {
+  const settled = pending.then(
+    (env) => ({ done: true as const, env }),
+    () => ({ done: true as const, env: undefined }),
+  );
+  const start = Date.now();
+  let remaining = settleMs;
+  while (remaining > 0) {
+    let graceTimer: NodeJS.Timeout | undefined;
+    let result: { readonly done: true; readonly env: Envelope<T> | undefined } | { readonly done: false };
+    try {
+      result = await Promise.race([
+        settled,
+        new Promise<{ readonly done: false }>((resolve) => {
+          graceTimer = setTimeout(() => resolve({ done: false }), remaining);
+        }),
+      ]);
+    } finally {
+      clearTimeout(graceTimer);
+    }
+    if (result.done) return result.env;
+    if (isCleanupPending?.() !== true) return undefined;
+    const elapsed = Date.now() - start;
+    if (elapsed >= MAX_PRESSED_CLEANUP_MS) return undefined;
+    remaining = Math.min(50, MAX_PRESSED_CLEANUP_MS - elapsed);
+  }
+  return undefined;
 }
 
 /**
@@ -230,9 +282,12 @@ export interface DriverCall {
  * reports is thrown as `DriverFailure`, untranslated, so a caller can try
  * another way when nothing was sent; `translate` turns it into the engine
  * contract. A call cut off by the budget or the signal keeps running on its
- * thread, and its answer is dropped: an input may still land, which is why
- * it is reported as one that may have committed. `onCutOff` then stops what
- * the driver can stop, such as any input an action had yet to send.
+ * thread: `onCutOff` stops what the driver can stop, such as any input an
+ * action had yet to send. When `settleOnCutOffMs` is set, the call waits for
+ * the native cleanup answer (extending while `isCleanupPending` reports a
+ * button still held) and surfaces a failed mouse-up (`details.buttonStuck`)
+ * instead of dropping the answer; otherwise the answer is dropped and a
+ * cut-off input is reported as one that may have committed.
  */
 export async function call<T>(start: () => Promise<Envelope<T>>, options: DriverCall): Promise<T> {
   if (options.signal.aborted) throw abortError(options.signal, options.label);
@@ -243,16 +298,31 @@ export async function call<T>(start: () => Promise<Envelope<T>>, options: Driver
     onAbort = () => resolve('aborted');
     options.signal.addEventListener('abort', onAbort, { once: true });
   });
+  let pending: Promise<Envelope<T>>;
   let outcome: Envelope<T> | 'timeout' | 'aborted';
   try {
-    outcome = await Promise.race([start(), cutOff]);
+    pending = start();
+    // Prevent an unhandled rejection if cutOff wins and the native promise rejects later.
+    pending.catch(() => undefined);
+    outcome = await Promise.race([pending, cutOff]);
   } catch (cause) {
     throw new EngineError('ENGINE_FAILURE', `${options.label}: the native driver failed: ${(cause as Error).message}`, { retryable: false, cause });
   } finally {
     clearTimeout(timer);
     if (onAbort !== undefined) options.signal.removeEventListener('abort', onAbort);
   }
-  if (outcome === 'aborted' || outcome === 'timeout') options.onCutOff?.();
+  if (outcome === 'aborted' || outcome === 'timeout') {
+    options.onCutOff?.();
+    if (options.settleOnCutOffMs !== undefined && options.settleOnCutOffMs > 0) {
+      const settled = await awaitCutOffCleanup(pending, options.settleOnCutOffMs, options.isCleanupPending);
+      if (settled !== undefined && !settled.ok && settled.error.details?.buttonStuck === true) {
+        throw new EngineError('ACTION_MAY_HAVE_COMMITTED', `${options.label}: ${settled.error.message}`, {
+          retryable: false,
+          cause: new DriverFailure(settled.error),
+        });
+      }
+    }
+  }
   if (outcome === 'aborted') throw abortError(options.signal, options.label, options.input);
   if (outcome === 'timeout') {
     throw options.input

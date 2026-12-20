@@ -18,6 +18,184 @@ pub fn pointer_at(x: f64, y: f64, kind: &str, input_id: Option<u32>, deadline: I
     point(x, y, Pointer::parse(kind)?, &guard, target)
 }
 
+/// What the pointer lands on at a point relative to an element.
+#[derive(Debug, PartialEq)]
+enum Aim {
+    /// The element itself, or non-pressable content inside it.
+    Target,
+    /// A control inside the element that takes a press of its own.
+    Control,
+    /// Something outside the element.
+    Other,
+}
+
+/// The most steps a walk up from the element under the pointer takes.
+const MAX_WALK: usize = 256;
+
+/// Endpoints verified before moving the pointer and again right before pressing the left button.
+struct DragChecks<'a> {
+    source_target: Option<(&'a PointTarget, HWND)>,
+    source_element: Option<&'a Element>,
+    dest_target: Option<(&'a PointTarget, HWND)>,
+    dest_element: Option<&'a Element>,
+}
+
+/// Polls `read` until the control reports enabled, refusing once the wait approaches `deadline` (leaving
+/// `ANSWER_MARGIN`), or failing early when `check_live` reports cancellation/timeout or `read` fails.
+fn wait_enabled_with(deadline: Instant, what: &str, mut read: impl FnMut() -> Outcome<bool>, mut check_live: impl FnMut() -> Outcome<()>) -> Outcome<()> {
+    let refuse_at = deadline.checked_sub(ANSWER_MARGIN).unwrap_or(deadline);
+    loop {
+        if read()? {
+            return Ok(());
+        }
+        check_live()?;
+        if Instant::now() + POLL >= refuse_at {
+            return Err(Failure::refused(codes::ACTION_FAILED, format!("{what}: the control is disabled")));
+        }
+        sleep(POLL);
+    }
+}
+
+/// Waits within `guard.deadline` for `element` to become enabled, checking cancellation between polls, and refuses
+/// while it remains disabled or if it goes away/stalls.
+fn wait_enabled(element: &Element, guard: &Guard, what: &str) -> Outcome<()> {
+    wait_enabled_with(
+        guard.deadline,
+        what,
+        || match unsafe { element.raw().CurrentIsEnabled() } {
+            Ok(is_enabled) => Ok(is_enabled.as_bool()),
+            Err(error) if uia::gone(error.code()) || uia::stalled(error.code()) => Err(uia::refused(&error, what)),
+            Err(_) => Ok(true),
+        },
+        || guard.live(what),
+    )
+}
+
+/// Physical pointer drag between two points on screen. With `target`, the window the points were taken in is brought
+/// forward first, and no drag starts once another window covers either point. With `source_ref` or `target_ref`, the
+/// respective endpoint must also land on that control rather than an inner pressable child or a covering element.
+pub fn drag_at(
+    from: (f64, f64),
+    to: (f64, f64),
+    input_id: Option<u32>,
+    deadline: Instant,
+    target: Option<PointTarget>,
+    source_ref: Option<&str>,
+    target_ref: Option<&str>,
+) -> Outcome<()> {
+    crate::drag::validate_points(from, to)?;
+    let guard = Guard::new(input_id, deadline);
+    let source_entry = source_ref.map(resolve).transpose()?;
+    let target_entry = target_ref.map(resolve).transpose()?;
+    if let Some(source_entry) = source_entry.as_ref() {
+        guard.needs_input(HWND(source_entry.host as _), codes::STALE_REF);
+        wait_enabled(&source_entry.element, &guard, "drag")?;
+    }
+    let window_target = match target {
+        Some(target) => {
+            let hwnd = window_list::find(target.pid, target.window)?;
+            guard.go("drag")?;
+            bring_forward(hwnd, &guard)?;
+            until((Instant::now() + Duration::from_millis(500)).min(guard.deadline), || {
+                over(from.0, from.1, &target, hwnd).is_ok() && over(to.0, to.1, &target, hwnd).is_ok()
+            });
+            Some((target, hwnd))
+        }
+        None => None,
+    };
+    let target_ref_pair = window_target.as_ref().map(|(target, hwnd)| (target, *hwnd));
+    let checks = DragChecks {
+        source_target: target_ref_pair,
+        source_element: source_entry.as_ref().map(|entry| &entry.element),
+        dest_target: target_ref_pair,
+        dest_element: target_entry.as_ref().map(|entry| &entry.element),
+    };
+    drag_points_guarded(from, to, &guard, &checks)
+}
+
+/// Drags from the center of `entry` to the center of `target_entry` with the real pointer.
+pub(super) fn drag_on(entry: &Entry, target_entry: &Entry, guard: &Guard) -> Outcome<()> {
+    wait_enabled(&entry.element, guard, "drag")?;
+    let hwnd = window_list::find(entry.pid, entry.home.window())?;
+    let target_hwnd = window_list::find(target_entry.pid, target_entry.home.window())?;
+    guard.go("drag")?;
+    bring_forward(hwnd, guard)?;
+    let from = bounds(&entry.element).map(|rect| rect.center()).ok_or_else(|| Failure::refused(codes::ACTION_FAILED, "the control has no place on screen"))?;
+    let to = bounds(&target_entry.element)
+        .map(|rect| rect.center())
+        .ok_or_else(|| Failure::refused(codes::ACTION_FAILED, "the drop target has no place on screen"))?;
+    let source_target = PointTarget { pid: entry.pid, window: entry.home.window(), sheet: Sheet::None, content: false };
+    let dest_target = PointTarget { pid: target_entry.pid, window: target_entry.home.window(), sheet: Sheet::None, content: false };
+    until((Instant::now() + Duration::from_millis(500)).min(guard.deadline), || {
+        over(from.0, from.1, &source_target, hwnd).is_ok() && over(to.0, to.1, &dest_target, target_hwnd).is_ok()
+    });
+    let checks = DragChecks {
+        source_target: Some((&source_target, hwnd)),
+        source_element: Some(&entry.element),
+        dest_target: Some((&dest_target, target_hwnd)),
+        dest_element: Some(&target_entry.element),
+    };
+    drag_points_guarded(from, to, guard, &checks)
+}
+
+/// Verifies endpoint windows before and after potentially blocking UI Automation checks so a window covering either
+/// endpoint already or appearing during the UIA reads is rejected before moving or pressing.
+fn verify_drag_endpoints(mut check_windows: impl FnMut() -> Outcome<()>, mut check_uia: impl FnMut() -> Outcome<bool>) -> Outcome<()> {
+    check_windows()?;
+    if check_uia()? {
+        // UI Automation can wait on the app, so recheck both endpoint windows right after it.
+        check_windows()?;
+    }
+    Ok(())
+}
+
+/// Runs a physical drag while re-verifying source and destination windows and elements before moving and before pressing.
+fn drag_points_guarded(from: (f64, f64), to: (f64, f64), guard: &Guard, checks: &DragChecks<'_>) -> Outcome<()> {
+    let verify = |when: &str| -> Outcome<()> {
+        verify_drag_endpoints(
+            || {
+                if let Some((target, hwnd)) = checks.source_target {
+                    over(from.0, from.1, target, hwnd)?;
+                }
+                if let Some((target, hwnd)) = checks.dest_target {
+                    over(to.0, to.1, target, hwnd)?;
+                }
+                Ok(())
+            },
+            || {
+                let mut queried = false;
+                if let Some((target, _)) = checks.source_target
+                    && target.content
+                {
+                    content_free(control_at(from.0, from.1, "drag"))?;
+                    queried = true;
+                }
+                if let Some(element) = checks.source_element {
+                    aimed(aim_at(element, from.0, from.1, "drag"), true, when)?;
+                    queried = true;
+                }
+                if let Some(element) = checks.dest_element {
+                    aimed(aim_at(element, to.0, to.1, "drag"), false, when)?;
+                    queried = true;
+                }
+                Ok(queried)
+            },
+        )
+    };
+    input::drag(from, to, &|phase| match phase {
+        crate::drag::DragPhase::Move => {
+            verify("before the move")?;
+            guard.go("drag")
+        }
+        crate::drag::DragPhase::Down => {
+            verify("after the move")?;
+            input::cursor_at(from.0, from.1)?;
+            guard.go("drag")
+        }
+        crate::drag::DragPhase::Step(_) => guard.live("drag"),
+    })
+}
+
 fn point(x: f64, y: f64, kind: Pointer, guard: &Guard, target: Option<PointTarget>) -> Outcome<()> {
     let target = match target {
         Some(target) => {
@@ -36,7 +214,7 @@ fn point(x: f64, y: f64, kind: Pointer, guard: &Guard, target: Option<PointTarge
     // click that fails after it fails as delivered.
     let still = || -> Outcome<()> {
         if let Some((target, hwnd)) = &target {
-            covered(x, y, kind, target, *hwnd)?;
+            covered(x, y, kind, target, *hwnd, "click")?;
         }
         guard.go("point")
     };
@@ -44,7 +222,7 @@ fn point(x: f64, y: f64, kind: Pointer, guard: &Guard, target: Option<PointTarge
     input::move_to(x, y)?;
     let ready = || -> Outcome<()> {
         if let Some((target, hwnd)) = &target {
-            covered(x, y, kind, target, *hwnd)?;
+            covered(x, y, kind, target, *hwnd, "click")?;
         }
         input::cursor_at(x, y)?;
         guard.go("point")
@@ -54,10 +232,10 @@ fn point(x: f64, y: f64, kind: Pointer, guard: &Guard, target: Option<PointTarge
 
 /// Fails, sending nothing, unless the window under a point is the target's (`over`); and, for a point on content with no
 /// ref, unless no control is under it, read or not.
-fn covered(x: f64, y: f64, kind: Pointer, target: &PointTarget, hwnd: HWND) -> Outcome<()> {
+fn covered(x: f64, y: f64, kind: Pointer, target: &PointTarget, hwnd: HWND, what: &str) -> Outcome<()> {
     // UI Automation can wait on the app, so the window under the point is read after it.
     if target.content && kind != Pointer::Hover {
-        content_free(control_at(x, y))?;
+        content_free(control_at(x, y, what))?;
     }
     over(x, y, target, hwnd)
 }
@@ -91,12 +269,9 @@ fn over(x: f64, y: f64, target: &PointTarget, hwnd: HWND) -> Outcome<()> {
     Ok(())
 }
 
-/// Whether the element under a point may take a press of its own (`takes_press`). An element that cannot be read may be
-/// one, so it fails (`unread`), as on macOS.
-fn control_at(x: f64, y: f64) -> Outcome<bool> {
-    let failed = |error: windows::core::Error| unread(error.code(), &error.message());
-    let automation = uia::automation()?;
-    let element = unsafe { automation.ElementFromPoint(POINT { x: x.round() as i32, y: y.round() as i32 }) }.map_err(failed)?;
+/// Whether a UI Automation element takes a press of its own (`takes_press`).
+fn element_takes_press(element: &windows::Win32::UI::Accessibility::IUIAutomationElement, what: &str) -> Outcome<bool> {
+    let failed = |error: windows::core::Error| unread(error.code(), &error.message(), what);
     let offers = [
         UIA_IsInvokePatternAvailablePropertyId,
         UIA_IsTogglePatternAvailablePropertyId,
@@ -104,8 +279,73 @@ fn control_at(x: f64, y: f64) -> Outcome<bool> {
         UIA_IsExpandCollapsePatternAvailablePropertyId,
     ]
     .into_iter()
-    .map(|property| uia::current(&element, property).map(|value| value.boolean().unwrap_or(false)).map_err(failed));
-    takes_press(offers, || uia::current(&element, UIA_ControlTypePropertyId).map(|value| value.int()).map_err(failed))
+    .map(|property| uia::current(element, property).map(|value| value.boolean().unwrap_or(false)).map_err(failed));
+    takes_press(offers, || uia::current(element, UIA_ControlTypePropertyId).map(|value| value.int()).map_err(failed))
+}
+
+/// Folds the walk up from the element under the pointer: each step says whether it matches the target element, and
+/// otherwise whether it takes a press of its own.
+fn aim_along(mut walk: impl FnMut() -> Option<Outcome<(bool, bool)>>) -> Outcome<Aim> {
+    let mut control = false;
+    for _ in 0..MAX_WALK {
+        match walk() {
+            Some(Ok((true, _))) => return Ok(if control { Aim::Control } else { Aim::Target }),
+            Some(Ok((false, clicks))) => control = control || clicks,
+            Some(Err(failure)) => return Err(failure),
+            None => return Ok(Aim::Other),
+        }
+    }
+    Ok(Aim::Other)
+}
+
+/// What the pointer lands on at `(x, y)` relative to `target`, walking up the UI Automation control view.
+fn aim_at(target: &Element, x: f64, y: f64, what: &str) -> Outcome<Aim> {
+    let failed = |error: windows::core::Error| unread(error.code(), &error.message(), what);
+    let automation = uia::automation()?;
+    let walker = unsafe { automation.ControlViewWalker() }.map_err(failed)?;
+    let mut next = Some(unsafe { automation.ElementFromPoint(POINT { x: x.round() as i32, y: y.round() as i32 }) }.map_err(failed)?);
+    aim_along(|| {
+        let hit = next.take()?;
+        let same = match unsafe { automation.CompareElements(&hit, target.raw()) } {
+            Ok(same) => same.as_bool(),
+            Err(error) => return Some(Err(failed(error))),
+        };
+        if same {
+            return Some(Ok((true, false)));
+        }
+        let clicks = match element_takes_press(&hit, what) {
+            Ok(clicks) => clicks,
+            Err(failure) => return Some(Err(failure)),
+        };
+        next = match unsafe { walker.GetParentElement(&hit) } {
+            Ok(parent) => Some(parent),
+            Err(error) if uia::stalled(error.code()) => return Some(Err(failed(error))),
+            Err(_) => None,
+        };
+        Some(Ok((false, clicks)))
+    })
+}
+
+/// Whether a pointer drag endpoint may proceed given what `aim` found under the pointer.
+fn aimed(aim: Outcome<Aim>, clicks: bool, when: &str) -> Outcome<()> {
+    match aim {
+        Ok(Aim::Target) => Ok(()),
+        Ok(Aim::Control) if !clicks => Ok(()),
+        Ok(Aim::Control) => {
+            Err(Failure::refused(codes::ACTION_FAILED, format!("{when}, a control inside this element is under the pointer, so the drag would press it")))
+        }
+        Ok(Aim::Other) => Err(Failure::refused(codes::ACTION_FAILED, format!("{when}, another element is under the pointer, so no drag was sent there"))),
+        Err(failure) => Err(failure),
+    }
+}
+
+/// Whether the element under a point may take a press of its own (`takes_press`). An element that cannot be read may be
+/// one, so it fails (`unread`), as on macOS.
+fn control_at(x: f64, y: f64, what: &str) -> Outcome<bool> {
+    let failed = |error: windows::core::Error| unread(error.code(), &error.message(), what);
+    let automation = uia::automation()?;
+    let element = unsafe { automation.ElementFromPoint(POINT { x: x.round() as i32, y: y.round() as i32 }) }.map_err(failed)?;
+    element_takes_press(&element, what)
 }
 
 /// Whether an element takes a press of its own: it offers one of the patterns `offers` reads in turn (Invoke, Toggle,
@@ -125,11 +365,11 @@ fn takes_press(offers: impl IntoIterator<Item = Outcome<bool>>, control_type: im
 
 /// The refusal for an element under the point that could not be read: retryable `APP_UNRESPONSIVE` when the app did
 /// not answer in time, else `ACTION_FAILED`. Nothing was sent either way.
-fn unread(code: windows::core::HRESULT, message: &str) -> Failure {
+fn unread(code: windows::core::HRESULT, message: &str, what: &str) -> Failure {
     if uia::stalled(code) {
-        hang::unresponsive("the app did not answer what is under the point, so no click was sent")
+        hang::unresponsive(format!("the app did not answer what is under the point, so no {what} was sent"))
     } else {
-        Failure::refused(codes::ACTION_FAILED, format!("what is under the point could not be read, so no click was sent: {message}"))
+        Failure::refused(codes::ACTION_FAILED, format!("what is under the point could not be read, so no {what} was sent: {message}"))
     }
 }
 
@@ -152,8 +392,9 @@ const PRESSED_TYPES: [UIA_CONTROLTYPE_ID; 13] = [
 
 #[cfg(test)]
 mod tests {
-    use super::{content_free, takes_press, unread};
+    use super::{Aim, aim_along, aimed, content_free, takes_press, unread, verify_drag_endpoints, wait_enabled_with};
     use crate::failure::{Delivery, Failure, Outcome, codes};
+    use std::time::{Duration, Instant};
     use windows::Win32::Foundation::E_FAIL;
     use windows::Win32::UI::Accessibility::{
         UIA_ComboBoxControlTypeId, UIA_EditControlTypeId, UIA_ListItemControlTypeId, UIA_PaneControlTypeId, UIA_TextControlTypeId,
@@ -200,11 +441,110 @@ mod tests {
 
     #[test]
     fn reads_a_stalled_read_as_a_retryable_unresponsive_app() {
-        let stalled = unread(crate::win::uia::UIA_E_TIMEOUT, "timed out");
+        let stalled = unread(crate::win::uia::UIA_E_TIMEOUT, "timed out", "click");
         assert_eq!((stalled.code, stalled.delivery), (codes::APP_UNRESPONSIVE, Delivery::NotDelivered));
         assert_eq!(stalled.details, Some(serde_json::json!({ "retryable": true })));
-        let failed = unread(E_FAIL, "Unspecified error");
+        let failed = unread(E_FAIL, "Unspecified error", "drag");
         assert_eq!((failed.code, failed.delivery), (codes::ACTION_FAILED, Delivery::NotDelivered));
+        assert!(failed.message.contains("no drag was sent"));
         assert!(failed.message.ends_with("Unspecified error"));
+    }
+
+    #[test]
+    fn tells_target_inner_control_and_covering_element_apart_along_the_walk() {
+        let mut steps = vec![Ok((false, false)), Ok((true, false))].into_iter();
+        assert_eq!(aim_along(|| steps.next()).unwrap(), Aim::Target);
+
+        let mut steps = vec![Ok((false, true)), Ok((true, false))].into_iter();
+        assert_eq!(aim_along(|| steps.next()).unwrap(), Aim::Control);
+
+        let mut steps = vec![Ok((false, false)), Ok((false, true))].into_iter();
+        assert_eq!(aim_along(|| steps.next()).unwrap(), Aim::Other);
+
+        assert!(aimed(Ok(Aim::Target), true, "before the move").is_ok());
+        assert!(aimed(Ok(Aim::Control), false, "before the move").is_ok());
+        let inner = aimed(Ok(Aim::Control), true, "after the move").expect_err("inner control refused on drag start");
+        assert_eq!((inner.code, inner.delivery), (codes::ACTION_FAILED, Delivery::NotDelivered));
+        assert!(inner.message.contains("control inside this element"));
+        let other = aimed(Ok(Aim::Other), false, "after the move").expect_err("covering element refused");
+        assert_eq!((other.code, other.delivery), (codes::ACTION_FAILED, Delivery::NotDelivered));
+    }
+
+    #[test]
+    fn rechecks_endpoint_windows_after_blocking_uia_checks() {
+        let window_checks = std::cell::Cell::new(0);
+        let covered_after_uia = std::cell::Cell::new(false);
+        let err = verify_drag_endpoints(
+            || {
+                window_checks.set(window_checks.get() + 1);
+                if covered_after_uia.get() { Err(Failure::refused(codes::ACTION_FAILED, "another window is over the point")) } else { Ok(()) }
+            },
+            || {
+                covered_after_uia.set(true);
+                Ok(true)
+            },
+        )
+        .expect_err("covering window appearing during UIA is rejected");
+        assert_eq!(window_checks.get(), 2);
+        assert_eq!((err.code, err.delivery), (codes::ACTION_FAILED, Delivery::NotDelivered));
+
+        let plain_checks = std::cell::Cell::new(0);
+        verify_drag_endpoints(
+            || {
+                plain_checks.set(plain_checks.get() + 1);
+                Ok(())
+            },
+            || Ok(false),
+        )
+        .expect("pure point drag checks windows once when no UIA runs");
+        assert_eq!(plain_checks.get(), 1);
+    }
+
+    #[test]
+    fn waits_for_enabled_within_deadline_and_honors_cancellation() {
+        // Control becomes enabled on the third poll within the deadline.
+        let polls = std::cell::Cell::new(0);
+        wait_enabled_with(
+            Instant::now() + Duration::from_secs(2),
+            "drag",
+            || {
+                let n = polls.get() + 1;
+                polls.set(n);
+                Ok(n >= 3)
+            },
+            || Ok(()),
+        )
+        .expect("enabled on third poll");
+        assert_eq!(polls.get(), 3);
+
+        // Control stays disabled past refuse_at (within ANSWER_MARGIN of deadline): refused, nothing delivered.
+        let err = wait_enabled_with(Instant::now() + Duration::from_millis(260), "drag", || Ok(false), || Ok(())).expect_err("stays disabled");
+        assert_eq!((err.code, err.delivery), (codes::ACTION_FAILED, Delivery::NotDelivered));
+        assert!(err.message.contains("disabled"));
+
+        // Cancellation interrupts polling immediately with TIMEOUT.
+        let cancel_polls = std::cell::Cell::new(0);
+        let err = wait_enabled_with(
+            Instant::now() + Duration::from_secs(2),
+            "drag",
+            || {
+                cancel_polls.set(cancel_polls.get() + 1);
+                Ok(false)
+            },
+            || Err(Failure::refused(codes::TIMEOUT, "drag: the action was cancelled before its input was sent")),
+        )
+        .expect_err("cancelled while waiting");
+        assert_eq!((err.code, err.delivery), (codes::TIMEOUT, Delivery::NotDelivered));
+        assert_eq!(cancel_polls.get(), 1);
+
+        // Stale/unresponsive read errors propagate immediately without sleeping.
+        let err = wait_enabled_with(
+            Instant::now() + Duration::from_secs(2),
+            "drag",
+            || Err(Failure::refused(codes::STALE_REF, "drag: the element no longer exists")),
+            || Ok(()),
+        )
+        .expect_err("stale ref propagates");
+        assert_eq!((err.code, err.delivery), (codes::STALE_REF, Delivery::NotDelivered));
     }
 }

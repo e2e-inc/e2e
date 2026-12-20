@@ -417,6 +417,55 @@ pub fn pointer(x: f64, y: f64, action: Pointer, proceed: &dyn Fn(i64) -> Outcome
     Ok(())
 }
 
+/// Drags with the real pointer from `from` to `to` across interpolated `LeftMouseDragged` steps.
+/// Once `LeftMouseDown` is posted, `LeftMouseUp` is always posted before returning—even when
+/// `proceed` fails due to cancellation or timeout—so the user's pointer is never left stuck pressed.
+pub fn drag(from: (f64, f64), to: (f64, f64), proceed: &dyn Fn(crate::drag::DragPhase) -> Outcome<()>) -> Outcome<()> {
+    crate::drag::validate_points(from, to)?;
+    let source = source()?;
+    let make = |kind: CGEventType, at: (f64, f64)| {
+        CGEvent::new_mouse_event(source.clone(), kind, CGPoint::new(at.0, at.1), CGMouseButton::Left)
+            .map_err(|_| Failure::refused(codes::INTERNAL, "could not create a pointer event"))
+    };
+    // Pre-allocate the release event before pressing the button so mid-drag cleanup cannot fail to allocate one.
+    let up_event = make(CGEventType::LeftMouseUp, from)?;
+    up_event.set_integer_value_field(EventField::MOUSE_EVENT_CLICK_STATE, 1);
+    crate::drag::run_drag(
+        from,
+        to,
+        proceed,
+        |at| {
+            let event = make(CGEventType::MouseMoved, at)?;
+            event.post(CGEventTapLocation::HID);
+            sleep(Duration::from_millis(30));
+            Ok(())
+        },
+        |at| {
+            let event = make(CGEventType::LeftMouseDown, at)?;
+            event.set_integer_value_field(EventField::MOUSE_EVENT_CLICK_STATE, 1);
+            event.post(CGEventTapLocation::HID);
+            sleep(Duration::from_millis(15));
+            Ok(())
+        },
+        |at, prev| {
+            let event = make(CGEventType::LeftMouseDragged, at)?;
+            let (dx, dy) = crate::drag::step_delta(prev, at);
+            event.set_integer_value_field(EventField::MOUSE_EVENT_CLICK_STATE, 1);
+            event.set_integer_value_field(EventField::MOUSE_EVENT_DELTA_X, dx);
+            event.set_integer_value_field(EventField::MOUSE_EVENT_DELTA_Y, dy);
+            event.post(CGEventTapLocation::HID);
+            sleep(Duration::from_millis(15));
+            Ok(())
+        },
+        |at| {
+            up_event.set_location(CGPoint::new(at.0, at.1));
+            up_event.post(CGEventTapLocation::HID);
+            sleep(Duration::from_millis(15));
+            Ok(())
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Combo, Key, MENU_CONTROL, MENU_OPTION, MENU_SHIFT, Piece, TypingRun, parse_combo, pieces};
