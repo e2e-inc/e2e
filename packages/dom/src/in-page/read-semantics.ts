@@ -2331,8 +2331,40 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     return directTextOf(el) !== '' && !isReadInLine(el);
   };
 
-  const walk = (el: Element, parent: number): void => {
+  const ownerOf = new Map<Element, Element>();
+  const ownedBy = new Map<Element, Element[]>();
+  const isAbove = (el: Element, below: Element): boolean => {
+    for (let at: Element | null = below; at !== null; at = ownerOf.get(at) ?? flatParentOf(at)) {
+      if (at === el) return true;
+    }
+    return false;
+  };
+  const readOwners = (scope: Element | ShadowRoot): void => {
+    for (const owner of Array.from(scope.querySelectorAll('[aria-owns]'))) {
+      for (const id of (getAttr(owner, 'aria-owns') ?? '').trim().split(/\s+/)) {
+        const owned = id === '' ? null : referencedElementOf(owner, id);
+        if (owned === null || ownerOf.has(owned) || isAbove(owned, owner)) continue;
+        ownerOf.set(owned, owner);
+        const list = ownedBy.get(owner);
+        if (list === undefined) ownedBy.set(owner, [owned]);
+        else list.push(owned);
+      }
+    }
+  };
+  const walkedOwned = new Set<Element>();
+  const skippedOwned: [Element, number][] = [];
+  const walkOwned = (owned: Element, parent: number): void => {
+    if (walkedOwned.has(owned)) return;
+    walkedOwned.add(owned);
+    walk(owned, parent, true);
+  };
+
+  const walk = (el: Element, parent: number, byOwner = false): void => {
     if (truncated) return;
+    if (!byOwner && ownerOf.has(el)) {
+      skippedOwned.push([el, parent]);
+      return;
+    }
     const tag = tagOf(el).toLowerCase();
     if (SKIP_TAGS.indexOf(tag) !== -1) return;
     const style = styleOf(el);
@@ -2359,7 +2391,8 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
 
     let nextParent = parent;
     const drawnByLabel = hidden && isDrawnByLabel(el, style);
-    const isVisible = !hidden || drawnByLabel;
+    const drawnByOwned = hidden && !drawnByLabel && style?.visibility === 'visible' && (ownedBy.get(el)?.some((owned) => !isHidden(owned)) ?? false);
+    const isVisible = !hidden || drawnByLabel || drawnByOwned;
     if (place !== 'ancestor' && isVisible) {
       if (isInteresting(el) || isVisibleEmptyBox(el)) {
         if (nodes.length >= maxNodes) {
@@ -2367,7 +2400,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
           return;
         }
         nextParent = include(el, parent, style);
-        if (drawnByLabel) nodes[nextParent]!.states.hidden = false;
+        if (drawnByLabel || drawnByOwned) nodes[nextParent]!.states.hidden = false;
       }
     }
     if (tag === 'select') {
@@ -2392,14 +2425,18 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     for (const child of childrenOf(el)) walk(child, nextParent);
     const shadow = shadowRootOf(el);
     if (shadow !== null) {
+      readOwners(shadow);
       for (const child of childrenOf(shadow)) walk(child, nextParent);
     }
+    for (const owned of ownedBy.get(el) ?? []) walkOwned(owned, nextParent);
   };
 
   const modal = modalScopeOf(ownerDocOf(element));
   nodes[include(element, -1)]!.states.hidden = false;
   if (modal === undefined && isInert(element, styleOf(element))) return observation() as SemanticResult<Mode, Registry>;
+  readOwners(element);
   for (const child of childrenOf(element)) walk(child, 0);
+  for (const [owned, parent] of skippedOwned) walkOwned(owned, parent);
 
   return observation() as SemanticResult<Mode, Registry>;
 };
