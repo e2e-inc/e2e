@@ -618,12 +618,16 @@ describe('AttemptSession', () => {
     const bringToFront = vi.fn(async () => undefined);
     const secondBringToFront = vi.fn(async () => undefined);
     const initial = target('initial');
-    const second = target('second');
+    const second = closable('second', 'initial');
+    const prepareStarted = deferred<void>();
     const prepareGate = deferred<void>();
     Object.assign(initial.page, { bringToFront });
     Object.assign(second.page, {
       bringToFront: secondBringToFront,
-      setViewportSize: async () => { await prepareGate.promise; },
+      setViewportSize: async () => {
+        prepareStarted.resolve();
+        await prepareGate.promise;
+      },
     });
     current.pages.push(initial.page);
     vi.mocked(connectCdp).mockResolvedValue(current.browser);
@@ -637,13 +641,16 @@ describe('AttemptSession', () => {
     expect(bringToFront).toHaveBeenCalledTimes(1);
 
     current.popup(second.page);
+    await expect.poll(() => owner.openTabs().find((tab) => tab.page === second.page)).toBeDefined();
     const secondTab = owner.openTabs().find((tab) => tab.page === second.page)!;
     const cancel = new AbortController();
     const pending = owner.showTab(secondTab, { foreground: true, signal: cancel.signal });
+    await prepareStarted.promise;
     cancel.abort();
     prepareGate.resolve();
-    await expect(pending).rejects.toThrow();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
     expect(secondBringToFront).not.toHaveBeenCalled();
+    expect(owner.shownTab()).toBe(active);
 
     // Headless local launches reject foreground focus with UNSUPPORTED_CAPABILITY.
     const headlessSurface = {
