@@ -316,7 +316,7 @@ export function dispatchTypeText(page: CdpPage, { text, replace }: EngineTypeOpt
   const total = [...text].length;
   // A failure once characters went out names how far the text got: the test cannot tell from the app what landed.
   const budget = new TabBudget(page, call, 'keyboard.type', (cause, label, committed) =>
-    classifyCdpInputError(cause, sent === 0 ? label : `${label} after typing ${sent} of ${total} characters`, committed));
+    classifyCdpInputError(cause, sent === 0 || total <= 1 ? label : `${label} after typing ${sent} of ${total} characters`, committed));
   return budget.run(async () => {
     const objectGroup = newObjectGroup();
     const focused = await requireEditableFocus(page, objectGroup);
