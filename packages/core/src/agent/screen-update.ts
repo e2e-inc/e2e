@@ -26,10 +26,10 @@ import type { ToolResultPart } from 'ai';
 import type { ExecutorObservation, ExecutorPixels } from './executor.ts';
 import { interactiveNodeCount, pixelDigest } from './observation.ts';
 import { foldListing } from './screen-fold.ts';
-import { screenKindForPlatform, type ScreenKind } from '../internal/screen-kind.ts';
+import type { ScreenKind } from '../engine/surface.ts';
 import type { VisionDegradation } from '../run/steps.ts';
 
-export { screenKindForPlatform, type ScreenKind };
+export type { ScreenKind };
 
 /** A diff past this many lines goes out as the full screen instead. */
 const MAX_DIFF_LINES = 60;
@@ -125,8 +125,11 @@ const CHANGES_SINCE = 'Screen changes since revision ';
 const NOTHING_LISTED_CHANGED = 'no listed node changed';
 const TRUNCATED_ASSURANCE = 'The screen listing is truncated: nodes past the cut are not listed and none is reported removed; every listed node keeps the id you have.';
 const SCREEN_OPENED = 'The app opened ';
-const SCREENS_CLOSED = ['The other tab', 'The other window'] as const;
-const SCREEN_SHOWN = ['The screen shows tab ', 'The screen shows window '] as const;
+const SCREEN_KINDS: readonly ScreenKind[] = ['tab', 'window'];
+const otherScreenClosedPrefix = (screenKind: ScreenKind): string => `The other ${screenKind}`;
+const screenShownPrefix = (screenKind: ScreenKind): string => `The screen shows ${screenKind} `;
+const SCREENS_CLOSED = SCREEN_KINDS.map(otherScreenClosedPrefix);
+const SCREEN_SHOWN = SCREEN_KINDS.map(screenShownPrefix);
 const LOCATION_CHANGED = 'The location changed to ';
 const CURRENT_SCREEN = 'Current screen (';
 const NO_TREE = 'semantic capture unavailable';
@@ -493,11 +496,11 @@ function tabNote(
   }
   if (next === undefined) {
     return {
-      note: `The other ${before.count > 2 ? plural : screenKind} closed; the screen shows the one ${screenKind} still open.`,
+      note: `${otherScreenClosedPrefix(screenKind)}${before.count > 2 ? 's' : ''} closed; the screen shows the one ${screenKind} still open.`,
       moved: true,
     };
   }
-  return { note: `The screen shows ${screenKind} ${String(after.active)} of ${String(after.count)} now.`, moved: true };
+  return { note: `${screenShownPrefix(screenKind)}${String(after.active)} of ${String(after.count)} now.`, moved: true };
 }
 
 /** Node id at the head of one rendered line, or undefined for a marker line. */

@@ -24,7 +24,6 @@ import {
 } from '../internal/errors.ts';
 import { baseMediaType, writeBlob } from '../internal/blob.ts';
 import { requireKey } from '../internal/keys.ts';
-import { screenKindForPlatform } from '../internal/screen-kind.ts';
 import { pollDelay, sleep, withAbort } from '../internal/time.ts';
 import { pixelsProvenMasked, registerProviderKeys } from '../run/secrecy.ts';
 import { screenPixels } from './screen-pixels.ts';
@@ -41,6 +40,7 @@ import type {
   EngineStepFactory,
   EngineStorageData,
   EngineRuntime,
+  ScreenKind,
   VideoSegment,
 } from './index.ts';
 import { FIRST_SCREEN, type EngineCall } from './contract.ts';
@@ -435,12 +435,13 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
     if (facts !== undefined) environment.push(facts);
   };
 
+  const screenKind = (): ScreenKind => handle?.screens?.screenKind ?? 'tab';
+
   /** The open screen at a zero-based index, in the order the screens opened, as the agent counts tabs or windows. */
-  const screenKind = screenKindForPlatform(engine.platform);
   const screenAt = async (index: number, operation: EngineCall): Promise<EngineScreen> => {
     const { screens: listed } = await listScreensRaw(operation);
     const screen = Number.isSafeInteger(index) ? listed[index] : undefined;
-    if (screen === undefined) throw new TestError('ACTION_FAILED', `there is no ${screenKind} ${String(index + 1)}: ${String(listed.length)} ${listed.length === 1 ? 'is' : 'are'} open`);
+    if (screen === undefined) throw new TestError('ACTION_FAILED', `there is no ${screenKind()} ${String(index + 1)}: ${String(listed.length)} ${listed.length === 1 ? 'is' : 'are'} open`);
     return checkScreen(screen);
   };
 
@@ -458,14 +459,15 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
       try {
         // Past its budget the queued close times out, as the engine call it never made would have.
         const { signal } = call;
-        await withAbort(ahead, signal, () => (signal.reason instanceof EngineError ? signal.reason : new EngineError('CANCELLED', `closing a ${screenKind} cancelled`, { retryable: false })));
+        await withAbort(ahead, signal, () => (signal.reason instanceof EngineError ? signal.reason : new EngineError('CANCELLED', `closing a ${screenKind()} cancelled`, { retryable: false })));
       } finally {
         done();
       }
       const { screens: listed } = await listScreensRaw(leftSince(operation, startedMs));
-      if (listed.length <= 1) throw new TestError('ACTION_FAILED', `the last open ${screenKind} cannot be closed`);
+      const kind = screenKind();
+      if (listed.length <= 1) throw new TestError('ACTION_FAILED', `the last open ${kind} cannot be closed`);
       const screen = Number.isSafeInteger(index) ? listed[index] : undefined;
-      if (screen === undefined) throw new TestError('ACTION_FAILED', `there is no ${screenKind} ${String(index + 1)}: ${String(listed.length)} are open`);
+      if (screen === undefined) throw new TestError('ACTION_FAILED', `there is no ${kind} ${String(index + 1)}: ${String(listed.length)} are open`);
       await closeScreenRaw(leftSince(operation, startedMs), { id: checkScreen(screen).id });
       memories.delete(screen.id);
     })();
@@ -856,6 +858,9 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
       },
       get opens() {
         return handle?.screens?.open !== undefined;
+      },
+      get screenKind() {
+        return screenKind();
       },
       list: listWindows,
       focus: (id, operation) => focusScreenRaw(operation, { id }),

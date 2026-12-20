@@ -47,6 +47,7 @@ async function describe(session: AttemptSession, tab: AttemptTab, operation: Eng
 /** The `screens` group of `surface`'s handle: a call that names a tab reads or acts on it in the background. */
 export function screensOf(surface: PlaywrightSurface): Required<EngineScreens> {
   return {
+    screenKind: 'tab',
     url: (call) => readTab(surface, call, 'url'),
     title: (call) => readTab(surface, call, 'title'),
     list: (call) => surface.guard(call, 'screens', async (current) => {

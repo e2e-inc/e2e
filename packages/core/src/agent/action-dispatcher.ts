@@ -15,7 +15,6 @@ import type { LocatorAction, LocatorActionKind, SemanticNode, ViewportPoint, Vie
 import { asEngineError, ConfigurationError, MAX_STALE_RELOCATIONS, TestError } from '../internal/errors.ts';
 import { requireKey } from '../internal/keys.ts';
 import { SCROLL_INTO_VIEW_LIMIT_MS, scrollIntoViewGaveUp, SWIPE } from '../internal/swipe.ts';
-import { screenKindForPlatform } from '../internal/screen-kind.ts';
 import { sleep } from '../internal/time.ts';
 import { clampToViewport, requireFinitePoint, requireViewportSize, viewportShare } from '../internal/geometry.ts';
 import type { ActionEvent, ActionHook, BeforeActionHook, ClickOptions, JsonValue, ScrollDirection, Secret } from '../types.ts';
@@ -619,7 +618,7 @@ export class ActionDispatcher {
   /** Shows the open tab/window numbered `tab` from 1, as the observation counts them. */
   private async switchTab(tab: number): Promise<void> {
     if (!Number.isSafeInteger(tab) || tab < 1) {
-      throw new TestError('INVALID_ARGUMENT', `switchTab requires a ${screenKindForPlatform(this.runtime.target.platform)} number from 1`);
+      throw new TestError('INVALID_ARGUMENT', `switchTab requires a ${this.runtime.target.screenKind ?? 'tab'} number from 1`);
     }
     await this.runAction('switchTab', async () => {
       await this.session.app.switchTab(tab - 1, this.accounting.operation());
@@ -630,7 +629,7 @@ export class ActionDispatcher {
   /** Closes the open tab/window numbered `tab` from 1, as the observation counts them. */
   private async closeTab(tab: number): Promise<void> {
     if (!Number.isSafeInteger(tab) || tab < 1) {
-      throw new TestError('INVALID_ARGUMENT', `closeTab requires a ${screenKindForPlatform(this.runtime.target.platform)} number from 1`);
+      throw new TestError('INVALID_ARGUMENT', `closeTab requires a ${this.runtime.target.screenKind ?? 'tab'} number from 1`);
     }
     await this.runAction('closeTab', async () => {
       await this.session.app.closeTab(tab - 1, this.accounting.operation());
@@ -937,7 +936,7 @@ export class ActionDispatcher {
     this.accounting.reserveAction();
     await this.before();
     const redaction = { redact: this.runtime.redact, redactCut: this.runtime.redactCut };
-    const screenKind = screenKindForPlatform(this.runtime.target.platform);
+    const screenKind = this.runtime.target.screenKind ?? 'tab';
     let action: RecordableAction;
     try {
       action = await this.inFlight(() =>

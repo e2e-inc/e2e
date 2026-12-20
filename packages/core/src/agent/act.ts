@@ -45,7 +45,6 @@ import { appLocation } from '../cache/route.ts';
 import type { StepAccounting } from './step-accounting.ts';
 import { createStepExecution, type StepExecutionBindings } from './step-execution.ts';
 import { failedStepOutcome, StepTraceSession, type StepCacheHost, type StepOutcome } from './step-cache.ts';
-import { screenKindForPlatform } from '../internal/screen-kind.ts';
 import type { ParamTemplate } from '../cache/template.ts';
 
 /** Default exploration ceilings, capped by the configured agent limits. */
@@ -298,7 +297,7 @@ class ActDispatch {
             redactCut: runtime.redactCut,
             maxActions: this.accounting.maxActions,
             step,
-            screenKind: screenKindForPlatform(runtime.target.platform),
+            screenKind: runtime.target.screenKind ?? 'tab',
           });
   }
 

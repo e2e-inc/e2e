@@ -142,6 +142,7 @@ export function electronHandle(surface: ElectronSurface): EngineSessionHandle<El
     },
     // No `open`: only the app opens a window.
     screens: {
+      screenKind: 'window',
       list: (call) => surface.screens(call),
       url: (call) => readWindow(surface, call, (window) => window.page.url()),
       title: (call) => readWindow(surface, call, (window) => surface.currentTitle(window, call)),

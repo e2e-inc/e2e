@@ -24,7 +24,7 @@ import { targetLabel, type ActionTrace, type DerivedReason, type RecordedModel, 
 import { readTraceEntry } from '../cache/trace-read.ts';
 import { sleep } from '../internal/time.ts';
 import type { StepCacheInfo } from '../run/steps.ts';
-import type { ScreenKind } from '../internal/screen-kind.ts';
+import type { ScreenKind } from '../engine/surface.ts';
 import type { JsonValue } from '../types.ts';
 import type { RecordableAction } from './actions.ts';
 import { ActionHookError, AgentError, isAgentError, isModelUnreachable } from './error.ts';
