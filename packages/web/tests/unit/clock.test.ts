@@ -165,7 +165,7 @@ describe('clock replay script', () => {
 });
 
 describe('running clock', () => {
-  it('fires every page timer due at one native alarm before the next, and leaves a later one to a fresh alarm', async () => {
+  it('fires every page timer due at one native alarm before the next, and leaves later ones to a fresh alarm', async () => {
     let real = 0;
     let lastAlarm = 0;
     const alarms = new Map<number, () => void>();
@@ -185,8 +185,10 @@ describe('running clock', () => {
     vm.runInContext(CLOCK_INIT_SCRIPT, context);
     vm.runInContext(`
       globalThis.rows = 0;
+      globalThis.polls = 0;
       globalThis.indicator = 'loading';
       for (let i = 0; i < 250; i++) setTimeout(() => { rows += 1; }, 50);
+      setTimeout(function poll() { polls += 1; setTimeout(poll, 0); }, 50);
       setTimeout(() => { indicator = 'shown'; }, 100);
     `, context);
     const ring = (at: number): void => {
@@ -199,8 +201,10 @@ describe('running clock', () => {
     ring(50);
     await vi.waitFor(() => expect(alarms.size).toBe(1));
     expect(context['rows']).toBe(250);
+    expect(context['polls']).toBe(1);
     expect(context['indicator']).toBe('loading');
     ring(100);
     await vi.waitFor(() => expect(context['indicator']).toBe('shown'));
+    expect(context['polls']).toBe(2);
   });
 });
