@@ -39,6 +39,9 @@ const TITLE_TIMEOUT_MS = 1_000;
 const COMMITTING_PAGE = /Not attached to an active page/;
 const COMMIT_RETRY_MS = 10;
 
+/** How long a navigation the browser dropped (a download or `204 No Content`) waits for the main frame to stop loading. */
+const DROPPED_STOP_MS = 500;
+
 /** Installs isolated-world capture listeners to detect whether a mousemove starts an un-prevented HTML5 drag. */
 const ARM_DRAG_PROBE = `function () {
   if (typeof window.__e2eCleanupDrag === 'function') void window.__e2eCleanupDrag(false);
@@ -1549,6 +1552,10 @@ export class CdpPage {
     options.signal?.throwIfAborted();
     const sent = frame.session.send('Page.navigate', { url, frameId: this.mainFrameId, ...(options.referrer === undefined ? {} : { referrer: options.referrer }) });
     const answer = await this.raceWait(sent, Math.max(1, deadline - Date.now()), options.signal, 'navigation');
+    if ((answer.isDownload === true || answer.errorText === 'net::ERR_ABORTED') && this.mainFrameNavigating) {
+      // Chromium answers before the main frame stops loading, and reads of the page it stays on stall until then.
+      await this.waitFor(() => (this.mainFrameNavigating ? undefined : true), Math.max(1, Math.min(DROPPED_STOP_MS, deadline - Date.now())), 'navigation', options.signal).catch(() => undefined);
+    }
     // The browser hands a download to its download manager and aborts the navigation: the page stays where it was.
     if (answer.isDownload === true) throw this.navigationFailure('Download is starting', url, options);
     if (answer.errorText !== undefined && answer.errorText !== '') {

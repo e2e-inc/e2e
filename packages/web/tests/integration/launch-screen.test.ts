@@ -136,11 +136,13 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
 
   for (const browser of ['chromium', 'firefox', 'webkit'] as const) {
     const available = browser === 'chromium' || (browser === 'webkit' ? hasWebKit : existsSync(firefox.executablePath()));
-    it.runIf(available)(`reports navigations without a document as test failures in ${browser}`, async () => {
+    it.runIf(available)(`reports navigations without a document as test failures and keeps the page in ${browser}`, async () => {
       await using context = await launch(web({ browser }), { app: { url } });
       await context.app.open();
       await expect(context.screen.navigate('/empty')).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+      expect(await context.screen.title()).toBe('Form');
       await expect(context.screen.navigate('/download')).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+      expect(await context.screen.title()).toBe('Form');
     });
   }
 
