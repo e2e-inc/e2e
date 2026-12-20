@@ -113,6 +113,7 @@ describe('SessionHost', { timeout: 60_000 }, () => {
         options.onEngineSession?.(session);
         return resolveConfig({ targets: [{ engine: engine().engine, ...(session.app === undefined ? {} : { app: session.app }) }] } as never, { projectRoot: dir, env: {} });
       },
+      loadEngine: async () => engine().engine,
       env: {},
       headed: options.headed ?? false,
       log: (level, message) => logs.push(`${level}: ${message}`),

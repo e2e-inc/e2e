@@ -1,6 +1,7 @@
 /** A project the server serves: its config, loaded fresh on every use. */
 
 import path from 'node:path';
+import type { Engine } from '@e2e-dev/core/lib/engine/index';
 import { discoverConfig, loadConfigModule, missingConfigError } from '../config/load.ts';
 import { resolveConfig, type ResolvedRunConfig } from '../config/resolve-run.ts';
 import { ConfigurationError } from '@e2e-dev/core/lib/internal/errors';
@@ -36,12 +37,34 @@ export interface EngineSession extends FactoryRef {
   readonly app?: Readonly<Record<string, unknown>> | undefined;
 }
 
-/** Throws where `cwd` has a config file: a session with `engine` opens only where there is none. */
-export function refuseEngineWithConfig(cwd: string, configPath: string | undefined, gateway: SessionGateway = 'mcp'): void {
+/** Throws where `cwd` has a config file: `open_session {engine}` and `list_apps {engine}` run only where there is none. */
+export function refuseEngineWithConfig(
+  cwd: string,
+  configPath: string | undefined,
+  gateway: SessionGateway = 'mcp',
+  caller?: 'list_apps',
+): void {
   const found = discoverConfig(cwd, configPath).configPath;
   if (found === undefined) return;
+  if (caller === 'list_apps') {
+    throw new ConfigurationError('INVALID_ARGUMENT', `list_apps: engine loads an engine package only where there is no config file, and ${found} exists`);
+  }
   const hints = sessionHints(gateway);
   throw new ConfigurationError('INVALID_ARGUMENT', `${hints.openName}: ${hints.engineWithConfig(found)}`);
+}
+
+/**
+ * Loads an engine directly for `list_apps`. Refused where a config file exists,
+ * matching `loadEngineConfig`, so `list_apps {engine}` cannot load arbitrary
+ * packages inside a configured project.
+ */
+export async function loadDiscoveryEngine(
+  options: ProjectOptions & { readonly gateway?: SessionGateway | undefined } & Pick<EngineLookup, 'enginesDir'>,
+  ref: FactoryRef,
+): Promise<Engine> {
+  const gateway = options.gateway ?? 'mcp';
+  refuseEngineWithConfig(options.cwd, options.configPath, gateway, 'list_apps');
+  return loadEngine(ref, { cwd: options.cwd, enginesDir: options.enginesDir, gateway }, 'list_apps');
 }
 
 /**
