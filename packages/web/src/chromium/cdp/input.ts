@@ -210,19 +210,27 @@ export class Keyboard {
     });
   }
 
-  /** Types code points in order, one `delay` each, as Playwright does: held between a key's down and up, or before a character outside the layout, which uses the IME path. */
-  async type(text: string, options: Gesture = {}): Promise<void> {
+  /**
+   * Types code points in order, one `delay` each, as Playwright does: held
+   * between a key's down and up, or before a character outside the layout,
+   * which uses the IME path. `sent` runs as each character's input goes out.
+   */
+  async type(text: string, options: Gesture & { readonly sent?: () => void } = {}): Promise<void> {
     for (const character of text) {
       proceed(options);
       if (KEY_LAYOUT.has(character)) {
-        await this.press(character, options);
+        const pressed = this.press(character, options);
+        options.sent?.();
+        await pressed;
         continue;
       }
       if (options.delay) {
         await sleep(options.delay, options.signal);
         proceed(options);
       }
-      await this.insertText(character);
+      const inserted = this.insertText(character);
+      options.sent?.();
+      await inserted;
     }
   }
 

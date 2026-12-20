@@ -20,9 +20,16 @@ const BUSY_PAGE = `<!doctype html><title>Busy</title>
 <button onclick="while (true) {}">Freeze</button>
 <button>Next</button>`;
 
+// The third key starts an endless script, so it never finishes going out.
+const TYPING_PAGE = `<!doctype html><title>Typing</title>
+<input onkeydown="if (this.value.length === 2) while (true) {}">
+<script>document.querySelector('input').focus()</script>`;
+
 const COVERED_PAGE = `<!doctype html><title>Covered</title>
 <button>Pay</button>
 <div id="overlay" style="position: fixed; inset: 0; background: rgba(0, 0, 0, 0.3)"></div>`;
+
+const PAGES: Readonly<Record<string, string>> = { '/covered': COVERED_PAGE, '/typing': TYPING_PAGE };
 
 /** A call as core makes one: its signal aborts with a timeout reason when its budget runs out. */
 function operation(): EngineCall {
@@ -74,7 +81,7 @@ describe('operations on a hung page', () => {
     server = createServer((request, response) => {
       if (request.url === '/never') return;
       response.writeHead(200, { 'content-type': 'text/html' });
-      response.end(request.url === '/covered' ? COVERED_PAGE : BUSY_PAGE);
+      response.end(PAGES[request.url ?? '/'] ?? BUSY_PAGE);
     });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -126,6 +133,14 @@ describe('operations on a hung page', () => {
     expect(locate.error).toMatchObject({ code: 'OPERATION_TIMEOUT' });
     const tap = await bounded(() => handle.performAt({ x: 10, y: 10 }, { kind: 'tap' }, operation()));
     expect(tap.error).toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
+  });
+
+  it('names how many characters went out when typing stalls past its budget', async () => {
+    await start();
+    await handle.navigate({ url: `${origin}/typing` }, operation());
+    await handle.observe({}, operation());
+    const typed = await bounded(() => handle.keyboard.type({ text: '0123456789', replace: false }, operation()));
+    expect(typed.error).toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED', message: expect.stringContaining('after typing 3 of 10 characters') });
   });
 
   it('reports which element blocked a tap before the deadline', async () => {

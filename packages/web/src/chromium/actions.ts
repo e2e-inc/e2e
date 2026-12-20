@@ -312,7 +312,11 @@ export function performAtPoint(page: CdpPage, point: ViewportPoint, action: Poin
  * the page and deletes it first.
  */
 export function dispatchTypeText(page: CdpPage, { text, replace }: EngineTypeOptions, call: EngineCall): Promise<void> {
-  const budget = new TabBudget(page, call, 'keyboard.type', classifyCdpInputError);
+  let sent = 0;
+  const total = [...text].length;
+  // A failure once characters went out names how far the text got: the test cannot tell from the app what landed.
+  const budget = new TabBudget(page, call, 'keyboard.type', (cause, label, committed) =>
+    classifyCdpInputError(cause, sent === 0 ? label : `${label} after typing ${sent} of ${total} characters`, committed));
   return budget.run(async () => {
     const objectGroup = newObjectGroup();
     const focused = await requireEditableFocus(page, objectGroup);
@@ -322,7 +326,7 @@ export function dispatchTypeText(page: CdpPage, { text, replace }: EngineTypeOpt
         if (!(await sendOp(budget, { page, frameId: focused.frameId, objectId: focused.objectId }, 'selectAll'))) throw lostFocus();
         await budget.send(() => page.keyboard.press('Delete', gesture(budget)));
       }
-      await budget.send(() => page.keyboard.type(text, gesture(budget)));
+      await budget.send(() => page.keyboard.type(text, { ...gesture(budget), sent: () => { sent += 1; } }));
     } finally {
       page.releaseGroup(focused.frameId, objectGroup);
     }
