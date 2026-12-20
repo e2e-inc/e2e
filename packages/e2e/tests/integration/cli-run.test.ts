@@ -153,6 +153,11 @@ import { installFakeModel, judgment } from '../../helpers/fake-model.ts';
     expect(run.usage).toMatchObject({ noModel: true, modelCalls: 0, pricedModelCalls: 0 });
     expect(run.results.find((result) => result.titlePath.at(-1) === 'ready')?.attempts[0]?.error?.code).toBe('MODEL_DISALLOWED');
     expect(run.results.find((result) => result.titlePath.at(-1) === 'plain')?.status).toBe('passed');
+
+    const live = rerun(ran.project, ['run', '--workers', '2']);
+    expect(live.exitCode, live.output).toBe(0);
+    expect(readFileSync(path.join(ran.project.dir, 'dispatches'), 'utf8')).toBe('called');
+    expect(reportOf(ran.project).run.usage).toMatchObject({ noModel: false, modelCalls: 1 });
   });
 
   it('produces a valid report with live metrics when agent.assert or agent.act is abandoned mid-step', () => {

@@ -165,7 +165,7 @@ export class StepAccounting {
   startModelCall(model: Pick<ExecutorModelCall, 'provider' | 'modelId'>): (usage?: ExecutorModelCall) => void {
     this.checkpoint();
     if (this.ended) throw new AgentError('CANCELLED', 'the step has ended');
-    this.countModelCall();
+    this.countModelCall('before');
     if (model.provider !== undefined) this.modelProvider = model.provider;
     if (model.modelId !== undefined) this.modelId = model.modelId;
     return (usage) => this.recordModelUsage(usage);
@@ -178,7 +178,7 @@ export class StepAccounting {
   recordModelCall(usage: ExecutorModelCall | undefined): void {
     if (this.ended) return;
     this.recordModelUsage(usage);
-    this.countModelCall();
+    this.countModelCall('after');
   }
 
   /** Attach the response without charging a second call for a turn already counted at dispatch. */
@@ -202,9 +202,11 @@ export class StepAccounting {
     this.runtime.debug?.record('agent.model', Math.max(0, Math.round(usage?.durationMs ?? 0)));
   }
 
-  private countModelCall(): void {
-    this.metrics.modelCalls += 1;
-    if (this.metrics.modelCalls > this.maxModelCalls) {
+  /** Only an executor reporting after dispatch can have spent a turn beyond the limit. */
+  private countModelCall(timing: 'before' | 'after'): void {
+    const exhausted = this.metrics.modelCalls >= this.maxModelCalls;
+    if (!exhausted || timing === 'after') this.metrics.modelCalls += 1;
+    if (exhausted) {
       throw this.fatalize(
         new AgentError(
           'STEP_BUDGET_EXHAUSTED',

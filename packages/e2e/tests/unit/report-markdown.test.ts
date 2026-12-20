@@ -438,6 +438,10 @@ describe('renderMarkdownReport', () => {
     document.run.usage = { ...document.run.usage, modelTokens: 20_000, modelCachedTokens: 10_000 };
     expect(renderMarkdownReport(document)).toContain('· 20.0k tokens (100% cached)\n');
 
+    // The filter contributes to the total, but only steps have cached input counts.
+    document.run.usage = { ...document.run.usage, modelCalls: 2, modelTokens: 20_900 };
+    expect(renderMarkdownReport(document)).toContain('· 20.9k tokens\n');
+
     // A serial member's steps live on its group; its input counts too. 20k input, 10k cached.
     const member = named({ title: 'step two', status: 'passed', serialGroupId: 'g1' });
     const group: ReportSerialGroup = {

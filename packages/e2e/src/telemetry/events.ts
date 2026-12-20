@@ -252,12 +252,17 @@ function agentStepsByApi(steps: readonly ReportStep[]): Record<string, number> {
   );
 }
 
+/** An abandoned step can keep its live counter even when no final model record was written. */
+function stepModelCalls(step: ReportStep): number {
+  return step.metrics?.modelCalls ?? step.model?.calls ?? 0;
+}
+
 /** The model calls of the agent steps by api, keyed like `agentStepsByApi`: where the model spend goes. */
 function modelCallsByApi(steps: readonly ReportStep[]): Record<string, number> {
   return Object.fromEntries(
     AGENT_APIS.map((api): [string, number] => [
       `model_calls_${api.slice('agent.'.length).toLowerCase()}`,
-      steps.reduce((total, step) => total + (step.kind === 'agent' && step.api === api ? (step.model?.calls ?? 0) : 0), 0),
+      steps.reduce((total, step) => total + (step.kind === 'agent' && step.api === api ? stepModelCalls(step) : 0), 0),
     ]),
   );
 }
@@ -407,7 +412,7 @@ export function runCompletedEvent(report: Report1Document, context: RunContext):
   const recorded = [...scopes(report)];
   const steps = recorded.flatMap((scope) => scope.steps ?? []);
   const models = steps.flatMap((step) => (step.model === undefined ? [] : [step.model]));
-  const calls = run.usage.modelCalls ?? models.reduce((total, model) => total + model.calls, 0);
+  const calls = run.usage.modelCalls ?? steps.reduce((total, step) => total + stepModelCalls(step), 0);
   const first = models[0];
   const firstModel = first === undefined ? undefined : splitModel(first);
   // Run-level first, then each scope's in the order it recorded them: the first is the one that decided the status.

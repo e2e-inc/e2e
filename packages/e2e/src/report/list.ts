@@ -1138,18 +1138,19 @@ export class ListReporter {
       ];
     const leftOut = this.leftOutText();
     if (leftOut !== undefined) rows.push(padTitle(pc, 'Left out') + leftOut);
-    // The final totals include filter calls that produced no live test step.
+    // Filters contribute to the totals, but only steps tell us the cached share and model identity.
+    const stepsCoverRun = totals?.modelCalls === undefined || totals.modelCalls === this.runUsage.calls;
     const usage = totals?.modelCalls === undefined ? this.runUsage : {
       ...this.runUsage,
       calls: totals.modelCalls,
       pricedCalls: totals.pricedModelCalls ?? 0,
       tokens: totals.modelTokens,
+      cachedTokens: stepsCoverRun ? this.runUsage.cachedTokens : 0,
       costUsd: totals.estimatedCostUsd,
     };
     const ai = usageText(usage, totals?.pricedModelCalls !== undefined);
     if (ai !== undefined) {
-      // Step provenance cannot identify a model that ran only in a filter.
-      const models = usage.calls === this.runUsage.calls ? modelsText(this.runModels) ?? this.models : undefined;
+      const models = stepsCoverRun ? modelsText(this.runModels) ?? this.models : undefined;
       rows.push(padTitle(pc, 'AI') + `${ai} · ${usage.calls} model calls${models === undefined ? '' : ` · ${models}`}`);
     }
     if (totals?.noModel && usage.calls === 0) rows.push(padTitle(pc, 'AI') + '0 model calls ($0.00)');

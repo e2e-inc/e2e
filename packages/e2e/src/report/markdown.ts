@@ -213,7 +213,7 @@ function filtersSection(run: ReportRun, manyTargets: boolean, counts: ReadonlyMa
 
 /** The model calls an agent step made; the step's metrics are the source of truth. */
 function modelCalls(step: ReportStep): number {
-  return step.metrics?.modelCalls ?? 0;
+  return step.metrics?.modelCalls ?? step.model?.calls ?? 0;
 }
 
 /** What the agent did over a set of steps. */
@@ -239,11 +239,14 @@ function modelInput(run: ReportRun): { input: number; cached: number } {
   ];
   let input = 0;
   let cached = 0;
+  let calls = 0;
   for (const step of steps) {
+    calls += modelCalls(step);
     input += step.model?.inputTokens ?? 0;
     cached += step.model?.cacheReadTokens ?? 0;
   }
-  return { input, cached };
+  // When a filter contributed to the total, step inputs alone cannot give a run-wide percentage.
+  return { input, cached: run.usage.modelCalls === undefined || run.usage.modelCalls === calls ? cached : 0 };
 }
 
 /**

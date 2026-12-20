@@ -560,6 +560,28 @@ describe('ListReporter', () => {
   });
 
   describe('summary', () => {
+    it.each([0, 900])('shows a prompt cache percentage only when the step inputs cover the run (%i filter tokens)', (filterTokens) => {
+      const { lines, output } = capture();
+      const reporter = plainReporter(output);
+      reporter.handle(runStarted());
+      reporter.handle(plan([{ file: 'tests/a.e2e.ts', tests: 1 }]));
+      const step: AttemptRecord['steps'][number] = {
+        id: 'act', index: 0, kind: 'agent', api: 'agent.act', label: 'sign in',
+        status: 'passed', startedAt: new Date(0).toISOString(), durationMs: 10, events: [], artifacts: [],
+        model: {
+          provider: 'test', model: 'cached', endpoint: 'local', adapterVersion: '1', policyVersion: '1',
+          calls: 1, tokenAccounting: 'provider', peakTokensPerCall: 100, inputTokens: 100, outputTokens: 0, cacheReadTokens: 100,
+        },
+      };
+      reporter.handle(finished(result({ status: 'passed', id: 'a', title: ['acts'], file: 'tests/a.e2e.ts', attempts: [attempt({ steps: [step] })] })));
+      const modelCalls = filterTokens ? 2 : 1;
+      const usage = { ...reportDocument().run.usage, modelCalls, modelTokens: 100 + filterTokens };
+      reporter.handle({ ...runFinished({ reportPath: 'r.json' }), usage });
+      const ai = lines.find((line) => line.trimStart().startsWith('AI '));
+      expect(ai).toContain(filterTokens ? '1.0k tokens' : '100 tokens · 100% cached');
+      expect(ai?.includes('% cached')).toBe(filterTokens === 0);
+    });
+
     it.each([
       [{ noModel: true, modelCalls: 0, pricedModelCalls: 0 }, '0 model calls ($0.00)'],
       [{ noModel: false, modelCalls: 2, pricedModelCalls: 0 }, 'cost unavailable · 2 model calls'],
