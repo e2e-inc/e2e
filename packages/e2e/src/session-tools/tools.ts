@@ -3,7 +3,7 @@ import { loadAiSdk, loadAiSdkIfInstalled, loadedAiSdk } from '@e2e-dev/core/lib/
 import { GRAMMAR_TOOL_NAMES } from '@e2e-dev/core/lib/agent/action-names';
 import type { ExecutorObservation } from '@e2e-dev/core/lib/agent/executor';
 import { isFailedResult } from '@e2e-dev/core/lib/agent/loop-guards';
-import { ScreenPresenter, screenKindForPlatform } from '@e2e-dev/core/lib/agent/screen-update';
+import { ScreenPresenter, type ScreenKind } from '@e2e-dev/core/lib/agent/screen-update';
 import { ConfigurationError, errorMessage, InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
 import { describeIssue } from '@e2e-dev/core/lib/internal/standard-schema';
 import type { StandardSchemaV1 } from '@e2e-dev/core/lib/types';
@@ -35,8 +35,8 @@ export function actionResult(name: string, result: McpToolResult, recordedFailur
 const FOLDED_NODES =
   'Lines that start with … stand for nodes not listed. They keep their ids, and action results report their changes; read them with run_code: a locator\'s allTextContents() or count(), or screen.tree().';
 
-export function sessionScreen(platform?: string): ScreenPresenter {
-  return new ScreenPresenter({ fold: { more: FOLDED_NODES }, screenKind: screenKindForPlatform(platform) });
+export function sessionScreen(screenKind: ScreenKind = 'tab'): ScreenPresenter {
+  return new ScreenPresenter({ fold: { more: FOLDED_NODES }, screenKind });
 }
 
 export function firstScreenLine(
