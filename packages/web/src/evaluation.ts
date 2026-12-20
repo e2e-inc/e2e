@@ -1,5 +1,5 @@
 import type { JsonValue } from '@e2e-dev/core';
-import { TestError } from '@e2e-dev/core/engine';
+import { isSecret, TestError, validateJsonValue } from '@e2e-dev/core/engine';
 import { message } from './support.ts';
 
 export const KEEP_NAMES_HELPER = "const __name = ((define) => (target, value) => define(target, 'name', { value, configurable: true }))(({}).constructor.defineProperty);";
@@ -32,9 +32,28 @@ export function pageFunctionSource(fn: (...args: never[]) => unknown): string {
   }
 }
 
-export function encodeArgument(arg: JsonValue | undefined): unknown {
+export function encodeArgument(arg: unknown): unknown {
+  const copies = new Map<object, object>();
+  const copy = (value: unknown): unknown => {
+    if (typeof value !== 'object' || value === null) return value;
+    const known = copies.get(value);
+    if (known !== undefined) return known;
+    if (isSecret(value)) return value;
+    const prototype: unknown = Object.getPrototypeOf(value);
+    if (!Array.isArray(value) && prototype !== Object.prototype && prototype !== null) return value;
+    const target: unknown[] | Record<string, unknown> = Array.isArray(value) ? [] : {};
+    copies.set(value, target);
+    if (Array.isArray(target)) {
+      for (const item of Array.from(value as readonly unknown[])) target.push(copy(item));
+    } else {
+      for (const [key, item] of Object.entries(value)) Object.defineProperty(target, key, { value: copy(item), writable: true, enumerable: true, configurable: true });
+    }
+    return target;
+  };
+  const snapshot = copy(arg);
+  validateJsonValue(snapshot, 'evaluate argument');
   const seen = new Map<object, number>();
-  const encode = (value: JsonValue): unknown => {
+  const encode = (value: unknown): unknown => {
     if (typeof value !== 'object' || value === null) return value;
     const at = seen.get(value);
     if (at !== undefined) return [2, at];
@@ -42,7 +61,7 @@ export function encodeArgument(arg: JsonValue | undefined): unknown {
     if (Array.isArray(value)) return [0, value.map(encode)];
     return [1, Object.entries(value).flatMap(([key, item]) => [key, encode(item)])];
   };
-  return arg === undefined ? undefined : encode(arg);
+  return snapshot === undefined ? undefined : encode(snapshot);
 }
 
 function pageArgumentDecoder(): (wire: unknown) => unknown {

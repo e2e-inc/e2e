@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { secrets } from '@e2e-dev/core';
 import { ProtocolError } from '../../src/chromium/cdp/connection.ts';
 import { ChromiumSurface } from '../../src/chromium/surface.ts';
 import type { CdpPage } from '../../src/chromium/page.ts';
@@ -85,6 +86,13 @@ describe('screen.evaluate error boundaries', () => {
     const store = { name: 'Mill' };
     await expect(browser.shown.evaluate((list: { stores: object[]; selected: object }) => list.stores.indexOf(list.selected), { stores: [store], selected: store }))
       .resolves.toBe(0);
+  });
+
+  it('sends the argument it validated when an accessor returns a Secret on a later read', async () => {
+    let reads = 0;
+    const arg = { get token() { reads += 1; return reads === 1 ? 'plain' : secrets.get('token'); } };
+    await expect(browser.shown.evaluate((value: { token: string }) => value.token, arg as never)).resolves.toBe('plain');
+    expect(reads).toBe(1);
   });
 
   it('evaluates a string as an expression and calls a function it evaluates to', async () => {
