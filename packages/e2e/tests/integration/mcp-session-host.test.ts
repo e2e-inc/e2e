@@ -956,6 +956,129 @@ test('runs on its own attempt', async () => {
     }
   });
 
+  it("advertises engine-added app members in run_code's API and runs app.menu calls", async () => {
+    const clicked: (readonly (string | RegExp)[])[] = [];
+    const items = [{ label: 'View', enabled: true, checked: false, submenu: [{ label: 'Scientific', enabled: true, checked: false, shortcut: 'Meta+2' }] }];
+    const fake = createFakeEngine({
+      extend: () => () => ({
+        app: {
+          menu: {
+            items: async () => items,
+            click: async (menuPath: readonly (string | RegExp)[]) => {
+              clicked.push(menuPath);
+            },
+          },
+        },
+      }),
+    });
+    const coded = host(() => fake);
+    const opened = await coded.open({});
+    expect(opened.text).toMatch(/^ {2}app: open\(\), open\(\{ restart: true \}\), close\(\), menu\.items\(\), menu\.click\(\);/m);
+    const id = sessionId(opened);
+    const signal = new AbortController().signal;
+    const { result: ran } = await coded.call(id, 'run_code', { code: "const listed = await app.menu.items(); await app.menu.click(['View', 'Scientific']); return listed[0].label;" }, { signal });
+    const text = ran.content.map((part) => ('text' in part ? part.text : '')).join('\n');
+    expect(ran.isError === true, text).toBe(false);
+    expect(text).toMatch(/^Returned: "View"\n/);
+    expect(clicked).toEqual([['View', 'Scientific']]);
+    const { result: drafted } = await coded.call(id, 'test_lines', {}, { signal });
+    const lines = drafted.content.map((part) => ('text' in part ? part.text : '')).join('\n');
+    expect(lines).toContain("await app.menu.click(['View', 'Scientific']);");
+    await coded.close('done');
+  });
+
+  it('describes custom app members generically, honors platform-neutral enumerability, and isolates proxy errors from screen', async () => {
+    const customFunctions = createFakeEngine({
+      extend: () => () => ({
+        app: {
+          menu: async () => ['File'],
+          evaluate: async (expression: string) => expression,
+        },
+      }),
+    });
+    const customHost = host(() => customFunctions);
+    const customOpened = await customHost.open({});
+    expect(customOpened.text).toMatch(/^ {2}app: open\(\), open\(\{ restart: true \}\), close\(\), menu\(\), evaluate\(\);/m);
+    expect(customOpened.text).not.toContain('menu.items()');
+    expect(customOpened.text).not.toContain('evaluate(fn');
+    await customHost.close('done');
+
+    // A custom Windows engine that exposes enumerable app.menu still gets advertised.
+    const customWindows = createFakeEngine({
+      platform: 'windows',
+      extend: () => () => ({
+        app: {
+          menu: {
+            items: async () => [],
+            click: async () => undefined,
+          },
+        },
+      }),
+    });
+    const windowsHost = host(() => customWindows);
+    const windowsOpened = await windowsHost.open({});
+    expect(windowsOpened.text).toMatch(/^ {2}app: open\(\), open\(\{ restart: true \}\), close\(\), menu\.items\(\), menu\.click\(\);/m);
+    await windowsHost.close('done');
+
+    // A non-enumerable app member (such as @e2e-dev/desktop's macOS-only menu on Windows) is omitted from the summary.
+    const hiddenMenu = createFakeEngine({
+      platform: 'windows',
+      extend: () => () => ({
+        app: Object.defineProperty({}, 'menu', {
+          value: { items: async () => [], click: async () => undefined },
+          enumerable: false,
+        }),
+      }),
+    });
+    const hiddenHost = host(() => hiddenMenu);
+    const hiddenOpened = await hiddenHost.open({});
+    expect(hiddenOpened.text).toMatch(/^ {2}app: open\(\), open\(\{ restart: true \}\), close\(\);/m);
+    expect(hiddenOpened.text).not.toContain('menu.items()');
+    await hiddenHost.close('done');
+
+    // A proxied menu whose symbol descriptor throws keeps both menu methods and screen intact,
+    // and one whose ownKeys throws falls back to its bare member name without suppressing screen.
+    const secret = Symbol('secret');
+    const symbolThrowingProxy = new Proxy(
+      { items: async () => ['File'], click: async () => undefined },
+      {
+        ownKeys: () => ['items', 'click', secret],
+        getOwnPropertyDescriptor: (target, prop) => {
+          if (typeof prop === 'symbol') throw new Error('private symbol');
+          return Reflect.getOwnPropertyDescriptor(target, prop);
+        },
+      },
+    );
+    const symbolProxied = createFakeEngine({
+      extend: () => () => ({ app: { menu: symbolThrowingProxy } }),
+    });
+    const symbolProxiedHost = host(() => symbolProxied);
+    const symbolProxiedOpened = await symbolProxiedHost.open({});
+    expect(symbolProxiedOpened.text).toMatch(/^ {2}screen: .*getByRole/m);
+    expect(symbolProxiedOpened.text).toMatch(/^ {2}app: open\(\), open\(\{ restart: true \}\), close\(\), menu\.items\(\), menu\.click\(\);/m);
+    await symbolProxiedHost.close('done');
+
+    let ownKeysCalls = 0;
+    const ownKeysThrowingProxy = new Proxy(
+      { items: async () => ['File'] },
+      {
+        ownKeys: () => {
+          ownKeysCalls += 1;
+          throw new Error('blocked ownKeys');
+        },
+      },
+    );
+    const ownKeysProxied = createFakeEngine({
+      extend: () => () => ({ app: { menu: ownKeysThrowingProxy } }),
+    });
+    const ownKeysProxiedHost = host(() => ownKeysProxied);
+    const ownKeysProxiedOpened = await ownKeysProxiedHost.open({});
+    expect(ownKeysCalls).toBeGreaterThan(0);
+    expect(ownKeysProxiedOpened.text).toMatch(/^ {2}screen: .*getByRole/m);
+    expect(ownKeysProxiedOpened.text).toMatch(/^ {2}app: open\(\), open\(\{ restart: true \}\), close\(\), menu;/m);
+    await ownKeysProxiedHost.close('done');
+  });
+
   it('answers UNKNOWN_TOOL for a name every object inherits', async () => {
     const signal = new AbortController().signal;
     const sessions = host(engines().next);

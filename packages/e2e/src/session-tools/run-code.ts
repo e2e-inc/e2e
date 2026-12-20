@@ -108,27 +108,76 @@ export function runCodeApi(session: RunCodeSession, gateway: SessionGateway = 'm
   const hints = sessionHints(gateway);
   let context: object | undefined;
   let members: readonly string[] = [];
+  let appMembers: readonly string[] = [];
   let screen: readonly string[] = [];
   try {
     const attempt = session.attempt(undefined);
-    context = attempt.client.context;
-    members = contextMembers(context);
-    // Core puts both navigation methods on every screen, even when the handle lacks the verb.
-    screen = Object.entries(Object.getOwnPropertyDescriptors(attempt.client.screen))
-      .filter(([name]) => (name !== 'navigate' && name !== 'back') || attempt.session.verbs.has(name))
-      .map(([name, descriptor]) => SCREEN_HINTS.get(name) ?? (typeof descriptor.value === 'function' ? `${name}()` : name));
+    try {
+      context = attempt.client.context;
+      members = contextMembers(context);
+    } catch {
+      // Members that cannot be built now fail where the code first calls one, with their own error.
+    }
+    try {
+      appMembers = describeAppMembers(attempt.client.app);
+    } catch {
+      // Keep screen and context summaries even if inspecting an engine-added app member fails.
+    }
+    try {
+      // Core puts both navigation methods on every screen, even when the handle lacks the verb.
+      screen = Object.entries(Object.getOwnPropertyDescriptors(attempt.client.screen))
+        .filter(([name]) => (name !== 'navigate' && name !== 'back') || attempt.session.verbs.has(name))
+        .map(([name, descriptor]) => SCREEN_HINTS.get(name) ?? (typeof descriptor.value === 'function' ? `${name}()` : name));
+    } catch {
+      // Members that cannot be built now fail where the code first calls one, with their own error.
+    }
   } catch {
     // Members that cannot be built now fail where the code first calls one, with their own error.
   }
   const windows = ['screens', 'waitForScreen', 'newScreen'].filter((name) => context !== undefined && name in context).map((name) => `${name}()`);
   const core = ['platform', 'metadata', 'app', 'screen', 'storage', ...windows].join(', ');
+  const appLine = `app: open(), open({ restart: true }), close()${appMembers.length === 0 ? '' : `, ${appMembers.join(', ')}`}; logs and errors, where the engine reports them: await app.logs.snapshot() and await app.errors.snapshot() return what the app wrote to its console and the errors it did not catch so far. context: storage.get(), storage.set(blob), storage.clear(); the last two leave the app closed until app.open().`;
   return [
     'These are the objects an e2e test body gets; there is no page.',
     ...(screen.length === 0 ? [] : [`screen: ${screen.join(', ')}. The getBy* queries return locators.`]),
-    ...RUN_CODE_API,
+    ...RUN_CODE_API_BEFORE_APP,
+    appLine,
+    ...RUN_CODE_API_AFTER_APP,
     `Secrets: fill(credentials.user('name').password) and fill(secrets.get('name')) fill a configured value; credentials.user('name').username is the username. The names are the ones ${hints.openName} lists.`,
     `context: a test body's context: ${core}${members.length === 0 ? '' : `; what the engine adds: ${members.join(', ')}`}.`,
   ];
+}
+
+const CORE_APP_MEMBERS: ReadonlySet<string> = new Set(['open', 'close', 'logs', 'errors']);
+
+/** Describes engine-added enumerable `app` members from their own descriptors without invoking getters. */
+function describeAppMembers(app: object): readonly string[] {
+  const out: string[] = [];
+  for (const name of Object.keys(app)) {
+    if (CORE_APP_MEMBERS.has(name)) continue;
+    try {
+      const value: unknown = Object.getOwnPropertyDescriptor(app, name)?.value;
+      if (typeof value === 'function') {
+        out.push(`${name}()`);
+      } else if (typeof value === 'object' && value !== null) {
+        let nested: string[] = [];
+        try {
+          nested = Object.keys(value)
+            .filter((child) => typeof Object.getOwnPropertyDescriptor(value, child)?.value === 'function')
+            .map((child) => `${name}.${child}()`);
+        } catch {
+          // A proxied member whose ownKeys or descriptor trap throws falls back to its own name.
+        }
+        if (nested.length > 0) out.push(...nested);
+        else out.push(name);
+      } else {
+        out.push(name);
+      }
+    } catch {
+      out.push(name);
+    }
+  }
+  return out;
 }
 
 const SCREEN_HINTS = new Map([
@@ -149,10 +198,12 @@ const SCREEN_HINTS = new Map([
   ['waitForURL', 'waitForURL(url)'],
 ]);
 
-const RUN_CODE_API: readonly string[] = [
+const RUN_CODE_API_BEFORE_APP: readonly string[] = [
   "locator: the same getBy* queries, filter({ has: locator }), or(locator), first(), last(), nth(i); actions tap(), click(), doubleTap(), longPress(), fill(text), pressSequentially(text), clear(), press(key), check(), uncheck(), selectOption(value), hover(), dragTo(locator), scrollIntoView(), swipe({ direction: 'down' }), scrollUntilVisible(locator), scrollTo('bottom'), waitFor(), screenshot(label?); reads textContent(), allTextContents(), count(), inputValue(), getAttribute(name), isVisible(), isHidden(), isEnabled(), isDisabled(), isChecked(), boundingBox().",
   'expect(locator): toBeVisible, toBeHidden, toBeEnabled, toBeDisabled, toBeEditable, toBeChecked, toHaveText, toContainText, toHaveValue, toHaveAttribute, toHaveClass, toHaveCount, toHaveAccessibleName, toHaveRole, with .not. expect(screen): toHaveTitle on windows and toHaveURL on browsers. expect(value): toBe, toEqual, toContain, toMatch, toHaveLength, toBeGreaterThan, toBeLessThan, toBeTruthy.',
-  'app: open(), open({ restart: true }), close(); logs and errors, where the engine reports them: await app.logs.snapshot() and await app.errors.snapshot() return what the app wrote to its console and the errors it did not catch so far. context: storage.get(), storage.set(blob), storage.clear(); the last two leave the app closed until app.open().',
+];
+
+const RUN_CODE_API_AFTER_APP: readonly string[] = [
   "request: get, post, put, patch, delete, head(url, options?) and fetch(url, { method }) send an HTTP call from this process, a path against the app URL, with headers, params, json, body, timeout, redirect, signal and Fetch options. A stream body requires duplex: 'half'. It sends no cookie of the browser's. It returns a Fetch Response at headers unless you set integrity. Read the body once or clone it before reading. Example: const created = await request.post('/api/orders', { json: { sku: 'A1' } }); expect(created).toBeOK(); return await created.json(). The actionTimeout or timeout option bounds the wait for headers and any integrity check.",
   "services: the config's services by name, the same as the services fixture. Their functions are async, so await them: await services.email.sent().",
 ];
