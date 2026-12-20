@@ -216,7 +216,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   const isDisabled = (target: Element): boolean => {
     const control = elClosest(target, 'button, input, select, textarea, option, optgroup');
     if (control !== null && elMatches(control, ':disabled')) return true;
-    const widget = widgetOf(target);
+    const widget = labelled(target);
     return (
       above(widget, '[aria-disabled="true" i]') !== null &&
       readSemanticsFunction(widget, { testIdAttribute: '', secureFieldSelector: SECURE_FIELD_SELECTOR, mode: { kind: 'node' } }).states.disabled
@@ -523,9 +523,8 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     if (elMatches(option, ':disabled')) return { ok: false, reason: `option being selected is not enabled: ${JSON.stringify(option.label)} is disabled` };
     return { index };
   };
-  const labelled = (): Element => {
-    let element = live();
-    if (!elMatches(element, 'input, textarea, select') && !isEditableEl(element)) element = widgetOf(element);
+  const labelled = (target: Element = live()): Element => {
+    const element = widgetOf(target);
     if (elMatches(element, FOLLOW_LABEL_STOPS) || FOLLOW_LABEL_ROLES.has(explicitRole(element)) || isEditableEl(element)) return element;
     const label = elClosest(element, 'label');
     return label !== null && isHtmlEl(label) ? ((label as HTMLLabelElement).control ?? element) : element;
