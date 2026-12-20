@@ -851,11 +851,12 @@ async function closedAlone(page: PageTarget, budget: Budget, navigations: number
   if (signal.aborted) return false;
   const stops: (() => void)[] = [];
   try {
-    if (!page.isClosed() && page.documentNavigations === navigations) {
+    // A crashed renderer never closes, navigates, or answers, so it ends the wait at once.
+    if (!page.isClosed() && !page.isCrashed() && page.documentNavigations === navigations) {
       await answerWithin(
         new Promise<void>((resolve) => {
           const done = (): void => resolve();
-          stops.push(page.on('close', done), page.on('navigate', done));
+          stops.push(page.on('close', done), page.on('navigate', done), page.on('crash', done));
           signal.addEventListener('abort', done, { once: true });
           stops.push(() => signal.removeEventListener('abort', done));
           // A closing window fails this or answers false, and only its target's end decides.

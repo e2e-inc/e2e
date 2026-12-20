@@ -918,12 +918,25 @@ describe('a mouse click', () => {
     }
   });
 
-  it('fails at once, not at the end of its budget, a click whose send fails as a frame of its still open window goes away', async () => {
+  it.each([
+    ['a frame of its still open window goes away', false],
+    ['its renderer crashes', true],
+  ])('fails at once, not at the end of its budget, a click whose send fails as %s', async (_name, crashes) => {
     vi.useFakeTimers();
     try {
-      const { window } = windowOf({
+      let crashed = false;
+      const { window, crash } = windowOf({
+        // A crashed renderer never answers whether its window is open.
+        onOpenCheck: () => {
+          if (crashed) throw new Error('Target crashed');
+        },
         onSend: (event) => {
-          if (event.type === 'mousePressed') throw new Error('Target closed');
+          if (event.type !== 'mousePressed') return;
+          if (crashes) {
+            crashed = true;
+            crash();
+          }
+          throw new Error('Target closed');
         },
       });
       let failure: unknown;
