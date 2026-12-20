@@ -353,26 +353,24 @@ test('same', async () => {});
   );
 
   it(
-    'does not promote an off-platform member inside a serial group when file:line selects an eligible sibling',
+    'does not promote an off-platform member from an overlapping sibling serial group when file:line selects an eligible sibling',
     async () => {
       const { outcome, project } = await runProject(
         {
-          'tests/serial-nested.e2e.ts': `import { describe, test } from 'e2e';
-describe('flow', { serial: true }, () => {
-  describe('variant', { platforms: ['ios'] }, () => {
-    test('checks value', async () => {});
-  });
-  describe('variant', { platforms: ['android'] }, () => {
-    test('checks value', async () => {
-      throw new Error('android-only test must not run on ios');
-    });
+          'tests/serial-overlap.e2e.ts': `import { describe, test } from 'e2e';
+describe('flow', { serial: true, platforms: ['ios', 'web'] }, () => {
+  test('ios step', async () => {});
+});
+describe('flow', { serial: true, platforms: ['web', 'android'] }, () => {
+  test('android step', async () => {
+    throw new Error('android/web test must not run on ios');
   });
 });
 `,
         },
         {
           config: { targets: mobileTargets() },
-          runOptions: { targetIds: ['ios-sim'], files: ['tests/serial-nested.e2e.ts:4'] },
+          runOptions: { targetIds: ['ios-sim'], files: ['tests/serial-overlap.e2e.ts:3'] },
         },
       );
       try {

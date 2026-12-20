@@ -1131,20 +1131,22 @@ describe('collectFromRegistration', () => {
     expect(collectedTwo.tests[0]!.serialId).not.toBe(collectedTwo.tests[2]!.serialId);
     expect(collectedTwo.tests[2]!.serialId).toMatch(/^serial::tests\/two\.e2e\.ts::flow::#[0-9a-f]{12}$/);
 
-    // A nested describe overriding platforms inside a serial root makes the two sibling serial groups overlap on Android.
-    const nestedOverride = await collectModule(async () => {
-      test.describe('flow', { serial: true, platforms: ['ios'] }, () => {
-        test.describe('android step', { platforms: ['android'] }, () => {
+    // An outer describe scoping a serial group inherits its platforms so overlapping sibling serial groups share one unit.
+    const inheritedScope = await collectModule(async () => {
+      test.describe('flow', { platforms: ['ios', 'android'] }, () => {
+        test.describe('steps', { serial: true }, () => {
           test('step 1', noop);
         });
       });
-      test.describe('flow', { serial: true, platforms: ['android'] }, () => {
-        test('step 2', noop);
+      test.describe('flow', { platforms: ['android'] }, () => {
+        test.describe('steps', { serial: true }, () => {
+          test('step 2', noop);
+        });
       });
     });
-    const collectedNested = collectFromRegistration('/root', '/root/tests/nested-serial.e2e.ts', nestedOverride);
-    expect(collectedNested.tests[0]!.serialId).toBe('serial::tests/nested-serial.e2e.ts::flow');
-    expect(collectedNested.tests[1]!.serialId).toBe('serial::tests/nested-serial.e2e.ts::flow');
+    const collectedInherited = collectFromRegistration('/root', '/root/tests/inherited-serial.e2e.ts', inheritedScope);
+    expect(collectedInherited.tests[0]!.serialId).toBe('serial::tests/inherited-serial.e2e.ts::flow::steps');
+    expect(collectedInherited.tests[1]!.serialId).toBe('serial::tests/inherited-serial.e2e.ts::flow::steps');
   });
 
   it('keeps scope values opaque in derived IDs without NFC collisions and rejects empty platform duplicates', async () => {
