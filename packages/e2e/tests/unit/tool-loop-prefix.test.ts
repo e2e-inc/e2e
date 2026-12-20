@@ -76,8 +76,7 @@ const conclude = { name: 'complete_step', input: { status: 'passed', summary: 'd
 function capturingModel(reply: Reply): { model: ModelInstance; requests: Body[] } {
   const requests: Body[] = [];
   const fetchFake: typeof fetch = async (_url, init) => {
-    if (typeof init?.body !== 'string') throw new TypeError('Expected a JSON request body');
-    const body = JSON.parse(init.body) as Body;
+    const body = JSON.parse(String(init?.body)) as Body;
     requests.push(body);
     const n = requests.length;
     const call = reply(n);

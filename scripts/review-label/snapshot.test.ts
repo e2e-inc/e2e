@@ -55,8 +55,7 @@ const page = ({ head, threads = [], checks = [], more = {} }: PageOptions) => ({
 function stubGraphql(pages: unknown[]): Record<string, unknown>[] {
   const sent: Record<string, unknown>[] = [];
   mock.method(globalThis, 'fetch', async (_input: string | URL, init?: RequestInit) => {
-    if (typeof init?.body !== 'string') throw new TypeError('Expected a JSON request body');
-    sent.push((JSON.parse(init.body) as { variables: Record<string, unknown> }).variables);
+    sent.push((JSON.parse(String(init?.body)) as { variables: Record<string, unknown> }).variables);
     return Response.json(pages[sent.length - 1]);
   });
   return sent;

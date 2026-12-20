@@ -338,7 +338,6 @@ test('needs db', async () => {});
     const context = await host(createFakeEngine({ scene: shop, artifacts: true }).engine, { app: FAKE_APP, artifactsDir: 'shots' });
     await context.screen.navigate('/');
     expect(await context.screen.screenshot('product')).toContain(path.join(dir, 'shots'));
-    // oxlint-disable-next-line typescript/no-base-to-string -- Exercise the context proxy through the same string coercion user code can invoke.
     expect(String(context)).toBe('[object Object]');
   });
 

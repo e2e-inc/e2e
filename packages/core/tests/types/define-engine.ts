@@ -18,8 +18,8 @@ import {
   type WindowScreens,
 } from '../../src/engine/index.ts';
 
-// oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- The generic conditional return types distinguish exact equality from assignability.
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
+const assertType = <T extends true>(): T | undefined => undefined;
 
 type InstallExtension = EngineExtensionOf<ContextBase & { app: App & { install(): Promise<void> } }>;
 // @ts-expect-error An engine advertising install must supply it.
@@ -50,8 +50,8 @@ interface WindowedContext extends ContextBase<'win', { driver: string }>, Window
 }
 type WindowedExtension = EngineExtensionOf<WindowedContext, false>;
 const windowedExtension: WindowedExtension = { metadata: { driver: '1' } };
-true satisfies Equal<SupportsMultipleContexts<Engine<undefined, 'win', WindowedExtension>>, false>;
-true satisfies Equal<SupportsMultipleContexts<Engine<undefined, 'win', EngineExtensionOf<WindowedContext>>>, true>;
+assertType<Equal<SupportsMultipleContexts<Engine<undefined, 'win', WindowedExtension>>, false>>();
+assertType<Equal<SupportsMultipleContexts<Engine<undefined, 'win', EngineExtensionOf<WindowedContext>>>, true>>();
 
 type Tabs = ContextBase & WindowScreens<WindowScreen> & { newScreen(): Promise<WindowScreen> };
 declare const listed: EngineScreens;
@@ -95,12 +95,12 @@ interface CustomWindowScreen extends WindowScreen {
 type CustomWindowExtension = EngineExtensionOf<ContextBase & WindowScreens<CustomWindowScreen> & { readonly screen: CustomWindowScreen }>;
 const customWindowHooks: CustomWindowExtension = {
   screen: (screen, step) => {
-    true satisfies Equal<typeof screen, ContextBase['screen']>;
-    true satisfies Equal<typeof step, EngineStepFactory>;
+    assertType<Equal<typeof screen, ContextBase['screen']>>();
+    assertType<Equal<typeof step, EngineStepFactory>>();
     return { print: async () => undefined };
   },
   keyboard: (core, step) => {
-    true satisfies Equal<typeof step, EngineStepFactory>;
+    assertType<Equal<typeof step, EngineStepFactory>>();
     return { ...core, eject: async () => undefined };
   },
 };
@@ -132,11 +132,11 @@ const prepared = defineEngine({
   platform: 'web',
   provision: async (): Promise<{ readonly resources: readonly Lease[] }> => ({ resources: [{ endpoint: 'ws://lease' }] }),
   async start({ resource }) {
-    true satisfies Equal<typeof resource, Lease | undefined>;
+    assertType<Equal<typeof resource, Lease | undefined>>();
     return {
       launch: async () => ({
         async back(call: EngineCall) {
-          true satisfies Equal<typeof call, EngineCall>;
+          assertType<Equal<typeof call, EngineCall>>();
         },
         extend: () => ({ context: { pageName: (): string => 'p' } }),
         dispose: async () => undefined,
@@ -147,7 +147,7 @@ const prepared = defineEngine({
 });
 prepared satisfies Engine<Lease, 'web', { context: { pageName: () => string } }>;
 declare const preparedContext: Context<typeof prepared>;
-true satisfies Equal<typeof preparedContext.pageName, () => string>;
+assertType<Equal<typeof preparedContext.pageName, () => string>>();
 
 // `provision` omitted: there is no resource entry to read.
 const bare = defineEngine({
@@ -155,7 +155,7 @@ const bare = defineEngine({
   version: '1.0.0',
   platform: 'ios',
   async start({ resource }) {
-    true satisfies Equal<typeof resource, undefined>;
+    assertType<Equal<typeof resource, undefined>>();
     return { launch: async () => ({ openApp: async () => undefined, dispose: async () => undefined }), dispose: async () => undefined };
   },
 });
@@ -181,7 +181,7 @@ const browserEngine = defineEngine({
 // `launch` types the context it opens with the members the engine adds, flat, its platform, and its metadata.
 export async function launched(): Promise<void> {
   const context = await launch(prepared);
-  true satisfies Equal<typeof context, Context<typeof prepared>>;
+  assertType<Equal<typeof context, Context<typeof prepared>>>();
   const plain: Context = context;
   // @ts-expect-error only a prepared engine can open more clients
   await plain.create();
@@ -189,16 +189,16 @@ export async function launched(): Promise<void> {
   await launch(prepared, { name: 'reviewer', session: 'signed-in' });
   // @ts-expect-error a program runs without a target
   plain.target satisfies unknown;
-  true satisfies Equal<ReturnType<typeof context.pageName>, string>;
-  true satisfies Equal<typeof context.platform, 'web'>;
+  assertType<Equal<ReturnType<typeof context.pageName>, string>>();
+  assertType<Equal<typeof context.platform, 'web'>>();
   // @ts-expect-error: the engine adds no such member
   context.missing();
   await using shared = prepare(prepared);
   const sibling = await launch(shared, { storage: await plain.storage.get() });
-  true satisfies Equal<ReturnType<typeof sibling.pageName>, string>;
+  assertType<Equal<ReturnType<typeof sibling.pageName>, string>>();
   const webContext = await launch(browserEngine);
-  true satisfies Equal<ReturnType<typeof webContext.title>, string>;
-  true satisfies Equal<typeof webContext.metadata.browser, string>;
+  assertType<Equal<ReturnType<typeof webContext.title>, string>>();
+  assertType<Equal<typeof webContext.metadata.browser, string>>();
   // @ts-expect-error: browser is a metadata field
   webContext.browser satisfies unknown;
   // @ts-expect-error: a launched context has no test-only name

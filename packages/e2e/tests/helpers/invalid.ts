@@ -3,7 +3,6 @@
  * `invalid<Locator>({})`, `invalid<ScrollOptions>({ speed: 'fast' })`. The one
  * place a test lies to the compiler, so the lie is named where it happens.
  */
-// oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- Callers name the type to bypass so the real runtime validation can reject the input.
 export function invalid<T>(value: unknown): T {
   return value as unknown as T;
 }

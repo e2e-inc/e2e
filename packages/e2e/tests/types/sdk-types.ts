@@ -1581,7 +1581,7 @@ configTest('runs on an unknown target', { targets: ['phone'] }, async ({ context
 const options: TestOptions = { platforms: ['ios'] };
 // @ts-expect-error options typed as TestOptions keep every target
 configTest('takes options', options, async ({ context }) => { await context.closeApp(); });
-// oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- The SDK must keep every target when a helper forwards options through generic parameters.
+// A helper can forward options typed by a type parameter. They keep every target.
 function registerForwarded<Options extends TestOptions, Setup extends SetupOptions>(forwarded: Options, setup: Setup) {
   configTest('takes forwarded options', forwarded, async ({ context }) => {
     // @ts-expect-error forwarded options keep every target

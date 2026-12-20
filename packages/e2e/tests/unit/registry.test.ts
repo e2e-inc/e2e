@@ -718,8 +718,6 @@ describe('test.extend', () => {
   const fixture = async ({}: object, use: (value: string) => Promise<void>) => {
     await use('value');
   };
-  // oxlint-disable-next-line typescript/no-implied-eval -- The registry reads dependency names from callback parameter syntax.
-  const needs = (name: string) => new Function(`return async ({ ${name} }, use) => { await use(${name}); };`)() as typeof fixture;
 
   it('returns a new test whose registrations and modifiers carry the accumulated chain in order', async () => {
     const first = test.extend<{ one: string }>({ one: fixture });
@@ -783,11 +781,8 @@ describe('test.extend', () => {
   });
 
   it('refuses a fixture function that does not destructure its first parameter', () => {
-    const whole = async (_fixtures: object, use: (value: string) => Promise<void>) => use('workspace');
-    const rest = async ({ ...all }: object, use: (value: string) => Promise<void>) => {
-      all satisfies object;
-      await use('workspace');
-    };
+    const whole = async (fixtures: object, use: (value: string) => Promise<void>) => use(String(fixtures));
+    const rest = async ({ ...all }: object, use: (value: string) => Promise<void>) => use(String(all));
     expect(() => test.extend({ workspace: whole } as never)).toThrow(
       expect.objectContaining({ code: 'COLLECTION_ERROR', message: expect.stringContaining('fixture "workspace" must destructure its first parameter') }),
     );
@@ -795,6 +790,7 @@ describe('test.extend', () => {
   });
 
   it('refuses a cycle and a worker fixture that names a test fixture, where they are declared', () => {
+    const needs = (name: string) => new Function(`return async ({ ${name} }, use) => { await use(${name}); };`)() as typeof fixture;
     expect(() => test.extend({ a: needs('b'), b: needs('a') } as never)).toThrow(/fixtures depend on each other in a cycle: "a" -> "b" -> "a"/);
     // A fixture that names itself extends one of its name: a built-in, or one earlier in the chain.
     expect(() => test.extend({ app: needs('app') } as never)).not.toThrow();
@@ -826,6 +822,7 @@ describe('test.extend', () => {
   });
 
   it('takes a fixture named like a core fixture, or like an earlier one of the chain, as one that extends it', async () => {
+    const needs = (name: string) => new Function(`return async ({ ${name} }, use) => { await use(${name}); };`)() as typeof fixture;
     const extended = test
       .extend({ app: needs('app'), platform: [needs('platform'), { scope: 'worker' }] } as never)
       .extend({ app: needs('app') } as never);

@@ -6,7 +6,6 @@ import { fixtureNames, type FixtureUserFn } from '../../src/collect/fixture-name
 
 /** A function built from source, so the test controls exactly what `toString()` prints. */
 function written(source: string): FixtureUserFn {
-  // oxlint-disable-next-line typescript/no-implied-eval -- Build callbacks with the parameter syntax the fixture parser receives.
   return new Function(`return (${source});`)() as FixtureUserFn;
 }
 

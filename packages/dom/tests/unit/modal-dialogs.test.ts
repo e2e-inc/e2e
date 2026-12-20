@@ -59,7 +59,6 @@ class FakeDialog extends FakeEventTarget {
 
 /** Runs the init script against a page global of its own, with fakes as `HTMLDialogElement` and `EventTarget`. */
 function install(global: object, dialogClass: unknown): void {
-  // oxlint-disable-next-line typescript/no-implied-eval -- Run the serialized dialog script with the same globals it receives in a page.
   const run = new Function('globalThis', 'HTMLDialogElement', 'EventTarget', MODAL_ORDER_INIT_SCRIPT) as (
     global: object,
     dialog: unknown,

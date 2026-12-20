@@ -35,8 +35,7 @@ const SECOND_TURN = response([
 async function twoTurns(): Promise<Record<string, unknown>[]> {
   const bodies: Record<string, unknown>[] = [];
   const fetch: typeof globalThis.fetch = (_url, init) => {
-    if (typeof init?.body !== 'string') throw new TypeError('Expected a JSON request body');
-    bodies.push(JSON.parse(init.body) as Record<string, unknown>);
+    bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
     const body = bodies.length === 1 ? FIRST_TURN : SECOND_TURN;
     return Promise.resolve(new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } }));
   };

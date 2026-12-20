@@ -56,7 +56,6 @@ sibling.name satisfies unknown;
 // @ts-expect-error the engine contributes no top-level device fixture
 void (fixtures.device.viewport() satisfies Promise<ViewportSize>);
 
-// oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- The generic conditional return types distinguish exact equality from assignability.
 type Exact<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;
 true satisfies Exact<ReturnType<MobileContext['screen']['viewport']>, Promise<ViewportSize>>;
 true satisfies Exact<ViewportSize, CoreViewportSize>;

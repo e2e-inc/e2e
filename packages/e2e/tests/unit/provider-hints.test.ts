@@ -137,8 +137,7 @@ describe('providerHints for OpenAI-shaped providers', () => {
 async function hintedBody(create: (fetch: typeof globalThis.fetch) => LanguageModelV4): Promise<Record<string, unknown>> {
   let body: Record<string, unknown> = {};
   const model = create((_url, init) => {
-    if (typeof init?.body !== 'string') throw new TypeError('Expected a JSON request body');
-    body = JSON.parse(init.body) as Record<string, unknown>;
+    body = JSON.parse(String(init?.body)) as Record<string, unknown>;
     return Promise.reject(new Error('captured'));
   });
   const providerOptions = providerHints(model as ProviderModelRef).providerOptions(undefined, 'rules');

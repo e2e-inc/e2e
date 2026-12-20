@@ -22,7 +22,6 @@ interface Record extends WeakMap<object, object> { count: number }
 function engine(name: string): { queryAll(root: object, selector: string): unknown[] } {
   const source = CLOSED_SHADOW_SELECTOR_ENGINES.find((candidate) => candidate.name === name)?.source;
   if (source === undefined) throw new Error(`no engine named ${name}`);
-  // oxlint-disable-next-line typescript/no-implied-eval -- Compile the serialized selector source the browser receives.
   return (new Function(`return (${source})();`) as () => { queryAll(root: object, selector: string): unknown[] })();
 }
 
@@ -49,7 +48,6 @@ function installInitScript(): { global: object; Element: { prototype: { attachSh
     return created;
   } } };
   const global = {};
-  // oxlint-disable-next-line typescript/no-implied-eval -- Run the serialized init script with each fake page's globals.
   const install = new Function('globalThis', 'Element', CLOSED_SHADOW_ROOTS_INIT_SCRIPT) as (global: object, element: object) => void;
   install(global, Element);
   return { global, Element };
@@ -76,7 +74,6 @@ describe('closed shadow root record', () => {
     expect(record.count).toBe(1);
     expect(record.get(closedHost)).toBe(closed);
     // Installed once per document: a second run leaves the record and the wrapper alone.
-    // oxlint-disable-next-line typescript/no-implied-eval -- Recompile the init script as a repeated injection would.
     const again = new Function('globalThis', 'Element', CLOSED_SHADOW_ROOTS_INIT_SCRIPT) as (global: object, element: object) => void;
     again(global, Element);
     expect(Reflect.get(global, KEY)).toBe(record);

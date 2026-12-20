@@ -113,7 +113,6 @@ export async function onFakeClock<T>(run: () => Promise<T>): Promise<T> {
 }
 
 /** The arguments of the newest call of a method. */
-// oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- The fake stores heterogeneous calls, and callers name the arguments they expect.
 export function last<T = Record<string, unknown>>(fake: FakeDriver, method: string): T | undefined {
   return fake.of(method).at(-1)?.args[0] as T | undefined;
 }

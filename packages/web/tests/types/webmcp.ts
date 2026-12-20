@@ -3,12 +3,15 @@ import type { WebContext, WebMcp, WebMcpTool, WebOptions, WebScreen } from '../.
 import type { JsonValue } from '@e2e-dev/core';
 
 /** True only when A and B are the same type: `any`, `unknown`, and a dropped `readonly` all fail it. */
-// oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- The generic conditional return types distinguish exact equality from assignability.
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;
+/** Compiles only when given `true`. */
+function assertTrue<T extends true>(): T | undefined {
+  return undefined;
+}
 
-true satisfies Equal<WebScreen['webMcp'], WebMcp>;
+assertTrue<Equal<WebScreen['webMcp'], WebMcp>>();
 
-true satisfies Equal<WebMcpTool, {
+assertTrue<Equal<WebMcpTool, {
   readonly name: string;
   readonly description: string;
   readonly inputSchema?: JsonValue;
@@ -17,11 +20,11 @@ true satisfies Equal<WebMcpTool, {
     readonly untrustedContent?: boolean;
     readonly consequential?: boolean;
   };
-}>;
-true satisfies Equal<Parameters<WebMcp['listTools']>, []>;
-true satisfies Equal<ReturnType<WebMcp['listTools']>, Promise<readonly WebMcpTool[]>>;
-true satisfies Equal<Parameters<WebMcp['callTool']>, [name: string, input?: { readonly [key: string]: JsonValue } | null | undefined]>;
-true satisfies Equal<ReturnType<WebMcp['callTool']>, Promise<JsonValue>>;
+}>>();
+assertTrue<Equal<Parameters<WebMcp['listTools']>, []>>();
+assertTrue<Equal<ReturnType<WebMcp['listTools']>, Promise<readonly WebMcpTool[]>>>();
+assertTrue<Equal<Parameters<WebMcp['callTool']>, [name: string, input?: { readonly [key: string]: JsonValue } | null | undefined]>>();
+assertTrue<Equal<ReturnType<WebMcp['callTool']>, Promise<JsonValue>>>();
 
 declare const context: WebContext;
 declare const screen: WebScreen;
@@ -55,7 +58,7 @@ declare const other: WebScreen;
 // @ts-expect-error the member cannot be replaced
 screen.webMcp = other.webMcp;
 
-true satisfies Equal<WebOptions['webMcp'], boolean | undefined>;
+assertTrue<Equal<WebOptions['webMcp'], boolean | undefined>>();
 ({ webMcp: true } satisfies WebOptions);
 // @ts-expect-error webMcp was renamed from webmcp
 ({ webmcp: true } satisfies WebOptions);

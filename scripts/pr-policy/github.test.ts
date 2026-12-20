@@ -40,12 +40,10 @@ function stubFetch(respond: (call: Call) => Reply): Call[] {
   const calls: Call[] = [];
   mock.method(globalThis, 'fetch', async (input: string | URL, init?: RequestInit) => {
     const url = new URL(String(input));
-    const { body } = init ?? {};
-    if (body != null && typeof body !== 'string') throw new TypeError('Expected a JSON request body');
     const call: Call = {
       url,
       method: init?.method ?? 'GET',
-      body: body == null ? undefined : JSON.parse(body),
+      body: init?.body === undefined ? undefined : JSON.parse(String(init.body)),
     };
     calls.push(call);
     const reply = respond(call);

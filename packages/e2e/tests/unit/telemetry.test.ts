@@ -49,8 +49,7 @@ function recordingFetch(status = 200): { calls: SentBatch[]; fetch: typeof fetch
   const calls: SentBatch[] = [];
   const impl = (async (input: string | URL | Request, init?: RequestInit) => {
     if (init?.signal?.aborted) throw init.signal.reason;
-    if (typeof init?.body !== 'string') throw new TypeError('Expected a JSON request body');
-    calls.push({ url: typeof input === 'object' && 'url' in input ? input.url : String(input), body: JSON.parse(init.body) as SentBatch['body'] });
+    calls.push({ url: String(input), body: JSON.parse(String(init?.body)) as SentBatch['body'] });
     return new Response(null, { status });
   }) as typeof fetch;
   return { calls, fetch: impl };

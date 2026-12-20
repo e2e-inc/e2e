@@ -22,7 +22,7 @@ const defaults: Record<string, () => Response> = {
 export function fakeGitHub(script: Record<string, (call: Call) => Response>): { fetch: typeof fetch; calls: Call[] } {
   const calls: Call[] = [];
   const fetchImpl = (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
-    const url = typeof input === 'object' && 'url' in input ? input.url : String(input);
+    const url = String(input);
     const method = init?.method ?? 'GET';
     const headers = Object.fromEntries(new Headers(init?.headers).entries());
     const body = typeof init?.body === 'string' ? JSON.parse(init.body) : init?.body;
