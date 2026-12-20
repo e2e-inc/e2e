@@ -1424,7 +1424,6 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
       }
       throw cause;
     } finally {
-      operation.signal.removeEventListener('abort', retire);
       this.navigations.delete(watch);
       offAbort();
       if (uncommitted !== undefined) {
@@ -1432,6 +1431,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
         await tab.page.close().catch(() => undefined);
         await this.waitClosed(tab.page).catch(() => undefined);
       }
+      operation.signal.removeEventListener('abort', retire);
     }
   }
 
