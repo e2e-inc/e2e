@@ -863,7 +863,7 @@ export class LocatorEngine {
       );
     }
     const deadline = this.deadline(timeoutMs);
-    const bound = await resolveCompoundTarget(
+    const compoundTarget = await resolveCompoundTarget(
       this.session,
       this.screen,
       () => this.operationWithin(deadline),
@@ -886,9 +886,9 @@ export class LocatorEngine {
       }
       if (deadline.expired()) throw timedOut(index);
       const { screenId: _screen, ...baseOp } = this.operationWithin(deadline);
-      const op = bound.screenId === undefined ? baseOp : { ...baseOp, screenId: bound.screenId };
+      const op = compoundTarget.screenId === undefined ? baseOp : { ...baseOp, screenId: compoundTarget.screenId };
       try {
-        await bound.session.keyboard.type(chunk, { replace: false }, op);
+        await compoundTarget.session.keyboard.type(chunk, { replace: false }, op);
       } catch (cause) {
         throw translateLocatorError(cause, expression);
       }

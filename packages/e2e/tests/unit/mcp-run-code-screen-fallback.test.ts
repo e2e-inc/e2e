@@ -10,7 +10,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { closedScreenError, defineEngine, EngineError, FIRST_SCREEN, resolveExpression, TestError, type EngineCall, type EngineEvent, type SemanticNode } from '@e2e-dev/core/engine';
 import { localArtifacts } from '@e2e-dev/core/lib/run/artifacts';
 import { launchSession, type AutomationSession } from '@e2e-dev/core/lib/run/automation-session';
@@ -191,6 +191,7 @@ function createStartupWindowEngine() {
               },
               async type({ text, replace }, call: EngineCall) {
                 if (call.screenId === FIRST_SCREEN && firstDelayMs > 0) {
+                  // oxlint-disable-next-line e2e/no-test-sleep -- fake engine models a slow operation to verify timeout budget accounting
                   await new Promise((resolve) => setTimeout(resolve, firstDelayMs));
                 }
                 const win = resolveWindow(call.screenId);
@@ -201,7 +202,10 @@ function createStartupWindowEngine() {
             screens: {
               async list() {
                 listCalls += 1;
-                if (listDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, listDelayMs));
+                if (listDelayMs > 0) {
+                  // oxlint-disable-next-line e2e/no-test-sleep -- fake engine models a slow screen listing to verify timeout budget accounting
+                  await new Promise((resolve) => setTimeout(resolve, listDelayMs));
+                }
                 const visible = firstInaccessible ? open.filter((win) => win.id !== firstId) : open;
                 return {
                   screens: visible.map((win) => ({ id: win.id, title: win.title, location: `TextEdit › ${win.title}` })),
@@ -707,7 +711,7 @@ return { firstLogs, firstErrors, replacementLogs, replacementErrors };
     const firstWinId = fake.open[0]!.id;
     // Close the first window while pressSequentially is between characters: remaining characters must not leak into Other.
     const typing = runCode("await screen.getByRole('textbox', 'Document').pressSequentially('ABC', { delay: 60 });");
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    await vi.waitFor(() => expect(fake.open[0]?.text).toBe('A'));
     fake.closeWindowById(firstWinId);
     const midClose = await typing;
     expect(midClose.failed).toBe(true);
@@ -764,7 +768,7 @@ return await next.title();
     });
 
     const attachmentId = 'req-attach';
-    const attached = await tools.request(attachmentId, { kind: 'attach', holdId: 'hold-1', attachId: 'att-1', sessionId: 'sess-1' });
+    const attached = await tools.request(attachmentId, { kind: 'attach', holdId: 'hold-1', attachId: 'att-1', sessionId: 'sess-1', gateway: 'mcp' });
     expect(attached.kind).toBe('attach');
 
     fake.replaceStartupWithDocument('Untitled');

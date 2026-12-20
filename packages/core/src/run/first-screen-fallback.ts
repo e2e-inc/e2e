@@ -167,8 +167,8 @@ export function followClosedFirstScreen(session: TargetSession, options?: FirstS
       withFirstFallback(session, operation, onFallback, (next) => session.viewportIntersection(ref, next)),
     perform: (ref, action, operation) =>
       withFirstFallback(session, operation, onFallback, (next) => session.perform(ref, action, next)),
-    swipe: (direction, momentum, operation, continuation) =>
-      withFirstFallback(session, operation, onFallback, (next) => session.swipe(direction, momentum, next, continuation)),
+    swipe: (action, operation) =>
+      withFirstFallback(session, operation, onFallback, (next) => session.swipe(action, next)),
     rootRef: (operation) =>
       withFirstFallback(session, operation, onFallback, (next) => session.rootRef(next)),
     performAt: (point, action, operation) =>
