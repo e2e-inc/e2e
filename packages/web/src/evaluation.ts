@@ -78,14 +78,16 @@ function pageArgumentDecoder(): (wire: unknown) => unknown {
       for (let i = 0; i < parts.length; i++) list[i] = decode(parts[i]);
       return list;
     }
-    const record: Record<string, unknown> = {};
-    built[built.length] = record;
+    /* oxlint-disable oxc/no-accumulating-spread -- assignment cannot make an own key over an inherited read-only key or setter, a literal can without the page's mutable Object intrinsics, and it respreads only for inherited keys */
+    let record: Record<string, unknown> = {};
     for (let i = 0; i < parts.length; i += 2) {
       const key = parts[i] as string;
-      const item = decode(parts[i + 1]);
-      if (key === '__proto__') (({}).constructor as ObjectConstructor).defineProperty(record, key, { value: item, writable: true, enumerable: true, configurable: true });
-      else record[key] = item;
+      if (key in record) record = { ...record, [key]: undefined };
+      else record[key] = undefined;
     }
+    /* oxlint-enable oxc/no-accumulating-spread */
+    built[built.length] = record;
+    for (let i = 0; i < parts.length; i += 2) record[parts[i] as string] = decode(parts[i + 1]);
     return record;
   };
   return decode;

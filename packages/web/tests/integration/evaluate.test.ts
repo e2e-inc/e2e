@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { secrets } from '@e2e-dev/core';
+import { secrets, type JsonValue } from '@e2e-dev/core';
 import { ProtocolError } from '../../src/chromium/cdp/connection.ts';
 import { ChromiumSurface } from '../../src/chromium/surface.ts';
 import type { CdpPage } from '../../src/chromium/page.ts';
@@ -130,8 +130,9 @@ describe('screen.evaluate error boundaries', () => {
   });
 
   it('returns a result after the page deletes or replaces the globals the transport could use', async () => {
-    await expect(browser.shown.evaluate('(delete Object.defineProperty, (input) => input.count)', { count: 4 })).resolves.toBe(4);
-    await expect(browser.shown.evaluate((input: { count: number }) => input.count, { count: 5 })).resolves.toBe(5);
+    await expect(browser.shown.evaluate('(delete Object.defineProperty, Object.freeze(Object.prototype), (input) => input.count)', { count: 4 })).resolves.toBe(4);
+    await expect(browser.shown.evaluate('(input) => Object.entries(input)', JSON.parse('{"count":5,"constructor":"Mill","__proto__":1}') as JsonValue))
+      .resolves.toEqual([['count', 5], ['constructor', 'Mill'], ['__proto__', 1]]);
     await expect(browser.shown.evaluate(
       '() => { delete window.Array; window.Map = 1; window.JSON = 1; window.Object = 1; window.String = 1; return { items: [1, "two"], ok: true }; }',
     )).resolves.toEqual({ items: [1, 'two'], ok: true });
