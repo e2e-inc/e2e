@@ -75,6 +75,8 @@ const TEST_ID = /\btestid="(?:[^"\\]|\\.)*"/g;
 const COLUMN_ATTR = /\bcolumn="(?:[^"\\]|\\.)*"/;
 /** Descendant roles that represent tabular data cells when repeated inside a `treeitem`. */
 const DATA_CELL_ROLES: ReadonlySet<string> = new Set(['cell', 'textbox']);
+/** Descendant roles that begin a nested row rather than contributing cells to an ancestor `treeitem`. */
+const NESTED_ROW_ROLES: ReadonlySet<string> = new Set(['treeitem', 'row']);
 /** States that keep a node of a folded run listed: where typing goes, and what the app has chosen. */
 const MARKED_STATES: readonly string[] = ['focused', 'selected'];
 /** A marking state carried by more visible nodes than this picks out none of them. */
@@ -178,7 +180,7 @@ function isMultiColumnRow(node: ListedNode): boolean {
   let cells = 0;
   const count = (current: ListedNode): boolean => {
     for (const child of current.children) {
-      if (child.hidden) continue;
+      if (child.hidden || NESTED_ROW_ROLES.has(child.role)) continue;
       if (COLUMN_ATTR.test(child.line) || DATA_CELL_ROLES.has(child.role)) {
         cells += 1;
         if (cells >= 2) return true;
