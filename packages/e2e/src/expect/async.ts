@@ -5,6 +5,7 @@ import { ConfigurationError, TestError } from '@e2e-dev/core/lib/internal/errors
 import { rejectUnknownOptions } from '@e2e-dev/core/lib/internal/options';
 import {
   isTextMatch,
+  normalizeMatchText,
   normalizeText,
   compareText,
   toTextPattern,
@@ -121,6 +122,7 @@ const TEXT_MATCHERS = {
     field: 'text',
     mode: 'equals',
     normalize: true,
+    rendered: true,
     describeExpected: (pattern) => `text ${pattern}`,
     takesIgnoreCase: true,
   },
@@ -128,6 +130,7 @@ const TEXT_MATCHERS = {
     field: 'text',
     mode: 'contains',
     normalize: true,
+    rendered: true,
     describeExpected: (pattern) => `text containing ${pattern}`,
     takesIgnoreCase: true,
   },
@@ -142,6 +145,7 @@ const TEXT_MATCHERS = {
     field: 'name',
     mode: 'equals',
     normalize: true,
+    rendered: true,
     describeExpected: (pattern) => `accessible name ${pattern}`,
     takesIgnoreCase: true,
   },
@@ -307,7 +311,7 @@ class AsyncExpectationImpl implements AsyncExpectation {
   ): Promise<void> {
     const def: TextMatcherDef = TEXT_MATCHERS[name];
     const ignoreCase = this.readOptions(name, options, def.takesIgnoreCase ? 'ignoreCase' : undefined);
-    const comparison: TextComparison = { mode: def.mode, normalize: def.normalize, ignoreCase };
+    const comparison: TextComparison = { mode: def.mode, normalize: def.normalize, rendered: def.rendered, ignoreCase };
     if (isTextMatchList(expected)) return this.textListMatcher(name, expected, comparison, options?.timeout);
     const pattern = withIgnoreCase(toTextPattern(expected, { exact: true }), ignoreCase);
     return this.poll(
@@ -324,7 +328,7 @@ class AsyncExpectationImpl implements AsyncExpectation {
           if (sample.node === null) return 'no node';
           const actual = readField(def, sample.node);
           if (actual === undefined) return `no ${def.field} (not a form control)`;
-          return `${def.field} ${printField(def, actual)}`;
+          return `${def.field} ${printField(def, actual, pattern.kind === 'regexp')}`;
         },
       },
       options?.timeout,
@@ -346,9 +350,11 @@ class AsyncExpectationImpl implements AsyncExpectation {
     const patterns = expected.map((entry) =>
       withIgnoreCase(toTextPattern(entry, { exact: true }), comparison.ignoreCase),
     );
+    // A regexp anywhere in the list reads the text as it is, so the message keeps what it read.
+    const regexp = patterns.some((pattern) => pattern.kind === 'regexp');
     const printed = (node: SemanticNode): string => {
       const actual = readField(def, node);
-      return actual === undefined ? `no ${def.field}` : printField(def, actual);
+      return actual === undefined ? `no ${def.field}` : printField(def, actual, regexp);
     };
     const satisfies = (node: SemanticNode, pattern: TextPattern): boolean => {
       const actual = readField(def, node);
@@ -682,8 +688,9 @@ function describeText(pattern: TextPattern, ignoreCase: boolean | undefined): st
 }
 
 /** The field as the failure message prints it: normalized when the comparison was, so the message shows what got compared. */
-function printField(def: TextMatcherDef, actual: string): string {
-  return JSON.stringify(def.normalize ? normalizeText(actual) : actual);
+function printField(def: TextMatcherDef, actual: string, regexp = false): string {
+  if (!def.normalize) return JSON.stringify(actual);
+  return JSON.stringify(def.rendered === true && !regexp ? normalizeMatchText(actual) : normalizeText(actual));
 }
 
 /**

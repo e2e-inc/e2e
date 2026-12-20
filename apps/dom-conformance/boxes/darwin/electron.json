@@ -757,6 +757,22 @@
     {"node":"link \"Sign out\"","rect":{"x":326.828125,"y":12,"width":9.78125,"height":18}}
   ]
 },
+"invisible characters": {
+  "documents": [
+    [
+      {"node":"document \"\"","rect":{"x":0,"y":0,"width":1280,"height":34}},
+      {"node":"link \"Datenschutzerklärung\"","rect":{"x":8,"y":8,"width":140.390625,"height":18}},
+      {"node":"link \"Signin\"","rect":{"x":152.390625,"y":8,"width":41.796875,"height":18}},
+      {"node":"button \"\"","rect":{"x":198.1875,"y":19,"width":16,"height":6},"origin":{"x":200.1875,"y":21}}
+    ]
+  ],
+  "tree": [
+    {"node":"document \"\"","rect":{"x":0,"y":0,"width":1280,"height":34}},
+    {"node":"link \"Datenschutzerklärung\"","rect":{"x":8,"y":8,"width":140.390625,"height":18}},
+    {"node":"link \"Signin\"","rect":{"x":152.390625,"y":8,"width":41.796875,"height":18}},
+    {"node":"button \"\"","rect":{"x":198.1875,"y":19,"width":16,"height":6},"origin":{"x":200.1875,"y":21}}
+  ]
+},
 "hidden content": {
   "documents": [
     [

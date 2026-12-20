@@ -25,6 +25,7 @@ const PAGE = `
   <a href="/leave" title="Sign out"><i class="glyph"></i></a>
   <a href="/bare"><i class="glyph"></i></a>
   <button>Log<i class="glyph"></i>out</button>
+  <a href="/privacy">Datenschutz&shy;erklärung</a>
   <label class="next">Email <input></label>
   <label><i class="glyph"></i> Phone <input></label>
   <h2 data-testid="don't">Don't "quote" a &gt;&gt; b</h2>
@@ -86,7 +87,13 @@ describe('names with CSS generated content', () => {
       ['link', 'Sign out'],
       ['link', undefined],
       ['button', 'Log out'],
+      ['link', 'Datenschutzerklärung'],
     ]);
+  });
+
+  it('drops a soft hyphen from a name and from the name a role query asks for', async () => {
+    expect(await names(byRole('link', 'Datenschutzerklärung'))).toEqual(['Datenschutzerklärung']);
+    expect(await names(byRole('link', 'Datenschutz\u00aderklärung'))).toEqual(['Datenschutzerklärung']);
   });
 
   it('finds each control by the name the tree reports', async () => {

@@ -842,9 +842,13 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
    */
   const ICON_GLYPHS = /\p{Co}/gu;
 
-  /** A computed name or label as the tree reports it: each icon glyph a space, whitespace collapsed. */
+  /**
+   * A computed name or label as the tree reports it: each icon glyph a space,
+   * whitespace collapsed, and no zero-width space or soft hyphen, which
+   * Playwright's role selector drops from a name too.
+   */
   const withoutGlyphs = (name: string): string => {
-    const spaced = name.replace(ICON_GLYPHS, ' ');
+    const spaced = name.replace(/[\u200b\u00ad]/g, '').replace(ICON_GLYPHS, ' ');
     return spaced === name ? name : spaced.replace(/\s+/g, ' ').trim();
   };
 
@@ -857,7 +861,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   const reportedName = (el: Element, name: string | null): string | null => {
     if (name === null) return null;
     const shown = withoutGlyphs(name);
-    if (shown !== '' || shown === name) return shown;
+    if (shown !== '' || name.search(ICON_GLYPHS) === -1) return shown;
     const title = (getAttr(el, 'title') ?? '').trim();
     return title === '' ? null : title;
   };

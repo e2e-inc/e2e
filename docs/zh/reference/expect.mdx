@@ -843,11 +843,11 @@ last: expected 202 to be 200
 
 ### 文本匹配
 
-- 文本比较会进行规范化：去除首尾空白，并将每段连续空白合并为一个空格。
+- 文本比较会进行规范化：去除首尾空白，并将每段连续空白合并为一个空格。字符串比较时，两侧的软连字符和零宽空格都会被移除，因此 `toHaveText('Datenschutzerklärung')` 对 `Datenschutz&shy;erklärung` 成立。`RegExp` 与 Playwright 一样，读取保留这些字符的文本。
 - `toHaveText` 和 `toContainText` 读取与 [`textContent()`](/reference/screen#locator-reads) 相同的渲染文本，在网页端为 `innerText`。
 - `TextMatch` 字符串要求精确匹配。`RegExp` 使用自身的源模式和标志。其他值，例如谓词函数，会导致 `INVALID_ARGUMENT`。
 - 在 `toHaveText`、`toContainText`、`toHaveAccessibleName` 和带值形式的 `toHaveAttribute` 上设置 `ignoreCase: true`，会让字符串比较忽略大小写，并为 `RegExp` 添加 `i` 标志；`ignoreCase: false` 则移除该标志。
-- `toHaveAttribute(name, value)` 与 `toHaveText` 一样，在规范化后比较。
+- `toHaveAttribute(name, value)` 与 `toHaveText` 一样，在空白规范化后比较，并保留软连字符和零宽空格。
 - [`toHaveValue`](#tohavevalue) 是例外：它按原样比较值。
 
 ### 安全字段

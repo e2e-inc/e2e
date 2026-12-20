@@ -136,17 +136,31 @@ function descendantsOf(ancestors: readonly ProjectedNode[], index: readonly Proj
   });
 }
 
+/**
+ * `matchesText` for text a screen draws and an accessible name, read without
+ * the zero-width spaces and soft hyphens that break a word and are not shown,
+ * as the text assertions read them. An id, a placeholder, and a value stay on
+ * `matchesText`, which keeps them.
+ */
+function matchesShown(text: string, pattern: TextPattern): boolean {
+  const shown = (raw: string): string => raw.replace(/[\u200b\u00ad]/g, '');
+  // A regexp reads the text as it is, as on the web.
+  if (pattern.kind !== 'string') return matchesText(text, pattern);
+  return matchesText(shown(text), { ...pattern, value: shown(pattern.value) });
+}
+
 /** Whether the node itself or any of its strict descendants contains the requested text. */
 function subtreeHasText(
   entry: ProjectedNode,
   within: () => readonly ProjectedNode[],
   pattern: TextPattern,
 ): boolean {
-  const ownTexts = [entry.node.name, entry.node.text, entry.node.value];
-  if (ownTexts.some((text) => text !== undefined && matchesText(text, pattern))) return true;
-  return within().some((child) =>
-    [child.node.name, child.node.text, child.node.value].some((text) => text !== undefined && matchesText(text, pattern)),
-  );
+  // A name and a text are read as rendered text; a value is compared as a form value is.
+  const matchesAny = ({ node }: ProjectedNode): boolean =>
+    (node.name !== undefined && matchesShown(node.name, pattern)) ||
+    (node.text !== undefined && matchesShown(node.text, pattern)) ||
+    (node.value !== undefined && matchesText(node.value, pattern));
+  return matchesAny(entry) || within().some(matchesAny);
 }
 
 const STATE_KEYS = ['checked', 'disabled', 'selected', 'expanded', 'pressed'] as const;
@@ -176,7 +190,7 @@ function matchesQuery(entry: ProjectedNode, query: SemanticQuery, withoutPackage
         throw new EngineError('ENGINE_FAILURE', 'role query value must be a string', { retryable: false });
       }
       if ((node.role ?? '') !== query.value.value) return false;
-      if (query.name !== undefined && !matchesText(node.name ?? '', query.name)) return false;
+      if (query.name !== undefined && !matchesShown(node.name ?? '', query.name)) return false;
       if (node.states?.hidden === true) return false;
       const wanted = query.states ?? {};
       for (const key of STATE_KEYS) {
@@ -188,14 +202,14 @@ function matchesQuery(entry: ProjectedNode, query: SemanticQuery, withoutPackage
       return true;
     }
     case 'label':
-      return node.name !== undefined && matchesText(node.name, query.value);
+      return node.name !== undefined && matchesShown(node.name, query.value);
     case 'placeholder': {
       const placeholder = node.attributes?.['placeholder'];
       return placeholder !== undefined && matchesText(placeholder, query.value);
     }
     case 'text': {
       const shown = shownText(node);
-      return shown !== undefined && matchesText(shown, query.value);
+      return shown !== undefined && matchesShown(shown, query.value);
     }
     case 'displayValue':
       return node.value !== undefined && matchesText(node.value, query.value);
