@@ -384,9 +384,15 @@ export function stepsModelTally(stepLists: readonly (readonly StepRecord[])[]): 
  * The models that answered, most calls first: one model by its label alone,
  * since the row's call total is its count, several as
  * `gateway/openai/gpt-6-luna-fast (22 calls) · typesafe-ai/jev (1 call)`;
- * undefined when no step reported a model.
+ * undefined when no model is known or some calls lack provenance.
  */
-export function modelsText(counts: ModelTally): string | undefined {
+export function modelsText(counts: ModelTally, totalCalls?: number): string | undefined {
+  // Filters and abandoned steps can contribute calls without identifying their model.
+  if (totalCalls !== undefined) {
+    let named = 0;
+    for (const count of counts.values()) named += count;
+    if (named !== totalCalls) return undefined;
+  }
   const [first, ...rest] = [...counts].toSorted(([labelA, callsA], [labelB, callsB]) => callsB - callsA || labelA.localeCompare(labelB));
   if (first === undefined) return undefined;
   if (rest.length === 0) return bounded(first[0]);

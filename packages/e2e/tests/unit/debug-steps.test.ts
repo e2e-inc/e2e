@@ -1,4 +1,4 @@
-/** The `--debug` agent step table: one row per agent step, a `via` column only when the steps named several models. */
+/** The `--debug` agent step table: one row per agent step, a `via` column when a single model cannot account for all calls. */
 
 import { describe, expect, it } from 'vitest';
 import type { ResolvedTarget } from '../../src/config/project.ts';
@@ -119,6 +119,22 @@ describe('agentStepTable', () => {
       ['agent.assert "confirm"', stepModelLabel(judged)],
     ]);
     expect(stepModelLabel(acted)).toBe('typesafe-ai/jev');
+  });
+
+  it('keeps an abandoned call out of the shared model label without hiding the known model', () => {
+    const answered = step('s1', 'pay', { model: model('typesafe-ai', 'jev', 1) });
+    const metrics = { modelCalls: 1, actionSteps: 0, observationBytes: 0, contextBytes: 0, ledgerBytes: 0 };
+    const abandoned = step('s2', 'confirm', { metrics });
+    const table = agentStepTable([result('pays', [answered, abandoned])], []);
+    expect(table).toContain('(execution order)');
+    const [header, ...rows] = cells(table);
+    expect(header?.[1]).toBe('via');
+    expect(rows.map((row) => [row[1], row[6]])).toEqual([['typesafe-ai/jev', '1'], ['-', '1']]);
+
+    const replay = step('s3', 'replay', { metrics: { ...metrics, modelCalls: 0 } });
+    const single = agentStepTable([result('pays', [answered, replay])], []);
+    expect(single).toContain('(execution order, model typesafe-ai/jev)');
+    expect(cells(single)[0]).not.toContain('via');
   });
 
   it('shows `-` for a step whose model record lacks provenance and never prints undefined', () => {

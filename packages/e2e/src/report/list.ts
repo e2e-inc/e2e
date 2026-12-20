@@ -1122,9 +1122,7 @@ export class ListReporter {
   /** A filter or an abandoned step can contribute calls without identifying their model. */
   private summaryModels(calls: number, legacy: boolean): string | undefined {
     if (legacy) return modelsText(this.runModels) ?? this.models;
-    let named = 0;
-    for (const count of this.runModels.values()) named += count;
-    return named === calls ? modelsText(this.runModels) : undefined;
+    return modelsText(this.runModels, calls);
   }
 
   /**

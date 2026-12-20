@@ -68,18 +68,19 @@ In the JSON report, `step.cache.write` records what happened to the entry:
 | `no-change` | Not saved because no visible control or route changed (including steps that only touch a [cross-origin iframe](/reference/web#framelocator)). Such a step runs live on every run. |
 | `not-written` | Not saved because the cache store rejected it or failed to write it (for example, exceeding the size limit). |
 
-On the first attempt, a passing check after a new setup step lets e2e save
-that step even if the test fails later. A failed attempt cannot replace a
-flow it saw during replay or at settlement with a different flow. A retry
-normally skips replay, so e2e saves a new flow from that retry only if the
-retry succeeds and a later check confirms the step. A broken replay can
-still be evicted. Cancelling a run leaves the cache untouched.
+On the first attempt, e2e can save a new setup step once a later check
+confirms it, even if the test fails later. A failed attempt cannot replace
+a recording it saw during replay or at settlement. A retry usually skips
+replay, and a failed retry cannot save a new recording. If a test calls
+`test.skip` or `test.fixme` after a check passes, a confirmed step can
+still replace a stale recording. A broken replay can still be evicted.
+Cancelling a run leaves the cache untouched.
 
-A stale entry can keep sending a step to the agent, even when a later check
-passes. A failure covered by `test.fail` still blocks replacement. Fix the
-underlying failure and run in `read-write` mode with strict replay off and
-model calls allowed. To replace the entry, a later check must confirm the
-step, and the test must pass without an expected failure.
+A stale entry can keep sending a step to the agent, even after a later
+check passes. A failure covered by `test.fail` still blocks replacement.
+To replace the entry, fix the failure first. Then run in `read-write` mode
+with strict replay off and model calls allowed, and make sure a later
+check confirms the step.
 
 <Accordion title="Failures where the model couldn't answer">
 If a test fails only because the model couldn't be reached (no model

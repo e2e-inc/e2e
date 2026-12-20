@@ -183,7 +183,7 @@ describe('REPLAY_STALE advice', () => {
     const relative = adviceFor({ cache: { strict: true, dir: 'recordings/replays' } }, { cacheStrict: true });
     expect(relative).toContain('without --strict-cache');
     expect(relative).toContain('with cache.strict set to false');
-    expect(relative).toContain('the test must pass without an expected failure');
+    expect(relative).toContain('A failure blocks replacement even if test.fail covers it');
     expect(relative).toMatch(/commit .* under recordings\/replays$/u);
 
     const dir = path.resolve('/shared/e2e').split(path.sep).join('/');
@@ -372,6 +372,28 @@ describe('settleStagedTraces', () => {
     expect(written).toEqual([]);
     expect(cleanStore.entries.get(KEY_A)).toBe(stored);
     expect(writes.get(1)).toBe('kept');
+  });
+
+  it('protects earlier recordings across a caught core session failure and allows later repairs', async () => {
+    const store = memoryStore();
+    const stored = JSON.stringify(buildTraceEntry(trace('original')));
+    store.entries.set(KEY_A, stored);
+    store.entries.set(KEY_B, stored);
+    const changed: ActionTrace = {
+      ...trace('repair'),
+      actions: [{ name: 'tap', summary: 'tap new button', target: { role: 'button', name: 'Y' } }],
+    };
+    const context = contextWith(store);
+    context.staged.push({ kind: 'write', keyHash: KEY_A, trace: changed, step: completed(0), replacement: true });
+    context.staged.push({ kind: 'write', keyHash: KEY_B, trace: changed, step: completed(3), replacement: true });
+    const writes = await settleStagedTraces(context, {
+      lastVerifiedStepIndex: 4,
+      implicatesUnconfirmed: false,
+      survived: [{ completedAgents: 1, lastVerifiedStepIndex: 1, failedStepIndex: 2, implicates: true }],
+    });
+    expect([...writes]).toEqual([[0, 'unconfirmed'], [3, 'saved']]);
+    expect(store.entries.get(KEY_A)).toBe(stored);
+    expect(store.entries.get(KEY_B)).not.toBe(stored);
   });
 
   it('writes what was confirmed and leaves every unconfirmed entry as stored when the failure implicates nothing', async () => {

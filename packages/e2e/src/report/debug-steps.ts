@@ -8,7 +8,7 @@
 import { formatMs, table } from '@e2e-dev/core/lib/internal/debug';
 import type { ResultRecord, SerialGroupRecord } from '../run/records.ts';
 import type { StepRecord } from '@e2e-dev/core/lib/run/steps';
-import { stepModelLabel, stepsUsage } from './format.ts';
+import { modelsText, stepModelLabel, stepsModelTally, stepsUsage } from './format.ts';
 
 /**
  * Renders one aligned table of every agent step in the run, in execution
@@ -22,8 +22,10 @@ export function agentStepTable(
   const steps = collectAgentSteps(results, serialGroups);
   if (steps.length === 0) return '';
 
-  const models = new Set(steps.map(viaLabel).filter((model): model is string => model !== undefined));
-  const mixedModels = models.size > 1;
+  const { calls, pricedCalls, costUsd } = stepsUsage([steps]);
+  const models = stepsModelTally([steps]);
+  const sharedModel = models.size === 1 ? modelsText(models, calls) : undefined;
+  const mixedModels = models.size > 0 && sharedModel === undefined;
 
   const rows = steps.map((step) => [
     truncate(step.label === '' ? step.api : `${step.api} ${JSON.stringify(step.label)}`, 64),
@@ -38,12 +40,10 @@ export function agentStepTable(
     step.model?.estimatedCostUsd === undefined ? '-' : formatUsd(step.model.estimatedCostUsd, step.model.pricedCalls, step.model.calls),
   ]);
 
-  const { calls, pricedCalls, costUsd } = stepsUsage([steps]);
   const total = costUsd === undefined || !Number.isFinite(costUsd) ? '' : `, total ${formatUsd(costUsd, pricedCalls, calls)}`;
-  const sharedModel = mixedModels || models.size === 0 ? '' : `, model ${[...models][0] ?? ''}`;
 
   return table(
-    `[e2e debug] agent steps (execution order${sharedModel}${total})`,
+    `[e2e debug] agent steps (execution order${sharedModel === undefined ? '' : `, model ${sharedModel}`}${total})`,
     [
       'step',
       ...(mixedModels ? ['via'] : []),

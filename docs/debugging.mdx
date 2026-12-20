@@ -237,10 +237,12 @@ calls, tokens, prompt-cache share, and cost when the provider reports one.
 See [Debug output](/reference/cli#debug-output).
 
 In `report.json`, `run.usage.modelCalls` counts model turns across attempts,
-workers and reporting test filters. Transport retries within a turn don't add
-calls. Compare `pricedModelCalls` with `modelCalls` to see how many turns
-contributed to `estimatedCostUsd`. For a partial cost the summary gives the
-number of unpriced calls. It says `cost unavailable` if no estimate is available.
+workers, and reporting test filters. For custom executors, e2e counts only the
+calls they report. Transport retries within a turn do not add calls. Compare
+`pricedModelCalls` with `modelCalls` to see how many turns contributed to
+`estimatedCostUsd`. For a partial cost, the summary shows the number of
+unpriced calls. If no estimate is available, the summary says
+`cost unavailable`.
 
 `run.usage.noModel` records the ban on live model calls. `strictCache`
 records whether the runner required strict replay. With `--no-model`,

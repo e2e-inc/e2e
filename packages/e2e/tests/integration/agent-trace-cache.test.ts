@@ -199,7 +199,7 @@ describe('trace cache: unconfirmed traces are withheld and poisoned entries evic
     return {
       config: {
         tests: 'tests/**/*.e2e.ts',
-        targets: [counterTarget('counter')],
+        targets: [counterTarget('counter', { storage: true })],
         agents: { default: { executor: twoTapExecutor(record) } },
         cache: 'read-write' as const,
       },
@@ -227,17 +227,22 @@ describe('trace cache: unconfirmed traces are withheld and poisoned entries evic
     project.cleanup();
   }, 120_000);
 
-  /** Attempt to repair a stale target and keep the original entry through the final verdict. */
-  async function expectWithheldReplacement(code: string, marked: boolean) {
-    project = createProject({ 'tests/act.e2e.ts': SUITE });
-    await runExisting(project, options());
+  /** Seed a recorded flow whose target no longer exists. */
+  async function stageStaleRecording(suite = SUITE) {
+    project = createProject({ 'tests/act.e2e.ts': suite });
+    expect((await runExisting(project, options())).exitCode).toBe(0);
     rewriteOnlyEntry(project, (payload) => ({
       ...payload,
       actions: payload.actions.map((action) => action.name === 'tap'
         ? { ...action, target: { ...action.target, name: 'Old label' } }
         : action),
     }));
-    const previous = entryFileState(project);
+    return entryFileState(project);
+  }
+
+  /** Attempt to repair a stale target and keep the original entry through the final verdict. */
+  async function expectWithheldReplacement(code: string, marked: boolean) {
+    const previous = await stageStaleRecording();
     const suite = marked ? SUITE.replace("test('cached", "test.fail('cached") : SUITE;
     const changed = code === 'UNEXPECTED_PASS' ? suite : suite.replace("toHaveText('2');", `toHaveText('2');
   await expect(screen.getByRole('status')).toHaveText('3', { timeout: 500 });`);
@@ -256,6 +261,39 @@ describe('trace cache: unconfirmed traces are withheld and poisoned entries evic
     { code: 'UNEXPECTED_PASS', marked: true },
   ])('does not promote a replacement after a check passes but the attempt ends with $code (marked $marked)', async ({ code, marked }) => {
     await expectWithheldReplacement(code, marked);
+    project.cleanup();
+  }, 120_000);
+
+  it('preserves a stale recording when setup passes its checks but omits a required session', async () => {
+    const setup = `import { test, expect } from 'e2e';
+test.setup('cached step increments twice', { sessions: ['user'] }, async ({ app, agent, screen, session }) => {
+  await app.open();
+  await agent.act('increment the counter twice');
+  await expect(screen.getByRole('status')).toHaveText('2');
+  await session.save('user');
+});
+test('needs setup', { session: 'user' }, async () => {});
+`;
+    const previous = await stageStaleRecording(setup);
+    writeFileSync(path.join(project.dir, 'tests', 'act.e2e.ts'), setup.replace("await session.save('user');", ''));
+    const outcome = await runExisting(project, options());
+    const attempt = resultByTitle(outcome, 'cached step increments twice').attempts[0]!;
+    expect(attempt.error?.code).toBe('SESSION_CONTRACT');
+    expect(actStep(outcome).cache).toMatchObject({ reason: 'target-not-found', write: 'unconfirmed' });
+    expect(entryFileState(project)).toEqual(previous);
+    project.cleanup();
+  }, 120_000);
+
+  it.each(['skip', 'fixme'])('keeps a confirmed replacement when the test later calls test.%s', async (method) => {
+    const previous = await stageStaleRecording();
+    const suite = SUITE.replace("toHaveText('2');", `toHaveText('2');
+  test.${method}(true, 'manual stop');`);
+    writeFileSync(path.join(project.dir, 'tests', 'act.e2e.ts'), suite);
+    const skipped = await runExisting(project, options());
+    expect(skipped.exitCode).toBe(0);
+    expect(resultByTitle(skipped, 'cached step increments twice').attempts[0]?.status).toBe('skipped');
+    expect(actStep(skipped).cache).toMatchObject({ reason: 'target-not-found', write: 'saved' });
+    expect(entryFileState(project).bytes).not.toBe(previous.bytes);
     project.cleanup();
   }, 120_000);
 
