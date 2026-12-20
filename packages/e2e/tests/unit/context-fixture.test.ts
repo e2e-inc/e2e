@@ -704,6 +704,18 @@ describe('engine members', () => {
     });
   });
 
+  it('normalizes Unicode NFC/NFD and NBSP in toHaveTitle and waitForScreen', async () => {
+    const { context, windows } = await windowed();
+    const titleNfdNbsp = `무제\u00A07`.normalize('NFD');
+    windows.add(titleNfdNbsp);
+    const doc = await context.waitForScreen({ title: '무제 7' });
+    await check(doc).toHaveTitle('무제 7');
+    await check(doc).toHaveTitle(/^무제 7$/);
+    await check(doc).not.toHaveTitle(/^(?!무제 7$).+/);
+    expect(await Promise.all((await context.screens({ title: /^(?!무제 7$).+/ })).map((screen) => screen.title()))).toEqual(['Main']);
+    expect(await doc.title()).toBe(titleNfdNbsp);
+  });
+
   it('refuses even a negated class check without DOM class support', async () => {
     const { context } = await windowed();
     await expect(check(context.screen.getByText('Next')).not.toHaveClass('active')).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });

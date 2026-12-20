@@ -132,4 +132,23 @@ describe('an exact label query composed as a has filter', () => {
     const observed = await handle.observe({}, op);
     expect(JSON.stringify(observed.root)).toContain('Fix login');
   });
+
+  it('matches an NFD and NBSP label with an NFC exact label query, standalone and composed', async () => {
+    const labelNfdNbsp = `Apple\u00A0${'계정'.normalize('NFD')}`;
+    const page = await testPage(handle);
+    await page.setContent(`
+      <ul>
+        <li data-testid="row-unicode-label">
+          <label for="unicode-label-input"></label>
+          <input id="unicode-label-input" data-testid="unicode-label-input">
+        </li>
+      </ul>
+    `);
+    await page.evaluate((labelText) => {
+      const label = document.querySelector('label[for="unicode-label-input"]');
+      if (label) label.textContent = labelText;
+    }, labelNfdNbsp);
+    expect(await testIds(byLabel('Apple 계정', true))).toEqual(['unicode-label-input']);
+    expect(await testIds(rowsWith(byLabel('Apple 계정', true)))).toEqual(['row-unicode-label']);
+  });
 });

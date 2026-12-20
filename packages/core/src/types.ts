@@ -416,7 +416,13 @@ export type Role =
  */
 export type RoleAlias = 'img';
 
-/** A string matches exactly; a RegExp uses its own source and flags. */
+/**
+ * A string matches whole text after normalization by default (`exact: false`
+ * is a case-insensitive substring match); a RegExp uses its own source and
+ * flags against the normalized text, normalizing literal non-NFC text in its
+ * source (outside escapes, character classes, group headers, and quantified
+ * atoms) to NFC where Unicode normalization applies.
+ */
 export type TextMatch = string | RegExp;
 
 export interface TextMatchOptions {
