@@ -2388,7 +2388,7 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
-  it('fills a text input and a labelled editor the app moved in from a same-origin iframe', async () => {
+  it('fills, focuses, and types into a text input and a labelled editor the app moved in from a same-origin iframe', async () => {
     const own = await tab('/plain');
     try {
       await own.evaluateMainWorld(own.mainFrame, `(() => {
@@ -2399,8 +2399,19 @@ describe('CdpPage regressions on real Chromium', () => {
         document.querySelector('form').append(source.querySelector('#driver'), source.querySelector('#name'), source.querySelector('#shell'));
         document.querySelector('#host').prepend(source.querySelector('#editor'));
       })()`);
-      await performOnNode(own, registry, (await onlyNode(own, '#driver')).ref, { kind: 'fill', value: 'Jean', sensitive: false }, call());
-      expect(await own.evaluateMainWorld(own.mainFrame, `document.querySelector('#driver').value`)).toBe('Jean');
+      const driver = (await onlyNode(own, '#driver')).ref;
+      const driverValue = () => own.evaluateMainWorld(own.mainFrame, `document.querySelector('#driver').value`);
+      await performOnNode(own, registry, driver, { kind: 'fill', value: 'Jean', sensitive: false }, call());
+      expect(await driverValue()).toBe('Jean');
+      await performOnNode(own, registry, driver, { kind: 'blur' }, call());
+      expect(await own.evaluateMainWorld(own.mainFrame, `document.activeElement === document.body`)).toBe(true);
+      await performOnNode(own, registry, driver, { kind: 'focus' }, call());
+      expect(await own.evaluateMainWorld(own.mainFrame, `document.activeElement?.id`)).toBe('driver');
+      await performOnNode(own, registry, driver, { kind: 'blur' }, call());
+      await performOnNode(own, registry, driver, { kind: 'press', key: 'Delete' }, call());
+      expect(await driverValue()).toBe('ean');
+      await typeText(own, { text: 'Sam', replace: true }, call());
+      expect(await driverValue()).toBe('Sam');
       await performOnNode(own, registry, (await onlyNode(own, '#editor')).ref, { kind: 'fill', value: 'Jean', sensitive: false }, call());
       expect(await own.evaluateMainWorld(own.mainFrame, `[document.querySelector('#editor').textContent, document.querySelector('#other').value]`)).toEqual(['Jean', 'x']);
       await performOnNode(own, registry, (await onlyNode(own, '#name')).ref, { kind: 'fill', value: 'Jean', sensitive: false }, call());

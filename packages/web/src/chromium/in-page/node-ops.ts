@@ -300,7 +300,9 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     return value === undefined ? doc.execCommand(command, false) : doc.execCommand(command, false, value);
   };
   // Known by name, not `instanceof`: an element the app moved in from another frame keeps that frame's prototypes.
-  const isHtmlEl = (el: Element): el is HTMLElement => (rawNamespaceURI !== undefined ? rawNamespaceURI.call(el) : el.namespaceURI) === 'http://www.w3.org/1999/xhtml';
+  const namespaceOf = (el: Element): string | null => (rawNamespaceURI !== undefined ? rawNamespaceURI.call(el) : el.namespaceURI);
+  const isHtmlEl = (el: Element): el is HTMLElement => namespaceOf(el) === 'http://www.w3.org/1999/xhtml';
+  const isSvgEl = (el: Element): el is SVGElement => namespaceOf(el) === 'http://www.w3.org/2000/svg';
   const isInput = (el: Element): el is HTMLInputElement => isHtmlEl(el) && tagOf(el).toLowerCase() === 'input';
   const isTextArea = (el: Element): el is HTMLTextAreaElement => isHtmlEl(el) && tagOf(el).toLowerCase() === 'textarea';
   const isEditableEl = (el: Element): el is HTMLElement => isHtmlEl(el) && el.isContentEditable;
@@ -1076,7 +1078,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       // Match Playwright's focusNode: blur any unrelated active element before focusing a contenteditable target or descendant.
       const prevRoot = rootNodeOf(target);
       const prevActive = isDocument(prevRoot) || isShadowRoot(prevRoot) ? prevRoot.activeElement : ownerDocOf(target).activeElement;
-      if (target instanceof HTMLElement && target.isContentEditable && !wasFocused && prevActive instanceof HTMLElement) {
+      if (isEditableEl(target) && !wasFocused && prevActive !== null && isHtmlEl(prevActive)) {
         prevActive.blur();
       }
       // Whether the element took focus at all, even for a moment: an app's focus handler can send it on at once.
@@ -1085,10 +1087,10 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
         took = true;
       };
       target.addEventListener('focus', onFocus, { once: true });
-      if (target instanceof HTMLElement || target instanceof SVGElement) target.focus();
+      if (isHtmlEl(target) || isSvgEl(target)) target.focus();
       target.removeEventListener('focus', onFocus);
       if (holdsFocus(target)) {
-        if (resetSelection && !wasFocused && target instanceof HTMLInputElement) {
+        if (resetSelection && !wasFocused && isInput(target)) {
           try {
             target.setSelectionRange(0, 0);
           } catch {
@@ -1108,9 +1110,9 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     blur() {
       const target = live();
       // The prototype's blur, so an override on the element (or a missing method on MathML) cannot skip it.
-      if (target instanceof HTMLElement) HTMLElement.prototype.blur.call(target);
-      else if (target instanceof SVGElement) SVGElement.prototype.blur.call(target);
-      else if (typeof MathMLElement === 'function' && target instanceof MathMLElement) MathMLElement.prototype.blur.call(target);
+      if (isHtmlEl(target)) HTMLElement.prototype.blur.call(target);
+      else if (isSvgEl(target)) SVGElement.prototype.blur.call(target);
+      else if (typeof MathMLElement === 'function' && namespaceOf(target) === 'http://www.w3.org/1998/Math/MathML') MathMLElement.prototype.blur.call(target);
     },
     checkEditable() {
       const element = live();
@@ -1361,7 +1363,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const target = live();
       // A frame takes the keys, but its content is another document's to select: a selection here would leave the Delete nothing to remove there.
       if (!ops.takesText() || ['IFRAME', 'FRAME', 'WEBVIEW'].includes(tagOf(target))) return false;
-      if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
+      if (isInput(target) || isTextArea(target)) {
         try {
           target.select();
         } catch {
@@ -1433,13 +1435,13 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const active = live();
       const activeTag = tagOf(active);
       if (activeTag === 'IFRAME' || activeTag === 'WEBVIEW') return true;
-      if (active instanceof HTMLElement && active.isContentEditable) return true;
-      if (active instanceof HTMLTextAreaElement) return !active.readOnly && !active.disabled;
+      if (isEditableEl(active)) return true;
+      if (isTextArea(active)) return !active.readOnly && !active.disabled;
       // A read-only input drops typed text whatever role it claims, as a select-like picker built on one does.
-      if (active instanceof HTMLInputElement && (active.readOnly || active.disabled)) return false;
+      if (isInput(active) && (active.readOnly || active.disabled)) return false;
       if (TYPEAHEAD_ROLES.has(elGetAttr(active, 'role') ?? '')) return true;
       // A date or time input takes typed digits; a range or color picker takes none.
-      if (active instanceof HTMLInputElement) return TEXT_INPUT_TYPES.has(typeOf(active)) || TYPED_PICKER_TYPES.has(typeOf(active));
+      if (isInput(active)) return TEXT_INPUT_TYPES.has(typeOf(active)) || TYPED_PICKER_TYPES.has(typeOf(active));
       // Keys to the page itself, a button, or a link (HTML or SVG) are lost or click. A select picks the option whose label
       // starts with the typed text. Any other element the app made focusable (a canvas, a widget with a tabindex and key
       // handlers of its own) opted into keys, as on the web.
