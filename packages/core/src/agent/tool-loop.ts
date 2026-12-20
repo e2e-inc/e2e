@@ -298,6 +298,7 @@ class LoopRun {
   private downgraded = false;
   /** `model` as the loop sends requests to it: each one bounded, so a stalled response is sent again. */
   private readonly requestModel: SdkLanguageModel;
+  private readonly tracker: ModelCallTracker;
   /** The tool calls of the current turn's reply, in the order the model sent them; empty before the reply. */
   private sentCalls: readonly SentCall[] = [];
   /**
@@ -319,6 +320,7 @@ class LoopRun {
     this.toolChoice = prefersAutoToolChoice(model, options.providerOptions ?? context.providerOptions)
       ? 'auto'
       : 'required';
+    this.tracker = trackModelCalls(context, model);
     this.requestModel = ai.wrapLanguageModel({
       model: withStallGuard(ai, withMissingCredentialNamed(ai, model), (stallMs) => {
         this.note(`turn ${String(this.turnsUsed + 1)} got no response in ${String(stallMs / 1000)}s: sending it again`);
@@ -327,6 +329,8 @@ class LoopRun {
         // The turn's tool calls in the model's order, read before the SDK
         // dispatches any of them, so the verdict knows what came before it.
         wrapGenerate: async ({ doGenerate }) => {
+          // The SDK swallows errors in onStepStart. A budget refusal must stop the request.
+          this.tracker.onStepStart();
           const result = await doGenerate();
           this.sentCalls = result.content.flatMap((part) =>
             part.type === 'tool-call' && part.providerExecuted !== true ? [{ toolCallId: part.toolCallId, toolName: part.toolName }] : []);
@@ -377,10 +381,6 @@ class LoopRun {
       ...this.inTurnOrder(this.executorTools),
       complete_step: this.sameTurnConclusion(),
     };
-    const tracker = trackModelCalls(
-      this.context,
-      this.model as { provider?: string; modelId?: string },
-    );
     let prompt = await this.options.buildPrompt(this.context);
     for (;;) {
       // Built per attempt: the instructions and the tool-choice mode can
@@ -393,11 +393,10 @@ class LoopRun {
           // The whole loop, retries included, ends with the step's clock; the
           // judgment adapter bounds its calls the same way.
           timeout: Math.max(1, this.context.budgets.remainingMs()),
-          onStepStart: tracker.onStepStart,
           onStepEnd: (step) => {
             this.lastStep = step;
             this.recordTurn(step);
-            tracker.onStepEnd(step);
+            this.tracker.onStepEnd(step);
             this.noticeToolChoiceDowngrade();
           },
         });
@@ -420,13 +419,13 @@ class LoopRun {
           prompt = shrunk;
           continue;
         }
-        const corrected = this.correctForcedTurn(cause, tracker);
+        const corrected = this.correctForcedTurn(cause);
         if (corrected === 'out-of-turns') break;
         if (corrected !== undefined) {
           prompt = corrected;
           continue;
         }
-        const freed = this.freeToolChoiceRetry(cause, tracker);
+        const freed = this.freeToolChoiceRetry(cause);
         if (freed === 'out-of-turns') break;
         if (freed !== undefined) {
           prompt = freed;
@@ -613,7 +612,7 @@ class LoopRun {
    * asked again on the same turn budget. Out of turns, the step ends as
    * `STEP_NO_CONCLUSION`, like any step that never concluded.
    */
-  private correctForcedTurn(cause: unknown, tracker: ModelCallTracker): ModelMessage[] | 'out-of-turns' | undefined {
+  private correctForcedTurn(cause: unknown): ModelMessage[] | 'out-of-turns' | undefined {
     if (this.lastRequest === undefined || this.context.signal.aborted || this.hardStop !== undefined) return undefined;
     if (!isForcedToolCallMismatched(cause)) return undefined;
     const reply = thrownReply(cause.content);
@@ -627,7 +626,6 @@ class LoopRun {
       },
     }));
     this.recordThrownTurn(
-      tracker,
       reply.calls.map((call) => `${call.toolName}(${truncate(safeJson(call.input), MAX_TURN_CALL_CHARS)})`),
       [
         skippedReplyText(cause.content),
@@ -644,8 +642,8 @@ class LoopRun {
    * Counts a turn the provider answered, and billed, before the SDK threw on
    * it. The SDK reports no usage for such a turn.
    */
-  private recordThrownTurn(tracker: ModelCallTracker, calls: string[], outcome: string): void {
-    tracker.onStepEnd({ usage: UNREPORTED_USAGE, providerMetadata: undefined, reasoningText: undefined });
+  private recordThrownTurn(calls: string[], outcome: string): void {
+    this.tracker.onStepEnd({ usage: UNREPORTED_USAGE, providerMetadata: undefined, reasoningText: undefined });
     this.turnsUsed += 1;
     this.turns.push({ index: this.turnsUsed, calls, outcome, notes: [] });
     this.attachTranscript();
@@ -663,13 +661,13 @@ class LoopRun {
    * `providerOptions`, so later steps that match start in that mode. Out of
    * turns, the step ends as `STEP_NO_CONCLUSION`, like any step that never concluded.
    */
-  private freeToolChoiceRetry(cause: unknown, tracker: ModelCallTracker): ModelMessage[] | 'out-of-turns' | undefined {
+  private freeToolChoiceRetry(cause: unknown): ModelMessage[] | 'out-of-turns' | undefined {
     if (this.toolChoice === 'auto' || this.lastRequest === undefined) return undefined;
     if (this.context.signal.aborted || this.hardStop !== undefined) return undefined;
     let refusal: ForcedToolChoiceRefusal;
     let retry: string;
     if (isForcedToolCallSkipped(cause)) {
-      this.recordThrownTurn(tracker, [], skippedReplyText(cause.content));
+      this.recordThrownTurn([], skippedReplyText(cause.content));
       retry = `turn ${String(this.turnsUsed)} answered without the forced tool call: retrying with auto`;
       refusal = 'options';
     } else {

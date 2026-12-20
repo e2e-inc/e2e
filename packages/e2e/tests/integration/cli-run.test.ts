@@ -26,7 +26,7 @@ afterEach(() => {
 });
 
 /** A config on the fake engine, `behavior` its `createFakeEngine` options, `extra` more config keys. */
-function fakeConfig(behavior = '{}', extra = ''): string {
+function fakeConfig(behavior = '{}', extra = '', cache: 'off' | 'read-only' = 'off'): string {
   return `import type { E2EConfig } from 'e2e';
 import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
 
@@ -34,7 +34,7 @@ export default {
   tests: 'tests/**/*.e2e.ts',
   targets: [{ name: 'fake', engine: createFakeEngine(${behavior}).engine, app: FAKE_APP }],
   workers: 1,
-  cache: 'off',${extra}
+  cache: '${cache}',${extra}
 } satisfies E2EConfig;
 `;
 }
@@ -158,6 +158,34 @@ import { installFakeModel, judgment } from '../../helpers/fake-model.ts';
     expect(live.exitCode, live.output).toBe(0);
     expect(readFileSync(path.join(ran.project.dir, 'dispatches'), 'utf8')).toBe('called');
     expect(reportOf(ran.project).run.usage).toMatchObject({ noModel: false, modelCalls: 1 });
+  });
+
+  it('keeps a denied judgment or missing replay from satisfying a negative test under --no-model', () => {
+    const ran = cli({
+      'e2e.config.ts': fakeConfig('{}', '', 'read-only'),
+      'tests/negative.e2e.ts': `import { expect, test } from 'e2e';
+test('judgment', async ({ agent }) => {
+  await expect(agent.assert('ready')).rejects.toThrow();
+});
+test('missing', async ({ agent }) => {
+  await agent.act('submit').catch(() => {});
+});
+test.fail('another failure', async ({ agent }) => {
+  await agent.assert('ready').catch(() => {});
+  expect(1).toBe(2);
+});
+test('independent', () => {});`,
+    }, ['run', '--no-model']);
+    expect(ran.exitCode, ran.output).toBe(2);
+    const { run } = reportOf(ran.project);
+    expect(run.results.map(({ status, attempts }) => [status, attempts[0]?.error?.code])).toEqual([
+      ['failed', 'MODEL_DISALLOWED'],
+      ['failed', 'REPLAY_MISSING'],
+      ['failed', 'ASSERTION_FAILED'],
+      ['passed', undefined],
+    ]);
+    expect(run.results[2]?.attempts[0]?.secondaryErrors).toMatchObject([{ code: 'MODEL_DISALLOWED' }]);
+    expect(run.usage?.modelCalls).toBe(0);
   });
 
   it('produces a valid report with live metrics when agent.assert or agent.act is abandoned mid-step', () => {

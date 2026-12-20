@@ -190,6 +190,22 @@ export function classifyAttemptStatus(
   return 'failed';
 }
 
+/** A caught refusal under --no-model cannot stand in for an expected product failure. */
+function retainModelRefusal(record: AttemptRecord, steps: StepRecorder): void {
+  const refused = steps.all().find(({ kind, error }) =>
+    kind === 'agent' && (error?.code === 'MODEL_DISALLOWED' || error?.code === 'REPLAY_MISSING' || error?.code === 'REPLAY_STALE'),
+  );
+  if (refused?.error === undefined) return;
+  const error: SerializedError = { ...refused.error, phase: refused.phase ?? 'body' };
+  if (record.error?.code === error.code || record.secondaryErrors.some((other) => other.code === error.code)) return;
+  if (record.error !== undefined) {
+    record.secondaryErrors.push(error);
+  } else {
+    record.status = 'failed';
+    record.error = error;
+  }
+}
+
 /** Suite and worker fixtures exist only when a host runs tests. */
 export function createTestScopes(options: Omit<SuiteHooksContext, 'workerFixtures'> & Pick<EngineHostOptions, 'debug'>) {
   const { config, target, runErrors, debug } = options;
@@ -822,6 +838,7 @@ export class TargetExecutor implements SerialHost {
         // A failure that first landed in teardown has had no look yet.
         await captureEvidence();
       }
+      if (this.config.noModel) retainModelRefusal(record, steps);
       // The cache below still settles on what the attempt did, read off `failure`.
       settleExpectedFailure(record, expectedFailure, {
         serialize: (error) => serializeError(error, { phase: 'body', projectRoot: this.config.projectRoot, redact }),

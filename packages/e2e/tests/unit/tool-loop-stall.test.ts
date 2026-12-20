@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { withStallGuard } from '@e2e-dev/core/lib/agent/model/stall';
 import { asSdkLanguageModel } from '@e2e-dev/core/lib/agent/ai-sdk';
 import { defineTool } from '@e2e-dev/core/lib/agent/tool';
+import { createToolLoopExecutor } from '@e2e-dev/core/lib/agent/tool-loop';
 import { defineEngine } from '@e2e-dev/core/lib/engine/index';
 import type { E2EConfig } from '../../src/run-types.ts';
 import { attemptFixtures } from '../helpers/attempt-fixtures.ts';
@@ -93,6 +94,26 @@ const runtime = (config: Partial<E2EConfig>) =>
   attemptFixtures(defineEngine({ name: 'fake', version: '1', platform: 'custom', start: startWith({ observe: async () => snapshot([]) }) }), { config });
 
 describe('tool loop stall', () => {
+  it('stops before dispatch if building the prompt spent the last model call', async () => {
+    let requests = 0;
+    const model = installFakeLoopModel(() => {
+      requests += 1;
+      return [{ toolName: 'complete_step', input: { status: 'passed', summary: 'done' } }];
+    });
+    const executor = createToolLoopExecutor({
+      name: 'with-planner',
+      tools: () => ({}),
+      buildPrompt: ({ budgets }) => {
+        budgets.recordModelCall({ inputTokens: 10, outputTokens: 2 });
+        return 'finish the plan';
+      },
+    });
+    const { fixtures, steps } = await runtime({ agents: { default: { executor, model, maxModelCalls: 1 } } });
+    await expect(fixtures.agent.act('finish')).rejects.toMatchObject({ code: 'STEP_BUDGET_EXHAUSTED' });
+    expect(requests).toBe(0);
+    expect(steps.all()[0]!.metrics?.modelCalls).toBe(1);
+  });
+
   it('sends a stalled turn again and notes it on the turn before', async () => {
     let requests = 0;
     const model = createScriptedInstance('fake', 'stalls-once', async (options: { abortSignal?: AbortSignal }) => {
