@@ -21,6 +21,7 @@ import {
   type ActionEvent,
   type ActionName,
   type Agent,
+  type AgentError,
   type APIRequest,
   type APIRequestError,
   type WebResponse,
@@ -636,6 +637,7 @@ declare const filterContext: TestFilterContext;
 // @ts-expect-error the change is read-only
 filterContext.changes.files.push('src/a.ts');
 filterContext.configFile satisfies string | undefined;
+filterContext.startModelCall?.()({ inputTokens: 10, outputTokens: 4, estimatedCostUsd: 0.25 });
 // @ts-expect-error a filter takes its tests read-only: the runner freezes them
 ({ name: 'sorts', filter: (tests: TestFilterCandidate[]) => ({ exclude: {}, note: `${tests.push(filterCandidate)}` }) }) satisfies TestFilter;
 // Every name a public signature uses is importable, so a reporter or an executor can annotate what it reads.
@@ -655,6 +657,8 @@ finishedRun.report.run.systemLoad?.warning satisfies string | undefined;
 finishedRun.report.run.merge?.shards[0]?.systemLoad?.warning satisfies string | undefined;
 declare const runFinished: RunEventOf<'run-finished'>;
 runFinished.systemLoad satisfies Report['run']['systemLoad'];
+runFinished.usage satisfies Report['run']['usage'] | undefined;
+'MODEL_DISALLOWED' satisfies AgentError['code'];
 // @ts-expect-error a load reading is a number, never a label
 'high' satisfies NonNullable<Report['run']['systemLoad']>['peakCpuPercent'];
 // @ts-expect-error the shard marker is set or absent, never false
@@ -3053,6 +3057,11 @@ if (typeof rendered !== 'string') rendered.pixels.mediaType satisfies string;
 
 declare const report: Report;
 report.run.durationMs satisfies number | undefined;
+report.run.usage.modelCalls satisfies number | undefined;
+report.run.usage.pricedModelCalls satisfies number | undefined;
+report.run.usage.noModel satisfies boolean | undefined;
+report.run.usage.strictCache satisfies boolean | undefined;
+report.run.results[0]!.attempts[0]!.steps[0]!.model?.pricedCalls satisfies number | undefined;
 // @ts-expect-error the field may be absent in older reports
 report.run.durationMs satisfies number;
 // Every result carries its tags, an empty list when the test declares none.

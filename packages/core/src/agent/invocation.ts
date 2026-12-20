@@ -82,11 +82,15 @@ export interface AgentSelection {
   readonly tools?: () => Readonly<Record<string, AgentTool>>;
 }
 
-/** A replay can defer the built-in agent's model check until the first live call. */
-export function requireLiveModel(runtime: AgentContext, agent: AgentSelection, api: string): void {
+/** Reject a live step before it observes the screen or calls an executor. */
+export function requireModelAccess(runtime: AgentContext, api: string): void {
   if (runtime.config.noModel) {
     throw new AgentError('MODEL_DISALLOWED', `${api} needs a live model or executor. Use a deterministic check or run without --no-model.`);
   }
+}
+
+/** A replay can defer the built-in agent's model check until the first live call. */
+export function requireLiveModel(agent: AgentSelection, api: string): void {
   if (agent.customExecutor || agent.config.model !== undefined) return;
   const error = missingModelError(agent.name, `${api} requires a live model`);
   throw markUnservedModel(error, error.message);
@@ -345,7 +349,7 @@ export class Invocation {
     validate: (value: unknown) => ProtocolValidation<Value>;
     prompt: PromptInput;
   }): Promise<Value> {
-    requireLiveModel(this.runtime, this.agent, this.options.api);
+    requireLiveModel(this.agent, this.options.api);
     let repair: PromptInput['repair'] = request.prompt.repair;
     this.metrics.contextBytes = tokenUpperBound(this.agent.agentContext ?? '');
     for (;;) {

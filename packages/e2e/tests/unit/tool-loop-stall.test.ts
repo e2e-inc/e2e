@@ -109,6 +109,7 @@ describe('tool loop stall', () => {
     await fixtures.agent.act('look around');
 
     expect(requests).toBe(3);
+    expect(steps.all()[0]!.metrics?.modelCalls).toBe(2);
     const turns = steps.all()[0]!.turns!;
     expect(turns.map((turn) => turn.calls)).toEqual([['peek({})'], ['complete_step({"status":"passed","summary":"done"})']]);
     expect(turns[0]!.outcome.split('\n').at(-1)).toBe('[loop] turn 2 got no response in 0.05s: sending it again');
@@ -138,7 +139,10 @@ describe('tool loop step timeout', () => {
     let turns = 0;
     const model = createScriptedInstance('fake', 'hangs', async (options: { abortSignal?: AbortSignal }) => {
       turns += 1;
-      if (turns === 1) return scriptedResult([{ type: 'tool-call', toolCallId: 'c1', toolName: 'peek', input: '{}' }], 'tool-calls');
+      if (turns === 1) return {
+        ...scriptedResult([{ type: 'tool-call', toolCallId: 'c1', toolName: 'peek', input: '{}' }], 'tool-calls'),
+        providerMetadata: { gateway: { cost: '0.25' } },
+      };
       return never(options.abortSignal);
     });
     const { fixtures, steps } = await runtime({ agents: { default: { tools: { peek }, model } } });
@@ -147,6 +151,8 @@ describe('tool loop step timeout', () => {
 
     const step = steps.all()[0]!;
     expect(step.turns?.map((turn) => turn.calls)).toEqual([['peek({})']]);
+    expect(step.metrics?.modelCalls).toBe(2);
+    expect(step.model).toMatchObject({ calls: 2, pricedCalls: 1, estimatedCostUsd: 0.25 });
   });
 
   it('reports a loop note on a turn whole, after the clipped tool results', async () => {

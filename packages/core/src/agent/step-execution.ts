@@ -1,6 +1,6 @@
 import { writeScreenshot } from '../run/artifacts.ts';
 import { ActionDispatcher, type ActionDispatcherOptions, type ToolReplay } from './action-dispatcher.ts';
-import type { ExecutorBudgets, StepExecutorContext } from './executor.ts';
+import type { ExecutorBudgets, ExecutorModelCall, StepExecutorContext } from './executor.ts';
 import type { AgentContext } from './invocation.ts';
 import { tokenUpperBound } from './model/adapter.ts';
 import { realmSlot } from '../internal/realm-slot.ts';
@@ -52,6 +52,9 @@ export function runProjectTool<T>(
  */
 export const toolGaps = realmSlot<(name: string) => void>('e2e.tool-gap.v1');
 
+/** A built-in loop counts a turn before dispatch. Custom executors can still report completed calls directly. */
+export const modelTurnStarts = realmSlot<(model: Pick<ExecutorModelCall, 'provider' | 'modelId'>) => ExecutorBudgets['recordModelCall']>('e2e.model-turn.v1');
+
 export type StepExecution = {
   accounting: StepAccounting;
   feed: ObservationFeed;
@@ -94,6 +97,7 @@ export function createStepExecution(runtime: AgentContext, options: StepExecutio
       return id;
     },
   };
+  modelTurnStarts.set(bindings.budgets, (model) => accounting.startModelCall(model));
   toolRunners.set(bindings.budgets, runTool);
   toolGaps.set(bindings.budgets, (name) => {
     if (!accounting.replayingTrace) options.actions.trace()?.recordGap(name);

@@ -364,11 +364,16 @@ describe('trace cache: a model that never answered implicates nothing', () => {
       return { ...payload, actions: [firstTap, { ...secondTap, target: { ...secondTap.target, name: 'No Such Button' } }] };
     });
     const handedOff = entryFileState(project);
+    let requests = 0;
+    const down = createScriptedInstance('fake', 'offline', async () => {
+      requests += 1;
+      throw new Error('provider unavailable');
+    });
     const outcome = await runExisting(project, {
       config: {
         tests: 'tests/**/*.e2e.ts',
         targets: [counterTarget('counter')],
-        agents: { default: { model: unreachableModel } },
+        agents: { default: { model: down } },
         cache: 'read-write' as const,
       },
     });
@@ -376,6 +381,9 @@ describe('trace cache: a model that never answered implicates nothing', () => {
     expect(actStep(outcome).cache).toMatchObject({ mode: 'agent-concluded', reason: 'target-not-found', replayedActions: 1 });
     expect(stepErrorCode(outcome, 'agent.act')).toBe('MODEL_PROVIDER_FAILED');
     expect(entryFileState(project)).toEqual(handedOff);
+    expect(requests).toBe(1);
+    expect(actStep(outcome).metrics?.modelCalls).toBe(requests);
+    expect(outcome.report.run.usage).toMatchObject({ modelCalls: requests, pricedModelCalls: 0 });
     project.cleanup();
   }, 240_000);
 
@@ -683,6 +691,12 @@ describe('trace cache: --strict-cache never writes the cache', () => {
       const step = resultByTitle(outcome, 'cached step increments twice').attempts[0]!.steps.find((s) => s.api === 'agent.act')!;
       expect(step.error?.code).toBe('REPLAY_MISSING');
       expect(step.error?.message).toContain(`executor "two-tap-executor" declares cache: 'off'`);
+
+      const denied = await runExisting(project, { ...uncached, runOptions: { noModel: true } });
+      expect(denied.exitCode).toBe(2);
+      expect(record.calls).toBe(0);
+      expect(actStep(denied).error?.code).toBe('MODEL_DISALLOWED');
+      expect(actStep(denied).error?.message).toContain('--no-model');
     } finally {
       project.cleanup();
     }

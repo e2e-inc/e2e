@@ -161,11 +161,28 @@ export class StepAccounting {
     this.metrics.actionSteps += 1;
   }
 
+  /** Count the dispatch even if the provider fails or the step ends before a response arrives. */
+  startModelCall(model: Pick<ExecutorModelCall, 'provider' | 'modelId'>): (usage?: ExecutorModelCall) => void {
+    this.checkpoint();
+    if (this.ended) throw new AgentError('CANCELLED', 'the step has ended');
+    this.countModelCall();
+    if (model.provider !== undefined) this.modelProvider = model.provider;
+    if (model.modelId !== undefined) this.modelId = model.modelId;
+    return (usage) => this.recordModelUsage(usage);
+  }
+
   /**
    * Counts and accounts one executor-made model call. The budget is enforced:
    * the call past the limit records, then hard-stops the step.
    */
   recordModelCall(usage: ExecutorModelCall | undefined): void {
+    if (this.ended) return;
+    this.recordModelUsage(usage);
+    this.countModelCall();
+  }
+
+  /** Attach the response without charging a second call for a turn already counted at dispatch. */
+  private recordModelUsage(usage: ExecutorModelCall | undefined): void {
     // An executor abandoned by a hard stop can still report late; the step it
     // belonged to is closed, and the recorder's active step is now another.
     if (this.ended) return;
@@ -183,7 +200,6 @@ export class StepAccounting {
       ...reasoningField(usage?.reasoning, this.runtime.redact),
     });
     this.runtime.debug?.record('agent.model', Math.max(0, Math.round(usage?.durationMs ?? 0)));
-    this.countModelCall();
   }
 
   private countModelCall(): void {

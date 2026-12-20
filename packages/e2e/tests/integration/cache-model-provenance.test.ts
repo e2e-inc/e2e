@@ -67,6 +67,10 @@ describe('model attribution on replay', () => {
     const uncached = await runExisting(project, { config, runOptions: { noCache: true } });
     expect(uncached.report.run.errors.map((error) => error.code)).toEqual(['MODEL_UNAVAILABLE']);
     expect(uncached.results[0]?.attempts[0]?.steps.some((step) => step.api === 'agent.act')).toBe(false);
+
+    const blocked = await runExisting(project, { config, runOptions: { noCache: true, noModel: true } });
+    expect(onlyActStep(blocked, TITLE).error?.code).toBe('MODEL_DISALLOWED');
+    expect(blocked.report.run.usage.modelCalls).toBe(0);
   });
 
   it('enforces --no-model on a hit and a miss even with a configured model', async () => {

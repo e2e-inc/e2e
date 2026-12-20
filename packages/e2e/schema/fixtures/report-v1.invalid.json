@@ -89,6 +89,19 @@
                 "durationMs": 1000,
                 "observationTruncated": "yes",
                 "events": [],
+                "model": {
+                  "provider": "example",
+                  "model": "model-A",
+                  "endpoint": "provider-default",
+                  "adapterVersion": "1",
+                  "policyVersion": "1",
+                  "calls": 1,
+                  "pricedCalls": -1,
+                  "tokenAccounting": "provider",
+                  "peakTokensPerCall": 120,
+                  "inputTokens": 100,
+                  "outputTokens": 20
+                },
                 "metrics": {
                   "modelCalls": 1,
                   "actionSteps": 0,

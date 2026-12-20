@@ -1148,7 +1148,8 @@ export class ListReporter {
     };
     const ai = usageText(usage, totals?.pricedModelCalls !== undefined);
     if (ai !== undefined) {
-      const models = modelsText(this.runModels) ?? this.models;
+      // Step provenance cannot identify a model that ran only in a filter.
+      const models = usage.calls === this.runUsage.calls ? modelsText(this.runModels) ?? this.models : undefined;
       rows.push(padTitle(pc, 'AI') + `${ai} · ${usage.calls} model calls${models === undefined ? '' : ` · ${models}`}`);
     }
     if (totals?.noModel && usage.calls === 0) rows.push(padTitle(pc, 'AI') + '0 model calls ($0.00)');

@@ -35,7 +35,7 @@ import { AgentError, isAgentErrorCode, toAgentError } from './error.ts';
 import { redactParams, validateActOptions, validateInstruction, validateParams, validateVerdict } from './act-validation.ts';
 import { resolveBoundedBudget, resolveTimeout } from './call-options.ts';
 import { RUNTIME_CODES, type StepExecutorContext, type StepVerdict } from './executor.ts';
-import { requireLiveModel, type AgentContext, type AgentSelection } from './invocation.ts';
+import { requireLiveModel, requireModelAccess, type AgentContext, type AgentSelection } from './invocation.ts';
 import { projectPriorSteps, serializeLedger } from './ledger.ts';
 import { instantiateLanguageModel, isUnservedModelError, unservedModelError } from './model/sdk.ts';
 import type { AgentObservation } from './observation.ts';
@@ -523,6 +523,7 @@ class ActDispatch {
   private async dispatchStep(): Promise<StepVerdict> {
     const replayed = await this.stepCache?.begin();
     if (replayed !== undefined) return replayed;
+    requireModelAccess(this.runtime, this.spec.api);
     // Reached under `cache.strict` only by a step with no cache session: the session fails every step it does not finish.
     if (this.spec.kind === 'act' && this.runtime.cache !== undefined && this.runtime.cache.strict !== false) {
       throw new AgentError(
@@ -530,7 +531,7 @@ class ActDispatch {
         `executor "${this.agent.executor.name}" declares cache: 'off', so this step has no recording, and cache.strict hands no step to the agent; run this executor without cache.strict, or use one that records`,
       );
     }
-    requireLiveModel(this.runtime, this.agent, this.spec.api);
+    requireLiveModel(this.agent, this.spec.api);
     return this.agent.executor.runStep(this.context());
   }
 

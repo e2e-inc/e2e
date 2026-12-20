@@ -133,6 +133,28 @@ describe('the run command through the CLI', () => {
     expect(reportOf(ran.project).run.results[0]?.attempts[0]?.error?.code).toBe('STEP_NOT_AWAITED');
   });
 
+  it('passes --no-model to workers and refuses a live judgment before dispatch', () => {
+    const ran = cli({
+      'e2e.config.ts': fakeConfig('{}', `
+  agents: { default: { model: installFakeModel(() => {
+    appendFileSync('dispatches', 'called');
+    return judgment(true, 'ready');
+  }) } },`) + `
+import { appendFileSync } from 'node:fs';
+import { installFakeModel, judgment } from '../../helpers/fake-model.ts';
+`,
+      'tests/ready.e2e.ts': "import { test } from 'e2e';\ntest('ready', ({ agent }) => agent.assert('ready'));\n",
+      'tests/plain.e2e.ts': test('plain'),
+      dispatches: '',
+    }, ['run', '--workers', '2', '--no-model']);
+    expect(ran.exitCode, ran.output).toBe(2);
+    expect(readFileSync(path.join(ran.project.dir, 'dispatches'), 'utf8')).toBe('');
+    const { run } = reportOf(ran.project);
+    expect(run.usage).toMatchObject({ noModel: true, modelCalls: 0, pricedModelCalls: 0 });
+    expect(run.results.find((result) => result.titlePath.at(-1) === 'ready')?.attempts[0]?.error?.code).toBe('MODEL_DISALLOWED');
+    expect(run.results.find((result) => result.titlePath.at(-1) === 'plain')?.status).toBe('passed');
+  });
+
   it('produces a valid report with live metrics when agent.assert or agent.act is abandoned mid-step', () => {
     const ran = cli({
       'e2e.config.ts': fakeConfig('{}', `

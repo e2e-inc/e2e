@@ -35,7 +35,7 @@ describe('reported model usage', () => {
       expect(outcome.exitCode).toBe(2);
       expect(outcome.results.map((result) => result.attempts.map((attempt) => attempt.error?.code)))
         .toEqual([['MODEL_DISALLOWED'], ['MODEL_DISALLOWED'], ['MODEL_DISALLOWED']]);
-      expect(outcome.report.run.usage).toMatchObject({ noModel: true, strictCache: false, modelCalls: 0 });
+      expect(outcome.report.run.usage).toMatchObject({ noModel: true, strictCache: false, modelCalls: 0, maxObservationBytes: 0 });
       assertValidReport(outcome.report);
     } finally {
       project.cleanup();

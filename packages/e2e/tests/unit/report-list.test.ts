@@ -567,10 +567,12 @@ describe('ListReporter', () => {
     ] as const)('includes the final totals even for calls before the first test step %j', (usage, expected) => {
       const { lines, output } = capture();
       const reporter = plainReporter(output);
-      reporter.handle(runStarted());
+      reporter.handle(runStarted({ model: 'unused/model' }));
       const end = runFinished({ reportPath: 'r.json' });
       reporter.handle({ ...end, usage: { ...reportDocument().run.usage, ...usage } });
-      expect(lines.find((line) => line.trimStart().startsWith('AI '))).toContain(expected);
+      const ai = lines.find((line) => line.trimStart().startsWith('AI '));
+      expect(ai).toContain(expected);
+      expect(ai).not.toContain('unused/model');
     });
 
     it('closes with each failed test after the reporter rows: its file and failing line, else its declaration, the error, and the trace page', () => {

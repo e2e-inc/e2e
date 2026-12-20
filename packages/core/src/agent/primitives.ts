@@ -23,6 +23,7 @@ import { READ_ONLY_GRAMMAR, RECORDED_BY_HARNESS } from './action-names.ts';
 import { isRuntimeHardStop, BLOCKABLE_CODES, type ActionContext, type PointDragResult, type StepExecutorContext, type StepVerdict } from './executor.ts';
 import { cacheTokenFields, readCost } from './model/sdk.ts';
 import { markWaitingTool } from './loop-guards.ts';
+import { modelTurnStarts } from './step-execution.ts';
 import { OperationQueue } from '../internal/operation-queue.ts';
 import { imagePointToViewport, POINT_VERBS } from './point-tap.ts';
 import { SAMPLE_NAMES, SAMPLE_PREFIX } from './sample-files.ts';
@@ -1067,7 +1068,7 @@ interface ActionOutcome {
 
 /** Step handlers that report every model round trip to the harness budgets. */
 export interface ModelCallTracker {
-  /** Pass as `onStepStart`; marks the turn's start for its duration. */
+  /** Count one logical turn across retries and start its timer. */
   onStepStart(): void;
   /**
    * Pass as `onStepEnd` (or `onStepFinish`); records the turn's usage, cost,
@@ -1087,20 +1088,30 @@ export function trackModelCalls(
   model?: { readonly provider?: string; readonly modelId?: string },
 ): ModelCallTracker {
   let turnStartedMs = Date.now();
+  const start = modelTurnStarts.get(context.budgets);
+  const identity = {
+    ...(typeof model?.provider === 'string' ? { provider: model.provider } : {}),
+    ...(typeof model?.modelId === 'string' ? { modelId: model.modelId } : {}),
+  };
+  let finish: typeof context.budgets.recordModelCall | undefined;
   return {
     onStepStart: () => {
+      // A refused tool choice or context overflow retries the same unanswered turn.
+      if (finish !== undefined) return;
       turnStartedMs = Date.now();
+      finish = start?.(identity);
     },
     onStepEnd: (step) => {
       const estimatedCostUsd = readCost(step.providerMetadata);
-      context.budgets.recordModelCall({
+      const record = finish ?? context.budgets.recordModelCall.bind(context.budgets);
+      finish = undefined;
+      record({
         ...(step.usage.inputTokens === undefined ? {} : { inputTokens: step.usage.inputTokens }),
         ...(step.usage.outputTokens === undefined ? {} : { outputTokens: step.usage.outputTokens }),
         ...cacheTokenFields(step.usage),
         startedAt: new Date(turnStartedMs).toISOString(),
         durationMs: Date.now() - turnStartedMs,
-        ...(typeof model?.provider === 'string' ? { provider: model.provider } : {}),
-        ...(typeof model?.modelId === 'string' ? { modelId: model.modelId } : {}),
+        ...identity,
         ...(estimatedCostUsd === undefined ? {} : { estimatedCostUsd }),
         ...(step.reasoningText === undefined ? {} : { reasoning: step.reasoningText }),
       });
