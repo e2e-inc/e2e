@@ -679,8 +679,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
    */
   const labelled = (): Element => {
     let element = live();
-    const editable = (target: Element): boolean => target instanceof HTMLElement && target.isContentEditable;
-    if (!elMatches(element, 'input, textarea, select') && !editable(element)) {
+    if (!elMatches(element, 'input, textarea, select') && !isEditableEl(element)) {
       for (let at: Element | null = element; at !== null; at = parentElOf(at)) {
         if (elMatches(at, 'button') || ['button', 'checkbox', 'switch', 'radio'].includes(explicitRole(at))) {
           element = at;
@@ -688,9 +687,9 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
         }
       }
     }
-    if (elMatches(element, FOLLOW_LABEL_STOPS) || FOLLOW_LABEL_ROLES.has(explicitRole(element)) || editable(element)) return element;
+    if (elMatches(element, FOLLOW_LABEL_STOPS) || FOLLOW_LABEL_ROLES.has(explicitRole(element)) || isEditableEl(element)) return element;
     const label = elClosest(element, 'label');
-    return label instanceof HTMLLabelElement ? (label.control ?? element) : element;
+    return label !== null && isHtmlEl(label) ? ((label as HTMLLabelElement).control ?? element) : element;
   };
   /** The editing host an element in a contenteditable sits in, which takes focus for it: the element itself otherwise. */
   const editingHost = (target: Element): Element => {

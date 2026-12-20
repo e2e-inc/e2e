@@ -2388,17 +2388,22 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
-  it('fills a text input the app moved in from a same-origin iframe', async () => {
+  it('fills a text input and a labelled editor the app moved in from a same-origin iframe', async () => {
     const own = await tab('/plain');
     try {
       await own.evaluateMainWorld(own.mainFrame, `(() => {
-        document.body.innerHTML = '<iframe hidden></iframe><form></form>';
+        document.body.innerHTML = '<iframe hidden></iframe><form></form><label id="host"><input id="other" value="x"></label>';
         const source = document.querySelector('iframe').contentDocument;
-        source.body.innerHTML = '<input id="driver" value="Sam">';
-        document.querySelector('form').append(source.body.firstChild);
+        source.body.innerHTML = '<input id="driver" value="Sam"><div id="editor" contenteditable>Sam</div><label id="name">Name <input id="inner"></label>';
+        document.querySelector('form').append(source.querySelector('#driver'), source.querySelector('#name'));
+        document.querySelector('#host').prepend(source.querySelector('#editor'));
       })()`);
       await performOnNode(own, registry, (await onlyNode(own, '#driver')).ref, { kind: 'fill', value: 'Jean', sensitive: false }, call());
       expect(await own.evaluateMainWorld(own.mainFrame, `document.querySelector('#driver').value`)).toBe('Jean');
+      await performOnNode(own, registry, (await onlyNode(own, '#editor')).ref, { kind: 'fill', value: 'Jean', sensitive: false }, call());
+      expect(await own.evaluateMainWorld(own.mainFrame, `[document.querySelector('#editor').textContent, document.querySelector('#other').value]`)).toEqual(['Jean', 'x']);
+      await performOnNode(own, registry, (await onlyNode(own, '#name')).ref, { kind: 'fill', value: 'Jean', sensitive: false }, call());
+      expect(await own.evaluateMainWorld(own.mainFrame, `document.querySelector('#inner').value`)).toBe('Jean');
     } finally {
       await own.close();
     }
