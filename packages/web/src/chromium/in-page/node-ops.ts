@@ -1020,7 +1020,8 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
           for (const type of types) element.removeEventListener(type, record, true);
         },
       };
-      const record = (): void => {
+      const record = (event: Event): void => {
+        if (!event.isTrusted) return;
         watch.reached = true;
         watch.stop();
       };
