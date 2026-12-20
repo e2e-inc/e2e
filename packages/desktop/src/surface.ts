@@ -536,12 +536,7 @@ export class DesktopSurface {
         // The copy runs with the arguments and documents the user started it with: a session that needs its own cannot have them, so it fails rather than drive a copy set up otherwise.
         if (launchArgs.length > 0 || hasOpenFiles) {
           this.appProcess.drop();
-          const what =
-            launchArgs.length > 0 && hasOpenFiles
-              ? "cannot give a running copy the target's launchArguments or openFiles; quit the app, or remove launchArguments and openFiles"
-              : launchArgs.length > 0
-                ? "cannot give a running copy the target's launchArguments; quit the app, or remove launchArguments"
-                : "does not open the target's openFiles in a running copy; quit the app, or remove openFiles";
+          const what = attachRefusalReason(launchArgs.length > 0, hasOpenFiles);
           throw invalidState(`${copy.app || target.label} is already running (process ${copy.pid}), and desktop({ attach: true }) ${what}`);
         }
         this.notice(`attached to the copy of ${this.appProcess.appName ?? target.label} the user already runs (process ${copy.pid}), with the user's own documents and accounts; closing the session leaves it open`);
@@ -1837,4 +1832,14 @@ async function afterChange(label: string, run: () => Promise<unknown>): Promise<
     const message = cause instanceof DriverFailure ? `${label}: ${cause.message}` : (cause as Error).message;
     throw new EngineError('ACTION_MAY_HAVE_COMMITTED', `${message} (an earlier command of this step changed the app)`, { retryable: false, cause });
   }
+}
+
+function attachRefusalReason(hasLaunchArgs: boolean, hasOpenFiles: boolean): string {
+  if (hasLaunchArgs && hasOpenFiles) {
+    return "cannot give a running copy the target's launchArguments or openFiles; quit the app, or remove launchArguments and openFiles";
+  }
+  if (hasLaunchArgs) {
+    return "cannot give a running copy the target's launchArguments; quit the app, or remove launchArguments";
+  }
+  return "does not open the target's openFiles in a running copy; quit the app, or remove openFiles";
 }
