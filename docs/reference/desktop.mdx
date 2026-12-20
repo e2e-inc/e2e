@@ -630,9 +630,7 @@ for other controls, whether the shortcut copies is up to the app: see
 - Choosing a missing option in a pop-up button, combo box, or list closes any
   menu or dropdown it opened (and on macOS, any open pop-up menu or combo
   dropdown, reporting if it stays open) and includes up to 20 available option
-  names when exposed. On Windows, Win32 combo boxes match without opening the
-  dropdown, and closed editable Win32 combo boxes without UI Automation items
-  omit the option list so edit undo history stays intact.
+  names when the control exposes them.
 - On a combo box (editable or not) on macOS and Windows, `selectOption`
   selects a matching preset option without writing free text. When no preset
   matches or no dropdown list exists, it fails with `ACTION_FAILED` (and on

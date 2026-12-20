@@ -603,7 +603,7 @@ impl Walk {
             push(&mut out, "SetFocus");
         }
         // An AppKit password field takes keystrokes but restricts AXSelectedText: a value it lets be set says it takes text.
-        let secure = read.subrole.as_deref() == Some("AXSecureTextField") || read.ax_role == "AXSecureTextField";
+        let secure = roles::is_secure_field(&read.ax_role, read.subrole.as_deref());
         if roles::takes_text(role) && ((secure && value_settable) || self.settable(element, "AXSelectedText")) {
             push(&mut out, "TypeText");
         }
@@ -710,7 +710,7 @@ impl Walk {
             return None;
         }
         let role = if root && read.role == "unknown" { "window" } else { read.role };
-        let secure = read.subrole.as_deref() == Some("AXSecureTextField") || read.ax_role == "AXSecureTextField";
+        let secure = roles::is_secure_field(&read.ax_role, read.subrole.as_deref());
         let (actions, scroll_axes) = self.actions(element, &read);
 
         // The name a control takes from its label element: a stall reading it leaves the name unknown, a hole in the read,
@@ -956,6 +956,11 @@ impl Walk {
             content: Vec::new(),
             deferred: Vec::new(),
         }
+    }
+
+    /// The ref id recorded for `target` during this walk, if `target` was emitted as a node with a ref.
+    fn ref_id_of(&self, target: &Element) -> Option<&str> {
+        self.refs.iter().find_map(|(reference, entry)| (&entry.element == target).then_some(reference.as_str()))
     }
 
     /// The snapshot of a walk that read `tree`, its refs kept for the actions that name them.
@@ -1380,6 +1385,24 @@ pub(crate) fn open_popup_menu_for_control(pid: i32, window_id: u32, control: &El
         .find_map(|(menu, origin)| (origin.as_ref() == Some(control)).then_some(menu))
 }
 
+/// Marks the node identified by `ref_id` as `expanded` when it is an expandable menu/popup control (`menubutton` or
+/// `combobox`) that does not already carry `expanded`, matching inline `AXMenu` children for detached popup menus
+/// appended to the window root.
+fn mark_expanded_by_ref(node: &mut RawNode, ref_id: &str) -> bool {
+    if node.ref_id.as_deref() == Some(ref_id) {
+        if matches!(node.role, "menubutton" | "combobox") && !node.states.contains(&"expanded") {
+            node.states.push("expanded");
+        }
+        return true;
+    }
+    for child in &mut node.children {
+        if mark_expanded_by_ref(child, ref_id) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Reads window `id` of a process.
 pub fn snapshot(request: Request, id: u32) -> Outcome<RawSnapshot> {
     let window = windows::find(request.pid, id)?;
@@ -1401,6 +1424,7 @@ pub fn snapshot(request: Request, id: u32) -> Outcome<RawSnapshot> {
     let tree = walk
         .node(&window, 1, true, window_bounds)
         .map(|mut tree| {
+            let mut expanded_origins = Vec::new();
             // Some AppKit/SwiftUI toolbar popup menus attach outside AXWindow's own AXChildren while open on screen.
             if request.max_depth > 1 && !has_menu(&tree) && !walk.out_of_time() {
                 let (menu_windows, regular_windows) = windows::menu_windows_and_regular(request.pid);
@@ -1417,18 +1441,26 @@ pub fn snapshot(request: Request, id: u32) -> Outcome<RawSnapshot> {
                         Some(walk.deadline),
                     );
                     walk.record_detached_discovery(discovered.stalled, discovered.timed_out, &mut tree);
-                    for (menu, _) in discovered.menus {
+                    for (menu, origin) in discovered.menus {
                         if walk.spent() {
                             tree.subtree_truncated = true;
                             break;
                         }
                         if let Some(node) = walk.node(&menu, 2, false, None) {
+                            if let Some(control) = origin {
+                                expanded_origins.push(control);
+                            }
                             tree.children.push(node);
                         }
                     }
                 }
             }
             walk.fill(&mut tree);
+            for control in expanded_origins {
+                if let Some(ref_id) = walk.ref_id_of(&control).map(str::to_owned) {
+                    mark_expanded_by_ref(&mut tree, &ref_id);
+                }
+            }
             tree
         })
         .ok_or_else(|| Failure::refused(codes::WINDOW_NOT_FOUND, format!("window {id} could not be read")));
@@ -1703,5 +1735,43 @@ mod tests {
         assert!(!late_walk.complete);
         assert!(late_walk.timed_out);
         assert!(late_tree.subtree_truncated);
+    }
+
+    #[test]
+    fn marks_detached_popup_menu_originating_control_as_expanded_without_affecting_context_menu_targets() {
+        use super::{RawNode, mark_expanded_by_ref};
+
+        let mut tree = RawNode {
+            role: "window",
+            children: vec![
+                RawNode {
+                    role: "toolbar",
+                    children: vec![
+                        RawNode { ref_id: Some("@s1:e1".into()), role: "menubutton", ..RawNode::default() },
+                        RawNode { ref_id: Some("@s1:e2".into()), role: "combobox", ..RawNode::default() },
+                        RawNode { ref_id: Some("@s1:e3".into()), role: "button", ..RawNode::default() },
+                    ],
+                    ..RawNode::default()
+                },
+                RawNode { role: "menu", ..RawNode::default() },
+            ],
+            ..RawNode::default()
+        };
+
+        // Detached popup menu's originating menubutton without AXExpanded or inline menu child becomes expanded once.
+        assert!(mark_expanded_by_ref(&mut tree, "@s1:e1"));
+        assert!(mark_expanded_by_ref(&mut tree, "@s1:e1"));
+        assert_eq!(tree.children[0].children[0].states, vec!["expanded"]);
+
+        // Detached popup menu's originating combobox (AXPopUpButton) becomes expanded too.
+        assert!(mark_expanded_by_ref(&mut tree, "@s1:e2"));
+        assert_eq!(tree.children[0].children[1].states, vec!["expanded"]);
+
+        // Ordinary button right-clicked for a context menu is not marked expanded.
+        assert!(mark_expanded_by_ref(&mut tree, "@s1:e3"));
+        assert!(tree.children[0].children[2].states.is_empty());
+
+        // Unknown ref leaves tree unchanged.
+        assert!(!mark_expanded_by_ref(&mut tree, "@s1:e99"));
     }
 }
