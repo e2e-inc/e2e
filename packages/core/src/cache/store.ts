@@ -6,9 +6,8 @@
  * through a temporary file and an atomic rename, so a crashed or concurrent
  * writer cannot leave a torn entry behind.
  *
- * There is no locking. Two writers only ever collide on a key when the same
- * step runs concurrently on the same path, and then they are writing the same
- * flow, so last-write-wins is the correct outcome rather than a hazard.
+ * Each write publishes a complete file. Without a lock, another writer can
+ * replace an entry between a read and the following write or eviction.
  *
  * The interface exists so a remote store — the cloud's shared cache — can
  * replace the filesystem without the harness noticing.

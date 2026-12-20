@@ -156,7 +156,7 @@ async function completeProvenance(store: CacheStore, keyHash: string, recordedFo
 
 /** How an attempt ended, as the settlement of its staged entries reads it. */
 export interface AttemptSettlement {
-  /** A failed attempt can confirm a new setup, but cannot authorize a replacement. */
+  /** A failed attempt can confirm a new setup but cannot replace a recording it read. */
   readonly failed?: boolean;
   /** The latest boundary a passing check reached. Only steps completed before it qualify. */
   readonly lastVerifiedStepIndex: number;
@@ -211,8 +211,8 @@ function recordingFailure(step: Readonly<TraceStep>, failures: readonly Survived
  * its work. A later act passing says only that the executor coped with
  * whatever state it found. A passing attempt confirms nothing by itself,
  * so a flow no assertion ever checked is never replayed blind. A failing
- * attempt may keep verified setup steps, but cannot replace a recording
- * even after an earlier check passed. An unconfirmed trace is
+ * attempt may keep verified setup steps, but cannot replace a recording it
+ * saw at replay or settlement. An unconfirmed trace is
  * not merely withheld: its entry is evicted, so a cached flow implicated in
  * a failure — or one that was never checked — re-records on the next pass
  * instead of replaying a poisoned state forever, unless the settlement says
