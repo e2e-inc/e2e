@@ -7,6 +7,7 @@ import { ConfigurationError } from '@e2e-dev/core/lib/internal/errors';
 import type { TargetApp } from '../types/project.ts';
 import { sessionHints, type SessionGateway } from '../session-tools/surface.ts';
 import { loadEngine, type EngineLookup, type FactoryRef } from './default-engine.ts';
+import { translateEngineOptionHints } from '../mcp/option-hints.ts';
 
 export interface ProjectOptions {
   readonly cwd: string;
@@ -57,10 +58,14 @@ export async function loadEngineConfig(
   const gateway = options.gateway ?? 'mcp';
   refuseEngineWithConfig(options.cwd, options.configPath, gateway);
   const engine = await loadEngine(session, { cwd: options.cwd, enginesDir: options.enginesDir, gateway });
-  return resolveConfig(
-    { targets: [{ engine, ...(session.app === undefined ? {} : { app: session.app as TargetApp }) }] },
-    { projectRoot: path.resolve(options.cwd), env: options.env },
-  );
+  try {
+    return resolveConfig(
+      { targets: [{ engine, ...(session.app === undefined ? {} : { app: session.app as TargetApp }) }] },
+      { projectRoot: path.resolve(options.cwd), env: options.env },
+    );
+  } catch (cause) {
+    throw translateEngineOptionHints(cause, session, engine.name, gateway);
+  }
 }
 
 /**

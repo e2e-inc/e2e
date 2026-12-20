@@ -81,6 +81,12 @@ interface RunCodeOptions extends RunCodeSession {
   readonly record?: ((drafted: readonly Drafted[]) => void) | undefined;
   /** Told the code and cause a call failed with, for usage counting and error classification. */
   readonly onFailed?: ((code: string, cause: unknown) => void) | undefined;
+  /** Rewrites engine error messages without touching logged console output, code source, or screen text. */
+  readonly formatError?: ((text: string) => string) | undefined;
+  /** Whether the session records and labels outcomes as `Test lines`; default true. */
+  readonly testLines?: boolean | undefined;
+  /** Omit test-authoring and config-only hints (`expect`, `services`, `Secrets`, `test_lines`) for lean ad-hoc sessions. */
+  readonly lean?: boolean | undefined;
 }
 
 interface RunCodeArgs {
@@ -104,8 +110,8 @@ interface Ended {
 }
 
 /** What `run_code`'s code may call, as the session's opening and the tool's description both spell it. */
-export function runCodeApi(session: RunCodeSession, gateway: SessionGateway = 'mcp'): readonly string[] {
-  const hints = sessionHints(gateway);
+export function runCodeApi(session: RunCodeSession, options: { readonly gateway?: SessionGateway | undefined; readonly lean?: boolean | undefined } = {}): readonly string[] {
+  const hints = sessionHints(options.gateway ?? 'mcp');
   let context: object | undefined;
   let members: readonly string[] = [];
   let screen: readonly string[] = [];
@@ -122,6 +128,13 @@ export function runCodeApi(session: RunCodeSession, gateway: SessionGateway = 'm
   }
   const windows = ['screens', 'waitForScreen', 'newScreen'].filter((name) => context !== undefined && name in context).map((name) => `${name}()`);
   const core = ['platform', 'metadata', 'app', 'screen', 'storage', ...windows].join(', ');
+  if (options.lean === true) {
+    return [
+      ...(screen.length === 0 ? [] : [`screen: ${screen.join(', ')}. The getBy* queries return locators.`]),
+      ...LEAN_RUN_CODE_API,
+      `context: ${core}${members.length === 0 ? '' : `; what the engine adds: ${members.join(', ')}`}.`,
+    ];
+  }
   return [
     'These are the objects an e2e test body gets; there is no page.',
     ...(screen.length === 0 ? [] : [`screen: ${screen.join(', ')}. The getBy* queries return locators.`]),
@@ -149,16 +162,28 @@ const SCREEN_HINTS = new Map([
   ['waitForURL', 'waitForURL(url)'],
 ]);
 
+const LOCATOR_API =
+  "locator: the same getBy* queries, filter({ has: locator }), or(locator), first(), last(), nth(i); actions tap(), click(), doubleTap(), longPress(), fill(text), pressSequentially(text), clear(), press(key), check(), uncheck(), selectOption(value), hover(), dragTo(locator), scrollIntoView(), swipe({ direction: 'down' }), scrollUntilVisible(locator), scrollTo('bottom'), waitFor(), screenshot(label?); reads textContent(), allTextContents(), count(), inputValue(), getAttribute(name), isVisible(), isHidden(), isEnabled(), isDisabled(), isChecked(), boundingBox().";
+
+const APP_API =
+  'app: open(), open({ restart: true }), close(); logs and errors, where the engine reports them: await app.logs.snapshot() and await app.errors.snapshot() return what the app wrote to its console and the errors it did not catch so far. context: storage.get(), storage.set(blob), storage.clear(); the last two leave the app closed until app.open().';
+
+const LEAN_RUN_CODE_API: readonly string[] = [
+  LOCATOR_API,
+  APP_API,
+];
+
 const RUN_CODE_API: readonly string[] = [
-  "locator: the same getBy* queries, filter({ has: locator }), or(locator), first(), last(), nth(i); actions tap(), click(), doubleTap(), longPress(), fill(text), pressSequentially(text), clear(), press(key), check(), uncheck(), selectOption(value), hover(), dragTo(locator), scrollIntoView(), swipe({ direction: 'down' }), scrollUntilVisible(locator), scrollTo('bottom'), waitFor(), screenshot(label?); reads textContent(), allTextContents(), count(), inputValue(), getAttribute(name), isVisible(), isHidden(), isEnabled(), isDisabled(), isChecked(), boundingBox().",
+  LOCATOR_API,
   'expect(locator): toBeVisible, toBeHidden, toBeEnabled, toBeDisabled, toBeEditable, toBeChecked, toHaveText, toContainText, toHaveValue, toHaveAttribute, toHaveClass, toHaveCount, toHaveAccessibleName, toHaveRole, with .not. expect(screen): toHaveTitle on windows and toHaveURL on browsers. expect(value): toBe, toEqual, toContain, toMatch, toHaveLength, toBeGreaterThan, toBeLessThan, toBeTruthy.',
-  'app: open(), open({ restart: true }), close(); logs and errors, where the engine reports them: await app.logs.snapshot() and await app.errors.snapshot() return what the app wrote to its console and the errors it did not catch so far. context: storage.get(), storage.set(blob), storage.clear(); the last two leave the app closed until app.open().',
+  APP_API,
   "request: get, post, put, patch, delete, head(url, options?) and fetch(url, { method }) send an HTTP call from this process, a path against the app URL, with headers, params, json, body, timeout, redirect, signal and Fetch options. A stream body requires duplex: 'half'. It sends no cookie of the browser's. It returns a Fetch Response at headers unless you set integrity. Read the body once or clone it before reading. Example: const created = await request.post('/api/orders', { json: { sku: 'A1' } }); expect(created).toBeOK(); return await created.json(). The actionTimeout or timeout option bounds the wait for headers and any integrity check.",
   "services: the config's services by name, the same as the services fixture. Their functions are async, so await them: await services.email.sent().",
 ];
 
-function scopeNames(): string {
-  return [...BUILT_IN, 'context'].join(', ') + ', and console';
+function scopeNames(lean = false): string {
+  const names = lean ? ['screen', 'app', 'context'] : [...BUILT_IN, 'context'];
+  return names.join(', ') + ', and console';
 }
 
 /** The `run_code` catalog tool. */
@@ -166,21 +191,29 @@ export function runCodeTool(options: RunCodeOptions): ToolSet[string] {
   // Counted by the session, so the draft of two calls never declares one name twice.
   let handles = 0;
   const nextHandle = (): number => ++handles;
+  const lean = options.lean === true;
+  const recordLines = options.testLines !== false && !lean;
   return {
     description: [
-      `Run JavaScript against the live session: the body of an async function with ${scopeNames()} in scope, the objects a test body gets.`,
-      "await screen.getByLabel('Email').fill('ada@example.com'); await expect(screen.getByRole('status')).toHaveText('Saved');",
+      `Run JavaScript against the live session: the body of an async function with ${scopeNames(lean)} in scope.`,
+      ...(lean
+        ? ["await screen.getByLabel('Email').fill('ada@example.com');"]
+        : ["await screen.getByLabel('Email').fill('ada@example.com'); await expect(screen.getByRole('status')).toHaveText('Saved');"]),
       'It is ordinary JavaScript in Node, so variables, loops, conditionals, try/catch, functions, and await import() of a Node built-in or a file by its absolute path work. Read values, compute on them, and act on what you find in one call:',
       "const rows = screen.getByRole('listitem'); const prices = (await rows.allTextContents()).map((text) => Number(text.match(/\\$([\\d.]+)/)[1])); return { prices, sorted: prices.every((price, i) => i === 0 || prices[i - 1] <= price) };",
-      'return a JSON value to get it back; console.log lines come back too. The result lists each test line the code ran, then what changed on screen.',
-      ...runCodeApi(options, options.gateway),
+      recordLines
+        ? 'return a JSON value to get it back; console.log lines come back too. The result lists each test line the code ran, then what changed on screen.'
+        : 'return a JSON value to get it back; console.log lines come back too. The result lists each step the code ran, then what changed on screen.',
+      ...runCodeApi(options, { gateway: options.gateway, lean }),
       `Actions, matchers, and navigations wait like a test: on screen each waits timeout ms by default, and a timeout in a line's own options replaces it, so a loop rarely needs a sleep. Without timeout each waits ${String(RUN_CODE_TIMEOUT_MS)} ms, or the config's timeout when that is shorter.`,
       'A line that fails throws the error a test gets, whose code is the runner code (LOCATOR_NOT_FOUND, ASSERTION_FAILED, ...); uncaught, it stops the code and the app stays where it is. Await each line: a failure nothing awaited fails the call.',
-      "Lines that pass, except reads, join test_lines' draft in the order they ran. A read of a request response's body joins it too, unless the code read it in chunks, with getReader() or for await: the draft then says where to restore that loop.",
-      'The result shows <secret:name> where a configured secret value is.',
+      ...(recordLines
+        ? ["Lines that pass, except reads, join test_lines' draft in the order they ran. A read of a request response's body joins it too, unless the code read it in chunks, with getReader() or for await: the draft then says where to restore that loop."]
+        : []),
+      ...(lean ? [] : ['The result shows <secret:name> where a configured secret value is.']),
     ].join(' '),
     inputSchema: z.object({
-      code: z.string().min(1).describe(`JavaScript: the body of an async function; ${scopeNames()} are in scope`),
+      code: z.string().min(1).describe(`JavaScript: the body of an async function; ${scopeNames(lean)} are in scope`),
       timeout: z
         .number()
         .int()
@@ -272,13 +305,15 @@ async function runCode(options: RunCodeOptions, args: RunCodeArgs, signal: Abort
   const { outcomes } = recorder;
   if (ended.error !== undefined) options.onFailed?.(ended.error.code ?? 'ERROR', failure?.cause);
   options.record?.(recorder.drafted);
+  const formatError = options.formatError ?? ((text: string) => text);
   let screen: string;
   try {
     screen = options.screen.update(await options.context.observe(), { expectChange: false });
   } catch (cause) {
-    screen = `Observing the screen afterwards failed: ${codedMessage(cause)}`;
+    screen = `Observing the screen afterwards failed: ${formatError(codedMessage(cause))}`;
   }
-  return { text: redact(render(ended, outcomes, screen, redact)), failed: ended.error !== undefined };
+  const recordLines = options.testLines !== false && options.lean !== true;
+  return { text: redact(render(ended, outcomes, screen, redact, formatError, recordLines)), failed: ended.error !== undefined };
 }
 
 /**
@@ -440,10 +475,20 @@ const MAX_VALUE_SHOWN = 200;
  * screen. Code that returns or logs has said what it wants to see, so the
  * reads that passed are counted and not listed; otherwise each read shows its value.
  */
-function render(result: Ended, outcomes: readonly Outcome[], screen: string, redact: (text: string) => string): string {
+function render(
+  result: Ended,
+  outcomes: readonly Outcome[],
+  screen: string,
+  redact: (text: string) => string,
+  formatError: (text: string) => string,
+  recordLines: boolean,
+): string {
   const lines: string[] = [];
+  const translate = (code: string | undefined, text: string): string =>
+    code === undefined || code === 'ASSERTION_FAILED' ? text : formatError(text);
   if (result.error !== undefined) {
-    const { code, message } = result.error;
+    const { code } = result.error;
+    const message = translate(code, result.error.message);
     // A line that failed is not one that did nothing: a `request` that timed out may have reached the server.
     lines.push(`Failed: ${code === undefined || message.startsWith(code) ? message : `${code}: ${message}`}`, 'The app is where the lines that ran left it; a line listed as failed may have acted before it failed.');
   } else {
@@ -460,7 +505,7 @@ function render(result: Ended, outcomes: readonly Outcome[], screen: string, red
   if (outcomes.length > 0) {
     const failed = outcomes.filter((outcome) => 'error' in outcome).length;
     const counts = [...(failed === 0 ? [] : [`${String(failed)} failed`]), ...(reads === 0 ? [] : [`${String(reads)} ${reads === 1 ? 'read' : 'reads'} not listed`])];
-    lines.push(`Test lines: ${String(outcomes.length)}${counts.map((count) => `, ${count}`).join('')}.`);
+    lines.push(`${recordLines ? 'Test lines' : 'Steps'}: ${String(outcomes.length)}${counts.map((count) => `, ${count}`).join('')}.`);
     const numbered = listed.map((outcome, index) => ({ outcome, index }));
     const shown = numbered.length <= MAX_LINES_SHOWN ? numbered : [...numbered.slice(0, SHOWN_EACH_END), ...numbered.slice(-SHOWN_EACH_END)];
     let previous = -1;
@@ -469,7 +514,7 @@ function render(result: Ended, outcomes: readonly Outcome[], screen: string, red
       previous = index;
       const number = `${String(index + 1)}.`;
       if ('error' in outcome) {
-        lines.push(`${number} failed: ${outcome.source}`, quoted(`${outcome.error.code}: ${outcome.error.message}`));
+        lines.push(`${number} failed: ${outcome.source}`, quoted(`${outcome.error.code}: ${translate(outcome.error.code, outcome.error.message)}`));
       } else {
         const value = redacted(outcome.value, redact);
         // Redacted again as written before it is cut: an object `redacted` leaves whole, such as a URL, writes its own JSON.

@@ -1,12 +1,13 @@
 import { EventEmitter } from 'node:events';
 import { FIRST_SCREEN, type EngineCall } from '@e2e-dev/core/engine';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createKeyboard } from '../../src/input-members.ts';
 import type { PageTarget } from '../../src/page.ts';
 import { inDocument } from '../../src/locate.ts';
 import type { ElectronSurface } from '../../src/surface.ts';
 import { closedScreen, nodeId, screenId, Windows, type AppWindow } from '../../src/windows.ts';
 import { testSteps } from './helpers/steps.ts';
+import { call as surfaceCall, testSurface } from './helpers/surface.ts';
 
 /** The part of a page target the registry reads: its URL, whether it closed, and its close event. */
 class FakePage extends EventEmitter {
@@ -261,6 +262,55 @@ describe('screen.keyboard.type', () => {
     await keyboard.type('héllo');
     await keyboard.type('héllo', { delay: 0 });
     expect(budgets).toEqual([60_000, 5_000, 5_000]);
+  });
+});
+
+describe('ElectronSurface.activateWindow', () => {
+  it('calls app.focusApp only when foreground is requested, propagates foreground failures, and honors cancellation', async () => {
+    const surface = testSurface();
+    const focusApp = vi.fn(async (_page: PageTarget, _budget: unknown) => undefined);
+    const bringToFront = vi.fn(async () => undefined);
+    const page = Object.assign(new FakePage(), { bringToFront, targetId: 't-1' }) as unknown as PageTarget;
+    const window = (surface as unknown as { windowList: Windows }).windowList.add(page)!;
+    const app = (surface as unknown as { app: { focusApp: typeof focusApp; app: { main: Promise<unknown> } | undefined } }).app;
+    const realFocusApp = app.focusApp.bind(app);
+    app.focusApp = focusApp;
+
+    await surface.activateWindow(window, surfaceCall());
+    expect(focusApp).not.toHaveBeenCalled();
+    expect(bringToFront).toHaveBeenCalledTimes(1);
+
+    await surface.activateWindow(window, surfaceCall(), { foreground: true });
+    expect(focusApp).toHaveBeenCalledTimes(1);
+    expect(focusApp.mock.calls[0]![0]).toBe(page);
+    expect(bringToFront).toHaveBeenCalledTimes(2);
+
+    // Foreground focus failures are not swallowed.
+    bringToFront.mockRejectedValueOnce(new Error('cdp bringToFront failed'));
+    await expect(surface.activateWindow(window, surfaceCall(), { foreground: true })).rejects.toThrow(/cdp bringToFront failed/);
+
+    // Without a main-process inspector, foreground focus fails with UNSUPPORTED_CAPABILITY.
+    app.focusApp = realFocusApp;
+    try {
+      app.app = { main: Promise.resolve(undefined) };
+      await expect(surface.activateWindow(window, surfaceCall(), { foreground: true })).rejects.toMatchObject({
+        code: 'UNSUPPORTED_CAPABILITY',
+      });
+
+      // Cancellation while awaiting the inspector never dispatches main.evaluate.
+      let resolveMain!: (value: unknown) => void;
+      const evaluate = vi.fn(async () => undefined);
+      app.app = { main: new Promise((resolve) => { resolveMain = resolve; }) };
+      const cancel = new AbortController();
+      const pending = surface.activateWindow(window, surfaceCall(1_000, cancel.signal), { foreground: true });
+      cancel.abort();
+      resolveMain({ evaluate });
+      await expect(pending).rejects.toMatchObject({ code: 'CANCELLED' });
+      await Promise.resolve();
+      expect(evaluate).not.toHaveBeenCalled();
+    } finally {
+      app.app = undefined;
+    }
   });
 });
 

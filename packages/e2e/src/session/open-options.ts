@@ -56,6 +56,10 @@ export const OpenSessionArgsSchema = z
       .describe(
         "With engine: the app under test, with any key of a config target's app, such as launchArguments, permissions, or command. @e2e-dev/web needs url; @e2e-dev/mobile and @e2e-dev/desktop need bundleId or appPath",
       ),
+    testLines: z
+      .boolean()
+      .optional()
+      .describe('Record and print the test line after each action, and expose locate and test_lines; default true for config-file sessions, false for ad-hoc engine sessions'),
   })
   .strict();
 
@@ -84,7 +88,7 @@ export function validateOpenSessionOptions(options: OpenSessionOptions, hints: S
   };
   const name = hints.argName;
   if (options.attach !== undefined) {
-    const clash = firstSet(options, ['target', 'config', 'test', 'engine', 'app', 'path', 'headed']);
+    const clash = firstSet(options, ['target', 'config', 'test', 'engine', 'app', 'path', 'headed', 'testLines']);
     if (clash !== undefined) refuse(`${name('attach')} cannot be combined with ${name(clash)}`);
     return;
   }
