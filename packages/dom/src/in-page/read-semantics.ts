@@ -541,6 +541,24 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     return textContentOf(el);
   };
 
+  const wordSegmenters = new Map<string | undefined, Intl.Segmenter | null>();
+  const wordSegmenterOf = (lang: string | undefined): Intl.Segmenter | null => {
+    let segmenter = wordSegmenters.get(lang);
+    if (segmenter !== undefined) return segmenter;
+    const Segmenter = typeof Intl === 'object' ? (Intl as Partial<typeof Intl>).Segmenter : undefined;
+    const make = (locale: string | undefined): Intl.Segmenter | null => {
+      if (typeof Segmenter !== 'function') return null;
+      try {
+        return new Segmenter(locale, { granularity: 'word' });
+      } catch {
+        return null;
+      }
+    };
+    segmenter = make(lang) ?? make(undefined);
+    wordSegmenters.set(lang, segmenter);
+    return segmenter;
+  };
+
   const casedText = (data: string, transform: string, parent: Element, before: string): string => {
     if (transform !== 'uppercase' && transform !== 'lowercase' && transform !== 'capitalize') return data;
     let lang: string | undefined;
@@ -554,9 +572,24 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     };
     if (transform === 'uppercase') return upper(data);
     if (transform === 'capitalize') {
-      const inWord = /[\p{L}\p{N}']$/u.test(before);
-      return data.replace(/(^|[^\p{L}\p{N}'])(\p{L})/gu, (_all, gap: string, letter: string, at: number) =>
-        gap + (at === 0 && gap === '' && inWord ? letter : upper(letter)));
+      const segmenter = wordSegmenterOf(lang);
+      if (segmenter === null) {
+        const inWord = /[\p{L}\p{N}']$/u.test(before);
+        return data.replace(/(^|[^\p{L}\p{N}'])(\p{L})/gu, (_all, gap: string, letter: string, at: number) =>
+          gap + (at === 0 && gap === '' && inWord ? letter : upper(letter)));
+      }
+      const previous = Array.from(before.slice(-2)).pop() ?? ' ';
+      let cased = '';
+      for (const { segment, index } of segmenter.segment(`${previous}${data}`.replace(/\u00a0/g, ' '))) {
+        const start = index - previous.length;
+        if (start < 0) {
+          cased += data.slice(0, start + segment.length);
+          continue;
+        }
+        const first = String.fromCodePoint(data.codePointAt(start)!);
+        cased += upper(first) + data.slice(start + first.length, start + segment.length);
+      }
+      return cased;
     }
     try {
       return data.toLocaleLowerCase(lang);
