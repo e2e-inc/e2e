@@ -2394,8 +2394,9 @@ describe('CdpPage regressions on real Chromium', () => {
       await own.evaluateMainWorld(own.mainFrame, `(() => {
         document.body.innerHTML = '<iframe hidden></iframe><form></form><label id="host"><input id="other" value="x"></label>';
         const source = document.querySelector('iframe').contentDocument;
-        source.body.innerHTML = '<input id="driver" value="Sam"><div id="editor" contenteditable>Sam</div><label id="name">Name <input id="inner"></label>';
-        document.querySelector('form').append(source.querySelector('#driver'), source.querySelector('#name'));
+        source.body.innerHTML = '<input id="driver" value="Sam"><div id="editor" contenteditable>Sam</div><label id="name">Name <input id="inner"></label><div id="shell"></div>';
+        source.querySelector('#shell').attachShadow({ mode: 'open' }).innerHTML = '<input id="deep" value="Sam">';
+        document.querySelector('form').append(source.querySelector('#driver'), source.querySelector('#name'), source.querySelector('#shell'));
         document.querySelector('#host').prepend(source.querySelector('#editor'));
       })()`);
       await performOnNode(own, registry, (await onlyNode(own, '#driver')).ref, { kind: 'fill', value: 'Jean', sensitive: false }, call());
@@ -2404,6 +2405,8 @@ describe('CdpPage regressions on real Chromium', () => {
       expect(await own.evaluateMainWorld(own.mainFrame, `[document.querySelector('#editor').textContent, document.querySelector('#other').value]`)).toEqual(['Jean', 'x']);
       await performOnNode(own, registry, (await onlyNode(own, '#name')).ref, { kind: 'fill', value: 'Jean', sensitive: false }, call());
       expect(await own.evaluateMainWorld(own.mainFrame, `document.querySelector('#inner').value`)).toBe('Jean');
+      await performOnNode(own, registry, (await onlyNode(own, '#deep')).ref, { kind: 'fill', value: 'Jean', sensitive: false }, call());
+      expect(await own.evaluateMainWorld(own.mainFrame, `document.querySelector('#shell').shadowRoot.querySelector('#deep').value`)).toBe('Jean');
     } finally {
       await own.close();
     }

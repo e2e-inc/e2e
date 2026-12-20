@@ -178,6 +178,8 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
    */
   const nodeTypeOf = (target: Node): number => (rawNodeType !== undefined ? (rawNodeType.call(target) as number) : target.nodeType);
   const isDocument = (target: Node): target is Document => nodeTypeOf(target) === 9;
+  // By node type: a shadow root whose host the app moved in from another frame is no `instanceof ShadowRoot` of this one.
+  const isShadowRoot = (target: Node): target is ShadowRoot => nodeTypeOf(target) === 11 && 'host' in target;
   const elementOf = (target: Node): Element | null => {
     if (isDocument(target)) return target.documentElement;
     // By node type too: an element the app moved in from another frame is no `instanceof Element` of this one.
@@ -352,7 +354,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       return parent;
     }
     const root = rootNodeOf(at);
-    return root instanceof ShadowRoot ? root.host : null;
+    return isShadowRoot(root) ? root.host : null;
   };  /** The first rect with an area, as a box. */
   const firstArea = (rects: readonly DOMRect[]): { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null => {
     for (const rect of rects) if (rect.width > 0 && rect.height > 0) return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
@@ -633,7 +635,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   };
   const holdsFocus = (target: Element): boolean => {
     const root = rootNodeOf(target);
-    return (isDocument(root) || root instanceof ShadowRoot) && root.activeElement === target;
+    return (isDocument(root) || isShadowRoot(root)) && root.activeElement === target;
   };
   /**
    * Prefer an explicit index or value. An exact label match wins over one with
@@ -1004,7 +1006,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       return owner?.isConnected === true && ops.checkEditable().ok;
     },
     activeUnder() {
-      let active = isDocument(node) || node instanceof ShadowRoot ? node.activeElement : shadowOf(live())?.activeElement ?? null;
+      let active = isDocument(node) || isShadowRoot(node) ? node.activeElement : shadowOf(live())?.activeElement ?? null;
       while (active !== null) {
         const inner = shadowOf(active)?.activeElement ?? null;
         if (inner === null) break;
@@ -1073,7 +1075,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const wasFocused = holdsFocus(target);
       // Match Playwright's focusNode: blur any unrelated active element before focusing a contenteditable target or descendant.
       const prevRoot = rootNodeOf(target);
-      const prevActive = isDocument(prevRoot) || prevRoot instanceof ShadowRoot ? prevRoot.activeElement : ownerDocOf(target).activeElement;
+      const prevActive = isDocument(prevRoot) || isShadowRoot(prevRoot) ? prevRoot.activeElement : ownerDocOf(target).activeElement;
       if (target instanceof HTMLElement && target.isContentEditable && !wasFocused && prevActive instanceof HTMLElement) {
         prevActive.blur();
       }
@@ -1098,7 +1100,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       // A composite widget hands focus to a part of itself (a grid row to its editor): the element holds it through
       // that part, and what is typed next goes where a person who tabbed here would type.
       const root = rootNodeOf(target);
-      const active = isDocument(root) || root instanceof ShadowRoot ? root.activeElement : null;
+      const active = isDocument(root) || isShadowRoot(root) ? root.activeElement : null;
       if (took && active !== null && target.contains(active)) return 'held';
       if (took && !target.isConnected) return 'replaced';
       return took ? 'moved' : 'none';
