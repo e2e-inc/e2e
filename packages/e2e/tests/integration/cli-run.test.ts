@@ -177,7 +177,12 @@ test('independent', () => {});`,
 
   it.each([false, true])('does not retry a caught --no-model refusal beside another failure (serial %s)', (serial) => {
     const ran = cli({
-      'e2e.config.ts': fakeConfig('{}', '', 'read-only'),
+      'e2e.config.ts': fakeConfig('{}', `
+  reporters: [{ name: 'attempts', onEvent(event) {
+    if (event.type === '${serial ? 'serial-group' : 'test-finished'}') {
+      writeFileSync('attempts.json', JSON.stringify(event.${serial ? 'group' : 'result'}.attempts));
+    }
+  } }],`, 'read-only') + "\nimport { writeFileSync } from 'node:fs';\n",
       'tests/retry.e2e.ts': `import { expect, test } from 'e2e';
 import { existsSync, writeFileSync } from 'node:fs';
 test.describe('group', { serial: ${serial}, retries: 1 }, () => {
@@ -193,6 +198,9 @@ test.describe('group', { serial: ${serial}, retries: 1 }, () => {
     const { run } = reportOf(ran.project);
     const attempts = serial ? run.serialGroups[0]?.attempts : run.results[0]?.attempts;
     expect(attempts).toHaveLength(1);
+    const reported = JSON.parse(readFileSync(path.join(ran.project.dir, 'attempts.json'), 'utf8'));
+    expect(reported).toMatchObject([{ status: 'failed' }]);
+    expect(reported[0]).not.toHaveProperty('modelRefused');
     const attempt = serial ? run.serialGroups[0]?.attempts[0]?.members[0] : run.results[0]?.attempts[0];
     expect(attempt).toMatchObject({
       status: 'failed',

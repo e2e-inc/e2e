@@ -42,7 +42,7 @@ import type {
 } from './records.ts';
 import { isFailedStatus, keepsTrace, type SerialAttemptRecord } from './records.ts';
 import { traceScreen } from '@e2e-dev/core/lib/run/step-screens';
-import { runWithRetries } from './retry.ts';
+import { isModelRefusal, runWithRetries } from './retry.ts';
 import { ContextRecordings } from './context-recordings.ts';
 import { AttemptGuestSessions } from './guests.ts';
 import { runSerialUnit, type SerialAttemptStart, type SerialHost, type SharedSerialSession } from './serial.ts';
@@ -129,14 +129,11 @@ export function classifyAttemptStatus(
 }
 
 function modelRefusal(steps: StepRecorder): SerializedError | undefined {
-  const refused = steps.all().find(({ kind, error }) =>
-    kind === 'agent' && (error?.code === 'MODEL_DISALLOWED' || error?.code === 'REPLAY_MISSING' || error?.code === 'REPLAY_STALE'),
-  );
+  const refused = steps.all().find(({ kind, error }) => kind === 'agent' && isModelRefusal(error));
   return refused?.error === undefined ? undefined : { ...refused.error, phase: refused.phase ?? 'body' };
 }
 
 function retainModelRefusal(record: AttemptRecord, error: SerializedError): void {
-  record.modelRefused = true;
   if (record.error?.code === error.code || record.secondaryErrors.some((other) => other.code === error.code)) return;
   if (record.error !== undefined) {
     record.secondaryErrors.push(error);
@@ -339,7 +336,7 @@ export class TargetExecutor implements SerialHost {
         );
         if (realm !== null) await this.realms.leave(realm);
         realm = null;
-        const group = await runSerialUnit(this, members, file);
+        const group = await runSerialUnit(this, members, file, this.config.noModel);
         if (group.status !== 'passed') failed = true;
         continue;
       }
@@ -403,6 +400,7 @@ export class TargetExecutor implements SerialHost {
         return attempt;
       },
       () => !this.engine.startupFailed,
+      this.config.noModel,
     );
 
     this.emit(unitResult(pair, finalStatus, attempts, hookFailure));
@@ -455,6 +453,7 @@ export class TargetExecutor implements SerialHost {
         return attempt;
       },
       () => !this.engine.startupFailed,
+      this.config.noModel,
     );
 
     this.emit(unitResult(pair, finalStatus, attempts, hookFailure));

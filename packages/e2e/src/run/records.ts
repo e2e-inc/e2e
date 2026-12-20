@@ -160,13 +160,7 @@ export interface FailureEvidence {
   candidates?: string[];
 }
 
-/** Internal policy for retries and exit status. The underlying errors stay on the attempt or member. */
-interface AttemptPolicy {
-  /** Set even when the test catches a refusal under --no-model. */
-  modelRefused?: true;
-}
-
-export interface AttemptRecord extends AttemptPolicy {
+export interface AttemptRecord {
   id: string;
   index: number;
   status: AttemptStatus;
@@ -216,7 +210,7 @@ export interface SerialMemberRecord {
   secondaryErrors: SerializedError[];
 }
 
-export interface SerialAttemptRecord extends AttemptPolicy {
+export interface SerialAttemptRecord {
   id: string;
   /**
    * The retry was interrupted, or it never reached its members, so this

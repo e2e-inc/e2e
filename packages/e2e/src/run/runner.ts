@@ -44,6 +44,7 @@ import { writeJsonReport, writeTextReport } from '../report/write.ts';
 import { toEventAttempt, toEventResult, type CollectedTestInfo, type RunEventSink, type RunExitCode, type RunStatus, type RunEventFact, type SetupOutcome, type SetupStep } from './events.ts';
 import { allocateAppPorts } from './app-ports.ts';
 import { cleanupErrorsOf, someSkippedAfterFailure, tracedResultIds, type ResultRecord, type RunError, type SerialGroupRecord } from './records.ts';
+import { hasModelRefusal } from './retry.ts';
 import { runUnits, type TargetFailure } from './scheduler.ts';
 import { applyLoadWarning, ranUnstable, startSystemLoadMonitor } from './system-load.ts';
 import { pauseEvents, type BeforeStep } from './step-hold.ts';
@@ -568,7 +569,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
   const currentExitCode = (): RunExitCode =>
     combineExitCodes(
       [
-        ...verdictExitCodes(results, serialGroups, appExitTargets),
+        ...verdictExitCodes(results, serialGroups, appExitTargets, loaded.config?.noModel === true),
         ...(loaded.config?.failOnSkippedFailure === true && someSkippedAfterFailure(results, serialGroups) ? [1] : []),
         ...runErrors.map((runError) => exitCodeForCategory(runError.error.category)),
         ...(interruptController.signal.aborted ? [130] : []),
@@ -1088,6 +1089,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
       runUnits({
         plans,
         workers: runWorkers,
+        noModel: config.noModel,
         ...(options.maxFailures === undefined ? {} : { maxFailures: options.maxFailures }),
         ...(timeLimit === undefined ? {} : { timeLimit }),
         spawn,
@@ -1394,7 +1396,7 @@ function plannedFiles(selection: Selection): { file: string; target: string; tes
   return [...files.values()];
 }
 
-function verdictExitCodes(results: readonly ResultRecord[], serialGroups: readonly SerialGroupRecord[], appExitTargets: ReadonlySet<string>): number[] {
+function verdictExitCodes(results: readonly ResultRecord[], serialGroups: readonly SerialGroupRecord[], appExitTargets: ReadonlySet<string>, noModel: boolean): number[] {
   const codes: number[] = [0];
   for (const verdict of [...results, ...serialGroups]) {
     switch (verdict.status) {
@@ -1403,7 +1405,7 @@ function verdictExitCodes(results: readonly ResultRecord[], serialGroups: readon
         codes.push(1);
         for (const attempt of verdict.attempts) {
           if (attempt.error !== undefined) codes.push(exitCodeForCategory(attempt.error.category));
-          if (attempt.modelRefused) codes.push(exitCodeForCategory('configuration'));
+          if (noModel && hasModelRefusal(attempt)) codes.push(exitCodeForCategory('configuration'));
         }
         break;
       case 'interrupted':

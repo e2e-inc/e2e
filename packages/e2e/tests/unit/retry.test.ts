@@ -24,6 +24,12 @@ describe('isRetryEligible', () => {
     expect(isRetryEligible({ status: 'failed' })).toBe(false);
   });
 
+  it('stops on a secondary replay refusal only under --no-model', () => {
+    const failure: RetryAttempt = { status: 'failed', error: error('test'), secondaryErrors: [{ ...error('configuration'), code: 'REPLAY_MISSING' }] };
+    expect(isRetryEligible(failure)).toBe(true);
+    expect(isRetryEligible(failure, true)).toBe(false);
+  });
+
   it('retries an unexpected pass of a test marked test.fail', () => {
     expect(isRetryEligible({ status: 'failed', error: { ...error('test'), code: 'UNEXPECTED_PASS' } })).toBe(true);
   });

@@ -619,6 +619,10 @@ finishedRun.report.run.merge?.shards[0]?.systemLoad?.warning satisfies string | 
 declare const runFinished: RunEventOf<'run-finished'>;
 runFinished.systemLoad satisfies Report['run']['systemLoad'];
 runFinished.usage satisfies Report['run']['usage'] | undefined;
+// @ts-expect-error retry policy is not part of a reported attempt
+'modelRefused' satisfies keyof RunEventOf<'test-finished'>['result']['attempts'][number];
+// @ts-expect-error serial attempts report the errors on their members
+'modelRefused' satisfies keyof RunEventOf<'serial-group'>['group']['attempts'][number];
 'MODEL_DISALLOWED' satisfies AgentError['code'];
 // @ts-expect-error a load reading is a number, never a label
 'high' satisfies NonNullable<Report['run']['systemLoad']>['peakCpuPercent'];

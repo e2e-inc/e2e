@@ -80,6 +80,7 @@ export interface SchedulerEvents {
 export interface RunUnitsOptions {
   readonly plans: readonly TargetWorkPlan[];
   readonly workers: number;
+  readonly noModel?: boolean | undefined;
   readonly maxFailures?: number;
   readonly timeLimit?: TimeLimit;
   readonly interruptGraceMs: number;
@@ -1046,9 +1047,9 @@ class Scheduler {
     const settleGroup = (groupId: string, members: readonly TestTargetPair[]) => {
       const progress = worker.serialGroups.get(groupId);
       if (progress === undefined) return undefined;
-      if (hung !== undefined && groupId === hungGroupId) return progress.crashed(members, state.target, hangError(hung), 'timed-out');
+      if (hung !== undefined && groupId === hungGroupId) return progress.crashed(members, state.target, hangError(hung), 'timed-out', this.options.noModel);
       if (interrupted) return progress.interrupted(members, state.target, skip);
-      return progress.crashed(members, state.target, crash, 'failed');
+      return progress.crashed(members, state.target, crash, 'failed', this.options.noModel);
     };
     const settledGroups = new Set<string>();
     const rescheduled: TestTargetPair[] = [];
