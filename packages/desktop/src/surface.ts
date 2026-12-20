@@ -1560,12 +1560,7 @@ export class DesktopSurface {
       throw invalidState('app.menu.items: the app closed or restarted before the read went to the driver');
     }
     this.unlessLocked();
-    const raw = await this.read((driver, timeoutMs) => driver.menuBar(pid, timeoutMs), {
-      label: 'app.menu.items',
-      input: false,
-      signal: operation.signal,
-      timeoutMs: operation.timeoutMs,
-    }).catch((cause: unknown) => {
+    const raw = await this.read('app.menu.items', operation, (driver, timeoutMs) => driver.menuBar(pid, timeoutMs)).catch((cause: unknown) => {
       if (cause instanceof DriverFailure && cause.code === 'ELEMENT_NOT_FOUND') this.unlessLocked();
       throw translateMenuError(cause, 'app.menu.items', false);
     });
@@ -1608,12 +1603,7 @@ export class DesktopSurface {
       readLevel: async (labels) => {
         await requireSameApp();
         this.unlessLocked();
-        return await this.read((driver, timeoutMs) => driver.menuLevel({ pid, path: [...labels], timeoutMs }), {
-          label: 'app.menu.click',
-          input: false,
-          signal: operation.signal,
-          timeoutMs: operation.timeoutMs,
-        }).catch((cause: unknown) => {
+        return await this.read('app.menu.click', operation, (driver, timeoutMs) => driver.menuLevel({ pid, path: [...labels], timeoutMs })).catch((cause: unknown) => {
           if (cause instanceof DriverFailure && cause.code === 'ELEMENT_NOT_FOUND') this.unlessLocked();
           throw translateMenuError(cause, 'app.menu.click', false);
         });
@@ -1621,14 +1611,7 @@ export class DesktopSurface {
       click: async (labels, titles) => {
         await requireSameApp();
         this.unlessLocked();
-        const inputId = this.requireDriver().inputId();
-        await this.input((driver, timeoutMs) => driver.menuClick({ pid, path: labels, titles, inputId, timeoutMs }), {
-          label: 'app.menu.click',
-          input: true,
-          signal: operation.signal,
-          timeoutMs: operation.timeoutMs,
-          onCutOff: () => this.driver?.cancelInput(inputId),
-        }).catch((cause: unknown) => {
+        await this.input('app.menu.click', operation, (driver, inputId, timeoutMs) => driver.menuClick({ pid, path: labels, titles, inputId, timeoutMs })).catch((cause: unknown) => {
           if (cause instanceof DriverFailure && cause.notDelivered && cause.code === 'ELEMENT_NOT_FOUND') this.unlessLocked();
           throw translateMenuError(cause, 'app.menu.click', true);
         });
