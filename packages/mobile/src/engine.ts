@@ -18,6 +18,7 @@ import type { MobileContext } from './fixtures.ts';
 import { mobileDoctor } from './doctor.ts';
 import { prepareLeased } from './leased.ts';
 import type { ClientFactory, MobileOptions, MobilePlatform } from './options.ts';
+import { runAdbShell, type AdbShellRunner } from './orientation.ts';
 import { ambientDaemonIsLocal, DevicePool } from './pool.ts';
 import { pruneDirtySlotLedger, receiptDirectory } from './state/lifecycle.ts';
 import { surfaceSettings } from './surface.ts';
@@ -133,7 +134,7 @@ export function mobile<Platform extends MobilePlatform>(options: MobileOptions<P
       }),
     );
   };
-  return buildEngine(mobileRuntime(options, factory, ensureLocalDaemon));
+  return buildEngine(mobileRuntime(options, factory, ensureLocalDaemon, runAdbShell));
 }
 
 /** Starts the daemon for the clients' state directory unless one is running; a remote daemon from `AGENT_DEVICE_DAEMON_BASE_URL` is its host's to start. */
@@ -142,7 +143,12 @@ async function ensureLocalDaemon(): Promise<void> {
 }
 
 /** The runtime one engine's workers share; `INVALID_CONFIG` for options `mobile()` does not take. */
-export function mobileRuntime<Platform extends MobilePlatform>(options: MobileOptions<Platform>, createClient: ClientFactory, startDaemon: () => Promise<void> = async () => {}): MobileRuntime<Platform> {
+export function mobileRuntime<Platform extends MobilePlatform>(
+  options: MobileOptions<Platform>,
+  createClient: ClientFactory,
+  startDaemon: () => Promise<void> = async () => {},
+  adbShell?: AdbShellRunner,
+): MobileRuntime<Platform> {
   const settings = surfaceSettings(options);
   return {
     options,
@@ -151,6 +157,7 @@ export function mobileRuntime<Platform extends MobilePlatform>(options: MobileOp
     settings,
     open: new Set(),
     ensureDaemon: (signal) => raceAbort(startDaemon, signal, 'starting the agent-device daemon'),
+    ...(adbShell === undefined ? {} : { adbShell }),
   };
 }
 
