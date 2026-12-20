@@ -1768,7 +1768,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   const projectedText = (el: Element, style: CSSStyleDeclaration | undefined): string => {
     if (projection.lineText) return lineTextOf(el);
     if (style?.visibility === 'visible') return shadowTextOf(el);
-    const shown = style === undefined || !isHtml(el) ? '' : shadowTextOf(el);
+    const shown = style === undefined || !isHtml(el) || isUnrendered(el) ? '' : shadowTextOf(el);
     return shown.trim() === '' ? paintableTextOf(el) : shown;
   };
 
