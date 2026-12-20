@@ -4,6 +4,7 @@ import type { Protocol } from 'devtools-protocol';
 import type { CdpTarget } from '../browser-connection.ts';
 import { withConnectionBudget, type ConnectionBudget } from '../operation-budget.ts';
 import type { Connection, Session } from './cdp/connection.ts';
+import { isDisconnectedError } from './errors.ts';
 import { connectChromium, type LaunchedChromium } from './launch.ts';
 
 export type CdpEndpointResolver = (signal: AbortSignal) => string | CdpTarget | Promise<string | CdpTarget>;
@@ -28,7 +29,7 @@ export interface CdpSessionBinding {
 }
 
 /** Never substitute a new context or document when recovery cannot prove its identity. */
-function recoveryFailed(detail: string): EngineError {
+export function recoveryFailed(detail: string): EngineError {
   return new EngineError('ENGINE_FAILURE', `CDP recovery failed: ${detail}`, { retryable: false });
 }
 
@@ -113,10 +114,31 @@ export function attachPersistentChromium(
       const pages = targetInfos.filter((info) => info.type === 'page' && owned.has(info.targetId));
       await Promise.all(pages.map(async (page) => {
         if (page.browserContextId !== browserContextId) throw recoveryFailed('a page belongs to a different context');
-        const { sessionId } = await root.send('Target.attachToTarget', { targetId: page.targetId, flatten: true });
+        // A page that closes under the check counts as closed before it: the original fails recovery, a background tab is skipped.
+        const gone = (cause: unknown): void => {
+          if (connection.isClosed()) throw cause;
+          if (page.targetId === targetId) throw recoveryFailed('the original page no longer exists');
+        };
+        let sessionId: string;
         try {
-          await verifyFrames(connection, connection.session(sessionId));
+          ({ sessionId } = await root.send('Target.attachToTarget', { targetId: page.targetId, flatten: true }));
+        } catch (cause) {
+          if (!isDisconnectedError(cause)) throw cause;
+          return gone(cause);
+        }
+        const session = connection.session(sessionId);
+        let detached = false;
+        const offDetach = session.onDetach(() => {
+          detached = true;
+        });
+        try {
+          await verifyFrames(connection, session);
+        } catch (cause) {
+          // Only the page's own session detaching means the page closed; an iframe detaching does not.
+          if (!detached) throw cause;
+          gone(cause);
         } finally {
+          offDetach();
           await root.send('Target.detachFromTarget', { sessionId }).catch(() => undefined);
         }
       }));

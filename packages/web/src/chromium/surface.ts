@@ -83,7 +83,7 @@ import { CdpNetworkManager } from './network.ts';
 import { CdpPage, clockScript, NavigationError, userAgentOverride, type ChildSessionInfo } from './page.ts';
 import { chromiumScreenHooks } from './page-members.ts';
 import { CdpRefRegistry, measureCdpViewportIntersection, observePage, type ReadSettings } from './read.ts';
-import { attachPersistentChromium, type CdpPersistentIdentity } from './recovery.ts';
+import { attachPersistentChromium, recoveryFailed, type CdpPersistentIdentity } from './recovery.ts';
 import { chromiumScreensOf } from './screens.ts';
 import { exportStorageState, importStorageState } from './storage.ts';
 import { releaseTarget, TargetRouter } from './targets.ts';
@@ -258,11 +258,6 @@ function closeOnAbort(browser: LaunchedChromium, signal: AbortSignal): () => voi
   if (signal.aborted) close();
   else signal.addEventListener('abort', close, { once: true });
   return () => signal.removeEventListener('abort', close);
-}
-
-/** Why recovery cannot carry the handle over. */
-function recoveryFailed(detail: string): EngineError {
-  return new EngineError('ENGINE_FAILURE', `CDP recovery failed: ${detail}`, { retryable: false });
 }
 
 /**
@@ -1051,6 +1046,12 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
           found.delete(tab.page.targetId);
           tab.page = await this.setUpPage(binding, tab.page.targetId, sessionId, { childSettleDeadline, childSettleSignal: budget.signal });
         }
+        // pageClosed ignores closes while this.binding is still the old binding, so sweep the tabs that closed during the loop.
+        const original = this.tabs.open.find((tab) => tab.page.targetId === attached.targetId);
+        if (attached.targetId !== undefined && (original === undefined || original.page.isClosed())) {
+          throw recoveryFailed('the original page no longer exists');
+        }
+        for (const tab of this.tabs.open.filter((open) => open.page.isClosed())) this.tabs.drop(tab);
         for (const [targetId, sessionId] of found) {
           this.pageLogs.markForeign(targetId);
           releaseTarget(binding.browser.connection, sessionId);
