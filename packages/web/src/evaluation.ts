@@ -40,7 +40,11 @@ export function evaluateArgument(arg: unknown): JsonValue | undefined {
     if (Array.isArray(value)) {
       const items: unknown[] = [];
       copies.set(value, items);
-      for (let index = 0; index < value.length; index += 1) items.push(copy(value[index]));
+      for (let index = 0; index < value.length; index += 1) {
+        const item: unknown = value[index];
+        items.push(copy(item));
+        if (item === undefined) break;
+      }
       return items;
     }
     const prototype: unknown = Object.getPrototypeOf(value);

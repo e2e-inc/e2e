@@ -90,6 +90,10 @@ describe('screen.evaluate error boundaries', () => {
     const receipt = { get number() { serial += 1; return serial; } };
     await expect(browser.shown.evaluate((row: { number: number }) => row.number, receipt)).resolves.toBe(1001);
     expect(serial).toBe(1001);
+    const sparse: number[] = [];
+    Object.defineProperty(sparse, 2, { get: () => receipt.number, enumerable: true });
+    await expect(browser.shown.evaluate((rows: number[]) => rows.length, sparse)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    expect(serial).toBe(1001);
     await expect(browser.shown.evaluate((row: unknown) => row !== null, { token: secrets.get('key') } as never)).rejects.toMatchObject({ code: 'POLICY_DENIED' });
   });
 
