@@ -1,5 +1,5 @@
 import type { JsonValue } from '@e2e-dev/core';
-import { isSecret, TestError, validateJsonValue } from '@e2e-dev/core/engine';
+import { ConfigurationError, isSecret, TestError, validateJsonValue } from '@e2e-dev/core/engine';
 import { message } from './support.ts';
 
 export const KEEP_NAMES_HELPER = "const __name = ((define) => (target, value) => define(target, 'name', { value, configurable: true }))(({}).constructor.defineProperty);";
@@ -38,9 +38,9 @@ export function encodeArgument(arg: unknown): unknown {
     if (typeof value !== 'object' || value === null) return value;
     const known = copies.get(value);
     if (known !== undefined) return known;
-    if (isSecret(value)) return value;
+    if (isSecret(value)) throw new ConfigurationError('POLICY_DENIED', 'evaluate argument must not contain a Secret');
     const prototype: unknown = Object.getPrototypeOf(value);
-    if (!Array.isArray(value) && prototype !== Object.prototype && prototype !== null) return value;
+    if (!Array.isArray(value) && prototype !== Object.prototype && prototype !== null) throw new TestError('INVALID_ARGUMENT', 'evaluate argument must be JSON-safe');
     const target: unknown[] | Record<string, unknown> = Array.isArray(value) ? [] : {};
     copies.set(value, target);
     if (Array.isArray(target)) {

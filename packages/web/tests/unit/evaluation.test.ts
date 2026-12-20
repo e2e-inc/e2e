@@ -78,6 +78,16 @@ describe('pageValueEncoder', () => {
   });
 });
 
+describe('encodeArgument', () => {
+  it('rejects a Proxy that is a Secret only on its first read', () => {
+    let brandReads = 0;
+    const flipping = new Proxy({ token: 'value' }, {
+      get: (target, key) => (typeof key === 'symbol' && brandReads++ === 0 ? true : Reflect.get(target, key)),
+    });
+    expect(() => encodeArgument({ flipping })).toThrow(expect.objectContaining({ code: 'POLICY_DENIED' }));
+  });
+});
+
 describe('pageFunctionSource', () => {
   it('evaluates an ordinary method with its argument', async () => {
     const functions = { add(value: number) { return value + 1; } };
