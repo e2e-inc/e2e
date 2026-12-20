@@ -52,6 +52,7 @@ import {
 import { abortError, cancelledError, type Deadline, isInputBudgetTimeout, isOperationTimeout, POLL_INTERVAL_MS, pollReads } from '../internal/time.ts';
 import { SampleHistory } from '../expect/samples.ts';
 import type { ArtifactSink } from '../run/client.ts';
+import { unwrapFirstScreenSession } from '../run/first-screen-fallback.ts';
 
 export interface SecretResolver {
   /**
@@ -462,7 +463,10 @@ export function ownedLocator(context: ScreenContext, candidate: unknown, api: st
   }
   // A locator on the active screen without a fixed screen ID goes with any screen of the session.
   const [given, own] = [internals.context.engine.screen, context.engine.screen];
-  if (internals.context.engine.session !== context.engine.session || (given !== undefined && own !== undefined && given !== own)) {
+  if (
+    unwrapFirstScreenSession(internals.context.engine.session) !== unwrapFirstScreenSession(context.engine.session) ||
+    (given !== undefined && own !== undefined && given !== own)
+  ) {
     throw new TestError(
       'INVALID_LOCATOR',
       `${api} requires a locator made by this screen; the one given belongs to another screen, another target, or another engine session`,
@@ -483,7 +487,11 @@ export function joinedLocator(context: ScreenContext, candidate: unknown, api: s
   const { expression, context: given } = ownedLocator(context, candidate, api);
   const screen = given.engine.screen;
   if (screen === undefined || context.engine.screen !== undefined) return { expression, context };
-  return { expression, context: { ...context, engine: context.engine.onScreen(screen) } };
+  const engine =
+    given.engine.session === context.engine.session
+      ? context.engine
+      : context.engine.withSession(given.engine.session);
+  return { expression, context: { ...context, engine: engine.onScreen(screen) } };
 }
 
 class LocatorImpl extends QueriesImpl implements Locator {

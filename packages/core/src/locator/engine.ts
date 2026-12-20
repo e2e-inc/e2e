@@ -35,6 +35,7 @@ import { abortError, cancelledError, Deadline, MAX_TIMER_MS, pollDelay, pollRead
 import { timestamp } from '../internal/ids.ts';
 import { obj } from '../internal/objects.ts';
 import { targetLabel } from '../cache/trace.ts';
+import { resolveCompoundTarget } from '../run/first-screen-fallback.ts';
 import type { AttemptBudget } from '../run/budget.ts';
 import type { StepEvent } from '../run/steps.ts';
 import type { ScreenPoint } from '../types.ts';
@@ -143,6 +144,8 @@ export class LocatorEngine {
     private readonly shared: SharedOptions,
     /** The screen every operation of this engine names; undefined for the active one. */
     readonly screen: string | undefined,
+    /** Optional session adapter sharing this engine's mutable timeout defaults and budget. */
+    private readonly sessionOverride?: TargetSession | undefined,
   ) {}
 
   /** The engine of one attempt, whose operations name no screen. */
@@ -164,7 +167,15 @@ export class LocatorEngine {
    * session whose engine addresses screens.
    */
   onScreen(screen: string): LocatorEngine {
-    return new LocatorEngine(this.shared, screen);
+    return new LocatorEngine(this.shared, screen, this.sessionOverride);
+  }
+
+  /**
+   * This engine routing its operations through `session` while sharing the
+   * same mutable timeout defaults and attempt budget.
+   */
+  withSession(session: TargetSession): LocatorEngine {
+    return new LocatorEngine(this.shared, this.screen, session);
   }
 
   /**
@@ -195,7 +206,7 @@ export class LocatorEngine {
   }
 
   get session(): TargetSession {
-    return this.options.session;
+    return this.sessionOverride ?? this.options.session;
   }
 
   /** The running phase's signal: the attempt's through the body, a hook's own in teardown. */
@@ -852,7 +863,12 @@ export class LocatorEngine {
       );
     }
     const deadline = this.deadline(timeoutMs);
-    await this.performUntil(expression, { kind: 'focus' }, deadline);
+    const compoundTarget = await resolveCompoundTarget(
+      this.session,
+      this.screen,
+      () => this.operationWithin(deadline),
+      () => this.performUntil(expression, { kind: 'focus' }, deadline),
+    );
     const timedOut = (typed: number): TestError =>
       new TestError(
         'ACTION_FAILED',
@@ -869,8 +885,10 @@ export class LocatorEngine {
         if (cut) throw timedOut(index);
       }
       if (deadline.expired()) throw timedOut(index);
+      const { screenId: _screen, ...baseOp } = this.operationWithin(deadline);
+      const op = compoundTarget.screenId === undefined ? baseOp : { ...baseOp, screenId: compoundTarget.screenId };
       try {
-        await this.session.keyboard.type(chunk, { replace: false }, this.operationWithin(deadline));
+        await compoundTarget.session.keyboard.type(chunk, { replace: false }, op);
       } catch (cause) {
         throw translateLocatorError(cause, expression);
       }
