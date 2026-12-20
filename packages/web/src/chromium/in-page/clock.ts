@@ -12,8 +12,12 @@ interface Controller {
   setSystemTime(ms: number): void;
 }
 
+// A browser keeps these apart: clearing one kind never cancels another, but timeouts and intervals share ids.
+type TimerKind = 'timeout' | 'frame' | 'idle';
+
 interface Timer {
   readonly id: number;
+  readonly kind: TimerKind;
   due: number;
   readonly interval: number | undefined;
   readonly fire: () => void;
@@ -85,20 +89,25 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
     }, Math.max(0, Math.ceil(first.due - elapsed())));
   };
   /** Registers one page callback on the elapsed-time axis. */
-  const schedule = (callback: () => void, delay: number, recurring = false): number => {
+  const schedule = (kind: TimerKind, callback: () => void, delay: number, recurring = false): number => {
     const id = nextId++;
     const ms = Number.isFinite(delay) && delay <= 2_147_483_647 ? Math.max(0, delay) : 0;
     // A zero-delay timer created by a callback must not keep this tick alive forever.
     const due = elapsed() + Math.max(ms, advancing ? 1 : 0);
-    timers.set(id, { id, due, interval: recurring ? Math.max(1, ms) : undefined, fire: callback });
+    timers.set(id, { id, kind, due, interval: recurring ? Math.max(1, ms) : undefined, fire: callback });
     arm();
     return id;
   };
   /** A timer registered before installation still belongs to the native clock. */
-  const clear = (id?: number): void => {
+  const clear = (kind: TimerKind, id?: number): void => {
     if (id === undefined) return;
-    if (timers.delete(Number(id))) arm();
-    else if (id < 1_000_000_000) builtins.clearTimeout(id);
+    const timer = timers.get(Number(id));
+    if (timer === undefined) {
+      if (id < 1_000_000_000) builtins.clearTimeout(id);
+    } else if (timer.kind === kind) {
+      timers.delete(timer.id);
+      arm();
+    }
   };
 
   /** A jump visits only timers already due at the destination. A run visits each intermediate deadline. */
@@ -236,7 +245,7 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
     Object.defineProperty(AbortSignal, 'timeout', {
       value(ms: number) {
         const timeoutController = new AbortController();
-        schedule(() => timeoutController.abort(new DOMException('signal timed out', 'TimeoutError')), Number(ms));
+        schedule('timeout', () => timeoutController.abort(new DOMException('signal timed out', 'TimeoutError')), Number(ms));
         return timeoutController.signal;
       },
       writable: true,
@@ -283,23 +292,23 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
   const callbackOf = (handler: TimerHandler, args: unknown[]): (() => void) =>
     typeof handler === 'function' ? () => Reflect.apply(handler, window, args) : () => window.eval(String(handler));
   const page: Window = window;
-  page.setTimeout = (handler, delay = 0, ...args) => schedule(callbackOf(handler, args), Number(delay));
-  page.setInterval = (handler, delay = 0, ...args) => schedule(callbackOf(handler, args), Number(delay), true);
-  page.clearTimeout = clear;
-  page.clearInterval = clear;
-  window.requestAnimationFrame = (callback) => schedule(() => callback(elapsed()), 16 - elapsed() % 16);
+  page.setTimeout = (handler, delay = 0, ...args) => schedule('timeout', callbackOf(handler, args), Number(delay));
+  page.setInterval = (handler, delay = 0, ...args) => schedule('timeout', callbackOf(handler, args), Number(delay), true);
+  page.clearTimeout = (id) => clear('timeout', id);
+  page.clearInterval = (id) => clear('timeout', id);
+  window.requestAnimationFrame = (callback) => schedule('frame', () => callback(elapsed()), 16 - elapsed() % 16);
   window.cancelAnimationFrame = (id) => {
     if (id < 1_000_000_000) builtins.cancelAnimationFrame(id);
-    else clear(id);
+    else clear('frame', id);
   };
   window.requestIdleCallback = (callback, options) => {
     const wait = timers.size === 0 ? 0 : 50;
     const timeout = options?.timeout !== undefined && options.timeout > 0 ? options.timeout : Infinity;
-    return schedule(() => {
+    return schedule('idle', () => {
       callback({ didTimeout: false, timeRemaining: () => 0 });
     }, Math.min(wait, timeout));
   };
-  window.cancelIdleCallback = clear;
+  window.cancelIdleCallback = (id) => clear('idle', id);
   if (call !== undefined) return call.method === 'resume' ? controller.resume() : controller[call.method](call.ms);
 }
 
