@@ -52,10 +52,11 @@ export class MainProcess {
    * returns what it returns as plain data (`plainData`). `fn` is sent as
    * source text, and `arg` as JSON.
    */
-  async evaluate<R, A>(fn: (electron: ElectronMainModule, arg: A) => R | Promise<R>, arg: A): Promise<R> {
+  async evaluate<R, A>(fn: (electron: ElectronMainModule, arg: A) => R | Promise<R>, arg: A, beforeCall?: () => void): Promise<R> {
     checkJsonArgument(arg, 'app.evaluate');
     const source = functionSource(fn, 'app.evaluate');
     const objectId = await this.electronModule();
+    beforeCall?.();
     return (await callForPlainData(this.connection.root, { objectId, source, leading: [{ objectId }], arg })) as R;
   }
 
