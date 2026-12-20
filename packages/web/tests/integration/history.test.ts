@@ -337,5 +337,30 @@ describe.each(browsers)('history moves in $name', ({ name, installed }) => {
         expect(await browser.shown.url()).toBe(`${app.url}/#step-1`);
       });
     });
+
+    it.skipIf(name !== 'chromium')('on Chromium, back and forward between entries an iframe navigation added land on its previous and next document', async () => {
+      await attempt(async (browser) => {
+        await browser.shown.navigate('/');
+        await inPage(
+          browser,
+          `return new Promise((resolve) => {
+            const frame = document.createElement('iframe');
+            frame.src = '/form';
+            frame.addEventListener('load', () => {
+              frame.addEventListener('load', () => resolve(true), { once: true });
+              setTimeout(() => frame.contentWindow.location.assign('/login'), 0);
+            }, { once: true });
+            document.body.append(frame);
+          })`,
+        );
+        const frameTitle = () => browser.shown.evaluate(() => document.querySelector('iframe')!.contentDocument!.title);
+        // A budget the move could not wait out keeps a wait for the deadline from passing.
+        await browser.shown.back({ timeout: 10_000 });
+        expect(await frameTitle()).toBe('Fixture Form');
+        await browser.shown.forward({ timeout: 10_000 });
+        expect(await frameTitle()).toBe('Fixture Login');
+        expect(await browser.shown.url()).toBe(`${app.url}/`);
+      });
+    });
   });
 });

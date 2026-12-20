@@ -602,6 +602,9 @@ export class CdpPage {
   private withinDocument = 0;
   /** Main-frame moves within the document that `pushState()` or `replaceState()` did not make: fragments and history traversals. */
   private movedWithinDocument = 0;
+  /** Iframe commits and iframe moves within the document that `pushState()` or `replaceState()` did not make, and the frame of the latest. */
+  private subframeMoves = 0;
+  private movedSubframe = '';
   /**
    * Requests in flight, by request id alone (an out-of-process iframe's
    * document request starts on its parent's session and ends on its own),
@@ -1727,7 +1730,7 @@ export class CdpPage {
             targetUrl = entry.url;
             before = this.live(this.mainFrameId).loaderId;
             documents = this.documents;
-            const snap = { before, documents, moved: this.movedWithinDocument };
+            const snap = { before, documents, moved: this.movedWithinDocument, subframes: this.subframeMoves, entryId: entry.id };
             await this.session.send('Page.navigateToHistoryEntry', { entryId: entry.id });
             return { entryUrl: entry.url, snapshot: snap };
           },
@@ -1739,12 +1742,25 @@ export class CdpPage {
         // A move to an entry of the same document commits no document: the move itself is the navigation.
         // Chromium reports it as a same-document navigation that is not `historyApi`, so a `pushState()` or
         // `replaceState()` (in `beforeunload`, a `popstate` handler, or a timer) cannot satisfy or stall the wait.
-        await this.waitFor(
-          () => (this.documents !== snapshot.documents || this.movedWithinDocument !== snapshot.moved ? true : undefined),
-          Math.max(1, deadline - Date.now()),
-          'navigation',
-          signal,
-        );
+        const mainMoved = (): boolean => this.documents !== snapshot.documents || this.movedWithinDocument !== snapshot.moved;
+        let subframes = snapshot.subframes;
+        for (;;) {
+          await this.waitFor(() => (mainMoved() || this.subframeMoves !== subframes ? true : undefined), Math.max(1, deadline - Date.now()), 'navigation', signal);
+          if (mainMoved()) break;
+          // A move between entries that differ only in an iframe commits in that frame alone. The tab's current
+          // entry tells it apart from an iframe that navigated on its own meanwhile.
+          subframes = this.subframeMoves;
+          const frameId = this.movedSubframe;
+          const { currentIndex, entries } = await this.raceWait(this.session.send('Page.getNavigationHistory'), Math.max(1, deadline - Date.now()), signal, 'navigation');
+          if (mainMoved()) break;
+          if (entries[currentIndex]?.id !== snapshot.entryId) continue;
+          reachedEntry = true;
+          await this.waitFor(() => {
+            const frame = this.frameStates.get(frameId);
+            return frame === undefined || frame.lifecycle.has('load') ? true : undefined;
+          }, Math.max(1, deadline - Date.now()), 'navigation waiting for the frame to load', signal);
+          return;
+        }
         if (this.documents === snapshot.documents) {
           reachedEntry = true;
           if ((options.waitUntil ?? 'load') === 'networkidle') {
@@ -2277,6 +2293,9 @@ export class CdpPage {
         if (frame.id === this.mainFrameId) {
           this.mainFrameNavigating = false;
           if (frame.loaderId !== '') this.seenMainLoaders.add(frame.loaderId);
+        } else {
+          this.subframeMoves += 1;
+          this.movedSubframe = frame.id;
         }
         this.committed(frame, session, true);
         this.changed();
@@ -2288,6 +2307,9 @@ export class CdpPage {
           this.mainFrameNavigating = false;
           this.withinDocument += 1;
           if (navigationType !== 'historyApi') this.movedWithinDocument += 1;
+        } else if (navigationType !== 'historyApi') {
+          this.subframeMoves += 1;
+          this.movedSubframe = frameId;
         }
         this.changed();
       }),
