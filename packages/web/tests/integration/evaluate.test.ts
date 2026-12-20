@@ -130,6 +130,7 @@ describe('screen.evaluate error boundaries', () => {
   });
 
   it('returns a result after the page deletes or replaces the globals the transport could use', async () => {
+    await expect(browser.shown.evaluate('(delete Object.defineProperty, (input) => input.count)', { count: 4 })).resolves.toBe(4);
     await expect(browser.shown.evaluate(
       '() => { delete window.Array; window.Map = 1; window.JSON = 1; window.Object = 1; window.String = 1; return { items: [1, "two"], ok: true }; }',
     )).resolves.toEqual({ items: [1, 'two'], ok: true });

@@ -153,10 +153,11 @@ export function compileEvaluation(source: string, hasArgument: boolean): (arg: u
     // oxlint-disable-next-line typescript/no-implied-eval -- makes the boundary self-contained for execution inside the page
     return new Function(`
       ${KEEP_NAMES_HELPER}
-      return (async (encode, run) => {
+      return (async (encode, decode, run) => {
         const report = (ok, key, text) => \`{"ok":\${ok}\${text === undefined ? '' : \`,"\${key}":\${text}\`}}\`;
         let value;
         try {
+          ${hasArgument ? 'arguments[0] = decode(arguments[0]);' : ''}
           value = await run();
         } catch (cause) {
           let message;
@@ -175,7 +176,7 @@ export function compileEvaluation(source: string, hasArgument: boolean): (arg: u
           }
           return '{"ok":false,"message":"evaluate result cannot be read"}';
         }
-      })((${pageValueEncoder.toString()})(), async () => ((result) => typeof result === 'function' ? result(${hasArgument ? `(${pageArgumentDecoder.toString()})()(arguments[0])` : ''}) : result)((${source}\n)));
+      })((${pageValueEncoder.toString()})(), (${pageArgumentDecoder.toString()})(), async () => ((result) => typeof result === 'function' ? result(${hasArgument ? 'arguments[0]' : ''}) : result)((${source}\n)));
     `) as (arg: unknown) => Promise<string>;
   } catch (cause) {
     throw new TestError('EVALUATE_FAILED', message(cause), { cause });
