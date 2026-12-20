@@ -1480,6 +1480,78 @@ return [(await first) === fallback, second === fallback];`;
     }
   });
 
+  it.each(['read', 'command'])('keeps a pending listener with its cancelled %s when a new screen trigger delivers it', async (boundary) => {
+    const ready = gate();
+    const release = gate();
+    const paths: string[] = [];
+    let notify: (() => Promise<void>) | undefined;
+    const fake = createFakeEngine({
+      screens: { open: true },
+      onNavigate(url) { paths.push(new URL(url).pathname); },
+      extend: () => () => ({
+        context: {
+          subscribe(listener: (event: string) => Promise<void>) {
+            notify = () => listener('event');
+            ready.open();
+            return release.promise;
+          },
+          ready() { return ready.promise; },
+          deliver() {
+            if (!notify) throw new Error('no subscription');
+            return notify();
+          },
+        },
+      }),
+    });
+    const coded = host(() => fake);
+    const id = sessionId(await coded.open({}));
+    const run = (code: string) => coded.call(id, 'run_code', { code }, { signal: new AbortController().signal });
+    const subscribe = `async () => {
+      globalThis.pendingListener = event => event ? screen.navigate('/late') : context.newScreen();
+      await Promise.all([
+        context.subscribe(globalThis.pendingListener),
+        context.ready().then(() => { throw new Error('stop listening'); }),
+      ]);
+    }`;
+    const deliver = `async () => {
+      const outcomes = [];
+      async function notify() {
+        try { await context.deliver(); outcomes.push('navigated'); }
+        catch (error) { outcomes.push(error.code); }
+      }
+      const fresh = await context.waitForScreen(globalThis.pendingListener);
+      await fresh.close();
+      await notify();
+      const tab = await context.waitForScreen(async () => {
+        await notify();
+        await context.newScreen();
+      });
+      await tab.close();
+      return outcomes;
+    }`;
+    try {
+      if (boundary === 'command') {
+        const failed = await run(`await context.waitForScreen(${subscribe})`);
+        expect(failed.result.content).toMatchObject([{ text: expect.stringContaining('stop listening') }]);
+      }
+      const { result } = await run(boundary === 'command' ? `return await (${deliver})();` : `
+        let attempts = 0;
+        let outcomes;
+        await expect.poll(async () => {
+          if (++attempts === 1) return (${subscribe})();
+          outcomes = await (${deliver})();
+          return true;
+        }, { timeout: 3000 }).toBe(true);
+        return attempts === 2 && outcomes;`);
+      expect(result.content).toMatchObject([{ text: expect.stringMatching(/^Returned: \["CANCELLED","CANCELLED"\]/) }]);
+      expect(paths).not.toContain('/late');
+    } finally {
+      release.open();
+      Reflect.deleteProperty(globalThis, 'pendingListener');
+      await coded.close('done');
+    }
+  });
+
   it.each(['direct', 'options', 'step', 'connection', 'budget'])('cancels a connection listener first called after command end via %s', async (shape) => {
     const connection = AsyncLocalStorage.snapshot();
     const issued = gate();

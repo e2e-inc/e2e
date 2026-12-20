@@ -630,7 +630,7 @@ export class Recorder {
     // A constructor or a built-in, such as the `String` of `expect.any(String)`, is known by its identity and has no code of the caller's to run.
     if (typeof value === 'function') {
       if (!isCallback(value, true)) return value;
-      return this.handler(value, listeners);
+      return this.handler(value, listeners, listeners ? this.handlers.callbacks : this.handlers.saved);
     }
     // Rebuilt only around something wrapped, so an object the code made, or a secret's handle, goes in as itself.
     if (Array.isArray(value)) {
@@ -647,10 +647,9 @@ export class Recorder {
     return entries.every(([key, item]) => item === Reflect.get(value, key)) ? value : Object.fromEntries(entries);
   }
 
-  /** Keep the same wrapper for registration and removal, even across commands. */
-  private handler(code: object, listeners: Set<Listener> | undefined): object {
-    const registry = listeners ? this.handlers.callbacks : this.handlers.saved;
-    const known = registry.get(code);
+  /** Listeners keep their identity for removal. A trigger belongs only to its own wait. */
+  private handler(code: object, listeners: Set<Listener> | undefined, registry?: WeakMap<object, Listener>): object {
+    const known = registry?.get(code);
     if (known) {
       listeners?.add(known);
       return known.value;
@@ -670,11 +669,19 @@ export class Recorder {
         return pollRead(run, signal && signal !== read ? AbortSignal.any([signal, read]) : read);
       };
       const timeout = owner?.triggerTimeout;
-      const connection = timeout === undefined ? waitingCall(calls) : undefined;
-      if (connection) return callbackResult(connection.inCall(invoke), connection.owner?.scope?.endSignal);
+      const connection = waitingCall(calls);
+      if (connection && (timeout === undefined || connection.owner?.scope?.over)) {
+        return callbackResult(connection.inCall(invoke), connection.owner?.scope?.endSignal);
+      }
       const active = calls.values().next().value;
       const scope = owner?.scope?.trackTriggerAction ? currentPollScope() : triggers?.current;
-      const result = (active?.inCall ?? registered)(() => timeout === undefined ? invoke() : runInPollScope(scope, () => inScreenTrigger(timeout, invoke)));
+      const result = (active?.inCall ?? registered)(() => {
+        if (timeout === undefined) return invoke();
+        // Entering the new trigger replaces the scope. The read that subscribed can still cancel this delivery.
+        const read = active?.owner?.readSignal;
+        const trigger = () => inScreenTrigger(timeout, invoke);
+        return runInPollScope(scope, () => read ? pollRead(trigger, read) : trigger());
+      });
       return callbackResult(result, owner?.driverAction ? owner.scope?.endSignal : undefined);
     };
     // An engine sends a page script as its text, and a handler may be told apart by its arity.
@@ -689,7 +696,7 @@ export class Recorder {
       length: { value: Reflect.get(code, 'length') },
     });
     const listener = { value: handler, calls };
-    registry.set(code, listener);
+    registry?.set(code, listener);
     listeners?.add(listener);
     return handler;
   }
