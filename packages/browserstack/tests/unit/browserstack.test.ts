@@ -311,9 +311,10 @@ describe('browserstack()', () => {
       const proxyEndpoint = leased().env['BROWSERSTACK_WEBDRIVER_ENDPOINT'];
       expect(proxyEndpoint).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/$/);
 
+      const auth = `Basic ${Buffer.from('ada:bs-key').toString('base64')}`;
       const sessionRes = await fetch(new URL('session', proxyEndpoint), {
         method: 'POST',
-        headers: { 'content-type': 'application/json', authorization: 'Basic YWRhOmJzLWtleQ==' },
+        headers: { 'content-type': 'application/json', authorization: auth },
         body: JSON.stringify({
           capabilities: {
             alwaysMatch: {
@@ -328,7 +329,7 @@ describe('browserstack()', () => {
       expect(received[0]).toEqual({
         method: 'POST',
         url: '/wd/hub/session',
-        auth: 'Basic YWRhOmJzLWtleQ==',
+        auth,
         body: {
           capabilities: {
             alwaysMatch: {
