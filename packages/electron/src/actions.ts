@@ -648,12 +648,10 @@ async function closedAlone(page: PageTarget, budget: Budget, navigations: number
           const done = (): void => resolve();
           stops.push(page.on('close', done), page.on('navigate', done), page.on('crash', done));
           signal.addEventListener('abort', done, { once: true });
-          stops.push(() => signal.removeEventListener('abort', done));
+          stops.push(() => signal.removeEventListener('abort', done), page.session.onConnectionClose(done));
           page.session.send('Runtime.evaluate', { expression: '!window.closed', returnByValue: true }).then(({ result }) => {
             if (result.value === true) done();
-          }, () => {
-            if (page.session.connectionClosed()) done();
-          });
+          }, () => undefined);
         }),
         budget.deadline.remaining(),
       );
