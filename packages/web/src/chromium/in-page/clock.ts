@@ -154,8 +154,9 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
     countTimers: () => timers.size,
     install(ms) {
       if (timeOrigin === undefined) {
+        pin();
+        for (const timer of timers.values()) timer.due -= ticks;
         ticks = 0;
-        anchor = realNow();
         fixed = undefined;
         origin = ms;
         timeOrigin = ms;
@@ -163,6 +164,7 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
         controller.setSystemTime(ms);
       }
       controller.resume();
+      arm();
     },
     fastForward: (ms) => advance(Math.trunc(ms), true),
     runFor: (ms) => advance(ms, false),

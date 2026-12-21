@@ -538,6 +538,15 @@ describe('serialized page clock', () => {
     expect(read('[performance.now(), Date.now()]')).toEqual([10_000, 11_000]);
   });
 
+  it('keeps the delay of a timer set before an install that follows runFor', async () => {
+    const { read, apply } = clockPage();
+    await apply('runFor', 60_000);
+    read('globalThis.out = []; setTimeout(() => out.push(Date.now()), 100)');
+    await apply('install', 1000);
+    await apply('runFor', 150);
+    expect(read('out')).toEqual([1100]);
+  });
+
   it('cancels every callback kind and resumes native ticking after a pause', async () => {
     const { read, apply } = clockPage();
     await apply('pauseAt', 100);
