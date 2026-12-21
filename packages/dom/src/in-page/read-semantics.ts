@@ -1458,8 +1458,10 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     for (let active = doc.activeElement; active !== null; active = shadowRootOf(active)?.activeElement ?? null) chain.push(active);
     return chain;
   };
-  const focusChain = focusChainOf(ownerDocOf(element));
+  const focusDocument = ownerDocOf(element);
+  const focusChain = focusChainOf(focusDocument);
   const focusedElement = focusChain.at(-1) ?? null;
+  const documentHasFocus = focusDocument.hasFocus();
 
   const selectedTextOf = (el: Element): string | null => {
     if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
@@ -2130,7 +2132,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
         selected: selectedState,
         expanded,
         pressed,
-        focused: focusChain.includes(el),
+        focused: documentHasFocus && focusChain.includes(el),
         hidden: isHidden(el),
         secure,
         readonly: readOnlyOf(el, tag, role),
