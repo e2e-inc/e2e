@@ -1146,7 +1146,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       };
       const needsTwoFrames = scrolled || initial.own === null || animated();
       const frame = (): Promise<boolean> => {
-        if (document.visibilityState === 'hidden') return Promise.resolve(false);
+        if (document.visibilityState === 'hidden' || matchMedia('(scripting: none)').matches) return Promise.resolve(false);
         return new Promise<boolean>((resolve) => {
           const clock = Reflect.get(window, '__pwClock') as ClockHost['__pwClock'];
           const native = clock?.builtins ?? window;
@@ -1259,7 +1259,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
         const settled = Math.abs(landed - start) <= 1 && afterExtent === extent && afterClientSize === clientSize && Math.abs(afterOffset - landed) <= 1;
         return { state: settled ? 'settled' : 'moved', from: far, extent: afterExtent };
       };
-      if (containerDoc.visibilityState === 'hidden') return Promise.resolve(read());
+      if (containerDoc.visibilityState === 'hidden' || view.matchMedia('(scripting: none)').matches) return Promise.resolve(read());
       return new Promise((resolve) => {
         let done = false;
         const finish = (): void => {
@@ -1354,8 +1354,9 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     async fillValue(value) {
       const ready = ops.checkEditable();
       if (!ready.ok) return { kind: 'set', result: ready };
+      const view = (owner?.ownerDocument ?? document).defaultView ?? window;
       const drainMicrotasks = (): Promise<void> =>
-        new Promise<void>((resolve) => {
+        view.matchMedia('(scripting: none)').matches ? Promise.resolve() : new Promise<void>((resolve) => {
           if (typeof MessageChannel === 'function') {
             const channel = new MessageChannel();
             channel.port1.addEventListener('message', () => resolve(), { once: true });
@@ -1363,7 +1364,6 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
             channel.port2.postMessage(null);
             return;
           }
-          const view = (owner?.ownerDocument ?? document).defaultView ?? window;
           const clock = Reflect.get(view, '__pwClock') as ClockHost['__pwClock'];
           (clock?.builtins ?? view).setTimeout(resolve, 0);
         });
@@ -1479,7 +1479,7 @@ export function mayAffectGeometry(animation: Animation): boolean {
 }
 
 export function nextFrame(): Promise<void> {
-  if (document.visibilityState === 'hidden') return Promise.resolve();
+  if (document.visibilityState === 'hidden' || matchMedia('(scripting: none)').matches) return Promise.resolve();
   const clock = Reflect.get(window, '__pwClock') as ClockHost['__pwClock'];
   const native = clock?.builtins ?? window;
   return new Promise((resolve) => {
