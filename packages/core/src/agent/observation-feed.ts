@@ -235,8 +235,9 @@ export class ObservationFeed {
           const node = observation.nodes.get(strictGlobal.id);
           return node === undefined ? undefined : { node, observation };
         }
+      } else if (rawWithin !== undefined && within === undefined) {
+        return undefined;
       }
-      if (rawWithin !== undefined && within === undefined) return undefined;
     }
     const twinsWithoutTestId =
       placement?.twinsWithoutTestId === true ||
