@@ -74,7 +74,7 @@ describe.each(browsers)('browser identity in $name', ({ name, installed, inPage 
     await withBrowser({ browser: name, userAgent: phone }, async (browser, { opened }) => {
       await browser.shown.navigate('/');
       expect(await browser.shown.evaluate(() => navigator.userAgent)).toBe(phone);
-      expect(await browser.shown.evaluate(() => (navigator as Navigator & { userAgentData?: { mobile: boolean } }).userAgentData?.mobile ?? false)).toBe(false);
+      expect(await browser.shown.evaluate(() => (navigator as Navigator & { userAgentData?: { mobile: boolean } }).userAgentData?.mobile ?? null)).toBe(name === 'chromium' ? false : null);
       expect(browser.metadata.version).toBe(real);
       expect(browser.metadata.browser).toBe(name);
       await expect(opened.handle.info(call())).resolves.toEqual({ browser: `${name} ${real}`, 'user agent': phone });
