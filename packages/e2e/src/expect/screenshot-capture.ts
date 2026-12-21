@@ -100,7 +100,7 @@ async function captureOnce(context: ScreenContext, request: CaptureRequest, read
   let corner = { x: 0, y: 0 };
   if (native) {
     if (cut.keep !== undefined) {
-      const kept = clipBox(pixels, keptBox(cut.keep, scroll, boxScale));
+      const kept = keptBox(pixels, cut.keep, scroll, boxScale);
       if (kept === undefined) return cut.keep.outside(logicalSize(pixels, pixelScale));
       image = await cropPngToRgba(pixels.data, kept);
       corner = kept;
@@ -114,7 +114,7 @@ async function captureOnce(context: ScreenContext, request: CaptureRequest, read
       pixels,
     );
     if (cut.keep !== undefined) {
-      const kept = clipBox(image, keptBox(cut.keep, scroll, 1));
+      const kept = keptBox(image, cut.keep, scroll, 1);
       if (kept === undefined) return cut.keep.outside(image);
       image = cropImage(image, kept);
       corner = kept;
@@ -130,9 +130,11 @@ async function captureOnce(context: ScreenContext, request: CaptureRequest, read
   return { image: decodedImage(paintBoxes(image, boxes, request.maskColor)) };
 }
 
-function keptBox({ box, scrolls, roundsSize }: Keep, scroll: { readonly x: number; readonly y: number }, factor: number): ImageBox {
+function keptBox(image: ImageSize, { box, scrolls, roundsSize }: Keep, scroll: { readonly x: number; readonly y: number }, factor: number): ImageBox | undefined {
   const { x, y, width, height } = scaleBox(scrolls ? { ...box, x: box.x + scroll.x, y: box.y + scroll.y } : box, factor);
-  return roundsSize ? { x: Math.round(x), y: Math.round(y), width: Math.max(1, Math.round(width)), height: Math.max(1, Math.round(height)) } : { x, y, width, height };
+  if (!roundsSize) return clipBox(image, { x, y, width, height });
+  if (x >= image.width || y >= image.height || x + width <= 0 || y + height <= 0) return undefined;
+  return clipBox(image, { x: Math.round(x), y: Math.round(y), width: Math.max(1, Math.round(width)), height: Math.max(1, Math.round(height)) });
 }
 
 function wholePixels(box: ImageBox): ImageBox {

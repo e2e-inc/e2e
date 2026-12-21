@@ -1167,8 +1167,13 @@ test('device fullPage', async ({ screen }) => {
   await expect(screen).toHaveScreenshot('fractional-2x', { fullPage: true, scale: 'device', clip: { x: 10.25, y: 0, width: 100.75, height: 70.25 } });
   await expect(screen).toHaveScreenshot('sliver-2x', { fullPage: true, scale: 'device', clip: { x: 10, y: 0, width: 0.2, height: 10 } });
 });
+
+test('sliver left of the page', async ({ screen }) => {
+  await screen.navigate('/');
+  await expect(screen).toHaveScreenshot('left', { fullPage: true, clip: { x: -0.4, y: 0, width: 0.2, height: 10 }, timeout: 500 });
+});
 `;
-      const { project: pPage } = await runProject(
+      const { outcome: pageOutcome, project: pPage } = await runProject(
         { 'tests/page-device.e2e.ts': pageTest },
         { appUrl: FAKE_APP_URL, config: fakeConfig(fakePage2x), runOptions: { updateSnapshots: true } },
       );
@@ -1184,6 +1189,7 @@ test('device fullPage', async ({ screen }) => {
         expect([fractional.width, fractional.height]).toEqual([202, 141]);
         const sliver = readPng(path.join(directory, `sliver-2x${SUFFIX}.png`));
         expect([sliver.width, sliver.height]).toEqual([1, 20]);
+        expect(attemptOf(pageOutcome, 'sliver left of the page').error?.message).toContain('is outside the');
       } finally {
         pPage.cleanup();
       }
