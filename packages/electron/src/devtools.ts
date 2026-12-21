@@ -144,13 +144,19 @@ export function followOtherRenderers(
   touchFailed: (cause: unknown, scope: 'window' | 'frame') => void,
   isPage = true,
 ): void {
+  const frameUrls = new Map<string, string>();
+  parent.on('Target.targetInfoChanged', ({ targetInfo }) => {
+    if (targetInfo.type !== 'iframe' || frameUrls.get(targetInfo.targetId) === targetInfo.url) return;
+    frameUrls.set(targetInfo.targetId, targetInfo.url);
+    page.navigatedInChildFrame();
+  });
+  parent.on('Target.detachedFromTarget', ({ targetId }) => {
+    if (targetId !== undefined) frameUrls.delete(targetId);
+  });
   parent.on('Target.attachedToTarget', ({ sessionId, targetInfo }) => {
     if (targetInfo.type !== 'iframe') return;
     const frame = browser.session(sessionId);
-    frame.on('Page.frameNavigated', () => page.navigatedInChildFrame());
-    frame.on('Page.navigatedWithinDocument', () => page.navigatedInChildFrame());
     followOtherRenderers(page, frame, browser, touchscreen, touchFailed, false);
-    frame.send('Page.enable').catch(() => undefined);
     if (touchscreen) {
       void (async () => {
         try {

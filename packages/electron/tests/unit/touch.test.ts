@@ -908,10 +908,10 @@ describe('a touchscreen in a frame of another site', () => {
     const { sent, frameSent, receive } = frameHost(true);
     expect(sent[0]).toMatchObject({ method: 'Target.setAutoAttach', sessionId: 'P1', params: { waitForDebuggerOnStart: true } });
     receive(ATTACHED_FRAME);
-    expect(frameSent()).toEqual(['Target.setAutoAttach', 'Page.enable', 'Emulation.setTouchEmulationEnabled']);
+    expect(frameSent()).toEqual(['Target.setAutoAttach', 'Emulation.setTouchEmulationEnabled']);
     const emulation = sent.find((command) => command.method === 'Emulation.setTouchEmulationEnabled');
     receive({ id: emulation?.id, result: {} });
-    await expect.poll(frameSent).toEqual(['Target.setAutoAttach', 'Page.enable', 'Emulation.setTouchEmulationEnabled', 'Runtime.runIfWaitingForDebugger']);
+    await expect.poll(frameSent).toEqual(['Target.setAutoAttach', 'Emulation.setTouchEmulationEnabled', 'Runtime.runIfWaitingForDebugger']);
   });
 
   it('lets a frame that closed run, and reports nothing', async () => {
@@ -959,6 +959,6 @@ describe('a touchscreen in a frame of another site', () => {
     const { sent, frameSent, receive } = frameHost(false);
     expect(sent[0]).toMatchObject({ method: 'Target.setAutoAttach', params: { waitForDebuggerOnStart: false } });
     receive({ ...ATTACHED_FRAME, params: { ...ATTACHED_FRAME.params, waitingForDebugger: false } });
-    expect(frameSent()).toEqual(['Target.setAutoAttach', 'Page.enable']);
+    expect(frameSent()).toEqual(['Target.setAutoAttach']);
   });
 });
