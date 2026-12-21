@@ -1159,7 +1159,10 @@ It does not follow redirects.
 - A `continue` URL goes through the same rule as `screen.navigate` and must keep the
   request's scheme. `continue` headers replace every request header, with
   the configured `headers` added on top. A `continue` header set to
-  `undefined` is dropped, also on redirects.
+  `undefined` is dropped, also on redirects. When the `continue` URL leaves
+  the allowed origins, a header equal to a configured `headers` value is
+  dropped too; list the origin in [`credentialOrigins`](#credentialorigins)
+  to send it.
 - A `fulfill` takes one of `json`, `body`, or `path`, or none for an empty
   body. A `body` is a string or bytes (`Buffer`, `Uint8Array`), sent as is.
   A `path` names a file relative to the project root, and its `Content-Type`
