@@ -71,7 +71,10 @@ export function placeMasks(selector: string): MaskState {
         if (Number.isFinite(Number(end))) {
           animation.finish();
         } else {
-          held.push({ animation, time: animation.currentTime, rate: animation.playbackRate });
+          const time = animation.currentTime;
+          const start = animation.startTime;
+          if (animation.pending && start !== null) animation.startTime = start;
+          held.push({ animation, time, rate: animation.playbackRate });
           animation.currentTime = -1;
           animation.playbackRate = 0;
         }
