@@ -1866,10 +1866,9 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   private async steadied(entry: NodeBinding, operation: EngineCall, budget: InputBudget, input: boolean, deadline: number): Promise<NodeBinding> {
     let current = entry;
     for (;;) {
-      const needed = STEADY_POLL_MS + current.read.durationMs;
-      const budgetEnd = Date.now() + budget.remainingMs();
-      if (Date.now() + needed >= Math.min(deadline, budgetEnd)) {
-        if (deadline <= budgetEnd) return current;
+      const startsAt = Date.now() + STEADY_POLL_MS;
+      if (startsAt >= deadline) return current;
+      if (startsAt + current.read.durationMs >= Date.now() + budget.remainingMs()) {
         throw new EngineError('OPERATION_TIMEOUT', 'the action budget cannot fit the check that the screen stopped moving', { retryable: false });
       }
       await this.timed('wait.stability', sleep(STEADY_POLL_MS, operation.signal));

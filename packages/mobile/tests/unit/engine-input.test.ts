@@ -1603,7 +1603,7 @@ describe('deterministic actions', () => {
       expect(pans(h)).toEqual([LIST_DOWN, { x: 195, y: 700, dx: 0, dy: -200, durationMs: 400 }]);
     });
 
-    it('acts at once on a control that the screen showed right before a screen swipe', async () => {
+    it('taps a control that the screen showed right before a screen swipe after one re-read 100 ms later', async () => {
       const h = harness({ settle: false, transition: 120 });
       h.fake.respond('capture.snapshot', () => LIST_SNAPSHOT);
       await openHandle(h);
@@ -1820,8 +1820,26 @@ describe('deterministic actions', () => {
 
     await h.handle.perform!(about.ref, { kind: 'tap' }, test());
 
-    expect(Date.now() - startedAt).toBe(1_600);
+    expect(Date.now() - startedAt).toBe(2_000);
     expect(h.fake.lastArgs('interactions.press')).toEqual({ ref: `@a${y}` });
+  });
+
+  it('reads an Android screen again after a launch when its first read took most of the 2 seconds', async () => {
+    const h = harness({ platform: 'android', transition: 0 });
+    await openHandle(h);
+    const ys = [500, 120, 120];
+    h.fake.respond('capture.snapshot', async () => {
+      const y = ys.shift() ?? 120;
+      if (y === 500) await sleep(1_900);
+      return aboutAt(y);
+    });
+    const about = await observed(h, 'About');
+    const startedAt = Date.now();
+
+    await h.handle.perform!(about.ref, { kind: 'tap' }, test());
+
+    expect(Date.now() - startedAt).toBe(200);
+    expect(h.fake.lastArgs('interactions.press')).toEqual({ ref: '@a120' });
   });
 
   it('sends nothing when the action\'s timeout ends before the 2 seconds an Android screen gets to rest after a launch', async () => {

@@ -13,7 +13,7 @@
       },
       "enabled": true,
       "depth": 0,
-      "pid": 26991,
+      "pid": 17064,
       "hittable": false,
       "ref": "e1",
       "kind": "application"
@@ -26,13 +26,13 @@
       "identifier": "Sticky Chrome Target",
       "rect": {
         "x": 0,
-        "y": 56.33333333333334,
+        "y": 62,
         "width": 402,
-        "height": 44
+        "height": 54
       },
       "enabled": true,
       "depth": 1,
-      "pid": 26991,
+      "pid": 17064,
       "hittable": true,
       "ref": "e2",
       "kind": "navigation-bar"
@@ -44,15 +44,16 @@
       "role": "UIAccessibilityBackButtonElement",
       "subrole": "UIAccessibilityElement",
       "label": "Benchmark Examples",
+      "identifier": "BackButton",
       "rect": {
-        "x": 0,
-        "y": 56.33333333333334,
-        "width": 68,
+        "x": 16,
+        "y": 62,
+        "width": 44,
         "height": 44
       },
       "enabled": true,
       "depth": 2,
-      "pid": 26991,
+      "pid": 17064,
       "hittable": true,
       "ref": "e3",
       "kind": "button"
@@ -64,14 +65,14 @@
       "role": "UILabel",
       "label": "Sticky Chrome Target",
       "rect": {
-        "x": 115.33333333333333,
-        "y": 68.00000000000001,
-        "width": 171.66666666666669,
-        "height": 20.33333333333333
+        "x": 115,
+        "y": 73.66666666666666,
+        "width": 171.66666666666663,
+        "height": 20.66666666666667
       },
       "enabled": true,
       "depth": 2,
-      "pid": 26991,
+      "pid": 17064,
       "hittable": true,
       "ref": "e4",
       "kind": "text"
@@ -84,13 +85,13 @@
       "subrole": "UIScrollView",
       "rect": {
         "x": 0,
-        "y": 100.33333333333331,
+        "y": 116,
         "width": 402,
-        "height": 773.6666666666667
+        "height": 758
       },
       "enabled": true,
       "depth": 1,
-      "pid": 26991,
+      "pid": 17064,
       "hittable": true,
       "hiddenContentBelow": true,
       "ref": "e5",
@@ -105,13 +106,13 @@
       "label": "Read the agreement, tap Accept terms at the bottom, then Continue.",
       "rect": {
         "x": 16,
-        "y": 116.33333333333331,
+        "y": 132,
         "width": 370,
         "height": 31.333332061767578
       },
       "enabled": true,
       "depth": 2,
-      "pid": 26991,
+      "pid": 17064,
       "hittable": true,
       "ref": "e6",
       "kind": "text"
@@ -125,13 +126,13 @@
       "label": "Read the agreement, tap Accept terms at the bottom, then Continue.",
       "rect": {
         "x": 16,
-        "y": 116.33333333333331,
+        "y": 132,
         "width": 370,
         "height": 31.333332061767578
       },
       "enabled": true,
       "depth": 3,
-      "pid": 26991,
+      "pid": 17064,
       "hittable": true,
       "ref": "e7",
       "kind": "text"
@@ -145,13 +146,13 @@
       "label": "Section 1",
       "rect": {
         "x": 16,
-        "y": 159.6666653951009,
+        "y": 175.33333206176758,
         "width": 370,
         "height": 18.000003814697266
       },
       "enabled": true,
       "depth": 2,
-      "pid": 26991,
+      "pid": 17064,
       "hittable": true,
       "ref": "e8",
       "kind": "text"
@@ -165,13 +166,13 @@
       "label": "Section 1",
       "rect": {
         "x": 16,
-        "y": 159.6666653951009,
+        "y": 175.33333206176758,
         "width": 370,
         "height": 18.000003814697266
       },
       "enabled": true,
       "depth": 3,
-      "pid": 26991,
+      "pid": 17064,
       "hittable": true,
       "ref": "e9",
       "kind": "text"
@@ -185,13 +186,13 @@
       "label": "Deterministic agreement paragraph 1 of 14. Nothing in this section is actionable; it only adds scroll distance between the top of the screen and the accept button.",
       "rect": {
         "x": 16,
-        "y": 181.6666653951009,
+        "y": 197.33333206176758,
         "width": 370,
         "height": 59.99999237060547
       },
       "enabled": true,
       "depth": 2,
-      "pid": 26991,
+      "pid": 17064,
       "hittable": true,
       "ref": "e10",
       "kind": "text"
@@ -205,13 +206,13 @@
       "label": "Deterministic agreement paragraph 1 of 14. Nothing in this section is actionable; it only adds scroll distance between the top of the screen and the accept button.",
       "rect": {
         "x": 16,
-        "y": 181.6666653951009,
+        "y": 197.33333206176758,
         "width": 370,
         "height": 59.99999237060547
       },
       "enabled": true,
       "depth": 3,
-      "pid": 26991,
+      "pid": 17064,
       "hittable": true,
       "ref": "e11",
       "kind": "text"
@@ -225,13 +226,13 @@
       "label": "Section 2",
       "rect": {
         "x": 16,
-        "y": 253.66666158040363,
+        "y": 269.3333282470703,
         "width": 370,
         "height": 18
       },
       "enabled": true,
       "depth": 2,
-      "pid": 26991,
+      "pid": 17064,
       "hittable": true,
       "ref": "e12",
       "kind": "text"
@@ -245,13 +246,13 @@
       "label": "Section 2",
       "rect": {
         "x": 16,
-        "y": 253.66666158040363,
+        "y": 269.3333282470703,
         "width": 370,
         "height": 18
       },
       "enabled": true,
       "depth": 3,
-      "pid": 26991,
+      "pid": 17064,
       "hittable": true,
       "ref": "e13",
       "kind": "text"
@@ -265,13 +266,13 @@
       "label": "Deterministic agreement paragraph 2 of 14. Nothing in this section is actionable; it only adds scroll distance between the top of the screen and the accept button.",
       "rect": {
         "x": 16,
-        "y": 275.6666615804036,
+        "y": 291.3333282470703,
         "width": 370,
         "height": 60
       },
       "enabled": true,
       "depth": 2,
-      "pid": 26991,
+      "pid": 17064,
       "hittable": true,
       "ref": "e14",
       "kind": "text"
@@ -285,13 +286,13 @@
       "label": "Deterministic agreement paragraph 2 of 14. Nothing in this section is actionable; it only adds scroll distance between the top of the screen and the accept button.",
       "rect": {
         "x": 16,
-        "y": 275.6666615804036,
+        "y": 291.3333282470703,
         "width": 370,
         "height": 60
       },
       "enabled": true,
       "depth": 3,
-      "pid": 26991,
+      "pid": 17064,
       "hittable": true,
       "ref": "e15",
       "kind": "text"
@@ -305,13 +306,13 @@
       "label": "Section 3",
       "rect": {
         "x": 16,
-        "y": 347.6666615804036,
+        "y": 363.3333282470703,
         "width": 370,
         "height": 18.000015258789062
       },
       "enabled": true,
       "depth": 2,
-      "pid": 26991,
+      "pid": 17064,
       "hittable": true,
       "ref": "e16",
       "kind": "text"
@@ -325,13 +326,13 @@
       "label": "Section 3",
       "rect": {
         "x": 16,
-        "y": 347.6666615804036,
+        "y": 363.3333282470703,
         "width": 370,
         "height": 18.000015258789062
       },
       "enabled": true,
       "depth": 3,
-      "pid": 26991,
+      "pid": 17064,
       "hittable": true,
       "ref": "e17",
       "kind": "text"
@@ -345,13 +346,13 @@
       "label": "Deterministic agreement paragraph 3 of 14. Nothing in this section is actionable; it only adds scroll distance between the top of the screen and the accept button.",
       "rect": {
         "x": 16,
-        "y": 369.6666615804036,
+        "y": 385.3333282470703,
         "width": 370,
         "height": 60
       },
       "enabled": true,
       "depth": 2,
-      "pid": 26991,
+      "pid": 17064,
       "hittable": true,
       "ref": "e18",
       "kind": "text"
@@ -365,13 +366,13 @@
       "label": "Deterministic agreement paragraph 3 of 14. Nothing in this section is actionable; it only adds scroll distance between the top of the screen and the accept button.",
       "rect": {
         "x": 16,
-        "y": 369.6666615804036,
+        "y": 385.3333282470703,
         "width": 370,
         "height": 60
       },
       "enabled": true,
       "depth": 3,
-      "pid": 26991,
+      "pid": 17064,
       "hittable": true,
       "ref": "e19",
       "kind": "text"
@@ -385,13 +386,13 @@
       "label": "Section 4",
       "rect": {
         "x": 16,
-        "y": 441.6666768391927,
+        "y": 457.3333435058594,
         "width": 370,
         "height": 18
       },
       "enabled": true,
       "depth": 2,
-      "pid": 26991,
+      "pid": 17064,
       "hittable": true,
       "ref": "e20",
       "kind": "text"
@@ -405,13 +406,13 @@
       "label": "Section 4",
       "rect": {
         "x": 16,
-        "y": 441.6666768391927,
+        "y": 457.3333435058594,
         "width": 370,
         "height": 18
       },
       "enabled": true,
       "depth": 3,
-      "pid": 26991,
+      "pid": 17064,
       "hittable": true,
       "ref": "e21",
       "kind": "text"
@@ -425,13 +426,13 @@
       "label": "Deterministic agreement paragraph 4 of 14. Nothing in this section is actionable; it only adds scroll distance between the top of the screen and the accept button.",
       "rect": {
         "x": 16,
-        "y": 463.6666768391927,
+        "y": 479.3333435058594,
         "width": 370,
-        "height": 59.99999999999994
+        "height": 60
       },
       "enabled": true,
       "depth": 2,
-      "pid": 26991,
+      "pid": 17064,
       "hittable": true,
       "ref": "e22",
       "kind": "text"
@@ -445,13 +446,13 @@
       "label": "Deterministic agreement paragraph 4 of 14. Nothing in this section is actionable; it only adds scroll distance between the top of the screen and the accept button.",
       "rect": {
         "x": 16,
-        "y": 463.6666768391927,
+        "y": 479.3333435058594,
         "width": 370,
-        "height": 59.99999999999994
+        "height": 60
       },
       "enabled": true,
       "depth": 3,
-      "pid": 26991,
+      "pid": 17064,
       "hittable": true,
       "ref": "e23",
       "kind": "text"
@@ -465,13 +466,13 @@
       "label": "Section 5",
       "rect": {
         "x": 16,
-        "y": 535.6666768391926,
+        "y": 551.3333435058594,
         "width": 370,
         "height": 18
       },
       "enabled": true,
       "depth": 2,
-      "pid": 26991,
+      "pid": 17064,
       "hittable": true,
       "ref": "e24",
       "kind": "text"
@@ -485,13 +486,13 @@
       "label": "Section 5",
       "rect": {
         "x": 16,
-        "y": 535.6666768391926,
+        "y": 551.3333435058594,
         "width": 370,
         "height": 18
       },
       "enabled": true,
       "depth": 3,
-      "pid": 26991,
+      "pid": 17064,
       "hittable": true,
       "ref": "e25",
       "kind": "text"
@@ -505,13 +506,13 @@
       "label": "Deterministic agreement paragraph 5 of 14. Nothing in this section is actionable; it only adds scroll distance between the top of the screen and the accept button.",
       "rect": {
         "x": 16,
-        "y": 557.6666768391926,
+        "y": 573.3333435058594,
         "width": 370,
         "height": 59.999969482421875
       },
       "enabled": true,
       "depth": 2,
-      "pid": 26991,
+      "pid": 17064,
       "hittable": true,
       "ref": "e26",
       "kind": "text"
@@ -525,13 +526,13 @@
       "label": "Deterministic agreement paragraph 5 of 14. Nothing in this section is actionable; it only adds scroll distance between the top of the screen and the accept button.",
       "rect": {
         "x": 16,
-        "y": 557.6666768391926,
+        "y": 573.3333435058594,
         "width": 370,
         "height": 59.999969482421875
       },
       "enabled": true,
       "depth": 3,
-      "pid": 26991,
+      "pid": 17064,
       "hittable": true,
       "ref": "e27",
       "kind": "text"
@@ -545,13 +546,13 @@
       "label": "Section 6",
       "rect": {
         "x": 16,
-        "y": 629.6666463216145,
+        "y": 645.3333129882812,
         "width": 370,
         "height": 18
       },
       "enabled": true,
       "depth": 2,
-      "pid": 26991,
+      "pid": 17064,
       "hittable": true,
       "ref": "e28",
       "kind": "text"
@@ -565,13 +566,13 @@
       "label": "Section 6",
       "rect": {
         "x": 16,
-        "y": 629.6666463216145,
+        "y": 645.3333129882812,
         "width": 370,
         "height": 18
       },
       "enabled": true,
       "depth": 3,
-      "pid": 26991,
+      "pid": 17064,
       "hittable": true,
       "ref": "e29",
       "kind": "text"
@@ -585,13 +586,13 @@
       "label": "Deterministic agreement paragraph 6 of 14. Nothing in this section is actionable; it only adds scroll distance between the top of the screen and the accept button.",
       "rect": {
         "x": 16,
-        "y": 651.6666463216145,
+        "y": 667.3333129882812,
         "width": 370,
         "height": 60
       },
       "enabled": true,
       "depth": 2,
-      "pid": 26991,
+      "pid": 17064,
       "hittable": true,
       "ref": "e30",
       "kind": "text"
@@ -605,13 +606,13 @@
       "label": "Deterministic agreement paragraph 6 of 14. Nothing in this section is actionable; it only adds scroll distance between the top of the screen and the accept button.",
       "rect": {
         "x": 16,
-        "y": 651.6666463216145,
+        "y": 667.3333129882812,
         "width": 370,
         "height": 60
       },
       "enabled": true,
       "depth": 3,
-      "pid": 26991,
+      "pid": 17064,
       "hittable": true,
       "ref": "e31",
       "kind": "text"
@@ -625,13 +626,13 @@
       "label": "Section 7",
       "rect": {
         "x": 16,
-        "y": 723.6666463216145,
+        "y": 739.3333129882812,
         "width": 370,
         "height": 18
       },
       "enabled": true,
       "depth": 2,
-      "pid": 26991,
+      "pid": 17064,
       "hittable": true,
       "ref": "e32",
       "kind": "text"
@@ -645,13 +646,13 @@
       "label": "Section 7",
       "rect": {
         "x": 16,
-        "y": 723.6666463216145,
+        "y": 739.3333129882812,
         "width": 370,
         "height": 18
       },
       "enabled": true,
       "depth": 3,
-      "pid": 26991,
+      "pid": 17064,
       "hittable": true,
       "ref": "e33",
       "kind": "text"
@@ -665,13 +666,13 @@
       "label": "Deterministic agreement paragraph 7 of 14. Nothing in this section is actionable; it only adds scroll distance between the top of the screen and the accept button.",
       "rect": {
         "x": 16,
-        "y": 745.6666463216145,
+        "y": 761.3333129882812,
         "width": 370,
         "height": 60
       },
       "enabled": true,
       "depth": 2,
-      "pid": 26991,
+      "pid": 17064,
       "hittable": true,
       "ref": "e34",
       "kind": "text"
@@ -685,13 +686,13 @@
       "label": "Deterministic agreement paragraph 7 of 14. Nothing in this section is actionable; it only adds scroll distance between the top of the screen and the accept button.",
       "rect": {
         "x": 16,
-        "y": 745.6666463216145,
+        "y": 761.3333129882812,
         "width": 370,
         "height": 60
       },
       "enabled": true,
       "depth": 3,
-      "pid": 26991,
+      "pid": 17064,
       "hittable": true,
       "ref": "e35",
       "kind": "text"
@@ -705,13 +706,13 @@
       "label": "Section 8",
       "rect": {
         "x": 16,
-        "y": 817.6666463216145,
+        "y": 833.3333129882812,
         "width": 370,
         "height": 18
       },
       "enabled": true,
       "depth": 2,
-      "pid": 26991,
+      "pid": 17064,
       "hittable": true,
       "ref": "e36",
       "kind": "text"
@@ -725,13 +726,13 @@
       "label": "Section 8",
       "rect": {
         "x": 16,
-        "y": 817.6666463216145,
+        "y": 833.3333129882812,
         "width": 370,
         "height": 18
       },
       "enabled": true,
       "depth": 3,
-      "pid": 26991,
+      "pid": 17064,
       "hittable": true,
       "ref": "e37",
       "kind": "text"
@@ -745,14 +746,14 @@
       "label": "Deterministic agreement paragraph 8 of 14. Nothing in this section is actionable; it only adds scroll distance between the top of the screen and the accept button.",
       "rect": {
         "x": 16,
-        "y": 839.6666463216145,
+        "y": 855.3333129882812,
         "width": 370,
-        "height": 34.33335367838549
+        "height": 18.66668701171875
       },
       "enabled": true,
       "depth": 2,
-      "pid": 26991,
-      "hittable": true,
+      "pid": 17064,
+      "hittable": false,
       "ref": "e38",
       "kind": "text"
     },
@@ -765,14 +766,14 @@
       "label": "Deterministic agreement paragraph 8 of 14. Nothing in this section is actionable; it only adds scroll distance between the top of the screen and the accept button.",
       "rect": {
         "x": 16,
-        "y": 839.6666463216145,
+        "y": 855.3333129882812,
         "width": 370,
-        "height": 34.33335367838549
+        "height": 18.66668701171875
       },
       "enabled": true,
       "depth": 3,
-      "pid": 26991,
-      "hittable": true,
+      "pid": 17064,
+      "hittable": false,
       "ref": "e39",
       "kind": "text"
     },
@@ -785,13 +786,13 @@
       "value": "0%",
       "rect": {
         "x": 369,
-        "y": 128.33333333333331,
+        "y": 144,
         "width": 30,
-        "height": 689.6666666666667
+        "height": 668
       },
       "enabled": true,
       "depth": 2,
-      "pid": 26991,
+      "pid": 17064,
       "hittable": true,
       "ref": "e40",
       "kind": "other"
@@ -804,14 +805,14 @@
       "label": "Horizontal scroll bar, 1 page",
       "value": "0%",
       "rect": {
-        "x": 56,
-        "y": 841,
-        "width": 290,
+        "x": 62,
+        "y": 807,
+        "width": 278,
         "height": 30
       },
       "enabled": true,
       "depth": 2,
-      "pid": 26991,
+      "pid": 17064,
       "hittable": true,
       "ref": "e41",
       "kind": "other"
@@ -825,13 +826,13 @@
       "value": "0%",
       "rect": {
         "x": 369,
-        "y": 128.33333333333331,
+        "y": 144,
         "width": 30,
-        "height": 689.6666666666667
+        "height": 668
       },
       "enabled": true,
       "depth": 2,
-      "pid": 26991,
+      "pid": 17064,
       "hittable": true,
       "ref": "e42",
       "kind": "other"
@@ -844,14 +845,14 @@
       "label": "Horizontal scroll bar, 1 page",
       "value": "0%",
       "rect": {
-        "x": 56,
-        "y": 841,
-        "width": 290,
+        "x": 62,
+        "y": 807,
+        "width": 278,
         "height": 30
       },
       "enabled": true,
       "depth": 2,
-      "pid": 26991,
+      "pid": 17064,
       "hittable": true,
       "ref": "e43",
       "kind": "other"
@@ -866,13 +867,13 @@
       "identifier": "continue-button",
       "rect": {
         "x": 16,
-        "y": 799.9999802907307,
+        "y": 800.000020980835,
         "width": 370,
         "height": 46
       },
       "enabled": true,
       "depth": 1,
-      "pid": 26991,
+      "pid": 17064,
       "hittable": true,
       "ref": "e44",
       "kind": "other"

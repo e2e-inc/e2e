@@ -1,7 +1,7 @@
 screen
   application "e2e Benchmark"
     navigation #Stack Transitions
-      button "Benchmark Examples"
+      button "Benchmark Examples" #BackButton
       text "Stack Transitions"
     navigation #Step One
       text "Step One"
@@ -11,5 +11,8 @@ screen
     text "Continue pushes step two."
       text "Continue pushes step two."
     other "Continue" #stack-continue
+    toolbar "Toolbar" #Toolbar
+    toolbar "Toolbar" #Toolbar
     button "Steps, tab, 1 of 2" [selected] #tab-steps
     button "Plain, tab, 2 of 2" #tab-plain
+    toolbar "Toolbar" #Toolbar

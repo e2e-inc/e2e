@@ -13,7 +13,7 @@
       },
       "enabled": true,
       "depth": 0,
-      "pid": 31088,
+      "pid": 20737,
       "hittable": false,
       "ref": "e1",
       "kind": "application"
@@ -26,13 +26,13 @@
       "identifier": "Apple Pay",
       "rect": {
         "x": 0,
-        "y": 56.33333333333334,
+        "y": 62,
         "width": 402,
-        "height": 44
+        "height": 54
       },
       "enabled": true,
       "depth": 1,
-      "pid": 31088,
+      "pid": 20737,
       "hittable": true,
       "ref": "e2",
       "kind": "navigation-bar"
@@ -44,15 +44,16 @@
       "role": "UIAccessibilityBackButtonElement",
       "subrole": "UIAccessibilityElement",
       "label": "Benchmark Examples",
+      "identifier": "BackButton",
       "rect": {
-        "x": 0,
-        "y": 56.33333333333334,
-        "width": 68,
+        "x": 16.00000000000001,
+        "y": 62,
+        "width": 219.66666666666666,
         "height": 44
       },
       "enabled": true,
       "depth": 2,
-      "pid": 31088,
+      "pid": 20737,
       "hittable": true,
       "ref": "e3",
       "kind": "button"
@@ -64,14 +65,14 @@
       "role": "UILabel",
       "label": "Apple Pay",
       "rect": {
-        "x": 161.33333333333334,
-        "y": 68.00000000000001,
-        "width": 79.33333333333334,
-        "height": 20.33333333333333
+        "x": 247.66666666666663,
+        "y": 73.66666666666666,
+        "width": 79.33333333333331,
+        "height": 20.66666666666667
       },
       "enabled": true,
       "depth": 2,
-      "pid": 31088,
+      "pid": 20737,
       "hittable": true,
       "ref": "e4",
       "kind": "text"
@@ -85,13 +86,13 @@
       "label": "Order summary",
       "rect": {
         "x": 123,
-        "y": 380.99998982747394,
+        "y": 389,
         "width": 156,
         "height": 26.333343505859375
       },
       "enabled": true,
       "depth": 1,
-      "pid": 31088,
+      "pid": 20737,
       "hittable": true,
       "ref": "e5",
       "kind": "text"
@@ -105,13 +106,13 @@
       "label": "Order summary",
       "rect": {
         "x": 123,
-        "y": 380.99998982747394,
+        "y": 389,
         "width": 156,
         "height": 26.333343505859375
       },
       "enabled": true,
       "depth": 2,
-      "pid": 31088,
+      "pid": 20737,
       "hittable": true,
       "ref": "e6",
       "kind": "text"
@@ -125,13 +126,13 @@
       "label": "Trail Mix 500 g — $6.99",
       "rect": {
         "x": 40.33333396911621,
-        "y": 440.0000108083089,
+        "y": 447.6666774749756,
         "width": 321.33331298828125,
         "height": 18
       },
       "enabled": true,
       "depth": 1,
-      "pid": 31088,
+      "pid": 20737,
       "hittable": true,
       "ref": "e7",
       "kind": "text"
@@ -145,13 +146,13 @@
       "label": "Trail Mix 500 g — $6.99",
       "rect": {
         "x": 40.33333396911621,
-        "y": 440.0000108083089,
+        "y": 447.6666774749756,
         "width": 321.33331298828125,
         "height": 18
       },
       "enabled": true,
       "depth": 2,
-      "pid": 31088,
+      "pid": 20737,
       "hittable": true,
       "ref": "e8",
       "kind": "text"
@@ -165,13 +166,13 @@
       "label": "Rush delivery — $2.00",
       "rect": {
         "x": 40.33333396911621,
-        "y": 464.00000890096027,
+        "y": 471.66667556762695,
         "width": 321.33331298828125,
         "height": 18
       },
       "enabled": true,
       "depth": 1,
-      "pid": 31088,
+      "pid": 20737,
       "hittable": true,
       "ref": "e9",
       "kind": "text"
@@ -185,13 +186,13 @@
       "label": "Rush delivery — $2.00",
       "rect": {
         "x": 40.33333396911621,
-        "y": 464.00000890096027,
+        "y": 471.66667556762695,
         "width": 321.33331298828125,
         "height": 18
       },
       "enabled": true,
       "depth": 2,
-      "pid": 31088,
+      "pid": 20737,
       "hittable": true,
       "ref": "e10",
       "kind": "text"
@@ -205,13 +206,13 @@
       "label": "Total — $8.99",
       "rect": {
         "x": 40.33333396911621,
-        "y": 492.00001271565753,
+        "y": 499.6666793823242,
         "width": 321.33331298828125,
         "height": 19.333343505859375
       },
       "enabled": true,
       "depth": 1,
-      "pid": 31088,
+      "pid": 20737,
       "hittable": true,
       "ref": "e11",
       "kind": "text"
@@ -225,13 +226,13 @@
       "label": "Total — $8.99",
       "rect": {
         "x": 40.33333396911621,
-        "y": 492.00001271565753,
+        "y": 499.6666793823242,
         "width": 321.33331298828125,
         "height": 19.333343505859375
       },
       "enabled": true,
       "depth": 2,
-      "pid": 31088,
+      "pid": 20737,
       "hittable": true,
       "ref": "e12",
       "kind": "text"
@@ -246,13 +247,13 @@
       "identifier": "apple-pay-button",
       "rect": {
         "x": 24,
-        "y": 543.6666768391926,
+        "y": 551.3333435058594,
         "width": 354,
         "height": 49.666656494140625
       },
       "enabled": true,
       "depth": 1,
-      "pid": 31088,
+      "pid": 20737,
       "hittable": true,
       "ref": "e13",
       "kind": "other"

@@ -13,7 +13,7 @@
       },
       "enabled": true,
       "depth": 0,
-      "pid": 20499,
+      "pid": 34753,
       "hittable": false,
       "ref": "e1",
       "kind": "application"
@@ -26,13 +26,13 @@
       "identifier": "Stack Transitions",
       "rect": {
         "x": 0,
-        "y": 56.33333333333334,
+        "y": 62,
         "width": 402,
-        "height": 44
+        "height": 54
       },
       "enabled": true,
       "depth": 1,
-      "pid": 20499,
+      "pid": 34753,
       "hittable": true,
       "ref": "e2",
       "kind": "navigation-bar"
@@ -44,15 +44,16 @@
       "role": "UIAccessibilityBackButtonElement",
       "subrole": "UIAccessibilityElement",
       "label": "Benchmark Examples",
+      "identifier": "BackButton",
       "rect": {
-        "x": 0,
-        "y": 56.33333333333334,
-        "width": 68,
+        "x": 16,
+        "y": 62,
+        "width": 44,
         "height": 44
       },
       "enabled": true,
       "depth": 2,
-      "pid": 20499,
+      "pid": 34753,
       "hittable": true,
       "ref": "e3",
       "kind": "button"
@@ -65,13 +66,13 @@
       "label": "Stack Transitions",
       "rect": {
         "x": 132.33333333333331,
-        "y": 68.00000000000001,
+        "y": 73.66666666666666,
         "width": 137.33333333333331,
-        "height": 20.33333333333333
+        "height": 20.66666666666667
       },
       "enabled": true,
       "depth": 2,
-      "pid": 20499,
+      "pid": 34753,
       "hittable": true,
       "ref": "e4",
       "kind": "text"
@@ -84,13 +85,13 @@
       "identifier": "Step One",
       "rect": {
         "x": 0,
-        "y": 100.33333333333331,
+        "y": 126,
         "width": 402,
-        "height": 44
+        "height": 54
       },
       "enabled": true,
       "depth": 1,
-      "pid": 20499,
+      "pid": 34753,
       "hittable": true,
       "ref": "e5",
       "kind": "navigation-bar"
@@ -102,14 +103,14 @@
       "role": "UILabel",
       "label": "Step One",
       "rect": {
-        "x": 164.33333333333334,
-        "y": 111.99999999999999,
-        "width": 73.66666666666666,
-        "height": 20.33333333333333
+        "x": 164,
+        "y": 137.66666666666666,
+        "width": 73.66666666666669,
+        "height": 20.666666666666657
       },
       "enabled": true,
       "depth": 2,
-      "pid": 20499,
+      "pid": 34753,
       "hittable": true,
       "ref": "e6",
       "kind": "text"
@@ -123,13 +124,13 @@
       "identifier": "stack-step-one",
       "rect": {
         "x": 0,
-        "y": 144.33333333333331,
+        "y": 180,
         "width": 402,
-        "height": 646.6666870117188
+        "height": 611
       },
       "enabled": true,
       "depth": 1,
-      "pid": 20499,
+      "pid": 34753,
       "hittable": true,
       "ref": "e7",
       "kind": "other"
@@ -143,13 +144,13 @@
       "label": "Step one",
       "rect": {
         "x": 160,
-        "y": 168.33333333333331,
+        "y": 204,
         "width": 81.66667175292969,
         "height": 24
       },
       "enabled": true,
       "depth": 1,
-      "pid": 20499,
+      "pid": 34753,
       "hittable": true,
       "ref": "e8",
       "kind": "text"
@@ -163,13 +164,13 @@
       "label": "Step one",
       "rect": {
         "x": 160,
-        "y": 168.33333333333331,
+        "y": 204,
         "width": 81.66667175292969,
         "height": 24
       },
       "enabled": true,
       "depth": 2,
-      "pid": 20499,
+      "pid": 34753,
       "hittable": true,
       "ref": "e9",
       "kind": "text"
@@ -183,13 +184,13 @@
       "label": "Continue pushes step two.",
       "rect": {
         "x": 120.33333587646484,
-        "y": 200.33333333333331,
+        "y": 236,
         "width": 161.33331298828125,
         "height": 15.666664123535156
       },
       "enabled": true,
       "depth": 1,
-      "pid": 20499,
+      "pid": 34753,
       "hittable": true,
       "ref": "e10",
       "kind": "text"
@@ -203,13 +204,13 @@
       "label": "Continue pushes step two.",
       "rect": {
         "x": 120.33333587646484,
-        "y": 200.33333333333331,
+        "y": 236,
         "width": 161.33331298828125,
         "height": 15.666664123535156
       },
       "enabled": true,
       "depth": 2,
-      "pid": 20499,
+      "pid": 34753,
       "hittable": true,
       "ref": "e11",
       "kind": "text"
@@ -224,19 +225,59 @@
       "identifier": "stack-continue",
       "rect": {
         "x": 24,
-        "y": 723.6666463216145,
+        "y": 723.6666870117188,
         "width": 354,
         "height": 43.33331298828125
       },
       "enabled": true,
       "depth": 1,
-      "pid": 20499,
+      "pid": 34753,
       "hittable": true,
       "ref": "e12",
       "kind": "other"
     },
     {
       "index": 12,
+      "parentIndex": 0,
+      "type": "Toolbar",
+      "role": "_UIFloatingBarContainerView",
+      "label": "Toolbar",
+      "identifier": "Toolbar",
+      "rect": {
+        "x": 0,
+        "y": 116,
+        "width": 402,
+        "height": 675
+      },
+      "enabled": true,
+      "depth": 1,
+      "pid": 34753,
+      "hittable": true,
+      "ref": "e13",
+      "kind": "toolbar"
+    },
+    {
+      "index": 13,
+      "parentIndex": 0,
+      "type": "Toolbar",
+      "role": "_UIFloatingBarContainerView",
+      "label": "Toolbar",
+      "identifier": "Toolbar",
+      "rect": {
+        "x": 0,
+        "y": 116,
+        "width": 402,
+        "height": 675
+      },
+      "enabled": true,
+      "depth": 1,
+      "pid": 34753,
+      "hittable": true,
+      "ref": "e14",
+      "kind": "toolbar"
+    },
+    {
+      "index": 14,
       "parentIndex": 0,
       "type": "Button",
       "role": "RCTViewComponentView",
@@ -245,20 +286,20 @@
       "identifier": "tab-steps",
       "rect": {
         "x": 0,
-        "y": 791.3333536883194,
+        "y": 791.3333333432674,
         "width": 201,
         "height": 48.66668701171875
       },
       "enabled": true,
       "selected": true,
       "depth": 1,
-      "pid": 20499,
+      "pid": 34753,
       "hittable": true,
-      "ref": "e13",
+      "ref": "e15",
       "kind": "button"
     },
     {
-      "index": 13,
+      "index": 15,
       "parentIndex": 0,
       "type": "Button",
       "role": "RCTViewComponentView",
@@ -267,16 +308,36 @@
       "identifier": "tab-plain",
       "rect": {
         "x": 201,
-        "y": 791.3333536883194,
+        "y": 791.3333333432674,
         "width": 201,
         "height": 48.66668701171875
       },
       "enabled": true,
       "depth": 1,
-      "pid": 20499,
+      "pid": 34753,
       "hittable": true,
-      "ref": "e14",
+      "ref": "e16",
       "kind": "button"
+    },
+    {
+      "index": 16,
+      "parentIndex": 0,
+      "type": "Toolbar",
+      "role": "_UIFloatingBarContainerView",
+      "label": "Toolbar",
+      "identifier": "Toolbar",
+      "rect": {
+        "x": 0,
+        "y": 0,
+        "width": 402,
+        "height": 874
+      },
+      "enabled": true,
+      "depth": 1,
+      "pid": 34753,
+      "hittable": true,
+      "ref": "e17",
+      "kind": "toolbar"
     }
   ],
   "viewport": {

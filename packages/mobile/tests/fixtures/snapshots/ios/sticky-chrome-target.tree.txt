@@ -1,7 +1,7 @@
 screen
   application "e2e Benchmark"
     navigation #Sticky Chrome Target
-      button "Benchmark Examples"
+      button "Benchmark Examples" #BackButton
       text "Sticky Chrome Target"
     scroll-view
       text "Read the agreement, tap Accept terms at the bottom, then Continue."

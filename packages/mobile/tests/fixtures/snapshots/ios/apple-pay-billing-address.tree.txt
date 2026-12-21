@@ -1,7 +1,7 @@
 screen
   application "e2e Benchmark"
     navigation #Apple Pay Billing Address
-      button "Benchmark Examples"
+      button "Benchmark Examples" #BackButton
       text "Apple Pay Billing Address"
     text "Order summary"
       text "Order summary"
