@@ -277,7 +277,7 @@ async function primaryTap(step: Step, skip?: () => Promise<boolean>): Promise<vo
   if (step.touchscreen) return touchTapNode(step, 1, undefined, skip);
   const target = await actionableTarget(step, true);
   if (skip !== undefined && (await skip())) return;
-  await clickNode(step, target, {});
+  await clickNode(step, target, {}, skip);
 }
 
 async function focus(step: Step): Promise<void> {
@@ -878,7 +878,7 @@ async function click(page: CdpPage, budget: CallBudget, at: ViewportPoint, optio
   ));
 }
 
-async function clickNode(step: Step, target: ActionableTarget, options: ClickOptions): Promise<void> {
+async function clickNode(step: Step, target: ActionableTarget, options: ClickOptions, skip?: () => Promise<boolean>): Promise<void> {
   const { page, budget } = step;
   const { modifiers } = options;
   const run = async (): Promise<void> => {
@@ -890,8 +890,9 @@ async function clickNode(step: Step, target: ActionableTarget, options: ClickOpt
       }
       const missed = await missedUnderPointer(step, at);
       if (missed === undefined) break;
-      if (step.deadline.expired()) throw stale(missed);
+      if (step.deadline.expired()) throw notActionable(`the element cannot take the action: ${missed}`);
       at = await actionableTarget(step, true);
+      if (skip !== undefined && (await skip())) return;
     }
     await click(page, budget, at.point, { ...options, modifiers: [] });
   };
