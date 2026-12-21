@@ -238,8 +238,9 @@ async function askAll(
   batches: readonly Batch[],
   diff: string,
   options: DecisionFilterOptions,
-  { signal, startModelCall }: TestFilterContext,
+  context: TestFilterContext,
 ): Promise<{ readonly answers: Answers; readonly spend: Spend; readonly failures: readonly unknown[] }> {
+  const { signal } = context;
   const stop = new AbortController();
   const abortSignal = AbortSignal.any([signal, stop.signal]);
   const answers: Answers = { tests: new Map(), setups: new Map() };
@@ -249,7 +250,7 @@ async function askAll(
   const work = async (): Promise<void> => {
     for (let batch = batches[next++]; batch !== undefined && !stop.signal.aborted; batch = batches[next++]) {
       try {
-        const finish = startModelCall?.();
+        const finish = context.startModelCall?.();
         const { probabilities, usage, providerMetadata } = await decideBooleans(
           options,
           { diff, testFiles: batch.testFiles },
