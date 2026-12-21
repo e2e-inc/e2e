@@ -2284,7 +2284,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     const expanded = tag === 'details' && isHtml(el) && ARIA_EXPANDED_ROLES.indexOf(role ?? '') !== -1 ? getAttr(el, 'open') !== null : ariaBoolean(el, 'aria-expanded');
 
     let ariaRead: RawObservedNode['ariaRead'];
-    if (options.mode.kind === 'all' && target !== el && role !== null) {
+    if (options.mode.kind === 'all' && target !== el && (role !== null || ariaRoleOf(el) !== null)) {
       const ownDisabled = isDisabled(el);
       if (ownDisabled !== disabled || own.checked !== checked) {
         ariaRead = { role, name, level, states: { disabled: ownDisabled, checked: own.checked ?? false } };
