@@ -68,7 +68,7 @@ async function captureOnce(context: ScreenContext, request: CaptureRequest, read
   const masked: ImageBox[] = [];
   for (const mask of request.masks) {
     for (const node of await engine.readAllNow(mask, reads)) {
-      if (isNodeVisible(node) && node.rect !== undefined) masked.push(node.rect);
+      if (node.rect !== undefined && (engine.session.domClasses || isNodeVisible(node))) masked.push(node.rect);
     }
   }
   const pixelScale = pixels.scale > 0 ? pixels.scale : 1;
