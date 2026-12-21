@@ -9,13 +9,13 @@ describe('locators', () => {
       <form><input name="hasAttribute"></form>
       <canvas><form><input name="hasAttribute"></form></canvas>
       <div hidden><canvas><form><input name="hasAttribute"></form></canvas></div>
-      <label>Search<input data-testid="Search" placeholder="Search"></label>
+      <label>Search<input data-testid="Search" placeholder="Search" value="Kyoto"></label>
       <form><input name="children" aria-label="Children"><button>Submit</button></form>
       <button>Save</button>`));
     await context.app.open();
     const { screen } = context;
 
-    for (const search of [screen.getByTestId('Search'), screen.getByPlaceholder('Search'), screen.getByLabel('Search')]) {
+    for (const search of [screen.getByTestId('Search'), screen.getByPlaceholder('Search'), screen.getByLabel('Search'), screen.getByDisplayValue('Kyoto'), screen.locator('body').getByDisplayValue('Kyoto')]) {
       await expect(search).toHaveCount(1);
       await expect(search).toHaveRole('textbox');
     }
