@@ -3031,7 +3031,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
           }
           if (childLabel === null && !(childTag === 'table' && addsContentToName(childRole))) {
             let svgTitle: string | null = null;
-            if (childRole === 'img' && childTag === 'svg') {
+            if (namespaceOf(childEl) === 'http://www.w3.org/2000/svg') {
               for (let c = firstElChild(childEl); c !== null; c = nextElSibling(c)) {
                 if (tagOf(c).toLowerCase() === 'title') {
                   svgTitle = textContentOf(c);
@@ -3041,7 +3041,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
             }
             const candidates = childRole === 'img'
               ? [getAttr(childEl, 'alt'), svgTitle, getAttr(childEl, 'title')]
-              : [getAttr(childEl, 'title')];
+              : [svgTitle, getAttr(childEl, 'title')];
             for (const candidate of candidates) {
               if (candidate !== null && candidate.trim() !== '') {
                 childLabel = candidate;

@@ -121,6 +121,12 @@ describe('Chromium CDP selector and role-query parity', () => {
     `);
     await expectSameAsPlaywright('role=button[name="Seat A1"]', ['seat']);
     await expectSameAsPlaywright('role=link[name="Seat B2"]', ['seat-link']);
+    await setBoth(`
+      <svg width="100" height="40"><a href="#home" data-testid="home-link"><g role="img"><title>Home</title><rect width="40" height="40"/></g></a></svg>
+      <svg width="100" height="40"><a href="#back" data-testid="back-link"><g role="group"><title>Back</title><rect width="40" height="40"/></g></a></svg>
+    `);
+    await expectSameAsPlaywright('role=link[name="Home"]', ['home-link']);
+    await expectSameAsPlaywright('role=link[name="Back"]', ['back-link']);
   });
 
   it('aligns raw role= shadow-host accname in default and include-hidden modes', async () => {
