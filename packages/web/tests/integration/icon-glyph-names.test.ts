@@ -1,7 +1,7 @@
 import { chromium, selectors, type Browser, type Page } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { EngineCall, LocatorExpression, SemanticNode } from '@e2e-dev/core/engine';
-import { CLOSED_SHADOW_SELECTOR_ENGINES, SEARCH_ROOTS_SELECTOR_ENGINE } from '../../src/closed-shadow.ts';
+import { CLOSED_SHADOW_ROOTS_INIT_SCRIPT, CLOSED_SHADOW_SELECTOR_ENGINES, SEARCH_ROOTS_SELECTOR_ENGINE } from '../../src/closed-shadow.ts';
 import { web } from '../../src/index.ts';
 import { projectExpression } from '../../src/locators.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
@@ -143,16 +143,21 @@ describe('a substring name through the Firefox and WebKit locator projection, ru
     await selectors.register(roots.name, { content: `(${roots.source})()` });
     browser = await chromium.launch();
     page = await browser.newPage();
-    await page.setContent(PAGE);
+    await page.addInitScript(CLOSED_SHADOW_ROOTS_INIT_SCRIPT);
+    await page.goto('about:blank');
+    await page.setContent(
+      `${PAGE}<x-twins></x-twins><script>document.querySelector('x-twins').attachShadow({ mode: 'closed' }).innerHTML = '<button>Twin one</button><button>Twin two</button>';</script>`,
+    );
   });
 
   afterAll(async () => {
     await browser?.close();
   });
 
-  it('compares upper-cased text as Playwright does and still reads an icon glyph as a space', async () => {
+  it('compares upper-cased text as Playwright does, reads an icon glyph as a space, and keeps every match in a closed shadow root', async () => {
     expect(await texts('link', 'STRASSE')).toEqual(['Straße ändern']);
     expect(await texts('link', 'IŞIK')).toEqual(['ışık ayarları']);
     expect(await texts('button', 'log OUT')).toEqual(['Logout']);
+    expect(await texts('button', 'TWIN')).toEqual(['Twin one', 'Twin two']);
   });
 });

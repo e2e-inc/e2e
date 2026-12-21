@@ -4,6 +4,7 @@ import { SEARCH_ROOTS_SELECTOR_ENGINE } from './closed-shadow.ts';
 import { exactLabelSelector } from './label-selector.ts';
 import { SECURE_FIELD_SELECTOR } from '@e2e-dev/dom';
 import { SHOWN_SELECTOR } from './shown-selector.ts';
+import { upperCaseNamePattern } from './upper-case-name.ts';
 
 type PwScope = Page | FrameLocator | PwLocator;
 
@@ -78,8 +79,8 @@ type Candidates =
 
 const GLYPH_OR_SPACE = '[\\s\\p{Co}]';
 
-function glyphTolerantName(name: string, exact: boolean): RegExp {
-  return tolerantPattern(name.replace(/[\u200b\u00ad]/g, ''), exact, GLYPH_OR_SPACE);
+function glyphTolerantName(name: string): RegExp {
+  return tolerantPattern(name.replace(/[\u200b\u00ad]/g, ''), true, GLYPH_OR_SPACE);
 }
 
 function whitespaceTolerantText(text: string, exact: boolean): RegExp {
@@ -120,11 +121,8 @@ function candidatesOf(query: SemanticQuery, testIdAttribute: string): Candidates
       const name = query.name;
       if (name === undefined) return { kind: 'playwright', locate: (roots) => roots.getByRole(role, options) };
       if (name.kind === 'regexp') return { kind: 'playwright', locate: (roots) => roots.getByRole(role, { ...options, name: patternToPw(name) }) };
-      if (name.exact) return { kind: 'playwright', locate: (roots) => roots.getByRole(role, { ...options, name: glyphTolerantName(name.value, true) }) };
-      return {
-        kind: 'playwright',
-        locate: (roots) => roots.getByRole(role, { ...options, name: name.value }).or(roots.getByRole(role, { ...options, name: glyphTolerantName(name.value, false) })),
-      };
+      const pattern = name.exact ? glyphTolerantName(name.value) : selectorSafeRegExp(upperCaseNamePattern(name.value));
+      return { kind: 'playwright', locate: (roots) => roots.getByRole(role, { ...options, name: pattern }) };
     }
     case 'label':
       return query.value.kind === 'string' && query.value.exact
