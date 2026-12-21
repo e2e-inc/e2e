@@ -740,6 +740,20 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
+  it('refuses to select an option marked aria-disabled', async () => {
+    const own = await tab('/plain');
+    try {
+      await own.evaluateMainWorld(own.mainFrame, `document.body.innerHTML = '<select id="ship"><option>Mail</option><option aria-disabled="true">Rush</option></select>'`);
+      await expect(performOnNode(own, registry, (await onlyNode(own, '#ship')).ref, { kind: 'selectOption', value: 'Rush' }, call(300))).rejects.toMatchObject({
+        code: 'NOT_ACTIONABLE',
+        message: expect.stringContaining('not enabled'),
+      });
+      expect(await own.evaluateMainWorld(own.mainFrame, `document.querySelector('#ship').value`)).toBe('Mail');
+    } finally {
+      await own.close();
+    }
+  });
+
   it('taps help text in an aria-disabled group, and refuses the widgets the group disables', async () => {
     const own = await tab('/plain');
     try {

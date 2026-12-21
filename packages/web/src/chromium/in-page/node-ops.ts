@@ -223,14 +223,13 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     }
     return target;
   };
+  const isAriaDisabled = (widget: Element): boolean =>
+    above(widget, '[aria-disabled="true" i]') !== null &&
+    readSemanticsFunction(widget, { testIdAttribute: '', secureFieldSelector: SECURE_FIELD_SELECTOR, mode: { kind: 'node' } }).states.disabled;
   const isDisabled = (target: Element): boolean => {
     const control = elClosest(target, 'button, input, select, textarea, option, optgroup');
     if (control !== null && elMatches(control, ':disabled')) return true;
-    const widget = labelled(target);
-    return (
-      above(widget, '[aria-disabled="true" i]') !== null &&
-      readSemanticsFunction(widget, { testIdAttribute: '', secureFieldSelector: SECURE_FIELD_SELECTOR, mode: { kind: 'node' } }).states.disabled
-    );
+    return isAriaDisabled(labelled(target));
   };
   const closedRoots = (globalThis as Record<symbol, (WeakMap<Element, ShadowRoot> & { readonly count?: number }) | undefined>)[Symbol.for('e2e.closedShadowRoots')];
   const modalOrder = (globalThis as Record<symbol, WeakMap<Element, number> | undefined>)[Symbol.for('e2e.modalDialogOrder')];
@@ -530,7 +529,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const byValue = wanted.label !== undefined && options.some((each) => each.value === wanted.label) ? `; an option has the value ${JSON.stringify(wanted.label)}: pass { value: ${JSON.stringify(wanted.label)} }` : '';
       return { ok: false, reason: `no option matches ${JSON.stringify(wanted)}; the options are ${options.map((each) => JSON.stringify(each.label)).join(', ')}${byValue}` };
     }
-    if (elMatches(option, ':disabled')) return { ok: false, reason: `option being selected is not enabled: ${JSON.stringify(option.label)} is disabled` };
+    if (elMatches(option, ':disabled') || isAriaDisabled(option)) return { ok: false, reason: `option being selected is not enabled: ${JSON.stringify(option.label)} is disabled` };
     return { index };
   };
   const labelled = (target: Element = live()): Element => {
