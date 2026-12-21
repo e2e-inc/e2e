@@ -1,10 +1,11 @@
 import { existsSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { chromium, webkit, type Browser, type Page } from 'playwright-core';
+import { chromium, webkit, type Browser, type FrameLocator, type Page } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { LocatorAction, SemanticNode } from '@e2e-dev/core/engine';
 import { classifyActionError, dispatchLocatorAction } from '../../src/actions.ts';
+import { CLOSED_SHADOW_ROOTS_INIT_SCRIPT } from '../../src/closed-shadow.ts';
 import { ElementList } from '../../src/element-list.ts';
 import { captureDocument } from '../../src/observation.ts';
 import type { ActionTarget } from '../../src/support.ts';
@@ -47,11 +48,16 @@ const test = it.extend<{ page: Page }>({
 
 const KINDS = ['locator', 'element'] as const;
 
-async function targetOf(page: Page, kind: (typeof KINDS)[number], selector: string): Promise<ActionTarget> {
-  const locator = page.locator(selector);
+async function targetOf(page: Page, kind: (typeof KINDS)[number], selector: string, scope: Page | FrameLocator = page): Promise<ActionTarget> {
+  const locator = scope.locator(selector);
   if (kind === 'locator') return { kind, locator };
   const walk = new ElementList(await locator.evaluateHandle((node) => [node]));
   return { kind, element: await walk.at(0) };
+}
+
+async function recordClosedRoots(page: Page): Promise<void> {
+  await page.addInitScript(CLOSED_SHADOW_ROOTS_INIT_SCRIPT);
+  await page.goto('about:blank');
 }
 
 const REFUSAL_TIMEOUT_MS = 500;
@@ -245,6 +251,22 @@ const ELEMENT_PLUS_CASES = [
   ['radio', '#large'],
 ] as const;
 
+const VISUALLY_HIDDEN_PAGE = `<style>
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border-width:0}
+.visually-hidden{position:absolute!important;width:1px!important;height:1px!important;padding:0!important;margin:-1px!important;overflow:hidden!important;clip:rect(0,0,0,0)!important;white-space:nowrap!important;border:0!important}
+label{display:inline-flex;align-items:center;gap:8px;cursor:pointer}
+.track{width:44px;height:24px;border-radius:12px;background:#ccc}
+</style>
+<label><input type="checkbox" class="sr-only" id="toggle"><div class="track"></div><span>Email notifications</span></label>
+<label><input type="checkbox" class="sr-only" id="plain"><span>Plain label</span></label>
+<label><input type="radio" name="plan" class="visually-hidden" id="pro"><span>Pro</span></label>`;
+
+const VISUALLY_HIDDEN_CASES = [
+  ['Tailwind sr-only toggle switch', '#toggle'],
+  ['Tailwind sr-only checkbox in a text label', '#plain'],
+  ['Bootstrap visually-hidden radio', '#pro'],
+] as const;
+
 describe.each(KINDS)('a control its own label covers, through the %s target', (kind) => {
   test.concurrent.for(ELEMENT_PLUS_CASES)('checks an Element Plus %s', async ([, selector], { page }) => {
     await page.setContent(ELEMENT_PLUS_PAGE);
@@ -299,6 +321,450 @@ describe.each(KINDS)('a control its own label covers, through the %s target', (k
     }
   });
 
+  test.concurrent.for(VISUALLY_HIDDEN_CASES)('checks and taps a %s through its label', async ([, selector], { page }) => {
+    for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
+      await page.setContent(VISUALLY_HIDDEN_PAGE);
+      expect(await perform(await targetOf(page, kind, selector), action)).toBeUndefined();
+      expect(await page.isChecked(selector)).toBe(true);
+    }
+  });
+
+  test.concurrent('unchecks a Tailwind sr-only toggle switch through its label', async ({ page }) => {
+    await page.setContent(VISUALLY_HIDDEN_PAGE);
+    await page.evaluate(() => {
+      (document.getElementById('toggle') as HTMLInputElement).checked = true;
+    });
+    expect(await perform(await targetOf(page, kind, '#toggle'), { kind: 'uncheck' })).toBeUndefined();
+    expect(await page.isChecked('#toggle')).toBe(false);
+  });
+
+  test.concurrent('still refuses a Tailwind sr-only checkbox whose label has a link at its centre, and follows no link', async ({ page }) => {
+    await page.setContent(`<style>.sr-only{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0,0,0,0)}</style>
+      <label style="display:inline-block;width:120px;text-align:center"><input type="checkbox" class="sr-only" id="c"><a href="#went">Terms</a></label>`);
+    for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
+      expect(await perform(await targetOf(page, kind, '#c'), action, REFUSAL_TIMEOUT_MS)).toMatchObject({ code: 'NOT_ACTIONABLE' });
+      expect(await page.isChecked('#c')).toBe(false);
+      expect(page.url()).not.toContain('#went');
+    }
+  });
+
+  test.concurrent('checks a Tailwind sr-only checkbox inside a padded label at its own point, past a link at the label centre', async ({ page }) => {
+    await page.setContent(`<style>.sr-only{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0,0,0,0)}</style>
+      <label style="display:inline-block;padding:6px"><input type="checkbox" class="sr-only" id="c">I agree to the <a href="#went">Terms of Service and the Privacy Policy</a></label>`);
+    for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
+      await page.evaluate(() => {
+        (document.getElementById('c') as HTMLInputElement).checked = false;
+      });
+      expect(await perform(await targetOf(page, kind, '#c'), action)).toBeUndefined();
+      expect(await page.isChecked('#c')).toBe(true);
+      expect(page.url()).not.toContain('#went');
+    }
+  });
+
+  test.concurrent('still refuses a Tailwind sr-only checkbox whose label has a link at its centre once its dialog takes pointer events, and follows no link', async ({ page }) => {
+    for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
+      await page.setContent(`<style>.sr-only{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0,0,0,0)}</style>
+        <div id="dialog" style="pointer-events:none"><label style="display:inline-block;width:140px;text-align:center"><input type="checkbox" class="sr-only" id="c"><a href="#went">Terms</a></label></div>
+        <script>setTimeout(() => document.getElementById('dialog').style.pointerEvents = '', 300)</script>`);
+      expect(await perform(await targetOf(page, kind, '#c'), action, REFUSAL_TIMEOUT_MS * 2)).toMatchObject({ code: 'NOT_ACTIONABLE' });
+      expect(await page.isChecked('#c')).toBe(false);
+      expect(page.url()).not.toContain('#went');
+    }
+  });
+
+  test.concurrent('still refuses a Tailwind sr-only checkbox whose label has a display: contents link at its centre, and follows no link', async ({ page }) => {
+    for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
+      await page.setContent(`<style>.sr-only{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0,0,0,0)}</style>
+        <div id="dialog" style="pointer-events:none"><label style="display:inline-block;width:140px;text-align:center"><input type="checkbox" class="sr-only" id="c"><a href="#went" style="display:contents">Terms</a></label></div>
+        <script>setTimeout(() => document.getElementById('dialog').style.pointerEvents = '', 300)</script>`);
+      expect(await perform(await targetOf(page, kind, '#c'), action, REFUSAL_TIMEOUT_MS * 2)).toMatchObject({ code: 'NOT_ACTIONABLE' });
+      expect(await page.isChecked('#c')).toBe(false);
+      expect(page.url()).not.toContain('#went');
+    }
+  });
+
+  test.concurrent('still refuses a Tailwind sr-only checkbox whose label has a display: contents link at its centre under a passing overlay, and follows no link', async ({ page }) => {
+    for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
+      await page.setContent(`<style>.sr-only{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0,0,0,0)}</style>
+        <label style="display:inline-block;width:140px;text-align:center"><input type="checkbox" class="sr-only" id="c"><a href="#went" style="display:contents">Terms</a></label>
+        <div id="mask" style="position:fixed;inset:0;background:rgba(0,0,0,.3)"></div>
+        <script>setTimeout(() => document.getElementById('mask').remove(), 250)</script>`);
+      expect(await perform(await targetOf(page, kind, '#c'), action, REFUSAL_TIMEOUT_MS * 2)).toMatchObject({ code: 'NOT_ACTIONABLE' });
+      expect(await page.isChecked('#c')).toBe(false);
+      expect(page.url()).not.toContain('#went');
+    }
+  });
+
+  test.concurrent('still refuses a Tailwind sr-only checkbox whose label has a link in the closed shadow root of another element at its centre, and follows no link', async ({ page }) => {
+    await recordClosedRoots(page);
+    for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
+      await page.setContent(`<style>.sr-only{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0,0,0,0)}</style>
+        <script>if (!customElements.get('my-terms')) customElements.define('my-terms', class extends HTMLElement {
+          constructor() { super(); this.attachShadow({ mode: 'closed' }).innerHTML = '<a href="#went">Terms</a>'; } });</script>
+        <label style="display:inline-block;width:140px;text-align:center"><input type="checkbox" class="sr-only" id="c"><my-terms></my-terms></label>`);
+      expect(await perform(await targetOf(page, kind, '#c'), action, REFUSAL_TIMEOUT_MS)).toMatchObject({ code: 'NOT_ACTIONABLE' });
+      expect(await page.isChecked('#c')).toBe(false);
+      expect(page.url()).not.toContain('#went');
+    }
+  });
+
+  test.concurrent('checks and taps a Tailwind sr-only checkbox through a label holding a light-DOM custom element at its centre', async ({ page }) => {
+    await recordClosedRoots(page);
+    for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
+      await page.setContent(`<style>.sr-only{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0,0,0,0)}</style>
+        <label style="display:inline-block;width:140px;text-align:center"><input type="checkbox" class="sr-only" id="c"><app-toggle><span>Agree</span></app-toggle></label>`);
+      expect(await perform(await targetOf(page, kind, '#c'), action)).toBeUndefined();
+      expect(await page.isChecked('#c')).toBe(true);
+    }
+  });
+
+  test.concurrent.for([
+    ['radio', 'radio'],
+    ['checkbox', 'checkbox'],
+  ] as const)('checks and taps a hidden %s through an Element UI label that carries its role', async ([, type], { page }) => {
+    for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
+      await page.setContent(`<label role="${type}" tabindex="0" style="display:inline-block;width:200px"><span><input type="${type}" id="c"
+        style="position:absolute;opacity:0;z-index:-1"></span><span>Pro</span></label>`);
+      expect(await perform(await targetOf(page, kind, '#c'), action)).toBeUndefined();
+      expect(await page.isChecked('#c')).toBe(true);
+    }
+  });
+
+  test.concurrent('checks and taps a Tailwind sr-only checkbox through a label holding an empty light-DOM custom element at its centre', async ({ page }) => {
+    for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
+      await page.setContent(`<style>.sr-only{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0,0,0,0)}</style>
+        <label style="display:inline-flex;justify-content:center;width:200px"><input type="checkbox" class="sr-only" id="c"><toggle-track
+          style="display:block;width:40px;height:20px;background:#ccc"></toggle-track></label>`);
+      expect(await perform(await targetOf(page, kind, '#c'), action)).toBeUndefined();
+      expect(await page.isChecked('#c')).toBe(true);
+    }
+  });
+
+  test.concurrent('still refuses a hidden checkbox whose label shows a link once a loading mask goes, past a click elsewhere while it waits', async ({ page }) => {
+    await page.setContent(`<style>a{display:none}</style><input type="checkbox" id="c" style="display:none">
+      <label for="c" style="position:relative;display:inline-block;width:200px;height:40px">Agree<a href="#went" style="position:absolute;inset:0">Terms</a></label>
+      <div id="mask" style="position:fixed;inset:0;background:rgba(0,0,0,.3)"></div>
+      <script>setTimeout(() => { document.getElementById('mask').remove(); document.querySelector('a').style.display = 'block'; }, 400)</script>`);
+    const refused = perform(await targetOf(page, kind, '#c'), { kind: 'tap' }, REFUSAL_TIMEOUT_MS * 2);
+    await page.waitForTimeout(150);
+    await page.mouse.click(400, 300);
+    expect(await refused).toMatchObject({ code: 'NOT_ACTIONABLE' });
+    expect(await page.isChecked('#c')).toBe(false);
+    expect(page.url()).not.toContain('#went');
+  });
+
+  test.runIf(kind === 'element')('still refuses a hidden checkbox in a closed shadow-DOM label that shows a link while the pointer is on it, and follows no link', async ({ page }) => {
+    for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
+      await page.setContent(`<div id="host"></div>
+        <script>window.closedRoot = document.getElementById('host').attachShadow({ mode: 'closed' });
+          window.closedRoot.innerHTML = '<style>label:not(:hover) a{display:none}</style><input type="checkbox" id="c" style="display:none">' +
+            '<label for="c" style="position:relative;display:inline-block;width:200px;height:40px">Agree<a href="#went" style="position:absolute;inset:0">Terms</a></label>';</script>`);
+      const walk = new ElementList(await page.evaluateHandle(() => [(window as unknown as { closedRoot: ShadowRoot }).closedRoot.getElementById('c')!]));
+      expect(await perform({ kind: 'element', element: await walk.at(0) }, action, REFUSAL_TIMEOUT_MS)).toMatchObject({ code: 'NOT_ACTIONABLE' });
+      expect(await page.evaluate(() => ((window as unknown as { closedRoot: ShadowRoot }).closedRoot.getElementById('c') as HTMLInputElement).checked)).toBe(false);
+      expect(page.url()).not.toContain('#went');
+    }
+  });
+
+  test.concurrent.for([
+    ['a loading mask goes', `<style>a{display:none}</style><div id="mask" style="position:fixed;inset:0;background:rgba(0,0,0,.3)"></div>
+      <script>setTimeout(() => { document.getElementById('mask').remove(); document.querySelector('a').style.display = 'block'; }, 250)</script>`],
+    ['the pointer is on the label', '<style>label:not(:hover) a{display:none}</style>'],
+  ] as const)('still refuses a hidden checkbox whose label shows a link at the point once %s, and follows no link', async ([, rest], { page }) => {
+    for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
+      await page.setContent(`<input type="checkbox" id="c" style="display:none">
+        <label for="c" style="position:relative;display:inline-block;width:200px;height:40px">Agree<a href="#went" style="position:absolute;inset:0">Terms</a></label>${rest}`);
+      expect(await perform(await targetOf(page, kind, '#c'), action, REFUSAL_TIMEOUT_MS * 2)).toMatchObject({ code: 'NOT_ACTIONABLE' });
+      expect(await page.isChecked('#c')).toBe(false);
+      expect(page.url()).not.toContain('#went');
+    }
+  });
+
+  test.concurrent.for([
+    ['hidden by visibility', '<a href="#went" style="position:absolute;inset:0;visibility:hidden">Terms</a>'],
+    ['set to pointer-events: none', '<a href="#went" style="position:absolute;inset:0;pointer-events:none">Terms</a>'],
+    ['painted over by a span', '<a href="#went" style="position:absolute;inset:0">Terms</a><span style="position:absolute;inset:0;background:#fff">Agree</span>'],
+  ] as const)('checks and taps a hidden checkbox through a label whose link at the point is %s', async ([, link], { page }) => {
+    for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
+      await page.setContent(`<input type="checkbox" id="c" style="display:none">
+        <label for="c" style="position:relative;display:inline-block;width:200px;height:40px">${link}</label>`);
+      expect(await perform(await targetOf(page, kind, '#c'), action)).toBeUndefined();
+      expect(await page.isChecked('#c')).toBe(true);
+      expect(page.url()).not.toContain('#went');
+    }
+  });
+
+  test.concurrent('still refuses a hidden checkbox whose label is itself a button, and runs none of its handler', async ({ page }) => {
+    await page.setContent(`<input type="checkbox" id="c" style="display:none">
+      <label for="c" role="button" style="display:inline-block;width:200px" onclick="location.hash = 'went'; event.preventDefault()">Agree</label>`);
+    for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
+      expect(await perform(await targetOf(page, kind, '#c'), action, REFUSAL_TIMEOUT_MS)).toMatchObject({ code: 'NOT_ACTIONABLE' });
+      expect(await page.isChecked('#c')).toBe(false);
+      expect(page.url()).not.toContain('#went');
+    }
+  });
+
+  test.concurrent('still refuses a Tailwind sr-only checkbox whose label holds another checkbox widget at its centre, and changes neither', async ({ page }) => {
+    await page.setContent(`<style>.sr-only{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0,0,0,0)}</style>
+      <input type="checkbox" class="sr-only" id="c"><label for="c" style="display:inline-block;width:200px;text-align:center"><span
+        role="checkbox" id="other" aria-checked="false" onclick="this.setAttribute('aria-checked', 'true')">Other</span></label>`);
+    for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
+      expect(await perform(await targetOf(page, kind, '#c'), action, REFUSAL_TIMEOUT_MS)).toMatchObject({ code: 'NOT_ACTIONABLE' });
+      expect(await page.isChecked('#c')).toBe(false);
+      expect(await page.getAttribute('#other', 'aria-checked')).toBe('false');
+    }
+  });
+
+  test.concurrent('still refuses a Tailwind sr-only checkbox in a shadow-DOM label with a slotted link at its centre, and follows no link', async ({ page }) => {
+    for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
+      await page.setContent(`<div id="host"><a href="#went">Terms</a></div>
+        <script>document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML =
+          '<style>.sr-only{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0,0,0,0)}</style>' +
+          '<label style="display:inline-block;width:120px;text-align:center"><input type="checkbox" class="sr-only" id="c"><slot></slot></label>';</script>`);
+      expect(await perform(await targetOf(page, kind, '#c'), action, REFUSAL_TIMEOUT_MS)).toMatchObject({ code: 'NOT_ACTIONABLE' });
+      expect(await page.isChecked('#c')).toBe(false);
+      expect(page.url()).not.toContain('#went');
+    }
+  });
+
+  test.runIf(kind === 'element')('still refuses a Tailwind sr-only checkbox in a closed shadow-DOM label with a display: contents link at its centre, and follows no link', async ({ page }) => {
+    for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
+      await page.setContent(`<div id="host"></div>
+        <script>window.closedRoot = document.getElementById('host').attachShadow({ mode: 'closed' });
+          window.closedRoot.innerHTML =
+            '<style>.sr-only{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0,0,0,0)}</style>' +
+            '<label style="display:inline-block;width:140px;text-align:center"><input type="checkbox" class="sr-only" id="c"><a href="#went" style="display:contents">Terms</a></label>';</script>`);
+      const walk = new ElementList(await page.evaluateHandle(() => [(window as unknown as { closedRoot: ShadowRoot }).closedRoot.getElementById('c')!]));
+      expect(await perform({ kind: 'element', element: await walk.at(0) }, action, REFUSAL_TIMEOUT_MS)).toMatchObject({ code: 'NOT_ACTIONABLE' });
+      expect(await page.evaluate(() => ((window as unknown as { closedRoot: ShadowRoot }).closedRoot.getElementById('c') as HTMLInputElement).checked)).toBe(false);
+      expect(page.url()).not.toContain('#went');
+    }
+  });
+
+  test.concurrent('checks a hidden checkbox through a tall label below the fold of a smooth-scrolling page', async ({ page }) => {
+    await page.setContent(`<style>html{scroll-behavior:smooth}</style><div style="height:1500px"></div>
+      <input type="checkbox" id="c" style="display:none"><label for="c" style="display:block;height:2000px">Agree</label>`);
+    for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
+      await page.evaluate(() => {
+        (document.getElementById('c') as HTMLInputElement).checked = false;
+        window.scrollTo({ top: 0, behavior: 'instant' });
+      });
+      expect(await perform(await targetOf(page, kind, '#c'), action)).toBeUndefined();
+      expect(await page.isChecked('#c')).toBe(true);
+    }
+  });
+
+  test.concurrent('still refuses a Tailwind sr-only checkbox placed over a link in its own label, and follows no link', async ({ page }) => {
+    await page.setContent(`<style>.sr-only{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0,0,0,0)}</style>
+      <label style="position:relative;display:inline-block;width:260px"><a href="#went">Terms</a> and the rest of the label text<input
+        type="checkbox" class="sr-only" id="c" style="left:12px;top:8px"></label>`);
+    for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
+      expect(await perform(await targetOf(page, kind, '#c'), action, REFUSAL_TIMEOUT_MS)).toMatchObject({ code: 'NOT_ACTIONABLE' });
+      expect(await page.isChecked('#c')).toBe(false);
+      expect(page.url()).not.toContain('#went');
+    }
+  });
+
+  test.concurrent('checks a Tailwind sr-only checkbox through a bordered label at its own centre, not past the border onto a link', async ({ page }) => {
+    await page.setContent(`<style>.sr-only{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0,0,0,0)}</style>
+      <label style="position:relative;display:inline-block;border-left:60px solid #ccc"><span style="display:inline-block;width:60px">Accept</span><a
+        href="#went">Terms</a><input type="checkbox" class="sr-only" id="c" style="left:20px;top:8px"></label>`);
+    for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
+      await page.evaluate(() => {
+        (document.getElementById('c') as HTMLInputElement).checked = false;
+      });
+      expect(await perform(await targetOf(page, kind, '#c'), action)).toBeUndefined();
+      expect(await page.isChecked('#c')).toBe(true);
+      expect(page.url()).not.toContain('#went');
+    }
+  });
+
+  test.concurrent('checks a Tailwind sr-only checkbox through a label that wraps, whose box centre falls between its lines', async ({ page }) => {
+    await page.setContent(`<style>.sr-only{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0,0,0,0)}</style>
+      <div style="width:200px;font:16px monospace">aaaaaaaaaaaaaaaaa <label><input type="checkbox" class="sr-only" id="c">ab cdefghijk</label></div>`);
+    for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
+      await page.evaluate(() => {
+        (document.getElementById('c') as HTMLInputElement).checked = false;
+      });
+      expect(await perform(await targetOf(page, kind, '#c'), action)).toBeUndefined();
+      expect(await page.isChecked('#c')).toBe(true);
+    }
+  });
+
+  test.concurrent('checks a boxless checkbox through a label that wraps, whose box centre falls between its lines', async ({ page }) => {
+    await page.setContent(`<div style="width:200px;font:16px monospace">aaaaaaaaaaaaaaaaa
+      <input type="checkbox" style="display:none" id="c"><label for="c">ab cdefghijk</label></div>`);
+    for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
+      await page.evaluate(() => {
+        (document.getElementById('c') as HTMLInputElement).checked = false;
+      });
+      expect(await perform(await targetOf(page, kind, '#c'), action)).toBeUndefined();
+      expect(await page.isChecked('#c')).toBe(true);
+    }
+  });
+
+  test.concurrent.for([
+    [
+      'a boxless checkbox through a label taller than the viewport',
+      '<input type="checkbox" style="display:none" id="c"><label for="c" style="display:block;height:2000px">Agree</label>',
+    ],
+    [
+      'a boxless checkbox through a label taller than its scroll box',
+      `<div style="height:200px;overflow:auto"><input type="checkbox" style="display:none" id="c"><label for="c"
+        style="display:block;height:600px">Agree</label></div>`,
+    ],
+    [
+      'a Tailwind sr-only checkbox through a label taller than the viewport',
+      `<style>.sr-only{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0,0,0,0)}</style>
+        <label style="display:block;height:2000px"><input type="checkbox" class="sr-only" id="c">Agree</label>`,
+    ],
+    [
+      'a Tailwind sr-only checkbox through an inline label that starts at the end of a line',
+      `<style>.sr-only{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0,0,0,0)}</style>
+        <div style="width:120px;font:16px monospace">aaaaaaaaaaaaa<label><input type="checkbox" class="sr-only" id="c"><wbr>Agree</label></div>`,
+    ],
+    [
+      "a boxless checkbox through a fixed label outside its parent's overflow box",
+      `<div style="overflow:hidden;width:100px;height:40px"><input type="checkbox" style="display:none" id="c"><label for="c"
+        style="position:fixed;left:300px;top:200px">Agree</label></div>`,
+    ],
+    [
+      "a boxless checkbox through a fixed label outside a size-contained parent's overflow box",
+      `<div style="overflow:hidden;contain:size;width:100px;height:40px"><input type="checkbox" style="display:none" id="c"><label
+        for="c" style="position:fixed;left:300px;top:200px">Agree</label></div>`,
+    ],
+    [
+      "a boxless checkbox through an absolute label outside a static parent's overflow box",
+      `<div style="overflow:auto;width:100px;height:40px"><input type="checkbox" style="display:none" id="c"><label for="c"
+        style="position:absolute;left:300px;top:200px">Agree</label></div>`,
+    ],
+    [
+      'a boxless checkbox through a label in an overflow box a transform scales',
+      `<div style="transform:scale(2);transform-origin:0 0"><div style="overflow:hidden;width:200px"><input type="checkbox"
+        style="display:none" id="c"><label for="c" style="display:inline-block;margin-left:130px">Agree</label></div></div>`,
+    ],
+    [
+      "a boxless checkbox through a fixed label a will-change parent's overflow box clips",
+      `<div style="will-change:transform;overflow:hidden;width:100px;height:40px"><input type="checkbox" style="display:none" id="c"><label
+        for="c" style="position:fixed;display:block;left:50px;top:0;width:300px">Agree</label></div>`,
+    ],
+    [
+      "a boxless checkbox through a fixed label a backdrop-filter parent's overflow box clips",
+      `<div style="backdrop-filter:blur(1px);overflow:hidden;width:100px;height:40px"><input type="checkbox" style="display:none" id="c"><label
+        for="c" style="position:fixed;display:block;left:50px;top:0;width:300px">Agree</label></div>`,
+    ],
+    [
+      'a boxless checkbox through a label in a fixed dialog under a will-change wrapper with an overflow box',
+      `<div style="will-change:transform;overflow:hidden;width:200px;height:100px"><div style="position:fixed;left:20px;top:20px;width:500px">
+        <input type="checkbox" style="display:none" id="c"><label for="c" style="display:block">Agree</label></div></div>`,
+    ],
+    [
+      'a boxless checkbox through a label a paint-contained parent clips',
+      `<div style="contain:paint;width:100px;height:40px"><input type="checkbox" style="display:none" id="c"><label for="c"
+        style="display:block;margin-left:60px;width:300px">Agree</label></div>`,
+    ],
+  ] as const)('checks and taps %s, at a point a click can reach', async ([, markup], { page }) => {
+    for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
+      await page.setContent(markup);
+      expect(await perform(await targetOf(page, kind, '#c'), action)).toBeUndefined();
+      expect(await page.isChecked('#c')).toBe(true);
+    }
+  });
+
+  test.concurrent.for([
+    ['inside a label that wraps it', '<label><input type="checkbox" id="c" style="width:20px;height:20px;pointer-events:none">Agree</label>'],
+    ['with a separate label', '<input type="checkbox" id="c" style="width:20px;height:20px;pointer-events:none"><label for="c">Agree</label>'],
+  ] as const)('checks and taps a full-size checkbox with pointer-events: none %s through the label', async ([, markup], { page }) => {
+    for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
+      await page.setContent(markup);
+      expect(await perform(await targetOf(page, kind, '#c'), action)).toBeUndefined();
+      expect(await page.isChecked('#c')).toBe(true);
+    }
+  });
+
+  test.concurrent('checks and taps a checkbox moved off screen inside its label through the label', async ({ page }) => {
+    for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
+      await page.setContent('<label><input type="checkbox" id="c" style="position:absolute;left:-9999px">Agree</label>');
+      expect(await perform(await targetOf(page, kind, '#c'), action)).toBeUndefined();
+      expect(await page.isChecked('#c')).toBe(true);
+    }
+  });
+
+  test.concurrent.for([
+    ['a boxless checkbox', "<input type=checkbox style=display:none id=c><label for=c style='display:block;width:300px'>Agree</label>"],
+    [
+      'a clipped checkbox whose centre the outer page cuts',
+      "<label style='display:block;position:relative;width:300px'>Agree<input type=checkbox id=c style='position:absolute;left:250px;top:0;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)'></label>",
+    ],
+  ] as const)('checks %s through a label in a frame at a point the outer page does not clip', async ([, frameMarkup], { page }) => {
+    await page.setContent(`<div style="overflow:clip;width:100px;height:60px"><iframe style="width:400px;height:60px;border:0"
+      srcdoc="${frameMarkup}"></iframe></div>`);
+    const frame = page.frameLocator('iframe');
+    await frame.locator('label').waitFor();
+    for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
+      expect(await perform(await targetOf(page, kind, '#c', frame), action)).toBeUndefined();
+      expect(await frame.locator('#c').isChecked()).toBe(action.kind === 'check');
+    }
+  });
+
+  test.concurrent('checks through a label in a scaled frame at the point it tested, past a link left of it', async ({ page }) => {
+    await page.setContent(`<iframe style="width:400px;height:60px;border:0;transform:scale(2);transform-origin:0 0"
+      srcdoc="<input type=checkbox style=display:none id=c><label for=c style='display:block;position:relative;width:300px;height:40px'>Agree<a
+        href='#went' style='position:absolute;left:50px;top:0;width:50px;height:40px'></a></label>"></iframe>`);
+    const frame = page.frameLocator('iframe');
+    await frame.locator('label').waitFor();
+    for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
+      expect(await perform(await targetOf(page, kind, '#c', frame), action)).toBeUndefined();
+      expect(await frame.locator('#c').isChecked()).toBe(action.kind === 'check');
+      expect(page.frames()[1]?.url()).not.toContain('#went');
+    }
+  });
+
+  test.concurrent('keeps the click offset of a label that widens after it is picked, off a link it did not test', async ({ page }) => {
+    await page.setContent(`<input type="checkbox" style="display:none" id="c"><label for="c" id="l"
+      style="display:block;position:relative;width:300px;height:40px">Agree<a href="#went"
+      style="position:absolute;left:280px;top:0;width:40px;height:40px"></a></label>`);
+    await page.evaluate(() => {
+      const label = document.getElementById('l') as HTMLLabelElement;
+      label.checkVisibility = (options) => {
+        label.style.width = '300px';
+        setTimeout(() => {
+          label.style.width = '600px';
+        }, 0);
+        return Element.prototype.checkVisibility.call(label, options);
+      };
+    });
+    expect(await perform(await targetOf(page, kind, '#c'), { kind: 'check' })).toBeUndefined();
+    expect(await page.isChecked('#c')).toBe(true);
+    expect(page.url()).not.toContain('#went');
+  });
+
+  test.concurrent('checks through a label in a frame at the viewport when no observer reports and the page clock is paused', async ({ page }) => {
+    await page.clock.install();
+    await page.setContent(`<iframe style="width:400px;height:60px;border:0"
+      srcdoc="<input type=checkbox style=display:none id=c><label for=c style='display:block;width:300px'>Agree</label>"></iframe>`);
+    const frame = page.frameLocator('iframe');
+    await frame.locator('label').waitFor();
+    await page.clock.pauseAt(Date.now() + 60_000);
+    await frame.locator('label').evaluate((label) => {
+      const view = label.ownerDocument.defaultView as Window & typeof globalThis;
+      view.IntersectionObserver = class {
+        observe(): void {}
+        disconnect(): void {}
+      } as unknown as typeof IntersectionObserver;
+    });
+    expect(await perform(await targetOf(page, kind, '#c', frame), { kind: 'check' })).toBeUndefined();
+    expect(await frame.locator('#c').isChecked()).toBe(true);
+  });
+
+  test.concurrent('checks a visible one-pixel checkbox whose only label is hidden as itself', async ({ page }) => {
+    await page.setContent(`
+      <label for="c" style="display:none">C</label>
+      <input type="checkbox" id="c" style="width:1px;height:1px;margin:0">`);
+    expect(await perform(await targetOf(page, kind, '#c'), { kind: 'check' })).toBeUndefined();
+    expect(await page.isChecked('#c')).toBe(true);
+  });
+
   test.concurrent('still refuses a radio whose label covers it from outside the label box', async ({ page }) => {
     await page.setContent(`
       <label style="display:inline-block;width:60px;height:20px">Pick<input type="radio" id="r"
@@ -310,6 +776,37 @@ describe.each(KINDS)('a control its own label covers, through the %s target', (k
         message: expect.stringContaining('intercepts pointer events'),
       });
       expect(await page.isChecked('#r')).toBe(false);
+    }
+  });
+
+  test.concurrent.for([
+    ['in a page zoomed to 2', 'zoom:2'],
+    ['in a page scaled by 2', 'transform:scale(2);transform-origin:0 0'],
+  ] as const)('checks and taps a visually hidden checkbox %s through its label', async ([, style], { page }) => {
+    for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
+      await page.setContent(`<div style="${style}"><label style="display:inline-flex;gap:8px"><input type="checkbox" id="c"
+        style="position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0,0,0,0)"><span>Agree</span></label></div>`);
+      expect(await perform(await targetOf(page, kind, '#c'), action)).toBeUndefined();
+      expect(await page.isChecked('#c')).toBe(true);
+    }
+  });
+
+  test.concurrent('checks a Tailwind sr-only checkbox through a label set apart from it, at the label centre', async ({ page }) => {
+    for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
+      await page.setContent(`<style>.sr-only{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0,0,0,0)}</style>
+        <input type="checkbox" class="sr-only" id="c"><span style="display:inline-block;width:80px"></span><label for="c">Agree</label>`);
+      expect(await perform(await targetOf(page, kind, '#c'), action)).toBeUndefined();
+      expect(await page.isChecked('#c')).toBe(true);
+    }
+  });
+
+  test.concurrent('waits for the label of a Tailwind sr-only checkbox to take pointer events, then checks through it', async ({ page }) => {
+    for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
+      await page.setContent(`<style>.sr-only{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0,0,0,0)}</style>
+        <div id="dialog" style="pointer-events:none"><label style="display:inline-flex;gap:8px"><input type="checkbox" class="sr-only" id="c"><span>Agree</span></label></div>
+        <script>setTimeout(() => document.getElementById('dialog').style.pointerEvents = '', 300)</script>`);
+      expect(await perform(await targetOf(page, kind, '#c'), action)).toBeUndefined();
+      expect(await page.isChecked('#c')).toBe(true);
     }
   });
 
