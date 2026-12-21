@@ -1792,6 +1792,22 @@ describe('deterministic actions', () => {
     await tapsAtOnce(h, await observed(h, 'About'), { ref: '@e4' });
   });
 
+  it('taps the last of two identical controls at the same place when the read that picked it came right after an action', async () => {
+    const h = harness({ transition: 500 });
+    const continueAt = (ref: string, index: number): RawNode => ({ ref, index, parentIndex: 0, depth: 1, type: 'button', label: 'Continue', identifier: 'go', rect: { x: 0, y: 700, width: 390, height: 44 } });
+    h.fake.respond('capture.snapshot', () => settingsWith(continueAt('@b1', 11), continueAt('@b2', 12)));
+    await openHandle(h);
+    await sleep(600);
+    await h.handle.perform!((await observed(h, 'Back')).ref, { kind: 'tap' }, test());
+    const { root } = await h.handle.observe!({}, operation());
+    const last = [...walk(root)].findLast((node) => node.name === 'Continue');
+    if (last === undefined) throw new Error('no Continue control');
+
+    await h.handle.perform!(last.ref, { kind: 'tap' }, test());
+
+    expect(h.fake.lastArgs('interactions.press')).toEqual({ ref: '@b2' });
+  });
+
   it('acts at once when only text changed with the last action', async () => {
     const h = harness({ transition: 120 });
     await openHandle(h);

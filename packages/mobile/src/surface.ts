@@ -1799,7 +1799,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       if (candidate.node.rect === undefined) continue;
       const at = centreOf(candidate.node.rect);
       const distance = Math.hypot(at.x - was.x, at.y - was.y);
-      if (distance < bestDistance) {
+      if (distance < bestDistance || (distance === bestDistance && candidate.ref === entry.ref)) {
         best = candidate;
         bestDistance = distance;
       }
