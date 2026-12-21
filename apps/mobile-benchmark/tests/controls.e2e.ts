@@ -203,7 +203,7 @@ test.describe('control inventory', () => {
   });
 
   test('a tab role answers getByRole', { platforms: ['android'] }, async ({ screen }) => {
-    await expect(screen.getByRole('tab')).toHaveCount(4);
+    await expect(screen.getByRole('tab')).toHaveCount(5);
   });
 
   test('a radio group reports the checked option', async ({ screen }) => {
