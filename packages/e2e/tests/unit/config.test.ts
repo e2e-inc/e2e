@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { discoverConfig } from '../../src/config/load.ts';
-import { isCiMode, type CliOverrides } from '../../src/config/project.ts';
+import { isCiMode, resolveProjectConfig, type CliOverrides } from '../../src/config/project.ts';
 import { resolveConfig } from '../../src/config/resolve-run.ts';
 import { ConfigurationError, defineEngine } from '@e2e-dev/core/lib/engine/index';
 import { secrets } from '@e2e-dev/core/lib/secrets';
@@ -1171,8 +1171,11 @@ describe('resolveConfig', () => {
         expect(() => resolveConfig({ targets: TARGETS, tests }, options)).toThrow('specs/sessions/login.e2e.ts');
         expect(resolveConfig({ targets: TARGETS, tests: [tests, '!specs/sessions/**'] }, options).output).toBe(path.join(real, 'out'));
 
+        const raw = { targets: TARGETS, cache: { dir: path.join(base, 'cache') } };
+        const runner = resolveConfig(raw, options);
         fs.symlinkSync(real, path.join(real, 'specs', 'results'));
-        expect(() => resolveConfig({ targets: TARGETS, cache: { dir: path.join(base, 'cache') } }, options)).toThrow('results/ pointing to the project root');
+        expect(() => resolveConfig(raw, options)).toThrow('results/ pointing to the project root');
+        expect(() => resolveProjectConfig(raw, { ...options, runnerOutput: runner.output })).toThrow('results/ pointing to the project root');
       } finally {
         fs.rmSync(base, { recursive: true, force: true });
       }

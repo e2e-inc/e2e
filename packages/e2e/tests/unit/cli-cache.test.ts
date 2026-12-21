@@ -199,6 +199,16 @@ describe('e2e cache clear', () => {
 });
 
 describe('e2e cache configuration', () => {
+  it('can inspect a separate cache when run output contains a test', async () => {
+    writeConfig(`${ENGINE}export default { targets: [{ name: 'web', engine }], tests: '**/*.e2e.ts', output: 'out' };`);
+    mkdirSync(path.join(root, 'out', 'results'), { recursive: true });
+    writeFileSync(path.join(root, 'out', 'results', 'source.e2e.ts'), '');
+    await seed([{ keyHash: 'a'.repeat(64), trace: trace(undefined, 1) }]);
+    await invoke('cache', 'stats', '--cache-dir', CACHE_DIR);
+    expect(process.exitCode, written(stderrSpy)).toBe(0);
+    expect(written(stdoutSpy)).toContain('entries    1');
+  });
+
   it('refuses a custom store it cannot enumerate', async () => {
     writeConfig(
       [

@@ -1088,7 +1088,9 @@ directory:
   `sessions/`, or `videos/`.
 
 For example, with `tests: '**/*.e2e.ts'`, a test in `tests/results/` rules out
-`output: 'tests'` even when you select a different test for the run.
+`output: 'tests'` even when you select a different test for the run. The
+`e2e cache` commands still check that the cache is separate, but skip the
+search for tests in the output directory.
 
 The runner resolves symlinks before comparing paths, even if the target does
 not exist yet. Each of `results/`, `sessions/`, and `videos/` must resolve to

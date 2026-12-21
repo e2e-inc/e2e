@@ -140,6 +140,7 @@ interface ConfigOptions {
   projectRoot: string;
   configPath?: string;
   runnerOutput?: string;
+  cacheCommand?: boolean;
   env?: NodeJS.ProcessEnv;
   cli?: CliOverrides;
 }
@@ -211,7 +212,7 @@ function resolveConfig(raw: ProjectConfig, options: ConfigOptions): ResolvedConf
   const { agents, agentNames, agent } = resolveAgents(raw.agents, cli.agents);
   const limits = runLimits(agents.values());
   const { cache, source: cacheSource } = resolveCacheConfig(raw.cache, ci, options.projectRoot, cli, env);
-  const output = options.runnerOutput ?? resolveOutput(raw.output, cli.output, options.projectRoot, cache.dir, cacheSource, [tests]);
+  const output = resolveOutput(raw.output, options, cache.dir, cacheSource, [tests]);
 
   const resolved: ResolvedConfig = {
     projectId,
@@ -284,15 +285,15 @@ export function resolveOutputDir(
 
 function resolveOutput(
   configured: unknown,
-  flag: string | undefined,
-  projectRoot: string,
+  { projectRoot, cli, runnerOutput, cacheCommand }: ConfigOptions,
   cacheDir: string,
   cacheSource: CacheDirSource,
   testLists: readonly (readonly string[])[],
 ): string {
+  const flag = cli?.output;
   const where = flag === undefined ? 'output' : '--output';
   const value: unknown = flag ?? configured;
-  const output = resolveOutputDir(configured, flag, projectRoot);
+  const output = runnerOutput ?? resolveOutputDir(configured, flag, projectRoot);
   const named = value === undefined ? `${where} "${DEFAULT_OUTPUT_DIR}" (the default)` : `${where} ${JSON.stringify(value)}`;
   const refuse = (reason: string): never => {
     throw new ConfigurationError('INVALID_CONFIG', `${named} ${reason}`);
@@ -313,11 +314,12 @@ function resolveOutput(
   if (isWithin(real, cache)) refuse(`is the cache directory ${path.relative(root, cache)} or inside it; keep results and the replay cache apart`);
   for (const owned of OUTPUT_OWNED_DIRS) {
     const directory = onDiskPath(path.join(output, owned));
-    if (!isStrictlyInside(root, directory)) refuse(`has ${owned}/ pointing to the project root or outside it`);
     if (isWithin(cache, directory)) {
       refuse(`would hold ${cacheSource} ${path.relative(root, cache)} under ${owned}/, which the run owns; move ${cacheSource} or the output`);
     }
-    if (!existsSync(directory)) continue;
+    if (cacheCommand) continue;
+    if (!isStrictlyInside(root, directory)) refuse(`has ${owned}/ pointing to the project root or outside it`);
+    if (runnerOutput !== undefined || !existsSync(directory)) continue;
     const parts = path.relative(root, directory).split(path.sep);
     for (const tests of testLists) {
       const [file] = discoverFiles(root, tests, parts);

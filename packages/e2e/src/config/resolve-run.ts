@@ -36,6 +36,7 @@ export function resolveConfig(
   options: {
     projectRoot: string;
     configPath?: string;
+    cacheCommand?: boolean;
     env?: NodeJS.ProcessEnv;
     cli?: RunCliOverrides;
   },
