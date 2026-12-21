@@ -552,15 +552,23 @@ describe('web engine lifecycle', () => {
       await inHandle(async (handle) => {
         await handle.navigate({ url: `${app.url}/` }, operation());
         const page = await testPage(handle);
-        await page.setContent('<script>window.taps = 0</script><button onclick="taps++">Go</button>');
-        const [go] = await handle.locate(byRole('button'), operation());
-        await page.evaluate(() => document.body.insertAdjacentHTML('beforeend', '<button onclick="taps++">Go</button>'));
+        const twins = [
+          () => document.body.insertAdjacentHTML('beforeend', '<button onclick="taps++">Go</button>'),
+          () => document.querySelector('#host')!.shadowRoot!.append(Object.assign(document.createElement('button'), { textContent: 'Go' })),
+          () => document.querySelector('#bare')!.attachShadow({ mode: 'open' }).append(Object.assign(document.createElement('button'), { textContent: 'Go' })),
+        ];
+        for (const twin of twins) {
+          await page.setContent('<script>window.taps = 0</script><button onclick="taps++">Go</button><div id="host"></div><div id="bare"></div>');
+          await page.evaluate(() => document.querySelector('#host')!.attachShadow({ mode: 'open' }).append('shadow'));
+          const [go] = await handle.locate(byRole('button'), operation());
+          await page.evaluate(twin);
 
-        await expect(handle.perform(go!.ref, { kind: 'tap' }, operation())).rejects.toMatchObject({
-          code: 'NODE_STALE',
-          retryable: true,
-        });
-        expect(await page.evaluate(() => (window as unknown as { taps: number }).taps)).toBe(0);
+          await expect(handle.perform(go!.ref, { kind: 'tap' }, operation())).rejects.toMatchObject({
+            code: 'NODE_STALE',
+            retryable: true,
+          });
+          expect(await page.evaluate(() => (window as unknown as { taps: number }).taps)).toBe(0);
+        }
       });
     });
 
