@@ -5,6 +5,7 @@ import {
   type CustomLocatorExpression,
   type EngineSnapshot,
   type LocatorExpression,
+  type QueryKind,
   type SemanticNode,
   type TextPattern,
 } from '@e2e-dev/core/engine';
@@ -99,6 +100,23 @@ function labelPatternsOf(expression: LocatorExpression): Map<string, PageTextPat
     }
   }
   return patterns;
+}
+
+const MARKUP_QUERY_KINDS: ReadonlySet<QueryKind> = new Set(['testId', 'placeholder', 'text']);
+
+function isMarkupSelector(selector: string): boolean {
+  return !selector.includes(':') && !selector.includes('>>') && !/^\s*(?:\*?[a-z][a-z-]*=|["'/(]|\.(?:\.|\/|\s*$))/i.test(selector);
+}
+
+function readsOnlyMarkup(expression: LocatorExpression): boolean {
+  return allParts(expression).every((part) => {
+    if (part.kind === 'query') return MARKUP_QUERY_KINDS.has(part.query.kind) && part.query.visible !== true;
+    if (part.kind === 'custom') {
+      const node = webNode(part);
+      return node.kind === 'selector' && isMarkupSelector(node.selector);
+    }
+    return true;
+  });
 }
 
 function hasFrame(expression: LocatorExpression): boolean {
@@ -549,7 +567,7 @@ export async function locate(page: CdpPage, requested: LocatorExpression, option
   const frameSelectors = framed && steps === undefined ? new Set<string>() : undefined;
   const listed = narrowPlan === undefined ? selectorsOf(expression, new Set(), frameSelectors) : new Set([narrowPlan.selector]);
   const selectors = steps === undefined ? [...listed] : [];
-  const watch = framed || probe !== undefined || options.store === false ? undefined : registry.reserveIds(1);
+  const watch = framed || probe !== undefined || options.store === false || !readsOnlyMarkup(expression) ? undefined : registry.reserveIds(1);
   return readThroughNavigation(page, deadline, signal, async () => {
     const main = page.mainFrame;
     const read = await walkFrames(
