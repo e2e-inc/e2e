@@ -904,11 +904,14 @@ async function hover(step: Step): Promise<void> {
   const target = await actionableTarget(step, false);
   step.budget.check();
   const group = newObjectGroup();
+  let watched: { readonly page: CdpPage; readonly frameId: string; readonly objectId: string } | undefined;
   try {
     const objectId = await step.page.callNodeOpForObject(step.frameId, { registryId: step.registryId }, 'watchPointer', group);
     if (objectId === null) throw stale('the element left the document before the pointer moved');
+    watched = { page: step.page, frameId: step.frameId, objectId };
     await step.page.mouse.move(target.point.x, target.point.y, gesture(step.budget));
-    const after = await op({ page: step.page, frameId: step.frameId, objectId }, 'pointerReached');
+    const after = await op(watched, 'pointerReached');
+    watched = undefined;
     if (!after.connected) {
       if (after.reached) return;
       throw stale('the element left the document before the pointer reached it');
@@ -916,7 +919,9 @@ async function hover(step: Step): Promise<void> {
     const before = target.ownBox;
     if (before !== null && after.box !== null && sameBox(before, after.box) && !(await frameMoved(step, target))) return;
   } finally {
-    step.page.releaseGroup(step.frameId, group);
+    const release = (): void => step.page.releaseGroup(step.frameId, group);
+    if (watched === undefined) release();
+    else void op(watched, 'pointerReached').catch(() => undefined).finally(release);
   }
   await confirmUnderPointer(step, target, false);
 }
