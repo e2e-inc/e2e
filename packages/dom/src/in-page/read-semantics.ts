@@ -1295,11 +1295,13 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     return full;
   };
 
-  const labelTextsOf = (label: Element): string[] => [domTextOf(label).replace(/\s+/g, ' ').trim(), nameTextOf(label, false)];
+  const flatTextOf = (el: Element): string => domTextOf(el).replace(/\s+/g, ' ').trim();
+
+  const labelTextsOf = (label: Element): string[] => [flatTextOf(label), nameTextOf(label, false)];
 
   const labelSourceOf = (el: Element): string[] => {
     const targets = labelledByTargetsOf(el);
-    if (targets !== null) return [...(referencedNamesOf(el, nameWalk([], false)) ?? []), ...targets.flatMap(labelTextsOf)];
+    if (targets !== null) return [...(referencedNamesOf(el, nameWalk([], false)) ?? []), ...targets.map(flatTextOf)];
     const ariaLabel = (getAttr(el, 'aria-label') ?? '').trim();
     if (ariaLabel !== '') return [ariaLabel];
     return associatedLabels(el).flatMap(labelTextsOf);
