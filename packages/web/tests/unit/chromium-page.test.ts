@@ -172,6 +172,13 @@ const PAGES: Readonly<Record<string, string>> = {
     archive.addEventListener('dragover', (event) => event.preventDefault());
     archive.addEventListener('drop', (event) => { event.preventDefault(); archive.textContent = event.dataTransfer.getData('text/plain'); });
   </script></body>`,
+  '/locked-card': `<!doctype html><body><style>#card, #done { position: absolute; top: 60px; width: 120px; height: 60px } #done { left: 300px }</style>
+    <div id="card" role="button" aria-disabled="true" draggable="true">Locked</div><div id="done">Done</div><script>
+    const done = document.querySelector('#done');
+    document.querySelector('#card').addEventListener('dragstart', (event) => event.dataTransfer.setData('text/plain', 'Locked'));
+    done.addEventListener('dragover', (event) => event.preventDefault());
+    done.addEventListener('drop', (event) => { event.preventDefault(); done.textContent = event.dataTransfer.getData('text/plain'); });
+  </script></body>`,
   '/lane-remounts-on-press': remountsLane('mousedown'),
   '/lane-remounts-on-dragstart': remountsLane('dragstart'),
   '/frame-shifts-on-hover': `<!doctype html><body style="margin:0"><style>#row { display: flex; justify-content: flex-end; width: 400px } #reveal { display: none; width: 120px; height: 60px } #row:hover #reveal { display: block }</style>
@@ -850,6 +857,18 @@ describe('CdpPage regressions on real Chromium', () => {
       const target = await onlyNode(own, '#archive');
       await performOnNode(own, registry, source.ref, { kind: 'dragTo', target: target.ref }, call(3_000));
       expect(await own.evaluateMainWorld<string>(own.mainFrame, `document.querySelector('#archive').textContent`)).toBe('Soup');
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('drags a source marked aria-disabled, since a drag does not need its source enabled', async () => {
+    const own = await tab('/locked-card');
+    try {
+      const source = await onlyNode(own, '#card');
+      const target = await onlyNode(own, '#done');
+      await performOnNode(own, registry, source.ref, { kind: 'dragTo', target: target.ref }, call(3_000));
+      expect(await own.evaluateMainWorld<string>(own.mainFrame, `document.querySelector('#done').textContent`)).toBe('Locked');
     } finally {
       await own.close();
     }
