@@ -430,6 +430,18 @@ describe.each(KINDS)('a control its own label covers, through the %s target', (k
     }
   });
 
+  test.concurrent.for([
+    ['switch', 'switch'],
+    ['checkbox', 'checkbox'],
+  ] as const)('checks and taps a Tailwind sr-only checkbox through a for label that carries the %s role', async ([, role], { page }) => {
+    for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
+      await page.setContent(`<style>.sr-only{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0,0,0,0)}</style>
+        <input type="checkbox" class="sr-only" id="c"><label for="c" role="${role}" tabindex="0" style="display:inline-block;width:200px">Wi-Fi</label>`);
+      expect(await perform(await targetOf(page, kind, '#c'), action)).toBeUndefined();
+      expect(await page.isChecked('#c')).toBe(true);
+    }
+  });
+
   test.concurrent('checks and taps a Tailwind sr-only checkbox through a label holding an empty light-DOM custom element at its centre', async ({ page }) => {
     for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
       await page.setContent(`<style>.sr-only{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0,0,0,0)}</style>
@@ -460,6 +472,7 @@ describe.each(KINDS)('a control its own label covers, through the %s target', (k
           window.closedRoot.innerHTML = '<style>label:not(:hover) a{display:none}</style><input type="checkbox" id="c" style="display:none">' +
             '<label for="c" style="position:relative;display:inline-block;width:200px;height:40px">Agree<a href="#went" style="position:absolute;inset:0">Terms</a></label>';</script>`);
       const walk = new ElementList(await page.evaluateHandle(() => [(window as unknown as { closedRoot: ShadowRoot }).closedRoot.getElementById('c')!]));
+      await page.mouse.move(500, 400);
       expect(await perform({ kind: 'element', element: await walk.at(0) }, action, REFUSAL_TIMEOUT_MS)).toMatchObject({ code: 'NOT_ACTIONABLE' });
       expect(await page.evaluate(() => ((window as unknown as { closedRoot: ShadowRoot }).closedRoot.getElementById('c') as HTMLInputElement).checked)).toBe(false);
       expect(page.url()).not.toContain('#went');
@@ -474,10 +487,21 @@ describe.each(KINDS)('a control its own label covers, through the %s target', (k
     for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
       await page.setContent(`<input type="checkbox" id="c" style="display:none">
         <label for="c" style="position:relative;display:inline-block;width:200px;height:40px">Agree<a href="#went" style="position:absolute;inset:0">Terms</a></label>${rest}`);
+      await page.mouse.move(500, 400);
       expect(await perform(await targetOf(page, kind, '#c'), action, REFUSAL_TIMEOUT_MS * 2)).toMatchObject({ code: 'NOT_ACTIONABLE' });
       expect(await page.isChecked('#c')).toBe(false);
       expect(page.url()).not.toContain('#went');
     }
+  });
+
+  test.concurrent('still refuses a tap on a hidden checkbox whose label shows a link on hover under an ancestor that stops the click in capture, and follows no link', async ({ page }) => {
+    await page.setContent(`<style>label:not(:hover) a{display:none}</style><div id="wrap"><input type="checkbox" id="c" style="display:none">
+      <label for="c" style="position:relative;display:inline-block;width:200px;height:40px">Agree<a href="#went" style="position:absolute;inset:0">Terms</a></label></div>
+      <script>document.getElementById('wrap').addEventListener('click', (event) => event.stopPropagation(), true)</script>`);
+    await page.mouse.move(500, 400);
+    expect(await perform(await targetOf(page, kind, '#c'), { kind: 'tap' }, REFUSAL_TIMEOUT_MS)).toMatchObject({ code: 'NOT_ACTIONABLE' });
+    expect(await page.isChecked('#c')).toBe(false);
+    expect(page.url()).not.toContain('#went');
   });
 
   test.concurrent.for([

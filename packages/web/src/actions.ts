@@ -345,7 +345,7 @@ async function pickStandIn(
   };
   const pressesInLabel = (label: HTMLLabelElement, element: Element): boolean => {
     for (let at: Element | null = element; at !== null; at = up(at)) {
-      if (at.matches(pressable) || (at.matches(widgets) && !holds(at, node))) return true;
+      if (at.matches(pressable) || (at !== label && at.matches(widgets) && !holds(at, node))) return true;
       if (at === label) return false;
     }
     return false;
@@ -472,18 +472,24 @@ function guardStandIn(
     for (let at: Element | null = control; at !== null; at = up(at)) if (at === outer) return true;
     return false;
   };
-  const listener = (event: MouseEvent): void => {
-    if (!event.isTrusted) return;
-    state.release();
-    const [target] = event.composedPath();
-    if (!(target instanceof Element)) return;
-    let hit: Element = target;
+  const descend = (target: Element, x: number, y: number): Element => {
+    let hit = target;
     for (let within = shadowOf(hit); within !== null; within = shadowOf(hit)) {
-      const inner = within.elementFromPoint(event.clientX, event.clientY);
+      const inner = within.elementFromPoint(x, y);
       if (inner === null || inner === hit) break;
       hit = inner;
     }
-    const takes = (at: Element): boolean => at.matches(pressable) || (at.matches(widgets) && !holdsControl(at));
+    return hit;
+  };
+  const inLabel = (element: Element): boolean => {
+    for (let at: Element | null = element; at !== null; at = up(at)) if (at === label) return true;
+    return false;
+  };
+  let judged: Event | undefined;
+  const judge = (event: MouseEvent, hit: Element): void => {
+    judged = event;
+    state.release();
+    const takes = (at: Element): boolean => at.matches(pressable) || (at !== label && at.matches(widgets) && !holdsControl(at));
     let taker: Element | undefined;
     for (let at: Element | null = hit; taker === undefined && at !== null; at = at === label ? null : up(at)) {
       if (at !== control && takes(at)) taker = at;
@@ -493,7 +499,27 @@ function guardStandIn(
     event.stopImmediatePropagation();
     state.refused = taker.localName;
   };
-  const state: Guard = { release: () => label.removeEventListener('click', listener, true) };
+  const early = (event: MouseEvent): void => {
+    if (!event.isTrusted || judged === event) return;
+    const [target] = event.composedPath();
+    if (!(target instanceof Element)) return;
+    const hit = descend(target, event.clientX, event.clientY);
+    if (event.composedPath().includes(label) || inLabel(hit)) judge(event, hit);
+  };
+  const listener = (event: MouseEvent): void => {
+    if (!event.isTrusted || judged === event) return;
+    const [target] = event.composedPath();
+    if (target instanceof Element) judge(event, descend(target, event.clientX, event.clientY));
+    else state.release();
+  };
+  const view = label.ownerDocument.defaultView;
+  const state: Guard = {
+    release: () => {
+      label.removeEventListener('click', listener, true);
+      view?.removeEventListener('click', early, true);
+    },
+  };
+  view?.addEventListener('click', early, true);
   label.addEventListener('click', listener, true);
   Object.defineProperty(label, Symbol.for(guard), { value: state, enumerable: false, configurable: true, writable: false });
 }
