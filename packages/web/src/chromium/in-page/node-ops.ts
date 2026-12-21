@@ -653,11 +653,10 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     if (own !== null && ownPointReachable(element, own)) return null;
     return labelFallback(element)?.label ?? null;
   };
-  const intersection = (
+  const clippedRect = (
     target: Element,
-    box: { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number; readonly width: number; readonly height: number } = elRect(target),
-  ): { readonly intersects: boolean; readonly ratio: number } => {
-    if (box.width <= 0 || box.height <= 0) return { intersects: false, ratio: 0 };
+    box: { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number },
+  ): { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number } => {
     let left = Math.max(0, box.left);
     let top = Math.max(0, box.top);
     let right = Math.min(viewWidth(), box.right);
@@ -686,6 +685,14 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       position = style.position;
       clip(parent, style);
     }
+    return { left, top, right, bottom };
+  };
+  const intersection = (
+    target: Element,
+    box: { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number; readonly width: number; readonly height: number } = elRect(target),
+  ): { readonly intersects: boolean; readonly ratio: number } => {
+    if (box.width <= 0 || box.height <= 0) return { intersects: false, ratio: 0 };
+    const { left, top, right, bottom } = clippedRect(target, box);
     const inside = Math.max(0, right - left) * Math.max(0, bottom - top);
     const ratio = Math.min(1, inside / (box.width * box.height));
     return { intersects: inside > 0, ratio };
@@ -1321,7 +1328,8 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (box === null) return { ok: false, reason: 'it has no box on screen to swipe' };
       if (moving) return { ok: false, reason: 'it is still moving' };
       const element = live();
-      const shown = ownerDocOf(element).visibilityState === 'hidden' ? null : await new Promise<Rect | null>((resolve) => {
+      const doc = ownerDocOf(element);
+      const observed = (): Promise<Rect | null> => new Promise<Rect | null>((resolve) => {
         const clock = Reflect.get(window, '__pwClock') as ClockHost['__pwClock'];
         const native = clock?.builtins ?? window;
         const observer = new IntersectionObserver(([entry]) => {
@@ -1336,6 +1344,12 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
         }, 100);
         observer.observe(element);
       });
+      const clipped = (): Rect | null => {
+        const { left, top, right, bottom } = clippedRect(element, elRect(element));
+        return right > left && bottom > top ? { x: left, y: top, width: right - left, height: bottom - top } : null;
+      };
+      let shown: Rect | null = null;
+      if (doc.visibilityState !== 'hidden') shown = (doc.defaultView ?? window).matchMedia('(scripting: none)').matches ? clipped() : await observed();
       return shown === null ? { ok: false, reason: 'it is outside the viewport' } : { ok: true, box, shown };
     },
     commitSetValue(value) {
