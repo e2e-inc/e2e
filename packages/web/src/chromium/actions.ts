@@ -758,6 +758,7 @@ async function dragTo(step: Step, action: ActionOf<'dragTo'>): Promise<void> {
       try {
         const { frameId, registryId } = await currentMatch(page, registry, otherHome, step.deadline, step.call.signal);
         other = { page, frameId, registryId, call: step.call, deadline: step.deadline };
+        await waitReady(other, 'checkVisible');
         preview = await op(other, 'dragTargetPreview');
       } catch (cause) {
         if (budget.sent && cause instanceof EngineError && (cause.code === 'NOT_ACTIONABLE' || cause.code === 'NODE_STALE')) {
