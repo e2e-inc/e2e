@@ -1158,6 +1158,7 @@ test('device fullPage', async ({ screen }) => {
   await screen.navigate('/');
   await expect(screen).toHaveScreenshot('page-2x', { fullPage: true, scale: 'device', mask: [screen.getByTestId('clock')], maskColor: '#00ff00' });
   await expect(screen).toHaveScreenshot('footer-2x', { fullPage: true, scale: 'device', clip: { x: 0, y: ${HEIGHT * 3 - 100}, width: 200, height: 500 } });
+  await expect(screen).toHaveScreenshot('fractional-2x', { fullPage: true, scale: 'device', clip: { x: 10.25, y: 0, width: 100.75, height: 70.25 } });
 });
 `;
       const { project: pPage } = await runProject(
@@ -1172,6 +1173,8 @@ test('device fullPage', async ({ screen }) => {
         expect(rgbAt(page, 310 * 2, 15 * 2)).toEqual([...WHITE]);
         const footer = readPng(path.join(directory, `footer-2x${SUFFIX}.png`));
         expect([footer.width, footer.height]).toEqual([400, 200]);
+        const fractional = readPng(path.join(directory, `fractional-2x${SUFFIX}.png`));
+        expect([fractional.width, fractional.height]).toEqual([202, 141]);
       } finally {
         pPage.cleanup();
       }

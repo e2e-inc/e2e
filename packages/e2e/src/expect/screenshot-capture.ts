@@ -42,6 +42,7 @@ interface Cut {
 interface Keep {
   readonly box: ImageBox;
   readonly scrolls: boolean;
+  readonly roundsSize: boolean;
   outside(size: ImageSize): Capture;
 }
 
@@ -99,8 +100,7 @@ async function captureOnce(context: ScreenContext, request: CaptureRequest, read
   let corner = { x: 0, y: 0 };
   if (native) {
     if (cut.keep !== undefined) {
-      const box = keptBox(cut.keep, scroll);
-      const kept = clipBox(pixels, boxScale === 1 ? box : scaleBox(box, boxScale));
+      const kept = clipBox(pixels, keptBox(cut.keep, scroll, boxScale));
       if (kept === undefined) return cut.keep.outside(logicalSize(pixels, pixelScale));
       image = await cropPngToRgba(pixels.data, kept);
       corner = kept;
@@ -114,7 +114,7 @@ async function captureOnce(context: ScreenContext, request: CaptureRequest, read
       pixels,
     );
     if (cut.keep !== undefined) {
-      const kept = clipBox(image, keptBox(cut.keep, scroll));
+      const kept = clipBox(image, keptBox(cut.keep, scroll, 1));
       if (kept === undefined) return cut.keep.outside(image);
       image = cropImage(image, kept);
       corner = kept;
@@ -130,8 +130,9 @@ async function captureOnce(context: ScreenContext, request: CaptureRequest, read
   return { image: decodedImage(paintBoxes(image, boxes, request.maskColor)) };
 }
 
-function keptBox({ box, scrolls }: Keep, scroll: { readonly x: number; readonly y: number }): ImageBox {
-  return scrolls ? { ...box, x: box.x + scroll.x, y: box.y + scroll.y } : box;
+function keptBox({ box, scrolls, roundsSize }: Keep, scroll: { readonly x: number; readonly y: number }, factor: number): ImageBox {
+  const { x, y, width, height } = scaleBox(scrolls ? { ...box, x: box.x + scroll.x, y: box.y + scroll.y } : box, factor);
+  return roundsSize ? { x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height) } : { x, y, width, height };
 }
 
 function wholePixels(box: ImageBox): ImageBox {
@@ -157,6 +158,7 @@ function regionCut(api: string, { fullPage, clip }: ScreenshotRegion): Cut {
     keep: {
       box: fullPage ? clip : wholeSizeClip(clip),
       scrolls: false,
+      roundsSize: fullPage,
       outside: (image) => {
         if (!fullPage) throw clipOutsideViewport(api, clip, image);
         return { missing: `clip ${describeClip(clip)} is outside the ${image.width}x${image.height} page` };
@@ -185,5 +187,5 @@ async function matchCut(context: ScreenContext, expression: LocatorExpression, r
   if (node === null) return { missing: `no node matches ${shown}` };
   if (!isNodeVisible(node) || node.rect === undefined) return { missing: `${shown} is not visible` };
   const wholePage = state.wholePage === true;
-  return { fullPage: wholePage, keep: { box: node.rect, scrolls: wholePage, outside: () => ({ missing: `${shown} is outside the ${wholePage ? 'page' : 'viewport'}` }) } };
+  return { fullPage: wholePage, keep: { box: node.rect, scrolls: wholePage, roundsSize: false, outside: () => ({ missing: `${shown} is outside the ${wholePage ? 'page' : 'viewport'}` }) } };
 }
