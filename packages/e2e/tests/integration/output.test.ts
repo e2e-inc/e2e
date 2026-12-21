@@ -359,6 +359,24 @@ test('${title}', async ({ screen }) => {
     60_000,
   );
 
+  it('protects a test under results even when the run selects another file', async () => {
+    const source = 'tests/results/source.e2e.ts';
+    const project = createProject({ 'tests/pass.e2e.ts': PASSING_TEST, [source]: PASSING_TEST });
+    try {
+      const config = { tests: '**/*.e2e.ts', output: 'tests' };
+      const blocked = await runExisting(project, { config, runOptions: { files: ['tests/pass.e2e.ts'] } });
+      expect(blocked.exitCode).toBe(2);
+      expect(blocked.report.run.errors[0]).toMatchObject({ code: 'INVALID_CONFIG', message: expect.stringContaining(source) });
+      expect(readFileSync(path.join(project.dir, source), 'utf8')).toBe(PASSING_TEST);
+
+      const safe = await runExisting(project, { config, runOptions: { output: 'test-results' } });
+      expect(safe.exitCode).toBe(0);
+      expect(safe.report.run.summary).toMatchObject({ passed: 2 });
+    } finally {
+      project.cleanup();
+    }
+  });
+
   it(
     'refuses an output the run cannot own before anything runs',
     async () => {

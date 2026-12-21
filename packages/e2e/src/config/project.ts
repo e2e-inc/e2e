@@ -3,11 +3,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { ConfigurationError } from '@e2e-dev/core/lib/internal/errors';
 import { canonicalDigest, sha256Hex } from '@e2e-dev/core/lib/internal/ids';
-import { isStrictlyInside, realpathOfExisting } from '@e2e-dev/core/lib/internal/paths';
+import { isStrictlyInside, onDiskPath } from '@e2e-dev/core/lib/internal/paths';
 import type { ScreenshotDefaults } from '@e2e-dev/core/lib/config/screenshot-tolerance';
 import { didYouMean } from '@e2e-dev/core/lib/internal/suggest';
 import { isRecordingMode, legacyTraceSpelling, RECORDING_MODES, type RecordingKind, type ResolvedRecording } from '../run/recording-modes.ts';
-import { compileGlob, compileGlobList, literalPrefix } from '@e2e-dev/core/lib/internal/globs';
+import { compileGlob, compileGlobList, discoverFiles, literalPrefix } from '@e2e-dev/core/lib/internal/globs';
 import { isRecord } from '@e2e-dev/core/lib/internal/objects';
 import { boundedInt, describeValue, optionalBoolean, timerMs } from '@e2e-dev/core/lib/config/validate';
 import type { ArtifactStore, ArtifactsConfig } from '../types/artifacts.ts';
@@ -210,7 +210,7 @@ function resolveConfig(raw: ProjectConfig, options: ConfigOptions): ResolvedConf
   const { agents, agentNames, agent } = resolveAgents(raw.agents, cli.agents);
   const limits = runLimits(agents.values());
   const { cache, source: cacheSource } = resolveCacheConfig(raw.cache, ci, options.projectRoot, cli, env);
-  const output = resolveOutput(raw.output, cli.output, options.projectRoot, cache.dir, cacheSource, tests);
+  const output = resolveOutput(raw.output, cli.output, options.projectRoot, cache.dir, cacheSource, [tests]);
 
   const resolved: ResolvedConfig = {
     projectId,
@@ -287,7 +287,7 @@ function resolveOutput(
   projectRoot: string,
   cacheDir: string,
   cacheSource: CacheDirSource,
-  tests: readonly string[],
+  testLists: readonly (readonly string[])[],
 ): string {
   const where = flag === undefined ? 'output' : '--output';
   const value: unknown = flag ?? configured;
@@ -296,9 +296,9 @@ function resolveOutput(
   const refuse = (reason: string): never => {
     throw new ConfigurationError('INVALID_CONFIG', `${named} ${reason}`);
   };
-  const root = realpathOfExisting(projectRoot);
-  const real = realpathOfExisting(output);
-  const cache = realpathOfExisting(cacheDir);
+  const root = onDiskPath(projectRoot);
+  const real = onDiskPath(output);
+  const cache = onDiskPath(cacheDir);
   if (real === root) refuse("is the project root; the run clears <output>/results, so name a directory of its own, such as '.e2e'");
   if (!isWithin(real, root)) refuse(`is outside the project root ${projectRoot}; name a directory inside it`);
   const existing = nearestExisting(output);
@@ -306,21 +306,28 @@ function resolveOutput(
     refuse(
       existing === output
         ? 'is a file; name a directory, which the run creates when it is missing'
-        : `is under the file ${path.relative(root, realpathOfExisting(existing))}; name a directory, which the run creates when it is missing`,
+        : `is under the file ${path.relative(root, onDiskPath(existing))}; name a directory, which the run creates when it is missing`,
     );
   }
   if (isWithin(real, cache)) refuse(`is the cache directory ${path.relative(root, cache)} or inside it; keep results and the replay cache apart`);
   for (const owned of OUTPUT_OWNED_DIRS) {
-    if (isWithin(cache, realpathOfExisting(path.join(output, owned)))) {
+    const directory = onDiskPath(path.join(output, owned));
+    if (isWithin(cache, directory)) {
       refuse(`would hold ${cacheSource} ${path.relative(root, cache)} under ${owned}/, which the run owns; move ${cacheSource} or the output`);
     }
+    if (!isStrictlyInside(root, directory) || !existsSync(directory)) continue;
+    const parts = path.relative(root, directory).split(path.sep);
+    for (const tests of testLists) {
+      const [file] = discoverFiles(root, tests, parts);
+      if (file !== undefined) refuse(`contains the test file ${JSON.stringify(file)} under ${owned}/. Choose a separate output directory`);
+    }
   }
-  for (const pattern of tests) {
+  for (const pattern of testLists.flat()) {
     if (pattern.startsWith('!')) continue;
     const glob = compileGlob(pattern);
     const names = literalPrefix(glob);
     const scanned = path.join(projectRoot, ...(names.length === glob.segments.length ? names.slice(0, -1) : names));
-    if (isWithin(realpathOfExisting(scanned), real)) {
+    if (isWithin(onDiskPath(scanned), real)) {
       refuse(`holds ${path.relative(projectRoot, scanned) || '.'}, where the tests glob ${JSON.stringify(pattern)} finds test files; name a directory outside it`);
     }
   }

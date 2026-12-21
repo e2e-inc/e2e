@@ -1084,7 +1084,11 @@ directory:
 - is the cache directory (`cache.dir`, `--cache-dir`, or `E2E_CACHE_DIR`) or
   inside it, or would hold it under `results/`, `sessions/`, or `videos/`;
 - holds a directory a `tests` glob scans (`output: 'tests'` with the default
-  `tests/**/*.e2e.ts`).
+  `tests/**/*.e2e.ts`), or contains a matching test file under `results/`,
+  `sessions/`, or `videos/`.
+
+For example, with `tests: '**/*.e2e.ts'`, a test in `tests/results/` rules out
+`output: 'tests'` even when you select a different test for the run.
 
 Paths are compared with symlinks resolved, including a symlink whose target
 does not exist yet.

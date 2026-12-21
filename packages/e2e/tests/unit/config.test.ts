@@ -1163,6 +1163,13 @@ describe('resolveConfig', () => {
         expect(() => resolveConfig({ targets: TARGETS }, { projectRoot: real, env: BASE_ENV, cli: { output: 'into-cache' } })).toThrow(
           '--output "into-cache" is the cache directory .e2e/cache or inside it',
         );
+        fs.mkdirSync(path.join(real, 'specs', 'sessions'), { recursive: true });
+        fs.writeFileSync(path.join(real, 'specs', 'sessions', 'login.e2e.ts'), '');
+        fs.symlinkSync('specs', path.join(real, 'out'));
+        const options = { projectRoot: real, env: BASE_ENV, cli: { output: 'out' } };
+        const tests = '*/sessions/*.e2e.ts';
+        expect(() => resolveConfig({ targets: TARGETS, tests }, options)).toThrow('specs/sessions/login.e2e.ts');
+        expect(resolveConfig({ targets: TARGETS, tests: [tests, '!specs/sessions/**'] }, options).output).toBe(path.join(real, 'out'));
       } finally {
         fs.rmSync(base, { recursive: true, force: true });
       }
