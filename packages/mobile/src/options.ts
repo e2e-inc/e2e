@@ -123,18 +123,10 @@ export interface MobileOptions<Platform extends MobilePlatform = MobilePlatform>
    */
   readonly settle?: number | false | undefined;
   /**
-   * How long a control that appeared or moved with the last action is given
-   * to finish arriving before a test acts on it, in milliseconds. Default
-   * 500, the length of a modal or screen transition. Accessibility frames
-   * report a control's final position from the first frame of a transition,
-   * so this budget is the only thing that keeps a test from tapping a point
-   * the control has not reached. Unmoved controls are acted on immediately
-   * only when keyboard visibility is unchanged. Opening or closing the
-   * keyboard and swiping the screen also use the remaining budget. Within
-   * one `screen.scrollUntilVisible()` call, only the first swipe uses the
-   * full budget. Repeat swipes cap it at 500 ms. Actions at a point chosen
-   * blind, with no read since the last action, wait out the remaining budget
-   * first in tests. Raise it for slower transitions.
+   * For a test's steps: milliseconds the screen gets to finish changing
+   * after the last action before a control is acted on. Default 500, the
+   * length of a modal or screen transition. When a test acts at once, and
+   * when it waits, is in https://e2e.com/docs/reference/mobile#transition.
    */
   readonly transition?: number | undefined;
   /**
