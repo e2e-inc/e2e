@@ -2094,9 +2094,17 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
 
   const readTargetOf = (el: Element): Element => {
     const editable = (at: Element): boolean => isHtml(at) && at.isContentEditable;
+    const widget = (at: Element): boolean => localOf(at) === 'button' || ['button', 'checkbox', 'switch', 'radio'].indexOf(explicitRole(at) ?? '') !== -1;
     let target = el;
-    if (!elMatches(el, 'input, textarea, select') && !editable(el)) target = elClosest(el, 'button, [role=button], [role=checkbox], [role=switch], [role=radio]') ?? el;
-    if (elMatches(target, 'a, input, textarea, button, select, option, optgroup, [role=link], [role=button], [role=checkbox], [role=switch], [role=radio]') || editable(target)) return target;
+    if (!elMatches(el, 'input, textarea, select') && !editable(el)) {
+      for (let at: Element | null = el; at !== null; at = parentElOf(at)) {
+        if (widget(at)) {
+          target = at;
+          break;
+        }
+      }
+    }
+    if (elMatches(target, 'a, input, textarea, button, select, option, optgroup') || explicitRole(target) === 'link' || widget(target) || editable(target)) return target;
     if (VALUE_WIDGET_ROLES.indexOf(implicitRole(target) ?? '') !== -1) return target;
     const label = elClosest(target, 'label');
     const control = label === null || !isHtml(label) || labelControlOf === undefined ? null : (labelControlOf.call(label) as Element | null);

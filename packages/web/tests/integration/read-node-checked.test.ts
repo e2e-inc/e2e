@@ -268,7 +268,7 @@ describe('a label or a button around a control', () => {
       <label data-testid="password">Password <input type="password" value="hunter2"></label>
       <button disabled><span data-testid="save">Save</span></button>
       <label>Plan <select><option>Any</option><option data-testid="sold-out" disabled>Sold out</option></select></label>
-      <label><input type="checkbox" checked><span role="switch" aria-checked="false"><span data-testid="switch">Dark</span></span></label>
+      <label><input type="checkbox" checked><span role="switch checkbox" aria-checked="false"><span data-testid="switch">Dark</span></span></label>
       <label>Country <div role="combobox" tabindex="0" data-testid="country">Japan</div><input value="Other"></label>
     `);
     const options = { testIdAttribute: 'data-testid', secureFieldSelector: SECURE_FIELD_SELECTOR, mode: { kind: 'node' as const } };
