@@ -90,17 +90,16 @@ function wordPattern(word: string, first: boolean, last: boolean): string {
     for (const to of targets.keys()) for (let inside = from + 1; inside < to; inside++) spanned[inside] = true;
   });
   const cuts = [0, ...points.flatMap((_, index) => (index > 0 && !spanned[index] ? [index] : [])), points.length];
-  return cuts
-    .slice(1)
-    .map((to, index) => {
-      const from = cuts[index]!;
-      if (to - from <= MAX_FOLDED_RUN) return runPattern(steps, from, to);
-      return segments
-        .filter(({ start }) => start >= from && start < to)
-        .map((segment) => segmentPattern(segment, steps, expansions))
-        .join('');
-    })
-    .join('');
+  let pattern = '';
+  let cursor = 0;
+  for (let index = 1; index < cuts.length; index++) {
+    const from = cuts[index - 1]!;
+    const to = cuts[index]!;
+    const begin = cursor;
+    while (cursor < segments.length && segments[cursor]!.start < to) cursor++;
+    pattern += to - from <= MAX_FOLDED_RUN ? runPattern(steps, from, to) : segments.slice(begin, cursor).map((segment) => segmentPattern(segment, steps, expansions)).join('');
+  }
+  return pattern;
 }
 
 function segmentPattern(segment: Segment, steps: readonly ReadonlyMap<number, ReadonlySet<string>>[], expansions: ReadonlyMap<string, readonly string[]>): string {
