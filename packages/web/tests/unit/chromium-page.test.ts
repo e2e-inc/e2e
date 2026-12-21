@@ -2514,6 +2514,22 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
+  it('fills a display: contents editor that cannot take focus itself', async () => {
+    const own = await tab('/plain');
+    try {
+      await own.evaluateMainWorld(own.mainFrame, `(() => {
+        document.body.innerHTML = '<input id="other"><main style="display:grid"><div id="draft" contenteditable style="display:contents"><p>Old</p></div></main>';
+        document.querySelector('#other').focus();
+      })()`);
+      const draft = (await onlyNode(own, '#draft')).ref;
+      const read = `[document.querySelector('#draft').textContent, document.querySelector('#other').value].join('|')`;
+      await performOnNode(own, registry, draft, { kind: 'fill', value: 'New', sensitive: false }, call());
+      expect(await own.evaluateMainWorld(own.mainFrame, read)).toBe('New|');
+    } finally {
+      await own.close();
+    }
+  });
+
   it('honors beforeinput vetoes, numeric masks, partly typed numbers, and DOM/focus mutations on clear', async () => {
     const own = await tab('/plain');
     try {
