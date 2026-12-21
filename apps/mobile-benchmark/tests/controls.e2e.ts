@@ -10,7 +10,7 @@ async function rejection(promise: Promise<unknown>): Promise<{ code?: string; me
   );
 }
 
-async function showSection(screen: Screen, name: 'Fields' | 'Toggles' | 'Gestures'): Promise<void> {
+async function showSection(screen: Screen, name: 'Fields' | 'Toggles' | 'Gestures' | 'Chat'): Promise<void> {
   await screen.getByTestId(`tab-${name.toLowerCase()}`).tap();
 }
 
@@ -86,6 +86,19 @@ test.describe('control inventory', () => {
     await expect(key).toHaveValue('a');
     await screen.keyboard.press('Enter');
     await expect(screen.getByTestId('key-status')).toHaveText('key: Enter');
+  });
+
+  test('a scroll view that keeps taps and dismisses interactively sends the keyboard away', { platforms: ['ios'] }, async ({ screen }) => {
+    await showSection(screen, 'Chat');
+    const message = screen.getByTestId('chat-input');
+    await screen.scrollUntilVisible(message, { direction: 'down' });
+    await message.fill('See you there');
+    await expect(screen.getByTestId('keyboard-status')).toHaveText('keyboard: shown');
+    await screen.keyboard.dismiss();
+    await expect.poll(() => screen.keyboard.isShown()).toBe(false);
+    await screen.scrollUntilVisible(message, { direction: 'down' });
+    await expect(screen.getByTestId('keyboard-status')).toHaveText('keyboard: hidden');
+    await expect(message).toHaveValue('See you there');
   });
 
   test('a field autofocuses on mount and focus() moves the focus', async ({ screen }) => {

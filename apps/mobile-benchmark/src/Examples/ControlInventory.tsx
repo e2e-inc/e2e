@@ -4,6 +4,7 @@ import { useNetworkState } from "expo-network";
 import { useEffect, useRef, useState } from "react";
 import {
   type GestureResponderEvent,
+  Keyboard,
   PanResponder,
   Platform,
   Pressable,
@@ -19,7 +20,7 @@ import {
   View,
 } from "react-native";
 
-const SECTIONS = ["Fields", "Toggles", "Gestures", "Device"] as const;
+const SECTIONS = ["Fields", "Toggles", "Gestures", "Device", "Chat"] as const;
 type Section = (typeof SECTIONS)[number];
 const SIZES = ["Small", "Medium", "Large"] as const;
 const FRUITS = [
@@ -27,6 +28,7 @@ const FRUITS = [
   { name: "Banana", price: "$2" },
   { name: "Cherry", price: "$3" },
 ] as const;
+const CHAT_HISTORY = 30;
 const DOUBLE_TAP_WINDOW_MS = 300;
 const DELAYED_BUTTON_MS = 1500;
 const LAUNCH_ARGUMENT_NAMES = ["e2eQuoted", "e2eFlag", "e2eCount", "e2eList"] as const;
@@ -52,7 +54,8 @@ export default function ControlInventory() {
     <ScrollView
       testID="inventory-scroll"
       contentContainerStyle={styles.container}
-      keyboardShouldPersistTaps="handled"
+      keyboardShouldPersistTaps={section === "Chat" ? "always" : "handled"}
+      keyboardDismissMode={section === "Chat" ? "interactive" : "none"}
       automaticallyAdjustKeyboardInsets
     >
       <Text
@@ -97,6 +100,7 @@ export default function ControlInventory() {
       {section === "Toggles" && <TogglesSection />}
       {section === "Gestures" && <GesturesSection />}
       {section === "Device" && <DeviceSection />}
+      {section === "Chat" && <ChatSection />}
     </ScrollView>
   );
 }
@@ -382,6 +386,40 @@ function GesturesSection() {
           </View>
         ))}
       </View>
+    </View>
+  );
+}
+
+function ChatSection() {
+  const [keyboard, setKeyboard] = useState("hidden");
+
+  useEffect(() => {
+    const shown = Keyboard.addListener("keyboardDidShow", () => setKeyboard("shown"));
+    const hidden = Keyboard.addListener("keyboardDidHide", () => setKeyboard("hidden"));
+    return () => {
+      shown.remove();
+      hidden.remove();
+    };
+  }, []);
+
+  return (
+    <View style={styles.section}>
+      {Array.from({ length: CHAT_HISTORY }, (_, index) => (
+        <Text key={index} style={styles.status}>
+          {index % 2 === 0 ? "Ada" : "Grace"}: message {index + 1}
+        </Text>
+      ))}
+      <TextInput
+        testID="chat-input"
+        accessibilityLabel="Message field"
+        placeholder="Message"
+        style={styles.input}
+        autoCapitalize="none"
+        autoCorrect={false}
+      />
+      <Text testID="keyboard-status" style={styles.status}>
+        keyboard: {keyboard}
+      </Text>
     </View>
   );
 }
