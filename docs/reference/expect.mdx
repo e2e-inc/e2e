@@ -416,7 +416,8 @@ await expect(screen).toHaveScreenshot('landing.png', { fullPage: true });
 Both forms take the [Screenshot options](#screenshot-options). `fullPage` and
 `clip` are for `expect(screen)` only: a locator compares its match's box. A
 match larger than the viewport is compared whole on an engine that captures
-`fullPage`, and only its part inside the viewport on the others.
+`fullPage`, and only its part inside the viewport on the others or when the
+page is past the size the engine captures in one screenshot.
 
 | Property | Value |
 | --- | --- |
