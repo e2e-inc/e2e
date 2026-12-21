@@ -883,9 +883,10 @@ export class CdpNetworkManager {
         }
       }
       if (recordContinued) {
+        const sentHeaders = merged ?? (shown === undefined ? undefined : lowercaseNames(event.request.headers));
         interception.continued = {
           ...changes,
-          ...(merged === undefined ? {} : { headers: merged }),
+          ...(sentHeaders === undefined ? {} : { headers: sentHeaders }),
           ...(postData === undefined ? {} : { postData }),
         };
       }

@@ -999,7 +999,8 @@ describe('browser route and waitForResponse decisions', () => {
     await browser.route('**/api/unlisted', (route) => route.continue({ url: `${unlistedOrigin}/echo` }));
     await browser.route('**/api/listed', (route) => route.continue({ url: `${listedOrigin}/echo` }));
     await browser.route('**/api/copied', (route) => route.continue({ url: `${unlistedOrigin}/echo`, headers: route.request.headers }));
-    expect((await fetchEcho(`${origin}/api/unlisted`)).headers['x-gate']).toBeUndefined();
+    const [response, echo] = await Promise.all([browser.waitForResponse('**/echo'), fetchEcho(`${origin}/api/unlisted`)]);
+    expect([echo.headers['x-gate'], response.request.headers['x-gate']]).toEqual([undefined, undefined]);
     expect((await fetchEcho(`${origin}/api/copied`)).headers['x-gate']).toBeUndefined();
     expect((await fetchEcho(`${origin}/api/listed`)).headers['x-gate']).toBe('open-sesame');
   });
