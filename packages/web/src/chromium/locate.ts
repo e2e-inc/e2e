@@ -1013,7 +1013,7 @@ export async function locate(page: CdpPage, requested: LocatorExpression, option
             const scopes = resolveExpression(within, documentRoots(document, scopeRoots.get(document) ?? []), resolveOptions(document));
             return markOf(await scopedMatches(node.selector, scopes, document), document);
           }
-          const iframes = [...(answers.get(node.selector) ?? [])].filter((id) => read.documentOf.get(id) === scope && byId.get(id)?.role !== 'document');
+          const iframes = [...(answers.get(node.selector) ?? [])].filter((id) => read.documentOf.get(id) === scope && read.frameElements.has(id));
           if (iframes.length === 0) throw new EngineError('FRAME_NOT_FOUND', `no frame matches ${JSON.stringify(node.selector)}`, { retryable: true });
           if (iframes.length > 1) throw new EngineError('FRAME_AMBIGUOUS', `${iframes.length} frames match ${JSON.stringify(node.selector)}`, { retryable: false });
           const iframe = byId.get(iframes[0]!);

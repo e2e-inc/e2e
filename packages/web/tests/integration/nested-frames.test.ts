@@ -137,6 +137,12 @@ describe('nested frame locators', () => {
     });
   });
 
+  it('enters an iframe whose role attribute is document', async () => {
+    await page.setContent('<iframe role="document" srcdoc="<button>Save</button>"></iframe>');
+    const matches = await handle.locate(withinFrames(['iframe'], buttonNamed('Save')), operation);
+    expect(matches.map((node) => node.name)).toEqual(['Save']);
+  });
+
   it('reads a has or hasNot locator from the same frame chain inside each match, and refuses one through other frames', async () => {
     const notes = '<ul><li><strong>Call recap</strong></li><li>Draft</li></ul>';
     await page.setContent(`<iframe id="outer" srcdoc="${attribute(`<iframe id="notes" srcdoc="${attribute(notes)}"></iframe>`)}"></iframe>`);
