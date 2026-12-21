@@ -36,7 +36,7 @@ export function resolveConfig(
   options: {
     projectRoot: string;
     configPath?: string;
-    readOnlyOutput?: boolean;
+    outputMode?: 'inspect' | 'session';
     env?: NodeJS.ProcessEnv;
     cli?: RunCliOverrides;
   },

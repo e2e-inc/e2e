@@ -415,7 +415,7 @@ export async function listSelection(options: ListOptions, notice: (message: stri
   const runOptions = toSelectionRunOptions(options);
   const loadConfig = async (): Promise<ResolvedRunConfig> => {
     const cli = runOptions.output === undefined ? {} : { output: runOptions.output };
-    const loaded = await loadRunConfig(runOptions, cwd, { env, cli, readOnlyOutput: true });
+    const loaded = await loadRunConfig(runOptions, cwd, { env, cli, outputMode: 'inspect' });
     registerStaticSecrets(loaded.allSecrets);
     return loaded;
   };
@@ -1012,25 +1012,26 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     }
 
     if (interrupted.aborted) return;
-    validateOutput(config, 'cleanup');
     const layout = outputLayout(config.output);
-
-    testsStarted = true;
-    let rerunDir: string | undefined;
-    try {
-      if (lastRun === undefined) {
-        await rm(layout.results, { recursive: true, force: true });
-      } else {
-        await pruneArtifacts(layout.results, new Set([...reportArtifactPaths(lastRun), ...reportArtifactPaths(lastRuns ?? lastRun)]));
-        rerunDir = await nextRerunDir(layout.results);
-      }
-    } catch (cause) {
-      recordFailure(cause, 'launch');
-      return;
-    }
-
     const store = SessionStore.create(runId, layout.sessions);
-    sessionStore = store;
+    const keep = lastRun === undefined ? undefined : new Set([...reportArtifactPaths(lastRun), ...reportArtifactPaths(lastRuns ?? lastRun)]);
+    const rerunDir = keep === undefined ? undefined : nextRerunDir(keep);
+    const startTests = async (): Promise<boolean> => {
+      validateOutput(config, 'cleanup');
+      try {
+        if (keep === undefined) await rm(layout.results, { recursive: true, force: true });
+        else await pruneArtifacts(layout.results, keep);
+      } catch (cause) {
+        recordFailure(cause, 'launch');
+        return false;
+      }
+      testsStarted = true;
+      sessionStore = store;
+      return true;
+    };
+    const waitForWorker = !inProcess && hasWork;
+    if (waitForWorker) validateOutput(config, 'bootstrap');
+    else if (!(await startTests())) return;
 
     const reservations = new HostReservations((engine, target) => {
       const allocation = allocations.get(target);
@@ -1071,6 +1072,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
         ...(options.maxFailures === undefined ? {} : { maxFailures: options.maxFailures }),
         ...(timeLimit === undefined ? {} : { timeLimit }),
         spawn,
+        ...(waitForWorker ? { beforeFirstUnit: startTests } : {}),
         ...(hold === undefined ? {} : {
           beforeStep: (step, context) => hold.ask(step, {
             ...context,
@@ -1324,7 +1326,7 @@ function validateRunOptions(options: SelectionRunOptions): void {
 async function loadRunConfig(
   options: SelectionRunOptions,
   cwd: string,
-  overrides: { env: NodeJS.ProcessEnv; cli: RunCliOverrides; readOnlyOutput?: boolean },
+  overrides: { env: NodeJS.ProcessEnv; cli: RunCliOverrides; outputMode?: 'inspect' },
   graph?: string,
 ): Promise<ResolvedRunConfig> {
   validateRunOptions(options);

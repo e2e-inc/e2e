@@ -1090,12 +1090,15 @@ directory:
 For example, with `tests: '**/*.e2e.ts'`, a test in `tests/results/` rules out
 `output: 'tests'` even when you select a different test for the run.
 Use `--output test-results` on `e2e run` or `e2e explore` to write elsewhere.
-`e2e list` and `e2e cache` still check that the cache is separate, but you can
-list tests and manage the cache while output overlaps with tests.
+You can still use `e2e list` and `e2e cache` while output overlaps with tests.
+`e2e mcp` checks its own `results/mcp/` and `videos/` paths and leaves suite
+results in place.
 
 The runner resolves symlinks before comparing paths, even if the target does
 not exist yet. Each of `results/`, `sessions/`, and `videos/` must resolve to
-a directory strictly inside the project root.
+a directory strictly inside the project root. When a run uses child workers,
+the runner waits for the first worker to load the config before clearing
+or pruning `results/`.
 
 </Fold>
 

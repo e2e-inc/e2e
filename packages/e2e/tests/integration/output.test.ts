@@ -379,9 +379,13 @@ test('${title}', async ({ screen }) => {
     }
   });
 
-  it('preserves the previous report and artifacts if startup redirects an output directory outside the project', async () => {
+  it.each(['runner', 'worker'])('preserves the previous report and artifacts if %s startup redirects output outside the project', async (phase) => {
+    const redirect = `import { lstatSync, symlinkSync } from 'node:fs';
+const videos = new URL('./out/videos', import.meta.url);
+if (process.pid !== ${process.pid} && !lstatSync(videos, { throwIfNoEntry: false })) symlinkSync('../../recordings', videos, 'dir');
+`;
     const project = createProject({
-      'e2e.config.ts': workerFakeConfigSource(1, "output: 'out',"),
+      'e2e.config.ts': (phase === 'worker' ? redirect : '') + workerFakeConfigSource(1, "output: 'out',"),
       'tests/pass.e2e.ts': PASSING_TEST,
       'out/results/previous.txt': 'artifact',
       'out/report.json': 'previous report',
@@ -390,7 +394,7 @@ test('${title}', async ({ screen }) => {
       const outcome = await runExistingWithConfigFile(project, {
         runOptions: {
           onEvent(event) {
-            if (event.type === 'collected') symlinkSync(`${project.dir}-recordings`, path.join(project.dir, 'out', 'videos'), 'dir');
+            if (event.type === 'collected' && phase === 'runner') symlinkSync('../../recordings', path.join(project.dir, 'out', 'videos'), 'dir');
           },
         },
       });

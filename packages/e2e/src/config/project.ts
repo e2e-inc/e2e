@@ -140,7 +140,7 @@ interface ConfigOptions {
   projectRoot: string;
   configPath?: string;
   runnerOutput?: string;
-  readOnlyOutput?: boolean;
+  outputMode?: 'inspect' | 'session';
   env?: NodeJS.ProcessEnv;
   cli?: CliOverrides;
 }
@@ -251,8 +251,8 @@ function resolveConfig(raw: ProjectConfig, options: ConfigOptions): ResolvedConf
   const where = cli.output === undefined ? 'output' : '--output';
   const value = cli.output ?? raw.output;
   const named = value === undefined ? `${where} "${DEFAULT_OUTPUT_DIR}" (the default)` : `${where} ${JSON.stringify(value)}`;
-  const mode = options.runnerOutput === undefined ? 'run' : 'worker';
-  validateOutput(resolved, options.readOnlyOutput ? 'inspect' : mode, named, cacheSource);
+  const mode = options.runnerOutput === undefined ? options.outputMode ?? 'run' : 'bootstrap';
+  validateOutput(resolved, mode, named, cacheSource);
   return resolved;
 }
 
@@ -290,7 +290,7 @@ export function resolveOutputDir(
 
 export function validateOutput(
   { projectRoot, output, cache: { dir: cacheDir }, tests }: ResolvedConfig,
-  mode: 'run' | 'inspect' | 'worker' | 'cleanup',
+  mode: 'run' | 'inspect' | 'session' | 'bootstrap' | 'cleanup',
   named = `output ${JSON.stringify(output)}`,
   cacheSource: CacheDirSource | 'the cache' = 'the cache',
 ): void {
@@ -311,17 +311,16 @@ export function validateOutput(
     );
   }
   if (isWithin(real, cache)) refuse(`is the cache directory ${path.relative(root, cache)} or inside it; keep results and the replay cache apart`);
-  const ownedDirs = OUTPUT_OWNED_DIRS.map((owned) => {
+  const ownedDirs = mode === 'session' ? ['results/mcp', 'videos'] : OUTPUT_OWNED_DIRS;
+  const testLists = [tests];
+  for (const owned of ownedDirs) {
     const directory = onDiskPath(path.join(output, owned));
     if (isWithin(cache, directory)) {
       refuse(`would hold ${cacheSource} ${path.relative(root, cache)} under ${owned}/, which the run owns; move ${cacheSource} or the output`);
     }
-    return { owned, directory };
-  });
-  if (mode === 'inspect') return;
-  const testLists = [tests];
-  for (const { owned, directory } of ownedDirs) {
+    if (mode === 'inspect') continue;
     if (!isStrictlyInside(root, directory)) refuse(`has ${owned}/ pointing to the project root or outside it`);
+    if (isWithin(directory, cache)) refuse(`has ${owned}/ pointing into the replay cache`);
     const scan = mode === 'run' || (mode === 'cleanup' && owned === 'results');
     if (!scan || !existsSync(directory)) continue;
     const parts = path.relative(root, directory).split(path.sep);
@@ -330,6 +329,7 @@ export function validateOutput(
       if (file !== undefined) refuse(`contains the test file ${JSON.stringify(file)} under ${owned}/. Choose a separate output directory`);
     }
   }
+  if (mode === 'inspect' || mode === 'session') return;
   for (const pattern of testLists.flat()) {
     if (pattern.startsWith('!')) continue;
     const glob = compileGlob(pattern);
