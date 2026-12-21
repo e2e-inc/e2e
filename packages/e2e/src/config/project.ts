@@ -312,12 +312,15 @@ function resolveOutput(
     );
   }
   if (isWithin(real, cache)) refuse(`is the cache directory ${path.relative(root, cache)} or inside it; keep results and the replay cache apart`);
-  for (const owned of OUTPUT_OWNED_DIRS) {
+  const ownedDirs = OUTPUT_OWNED_DIRS.map((owned) => {
     const directory = onDiskPath(path.join(output, owned));
     if (isWithin(cache, directory)) {
       refuse(`would hold ${cacheSource} ${path.relative(root, cache)} under ${owned}/, which the run owns; move ${cacheSource} or the output`);
     }
-    if (cacheCommand) continue;
+    return { owned, directory };
+  });
+  if (cacheCommand) return output;
+  for (const { owned, directory } of ownedDirs) {
     if (!isStrictlyInside(root, directory)) refuse(`has ${owned}/ pointing to the project root or outside it`);
     if (runnerOutput !== undefined || !existsSync(directory)) continue;
     const parts = path.relative(root, directory).split(path.sep);
