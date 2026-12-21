@@ -140,6 +140,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     lineText: boolean;
     documentRoot: boolean;
     checkableValue: boolean;
+    optionValue: boolean;
     emptyState: boolean;
     widgetValue: boolean;
   } =
@@ -152,6 +153,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
           lineText: true,
           documentRoot: true,
           checkableValue: false,
+          optionValue: true,
           emptyState: false,
           widgetValue: false,
         }
@@ -163,6 +165,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
           lineText: false,
           documentRoot: false,
           checkableValue: true,
+          optionValue: false,
           emptyState: true,
           widgetValue: true,
         };
@@ -2071,7 +2074,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       value = (el as HTMLTextAreaElement | HTMLSelectElement).value;
     } else if (control === 'option') {
       selectedState = (el as HTMLOptionElement).selected;
-      value = (el as HTMLOptionElement).value;
+      if (projection.optionValue) value = (el as HTMLOptionElement).value;
     } else if (isEditingHost(el)) {
       const rendered = textOf(el).replace(/﻿/g, '');
       const text = textContentOf(el).replace(/﻿/g, '');
