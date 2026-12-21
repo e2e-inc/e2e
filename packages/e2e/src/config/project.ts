@@ -140,7 +140,7 @@ interface ConfigOptions {
   projectRoot: string;
   configPath?: string;
   runnerOutput?: string;
-  cacheCommand?: boolean;
+  readOnlyOutput?: boolean;
   env?: NodeJS.ProcessEnv;
   cli?: CliOverrides;
 }
@@ -212,7 +212,7 @@ function resolveConfig(raw: ProjectConfig, options: ConfigOptions): ResolvedConf
   const { agents, agentNames, agent } = resolveAgents(raw.agents, cli.agents);
   const limits = runLimits(agents.values());
   const { cache, source: cacheSource } = resolveCacheConfig(raw.cache, ci, options.projectRoot, cli, env);
-  const output = resolveOutput(raw.output, options, cache.dir, cacheSource, [tests]);
+  const output = options.runnerOutput ?? resolveOutputDir(raw.output, cli.output, options.projectRoot);
 
   const resolved: ResolvedConfig = {
     projectId,
@@ -248,6 +248,11 @@ function resolveConfig(raw: ProjectConfig, options: ConfigOptions): ResolvedConf
     allSecrets,
     configDigest: computeConfigDigest(raw, projectId, targets),
   };
+  const where = cli.output === undefined ? 'output' : '--output';
+  const value = cli.output ?? raw.output;
+  const named = value === undefined ? `${where} "${DEFAULT_OUTPUT_DIR}" (the default)` : `${where} ${JSON.stringify(value)}`;
+  const mode = options.runnerOutput === undefined ? 'run' : 'worker';
+  validateOutput(resolved, options.readOnlyOutput ? 'inspect' : mode, named, cacheSource);
   return resolved;
 }
 
@@ -283,18 +288,12 @@ export function resolveOutputDir(
   return path.resolve(projectRoot, value ?? DEFAULT_OUTPUT_DIR);
 }
 
-function resolveOutput(
-  configured: unknown,
-  { projectRoot, cli, runnerOutput, cacheCommand }: ConfigOptions,
-  cacheDir: string,
-  cacheSource: CacheDirSource,
-  testLists: readonly (readonly string[])[],
-): string {
-  const flag = cli?.output;
-  const where = flag === undefined ? 'output' : '--output';
-  const value: unknown = flag ?? configured;
-  const output = runnerOutput ?? resolveOutputDir(configured, flag, projectRoot);
-  const named = value === undefined ? `${where} "${DEFAULT_OUTPUT_DIR}" (the default)` : `${where} ${JSON.stringify(value)}`;
+export function validateOutput(
+  { projectRoot, output, cache: { dir: cacheDir }, tests }: ResolvedConfig,
+  mode: 'run' | 'inspect' | 'worker' | 'cleanup',
+  named = `output ${JSON.stringify(output)}`,
+  cacheSource: CacheDirSource | 'the cache' = 'the cache',
+): void {
   const refuse = (reason: string): never => {
     throw new ConfigurationError('INVALID_CONFIG', `${named} ${reason}`);
   };
@@ -319,13 +318,15 @@ function resolveOutput(
     }
     return { owned, directory };
   });
-  if (cacheCommand) return output;
+  if (mode === 'inspect') return;
+  const testLists = [tests];
   for (const { owned, directory } of ownedDirs) {
     if (!isStrictlyInside(root, directory)) refuse(`has ${owned}/ pointing to the project root or outside it`);
-    if (runnerOutput !== undefined || !existsSync(directory)) continue;
+    const scan = mode === 'run' || (mode === 'cleanup' && owned === 'results');
+    if (!scan || !existsSync(directory)) continue;
     const parts = path.relative(root, directory).split(path.sep);
-    for (const tests of testLists) {
-      const [file] = discoverFiles(root, tests, parts);
+    for (const patterns of testLists) {
+      const [file] = discoverFiles(root, patterns, parts);
       if (file !== undefined) refuse(`contains the test file ${JSON.stringify(file)} under ${owned}/. Choose a separate output directory`);
     }
   }
@@ -338,7 +339,6 @@ function resolveOutput(
       refuse(`holds ${path.relative(projectRoot, scanned) || '.'}, where the tests glob ${JSON.stringify(pattern)} finds test files; name a directory outside it`);
     }
   }
-  return output;
 }
 
 const ARTIFACTS_KEYS = new Set(['store']);

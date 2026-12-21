@@ -1090,8 +1090,8 @@ directory:
 For example, with `tests: '**/*.e2e.ts'`, a test in `tests/results/` rules out
 `output: 'tests'` even when you select a different test for the run.
 Use `--output test-results` on `e2e run` or `e2e explore` to write elsewhere.
-The `e2e cache` commands check that the cache is separate and skip the
-checks for overlap between output and tests.
+`e2e list` and `e2e cache` still check that the cache is separate, but you can
+list tests and manage the cache while output overlaps with tests.
 
 The runner resolves symlinks before comparing paths, even if the target does
 not exist yet. Each of `results/`, `sessions/`, and `videos/` must resolve to

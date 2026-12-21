@@ -1,7 +1,7 @@
 import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import { discoverConfig, loadConfigModule, missingConfigError } from '../config/load.ts';
-import { isCiMode, type CliOverrides, type ResolvedTarget } from '../config/project.ts';
+import { isCiMode, validateOutput, type CliOverrides, type ResolvedTarget } from '../config/project.ts';
 import { resolveConfig, type ResolvedRunConfig, type RunCliOverrides } from '../config/resolve-run.ts';
 import { collect, collectInMemory, collectSetups, type Collection } from '../collect/collect.ts';
 import type { FileSelection } from '../collect/selection.ts';
@@ -414,7 +414,8 @@ export async function listSelection(options: ListOptions, notice: (message: stri
   registerProviderKeys(env);
   const runOptions = toSelectionRunOptions(options);
   const loadConfig = async (): Promise<ResolvedRunConfig> => {
-    const loaded = await loadRunConfig(runOptions, cwd, env, runOptions.output === undefined ? {} : { output: runOptions.output });
+    const cli = runOptions.output === undefined ? {} : { output: runOptions.output };
+    const loaded = await loadRunConfig(runOptions, cwd, { env, cli, readOnlyOutput: true });
     registerStaticSecrets(loaded.allSecrets);
     return loaded;
   };
@@ -493,7 +494,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
   };
   let gitPending: Promise<GitInfo | undefined> | undefined;
   const loadConfig = async (): Promise<ResolvedRunConfig> => {
-    const config = await loadRunConfig(options, cwd, env, runCli, graph);
+    const config = await loadRunConfig(options, cwd, { env, cli: runCli }, graph);
     gitPending = detectGit(config.projectRoot, env);
     reserveStdoutFor(config.reporters);
     registerStaticSecrets(config.allSecrets);
@@ -1011,6 +1012,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     }
 
     if (interrupted.aborted) return;
+    validateOutput(config, 'cleanup');
     const layout = outputLayout(config.output);
 
     testsStarted = true;
@@ -1322,8 +1324,7 @@ function validateRunOptions(options: SelectionRunOptions): void {
 async function loadRunConfig(
   options: SelectionRunOptions,
   cwd: string,
-  env: NodeJS.ProcessEnv,
-  cli: RunCliOverrides,
+  overrides: { env: NodeJS.ProcessEnv; cli: RunCliOverrides; readOnlyOutput?: boolean },
   graph?: string,
 ): Promise<ResolvedRunConfig> {
   validateRunOptions(options);
@@ -1331,8 +1332,7 @@ async function loadRunConfig(
     return resolveConfig(options.rawConfig, {
       projectRoot: cwd,
       ...(options.configPath === undefined ? {} : { configPath: options.configPath }),
-      env,
-      cli,
+      ...overrides,
     });
   }
   const discovered = discoverConfig(cwd, options.configPath);
@@ -1341,8 +1341,7 @@ async function loadRunConfig(
   return resolveConfig(raw, {
     projectRoot: discovered.projectRoot,
     configPath: discovered.configPath,
-    env,
-    cli,
+    ...overrides,
   });
 }
 

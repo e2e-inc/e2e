@@ -1,11 +1,11 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createFakeEngine, FAKE_APP_URL } from '../helpers/fake-engine.ts';
 import { engineConfig } from '../helpers/fixture-config.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
-import { createProject, resultByTitle, runExisting, runExistingWithConfigFile, runProject, workerFakeConfigSource, type RunOptions, type RunOutcome } from '../helpers/run-project.ts';
+import { createProject, listProject, resultByTitle, runExisting, runExistingWithConfigFile, runProject, workerFakeConfigSource, type RunOptions, type RunOutcome } from '../helpers/run-project.ts';
 import type { FinishedRun, StoredArtifact, StoredArtifactLink } from '../../src/index.ts';
 
 const PASSING_TEST = `import { test } from 'e2e';
@@ -361,9 +361,11 @@ test('${title}', async ({ screen }) => {
 
   it('protects a test under results even when the run selects another file', async () => {
     const source = 'tests/results/source.e2e.ts';
-    const project = createProject({ 'tests/pass.e2e.ts': PASSING_TEST, [source]: PASSING_TEST });
+    const config = { tests: '**/*.e2e.ts', output: 'tests' };
+    const { pairs, project } = await listProject({ 'tests/pass.e2e.ts': PASSING_TEST, [source]: PASSING_TEST }, { config });
     try {
-      const config = { tests: '**/*.e2e.ts', output: 'tests' };
+      expect(pairs.map((pair) => pair.file).toSorted()).toEqual(['tests/pass.e2e.ts', source]);
+
       const blocked = await runExisting(project, { config, runOptions: { files: ['tests/pass.e2e.ts'] } });
       expect(blocked.exitCode).toBe(2);
       expect(blocked.report.run.errors[0]).toMatchObject({ code: 'INVALID_CONFIG', message: expect.stringContaining(source) });
@@ -372,6 +374,30 @@ test('${title}', async ({ screen }) => {
       const safe = await runExisting(project, { config, runOptions: { output: 'test-results' } });
       expect(safe.exitCode).toBe(0);
       expect(safe.report.run.summary).toMatchObject({ passed: 2 });
+    } finally {
+      project.cleanup();
+    }
+  });
+
+  it('preserves the previous report and artifacts if startup redirects an output directory outside the project', async () => {
+    const project = createProject({
+      'e2e.config.ts': workerFakeConfigSource(1, "output: 'out',"),
+      'tests/pass.e2e.ts': PASSING_TEST,
+      'out/results/previous.txt': 'artifact',
+      'out/report.json': 'previous report',
+    });
+    try {
+      const outcome = await runExistingWithConfigFile(project, {
+        runOptions: {
+          onEvent(event) {
+            if (event.type === 'collected') symlinkSync(`${project.dir}-recordings`, path.join(project.dir, 'out', 'videos'), 'dir');
+          },
+        },
+      });
+      expect(outcome.reportPath).toBeUndefined();
+      expect(outcome.report.run.errors[0]).toMatchObject({ code: 'INVALID_CONFIG', message: expect.stringContaining('videos/ pointing to the project root or outside it') });
+      expect(readFileSync(path.join(project.dir, 'out/results/previous.txt'), 'utf8')).toBe('artifact');
+      expect(readFileSync(path.join(project.dir, 'out/report.json'), 'utf8')).toBe('previous report');
     } finally {
       project.cleanup();
     }
