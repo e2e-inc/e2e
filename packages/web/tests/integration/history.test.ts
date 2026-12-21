@@ -172,22 +172,16 @@ describe.each(browsers)('history moves in $name', ({ name, installed }) => {
       await attempt(async (browser, handle) => {
         let release!: () => void;
         const released = new Promise<void>((resolve) => { release = resolve; });
-        await browser.route('/gallery', (route) => route.fulfill({
-          contentType: 'text/html', body: '<img src="/cover.svg"><script>onpopstate = () => fetch("/release")</script>',
-        }));
+        await browser.route('/gallery', (route) => route.fulfill({ contentType: 'text/html', body: '<img src="/cover.svg">' }));
         await browser.route('/cover.svg', async (route) => {
           await released;
           await route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg"/>' });
         });
-        await browser.route('/release', async (route) => {
-          release();
-          await route.fulfill({ body: '' });
-        });
         try {
           await handle.navigate({ url: '/gallery', options: { waitUntil: 'domcontentloaded' } }, operation());
           await inPage(browser, "history.pushState({}, '', '/gallery?photo=1')");
-          await browser.shown.back();
-          expect(await browser.shown.evaluate(() => document.readyState)).toBe('complete');
+          await expect(browser.shown.back({ timeout: 2_000 })).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+          expect(await browser.shown.url()).toBe(`${app.url}/gallery`);
         } finally {
           release();
           await browser.unrouteAll();
