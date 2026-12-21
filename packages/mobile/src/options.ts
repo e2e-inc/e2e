@@ -123,10 +123,12 @@ export interface MobileOptions<Platform extends MobilePlatform = MobilePlatform>
    */
   readonly settle?: number | false | undefined;
   /**
-   * For a test's steps: milliseconds the screen gets to finish changing
-   * after the last action before a control is acted on. Default 500, the
-   * length of a modal or screen transition. When a test acts at once, and
-   * when it waits, is in https://e2e.com/docs/reference/mobile#transition.
+   * Milliseconds a test step may wait after the last action for the screen to
+   * finish changing before acting on a control. Default `500`. Raise it for
+   * slower transitions, or set it to `0` to turn off transition waits. Setting
+   * `0` does not turn off the 2-second checks after Android launch or
+   * gestures. See https://e2e.com/docs/reference/mobile#transition for full
+   * rules.
    */
   readonly transition?: number | undefined;
   /**

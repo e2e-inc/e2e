@@ -141,13 +141,12 @@ the agentic suite leaves it out. Tap After Scroll is the same kind of
 screen: a long list under a fixed header that shows the last pressed row
 and the press count, for `tests/scroll-and-tap.e2e.ts`.
 
-Stack Transitions is ours, not copied from the e2e-inc monorepo. It gates
-the runner, not an agent: a test's tap sent while a native stack push
-is still running, on a control that did not move: a Continue button the
-pushed step places where the old step had one, with a header and without
-one, where both steps have the same bounds. Its deterministic tests are in `tests/stack-transitions.e2e.ts`. An
-agent's step waits for the screen to settle before it reads it, so it never
-sends that tap, and the agentic suite leaves the scenario out.
+Stack Transitions lives only in this repo, since the e2e-inc monorepo does
+not include it. It checks that a test tap waits for a native stack push to
+finish when the new screen places its Continue button in the same spot as the
+old one, both with a header and without one. Its deterministic tests live in
+`tests/stack-transitions.e2e.ts`. Agent steps wait for the screen to settle
+before reading it, so the agentic suite leaves this scenario out.
 
 The Login Form and Flattened Login account is declared as the `benchmark`
 credential in `e2e.config.ts`, so tests reach it through
@@ -179,7 +178,7 @@ credential in `e2e.config.ts`, so tests reach it through
 | Sequential Onboarding       | Auto-focused wizard steps where the keyboard covers Continue                |
 | Apple Pay (iOS)             | Out-of-process PassKit sheet the agent must authorize                       |
 | Apple Pay Billing (iOS)     | PassKit sheet requiring a billing address filled from vision before paying  |
-| Stack Transitions           | A test's tap during a native stack push, on a control that did not move     |
+| Stack Transitions           | Test tap during a native stack push when the target button stays in place   |
 | Control Inventory           | Plain controls, one exercise per runner verb, read, and matcher             |
 | Tap After Scroll            | A fixed header proves each row press after long scrolls in both directions  |
 

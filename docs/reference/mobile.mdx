@@ -327,52 +327,43 @@ readonly transition?: number | undefined;
 mobile({ platform: 'ios', transition: 800 }); // default: 500
 ```
 
-The wait, in milliseconds, before a test acts on a control after the screen
-changed. Raise it for slower transitions.
+How long, in milliseconds, a test step may wait after the last action for the
+screen to finish changing before acting on a control. Raise it for slower
+transitions, or set it to `0` to turn off transition waits. Setting `0` does
+not turn off the 2-second checks after Android launch or gestures below.
 
-- A control is acted on at once only when it's where it was before the last
-  action, the rest of the screen has the same controls (role, test id, and
-  bounds) in the same places, and keyboard visibility is unchanged. Text
-  that changes in place, like a counter or a status label, doesn't count,
-  and neither do the keyboard's keys, so two screens whose controls differ
-  only in their text read as the same screen. A read that left nodes out
-  never counts as unchanged. A screen that gained, lost, or swapped
-  controls (a pushed screen, a sheet, a dismissed alert) uses the remaining
-  budget, even for a tab bar that didn't move. Opening or closing the
-  keyboard also uses the remaining budget.
-- That comparison counts only reads that started 100 ms or more after an
-  action: a push can start a frame or more after the tap, so a sooner read
-  can still show the old screen. When the control was located on a sooner
-  read, or on one from before the last action, the action waits until 100 ms
-  have passed, reads the screen again, and compares that read.
-- The screen the last action was aimed from must have been read the same
-  way after the action before it. Otherwise there is nothing to compare
-  against and the action waits out the budget: in a tap,
-  `alert('dismiss')`, tap sequence with no read between the first two, or
-  only a quick one, the second tap waits.
-- `fill`, `clear`, and a swipe on a control read the screen for themselves
-  and decide on that read, so a control that arrived while it was taken
-  still makes them wait. A drag decides on the read its target was located
-  on. A `scrollTo` on a control whose first read shows a different screen
-  than the one checked (other controls or bounds, nodes left out, or the
-  keyboard shown or hidden) sends nothing, and the locator resolves again.
+- Once `transition` milliseconds have passed since the last action, a test acts
+  on a control right away, unless one of the 2-second checks below applies.
+- Within `transition`, a test acts right away only when the screen and the
+  control stay in the same place and keyboard visibility stays unchanged. Text
+  changes in place, such as a counter or status label, and changes inside the
+  keyboard don't count as a screen change. Because a transition can start
+  shortly after a tap, back-to-back actions wait about 100 ms after the
+  previous action and check the screen again before acting.
+- When the screen changes, such as on a pushed screen, a sheet, a dismissed
+  alert, or the keyboard opening or closing, the action waits out the rest of
+  `transition` and checks the screen again before acting. That applies even to
+  a control that stayed in place, like a tab bar button.
+- `fill`, `clear`, and swipes on a control always check the screen fresh before
+  acting.
 - On iOS, `focus()` and `pressSequentially()` can wait for the remaining
   transition time while focus settles, including on the same text field when
   it has not moved.
-- On Android, when a test's first action after `app.open()` or
-  `screen.navigate()` is on a control and isn't `fill` or `clear`, it also
-  waits until two reads at least 100 ms apart agree on the screen's layout
-  and the control's bounds, for up to 2 seconds from the check's start, so a
-  list still sliding in doesn't take the tap. A control without bounds never
-  counts as agreeing. Any other action first, `fill` included, skips this
-  check. The 2 seconds cap when the last read may start. A read already
-  running, including the retries of a capture that came back empty, can end
-  later.
-  Past 2 seconds the action goes ahead on the latest read. A timeout that
-  ends first fails the action with nothing sent. The action after a test's
-  swipe or scroll makes the same check, for up to 2 seconds from the
-  gesture. A screen these reads find changed goes through the comparison
-  above again.
+- On Android, the first action on a control after `app.open()` or
+  `screen.navigate()` waits up to 2 seconds for the screen to stop moving, then
+  goes ahead on the latest screen state if it is still moving. Any other action
+  first, including `fill`, `clear`, a screen swipe, or a point tap, skips this
+  check.
+- After a gesture that can leave the screen scrolling, the next action on a
+  control runs the same check for up to 2 seconds. This applies after
+  `screen.swipe({ direction })`, `screen.swipe({ from, to })`,
+  `locator.swipe({ direction })`, `screen.scrollUntilVisible()`,
+  `locator.scrollIntoView()` when it scrolled, and `tap({ position })`,
+  `click({ position })`, or locator screenshots when they scrolled the target
+  into view. `screen.scrollTo()` and `locator.scrollTo()` don't trigger this
+  check.
+- Agent steps such as `agent.act()` skip `transition` waits and use
+  [`settle`](#settle) instead.
 - A screen swipe in a test waits out the remaining budget. Inside
   `screen.scrollUntilVisible()`, repeat swipes cap that wait at 500 ms. Later
   taps still use `transition`.
