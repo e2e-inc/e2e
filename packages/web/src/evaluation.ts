@@ -233,9 +233,18 @@ function unreadable(cause?: unknown): TestError {
   return new TestError('EVALUATE_FAILED', 'page evaluation returned an unreadable result', cause === undefined ? undefined : { cause });
 }
 
+interface DecodeFrame {
+  readonly id: number;
+  readonly body: readonly unknown[];
+  readonly list: JsonValue[] | undefined;
+  readonly record: Record<string, JsonValue>;
+  next: number;
+}
+
 function decodeValue(wire: unknown): JsonValue {
   const built: JsonValue[] = [];
   const complete: boolean[] = [];
+  const open: DecodeFrame[] = [];
   const decode = (node: unknown): JsonValue => {
     if (!Array.isArray(node)) return node as JsonValue;
     const [kind, body] = node as [unknown, unknown];
@@ -245,22 +254,29 @@ function decodeValue(wire: unknown): JsonValue {
     }
     if (!Array.isArray(body) || (kind !== 0 && kind !== 1)) throw unreadable();
     const id = built.length;
-    if (kind === 0) {
-      const list: JsonValue[] = [];
-      built[id] = list;
-      for (const item of body) list.push(decode(item));
-      complete[id] = true;
-      return list;
-    }
+    const list: JsonValue[] | undefined = kind === 0 ? [] : undefined;
     const record: Record<string, JsonValue> = {};
-    built[id] = record;
-    for (let i = 0; i < body.length; i += 2) {
-      Object.defineProperty(record, String(body[i]), { value: decode(body[i + 1]), writable: true, enumerable: true, configurable: true });
-    }
-    complete[id] = true;
-    return record;
+    built[id] = list ?? record;
+    open.push({ id, body, list, record, next: 0 });
+    return built[id];
   };
-  return decode(wire);
+  const root = decode(wire);
+  for (let frame = open.at(-1); frame !== undefined; frame = open.at(-1)) {
+    const at = frame.next;
+    if (at >= frame.body.length) {
+      complete[frame.id] = true;
+      open.pop();
+      continue;
+    }
+    if (frame.list !== undefined) {
+      frame.next = at + 1;
+      frame.list.push(decode(frame.body[at]));
+    } else {
+      frame.next = at + 2;
+      Object.defineProperty(frame.record, String(frame.body[at]), { value: decode(frame.body[at + 1]), writable: true, enumerable: true, configurable: true });
+    }
+  }
+  return root;
 }
 
 export function decodeEvaluation(text: string): JsonValue | undefined {

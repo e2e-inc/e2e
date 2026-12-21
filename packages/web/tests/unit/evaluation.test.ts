@@ -73,6 +73,15 @@ describe('pageValueEncoder', () => {
     expect(() => encodePageValue(cyclic)).toThrow(expect.objectContaining({ invalid: 'contains a cycle' }));
   });
 
+  it('decodes a result nested deeper than the host stack allows recursion', () => {
+    const depth = 20_000;
+    const wire = `${'[1,["next",'.repeat(depth)}null${']]'.repeat(depth)}`;
+    let node = decodeEvaluation(`{"ok":true,"value":${wire}}`) as { next: unknown } | null;
+    let levels = 0;
+    for (; node !== null; node = node.next as { next: unknown } | null) levels += 1;
+    expect(levels).toBe(depth);
+  });
+
   it('encodes a null-prototype object', () => {
     expect(roundTrip(Object.assign(Object.create(null), { sku: 'a' }))).toEqual({ sku: 'a' });
   });
