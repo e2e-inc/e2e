@@ -79,8 +79,8 @@ type Candidates =
 
 const GLYPH_OR_SPACE = '[\\s\\p{Co}]';
 
-function glyphTolerantName(name: string): RegExp {
-  return tolerantPattern(name.replace(/[\u200b\u00ad]/g, ''), true, GLYPH_OR_SPACE);
+function glyphTolerantName(name: string, exact: boolean): RegExp {
+  return tolerantPattern(name.replace(/[\u200b\u00ad]/g, ''), exact, GLYPH_OR_SPACE);
 }
 
 function whitespaceTolerantText(text: string, exact: boolean): RegExp {
@@ -121,7 +121,8 @@ function candidatesOf(query: SemanticQuery, testIdAttribute: string): Candidates
       const name = query.name;
       if (name === undefined) return { kind: 'playwright', locate: (roots) => roots.getByRole(role, options) };
       if (name.kind === 'regexp') return { kind: 'playwright', locate: (roots) => roots.getByRole(role, { ...options, name: patternToPw(name) }) };
-      const pattern = name.exact ? glyphTolerantName(name.value) : selectorSafeRegExp(upperCaseNamePattern(name.value));
+      const folded = name.exact ? undefined : upperCaseNamePattern(name.value);
+      const pattern = folded === undefined ? glyphTolerantName(name.value, name.exact) : selectorSafeRegExp(folded);
       return { kind: 'playwright', locate: (roots) => roots.getByRole(role, { ...options, name: pattern }) };
     }
     case 'label':
