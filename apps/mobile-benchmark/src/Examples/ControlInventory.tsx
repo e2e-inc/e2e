@@ -81,7 +81,7 @@ export default function ControlInventory() {
         </Text>
       )}
 
-      <View testID="section-tabs" accessibilityRole="tablist" style={styles.row}>
+      <View testID="section-tabs" accessibilityRole="tablist" style={[styles.row, styles.wrap]}>
         {SECTIONS.map((name) => (
           <Pressable
             key={name}
@@ -526,6 +526,9 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     gap: 8,
     alignItems: "center",
+  },
+  wrap: {
+    flexWrap: "wrap",
   },
   chip: {
     borderWidth: 1,

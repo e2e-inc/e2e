@@ -13,8 +13,8 @@ screen
           text "orientation: portrait"
         text "402x874" #window-size
           text "402x874"
-        other #section-tabs
         other "Fields" [selected] #tab-fields
+        other #section-tabs
         other "Toggles" #tab-toggles
         other "Gestures" #tab-gestures
         other "Device" #tab-device
