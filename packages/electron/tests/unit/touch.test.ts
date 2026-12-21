@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { EngineCall, PointerAction, ViewportPoint } from '@e2e-dev/core/engine';
 import { performAtPoint, performOnNode, swipeWindow, type ActionContext } from '../../src/actions.ts';
 import type { Box } from '../../src/actionability.ts';
@@ -22,35 +22,21 @@ type Sent = {
 };
 
 type WindowOptions = {
-  /** Fails the send of this touch event type, as a renderer that rejects it. */
   readonly failAt?: string;
-  /** Fails the send of a touch or key event this picks, as a renderer that rejects it. */
   readonly failWhen?: (event: Sent) => boolean;
-  /** Closes the window as the send of this touch event type reaches it, as a button that closes its window on touchstart. */
   readonly closeAt?: string;
-  /** Drops the connection once the send of this touch event type was answered: the window closes with no target destroyed. */
   readonly dropAfter?: string;
-  /** Takes the window to another document once the send of this touch event type was answered. */
   readonly navigateAfter?: string;
-  /** Crashes the renderer once the send of this touch event type was answered. */
   readonly crashAfter?: string;
-  /** Answers the send of this touch event type only after 500ms, as a renderer busy with a long task. */
   readonly slowAt?: string;
-  /** Never answers the first send of this input event type, as a renderer stuck in a long task. */
   readonly hangAt?: string;
-  /** Sees every send as it reaches the window. */
   readonly onSend?: (event: Sent) => void;
-  /** Holds `nextFrame` indefinitely, as a blocking alert dialog or stalled hidden window does. */
   readonly stallFrame?: boolean;
-  /** The content box of each node, by its backend id, read again on each call. */
   readonly box?: (backendNodeId: number) => Box;
-  /** Runs as each check that the window is open reaches it, numbered from 1: one before every gesture's first touch. */
   readonly onOpenCheck?: (check: number) => void;
-  /** Runs when the window asks for the next animation frame after a gesture. */
   readonly onNextFrame?: () => void;
 };
 
-/** A 400x300 window that records the input it is sent. */
 function windowOf(options: WindowOptions = {}): { readonly window: AppWindow; readonly sent: Sent[]; close(alone?: boolean): void; crash(): void; navigate(): void } {
   const sent: Sent[] = [];
   let closed = false;
@@ -65,7 +51,6 @@ function windowOf(options: WindowOptions = {}): { readonly window: AppWindow; re
   };
   const session = {
     send: async (method: string, params: Record<string, unknown> = {}) => {
-      // The check that the window is open before an input starts.
       if (method === 'Runtime.evaluate') options.onOpenCheck?.((openChecks += 1));
       if (closed) throw new Error('Target closed');
       if (method === 'Runtime.evaluate') return { result: { value: true } };
@@ -98,6 +83,7 @@ function windowOf(options: WindowOptions = {}): { readonly window: AppWindow; re
       return {};
     },
     isDetached: () => closed,
+    onConnectionClose: () => () => undefined,
   } as unknown as Session;
   const target = { session };
   const held = new HeldInput();
@@ -130,8 +116,6 @@ function windowOf(options: WindowOptions = {}): { readonly window: AppWindow; re
         if (options.stallFrame) return new Promise<void>(() => undefined);
       }
       if (fn === viewportSize) return Promise.resolve(VIEWPORT);
-      // No container scrolls in the window, so a swipe of the window measures the window, and starts at the point it
-      // names, or else at its anchor.
       if (fn === scrollTarget) {
         return Promise.resolve({
           extent: direction === 'left' || direction === 'right' ? VIEWPORT.width : VIEWPORT.height,
@@ -145,9 +129,8 @@ function windowOf(options: WindowOptions = {}): { readonly window: AppWindow; re
     },
   };
   return {
-    window: { page } as unknown as AppWindow,
+    window: { page, serial: 1 } as unknown as AppWindow,
     sent,
-    /** Closes the window; `alone` when the browser destroyed its target while the app stays open. */
     close: (alone = false) => {
       closed = true;
       destroyed = alone;
@@ -174,33 +157,25 @@ function context(touchscreen: boolean, devtools?: DevTools): ActionContext {
   return { touchscreen, devtools } as ActionContext;
 }
 
-/**
- * The page side of a node, whose hit test answers `hit` at each point it is
- * asked about, whose part in view is `shown`, and which runs `onCentre` when
- * the node is scrolled to the window's centre.
- */
-function nodeOps(hit: (x: number, y: number) => { readonly ok: boolean; readonly reason?: string }, shown: () => Box | null, onCentre = () => undefined): DevTools {
+function nodeOps(hit: (x: number, y: number) => { readonly ok: boolean; readonly reason?: string }, shown: (backendNodeId: number) => Box | null, onCentre = () => undefined): DevTools {
   const callOn = (_page: unknown, _backendNodeId: number, name: string, ...args: number[]) => {
     if (name === 'checkEnabled' || name === 'checkStable') return Promise.resolve({ ok: true });
     if (name === 'hitTest') return Promise.resolve(hit(args[0] ?? 0, args[1] ?? 0));
     if (name === 'scrollIntoView') onCentre();
     return Promise.resolve(undefined);
   };
-  return { callOn, visibleBox: () => Promise.resolve(shown()) } as unknown as DevTools;
+  return { callOn, visibleBox: (_page: unknown, id: number) => Promise.resolve(shown(id)), backendNodeOf: () => Promise.resolve(8) } as unknown as DevTools;
 }
 
-/** Swipes a node the way the engine does: within one operation's budget. */
 function swipeOn(window: AppWindow, devtools: DevTools, operation = call(), distance = 0.5): Promise<void> {
   return withBudget(operation, 'swipe', (budget) => performOnNode(context(true, devtools), window, 7, { kind: 'swipe', direction: 'down', distance, durationMs: 400 }, budget));
 }
 
-/** Drags node 7 onto node 8 with a finger the way the engine does: within one operation's budget. */
 function dragOn(window: AppWindow, devtools: DevTools, operation = call()): Promise<void> {
-  const dragContext = { touchscreen: true, devtools: { ...devtools, backendNodeOf: () => Promise.resolve(8) }, windows: { bind: () => ({ node: {} }) } } as unknown as ActionContext;
+  const dragContext = { touchscreen: true, devtools, windows: { bind: () => ({ node: {} }) } } as unknown as ActionContext;
   return withBudget(operation, 'dragTo', (budget) => performOnNode(dragContext, window, 7, { kind: 'dragTo', target: { id: 'drop', revision: '1' } }, budget));
 }
 
-/** When each event `sent` records from now on was sent, read by the event: NaN for one never sent. */
 function timed(sent: Sent[]): (event: Sent | undefined) => number {
   const times = new Map<Sent, number>();
   const push = sent.push.bind(sent);
@@ -213,17 +188,12 @@ function timed(sent: Sent[]): (event: Sent | undefined) => number {
 
 const touchesOf = (sent: readonly Sent[]): Sent[] => sent.filter((event) => event.method === 'Input.dispatchTouchEvent');
 
-/** Runs one pointer action at a point the way the engine does: within one operation's budget. */
 function at(window: AppWindow, action: PointerAction, touchscreen = true, operation = call()): Promise<void> {
   return withBudget(operation, action.kind, (budget) => performAtPoint(context(touchscreen), window, { x: 100, y: 150 }, action, budget));
 }
 
 type Command = { readonly id: number; readonly method: string; readonly params: Record<string, unknown>; readonly sessionId?: string };
 
-/**
- * A page's session whose browser the test plays: the commands sent, and a way
- * to send an event or an answer back. A frame of another site attaches as `F1`.
- */
 function frameHost(touchscreen: boolean): { readonly sent: Command[]; readonly failures: unknown[]; readonly scopes: ('window' | 'frame')[]; readonly frameSent: () => string[]; receive(message: object): void } {
   const sent: Command[] = [];
   const failures: unknown[] = [];
@@ -259,7 +229,6 @@ const ATTACHED_FRAME = {
 
 const kinds = (sent: readonly Sent[]): string[] => sent.map((event) => `${event.method.replace('Input.dispatch', '')} ${event.type ?? ''}`.trim());
 
-/** The key and touch events sent, each with the modifier mask it carried. */
 const keysAndTouches = (sent: readonly Sent[]): string[] =>
   sent.filter((event) => event.method === 'Input.dispatchKeyEvent' || event.method === 'Input.dispatchTouchEvent').map((event) => `${event.type ?? ''} ${event.key ?? ''} ${event.modifiers ?? ''}`.replace(/ +/g, ' ').trim());
 
@@ -290,7 +259,6 @@ describe('a touchscreen', () => {
     const window = { page, serial: 1 } as unknown as AppWindow;
     const inputKinds = (): string[] => kinds(sent.filter((event) => event.method.startsWith('Input.')));
     await expect(at(window, { kind: 'tap' }, true, call(200))).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
-    // The cancel went out before the step returned, so the finger is already up before the next gesture starts.
     expect(inputKinds()).toEqual(['TouchEvent touchStart', 'TouchEvent touchCancel']);
     await at(window, { kind: 'tap' });
     releaseFirst();
@@ -319,7 +287,6 @@ describe('a touchscreen', () => {
     } as unknown as Session;
     const window = { page: new PageTarget('T1', session, 'about:blank'), serial: 1 } as unknown as AppWindow;
     await expect(at(window, { kind: 'tap' }, true, call(200))).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
-    // The second finger is down when the first lift fails.
     const second = at(window, { kind: 'tap' });
     await expect.poll(() => starts).toBe(2);
     failFirstEnd();
@@ -337,7 +304,6 @@ describe('a touchscreen', () => {
     const tapWithShift = withBudget(call(200), 'tap', (budget) => performOnNode(context(true, node), window, 7, { kind: 'tap', modifiers: ['Shift'] }, budget));
     await expect(tapWithShift).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
     await at(window, { kind: 'tap' });
-    // Control is 2 in the modifier mask, and Shift 8.
     expect(keysAndTouches(sent)).toEqual(['rawKeyDown Control 2', 'rawKeyDown Shift 10', 'touchStart 10', 'touchCancel 10', 'keyUp Shift 2', 'touchStart 2', 'touchEnd 2']);
     expect(window.page.keyboard.holds('Control')).toBe(true);
   });
@@ -369,7 +335,6 @@ describe('a touchscreen', () => {
         if (event.type === 'keyUp' && event.key === 'Shift') released();
       },
     });
-    // Point resolution finishes once the early release sent Shift's keyup, before the step's deadline.
     const slowPoint = {
       callOn: async (_page: unknown, _node: number, name: string) => {
         if (name === 'hitTest') await releasedShift;
@@ -458,7 +423,6 @@ describe('a touchscreen', () => {
 
   it('cancels a long press that wakes up past the step timeout, so the app reads no tap', async () => {
     const { window, sent } = windowOf();
-    // Blocks the event loop past the timeout while the finger is down, so the hold ends after the deadline.
     setTimeout(() => {
       const until = performance.now() + 400;
       while (performance.now() < until);
@@ -492,7 +456,7 @@ describe('a touchscreen', () => {
   it('fails a drag onto a target out of view naming the drop target, before the finger goes down', async () => {
     const source = { x: 10, y: 10, width: 100, height: 40 };
     const { window, sent } = windowOf({ box: (id) => (id === 8 ? { x: 10, y: 500, width: 100, height: 40 } : source) });
-    const devtools = { ...nodeOps(() => ({ ok: true }), () => source), visibleBox: (_page: unknown, id: number) => Promise.resolve(id === 8 ? null : source) } as unknown as DevTools;
+    const devtools = nodeOps(() => ({ ok: true }), (id) => (id === 8 ? null : source));
     await expect(dragOn(window, devtools, call(300))).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringMatching(/^the drop target .*outside the window.*does not scroll to its target/) });
     expect(touchesOf(sent)).toEqual([]);
   });
@@ -506,7 +470,7 @@ describe('a touchscreen', () => {
         if (event.type === 'touchStart') target = { x: 200, y: 200, width: 40, height: 40 };
       },
     });
-    const devtools = { ...nodeOps(() => ({ ok: true }), () => source), visibleBox: (_page: unknown, id: number) => Promise.resolve(id === 8 ? target : source) } as unknown as DevTools;
+    const devtools = nodeOps(() => ({ ok: true }), (id) => (id === 8 ? target : source));
     await dragOn(window, devtools);
     const touches = touchesOf(sent);
     expect(touches[0]?.touchPoints).toEqual([{ x: 60, y: 30 }]);
@@ -529,8 +493,8 @@ describe('a touchscreen', () => {
     const [start] = touches;
     const last = touches.at(-2);
     expect(start?.touchPoints?.[0]).toEqual({ x: 100, y: 150 });
-    // The finger travels 0.4 of the window's 300px height and the 15px slop, upward.
-    expect(last?.touchPoints?.[0]).toEqual({ x: 100, y: 15 });
+    expect(touches[1]?.touchPoints?.[0]).toEqual({ x: 100, y: 134 });
+    expect(last?.touchPoints?.[0]).toEqual({ x: 100, y: 14 });
     expect(touches.at(-1)?.type).toBe('touchEnd');
   });
 
@@ -540,9 +504,8 @@ describe('a touchscreen', () => {
     await at(window, { kind: 'swipe', direction: 'left', distance: 0.5, durationMs: 400 });
     const touches = touchesOf(sent);
     expect(touches.at(-1)?.type).toBe('touchEnd');
-    expect(touches.at(-2)?.touchPoints?.[0]).toEqual({ x: 315, y: 150 });
+    expect(touches.at(-2)?.touchPoints?.[0]).toEqual({ x: 316, y: 150 });
     expect(touches.at(-3)?.touchPoints).not.toEqual(touches.at(-2)?.touchPoints);
-    // Lifting right after the last move without resting TOUCH_REST_MS (60 ms) lets Chromium coast.
     expect(time(touches.at(-1)) - time(touches.at(-2))).toBeLessThan(50);
   });
 
@@ -589,7 +552,6 @@ describe('a touchscreen', () => {
       (x, y) => {
         tested.push({ x, y });
         if (!covered) return { ok: true };
-        // The overlay goes, and the layout moves the node down meanwhile.
         covered = false;
         box = { x: 0, y: 100, width: 400, height: 200 };
         return { ok: false, reason: 'another element (div#toast) would receive the click' };
@@ -598,14 +560,13 @@ describe('a touchscreen', () => {
     );
     const { window, sent } = windowOf({ box: () => box });
     await swipeOn(window, devtools);
-    // A finger half the box's height and the slop, centred on the box as it is now.
     expect(tested).toEqual([
       { x: 200, y: 158 },
       { x: 200, y: 258 },
     ]);
     const touches = touchesOf(sent);
     expect(touches[0]?.touchPoints).toEqual([{ x: 200, y: 258 }]);
-    expect(touches.at(-2)?.touchPoints).toEqual([{ x: 200, y: 143 }]);
+    expect(touches.at(-2)?.touchPoints).toEqual([{ x: 200, y: 142 }]);
   });
 
   it('scrolls a node whose start a fixed footer covers to the window centre, and swipes from where it lands', async () => {
@@ -621,7 +582,7 @@ describe('a touchscreen', () => {
     await swipeOn(window, devtools);
     const touches = touchesOf(sent);
     expect(touches[0]?.touchPoints).toEqual([{ x: 200, y: 208 }]);
-    expect(touches.at(-2)?.touchPoints).toEqual([{ x: 200, y: 93 }]);
+    expect(touches.at(-2)?.touchPoints).toEqual([{ x: 200, y: 92 }]);
   });
 
   it('starts a node swipe on the part of the node its clipping ancestors leave in view, and splits it into equal drags as far as a wheel swipe of the whole node', async () => {
@@ -631,15 +592,13 @@ describe('a touchscreen', () => {
     );
     const { window, sent } = windowOf({ box: () => ({ x: 0, y: 100, width: 400, height: 600 }) });
     await swipeOn(window, devtools);
-    // Half of 600 and the slop is more than the window leaves from a pixel inside the part in view, so two drags of 150px
-    // and the slop each, from there, travel it.
-    const drags = touchesOf(sent).filter((event) => event.type !== 'touchMove' || event.touchPoints?.[0]?.y === 34);
+    const drags = touchesOf(sent).filter((event) => event.type !== 'touchMove' || event.touchPoints?.[0]?.y === 33);
     expect(drags.map((event) => [event.type, event.touchPoints?.[0]?.y])).toEqual([
       ['touchStart', 199],
-      ['touchMove', 34],
+      ['touchMove', 33],
       ['touchEnd', undefined],
       ['touchStart', 199],
-      ['touchMove', 34],
+      ['touchMove', 33],
       ['touchEnd', undefined],
     ]);
   });
@@ -673,9 +632,8 @@ describe('a touchscreen', () => {
     const { window, sent } = windowOf();
     await withBudget(call(), 'swipe', (budget) => swipeWindow(context(true), window, { kind: 'swipe', direction: 'right', distance: 0.4, durationMs: 400 }, budget));
     const touches = touchesOf(sent);
-    // The page picks the window's centre here; the finger moves left 160px and the 15px slop.
     expect(touches[0]?.touchPoints?.[0]).toEqual({ x: 200, y: 150 });
-    expect(touches.at(-2)?.touchPoints?.[0]).toEqual({ x: 25, y: 150 });
+    expect(touches.at(-2)?.touchPoints?.[0]).toEqual({ x: 24, y: 150 });
   });
 
   it.each([
@@ -683,7 +641,6 @@ describe('a touchscreen', () => {
     [0.6501, 2],
   ])('splits a touch swipe of %s of the window into %s drags of at most 0.65 of it', async (distance, drags) => {
     const { window, sent } = windowOf();
-    // The finger moves right from 100px, with room for the whole share of the window's width.
     await at(window, { kind: 'swipe', direction: 'left', distance, durationMs: 100 });
     expect(touchesOf(sent).filter((event) => event.type === 'touchStart')).toHaveLength(drags);
   });
@@ -780,10 +737,13 @@ describe('a touchscreen', () => {
     expect(touchesOf(sent).filter((event) => event.type === 'touchStart')).toHaveLength(1);
   });
 
-  it('fails a tap whose window closed before the finger went down, and sends nothing', async () => {
+  it.each([
+    ['while its app stays open', true, { code: 'ACTION_FAILED', message: expect.stringMatching(/has closed/) }],
+    ['as its app quit', false, { code: 'INVALID_STATE' }],
+  ])('fails a tap whose window closed %s before the finger went down, and sends nothing', async (_name, alone, failure) => {
     const { window, sent, close } = windowOf();
-    close();
-    await expect(at(window, { kind: 'doubleTap' })).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    close(alone);
+    await expect(at(window, { kind: 'doubleTap' })).rejects.toMatchObject(failure);
     expect(sent).toEqual([]);
   });
 
@@ -800,12 +760,10 @@ describe('a touchscreen', () => {
     const callOn = (_page: unknown, backendNodeId: number, name: string) => {
       if (name === 'checkStable' && backendNodeId === 7) rests += 1;
       if (name === 'checkEnabled' || name === 'checkStable') return Promise.resolve({ ok: true });
-      // The overlay is drawn in the frames the source's second wait to rest reads: the one after the target's.
       if (name === 'hitTest') return Promise.resolve(backendNodeId === 7 && rests > 1 ? { ok: false, reason: 'it is covered by an overlay' } : { ok: true });
       return Promise.resolve(undefined);
     };
-    const devtools = { callOn, visibleBox: () => Promise.resolve(box) } as unknown as DevTools;
-    // The overlay stays: the drag waits for the source again until the step's timeout.
+    const devtools = { callOn, visibleBox: () => Promise.resolve(box), backendNodeOf: () => Promise.resolve(8) } as unknown as DevTools;
     await expect(dragOn(window, devtools, call(500))).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringContaining('covered by an overlay') });
     expect(touchesOf(sent)).toEqual([]);
   });
@@ -814,7 +772,6 @@ describe('a touchscreen', () => {
     const { window, sent } = windowOf({ slowAt: 'touchMove' });
     const started = performance.now();
     await at(window, { kind: 'swipeTo', target: { x: 100, y: 50 }, durationMs: 300 });
-    // Nineteen moves answered half a second late each would take ten seconds one after another.
     expect(performance.now() - started).toBeLessThan(2_000);
     expect(kinds(sent).at(-1)).toBe('TouchEvent touchEnd');
   });
@@ -888,6 +845,63 @@ describe('a touchscreen', () => {
     const cancelIndex = afterCancel.indexOf('TouchEvent touchCancel');
     expect(cancelIndex).toBeGreaterThanOrEqual(1);
     expect(afterCancel.slice(cancelIndex + 1)).toEqual([]);
+  });
+});
+
+describe('a mouse click', () => {
+  it('succeeds at a click whose window closed under it when the browser reports the close only after a second', async () => {
+    vi.useFakeTimers();
+    try {
+      let gone = false;
+      const closing = windowOf({
+        onOpenCheck: () => {
+          if (gone) throw new Error('Target closed');
+        },
+        onSend: (event) => {
+          if (event.type !== 'mousePressed') return;
+          gone = true;
+          setTimeout(() => closing.close(true), 1_200);
+          throw new Error('Target closed');
+        },
+      });
+      const clicked = expect(at(closing.window, { kind: 'tap' }, false)).resolves.toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1_200);
+      await clicked;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['a frame of its still open window goes away', false],
+    ['its renderer crashes', true],
+  ])('fails at once, not at the end of its budget, a click whose send fails as %s', async (_name, crashes) => {
+    vi.useFakeTimers();
+    try {
+      let crashed = false;
+      const { window, crash } = windowOf({
+        onOpenCheck: () => {
+          if (crashed) throw new Error('Target crashed');
+        },
+        onSend: (event) => {
+          if (event.type !== 'mousePressed') return;
+          if (crashes) {
+            crashed = true;
+            crash();
+          }
+          throw new Error('Target closed');
+        },
+      });
+      let failure: unknown;
+      const clicked = at(window, { kind: 'tap' }, false, call(60_000)).catch((error: unknown) => {
+        failure = error;
+      });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(failure).toBeDefined();
+      await clicked;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

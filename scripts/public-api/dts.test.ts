@@ -16,7 +16,7 @@ function writeWorkspace(files: Record<string, string>): string {
   return root;
 }
 
-test('stripComments removes line and block comments while keeping string literals intact', () => {
+void test('stripComments removes line and block comments while keeping string literals intact', () => {
   const input = [
     '/** JSDoc comment */',
     "export type Url = 'https://example.com/*not-a-comment*/'; // trailing",
@@ -29,7 +29,7 @@ test('stripComments removes line and block comments while keeping string literal
   assert.ok(stripped.includes('"keep // inside"'));
 });
 
-test('parseDts handles overloads, multi-declarator consts, strips private fields, and keeps private constructors', () => {
+void test('parseDts handles overloads, multi-declarator consts, strips private fields, and keeps private constructors', () => {
   const parsed = parseDts(`
     export declare function run(a: string): void;
     export declare function run(a: number): void;
@@ -51,7 +51,7 @@ test('parseDts handles overloads, multi-declarator consts, strips private fields
   assert.ok(!runner.includes('queue'));
 });
 
-test('extractPublicSurface ignores comments, private members, and unexported internal symbols in shared files', () => {
+void test('extractPublicSurface ignores comments, private members, and unexported internal symbols in shared files', () => {
   const baseFiles: Record<string, string> = {
     'packages/mobile/package.json': JSON.stringify({
       name: '@e2e-dev/mobile',
@@ -110,7 +110,7 @@ test('extractPublicSurface ignores comments, private members, and unexported int
   }
 });
 
-test('extractPublicSurface detects transitive public type changes and ignores wildcard internal subpaths', () => {
+void test('extractPublicSurface detects transitive public type changes and ignores wildcard internal subpaths', () => {
   const baseFiles: Record<string, string> = {
     'packages/core/package.json': JSON.stringify({
       name: '@e2e-dev/core',
@@ -162,7 +162,7 @@ test('extractPublicSurface detects transitive public type changes and ignores wi
   }
 });
 
-test('manifestContract and needsDeclarationDiff classify manifests and build inputs', () => {
+void test('manifestContract and needsDeclarationDiff classify manifests and build inputs', () => {
   assert.equal(manifestContract(undefined), undefined);
   assert.equal(manifestContract({ name: 'priv', private: true, exports: { '.': './dist/index.js' } }), undefined);
   assert.notEqual(
@@ -180,7 +180,7 @@ test('manifestContract and needsDeclarationDiff classify manifests and build inp
   assert.equal(needsDeclarationDiff(['tsconfig.base.json']), true);
 });
 
-test('extractPublicSurface distinguishes type-only vs value exports, preserves literal whitespace, and skips string-literal names', () => {
+void test('extractPublicSurface distinguishes type-only vs value exports, preserves literal whitespace, and skips string-literal names', () => {
   const baseFiles: Record<string, string> = {
     'packages/e2e/package.json': JSON.stringify({
       name: 'e2e',
@@ -240,7 +240,6 @@ test('extractPublicSurface distinguishes type-only vs value exports, preserves l
   }
 });
 
-/** Packages whose surface differs between two versions of one package's entry declarations. */
 function changedBetween(base: string, head: string, shared: Record<string, string> = {}): string[] {
   const manifest = JSON.stringify({ name: '@e2e-dev/mobile', exports: { '.': { types: './dist/index.d.ts' } } });
   const roots = [base, head].map((index) =>
@@ -256,7 +255,6 @@ function changedBetween(base: string, head: string, shared: Record<string, strin
 
 const SESSION = 'export interface Session { readonly client: DeviceSessionClient; }';
 
-// The declarations and the local name stay the same. Only what the name stands for moves.
 for (const [title, base, head] of [
   [
     'another type is imported under the same local name',
@@ -304,15 +302,11 @@ for (const [title, base, head] of [
     `import type { DeviceBootOptions as First, DeviceInfo as Second } from 'agent-device';\nexport interface Session { readonly a: First; readonly b: Second; }`,
   ],
 ] as const) {
-  test(`extractPublicSurface reports a change when ${title}`, () => {
+  void test(`extractPublicSurface reports a change when ${title}`, () => {
     assert.deepEqual(changedBetween(base, head), ['mobile']);
   });
 }
 
-/**
- * A type the package declares itself, reachable through a barrel file and
- * directly, and a second workspace package with two entry points and a lib path.
- */
 const INTERNAL = {
   'packages/mobile/dist/barrel.d.ts': `export type { Client } from './types.ts';`,
   'packages/mobile/dist/types.d.ts': 'export interface Client { readonly id: string; }',
@@ -325,7 +319,6 @@ const INTERNAL = {
   'packages/core/dist/types.d.ts': 'export interface DeviceSessionClient { readonly id: string; }',
 };
 
-// Guards: what the detector already answers, and must keep answering once imports are recorded.
 for (const [title, expected, base, head] of [
   [
     'reports no change when an import moves between entry points of another workspace package',
@@ -370,7 +363,7 @@ for (const [title, expected, base, head] of [
     `import { DeviceSessionClient } from 'agent-device';\nexport { DeviceSessionClient };`,
   ],
 ] as const) {
-  test(`extractPublicSurface ${title} (guard)`, () => {
+  void test(`extractPublicSurface ${title} (guard)`, () => {
     assert.deepEqual(changedBetween(base, head, INTERNAL), [...expected]);
   });
 }

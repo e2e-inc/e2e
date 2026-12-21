@@ -1,9 +1,3 @@
-/**
- * Target resolution: each target's name, platform, engine, and app, resolved
- * once without the run's ports; `bindTargets` puts a run's assigned ports in
- * afterwards, and nothing else.
- */
-
 import { engineProblem } from '@e2e-dev/core/lib/engine/results';
 import { ConfigurationError } from '@e2e-dev/core/lib/internal/errors';
 import type { ResolvedRecording } from '../run/recording-modes.ts';
@@ -40,10 +34,6 @@ export interface ResolvedTarget extends AutomationTarget {
   readonly grepInvert: readonly RegExp[] | undefined;
 }
 
-/**
- * Resolves `targets`: each target's name, platform, engine, recordings,
- * `fullyParallel`, `failOnAppError`, `needs`, test globs, title patterns and app, without the run's ports.
- */
 export function resolveTargets(
   declared: unknown,
   projectRoot: string,
@@ -66,9 +56,7 @@ export function resolveTargets(
   return (declared as readonly unknown[]).map((entry, index): ResolvedTarget => {
     if (!isRecord(entry)) throw new ConfigurationError('INVALID_CONFIG', `targets[${index}] must be an object, got ${describeValue(entry)}`);
     const target = entry as Partial<Target>;
-    // Errors raised before the name settles point at the entry itself.
     const where = typeof target.name === 'string' ? `target "${target.name}"` : `targets[${index}]`;
-    // What `e2e init --engine none` wrote, `{ platform }` and no engine: one error that says where the platform goes.
     if ('platform' in entry && target.engine === undefined) {
       throw new ConfigurationError(
         'INVALID_CONFIG',
@@ -129,11 +117,6 @@ export function resolveTargets(
   });
 }
 
-/**
- * Checks a target's `needs`, an object of services keyed by name, and
- * returns its names. Whether each is the configured service of its name is
- * checked by the runner, which resolves `services`.
- */
 function resolveNeeds(needs: unknown, where: string): readonly string[] {
   if (needs === undefined) {
     return [];
@@ -146,26 +129,10 @@ function resolveNeeds(needs: unknown, where: string): readonly string[] {
   return Object.freeze(Object.keys(needs));
 }
 
-/**
- * The targets on the run's `ports`: each target's app resolved again on the
- * port assigned to it. Identities, digests, and every check were settled
- * without them.
- */
 export function bindTargets(targets: readonly ResolvedTarget[], projectRoot: string, ports: PortAssignments): readonly ResolvedTarget[] {
   return targets.map((target) => ({ ...target, app: resolveTargetApp(target.name, target.declaredApp, projectRoot, Object.hasOwn(ports, target.name) ? ports[target.name] : undefined) }));
 }
 
-/**
- * The targets as they enter the config digest. An engine handle holds live
- * functions; its digest identity is the declaration - name, version, and
- * the platform it drives (a named target inherits it, so
- * two workers whose engines declare different platforms must not agree on
- * the digest). The app enters as declared, env values
- * reduced to their names and the run's port never. A target's test globs
- * enter when they are not the config's `tests`, which the digest already
- * holds, and its title patterns when it sets them, so a config with neither
- * keeps the digest it had.
- */
 export function digestTargets(targets: readonly ResolvedTarget[], configTests: readonly string[]) {
   return targets.map(({ name, platform, engine, declaredApp, tests, grep, grepInvert }) => ({
     name,
@@ -182,7 +149,6 @@ export function digestTargets(targets: readonly ResolvedTarget[], configTests: r
   }));
 }
 
-/** Whether two `tests` lists hold the same globs in the same order: a target that runs the config's own. */
 export function sameTests(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((entry, index) => entry === b[index]);
 }

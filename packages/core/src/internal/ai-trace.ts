@@ -1,4 +1,3 @@
-/** Async-local test and step attribution, shared by the runner and the AI trace recorder. */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { StepRecord } from '../run/steps.ts';
 
@@ -17,7 +16,6 @@ interface Verdict {
   readonly error?: { readonly code: string; readonly message: string };
 }
 
-/** Shared timing and verdict for an attempt or step. Each recorder owns its spans. */
 interface ActiveScope {
   readonly scope: Attribution;
   readonly parent?: ActiveScope;
@@ -28,7 +26,6 @@ interface ActiveScope {
 
 export const scopeStorage = new AsyncLocalStorage<ActiveScope>();
 
-/** Keep the runner's settled verdict, including setup contract and expected failures. */
 export async function withAiTraceScope<T extends Verdict>(
   scope: Attribution,
   work: () => Promise<T>,
@@ -46,8 +43,7 @@ export async function withAiTraceScope<T extends Verdict>(
   }
 }
 
-/** The step recorder fills in status and error after the body settles, including cancellation. */
-export async function withAiTraceStep<T>(
+export function withAiTraceStep<T>(
   record: Pick<StepRecord, 'api' | 'label' | 'status' | 'error'>,
   work: () => Promise<T>,
 ): Promise<T> {
@@ -59,9 +55,24 @@ export async function withAiTraceStep<T>(
     startMs: Date.now(),
     verdict: record,
   };
-  try {
-    return await scopeStorage.run(active, work);
-  } finally {
+  const end = (): void => {
     active.endMs = Date.now();
+  };
+  let pending: Promise<T>;
+  try {
+    pending = scopeStorage.run(active, work);
+  } catch (cause) {
+    end();
+    return Promise.reject(cause);
   }
+  return pending.then(
+    (value) => {
+      end();
+      return value;
+    },
+    (cause: unknown) => {
+      end();
+      throw cause;
+    },
+  );
 }

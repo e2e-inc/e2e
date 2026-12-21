@@ -1,5 +1,3 @@
-/** `ProviderVideo`: the attempt's video as the browser provider records it, through starts that outlive their budget and stops that fail. */
-
 import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -22,7 +20,6 @@ describe('ProviderVideo', () => {
     return dir;
   };
 
-  /** A recording named `name` whose stop writes `<name>.mp4`, failing the first `failures` stops. */
   const recording = (name: string, stopped: string[], failures = 0): LeaseRecording => {
     let left = failures;
     const provided: ProviderRecording = {
@@ -54,7 +51,7 @@ describe('ProviderVideo', () => {
     await expect(first).rejects.toMatchObject({ code: 'CANCELLED' });
     expect(stopped).toEqual(['first']);
     const segments = await video.stop(new AbortController().signal);
-    expect(await Promise.all(segments.map((segment) => ('data' in segment ? segment.data.text() : segment.url)))).toEqual(['second.mp4']);
+    expect(await Promise.all(segments.map(async (segment) => 'data' in segment ? segment.data.text() : segment.url))).toEqual(['second.mp4']);
   });
 
   it('leaves no file of a start that outlived its budget', async () => {
@@ -75,7 +72,6 @@ describe('ProviderVideo', () => {
     const video = new ProviderVideo(() => new Promise<LeaseRecording>((resolve) => { land = resolve; }), dir);
     const arming = video.arm(PAGE, new AbortController().signal);
     await video.abandon(new AbortController().signal);
-    // The handle's dispose removes its directory after the session closed.
     rmSync(dir, { recursive: true, force: true });
     land(recording('late', stopped));
     await expect(arming).rejects.toMatchObject({ code: 'INVALID_STATE' });
@@ -96,7 +92,6 @@ describe('ProviderVideo', () => {
 
   it('keeps each recording\'s file in a directory of its own, so a second recording.mp4 never overwrites the first', async () => {
     let stops = 0;
-    // Every stop writes the same file name, as a provider does.
     const named = async (): Promise<LeaseRecording> => ({
       recording: {
         startedAt: '2026-09-28T10:00:00.000Z',
@@ -114,7 +109,7 @@ describe('ProviderVideo', () => {
     const [first] = await video.stop(new AbortController().signal);
     await video.arm(PAGE, new AbortController().signal);
     const [second] = await video.stop(new AbortController().signal);
-    const texts = await Promise.all([first, second].map((segment) => (segment !== undefined && 'data' in segment ? segment.data.text() : undefined)));
+    const texts = await Promise.all([first, second].map(async (segment) => segment !== undefined && 'data' in segment ? segment.data.text() : undefined));
     expect(texts).toEqual(['take 1', 'take 2']);
   });
 });

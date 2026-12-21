@@ -8,13 +8,11 @@ import { jsonAttribute, spansOf } from '../helpers/otlp.ts';
 
 type Content = Awaited<ReturnType<MockLanguageModelV4['doGenerate']>>['content'];
 
-/** Records one model call over `messages` that answers with `content`, and the tool call in it if any. */
-async function record(messages: ModelMessage[], content: Content = [{ type: 'text', text: 'ok' }], rawOutput: unknown = undefined) {
+async function record(messages: ModelMessage[], content: Content = [{ type: 'text', text: 'ok' }], rawOutput?: unknown) {
   const recorder = new AiTraceRecorder(aiTraceOptions);
   const model = new MockLanguageModelV4({
     provider: 'test',
     modelId: 'media',
-    // A URL the model takes as it is stays a URL in the prompt.
     supportedUrls: { '*/*': [/^https:/] },
     doGenerate: async () => ({
       content,
@@ -134,7 +132,8 @@ describe('AI trace inline media', () => {
     ]);
     expect(JSON.stringify(messages)).toBe(before);
     expect(Buffer.byteLength(JSON.stringify(recorded.chat))).toBeLessThan(4_000);
-    if (size > 3) expect(JSON.stringify(recorded.chat)).not.toContain(encoded);
+    const leaked = size > 3 && JSON.stringify(recorded.chat).includes(encoded);
+    expect(leaked).toBe(false);
   });
 
   it('keeps citations separate from the model text and omits inline source bytes', async () => {
@@ -192,7 +191,6 @@ describe('AI trace inline media', () => {
       { type: 'image', image: data === note ? note : new URL(`data:image/png;base64,${data}`) },
       { type: 'reasoning-file', mediaType: 'image/png', data: { type: 'data', data } },
     ];
-    // The message part shapes are not in the tool output type, but tools return them.
     const output = { type: 'content', value: shapes(encoded) } as ToolResultPart['output'];
     const recorded = await record([
       { role: 'user', content: 'look' },

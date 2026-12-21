@@ -1,4 +1,3 @@
-/** Contexts shared by programs and the test runner. */
 import type { Engine, EngineLaunchOptions } from '../engine/index.ts';
 import type { ActionOptions, Agent, App, Screen, ScreenMatcher, WindowScreen } from '../types.ts';
 import type { engineSurfaceTypes } from '../internal/brands.ts';
@@ -92,6 +91,7 @@ export type EngineContextOf<E> = E extends unknown
   : never;
 
 /** An engine with or without typed extensions. */
+// oxlint-disable-next-line typescript/no-unnecessary-type-arguments -- keeps the emitted public LaunchEngine declaration unchanged for downstream callers
 export type LaunchEngine = Engine<unknown, string>;
 
 /**

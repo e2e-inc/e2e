@@ -1,5 +1,3 @@
-/** Zero-turn replay: typed dispatch, relocation backoff, divergence. */
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgentError } from '@e2e-dev/core/lib/agent/error';
 import { replayTrace, verifyEndState, type ReplayHost } from '@e2e-dev/core/lib/agent/replay';
@@ -32,7 +30,6 @@ describe('verifyEndState', () => {
   const verifyAnchors = (host: ReplayHost, endAnchors: readonly TraceTargetDescriptor[], waitMs?: number) =>
     verifyEndState(host, (live) => deltaMismatch({ endAnchors }, live.nodes, new Map()) === undefined, waitMs === undefined ? {} : { waitMs });
 
-  /** A host with `remainingMs` on the step clock whose screen shows the saved marker from `afterMs` on. */
   const savedAfter = (afterMs: number, remainingMs: number): TestHost => {
     const from = Date.now() + afterMs;
     const host = makeHost({ remainingMs });
@@ -253,7 +250,6 @@ describe('replayTrace', () => {
     expect(details[5]).toEqual({ t: { id: 'n1' }, checked: false });
     expect(details[6]).toEqual({ t: { id: 'n1' }, paths: ['fixtures/a.txt'] });
     expect(details[8]).toEqual({ width: 390, height: 844 });
-    // Trace stores 0-based tab indices; grammar expects 1-based.
     expect(details[9]).toBe(2);
     expect(details[10]).toBe(2);
   });
@@ -367,7 +363,7 @@ describe('replayTrace: the recorded control is gone and a twin is left', () => {
     const icon: SemanticNode = { ref: { id: 'i2', revision: 'r1' }, role: 'button', rect: { x: 200, y: 0, width: 200, height: 200 } };
     const group: SemanticNode[] = [{ ref: { id: 'g', revision: 'r1' }, role: 'group', name: 'Tools', children: [icon] }, icon];
     const points: unknown[] = [];
-    const unnamedHost = makeHost({ nodes: group, onAction: (name, detail) => void (name === 'tapAt' && points.push(detail)) });
+    const unnamedHost = makeHost({ nodes: group, onAction: (name, detail) => { if (name === 'tapAt') points.push(detail); } });
     const unnamedTarget = { role: 'button', within: 'Tools', position: { index: 0, of: 2 } };
     expect(await replayTrace(unnamedHost, trace([{ ...pin, within: { target: unnamedTarget, fx: 0.5, fy: 0.3 } }]))).toMatchObject({ completed: true, executed: 1 });
     expect(points).toEqual([{ x: 300, y: 60 }]);
@@ -388,7 +384,7 @@ describe('replayTrace: the recorded control is gone and a twin is left', () => {
       { ref: { id: 'l2', revision: 'r1' }, role: 'list', name: 'Results', rect: { x: 0, y: 600, width: 1280, height: 100 } },
     ];
     const targets: unknown[] = [];
-    const fallbackHost = makeHost({ nodes: lists, onAction: (name, detail) => void (name === 'scroll' && targets.push(detail)) });
+    const fallbackHost = makeHost({ nodes: lists, onAction: (name, detail) => { if (name === 'scroll') targets.push(detail); } });
     expect(await replayTrace(fallbackHost, trace([{ name: 'scroll', summary: 'scroll down', direction: 'down', target: { role: 'list', name: 'Results' }, spans: 0.8 }]))).toMatchObject({ completed: true, executed: 1 });
     expect(targets).toEqual([{ direction: 'down', t: undefined }]);
   });
@@ -396,7 +392,7 @@ describe('replayTrace: the recorded control is gone and a twin is left', () => {
   it('waits for the count when one of two recorded twins without test ids is left, and hands off if it stays alone', async () => {
     for (const index of [0, 1]) {
       const taps: unknown[] = [];
-      const host = makeHost({ onAction: (name, detail) => void (name === 'tap' && taps.push(detail)) });
+      const host = makeHost({ onAction: (name, detail) => { if (name === 'tap') taps.push(detail); } });
       let captures = 0;
       host.capture = async () => {
         captures += 1;
@@ -411,9 +407,8 @@ describe('replayTrace: the recorded control is gone and a twin is left', () => {
     expect(alone.calls).toEqual([]);
     expect(alone.observations).toBe(33);
 
-    // A twin that renders ahead of the recorded button takes its recorded order index.
     const taps: unknown[] = [];
-    const ahead = makeHost({ onAction: (name, detail) => void (name === 'tap' && taps.push(detail)) });
+    const ahead = makeHost({ onAction: (name, detail) => { if (name === 'tap') taps.push(detail); } });
     let captures = 0;
     ahead.capture = async () => {
       captures += 1;
@@ -426,7 +421,7 @@ describe('replayTrace: the recorded control is gone and a twin is left', () => {
   it('keeps a drag end refused while waiting for the test id even when a second look-alike appears', async () => {
     for (const end of ['source', 'destination'] as const) {
       const drops: unknown[] = [];
-      const host = makeHost({ onAction: (name, detail) => void (name === 'drag' && drops.push(detail)) });
+      const host = makeHost({ onAction: (name, detail) => { if (name === 'drag') drops.push(detail); } });
       let captures = 0;
       host.capture = async () => {
         captures += 1;
@@ -446,7 +441,7 @@ describe('replayTrace: the recorded control is gone and a twin is left', () => {
     const done = (id: string): SemanticNode => ({ ref: { id, revision: 'r1' }, role: 'button', name: 'Done' });
     const handle: SemanticNode = { ref: { id: 'h', revision: 'r1' }, role: 'button', name: 'Handle' };
     const drops: unknown[] = [];
-    const host = makeHost({ onAction: (name, detail) => void (name === 'drag' && drops.push(detail)) });
+    const host = makeHost({ onAction: (name, detail) => { if (name === 'drag') drops.push(detail); } });
     let captures = 0;
     host.capture = async () => {
       captures += 1;
@@ -500,7 +495,7 @@ describe('replayTrace: the recorded control is gone and a twin is left', () => {
       expect(gone.looks.length).toBeGreaterThan(3);
 
       const drops: unknown[] = [];
-      const back = makeHost({ onAction: (name, detail) => void (name === 'drag' && drops.push(detail)) });
+      const back = makeHost({ onAction: (name, detail) => { if (name === 'drag') drops.push(detail); } });
       back.capture = async () => {
         if (back.looks.length === 1) return screen([setUp('a', undefined, 'setup-primary')]);
         if (back.looks.length === 2) return screen([...lookAlikes, email]);
@@ -527,7 +522,6 @@ describe('replayTrace: the recorded control is gone and a twin is left', () => {
   });
 
   it('upgrades a nameless drag source from its semantic tier to its strict test-id tier once seen', async () => {
-    // The strict tier ignores text while the semantic tier compares it, so neither tier contains the other.
     const source = { role: 'button', testId: 'card', text: 'Ready' };
     const drag: RecordedAction = { name: 'drag', summary: 'drag', target: source, destination: { role: 'textbox', name: 'Email' } };
     const card = (id: string, text: string, testId?: string): SemanticNode => ({ ref: { id, revision: 'r1' }, role: 'button', text, ...(testId === undefined ? {} : { testId }) });
@@ -542,7 +536,7 @@ describe('replayTrace: the recorded control is gone and a twin is left', () => {
     expect(ambiguous.calls).toEqual([]);
 
     const drops: unknown[] = [];
-    const found = makeHost({ onAction: (name, detail) => void (name === 'drag' && drops.push(detail)) });
+    const found = makeHost({ onAction: (name, detail) => { if (name === 'drag') drops.push(detail); } });
     found.capture = async () => screen(found.looks.length === 1 ? [card('other', 'Ready')] : [card('a', 'Loading', 'card'), email]);
     expect(await replayTrace(found, trace([drag]))).toMatchObject({ completed: true, executed: 1 });
     expect(drops).toEqual([{ source: { id: 'a' }, destination: { id: 'n2' } }]);
@@ -555,7 +549,7 @@ describe('replayTrace: the recorded control is gone and a twin is left', () => {
     expect(twoTwins.observations).toBeLessThan(3);
 
     const taps: unknown[] = [];
-    const returning = makeHost({ onAction: (name, detail) => void (name === 'tap' && taps.push(detail)) });
+    const returning = makeHost({ onAction: (name, detail) => { if (name === 'tap') taps.push(detail); } });
     let captures = 0;
     returning.capture = async () => {
       captures += 1;
@@ -577,13 +571,13 @@ describe('replayTrace: the recorded control is gone and a twin is left', () => {
       };
     };
     const taps: unknown[] = [];
-    const tapHost = makeHost({ onAction: (name, detail) => void (name === 'tap' && taps.push(detail)) });
+    const tapHost = makeHost({ onAction: (name, detail) => { if (name === 'tap') taps.push(detail); } });
     sequence(tapHost);
     expect(await replayTrace(tapHost, trace([{ name: 'tap', summary: 'tap button "Set up" (1 of 2)', target: shared }]))).toMatchObject({ completed: true, executed: 1 });
     expect(taps).toEqual([{ id: 'a' }]);
 
     const drops: unknown[] = [];
-    const dragHost = makeHost({ onAction: (name, detail) => void (name === 'drag' && drops.push(detail)) });
+    const dragHost = makeHost({ onAction: (name, detail) => { if (name === 'drag') drops.push(detail); } });
     sequence(dragHost);
     expect(await replayTrace(dragHost, trace([{ name: 'drag', summary: 'drag', target: shared, destination: { role: 'textbox', name: 'Email' } }]))).toMatchObject({ completed: true, executed: 1 });
     expect(drops).toEqual([{ source: { id: 'a' }, destination: { id: 'n2' } }]);

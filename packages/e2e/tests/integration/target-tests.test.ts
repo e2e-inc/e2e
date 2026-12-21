@@ -1,10 +1,3 @@
-/**
- * A target's own `tests` globs: the files a target runs in place of the
- * config's `tests`, the way a Playwright project's `testMatch` and
- * `testIgnore` pick its specs. `e2e list` and `e2e run` agree on the pairs,
- * a test outside a target's globs has no pair on it, and a target without
- * `tests` keeps the config's.
- */
 
 import { spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -30,11 +23,9 @@ const FILES = {
   'api-only/health.e2e.ts': test('api health'),
 };
 
-/** A fake target with `extra` keys spliced in, as config source. */
 const fakeTarget = (name: string, extra = ''): string =>
   `{ name: '${name}', engine: createFakeEngine({ storage: true }).engine, app: FAKE_APP${extra} }`;
 
-/** A file-backed config on the fake engine with `targets` as source. */
 const configSource = (targets: readonly string[], extra = ''): string => `import type { E2EConfig } from 'e2e';
 import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
 
@@ -54,31 +45,23 @@ const SPLIT = [
   fakeTarget('all'),
 ];
 
-/** `[target, title]` for every pair that runs, sorted. */
 function runPairs(pairs: readonly { readonly target: string; readonly title: string; readonly disposition: string }[]): string[][] {
   return pairs.filter((pair) => pair.disposition === 'run').map((pair) => [pair.target, pair.title]).toSorted((a, b) => a.join().localeCompare(b.join()));
 }
 
-/**
- * The run environment the cases control: the caller's, without CI, APP_URL,
- * or any E2E_ variable, so the developer's shell cannot decide a case.
- */
 function cleanEnv(): NodeJS.ProcessEnv {
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('E2E_') && !['CI', 'GITHUB_ACTIONS', 'APP_URL'].includes(name)));
   return { ...env, CI: '' };
 }
 
-/** `e2e <args>` through the built CLI in `dir`, in the clean environment. */
 function cli(dir: string, args: readonly string[], overrides: NodeJS.ProcessEnv = {}) {
   return spawnSync(process.execPath, [CLI, ...args], { cwd: dir, env: { ...cleanEnv(), ...overrides }, encoding: 'utf8' });
 }
 
-/** A run of the project's own config in the clean environment. */
 function runIt(created: FixtureProject, runOptions: Parameters<typeof runExistingWithConfigFile>[1]['runOptions'] = {}) {
   return runExistingWithConfigFile(created, { runOptions: { env: cleanEnv(), ...runOptions } });
 }
 
-/** A test that fails until `marker` exists beside it. */
 const failsUntil = (title: string, marker: string): string =>
   `import { existsSync } from 'node:fs';\nimport { test } from 'e2e';\ntest(${JSON.stringify(title)}, async () => { if (!existsSync(new URL('./${marker}', import.meta.url))) throw new Error('not yet'); });\n`;
 
@@ -271,7 +254,6 @@ describe('a target with its own tests', () => {
       'e2e.config.ts': configSource([fakeTarget('smoke', ', grep: [/home/, /account/, /users/], grepInvert: /users/'), fakeTarget('all')]),
     });
     const listing = listExisting(created, { env: cleanEnv() });
-    // The setup runs on smoke for ui account's session, though its title matches no grep.
     await expect(listing.then(({ pairs }) => runPairs(pairs).filter(([target]) => target === 'smoke'))).resolves.toEqual([['smoke', 'sign in'], ['smoke', 'ui account'], ['smoke', 'ui home']]);
     const { pairs } = await listing;
     expect(runPairs(pairs).filter(([target]) => target === 'all')).toEqual([['all', 'api users'], ['all', 'sign in'], ['all', 'ui account'], ['all', 'ui home']]);
@@ -317,7 +299,6 @@ test('other', async () => {});
     });
     await expect(listExisting(created, { env: cleanEnv(), targets: ['smoke'] }).then(({ pairs }) => runPairs(pairs))).resolves.toEqual([['smoke', 'smoke pays']]);
     await expect(listExisting(created, { env: { ...cleanEnv(), CI: 'true' }, targets: ['smoke'] })).rejects.toThrow('.only is rejected in CI: tests/a.e2e.ts::checkout::smoke%20pays');
-    // Control: a target that runs the inner .only is narrowed to it, as before.
     await expect(listExisting(created, { env: cleanEnv(), targets: ['all'] }).then(({ pairs }) => runPairs(pairs))).resolves.toEqual([['all', 'slow export']]);
   });
 
@@ -341,14 +322,12 @@ test('other', async () => {});
       'tests/flow.e2e.ts': "import { test } from 'e2e';\ntest.describe('flow', { serial: true }, () => {\n  test('step a', async () => {});\n  test('step b', { tags: ['slow'] }, async () => {});\n});\n",
       'e2e.config.ts': configSource([fakeTarget('g', ', grep: /step b/')]),
     });
-    // Control: the member the grep takes brings its sibling, as --grep does.
     await expect(listExisting(created, { env: cleanEnv() }).then(({ pairs }) => runPairs(pairs))).resolves.toEqual([['g', 'step a'], ['g', 'step b']]);
     for (const args of [['list', '--exclude-tag', 'slow'], ['list', '--grep-invert', 'step b']]) {
       const result = cli(created.dir, args);
       expect(result.status).toBe(2);
       expect(result.stderr).toContain('NO_TESTS');
     }
-    // The sibling has no pair at all then, not a filtered row.
     const left = await listExisting(created, { env: cleanEnv(), excludeTags: ['slow'], passWithNoTests: true });
     expect(left.pairs.map((pair) => [pair.title, pair.disposition])).toEqual([['step b', 'filtered']]);
   });
@@ -592,7 +571,6 @@ test.describe('flow', { serial: true${skip ? ', skip: true' : ''} }, () => {
     const listed = cli(literal.dir, ['list']);
     expect(listed.status).toBe(2);
     expect(listed.stderr).toContain('found api/other.e2e.js, which the pattern does not match: set tests on target "api" to a glob that matches');
-    // A config whose targets all inherit its globs keeps the config wording and example.
     const inherited = project({ 'tests/other.e2e.js': test('other'), 'e2e.config.ts': configSource([fakeTarget('api')]) });
     expect(cli(inherited.dir, ['list']).stderr).toContain('set tests in the config to a glob such as "tests/**/*.e2e.js"');
   });

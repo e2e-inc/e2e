@@ -1,9 +1,3 @@
-/**
- * `revyl()` against a stubbed `@e2e-dev/mobile/lease`: the options it
- * refuses, and the selectors, credentials, and plugin home it leases with.
- * The lease lifecycle is `@e2e-dev/mobile`'s, tested there.
- */
-
 import { join } from 'node:path';
 import type { DeviceLease, DeviceReleaseContext, DeviceRequest } from '@e2e-dev/mobile';
 import type { AgentDeviceLeaseOptions, AgentDeviceLeaseRequest } from '@e2e-dev/mobile/lease';
@@ -75,10 +69,12 @@ describe('revyl()', () => {
     expect(leased()).toEqual({
       env: { REVYL_API_KEY: 'revyl-key' },
       summary: 'Pixel 7, android; Revyl device started',
-      prepareHome: mocks.install,
+      prepareHome: expect.any(Function),
       selectors: { device: 'Pixel 7', providerApp: 'https://builds.example.com/app.apk' },
       installAppPath: true,
     });
+    await leased().prepareHome?.('/home');
+    expect(mocks.install).toHaveBeenCalledWith('/home');
     await provider.release(lease, context);
     expect(mocks.release).toHaveBeenCalledWith(lease, context);
   });

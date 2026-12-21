@@ -1,11 +1,3 @@
-/**
- * Every locator action refuses an option key it does not take. A JavaScript
- * test ported from Playwright can pass `{ trial: true }` or `{ force: true }`;
- * ignoring the key would commit the action the test meant to only rehearse,
- * so the call fails before a node is resolved or a step recorded. The same
- * file covers each action's own argument checks.
- */
-
 import { describe, expect, it, vi } from 'vitest';
 import {
   resolveExpression,
@@ -52,7 +44,6 @@ const CALLS: Record<string, Call> = {
   scrollTo: (locator, options) => locator.scrollTo('bottom', options),
 };
 
-/** A screen over a checkbox and a drop region, logging every node lookup and every action the engine receives. */
 async function boxScreen() {
   const performed: string[] = [];
   const actions: LocatorAction[] = [];
@@ -84,7 +75,6 @@ describe('locator action options', () => {
   });
 
   describe('modifiers', () => {
-    /** A screen over the box whose engine declares `actions.modifiers` or not, keeping every action it receives. */
     async function modifierScreen(tapModifiers: boolean | undefined) {
       const received: LocatorAction[] = [];
       const { screen, steps } = await screenOver({
@@ -139,16 +129,15 @@ describe('locator action options', () => {
       expect(received).toEqual([]);
     });
 
-    it('refuses modifiers with a position, which the pointer path cannot hold yet', async () => {
+    it.each([[['Shift'] as const], [[] as const]])('refuses modifiers %j with a position, which the pointer path cannot hold yet', async (modifiers) => {
       const { screen } = await modifierScreen(true);
       await expect(
-        Promise.resolve().then(() => screen.getByLabel('Agree').tap({ modifiers: ['Shift'], position: { x: 1, y: 1 } })),
+        Promise.resolve().then(() => screen.getByLabel('Agree').tap({ modifiers, position: { x: 1, y: 1 } })),
       ).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('modifiers with a position') });
     });
   });
 
   describe('tap count', () => {
-    /** A screen over the box whose engine declares `actions`, keeping every action it receives. */
     async function countScreen(actions?: readonly LocatorActionKind[], tapModifiers?: boolean) {
       const received: LocatorAction[] = [];
       const locate = vi.fn(async (expression: LocatorExpression) => resolveExpression(expression, NODES));
@@ -351,7 +340,7 @@ describe('locator action options', () => {
     await screen.getByLabel('Agree').setInputFiles({ ...file, buffer: buffer.subarray(0, limit - 1) });
     const action = actions[0];
     expect(action?.kind).toBe('setInputFilePayloads');
-    if (action?.kind === 'setInputFilePayloads') expect(action.files[0]?.buffer.byteLength).toBe(limit - 1);
+    expect(action?.kind === 'setInputFilePayloads' ? action.files[0]?.buffer.byteLength : undefined).toBe(limit - 1);
   });
 
   it('rejects mixed file paths and buffers in either order', async () => {
@@ -381,7 +370,7 @@ describe('locator action options', () => {
     ]);
     file.buffer[0] = 99;
     const action = actions[0];
-    if (action?.kind === 'setInputFilePayloads') expect(action.files[0]?.buffer).toEqual(new Uint8Array([0, 128, 255]));
+    expect(action).toMatchObject({ files: [{ buffer: new Uint8Array([0, 128, 255]) }] });
     expect(JSON.stringify(steps.all())).not.toContain('AID/');
   });
 

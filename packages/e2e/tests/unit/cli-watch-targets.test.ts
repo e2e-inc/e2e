@@ -9,7 +9,6 @@ import { DEBOUNCE_MS, watchSession, type WatchFn } from '../../src/cli/watch.ts'
 
 const pc = picocolors.createColors(false);
 
-/** A watcher stand-in that remembers its listeners by root. */
 function fakeWatch(listeners: Map<string, (event: string, filename: string | null) => void>): WatchFn {
   return (dir, _options, listener) => {
     listeners.set(dir, listener);

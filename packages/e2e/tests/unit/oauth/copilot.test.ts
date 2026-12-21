@@ -9,7 +9,6 @@ import { json, useServers, type Received } from '../../helpers/recording-server.
 import { echoUpstream, useVendor, type Echo } from './helpers/vendor.ts';
 import { onFakeTimeouts } from './helpers/time.ts';
 
-// Wraps the real lookup so a test can see whether a call started one.
 vi.mock('../../../src/oauth/providers/github-copilot.ts', async (original) => {
   const actual = await original<typeof import('../../../src/oauth/providers/github-copilot.ts')>();
   return { ...actual, copilotProtocolFor: vi.fn(actual.copilotProtocolFor) };
@@ -23,17 +22,15 @@ describe('Copilot login', () => {
   it('runs GitHub\'s device flow with the caller\'s OAuth App and stores a non-expiring token', async () => {
     let polls = 0;
     const github = await serve((request, response) => {
+      const form = new URLSearchParams(request.body);
+      expect(form.get('client_id')).toBe('Iv23_my_app');
       if (request.url === '/login/device/code') {
-        expect(new URLSearchParams(request.body).get('client_id')).toBe('Iv23_my_app');
         return json(response, 200, { device_code: 'dc', user_code: 'WXYZ-1234', verification_uri: 'https://github.com/login/device', expires_in: 900, interval: 0.001 });
       }
       expect(request.url).toBe('/login/oauth/access_token');
-      const form = new URLSearchParams(request.body);
       expect(form.get('grant_type')).toBe('urn:ietf:params:oauth:grant-type:device_code');
-      expect(form.get('client_id')).toBe('Iv23_my_app');
       expect(form.get('device_code')).toBe('dc');
       polls += 1;
-      // GitHub answers pending with 200 and an error field.
       json(response, 200, polls < 3 ? { error: 'authorization_pending' } : { access_token: 'gho_token', token_type: 'bearer', scope: 'read:user' });
     });
     const provider = createCopilotProvider({ githubUrl: github.url, githubCliToken: noCli });
@@ -161,7 +158,6 @@ describe('Copilot requests', () => {
       code: 'LOGIN_REQUIRED',
       message: 'GitHub Copilot rejected the stored token (401: Bad credentials); run `npx e2e login github-copilot`',
     });
-    // The model listing meets the rejection first, so the call itself is never sent.
     expect(api.requests.map((request) => request.url)).toEqual(['/models']);
   });
 
@@ -201,7 +197,6 @@ describe('Copilot requests', () => {
     });
     vendor(api, { 'github-copilot': { access: 'gho_x', refresh: '', expires: 0 } });
     const model = copilot('gpt-6-luna');
-    // Before the first call the delegate reads as its chat model; the listing settles it.
     expect(model).toMatchObject({ provider: 'github-copilot.chat', modelId: 'gpt-6-luna' });
     const result = await generateText({ model, prompt: 'color?' });
     expect(result.text).toBe('luna');

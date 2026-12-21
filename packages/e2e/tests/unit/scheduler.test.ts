@@ -1,9 +1,3 @@
-/**
- * Scheduler tests against a fake transport. The `SpawnUnitRunner` seam means
- * dispatch, capacity, setup gating, and crash handling are all testable
- * without spawning processes or browsers.
- */
-
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CollectedFile, CollectedTest, Collection } from '../../src/collect/collect.ts';
 import type {
@@ -138,65 +132,31 @@ interface FakeBehaviour {
   readonly shutdownUntil?: 'final' | 'terminate';
   readonly disposal?: { readonly delayMs: number; readonly runErrors?: readonly RunError[] };
   readonly onControl?: (message: MainToWorker) => void;
-  /** Statuses to report per test id; defaults to passed. */
   readonly status?: Record<string, ResultRecord['status']>;
-  /** How long a worker takes to run each unit it receives. */
   readonly unitMs?: number;
-  /** Unit ids whose worker exits mid-unit instead of finishing. */
   readonly crashOn?: readonly string[];
-  /** Unit ids whose worker reports a fatal error instead of finishing, and waits to be killed. */
   readonly fatalOn?: readonly string[];
-  /** Unit ids whose worker reports a fatal error and then still finishes the unit, as one flushing its last messages. */
   readonly fatalBeforeDone?: readonly string[];
-  /** Workers spawned below this index report a fatal error and then still become ready. */
   readonly fatalBeforeReadyBelow?: number;
-  /** The worker that finished `afterUnit` reports a fatal error `delayMs` later, while idle. */
   readonly fatalWhenIdle?: { readonly afterUnit: string; readonly delayMs: number };
-  /** A killed worker exits this long after the kill, as a process closes some time after its signal. */
   readonly killExitMs?: number;
-  /** How long the worker takes to run a unit, by unit id; overrides `unitMs`. */
   readonly unitMsById?: Record<string, number>;
-  /** Targets whose workers exit instead of becoming ready. */
   readonly failInit?: readonly string[];
-  /** Workers spawned from this index on exit instead of becoming ready, whatever their target. */
   readonly failInitFrom?: number;
-  /** Targets whose workers hang in startup, never becoming ready or exiting. */
   readonly neverReady?: readonly string[];
-  /** Unit ids whose worker never finishes: a test that will not end on its own. */
   readonly hangOn?: readonly string[];
-  /** Attempts the unit's first pair finishes before the worker hangs: a test caught between attempts. */
   readonly attemptsBeforeHang?: readonly AttemptRecord[];
-  /** The hung pair starts its next attempt after `attemptsBeforeHang`, and the worker exits on its own once interrupted. */
   readonly exitDuringNextAttemptOnInterrupt?: boolean;
-  /** The worker exits with this signal once interrupted, as a CI runner reaping child processes on cancellation. */
   readonly signalOnInterrupt?: NodeJS.Signals;
   readonly exitSynchronouslyOnInterrupt?: boolean;
-  /** The hung pair starts its next attempt after `attemptsBeforeHang` and keeps running through an interrupt. */
   readonly startAttemptBeforeHang?: boolean;
-  /** Serial group attempts the unit's pairs (one group) finish before the worker hangs. */
   readonly serialRunsBeforeHang?: readonly SerialAttemptRecord[];
-  /** The worker reports the group passed with `serialRunsBeforeHang` before any member result goes out. */
   readonly serialGroupBeforeHang?: boolean;
-  /** Members the group's next attempt finishes before the worker hangs. */
   readonly serialMembersBeforeHang?: readonly SerialMemberRecord[];
-  /** Instead of hanging, the worker exits on its own once it sent what came before. */
   readonly exitInsteadOfHang?: boolean;
-  /** Workers ignore `terminate` and have to be killed. */
   readonly ignoreTerminate?: boolean;
-  /**
-   * Test ids whose attempt passes its deadline (`WATCHDOG_MS` timeout and
-   * cleanup budget). `blocked` never answers a ping again, as a body spinning
-   * on the event loop; `slow-teardown` answers every ping and reports the
-   * attempt timed out after `SLOW_TEARDOWN_MS`, as a teardown still running.
-   */
   readonly overrun?: Record<string, 'blocked' | 'slow-teardown'>;
-  /** Attempts an `overrun` pair finishes before the attempt that overruns, which comes next. */
   readonly attemptsBeforeOverrun?: readonly AttemptRecord[];
-  /**
-   * The first `workers` spawned die of `signal` before becoming ready, as
-   * workers still loading do when a terminal Ctrl-C reaches the process
-   * group; the ones after them hang in startup.
-   */
   readonly signalledInit?: { readonly workers: number; readonly signal: NodeJS.Signals };
 }
 
@@ -225,9 +185,7 @@ const PASSED_RETRY: AttemptRecord = {
   cleanup: 'complete',
 };
 
-/** Test timeout and cleanup budget of an `overrun` attempt. */
 const WATCHDOG_MS = 20;
-/** Long enough for several pings, each at least 5 s apart whatever the cleanup budget. */
 const SLOW_TEARDOWN_MS = 12_000;
 
 class FakeFleet {
@@ -235,15 +193,12 @@ class FakeFleet {
   readonly killed: number[] = [];
   readonly completedDisposals: number[] = [];
   readonly unitsByWorker: RunUnitMessage[][] = [];
-  /** Control messages every worker received, in order. */
   readonly controlMessages: MainToWorker['type'][] = [];
   readonly controls: { worker: number; message: MainToWorker }[] = [];
-  /** The skip each interrupt carried for unstarted pairs, `undefined` for a plain interrupt. */
   readonly interruptSkips: (SkipInfo | undefined)[] = [];
   live = 0;
   peakLive = 0;
   private readonly liveByTarget = new Map<string, number>();
-  /** The most workers alive at once per target. */
   readonly peakLiveByTarget = new Map<string, number>();
 
   constructor(private readonly behaviour: FakeBehaviour = {}) {}
@@ -272,7 +227,6 @@ class FakeRunner implements UnitRunner {
   private exited = false;
   private blocked = false;
   private disposing = false;
-  /** Killed, with its exit still to come: it takes no more messages. */
   private dying = false;
 
   constructor(
@@ -496,9 +450,7 @@ interface Collected {
   readonly results: ResultRecord[];
   readonly serialGroups: SerialGroupRecord[];
   readonly runErrors: RunError[];
-  /** `onFailureLimit` calls, as `[failures, limit]`. */
   readonly failureLimits: [number, number][];
-  /** `onTimeLimit` calls. */
   timeLimits: number;
 }
 
@@ -508,7 +460,6 @@ async function run(
   fleet: FakeFleet,
   overrides: {
     workers?: number;
-    /** Worker cap `prepare` reported per target name, applied to the plans. */
     preparedWorkers?: Record<string, number>;
     interruptSignal?: AbortSignal;
     externalInterruptSignal?: AbortSignal;
@@ -745,14 +696,9 @@ describe('app command failures', () => {
     expect(fleet.controls.filter(({ worker, message }) => fleet.spawned[worker]?.targetName === 'healthy' && message.type === 'interrupt')).toEqual([]);
     expect(fleet.controlMessages).toContain('ping');
     expect(fleet.killed).toEqual([0]);
-    if (serial) {
-      expect(collected.serialGroups.map((group) => group.status)).toEqual(['interrupted']);
-      expect(collected.serialGroups[0]?.attempts[0]?.error).toBeUndefined();
-    } else {
-      const active = collected.results.find((result) => result.test.title === 'spins');
-      expect(active?.status).toBe('interrupted');
-      expect(active?.attempts[0]?.error).toBeUndefined();
-    }
+    const interrupted = serial ? collected.serialGroups : collected.results.filter((result) => result.test.title === 'spins');
+    expect(interrupted.map(({ status }) => status)).toEqual(['interrupted']);
+    expect(interrupted[0]?.attempts[0]?.error).toBeUndefined();
   });
 });
 
@@ -1016,7 +962,6 @@ describe('scheduler disposal', () => {
 describe('scheduler capacity', () => {
   it('never exceeds the worker cap and reuses the lowest free slot once a discarded worker exits', async () => {
     const target = makeTarget('web', 0);
-    // Every unit fails, so every worker is discarded right after its unit.
     const pairs = ['a', 'b', 'c', 'd', 'e', 'f'].map((name) =>
       makePair(makeTest(`tests/${name}.e2e.ts`, name), target),
     );
@@ -1035,7 +980,6 @@ describe('scheduler capacity', () => {
 
     expect(collected.results).toHaveLength(6);
     expect(fleet.peakLive).toBeLessThanOrEqual(2);
-    // A discarded worker is replaced, so more than the cap is spawned overall across only two slots.
     const slots = fleet.spawned.map((worker) => worker.workerSlot);
     expect(fleet.spawned.length).toBeGreaterThan(2);
     expect(new Set(slots)).toEqual(new Set([0, 1]));
@@ -1100,10 +1044,8 @@ describe('scheduler capacity', () => {
 
     expect(collected.results).toHaveLength(12);
     expect(fleet.peakLive).toBeLessThanOrEqual(4);
-    // Two slots for ios, however many the run allows; every ios worker kept passing, so none was replaced.
     expect(fleet.spawned.filter((worker) => worker.targetName === 'ios').map((worker) => worker.workerSlot)).toEqual([0, 1]);
     expect(fleet.peakLiveByTarget.get('ios')).toBe(2);
-    // The capacity ios left unused went to web at once instead of waiting for ios to run dry.
     expect(fleet.spawned.slice(0, 4).map((worker) => worker.targetName)).toEqual(['ios', 'ios', 'web', 'web']);
   });
 
@@ -1132,7 +1074,6 @@ describe('scheduler capacity', () => {
       }),
       target,
     );
-    // Both ordinary tests depend on the session the failing setup produces.
     const dependents = ['a', 'b'].map((name) =>
       makePair(makeTest(`tests/${name}.e2e.ts`, name), target, {
         options: { ...defaultOptions, session: 'user' },
@@ -1151,7 +1092,6 @@ describe('scheduler capacity', () => {
       { workers: 4 },
     );
 
-    // One worker ran the setup; the dependent units never needed one.
     expect(fleet.spawned).toHaveLength(1);
     const dependentResults = collected.results.filter((result) => result.test.kind === 'test');
     expect(dependentResults).toHaveLength(2);
@@ -1193,7 +1133,6 @@ describe('scheduler gating and dispatch', () => {
     expect(collected.results).toHaveLength(3);
     const dispatchedIds = fleet.unitsByWorker.flat().map((unit) => unit.unitId);
     expect(dispatchedIds[0]).toContain('setup::');
-    // The setup unit is the only one dispatched before it reports done.
     const firstWorkerUnits = fleet.unitsByWorker[0]!;
     expect(firstWorkerUnits[0]!.kind).toBe('setup');
     expect(collected.results[0]!.test.kind).toBe('setup');
@@ -1254,7 +1193,6 @@ describe('scheduler gating and dispatch', () => {
     const web = makeTarget('web', 0);
     const firefox = makeTarget('firefox', 1);
     const files = ['tests/c.e2e.ts', 'tests/a.e2e.ts', 'tests/b.e2e.ts'];
-    // The plans arrive ordered by relevance: firefox before web, its files not in name order.
     const perTarget = [firefox, web].map((target) => ({
       target,
       pairs: files.map((file) => makePair(makeTest(file, file), target)),
@@ -1270,14 +1208,12 @@ describe('scheduler gating and dispatch', () => {
   });
 });
 
-/** Two members of one serial group in `tests/a.e2e.ts`. */
 function serialPairs(target: ResolvedTarget): TestTargetPair[] {
   return ['step 1', 'step 2'].map((title, declarationIndex) =>
     makePair(makeTest('tests/a.e2e.ts', title, { declarationIndex, serialId: 'tests/a.e2e.ts::wizard' }), target),
   );
 }
 
-/** One member's record in group attempt `attemptIndex`. */
 function memberRecord(pairs: readonly TestTargetPair[], attemptIndex: number, memberIndex: number, status: 'passed' | 'failed'): SerialMemberRecord {
   return {
     id: `group-attempt-${attemptIndex}:member:${memberIndex}`,
@@ -1292,7 +1228,6 @@ function memberRecord(pairs: readonly TestTargetPair[], attemptIndex: number, me
   };
 }
 
-/** A finished group attempt whose members ended with `statuses`. */
 function groupRun(pairs: readonly TestTargetPair[], index: number, statuses: readonly ('passed' | 'failed')[]): SerialAttemptRecord {
   const failed = statuses.includes('failed');
   return {
@@ -1310,7 +1245,6 @@ function groupRun(pairs: readonly TestTargetPair[], index: number, statuses: rea
   };
 }
 
-/** Runs `pairs` on `fleet` and interrupts, then forces, while the unit hangs. */
 async function runForcedInterrupt(pairs: TestTargetPair[], target: ResolvedTarget, fleet: FakeFleet): Promise<Collected> {
   const interrupt = new AbortController();
   const force = new AbortController();
@@ -1409,7 +1343,7 @@ describe('scheduler fault handling', () => {
 
     expect(collected.runErrors.map((runError) => runError.error.code)).toEqual(['WORKER_INIT_FAILED']);
     expect(
-      collected.results.map((result) => [result.test.title, result.status, result.skip?.reason]).toSorted(),
+      collected.results.map((result) => [result.test.title, result.status, result.skip?.reason]).toSorted(([a], [b]) => (a ?? '').localeCompare(b ?? '')),
     ).toEqual([
       ['next', 'skipped', 'worker process failed to start'],
       ['other', 'skipped', 'worker process failed to start'],
@@ -1486,7 +1420,6 @@ describe('scheduler fault handling', () => {
     expect(collected.runErrors.map((error) => error.error.code)).toEqual(['WORKER_INIT_FAILED']);
     expect(collected.results).toHaveLength(4);
     for (const result of collected.results) expect(result.status).toBe('skipped');
-    // Boot failures stop after the retry budget (4 initial workers + 1 replacement before hitting MAX_INIT_FAILURES).
     expect(fleet.spawned.length).toBeLessThanOrEqual(5);
   });
 
@@ -1497,7 +1430,6 @@ describe('scheduler fault handling', () => {
     );
     const ordinary = makePair(makeTest('tests/a.e2e.ts', 'a'), target);
     const pairs = [...setups, ordinary];
-    // The first worker dies idle between its setup and the second setup ungating the ordinary unit.
     const fleet = new FakeFleet({
       fatalWhenIdle: { afterUnit: 'setup::web::setup::first', delayMs: 5 },
       unitMsById: { 'setup::web::setup::second': 10 },
@@ -1563,10 +1495,6 @@ describe('scheduler fault handling', () => {
   });
 
   it('fails a target whose worker dies holding a setup unit, without deadlocking', async () => {
-    // Regression: the setup unit is already off its queue and owned by a
-    // worker that never becomes ready. If it is not requeued before the
-    // target is failed, setup gating never clears, no file unit can dispatch,
-    // and the run loop waits for a wake that can never come.
     const target = makeTarget('web', 0);
     const setup = makePair(
       makeTest('tests/setup.e2e.ts', 'login', {
@@ -1594,7 +1522,6 @@ describe('scheduler fault handling', () => {
       { workers: 2 },
     );
 
-    // Every selected pair is accounted for, including the setup itself.
     expect(collected.results).toHaveLength(3);
     for (const result of collected.results) expect(result.status).toBe('skipped');
     expect(collected.results.map((result) => result.test.id)).toContain('setup::user');
@@ -1604,8 +1531,6 @@ describe('scheduler fault handling', () => {
   it('a forced interrupt tears busy workers down at once instead of waiting out the grace', async () => {
     const target = makeTarget('web', 0);
     const pairs = ['a', 'b'].map((name) => makePair(makeTest(`tests/${name}.e2e.ts`, name), target));
-    // Every unit hangs: without the force, the scheduler would wait the whole
-    // interrupt grace before killing the worker.
     const fleet = new FakeFleet({ hangOn: ['file::web::tests/a.e2e.ts', 'file::web::tests/b.e2e.ts'] });
     const interrupt = new AbortController();
     const force = new AbortController();
@@ -1623,7 +1548,6 @@ describe('scheduler fault handling', () => {
     expect(Date.now() - started).toBeLessThan(5_000);
     expect(fleet.controlMessages).toContain('interrupt');
     expect(fleet.controlMessages).toContain('terminate');
-    // The pairs never reported; a forced exit is the one that was asked for.
     expect(collected.results.map((result) => result.status).toSorted()).toEqual(['skipped', 'skipped']);
     expect(collected.runErrors).toEqual([]);
   });
@@ -1815,7 +1739,6 @@ describe('scheduler fault handling', () => {
     );
     const fleet = new FakeFleet({ neverReady: ['web'] });
     const controller = new AbortController();
-    // Abort once the scheduler has spawned a worker and handed it a unit.
     const timer = setTimeout(() => controller.abort(), 20);
 
     const collected = await run(
@@ -1831,12 +1754,11 @@ describe('scheduler fault handling', () => {
 
     expect(fleet.spawned).toHaveLength(2);
     expect(fleet.unitsByWorker.flat()).toHaveLength(0);
-    expect(collected.results.map((result) => [result.test.title, result.status, result.skip?.reason]).toSorted()).toEqual([
+    expect(collected.results.map((result) => [result.test.title, result.status, result.skip?.reason]).toSorted(([a], [b]) => (a ?? '').localeCompare(b ?? ''))).toEqual([
       ['a', 'skipped', 'run interrupted before execution'],
       ['b', 'skipped', 'run interrupted before execution'],
     ]);
     expect(fleet.interruptSkips).toEqual([undefined, undefined]);
-    // Both workers exit before becoming ready, as many as MAX_INIT_FAILURES: exits the interrupt asked for are not init failures.
     expect(collected.runErrors).toEqual([]);
   });
 
@@ -1845,7 +1767,6 @@ describe('scheduler fault handling', () => {
     const pairs = ['a', 'b'].map((name) => makePair(makeTest(`tests/${name}.e2e.ts`, name), target));
     const fleet = new FakeFleet({ signalledInit: { workers: 2, signal: 'SIGINT' } });
     const controller = new AbortController();
-    // The runner handles its own SIGINT after the workers' exits reached it.
     const timer = setTimeout(() => controller.abort(), 20);
 
     const collected = await run(
@@ -1860,7 +1781,7 @@ describe('scheduler fault handling', () => {
     clearTimeout(timer);
 
     expect(collected.runErrors).toEqual([]);
-    expect(collected.results.map((result) => [result.test.title, result.status, result.skip?.reason]).toSorted()).toEqual([
+    expect(collected.results.map((result) => [result.test.title, result.status, result.skip?.reason]).toSorted(([a], [b]) => (a ?? '').localeCompare(b ?? ''))).toEqual([
       ['a', 'skipped', 'run interrupted before execution'],
       ['b', 'skipped', 'run interrupted before execution'],
     ]);
@@ -1883,8 +1804,6 @@ describe('scheduler fault handling', () => {
 
     expect(collected.runErrors.map((error) => error.error.code)).toEqual(['WORKER_INIT_FAILED']);
     expect(collected.results.map((result) => result.status)).toEqual(['skipped', 'skipped']);
-    // The two workers alive when the first signal landed are excused; their
-    // replacements count, so spawning stops as it does for any boot failure.
     expect(fleet.spawned.length).toBeLessThanOrEqual(5);
   });
 
@@ -1895,7 +1814,6 @@ describe('scheduler fault handling', () => {
     );
     const fleet = new FakeFleet({ hangOn: ['file::web::tests/running.e2e.ts'] });
     const controller = new AbortController();
-    // Abort once the single worker is busy with the first unit and the rest waits in the queue.
     const timer = setTimeout(() => controller.abort(), 20);
 
     const collected = await run(

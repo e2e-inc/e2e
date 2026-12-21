@@ -1,7 +1,3 @@
-/**
- * `NO_TESTS` error messages and empty-target notices: kept out of `select.ts`
- * so pair selection stays focused on selection rules.
- */
 
 import { suggestionNote } from '@e2e-dev/core/lib/internal/suggest';
 import type { ResolvedConfig, ResolvedTarget } from '../config/project.ts';
@@ -9,12 +5,6 @@ import { sameTests } from '../config/targets.ts';
 import { excludingEntry, targetGlobLists, type Collection, type CollectedTest } from './collect.ts';
 import type { Selection, SelectionFilters, Shard, TagMode, TestTargetPair } from './select.ts';
 
-/**
- * The reasons a `filtered` pair carries. `select.ts` writes them and
- * `describeNoTests` reads them back, so they are shared constants; the
- * strings also reach the report on unselected results, which is why they
- * are prose rather than codes.
- */
 export const FILTERED_REASON = {
   file: 'file not selected by a positional argument',
   selection: 'file not in selection.include',
@@ -29,20 +19,14 @@ export const FILTERED_REASON = {
   shard: 'outside the shard',
 } as const;
 
-/** At most this many file names are spelled out in a diagnostic message. */
 const MAX_NAMED_FILES = 3;
 
-/** The first few of `files`, and how many more there are. */
 export function nameFiles(files: readonly string[]): string {
   const shown = files.slice(0, MAX_NAMED_FILES).join(', ');
   const rest = files.length - MAX_NAMED_FILES;
   return rest > 0 ? `${shown} and ${rest} more` : shown;
 }
 
-/**
- * The `tests` setting a hint tells the user to change: the config's when no
- * target has its own, the targets' when every target does, else either.
- */
 function testsSetting(own: readonly string[], targetCount: number): string {
   if (own.length === 0) return 'tests in the config';
   const onTargets = `${own.length === 1 ? 'target' : 'targets'} ${own.map((name) => `"${name}"`).join(', ')}`;
@@ -50,7 +34,6 @@ function testsSetting(own: readonly string[], targetCount: number): string {
   return `tests in the config or on ${onTargets}`;
 }
 
-/** One notice per selected target that pairs with no ordinary test while other targets run. */
 export function emptyTargetNotices(selection: Selection): string[] {
   if (!selection.pairs.some((pair) => pair.test.kind === 'test')) return [];
   return selection.perTarget
@@ -58,12 +41,6 @@ export function emptyTargetNotices(selection: Selection): string[] {
     .map(({ target }) => `target "${target.name}" has no matching tests`);
 }
 
-/**
- * Why nothing is runnable, told from the most upstream cause: a `!` entry
- * excluding the file a positional names, the globs matched no file (naming
- * look-alike files when there are any), a positional selected none, the files
- * registered no tests, or every collected test was filtered or skipped.
- */
 export function describeNoTests(
   collection: Collection,
   config: ResolvedConfig,
@@ -93,12 +70,10 @@ export function describeNoTests(
   if (discovered.length === 0) {
     const globs = [...new Set(lists.flatMap((list) => list.tests))].map((glob) => `"${glob}"`).join(', ');
     const where = `no test file matched ${globs} under ${config.projectRoot}`;
-    // A target with its own `tests` ignores the config's, so the hint names the setting that reaches it.
     const own = lists.filter((list) => !sameTests(list.tests, config.tests)).flatMap((list) => list.targets);
     const setting = testsSetting(own, config.targets.length);
     const javascript = ['.e2e.js', '.e2e.mjs'].find((suffix) => nearMisses.length > 0 && nearMisses.every((file) => file.endsWith(suffix)));
     if (javascript !== undefined) {
-      // The example glob is the config's default location, so it only fits when no target has its own `tests`.
       const glob = own.length === 0 ? `a glob such as "tests/**/*${javascript}"` : 'a glob that matches';
       return `${where}; found ${nameFiles(nearMisses)}, which the pattern does not match: set ${setting} to ${glob}`;
     }
@@ -108,7 +83,6 @@ export function describeNoTests(
     return `${where}; create a test file such as tests/example.e2e.ts, or set ${setting}`;
   }
   if (!files.some((file) => file.selected) && unmatchedPositionals.length > 0) {
-    // A positional may be a whole path or just a file name, so a near miss is looked for as either.
     const baseNames = discovered.map((file) => file.slice(file.lastIndexOf('/') + 1));
     const named = unmatchedPositionals
       .map((positional) => `${positional}${excludedNote(positional) || suggestionNote(positional, discovered) || suggestionNote(positional, baseNames)}`)
@@ -175,7 +149,6 @@ export function describeNoTests(
         count('unselected', pair.test);
     }
   }
-  // A test whose file no selected target's `tests` globs matched has no pair above.
   const paired = new Set(pairs.map((pair) => pair.test.id));
   for (const test of tests) {
     if (!paired.has(test.id)) count(`in files outside the tests globs of ${which}`, test);
@@ -184,12 +157,10 @@ export function describeNoTests(
   return `${tests.length} tests were collected but none is runnable: ${summary}`;
 }
 
-/** The shard that left nothing runnable, with what it was cut from. */
 function describeShard(shard: Shard, items: number): string {
   return `fall outside shard ${shard.index}/${shard.total} (${items} ${items === 1 ? 'test' : 'tests'} split across ${shard.total} shards)`;
 }
 
-/** The `file:line` positionals that named no test, with the lines declared in that file. */
 function describeLines(collection: Collection): string | undefined {
   const missed = collection.files.flatMap((file) => {
     if (file.lines === undefined) return [];
@@ -203,13 +174,11 @@ function describeLines(collection: Collection): string | undefined {
   return missed.length === 0 ? undefined : `${FILTERED_REASON.line}: ${missed.join('; ')}`;
 }
 
-/** The tag filter that left nothing runnable, told against the tags the suite declares. */
 function describeTagFilter(tags: readonly string[], tagMode: TagMode, declared: readonly string[]): string {
   const named = nameTags(tags, declared);
   return tagMode === 'all' ? `do not carry all of the tags ${named}` : `carry none of the tags ${named}`;
 }
 
-/** Filter tags as a list, marking any tag no test declares. */
 function nameTags(tags: readonly string[], declared: readonly string[]): string {
   return tags
     .map((tag) => (declared.includes(tag) ? tag : `${tag}${suggestionNote(tag, declared) || ' (no test declares it)'}`))
