@@ -837,10 +837,12 @@ describe('CdpPage regressions on real Chromium', () => {
       expect(await hits()).toEqual(['Bet Spurs']);
       await own.evaluateMainWorld(own.mainFrame, 'hits.length = 0');
 
-      await own.evaluateMainWorld(own.mainFrame, `addEventListener('pointerup', () => addEventListener('touchend', () => ${resort}, { once: true }), { capture: true, once: true })`);
-      const [moved] = await nodesOn(own, role('button', 'Bet Arsenal'));
-      await expect(performOnNode(own, registry, moved!.ref, { kind: 'tap' }, call(), { touchscreen: true })).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
-      expect(await hits()).toEqual([]);
+      for (const kind of ['tap', 'doubleTap'] as const) {
+        await own.evaluateMainWorld(own.mainFrame, `addEventListener('pointerup', () => addEventListener('touchend', () => ${resort}, { once: true }), { capture: true, once: true })`);
+        const [moved] = await nodesOn(own, role('button', 'Bet Arsenal'));
+        await expect(performOnNode(own, registry, moved!.ref, { kind }, call(), { touchscreen: true })).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
+        expect(await hits()).toEqual([]);
+      }
     } finally {
       await own.close();
     }

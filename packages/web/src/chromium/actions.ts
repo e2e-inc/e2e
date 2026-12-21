@@ -1141,7 +1141,10 @@ async function touchTapNode(step: Step, count: number, modifiers: readonly KeyMo
       const watched = { page, frameId: step.frameId, objectId };
       watch = watched;
       await page.afterAction(async () => {
-        for (let sent = 0; sent < count; sent += 1) await touch(target.point, sent === 0 ? () => touchLanded(step, watched, first) : undefined);
+        for (let sent = 0; sent < count; sent += 1) {
+          await touch(target.point, sent === 0 ? () => touchLanded(step, watched, first) : undefined);
+          if (sent === 0 && count > 1 && (await touchLanding(watched, 'touchLanded')) === 'clickMissed') throw clickHeldBack();
+        }
       }, Math.max(1, budget.waits.remaining()), budget.call.signal);
     }, { frameId: step.frameId });
     if (watch === undefined || page.hasOpenDialog()) return;
