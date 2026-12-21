@@ -190,6 +190,13 @@ describe('Chromium CDP selector and role-query parity', () => {
         expect(await handle.locate(byText(text, exact), op), text).toEqual([]);
       }
     }
+    await setBoth('<div data-testid="outer">Price: <x-price data-testid="host">USD </x-price></div>', () => {
+      document.querySelector('x-price')!.attachShadow({ mode: 'open' }).innerHTML = '<slot></slot>42';
+    });
+    const regex = /^(?:Price:.*)?42$/;
+    expect(await pwPage.getByText(regex).evaluateAll((els) => els.map((el) => el.getAttribute('data-testid')))).toEqual(['outer']);
+    const located = await handle.locate({ kind: 'query', query: { kind: 'text', value: { kind: 'regexp', source: regex.source, flags: regex.flags } } }, op);
+    expect(located.map((node) => node.testId)).toEqual(['outer']);
   });
 
   it('keeps an or() inside a has filter in document order across an open shadow root, as outside the filter', async () => {
