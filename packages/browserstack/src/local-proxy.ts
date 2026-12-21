@@ -118,6 +118,9 @@ async function handleRequest(
     const parsed = new URL(rawUrl, 'http://127.0.0.1');
     const relative = `${parsed.pathname.replace(/^\/+/, '')}${parsed.search}`;
     const target = new URL(relative, upstream);
+    if (target.origin !== upstream.origin || !target.pathname.startsWith(upstream.pathname)) {
+      throw new Error('request target is outside the BrowserStack endpoint');
+    }
     const method = req.method ?? 'GET';
     const rawBody = await readBody(req);
     const body = method === 'POST' && parsed.pathname === '/session' ? injectLocalCapabilities(rawBody, localIdentifier) : rawBody;

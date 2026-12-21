@@ -350,6 +350,12 @@ describe('browserstack()', () => {
       expect(shotRes.status).toBe(200);
       expect(received[1]).toEqual({ method: 'GET', url: '/wd/hub/session/bs-sess-1/screenshot', auth: undefined, body: undefined });
 
+      const ssrfSchemeRes = await fetch(`${proxyEndpoint}https:attacker.example/x`);
+      expect(ssrfSchemeRes.status).toBe(502);
+      const ssrfHostRes = await fetch(`${proxyEndpoint}http://attacker.example/x`);
+      expect(ssrfHostRes.status).toBe(502);
+      expect(received).toHaveLength(2);
+
       let releaseDeleteStatus: number | undefined;
       mocks.release.mockImplementationOnce(async () => {
         const delRes = await fetch(new URL('session/bs-sess-1', proxyEndpoint), { method: 'DELETE' });
