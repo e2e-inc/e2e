@@ -199,17 +199,18 @@ describe('console messages and uncaught errors', () => {
     await expect.poll(() => errorsOf(entries()).map((entry) => entry.error), { timeout: 500 }).toEqual([{ name: 'SyntaxError', message: 'no frames', stack: '' }]);
   });
 
-  it('reports the name an Error inherits from its class apart from its message', async () => {
+  it('reports the name an Error inherits from its class apart from its message, and the own name of an error a function constructor builds', async () => {
     await start();
     await screen.navigate('/');
     await screen.evaluate((source) => {
       document.body.append(Object.assign(document.createElement('script'), { textContent: source }));
       return null;
-    }, "class DeviceError extends Error { get name() { return 'Media Error'; } }\nsetTimeout(() => { throw new DeviceError('Audio disconnected'); });\nsetTimeout(() => { throw new DeviceError('Audio disconnected: '.repeat(6)); });");
+    }, "class DeviceError extends Error { get name() { return 'Media Error'; } }\nsetTimeout(() => { throw new DeviceError('Audio disconnected'); });\nsetTimeout(() => { throw new DeviceError('Audio disconnected: '.repeat(6)); });\nfunction AxiosError(message) { Error.captureStackTrace(this, AxiosError); this.message = message; this.name = 'AxiosError'; }\nObject.setPrototypeOf(AxiosError.prototype, Error.prototype);\nsetTimeout(() => { void Promise.reject(new AxiosError('Request failed with status code 500')); });");
 
     await expect.poll(() => errorsOf(entries()).map((entry) => [entry.error?.name, entry.error?.message])).toEqual([
       ['Media Error', 'Audio disconnected'],
       ['Media Error', 'Audio disconnected: '.repeat(6)],
+      ['AxiosError', 'AxiosError'],
     ]);
   });
 
