@@ -764,7 +764,7 @@ export interface WebMcpTool {
 
 - `waitForResponse`、`waitForRequest` 和 `waitForDownload` 会监听浏览器中的所有标签页。
 - `screen` 始终停留在第一个标签页上，其他每个标签页都是[各自的屏幕](#tabs)。
-- 属于浏览器本身的操作覆盖所有标签页：`cookies`、`setCookies`、`clearCookies`、`route`、`unroute`、`unrouteAll`、`onDialog`、`addInitScript` 和 [`clock`](#clock)。
+- 属于浏览器本身的操作覆盖所有标签页：`cookies`、`setCookies`、`clearCookies`、`route`、`unroute`、`unrouteAll`、`trackRequests`、`onDialog`、`addInitScript` 和 [`clock`](#clock)。
 - `setViewport` 设置活动标签页及之后打开的所有标签页的尺寸。
 - [`emulateMedia`](#media-emulation) 更改所有已打开和将来打开的标签页的媒体特性。
 - [`setNetwork`](#setnetwork) 将所有标签页和 Service Worker 切换为离线状态。
@@ -788,6 +788,7 @@ export interface WebMcpTool {
 | [`unrouteAll`](#unrouteall) | `Promise<void>` |
 | [`waitForResponse`](#waitforresponse) | `Promise<PageResponse>` |
 | [`waitForRequest`](#waitforrequest) | `Promise<WebRequest>` |
+| [`trackRequests`](#trackrequests) | `Promise<RequestTracker>` |
 | [`cookies`](#cookies) | `Promise<Cookie[]>` |
 | [`setCookies`](#setcookies) | `Promise<void>` |
 | [`clearCookies`](#clearcookies) | `Promise<void>` |
@@ -839,7 +840,8 @@ await context.route({ method: 'POST', url: '**/api/orders' }, async (route) => {
 
 - 模式为字符串或 `RegExp`，读取方式与 [`waitForURL`](#waitforurl) 相同，因此不含通配符的字符串是精确 URL。
 - `{ method, url }` 也可以将模式限定为一个 HTTP 方法。`method` 不区分大小写。
-- `unroute`、`waitForResponse` 和 `waitForRequest` 接受相同模式。
+- `unroute`、`waitForResponse`、`waitForRequest` 和 `trackRequests` 接受相同模式。
+- 将 `{ times: n }` 作为第三个参数传入时，仅响应前 `n` 个匹配的请求。之后的请求会交给更早注册的路由或网络，且该路由在其处理函数全部完成后自动移除。
 - 方法不匹配的路由会让位给更早注册的路由，然后交给网络，就像 URL 未匹配一样。
 - 方法模式只匹配该方法：`GET` 路由不会响应 `HEAD`。
 - 路由会响应注册之后发起的请求，包括已在打开页面上发起的请求。若要拦截页面加载时发起的请求，请在打开页面前注册路由。
@@ -854,7 +856,7 @@ await context.route({ method: 'POST', url: '**/api/orders' }, async (route) => {
 
 | 抛出错误 | 触发条件 |
 | --- | --- |
-| `INVALID_ARGUMENT` | 模式不是字符串、`RegExp` 或 `{ method, url }`；glob 中的 `{` 嵌套，或 `{`、`}` 未成对；`{ method, url }` 模式缺少某个键或包含多余的键，`method` 不是 HTTP 方法，或 `url` 不是字符串或 `RegExp`。另外，决定操作不接受的选项（Playwright 的 `abort(errorCode)`、像 `bodyy` 这样拼错的键）会中止请求，并让下一个步骤失败。 |
+| `INVALID_ARGUMENT` | 模式不是字符串、`RegExp` 或 `{ method, url }`；glob 中的 `{` 嵌套，或 `{`、`}` 未成对；`{ method, url }` 模式缺少某个键或包含多余的键，`method` 不是 HTTP 方法，或 `url` 不是字符串或 `RegExp`；除 `times` 之外的选项，或不是正整数的 `times`。另外，决定操作不接受的选项（Playwright 的 `abort(errorCode)`、像 `bodyy` 这样拼错的键）会中止请求，并让下一个步骤失败。 |
 | `APP_URL_REQUIRED` | 在没有 `app.url` 的测试目标上使用相对模式。 |
 | `ACTION_FAILED` | 处理函数作出两次决定或未作决定。 |
 | `POLICY_DENIED` | `continue` URL 使用被禁止的协议。 |
@@ -877,6 +879,10 @@ export interface RouteContinueOverrides {
   method?: string;
   headers?: Record<string, string | undefined>;
   postData?: string;
+}
+
+export interface RouteOptions {
+  readonly times?: number;
 }
 
 export interface RouteMatcher {
@@ -1022,6 +1028,76 @@ expect(search.method).toBe('GET');
 | `INVALID_ARGUMENT` | 任何被 [`waitForResponse`](#waitforresponse) 拒绝的模式形式或选项，包括除 `timeout` 之外的任何选项。 |
 | `APP_URL_REQUIRED` | 在没有 `app.url` 的测试目标上使用相对模式。 |
 | `ACTION_FAILED` | 超时前没有请求匹配。 |
+
+#### `trackRequests`
+
+记录所有标签页中匹配 [`route`](#route) 模式的页面请求，但不拦截它们。在操作前启动，随后在操作后等待请求、读取历史记录或统计调用次数。
+
+```ts
+const orders = await context.trackRequests({ method: 'POST', url: '**/api/orders' });
+await screen.getByRole('button', 'Place order').tap();
+
+const created = await orders.waitFor();
+expect(created.response?.ok).toBe(true);
+expect(JSON.parse(created.postData ?? '{}')).toEqual({ sku: 'A-1', qty: 2 });
+expect(await created.response!.json()).toMatchObject({ status: 'created' });
+await expect.poll(() => orders.count).toBe(1);
+
+const analytics = await context.trackRequests('**/api/analytics');
+await screen.getByRole('button', 'Opt out').tap();
+await expect(screen.getByText('Preferences saved')).toBeVisible();
+expect(analytics.count).toBe(0);
+```
+
+- 接受与 [`waitForRequest`](#waitforrequest) 相同的模式，或不传参数以记录所有页面请求。此处的谓词必须是同步函数；若需在匹配时读取响应体，请在 `tracker.waitFor()` 上使用异步谓词。
+- 记录页面、框架和 Worker 的请求、被取消的请求以及静态资源，但不记录 Service Worker 自身发起的 fetch 请求。在响应到达前标签页关闭的请求会记为失败。
+- 可在首次 `screen.navigate` 之前调用，覆盖所有标签页，并在 `app.close()`、`app.open({ restart: true })`、`context.storage.clear()` 和会话恢复后持续记录。
+- `tracker.waitFor(predicate?, options?)` 返回尚未返回的下一个请求，包括在调用前已完成的请求。默认等待响应到达或请求失败；传入 `{ stage: 'request' }` 则在页面发出请求后立即返回。使用异步谓词时，候选请求会并发检查，最先匹配者胜出。
+- 响应体到达时会自动保留，单个上限为 512 KiB，每个追踪器总上限为 16 MiB，因此页面跳转后仍可调用 `response.body()`、`text()` 和 `json()`。流、`attachment` 下载和重定向不予保留。传入 `{ captureBodies: false }` 可改为仅在页面仍持有响应体时按需读取。
+- `requests()` 保留前 2,000 个匹配请求，`count` 会在超过该数量后继续递增，因此 `last()` 会停留在第 2,000 个请求上。`clear()` 会清空历史记录并重置 `count`、`waitFor` 位置和响应体预算。`stop()` 或离开 `await using` 块会停止记录新请求，同时保留已记录的请求供读取。
+- `waitFor` 失败时会按方法、路径和状态码列出追踪器看到的请求，绝不包含请求头、查询值或响应体。
+
+| 抛出错误 | 触发条件 |
+| --- | --- |
+| `INVALID_ARGUMENT` | 无效的模式或选项；`trackRequests` 传入了异步谓词（使下一个步骤失败）；`waitFor` 的 `stage` 不是 `'request'` 或 `'settled'`。 |
+| `APP_URL_REQUIRED` | 在没有 `app.url` 的测试目标上使用相对模式。 |
+| `ACTION_FAILED` | `tracker.waitFor()` 超时；追踪器已停止或上下文已关闭且没有剩余匹配请求；已有超过 2,000 个匹配请求且 `requests()` 中已无剩余匹配项；无法读取响应体。`trackRequests` 谓词抛出错误时，会使下一个步骤失败。 |
+
+```ts
+export interface TrackRequestsOptions {
+  readonly captureBodies?: boolean;
+}
+
+export interface TrackedRequestWaitOptions {
+  readonly timeout?: number;
+  readonly stage?: 'request' | 'settled';
+}
+
+export interface TrackedRequest extends WebRequest {
+  readonly resourceType: string;
+  readonly startedAt: string;
+  readonly durationMs?: number;
+  readonly state: 'pending' | 'responded' | 'failed';
+  readonly response?: WebResponse;
+  readonly error?: string;
+}
+
+export interface RequestTracker {
+  requests(): readonly TrackedRequest[];
+  readonly count: number;
+  first(): TrackedRequest | undefined;
+  last(): TrackedRequest | undefined;
+  at(index: number): TrackedRequest | undefined;
+  waitFor(options?: TrackedRequestWaitOptions): Promise<TrackedRequest>;
+  waitFor(
+    predicate: (entry: TrackedRequest) => boolean | Promise<boolean>,
+    options?: TrackedRequestWaitOptions,
+  ): Promise<TrackedRequest>;
+  clear(): void;
+  stop(): Promise<void>;
+  [Symbol.asyncDispose](): Promise<void>;
+}
+```
 
 #### `cookies`
 
@@ -1548,7 +1624,7 @@ async record(lease, context): Promise<ProviderRecording> {
 - 控制台方法映射到日志级别：`console.error()` 和 `console.assert()` 产生 `error`，`console.warn()` 产生 `warning`，`console.debug()`、`console.trace()` 以及 Chrome 的详细消息产生 `debug`，其他所有方法产生 `info`。
 - `@e2e-dev/web` 会跳过浏览器针对失败网络请求内置的 `Failed to load resource:` 消息，因为追踪记录已经在网络活动下记录了这些请求。它会保留应用自身的 `console.error('Failed to load resource: ...')` 调用。
 - 它会保留浏览器生成的其他消息，例如 Chrome 弃用提示和内容安全策略（CSP）通知。
-- 当代码抛出非 `Error` 值（例如字符串）时，`message` 保存其完整文本。在 Chromium 中，`name` 和 `stack` 为空。
+- 当代码抛出非 `Error` 值（例如字符串或普通对象）时，`message` 保存其完整文本。在 Chromium 中，`name` 和 `stack` 为空。由构造函数构建且具有自有 `name` 的对象（例如旧版 axios 的 `AxiosError`）会保留该 `name`。
 - 在 WebKit 中发生未处理的 Promise 拒绝时，WebKit 会将 `name` 设为 `Unhandled Promise Rejection`，将拒绝值作为文本放入 `message`（例如 `Error: rejected`），并将 `stack` 留空。
 - 当你[连接](#connect)到已有浏览器时，`app.logs` 和 `app.errors` 只包含本次尝试期间在其标签页中记录的消息，忽略更早的输出和其他打开的标签页。[CDP 重连](#recovering-a-cdp-transport)会保留断开连接前收集的条目。
 

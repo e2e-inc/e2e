@@ -129,7 +129,7 @@ describe('todos', () => {
 | `have.class`、`have.css`、`have.prop`、`be.empty` | `expect(locator).toHaveClass(/regexp/)`、`expect(locator).toBeEmpty()` 用于空输入字段或无文本节点（Cypress 的 `be.empty` 表示无子节点），或 `expect.poll(() => screen.evaluate(...))` |
 | `.trigger()` | `hover()`、`dragTo()`；其他合成事件使用 `screen.evaluate` |
 | `cy.intercept({ headers })` 及其他请求头匹配器 | 在处理函数中检查 `route.request.headers`，不匹配时调用 `route.fallback()` |
-| `cy.wait('@alias')`、`.its('request.body')`、`@alias.all` | 在操作前使用模式或谓词启动 `context.waitForResponse` 或 `context.waitForRequest`，然后解析 `response.request` 或返回的 `WebRequest` 上的原始 `postData` 字符串。对于 `@alias.all`，在 `context.route` 处理函数中记录每个请求 |
+| `cy.wait('@alias')`、`.its('request.body')`、`@alias.all`、`{ times: n }` | 在操作前调用 [`context.trackRequests(pattern)`](/reference/web#trackrequests)，操作后调用 `await tracker.waitFor()`（基于游标，能看到已完成的请求）；使用 `tracker.requests()` / `tracker.at(n - 1)` 替代 `@alias.all` / 从 1 开始计数的 `@alias.n`，使用 `await expect.poll(() => tracker.count).toBe(n)` 校验调用次数。解析 `entry.postData` 获取请求体。对于 `{ times: n }`，将 `{ times }` 传给 [`context.route`](/reference/web#route)。 |
 | `Cypress.on('uncaught:exception')` | 应用错误默认不会导致测试失败。设置 [`failOnAppError: true`](/reference/config#failonapperror) 可像 Cypress 一样失败，并对处理函数原本返回 `false` 的测试设置 `failOnAppError: false`。参阅 [`app.errors`](/reference/app#errors) |
 | `--browser chrome`、`edge`、`electron`、`before:browser:launch` | `web({ browser: 'chromium' })`，或通过 `web({ connect: { cdpEndpoint } })` 连接到你自己的 Chrome |
 | `cypress open`、时间旅行快照 | `npx e2e run --headed --watch` 或 `--step`；运行后可在[追踪记录页面](/debugging#traces)查看每个步骤 |

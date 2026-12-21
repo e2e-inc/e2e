@@ -112,7 +112,7 @@ test('signs in', async ({ screen, context }) => {
 | `ChromeOptions.addArguments`、`setBinary`、`Proxy`、`acceptInsecureCerts` | 使用这些标志启动 Chrome 或 Edge，再通过 `web({ connect })` 连接 |
 | `@BeforeSuite`、`@AfterSuite`、pytest 会话作用域测试夹具、WebdriverIO 的 `onPrepare` | 每次运行执行一次：`app.command` 启动的脚本，或包装 `e2e run` 的脚本。每个文件执行一次：`beforeAll` 和 `afterAll`。登录：保存会话的顶层 `test.setup` |
 | 网页端的 BrowserStack 或 Sauce Labs | 如果厂商提供 CDP 端点，使用你自己的[浏览器提供方](/reference/web#write-a-provider) |
-| 请求监听器、地理位置 | 在 `context.route` 中记录请求，在 `context.addInitScript` 中模拟地理位置 |
+| 请求监听器、地理位置 | 在 `context.addInitScript` 中模拟地理位置。对于网络请求监听器（Selenium 网络监听器、`wdio mock.calls`），请使用 [`context.trackRequests()`](/reference/web#trackrequests) |
 | `setNetworkConditions` | 离线场景请使用 [`context.setNetwork('offline')`](/reference/web#setnetwork)。不支持带宽限制或延迟，请将这些测试留在 Selenium 中 |
 
 ### 暂未提供

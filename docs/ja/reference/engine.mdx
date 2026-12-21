@@ -627,6 +627,12 @@ export type EngineEvent =
       readonly status?: number;
       readonly statusText?: string;
       readonly error?: string;
+      readonly resourceType?: string;
+      readonly durationMs?: number;
+      readonly startedAt?: string;
+      readonly contentType?: string;
+      readonly responseBytes?: number;
+      readonly responseBody?: string;
     }
   | { readonly type: 'system'; readonly level: 'error' | 'warning' | 'info'; readonly text: string }
   | { readonly type: 'navigation'; readonly line: string }
@@ -654,7 +660,7 @@ export interface LogLocation {
 | `notice` | デバイスのリースなど 1 行の進捗。`start` の notice と同じ場所に送られ、`e2e run` では同じワーカー接頭辞が付き、まずセッションのシークレットで秘匿されます。 |
 | `console` | アプリからのコンソールメッセージ。ハンドルが `logs` を宣言している場合、`app.logs` と `screen.logs` に供給されます。 |
 | `pageError` | アプリからの未捕捉エラー。ハンドルが `errors` を宣言している場合、`app.errors` と `screen.errors` に供給されます。 |
-| `network` | 失敗したリクエスト（`error`）またはエラーステータスを受け取ったリクエスト。アプリログにはメソッド、URL、エラーまたはステータス（存在する場合は HTTP 理由句 `statusText` を含む）が表示されます。400 以上は警告、500 以上および失敗リクエストはエラーになります。 |
+| `network` | 観測されたネットワークリクエスト。失敗したリクエスト（`error`）、エラーステータスを受け取ったリクエスト、または（`traced` の場合）任意の `resourceType`、`durationMs`、`startedAt`、`contentType`、`responseBytes` を伴う完了済みの API / ドキュメントリクエストに加え、4xx/5xx レスポンスのみ生の `responseBody` を含みます（コアは 2xx/3xx およびステータスのないエラーの `responseBody` を破棄します）。成功した静的リソースやネットワーク上限を超えたイベントは省略されます。連続する同一の繰り返しはまとめられ、コアは URL の userinfo、クエリ文字列、フラグメントを取り除いたうえで、`method`、URL、`statusText`、`error`、`resourceType`、`contentType`、`responseBody` をシークレット台帳で秘匿してから切り詰めます。報告された失敗および 4xx/5xx レスポンスは、上限の範囲内で試行の `appLog` にも入ります（存在する場合は `statusText` を含む）。 |
 | `system` | クラッシュや OS ログなど、アプリが動作しているシステムからの情報。 |
 | `navigation` | `navigated to /login` のような 1 行で示す、アプリ自身の遷移。エンジンが開始していないナビゲーション、タブ、フレームなどが該当し、実行中だったステップの下に表示されます。 |
 | `download` | アプリがダウンロードしたファイル（`Blob`）。コアは試行フォルダーに書き込み、テキストファイルは先に秘匿します。[秘匿](#redaction)を参照してください。`node:fs` の `openAsBlob(file)` を使うとメモリに読み込まずにディスク上のファイルを渡せます。ハンドルが破棄されるまでそのファイルを保持してください。コアは `suggestedFilename` のうち既知の拡張子だけを保持します。 |

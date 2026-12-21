@@ -764,7 +764,7 @@ Web ターゲットの `context` は、そのタブ間で共有される操作�
 
 - `waitForResponse`、`waitForRequest`、`waitForDownload` は、ブラウザのすべてのタブを対象にします。
 - `screen` は最初のタブにとどまり、その他のタブは[それぞれ独立した screen](#tabs) になります。
-- ブラウザ全体に属する操作は、すべてのタブに適用します。`cookies`、`setCookies`、`clearCookies`、`route`、`unroute`、`unrouteAll`、`onDialog`、`addInitScript`、[`clock`](#clock) が対象です。
+- ブラウザ全体に属する操作は、すべてのタブに適用します。`cookies`、`setCookies`、`clearCookies`、`route`、`unroute`、`unrouteAll`、`trackRequests`、`onDialog`、`addInitScript`、[`clock`](#clock) が対象です。
 - `setViewport` は、アクティブなタブとそれ以降に開くタブのサイズを設定します。
 - [`emulateMedia`](#media-emulation) は、すべての既存タブと今後のタブのメディア特性を変更します。
 - [`setNetwork`](#setnetwork) は、すべてのタブと Service Worker をオフラインにします。
@@ -788,6 +788,7 @@ Web ターゲットの `context` は、そのタブ間で共有される操作�
 | [`unrouteAll`](#unrouteall) | `Promise<void>` |
 | [`waitForResponse`](#waitforresponse) | `Promise<PageResponse>` |
 | [`waitForRequest`](#waitforrequest) | `Promise<WebRequest>` |
+| [`trackRequests`](#trackrequests) | `Promise<RequestTracker>` |
 | [`cookies`](#cookies) | `Promise<Cookie[]>` |
 | [`setCookies`](#setcookies) | `Promise<void>` |
 | [`clearCookies`](#clearcookies) | `Promise<void>` |
@@ -839,7 +840,8 @@ await context.route({ method: 'POST', url: '**/api/orders' }, async (route) => {
 
 - パターンは文字列または `RegExp` で、[`waitForURL`](#waitforurl) と同じように読みます。そのためワイルドカードのない文字列は完全一致の URL になります。
 - `{ method, url }` を渡すと、HTTP メソッドも 1 つに絞り込めます。`method` は大文字と小文字を区別しません。
-- `unroute`、`waitForResponse`、`waitForRequest` も同じパターンを受け付けます。
+- `unroute`、`waitForResponse`、`waitForRequest`、`trackRequests` も同じパターンを受け付けます。
+- 第 3 引数に `{ times: n }` を渡すと、最初に一致した `n` 件のリクエストだけに応答します。それ以降のリクエストはこれより前に登録されたルートまたはネットワークに渡され、ハンドラーが完了するとルートは自動的に解除されます。
 - メソッドが一致しないルートは、それより前に登録したルート、次にネットワークへ処理を渡します。URL が一致しなかった場合と同じ扱いです。
 - メソッドパターンはそのメソッドだけに一致します。`GET` のルートは `HEAD` に応答しません。
 - ルートは登録後に行われたリクエストに応答します（すでに開いているページでも同様です）。ページの読み込み時のリクエストに応答させるには、ページを開く前に登録してください。
@@ -854,7 +856,7 @@ await context.route({ method: 'POST', url: '**/api/orders' }, async (route) => {
 
 | エラー | 発生条件 |
 | --- | --- |
-| `INVALID_ARGUMENT` | パターンが文字列、`RegExp`、`{ method, url }` のいずれでもない場合。グロブの `{` が入れ子になっているか、`{` または `}` の対応が取れていない場合。`{ method, url }` パターンにキーの不足または余分なキーがある場合、`method` が HTTP メソッドでない場合、`url` が文字列でも `RegExp` でもない場合。また、処理の決定で受け付けないオプション（Playwright の `abort(errorCode)`、`bodyy` のような誤記したキー）がある場合は、リクエストを中断して次のステップを失敗させます。 |
+| `INVALID_ARGUMENT` | パターンが文字列、`RegExp`、`{ method, url }` のいずれでもない場合。グロブの `{` が入れ子になっているか、`{` または `}` の対応が取れていない場合。`{ method, url }` パターンにキーの不足または余分なキーがある場合、`method` が HTTP メソッドでない場合、`url` が文字列でも `RegExp` でもない場合。`times` 以外のオプションが渡された場合、または `times` が正の整数でない場合。また、処理の決定で受け付けないオプション（Playwright の `abort(errorCode)`、`bodyy` のような誤記したキー）がある場合は、リクエストを中断して次のステップを失敗させます。 |
 | `APP_URL_REQUIRED` | `app.url` のないターゲットで相対パターンを使った場合。 |
 | `ACTION_FAILED` | ハンドラーが処理を 2 回決定したか、決定しなかった場合。 |
 | `POLICY_DENIED` | `continue` の URL が禁止スキームを使う場合。 |
@@ -877,6 +879,10 @@ export interface RouteContinueOverrides {
   method?: string;
   headers?: Record<string, string | undefined>;
   postData?: string;
+}
+
+export interface RouteOptions {
+  readonly times?: number;
 }
 
 export interface RouteMatcher {
@@ -1022,6 +1028,76 @@ expect(search.method).toBe('GET');
 | `INVALID_ARGUMENT` | `timeout` 以外のオプションを含め、[`waitForResponse`](#waitforresponse) が拒否するパターンの形式やオプションの場合。 |
 | `APP_URL_REQUIRED` | `app.url` のないターゲットで相対パターンを使った場合。 |
 | `ACTION_FAILED` | タイムアウトまでに一致するリクエストがなかった場合。 |
+
+#### `trackRequests`
+
+[`route`](#route) パターンに一致する、すべてのタブからのページリクエストをインターセプトせずに記録します。アクションの前に開始し、あとからリクエストを待機したり、履歴を読み取ったり、呼び出し回数を数えたりできます。
+
+```ts
+const orders = await context.trackRequests({ method: 'POST', url: '**/api/orders' });
+await screen.getByRole('button', 'Place order').tap();
+
+const created = await orders.waitFor();
+expect(created.response?.ok).toBe(true);
+expect(JSON.parse(created.postData ?? '{}')).toEqual({ sku: 'A-1', qty: 2 });
+expect(await created.response!.json()).toMatchObject({ status: 'created' });
+await expect.poll(() => orders.count).toBe(1);
+
+const analytics = await context.trackRequests('**/api/analytics');
+await screen.getByRole('button', 'Opt out').tap();
+await expect(screen.getByText('Preferences saved')).toBeVisible();
+expect(analytics.count).toBe(0);
+```
+
+- [`waitForRequest`](#waitforrequest) と同じパターンを受け付けます。省略するとすべてのページリクエストを記録します。ここでの述語は同期関数でなければなりません。一致判定中にボディを読み取るには、`tracker.waitFor()` で非同期の述語を使ってください。
+- ページ、フレーム、ワーカーのリクエスト、キャンセルされたリクエスト、静的アセットを記録しますが、Service Worker 自身の fetch は対象外です。レスポンスが届く前にタブが閉じたリクエストは失敗として記録されます。
+- 最初の `screen.navigate` より前でも動作し、すべてのタブを対象にします。また、`app.close()`、`app.open({ restart: true })`、`context.storage.clear()`、セッションの復元をまたいでも記録を続けます。
+- `tracker.waitFor(predicate?, options?)` は、まだ返していない次のリクエスト（呼び出し前に完了したものを含む）を返します。デフォルトではレスポンスが届くかリクエストが失敗するまで待ちます。ページが送信した直後に返すには `{ stage: 'request' }` を渡してください。非同期の述語を使うと、候補が同時に評価され、最初に一致したものが選ばれます。
+- レスポンスボディは 1 件あたり最大 512 KiB、トラッカーあたり最大 16 MiB まで到着時に保持されるため、ページ遷移後も `response.body()`、`text()`、`json()` が使えます。ストリーム、`attachment` ダウンロード、リダイレクトは保持されません。ページがまだ保持している間にオンデマンドでのみボディを読み取るには、`{ captureBodies: false }` を渡してください。
+- `requests()` は一致した最初の 2,000 件を保持し、`count` はそれを超えてもカウントを続けるため、`last()` は 2,000 件目のままになります。`clear()` は履歴を空にし、`count`、`waitFor` の位置、ボディ予算をリセットします。`stop()` を呼ぶか `await using` ブロックを抜けると、新しいリクエストの記録を停止し、記録済みのリクエストは引き続き読み取れます。
+- `waitFor` が失敗すると、トラッカーが観測したリクエストをメソッド、パス、ステータスで一覧表示します。ヘッダー、クエリの値、ボディは一切含めません。
+
+| エラー | 発生条件 |
+| --- | --- |
+| `INVALID_ARGUMENT` | パターンまたはオプションが不正な場合、`trackRequests` の述語が非同期の場合（次のステップを失敗させます）、`waitFor` の `stage` が `'request'` でも `'settled'` でもない場合。 |
+| `APP_URL_REQUIRED` | `app.url` のないターゲットで相対パターンを使った場合。 |
+| `ACTION_FAILED` | `tracker.waitFor()` がタイムアウトした場合、一致するリクエストが残っていない状態でトラッカーが停止したかコンテキストが閉じた場合、2,000 件を超えて一致したものの `requests()` に一致するものが残っていない場合、またはボディを読み取れなかった場合。`trackRequests` の述語が例外をスローすると次のステップを失敗させます。 |
+
+```ts
+export interface TrackRequestsOptions {
+  readonly captureBodies?: boolean;
+}
+
+export interface TrackedRequestWaitOptions {
+  readonly timeout?: number;
+  readonly stage?: 'request' | 'settled';
+}
+
+export interface TrackedRequest extends WebRequest {
+  readonly resourceType: string;
+  readonly startedAt: string;
+  readonly durationMs?: number;
+  readonly state: 'pending' | 'responded' | 'failed';
+  readonly response?: WebResponse;
+  readonly error?: string;
+}
+
+export interface RequestTracker {
+  requests(): readonly TrackedRequest[];
+  readonly count: number;
+  first(): TrackedRequest | undefined;
+  last(): TrackedRequest | undefined;
+  at(index: number): TrackedRequest | undefined;
+  waitFor(options?: TrackedRequestWaitOptions): Promise<TrackedRequest>;
+  waitFor(
+    predicate: (entry: TrackedRequest) => boolean | Promise<boolean>,
+    options?: TrackedRequestWaitOptions,
+  ): Promise<TrackedRequest>;
+  clear(): void;
+  stop(): Promise<void>;
+  [Symbol.asyncDispose](): Promise<void>;
+}
+```
 
 #### `cookies`
 
@@ -1548,7 +1624,7 @@ async record(lease, context): Promise<ProviderRecording> {
 - コンソールメソッドは次のようにログレベルへ対応付けます。`console.error()` と `console.assert()` は `error`、`console.warn()` は `warning`、`console.debug()` と `console.trace()` および Chrome の verbose メッセージは `debug`、その他のメソッドはすべて `info` です。
 - `@e2e-dev/web` は、失敗したネットワークリクエストに対するブラウザ組み込みの `Failed to load resource:` メッセージを省略します（それらのリクエストはトレースのネットワークアクティビティにすでに記録されているため）。アプリ自身の `console.error('Failed to load resource: ...')` の呼び出しは保持します。
 - Chrome の非推奨警告や Content Security Policy の通知など、その他のブラウザ生成メッセージは保持します。
-- コードが文字列など `Error` 以外の値をスローした場合、`message` にそのテキスト全体が入ります。Chromium では `name` と `stack` は空になります。
+- コードが文字列やプレーンオブジェクトなど `Error` 以外の値をスローした場合、`message` にそのテキスト全体が入ります。Chromium では `name` と `stack` は空になります。コンストラクターが生成し、自身の `name` を持つオブジェクト（古いバージョンの axios の `AxiosError` など）は、その `name` を保持します。
 - WebKit で未処理の Promise 拒否が起きると、WebKit は `name` を `Unhandled Promise Rejection` に設定し、拒否された値をテキスト（`Error: rejected` など）として `message` に入れ、`stack` は空にします。
 - 既存のブラウザに [`connect`](#connect) する場合、`app.logs` と `app.errors` にはその試行中にその試行のタブで出力されたメッセージだけが含まれ、以前の出力や他の開いているタブのものは無視します。[CDP の再接続](#recovering-a-cdp-transport)では、切断前に収集されたエントリーを保持します。
 

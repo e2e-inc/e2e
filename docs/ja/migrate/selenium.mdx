@@ -112,7 +112,7 @@ test('signs in', async ({ screen, context }) => {
 | `ChromeOptions.addArguments`, `setBinary`, `Proxy`, `acceptInsecureCerts` | フラグを指定して Chrome または Edge を起動し、`web({ connect })` で接続 |
 | `@BeforeSuite`、`@AfterSuite`、pytest のセッションスコープのフィクスチャ、WebdriverIO の `onPrepare` | 実行ごとに 1 回なら、`app.command` が起動するスクリプト、または `e2e run` を囲むラッパー。ファイルごとなら `beforeAll` と `afterAll`。サインインはセッションを保存するトップレベルの `test.setup` |
 | Web 用の BrowserStack または Sauce Labs | ベンダーに CDP エンドポイントがあれば、独自の[ブラウザプロバイダー](/reference/web#write-a-provider) |
-| リクエストリスナー、位置情報 | `context.route` でリクエストを記録し、`context.addInitScript` で位置情報をスタブ化 |
+| リクエストリスナー、位置情報 | `context.addInitScript` で位置情報をスタブ化。ネットワークリクエストリスナー（Selenium のネットワークリスナー、`wdio mock.calls`）には [`context.trackRequests()`](/reference/web#trackrequests) を使用 |
 | `setNetworkConditions` | オフラインには [`context.setNetwork('offline')`](/reference/web#setnetwork)。帯域制限や遅延を再現する機能はないため、それらのテストは Selenium に残す |
 
 ### 未対応

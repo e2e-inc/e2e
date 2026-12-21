@@ -300,7 +300,7 @@ export const test = base.extend<{ accountPage: AccountPage }>({
 | --- | --- |
 | `devices['iPhone 15']`、`isMobile` | 在 Chromium 上使用 `web({ viewport, userAgent, deviceScaleFactor, touchscreen: true })` 设置尺寸、用户代理、缩放比和触摸。`touchscreen` 仅开启触摸支持，不会模拟 `isMobile` 或手机；如需模拟器或真机请使用移动端测试目标，参阅 [`touchscreen`](/reference/web#touchscreen) |
 | `waitForFunction()` | 通过 `expect.poll` 检查 `screen.evaluate` |
-| `page.on('request')`、`response.ok()` | 使用 `context.waitForRequest` 或 `context.waitForResponse` 等待单个请求。要观察所有请求，在 `context.route` 处理函数中记录 `route.request` 并调用 `route.fallback()`。对于 `response.ok()`，使用 `expect(response).toBeOK()` 或读取 `ok` 属性。旧版 `@e2e-dev/web` 可能未设置 `ok`。两者仅在状态码为 200 到 299 时通过，而 Playwright 的 `ok()` 在状态码为 `0` 时也会通过 |
+| `page.on('request')`、`page.requests()`、`response.ok()` | 使用 [`context.trackRequests(pattern?)`](/reference/web#trackrequests) 记录匹配的请求、通过 `tracker.requests()` 查看记录、在操作后使用 `tracker.waitFor()` 等待，或通过 `await expect.poll(() => tracker.count).toBe(n)` 统计调用次数。若只需等待单个即将发生的请求，使用 `context.waitForRequest` 或 `context.waitForResponse`。对于 `response.ok()`，使用 `expect(response).toBeOK()` 或读取 `ok` 属性。旧版 `@e2e-dev/web` 可能未设置 `ok`。两者仅在状态码为 200 到 299 时通过，而 Playwright 的 `ok()` 在状态码为 `0` 时也会通过 |
 | `route.fulfill({ response })`、`route.abort(code)`、`route.fetch(options)`、`request.postDataJSON()` | 将 `route.fetch()` 返回的 `status`、`headers` 和 `body` 传给 `route.fulfill()`。对于 `postDataJSON()`，读取 `WebRequest` 上的 `postData`：无请求体时为 `undefined`（Playwright 返回 `null`）；JSON 用 `JSON.parse`，表单用 `Object.fromEntries(new URLSearchParams(postData))` |
 | `page.addLocatorHandler()` | 在 `beforeEach` 中关闭覆盖层，或通过 `context.setCookies` 设置其同意 Cookie |
 | `setGeolocation()`、`grantPermissions()` | `context.addInitScript` 桩实现；测试目标上的 `app.permissions` |

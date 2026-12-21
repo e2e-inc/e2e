@@ -658,7 +658,7 @@ jq '.run.results[] | select(.status != "passed") | .attempts[-1] | select(. != n
 | --- | --- |
 | `error` | コード、メッセージ、ソース行、アサーションの詳細 |
 | `failure` | 画面とスクリーンショットの成果物、およびロケーター候補 |
-| `steps` | 失敗に至った呼び出し。各ステップの `events` は、実行内容（`engine`）、ポーリング内容（`poll`）、アプリの遷移先（`navigation`）を保持します。エージェントステップには `cache` と直近のモデルターンが加わります。`observationTruncated: true` は、1 回以上のセマンティック観測が不完全だったことを示します。 |
+| `steps` | 失敗に至った呼び出し。各ステップの `events` は、実行内容（`engine`）、ポーリング内容（`poll`）、アプリの遷移先（`navigation`）、およびトレース有効な実行ではその間に観測されたネットワークリクエスト（`network`）を保持します。エージェントステップには `cache` と直近のモデルターンが加わります。`observationTruncated: true` は、1 回以上のセマンティック観測が不完全だったことを示します。 |
 | `appLog` | アプリが出力したログ。各行の `step` は対応するステップの `index` で、最初のステップの前は省略します。 |
 | `artifacts` | 記録したファイル |
 

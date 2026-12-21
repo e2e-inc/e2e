@@ -656,7 +656,7 @@ jq '.run.results[] | select(.status != "passed") | .attempts[-1] | select(. != n
 | --- | --- |
 | `error` | 错误码、消息、源码行和断言详情 |
 | `failure` | 屏幕与截图产物，以及定位器候选项 |
-| `steps` | 导致失败的调用。每个步骤的 `events` 记录它执行的操作（`engine`）、轮询内容（`poll`）以及应用的导航去向（`navigation`）。智能体步骤还会附加 `cache` 和最近的模型轮次。`observationTruncated: true` 表示至少有一次语义观察不完整。 |
+| `steps` | 导致失败的调用。每个步骤的 `events` 记录它执行的操作（`engine`）、轮询内容（`poll`）、应用的导航去向（`navigation`），以及在启用追踪记录的运行中观察到的网络请求（`network`）。智能体步骤还会附加 `cache` 和最近的模型轮次。`observationTruncated: true` 表示至少有一次语义观察不完整。 |
 | `appLog` | 应用记录的日志。每行的 `step` 是对应步骤的 `index`，在第一个步骤之前省略。 |
 | `artifacts` | 捕获的文件 |
 

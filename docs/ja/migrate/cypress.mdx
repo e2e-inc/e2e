@@ -129,7 +129,7 @@ describe('todos', () => {
 | `have.class`, `have.css`, `have.prop`, `be.empty` | `expect(locator).toHaveClass(/regexp/)`、空のフィールドやテキストのないノードには `expect(locator).toBeEmpty()`（Cypress の `be.empty` は子ノードなしを意味します）、それ以外は `expect.poll(() => screen.evaluate(...))` |
 | `.trigger()` | `hover()`、`dragTo()`。その他の合成イベントには `screen.evaluate` |
 | `cy.intercept({ headers })` など、ヘッダーのマッチャー | ハンドラー内で `route.request.headers` を確認し、対象外なら `route.fallback()` |
-| `cy.wait('@alias')`, `.its('request.body')`, `@alias.all` | 操作前にパターンまたは述語で `context.waitForResponse` や `context.waitForRequest` を開始し、`response.request` や返された `WebRequest` の生の `postData` 文字列をパース。`@alias.all` には `context.route` ハンドラーで各リクエストを記録 |
+| `cy.wait('@alias')`, `.its('request.body')`, `@alias.all`, `{ times: n }` | 操作前に [`context.trackRequests(pattern)`](/reference/web#trackrequests) を呼び出し、操作後に `await tracker.waitFor()` で待機（カーソルベースのため、すでに完了したリクエストも検出）。`@alias.all` / 1 始まりの `@alias.n` には `tracker.requests()` / `tracker.at(n - 1)`、呼び出し回数の確認には `await expect.poll(() => tracker.count).toBe(n)` を使用。リクエストボディには `entry.postData` をパース。`{ times: n }` には [`context.route`](/reference/web#route) に `{ times }` を渡す |
 | `Cypress.on('uncaught:exception')` | アプリのエラーはデフォルトではテストを失敗させません。Cypress のように失敗させるには [`failOnAppError: true`](/reference/config#failonapperror) を設定し、ハンドラーが `false` を返していたテストには `failOnAppError: false` を指定してください。[`app.errors`](/reference/app#errors) を参照 |
 | `--browser chrome`, `edge`, `electron`, `before:browser:launch` | `web({ browser: 'chromium' })`、または自分で起動した Chrome に `web({ connect: { cdpEndpoint } })` で接続 |
 | `cypress open`、タイムトラベル用のスナップショット | `npx e2e run --headed --watch` または `--step`。[トレースページ](/debugging#traces)で実行後に各ステップを確認 |

@@ -627,6 +627,12 @@ export type EngineEvent =
       readonly status?: number;
       readonly statusText?: string;
       readonly error?: string;
+      readonly resourceType?: string;
+      readonly durationMs?: number;
+      readonly startedAt?: string;
+      readonly contentType?: string;
+      readonly responseBytes?: number;
+      readonly responseBody?: string;
     }
   | { readonly type: 'system'; readonly level: 'error' | 'warning' | 'info'; readonly text: string }
   | { readonly type: 'navigation'; readonly line: string }
@@ -654,7 +660,7 @@ export interface LogLocation {
 | `notice` | 单行进度信息，例如设备租用状态。它的去向与 `start` 的通知一致，在 `e2e run` 中带有相同的工作进程前缀，且会先按当前会话的机密值脱敏。 |
 | `console` | 来自应用的控制台消息。当句柄声明 `logs` 时，会填充 `app.logs` 和 `screen.logs`。 |
 | `pageError` | 来自应用的未捕获错误。当句柄声明 `errors` 时，会填充 `app.errors` 和 `screen.errors`。 |
-| `network` | 失败的请求（`error`）或返回错误状态码的请求。应用日志会显示请求方法、URL，以及错误或状态码（包含存在时的 HTTP 原因短语 `statusText`）。400 及以上状态码记为警告；500 及以上状态码与失败请求记为错误。 |
+| `network` | 观察到的网络请求：失败的请求（`error`）、返回错误状态码的请求，或（启用 `traced` 时）已完成的 API/文档请求，可附带可选的 `resourceType`、`durationMs`、`startedAt`、`contentType` 和 `responseBytes`，以及仅限 4xx/5xx 响应的原始 `responseBody`（core 会丢弃 2xx/3xx 和无状态码错误的 `responseBody`）；成功的静态资源和超出网络配额的事件会被省略。连续相同的重复请求会折叠合并，且 core 会先去除 URL 中的用户信息、查询字符串和片段，并在截断前通过机密值账本对 `method`、URL、`statusText`、`error`、`resourceType`、`contentType` 和 `responseBody` 进行脱敏；报告的失败请求和 4xx/5xx 响应也会在配额范围内进入本次尝试的 `appLog`（存在时包含 `statusText`）。 |
 | `system` | 应用所在系统的信息，例如崩溃或操作系统日志。 |
 | `navigation` | 应用自主发生的跳转，格式为单行文本，例如 `navigated to /login`：包括非引擎发起的导航、标签页或 frame。显示在当时正在运行的步骤下方。 |
 | `download` | 应用下载的文件，以 `Blob` 形式提供。core 会将其写入本次尝试的目录，文本文件会先脱敏；参阅[脱敏](#redaction)。`node:fs` 的 `openAsBlob(file)` 可在不将文件读入内存的情况下移交磁盘文件；请保留该文件直至句柄被释放。core 仅保留 `suggestedFilename` 中已知的扩展名。 |
