@@ -1291,9 +1291,10 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (clientRectsOf(target).length === 0) return false;
       const rect = elRect(target);
       const shown = clippedRect(target, rect);
-      const across = rect.left >= 0 && rect.right <= viewWidth() && Math.max(0, shown.right - shown.left) >= rect.width;
-      const down = rect.top >= 0 && rect.bottom <= viewHeight() && Math.max(0, shown.bottom - shown.top) >= rect.height;
-      if (!across || !down) scroll(target, down ? 'nearest' : 'center', rect, across ? 'nearest' : 'center');
+      const across = shown.left <= rect.left && shown.right >= rect.right;
+      const down = shown.top <= rect.top && shown.bottom >= rect.bottom;
+      const [block, inline] = getComputedStyle(target).writingMode.startsWith('horizontal') ? [down, across] : [across, down];
+      if (!across || !down) scroll(target, block ? 'nearest' : 'center', rect, inline ? 'nearest' : 'center');
       return true;
     },
     selectAll() {

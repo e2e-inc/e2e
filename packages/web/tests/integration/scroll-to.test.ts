@@ -313,6 +313,21 @@ describe('scrolling through the engine', () => {
     await expect.poll(() => shown.evaluate(() => [document.getElementById('list')!.scrollTop, document.getElementById('pane')!.scrollTop])).toEqual([100, 0]);
   });
 
+  it.each(['visible clip', 'clip'])('keeps the pane above still for a list clipped only across (%s)', async (overflow) => {
+    const shown = await testPage(handle);
+    await shown.setContent(`<!doctype html><div id="outer" style="height:480px;overflow:auto">
+      <div style="height:170px"></div>
+      <div style="width:200px;height:240px;border:12px solid;overflow:${overflow}">
+        <div id="list" style="width:260px;height:240px;overflow:auto">${ROWS}</div>
+      </div>
+      <div style="height:400px"></div>
+    </div>`);
+    const [list] = await handle.locate(selectorNode('#list'), operation());
+    await handle.perform(list!.ref, { kind: 'swipe', direction: 'down', distance: 0.75, durationMs: 400 }, operation());
+    expect(await shown.evaluate(() => document.getElementById('outer')!.scrollTop)).toBe(0);
+    expect(await shown.evaluate(() => document.getElementById('list')!.scrollTop)).toBe(180);
+  });
+
   it.each([['clip visible', 0], ['clip', 72]] as const)('centers an overflowing list only if the wrapper clips it (%s)', async (overflow, outerTop) => {
     const shown = await testPage(handle);
     await shown.setContent(`<!doctype html><div id="outer" style="height:480px;overflow:auto">
