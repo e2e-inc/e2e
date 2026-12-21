@@ -130,9 +130,9 @@ export interface WebOptions<ServiceName extends string = string> {
   readonly deviceScaleFactor?: number | undefined;
   /**
    * How the engine's own screencast records an attempt that records video.
-   * A browser provider that records (`BrowserProvider.record`) records in
-   * its place, and ignores these. Which attempts record is the config's
-   * `video`, not an engine option.
+   * A browser provider that records (`BrowserProvider.record`) replaces
+   * the screencast and ignores `size` and `quality`. Providers reject
+   * `maskFields: true`. The config's `video` setting selects which attempts record.
    */
   readonly screencast?: WebScreencastOptions | undefined;
   /**
