@@ -1695,6 +1695,11 @@ export class CdpPage {
     return this.evaluateIsolated(this.mainFrameId, '({ width: innerWidth, height: innerHeight })');
   }
 
+  private async interceptChoosers(enabled: boolean): Promise<void> {
+    await Promise.all([...this.sessions.values()].flatMap(({ session, info }) =>
+      info.type === 'page' || info.type === 'iframe' ? [session.send('Page.setInterceptFileChooserDialog', { enabled }).catch(() => undefined)] : []));
+  }
+
   withFileChooser<T>(trigger: () => Promise<void>, use: (chooser: FileChooser) => Promise<T>, timeoutMs: number, signal?: AbortSignal): Promise<T> {
     const deadline = Date.now() + timeoutMs;
     const left = (): number => Math.max(1, deadline - Date.now());
@@ -1719,10 +1724,12 @@ export class CdpPage {
       const forget = (): void => {
         const at = this.chooserWaits.indexOf(opened);
         if (at !== -1) this.chooserWaits.splice(at, 1);
+        if (this.chooserWaits.length === 0) void this.interceptChoosers(false);
       };
       try {
         if (signal?.aborted) throw callAborted(signal, 'file chooser');
         if (Date.now() >= deadline) throw new EngineError('OPERATION_TIMEOUT', `file chooser timed out after ${timeoutMs}ms`, { retryable: false });
+        await this.raceWait(this.interceptChoosers(true), left(), signal, 'file chooser');
         await this.raceWait(trigger(), left(), signal, 'file chooser');
         const found = await this.raceWait(chooser, left(), signal, 'file chooser').catch((cause: unknown) => {
           if (cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT') {
@@ -1810,7 +1817,7 @@ export class CdpPage {
       session.send('Runtime.enable'),
       session.send('Log.enable').catch(() => undefined),
       session.send('Network.enable'),
-      session.send('Page.setInterceptFileChooserDialog', { enabled: true }).catch(() => undefined),
+      ...(this.chooserWaits.length > 0 ? [session.send('Page.setInterceptFileChooserDialog', { enabled: true }).catch(() => undefined)] : []),
       session.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }),
       ...(main ? [session.send('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => undefined)] : []),
       ...(fonts === undefined ? [] : [session.send('Page.setFontFamilies', fonts).catch(() => undefined)]),
