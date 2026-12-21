@@ -197,6 +197,18 @@ const PAGES: Readonly<Record<string, string>> = {
     });
     row.addEventListener('pointerup', () => { seat = null; });
   </script></body>`,
+  '/swap-on-enter-below': `<!doctype html><body style="margin:0"><style>main > div { height: 100px; user-select: none }</style><main></main><script>
+    const column = document.querySelector('main');
+    for (let index = 0; index < 20; index += 1) column.insertAdjacentHTML('beforeend', '<div id="cell' + index + '">' + index + ',</div>');
+    let seat = null;
+    column.addEventListener('pointerdown', (event) => { seat = event.target; });
+    column.addEventListener('pointermove', (event) => {
+      if (seat === null || seat === event.target || event.target === column) return;
+      [seat.textContent, event.target.textContent] = [event.target.textContent, seat.textContent];
+      seat = event.target;
+    });
+    column.addEventListener('pointerup', () => { seat = null; });
+  </script></body>`,
   '/sorts-past-threshold': `<!doctype html><body><style>li { height: 48px; user-select: none }</style><ul><li id="draft">Draft</li><li>Review</li><li id="done">Done</li></ul><output></output><script>
     let start = null;
     let active = false;
@@ -966,6 +978,12 @@ describe('CdpPage regressions on real Chromium', () => {
       const target = await onlyNode(own, '#c');
       await performOnNode(own, registry, source.ref, { kind: 'dragTo', target: target.ref }, call(3_000));
       expect(await own.evaluateMainWorld<string>(own.mainFrame, `document.querySelector('main').textContent`)).toBe('CBA');
+
+      await own.navigate(`${origin}/swap-on-enter-below`, { timeoutMs: 10_000, waitUntil: 'load' });
+      const first = await onlyNode(own, '#cell0');
+      const below = await onlyNode(own, '#cell15');
+      await performOnNode(own, registry, first.ref, { kind: 'dragTo', target: below.ref }, call(3_000));
+      expect(await own.evaluateMainWorld<string>(own.mainFrame, `document.querySelector('main').textContent`)).toBe('15,1,2,3,4,5,6,7,8,9,10,11,12,13,14,0,16,17,18,19,');
 
       await own.navigate(`${origin}/sorts-past-threshold`, { timeoutMs: 10_000, waitUntil: 'load' });
       const draft = await onlyNode(own, '#draft');
