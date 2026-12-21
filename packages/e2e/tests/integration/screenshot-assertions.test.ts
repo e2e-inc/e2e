@@ -70,15 +70,16 @@ interface ScreenEngineOptions {
   readonly observe?: () => void | Promise<void>;
   readonly fullPage?: boolean;
   readonly domClasses?: boolean;
+  readonly platform?: string;
 }
 
 function screenEngine(
   current: () => ObservationPixels | undefined,
-  { tree = TREE, observe, fullPage = false, domClasses = false }: ScreenEngineOptions = {},
+  { tree = TREE, observe, fullPage = false, domClasses = false, platform = 'web' }: ScreenEngineOptions = {},
 ): { fake: FakeEngineHandle; asked: EngineObserveOptions[] } {
   const asked: EngineObserveOptions[] = [];
   const fake = createFakeEngine({
-    platform: 'web',
+    platform,
     tree,
     ...(fullPage ? { fullPage: true } : {}),
     ...(domClasses ? { domClasses: true } : {}),
@@ -1130,7 +1131,7 @@ test('device clip outside viewport', async ({ screen }) => {
         p2x.cleanup();
       }
 
-      const { fake: native2x } = screenEngine(() => screenPng(WHITE, BLUE, 2), { tree: { ...TREE, children: [TREE.children![0]!, fractionalClock] } });
+      const { fake: native2x } = screenEngine(() => screenPng(WHITE, BLUE, 2), { tree: { ...TREE, children: [TREE.children![0]!, fractionalClock] }, platform: 'ios' });
       const nativeMaskTest = `import { test, expect } from 'e2e';
 
 test('native device mask', async ({ screen }) => {
