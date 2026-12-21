@@ -43,6 +43,11 @@ const MAX_LABEL_CHARS = 1_000;
 
 export const ROOT_ID = 'root';
 
+interface NodeContainer {
+  readonly id: string;
+  readonly path: string;
+}
+
 export interface NodeBinding {
   readonly id: string;
   readonly ref?: string;
@@ -54,6 +59,8 @@ export interface NodeBinding {
   readonly rect?: Rect;
   readonly stable: boolean;
   readonly likeness: string;
+  readonly container: NodeContainer;
+  readonly ordinal: number;
   readonly testId?: string;
   readonly interactive: boolean;
   readonly offscreenItems: boolean;
@@ -738,7 +745,7 @@ export function projectSnapshot(
   let scrollersOffCenter = 0;
   let focusedDisabled: { readonly role?: string } | undefined;
 
-  const project = (node: RawNode, id: string, keyed: boolean, stable: boolean, likeness: string, hiddenAbove: HiddenAbove, prior: string | undefined): SemanticNode => {
+  const project = (node: RawNode, id: string, keyed: boolean, stable: boolean, likeness: string, container: NodeContainer, inside: NodeContainer, ordinal: number, hiddenAbove: HiddenAbove, prior: string | undefined): SemanticNode => {
     const role = ROLE_MAP[node.role] ?? (node.role === 'unknown' ? undefined : node.role);
     const { secure, states, scrolledOut } = controlState(node, id, minimized, hiddenAbove);
     const name = label(node.name ?? (TEXT_ROLES.has(node.role) ? node.value : undefined));
@@ -766,6 +773,8 @@ export function projectSnapshot(
       ...(rect === undefined ? {} : { rect }),
       stable,
       likeness,
+      container,
+      ordinal,
       interactive,
       offscreenItems,
       ...(scrolledOut ? { scrolledOut } : {}),
@@ -836,8 +845,9 @@ export function projectSnapshot(
       const childId = idFor(childKeyed ? `${id}/${identity}` : undefined);
       if (!childKeyed && prior !== undefined && !cut && seen !== undefined) onPriorSeen?.(`${prior}/${seen}`);
       const childPrior = childKeyed ? childId : previousId(seen);
+      const childInside = childKeyed ? { id: childId, path: '' } : { id: inside.id, path: `${inside.path}/${JSON.stringify([namedKey, namedIndex])}` };
       const hidden = states.hidden === true ? hiddenByParent : (underHidden.get(child) ?? false);
-      return project(child, childId, childKeyed, childStable, `${likeness}/${plainCount || 1}`, hidden, childPrior);
+      return project(child, childId, childKeyed, childStable, `${likeness}/${plainCount || 1}`, inside, childInside, namedIndex, hidden, childPrior);
     });
     if (clipsCenter) scrollersOffCenter -= 1;
     return {
@@ -857,7 +867,8 @@ export function projectSnapshot(
     };
   };
 
-  const root = project(raw.tree, ROOT_ID, true, true, '', false, ROOT_ID);
+  const top: NodeContainer = { id: ROOT_ID, path: '' };
+  const root = project(raw.tree, ROOT_ID, true, true, '', top, top, 0, false, ROOT_ID);
   const vertical = centredScrollable.vertical ?? firstScrollable.vertical;
   const horizontal = centredScrollable.horizontal ?? firstScrollable.horizontal;
   const title = label(raw.tree.name) ?? label(raw.window?.title);
