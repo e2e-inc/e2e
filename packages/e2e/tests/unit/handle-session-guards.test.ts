@@ -98,6 +98,20 @@ describe('HandleSession operations', () => {
   });
 });
 
+describe('HandleSession.perform', () => {
+  it('refuses a tap with both modifiers and a position without calling perform', async () => {
+    const performed: unknown[] = [];
+    const perform = async (_ref: unknown, action: unknown): Promise<void> => void performed.push(action);
+    const ref = { id: 'n1', revision: '1' };
+    const tap = { kind: 'tap', position: { x: 5, y: 6 } } as const;
+    const session = await openOver({ perform, actions: { kinds: ['tap'], modifiers: true } });
+    await expect(session.perform(ref, { ...tap, modifiers: ['Shift'] }, OP)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    expect(performed).toEqual([]);
+    await session.perform(ref, tap, OP);
+    expect(performed).toEqual([tap]);
+  });
+});
+
 describe('HandleSession app lifecycle', () => {
   it('lets the handle serve reads while an open is in flight', async () => {
     let finish!: () => void;

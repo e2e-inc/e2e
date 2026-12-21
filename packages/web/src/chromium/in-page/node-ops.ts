@@ -15,6 +15,8 @@ export interface WantedOption {
   readonly index?: number;
 }
 
+type CornerProbe = { readonly ok: true; readonly node: Dom.RawNodeData } | { readonly ok: false; readonly reason: string };
+
 type TouchLanding = 'unseen' | 'touched' | 'missed' | 'clicked' | 'clickMissed';
 
 export type ScrollAlign = 'start' | 'center' | 'end';
@@ -112,13 +114,15 @@ export interface NodeOps {
   unwatchTouch(): TouchLanding;
   guardPress(): Element;
   pressGuarded(): PressVerdict;
-  stableBox(wait?: boolean): Promise<{ readonly box: { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null; readonly moving: boolean }>;
+  stableBox(wait?: boolean, ignoreOpacity?: boolean): Promise<{ readonly box: { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null; readonly moving: boolean }>;
   scrollIntoViewIfNeeded(label?: boolean): boolean;
   selectAll(): boolean;
   scrollBy(dx: number, dy: number): { readonly moved: boolean };
   findScrollContainer(edge: 'top' | 'bottom' | 'left' | 'right', fromCenter?: boolean): Element | null;
   scrollToEdge(edge: 'top' | 'bottom' | 'left' | 'right'): Promise<{ readonly state: 'settled' | 'moved' | 'detached'; readonly from: number; readonly extent: number }>;
   probeActionable(enabled: boolean, scrolls: boolean, align?: ScrollAlign): Promise<ActionableProbe>;
+  probeCorner(): Promise<CornerProbe>;
+  readNode(): Dom.RawNodeData;
   swipeBox(vertical: boolean, align?: ScrollAlign): ActionableProbe;
   swipeArea(align?: ScrollAlign): Promise<SwipeArea>;
   aimWithin(left: number, top: number, right: number, bottom: number, pageOnly: boolean): ActionableProbe;
@@ -1443,7 +1447,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
         }),
       };
     },
-    async stableBox(wait = true) {
+    async stableBox(wait = true, ignoreOpacity = false) {
       const element = live();
       const steady = elMatches(element, 'input, textarea, select') || isEditableEl(element)
         ? element
@@ -1480,14 +1484,14 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const animationsOf = (el: Element): readonly Animation[] => (rawGetAnimations !== undefined ? rawGetAnimations.call(el) : []);
       const animated = (now = false): boolean => {
         for (let at: Element | null = steady; at !== null; at = flatParent(at)) {
-          if (animationsOf(at).some((animation) => (animation.pending || animation.playState === 'running') && mayAffectGeometry(animation, now))) return true;
+          if (animationsOf(at).some((animation) => (animation.pending || animation.playState === 'running') && mayAffectGeometry(animation, now, ignoreOpacity))) return true;
         }
         return false;
       };
       const pendingAnimation = (): boolean => {
         if (document.visibilityState === 'hidden') return false;
         for (let at: Element | null = steady; at !== null; at = flatParent(at)) {
-          if (animationsOf(at).some((animation) => animation.playState === 'running' && animation.pending && animation.timeline !== null && animation.timeline.currentTime !== null && mayAffectGeometry(animation))) return true;
+          if (animationsOf(at).some((animation) => animation.playState === 'running' && animation.pending && animation.timeline !== null && animation.timeline.currentTime !== null && mayAffectGeometry(animation, false, ignoreOpacity))) return true;
         }
         return false;
       };
@@ -1690,6 +1694,22 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (pageOnly) return aim(box, { left, top, right, bottom });
       return aim(box, { left: Math.max(0, left), top: Math.max(0, top), right: Math.min(viewWidth(), right), bottom: Math.min(viewHeight(), bottom) });
     },
+    async probeCorner() {
+      rawScrollIntoView.call(live(), { block: 'nearest', inline: 'nearest', behavior: 'instant' });
+      const before = ops.readNode();
+      const { box, moving } = await ops.stableBox(true, true);
+      if (box === null) return { ok: false, reason: 'it has no box on screen (hidden, or empty)' };
+      if (moving) return { ok: false, reason: 'it is still moving' };
+      const after = ops.readNode();
+      if (after.states.hidden || after.rect === null) return { ok: false, reason: 'it is not visible' };
+      const corner = after.origin ?? after.rect;
+      const was = before.origin ?? before.rect;
+      if (was?.x !== corner.x || was.y !== corner.y) return { ok: false, reason: 'it is still moving' };
+      return { ok: true, node: after };
+    },
+    readNode() {
+      return readSemanticsFunction(live(), { testIdAttribute: '', secureFieldSelector: SECURE_FIELD_SELECTOR, mode: { kind: 'node' } });
+    },
     swipeBox(vertical, align) {
       const ready = ops.checkEnabled(false);
       if (!ready.ok) return ready;
@@ -1826,7 +1846,7 @@ export function activeUnder(root: Node = document): Element | null {
   return active;
 }
 
-export function mayAffectGeometry(animation: Animation, now = false): boolean {
+export function mayAffectGeometry(animation: Animation, now = false, ignoreOpacity = false): boolean {
   try {
     const effect = animation.effect;
     if (effect === null || effect === undefined || typeof (effect as KeyframeEffect).getKeyframes !== 'function') return true;
@@ -1875,6 +1895,7 @@ export function mayAffectGeometry(animation: Animation, now = false): boolean {
       for (const prop of Object.getOwnPropertyNames(frame)) {
         if (prop === 'offset' || prop === 'computedOffset' || prop === 'easing' || prop === 'composite') continue;
         sawProp = true;
+        if (ignoreOpacity && prop === 'opacity') continue;
         if (!Object.prototype.hasOwnProperty.call(paintOnly, prop) && (!now || changesNow(prop))) return true;
       }
     }

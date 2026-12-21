@@ -709,6 +709,9 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
     },
     async perform(ref, action, operation) {
       if (!declared.actions.has(action.kind)) unsupported(`the "${action.kind}" action`);
+      if (action.kind === 'tap' && action.position !== undefined && action.modifiers !== undefined && action.modifiers.length > 0) {
+        throw new TestError('INVALID_ARGUMENT', 'a tap takes modifiers or a position, not both');
+      }
       let sent = action;
       if ('modifiers' in action && action.modifiers !== undefined && !session.tapModifiers) {
         if (action.modifiers.length > 0) unsupported(`modifiers on the "${action.kind}" action`);

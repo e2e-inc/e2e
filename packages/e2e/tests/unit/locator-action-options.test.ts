@@ -5,7 +5,6 @@ import {
   type LocatorAction,
   type LocatorActionKind,
   type LocatorExpression,
-  type PointerAction,
   LOCATOR_ACTION_KINDS,
 } from '@e2e-dev/core/lib/engine/index';
 import type { ActionOptions, Locator, ScreenScope, TapOptions } from '@e2e-dev/core/lib/types';
@@ -232,21 +231,16 @@ describe('locator action options', () => {
     it('still taps at the point for count 1 with a position, the default count', async () => {
       const box = { ...BOX, rect: { x: 10, y: 20, width: 100, height: 40 } };
       const received: LocatorAction[] = [];
-      const at: string[] = [];
       const { screen, steps } = await screenOver({
         locate: async (expression) => resolveExpression(expression, [box]),
         observe: () => snapshot([box]),
         perform: (_ref, action) => {
           received.push(action);
         },
-        performAt: (point, action) => {
-          at.push(`${action.kind} @ ${point.x},${point.y}`);
-        },
         timeoutMs: 1_000,
       });
       await screen.getByLabel('Agree').tap({ count: 1, position: { x: 1, y: 1 } });
-      expect(at).toEqual(['tap @ 11,21']);
-      expect(received.filter((action) => action.kind !== 'scrollIntoView')).toEqual([]);
+      expect(received.filter((action) => action.kind !== 'scrollIntoView')).toEqual([{ kind: 'tap', position: { x: 1, y: 1 } }]);
       expect(steps.all()).toEqual([
         expect.objectContaining({ api: 'locator.tap', label: 'getByLabel("Agree") at (1, 1)', status: 'passed' }),
       ]);
@@ -256,15 +250,11 @@ describe('locator action options', () => {
   it('sets pointer: "mouse" on click() and dblclick() forms while tap() and doubleTap() omit it', async () => {
     const box = { ...BOX, rect: { x: 10, y: 20, width: 100, height: 40 } };
     const received: LocatorAction[] = [];
-    const at: PointerAction[] = [];
     const { screen } = await screenOver({
       locate: async (expression) => resolveExpression(expression, [box]),
       observe: () => snapshot([box]),
       perform: (_ref, action) => {
         received.push(action);
-      },
-      performAt: (_point, action) => {
-        at.push(action);
       },
       timeoutMs: 1_000,
     });
@@ -291,7 +281,10 @@ describe('locator action options', () => {
     await locator.tap({ position: { x: 1, y: 1 } });
     await locator.click({ position: { x: 1, y: 1 } });
 
-    expect(at).toStrictEqual([{ kind: 'tap' }, { kind: 'tap', pointer: 'mouse' }]);
+    expect(received.slice(7).filter((action) => action.kind !== 'scrollIntoView')).toStrictEqual([
+      { kind: 'tap', position: { x: 1, y: 1 } },
+      { kind: 'tap', pointer: 'mouse', position: { x: 1, y: 1 } },
+    ]);
   });
 
   it('longPress sends a duration from 100 through 10000 and none when unset, so the engine default holds', async () => {

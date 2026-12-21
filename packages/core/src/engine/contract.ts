@@ -365,7 +365,7 @@ export interface ObservationPixels {
  */
 export type LocatorAction =
   | {
-      readonly kind: 'tap' | 'doubleTap';
+      readonly kind: 'tap';
       /**
        * Keys held for the click, as a Shift-click extends a selection. Only
        * an engine that declares `actions.modifiers` receives it; the harness
@@ -378,6 +378,21 @@ export type LocatorAction =
        * sends a mouse click for it instead of a touch. Any other engine reads
        * it as a tap.
        */
+      readonly pointer?: 'mouse';
+      /**
+       * Offset from `SemanticNode.origin`, or the top-left corner of `rect`,
+       * from `tap({ position })` or `click({ position })`, never with
+       * `modifiers`. Wait for the node to stop moving, or at least for the
+       * same transitions and recent actions a plain `tap` waits for, then tap
+       * that point without enabled or covering checks.
+       */
+      readonly position?: ViewportPoint;
+    }
+  | {
+      readonly kind: 'doubleTap';
+      /** As on `tap`. */
+      readonly modifiers?: readonly KeyModifier[];
+      /** As on `tap`. */
       readonly pointer?: 'mouse';
     }
   | {
@@ -495,7 +510,7 @@ export const KNOWN_LOCATOR_ACTION_KINDS = [...LOCATOR_ACTION_KINDS, 'blur', 'set
  * behind it: the pointer half of the action vocabulary, for a surface that
  * has pixels and coordinates where the tree lists nothing (a canvas, a map, a
  * desktop shell, a game), and for a test that names a point outright
- * (`screen.tapAt`, `screen.swipe({ from, to })`, `tap({ position })`). The
+ * (`screen.tapAt`, `screen.swipe({ from, to })`). The
  * kinds are the pointer subset of `LocatorAction` with the same meanings;
  * `dragTo` ends at a second point, and `swipe` is a scroll gesture started at
  * the point. `swipeTo` is the one kind with no node form: the finger's path
@@ -504,17 +519,7 @@ export const KNOWN_LOCATOR_ACTION_KINDS = [...LOCATOR_ACTION_KINDS, 'blur', 'set
  * before it drags.
  */
 export type PointerAction =
-  | {
-      readonly kind: 'tap';
-      /**
-       * Set to `'mouse'` when the test called `click({ position })` rather
-       * than `tap({ position })` or `screen.tapAt()`. An engine that emulates
-       * a touchscreen sends a mouse click for it instead of a touch. Any
-       * other engine reads it as a tap.
-       */
-      readonly pointer?: 'mouse';
-    }
-  | { readonly kind: 'doubleTap' | 'secondaryTap' | 'hover' }
+  | { readonly kind: 'tap' | 'doubleTap' | 'secondaryTap' | 'hover' }
   | { readonly kind: 'longPress'; readonly durationMs?: number }
   | { readonly kind: 'dragTo'; readonly target: ViewportPoint }
   | Omit<SwipeAction, 'continuation'>

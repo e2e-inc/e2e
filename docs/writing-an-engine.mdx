@@ -48,7 +48,7 @@ This skeleton assumes a `connectDevice` adapter for your platform. Its nodes
 must follow the [semantic tree rules](#nodes-and-refs).
 
 ```ts title="src/index.ts" expandable
-import { ConfigurationError, defineEngine, resolveExpression } from '@e2e-dev/core/engine';
+import { ConfigurationError, defineEngine, EngineError, resolveExpression } from '@e2e-dev/core/engine';
 
 export function hyperdrive(options: { device: string; app: { bundleId: string } }) {
   const { bundleId } = options.app;
@@ -81,7 +81,9 @@ export function hyperdrive(options: { device: string; app: { bundleId: string } 
             actions: { kinds: ['tap', 'fill', 'swipe'] },
             async perform(ref, action) {
               switch (action.kind) {
-                case 'tap': return session.tap(ref.id);
+                case 'tap':
+                  if (action.position) throw new EngineError('UNSUPPORTED_CAPABILITY', 'hyperdrive cannot tap at a position', { retryable: false });
+                  return session.tap(ref.id);
                 case 'fill': return session.type(ref.id, action.value);
                 case 'swipe': return session.scroll(ref.id === 'root' ? undefined : ref.id, action.direction);
               }

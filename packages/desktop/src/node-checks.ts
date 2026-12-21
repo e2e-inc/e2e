@@ -4,7 +4,11 @@ import type { NodeBinding, Rect } from './nodes.ts';
 export function sameNode(candidate: NodeBinding, binding: NodeBinding): boolean {
   return binding.stable
     ? candidate.id === binding.id
-    : candidate.role === binding.role && candidate.name === binding.name && candidate.testId === binding.testId && sameRect(candidate.rect, binding.rect) && candidate.likeness === binding.likeness;
+    : looksAlike(candidate, binding) && sameRect(candidate.rect, binding.rect);
+}
+
+export function looksAlike(candidate: NodeBinding, binding: NodeBinding): boolean {
+  return candidate.role === binding.role && candidate.name === binding.name && candidate.testId === binding.testId && candidate.likeness === binding.likeness;
 }
 
 const SELECTED_BY_CLICK = new Set(['row', 'cell', 'treeitem', 'option', 'tab']);
@@ -45,7 +49,7 @@ export function bounded(node: SemanticNode): SemanticNode {
   };
 }
 
-function sameRect(a: Rect | undefined, b: Rect | undefined): boolean {
+export function sameRect(a: Rect | undefined, b: Rect | undefined): boolean {
   return a !== undefined && b !== undefined && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
 }
 
