@@ -1090,8 +1090,9 @@ directory:
 For example, with `tests: '**/*.e2e.ts'`, a test in `tests/results/` rules out
 `output: 'tests'` even when you select a different test for the run.
 
-Paths are compared with symlinks resolved, including a symlink whose target
-does not exist yet.
+The runner resolves symlinks before comparing paths, even if the target does
+not exist yet. Each of `results/`, `sessions/`, and `videos/` must resolve to
+a directory strictly inside the project root.
 
 </Fold>
 

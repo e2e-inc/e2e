@@ -1027,7 +1027,6 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
       return;
     }
 
-    const artifactsRoot = layout.results;
     const store = SessionStore.create(runId, layout.sessions);
     sessionStore = store;
 
@@ -1036,7 +1035,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
       return { reservedResources: engines.reservedResources(engine), count: allocation?.workers ?? 0, limit: allocation?.limit };
     });
     const workerOptions = {
-      runId, artifactsRoot, rerunDir, headed: options.headed ?? false, holdSteps: options.hold?.steps === true,
+      runId, rerunDir, headed: options.headed ?? false, holdSteps: options.hold?.steps === true,
       reserveHost: reservations.reserve,
       resourceFor: (target: string, slot: number) => allocations.get(target)?.resources?.[slot],
     };
@@ -1052,7 +1051,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
             configDigest: config.configDigest,
             cli,
             ports: config.ports,
-            sessionsRoot: layout.sessions,
+            output: config.output,
             sessionKeyBase64: store.exportKeyForWorker(),
             debug: debug.enabled,
             aiTrace: aiTrace !== undefined,

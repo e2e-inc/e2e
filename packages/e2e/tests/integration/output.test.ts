@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { createFakeEngine, FAKE_APP_URL } from '../helpers/fake-engine.ts';
 import { engineConfig } from '../helpers/fixture-config.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
-import { createProject, resultByTitle, runExisting, runProject, type RunOptions, type RunOutcome } from '../helpers/run-project.ts';
+import { createProject, resultByTitle, runExisting, runExistingWithConfigFile, runProject, workerFakeConfigSource, type RunOptions, type RunOutcome } from '../helpers/run-project.ts';
 import type { FinishedRun, StoredArtifact, StoredArtifactLink } from '../../src/index.ts';
 
 const PASSING_TEST = `import { test } from 'e2e';
@@ -372,6 +372,31 @@ test('${title}', async ({ screen }) => {
       const safe = await runExisting(project, { config, runOptions: { output: 'test-results' } });
       expect(safe.exitCode).toBe(0);
       expect(safe.report.run.summary).toMatchObject({ passed: 2 });
+    } finally {
+      project.cleanup();
+    }
+  });
+
+  it('checks new test files on the next run without failing workers mid-run', async () => {
+    const project = createProject({
+      'e2e.config.ts': workerFakeConfigSource(1, "tests: '**/*.e2e.ts', output: 'out',"),
+      'tests/pass.e2e.ts': PASSING_TEST,
+    });
+    try {
+      const source = path.join(project.dir, 'out', 'videos', 'new.e2e.ts');
+      const first = await runExistingWithConfigFile(project, {
+        runOptions: {
+          onEvent(event) {
+            if (event.type !== 'collected') return;
+            mkdirSync(path.dirname(source), { recursive: true });
+            writeFileSync(source, PASSING_TEST);
+          },
+        },
+      });
+      expect(first.exitCode, JSON.stringify(first.report.run.errors)).toBe(0);
+      const next = await runExistingWithConfigFile(project, {});
+      expect(next.report.run.errors[0]).toMatchObject({ code: 'INVALID_CONFIG', message: expect.stringContaining('out/videos/new.e2e.ts') });
+      expect(readFileSync(source, 'utf8')).toBe(PASSING_TEST);
     } finally {
       project.cleanup();
     }

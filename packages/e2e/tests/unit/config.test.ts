@@ -1170,6 +1170,9 @@ describe('resolveConfig', () => {
         const tests = '*/sessions/*.e2e.ts';
         expect(() => resolveConfig({ targets: TARGETS, tests }, options)).toThrow('specs/sessions/login.e2e.ts');
         expect(resolveConfig({ targets: TARGETS, tests: [tests, '!specs/sessions/**'] }, options).output).toBe(path.join(real, 'out'));
+
+        fs.symlinkSync(real, path.join(real, 'specs', 'results'));
+        expect(() => resolveConfig({ targets: TARGETS, cache: { dir: path.join(base, 'cache') } }, options)).toThrow('results/ pointing to the project root');
       } finally {
         fs.rmSync(base, { recursive: true, force: true });
       }
