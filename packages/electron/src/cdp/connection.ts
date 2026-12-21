@@ -160,6 +160,10 @@ export class Connection {
     this.handleClose();
   }
 
+  isClosed(): boolean {
+    return this.closed;
+  }
+
   private dispatch(message: Message): void {
     if (message.id !== undefined) {
       const pending = this.pending.get(message.id);
@@ -226,6 +230,10 @@ export class Session {
 
   isDetached(): boolean {
     return this.detached;
+  }
+
+  connectionClosed(): boolean {
+    return this.connection.isClosed();
   }
 
   markDetached(): void {

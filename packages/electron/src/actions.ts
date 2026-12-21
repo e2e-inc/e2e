@@ -651,7 +651,9 @@ async function closedAlone(page: PageTarget, budget: Budget, navigations: number
           stops.push(() => signal.removeEventListener('abort', done));
           page.session.send('Runtime.evaluate', { expression: '!window.closed', returnByValue: true }).then(({ result }) => {
             if (result.value === true) done();
-          }, () => undefined);
+          }, () => {
+            if (page.session.connectionClosed()) done();
+          });
         }),
         budget.deadline.remaining(),
       );
