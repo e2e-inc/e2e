@@ -444,7 +444,7 @@ class LocatorImpl extends QueriesImpl implements Locator {
     if (count !== 1) {
       throw new TestError('INVALID_ARGUMENT', `${api}() does not take count with a position yet; drop one of them`);
     }
-    if (modifiers.modifiers !== undefined) {
+    if (modifiers.modifiers !== undefined && modifiers.modifiers.length > 0) {
       throw new TestError('INVALID_ARGUMENT', `${api}() does not take modifiers with a position yet; drop one of them`);
     }
     const position = requirePoint(options.position, `${api} position`);
@@ -483,7 +483,7 @@ class LocatorImpl extends QueriesImpl implements Locator {
 
   private dispatchTap(api: string, action: TapAction, timeout: number | undefined, count?: number): Promise<void> {
     const times = count === undefined ? '' : ` ${count} times`;
-    const held = action.modifiers === undefined ? '' : ` with ${action.modifiers.join('+')}`;
+    const held = action.modifiers === undefined || action.modifiers.length === 0 ? '' : ` with ${action.modifiers.join('+')}`;
     return this.context.steps.run('locator', `locator.${api}`, `${this.label}${times}${held}`, () =>
       this.context.engine.perform(this.expression, action, timeout),
     );
@@ -886,5 +886,5 @@ function requireModifiers(value: unknown, api: string): { modifiers?: readonly K
     if (modifiers.includes(modifier)) throw new TestError('INVALID_ARGUMENT', `${api}() names a modifier twice`);
     modifiers.push(modifier);
   }
-  return modifiers.length === 0 ? {} : { modifiers };
+  return { modifiers };
 }
