@@ -642,7 +642,7 @@ async function closedAlone(page: PageTarget, budget: Budget, navigations: number
   if (signal.aborted) return false;
   const stops: (() => void)[] = [];
   try {
-    if (!page.isClosed() && !page.isCrashed() && page.documentNavigations === navigations) {
+    if (!page.isClosed() && !page.isCrashed() && (page.documentNavigations === navigations || page.session.isDetached())) {
       await answerWithin(
         new Promise<void>((resolve) => {
           const done = (): void => resolve();
