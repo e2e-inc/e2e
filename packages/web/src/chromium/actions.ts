@@ -960,7 +960,10 @@ async function guardPress(step: Step): Promise<() => Promise<Readiness>> {
     throw stale('the element left the document before the press');
   }
   const guarded = { page: step.page, frameId: step.frameId, objectId };
-  return () => op(guarded, 'pressGuarded').catch((): Readiness => ({ ok: true })).finally(release);
+  return () => {
+    const read = op(guarded, 'pressGuarded').catch((): Readiness => ({ ok: true })).finally(release);
+    return step.page.hasOpenDialog() ? Promise.resolve({ ok: true }) : read;
+  };
 }
 
 async function holding<T>(page: CdpPage, budget: CallBudget, down: () => Promise<void>, held: (release: (cancel?: boolean) => Promise<void>) => Promise<T>): Promise<T> {
