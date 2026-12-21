@@ -640,6 +640,7 @@ test('tall', async ({ screen }) => {
         expect(whole.asked.some((options) => options.fullPage === true)).toBe(true);
         const part = readPng(path.join(onScreen.project.dir, 'tests', 'tall.e2e.ts-snapshots', `tall${SUFFIX}.png`));
         expect([part.width, part.height]).toEqual([200, HEIGHT]);
+        expect(viewportOnly.asked).toHaveLength(2);
       } finally {
         onPage.project.cleanup();
         onScreen.project.cleanup();

@@ -58,24 +58,28 @@ export function screenshotCapturer(context: ScreenContext, request: CaptureReque
 async function captureOnce(context: ScreenContext, request: CaptureRequest, reads: ReadWindow, state: CaptureState): Promise<Capture> {
   const { engine } = context;
   const { target } = request;
-  const cut = target.kind === 'locator' ? await matchCut(context, target.expression, reads, state) : regionCut(request.api, target.region);
-  if ('missing' in cut) return cut;
+  const first = target.kind === 'locator' ? await matchCut(context, target.expression, reads, state) : regionCut(request.api, target.region);
+  if ('missing' in first) return first;
+  let cut: Cut = first;
   let observation;
   try {
-    observation = await reads.read((timeoutMs) => engine.session.observe(engine.readOperation(timeoutMs), {
-      pixels: true,
-      comparable: true,
-      ...(cut.fullPage ? { fullPage: true } : {}),
-      ...(request.scale === 'device' ? { scale: 'device' as const } : {}),
-    }));
+    observation = await observePixels(context, request, reads, cut.fullPage);
   } catch (cause) {
-    if (!cut.fullPage || target.kind !== 'locator' || translateEngineError(cause).code !== 'UNSUPPORTED_CAPABILITY') throw cause;
+    if (!cut.fullPage || target.kind !== 'locator' || !refused(cause)) throw cause;
     state.wholePage = false;
     return captureOnce(context, request, reads, state);
   }
   if (target.kind === 'locator' && state.wholePage === undefined && cut.keep !== undefined && exceeds(cut.keep.box, observation.viewport)) {
     state.wholePage = true;
-    return captureOnce(context, request, reads, state);
+    const whole = await matchCut(context, target.expression, reads, state);
+    if ('missing' in whole) return whole;
+    try {
+      observation = await observePixels(context, request, reads, true);
+      cut = whole;
+    } catch (cause) {
+      if (!refused(cause)) throw cause;
+      state.wholePage = false;
+    }
   }
   if (observation.kind === 'semantic' && observation.pixelsWithheld !== undefined) {
     throw new ConfigurationError('POLICY_DENIED', `${request.api} could not prove every secure field on screen was masked, so the screenshot is not kept`);
@@ -157,6 +161,20 @@ function regionCut(api: string, { fullPage, clip }: ScreenshotRegion): Cut {
       },
     },
   };
+}
+
+function observePixels(context: ScreenContext, request: CaptureRequest, reads: ReadWindow, fullPage: boolean) {
+  const { engine } = context;
+  return reads.read((timeoutMs) => engine.session.observe(engine.readOperation(timeoutMs), {
+    pixels: true,
+    comparable: true,
+    ...(fullPage ? { fullPage: true } : {}),
+    ...(request.scale === 'device' ? { scale: 'device' as const } : {}),
+  }));
+}
+
+function refused(cause: unknown): boolean {
+  return translateEngineError(cause).code === 'UNSUPPORTED_CAPABILITY';
 }
 
 function exceeds(box: ImageBox, viewport: ImageSize): boolean {
