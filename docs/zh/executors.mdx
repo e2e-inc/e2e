@@ -142,7 +142,7 @@ export default {
 
 `act` 和 `assert` 会携带智能体的 `maxSteps`、`maxModelCalls` 和 `timeout` 到达 `runStep`。对于 `assert`，只有执行器声明了 `vision: true` 时，`vision` 才会通过 `ctx.step.vision` 传入；否则调用以 `UNSUPPORTED_CAPABILITY` 失败。`screenshot` 仍会在你返回判定结果后附加证据。
 
-`act` 调用的 `tools` 遵循相同规则：只有执行器声明了 `tools: true` 时，它们才会通过 `ctx.step.tools` 传入。使用 `createProjectTools(ctx, ctx.step.tools ?? {})` 向你的模型提供这些工具，以便在步骤的用量统计下运行它们。
+`act` 调用的 `tools` 遵循相同规则：只有执行器声明了 `tools: true` 时，它们才会通过 `ctx.step.tools` 传入。使用 `createProjectTools(ctx, ctx.step.tools ?? {})` 向你的模型提供这些工具，以便在步骤的用量统计下运行它们，并让只读调用遵循与内置智能体相同的[缓存运行规则](/tools#cached-runs)进行回放。当返回的工具带有 `toModelOutput` 时，调用它来渲染供模型读取的结果。
 
 `waitFor` 和 `extract` 使用内置判定，调用智能体的 `judge` 或 `model`。如果两者都未配置，它们会调用执行器可选的 `answer(question)`：e2e 会以文本形式发送脱敏后的屏幕和指令，在调用要求 `vision` 时通过 `images` 附带截图，并检查返回的 JSON。没有 `answer` 时，它们会以 `MODEL_UNAVAILABLE` 失败。JSON 可以直接返回，也可以放在标记为 `json` 或未标记的代码围栏中。标记也可以是 `jsonc`，且两种标记均不区分大小写，例如 `JSON`。`jsonc` 标记不允许注释：包含注释的回复无法通过检查。
 

@@ -84,7 +84,7 @@ e2e mcp --max-sessions 8 # default: 4
 
 #### `open_session`
 
-未传入 `attach` 时，使用测试目标的配置、引擎和应用命令开始一次新尝试。应用会在其 URL 打开，或在设备上从[固定的应用](/mobile#point-at-your-app)全新启动。它不会安装构建，因此本地设备测试目标需要 `app.bundleId`。返回会话 ID、目录，以及一行标明首个屏幕的信息（修订号、路径和节点数）。[`observe`](#observe) 列出节点，操作结果会报告相对于该屏幕的变化。回复中的目录只列出单个操作的名称和参数；[`tools`](#tools-2) 描述每个工具。摘要会要求智能体在编写或编辑测试前阅读 `writing-tests` 指南（`e2e://guide/writing-tests`）。
+未传入 `attach` 时，使用测试目标的配置、引擎和应用命令开始一次新尝试。应用会在其 URL 打开，或在设备上从[固定的应用](/mobile#point-at-your-app)全新启动。它不会安装构建，因此本地设备测试目标需要 `app.bundleId`。返回会话 ID、目录，以及一行标明首个屏幕的信息（修订号、路径和节点数）。[`observe`](#observe) 列出节点，操作结果会报告相对于该屏幕的变化。回复中的目录只列出单个操作的名称和参数；[`tools`](#tools-2) 描述每个工具。摘要会要求智能体在编写或编辑测试前阅读 e2e 技能（`e2e://guide` 或 `.agents/skills/e2e/SKILL.md`）。服务器指令也给出同样说明。
 
 摘要会列出应用 URL，包括可用端口 `url` 获分配的端口，以及应用命令：可执行文件、就绪 URL、`env` 和 `inheritEnv` 的名称以及日志文件。它不会输出 `args`、`env` 的值，也不会输出 URL 中的用户信息或查询参数。e2e 不会启动其他应用进程，因此应用使用的数据库需要在外部运行。
 
@@ -485,7 +485,7 @@ open_session {engine: "@e2e-dev/desktop", app: {bundleId: "com.apple.calculator"
   ```
 
   上面的调用会构建 `mobile({ platform: 'ios', device: limrun({ region: 'eu' }) })`。提供方从服务器环境中读取 API 密钥。
-- **查找。** 服务器先在项目中查找各个包，再在正在运行的 `e2e` 旁查找，最后在 `~/.e2e/engines` 中查找。如果都不存在，错误会给出供所有项目使用的安装命令：`npm install --prefix ~/.e2e/engines @e2e-dev/web`。
+- **查找。** 服务器先在项目中查找各个包，再在正在运行的 `e2e` 旁查找，最后在 `~/.e2e/engines` 中查找。如果包缺失，错误会给出供所有项目使用的安装命令，并将 `e2e` 和 `@e2e-dev/core` 固定到服务器版本，例如 `npm install --prefix ~/.e2e/engines @e2e-dev/web e2e@<version> @e2e-dev/core@<version>`。从 `~/.e2e/engines` 导入失败时也会给出相同的命令以刷新安装。运行后请重启服务器。
 - **`app`** 接受测试目标的 [`app`](/reference/config#the-app-under-test) 支持的所有键，例如 [`launchArguments`](/reference/config#launcharguments)、[`permissions`](/reference/config#permissions) 和 [`command`](/reference/config#command)，并按相同方式校验。`@e2e-dev/web` 需要 `url`。`@e2e-dev/mobile` 和 `@e2e-dev/desktop` 需要 `bundleId` 或 `appPath`。`@e2e-dev/electron` 需要 `appPath`，或者在使用 `options: {executablePath}` 指定已打包应用时无需提供。
 - **文件。** 项目根目录是服务器的工作目录，会话会在其中写入 `.e2e/`。
 - **测试。** `e2e run` 和 `open_session {test}` 需要配置。要将会话的测试代码行保留为测试，请使用 [`e2e init`](/reference/cli#e2e-init) 写入配置。

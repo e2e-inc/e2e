@@ -172,7 +172,7 @@ export class AgentError extends Error {
 | `UNEXPECTED_PASS` | 标记为 [`test.fail`](/reference/test#test-fail) 的测试通过了。像其他测试失败一样重试。原因修复后，请移除该标记 | test | 1 |
 | `RUN_TIMEOUT` | 运行耗尽了 [`maxDuration`](/reference/config#maxduration) 或 `--max-duration`。正在运行的测试以 `interrupted` 结束，其余测试以原因 `time-limit` 跳过 | test | 1 |
 | `LAUNCH_TIMEOUT` | 引擎初始化或尝试启动超过 `config.launchTimeout` | infrastructure | 3 |
-| `CLEANUP_TIMEOUT` | 引擎结束尝试超过 `config.cleanupTimeout`，尝试结束时引擎为测试运行的路由或对话框处理函数仍在运行，或测试用 `launch()` 打开的宿主或会话未在该时间内关闭 | infrastructure | 3 |
+| `CLEANUP_TIMEOUT` | 引擎结束尝试超过 `config.cleanupTimeout`，尝试结束时引擎为测试运行的路由或对话框处理函数仍在运行，或测试通过 `launch({ name })` 创建的上下文未在该时间内关闭 | infrastructure | 3 |
 | `SERVICE_START_FAILED` | [服务](/services)的 `start` 函数抛出异常、未 `yield` 就结束、不是异步生成器，或未在 `startupTimeout` 内 `yield`。所有已启动的服务会被停止 | infrastructure | 3 |
 | `SERVICE_STOP_FAILED` | [服务](/services)在 `yield` 之后的代码抛出异常、第二次 `yield`，或未在服务的 `shutdownTimeout` 内完成。记录为清理错误 | infrastructure | 3 |
 | `BROWSER_INSTALL_FAILED` | 浏览器准备失败 | infrastructure | 3 |
