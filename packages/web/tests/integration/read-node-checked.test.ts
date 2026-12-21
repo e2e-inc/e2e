@@ -260,6 +260,34 @@ describe('an ARIA text widget\'s value', () => {
   });
 });
 
+describe('a label or a button around a control', () => {
+  it('reads the value and states of the control it stands for, as Playwright\'s state reads retarget', async () => {
+    await page.setContent(`
+      <label data-testid="quantity">Quantity <input type="number" value="4" readonly></label>
+      <label data-testid="gift"><input type="checkbox" checked disabled> Gift</label>
+      <label data-testid="password">Password <input type="password" value="hunter2"></label>
+      <button disabled><span data-testid="save">Save</span></button>
+      <label>Plan <select><option>Any</option><option data-testid="sold-out" disabled>Sold out</option></select></label>
+    `);
+    const options = { testIdAttribute: 'data-testid', secureFieldSelector: SECURE_FIELD_SELECTOR, mode: { kind: 'node' as const } };
+    const read = async (testId: string) => {
+      const { value, states } = await page.getByTestId(testId).evaluate(readSemanticsFunction<typeof options.mode>, options);
+      return { value, checked: states.checked, disabled: states.disabled, readonly: states.readonly };
+    };
+    expect(await read('quantity')).toEqual({ value: '4', checked: null, disabled: false, readonly: true });
+    expect(await read('gift')).toEqual({ value: 'on', checked: true, disabled: true, readonly: false });
+    expect((await read('password')).value).toBeNull();
+    expect((await read('save')).disabled).toBe(true);
+    expect(await read('sold-out')).toEqual({ value: null, checked: null, disabled: true, readonly: null });
+    expect(await page.getByTestId('quantity').inputValue()).toBe('4');
+    expect(await page.getByTestId('quantity').isEditable()).toBe(false);
+    expect(await page.getByTestId('gift').isChecked()).toBe(true);
+    expect(await page.getByTestId('gift').isDisabled()).toBe(true);
+    expect(await page.getByTestId('save').isDisabled()).toBe(true);
+    expect(await page.getByTestId('sold-out').isDisabled()).toBe(true);
+  });
+});
+
 describe('a control adopted from another frame', () => {
   it('reads its value and checked or selected state, though it keeps that frame\'s prototypes', async () => {
     await page.setContent(`

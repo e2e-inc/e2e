@@ -1497,6 +1497,11 @@ On a secure field, `textContent`, `inputValue`, `getAttribute`, and
 `isDisabled`, `isChecked`, and `boundingBox` are allowed there, and
 `screenshot` masks the field.
 
+On the web, `inputValue`, `isEnabled`, `isDisabled`, and `isChecked`, and the
+matching `expect` matchers, read a `<label>` as the control it labels and an
+element inside a button as that button, as actions and Playwright do. The
+label of a secure field has no value to read.
+
 <Fold>
 
 | Method | Returns |

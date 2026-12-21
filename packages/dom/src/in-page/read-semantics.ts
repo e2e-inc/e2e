@@ -141,6 +141,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     documentRoot: boolean;
     checkableValue: boolean;
     optionValue: boolean;
+    followLabel: boolean;
     emptyState: boolean;
     widgetValue: boolean;
   } =
@@ -154,6 +155,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
           documentRoot: true,
           checkableValue: false,
           optionValue: true,
+          followLabel: false,
           emptyState: false,
           widgetValue: false,
         }
@@ -166,6 +168,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
           documentRoot: false,
           checkableValue: true,
           optionValue: false,
+          followLabel: true,
           emptyState: true,
           widgetValue: true,
         };
@@ -2057,10 +2060,8 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     return borderLeft === 0 && borderTop === 0 ? null : { x: rect.x + borderLeft, y: rect.y + borderTop };
   };
 
-  const describe = (el: Element, style = styleOf(el)): RawNodeData => {
+  const controlStateOf = (el: Element): { value: string | null; checked: boolean | null; selected: boolean | null } => {
     const tag = tagOf(el).toLowerCase();
-    const autocomplete = (getAttr(el, 'autocomplete') ?? '').toLowerCase();
-
     let value: string | null = null;
     let checked: boolean | null = null;
     let selectedState: boolean | null = null;
@@ -2085,8 +2086,29 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     }
     if (checked === null) checked = ariaBoolean(el, 'aria-checked');
     if (selectedState === null) selectedState = ariaBoolean(el, 'aria-selected');
+    return { value, checked, selected: selectedState };
+  };
 
-    const disabled = isDisabled(el);
+  const labelControlOf = Object.getOwnPropertyDescriptor(HTMLLabelElement.prototype, 'control')?.get;
+
+  const readTargetOf = (el: Element): Element => {
+    const editable = (at: Element): boolean => isHtml(at) && at.isContentEditable;
+    let target = el;
+    if (!elMatches(el, 'input, textarea, select') && !editable(el)) target = elClosest(el, 'button, [role=button], [role=checkbox], [role=radio]') ?? el;
+    if (elMatches(target, 'a, input, textarea, button, select, option, optgroup, [role=link], [role=button], [role=checkbox], [role=radio]') || editable(target)) return target;
+    const label = elClosest(target, 'label');
+    const control = label === null || !isHtml(label) || labelControlOf === undefined ? null : (labelControlOf.call(label) as Element | null);
+    return control ?? target;
+  };
+
+  const describe = (el: Element, style = styleOf(el)): RawNodeData => {
+    const tag = tagOf(el).toLowerCase();
+    const autocomplete = (getAttr(el, 'autocomplete') ?? '').toLowerCase();
+    const target = projection.followLabel ? readTargetOf(el) : el;
+    const own = controlStateOf(el);
+    const { value, checked } = target === el ? own : controlStateOf(target);
+
+    const disabled = isDisabled(target);
 
     const expanded = ariaBoolean(el, 'aria-expanded');
     const pressed = ariaBoolean(el, 'aria-pressed');
@@ -2134,19 +2156,19 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       name,
       labels,
       text,
-      value: secure ? null : value,
+      value: secure || (target !== el && elMatches(target, options.secureFieldSelector)) ? null : value,
       selection,
       inputPurpose,
       states: {
         checked,
         disabled,
-        selected: selectedState,
+        selected: own.selected,
         expanded,
         pressed,
         focused: focusedElement === el,
         hidden: isHidden(el),
         secure,
-        readonly: readOnlyOf(el, tag, role),
+        readonly: target === el ? readOnlyOf(el, tag, role) : readOnlyOf(target, tagOf(target).toLowerCase(), roleOf(target, tagOf(target).toLowerCase())),
         empty: projection.emptyState ? emptyOf(el, secure) : null,
       },
       level,
