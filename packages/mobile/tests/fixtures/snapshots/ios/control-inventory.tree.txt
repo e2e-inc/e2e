@@ -18,6 +18,7 @@ screen
         other "Toggles" #tab-toggles
         other "Gestures" #tab-gestures
         other "Device" #tab-device
+        other "Chat" #tab-chat
         textbox "Name field" value="Ada Lovelace" #name-input placeholder="Type your name"
         text "name: Ada Lovelace" #name-echo
           text "name: Ada Lovelace"
