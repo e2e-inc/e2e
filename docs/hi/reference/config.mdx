@@ -1209,11 +1209,6 @@ targets: [
 ],
 ```
 
-| ऑप्शन | टाइप | डिफ़ॉल्ट |
-| --- | --- | --- |
-| [`trace`](#trace) | `RecordingMode` | `'retain-on-failure'` |
-| [`video`](#video) | `RecordingMode` | `'off'` |
-
 ```ts
 export type RecordingMode = 'off' | 'on' | 'retain-on-failure' | 'on-first-retry' | 'on-all-retries';
 ```
@@ -1372,21 +1367,6 @@ export default {
   },
 } satisfies E2EConfig;
 ```
-
-| ऑप्शन | टाइप | डिफ़ॉल्ट |
-| --- | --- | --- |
-| [`model`](#model) | `ModelInstance` | - |
-| [`judge`](#judge) | `ModelInstance` | `model` |
-| [`context`](#context) | `string` | - |
-| [`system`](#system) | `string` | - |
-| [`tools`](#tools) | `Record<string, AgentTool>` | - |
-| [`executor`](#executor) | `StepExecutor` | बिल्ट-इन एजेंट |
-| [`maxSteps`](#maxsteps) | `number` | `25` |
-| [`maxModelCalls`](#maxmodelcalls) | `number` | `25` |
-| [`judgmentTimeout`](#judgmenttimeout) | `number` | `30000` |
-| [`maxObservationBytes`](#maxobservationbytes) | `number` | `262144` |
-| [`maxInputTokens`](#maxinputtokens) | `number` | `64000` |
-| [`providerOptions`](#provideroptions) | `ProviderOptions` | - |
 
 - जब तक आप कोई और न चुनें (`e2e run --agent <name>`, टेस्ट या ग्रुप ऑप्शन, या
   `agent.*` कॉल से), टेस्ट `default` एजेंट इस्तेमाल करते हैं। `{ agent: ['buyer', 'admin'] }`
@@ -1777,11 +1757,6 @@ credentials: {
   admin: { username: 'admin@example.com', password: () => readFile('.secrets/admin', 'utf8') },
 },
 ```
-
-| फ़ील्ड | टाइप |
-| --- | --- |
-| [`username`](#username) | `string` |
-| [`password`](#password) | `string \| SecretProvider` |
 
 - क्रेडेंशियल और सीक्रेट अलग-अलग नेमस्पेस हैं। `secrets.get(name)` सिर्फ़ `secrets`
   एंट्री लौटाता है। क्रेडेंशियल का पासवर्ड सिर्फ़ `credentials.user(name).password` से
