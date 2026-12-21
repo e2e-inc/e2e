@@ -26,8 +26,10 @@ export interface FrameChild {
  * Rebuilds the tree from the depth-first node list, which holds at least the
  * root. Descendants always follow their parent, so children are complete
  * before a parent is built. Child documents attach under their iframe nodes.
+ * With `keepBounds`, a node of a child document also keeps its whole box,
+ * unclipped by the frames around it, as `bounds`, the way `locate` reports it.
  */
-export function assembleTree(nodes: readonly RawObservedNode[], ids: readonly string[], framePath: readonly string[], frameChildren: ReadonlyMap<number, FrameChild>): SemanticNode {
+export function assembleTree(nodes: readonly RawObservedNode[], ids: readonly string[], framePath: readonly string[], frameChildren: ReadonlyMap<number, FrameChild>, keepBounds = false): SemanticNode {
   const childLists: SemanticNode[][] = nodes.map(() => []);
   const built: SemanticNode[] = [];
   for (let index = nodes.length - 1; index >= 0; index -= 1) {
@@ -36,7 +38,7 @@ export function assembleTree(nodes: readonly RawObservedNode[], ids: readonly st
     const children = childLists[index]!.toReversed();
     const tree = embedded !== undefined && raw.states.hidden ? hideTree(embedded.tree) : embedded?.tree;
     if (tree !== undefined && embedded !== undefined && raw.rect !== null) {
-      children.unshift(placeInFrame(tree, contentBox({ border: raw.rect, inset: embedded.inset })));
+      children.unshift(placeInFrame(tree, contentBox({ border: raw.rect, inset: embedded.inset }), keepBounds));
     } else if (embedded !== undefined) {
       children.unshift(hideTree(unplaced(embedded.tree)));
     }
@@ -50,7 +52,8 @@ export function assembleTree(nodes: readonly RawObservedNode[], ids: readonly st
 /**
  * One located node, outside any tree, as the observation tree would report
  * it: its box in the top-level viewport's space, and no box when its frame
- * has none or the node lies outside it or outside a frame around it.
+ * has none or the node lies outside it or outside a frame around it. A node
+ * inside a frame with a box also keeps its whole box, unclipped, as `bounds`.
  */
 export function locatedNode(ref: NodeRef, raw: RawNodeData, frame: LocatedFrame): SemanticNode {
   const node = toSemanticNode(ref, raw);
@@ -58,8 +61,9 @@ export function locatedNode(ref: NodeRef, raw: RawNodeData, frame: LocatedFrame)
   const { rect, origin, ...rest } = node;
   if (frame === null) return rest;
   const box = contentBox(frame);
-  const shown = frame.ancestors.reduce<Rect | undefined>((bounds, ancestor) => bounds && clipRect(bounds, contentBox(ancestor)), box);
-  return shown === undefined ? rest : { ...rest, ...placeBoxInFrame(rect, origin, box, shown) };
+  const bounds = offsetRect(rect, box);
+  const shown = frame.ancestors.reduce<Rect | undefined>((visible, ancestor) => visible && clipRect(visible, contentBox(ancestor)), box);
+  return { ...rest, ...(shown === undefined ? {} : placeBoxInFrame(rect, origin, box, shown)), bounds };
 }
 
 function contentBox({ border, inset }: FrameBox): Rect {
@@ -67,7 +71,7 @@ function contentBox({ border, inset }: FrameBox): Rect {
 }
 
 function unplaced(node: SemanticNode): SemanticNode {
-  const { rect: _rect, origin: _origin, ...rest } = node;
+  const { rect: _rect, origin: _origin, bounds: _bounds, ...rest } = node;
   return { ...rest, ...(node.children === undefined ? {} : { children: node.children.map(unplaced) }) };
 }
 
@@ -75,12 +79,14 @@ function hideTree(node: SemanticNode): SemanticNode {
   return { ...node, states: { ...node.states, hidden: true }, ...(node.children === undefined ? {} : { children: node.children.map(hideTree) }) };
 }
 
-function placeInFrame(node: SemanticNode, frame: Rect): SemanticNode {
-  const { rect, origin, ...rest } = node;
+function placeInFrame(node: SemanticNode, frame: Rect, keepBounds: boolean): SemanticNode {
+  const { rect, origin, bounds, ...rest } = node;
+  const whole = bounds ?? rect;
   return {
     ...rest,
     ...(rect === undefined ? {} : placeBoxInFrame(rect, origin, frame)),
-    ...(node.children === undefined ? {} : { children: node.children.map((child) => placeInFrame(child, frame)) }),
+    ...(keepBounds && whole !== undefined ? { bounds: offsetRect(whole, frame) } : {}),
+    ...(node.children === undefined ? {} : { children: node.children.map((child) => placeInFrame(child, frame, keepBounds)) }),
   };
 }
 

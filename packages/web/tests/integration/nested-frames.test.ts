@@ -340,21 +340,23 @@ describe('nested frame locators', () => {
       }
     });
 
-    it('clips a located box to the part the outer frame shows, as the observed tree does', async () => {
+    it('clips a located box to the part the outer frame shows, as the observed tree does, and keeps its whole box as bounds', async () => {
       const [located] = await handle.locate(within('Cut'), operation);
       const observed = nodeNamed((await handle.observe({}, operation)).root, 'Cut');
       expect(located!.rect).toEqual({ x: 190, y: 10, width: 10, height: 20 });
       expect(located!.rect).toEqual(observed!.rect);
       expect(located!.origin).toEqual(observed!.origin);
+      expect(located!.bounds).toEqual({ x: 190, y: 10, width: 40, height: 20 });
     });
 
-    it('gives a located node the outer frame hides no box, as the observed tree does', async () => {
+    it('gives a located node the outer frame hides no box, as the observed tree does, but keeps its whole box as bounds', async () => {
       const [located] = await handle.locate(within('Gone'), operation);
       const observed = nodeNamed((await handle.observe({}, operation)).root, 'Gone');
       expect(observed).toBeDefined();
       expect(observed!.rect).toBeUndefined();
       expect(located!.name).toBe('Gone');
       expect(located!.rect).toBeUndefined();
+      expect(located!.bounds).toEqual({ x: 240, y: 10, width: 40, height: 20 });
     });
   });
 

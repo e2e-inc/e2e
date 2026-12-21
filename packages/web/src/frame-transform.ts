@@ -111,10 +111,11 @@ export function scaleRect(rect: Rect, scale: FrameScale): Rect {
 export function scaledChild(child: FrameChild, scale: FrameScale): FrameChild {
   if (scale.x === 1 && scale.y === 1) return child;
   const place = (node: FrameChild['tree']): FrameChild['tree'] => {
-    const { rect, origin, children, ...rest } = node;
+    const { rect, origin, bounds, children, ...rest } = node;
     return {
       ...rest,
       ...(rect === undefined ? {} : { rect: scaleRect(rect, scale) }),
+      ...(bounds === undefined ? {} : { bounds: scaleRect(bounds, scale) }),
       ...(origin === undefined ? {} : { origin: { x: origin.x * scale.x, y: origin.y * scale.y } }),
       ...(children === undefined ? {} : { children: children.map(place) }),
     };
@@ -123,6 +124,6 @@ export function scaledChild(child: FrameChild, scale: FrameScale): FrameChild {
 }
 
 export function withoutBoxes(node: SemanticNode): SemanticNode {
-  const { rect: _rect, origin: _origin, children, ...rest } = node;
+  const { rect: _rect, origin: _origin, bounds: _bounds, children, ...rest } = node;
   return { ...rest, ...(children === undefined ? {} : { children: children.map(withoutBoxes) }) };
 }

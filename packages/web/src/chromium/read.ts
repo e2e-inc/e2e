@@ -826,7 +826,7 @@ export async function walkFrames(walk: Walk, frameId: string, framePath: readonl
     for (const id of inner.valued) valued.add(id);
   }
   return {
-    tree: assembleTree(nodes, ids, framePath, children),
+    tree: assembleTree(nodes, ids, framePath, children, walk.mode === 'all'),
     nodeCount,
     truncated,
     truncatedByLimit,

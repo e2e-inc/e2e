@@ -78,18 +78,20 @@ describe('locatedNode', () => {
       return [0, 0, 0, 0, 0].reduce((node) => node.children![0]!, host);
     }
 
-    it('drops the box of a node the outer frame hides, as the observed tree does', () => {
+    it('drops the box of a node the outer frame hides, as the observed tree does, and keeps its whole box as bounds', () => {
       const rect = { x: 20, y: 10, width: 30, height: 20 };
       const located = locatedNode(ref, { ...raw, rect }, inner);
       expect(located.rect).toBeUndefined();
       expect(located.origin).toBeUndefined();
+      expect(located.bounds).toEqual({ x: 215, y: 75, width: 30, height: 20 });
       expect(observed(rect).rect).toBeUndefined();
     });
 
-    it('clips a node the outer frame cuts to the part showing, as the observed tree does', () => {
+    it('clips a node the outer frame cuts to the part showing, as the observed tree does, and keeps its whole box as bounds', () => {
       const rect = { x: 0, y: 10, width: 30, height: 20 };
       const located = locatedNode(ref, { ...raw, rect }, inner);
       expect(located.rect).toEqual({ x: 195, y: 75, width: 10, height: 20 });
+      expect(located.bounds).toEqual({ x: 195, y: 75, width: 30, height: 20 });
       expect(located.rect).toEqual(observed(rect).rect);
       expect(located.origin).toEqual(observed(rect).origin);
     });

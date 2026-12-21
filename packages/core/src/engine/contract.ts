@@ -261,6 +261,19 @@ export interface SemanticNode {
    */
   readonly origin?: ViewportPoint;
   /**
+   * The node's whole box, in `rect`'s space, on a node `locate` returns from
+   * inside a nested document: the boundary elements around the node clip
+   * `rect` to the part they show, and leave no `rect` when they show none.
+   * `boundingBox()` reports it in place of `rect`. Never reported in an
+   * observation.
+   */
+  readonly bounds?: {
+    readonly x: number;
+    readonly y: number;
+    readonly width: number;
+    readonly height: number;
+  };
+  /**
    * Platform selector that addresses this node within its own document, when
    * the platform has one. It is structural, not semantic: it survives the
    * content changes that rename a node, and a runner may store it to re-find

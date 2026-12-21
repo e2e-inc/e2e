@@ -57,6 +57,7 @@ const ROUTES: Readonly<Record<string, string>> = {
   '/bordered-perspective': framed('border:10px solid black;padding:15px;transform:perspective(200px) scale(2);transform-origin:0 0'),
   '/bordered-scaled': framed('border:10px solid black;padding:15px;transform:scale(2);transform-origin:0 0'),
   '/full-turn': framed('transform:rotate(360deg)'),
+  '/scrolled-out': `${PAGE}<iframe style="display:block;border:0;width:200px;height:40px;margin:50px" srcdoc="<style>body{margin:0}button{display:block;width:100px;height:40px;margin:0;border:0}</style><div style='height:20px'></div><button>Left</button><div style='height:100px'></div><button>Right</button>"></iframe>`,
 };
 
 describe('an iframe a CSS transform draws', () => {
@@ -123,6 +124,14 @@ describe('an iframe a CSS transform draws', () => {
     expect(await session.screen.evaluate<string[]>('window.clicked')).toEqual(['Right']);
   });
 
+  it('reports the whole box of an element its frame shows in part or not at all, as Playwright does', async () => {
+    await using session = await launch(prepared);
+    await session.screen.navigate('/scrolled-out');
+    const frame = session.screen.frameLocator('iframe');
+    expect(await frame.getByRole('button', 'Left').boundingBox()).toEqual({ x: 50, y: 70, width: 100, height: 40 });
+    expect(await frame.getByRole('button', 'Right').boundingBox()).toEqual({ x: 50, y: 210, width: 100, height: 40 });
+  });
+
   it('refuses a tap at a position in an element of a frame a motion path turns', async () => {
     await using session = await launch(prepared);
     await session.screen.navigate('/on-path');
@@ -173,6 +182,7 @@ describe('an iframe a CSS transform draws', () => {
         '/bordered-perspective': { x: 100, y: 100, width: 200, height: 80 },
         '/bordered-scaled': { x: 100, y: 100, width: 200, height: 80 },
         '/full-turn': { x: 50, y: 50, width: 100, height: 40 },
+        '/scrolled-out': { x: 50, y: 70, width: 100, height: 20 },
       });
     } finally {
       await opened.close();
