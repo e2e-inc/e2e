@@ -3,4 +3,10 @@ e2e: patch
 '@e2e-dev/core': patch
 ---
 
-Add `e2e run --no-model` for CI. Replay recorded actions with locator checks and fail before a live model or executor runs. Catching a refused step still fails the test. The report counts model calls across attempts and marks incomplete cost estimates. Custom test filters can report calls with `TestFilterContext.startModelCall`.
+Add `e2e run --no-model` to replay recorded actions in CI and fail the test when a step needs a live model, even if the test catches the error.
+
+```sh
+e2e run --no-model
+```
+
+[Run without a model](https://e2e.com/docs/cache#run-without-a-model)

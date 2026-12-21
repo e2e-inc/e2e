@@ -70,8 +70,11 @@ export function combineReportUsage(a: ReportRun['usage'], b: ReportRun['usage'],
   const overflowed = (cost !== undefined && !Number.isFinite(cost)) ||
     inputs.some((usage) => usage.modelCostStatus === 'overflow' || ((usage.pricedModelCalls ?? 0) > 0 && usage.estimatedCostUsd === undefined));
   const missingCounts = inputs.some((usage) => usage.modelCalls === undefined || usage.pricedModelCalls === undefined);
-  const partial = inputs.some((usage) => usage.modelCostStatus === 'partial' ||
-    (usage.modelCalls !== undefined && usage.pricedModelCalls !== undefined && usage.pricedModelCalls < usage.modelCalls));
+  const partial = inputs.some((usage) => {
+    if (usage.modelCostStatus === 'partial') return true;
+    if (usage.modelCalls !== undefined && usage.pricedModelCalls !== undefined) return usage.pricedModelCalls < usage.modelCalls;
+    return usage.estimatedCostUsd === undefined && (usage.modelTokens > 0 || usage.maxModelCallsInStep > 0 || (usage.modelCalls ?? 0) > 0);
+  });
   return {
     discoveredResults,
     maxAgentContextBytes: Math.max(a.maxAgentContextBytes, b.maxAgentContextBytes),

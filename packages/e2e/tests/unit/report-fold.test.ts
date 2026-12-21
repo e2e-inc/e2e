@@ -31,7 +31,7 @@ describe('foldLastRun model usage', () => {
     expect(foldLastRun(older, older).run.usage).not.toHaveProperty('modelCostStatus');
   });
 
-  it('retains unpriced filter calls with no steps or tokens when a later run supplies the first estimate', () => {
+  it('keeps an earlier pricing gap when the first estimate comes from a later run', () => {
     const filter = pass('filter');
     Object.assign(filter.run.usage, { modelCalls: 1, pricedModelCalls: 0 });
     const mixed = foldLastRun(filter, pass('older'));
@@ -40,6 +40,18 @@ describe('foldLastRun model usage', () => {
     Object.assign(priced.run.usage, { modelCalls: 1, pricedModelCalls: 1, estimatedCostUsd: 0.25 });
     expect(renderMarkdownReport(foldLastRun(priced, mixed))).toContain('$0.25 (partial)');
     expect(foldLastRun(priced, pass('older')).run.usage).not.toHaveProperty('modelCostStatus');
+
+    for (const activity of [{ modelTokens: 120 }, { maxModelCallsInStep: 1 }]) {
+      const older = pass('older');
+      Object.assign(older.run.usage, activity);
+      for (const history of [foldLastRun(priced, older), foldLastRun(older, priced)]) {
+        expect(history.run.usage.modelCalls).toBeUndefined();
+        expect(renderMarkdownReport(history)).toContain('$0.25 (partial)');
+        expect(renderMarkdownReport(foldLastRun(priced, history))).toContain('$0.50 (partial)');
+      }
+      older.run.usage.estimatedCostUsd = 0;
+      expect(foldLastRun(priced, older).run.usage).not.toHaveProperty('modelCostStatus');
+    }
   });
 
   it('does not restore an overflowed cost after folding in an older report and another price', () => {

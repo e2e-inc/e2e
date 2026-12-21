@@ -167,7 +167,7 @@ function agentTotals(steps: readonly ReportStep[]): { steps: number; replayed: n
   };
 }
 
-function modelInput(run: ReportRun): { input: number; cached: number } {
+function modelUsage(run: ReportRun): { input: number; cached: number; calls: number } {
   const steps = [
     ...run.results.flatMap((result) => result.attempts.flatMap((attempt) => attempt.steps)),
     ...run.serialGroups.flatMap((group) => group.attempts.flatMap((attempt) => attempt.members.flatMap((member) => member.steps))),
@@ -181,13 +181,14 @@ function modelInput(run: ReportRun): { input: number; cached: number } {
     cached += step.model?.cacheReadTokens ?? 0;
   }
   const covered = run.usage.modelCalls === undefined ? run.usage.modelCostStatus === undefined : run.usage.modelCalls === calls;
-  return { input, cached: covered ? cached : 0 };
+  return { input, cached: covered ? cached : 0, calls };
 }
 
 function spendLine(run: ReportRun, entries: readonly Entry[]): string | undefined {
   const totals = agentTotals(entries.flatMap((entry) => entry.final.final.steps));
   const { modelCalls: reportedCalls, pricedModelCalls, modelCostStatus, estimatedCostUsd } = run.usage;
-  const calls = reportedCalls ?? (modelCostStatus === undefined ? totals.calls : undefined);
+  const usage = modelUsage(run);
+  const calls = reportedCalls ?? (modelCostStatus === undefined ? usage.calls : undefined);
   const hasActivity = totals.steps > 0 || run.usage.modelTokens > 0 || (calls ?? 0) > 0;
   if (!hasActivity && !run.usage.noModel && estimatedCostUsd === undefined && modelCostStatus === undefined) return undefined;
   const parts = [plural(totals.steps, 'agent step')];
@@ -195,7 +196,7 @@ function spendLine(run: ReportRun, entries: readonly Entry[]): string | undefine
   if (calls !== undefined && calls > 0) parts.push(plural(calls, 'model call'));
   else if (run.usage.noModel) parts.push('0 model calls ($0.00)');
   if (run.usage.modelTokens > 0) {
-    const { input, cached } = modelInput(run);
+    const { input, cached } = usage;
     const share = cached === 0 || input === 0 ? '' : ` (${Math.round((cached / input) * 100)}% cached)`;
     parts.push(`${formatTokens(run.usage.modelTokens)} tokens${share}`);
   }
