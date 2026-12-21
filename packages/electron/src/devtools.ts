@@ -68,7 +68,8 @@ const PAGE_READ = `(options, selectors, screen, valued) => {
     const refs = globalThis[Symbol.for(registry)];
     data.valued = read.ids.filter((id) => {
       const element = refs?.get(id)?.deref();
-      return element instanceof HTMLInputElement ? element.type !== 'checkbox' && element.type !== 'radio' : element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement;
+      const control = element?.namespaceURI === 'http://www.w3.org/1999/xhtml' ? element.localName : '';
+      return control === 'input' ? element.type !== 'checkbox' && element.type !== 'radio' : control === 'textarea' || control === 'select';
     });
   }
   return encodeJsonTransfer(data, true);
