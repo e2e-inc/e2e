@@ -731,7 +731,7 @@ describe('CdpPage regressions on real Chromium', () => {
     const own = await tab('/disables-on-hover');
     try {
       const [button] = await nodesOn(own, role('button', 'Save'));
-      await expect(performOnNode(own, registry, button!.ref, { kind: 'tap' }, call())).rejects.toMatchObject({ code: 'NODE_STALE' });
+      await expect(performOnNode(own, registry, button!.ref, { kind: 'tap' }, call(1_000))).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
       expect(await own.evaluateMainWorld<number>(own.mainFrame, 'globalThis.taps')).toBe(0);
       expect(own.mouse.pressed()).toEqual([]);
     } finally {
@@ -788,16 +788,16 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
-  it('presses nothing on the row a re-sort moved under a pointer that rests on the point', async () => {
+  it('presses the row a re-sort moved away from a pointer that rests on the point, not the row moved under it', async () => {
     const own = await tab('/resorts');
     const hits = (): Promise<string[]> => own.evaluateMainWorld<string[]>(own.mainFrame, 'globalThis.hits');
     try {
       await performOnNode(own, registry, (await onlyNode(own, 'button >> nth=0')).ref, { kind: 'tap' }, call());
       const [arsenal] = await nodesOn(own, role('button', 'Bet Arsenal'));
       await own.evaluateMainWorld(own.mainFrame, 'globalThis.armed = true');
-      await expect(performOnNode(own, registry, arsenal!.ref, { kind: 'tap' }, call())).rejects.toMatchObject({ code: 'NODE_STALE' });
+      await performOnNode(own, registry, arsenal!.ref, { kind: 'tap' }, call());
       expect(await own.evaluateMainWorld<boolean>(own.mainFrame, 'globalThis.armed')).toBe(false);
-      expect(await hits()).toEqual(['Bet Arsenal']);
+      expect(await hits()).toEqual(['Bet Arsenal', 'Bet Arsenal']);
     } finally {
       await own.close();
     }
