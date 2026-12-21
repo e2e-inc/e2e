@@ -193,6 +193,7 @@ describe('role mapping', () => {
         <circle cx="20" cy="20" r="14" role="button" aria-label="Berlin" tabindex="0" data-testid="berlin"/>
         <a href="/offices/rome" aria-label="Rome office" data-testid="rome"><circle cx="60" cy="20" r="14"/></a>
         <text x="100" y="30" data-testid="label">Paris</text>
+        <path d="M140 10 L160 30 L140 30 Z"><title>Bavaria</title></path>
       </svg>
       <svg width="40" height="40" data-testid="marker"><circle cx="20" cy="20" r="14" data-testid="pin"/></svg>
     `);
