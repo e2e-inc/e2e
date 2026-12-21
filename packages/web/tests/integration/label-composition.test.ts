@@ -71,8 +71,8 @@ describe('an exact label query composed as a has filter', () => {
     expect(await testIds(rowsWith(byLabel('Nowhere', true)))).toEqual([]);
   });
 
-  it('reads the label as the standalone query does: an aria-hidden marker never hides the row', async () => {
-    expect(await testIds(rowsWith(byLabel('Name*', true)))).toEqual([]);
+  it('reads the label as the standalone query does: by its text content, an aria-hidden marker included', async () => {
+    expect(await testIds(rowsWith(byLabel('Name*', true)))).toEqual(['row-name']);
     expect(await testIds(rowsWith(byLabel('Say "hi" >> now', true)))).toEqual(['row-quoted']);
   });
 
@@ -121,10 +121,16 @@ describe('an exact label query composed as a has filter', () => {
       <span id="team-heading">Team</span><input aria-labelledby="team-heading" aria-label="Search" data-testid="team">
       <label id="account-label" for="account" style="display: flex"><span>계정</span><span>번호</span></label>
       <input id="account" aria-labelledby="account-label" data-testid="account">
+      <label id="email-label" for="email">Email <span aria-hidden="true">*</span></label>
+      <input id="email" aria-labelledby="email-label" data-testid="email">
+      <label id="card-label" for="card"><img alt="Visa" src="data:image/gif;base64,R0lGODlhAQABAAAAACw="> Card number</label>
+      <input id="card" aria-labelledby="card-label" data-testid="card">
     `);
     expect(await testIds(byLabel('Search', true))).toEqual(['header-search']);
     expect(await testIds(byLabel('Team', true))).toEqual(['team']);
     expect(await testIds(byLabel('계정번호', true))).toEqual(['account']);
+    expect(await testIds(byLabel('Email *', true))).toEqual(['email']);
+    expect(await testIds(byLabel('Card number', true))).toEqual(['card']);
   });
 
   it('reads no labels from a labels property an app keeps on another element', async () => {
