@@ -218,6 +218,8 @@ reporters: ['list', 'ctrf'],
   The attempts before it are `retryAttempts`, and a retry the run cut after
   it is only counted, in `extra`. A test that failed and then passed has
   `flaky: true`.
+- For a merged setup, CTRF uses the lowest-numbered shard that reached
+  the merged verdict. `report.json` keeps every shard's attempts.
 - In a [serial group](/reference/test#serial), a test runs again when the
   group retries, so it has `retries` even when it passed every time; a tool
   that reads `retries` as flakiness counts it as flaky, while `flaky` stays
@@ -960,7 +962,7 @@ result holds:
 | --- | --- |
 | `error` | The code, message, source line, and assertion details |
 | `failure` | The screen and screenshot artifacts, and any locator candidates |
-| `steps` | The calls that led to the failure. Each step's `events` hold what it did (`engine`), what it polled (`poll`), and where the app went (`navigation`). Agent steps add `cache` and recent model turns. `observationTruncated: true` means at least one semantic observation was incomplete. |
+| `steps` | The calls that led to the failure. Each step's `events` hold what it did (`engine`), what it polled (`poll`), where the app went (`navigation`), and on traced runs the network requests observed while it ran (`network`). Agent steps add `cache` and recent model turns. `observationTruncated: true` means at least one semantic observation was incomplete. |
 | `appLog` | Captured app events. Each line's `step` is the `index` of its step, absent before the first step. |
 | `artifacts` | The captured files |
 

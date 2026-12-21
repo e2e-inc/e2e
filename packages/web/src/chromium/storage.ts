@@ -10,7 +10,6 @@ type Database = NonNullable<Origin['indexedDB']>[number];
 type Store = Database['stores'][number];
 type KeyPath = Pick<Store, 'keyPath' | 'keyPathArray'>;
 
-/** The v1 wire tags for IndexedDB keys and values that cannot travel as plain JSON. */
 interface Encoded {
   id?: number;
   ref?: number;
@@ -29,7 +28,6 @@ interface Encoded {
   m?: { k: unknown; v: unknown }[];
 }
 
-/** Runs entirely in an isolated world. CDP's own by-value JSON would lose typed arrays and dates. */
 async function originStorage(origin: string, seed?: Origin): Promise<Origin | undefined> {
   if (location.origin !== origin) throw new Error('storage origin changed');
   type ViewCtor = (new (buffer: ArrayBuffer, byteOffset?: number, length?: number) => ArrayBufferView) & { readonly BYTES_PER_ELEMENT?: number };
@@ -47,31 +45,31 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
   const buffer = (encoded: string) => Uint8Array.from(atob(encoded), (char) => char.charCodeAt(0)).buffer;
   const readBlobs: (() => Promise<void>)[] = [];
   const pack = (name: 'key' | 'value', data: unknown) => {
-    const bufferUses = new Map<ArrayBufferLike, number>();
+    const uses = new Map<object, number>();
     const walked = new Set<object>();
-    const countBuffers = (item: unknown): void => {
+    const countUses = (item: unknown): void => {
       if (typeof item !== 'object' || item === null) return;
-      if (item instanceof ArrayBuffer) {
-        bufferUses.set(item, (bufferUses.get(item) ?? 0) + 1);
+      if (item instanceof ArrayBuffer || item instanceof Date) {
+        uses.set(item, (uses.get(item) ?? 0) + 1);
         return;
       }
       if (ArrayBuffer.isView(item)) {
-        bufferUses.set(item.buffer, (bufferUses.get(item.buffer) ?? 0) + 1);
+        uses.set(item.buffer, (uses.get(item.buffer) ?? 0) + 1);
         return;
       }
       if (walked.has(item)) return;
       walked.add(item);
       if (Array.isArray(item)) {
-        for (let i = 0; i < item.length; i += 1) if (i in item) countBuffers(item[i]);
+        for (let i = 0; i < item.length; i += 1) if (i in item) countUses(item[i]);
       } else if (item instanceof Map) {
-        for (const [k, v] of item) { countBuffers(k); countBuffers(v); }
+        for (const [k, v] of item) { countUses(k); countUses(v); }
       } else if (item instanceof Set) {
-        for (const v of item) countBuffers(v);
+        for (const v of item) countUses(v);
       } else if (Object.getPrototypeOf(item) === Object.prototype) {
-        for (const v of Object.values(item)) countBuffers(v);
+        for (const v of Object.values(item)) countUses(v);
       }
     };
-    countBuffers(data);
+    countUses(data);
     const refs = new Map<object, number>();
     let plain = true;
     const encode = (item: unknown): unknown => {
@@ -81,14 +79,21 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
       if (typeof item === 'object') {
         const object = Object.getPrototypeOf(item) === Object.prototype;
         if (!object && !Array.isArray(item)) plain = false;
-        if (item instanceof Date) return { d: item.toJSON() };
+        if (item instanceof Date) {
+          const ref = refs.get(item);
+          if (ref !== undefined) return { ref };
+          if ((uses.get(item) ?? 0) <= 1) return { d: item.toJSON() };
+          const id = refs.size + 1;
+          refs.set(item, id);
+          return { id, d: item.toJSON() };
+        }
         if (item instanceof RegExp) return { r: { p: item.source, f: item.flags } };
         if (item instanceof Error) return { e: { n: item.name, m: item.message, s: item.stack ?? '' } };
         if (item instanceof ArrayBuffer) {
           const ref = refs.get(item);
           if (ref !== undefined) return { ref };
           const b = base64(new Uint8Array(item));
-          if ((bufferUses.get(item) ?? 0) <= 1) return { ab: { b } };
+          if ((uses.get(item) ?? 0) <= 1) return { ab: { b } };
           const id = refs.size + 1;
           refs.set(item, id);
           return { id, ab: { b } };
@@ -97,7 +102,7 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
           if (item instanceof ArrayType) {
             const ref = refs.get(item);
             if (ref !== undefined) return { ref };
-            const shared = (bufferUses.get(item.buffer) ?? 0) > 1;
+            const shared = (uses.get(item.buffer) ?? 0) > 1;
             if (!shared && item.byteOffset === 0 && item.byteLength === item.buffer.byteLength) {
               return { ta: { k, b: base64(new Uint8Array(item.buffer, item.byteOffset, item.byteLength)) } };
             }
@@ -118,7 +123,6 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
             b: '', type: item.type,
             ...(item instanceof File ? { file: { name: item.name, lastModified: item.lastModified } } : {}),
           };
-          // Assign reference ids synchronously, then read the bytes after walking the records.
           readBlobs.push(async () => { blob.b = base64(new Uint8Array(await item.arrayBuffer())); });
           return { id, blob };
         }
@@ -139,7 +143,6 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
         }
         if (item instanceof Map) return { id, m: [...item].map(([key, value]) => ({ k: encode(key), v: encode(value) })) };
         if (item instanceof Set) return { id, s: [...item].map(encode) };
-        // Fallback for structured-cloneable platform objects (e.g. DOMPoint, DOMRect): serialize enumerable properties as a plain object so cookies and other storage stay exportable.
         const entries: { k: string; v: unknown }[] = [];
         for (const key in item as Record<string, unknown>) {
           const val = (item as Record<string, unknown>)[key];
@@ -148,7 +151,10 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
         return { id, o: entries };
       }
       plain = false;
-      return typeof item === 'bigint' ? { bi: String(item) } : { v: Object.is(item, -0) ? '-0' : String(item) };
+      if (typeof item === 'bigint') return { bi: String(item) };
+      if (typeof item === 'number') return { v: Object.is(item, -0) ? '-0' : String(item) };
+      if (typeof item === 'function' || typeof item === 'symbol') return { v: String(item) };
+      return { v: 'undefined' };
     };
     const encoded = encode(data);
     return plain ? { [name]: data } : { [`${name}Encoded`]: encoded };
@@ -163,7 +169,11 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
       if (tag.v === 'undefined') return undefined;
       if (tag.v !== undefined) return Number(tag.v);
       if (tag.bi !== undefined) return BigInt(tag.bi);
-      if (tag.d !== undefined) return new Date(tag.d === null ? Number.NaN : tag.d);
+      if (tag.d !== undefined) {
+        const date = new Date(tag.d === null ? Number.NaN : tag.d);
+        if (tag.id !== undefined) refs.set(tag.id, date);
+        return date;
+      }
       if (tag.u !== undefined) return new URL(tag.u);
       if (tag.r) return new RegExp(tag.r.p, tag.r.f);
       if (tag.e) return Object.assign(new Error(tag.e.m), { name: tag.e.n, stack: tag.e.s });
@@ -317,7 +327,6 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
 
 const worlds = new WeakMap<Session, Map<string, Promise<Protocol.Page.CreateIsolatedWorldResponse>>>();
 
-/** A frame keeps its world until the document changes or the frame leaves. */
 function storageWorld(session: Session, frameId: string): Promise<Protocol.Page.CreateIsolatedWorldResponse> {
   let frames = worlds.get(session);
   if (!frames) {
@@ -344,10 +353,8 @@ function storageWorld(session: Session, frameId: string): Promise<Protocol.Page.
   return world;
 }
 
-/** The frame showed another origin by the time its storage was read: it navigated after it was picked for its origin. */
 class StorageOriginChanged extends Error {}
 
-/** Passes saved data as protocol arguments so no saved string becomes JavaScript source. */
 async function storageForFrame(session: Session, frameId: string, origin: string, seed?: Origin): Promise<unknown> {
   const { executionContextId } = await storageWorld(session, frameId);
   const { result, exceptionDetails } = await session.send('Runtime.callFunctionOn', {
@@ -356,7 +363,6 @@ async function storageForFrame(session: Session, frameId: string, origin: string
     awaitPromise: true, returnByValue: true,
   });
   if (exceptionDetails) {
-    // `originStorage` runs from its source text, so its own words are the only way it can name this case.
     if ((exceptionDetails.exception?.description ?? exceptionDetails.text).includes('storage origin changed')) {
       throw new StorageOriginChanged('the frame left the origin before its storage was read');
     }
@@ -365,7 +371,6 @@ async function storageForFrame(session: Session, frameId: string, origin: string
   return result.value;
 }
 
-/** Prefer live frames and read closed origins in a background target of the same context. */
 export async function exportStorageState(
   connection: Connection, browserContextId: string | undefined, openSessions: readonly Session[],
   knownOrigins: ReadonlySet<string> = new Set(), router?: TargetRouter, signal = new AbortController().signal,
@@ -382,7 +387,6 @@ export async function exportStorageState(
     }
     for (const child of childFrames ?? []) await visit(session, child);
   };
-  // A frame that closed or navigated away leaves its origin to the background read.
   const ignoreClosedFrame = (cause: unknown) => {
     if (connection.isClosed() || (!isDisconnectedError(cause) && !isNavigationRaceError(cause) && !(cause instanceof StorageOriginChanged))) throw cause;
   };
@@ -407,7 +411,6 @@ export async function exportStorageState(
   };
 }
 
-/** Loads a synthetic same-origin document without contacting the app or running its service workers. */
 async function backgroundStorage(
   connection: Connection, browserContextId: string | undefined, origin: string, router: TargetRouter | undefined, signal: AbortSignal, seed?: Origin,
 ): Promise<unknown> {
@@ -421,7 +424,6 @@ async function backgroundStorage(
   const active = AbortSignal.any([signal, disconnected.signal]);
   const wait = <T>(work: Promise<T>) => raceAbort(work, active, 'browser storage');
   let release: (() => void) | undefined;
-  // Register the claim before CDP can report the target, even on a synchronous transport.
   const created = Promise.resolve().then(() => {
     active.throwIfAborted();
     return root.send('Target.createTarget', {
@@ -464,7 +466,6 @@ async function backgroundStorage(
   }
 }
 
-/** Seeds a new, unpublished browser context without leaking rejected credentials through errors. */
 export async function importStorageState(
   connection: Connection, browserContextId: string | undefined, state: StorageSnapshot, router?: TargetRouter, signal = new AbortController().signal,
 ): Promise<void> {

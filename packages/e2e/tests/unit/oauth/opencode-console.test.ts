@@ -19,7 +19,6 @@ const vendor = useVendor(afterEach);
 
 const login = { access: 'st_tok', refresh: 'rt_1', expires: Date.now() + 3_600_000, orgId: 'org_1' };
 
-/** The v1 Console config, trimmed to what routing and the listing read. */
 const config = {
   config: {
     provider: {
@@ -47,12 +46,10 @@ const config = {
 
 const chatCompletion = { id: 'c1', object: 'chat.completion', created: 1, model: 'm', choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: 'hello' } }], usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 } };
 
-/** A local Console and inference: the config at its path, and one canned answer per protocol. */
-function workspace(answer: Partial<typeof config.config.provider> | undefined = undefined) {
+function workspace(answer?: Partial<typeof config.config.provider>) {
   const providers = answer === undefined ? config : { config: { provider: answer } };
   return serve((request, response) => {
     if (request.url === '/console/api/config') return json(response, 200, providers);
-    // ChatGPT's own model list, so a test can prove the Console key never reaches another provider.
     if (request.url.includes('/codex/models?')) return json(response, 200, { models: [{ slug: 'gpt-6-astra', display_name: 'GPT-6 Astra', visibility: 'list', priority: 0 }] });
     if (request.url.endsWith('/chat/completions')) return json(response, 200, chatCompletion);
     if (request.url.endsWith('/messages')) {
@@ -80,7 +77,6 @@ const inference = (requests: readonly Received[]) => requests.filter((request) =
 
 type AnthropicBody = { max_tokens: number; system: Array<{ cache_control?: unknown }>; messages: Array<{ content: Array<{ text?: string; cache_control?: unknown }> }> };
 
-/** The texts of the message parts an Anthropic request marks as cache breakpoints. */
 const markedTexts = (body: AnthropicBody) =>
   body.messages.flatMap((message) => message.content).filter((part) => part.cache_control !== undefined).map((part) => part.text);
 
@@ -91,7 +87,6 @@ describe('OpenCode Console login', () => {
       const form = new URLSearchParams(request.body);
       expect(form.get('client_id')).toBe('e2e');
       if (request.url === '/console/auth/device/code') {
-        expect(form.get('supports_org_scope')).toBe('true');
         return json(response, 200, { device_code: 'dc', user_code: 'ABCD-EFGH', verification_uri: '/console/device', verification_uri_complete: '/console/device?user_code=ABCD-EFGH&client_id=e2e', expires_in: 600, interval: 0.001 });
       }
       expect(request.url).toBe('/console/auth/device/token');
@@ -110,6 +105,8 @@ describe('OpenCode Console login', () => {
     expect(shown?.instructions).toContain(`Open ${consoleServer.url}/console/device?user_code=ABCD-EFGH&client_id=e2e`);
     expect(credentials).toMatchObject({ access: 'st_1', refresh: 'rt_1', orgId: 'org_1' });
     expect(credentials.expires).toBeGreaterThanOrEqual(before + 2_592_000_000);
+    const deviceCode = consoleServer.requests.find(({ url }) => url === '/console/auth/device/code');
+    expect(new URLSearchParams(deviceCode?.body).get('supports_org_scope')).toBe('true');
     expect(new Set(consoleServer.requests.map((request) => request.headers['user-agent']))).toEqual(new Set([USER_AGENT]));
   });
 
@@ -194,7 +191,6 @@ describe('opencodeConsole()', () => {
     await generateText({ model, instructions: 'You judge screens.', prompt: 'Is the cart empty?' });
     await generateText({ model, instructions: { role: 'system', content: 'You test web apps.', providerOptions: { anthropic: { cacheControl: { type: 'ephemeral', ttl: '1h' } } } }, tools: { click: tool({ inputSchema: z.object({ id: z.string() }) }) }, prompt: 'newest', maxOutputTokens: 1234 });
     const [loop, judgment, placed] = inference(api.requests).map((call) => JSON.parse(call.body) as AnthropicBody);
-    // The Anthropic SDK caps an unknown model id at 4096 tokens and only warns.
     expect(loop!.max_tokens).toBe(8192);
     expect(placed!.max_tokens).toBe(1234);
     expect(loop!.system.at(-1)!.cache_control).toEqual({ type: 'ephemeral' });
@@ -303,12 +299,10 @@ describe('e2e models opencode-console', () => {
     vi.stubEnv('OPENCODE_API_KEY', ' oc_sk_env ');
     const models = await listModels('opencode-console', new MemoryCredentialStore({ 'opencode-console': login }));
     expect(models.map((model) => model.id)).toContain('go/deepseek-v4.1-flash');
-    // The default store is only opened without a key, so malformed stored logins do not block it.
     vi.stubEnv('E2E_OAUTH_CREDENTIALS', '{not json');
     await listModels('opencode-console');
     for (const request of api.requests) {
       expect(request.headers['authorization']).toBe('Bearer oc_sk_env');
-      // A service key names no workspace, so there is no header to send.
       expect(request.headers).not.toHaveProperty('x-org-id');
     }
     expect(api.requests).toHaveLength(2);
@@ -343,7 +337,6 @@ describe('e2e models opencode-console', () => {
     vi.stubEnv('OPENCODE_API_KEY', 'oc_sk_env');
     const store = new MemoryCredentialStore({ openai: { access: 'oai_tok', refresh: 'rt_2', expires: 0 } as CodexCredentials });
     const models = await listModels('openai', store);
-    // The Console key is not a ChatGPT credential, so the listing runs on the stored login.
     expect(api.requests.at(-1)!.headers['authorization']).toBe('Bearer oai_tok');
     expect(models.map((model) => model.id)).toEqual(['gpt-6-astra']);
   });

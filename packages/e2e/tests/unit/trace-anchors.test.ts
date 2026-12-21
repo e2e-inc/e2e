@@ -1,5 +1,3 @@
-/** Anchors: the step's delta as relocatable descriptors, both what appeared and what vanished. */
-
 import { describe, expect, it } from 'vitest';
 import { deltaEvidenced, deltaMismatch, describeDelta } from '@e2e-dev/core/lib/cache/anchors';
 import { MAX_TRACE_ANCHORS } from '@e2e-dev/core/lib/cache/trace';
@@ -24,7 +22,6 @@ const emptyMarker = node('m0', { role: 'status', name: 'Marker', text: 'empty' }
 const savedMarker = node('m1', { role: 'status', name: 'Marker', text: 'saved' });
 const row = node('r', { role: 'link', name: 'PB-Twin-Alpha', selector: 'a[href="/pb/1"]' });
 const toast = node('t', { text: 'Playbook saved' });
-// A flow editor's node: a box only a test id minted per node identifies.
 const mintedA = 'rf__node-3f9c2a1b-7d4e-4c1a-9b2e-0a1b2c3d4e5f';
 const mintedB = 'rf__node-8e21d0c4-5b6a-4f3e-8d2c-1a0b9c8d7e6f';
 const canvasNode = (id: string, testId: string) => node(id, { role: 'box', testId });
@@ -33,7 +30,6 @@ describe('describeDelta', () => {
   it('keeps what appeared and what vanished, compared by descriptor rather than by id, and is empty when unchanged', () => {
     const start = nodes([heading, emptyMarker]);
     const end = nodes([
-      // Same heading, freshly minted id: not a delta.
       node('h2', { role: 'heading', name: 'Playbooks' }),
       savedMarker,
       row,
@@ -271,6 +267,13 @@ describe('describeDelta', () => {
       '1920x1080@60Hz',
       '100%Guaranteed!',
       'Order#1234567',
+      'Order#1234-5678',
+      'Invoice#2026-01',
+      'Ticket#ENG-42',
+      'Item#AB12-CD34',
+      'Status:100%Done',
+      'Discount:20%Off',
+      'Filter:age>=18',
       'Step(1/10):Save',
     ];
     const start = nodes([heading]);
@@ -414,7 +417,6 @@ describe('describeDelta', () => {
     const recorded = { endAnchors: delta.appeared, goneAnchors: delta.gone };
 
     expect(deltaMismatch(recorded, end, start)).toBeUndefined();
-    // Status reads "Express" too, so the vanished label cannot be recorded by text alone.
     expect(delta.gone).not.toContainEqual({ text: 'Express' });
     expect(delta.gone).toContainEqual({ role: 'radio', name: 'Express' });
     expect(delta.gone).toContainEqual({ text: 'Standard' });
@@ -484,12 +486,10 @@ describe('deltaMismatch', () => {
     expect(holds([{ role: 'alert', text: 'Temporary password: "aB3!kQ9#xZ2$mN7%".' }], [issued('a', '"zY9@pL4$wR8!cT2&".')])).toBe(true);
     expect(holds([{ role: 'alert', text: 'Temporary password: "aB3!kQ9#xZ2."' }], [issued('a', '"zY9@pL4$wR8;"')])).toBe(true);
     expect(holds([{ role: 'alert', text: 'Temporary password: aB3!kQ9#xZ2$mN7%' }], [alert('x', 'Password reset failed')])).toBe(false);
-    // Prefixed alerts keep their label intact so distinct outcomes never collapse to the same shape.
     expect(holds([{ role: 'alert', text: 'approved:aB3!kQ9#xZ2$mN7%' }], [alert('a', 'approved:zY9@pL4$wR8!cT2&')])).toBe(true);
     expect(holds([{ role: 'alert', text: 'approved:aB3!kQ9#xZ2$mN7.' }], [alert('a', 'approved:zY9@pL4$wR8!cT2%')])).toBe(true);
     expect(holds([{ role: 'alert', text: 'approved:aB3!kQ9#xZ2$mN7%' }], [alert('a', 'declined:zY9@pL4$wR8!cT2&')])).toBe(false);
     expect(holds([{ role: 'alert', text: 'requestFailed:aB3!kQ9#xZ2$mN7%' }], [alert('a', 'requestSucceeded:zY9@pL4$wR8!cT2&')])).toBe(false);
-    // Punctuated structured tokens, relative URLs, paths, queries, labels, and compound prices stay exact in alerts.
     expect(holds([{ role: 'alert', text: 'Remove alice2026@example.com?' }], [alert('a', 'Remove bob2026@example.com?')])).toBe(false);
     expect(holds([{ role: 'alert', text: 'Total: $1,299.00/month!' }], [alert('a', 'Total: $99.00/month!')])).toBe(false);
     expect(holds([{ role: 'alert', text: 'Plan: $12/user/month' }], [alert('a', 'Plan: $99/user/month')])).toBe(false);
@@ -504,6 +504,13 @@ describe('deltaMismatch', () => {
     expect(holds([{ role: 'alert', text: 'Modified src/v2/UserProfile.ts' }], [alert('a', 'Modified src/v2/BillingPage.ts')])).toBe(false);
     expect(holds([{ role: 'alert', text: 'Query ?page=2&sort=price+tax' }], [alert('a', 'Query ?page=2&sort=price+shipping')])).toBe(false);
     expect(holds([{ role: 'alert', text: 'Server:10.0.0.1' }], [alert('a', 'Server:10.0.0.2')])).toBe(false);
+    expect(holds([{ role: 'alert', text: 'Invoice#2026-01' }], [alert('a', 'Invoice#2026-02')])).toBe(false);
+    expect(holds([{ role: 'alert', text: 'Order#1234-5678' }], [alert('a', 'Order#9999-0000')])).toBe(false);
+    expect(holds([{ role: 'alert', text: 'Ticket#ENG-42' }], [alert('a', 'Ticket#SEC-99')])).toBe(false);
+    expect(holds([{ role: 'alert', text: 'Item#AB12-CD34' }], [alert('a', 'Item#EF56-GH78')])).toBe(false);
+    expect(holds([{ role: 'alert', text: 'Status:100%Done' }], [alert('a', 'Status:0%Failed')])).toBe(false);
+    expect(holds([{ role: 'alert', text: 'Discount:20%Off' }], [alert('a', 'Discount:50%Off')])).toBe(false);
+    expect(holds([{ role: 'alert', text: 'Filter:age>=18' }], [alert('a', 'Filter:age<=12')])).toBe(false);
     expect(holds([{ role: 'alert', text: 'token=aB3+kQ9+xZ2+mN7' }], [alert('a', 'token=zY9+pL4+wR8+cT2')])).toBe(true);
   });
 
@@ -517,7 +524,6 @@ describe('deltaMismatch', () => {
     expect(holds([mintedAnchor], [canvasNode('b', mintedB)])).toBe(true);
     expect(holds([mintedAnchor], [canvasNode('b', 'rf__edge-8e21d0c4-5b6a-4f3e-8d2c-1a0b9c8d7e6f')])).toBe(false);
     expect(holds([mintedAnchor], [node('b', { role: 'button', name: 'Delete', testId: mintedB })])).toBe(false);
-    // Vanished anchors stay exact rather than matching by shape.
     expect(holds([], [heading, canvasNode('b', mintedB)], [heading, canvasNode('a', mintedA)], [mintedAnchor])).toBe(true);
     expect(holds([], [heading, canvasNode('a', mintedA)], [heading, canvasNode('a', mintedA)], [mintedAnchor])).toBe(false);
   });

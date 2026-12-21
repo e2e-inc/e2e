@@ -1,10 +1,3 @@
-/**
- * Public SDK types. The emitted `dist/index.d.ts` is the contract;
- * `tests/types/sdk-types.ts` pins the parts that are easy to loosen by accident.
- * The test runner's own types (`test`, `expect`, `test.extend()` fixtures,
- * and services) live in the `e2e` package under `src/types/`.
- */
-
 import type { Secret, SecretConfig } from './config/secrets.ts';
 import type { Unique } from './params.ts';
 import type { RecordedAction } from './cache/trace.ts';
@@ -62,6 +55,7 @@ export namespace StandardSchemaV1 {
     readonly vendor: string;
     readonly validate: (
       value: unknown,
+      // oxlint-disable-next-line typescript/no-duplicate-type-constituents -- Standard Schema v1 spec keeps `| undefined` explicit for exactOptionalPropertyTypes consumers
       options?: Options | undefined,
     ) => Result<Output> | Promise<Result<Output>>;
     readonly types?: Types<Input, Output> | undefined;

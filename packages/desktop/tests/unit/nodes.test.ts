@@ -7,7 +7,6 @@ function load(name: string): RawSnapshot {
   return JSON.parse(readFileSync(new URL(`../fixtures/snapshots/${name}.json`, import.meta.url), 'utf8')) as RawSnapshot;
 }
 
-/** Ids as the surface hands them out: one per identity, kept across snapshots. */
 function minter(): (identity: string | undefined) => string {
   const ids = new Map<string, string>();
   let fresh = 0;
@@ -85,7 +84,6 @@ describe('projectSnapshot', () => {
     const { root } = project('macos/sign-in-form');
     expect(all(root).filter((node) => node.role === 'button').map((node) => node.name)).toEqual(['Sign in']);
     const small = { width: 16, height: 16 };
-    // An app's own small Close button, even in the title bar beside another, is the app's.
     const panel = projectSnapshot(
       {
         snapshot_id: 's',
@@ -159,7 +157,6 @@ describe('projectSnapshot', () => {
     const [unreadA, shownB] = rows(projectSnapshot(list(true, false), mint));
     expect(unreadA?.ref.id).not.toBe(unreadB?.ref.id);
     expect(unreadA?.states?.hidden).toBe(true);
-    // Back on screen, a row takes the id its content gave it before.
     expect(rows(projectSnapshot(list(false, false), mint)).map((node) => node.ref.id)).toEqual([shownA?.ref.id, shownB?.ref.id]);
   });
 
@@ -177,7 +174,6 @@ describe('projectSnapshot', () => {
     const form = project('macos/sign-in-form').root;
     expect(byTestId(form, 'username')?.states).toMatchObject({ readonly: false });
     expect(byTestId(form, 'password')?.states).toMatchObject({ readonly: false });
-    // A pop-up menu takes no text, which is not read-only: no state, as on a device.
     expect(byTestId(form, 'plan')?.states).not.toHaveProperty('readonly');
     const { root } = projectSnapshot(
       {
@@ -312,7 +308,6 @@ describe('projectSnapshot', () => {
   });
 
   it("swipes a status item's popover on an axis the window has nothing to scroll on, and the window's node on the other", () => {
-    // One minter for both reads, as the surface hands out ids: the window's and the status items' nodes never share one.
     const mint = minter();
     const window = projectSnapshot(
       {
@@ -379,7 +374,6 @@ describe('projectSnapshot', () => {
       { snapshot_id: 's', tree: { role: 'window', name: 'W', children: [{ role: 'statictext', value: paragraph }, { role: 'button', name: paragraph, ref_id: '@s:e1' }, { role: 'statictext', value: 'Signed in' }] } },
       minter(),
     );
-    // A short text gets none either: its name is its text, which textContent reads.
     expect(root.children?.map((child) => child.attributes?.label)).toEqual([undefined, undefined, undefined]);
   });
 
@@ -489,7 +483,6 @@ describe('projectSnapshot', () => {
     expect(find('text', '5')).toEqual(['text 5']);
     expect(find('text', '5 Total')).toEqual(['row 5 Total']);
     expect(find('label', 'Words')).toEqual(['text Words', 'text 5']);
-    // A cell with no text inside shows nothing of its own, so its name stands in.
     expect(find('text', 'Delete')).toEqual(['button Delete']);
   });
 
@@ -529,9 +522,7 @@ describe('projectSnapshot', () => {
     expect(find('Inventory', true)).toEqual(['text Inventory']);
     for (const hidden of ['Archived', 'Old', 'Gone', 'Sold out']) expect(find(hidden, true)).toEqual([]);
     expect(find('Archived')).toEqual(['text Archived']);
-    // A row with none of its text on screen shows nothing, so its name stands in.
     expect(find('Stock', true)).toEqual(['row Stock']);
-    // A row that is off screen itself keeps its text, which is how a query finds it to scroll to.
     expect(find('7 Shipped')).toEqual(['row 7 Shipped']);
     expect(find('7 Shipped', true)).toEqual([]);
   });
@@ -563,7 +554,6 @@ describe('projectSnapshot', () => {
     );
     const find = (value: string) => resolveExpression({ kind: 'query', query: { kind: 'text', value: { kind: 'string', value, exact: true } } }, [root]).map((node) => `${node.role} ${node.text}`);
     expect(find('Settings Badge')).toEqual(['cell Settings Badge']);
-    // A heading with text of its own is read once, not again through the text inside it.
     expect(find('Billing New')).toEqual(['cell Billing New']);
     expect(find('Settings Badge Billing New')).toEqual(['row Settings Badge Billing New']);
   });
@@ -603,5 +593,660 @@ describe('projectSnapshot', () => {
       ['Expanded', true],
       ['Leaf', undefined],
     ]);
+  });
+
+  it('keeps ids stable for unnamed ruler markers (TextEdit) across unchanged reads and typing', () => {
+    const textEdit = (snap: string, body: string, markerCount = 15): RawSnapshot => ({
+      snapshot_id: snap,
+      complete: true,
+      tree: {
+        role: 'window',
+        name: 'Untitled',
+        bounds: { x: 0, y: 0, width: 640, height: 480 },
+        children: [
+          {
+            role: 'group',
+            name: 'Ruler',
+            children: Array.from({ length: markerCount }, (_, index) => ({
+              role: 'unknown',
+              ref_id: `@${snap}:m${index}`,
+              available_actions: ['ScrollTo'],
+              bounds: { x: 28 * (index + 1), y: 60, width: 8, height: 10 },
+            })),
+          },
+          {
+            role: 'scrollarea',
+            ref_id: `@${snap}:s1`,
+            available_actions: ['Scroll'],
+            scroll_axes: ['vertical'],
+            children: [{ role: 'textfield', name: 'Document', ref_id: `@${snap}:doc`, value: body, available_actions: ['SetValue', 'TypeText'] }],
+          },
+        ],
+      },
+    });
+    const mint = minter();
+    const first = projectSnapshot(textEdit('s1', 'hello'), mint);
+    const second = projectSnapshot(textEdit('s2', 'hello'), mint);
+    const typed = projectSnapshot(textEdit('s3', 'hello world'), mint);
+    const ids = (screen: typeof first) => all(screen.root).map((node) => node.ref.id);
+    expect(ids(second)).toEqual(ids(first));
+    expect(ids(typed)).toEqual(ids(first));
+    const doc = (screen: typeof first) => all(screen.root).find((node) => node.name === 'Document');
+    expect(doc(typed)?.ref.id).toBe(doc(first)?.ref.id);
+    expect(doc(typed)?.value).toBe('hello world');
+    const removed = projectSnapshot(textEdit('s4', 'hello world', 14), mint);
+    const rulerIds = (screen: typeof first) => (screen.root.children?.[0]?.children ?? []).map((node) => node.ref.id);
+    expect(rulerIds(first)).toHaveLength(15);
+    expect(rulerIds(removed)).toHaveLength(14);
+    expect(rulerIds(removed).some((id) => rulerIds(first).includes(id))).toBe(false);
+    expect(doc(removed)?.ref.id).toBe(doc(first)?.ref.id);
+  });
+
+  it('keeps ids stable across sibling unnamed scrollareas and nested groups (System Settings)', () => {
+    const settings = (snap: string, query: string, includeSidebar = true): RawSnapshot => ({
+      snapshot_id: snap,
+      complete: true,
+      tree: {
+        role: 'window',
+        name: 'System Settings',
+        bounds: { x: 0, y: 0, width: 800, height: 600 },
+        children: [
+          {
+            role: 'group',
+            children: [
+              ...(includeSidebar
+                ? [
+                    {
+                      role: 'scrollarea',
+                      ref_id: `@${snap}:sb`,
+                      available_actions: ['Scroll'],
+                      scroll_axes: ['vertical'],
+                      children: [
+                        {
+                          role: 'outline',
+                          ref_id: `@${snap}:out`,
+                          children: [
+                            { role: 'treeitem', name: 'Wi-Fi', ref_id: `@${snap}:r1` },
+                            { role: 'treeitem', name: 'Bluetooth', ref_id: `@${snap}:r2` },
+                            { role: 'treeitem', name: 'Appearance', ref_id: `@${snap}:r3` },
+                          ],
+                        },
+                      ],
+                    },
+                  ]
+                : []),
+              {
+                role: 'scrollarea',
+                ref_id: `@${snap}:ct`,
+                available_actions: ['Scroll'],
+                scroll_axes: ['vertical'],
+                children: [
+                  {
+                    role: 'group',
+                    ref_id: `@${snap}:g1`,
+                    children: [
+                      { role: 'heading', name: 'Appearance', level: 1 },
+                      { role: 'textfield', name: 'Filter', ref_id: `@${snap}:f`, value: query, available_actions: ['SetValue', 'TypeText'] },
+                      { role: 'statictext', value: `${query.length} chars` },
+                    ],
+                  },
+                  {
+                    role: 'group',
+                    ref_id: `@${snap}:g2`,
+                    children: [
+                      { role: 'radiobutton', name: 'Light', ref_id: `@${snap}:b1` },
+                      { role: 'radiobutton', name: 'Dark', ref_id: `@${snap}:b2` },
+                    ],
+                  },
+                  { role: 'scrollbar', ref_id: `@${snap}:vbar` },
+                  { role: 'scrollbar', ref_id: `@${snap}:hbar` },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    });
+    const mint = minter();
+    const first = projectSnapshot(settings('s1', ''), mint);
+    const second = projectSnapshot(settings('s2', ''), mint);
+    const typed = projectSnapshot(settings('s3', 'dark'), mint);
+    const ids = (screen: typeof first) => all(screen.root).map((node) => node.ref.id);
+    expect(ids(second)).toEqual(ids(first));
+    const byName = (screen: typeof first, name: string) => all(screen.root).find((node) => node.name === name);
+    for (const name of ['Wi-Fi', 'Bluetooth', 'Appearance', 'Filter', 'Light', 'Dark']) {
+      expect(byName(typed, name)?.ref.id).toBe(byName(first, name)?.ref.id);
+    }
+    expect(byName(typed, 'Filter')?.value).toBe('dark');
+    expect(first.bindings.get(byName(first, 'Dark')!.ref.id)?.stable).toBe(false);
+    const collapsed = projectSnapshot(settings('s4', 'dark', false), mint);
+    expect(collapsed.root.children?.[0]?.ref.id).not.toBe(first.root.children?.[0]?.ref.id);
+    expect(collapsed.root.children?.[0]?.ref.id).not.toBe(first.root.children?.[1]?.ref.id);
+  });
+
+  it('keeps Finder Icon View item ids stable across reads and across item insertion, removal, reordering, named images, and singleton filtering', () => {
+    const names = Array.from({ length: 36 }, (_, index) => `File ${String(index + 1).padStart(2, '0')}`);
+    const finder = (snap: string, files: readonly string[], search = '', namedImages = false): RawSnapshot => ({
+      snapshot_id: snap,
+      complete: true,
+      tree: {
+        role: 'window',
+        name: 'Documents',
+        bounds: { x: 0, y: 0, width: 900, height: 600 },
+        children: [
+          { role: 'textfield', name: 'Search', ref_id: `@${snap}:search`, value: search, available_actions: ['SetValue', 'TypeText'] },
+          {
+            role: 'scrollarea',
+            ref_id: `@${snap}:sidebar`,
+            available_actions: ['Scroll'],
+            scroll_axes: ['vertical'],
+            children: [{ role: 'outline', ref_id: `@${snap}:out`, children: [{ role: 'treeitem', name: 'Desktop', ref_id: `@${snap}:sb1` }] }],
+          },
+          {
+            role: 'scrollarea',
+            ref_id: `@${snap}:icons`,
+            available_actions: ['Scroll'],
+            scroll_axes: ['vertical'],
+            children: [
+              {
+                role: 'group',
+                ref_id: `@${snap}:grid`,
+                children: files.map((file, index) => ({
+                  role: 'group',
+                  ref_id: `@${snap}:item${index}`,
+                  bounds: { x: 20 + (index % 6) * 100, y: 20 + Math.floor(index / 6) * 100, width: 80, height: 80 },
+                  children: [
+                    { role: 'image', ...(namedImages ? { name: file } : {}), ref_id: `@${snap}:img${index}` },
+                    { role: 'statictext', value: file },
+                  ],
+                })),
+              },
+            ],
+          },
+        ],
+      },
+    });
+    const run = (namedImages: boolean) => {
+      const store = new Map<string, string>();
+      let fresh = 0;
+      const idFor = (identity: string | undefined) => {
+        if (identity === undefined) return `fresh${(fresh += 1)}`;
+        if (!store.has(identity)) store.set(identity, `n${store.size + 1}`);
+        return store.get(identity)!;
+      };
+      const priorIdOf = (identity: string) => store.get(identity);
+      const first = projectSnapshot(finder('s1', names, '', namedImages), idFor, { priorIdOf });
+      const second = projectSnapshot(finder('s2', names, '', namedImages), idFor, { priorIdOf });
+      const searched = projectSnapshot(finder('s3', names, 'File', namedImages), idFor, { priorIdOf });
+      const ids = (screen: typeof first) => all(screen.root).map((node) => node.ref.id);
+      expect(ids(second)).toEqual(ids(first));
+      expect(ids(searched)).toEqual(ids(first));
+      const itemIdByFile = (screen: typeof first) => {
+        const grid = screen.root.children?.[2]?.children?.[0];
+        return new Map((grid?.children ?? []).map((item) => [item.children?.[1]?.text ?? '', item.ref.id]));
+      };
+      const firstMap = itemIdByFile(first);
+      const mutated = projectSnapshot(finder('s4', [...names.slice(1), 'File 37'], '', namedImages), idFor, { priorIdOf });
+      const mutatedMap = itemIdByFile(mutated);
+      for (const file of names.slice(1)) expect(mutatedMap.get(file)).toBe(firstMap.get(file));
+      expect(mutatedMap.get('File 37')).not.toBe(firstMap.get('File 01'));
+      const reversed = projectSnapshot(finder('s5', names.toReversed(), '', namedImages), idFor, { priorIdOf });
+      const reversedMap = itemIdByFile(reversed);
+      for (const file of names) expect(reversedMap.get(file)).toBe(firstMap.get(file));
+      const filtered = projectSnapshot(finder('s6', ['File 02'], '02', namedImages), idFor, { priorIdOf });
+      const filteredId = itemIdByFile(filtered).get('File 02')!;
+      expect(filteredId).toBe(firstMap.get('File 02'));
+      expect(filtered.bindings.get(filteredId)?.stable).toBe(false);
+      const restored = projectSnapshot(finder('s7', ['File 03', 'File 02'], '', namedImages), idFor, { priorIdOf });
+      expect(itemIdByFile(restored).get('File 02')).toBe(firstMap.get('File 02'));
+    };
+    run(false);
+    run(true);
+  });
+
+  it('keeps standalone unnamed display-only singletons stable across in-place text edits', () => {
+    const status = (snap: string, progress: string): RawSnapshot => ({
+      snapshot_id: snap,
+      complete: true,
+      tree: {
+        role: 'window',
+        name: 'Sync',
+        children: [
+          {
+            role: 'group',
+            ref_id: `@${snap}:tile`,
+            available_actions: ['Click'],
+            children: [
+              { role: 'image', name: 'Sync', ref_id: `@${snap}:img` },
+              { role: 'statictext', value: progress },
+            ],
+          },
+        ],
+      },
+    });
+    const store = new Map<string, string>();
+    const idFor = (identity: string | undefined) => {
+      if (identity === undefined) return 'fresh';
+      if (!store.has(identity)) store.set(identity, `n${store.size + 1}`);
+      return store.get(identity)!;
+    };
+    const priorIdOf = (identity: string) => store.get(identity);
+    const first = projectSnapshot(status('s1', '1 of 3'), idFor, { priorIdOf });
+    const next = projectSnapshot(status('s2', '2 of 3'), idFor, { priorIdOf });
+    expect(next.root.children?.[0]?.ref.id).toBe(first.root.children?.[0]?.ref.id);
+  });
+
+  it('includes image names in display labels so clickable tiles never swap or inherit ids when status text matches', () => {
+    const contacts = (snap: string, pairs: readonly [string, string][]): RawSnapshot => ({
+      snapshot_id: snap,
+      complete: true,
+      tree: {
+        role: 'window',
+        name: 'Contacts',
+        children: pairs.map(([person, state], index) => ({
+          role: 'group',
+          ref_id: `@${snap}:t${index}`,
+          available_actions: ['Click'],
+          children: [
+            { role: 'image', name: person, ref_id: `@${snap}:img${index}` },
+            { role: 'statictext', value: state },
+          ],
+        })),
+      },
+    });
+    const mint = minter();
+    const first = projectSnapshot(contacts('s1', [['Alice', 'Available'], ['Bob', 'Busy']]), mint);
+    const swapped = projectSnapshot(contacts('s2', [['Alice', 'Busy'], ['Bob', 'Available']]), mint);
+    const tileIds = (screen: typeof first) => (screen.root.children ?? []).map((node) => node.ref.id);
+    expect(tileIds(swapped).some((id) => tileIds(first).includes(id))).toBe(false);
+    const replaced = projectSnapshot(contacts('s3', [['Invoice C', 'Open'], ['Preview', 'Ready']]), mint);
+    const beforeReplace = projectSnapshot(contacts('s4', [['Invoice A', 'Open'], ['Preview', 'Ready']]), mint);
+    expect(replaced.root.children?.[0]?.ref.id).not.toBe(beforeReplace.root.children?.[0]?.ref.id);
+  });
+
+  it('keeps fresh ids on bare interactive look-alike controls so same-count replacement never steals an id', () => {
+    const buttons = (snap: string, count: number): RawSnapshot => ({
+      snapshot_id: snap,
+      complete: true,
+      tree: {
+        role: 'window',
+        name: 'List',
+        children: [
+          ...Array.from({ length: count }, (_, index) => ({ role: 'button', name: 'Delete', ref_id: `@${snap}:d${index}` })),
+          { role: 'button', name: 'Done', ref_id: `@${snap}:done` },
+        ],
+      },
+    });
+    const mint = minter();
+    const first = projectSnapshot(buttons('s1', 2), mint);
+    const second = projectSnapshot(buttons('s2', 2), mint);
+    const deleteIds = (screen: typeof first) => (screen.root.children ?? []).filter((node) => node.name === 'Delete').map((node) => node.ref.id);
+    const doneId = (screen: typeof first) => (screen.root.children ?? []).find((node) => node.name === 'Done')?.ref.id;
+    expect(deleteIds(second).some((id) => deleteIds(first).includes(id))).toBe(false);
+    expect(doneId(second)).toBe(doneId(first));
+  });
+
+  it('preserves interactive card ids on reorder and retires them on same-count replacement', () => {
+    const cards = (snap: string, items: readonly { readonly title: string; readonly action?: string }[]): RawSnapshot => ({
+      snapshot_id: snap,
+      complete: true,
+      tree: {
+        role: 'window',
+        name: 'Tasks',
+        children: items.map((item, index) => ({
+          role: 'group',
+          name: 'Card',
+          ref_id: `@${snap}:card${index}`,
+          children: [
+            { role: 'statictext', value: item.title },
+            ...(item.action === undefined ? [] : [{ role: 'button', name: item.action, ref_id: `@${snap}:act${index}`, available_actions: ['Click'] }]),
+            { role: 'button', name: 'Delete', ref_id: `@${snap}:del${index}`, available_actions: ['Click'] },
+          ],
+        })),
+      },
+    });
+    const deleteIdByTitle = (screen: ReturnType<typeof projectSnapshot>) =>
+      new Map(
+        (screen.root.children ?? []).map((card) => [
+          card.children?.[0]?.text ?? '',
+          card.children?.find((child) => child.name === 'Delete')?.ref.id ?? '',
+        ]),
+      );
+    const mint = minter();
+    const first = projectSnapshot(cards('s1', [{ title: 'Buy milk' }, { title: 'Call mom' }]), mint);
+    const reordered = projectSnapshot(cards('s2', [{ title: 'Call mom' }, { title: 'Buy milk' }]), mint);
+    expect(deleteIdByTitle(reordered).get('Buy milk')).toBe(deleteIdByTitle(first).get('Buy milk'));
+    expect(deleteIdByTitle(reordered).get('Call mom')).toBe(deleteIdByTitle(first).get('Call mom'));
+    const replaced = projectSnapshot(cards('s3', [{ title: 'Call mom' }, { title: 'Walk dog' }]), mint);
+    expect(deleteIdByTitle(replaced).get('Call mom')).toBe(deleteIdByTitle(first).get('Call mom'));
+    expect(deleteIdByTitle(replaced).get('Walk dog')).not.toBe(deleteIdByTitle(first).get('Buy milk'));
+    const mint2 = minter();
+    const hetero1 = projectSnapshot(
+      cards('h1', [
+        { title: 'Draft 1', action: 'Publish' },
+        { title: 'Pub 2', action: 'Unpublish' },
+      ]),
+      mint2,
+    );
+    const hetero2 = projectSnapshot(
+      cards('h2', [
+        { title: 'Draft 3', action: 'Publish' },
+        { title: 'Pub 2', action: 'Unpublish' },
+      ]),
+      mint2,
+    );
+    expect(deleteIdByTitle(hetero2).get('Pub 2')).toBe(deleteIdByTitle(hetero1).get('Pub 2'));
+    expect(deleteIdByTitle(hetero2).get('Draft 3')).not.toBe(deleteIdByTitle(hetero1).get('Draft 1'));
+    const mint3 = minter();
+    const dup1 = projectSnapshot(cards('d1', [{ title: 'Same' }, { title: 'Same' }]), mint3);
+    const dup2 = projectSnapshot(cards('d2', [{ title: 'Same' }, { title: 'Same' }]), mint3);
+    const dupIds = (screen: typeof dup1) => (screen.root.children ?? []).map((card) => card.children?.[1]?.ref.id);
+    expect(dupIds(dup2).some((id) => dupIds(dup1).includes(id))).toBe(false);
+    const editable = (snap: string, firstTitle: string, withHeading = false, cardName?: string): RawSnapshot => ({
+      snapshot_id: snap,
+      complete: true,
+      tree: {
+        role: 'window',
+        name: 'Orders',
+        children: [
+          {
+            role: 'group',
+            ...(cardName === undefined ? {} : { name: cardName }),
+            ref_id: `@${snap}:c1`,
+            children: [
+              ...(withHeading ? [{ role: 'heading', name: 'Task', level: 2 }] : []),
+              { role: 'statictext', value: firstTitle },
+              { role: 'textfield', name: 'Quantity', ref_id: `@${snap}:q1`, value: '1', available_actions: ['SetValue'] },
+              { role: 'button', name: 'Publish', ref_id: `@${snap}:p1`, available_actions: ['Click'] },
+              { role: 'button', name: 'Delete', ref_id: `@${snap}:d1`, available_actions: ['Click'] },
+            ],
+          },
+          {
+            role: 'group',
+            ...(cardName === undefined ? {} : { name: cardName }),
+            ref_id: `@${snap}:c2`,
+            children: [
+              ...(withHeading ? [{ role: 'heading', name: 'Task', level: 2 }] : []),
+              { role: 'statictext', value: 'Pub B' },
+              { role: 'textfield', name: 'Quantity', ref_id: `@${snap}:q2`, value: '2', available_actions: ['SetValue'] },
+              { role: 'button', name: 'Unpublish', ref_id: `@${snap}:u2`, available_actions: ['Click'] },
+              { role: 'button', name: 'Delete', ref_id: `@${snap}:d2`, available_actions: ['Click'] },
+            ],
+          },
+        ],
+      },
+    });
+    for (const [withHeading, cardName] of [
+      [false, 'Card'],
+      [false, undefined],
+      [true, 'Card'],
+      [true, undefined],
+    ] as const) {
+      const m = minter();
+      const before = projectSnapshot(editable('e1', 'Draft A', withHeading, cardName), m);
+      const after = projectSnapshot(editable('e2', 'Draft C', withHeading, cardName), m);
+      const firstDelete = (screen: typeof before) => screen.root.children?.[0]?.children?.find((node) => node.name === 'Delete')?.ref.id;
+      const secondDelete = (screen: typeof before) => screen.root.children?.[1]?.children?.find((node) => node.name === 'Delete')?.ref.id;
+      expect(firstDelete(after)).not.toBe(firstDelete(before));
+      expect(secondDelete(after)).toBe(secondDelete(before));
+    }
+    const textless = (snap: string): RawSnapshot => ({
+      snapshot_id: snap,
+      complete: true,
+      tree: {
+        role: 'window',
+        name: 'Textless',
+        children: [
+          {
+            role: 'group',
+            name: 'Card',
+            ref_id: `@${snap}:c1`,
+            children: [
+              { role: 'button', name: 'Edit', ref_id: `@${snap}:e1`, available_actions: ['Click'] },
+              { role: 'button', name: 'Delete', ref_id: `@${snap}:d1`, available_actions: ['Click'] },
+            ],
+          },
+          {
+            role: 'group',
+            name: 'Card',
+            ref_id: `@${snap}:c2`,
+            children: [{ role: 'button', name: 'Delete', ref_id: `@${snap}:d2`, available_actions: ['Click'] }],
+          },
+        ],
+      },
+    });
+    const mint4 = minter();
+    const tl1 = projectSnapshot(textless('t1'), mint4);
+    const tl2 = projectSnapshot(textless('t2'), mint4);
+    expect(tl2.root.children?.[1]?.children?.[0]?.ref.id).not.toBe(tl1.root.children?.[1]?.children?.[0]?.ref.id);
+    const imageCards = (snap: string, firstContact: string): RawSnapshot => ({
+      snapshot_id: snap,
+      complete: true,
+      tree: {
+        role: 'window',
+        name: 'Contacts',
+        children: [
+          {
+            role: 'group',
+            ref_id: `@${snap}:c1`,
+            children: [
+              { role: 'image', name: firstContact, ref_id: `@${snap}:i1` },
+              { role: 'button', name: 'Archive', ref_id: `@${snap}:a1`, available_actions: ['Click'] },
+              { role: 'button', name: 'Delete', ref_id: `@${snap}:d1`, available_actions: ['Click'] },
+            ],
+          },
+          {
+            role: 'group',
+            ref_id: `@${snap}:c2`,
+            children: [
+              { role: 'image', name: 'Bob', ref_id: `@${snap}:i2` },
+              { role: 'button', name: 'Delete', ref_id: `@${snap}:d2`, available_actions: ['Click'] },
+            ],
+          },
+        ],
+      },
+    });
+    const mint5 = minter();
+    const img1 = projectSnapshot(imageCards('i1', 'Alice'), mint5);
+    const img2 = projectSnapshot(imageCards('i2', 'Carol'), mint5);
+    expect(img2.root.children?.[0]?.children?.find((node) => node.name === 'Delete')?.ref.id).not.toBe(
+      img1.root.children?.[0]?.children?.find((node) => node.name === 'Delete')?.ref.id,
+    );
+    expect(img2.root.children?.[1]?.children?.find((node) => node.name === 'Delete')?.ref.id).toBe(
+      img1.root.children?.[1]?.children?.find((node) => node.name === 'Delete')?.ref.id,
+    );
+    const headingActionCards = (snap: string, order: string): RawSnapshot => ({
+      snapshot_id: snap,
+      complete: true,
+      tree: {
+        role: 'window',
+        name: 'Orders',
+        children: [
+          {
+            role: 'group',
+            ref_id: `@${snap}:c1`,
+            children: [
+              { role: 'heading', name: 'Order details', level: 2 },
+              { role: 'statictext', value: order },
+              { role: 'button', name: 'Delete', ref_id: `@${snap}:d1`, available_actions: ['Click'] },
+            ],
+          },
+          {
+            role: 'group',
+            ref_id: `@${snap}:c2`,
+            children: [
+              { role: 'heading', name: 'Summary', level: 2 },
+              { role: 'statictext', value: 'Total' },
+              { role: 'button', name: 'Export', ref_id: `@${snap}:e2`, available_actions: ['Click'] },
+            ],
+          },
+        ],
+      },
+    });
+    const mint6 = minter();
+    const ord1 = projectSnapshot(headingActionCards('o1', 'Order A'), mint6);
+    const ord2 = projectSnapshot(headingActionCards('o2', 'Order B'), mint6);
+    expect(ord2.root.children?.[0]?.children?.find((node) => node.name === 'Delete')?.ref.id).not.toBe(
+      ord1.root.children?.[0]?.children?.find((node) => node.name === 'Delete')?.ref.id,
+    );
+    const nestedHeadingCards = (snap: string, person: string, linkLabel: string): RawSnapshot => ({
+      snapshot_id: snap,
+      complete: true,
+      tree: {
+        role: 'window',
+        name: 'Nested',
+        children: [
+          {
+            role: 'group',
+            name: 'Card',
+            ref_id: `@${snap}:c1`,
+            children: [
+              { role: 'heading', name: 'Contact', children: [{ role: 'statictext', value: person }] },
+              { role: 'button', name: 'Delete', ref_id: `@${snap}:d1`, available_actions: ['Click'] },
+            ],
+          },
+          {
+            role: 'group',
+            name: 'Card',
+            ref_id: `@${snap}:c2`,
+            children: [{ role: 'heading', name: 'Order updated', children: [{ role: 'link', name: linkLabel, ref_id: `@${snap}:l2`, available_actions: ['Click'] }] }],
+          },
+        ],
+      },
+    });
+    const mint7 = minter();
+    const nh1 = projectSnapshot(nestedHeadingCards('n1', 'Alice', 'Open order A'), mint7);
+    const nh2 = projectSnapshot(nestedHeadingCards('n2', 'Carol', 'Open order B'), mint7);
+    expect(nh2.root.children?.[0]?.children?.find((node) => node.name === 'Delete')?.ref.id).not.toBe(
+      nh1.root.children?.[0]?.children?.find((node) => node.name === 'Delete')?.ref.id,
+    );
+    expect(nh2.root.children?.[1]?.ref.id).not.toBe(nh1.root.children?.[1]?.ref.id);
+  });
+
+  it('disambiguates named text siblings by displayed value without positional fallback and preserves whitespace in display labels', () => {
+    const texts = (snap: string, values: readonly string[]): RawSnapshot => ({
+      snapshot_id: snap,
+      complete: true,
+      tree: {
+        role: 'window',
+        name: 'Files',
+        children: values.map((value, index) => ({
+          role: 'statictext',
+          name: 'Filename',
+          value,
+          bounds: { x: 10, y: 10 + index * 24, width: 100, height: 20 },
+        })),
+      },
+    });
+    const mint = minter();
+    const first = projectSnapshot(texts('s1', ['Alice', 'Bob']), mint);
+    const shifted = projectSnapshot(texts('s2', ['Bob', 'Carol']), mint);
+    expect(shifted.root.children?.[0]?.ref.id).toBe(first.root.children?.[1]?.ref.id);
+    expect(shifted.root.children?.[0]?.ref.id).not.toBe(first.root.children?.[0]?.ref.id);
+    expect(shifted.root.children?.[1]?.ref.id).not.toBe(first.root.children?.[0]?.ref.id);
+    const dup1 = projectSnapshot(texts('d1', ['Same', 'Same']), mint);
+    const dup2 = projectSnapshot(texts('d2', ['Same', 'Same']), mint);
+    expect((dup2.root.children ?? []).map((n) => n.ref.id).some((id) => (dup1.root.children ?? []).map((n) => n.ref.id).includes(id))).toBe(false);
+    const tiles = (snap: string, firstFile: string): RawSnapshot => ({
+      snapshot_id: snap,
+      complete: true,
+      tree: {
+        role: 'window',
+        name: 'Finder',
+        children: [
+          { role: 'group', ref_id: `@${snap}:t1`, children: [{ role: 'image', name: firstFile }, { role: 'statictext', value: firstFile }] },
+          { role: 'group', ref_id: `@${snap}:t2`, children: [{ role: 'image', name: 'Other' }, { role: 'statictext', value: 'Other' }] },
+        ],
+      },
+    });
+    const mint2 = minter();
+    const draft1 = projectSnapshot(tiles('w1', 'Draft'), mint2);
+    const draft2 = projectSnapshot(tiles('w2', ' Draft'), mint2);
+    expect(draft2.root.children?.[0]?.ref.id).not.toBe(draft1.root.children?.[0]?.ref.id);
+    expect(draft2.root.children?.[1]?.ref.id).toBe(draft1.root.children?.[1]?.ref.id);
+  });
+
+  it('invalidates non-interactive leaf nth keys when any sibling in the same group is added or removed', () => {
+    const mixed = (snap: string, extraTile: boolean): RawSnapshot => ({
+      snapshot_id: snap,
+      complete: true,
+      tree: {
+        role: 'window',
+        name: 'Board',
+        children: [
+          { role: 'layoutitem', ref_id: `@${snap}:a`, children: [{ role: 'statictext', value: 'Tile A' }] },
+          ...(extraTile ? [{ role: 'layoutitem', ref_id: `@${snap}:b`, children: [{ role: 'statictext', value: 'Tile B' }] }] : []),
+          { role: 'layoutitem', ref_id: `@${snap}:leaf1` },
+          { role: 'layoutitem', ref_id: `@${snap}:leaf2` },
+        ],
+      },
+    });
+    const mint = minter();
+    const before = projectSnapshot(mixed('s1', false), mint);
+    const same = projectSnapshot(mixed('s2', false), mint);
+    const grown = projectSnapshot(mixed('s3', true), mint);
+    const leafIds = (screen: typeof before) => (screen.root.children ?? []).filter((node) => (node.children?.length ?? 0) === 0).map((node) => node.ref.id);
+    expect(leafIds(same)).toEqual(leafIds(before));
+    expect(leafIds(grown).some((id) => leafIds(before).includes(id))).toBe(false);
+  });
+
+  it('disables unnamed-group landmark keys and display-container nth keys on interactive snapshots', () => {
+    const prunedCards = (snap: string): RawSnapshot => ({
+      snapshot_id: snap,
+      complete: true,
+      tree: {
+        role: 'window',
+        name: 'Posts',
+        children: [
+          {
+            role: 'scrollarea',
+            ref_id: `@${snap}:sb`,
+            available_actions: ['Scroll'],
+            scroll_axes: ['vertical'],
+            children: [{ role: 'outline', ref_id: `@${snap}:out`, children: [{ role: 'treeitem', name: 'Drafts', ref_id: `@${snap}:ti` }] }],
+          },
+          {
+            role: 'scrollarea',
+            ref_id: `@${snap}:main`,
+            available_actions: ['Scroll'],
+            scroll_axes: ['vertical'],
+            children: [
+              {
+                role: 'group',
+                ref_id: `@${snap}:c1`,
+                children: [
+                  { role: 'button', name: 'Publish', ref_id: `@${snap}:p1`, available_actions: ['Click'] },
+                  { role: 'button', name: 'Delete', ref_id: `@${snap}:d1`, available_actions: ['Click'] },
+                ],
+              },
+              {
+                role: 'group',
+                ref_id: `@${snap}:c2`,
+                children: [
+                  { role: 'button', name: 'Unpublish', ref_id: `@${snap}:u2`, available_actions: ['Click'] },
+                  { role: 'button', name: 'Delete', ref_id: `@${snap}:d2`, available_actions: ['Click'] },
+                ],
+              },
+              { role: 'layoutitem', ref_id: `@${snap}:li1`, available_actions: ['ScrollTo'] },
+              { role: 'layoutitem', ref_id: `@${snap}:li2`, available_actions: ['ScrollTo'] },
+              { role: 'scrollbar', ref_id: `@${snap}:bar1` },
+              { role: 'scrollbar', ref_id: `@${snap}:bar2` },
+            ],
+          },
+        ],
+      },
+    });
+    const mint = minter();
+    const first = projectSnapshot(prunedCards('s1'), mint, { interactive: true });
+    const second = projectSnapshot(prunedCards('s2'), mint, { interactive: true });
+    expect(second.root.children?.[0]?.ref.id).toBe(first.root.children?.[0]?.ref.id);
+    expect(second.root.children?.[1]?.ref.id).toBe(first.root.children?.[1]?.ref.id);
+    const main = (screen: typeof first) => screen.root.children?.[1]?.children ?? [];
+    const deleteIds = (screen: typeof first) => main(screen).slice(0, 2).map((card) => card.children?.find((node) => node.name === 'Delete')?.ref.id);
+    expect(deleteIds(second).some((id) => deleteIds(first).includes(id))).toBe(false);
+    const layoutItemIds = (screen: typeof first) => main(screen).filter((node) => node.role === 'layoutitem').map((node) => node.ref.id);
+    expect(layoutItemIds(second).some((id) => layoutItemIds(first).includes(id))).toBe(false);
+    const scrollbarIds = (screen: typeof first) => main(screen).filter((node) => node.role === 'scrollbar').map((node) => node.ref.id);
+    expect(scrollbarIds(second)).toEqual(scrollbarIds(first));
   });
 });

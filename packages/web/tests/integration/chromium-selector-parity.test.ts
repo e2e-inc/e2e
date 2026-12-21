@@ -1,8 +1,3 @@
-/**
- * Playwright selector and role-query parity regressions for Chromium CDP,
- * verified side-by-side against Playwright Chromium where applicable.
- */
-
 import { chromium, type Browser, type Page } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { LocatorExpression } from '@e2e-dev/core/engine';
@@ -72,8 +67,9 @@ describe('Chromium CDP selector and role-query parity', () => {
         <div role="button" disabled data-testid="custom">Custom</div>
         <div aria-disabled="true"><button data-testid="desc">Desc</button></div>
         <select disabled><option data-testid="opt-enabled">Berlin</option><option disabled data-testid="opt-disabled">Paris</option></select>
-        <fieldset disabled><select><option data-testid="opt-fs-disabled">Rome</option></select></fieldset>
-        <fieldset disabled><div id="shadow-fs-host"></div></fieldset>
+        <fieldset disabled data-testid="fs"><select><option data-testid="opt-fs-disabled">Rome</option><optgroup label="Fenced" data-testid="og-fs-disabled"><option>Milan</option></optgroup></select></fieldset>
+        <fieldset disabled data-testid="fs-shadow"><div id="shadow-fs-host"></div></fieldset>
+        <select disabled><optgroup label="Open" data-testid="og-enabled"><option>Oslo</option></optgroup><optgroup label="Closed" disabled data-testid="og-disabled"><option>Lima</option></optgroup></select>
       `,
       () => {
         document.getElementById('shadow-fs-host')!.attachShadow({ mode: 'open' }).innerHTML =
@@ -87,6 +83,20 @@ describe('Chromium CDP selector and role-query parity', () => {
     await expectSameAsPlaywright('role=option[name="Rome"][disabled=true]', ['opt-fs-disabled']);
     await expectSameAsPlaywright('role=option[name="Tokyo"][disabled=false]', ['opt-shadow-enabled']);
     await expectSameAsPlaywright('role=option[name="Tokyo"][disabled=true]', []);
+    await expectSameAsPlaywright('role=group[disabled=true][include-hidden]', ['og-fs-disabled', 'og-disabled']);
+    await expectSameAsPlaywright('role=group[disabled=false][include-hidden]', ['fs', 'fs-shadow', 'og-enabled']);
+  });
+
+  it('finds a native optgroup by the name its label attribute gives, as Playwright does', async () => {
+    await setBoth(`
+      <select multiple aria-label="Sessions">
+        <optgroup label="Thursday" data-testid="thursday"><option>Intro</option></optgroup>
+        <optgroup label="Friday" data-testid="friday"><option>Intro</option></optgroup>
+      </select>
+    `);
+    expect(await pwPage.getByRole('group', { name: 'Friday', exact: true }).getAttribute('data-testid')).toBe('friday');
+    expect((await handle.locate(byRole('group', 'Friday'), op)).map((node) => [node.testId, node.name])).toEqual([['friday', 'Friday']]);
+    await expectSameAsPlaywright('role=group[name="Friday"]', ['friday']);
   });
 
   it('aligns raw role= names that hold a presentational icon, whose alt and title add nothing', async () => {
@@ -94,10 +104,35 @@ describe('Chromium CDP selector and role-query parity', () => {
       <button data-testid="pres-alt"><img role="presentation" alt="icon">Dismiss</button>
       <button data-testid="pres-title"><span role="none" title="Tip"></span>Open</button>
       <button data-testid="pres-global"><img role="none" aria-hidden="false" alt="icon">Close</button>
+      <button data-testid="pres-svg"><svg role="presentation" width="10" height="10"><title>Star</title></svg>Save</button>
     `);
     await expectSameAsPlaywright('role=button[name="Dismiss"]', ['pres-alt']);
     await expectSameAsPlaywright('role=button[name="Open"]', ['pres-title']);
     await expectSameAsPlaywright('role=button[name="iconClose"]', ['pres-global']);
+    await expectSameAsPlaywright('role=button[name="Save"]', ['pres-svg']);
+  });
+
+  it('aligns raw role= names that any SVG element takes from its child title, not only an <svg>', async () => {
+    await setBoth(`
+      <svg width="100" height="40">
+        <g role="button" data-testid="seat"><title>Seat A1</title><rect width="40" height="40"/></g>
+        <a href="#b2" data-testid="seat-link"><title>Seat B2</title><rect x="50" width="40" height="40"/></a>
+      </svg>
+    `);
+    await expectSameAsPlaywright('role=button[name="Seat A1"]', ['seat']);
+    await expectSameAsPlaywright('role=link[name="Seat B2"]', ['seat-link']);
+    await setBoth(`
+      <svg width="100" height="40"><a href="#home" data-testid="home-link"><g role="img"><title>Home</title><rect width="40" height="40"/></g></a></svg>
+      <svg width="100" height="40"><a href="#back" data-testid="back-link"><g role="group"><title>Back</title><rect width="40" height="40"/></g></a></svg>
+    `);
+    await expectSameAsPlaywright('role=link[name="Home"]', ['home-link']);
+    await expectSameAsPlaywright('role=link[name="Back"]', ['back-link']);
+    await setBoth(`
+      <svg width="100" height="40"><a href="#x" data-testid="blank-title"><title> </title><title>Second</title><text y="20">Text</text></a></svg>
+      <svg width="100" height="40"><foreignObject role="button" data-testid="html-title" width="100" height="40"><title>Bogus</title><span>Go</span></foreignObject></svg>
+    `);
+    await expectSameAsPlaywright('role=link[name=""]', ['blank-title']);
+    await expectSameAsPlaywright('role=button[name="Go"]', ['html-title']);
   });
 
   it('aligns raw role= shadow-host accname in default and include-hidden modes', async () => {
@@ -123,7 +158,9 @@ describe('Chromium CDP selector and role-query parity', () => {
         <optgroup hidden label="Hidden"><option data-testid="opt-hidden">One</option></optgroup>
         <optgroup hidden class="show-og" label="Shown"><option data-testid="opt-shown-override">Override</option></optgroup>
         <option data-testid="opt-vis">Two</option>
+        <option data-testid="opt-label" label="Compact layout">Compact</option>
       </select>
+      <button data-testid="opt-label-btn">Pick <select><option label="Large" data-testid="opt-label-inner">L</option></select></button>
       <div role="button" data-testid="status-btn">Inbox <span role="status" aria-labelledby="counter">3</span></div><span id="counter">Unread</span>
       <div role="button" data-testid="empty-block">Alpha<div></div>Beta</div>
       <input type="text" placeholder="Hello" data-testid="ph-text">
@@ -143,7 +180,9 @@ describe('Chromium CDP selector and role-query parity', () => {
       <div role="button" data-testid="fig-aria-btn">Open <figure aria-label="Photo"><figcaption>Caption</figcaption></figure></div>
       <div role="button" aria-owns="owned-fig" data-testid="fig-owns-btn">Open <figure id="owned-fig" aria-label="Snap"></figure></div>
     `);
-    await expectSameAsPlaywright('role=option', ['opt-shown-override', 'opt-vis']);
+    await expectSameAsPlaywright('role=option', ['opt-shown-override', 'opt-vis', 'opt-label', 'opt-label-inner']);
+    await expectSameAsPlaywright('role=option[name="Compact layout"]', ['opt-label']);
+    await expectSameAsPlaywright('role=button[name="Pick Large"]', ['opt-label-btn']);
     await expectSameAsPlaywright('role=button[name="Inbox Unread"]', ['status-btn']);
     await expectSameAsPlaywright('role=button[name="Alpha Beta"]', ['empty-block']);
     await expectSameAsPlaywright('role=button[name="AlphaBeta"]', []);
@@ -172,6 +211,53 @@ describe('Chromium CDP selector and role-query parity', () => {
     await expectSameAsPlaywright('button:text-matches("^Save")', ['outer']);
     await expectSameAsPlaywright('text=/^Save/', ['outer', 'deep']);
     expect(await rawIds('text:light=/^Hello/')).toEqual([]);
+  });
+
+  it('leaves out a shadow host whose shadow root as a whole holds the text, as Playwright\'s getByText does', async () => {
+    await setBoth('<x-price data-testid="price"></x-price><x-note data-testid="note"></x-note>', () => {
+      document.querySelector('x-price')!.attachShadow({ mode: 'open' }).innerHTML = '<span>USD </span><b>42.00</b>';
+      document.querySelector('x-note')!.attachShadow({ mode: 'open' }).innerHTML = 'Bare note';
+    });
+    const byText = (value: string, exact: boolean): LocatorExpression => ({ kind: 'query', query: { kind: 'text', value: { kind: 'string', value, exact } } });
+    for (const text of ['USD 42.00', 'Bare note']) {
+      for (const exact of [true, false]) {
+        expect(await pwPage.getByText(text, { exact }).count(), text).toBe(0);
+        expect(await handle.locate(byText(text, exact), op), text).toEqual([]);
+      }
+    }
+    await setBoth('<div data-testid="outer">Price: <x-price data-testid="host">USD </x-price></div>', () => {
+      document.querySelector('x-price')!.attachShadow({ mode: 'open' }).innerHTML = '<slot></slot>42';
+    });
+    const regex = /^(?:Price:.*)?42$/;
+    expect(await pwPage.getByText(regex).evaluateAll((els) => els.map((el) => el.getAttribute('data-testid')))).toEqual(['outer']);
+    const located = await handle.locate({ kind: 'query', query: { kind: 'text', value: { kind: 'regexp', source: regex.source, flags: regex.flags } } }, op);
+    expect(located.map((node) => node.testId)).toEqual(['outer']);
+  });
+
+  it('keeps an or() inside a has filter in document order across an open shadow root, as outside the filter', async () => {
+    await setBoth('<article data-testid="account"><div id="profile"></div><div data-testid="fallback">No priority</div></article>', () => {
+      document.getElementById('profile')!.attachShadow({ mode: 'open' }).innerHTML = '<div data-testid="profile"><span data-testid="vip">Priority</span></div>';
+    });
+    const byTestId = (value: string, scope?: LocatorExpression): LocatorExpression => ({
+      kind: 'query',
+      query: { kind: 'testId', value: { kind: 'string', value, exact: true } },
+      ...(scope === undefined ? {} : { scope }),
+    });
+    const preferred: LocatorExpression = { kind: 'index', index: 'first', source: { kind: 'union', left: byTestId('profile'), right: byTestId('fallback') } };
+    const pwPreferred = pwPage.getByTestId('profile').or(pwPage.getByTestId('fallback')).first();
+    expect(await pwPreferred.getAttribute('data-testid')).toBe('profile');
+    expect(await pwPage.getByTestId('account').filter({ has: pwPreferred.getByTestId('vip') }).count()).toBe(1);
+    expect((await handle.locate(preferred, op)).map((node) => node.testId)).toEqual(['profile']);
+    expect(await handle.locate({ kind: 'filter', source: byTestId('account'), has: byTestId('vip', preferred) }, op)).toHaveLength(1);
+  });
+
+  it("lists a scope host's own shadow matches before its slotted children's shadow matches", async () => {
+    await setBoth('<x-drawer><button data-testid="light">Light</button><x-action></x-action></x-drawer>', () => {
+      const drawer = document.querySelector('x-drawer')!;
+      drawer.attachShadow({ mode: 'open' }).innerHTML = '<button data-testid="expand">Expand</button><slot></slot>';
+      drawer.querySelector('x-action')!.attachShadow({ mode: 'open' }).innerHTML = '<button data-testid="close">Close</button>';
+    });
+    await expectSameAsPlaywright('x-drawer >> button', ['light', 'expand', 'close']);
   });
 
   it('validates CSS syntax up front while matching Playwright on empty-prefix non-CSS chains, shorthand quotes, and uppercase pseudo-classes', async () => {
@@ -223,7 +309,6 @@ describe('Chromium CDP selector and role-query parity', () => {
     await expectSameAsPlaywright('#empty-shadow-form >> form:has(button)', []);
     expect(await rawIds('role=button[name="Go"]')).toEqual(['go']);
     await expectSameAsPlaywright('form[data-testid="contents-form"]:visible', ['contents-form']);
-    // Direct node-ops check: <form><input name="parentElement"> must not loop infinitely in option disabled checks.
     const parentShadowIds = await tab.evaluate(
       `(() => {
         const host = document.createElement('div');
@@ -248,5 +333,18 @@ describe('Chromium CDP selector and role-query parity', () => {
 
     const [btn] = await handle.locate(rawSelector('#btn'), op);
     await expect(handle.perform(btn!.ref, { kind: 'check' }, op)).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
+  });
+
+  it('reads XPath, fills, and types on a page that replaced the global Document, as MooTools does', async () => {
+    const tab = await testPage(handle);
+    await setBoth('<input data-testid="name"><ul><li data-testid="a">a</li><li data-testid="b">b</li></ul>', () => {
+      Reflect.set(window, 'Document', function Document() {});
+    });
+    await expectSameAsPlaywright('//li', ['a', 'b']);
+
+    const [input] = await handle.locate(rawSelector('[data-testid="name"]'), op);
+    await handle.perform(input!.ref, { kind: 'fill', value: 'Ada', sensitive: false }, op);
+    await handle.keyboard.type({ text: '!', replace: false }, op);
+    expect(await tab.evaluate(() => document.querySelector('input')!.value)).toBe('Ada!');
   });
 });

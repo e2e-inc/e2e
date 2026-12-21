@@ -216,7 +216,7 @@ calls on `context` run only in a browser, so a test that uses them declares
 | --- | --- |
 | `import { test, expect } from '@playwright/test'` | `import { test } from '@e2e-dev/web'` and `import { expect } from 'e2e'` |
 | `{ page }` in a test | `{ screen, context }` |
-| `test()`, `test.describe()`, `test.only`, `test.fail()`, `test.skip(title, fn)`, `test.skip(condition, reason)`, `test.fixme(title, fn)`, `test.fixme(condition, reason)` | the same, but a serial group takes `skip` on the group instead; the conditional forms work inside a test body or `beforeEach` |
+| `test()`, `test.describe()`, `test.only`, `test.fail()`, `test.skip(title, fn)`, `test.skip(condition, reason)`, `test.fixme(title, fn)`, `test.fixme(condition, reason)` | the same, but a serial group takes `skip` on the group instead; the conditional forms work inside a test body or `beforeEach`. Use `test.skip(!!process.env.CI)` because `test.skip(process.env.CI)` always skips. Await Promises and call functions before passing their results as conditions to avoid `INVALID_ARGUMENT`. |
 | `test.setTimeout()` | the same inside a test body, `beforeEach`, or `beforeAll` (that hook's own timeout); `afterEach` and `afterAll` cannot call it. In a `describe` callback, pass `{ timeout }` to `test.describe` instead. There is no `0` for no timeout: pass a large value |
 | `test.slow()`, `test.slow(condition, description)` | the same inside a test body or `beforeEach`: triples the test's timeout in force; in `beforeAll`, that hook's own timeout. Once per attempt, as in Playwright. At describe level (any form) it is a `COLLECTION_ERROR`: call it in a `beforeEach` |
 | `beforeEach`, `afterEach`, `beforeAll`, `afterAll` | the same, with no title; `beforeAll` and `afterAll` get worker fixtures, not `context` or `screen` |
@@ -318,7 +318,7 @@ purpose. Use the workaround, or keep the test in Playwright.
 | --- | --- |
 | `devices['iPhone 15']`, `isMobile` | `web({ viewport, userAgent, deviceScaleFactor, touchscreen: true })` for size, user agent, scale factor, and touch on Chromium. `touchscreen` turns on touch only and doesn't emulate `isMobile` or a phone; use a mobile target for a simulator, emulator, or real device, and see [`touchscreen`](/reference/web#touchscreen) |
 | `waitForFunction()` | `expect.poll` over `screen.evaluate` |
-| `page.on('request')`, `response.ok()` | Wait for one request with `context.waitForRequest` or `context.waitForResponse`. To observe every request, record `route.request` in a `context.route` handler and call `route.fallback()`. For `response.ok()`, use `expect(response).toBeOK()`, or read the `ok` property. Older versions of `@e2e-dev/web` may leave `ok` unset. Both pass on a 200 to 299 status only, where Playwright's `ok()` also passes on status `0` |
+| `page.on('request')`, `page.requests()`, `response.ok()` | Use [`context.trackRequests(pattern?)`](/reference/web#trackrequests) to record matching requests, inspect `tracker.requests()`, wait after an action with `tracker.waitFor()`, or count calls with `await expect.poll(() => tracker.count).toBe(n)`. For a single upcoming request, use `context.waitForRequest` or `context.waitForResponse`. For `response.ok()`, use `expect(response).toBeOK()`, or read the `ok` property. Older versions of `@e2e-dev/web` may leave `ok` unset. Both pass on a 200 to 299 status only, where Playwright's `ok()` also passes on status `0` |
 | `route.fulfill({ response })`, `route.abort(code)`, `route.fetch(options)`, `request.postDataJSON()` | Pass `status`, `headers`, and `body` from `route.fetch()` to `route.fulfill()`. For `postDataJSON()`, read `postData` on the `WebRequest`: `undefined` with no body, where Playwright returns `null`; `JSON.parse` it for JSON, `Object.fromEntries(new URLSearchParams(postData))` for a form |
 | `page.addLocatorHandler()` | Dismiss the overlay in `beforeEach`, or set its consent cookie with `context.setCookies` |
 | `setGeolocation()`, `grantPermissions()` | A `context.addInitScript` stub; `app.permissions` on the target |
@@ -369,7 +369,7 @@ purpose. Use the workaround, or keep the test in Playwright.
 | `page.waitForTimeout(ms)`, `page.waitForNavigation()` | A locator assertion on the state you wait for; `screen.waitForURL(url)` |
 | `--only-changed` | `--changed-since <ref>` with a [test filter](/filters) in `filters` |
 | `page.$()`, `$eval()`, `elementHandle()`, non-JSON `evaluate` values, `locator.page()` | Locators, and `screen.evaluate` with JSON in and out, which the report records and redacts. Pass `screen` to a page object |
-| A dialog with no handler, dismissed silently | `context.onDialog('dismiss')`. An unhandled dialog fails the next step |
+| A dialog with no handler, dismissed silently | `context.onDialog('dismiss')`. An unhandled `alert`, `confirm`, or `prompt` fails the next step |
 | `page.goto('data:...')`, `'file://...'` | `route.fulfill({ body, contentType: 'text/html' })` on an app URL. Only `http` and `https` open |
 | `getByRole(role, { includeHidden })` | `screen.locator('role=button[include-hidden=true]')`. A role query follows the accessibility tree |
 | `--grep @smoke` for a tag, a regex positional, `file:line:column` | `--tag smoke`; a glob or a bare name; `file:line` |

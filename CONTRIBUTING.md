@@ -190,7 +190,7 @@ pnpm build
 Before sending a pull request, make sure the full gate passes:
 
 ```sh
-pnpm check   # lint -> check:dead-code -> typecheck -> docs:check
+pnpm check   # typecheck -> lint -> check:dead-code -> docs:check
 pnpm test    # unit + integration
 ```
 
@@ -267,7 +267,8 @@ squash-merged, so the PR title is the commit; the
 [`writing-pr`](./.dev/skills/writing-pr/SKILL.md) skill describes the body,
 including the `## Verified` section every PR carries. Coding agents open PRs
 through the [`ship-pr`](./.dev/skills/ship-pr/SKILL.md) skill and babysit
-them until the [`Ready for Human Review`](#ready-for-human-review) label is
+them until either merged (for eligible team `risk:low` PRs with no public API
+change) or the [`Ready for Human Review`](#ready-for-human-review) label is
 on.
 
 ### Changesets

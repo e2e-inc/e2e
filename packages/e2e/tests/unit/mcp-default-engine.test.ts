@@ -7,13 +7,11 @@ import { loadEngine } from '../../src/session/default-engine.ts';
 
 const { version } = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string };
 
-/** A module whose default export returns an Engine, carrying the options it was called with. */
 const FACTORY = `export default (options) => ({ name: 'fake', version: '1.0.0', platform: 'test', options });\n`;
 
 let root: string;
 let lookup: { cwd: string; enginesDir: string };
 
-/** Installs `name` under `dir/node_modules` with `source` as its entry, and `subpaths` as further entries, each exported under `condition`. */
 function install(dir: string, name: string, source: string, subpaths: Readonly<Record<string, string>> = {}, condition = 'default'): void {
   const packageDir = path.join(dir, 'node_modules', name);
   mkdirSync(packageDir, { recursive: true });
@@ -95,9 +93,7 @@ describe('loadEngine', () => {
     expect(engine.options.device.region).toBe('eu');
     expect(engine.options.device.acquire()).toBe('leased');
     expect(engine.options.pool[0]?.name).toBe('cloud');
-    // An object with any other key is an option value, not a factory call.
     expect(engine.options.app).toEqual({ package: 'left alone', bundleId: 'x' });
-    // Nor is the options object itself, whatever its keys.
     expect(await loadEngine({ package: 'engine', options: { package: 'com.example.app' } }, lookup)).toMatchObject({ options: { package: 'com.example.app' } });
   });
 
@@ -226,13 +222,10 @@ describe('loadEngine nested export conditions', () => {
     const child = spawnSync(process.execPath, ['--input-type=module', '-e', PROGRAM, '--', loader, spec], { cwd: lookup.cwd, encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '' } });
     expect(child.status, child.stderr).toBe(0);
     const { native, loaded } = JSON.parse(child.stdout.trim()) as { native: unknown; loaded: unknown };
-    if (expected !== null) {
-      expect(native).toBe(expected);
-      expect(loaded).toBe(expected);
-      return;
-    }
-    expect(native).toMatchObject({ code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' });
-    expect(loaded).toMatchObject({ code: 'INVALID_CONFIG', message: expect.stringContaining('package ' + spec + ' is installed at ' + dir + ' but its entry cannot be resolved') });
+    const nativeError = expect.objectContaining({ code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' });
+    const loadError = expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringContaining('package ' + spec + ' is installed at ' + dir + ' but its entry cannot be resolved') });
+    expect(native).toEqual(expected ?? nativeError);
+    expect(loaded).toEqual(expected ?? loadError);
   });
 
   it('reports the first installed copy whose conditions block the entry, and looks no further for it', async () => {

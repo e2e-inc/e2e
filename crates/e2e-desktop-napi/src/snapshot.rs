@@ -878,6 +878,7 @@ impl Walk {
             && !node.subtree_truncated
             && node.children_count.is_none()
             && !node.states.contains(&"secure")
+            && !(node.states.contains(&"focused") && node.states.contains(&"disabled"))
         {
             return None;
         }
@@ -900,6 +901,14 @@ impl Walk {
             _ => (None, false),
         };
         Self::focused_on(request, home, focused, focus_unknown)
+    }
+
+    /// A walk already stopped by the deadline, without sending `AXFocusedUIElement`.
+    pub(crate) fn timed_out(request: &Request, home: Home) -> Self {
+        let mut walk = Self::focused_on(request, home, None, false);
+        walk.timed_out = true;
+        walk.complete = false;
+        walk
     }
 
     /// A walk of elements at `home` whose app holds its focus in `focused`, or did not say where (`focus_unknown`).
