@@ -1759,6 +1759,39 @@ describe('deterministic actions', () => {
     expect(h.fake.lastArgs('interactions.press')).toEqual({ ref: '@e4' });
   });
 
+  it('waits before tapping a control that stayed in place on Android when the last action swapped a text row for one with another test id', async () => {
+    const h = harness({ platform: 'android', transition: 120 });
+    const row = (identifier: string): RawNode => ({ ref: `@${identifier}`, index: 11, parentIndex: 0, depth: 1, type: 'android.widget.TextView', label: 'Inbox', identifier, rect: { x: 0, y: 600, width: 390, height: 44 } });
+    h.fake.respond('capture.snapshot', () => settingsWith(row('row-a')));
+    await openHandle(h);
+    await sleep(150);
+    await h.handle.perform!((await observed(h, 'Back')).ref, { kind: 'tap' }, test());
+    await sleep(150);
+    await h.handle.perform!((await observed(h, 'Back')).ref, { kind: 'tap' }, test());
+    const pushedAt = Date.now();
+    h.fake.respond('capture.snapshot', () => settingsWith(row('row-b')));
+
+    await h.handle.perform!((await observed(h, 'About')).ref, { kind: 'tap' }, test());
+
+    expect(Date.now() - pushedAt).toBe(120);
+    expect(h.fake.lastArgs('interactions.press')).toEqual({ ref: '@e4' });
+  });
+
+  it('acts at once on Android when only the text and width of a text row with a test id changed with the last action', async () => {
+    const h = harness({ platform: 'android', transition: 120 });
+    const row: RawNode = { ref: '@row', index: 11, parentIndex: 0, depth: 1, type: 'android.widget.TextView', label: 'Count 1', identifier: 'count', rect: { x: 0, y: 600, width: 80, height: 44 } };
+    h.fake.respond('capture.snapshot', () => settingsWith(row));
+    await openHandle(h);
+    await sleep(150);
+    await h.handle.perform!((await observed(h, 'Back')).ref, { kind: 'tap' }, test());
+    await sleep(150);
+    await h.handle.perform!((await observed(h, 'Back')).ref, { kind: 'tap' }, test());
+    h.fake.respond('capture.snapshot', () => settingsWith({ ...row, label: 'Count 10', rect: { x: 0, y: 600, width: 96, height: 44 } }));
+    await sleep(100);
+
+    await tapsAtOnce(h, await observed(h, 'About'), { ref: '@e4' });
+  });
+
   it('acts at once when only text changed with the last action', async () => {
     const h = harness({ transition: 120 });
     await openHandle(h);

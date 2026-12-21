@@ -169,10 +169,15 @@ type ProjectedScreen = ProjectedSnapshot & {
 
 function layoutOf(index: readonly ProjectedNode[]): string {
   const rects = index
-    .flatMap(({ onKeyboard, node: { role, testId, rect } }) =>
-      onKeyboard || role === 'text' || rect === undefined
+    .flatMap(({ onKeyboard, node: { role, testId, rect } }) => {
+      if (onKeyboard) return [];
+
+      if (role === 'text') return testId === undefined ? [] : [`text ${testId}`];
+
+      return rect === undefined
         ? []
-        : [`${role ?? ''} ${testId ?? ''} ${Math.round(rect.x)},${Math.round(rect.y)},${Math.round(rect.width)},${Math.round(rect.height)}`])
+        : [`${role ?? ''} ${testId ?? ''} ${Math.round(rect.x)},${Math.round(rect.y)},${Math.round(rect.width)},${Math.round(rect.height)}`];
+    })
     .toSorted()
     .join('\n');
   return createHash('sha1').update(rects).digest('base64');
