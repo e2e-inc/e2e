@@ -2387,12 +2387,6 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
         }
         return false;
       };
-      const isDropped = memoizedUp((el) => parentOrHostOf(el), (el: Element): boolean => {
-        if (hidesSubtree(el, styleOf(el))) return true;
-        if (slotPathOf(el).dropped) return true;
-        const parent = parentOrHostOf(el);
-        return parent !== null && isDropped(parent);
-      });
       const collectTextPatterns = (current: AllCandidateFilter, into: TextFilterPattern[]): void => {
         if (current.kind === 'text') into.push(current.pattern);
         else if (current.kind === 'any') for (const sub of current.filters) collectTextPatterns(sub, into);
@@ -2508,7 +2502,6 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
         const index = include(el, parent, style);
         const node = nodes[index]!;
         markRoleRead(node, el, ariaHidden);
-        if (node.states.hidden && !isDropped(el) && isDrawnByLabel(el, style)) node.states.hidden = false;
         if (tag === 'iframe') markFrame(node, el, style);
         return index;
       };
@@ -2617,7 +2610,6 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
         index = include(el, parent, style);
         const node = nodes[index]!;
         markRoleRead(node, el, ariaHidden);
-        if (node.states.hidden && !dropped && isDrawnByLabel(el, style)) node.states.hidden = false;
         if (tag === 'iframe') {
           markFrame(node, el, style);
           return;
