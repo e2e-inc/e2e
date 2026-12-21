@@ -141,7 +141,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     documentRoot: boolean;
     checkableValue: boolean;
     emptyState: boolean;
-    rangeValue: boolean;
+    widgetValue: boolean;
   } =
     options.mode.kind === 'tree'
       ? {
@@ -153,7 +153,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
           documentRoot: true,
           checkableValue: false,
           emptyState: false,
-          rangeValue: false,
+          widgetValue: false,
         }
       : {
           attributes: null,
@@ -164,7 +164,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
           documentRoot: false,
           checkableValue: true,
           emptyState: true,
-          rangeValue: true,
+          widgetValue: true,
         };
 
   const memoized = <T,>(compute: (el: Element) => T): ((el: Element) => T) => {
@@ -1034,6 +1034,13 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     const prototype = localOf(el) === 'progress' ? HTMLProgressElement.prototype : HTMLMeterElement.prototype;
     const read = Object.getOwnPropertyDescriptor(prototype, 'value')?.get;
     return read === undefined ? null : String(read.call(el));
+  };
+
+  const widgetValueOf = (el: Element): string | null => {
+    const role = implicitRole(el);
+    if (role === 'textbox' || role === 'searchbox') return textOf(el);
+    if (role === 'combobox') return nameTextOf(el, true, el, true);
+    return RANGE_ROLES.indexOf(role ?? '') !== -1 ? rangeValueOf(el) : null;
   };
 
   const embeddedControlNameOf = (el: Element, walk: NameWalk): string | null => {
@@ -2070,8 +2077,8 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       const text = textContentOf(el).replace(/﻿/g, '');
       value = text.trim() === '' && (rendered === '' || rendered === '\n') ? '' : rendered;
       if (projection.textLimit !== null) value = value.slice(0, projection.textLimit);
-    } else if (projection.rangeValue && RANGE_ROLES.indexOf(implicitRole(el) ?? '') !== -1) {
-      value = rangeValueOf(el);
+    } else if (projection.widgetValue) {
+      value = widgetValueOf(el);
     }
     if (checked === null) checked = ariaBoolean(el, 'aria-checked');
     if (selectedState === null) selectedState = ariaBoolean(el, 'aria-selected');

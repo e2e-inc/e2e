@@ -245,6 +245,21 @@ describe('a checkable control\'s value', () => {
   });
 });
 
+describe('an ARIA text widget\'s value', () => {
+  it('reads a combobox, textbox, or searchbox that is no native control by the value Chromium reports', async () => {
+    await page.setContent(`
+      <div role="combobox" tabindex="0" data-testid="combobox" aria-label="Country"><img alt="Flag"> Japan<span hidden>Canada</span></div>
+      <div role="textbox" data-testid="textbox" aria-label="Notes">line1<br>line2</div>
+      <div role="searchbox" data-testid="searchbox" aria-label="Query">query</div>
+    `);
+    const options = { testIdAttribute: 'data-testid', secureFieldSelector: SECURE_FIELD_SELECTOR, mode: { kind: 'node' as const } };
+    const values = await Promise.all(
+      ['combobox', 'textbox', 'searchbox'].map(async (id) => (await page.getByTestId(id).evaluate(readSemanticsFunction<typeof options.mode>, options)).value),
+    );
+    expect(values).toEqual(['Flag Japan', 'line1\nline2', 'query']);
+  });
+});
+
 describe('a control adopted from another frame', () => {
   it('reads its value and checked or selected state, though it keeps that frame\'s prototypes', async () => {
     await page.setContent(`

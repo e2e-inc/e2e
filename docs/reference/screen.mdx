@@ -1551,7 +1551,8 @@ On a checkbox or radio, `inputValue()` and `toHaveValue` read its value
 attribute, `on` when it has none, whatever its checked state. `isChecked()`
 reads the state.
 
-`inputValue()` reads a range widget as
+`inputValue()` reads a range widget, or a `combobox`, `textbox`, or
+`searchbox` that is not a native form control, as
 [`toHaveValue`](/reference/expect#tohavevalue) does. Playwright's
 `inputValue()` throws on an ARIA widget.
 
