@@ -481,9 +481,10 @@ The options type is `ScreenshotOptions`.
   the viewport's top-left corner, or from the page's with `fullPage`. The part
   outside the screenshot is left out. As in Playwright, its width and height
   are rounded down to whole logical pixels, or with `fullPage` rounded to the
-  nearest pixel of the screenshot. A clip with nothing of the viewport inside
-  it is `INVALID_ARGUMENT` at once; one past the end of the page is retried
-  until the timeout, since the page may still grow.
+  nearest pixel of the screenshot, at least one. A clip that rounds down to no
+  pixels or has nothing of the viewport inside it is `INVALID_ARGUMENT` at
+  once; one past the end of the page is retried until the timeout, since the
+  page may still grow.
 
 </Fold>
 

@@ -25,6 +25,10 @@ export function clipOutsideViewport(api: string, clip: ImageBox, viewport: { rea
   );
 }
 
+export function clipUnderOnePixel(api: string, clip: ImageBox): TestError {
+  return new TestError('INVALID_ARGUMENT', `${api} clip ${describeClip(clip)} covers less than one pixel of the screenshot; give it a larger width and height`);
+}
+
 function parseFullPage(api: string, value: unknown): boolean {
   if (value === undefined) return false;
   if (typeof value !== 'boolean') throw new TestError('INVALID_ARGUMENT', `${api} option fullPage must be a boolean, got ${describeValue(value)}`);

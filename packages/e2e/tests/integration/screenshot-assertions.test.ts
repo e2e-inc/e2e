@@ -550,7 +550,7 @@ test('page', async ({ screen }) => {
   );
 
   it(
-    'refuses fullPage on an engine that captures the viewport only and a clip on a locator before it reads the screen, and a clip outside the viewport at once',
+    'refuses fullPage on an engine that captures the viewport only, a clip on a locator, and a clip under one pixel before it reads the screen, and a clip outside the viewport at once',
     async () => {
       const { fake, asked } = screenEngine(() => screenPng(WHITE, BLUE));
       const test = `import { test, expect } from 'e2e';
@@ -569,6 +569,11 @@ test('clip below the viewport', async ({ screen }) => {
   await screen.navigate('/');
   await expect(screen).toHaveScreenshot('below', { clip: { x: 0, y: ${HEIGHT + 10}, width: 10, height: 10 }, timeout: 20000 });
 });
+
+test('sliver clip', async ({ screen }) => {
+  await screen.navigate('/');
+  await expect(screen).toHaveScreenshot('sliver', { clip: { x: 10, y: 10, width: 0.5, height: 10 } });
+});
 `;
       const { outcome, project } = await runProject({ 'tests/refused.e2e.ts': test }, { appUrl: FAKE_APP_URL, config: fakeConfig(fake) });
       try {
@@ -583,6 +588,7 @@ test('clip below the viewport', async ({ screen }) => {
         const below = attemptOf(outcome, 'clip below the viewport');
         expect(below.error).toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining(`is outside the ${WIDTH}x${HEIGHT} viewport`) });
         expect(below.durationMs).toBeLessThan(10_000);
+        expect(attemptOf(outcome, 'sliver clip').error).toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('covers less than one pixel of the screenshot') });
         expect(asked).toHaveLength(1);
       } finally {
         project.cleanup();
@@ -1159,6 +1165,7 @@ test('device fullPage', async ({ screen }) => {
   await expect(screen).toHaveScreenshot('page-2x', { fullPage: true, scale: 'device', mask: [screen.getByTestId('clock')], maskColor: '#00ff00' });
   await expect(screen).toHaveScreenshot('footer-2x', { fullPage: true, scale: 'device', clip: { x: 0, y: ${HEIGHT * 3 - 100}, width: 200, height: 500 } });
   await expect(screen).toHaveScreenshot('fractional-2x', { fullPage: true, scale: 'device', clip: { x: 10.25, y: 0, width: 100.75, height: 70.25 } });
+  await expect(screen).toHaveScreenshot('sliver-2x', { fullPage: true, scale: 'device', clip: { x: 10, y: 0, width: 0.2, height: 10 } });
 });
 `;
       const { project: pPage } = await runProject(
@@ -1175,6 +1182,8 @@ test('device fullPage', async ({ screen }) => {
         expect([footer.width, footer.height]).toEqual([400, 200]);
         const fractional = readPng(path.join(directory, `fractional-2x${SUFFIX}.png`));
         expect([fractional.width, fractional.height]).toEqual([202, 141]);
+        const sliver = readPng(path.join(directory, `sliver-2x${SUFFIX}.png`));
+        expect([sliver.width, sliver.height]).toEqual([1, 20]);
       } finally {
         pPage.cleanup();
       }

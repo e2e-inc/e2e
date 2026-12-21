@@ -3,7 +3,7 @@ import { describeValue } from '../config/validate.ts';
 import { TestError } from '../internal/errors.ts';
 import type { ImageBox } from '../internal/image.ts';
 import { isPlainObject, rejectUnknownOptions } from '../internal/options.ts';
-import { clipOutsideViewport, cutScreenshotFile, describeClip, parseScreenshotRegion, wholeSizeClip, type ScreenshotRegion } from '../internal/screenshot-region.ts';
+import { clipOutsideViewport, clipUnderOnePixel, cutScreenshotFile, describeClip, parseScreenshotRegion, wholeSizeClip, type ScreenshotRegion } from '../internal/screenshot-region.ts';
 import type { LocatorEngine } from '../locator/engine.ts';
 import { artifactFile, requireScreenshot } from './artifacts.ts';
 
@@ -51,7 +51,7 @@ export async function captureAppScreenshot(engine: LocatorEngine, artifactsDir: 
   let kept = false;
   try {
     if (!(await cutScreenshotFile(file, viewport.width, wholeSizeClip(clip), `${API} with a clip`, engine.signal))) {
-      throw new TestError('INVALID_ARGUMENT', `${API} clip ${describeClip(clip)} covers less than one pixel of the screenshot; give it a larger width and height`);
+      throw clipUnderOnePixel(API, clip);
     }
     kept = true;
     return relative;

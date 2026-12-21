@@ -1,7 +1,7 @@
 import type { LocatorExpression } from '@e2e-dev/core/lib/engine/surface';
 import { ConfigurationError, isE2EError, translateEngineError } from '@e2e-dev/core/lib/internal/errors';
 import { clipBox, cropImage, cropPngToRgba, decodePng, decodePngResized, paintBoxes, type ImageBox, type ImageSize, type RgbaImage } from '@e2e-dev/core/lib/internal/image';
-import { clipOutsideViewport, describeClip, wholeSizeClip, type ScreenshotRegion } from '@e2e-dev/core/lib/internal/screenshot-region';
+import { clipOutsideViewport, clipUnderOnePixel, describeClip, wholeSizeClip, type ScreenshotRegion } from '@e2e-dev/core/lib/internal/screenshot-region';
 import type { ReadWindow } from '@e2e-dev/core/lib/internal/time';
 import { isNodeVisible } from '@e2e-dev/core/lib/locator/engine';
 import { describeExpression } from '@e2e-dev/core/lib/locator/expression';
@@ -132,7 +132,7 @@ async function captureOnce(context: ScreenContext, request: CaptureRequest, read
 
 function keptBox({ box, scrolls, roundsSize }: Keep, scroll: { readonly x: number; readonly y: number }, factor: number): ImageBox {
   const { x, y, width, height } = scaleBox(scrolls ? { ...box, x: box.x + scroll.x, y: box.y + scroll.y } : box, factor);
-  return roundsSize ? { x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height) } : { x, y, width, height };
+  return roundsSize ? { x: Math.round(x), y: Math.round(y), width: Math.max(1, Math.round(width)), height: Math.max(1, Math.round(height)) } : { x, y, width, height };
 }
 
 function wholePixels(box: ImageBox): ImageBox {
@@ -153,10 +153,12 @@ function logicalSize(size: ImageSize, scale: number): ImageSize {
 
 function regionCut(api: string, { fullPage, clip }: ScreenshotRegion): Cut {
   if (clip === undefined) return { fullPage, keep: undefined };
+  const box = fullPage ? clip : wholeSizeClip(clip);
+  if (!fullPage && (box.width < 1 || box.height < 1)) throw clipUnderOnePixel(api, clip);
   return {
     fullPage,
     keep: {
-      box: fullPage ? clip : wholeSizeClip(clip),
+      box,
       scrolls: false,
       roundsSize: fullPage,
       outside: (image) => {
