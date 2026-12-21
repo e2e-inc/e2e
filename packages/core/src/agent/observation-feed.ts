@@ -236,6 +236,7 @@ export class ObservationFeed {
           return node === undefined ? undefined : { node, observation };
         }
       }
+      if (rawWithin !== undefined && within === undefined) return undefined;
     }
     const twinsWithoutTestId =
       placement?.twinsWithoutTestId === true ||
