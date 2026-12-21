@@ -8,8 +8,6 @@
  * - should issue clicks in parallel in page and popup: needs `waitForEvent('popup')`.
  * - should not wait with force: e2e tap has no force option.
  * - should click the button with fixed position inside an iframe: Playwright skips it on Chromium (`it.fixme(browserName === 'chromium')`).
- * - should click a very large button with offset: a `position` tap scrolls the node into view, not the offset point.
- * - should click a button in scrolling container with offset: same.
  * - should wait for becoming hit target with trial run: no `trial` option.
  * - trial run should work with short timeout: same.
  * - trial run should not click: same.
@@ -261,6 +259,26 @@ test.describe('page click', { platforms: ['web'], tags: ['playwright'] }, () => 
     expect(await screen.evaluate('result')).toBe('Clicked');
     expect(await screen.evaluate('offsetX')).toBe(20);
     expect(await screen.evaluate('offsetY')).toBe(10);
+  });
+
+  test('should click a very large button with offset', async ({ screen }) => {
+    await screen.navigate('/input/button.html');
+    await screen.evaluate("() => { const button = document.querySelector('button'); button.style.borderWidth = '8px'; button.style.height = button.style.width = '2000px'; }");
+    await screen.locator('button').tap({ position: { x: 1900, y: 1910 } });
+    expect(await screen.evaluate('result')).toBe('Clicked');
+    expect(await screen.evaluate('offsetX')).toBe(1900);
+    expect(await screen.evaluate('offsetY')).toBe(1910);
+  });
+
+  test('should click a button in scrolling container with offset', async ({ screen }) => {
+    await screen.navigate('/input/button.html');
+    await screen.evaluate(
+      "() => { const button = document.querySelector('button'); const container = document.createElement('div'); container.style.overflow = 'auto'; container.style.width = '200px'; container.style.height = '200px'; button.parentElement.insertBefore(container, button); container.appendChild(button); button.style.height = '2000px'; button.style.width = '2000px'; button.style.borderWidth = '8px'; }",
+    );
+    await screen.locator('button').tap({ position: { x: 1900, y: 1910 } });
+    expect(await screen.evaluate('result')).toBe('Clicked');
+    expect(await screen.evaluate('offsetX')).toBe(1900);
+    expect(await screen.evaluate('offsetY')).toBe(1910);
   });
 
   test('should fire contextmenu event on right click', async ({ screen }) => {

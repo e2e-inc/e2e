@@ -1149,9 +1149,10 @@ click in a browser and a tap on a device. The options are `TapOptions`:
   macOS). The browser engine holds them.
 - `position`: an offset from the node's top-left corner, inside its border,
   in the same unit as [`boundingBox()`](#boundingbox). Without it the platform picks the point, usually the node's
-  center. The engine scrolls the node into view when it lists
-  `scrollIntoView`. The platform's other actionability checks (enabled, not
-  covered) do not run.
+  center. The engine scrolls that point into view when it lists
+  `scrollIntoView`, or the whole node if it can't aim a scroll at a point.
+  The platform's other actionability checks (enabled, not covered) do not
+  run.
 
 | Throws | When |
 | --- | --- |

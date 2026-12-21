@@ -1161,6 +1161,12 @@ when it's already fully in view. For example, the web engine scrolls only when
 part of the node lies outside the viewport, and the mobile engine drags a node
 toward its container's middle only when an edge cuts it off.
 
+`tap({ position })` sends `scrollIntoView` with `position` before it taps: the
+same offset, measured from the node's `origin`, else its `rect` corner. Bring
+that point into view, since it can lie outside a viewport the node already
+fills. An engine that can't aim a scroll at a point brings the whole node into
+view instead.
+
 Only repeat viewport swipes inside `screen.scrollUntilVisible()` set
 `continuation: true`, so engines can shorten the wait between swipes.
 
@@ -1201,9 +1207,9 @@ export type LocatorAction =
         | 'clear'
         | 'focus'
         | 'blur'
-        | 'hover'
-        | 'scrollIntoView';
+        | 'hover';
     }
+  | { readonly kind: 'scrollIntoView'; readonly position?: ViewportPoint }
   | { readonly kind: 'longPress'; readonly durationMs?: number }
   | { readonly kind: 'fill'; readonly value: string; readonly sensitive: boolean }
   | { readonly kind: 'press'; readonly key: Key }

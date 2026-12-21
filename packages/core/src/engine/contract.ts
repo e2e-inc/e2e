@@ -407,8 +407,18 @@ export type LocatorAction =
         | 'clear'
         | 'focus'
         | 'blur'
-        | 'hover'
-        | 'scrollIntoView';
+        | 'hover';
+    }
+  | {
+      readonly kind: 'scrollIntoView';
+      /**
+       * A point in the node to bring into view in place of the whole node,
+       * as an offset from the corner `tap({ position })` measures from
+       * (`SemanticNode.origin`, else `rect`'s top-left). Core sets it before
+       * an action at that point. An engine that cannot aim its scroll at a
+       * point brings the whole node into view.
+       */
+      readonly position?: ViewportPoint;
     }
   | { readonly kind: 'longPress'; readonly durationMs?: number }
   | { readonly kind: 'fill'; readonly value: string; readonly sensitive: boolean }

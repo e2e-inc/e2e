@@ -541,7 +541,7 @@ export class LocatorEngine {
     this.checkPointerAction(action);
     const deadline = this.deadline(timeoutMs);
     if (this.session.actions.has('scrollIntoView')) {
-      await this.performUntil(expression, { kind: 'scrollIntoView' }, deadline);
+      await this.performUntil(expression, { kind: 'scrollIntoView', position: offset }, deadline);
     }
     let origin: ViewportPoint | undefined;
     await pollReads({

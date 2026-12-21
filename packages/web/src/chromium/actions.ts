@@ -183,7 +183,7 @@ function act(step: Step, action: LocatorAction): Promise<void> {
     case 'blur':
       return waitReady(step, 'checkConnected').then(() => sendOp(step.budget, step, 'blur'));
     case 'scrollIntoView':
-      return scrollIntoView(step);
+      return scrollIntoView(step, action);
     case 'fill':
     case 'clear':
       return followLabel(step).then((target) => fill(target, action.kind === 'fill' ? action.value : ''));
@@ -295,7 +295,8 @@ async function focusNode(step: Step, resetSelection: boolean): Promise<void> {
   }
 }
 
-async function scrollIntoView(step: Step): Promise<void> {
+async function scrollIntoView(step: Step, { position }: ActionOf<'scrollIntoView'>): Promise<void> {
+  const rect = position === undefined ? {} : { rect: { x: position.x, y: position.y, width: 0, height: 0 } };
   const noBox = 'it lays out no box (display: none, or not in the page)';
   let reason = noBox;
   await pollCondition({
@@ -315,7 +316,7 @@ async function scrollIntoView(step: Step): Promise<void> {
       }
       const frame = step.page.frame(step.frameId);
       if (frame === undefined) throw new EngineError('NODE_STALE', 'the frame the element is in went away', { retryable: true });
-      return withHandle(step, (objectId) => step.budget.send(() => frame.session.send('DOM.scrollIntoViewIfNeeded', { objectId }))).then(() => true, (cause: unknown) => {
+      return withHandle(step, (objectId) => step.budget.send(() => frame.session.send('DOM.scrollIntoViewIfNeeded', { objectId, ...rect }))).then(() => true, (cause: unknown) => {
         if (!(cause instanceof Error) || !/layout object/i.test(cause.message)) throw cause;
         step.budget.check();
         return op(step, 'scrollIntoViewIfNeeded');

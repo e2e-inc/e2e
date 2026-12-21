@@ -375,7 +375,7 @@ describe('LocatorEngine perform contract', () => {
       code: 'ACTION_FAILED',
       message: expect.stringContaining('before the tap was sent'),
     });
-    expect(performed).toEqual([{ kind: 'scrollIntoView' }]);
+    expect(performed).toEqual([{ kind: 'scrollIntoView', position: { x: 5, y: 5 } }]);
   });
 
   it('offsets a positioned tap from the node origin when it reports one, else its box corner', async () => {
@@ -407,7 +407,7 @@ describe('LocatorEngine perform contract', () => {
       message: expect.stringContaining('did not become visible with a box to act within'),
     });
     expect(Date.now() - started).toBe(350);
-    expect(performed).toEqual([{ kind: 'scrollIntoView' }]);
+    expect(performed).toEqual([{ kind: 'scrollIntoView', position: { x: 1, y: 2 } }]);
   });
 
   it('fails a positioned tap with LOCATOR_NOT_FOUND, not ACTION_FAILED, when its box would appear during a read started at the deadline', async () => {
@@ -422,7 +422,7 @@ describe('LocatorEngine perform contract', () => {
     );
     await expect(engine.performWithin(EXPRESSION, { x: 1, y: 2 }, { kind: 'tap' })).rejects.toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
     expect(Date.now() - started).toBe(350);
-    expect(performed).toEqual([{ kind: 'scrollIntoView' }]);
+    expect(performed).toEqual([{ kind: 'scrollIntoView', position: { x: 1, y: 2 } }]);
   });
 
   it('never retries non-retryable perform failures (ACTION_MAY_HAVE_COMMITTED, NOT_ACTIONABLE), mapping them to ACTION_FAILED', async () => {
