@@ -153,7 +153,15 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
     now,
     countTimers: () => timers.size,
     install(ms) {
-      controller.setSystemTime(ms);
+      if (timeOrigin === undefined) {
+        ticks = 0;
+        anchor = realNow();
+        fixed = undefined;
+        origin = ms;
+        timeOrigin = ms;
+      } else {
+        controller.setSystemTime(ms);
+      }
       controller.resume();
     },
     fastForward: (ms) => advance(Math.trunc(ms), true),
