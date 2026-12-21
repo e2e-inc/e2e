@@ -1173,7 +1173,9 @@ timeout.
 ### Text matching
 
 - Text comparison is normalized: leading and trailing whitespace is trimmed
-  and each run of whitespace collapses to one space.
+  and each run of whitespace collapses to one space. A string also skips soft
+  hyphens (`&shy;`) and zero-width spaces, as Playwright does; a `RegExp`
+  still sees them.
 - `toHaveText` and `toContainText` read the same rendered text as
   [`textContent()`](/reference/screen#locator-reads), `innerText` on the web.
 - A `TextMatch` string matches exactly. A `RegExp` uses its own source and

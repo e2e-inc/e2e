@@ -58,6 +58,15 @@ describe('compareText', () => {
     expect(compareText(value, { kind: 'regexp', source: '^line1\\n\\nline2 {2}$', flags: '' }, raw)).toBe(true);
     expect(compareText(value, { kind: 'string', value: 'line1 line2', exact: true }, { ...raw, normalize: true })).toBe(true);
   });
+
+  it('drops soft hyphens and zero-width spaces from a string comparison it normalizes, as Playwright does, but not for a regexp', () => {
+    const heading = 'Donau\u00addampf\u00adschiff\u00adfahrt';
+    expect(compareText(heading, { kind: 'string', value: 'Donaudampfschifffahrt', exact: true }, { mode: 'equals', normalize: true })).toBe(true);
+    expect(compareText(heading, { kind: 'string', value: 'dampfschiff', exact: true }, contains)).toBe(true);
+    expect(compareText('SKU-2026-\u200bABCDEF', { kind: 'string', value: 'sku-2026-abcdef', exact: false }, contains)).toBe(true);
+    expect(compareText(heading, { kind: 'string', value: 'Donaudampfschifffahrt', exact: true }, raw)).toBe(false);
+    expect(compareText(heading, { kind: 'regexp', source: '^Donaudampf', flags: '' }, contains)).toBe(false);
+  });
 });
 
 describe('toTextPattern', () => {

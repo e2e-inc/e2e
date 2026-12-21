@@ -74,15 +74,16 @@ export function compileTextMatcher(
   pattern: TextPattern,
   comparison: TextComparison = DEFAULT_MATCH_COMPARISON,
 ): (actual: string) => boolean {
-  const read = comparison.normalize ? normalizeText : (text: string): string => text;
   if (pattern.kind === 'regexp') {
     const { source, flags } = pattern;
+    const read = comparison.normalize ? normalizeText : (text: string): string => text;
     let test: ((input: string) => boolean) | undefined;
     return (actual) => {
       test ??= compilePattern(source, flags);
       return test(read(actual));
     };
   }
+  const read = comparison.normalize ? (text: string): string => normalizeText(text.replace(/[\u200b\u00ad]/gu, '')) : (text: string): string => text;
   if (!pattern.exact) {
     const needle = read(pattern.value).toLowerCase();
     return (actual) => read(actual).toLowerCase().includes(needle);
