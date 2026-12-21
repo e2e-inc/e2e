@@ -350,12 +350,12 @@ not turn off the 2-second checks after Android launch or gestures below.
   transition time while focus settles, including on the same text field when
   it has not moved.
 - On Android, the first action on a control after `app.open()` or
-  `screen.navigate()` waits up to 2 seconds for the screen to stop moving, then
+  `screen.navigate()` waits up to about 2 seconds for the screen to stop moving, then
   goes ahead on the latest screen state if it is still moving. Any other action
   first, including `fill`, `clear`, a screen swipe, or a point tap, skips this
   check.
 - After a gesture that can leave the screen scrolling, the next action on a
-  control runs the same check for up to 2 seconds. This applies after
+  control runs the same check for up to about 2 seconds. This applies after
   `screen.swipe({ direction })`, `screen.swipe({ from, to })`,
   `locator.swipe({ direction })`, `screen.scrollUntilVisible()`,
   `locator.scrollIntoView()` when it scrolled, and `tap({ position })`,
