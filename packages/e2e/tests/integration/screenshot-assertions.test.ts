@@ -70,15 +70,16 @@ interface ScreenEngineOptions {
   readonly observe?: () => void | Promise<void>;
   readonly fullPage?: boolean;
   readonly domClasses?: boolean;
+  readonly platform?: string;
 }
 
 function screenEngine(
   current: () => ObservationPixels | undefined,
-  { tree = TREE, observe, fullPage = false, domClasses = false }: ScreenEngineOptions = {},
+  { tree = TREE, observe, fullPage = false, domClasses = false, platform = 'web' }: ScreenEngineOptions = {},
 ): { fake: FakeEngineHandle; asked: EngineObserveOptions[] } {
   const asked: EngineObserveOptions[] = [];
   const fake = createFakeEngine({
-    platform: 'web',
+    platform,
     tree,
     ...(fullPage ? { fullPage: true } : {}),
     ...(domClasses ? { domClasses: true } : {}),
@@ -497,7 +498,7 @@ test('after a fill', async ({ screen }) => {
     async () => {
       const tree: SemanticNode = { ...TREE, children: [TREE.children![0]!, { ...TREE.children![1]!, states: { hidden: true } }] };
       const { fake } = screenEngine(() => screenPng(WHITE, BLUE, 2), { tree, domClasses: true });
-      const { fake: native } = screenEngine(() => screenPng(WHITE, BLUE, 2), { tree });
+      const { fake: native } = screenEngine(() => screenPng(WHITE, BLUE, 2), { tree, platform: 'ios' });
       const test = `import { test, expect } from 'e2e';
 
 test('clipped', async ({ screen }) => {
