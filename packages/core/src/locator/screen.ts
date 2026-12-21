@@ -444,7 +444,7 @@ class LocatorImpl extends QueriesImpl implements Locator {
     if (count !== 1) {
       throw new TestError('INVALID_ARGUMENT', `${api}() does not take count with a position yet; drop one of them`);
     }
-    if (modifiers.modifiers !== undefined && modifiers.modifiers.length > 0) {
+    if (modifiers.modifiers !== undefined) {
       throw new TestError('INVALID_ARGUMENT', `${api}() does not take modifiers with a position yet; drop one of them`);
     }
     const position = requirePoint(options.position, `${api} position`);
