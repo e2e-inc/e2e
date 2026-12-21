@@ -34,4 +34,3 @@ screen
       other "Horizontal scroll bar, 1 page" value="0%"
       other "Vertical scroll bar, 1 page" value="0%"
       other "Horizontal scroll bar, 1 page" value="0%"
-    toolbar "Toolbar" #Toolbar

@@ -13,7 +13,7 @@
       },
       "enabled": true,
       "depth": 0,
-      "pid": 34753,
+      "pid": 40089,
       "hittable": false,
       "ref": "e1",
       "kind": "application"
@@ -32,7 +32,7 @@
       },
       "enabled": true,
       "depth": 1,
-      "pid": 34753,
+      "pid": 40089,
       "hittable": true,
       "ref": "e2",
       "kind": "navigation-bar"
@@ -53,7 +53,7 @@
       },
       "enabled": true,
       "depth": 2,
-      "pid": 34753,
+      "pid": 40089,
       "hittable": true,
       "ref": "e3",
       "kind": "button"
@@ -72,7 +72,7 @@
       },
       "enabled": true,
       "depth": 2,
-      "pid": 34753,
+      "pid": 40089,
       "hittable": true,
       "ref": "e4",
       "kind": "text"
@@ -91,7 +91,7 @@
       },
       "enabled": true,
       "depth": 1,
-      "pid": 34753,
+      "pid": 40089,
       "hittable": true,
       "ref": "e5",
       "kind": "navigation-bar"
@@ -110,7 +110,7 @@
       },
       "enabled": true,
       "depth": 2,
-      "pid": 34753,
+      "pid": 40089,
       "hittable": true,
       "ref": "e6",
       "kind": "text"
@@ -130,7 +130,7 @@
       },
       "enabled": true,
       "depth": 1,
-      "pid": 34753,
+      "pid": 40089,
       "hittable": true,
       "ref": "e7",
       "kind": "other"
@@ -150,7 +150,7 @@
       },
       "enabled": true,
       "depth": 1,
-      "pid": 34753,
+      "pid": 40089,
       "hittable": true,
       "ref": "e8",
       "kind": "text"
@@ -170,7 +170,7 @@
       },
       "enabled": true,
       "depth": 2,
-      "pid": 34753,
+      "pid": 40089,
       "hittable": true,
       "ref": "e9",
       "kind": "text"
@@ -190,7 +190,7 @@
       },
       "enabled": true,
       "depth": 1,
-      "pid": 34753,
+      "pid": 40089,
       "hittable": true,
       "ref": "e10",
       "kind": "text"
@@ -210,7 +210,7 @@
       },
       "enabled": true,
       "depth": 2,
-      "pid": 34753,
+      "pid": 40089,
       "hittable": true,
       "ref": "e11",
       "kind": "text"
@@ -231,53 +231,13 @@
       },
       "enabled": true,
       "depth": 1,
-      "pid": 34753,
+      "pid": 40089,
       "hittable": true,
       "ref": "e12",
       "kind": "other"
     },
     {
       "index": 12,
-      "parentIndex": 0,
-      "type": "Toolbar",
-      "role": "_UIFloatingBarContainerView",
-      "label": "Toolbar",
-      "identifier": "Toolbar",
-      "rect": {
-        "x": 0,
-        "y": 116,
-        "width": 402,
-        "height": 675
-      },
-      "enabled": true,
-      "depth": 1,
-      "pid": 34753,
-      "hittable": true,
-      "ref": "e13",
-      "kind": "toolbar"
-    },
-    {
-      "index": 13,
-      "parentIndex": 0,
-      "type": "Toolbar",
-      "role": "_UIFloatingBarContainerView",
-      "label": "Toolbar",
-      "identifier": "Toolbar",
-      "rect": {
-        "x": 0,
-        "y": 116,
-        "width": 402,
-        "height": 675
-      },
-      "enabled": true,
-      "depth": 1,
-      "pid": 34753,
-      "hittable": true,
-      "ref": "e14",
-      "kind": "toolbar"
-    },
-    {
-      "index": 14,
       "parentIndex": 0,
       "type": "Button",
       "role": "RCTViewComponentView",
@@ -293,13 +253,13 @@
       "enabled": true,
       "selected": true,
       "depth": 1,
-      "pid": 34753,
+      "pid": 40089,
       "hittable": true,
-      "ref": "e15",
+      "ref": "e13",
       "kind": "button"
     },
     {
-      "index": 15,
+      "index": 13,
       "parentIndex": 0,
       "type": "Button",
       "role": "RCTViewComponentView",
@@ -314,30 +274,10 @@
       },
       "enabled": true,
       "depth": 1,
-      "pid": 34753,
+      "pid": 40089,
       "hittable": true,
-      "ref": "e16",
+      "ref": "e14",
       "kind": "button"
-    },
-    {
-      "index": 16,
-      "parentIndex": 0,
-      "type": "Toolbar",
-      "role": "_UIFloatingBarContainerView",
-      "label": "Toolbar",
-      "identifier": "Toolbar",
-      "rect": {
-        "x": 0,
-        "y": 0,
-        "width": 402,
-        "height": 874
-      },
-      "enabled": true,
-      "depth": 1,
-      "pid": 34753,
-      "hittable": true,
-      "ref": "e17",
-      "kind": "toolbar"
     }
   ],
   "viewport": {
