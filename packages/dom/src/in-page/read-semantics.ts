@@ -575,7 +575,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     const shown = style?.visibility === 'visible';
     let out = '';
     for (let child = node.firstChild; child !== null; child = child.nextSibling) {
-      const preceding = out === '' && !starts ? before : out.slice(-1);
+      const preceding = out === '' && !starts ? before : out.slice(-2);
       if (child.nodeType === 3 && run && shown) out += casedText((child as Text).data, style.textTransform, node, preceding);
       else if (child instanceof Element) out += foreignTextOf(child, run, preceding);
     }
@@ -598,7 +598,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       }
       if (!(node instanceof Element) || isUnrendered(node)) return;
       if (!(node instanceof HTMLElement)) {
-        text += foreignTextOf(node, false, text.slice(-1));
+        text += foreignTextOf(node, false, text.slice(-2));
         return;
       }
       if (node instanceof HTMLSlotElement && node.assignedNodes().length > 0) return;
