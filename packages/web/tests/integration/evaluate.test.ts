@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { secrets, type JsonValue } from '@e2e-dev/core';
 import { ProtocolError } from '../../src/chromium/cdp/connection.ts';
 import { ChromiumSurface } from '../../src/chromium/surface.ts';
 import type { CdpPage } from '../../src/chromium/page.ts';
@@ -82,6 +83,19 @@ describe('screen.evaluate error boundaries', () => {
       .resolves.toEqual({ success: false, message: 'ordinary data' });
     await expect(browser.shown.evaluate('function () { return arguments.length; }')).resolves.toBe(0);
     await expect(browser.shown.evaluate('function () { return arguments.length; }', null)).resolves.toBe(1);
+    const store = { name: 'Mill' };
+    await expect(browser.shown.evaluate((list: { stores: object[]; selected: object }) => list.stores.indexOf(list.selected), { stores: [store], selected: store }))
+      .resolves.toBe(0);
+    await expect(browser.shown.evaluate((zero: number) => Object.is(zero, -0), -0)).resolves.toBe(true);
+    await expect(browser.shown.evaluate((change: { deltas: number[] }) => [Object.is(change.deltas[0], -0), Math.round(-0.2)], { deltas: [-0] }))
+      .resolves.toEqual([true, -0]);
+  });
+
+  it('sends the argument it validated when an accessor returns a Secret on a later read', async () => {
+    let reads = 0;
+    const arg = { get token() { reads += 1; return reads === 1 ? 'plain' : secrets.get('token'); } };
+    await expect(browser.shown.evaluate((value: { token: string }) => value.token, arg as never)).resolves.toBe('plain');
+    expect(reads).toBe(1);
   });
 
   it('evaluates a string as an expression and calls a function it evaluates to', async () => {
@@ -90,6 +104,12 @@ describe('screen.evaluate error boundaries', () => {
     await expect(browser.shown.evaluate('(() => document.title)()')).resolves.toBe('Cart');
     await expect(browser.shown.evaluate('fetch("data:text/plain,ok").then((response) => response.text())')).resolves.toBe('ok');
     await expect(browser.shown.evaluate('(name) => document[name]', 'title')).resolves.toBe('Cart');
+  });
+
+  it('lets the page\'s error handlers read what the code it started throws and rejects with', async () => {
+    await page.setContent('<script>window.seen = []; window.onerror = (message) => seen.push(message); addEventListener("unhandledrejection", (event) => seen.push(event.reason.message));</script>');
+    await browser.shown.evaluate('() => { setTimeout(() => { throw new Error("boom"); }); setTimeout(() => { void Promise.reject(new Error("nope")); }); }');
+    await vi.waitFor(async () => expect(await page.evaluate('window.seen')).toEqual(['Uncaught Error: boom', 'nope']));
   });
 
   it('rejects invalid JSON results and syntax as test errors', async () => {
@@ -119,6 +139,9 @@ describe('screen.evaluate error boundaries', () => {
   });
 
   it('returns a result after the page deletes or replaces the globals the transport could use', async () => {
+    await expect(browser.shown.evaluate('(delete Object.defineProperty, Object.freeze(Object.prototype), (input) => input.count)', { count: 4 })).resolves.toBe(4);
+    await expect(browser.shown.evaluate('(input) => Object.entries(input)', JSON.parse('{"count":5,"constructor":"Mill","__proto__":1}') as JsonValue))
+      .resolves.toEqual([['count', 5], ['constructor', 'Mill'], ['__proto__', 1]]);
     await expect(browser.shown.evaluate(
       '() => { delete window.Array; window.Map = 1; window.JSON = 1; window.Object = 1; window.String = 1; return { items: [1, "two"], ok: true }; }',
     )).resolves.toEqual({ items: [1, 'two'], ok: true });

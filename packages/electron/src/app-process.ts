@@ -87,7 +87,7 @@ interface RunningApp {
 }
 
 interface AppReport {
-  log(page: PageTarget | undefined, event: AppLogEvent): void;
+  readonly log: (page: PageTarget | undefined, event: AppLogEvent) => void;
   navigated(url: string): void;
   current(): boolean;
 }
@@ -203,6 +203,7 @@ export class AppProcess {
       const stuck = [...app.pages.values()].filter((page) => !this.windows.has(page)).length;
       await this.quit({ timeoutMs: 0 }, 0, FAILURE_ANSWER_MS);
       if (cause instanceof EngineError) throw cause;
+      if (exited !== undefined && !budget.waits.expired()) await answerWithin(app.process.exited, budget.waits.remaining());
       throw launchError(setup, app.process, { exited, ready, stuck, timeout, opened }, cause);
     } finally {
       launched();
@@ -704,7 +705,7 @@ async function watchQuit(app: RunningApp, main: MainProcess, withinMs: number): 
         const veto = (event: { readonly defaultPrevented: boolean }): void => {
           queueMicrotask(() => { if (event.defaultPrevented) set(false); });
         };
-        electronApp.prependListener('before-quit', (event) => {
+        electronApp.prependListener('before-quit', (event: Electron.Event) => {
           set(true);
           veto(event);
         });

@@ -1,6 +1,6 @@
 import type { Protocol } from 'devtools-protocol';
 import { callAborted, EngineError, raceAbort, sleep, TestError, withTimeout } from '@e2e-dev/core/engine';
-import { READER_INIT_SCRIPTS, REGISTRY_KEY, unreachableReason } from '@e2e-dev/dom';
+import { READER_INIT_SCRIPTS, readSemanticsFunction, REGISTRY_KEY, SECURE_FIELD_SELECTOR, unreachableReason } from '@e2e-dev/dom';
 import type { ClockCall } from '../clock.ts';
 import { drawnRatio, readFrame, type FrameRead } from '../frame-transform.ts';
 import type { WebMedia } from '../media.ts';
@@ -71,9 +71,9 @@ function settleScripts(): Promise<void> | undefined {
 
 const CALL_SELF = 'function (...args) { return this(...args); }';
 
-const CHOICE_OPS: ReadonlySet<keyof NodeOps> = new Set(['selectOption', 'setFiles', 'clearFiles']);
+const GESTURE_OPS: ReadonlySet<keyof NodeOps> = new Set(['focus', 'fillValue', 'commitSetValue', 'selectOption', 'setFiles', 'clearFiles']);
 
-const NODE_OP_SOURCE = `((mayAffectGeometry) => (${nodeOp.toString()}))(${mayAffectGeometry.toString()})`;
+const NODE_OP_SOURCE = `((mayAffectGeometry, readSemanticsFunction, SECURE_FIELD_SELECTOR) => (${nodeOp.toString()}))(${mayAffectGeometry.toString()}, ${readSemanticsFunction.toString()}, ${JSON.stringify(SECURE_FIELD_SELECTOR)})`;
 const CALL_REGISTRY_OP = `function (id, op, args) {
   const element = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})]?.get(id)?.deref();
   if (!element?.isConnected) throw new Error(${JSON.stringify(PRE_MUTATION_DETACHED)});
@@ -187,17 +187,35 @@ const FRAME_BOX = `function (x, y, hitTest, scrollAlign) {
   if (scrollAlign !== undefined && scrollAlign !== null && !checkHit(measured.point)) {
     this.scrollIntoView({ block: scrollAlign, inline: scrollAlign, behavior: 'instant' });
     measured = measure();
+    const aim = (size) => scrollAlign === 'start' ? Math.min(16, size / 2) : scrollAlign === 'end' ? Math.max(size - 16, size / 2) : size / 2;
     const scrolling = document.scrollingElement ?? document.documentElement;
+    for (let box = above(this); box !== null; box = above(box)) {
+      if (box === scrolling) continue;
+      const flow = getComputedStyle(box);
+      const scrollsX = flow.overflowX !== 'visible' && flow.overflowX !== 'clip' && box.scrollWidth > box.clientWidth;
+      const scrollsY = flow.overflowY !== 'visible' && flow.overflowY !== 'clip' && box.scrollHeight > box.clientHeight;
+      if (!scrollsX && !scrollsY) continue;
+      const rect = box.getBoundingClientRect();
+      const left = rect.left + box.clientLeft;
+      const top = rect.top + box.clientTop;
+      const outX = scrollsX && (measured.point.x < left || measured.point.x >= left + box.clientWidth);
+      const outY = scrollsY && (measured.point.y < top || measured.point.y >= top + box.clientHeight);
+      if (!outX && !outY) continue;
+      box.scrollBy({
+        left: outX ? measured.point.x - left - aim(box.clientWidth) : 0,
+        top: outY ? measured.point.y - top - aim(box.clientHeight) : 0,
+        behavior: 'instant',
+      });
+      measured = measure();
+    }
     const viewW = scrolling?.clientWidth ?? innerWidth;
     const viewH = scrolling?.clientHeight ?? innerHeight;
-    const targetX = scrollAlign === 'start' ? Math.min(16, viewW / 2) : scrollAlign === 'end' ? Math.max(viewW - 16, viewW / 2) : viewW / 2;
-    const targetY = scrollAlign === 'start' ? Math.min(16, viewH / 2) : scrollAlign === 'end' ? Math.max(viewH - 16, viewH / 2) : viewH / 2;
     const outX = measured.point.x < 0 || measured.point.x >= viewW;
     const outY = measured.point.y < 0 || measured.point.y >= viewH;
     if (outX || outY) {
       window.scrollBy({
-        left: outX ? measured.point.x - targetX : 0,
-        top: outY ? measured.point.y - targetY : 0,
+        left: outX ? measured.point.x - aim(viewW) : 0,
+        top: outY ? measured.point.y - aim(viewH) : 0,
         behavior: 'instant',
       });
       measured = measure();
@@ -216,6 +234,7 @@ export interface CdpFrame {
   readonly url: string;
   readonly name: string;
   readonly loaderId: string;
+  readonly loading: boolean;
   readonly mainWorldId: number | undefined;
   readonly isolatedWorldId: number | undefined;
 }
@@ -230,6 +249,7 @@ interface FrameState {
   unreachableUrl: string | undefined;
   loadError: string | undefined;
   lifecycle: Set<string>;
+  loading: boolean;
   mainWorldId: number | undefined;
   isolatedWorldId: number | undefined;
   isolated: Promise<number> | undefined;
@@ -254,7 +274,6 @@ export interface FileChooser {
   readonly session: Session;
   readonly frameId: string;
   readonly backendNodeId: number | undefined;
-  readonly mode: 'selectSingle' | 'selectMultiple';
 }
 
 export interface ChildSessionInfo {
@@ -447,7 +466,7 @@ function buildUserAgentMetadata(userAgent: string): Protocol.Emulation.UserAgent
     platform = 'Linux';
   }
   if (userAgent.includes('ARM')) architecture = 'arm';
-  return { mobile: /\bMobile\b/i.test(userAgent), model: '', architecture, platform, platformVersion };
+  return { mobile: false, model: '', architecture, platform, platformVersion };
 }
 
 export function userAgentOverride(userAgent: string | undefined, locale: string | undefined): Protocol.Emulation.SetUserAgentOverrideRequest | undefined {
@@ -739,6 +758,18 @@ export class CdpPage {
     }
   }
 
+  async nonStallingEvaluate(expression: string): Promise<void> {
+    if (this.evaluationStalled()) return;
+    const stall = this.waitForStall();
+    try {
+      const read = this.evaluateIsolated<unknown>(this.mainFrameId, expression);
+      read.catch(() => undefined);
+      await Promise.race([read, stall.promise]);
+    } finally {
+      stall.cancel();
+    }
+  }
+
   private live(frameId: string): FrameState {
     if (this.closed) throw invalidState('the tab closed');
     const frame = this.frameStates.get(frameId);
@@ -916,7 +947,7 @@ export class CdpPage {
       objectId,
       functionDeclaration: node.objectId === undefined ? CALL_REGISTRY_OP : CALL_SELF,
       arguments: [node, { value: op }, { value: args }],
-      userGesture: op === 'commitSetValue' || CHOICE_OPS.has(op) || (frameId !== this.mainFrameId && (op === 'fillValue' || op === 'focus')),
+      userGesture: GESTURE_OPS.has(op),
       returnByValue: true,
       awaitPromise: true,
     }));
@@ -952,8 +983,8 @@ export class CdpPage {
 
   async callNodeOpForObject(
     frameId: string,
-    objectId: string,
-    op: 'followLabel' | 'activeUnder' | 'findScrollContainer',
+    node: string | { readonly registryId: string },
+    op: 'followLabel' | 'activeUnder' | 'findScrollContainer' | 'watchPointer' | 'watchTouch',
     objectGroup: string,
     args: readonly unknown[] = [],
   ): Promise<string | null> {
@@ -961,8 +992,8 @@ export class CdpPage {
     const contextId = await this.mainWorld(frameId);
     const { result, exceptionDetails } = await frame.session.send('Runtime.callFunctionOn', {
       objectId: await this.installed(frame, contextId, NODE_OP_SOURCE),
-      functionDeclaration: CALL_SELF,
-      arguments: [{ objectId }, { value: op }, { value: args }],
+      functionDeclaration: typeof node === 'string' ? CALL_SELF : CALL_REGISTRY_OP,
+      arguments: [typeof node === 'string' ? { objectId: node } : { value: node.registryId }, { value: op }, { value: args }],
       objectGroup,
     });
     if (exceptionDetails !== undefined) throw new PageScriptError(thrown(exceptionDetails));
@@ -1315,9 +1346,7 @@ export class CdpPage {
     this.pendingErrorNavigation = undefined;
     if (answer.loaderId === undefined) {
       await this.waitFor(() => (this.withinDocument !== beforeWithin || !this.mainFrameNavigating ? true : undefined), Math.max(1, deadline - Date.now()), 'navigation', options.signal);
-      if ((options.waitUntil ?? 'load') === 'networkidle') {
-        await this.settle(undefined, 'networkidle', Math.max(1, deadline - Date.now()), options.signal, 'navigation');
-      }
+      await this.settle(undefined, options.waitUntil ?? 'load', Math.max(1, deadline - Date.now()), options.signal, 'navigation');
       return;
     }
     await this.settle(before, options.waitUntil ?? 'load', Math.max(1, deadline - Date.now()), options.signal, 'navigation', answer.loaderId, beforeCommit, crashesBefore);
@@ -1336,7 +1365,7 @@ export class CdpPage {
     hasCommitted: () => boolean,
     work: (signal: AbortSignal, newAttempt: () => void) => Promise<T>,
     outerSignal?: AbortSignal,
-    abortOnStop = true,
+    landed?: () => Promise<boolean>,
   ): Promise<T> {
     let beforeUnload = false;
     let started = false;
@@ -1360,10 +1389,19 @@ export class CdpPage {
     const offStart = this.session.on('Page.frameStartedLoading', ({ frameId }) => {
       if (frameId === this.mainFrameId) started = true;
     });
+    const offWithin = this.session.on('Page.navigatedWithinDocument', ({ frameId }) => {
+      if (frameId === this.mainFrameId) started = false;
+    });
     const offStop = this.session.on('Page.frameStoppedLoading', ({ frameId }) => {
-      if (!abortOnStop || frameId !== this.mainFrameId || !started) return;
+      if (frameId !== this.mainFrameId || !started) return;
       if (hasCommitted() || this.hasOpenDialog()) return;
-      triggerAbort();
+      if (landed === undefined) {
+        triggerAbort();
+        return;
+      }
+      void landed().then((yes) => {
+        if (!yes && !hasCommitted()) triggerAbort();
+      }, () => undefined);
     });
     try {
       return await work(signal, () => {
@@ -1376,6 +1414,7 @@ export class CdpPage {
       offOpen();
       offClose();
       offStart();
+      offWithin();
       offStop();
     }
   }
@@ -1455,13 +1494,15 @@ export class CdpPage {
     let targetUrl = this.live(this.mainFrameId).url;
     let before = this.live(this.mainFrameId).loaderId;
     let documents = this.documents;
-    let reachedEntry = false;
+    let moved = this.movedWithinDocument;
+    let targetEntry: number | undefined;
     await this.abortOnBeforeUnloadDismissed(
       () => targetUrl,
-      () => reachedEntry || this.documents !== documents || this.frameStates.get(this.mainFrameId)?.loaderId !== before,
-      async (signal) => {
+      () => this.movedWithinDocument !== moved || this.documents !== documents || this.frameStates.get(this.mainFrameId)?.loaderId !== before,
+      async (signal, newAttempt) => {
         const { entryUrl, snapshot } = await this.sendActivePage(
           async (attemptSignal) => {
+            newAttempt();
             const { currentIndex, entries } = await this.session.send('Page.getNavigationHistory');
             const targetIndex = currentIndex + delta;
             const entry = entries[targetIndex];
@@ -1474,7 +1515,9 @@ export class CdpPage {
             targetUrl = entry.url;
             before = this.live(this.mainFrameId).loaderId;
             documents = this.documents;
-            const snap = { before, documents, moved: this.movedWithinDocument };
+            moved = this.movedWithinDocument;
+            targetEntry = entry.id;
+            const snap = { before, documents, moved };
             await this.session.send('Page.navigateToHistoryEntry', { entryId: entry.id });
             return { entryUrl: entry.url, snapshot: snap };
           },
@@ -1490,16 +1533,16 @@ export class CdpPage {
           signal,
         );
         if (this.documents === snapshot.documents) {
-          reachedEntry = true;
-          if ((options.waitUntil ?? 'load') === 'networkidle') {
-            await this.settle(undefined, 'networkidle', Math.max(1, deadline - Date.now()), signal, 'navigation');
-          }
+          await this.settle(undefined, options.waitUntil ?? 'load', Math.max(1, deadline - Date.now()), signal, 'navigation');
           return;
         }
         await this.settle(snapshot.before, options.waitUntil ?? 'load', Math.max(1, deadline - Date.now()), signal, 'navigation', undefined, snapshot.documents, crashesBefore);
       },
       options.signal,
-      false,
+      async () => {
+        const { currentIndex, entries } = await this.session.send('Page.getNavigationHistory');
+        return entries[currentIndex]?.id === targetEntry;
+      },
     );
     if (this.documents !== documents) this.throwIfErrorPage();
   }
@@ -1661,6 +1704,11 @@ export class CdpPage {
     return this.evaluateIsolated(this.mainFrameId, '({ width: innerWidth, height: innerHeight })');
   }
 
+  private async interceptChoosers(enabled: boolean): Promise<void> {
+    await Promise.all([...this.sessions.values()].flatMap(({ session, info }) =>
+      info.type === 'page' || info.type === 'iframe' ? [session.send('Page.setInterceptFileChooserDialog', { enabled }).catch(() => undefined)] : []));
+  }
+
   withFileChooser<T>(trigger: () => Promise<void>, use: (chooser: FileChooser) => Promise<T>, timeoutMs: number, signal?: AbortSignal): Promise<T> {
     const deadline = Date.now() + timeoutMs;
     const left = (): number => Math.max(1, deadline - Date.now());
@@ -1685,10 +1733,12 @@ export class CdpPage {
       const forget = (): void => {
         const at = this.chooserWaits.indexOf(opened);
         if (at !== -1) this.chooserWaits.splice(at, 1);
+        if (this.chooserWaits.length === 0) void this.interceptChoosers(false);
       };
       try {
         if (signal?.aborted) throw callAborted(signal, 'file chooser');
         if (Date.now() >= deadline) throw new EngineError('OPERATION_TIMEOUT', `file chooser timed out after ${timeoutMs}ms`, { retryable: false });
+        await this.raceWait(this.interceptChoosers(true), left(), signal, 'file chooser');
         await this.raceWait(trigger(), left(), signal, 'file chooser');
         const found = await this.raceWait(chooser, left(), signal, 'file chooser').catch((cause: unknown) => {
           if (cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT') {
@@ -1776,7 +1826,7 @@ export class CdpPage {
       session.send('Runtime.enable'),
       session.send('Log.enable').catch(() => undefined),
       session.send('Network.enable'),
-      session.send('Page.setInterceptFileChooserDialog', { enabled: true }).catch(() => undefined),
+      ...(this.chooserWaits.length > 0 ? [session.send('Page.setInterceptFileChooserDialog', { enabled: true }).catch(() => undefined)] : []),
       session.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }),
       ...(main ? [session.send('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => undefined)] : []),
       ...(fonts === undefined ? [] : [session.send('Page.setFontFamilies', fonts).catch(() => undefined)]),
@@ -1815,7 +1865,7 @@ export class CdpPage {
   private upsertFrame(frameId: string, parentId: string | undefined, session: Session): FrameState {
     let frame = this.frameStates.get(frameId);
     if (frame === undefined) {
-      frame = { frameId, parentId, session, url: '', name: '', loaderId: '', unreachableUrl: undefined, loadError: undefined, lifecycle: new Set(), mainWorldId: undefined, isolatedWorldId: undefined, isolated: undefined, functions: new Map() };
+      frame = { frameId, parentId, session, url: '', name: '', loaderId: '', unreachableUrl: undefined, loadError: undefined, lifecycle: new Set(), loading: false, mainWorldId: undefined, isolatedWorldId: undefined, isolated: undefined, functions: new Map() };
       this.frameStates.set(frameId, frame);
       this.frameChangeCount += 1;
     } else {
@@ -1920,6 +1970,8 @@ export class CdpPage {
         this.changed();
       }),
       session.on('Page.frameStartedLoading', ({ frameId }) => {
+        const frame = this.frameStates.get(frameId);
+        if (frame !== undefined) frame.loading = true;
         if (frameId === this.mainFrameId) {
           this.mainFrameNavigating = true;
           this.changed();
@@ -1965,6 +2017,7 @@ export class CdpPage {
         if (frameId === this.mainFrameId) this.mainFrameNavigating = false;
         const frame = this.frameStates.get(frameId);
         if (frame === undefined) return;
+        frame.loading = false;
         frame.lifecycle.add('DOMContentLoaded');
         frame.lifecycle.add('load');
         this.changed();
@@ -2019,8 +2072,8 @@ export class CdpPage {
         const record = this.openDialogs.find((dialog) => dialog.session === session && dialog.open);
         if (record !== undefined) this.dialogDone(record);
       }),
-      session.on('Page.fileChooserOpened', ({ frameId, mode, backendNodeId }) => {
-        this.chooserWaits.shift()?.({ session, frameId, mode, backendNodeId });
+      session.on('Page.fileChooserOpened', ({ frameId, backendNodeId }) => {
+        this.chooserWaits.shift()?.({ session, frameId, backendNodeId });
       }),
       session.on('Target.attachedToTarget', (event) => this.trackChildAttached(event, session)),
       session.on('Target.detachedFromTarget', ({ sessionId }) => this.childDetached(sessionId)),

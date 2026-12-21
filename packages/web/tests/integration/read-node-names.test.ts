@@ -210,8 +210,16 @@ describe('names from content and precedence', () => {
       <table>
         <tr data-testid="labelled-checkbox"><td><input type="checkbox" id="done"></td><td>Audit</td></tr>
         <tr data-testid="file"><td>Report</td><td><input type="file"></td></tr>
+        <tr data-testid="labelled-switch"><td><x-toggle id="push" role="switch"></x-toggle></td></tr>
+        <tr data-testid="labelled-button"><td><button id="go">Go</button></td><td>Deploy</td></tr>
       </table>
-      <label for="done">Done</label>
+      <label for="done">Done</label><label for="push">Notifications</label><label for="go">Launch</label>
+      <script>
+        customElements.define('x-toggle', class extends HTMLElement {
+          static formAssociated = true;
+          constructor() { super(); this.attachInternals(); this.attachShadow({ mode: 'open' }).innerHTML = '<span>Off</span>'; }
+        });
+      </script>
     `);
     const { tree } = await capture();
     const byTestId = new Map(flatten(tree).map((node) => [node.testId, node]));
@@ -239,6 +247,8 @@ describe('names from content and precedence', () => {
       ['own-label', 'textbox', 'Inside'],
       ['labelled-checkbox', 'row', 'Done Audit'],
       ['file', 'row', 'Report Choose File'],
+      ['labelled-switch', 'row', 'Notifications'],
+      ['labelled-button', 'row', 'Launch Deploy'],
     ];
     for (const [testId, role, name] of cases) {
       expect(byTestId.get(testId), testId).toMatchObject({ role, name });
@@ -296,15 +306,25 @@ describe('names from content and precedence', () => {
       <label for="named">Label text</label><input id="named" aria-label="Aria text" data-testid="labelled">
       <span id="first">First</span><span id="second"><img src="${PIXEL}" alt="Pic"></span>
       <button aria-labelledby="first second" data-testid="two-references">x</button>
+      <span id="delivery">Recovery code delivery</span>
+      <label for="destination" aria-labelledby="delivery">Delivery method</label><input id="destination" data-testid="label-referenced">
+      <fieldset data-testid="legend-labelled"><legend aria-label="Account recovery">Backup settings</legend></fieldset>
+      <label for="email" title="Email"></label><input id="email" data-testid="label-titled">
     `);
     const { tree } = await capture();
     const byTestId = new Map(flatten(tree).map((node) => [node.testId, node]));
     expect(byTestId.get('referenced')).toMatchObject({ role: 'textbox', name: 'Shipping address' });
     expect(byTestId.get('labelled')).toMatchObject({ role: 'textbox', name: 'Aria text' });
     expect(byTestId.get('two-references')).toMatchObject({ role: 'button', name: 'First Pic' });
+    expect(byTestId.get('label-referenced')).toMatchObject({ role: 'textbox', name: 'Recovery code delivery' });
+    expect(byTestId.get('legend-labelled')).toMatchObject({ role: 'group', name: 'Account recovery' });
+    expect(byTestId.get('label-titled')).toMatchObject({ role: 'textbox', name: 'Email' });
     expect(await locatedTestId('textbox', 'Shipping address')).toBe('referenced');
     expect(await locatedTestId('textbox', 'Aria text')).toBe('labelled');
     expect(await locatedTestId('button', 'First Pic')).toBe('two-references');
+    expect(await locatedTestId('textbox', 'Recovery code delivery')).toBe('label-referenced');
+    expect(await locatedTestId('group', 'Account recovery')).toBe('legend-labelled');
+    expect(await locatedTestId('textbox', 'Email')).toBe('label-titled');
     expect(await page.getByRole('textbox', { name: 'Address', exact: true }).count()).toBe(0);
   });
 
@@ -316,10 +336,22 @@ describe('names from content and precedence', () => {
       <div hidden><span id="l3">Deep <i style="display:none">gone</i>label</span></div>
       <button aria-labelledby="l4" data-testid="shown-reference">x</button>
       <span id="l4">Shown <i style="display:none">gone</i></span>
+      <button aria-labelledby="l9" data-testid="zero-size-reference">x</button>
+      <span id="l9" style="position:absolute;width:0;height:0">Permissions<span aria-hidden="true"> gear</span></span>
+      <button aria-labelledby="l10" data-testid="aria-hidden-contents-reference">x</button>
+      <span id="l10" style="display:contents" aria-hidden="true">Hidden contents</span>
       <button aria-labelledby="l5" data-testid="labelled-reference">x</button>
       <span id="l5" aria-label="Own label">Text</span>
       <button aria-labelledby="l6" data-testid="aria-hidden-ancestor-reference">x</button>
       <div aria-hidden="true"><span id="l6">Label <i style="display:none">gone</i></span></div>
+      <button aria-labelledby="l7" data-testid="unslotted-reference">Copy</button>
+      <x-tip id="l7" hidden>Copy link</x-tip>
+      <button aria-labelledby="l8" data-testid="shown-unslotted-reference">x</button>
+      <x-tip id="l8">Unslotted</x-tip>
+      <script>
+        document.getElementById('l7').attachShadow({ mode: 'open' });
+        document.getElementById('l8').attachShadow({ mode: 'open' }).innerHTML = 'Drawn';
+      </script>
     `);
     const { tree } = await capture();
     const byTestId = new Map(flatten(tree).map((node) => [node.testId, node]));
@@ -328,8 +360,12 @@ describe('names from content and precedence', () => {
       ['aria-hidden-reference', 'Remove account'],
       ['nested-hidden-reference', 'Deep gone label'],
       ['shown-reference', 'Shown'],
+      ['zero-size-reference', 'Permissions'],
+      ['aria-hidden-contents-reference', 'Hidden contents'],
       ['labelled-reference', 'Own label'],
       ['aria-hidden-ancestor-reference', 'Label gone'],
+      ['unslotted-reference', 'Copy link'],
+      ['shown-unslotted-reference', 'Drawn'],
     ];
     for (const [testId, name] of cases) {
       expect(byTestId.get(testId), testId).toMatchObject({ role: 'button', name });
@@ -445,6 +481,7 @@ describe('names from content and precedence', () => {
       <input type="submit" data-testid="submit-default">
       <button data-testid="plain">Plain</button>
       <input type="submit" value="Send" data-testid="submit-value">
+      <details><summary data-testid="summary">Advanced options <span role="status">3</span></summary>Body</details>
       <script>
         document.querySelector('x-button').attachShadow({ mode: 'open' }).innerHTML = '<slot name="icon"></slot><span>Custom</span>';
         document.querySelector('x-label').attachShadow({ mode: 'open' }).innerHTML = '<b>[</b><slot></slot><b>]</b>';
@@ -475,6 +512,7 @@ describe('names from content and precedence', () => {
       expect(await locatedTestId(role, name), name).toBe(testId);
     }
     expect(byTestId.get('closed-slotted-button')).toMatchObject({ role: 'button', name: '[ Save ]' });
+    expect(byTestId.get('summary')?.name).toBe('Advanced options');
   });
 });
 

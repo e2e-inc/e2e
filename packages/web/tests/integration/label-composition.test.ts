@@ -71,8 +71,8 @@ describe('an exact label query composed as a has filter', () => {
     expect(await testIds(rowsWith(byLabel('Nowhere', true)))).toEqual([]);
   });
 
-  it('reads the label as the standalone query does: an aria-hidden marker never hides the row', async () => {
-    expect(await testIds(rowsWith(byLabel('Name*', true)))).toEqual([]);
+  it('reads the label as the standalone query does: by its text content, an aria-hidden marker included', async () => {
+    expect(await testIds(rowsWith(byLabel('Name*', true)))).toEqual(['row-name']);
     expect(await testIds(rowsWith(byLabel('Say "hi" >> now', true)))).toEqual(['row-quoted']);
   });
 
@@ -113,6 +113,26 @@ describe('an exact label query composed as a has filter', () => {
     expect(await testIds({ kind: 'query', query: { kind: 'label', value: { kind: 'regexp', source: 'Fallback', flags: '' } } })).toEqual(['missing-ref']);
   });
 
+  it('reads one label source, aria-labelledby before aria-label before a <label>, as Playwright does', async () => {
+    const page = await testPage(handle);
+    await page.setContent(`
+      <header><input type="search" aria-label="Search" data-testid="header-search"></header>
+      <label for="members">Search</label><input id="members" type="search" aria-label="Search members" data-testid="members">
+      <span id="team-heading">Team</span><input aria-labelledby="team-heading" aria-label="Search" data-testid="team">
+      <label id="account-label" for="account" style="display: flex"><span>계정</span><span>번호</span></label>
+      <input id="account" aria-labelledby="account-label" data-testid="account">
+      <label id="email-label" for="email">Email <span aria-hidden="true">*</span></label>
+      <input id="email" aria-labelledby="email-label" data-testid="email">
+      <label id="card-label" for="card"><img alt="Visa" src="data:image/gif;base64,R0lGODlhAQABAAAAACw="> Card number</label>
+      <input id="card" aria-labelledby="card-label" data-testid="card">
+    `);
+    expect(await testIds(byLabel('Search', true))).toEqual(['header-search']);
+    expect(await testIds(byLabel('Team', true))).toEqual(['team']);
+    expect(await testIds(byLabel('계정번호', true))).toEqual(['account']);
+    expect(await testIds(byLabel('Email *', true))).toEqual(['email']);
+    expect(await testIds(byLabel('Card number', true))).toEqual(['card']);
+  });
+
   it('reads no labels from a labels property an app keeps on another element', async () => {
     const page = await testPage(handle);
     await page.setContent(`
@@ -123,5 +143,51 @@ describe('an exact label query composed as a has filter', () => {
     expect(await testIds(byLabel('Assignee', true))).toEqual(['assignee']);
     const observed = await handle.observe({}, op);
     expect(JSON.stringify(observed.root)).toContain('Fix login');
+  });
+
+  it('matches a label whose parts a flex layout blockifies as one word, and as the spaced name the tree shows', async () => {
+    const page = await testPage(handle);
+    await page.setContent(`
+      <label for="account" style="display: flex"><span>계정</span><span>번호</span></label>
+      <input id="account" data-testid="account">
+    `);
+    expect(await testIds(byLabel('계정번호', true))).toEqual(['account']);
+    expect(await testIds(byLabel('계정 번호', true))).toEqual(['account']);
+  });
+
+  it('matches a field by the exact text of its hidden native label', async () => {
+    const page = await testPage(handle);
+    await page.setContent(`
+      <label for="reference" hidden>Reference code</label>
+      <input id="reference" data-testid="reference">
+    `);
+    expect(await testIds(byLabel('Reference code', true))).toEqual(['reference']);
+  });
+
+  it('keeps hidden children out of a label shown under an aria-hidden ancestor or in a zero-height box', async () => {
+    const page = await testPage(handle);
+    await page.setContent(`
+      <div aria-hidden="true">
+        <label for="email">Email <span aria-hidden="true">*</span></label>
+        <input id="email" data-testid="email">
+      </div>
+      <label for="phone" style="display: block; height: 0">
+        <span style="position: absolute">Phone</span><span hidden>Digits only</span>
+      </label>
+      <input id="phone" data-testid="phone">
+    `);
+    expect(await testIds(byLabel('Email', true))).toEqual(['email']);
+    expect(await testIds(byLabel('Phone', true))).toEqual(['phone']);
+  });
+
+  it('matches a label that marks a word break with a zero-width space or a soft hyphen by the word without it', async () => {
+    const page = await testPage(handle);
+    await page.setContent(`
+      <label>이름&#x200b;확인<input data-testid="confirm"></label>
+      <label>Co&shy;worker<input data-testid="coworker"></label>
+    `);
+    expect(await testIds(byLabel('이름확인', true))).toEqual(['confirm']);
+    expect(await testIds(byLabel('Coworker', true))).toEqual(['coworker']);
+    expect(await testIds(byLabel('Co\u00adworker', true))).toEqual(['coworker']);
   });
 });

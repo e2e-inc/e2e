@@ -36,7 +36,7 @@ import { measureViewportIntersection as measureInPage } from '../viewport-measur
 import { capturePixels } from './capture.ts';
 import { isDisconnectedError, isNavigationRaceError, isStaleProtocolError, stale } from './errors.ts';
 import { querySelectorAllDeep, queryXPath } from './in-page/node-ops.ts';
-import { newObjectGroup, type CdpPage } from './page.ts';
+import { newObjectGroup, type CdpFrame, type CdpPage } from './page.ts';
 
 export const ROOT_NODE_ID = 'root';
 
@@ -67,7 +67,7 @@ export interface RefHome {
   readonly registryId: string;
   readonly framePath: readonly string[];
   readonly documents?: readonly FrameDocument[];
-  readonly unique?: { readonly expression: LocatorExpression; readonly settings: ReadSettings };
+  readonly unique?: { readonly expression: LocatorExpression; readonly settings: ReadSettings; readonly watch?: number };
 }
 
 export class CdpRefRegistry {
@@ -177,9 +177,60 @@ export interface ReadRequest {
   readonly labelPatterns?: readonly PageTextPattern[];
   readonly valued?: boolean;
   readonly narrow?: readonly SelectorNarrowStep[];
+  readonly narrowWithin?: readonly string[];
+  readonly watch?: number;
 }
 
-const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatterns, collectValued, labelPatterns, narrow) {
+const LOCATE_WATCH_KEY = 'e2e.locateWatch';
+
+function locateWatch(arm: boolean, token: number, closedKey: string, watchKey: string): boolean {
+  interface Watch {
+    readonly token: number;
+    readonly roots: number;
+    readonly observer: MutationObserver;
+    changed: boolean;
+  }
+  const key = Symbol.for(watchKey);
+  const closed = Reflect.get(globalThis, Symbol.for(closedKey)) as WeakMap<Element, ShadowRoot> | undefined;
+  const roots: (Document | ShadowRoot)[] = [document];
+  for (let at = 0; at < roots.length; at += 1) {
+    for (const element of roots[at]!.querySelectorAll('*')) {
+      const shadow = element.shadowRoot ?? closed?.get(element);
+      if (shadow !== null && shadow !== undefined) roots.push(shadow);
+    }
+  }
+  const current = Reflect.get(globalThis, key) as Watch | undefined;
+  if (!arm) {
+    if (current?.token !== token) return false;
+    if (current.observer.takeRecords().length > 0) current.changed = true;
+    return !current.changed && current.roots === roots.length;
+  }
+  current?.observer.disconnect();
+  const watch: Watch = {
+    token,
+    roots: roots.length,
+    changed: false,
+    observer: new MutationObserver(() => {
+      watch.changed = true;
+      watch.observer.disconnect();
+    }),
+  };
+  for (const root of roots) watch.observer.observe(root, { subtree: true, childList: true, attributes: true, characterData: true });
+  Reflect.set(globalThis, key, watch);
+  return true;
+}
+
+const LOCATE_UNCHANGED = `function (token) {
+  return (${locateWatch.toString()})(false, token, ${JSON.stringify(CLOSED_SHADOW_ROOTS_KEY)}, ${JSON.stringify(LOCATE_WATCH_KEY)});
+}`;
+
+export async function unchangedSinceLocate(page: CdpPage, frameId: string, watch: number): Promise<boolean> {
+  const answer = await page.callFunction(frameId, LOCATE_UNCHANGED, [{ value: watch }]).catch(() => undefined);
+  return answer?.value === true;
+}
+
+const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatterns, collectValued, labelPatterns, narrow, narrowWithin, watch) {
+  if (typeof watch === 'number') (${locateWatch.toString()})(true, watch, ${JSON.stringify(CLOSED_SHADOW_ROOTS_KEY)}, ${JSON.stringify(LOCATE_WATCH_KEY)});
   const readSemantics = ${readSemanticsFunction.toString()};
   const encodeJsonTransfer = ${encodeJsonTransfer.toString()};
   const querySelectorAllDeep = ${querySelectorAllDeep.toString()};
@@ -254,10 +305,23 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
   const matched = Object.create(null);
   const invalid = Object.create(null);
   const keep = new Set();
+  const narrowing = Array.isArray(narrow) && narrow.length > 0 && selectors.length === 1;
+  let roots = document;
+  if (narrowing && Array.isArray(narrowWithin)) {
+    for (const scope of narrowWithin) {
+      try {
+        roots = querySelectorAllDeep(roots, scope, queryXPath);
+      } catch (error) {
+        invalid[scope] = error instanceof Error ? error.message : String(error);
+        roots = [];
+        break;
+      }
+    }
+  }
   for (const selector of selectors) {
     try {
-      let found = querySelectorAllDeep(document, selector, queryXPath);
-      if (Array.isArray(narrow) && narrow.length > 0 && selectors.length === 1) {
+      let found = querySelectorAllDeep(roots, selector, queryXPath);
+      if (narrowing) {
         for (const step of narrow) {
           if (step.kind === 'text') {
             const test = compilePageText(step.pattern);
@@ -320,6 +384,7 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
       const results = textMatches[index];
       const walkText = (root) => {
         let anyChild = false;
+        let shadowMatches = false;
         for (let child = firstElChild(root); child !== null; child = nextElSibling(child)) {
           if (walkText(child)) anyChild = true;
         }
@@ -328,6 +393,7 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
           for (let child = open.firstElementChild; child !== null; child = nextElSibling(child)) {
             if (walkText(child)) anyChild = true;
           }
+          shadowMatches = !anyChild && test(domTextOf(open));
         }
         const closed = closedRoots?.get(root);
         if (closed) {
@@ -336,7 +402,7 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
           }
         }
         const selfMatches = !skipForText(root) && test(domTextOf(root));
-        if (selfMatches && !anyChild) {
+        if (selfMatches && !anyChild && !shadowMatches) {
           const id = root[REF_KEY];
           if (typeof id === 'string' && listed.has(id)) results.push(id);
         }
@@ -424,14 +490,8 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
     valued = [];
     for (const id of read.ids) {
       const element = registry?.get(id)?.deref();
-      if (
-        element !== undefined &&
-        ((element instanceof HTMLInputElement && element.type !== 'checkbox' && element.type !== 'radio') ||
-          element instanceof HTMLTextAreaElement ||
-          element instanceof HTMLSelectElement)
-      ) {
-        valued.push(id);
-      }
+      const control = element?.namespaceURI === 'http://www.w3.org/1999/xhtml' ? element.localName : '';
+      if (control === 'input' ? element.type !== 'checkbox' && element.type !== 'radio' : control === 'textarea' || control === 'select') valued.push(id);
     }
   }
   const order = Object.create(null);
@@ -535,9 +595,11 @@ export async function readDocument(page: CdpPage, frameId: string, settings: Rea
     { value: request.valued === true },
     { value: request.labelPatterns ?? [] },
     { value: request.narrow ?? [] },
+    { value: request.narrowWithin ?? [] },
+    { value: request.watch ?? null },
   ];
   if (!enterFrames) {
-    const { value } = await page.callFunction(frameId, PAGE_READ, args);
+    const value: unknown = (await page.callFunction(frameId, PAGE_READ, args)).value;
     if (value == null) throw stale('the page answered the read with no data');
     return { ...decodeJsonTransfer(value as JsonTransfer<Omit<DocumentRead, 'frameIds'>>), frameIds: [] };
   }
@@ -598,6 +660,8 @@ export interface Walk {
   readonly steps?: readonly WalkStep[];
   readonly observedFrames?: readonly FrameDocument[];
   readonly narrow?: readonly SelectorNarrowStep[];
+  readonly narrowWithin?: readonly string[];
+  readonly watch?: number;
   readonly deadline: number;
   readonly signal: AbortSignal;
 }
@@ -617,6 +681,9 @@ export interface Walked {
   readonly labels: Map<string, readonly string[]>;
   readonly documentOf: Map<string, string>;
   readonly frameDocuments: Map<string, string>;
+  readonly loadingFrames: Set<string>;
+  readonly frameElements: Set<string>;
+  readonly crashedFrames: Set<string>;
   readonly homes: Map<string, RefHome>;
   readonly shadowOrder: Map<string, number>;
   readonly textMatches: readonly Set<string>[];
@@ -631,6 +698,10 @@ class FrameTimeout extends Error {
 }
 
 class OffSiteDocument extends Error {}
+
+function awaitsFirstDocument(walk: Walk, frame: CdpFrame | undefined): boolean {
+  return walk.mode !== 'tree' && frame?.url === '' && frame.loading;
+}
 
 function withinBudget<T>(work: Promise<T>, ms: number, signal: AbortSignal, onTimeout: () => Error): Promise<T> {
   return withTimeout(raceAbort(work, signal, 'read'), Math.max(1, ms), onTimeout);
@@ -669,7 +740,8 @@ async function readFrame(walk: Walk, frameId: string, depth: number, budget: num
       ...(walk.textPatterns === undefined ? {} : { textPatterns: walk.textPatterns }),
       ...(walk.labelPatterns === undefined ? {} : { labelPatterns: walk.labelPatterns }),
       ...(walk.valued === undefined ? {} : { valued: walk.valued }),
-      ...(depth === 0 && walk.narrow !== undefined ? { narrow: walk.narrow } : {}),
+      ...(depth === 0 && walk.narrow !== undefined ? { narrow: walk.narrow, ...(walk.narrowWithin === undefined ? {} : { narrowWithin: walk.narrowWithin }) } : {}),
+      ...(depth === 0 && walk.watch !== undefined ? { watch: walk.watch } : {}),
     }),
     until - Date.now(),
     walk.signal,
@@ -712,6 +784,7 @@ function indexDocument(walk: Walk, read: DocumentRead, ids: string[], frameId: s
   const valued = new Set((read.valued ?? []).map(alias));
   const ariaHidden = new Set(ids.filter((_, index) => nodes[index]?.ariaHidden === true));
   const mixed = new Set(ids.filter((_, index) => nodes[index]?.mixed === true));
+  const frameElements = new Set(ids.filter((_, index) => nodes[index]?.frameSelector !== undefined));
   const labels = new Map<string, readonly string[]>();
   const ariaReads = new Map<string, AriaRead>();
   for (const [index, id] of ids.entries()) {
@@ -722,16 +795,28 @@ function indexDocument(walk: Walk, read: DocumentRead, ids: string[], frameId: s
   }
   const documentOfId = new Map<string, string>(ids.map((id) => [id, frameId]));
   const shadowOrder = new Map<string, number>(Object.entries(read.order ?? {}).map(([id, root]) => [alias(id), root]));
-  return { homes, selected, textMatches, labelMatches, valued, ariaHidden, mixed, labels, ariaReads, documentOfId, shadowOrder };
+  return { homes, selected, textMatches, labelMatches, valued, ariaHidden, mixed, frameElements, labels, ariaReads, documentOfId, shadowOrder };
+}
+
+function addAll(into: Set<string>, ids: Iterable<string>): void {
+  for (const id of ids) into.add(id);
+}
+
+function isObservedChild(expected: FrameDocument | undefined, selected: ReadonlyMap<string, ReadonlySet<string>>, frameSelectors: readonly string[] | undefined, child: string, childFrame: CdpFrame): boolean {
+  const selector = frameSelectors?.[0];
+  if (selector === undefined || selected.get(selector)?.size !== 1) return false;
+  return expected?.frameId === child && expected.loaderId === childFrame.loaderId && expected.mainWorldId === childFrame.mainWorldId;
 }
 
 export async function walkFrames(walk: Walk, frameId: string, framePath: readonly string[], budget: number, mainDocument?: string, documents?: readonly FrameDocument[]): Promise<Walked> {
   const { page, settings } = walk;
   const { read, ids, location, main, enterFrames, frameSelectors } = await readFrame(walk, frameId, framePath.length, budget, mainDocument);
   const { nodes } = read;
-  const { homes, selected, textMatches, labelMatches, valued, ariaHidden, mixed, labels, ariaReads, documentOfId, shadowOrder } =
+  const { homes, selected, textMatches, labelMatches, valued, ariaHidden, mixed, frameElements, labels, ariaReads, documentOfId, shadowOrder } =
     indexDocument(walk, read, ids, frameId, framePath, documents);
   const frameDocuments = new Map<string, string>();
+  const crashedFrames = new Set<string>();
+  const loadingFrames = new Set<string>();
   let nodeCount = nodes.length;
   let truncated = read.truncated;
   let truncatedByLimit = read.truncated;
@@ -744,14 +829,17 @@ export async function walkFrames(walk: Walk, frameId: string, framePath: readonl
     if (child === null || child === undefined || !enterFrames) continue;
     if (frameSelectors !== undefined && !frameSelectors.some((selector) => selected.get(selector)?.has(ids[index]!) === true)) continue;
     const childFrame = page.frame(child);
+    if (childFrame !== undefined && page.sessionCrashed(childFrame.session)) {
+      crashedFrames.add(ids[index]!);
+      continue;
+    }
+    if (awaitsFirstDocument(walk, childFrame)) {
+      loadingFrames.add(ids[index]!);
+      continue;
+    }
     if (childFrame === undefined || childFrame.mainWorldId === undefined) continue;
     if ((walk.mode === 'tree' || walk.observedFrames !== undefined) && !isOnSiteFrame(childFrame.url, settings.site)) continue;
-    if (walk.observedFrames !== undefined) {
-      const expected = walk.observedFrames[framePath.length];
-      const selector = frameSelectors?.[0];
-      if (selector === undefined || selected.get(selector)?.size !== 1) continue;
-      if (expected?.frameId !== child || expected.loaderId !== childFrame.loaderId || expected.mainWorldId !== childFrame.mainWorldId) continue;
-    }
+    if (walk.observedFrames !== undefined && !isObservedChild(walk.observedFrames[framePath.length], selected, frameSelectors, child, childFrame)) continue;
     const depthLimit = walk.mode === 'tree' ? MAX_FRAME_DEPTH : 64;
     if (framePath.length >= depthLimit || budget - nodeCount <= 0 || Date.now() >= walk.deadline) {
       truncated = true;
@@ -784,6 +872,8 @@ export async function walkFrames(walk: Walk, frameId: string, framePath: readonl
     frameDocuments.set(ids[index]!, child);
     for (const [id, document] of inner.documentOf) documentOfId.set(id, document);
     for (const [id, document] of inner.frameDocuments) frameDocuments.set(id, document);
+    addAll(crashedFrames, inner.crashedFrames);
+    addAll(loadingFrames, inner.loadingFrames);
     for (const [id, home] of inner.homes) homes.set(id, home);
     for (const [id, root] of inner.shadowOrder) shadowOrder.set(id, root);
     nodeCount += inner.nodeCount;
@@ -791,7 +881,8 @@ export async function walkFrames(walk: Walk, frameId: string, framePath: readonl
     truncatedByLimit ||= inner.truncatedByLimit;
     truncatedByDeadline ||= inner.truncatedByDeadline;
     for (const id of raw.ariaHidden === true || raw.states.hidden ? inner.documentOf.keys() : inner.ariaHidden) ariaHidden.add(id);
-    for (const id of inner.mixed) mixed.add(id);
+    addAll(mixed, inner.mixed);
+    addAll(frameElements, inner.frameElements);
     for (const [id, aria] of inner.ariaReads) ariaReads.set(id, aria);
     for (const [id, found] of inner.labels) labels.set(id, found);
     for (const [matchedSelector, matched] of inner.selected) {
@@ -824,6 +915,9 @@ export async function walkFrames(walk: Walk, frameId: string, framePath: readonl
     labels,
     documentOf: documentOfId,
     frameDocuments,
+    loadingFrames,
+    frameElements,
+    crashedFrames,
     homes,
     shadowOrder,
     textMatches,

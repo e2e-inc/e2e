@@ -98,6 +98,22 @@ describe('visibility where Playwright reads a range box alone', () => {
   });
 });
 
+describe('the text of a visibility: hidden element', () => {
+  it('is what a visible descendant shows, as innerText reads it, and the DOM text when nothing in it shows or it is not rendered', async () => {
+    await page.setContent(`
+      <div id="kpi" style="visibility:hidden">$3150 <span style="visibility:visible">Pending</span></div>
+      <p id="veiled" style="visibility:hidden">Saved<script>void 0</script></p>
+      <div id="unrendered" hidden style="visibility:hidden">Saved<script>void 0</script></div>
+      <form id="named" style="visibility:hidden">Saved<input type="hidden" name="innerText"></form>
+    `);
+    const textOf = async (selector: string) => (await page.locator(selector).evaluate(readSemanticsFunction<typeof READ_OPTIONS.mode>, READ_OPTIONS)).text;
+    expect(await textOf('#kpi')).toBe('Pending');
+    expect(await textOf('#veiled')).toBe('Saved');
+    expect(await textOf('#unrendered')).toBe('Saved');
+    expect(await textOf('#named')).toBe('Saved');
+  });
+});
+
 describe('a display: contents element around a slot', () => {
   it('is shown when a node assigned to the slot is, where Playwright reads only the slot\'s own children', async () => {
     await page.setContent(`
@@ -144,6 +160,34 @@ describe('the bounding box', () => {
     const { reader, playwright } = await boxOf('#box');
     expect(reader).toEqual(playwright);
     expect(reader === null ? null : { width: reader.width, height: reader.height }).toEqual(size);
+  });
+
+  it.each([
+    ['a horizontal line, with its stroke and round caps', '<line id="box" x1="20" x2="240" y1="70" y2="70" stroke="teal" stroke-width="12" stroke-linecap="round"/>', { width: 232, height: 12 }],
+    ['a line with square caps', '<line id="box" x1="20" x2="240" y1="70" y2="70" stroke="teal" stroke-width="12" stroke-linecap="square"/>', { width: 236.97, height: 16.97 }],
+    ['a path with miter joins', '<path id="box" d="M10 10 L60 60 L110 10" fill="none" stroke="red" stroke-width="10"/>', { width: 140, height: 90 }],
+    ['a single-segment path, which has no joins', '<path id="box" d="M20 70 H240" stroke="red" stroke-width="12"/>', { width: 232, height: 12 }],
+    ['a rotated line', '<g transform="rotate(30 60 60)"><line id="box" x1="20" x2="100" y1="60" y2="60" stroke="teal" stroke-width="10"/></g>', { width: 82.94, height: 53.66 }],
+    ['a non-scaling stroke in a scaled page', '<g transform="scale(3)"><line id="box" x1="10" x2="60" y1="20" y2="20" stroke="teal" stroke-width="4" vector-effect="non-scaling-stroke"/></g>', { width: 154, height: 4 }],
+    ['a stroke width in percent', '<line id="box" x1="20" x2="240" y1="70" y2="70" stroke="teal" stroke-width="5%"/>', { width: 232.75, height: 12.75 }],
+    ['a stroked rect with no height, which Chromium does not paint', '<rect id="box" x="30" y="40" width="20" height="0" stroke="teal" stroke-width="1"/>', { width: 0, height: 0 }],
+    ['a stroked path with no data', '<path id="box" stroke="red" stroke-width="12"/>', { width: 0, height: 0 }],
+    ['a moveto-only path, which Chromium grows by the miter limit', '<path id="box" d="M30,40" stroke="red" stroke-width="12"/>', { width: 48, height: 48 }],
+    ['a single-segment path from CSS d', '<path id="box" style="d: path(\'M20 70 H240\')" stroke="red" stroke-width="12"/>', { width: 232, height: 12 }],
+    ['a diagonal non-scaling stroke under a rotation, measured on the rotated line', '<g transform="translate(60 20) rotate(45)"><line id="box" x1="0" y1="0" x2="100" y2="100" stroke="teal" stroke-width="10" vector-effect="non-scaling-stroke"/></g>', { width: 161.42, height: 161.42 }],
+    ['a curved non-scaling stroke under a rotation, measured on its control points', '<g transform="translate(60 20) rotate(30)"><path id="box" d="M0 0 c0 100 100 100 100 0" fill="none" stroke="teal" stroke-width="10" stroke-linejoin="round" vector-effect="non-scaling-stroke"/></g>', { width: 273.56, height: 273.56 }],
+    ['a non-scaling stroke under a root viewBox', '<svg width="300" height="200" viewBox="0 0 150 100"><line id="box" x1="10" x2="140" y1="50" y2="50" stroke="teal" stroke-width="8" vector-effect="non-scaling-stroke"/></svg>', { width: 268, height: 8 }],
+  ])('of an SVG shape: %s', async (_case, shape, size) => {
+    await page.setContent(`<body style="margin:8px"><div style="zoom:2">${shape.startsWith('<svg') ? shape : `<svg width="300" height="200">${shape}</svg>`}</div></body>`);
+    const { reader, playwright } = await boxOf('#box');
+    for (const key of ['x', 'y', 'width', 'height'] as const) expect(reader![key], key).toBeCloseTo(playwright![key], 1);
+    expect(reader!.width / 2).toBeCloseTo(size.width, 1);
+    expect(reader!.height / 2).toBeCloseTo(size.height, 1);
+  });
+
+  it('of an SVG shape: a stroked line under display: none', async () => {
+    await page.setContent('<body style="margin:8px"><div style="zoom:2"><svg width="300" height="200"><g style="display:none"><line id="box" x1="20" x2="240" y1="70" y2="70" stroke="teal" stroke-width="12"/></g></svg></div></body>');
+    expect((await boxOf('#box')).reader).toBeNull();
   });
 });
 
@@ -325,5 +369,47 @@ describe('the tree walk through hidden content', () => {
     expect(skipping?.states?.hidden).toBeUndefined();
     expect(skipping?.text).toBe('');
     expect(await page.getByTestId('skipping').innerText()).toBe('');
+  });
+});
+
+describe('a read of content the page skips', () => {
+  it('lays out content-visibility: auto rows and closed details bodies once, not once for each element read', async () => {
+    const rows = Array.from({ length: 60 }, (_, index) => `
+      <div style="content-visibility:auto;contain-intrinsic-size:auto 40px"><button>Act ${String(index)}</button></div>
+      <details><summary>More ${String(index)}</summary><p>Body <button>Inner ${String(index)}</button></p></details>
+    `).join('');
+    await page.setContent(`<div style="height:3000px"></div>${rows}`);
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('Performance.enable');
+    const layouts = async () => (await cdp.send('Performance.getMetrics')).metrics.find((metric) => metric.name === 'LayoutCount')?.value ?? Number.NaN;
+    const before = await layouts();
+    const { nodes } = await page.locator('html').evaluate(readSemanticsFunction<{ kind: 'all'; maxNodes: number; idSeed: number }>, {
+      testIdAttribute: 'data-testid',
+      secureFieldSelector: SECURE_FIELD_SELECTOR,
+      mode: { kind: 'all' as const, maxNodes: 10_000, idSeed: 1 },
+    });
+    const after = await layouts();
+    await cdp.detach();
+    const buttons = nodes.filter((node) => node.role === 'button');
+    expect(buttons.map((node) => [node.name, node.states.hidden])).toContainEqual(['Act 59', false]);
+    expect(buttons.map((node) => [node.name, node.states.hidden])).toContainEqual(['Inner 59', true]);
+    expect(after - before).toBeLessThan(10);
+  });
+
+  it('reads past a custom element whose own checkVisibility throws', async () => {
+    await page.setContent(`
+      <probe-host><button>Inside</button></probe-host>
+      <script>
+        customElements.define('probe-host', class extends HTMLElement {
+          checkVisibility() { throw new Error('page checkVisibility'); }
+        });
+      </script>
+    `);
+    const { nodes } = await page.locator('html').evaluate(readSemanticsFunction<{ kind: 'all'; maxNodes: number; idSeed: number }>, {
+      testIdAttribute: 'data-testid',
+      secureFieldSelector: SECURE_FIELD_SELECTOR,
+      mode: { kind: 'all' as const, maxNodes: 10_000, idSeed: 1 },
+    });
+    expect(nodes.filter((node) => node.role === 'button').map((node) => [node.name, node.states.hidden])).toEqual([['Inside', false]]);
   });
 });

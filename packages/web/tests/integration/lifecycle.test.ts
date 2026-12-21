@@ -408,7 +408,8 @@ describe('web engine lifecycle', () => {
         expect(infix.map((node) => node.name)).toEqual(['Team name']);
         const mixed = await handle.locate(query('label', 'Mixed', false), operation());
         expect(mixed.map((node) => node.name)).toEqual(['Mixed']);
-        expect(await handle.locate(query('label', 'Visible label', false), operation())).toHaveLength(1);
+        expect(await handle.locate(query('label', 'Visible label', false), operation())).toEqual([]);
+        expect(await handle.locate(query('label', 'Override', false), operation())).toHaveLength(1);
         expect(await handle.locate(query('label', 'Second label', false), operation())).toHaveLength(1);
         expect(await handle.locate(query('label', 'First label', false), operation())).toHaveLength(1);
         const labeledButton = await handle.locate(query('label', 'Run the check', false), operation());
@@ -552,14 +553,38 @@ describe('web engine lifecycle', () => {
       await inHandle(async (handle) => {
         await handle.navigate({ url: `${app.url}/` }, operation());
         const page = await testPage(handle);
-        await page.setContent('<script>window.taps = 0</script><button onclick="taps++">Go</button>');
-        const [go] = await handle.locate(byRole('button'), operation());
-        await page.evaluate(() => document.body.insertAdjacentHTML('beforeend', '<button onclick="taps++">Go</button>'));
+        const twins = [
+          () => document.body.insertAdjacentHTML('beforeend', '<button onclick="taps++">Go</button>'),
+          () => document.querySelector('#host')!.shadowRoot!.append(Object.assign(document.createElement('button'), { textContent: 'Go' })),
+          () => document.querySelector('#bare')!.attachShadow({ mode: 'open' }).append(Object.assign(document.createElement('button'), { textContent: 'Go' })),
+        ];
+        for (const twin of twins) {
+          await page.setContent('<script>window.taps = 0</script><button onclick="taps++">Go</button><div id="host"></div><div id="bare"></div>');
+          await page.evaluate(() => document.querySelector('#host')!.attachShadow({ mode: 'open' }).append('shadow'));
+          const [go] = await handle.locate(selectorNode('button'), operation());
+          await page.evaluate(twin);
 
-        await expect(handle.perform(go!.ref, { kind: 'tap' }, operation())).rejects.toMatchObject({
-          code: 'NODE_STALE',
-          retryable: true,
+          await expect(handle.perform(go!.ref, { kind: 'tap' }, operation())).rejects.toMatchObject({
+            code: 'NODE_STALE',
+            retryable: true,
+          });
+          expect(await page.evaluate(() => (window as unknown as { taps: number }).taps)).toBe(0);
+        }
+      });
+    });
+
+    it('reports a located ref stale once a property change makes a second element match it', async () => {
+      await inHandle(async (handle) => {
+        await handle.navigate({ url: `${app.url}/` }, operation());
+        const page = await testPage(handle);
+        await page.setContent('<script>window.taps = 0</script><input type="checkbox" checked onclick="taps++"><input type="checkbox" id="late">');
+        const checked: LocatorExpression = { kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'checkbox', exact: true }, states: { checked: true } } };
+        const [box] = await handle.locate(checked, operation());
+        await page.evaluate(() => {
+          (document.querySelector('#late') as HTMLInputElement).checked = true;
         });
+
+        await expect(handle.perform(box!.ref, { kind: 'tap' }, operation())).rejects.toMatchObject({ code: 'NODE_STALE', retryable: true });
         expect(await page.evaluate(() => (window as unknown as { taps: number }).taps)).toBe(0);
       });
     });
@@ -1175,6 +1200,28 @@ describe('web engine lifecycle', () => {
       expect(segments).toHaveLength(1);
       expect(segments[0]!.data.size).toBe(statSync(file).size);
       expect(statSync(file).size).toBeGreaterThan(0);
+    });
+  });
+
+  it('waits for the web fonts the page is loading before a screenshot and an observation\'s pixels', async () => {
+    await withHandle(web(), app, async (handle) => {
+      await handle.navigate({ url: `${app.url}/` }, operation());
+      const page = await testPage(handle);
+      const loadFont = (url: string) => page.evaluate((source: string) => {
+        const face = new FontFace('Late', `url(${source})`);
+        document.fonts.add(face);
+        face.load().catch(() => undefined);
+        return document.fonts.status;
+      }, url);
+      const fontsStatus = () => page.evaluate(() => document.fonts.status);
+
+      expect(await loadFont('/late-font?shot')).toBe('loading');
+      await handle.artifacts.screenshot({}, operation());
+      expect(await fontsStatus()).toBe('loaded');
+
+      expect(await loadFont('/late-font?observe')).toBe('loading');
+      expect((await handle.observe({ pixels: true }, operation())).pixels).toBeDefined();
+      expect(await fontsStatus()).toBe('loaded');
     });
   });
 

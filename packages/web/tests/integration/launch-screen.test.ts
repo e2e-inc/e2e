@@ -19,6 +19,7 @@ if (hasWebKit && process.platform === 'linux') {
 }
 
 const TIMEOUT_MS = 1_500;
+const AT_TIMEOUT_MS = TIMEOUT_MS - 50;
 
 describe('a web context launch() opened', { timeout: 60_000 }, () => {
   let server: Server;
@@ -48,6 +49,13 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
             original.replaceWith(upgraded);
             upgraded.focus();
           }, { once: true });
+        </script>`);
+        return;
+      }
+      if (request.url === '/search-popover') {
+        response.end(`<!doctype html><input id="proxy" aria-label="Search cards" readonly>
+          <div id="popup" popover="manual"><label>Search query <input id="search"></label></div><script>
+          proxy.onfocus = () => { popup.showPopover(); search.focus(); };
         </script>`);
         return;
       }
@@ -215,32 +223,36 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     await expect(context.waitForScreen(async () => {}, { timeout: 100 })).rejects.toMatchObject({ code: 'ACTION_FAILED' });
   });
 
-  it('fails screen.navigate() and the history steps at the launch timeout', async () => {
+  it('fails screen.navigate() and the history steps at the launch timeout, not before', async () => {
     const context = await open(TIMEOUT_MS);
     try {
-      await context.screen.navigate('/other', { waitUntil: 'load' });
-      await expect(context.screen.navigate('/other', { waitUntil: 'invalid' } as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
       const started = Date.now();
       await expect(context.screen.navigate('/hangs')).rejects.toMatchObject({ category: 'test' });
+      expect(Date.now() - started).toBeGreaterThanOrEqual(AT_TIMEOUT_MS);
       expect(Date.now() - started).toBeLessThan(TIMEOUT_MS + 2_000);
+      await expect(context.screen.title()).rejects.toMatchObject({ code: 'APP_NOT_OPEN' });
+      expect(await context.screens()).toHaveLength(0);
 
+      await context.screen.navigate('/other', { waitUntil: 'load' });
+      await expect(context.screen.navigate('/other', { waitUntil: 'invalid' } as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
       await context.screen.navigate('/hangs-on-reload', { waitUntil: 'load' });
       const reloading = Date.now();
       await expect(context.screen.reload()).rejects.toBeInstanceOf(Error);
+      expect(Date.now() - reloading).toBeGreaterThanOrEqual(AT_TIMEOUT_MS);
       expect(Date.now() - reloading).toBeLessThan(TIMEOUT_MS + 2_000);
     } finally {
       await context.dispose();
     }
   });
 
-  it('fails screen.waitForURL() with no timeout of its own at the launch timeout', async () => {
+  it('fails screen.waitForURL() with no timeout of its own at the launch timeout, not before', async () => {
     await using context = await open(TIMEOUT_MS);
     await context.screen.navigate('/');
 
     const started = Date.now();
     await expect(context.screen.waitForURL(/\/never$/)).rejects.toMatchObject({ code: 'ASSERTION_FAILED' });
     const elapsed = Date.now() - started;
-    expect(elapsed).toBeGreaterThanOrEqual(1_000);
+    expect(elapsed).toBeGreaterThanOrEqual(AT_TIMEOUT_MS);
     expect(elapsed).toBeLessThan(TIMEOUT_MS + 2_000);
   });
 
@@ -258,7 +270,7 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     expect(await context.screen.url()).toBe(`${url}/?step=pay`);
   });
 
-  it('locates again a field the app replaces as it takes focus, for focus() and press()', async () => {
+  it('locates again a field the app replaces as it takes focus, for focus(), press() and fill()', async () => {
     await using context = await open();
     const formula = context.screen.getByRole('textbox', { name: 'Formula bar' });
     const focusedSelection = () => context.screen.evaluate(() => {
@@ -271,6 +283,22 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     await context.screen.navigate('/lazy-editor');
     await formula.press('ControlOrMeta+a');
     expect(await focusedSelection()).toEqual([true, 0, 5]);
+    await context.screen.navigate('/lazy-editor');
+    await formula.fill('Sum');
+    expect(await context.screen.evaluate(() => document.querySelector('input')!.value)).toBe('Sum');
+  });
+
+  it('sends focus() and press() input to the field the focus handler hands focus to', async () => {
+    await using context = await open();
+    const proxy = context.screen.getByRole('textbox', { name: 'Search cards' });
+    const query = context.screen.getByRole('textbox', { name: 'Search query' });
+    await context.screen.navigate('/search-popover');
+    await proxy.focus();
+    await context.screen.keyboard.type('design');
+    expect(await query.inputValue()).toBe('design');
+    await context.screen.navigate('/search-popover');
+    await proxy.press('d');
+    expect(await query.inputValue()).toBe('d');
   });
 
   it('presses Playwright key names and a character off the US layout on screen.keyboard', async () => {

@@ -18,9 +18,8 @@ function argumentText(arg: Protocol.Runtime.RemoteObject): string {
 }
 
 function previewText(preview: Protocol.Runtime.ObjectPreview): string {
-  const more = preview.overflow ? ', …' : '';
-  if (preview.subtype === 'array') return `[${preview.properties.map(propertyText).join(', ')}${more}]`;
-  return `{${preview.properties.map((property) => `${property.name}: ${propertyText(property)}`).join(', ')}${more}}`;
+  if (preview.subtype === 'array') return `[${preview.properties.map(propertyText).join(', ')}]`;
+  return `{${preview.properties.map((property) => `${property.name}: ${propertyText(property)}`).join(', ')}}`;
 }
 
 function propertyText({ value, type }: Protocol.Runtime.PropertyPreview): string {
@@ -74,9 +73,12 @@ export function exceptionEvent(details: Protocol.Runtime.ExceptionDetails): Extr
   const inheritedName = messageAt > 0 ? head.slice(0, messageAt) : undefined;
   const bareName = bare ? head : undefined;
   const name = error ? (ownName ?? ERROR_NAME.exec(head)?.[1] ?? inheritedName ?? bareName) : undefined;
+  const named = exception?.preview?.properties.find((property) => property.name === 'name' && property.type === 'string')?.value;
+  const whole = named !== undefined && !(named.length === 100 && named[50] === '…');
+  const constructedName = whole && exception?.className !== undefined && exception.className !== 'Object' ? named : undefined;
   return {
     type: 'pageError',
-    error: { name: name ?? '', message: name === undefined ? head : head.slice(name.length + 2), stack: frames === -1 ? '' : described },
+    error: { name: name ?? constructedName ?? '', message: name === undefined ? head : head.slice(name.length + 2), stack: frames === -1 ? '' : described },
   };
 }
 

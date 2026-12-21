@@ -1,6 +1,8 @@
-import type { BrowserContext, CDPSession, ConsoleMessage, Frame, Page, Response } from 'playwright-core';
+
+import type { BrowserContext, ConsoleMessage, Frame, Page } from 'playwright-core';
 import type { EngineEvent, LogLevel, LogLocation } from '@e2e-dev/core/engine';
 import type { BrowserName } from './browser-connection.ts';
+import { installNetworkTrace, type NetworkTraceHandle } from './network.ts';
 
 const CONSOLE_LEVELS: Readonly<Record<string, LogLevel>> = {
   error: 'error',
@@ -159,55 +161,13 @@ export class PageLogTracker {
 
 const LOAD_ECHO = 'Failed to load resource:';
 
-function isCancelled(errorText: string): boolean {
-  return errorText === 'net::ERR_ABORTED' || errorText === 'NS_BINDING_ABORTED' || errorText.includes('cancelled');
-}
-
-const THROWN_VALUE_WAIT_MS = 1_000;
-
-const MAX_HELD_THROWS = 100;
-
-interface HeldThrow {
-  readonly name: string;
-  readonly message: string;
-  readonly timer: ReturnType<typeof setTimeout>;
-}
-
-interface ThrownValueSessions {
-  offline: boolean;
-  readonly sessions: Map<CDPSession, Page>;
-}
-
-const thrownValueSessions = new WeakMap<BrowserContext, ThrownValueSessions>();
-
-function sessionsOf(context: BrowserContext): ThrownValueSessions {
-  let record = thrownValueSessions.get(context);
-  if (record === undefined) {
-    record = { offline: false, sessions: new Map() };
-    thrownValueSessions.set(context, record);
-  }
-
-  return record;
-}
-
-async function emulateNetwork(session: CDPSession, page: Page, offline: boolean): Promise<void> {
-  try {
-    await session.send('Network.emulateNetworkConditions', { offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
-  } catch (cause) {
-    if (!page.isClosed()) {
-      throw cause;
-    }
-  }
-}
-
-export async function setContextOffline(context: BrowserContext, offline: boolean): Promise<void> {
-  const record = sessionsOf(context);
-  record.offline = offline;
-  await context.setOffline(offline);
-  await Promise.all(Array.from(record.sessions, ([session, page]) => emulateNetwork(session, page, offline)));
-}
-
-export function installAppLog(context: BrowserContext, emit: (event: EngineEvent) => void, navigation: NavigationLog, browserName: BrowserName): void {
+export function installAppLog(
+  context: BrowserContext,
+  emit: (event: EngineEvent) => void,
+  navigation: NavigationLog,
+  browserName: BrowserName,
+  options: { readonly traced?: boolean } = {},
+): NetworkTraceHandle {
   const report = (event: EngineEvent): void => {
     try {
       emit(event);
@@ -236,54 +196,6 @@ export function installAppLog(context: BrowserContext, emit: (event: EngineEvent
       ...(location === undefined ? {} : { location }),
     });
   });
-  const thrown = new Map<Page, HeldThrow[]>();
-  const valueSessions = new Map<Page, CDPSession>();
-  const release = (page: Page, held: HeldThrow, text: string | undefined): void => {
-    clearTimeout(held.timer);
-    const list = thrown.get(page);
-    list?.splice(list.indexOf(held), 1);
-    reportFrom(page, { type: 'pageError', error: text === undefined ? { name: held.name, message: held.message, stack: '' } : { name: '', message: text, stack: '' } });
-  };
-  const readThrownValues = async (page: Page): Promise<void> => {
-    thrown.set(page, []);
-    const stopHolding = (): void => {
-      const held = thrown.get(page) ?? [];
-      thrown.delete(page);
-      valueSessions.delete(page);
-      for (const each of held) release(page, each, undefined);
-    };
-    page.once('close', stopHolding);
-    let session: CDPSession;
-    try {
-      session = await context.newCDPSession(page);
-      session.on('Runtime.exceptionThrown', ({ exceptionDetails: { exception } }) => {
-        if (exception === undefined) {
-          return;
-        }
-
-        const text = exception.description ?? String(exception.value);
-        const colon = text.indexOf(':');
-        const name = colon === -1 ? '' : text.slice(0, colon);
-        const message = colon !== -1 && colon + 2 <= text.length ? text.slice(colon + 2) : text;
-        const held = thrown.get(page)?.find((each) => each.name === name && each.message === message);
-        if (held !== undefined) {
-          release(page, held, exception.type === 'object' && exception.subtype === 'error' ? undefined : text);
-        }
-      });
-      await session.send('Runtime.enable');
-      if (thrown.has(page)) valueSessions.set(page, session);
-    } catch (cause) {
-      stopHolding();
-      throw cause;
-    }
-
-    const record = sessionsOf(context);
-    record.sessions.set(session, page);
-    page.once('close', () => record.sessions.delete(session));
-    if (record.offline) {
-      await emulateNetwork(session, page, true);
-    }
-  };
   context.on('weberror', (webError) => {
     const { name, message, stack = '' } = webError.error();
     const page = webError.page();
@@ -297,35 +209,9 @@ export function installAppLog(context: BrowserContext, emit: (event: EngineEvent
       return;
     }
 
-    const list = page === null || stack !== '' ? undefined : thrown.get(page);
-    if (page === null || list === undefined) {
-      reportFrom(page, { type: 'pageError', error: { name, message, stack } });
-      return;
-    }
-
-    const [oldest] = list;
-    if (oldest !== undefined && list.length >= MAX_HELD_THROWS) {
-      release(page, oldest, undefined);
-    }
-
-    const held: HeldThrow = { name, message, timer: setTimeout(() => release(page, held, undefined), THROWN_VALUE_WAIT_MS) };
-    list.push(held);
-    valueSessions.get(page)?.send('Runtime.getIsolateId').then(() => {
-      if (thrown.get(page)?.includes(held) === true) release(page, held, undefined);
-    }, () => {
-    });
+    reportFrom(page, { type: 'pageError', error: { name, message, stack } });
   });
-  context.on('requestfailed', (request) => {
-    const failure = request.failure()?.errorText ?? 'failed';
-    if (isCancelled(failure)) return;
-    report({ type: 'network', method: request.method(), url: request.url(), error: failure });
-  });
-  context.on('response', (response) => {
-    const status = response.status();
-    if (status < 400 || isMissingFavicon(response)) return;
-    const statusText = response.statusText();
-    report({ type: 'network', method: response.request().method(), url: response.url(), status, ...(statusText === '' ? {} : { statusText }) });
-  });
+  const network = installNetworkTrace(context, report, { traced: options.traced === true, browserName });
   const announced = new WeakMap<Page, string>();
   const unannounced = new WeakSet<Page>();
   const opened = (url: string): void => {
@@ -333,11 +219,6 @@ export function installAppLog(context: BrowserContext, emit: (event: EngineEvent
     went(`the app opened a new tab${at}`);
   };
   const watch = (page: Page): void => {
-    if (browserName === 'chromium') {
-      readThrownValues(page).catch(() => {
-      });
-    }
-
     page.on('framenavigated', (frame) => {
       if (frame === page.mainFrame() && unannounced.has(page)) {
         if (page.url() === '') return;
@@ -365,6 +246,7 @@ export function installAppLog(context: BrowserContext, emit: (event: EngineEvent
   };
   for (const page of context.pages()) watch(page);
   context.on('page', watch);
+  return network;
 }
 
 function navigationLine(page: Page, frame: Frame, background: boolean, navigation: NavigationLog): string | undefined {
@@ -382,8 +264,4 @@ function consoleLocation(message: ConsoleMessage): LogLocation | undefined {
   const { url, line, column } = message.location();
   if (url === '') return undefined;
   return { url, ...(line >= 0 ? { line: line + 1 } : {}), ...(column >= 0 ? { column: column + 1 } : {}) };
-}
-
-function isMissingFavicon(response: Response): boolean {
-  return response.status() === 404 && new URL(response.url()).pathname === '/favicon.ico';
 }

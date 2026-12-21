@@ -187,6 +187,27 @@ describe('role mapping', () => {
     expect(await page.getByRole('img', { name: 'Close', exact: true }).getAttribute('data-testid')).toBe('titled');
   });
 
+  it('lists the controls and text an inline svg draws under its image, as Playwright does', async () => {
+    await page.setContent(`
+      <svg width="300" height="40" aria-label="Office map" data-testid="map">
+        <circle cx="20" cy="20" r="14" role="button" aria-label="Berlin" tabindex="0" data-testid="berlin"/>
+        <a href="/offices/rome" aria-label="Rome office" data-testid="rome"><circle cx="60" cy="20" r="14"/></a>
+        <text x="100" y="30" data-testid="label">Paris</text>
+        <path d="M140 10 L160 30 L140 30 Z"><title>Bavaria</title></path>
+      </svg>
+      <svg width="40" height="40" data-testid="marker"><circle cx="20" cy="20" r="14" data-testid="pin"/></svg>
+    `);
+    const { tree } = await capture();
+    const nodes = flatten(tree);
+    const map = nodes.find((node) => node.testId === 'map');
+    expect(map?.children?.map((node) => [node.testId, node.role, node.name ?? node.text])).toEqual([
+      ['berlin', 'button', 'Berlin'],
+      ['rome', 'link', 'Rome office'],
+      ['label', undefined, 'Paris'],
+    ]);
+    expect(nodes.find((node) => node.testId === 'marker')?.children?.map((node) => node.testId)).toEqual(['pin']);
+  });
+
   it('ignores a presentational role a focusable control or a global ARIA attribute contradicts, as getByRole does', async () => {
     await page.setContent(`
       <style>${EMPTY_BOXES}</style>
@@ -366,6 +387,40 @@ describe('role mapping', () => {
     expect(nodes.get('radio')).toMatchObject({ name: 'Compact', states: { checked: false } });
     expect(nodes.get('treeitem')).toMatchObject({ name: 'src', states: { expanded: false } });
     expect(nodes.get('tooltip')?.name).toBe('Saves the draft');
+  });
+
+  it('lists what aria-owns names under its owner the way Playwright ariaSnapshot() does', async () => {
+    await page.setContent(`
+      <div role="tree" aria-label="Pinned guides" aria-owns="pinned" data-testid="tree"></div>
+      <div role="group" aria-label="A" id="a" aria-owns="b" data-testid="a"><button>In A</button></div>
+      <div role="group" aria-label="B" id="b" aria-owns="a" data-testid="b"><button>In B</button></div>
+      <div role="treeitem" id="pinned" aria-level="1" tabindex="0" data-testid="pinned">Deployment</div>
+      <div role="group" aria-label="Actions"><button id="first">First</button><button>Second</button></div>
+      <div hidden aria-owns="first"></div>
+      <div role="group" aria-label="G" aria-owns="covered"><button>Own</button></div>
+      <div aria-hidden="true"><button id="covered">Covered</button></div>
+      <div role="group" aria-label="Picked" aria-owns="picked"><button>Clear</button></div>
+      <select size="2" aria-label="Choices"><option id="picked">One</option><option>Two</option></select>
+      <select size="2" aria-label="Late"><option id="late">Three</option><option>Four</option></select>
+      <div role="group" aria-label="Later" aria-owns="late"><button>Reset</button></div>
+      <button id="early">Early</button>
+      <div role="tree" aria-label="Late tree" aria-owns="early"></div>
+    `);
+    const { tree } = await capture();
+    const shape = (node: SemanticNode): unknown[] => [node.name, ...(node.children ?? []).map(shape)];
+    expect(tree.children?.map(shape)).toEqual([
+      ['Pinned guides', ['Deployment']],
+      ['A', ['In A'], ['B', ['In B']]],
+      ['Actions', ['First'], ['Second']],
+      ['G', ['Own']],
+      ['Picked', ['Clear'], ['One']],
+      ['Choices', ['Two']],
+      ['Late', ['Three'], ['Four']],
+      ['Later', ['Reset']],
+      ['Early'],
+      ['Late tree'],
+    ]);
+    expect(tree.children?.[0]?.states?.hidden).toBeUndefined();
   });
 
   it('derives the vocabulary roles from HTML semantics the way HTML-AAM does', async () => {
@@ -730,7 +785,7 @@ describe('HTML-AAM implicit roles in Chromium role queries', () => {
     expect(rawMatched.map((node) => node.testId)).toEqual(['btn']);
   });
 
-  it('filters testId candidates by value in-page past 50000 elements and fails broad queries with at most 50000', async () => {
+  it('filters testId candidates by value and positions a selector within another in-page past 50000 elements, and fails broad queries with at most 50000', async () => {
     const tab = await testPage(handle);
     await tab.setContent('<div id="root"></div>');
     await tab.evaluate(() => {
@@ -747,9 +802,23 @@ describe('HTML-AAM implicit roles in Chromium role queries', () => {
     expect(exact.map((node) => node.testId)).toEqual(['r1234']);
     const regex = await handle.locate({ kind: 'query', query: { kind: 'testId', value: { kind: 'regexp', source: '^r1234$', flags: '' } } }, op);
     expect(regex.map((node) => node.testId)).toEqual(['r1234']);
+    const within: LocatorExpression = { kind: 'custom', type: 'selector', value: 'span', scope: { kind: 'custom', type: 'selector', value: '#root' } };
+    const last = await handle.locate({ kind: 'index', source: within, index: 'last' }, op);
+    expect(last.map((node) => node.testId)).toEqual(['r50000']);
     await expect(
       handle.locate({ kind: 'query', query: { kind: 'testId', value: { kind: 'regexp', source: '^r', flags: '' } } }, op),
     ).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('at most 50000 candidates') });
+  });
+
+  it('locates a button under 1500 nested elements, which a page builds by script and Chromium renders', async () => {
+    const tab = await testPage(handle);
+    await tab.setContent('<div id="root"></div>');
+    await tab.evaluate(() => {
+      let parent = document.getElementById('root')!;
+      for (let i = 0; i < 1500; i += 1) parent = parent.appendChild(document.createElement('div'));
+      parent.insertAdjacentHTML('beforeend', '<button data-testid="deep">Deep action</button>');
+    });
+    expect((await handle.locate(byRole('button', 'Deep action'), op)).map((node) => node.testId)).toEqual(['deep']);
   });
 
   it('locates a form whose named control shadows getRootNode()', async () => {

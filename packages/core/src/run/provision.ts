@@ -4,6 +4,7 @@ import { EngineError } from '../engine/contract.ts';
 import type { EngineDisposable } from '../engine/index.ts';
 import { ConfigurationError, InfrastructureError, translateProvisioningError } from '../internal/errors.ts';
 import { Deadline, MAX_TIMER_MS } from '../internal/time.ts';
+import { isReadonlyArray } from '../internal/objects.ts';
 
 export interface ProvisionScope {
   readonly runId: string;
@@ -72,7 +73,7 @@ export class EngineResources {
       if (resources !== undefined && !Array.isArray(resources)) throw invalid('provision() resources must be an array');
       if (resources?.length === 0 && demand > 0 && limit !== 0) throw invalid('provision() returned no resources to prepare a runtime with');
       if (reserved !== undefined) {
-        const ids = Array.isArray(reserved) ? [...reserved] : undefined;
+        const ids = isReadonlyArray(reserved) ? [...reserved] : undefined;
         if (ids === undefined || ids.some((id) => typeof id !== 'string' || id.length === 0)) {
           throw invalid('provision() reservedResources must be an array of non-empty strings');
         }
@@ -92,11 +93,12 @@ export class EngineResources {
     const deadline = new Deadline(scope.timeoutMs);
     this.idsByEngine.clear();
     await Promise.all(
-      this.reservations.splice(0).map(async ({ target, dispose }) => {
+      this.reservations.splice(0).map(async (reservation) => {
+        const { target } = reservation;
         const label = `releasing what engine ${target.engine.name} prepared for target "${target.name}"`;
         try {
           const timeoutMs = deadline.remaining();
-          await closeWithin(timeoutMs, label, (signal) => dispose({ signal, timeoutMs }), scope.track);
+          await closeWithin(timeoutMs, label, (signal) => reservation.dispose({ signal, timeoutMs }), scope.track);
         } catch (cause) {
           scope.onFailure(translateProvisioningError(cause, ` while ${label}`));
         }

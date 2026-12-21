@@ -5,7 +5,6 @@ import {
   rejectUnknownOptions,
   TestError,
   timeoutOption,
-  validateJsonValue,
   type EngineCall,
   type EngineStepBudget,
   type EngineStepFactory,
@@ -13,7 +12,7 @@ import {
   type ScreenScope,
 } from '@e2e-dev/core/engine';
 import type { ActionOptions } from '@e2e-dev/core';
-import { compileEvaluation, decodeEvaluation, pageFunctionSource } from '../evaluation.ts';
+import { compileEvaluation, decodeEvaluation, encodeArgument, pageFunctionSource } from '../evaluation.ts';
 import type { WebExtension, WebKeyboard, WebMouse, WebScreenMembers, WebTypeOptions } from '../fixtures.ts';
 import { waitForUrlStep } from '../page-reads.ts';
 import { selectorQueries } from '../page-members.ts';
@@ -38,11 +37,11 @@ function evaluationFailure(cause: unknown, label: string): Error {
 function evaluation(surface: ChromiumSurface, step: EngineStepFactory): WebScreenMembers['evaluate'] {
   const evaluate = step({ name: 'screen.evaluate' }, async (call, fn: string | ((arg?: never) => JsonValue | Promise<JsonValue>), arg?: JsonValue): Promise<JsonValue> => {
     const source = typeof fn === 'string' ? fn : pageFunctionSource(fn);
-    validateJsonValue(arg, 'evaluate argument');
+    const input = encodeArgument(arg);
     const compiled = compileEvaluation(source, arg !== undefined);
     const report = await surface.guard(call, 'evaluate', (operation) => surface.onTab(operation, async ({ page }) => {
       try {
-        return await page.evaluateMainWorld<string>(page.mainFrame, compiled, [arg], true);
+        return await page.evaluateMainWorld<string>(page.mainFrame, `(${compiled.toString()})(${JSON.stringify(input) ?? ''})`, [], true);
       } catch (cause) {
         if (cause instanceof PageScriptError) throw new TestError('EVALUATE_FAILED', `evaluate failed: ${cause.message}`, { cause });
         throw cause;
@@ -56,7 +55,7 @@ function evaluation(surface: ChromiumSurface, step: EngineStepFactory): WebScree
 function historyStep(surface: ChromiumSurface, step: EngineStepFactory, name: string, run: (page: CdpPage, call: EngineCall) => Promise<unknown>) {
   return step<[options?: ActionOptions], void>({ name, timeout: (options) => timeoutOption(options) ?? 'navigation' }, async (call, options) => {
     rejectUnknownOptions(name, options, ['timeout']);
-    await surface.acted(call, surface.guard(call, 'navigation', (operation) => surface.navigating(operation, (page) => run(page, operation))));
+    await surface.acted(call, surface.guard(call, 'navigation', (operation) => surface.navigating(operation, (page) => run(page, operation)), translateCdpError, 'full'));
   });
 }
 

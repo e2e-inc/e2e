@@ -10,6 +10,8 @@ const FRAME_MASK_TIMEOUT_MS = 2_000;
 
 const MAX_CLOSED_FIELDS = 64;
 
+const FONTS_TIMEOUT_MS = 5_000;
+
 interface Viewport {
   readonly width: number;
   readonly height: number;
@@ -33,7 +35,30 @@ interface FrameLayers {
 
 const VIEWPORT_WATCH_KEY = 'e2e.captureViewportWatch';
 
-const WATCH = `function (selector) {
+const ROOT_WAITS_KEY = 'e2e.captureRootWaits';
+
+const PARSED = `function () {
+  if (document.documentElement !== null) return true;
+  const key = Symbol.for(${JSON.stringify(ROOT_WAITS_KEY)});
+  const waits = globalThis[key] ??= new Set();
+  return new Promise((resolve) => {
+    const settle = (parsed) => {
+      observer.disconnect();
+      waits.delete(settle);
+      resolve(parsed);
+    };
+    const observer = new MutationObserver(() => {
+      if (document.documentElement !== null) settle(true);
+    });
+    waits.add(settle);
+    observer.observe(document, { childList: true });
+  });
+}`;
+
+const ABANDON = `try { for (const settle of [...(globalThis[Symbol.for(${JSON.stringify(ROOT_WAITS_KEY)})] ?? [])]) settle(false); } catch {}`;
+
+const WATCH = `async function (selector) {
+  if (!(await (${PARSED})())) return false;
   const key = Symbol.for(${JSON.stringify(VIEWPORT_WATCH_KEY)});
   globalThis[key]?.off();
   delete globalThis[key];
@@ -78,7 +103,8 @@ const WATCH = `function (selector) {
   return true;
 }`;
 
-const PLACE = `function (selector) {
+const PLACE = `async function (selector) {
+  if (!(await (${PARSED})())) return undefined;
   const tracked = Symbol.for(${JSON.stringify(CLOSED_SHADOW_ROOTS_KEY)}) in globalThis;
   return { ...(${placeMasks.toString()})(selector), tracked };
 }`;
@@ -92,10 +118,12 @@ const GUARD = `function (selector) {
 }`;
 
 const REMOVE = `function (selector) {
+  ${ABANDON}
   return (${removeMasks.toString()})(selector);
 }`;
 
 const UNGUARD = `function (selector, watch) {
+  ${ABANDON}
   const key = Symbol.for(${JSON.stringify(VIEWPORT_WATCH_KEY)});
   const state = globalThis[key];
   delete globalThis[key];
@@ -305,9 +333,19 @@ function heldFailure(before: FrameMasks, now: FrameMasks | undefined): string | 
   return undefined;
 }
 
+async function settleFonts(page: CdpPage, budget: CallBudget): Promise<void> {
+  const timeoutMs = Math.min(FONTS_TIMEOUT_MS, budget.deadline.remaining() / 2);
+  if (timeoutMs < 1) return;
+  const ready = page.nonStallingEvaluate('document.fonts.ready.then(() => undefined)');
+  await withTimeout(raceAbort(ready, budget.call.signal, 'screenshot fonts'), timeoutMs, busy).catch(() => undefined);
+}
+
 async function captureUnderMasks(page: CdpPage, region: Region, scale: 'css' | 'device', selector: string, budget: CallBudget): Promise<MaskedCapture> {
-  const changes = page.frameChanges;
   const generation = page.generation;
+  await settleFonts(page, budget);
+  budget.check();
+  if (page.generation !== generation) return { masked: 0, withheld: 'the page loaded another document while the screenshot waited for its fonts, so it is withheld' };
+  const changes = page.frameChanges;
   const all = page.frames().filter((frame) => !page.sessionCrashed(frame.session));
   if (all.some((frame) => page.setupFailed(frame.frameId) || paintsWithoutWorld(frame))) {
     return { masked: 0, withheld: 'a frame on the page could not be masked, so the screenshot is withheld' };

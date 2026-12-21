@@ -18,6 +18,7 @@ import { isNavigationRaceError } from '../../src/chromium/errors.ts';
 import { Ffmpeg } from '../../src/chromium/ffmpeg.ts';
 import * as launch from '../../src/chromium/launch.ts';
 import { CdpNetworkManager } from '../../src/chromium/network.ts';
+import { CdpNetworkTrace } from '../../src/chromium/network-trace.ts';
 import { attachPersistentChromium } from '../../src/chromium/recovery.ts';
 import { exportStorageState, importStorageState } from '../../src/chromium/storage.ts';
 import { TargetRouter } from '../../src/chromium/targets.ts';
@@ -565,7 +566,7 @@ describe('direct Chromium services', () => {
     expect(errors).toEqual([]);
   });
 
-  it('decodes supported route.fetch encodings with matching headers and preserves unsupported ones', async () => {
+  it('decodes supported route.fetch encodings and keeps the upstream encoding headers', async () => {
     const { manager, errors } = network();
     await manager.attachSession(session);
     await navigate(session);
@@ -583,7 +584,7 @@ describe('direct Chromium services', () => {
     }, call());
     expect(await evaluate(`fetch('/compressed').then(async r => [
       r.headers.get('content-encoding'), r.headers.get('content-length'), await r.text()
-    ])`)).toEqual([null, String(Buffer.byteLength('żółw')), 'żółw']);
+    ])`)).toEqual(['gzip', String(gzipSync('żółw').byteLength), 'żółw']);
     expect(await evaluate("fetch('/encoded').then(r => r.json())")).toEqual({ encoding: 'custom', length: null, body: 'opaque' });
     expect(errors).toEqual([]);
   });
@@ -1756,7 +1757,7 @@ process.stdin.on('end', () => {
     const events: EngineEvent[] = [];
     const off = installCdpAppLog(session, targetId, (event) => events.push(event), tracker, {
       ownNavigation: () => false, testPage: () => targetId,
-    });
+    }, new CdpNetworkTrace({ traced: false }));
     await Promise.all([session.send('Runtime.enable'), session.send('Network.enable')]);
     await navigate(session);
     await evaluate("console.warn('hello'); setTimeout(()=>{throw new Error('boom')},0); Promise.all([fetch('/bad'),fetch('/favicon.ico')]).then(()=>true)");

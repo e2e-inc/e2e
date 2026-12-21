@@ -30,7 +30,7 @@ import type {
 import { FIRST_SCREEN, type EngineCall } from './contract.ts';
 import { MAX_UNSETTLED, PendingErrors } from './pending-errors.ts';
 import { checkExtension, checkIntersection, checkStorage, handleShapeProblem, withScreenSteps } from './results.ts';
-import { acceptLogEvent, appLogEntry, logEventEntry, createAppLogRoute, createDownloadRoute, createEnvironmentFacts, redactHeardEvent, tell, type LogEvent } from './session-routes.ts';
+import { acceptLogEvent, appLogEntry, logEventEntry, createAppLogRoute, createDownloadRoute, createEnvironmentFacts, normalizeNetworkEvent, redactHeardEvent, tell, type LogEvent } from './session-routes.ts';
 import { engineCall, raceAbort } from './timing.ts';
 import {
   EngineError,
@@ -73,7 +73,7 @@ export interface HandleSessionOpenOptions {
 
 export interface HandleSession {
   readonly session: TargetSession;
-  open(runtime: EngineRuntime, options: HandleSessionOpenOptions): Promise<void>;
+  readonly open: (runtime: EngineRuntime, options: HandleSessionOpenOptions) => Promise<void>;
 }
 
 function isEngineSnapshot(value: unknown): value is EngineSnapshot {
@@ -292,6 +292,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
   };
 
   const onHandle = (current: EngineSessionHandle) => current;
+  /* oxlint-disable typescript/unbound-method -- guard reads each member once and calls it on its owner with Reflect.apply */
   const listScreensRaw = guard('screens', (h) => h.screens, (screens) => screens.list, { bound: true });
   const focusScreenRaw = guard('screens', (h) => h.screens, (screens) => screens.focus);
   const closeScreenRaw = guard('screens', (h) => h.screens, (screens) => screens.close);
@@ -315,6 +316,13 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
   const flushRaw = guard('flushing background handlers', onHandle, (h) => h.flush, { steps: false });
   const infoRaw = guard('handle facts', onHandle, (h) => h.info, { steps: false });
   const resizeRaw = guard('viewport resizing', onHandle, (h) => h.resize);
+  const openAppRaw = guard('opening the app', onHandle, (h) => h.openApp, { bound: true });
+  const closeAppRaw = guard('closing the app', onHandle, (h) => h.closeApp);
+  const backRaw = guard('back navigation', onHandle, (h) => h.back);
+  const resetRaw = guard('app state reset', onHandle, (h) => h.reset);
+  const screenUrlRaw = guard('screen URL', (h) => h.screens, (screens) => screens.url, { bound: true });
+  const dismissRaw = guard('keyboard dismissal', (h) => h.keyboard, (keyboard) => keyboard.dismiss);
+  /* oxlint-enable typescript/unbound-method */
 
   const readFacts = async (signal: AbortSignal): Promise<void> => {
     if (handle?.info === undefined || ended) return;
@@ -357,10 +365,10 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
     get hasOpen() {
       return handle?.openApp !== undefined;
     },
-    open: guard('opening the app', onHandle, (h) => h.openApp, { bound: true }),
-    close: guard('closing the app', onHandle, (h) => h.closeApp),
+    open: openAppRaw,
+    close: closeAppRaw,
     navigate: (url, operation, extra) => navigateRaw(operation, extra === undefined ? { url } : { url, options: extra }),
-    back: guard('back navigation', onHandle, (h) => h.back),
+    back: backRaw,
     resize: (size, operation) => resizeRaw(operation, size),
     async switchTab(index, operation) {
       const startedMs = Date.now();
@@ -368,7 +376,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
       await focusScreenRaw(leftSince(operation, startedMs), { id });
     },
     closeTab,
-    reset: guard('app state reset', onHandle, (h) => h.reset),
+    reset: resetRaw,
   };
 
   let screenshots = 0;
@@ -516,7 +524,20 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
         tellRedacted(safe);
         return;
       }
-      case 'network':
+      case 'network': {
+        const { responseBody: _body, ...withoutBody } = event;
+        const keepsBody = traced && typeof event.status === 'number' && event.status >= 400;
+        const safe = redacted(keepsBody ? event : withoutBody);
+        if (traced) {
+          const normalized = normalizeNetworkEvent(safe);
+          if (normalized !== undefined) appLog.network(normalized);
+        } else {
+          const entry = appLogEntry(safe);
+          if (entry !== undefined) appLog.push(options.redact === undefined ? entry : { ...entry, text: options.redact(entry.text) });
+        }
+        tellRedacted(safe);
+        return;
+      }
       case 'system': {
         const safe = redacted(event);
         const entry = appLogEntry(safe);
@@ -676,13 +697,16 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
     },
     async perform(ref, action, operation) {
       if (!declared.actions.has(action.kind)) unsupported(`the "${action.kind}" action`);
+      let sent = action;
       if ('modifiers' in action && action.modifiers !== undefined && !session.tapModifiers) {
-        unsupported(`modifiers on the "${action.kind}" action`);
+        if (action.modifiers.length > 0) unsupported(`modifiers on the "${action.kind}" action`);
+        const { modifiers: _none, ...rest } = action;
+        sent = rest;
       }
       if (action.kind === 'press') requireKey(action.key);
       rejectSupersededLocate(ref, operation);
       if (action.kind === 'dragTo') rejectSupersededLocate(action.target, operation);
-      await performRaw(operation, ref, action);
+      await performRaw(operation, ref, sent);
     },
     async swipe(swipe, operation) {
       if (!declared.actions.has('swipe')) unsupported('swipe gestures');
@@ -716,7 +740,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
       get hasUrl() {
         return handle?.screens?.url !== undefined;
       },
-      url: guard('screen URL', (h) => h.screens, (screens) => screens.url, { bound: true }),
+      url: screenUrlRaw,
       async title(operation) {
         if (handle?.screens?.title !== undefined) return screenTitle(operation);
         const listed = await listWindows(operation);
@@ -733,7 +757,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
         requireKey(key);
         return pressRaw(operation, { key });
       },
-      dismiss: guard('keyboard dismissal', (h) => h.keyboard, (keyboard) => keyboard.dismiss),
+      dismiss: dismissRaw,
     },
     async settle(operation, settlement) {
       let flushed: { readonly failure: unknown } | undefined;

@@ -168,6 +168,27 @@ describe.each(browsers)('history moves in $name', ({ name, installed }) => {
       });
     });
 
+    it.skipIf(!installed)('back to the entry before a pushState waits for the load the page still owes', async () => {
+      await attempt(async (browser, handle) => {
+        let release!: () => void;
+        const released = new Promise<void>((resolve) => { release = resolve; });
+        await browser.route('/gallery', (route) => route.fulfill({ contentType: 'text/html', body: '<img src="/cover.svg">' }));
+        await browser.route('/cover.svg', async (route) => {
+          await released;
+          await route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg"/>' });
+        });
+        try {
+          await handle.navigate({ url: '/gallery', options: { waitUntil: 'domcontentloaded' } }, operation());
+          await inPage(browser, "history.pushState({}, '', '/gallery?photo=1')");
+          await expect(browser.shown.back({ timeout: 2_000 })).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+          expect(await browser.shown.url()).toBe(`${app.url}/gallery`);
+        } finally {
+          release();
+          await browser.unrouteAll();
+        }
+      });
+    });
+
     it.skipIf(!installed)('back and forward land on an entry pushState added at the same URL', async () => {
       await attempt(async (browser) => {
         await browser.shown.navigate('/');
@@ -280,6 +301,22 @@ describe.each(browsers)('history moves in $name', ({ name, installed }) => {
         await browser.shown.navigate('/');
         await browser.shown.navigate('/form');
         await expect(browser.shown.back({ timeout: 1 })).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+      });
+    });
+
+    it.skipIf(name !== 'chromium')('on Chromium, back and forward to an entry that now answers 204 or a download fail at once and stay', async () => {
+      await attempt(async (browser) => {
+        await browser.shown.navigate('/values');
+        await browser.shown.navigate('/form');
+        await browser.shown.navigate('/login');
+        await browser.shown.back();
+        await browser.route('**/values', (route) => route.fulfill({ status: 204 }));
+        await browser.route('**/login', (route) => route.fulfill({ headers: { 'content-disposition': 'attachment; filename="login.csv"' }, body: 'a,b' }));
+        const aborted = { code: 'ACTION_FAILED', message: expect.stringContaining('net::ERR_ABORTED') };
+        await expect(browser.shown.back({ timeout: 10_000 })).rejects.toMatchObject(aborted);
+        expect(await browser.shown.url()).toBe(`${app.url}/form`);
+        await expect(browser.shown.forward({ timeout: 10_000 })).rejects.toMatchObject(aborted);
+        expect(await browser.shown.url()).toBe(`${app.url}/form`);
       });
     });
 

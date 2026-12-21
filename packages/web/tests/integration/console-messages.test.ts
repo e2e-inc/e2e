@@ -171,6 +171,7 @@ describe('console messages and uncaught errors', () => {
       console.log('request', new URL('https://api.example.test/v1/orders?id=7'));
       console.log('clicked', document.body);
       console.log('pending', Promise.resolve(1));
+      console.log('wide', { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7 }, Array.from({ length: 101 }, () => 0));
       return String(at);
     });
 
@@ -182,6 +183,7 @@ describe('console messages and uncaught errors', () => {
       'pending Promise',
       'plain {id: 7} [1, two]',
       'request URL',
+      `wide {a: 1, b: 2, c: 3, d: 4, e: 5} [${Array.from({ length: 100 }, () => '0').join(', ')}]`,
     ]);
   });
 
@@ -199,17 +201,19 @@ describe('console messages and uncaught errors', () => {
     await expect.poll(() => errorsOf(entries()).map((entry) => entry.error), { timeout: 500 }).toEqual([{ name: 'SyntaxError', message: 'no frames', stack: '' }]);
   });
 
-  it('reports the name an Error inherits from its class apart from its message', async () => {
+  it('reports the name an Error inherits from its class apart from its message, and the own name of an error a function constructor builds', async () => {
     await start();
     await screen.navigate('/');
     await screen.evaluate((source) => {
       document.body.append(Object.assign(document.createElement('script'), { textContent: source }));
       return null;
-    }, "class DeviceError extends Error { get name() { return 'Media Error'; } }\nsetTimeout(() => { throw new DeviceError('Audio disconnected'); });\nsetTimeout(() => { throw new DeviceError('Audio disconnected: '.repeat(6)); });");
+    }, "class DeviceError extends Error { get name() { return 'Media Error'; } }\nsetTimeout(() => { throw new DeviceError('Audio disconnected'); });\nsetTimeout(() => { throw new DeviceError('Audio disconnected: '.repeat(6)); });\nfunction AxiosError(message, code, config, request, response) { Error.captureStackTrace(this, AxiosError); this.message = message; this.name = 'AxiosError'; this.code = code; this.config = config; this.request = request; this.response = response; this.status = response.status; }\nObject.setPrototypeOf(AxiosError.prototype, Error.prototype);\nsetTimeout(() => { throw { name: 'NetworkFailure', stack: 'NetworkFailure: remote trace' }; });\nsetTimeout(() => { void Promise.reject(new AxiosError('Request failed with status code 500', 'ERR_BAD_RESPONSE', { url: '/orders' }, {}, { status: 500 })); });");
 
     await expect.poll(() => errorsOf(entries()).map((entry) => [entry.error?.name, entry.error?.message])).toEqual([
       ['Media Error', 'Audio disconnected'],
       ['Media Error', 'Audio disconnected: '.repeat(6)],
+      ['', 'Object'],
+      ['AxiosError', 'AxiosError'],
     ]);
   });
 

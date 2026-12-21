@@ -6,6 +6,7 @@ import { KEY_LAYOUT, MAC_EDITING_COMMANDS, type KeyDescription } from './keys.ts
 type Modifier = Exclude<KeyModifier, 'ControlOrMeta'>;
 export type MouseButton = 'left' | 'right' | 'middle';
 const MODIFIERS = { Alt: 1, Control: 2, Meta: 4, Shift: 8 };
+const MODIFIER_ORDER: readonly Modifier[] = ['Alt', 'Control', 'Meta', 'Shift'];
 const BUTTONS = { left: 1, right: 2, middle: 4 };
 const IS_MAC = process.platform === 'darwin';
 
@@ -43,6 +44,12 @@ function splitChord(key: string): string[] {
 function modifierOf(key: string): Modifier | undefined {
   const name = KEY_LAYOUT.get(platformKey(key))?.key;
   return name !== undefined && Object.hasOwn(MODIFIERS, name) ? name as Modifier : undefined;
+}
+
+function requireModifier(name: string): Modifier {
+  const modifier = modifierOf(name);
+  if (modifier === undefined) throw new TestError('INVALID_ARGUMENT', `Unknown modifier ${JSON.stringify(name)}`);
+  return modifier;
 }
 
 export class HeldInput {
@@ -139,40 +146,35 @@ export class Keyboard {
   }
 
   async withModifiers(modifiers: readonly string[], gesture: Gesture, action: () => Promise<void>, replace = false): Promise<void> {
-    const wanted = new Set<Modifier>();
+    const wanted = new Map<Modifier, string>();
     for (const name of modifiers) {
-      const modifier = modifierOf(name);
-      if (modifier === undefined) throw new TestError('INVALID_ARGUMENT', `Unknown modifier ${JSON.stringify(name)}`);
-      wanted.add(modifier);
+      const modifier = requireModifier(name);
+      if (!wanted.has(modifier)) wanted.set(modifier, name);
     }
-    const paused: string[] = [];
-    const added: string[] = [];
+    const applied: { readonly name: string; readonly down: boolean }[] = [];
     const failures: unknown[] = [];
+    const changes = replace
+      ? MODIFIER_ORDER.flatMap((modifier) => {
+        const name = wanted.get(modifier);
+        if (name !== undefined) return [{ name, down: true }];
+        return [...this.heldKeys.values()].filter((held) => modifierOf(held) === modifier).map((held) => ({ name: held, down: false }));
+      })
+      : modifiers.map((name) => ({ name, down: true }));
     try {
-      if (replace) {
-        for (const heldName of [...this.heldKeys.values()].toReversed()) {
-          const mod = modifierOf(heldName);
-          if (mod !== undefined && !wanted.has(mod)) {
-            proceed(gesture);
-            await this.up(heldName);
-            paused.push(heldName);
-          }
-        }
-      }
-      for (const name of modifiers) {
+      for (const { name, down } of changes) {
         proceed(gesture);
-        const modifier = modifierOf(name)!;
-        if (this.modifiers().has(modifier)) continue;
-        await this.down(name);
-        added.push(name);
+        if (down && this.modifiers().has(requireModifier(name))) continue;
+        await (down ? this.down(name) : this.up(name));
+        applied.push({ name, down });
       }
       proceed(gesture);
       await action();
     } catch (cause) {
       failures.push(cause);
     } finally {
-      for (const name of added.toReversed()) await this.up(name).catch((error: unknown) => failures.push(error));
-      for (const name of paused.toReversed()) await this.down(name).catch((error: unknown) => failures.push(error));
+      for (const { name, down } of replace ? applied : applied.toReversed()) {
+        await (down ? this.up(name) : this.down(name)).catch((error: unknown) => failures.push(error));
+      }
     }
     if (failures.length > 0) throw failures[0];
   }
@@ -180,15 +182,23 @@ export class Keyboard {
   async press(key: string, options: Gesture = {}): Promise<void> {
     const parts = splitChord(key);
     const name = parts.pop()!;
-    await this.withModifiers(parts, options, async () => {
-      await this.down(name);
-      try {
-        if (options.delay) await sleep(options.delay, options.signal);
-        options.signal?.throwIfAborted();
-      } finally {
-        await this.up(name);
+    for (const part of parts) requireModifier(part);
+    const pressed: string[] = [];
+    const failures: unknown[] = [];
+    try {
+      for (const part of [...parts, name]) {
+        proceed(options);
+        await this.down(part);
+        pressed.push(part);
       }
-    });
+      if (options.delay) await sleep(options.delay, options.signal);
+      options.signal?.throwIfAborted();
+    } catch (cause) {
+      failures.push(cause);
+    } finally {
+      for (const part of pressed.toReversed()) await this.up(part).catch((error: unknown) => failures.push(error));
+    }
+    if (failures.length > 0) throw failures[0];
   }
 
   async type(text: string, options: Gesture = {}): Promise<void> {

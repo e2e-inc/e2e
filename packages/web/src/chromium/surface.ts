@@ -51,7 +51,7 @@ import { contextSettings, isPersistent, persistentContextLimit, type WebLaunchOp
 import { navigationEvent, urlResolver } from '../page-members.ts';
 import { grantedPermissions, grantPermissions } from '../permissions.ts';
 import { RefIds } from '../refs.ts';
-import { routePatternsEqual, toRoutePattern } from '../route-pattern.ts';
+import { RouteLimit, routePatternsEqual, toRoutePattern } from '../route-pattern.ts';
 import { ProviderVideo } from '../provider-video.ts';
 import type { BrowserLease } from '../provider.ts';
 import { parseStorageState, serializeStorageState, type StorageSnapshot } from '../storage-state.ts';
@@ -61,6 +61,9 @@ import { NO_PAGE_OPEN, type OpenPage } from '../tab-target.ts';
 import type { WebSettings } from '../worker.ts';
 import { dispatchTypeText, performAtPoint, performOnNode, pressKey, WEB_ACTIONS, WEB_POINTER_ACTIONS } from './actions.ts';
 import { CdpPageLogTracker, installCdpAppLog } from './app-log.ts';
+import { CdpNetworkTrace } from './network-trace.ts';
+import { CdpRequestFeed } from './request-tracker.ts';
+import { RequestTrackerHub } from '../request-tracker.ts';
 import { createChromiumBrowser } from './browser.ts';
 import { captureScreenshot } from './capture.ts';
 import { HeldInput } from './cdp/input.ts';
@@ -128,6 +131,7 @@ interface StoredRoute {
   readonly pattern: Parameters<BrowserMembers['route']>[0];
   readonly handler: Parameters<BrowserMembers['route']>[1];
   readonly timeoutMs: number;
+  readonly limit?: RouteLimit;
 }
 
 interface Binding {
@@ -287,6 +291,8 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
   };
   readonly handlers: BackgroundHandlers;
   readonly dialogs: DialogRouter;
+  readonly requestTrackers: RequestTrackerHub;
+  private readonly requestFeed: CdpRequestFeed;
   readonly testIdAttribute: string;
   readonly emit: (event: EngineEvent) => void;
   readonly settings: WebSettings;
@@ -316,6 +322,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
   private readonly ownTargets = new Set<string>();
   private readonly held = new HeldInput();
   private readonly pageLogs = new CdpPageLogTracker();
+  private readonly networkTrace: CdpNetworkTrace;
   private readonly navigations = new Set<NavigationWatch>();
   private readonly painted = new WeakMap<Session, string>();
   private readonly documentSetup: string[];
@@ -338,10 +345,13 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     this.persistent = isPersistent(this.settings);
     this.handlers = new BackgroundHandlers((error) => this.emit({ type: 'error', error }));
     this.dialogs = new DialogRouter(this.handlers);
+    this.requestTrackers = new RequestTrackerHub(this.handlers);
+    this.requestFeed = new CdpRequestFeed(this.requestTrackers);
     this.documentSetup = worker.configuredInitScripts();
     this.media = this.settings.media;
     this.viewport = this.settings.viewport;
     this.traced = options.traced === true;
+    this.networkTrace = new CdpNetworkTrace({ traced: this.traced });
     this.basicAuth = options.basicAuth;
     const onEvent = options.onEvent;
     this.emit = (event) => {
@@ -542,6 +552,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
   private async release(binding: Binding): Promise<void> {
     try {
       for (const off of binding.offs) off();
+      void this.networkTrace.flush(AbortSignal.abort());
       await Promise.allSettled([...binding.pages.values()].map((page) =>
         withTimeout(binding.network.detachSession(page.session), 2_000, () => new Error('Chromium did not detach the session in time'))));
     } finally {
@@ -682,7 +693,8 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
       testPage: () => this.shown?.page.targetId,
       page: () => binding.pages.get(targetId),
       ...(info.type === 'page' && popupUrl !== undefined ? { popupUrl } : {}),
-    });
+    }, this.networkTrace);
+    this.requestFeed.watch(session, () => this.pageLogs.isLeftOut(targetId));
     if (info.type === 'worker') {
       await Promise.all([
         binding.network.attachSession(session, 'worker'),
@@ -1113,17 +1125,21 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
         if (tab === undefined) this.pageLogs.release(page.targetId);
         return;
       }
-      this.tabs.drop(tab);
-      if (this.shown !== tab) return;
-      const next = this.returnTo(tab);
-      if (next === undefined) {
-        this.invalidate();
-        this.shown = undefined;
-      } else {
-        this.publish(next);
-      }
-      await this.video.pageClosed(next?.page.session);
+      await this.forget(tab);
     });
+  }
+
+  private forget(tab: ChromiumTab): Promise<void> {
+    this.tabs.drop(tab);
+    if (this.shown !== tab) return Promise.resolve();
+    const next = this.returnTo(tab);
+    if (next === undefined) {
+      this.invalidate();
+      this.shown = undefined;
+    } else {
+      this.publish(next);
+    }
+    return this.video.pageClosed(next?.page.session);
   }
 
   private returnTo(closed: ChromiumTab): ChromiumTab | undefined {
@@ -1159,6 +1175,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
 
   private async closeHandle(options: EngineDisposeOptions): Promise<void> {
     this.lifetime.abort();
+    this.requestTrackers.dispose();
     this.generation = {};
     this.tabs.dropAll();
     this.shown = undefined;
@@ -1183,8 +1200,9 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     }
   }
 
-  flush(call: EngineCall): Promise<void> {
-    return this.handlers.flush(call);
+  async flush(call: EngineCall): Promise<void> {
+    await this.handlers.flush(call);
+    await this.networkTrace.flush(call.signal);
   }
 
   async info(call: EngineCall): Promise<Readonly<Record<string, string>>> {
@@ -1249,15 +1267,37 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
   }
 
   private async replayRoutes(network: CdpNetworkManager): Promise<void> {
-    for (const route of this.routes) await network.addRoute(route.pattern, route.handler, { ...unboundCall(), timeoutMs: route.timeoutMs });
+    for (const route of Array.from(this.routes)) await network.addRoute(route.pattern, route.handler, { ...unboundCall(), timeoutMs: route.timeoutMs }, route.limit);
   }
 
-  route(pattern: StoredRoute['pattern'], handler: StoredRoute['handler'], call: EngineCall): Promise<void> {
+  route(pattern: StoredRoute['pattern'], handler: StoredRoute['handler'], call: EngineCall, times?: number): Promise<void> {
     return this.routeOps.run(async () => {
       const binding = this.current();
-      await binding.network.addRoute(pattern, handler, call);
-      this.routes.push({ pattern, handler, timeoutMs: call.timeoutMs });
+      const stored: StoredRoute = {
+        pattern,
+        handler,
+        timeoutMs: call.timeoutMs,
+        ...(times === undefined ? {} : { limit: new RouteLimit(times, () => this.detachRoute(stored)) }),
+      };
+      this.routes.push(stored);
+      try {
+        await binding.network.addRoute(pattern, handler, call, stored.limit);
+      } catch (cause) {
+        const index = this.routes.indexOf(stored);
+        if (index !== -1) this.routes.splice(index, 1);
+        throw cause;
+      }
     }, call.signal);
+  }
+
+  private detachRoute(stored: StoredRoute): void {
+    const { limit } = stored;
+    const index = this.routes.indexOf(stored);
+    if (index !== -1) this.routes.splice(index, 1);
+    if (limit === undefined) return;
+    void this.routeOps.run(async () => {
+      await this.binding?.network.dropRoute(limit);
+    }).catch(() => undefined);
   }
 
   unroute(pattern: StoredRoute['pattern'], signal?: AbortSignal): Promise<void> {
@@ -1344,14 +1384,22 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     const waitUntil = navigationEvent(options);
     const settleScripts = options === undefined || (typeof options === 'object' && options !== null && !('waitUntil' in options));
     const resolved = urlResolver(this.worker.app)(url);
-    await this.acted(operation, this.guard(operation, 'navigation', (current) =>
-      this.navigating(current, (page, checkRouteAbort) => page.navigate(resolved, { waitUntil, settleScripts, timeoutMs: current.timeoutMs, signal: current.signal, checkRouteAbort, appUnreachable: true }), { openPage: true, settleScripts }),
+    await this.acted(operation, this.guard(
+      operation,
+      'navigation',
+      (current) => this.navigating(current, (page, checkRouteAbort) => page.navigate(resolved, { waitUntil, settleScripts, timeoutMs: current.timeoutMs, signal: current.signal, checkRouteAbort, appUnreachable: true }), { openPage: true, settleScripts }),
+      translateCdpError,
+      'full',
     ));
   }
 
   back(operation: EngineCall): Promise<void> {
-    return this.acted(operation, this.guard(operation, 'navigation', (current) =>
-      this.navigating(current, (page) => page.back({ waitUntil: 'load', timeoutMs: current.timeoutMs, signal: current.signal })),
+    return this.acted(operation, this.guard(
+      operation,
+      'navigation',
+      (current) => this.navigating(current, (page) => page.back({ waitUntil: 'load', timeoutMs: current.timeoutMs, signal: current.signal })),
+      translateCdpError,
+      'full',
     ));
   }
 
@@ -1362,14 +1410,21 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
   ): Promise<void> {
     const watch: NavigationWatch = {};
     let uncommitted: ChromiumTab | undefined;
+    let committed = (): boolean => false;
+    const retire = (): void => {
+      if (uncommitted === undefined || committed() || !this.tabs.has(uncommitted)) return;
+      void this.forget(uncommitted).catch(() => undefined);
+    };
+    operation.signal.addEventListener('abort', retire, { once: true });
     const binding = this.current();
     const offAbort = binding.network.onRouteAbort((url, _requestId, frameId, resourceType) => {
       if (frameId === watch.targetId && resourceType === 'Document') watch.url ??= url;
     });
     const run = async ({ page, tab }: ChromiumTabTarget): Promise<void> => {
       watch.targetId = page.targetId;
-      if (options.openPage === true && tab.needsNavigation) uncommitted = tab;
       const before = page.generation;
+      committed = () => page.generation !== before && !page.showsErrorPage();
+      if (options.openPage === true && tab.needsNavigation) uncommitted = tab;
       const off = options.settleScripts ? page.session.on('Page.domContentEventFired', () => {
         if (page.generation !== before) this.navigations.delete(watch);
       }) : undefined;
@@ -1377,7 +1432,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
         await work(page, () => watch.url);
       } finally {
         off?.();
-        if (uncommitted !== undefined && page.generation !== before && !page.showsErrorPage()) {
+        if (uncommitted !== undefined && this.tabs.has(uncommitted) && committed()) {
           uncommitted.needsNavigation = false;
           uncommitted = undefined;
         }
@@ -1412,6 +1467,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
         await tab.page.close().catch(() => undefined);
         await this.waitClosed(tab.page).catch(() => undefined);
       }
+      operation.signal.removeEventListener('abort', retire);
     }
   }
 

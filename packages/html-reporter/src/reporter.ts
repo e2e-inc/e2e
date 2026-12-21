@@ -111,7 +111,7 @@ async function renderHtml(
   const media = await pageMedia(mode, run, outputFile, signal);
   const resultsDir = toPosix(path.relative(run.projectRoot, run.artifactsRoot)) || '.';
   const traces = Object.fromEntries([...run.traces].map(([id, trace]) => [id, toPosix(trace)]));
-  const sources = await sourceFrames(run.report, run.projectRoot, run.redact);
+  const sources = await sourceFrames(run.report, run.projectRoot, (text) => run.redact(text));
   return embedPayload(template, { report: run.report, media, resultsDir, traces, sources });
 }
 
@@ -218,21 +218,18 @@ function collectSources(value: unknown, found: (file: string, line: number) => v
     return;
   }
   if (typeof value !== 'object' || value === null) return;
-  for (const [key, child] of Object.entries(value)) {
-    const isSourceLoc =
-      key === 'source' &&
-      typeof child === 'object' &&
-      child !== null &&
-      'file' in child &&
-      'line' in child &&
-      typeof child.file === 'string' &&
-      typeof child.line === 'number';
-    if (isSourceLoc) {
+  const entries: [string, unknown][] = Object.entries(value);
+  for (const [key, child] of entries) {
+    if (key === 'source' && isSourceLocation(child)) {
       found(child.file, child.line);
     } else {
       collectSources(child, found);
     }
   }
+}
+
+function isSourceLocation(value: unknown): value is { readonly file: string; readonly line: number } {
+  return typeof value === 'object' && value !== null && 'file' in value && 'line' in value && typeof value.file === 'string' && typeof value.line === 'number';
 }
 
 function toPosix(relative: string): string {

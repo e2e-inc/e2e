@@ -41,8 +41,8 @@ function wrapped(open: string, close: string): string {
   return `<!doctype html><style>body{margin:0}</style>${open}${content}${close}${LISTEN}`;
 }
 
-function framedList(before: string, frameStyle: string): string {
-  return `<!doctype html><style>body{margin:0}</style>${before}<iframe style="display:block;border:0;width:300px;height:300px;${frameStyle}" srcdoc="<style>body{margin:0}</style><div role='list' style='height:300px;overflow:auto'><div style='height:3000px'>Rows</div></div>"></iframe>`;
+function framedList(before: string, frameStyle: string, frameAttributes = ''): string {
+  return `<!doctype html><style>body{margin:0}</style>${before}<iframe ${frameAttributes} style="display:block;border:0;width:300px;height:300px;${frameStyle}" srcdoc="<style>body{margin:0}</style><div role='list' style='height:300px;overflow:auto'><div style='height:3000px'>Rows</div></div>"></iframe>`;
 }
 
 const ROUTES: Record<string, string> = {
@@ -70,6 +70,12 @@ const ROUTES: Record<string, string> = {
       window.clicks += 1;
       document.getElementById('host').innerHTML = '<button aria-label="Like" style="width:120px;height:60px">Liked ' + window.clicks + '</button>';
     });
+  </script>`,
+  '/remount': `<!doctype html><div id="host"><button style="width:120px;height:60px">Pay</button></div><script>
+    window.paid = [];
+    const host = document.getElementById('host');
+    host.addEventListener('click', (event) => window.paid.push(event.target.className));
+    host.addEventListener('touchstart', () => { host.innerHTML = '<button class="pressed" style="width:120px;height:60px">Pay</button>'; });
   </script>`,
   '/moving': `<!doctype html><style>body{margin:0}</style><button id="b" style="position:fixed;left:0;top:0;width:80px;height:40px">Move</button>${LISTEN}<script>
     document.getElementById('b').addEventListener('touchstart', () => {
@@ -153,6 +159,7 @@ const ROUTES: Record<string, string> = {
   '/clipped-list': `<!doctype html><style>body{margin:0}</style><div style="margin-top:300px;height:200px;overflow:clip"><div role="list" style="height:600px;overflow:auto"><div style="height:3000px">Rows</div></div></div><div style="height:2000px"></div>${LISTEN}`,
   '/iframe-list': `<!doctype html><style>body{margin:0}</style><div style="height:200px"></div><iframe style="border:0;width:300px;height:400px" srcdoc="<style>body{margin:0}</style><div role='list' style='height:400px;overflow:auto'><div style='height:3000px'>Rows</div></div>"></iframe><div style="height:2000px"></div>`,
   '/mirrored-list': framedList('', 'transform:scaleX(-1)'),
+  '/scriptless-frame-list': framedList('', '', 'sandbox="allow-same-origin"'),
   '/covered-frame-list': framedList('<style>body{height:3000px}</style><div style="position:fixed;left:0;right:0;top:0;height:500px;background:rgba(0,0,0,0.5)">Bar</div><div style="height:1500px"></div>', ''),
   '/upload': `<!doctype html><button id="pick">Upload</button><input id="file" type="file" style="display:none">${LISTEN}<script>
     window.uploaded = '';
@@ -503,6 +510,14 @@ describe('web({ touchscreen })', () => {
     expect(await session.screen.evaluate<[number, number][]>('window.touchPoints')).toEqual([[40, 20], [40, 20], [40, 20]]);
   });
 
+  it('taps a control the page remounts as the touch presses it, and the remounted control gets the click', async () => {
+    await using session = await launch(touchHost);
+    await session.screen.navigate('/remount');
+    await session.screen.getByRole('button', 'Pay').tap();
+    await session.screen.getByRole('button', 'Pay').tap();
+    expect(await session.screen.evaluate<string[]>('window.paid')).toEqual(['pressed', 'pressed']);
+  });
+
   it('dispatches touch hold for longPress() without advancing click detail', async () => {
     await using session = await launch(touchHost);
     await session.screen.navigate('/');
@@ -564,8 +579,9 @@ describe('web({ touchscreen })', () => {
     expect(await session.screen.evaluate<number>('window.lifts')).toBe(4);
   });
 
-  it('completes a drag or directional swipe within its timeout when its lift opens an alert the dialog handler answers only after that timeout', async () => {
+  it('completes a tap, drag, or directional swipe within its timeout when its lift opens an alert the dialog handler answers only after that timeout', async () => {
     for (const run of [
+      (session: Session) => session.screen.getByRole('button', 'Card').tap({ timeout: 1_200 }),
       (session: Session) => session.screen.getByRole('button', 'Card').dragTo(session.screen.getByRole('region', 'Drop'), { timeout: 1_200 }),
       (session: Session) => session.screen.getByRole('list').swipe({ direction: 'down', duration: 100, timeout: 1_200 }),
     ]) {
@@ -743,23 +759,27 @@ describe('web({ touchscreen })', () => {
     expect(await session.screen.evaluate<string[]>('window.hits')).toEqual(['go+shift', 'go+shift']);
   });
 
-  it('leaves a key the test holds down when a tap asks for it too, temporarily replaces other held modifiers, and restores them afterward', async () => {
+  it('leaves a key the test holds down when a tap asks for it too, temporarily replaces other held modifiers, an empty list included, and restores them afterward', async () => {
     await using session = await launch(touchHost);
     await session.screen.navigate('/held-keys');
     await session.screen.keyboard.down('Shift');
     await session.screen.getByRole('button', 'Go').tap({ modifiers: ['Shift'] });
     await session.screen.getByRole('button', 'Go').tap({ modifiers: ['Shift', 'Alt'] });
     await session.screen.getByRole('button', 'Go').tap({ modifiers: ['Alt'] });
+    await session.screen.getByRole('button', 'Go').tap({ modifiers: [] });
+    await session.screen.getByRole('button', 'Go').click({ modifiers: [] });
     await session.screen.getByRole('button', 'Go').click();
     await session.screen.keyboard.up('Shift');
     const seen = await session.screen.evaluate<string[]>('window.seen');
     expect(seen.filter((event) => event.startsWith('key'))).toEqual([
       'keydown:Shift+shift',
       'keydown:Alt+shift+alt', 'keyup:Alt+shift',
-      'keyup:Shift', 'keydown:Alt+alt', 'keyup:Alt', 'keydown:Shift+shift',
+      'keydown:Alt+shift+alt', 'keyup:Shift+alt', 'keyup:Alt', 'keydown:Shift+shift',
+      'keyup:Shift', 'keydown:Shift+shift',
+      'keyup:Shift', 'keydown:Shift+shift',
       'keyup:Shift',
     ]);
-    expect(seen.filter((event) => event.startsWith('click'))).toEqual(['click+shift', 'click+shift+alt', 'click+alt', 'click+shift']);
+    expect(seen.filter((event) => event.startsWith('click'))).toEqual(['click+shift', 'click+shift+alt', 'click+alt', 'click', 'click', 'click+shift']);
   });
 
   it('swipes a page at least its distance of the viewport, whether or not its touch listeners block scrolling', async () => {
@@ -829,9 +849,9 @@ describe('web({ touchscreen })', () => {
     expect(await session.screen.evaluate<number>(FRAME_LIST_TOP)).toBeGreaterThanOrEqual(200);
   });
 
-  it('swipes a list in a mirrored frame, and in a frame the page covers where the swipe would start until the frame scrolls clear', async () => {
+  it('swipes a list in a mirrored frame, in a sandboxed frame that runs no script, and in a frame the page covers where the swipe would start until the frame scrolls clear', async () => {
     await using session = await launch(touchHost);
-    for (const route of ['/mirrored-list', '/covered-frame-list']) {
+    for (const route of ['/mirrored-list', '/scriptless-frame-list', '/covered-frame-list']) {
       await session.screen.navigate(route);
       await session.screen.frameLocator('iframe').getByRole('list').swipe({ direction: 'down', timeout: 3_000 });
       expect(await session.screen.evaluate<number>(FRAME_LIST_TOP), route).toBeGreaterThanOrEqual(150);

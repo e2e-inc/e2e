@@ -10,7 +10,7 @@ import { isCheckable, isValueControl } from '../internal/roles.ts';
 import { isPlainObject, rejectUnknownOptions } from '../internal/options.ts';
 import { realmSlot } from '../internal/realm-slot.ts';
 import { SCROLL_INTO_VIEW_LIMIT_MS, scrollIntoViewGaveUp, SWIPE, swipeAction, validateSwipeDuration } from '../internal/swipe.ts';
-import { obj } from '../internal/objects.ts';
+import { isReadonlyArray, obj } from '../internal/objects.ts';
 import { isTextMatch, normalizeText } from '../internal/text.ts';
 import type {
   ActionOptions,
@@ -483,7 +483,7 @@ class LocatorImpl extends QueriesImpl implements Locator {
 
   private dispatchTap(api: string, action: TapAction, timeout: number | undefined, count?: number): Promise<void> {
     const times = count === undefined ? '' : ` ${count} times`;
-    const held = action.modifiers === undefined ? '' : ` with ${action.modifiers.join('+')}`;
+    const held = action.modifiers === undefined || action.modifiers.length === 0 ? '' : ` with ${action.modifiers.join('+')}`;
     return this.context.steps.run('locator', `locator.${api}`, `${this.label}${times}${held}`, () =>
       this.context.engine.perform(this.expression, action, timeout),
     );
@@ -565,7 +565,7 @@ class LocatorImpl extends QueriesImpl implements Locator {
   }
 
   setInputFiles(files: string | readonly string[] | FilePayload | readonly FilePayload[], options?: ActionOptions): Promise<void> {
-    const list: readonly unknown[] = Array.isArray(files) ? [...files] : [files];
+    const list: readonly unknown[] = isReadonlyArray(files) ? [...files] : [files];
     if (list.some((entry) => typeof entry === 'string') && list.some(isPlainObject)) {
       throw new TestError('INVALID_ARGUMENT', 'File paths cannot be mixed with buffers');
     }
@@ -886,5 +886,5 @@ function requireModifiers(value: unknown, api: string): { modifiers?: readonly K
     if (modifiers.includes(modifier)) throw new TestError('INVALID_ARGUMENT', `${api}() names a modifier twice`);
     modifiers.push(modifier);
   }
-  return modifiers.length === 0 ? {} : { modifiers };
+  return { modifiers };
 }

@@ -12,7 +12,7 @@ import type { Protocol } from 'devtools-protocol';
 import type { BrowserMembers, PageResponse, WebRequest, WebRoute } from '../browser.ts';
 import { configuredHeadersFor, lowercaseNames } from '../protected-app.ts';
 import { parseContinue, parseFulfill, requireNoArguments, type ContinueDecision, type FulfillDecision } from '../route-options.ts';
-import { routeMethodMatches, routePatternsEqual, toRoutePattern, toWaitPattern, type NormalizedRoutePattern } from '../route-pattern.ts';
+import { routeMethodMatches, routePatternsEqual, toRoutePattern, toWaitPattern, type NormalizedRoutePattern, type RouteLimit } from '../route-pattern.ts';
 import { message, type BackgroundHandlers } from '../support.ts';
 import { ProtocolError, type Session } from './cdp/connection.ts';
 import { isDisconnectedError } from './errors.ts';
@@ -40,6 +40,7 @@ interface Route {
   readonly matches: (url: string) => boolean;
   readonly handler: RouteArgs[1];
   readonly timeoutMs: number;
+  readonly limit: RouteLimit | undefined;
 }
 
 interface Interception {
@@ -88,7 +89,7 @@ function postDataOf(request: Protocol.Network.Request): string | undefined {
   return request.postData;
 }
 
-function requestView(request: Protocol.Network.Request): WebRequest {
+export function requestView(request: Protocol.Network.Request): WebRequest {
   const { url, method, headers } = request;
   const postData = postDataOf(request);
   return { url, method, headers: lowercaseNames(headers), ...(postData === undefined ? {} : { postData }) };
@@ -126,7 +127,7 @@ function rawHttpRequest(
   headers: HeadersMap,
   payload: string | Buffer<ArrayBuffer> | undefined,
   signal: AbortSignal,
-): Promise<{ readonly url: string; readonly status: number; readonly statusText: string; readonly headers: HeadersMap; readonly setCookies: readonly string[]; readonly body: Buffer; readonly decoded: boolean }> {
+): Promise<{ readonly url: string; readonly status: number; readonly statusText: string; readonly headers: HeadersMap; readonly setCookies: readonly string[]; readonly body: Buffer }> {
   return new Promise((resolve, reject) => {
     const parsed = new URL(url);
     const transport = parsed.protocol === 'https:' ? https : http;
@@ -164,21 +165,14 @@ function rawHttpRequest(
           }
         }
         let body: Buffer = rawBytes;
-        let decoded = false;
         const encodings = responseHeaders['content-encoding']?.toLowerCase().split(',').map((e) => e.trim()).filter(Boolean);
         if (!bodyless && encodings !== undefined && encodings.length > 0 && rawBytes.byteLength > 0) {
           try {
-            const plain = decodeBody(rawBytes, encodings);
-            if (plain !== undefined) {
-              body = plain;
-              decoded = true;
-              delete responseHeaders['content-encoding'];
-              responseHeaders['content-length'] = String(body.byteLength);
-            }
+            body = decodeBody(rawBytes, encodings) ?? rawBytes;
           } catch {
           }
         }
-        resolve({ url, status, statusText: res.statusMessage ?? '', headers: responseHeaders, setCookies, body, decoded });
+        resolve({ url, status, statusText: res.statusMessage ?? '', headers: responseHeaders, setCookies, body });
       });
       res.on('close', () => {
         if (!completed) reject(new Error('upstream connection closed prematurely'));
@@ -193,7 +187,7 @@ function rawHttpRequest(
 function translateUpstreamError(cause: unknown, signal: AbortSignal): never {
   if (isE2EError(cause)) throw cause;
   if (signal.aborted) {
-    const reason = signal.reason;
+    const reason: unknown = signal.reason;
     if (reason instanceof Error && reason.name === 'TimeoutError') {
       throw new EngineError('OPERATION_TIMEOUT', 'route.fetch timed out', { retryable: false, cause });
     }
@@ -316,10 +310,14 @@ const BROWSER_HEADERS = new Set([
   'set-cookie', 'te', 'trailer', 'transfer-encoding', 'upgrade', 'via',
 ]);
 
-function continueHeaders(request: WebRequest, overrides: HeadersMap): Protocol.Fetch.HeaderEntry[] {
+function browserOwned(name: string): boolean {
+  return BROWSER_HEADERS.has(name) || /^(?:proxy-|sec-|:)/.test(name);
+}
+
+function continueHeaders(request: WebRequest, overrides: HeadersMap): HeadersMap {
   const headers = { ...overrides };
   for (const [name, value] of Object.entries(headers)) {
-    if (BROWSER_HEADERS.has(name) || /^(?:proxy-|sec-|:)/.test(name) ||
+    if (browserOwned(name) ||
       (/^x-(?:http-method(?:-override)?|method-override)$/.test(name) && /^(?:connect|trace|track)$/i.test(value))) {
       delete headers[name];
     }
@@ -330,7 +328,7 @@ function continueHeaders(request: WebRequest, overrides: HeadersMap): Protocol.F
       headers[name] = value;
     }
   }
-  return headerEntries(headers);
+  return headers;
 }
 
 function responseContentType({ contentType, json, path }: FulfillDecision): string | undefined {
@@ -496,7 +494,7 @@ export class CdpNetworkManager {
     const announce = (sent: InFlight, paused?: Interception) => {
       if (paused) {
         sent.interception = paused;
-        const postData = sent.request.postData ?? paused.request.postData;
+        const postData = sent.redirected ? paused.request.postData ?? sent.request.postData : sent.request.postData ?? paused.request.postData;
         sent.request = {
           ...sent.request,
           headers: { ...sent.request.headers, ...paused.request.headers },
@@ -553,15 +551,19 @@ export class CdpNetworkManager {
       session.on('Network.loadingFinished', ({ requestId }) => finish(requestId)),
       session.on('Network.loadingFailed', ({ requestId, errorText }) => finish(requestId, errorText)),
       session.on('Fetch.requestPaused', (event) => {
-        const paused: Interception = { request: requestView(event.request) };
-        const preflightMethod = paused.request.method === 'OPTIONS' ? paused.request.headers['access-control-request-method'] : undefined;
+        const view = requestView(event.request);
+        const preflightMethod = view.method === 'OPTIONS' ? view.headers['access-control-request-method'] : undefined;
         const isPreflight = preflightMethod !== undefined && preflightMethod !== '';
         const preflightMatched = isPreflight && this.routes.some((route) =>
-          route.matches(paused.request.url) && routeMethodMatches(route.pattern, preflightMethod));
-        let redirected = event.redirectedRequestId !== undefined;
+          route.limit?.spent !== true && route.matches(view.url) && routeMethodMatches(route.pattern, preflightMethod));
+        const sent = event.networkId && !preflightMatched ? ownerOf(event.networkId).requests.get(event.networkId) : undefined;
+        const redirected = event.redirectedRequestId !== undefined || sent?.redirected === true;
+        const replay = redirected && event.networkId ? ownerOf(event.networkId, 'redirects').redirects.get(event.networkId) : undefined;
+        const replayed = replay && continueHeaders(view, replay.replace ? replay.headers : { ...view.headers, ...replay.headers });
+        const sentHeaders = replayed && { ...Object.fromEntries(Object.entries(view.headers).filter(([name]) => browserOwned(name))), ...replayed };
+        const shown = sentHeaders === undefined ? view : { ...view, headers: sentHeaders };
+        const paused: Interception = { request: redirected ? shown : this.withConfigured(shown) };
         if (event.networkId && !preflightMatched) {
-          const sent = ownerOf(event.networkId).requests.get(event.networkId);
-          redirected ||= sent?.redirected === true;
           if (sent?.waiting) announce(sent, paused);
           else state.paused.set(event.networkId, paused);
           const earlier = state.fetchIds.get(event.networkId);
@@ -572,8 +574,9 @@ export class CdpNetworkManager {
           if (preflightMatched) return this.preflight(session, event.requestId, paused.request.headers);
           if (isPreflight) return this.continuePreflight(session, event.requestId, paused.request);
           if (!redirected) return this.route(session, state, event, paused);
-          const owner = event.networkId ? ownerOf(event.networkId, 'redirects') : state;
-          return this.continueRedirect(session, owner, event, paused.request);
+          return session.send('Fetch.continueRequest', {
+            requestId: event.requestId, ...(replayed === undefined ? {} : { headers: headerEntries(replayed) }),
+          });
         };
         const work = dispatch().catch(() => {
           return session.send('Fetch.failRequest', { requestId: event.requestId, errorReason: 'Aborted' }).catch(() => undefined);
@@ -668,10 +671,10 @@ export class CdpNetworkManager {
     }
   }
 
-  async addRoute(pattern: RouteArgs[0], handler: RouteArgs[1], call: EngineCall): Promise<void> {
+  async addRoute(pattern: RouteArgs[0], handler: RouteArgs[1], call: EngineCall, limit?: RouteLimit): Promise<void> {
     const normalized = toRoutePattern('context.route', pattern);
     const { matches } = urlPattern(normalized.url, () => this.settings.resolveUrl(''));
-    const route = { pattern: normalized, handler, matches, timeoutMs: call.timeoutMs };
+    const route: Route = { pattern: normalized, handler, matches, timeoutMs: call.timeoutMs, limit };
     this.routes.unshift(route);
     try {
       await this.refresh();
@@ -685,6 +688,11 @@ export class CdpNetworkManager {
   async removeRoutes(pattern: RouteArgs[0]): Promise<void> {
     const normalized = toRoutePattern('context.unroute', pattern);
     this.routes = this.routes.filter((route) => !routePatternsEqual(route.pattern, normalized));
+    await this.refresh();
+  }
+
+  async dropRoute(limit: RouteLimit): Promise<void> {
+    this.routes = this.routes.filter((route) => route.limit !== limit);
     await this.refresh();
   }
 
@@ -759,6 +767,11 @@ export class CdpNetworkManager {
     return configuredHeadersFor(url, this.settings.credentialScope, this.headers);
   }
 
+  private withConfigured(request: WebRequest): WebRequest {
+    const configured = this.configured(request.url);
+    return configured === undefined ? request : { ...request, headers: { ...request.headers, ...continueHeaders(request, configured) } };
+  }
+
   private async upstream(session: Session, request: WebRequest, original: Protocol.Network.Request, timeoutMs: number): Promise<WebResponse> {
     const signal = AbortSignal.timeout(timeoutMs);
     const { basicAuth, credentialScope } = this.settings;
@@ -820,13 +833,6 @@ export class CdpNetworkManager {
         return webResponse(result.url, result.status, result.statusText, responseHeaders, body);
       }
       const bytes = Buffer.from(await raceAbort(() => result.arrayBuffer(), signal, 'route.fetch'));
-      const bodyless = request.method.toUpperCase() === 'HEAD' || result.status === 204 || result.status === 304 || (result.status >= 100 && result.status < 200);
-      const encodings = responseHeaders['content-encoding']?.toLowerCase().split(',').map((encoding) => encoding.trim());
-      const undecodedZstd = encodings?.includes('zstd') === true && bytes.length >= 4 && bytes[0] === 0x28 && bytes[1] === 0xb5 && bytes[2] === 0x2f && bytes[3] === 0xfd;
-      if (!bodyless && !undecodedZstd && encodings?.every((encoding) => ['gzip', 'x-gzip', 'deflate', 'br', 'zstd'].includes(encoding))) {
-        delete responseHeaders['content-encoding'];
-        responseHeaders['content-length'] = String(bytes.byteLength);
-      }
       const body = async (): Promise<Buffer> => Buffer.from(bytes);
       return webResponse(result.url, result.status, result.statusText, responseHeaders, body);
     } catch (cause) {
@@ -849,14 +855,8 @@ export class CdpNetworkManager {
     const configured = this.configured(request.url);
     return session.send('Fetch.continueRequest', {
       requestId,
-      ...(configured === undefined ? {} : { headers: continueHeaders(request, { ...request.headers, ...configured }) }),
+      ...(configured === undefined ? {} : { headers: headerEntries(continueHeaders(request, { ...request.headers, ...configured })) }),
     });
-  }
-
-  private continueRedirect(session: Session, state: SessionState, { networkId, requestId }: Protocol.Fetch.RequestPausedEvent, request: WebRequest): Promise<void> {
-    const original = networkId === undefined ? undefined : state.redirects.get(networkId);
-    const headers = original?.replace ? original.headers : { ...request.headers, ...original?.headers };
-    return session.send('Fetch.continueRequest', { requestId, ...(original === undefined ? {} : { headers: continueHeaders(request, headers) }) });
   }
 
   private async route(session: Session, state: SessionState, event: Protocol.Fetch.RequestPausedEvent, interception: Interception): Promise<void> {
@@ -864,27 +864,32 @@ export class CdpNetworkManager {
     const { request } = interception;
     const resume = async ({ headers, postData, ...changes }: ContinueDecision = {}, recordContinued = false): Promise<void> => {
       const configured = this.configured(changes.url ?? request.url);
-      const merged = headers === undefined && configured === undefined ? undefined : { ...lowercaseNames(headers ?? request.headers), ...configured };
+      const shown = configured === undefined ? this.configured(request.url) : undefined;
+      const given = headers === undefined || shown === undefined
+        ? headers
+        : Object.fromEntries(Object.entries(lowercaseNames(headers)).filter(([name, value]) => shown[name] !== value));
+      const merged = given === undefined && configured === undefined ? undefined : { ...lowercaseNames(given ?? request.headers), ...configured };
       if (merged && changes.url && new URL(changes.url).origin !== new URL(request.url).origin) {
         for (const name of ['cookie', 'authorization', 'proxy-authorization']) {
           if (configured?.[name] === undefined && merged[name] === request.headers[name]) delete merged[name];
         }
       }
       if (recordContinued) {
+        const sentHeaders = merged ?? (shown === undefined ? undefined : lowercaseNames(event.request.headers));
         interception.continued = {
           ...changes,
-          ...(merged === undefined ? {} : { headers: merged }),
+          ...(sentHeaders === undefined ? {} : { headers: sentHeaders }),
           ...(postData === undefined ? {} : { postData }),
         };
       }
       if (networkId && merged) {
-        const overrides = { ...lowercaseNames(headers ?? {}) };
+        const overrides = { ...lowercaseNames(given ?? {}) };
         if (overrides['authorization'] === request.headers['authorization']) delete overrides['authorization'];
-        state.redirects.set(networkId, { headers: { ...overrides, ...configured }, replace: headers !== undefined });
+        state.redirects.set(networkId, { headers: { ...overrides, ...configured }, replace: given !== undefined });
       }
       await session.send('Fetch.continueRequest', {
         requestId, ...changes,
-        ...(merged === undefined ? {} : { headers: continueHeaders(request, merged) }),
+        ...(merged === undefined ? {} : { headers: headerEntries(continueHeaders(request, merged)) }),
         ...(postData === undefined ? {} : { postData: Buffer.from(postData).toString('base64') }),
       });
     };
@@ -900,11 +905,13 @@ export class CdpNetworkManager {
       }
       await session.send('Fetch.failRequest', { requestId, errorReason: 'Failed' });
     };
-    const routes = this.routes.filter((route) => route.matches(request.url) && routeMethodMatches(route.pattern, request.method));
+    const routes = this.routes.filter((route) =>
+      route.limit?.spent !== true && route.matches(request.url) && routeMethodMatches(route.pattern, request.method));
     const release = routes.length > 0 && event.resourceType === 'Document' ? this.holdDocument(frameId) : () => undefined;
     const next = async (): Promise<void> => {
       const route = routes.shift();
       if (!route) return resume();
+      if (route.limit?.admit() === false) return next();
       let decision: Promise<void> | undefined;
       const decide = (name: string, act: () => Promise<void>): Promise<void> => {
         if (decision) return Promise.reject(new TestError('ACTION_FAILED', `route handler already decided; ${name} called twice`));
@@ -957,6 +964,8 @@ export class CdpNetworkManager {
         this.settings.handlers.fail(cause instanceof Error ? cause : new TestError('ACTION_FAILED', `route handler failed: ${message(cause)}`));
         if (!decision) await abort().catch(() => undefined);
         else await decision.catch(() => undefined);
+      } finally {
+        route.limit?.settle();
       }
     };
     if (!routes.length) return resume();
