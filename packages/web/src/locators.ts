@@ -120,7 +120,11 @@ function candidatesOf(query: SemanticQuery, testIdAttribute: string): Candidates
       const name = query.name;
       if (name === undefined) return { kind: 'playwright', locate: (roots) => roots.getByRole(role, options) };
       if (name.kind === 'regexp') return { kind: 'playwright', locate: (roots) => roots.getByRole(role, { ...options, name: patternToPw(name) }) };
-      return { kind: 'playwright', locate: (roots) => roots.getByRole(role, { ...options, name: glyphTolerantName(name.value, name.exact) }) };
+      if (name.exact) return { kind: 'playwright', locate: (roots) => roots.getByRole(role, { ...options, name: glyphTolerantName(name.value, true) }) };
+      return {
+        kind: 'playwright',
+        locate: (roots) => roots.getByRole(role, { ...options, name: name.value }).or(roots.getByRole(role, { ...options, name: glyphTolerantName(name.value, false) })),
+      };
     }
     case 'label':
       return query.value.kind === 'string' && query.value.exact
