@@ -345,8 +345,9 @@ context instead. `app.open({ restart: true })` remains available.
 
 Headers added to every request that starts at the app's origin: the scheme,
 host, and port of `app.url`. A request that starts at another port, a
-subdomain, or any other host gets none. A redirect keeps the headers its
-request started with, to any origin.
+subdomain, or any other host gets none, and so does a WebSocket handshake,
+even to the app's origin. A redirect keeps the headers its request started
+with, to any origin.
 
 ```ts
 web({ headers: { 'x-preview-token': process.env.PREVIEW_TOKEN ?? '' } });
