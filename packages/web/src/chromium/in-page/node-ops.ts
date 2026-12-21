@@ -1019,7 +1019,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const watch = {
         reached: false,
         stop: () => {
-          for (const subject of subjects) for (const type of types) subject.removeEventListener(type, record, true);
+          for (const subject of subjects) for (const type of types) EventTarget.prototype.removeEventListener.call(subject, type, record, true);
         },
       };
       const record = (event: Event): void => {
@@ -1027,7 +1027,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
         watch.reached = true;
         watch.stop();
       };
-      for (const subject of subjects) for (const type of types) subject.addEventListener(type, record, true);
+      for (const subject of subjects) for (const type of types) EventTarget.prototype.addEventListener.call(subject, type, record, true);
       watches.set(element, watch);
       return element;
     },
