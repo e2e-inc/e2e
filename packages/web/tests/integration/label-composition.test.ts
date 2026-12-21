@@ -113,6 +113,20 @@ describe('an exact label query composed as a has filter', () => {
     expect(await testIds({ kind: 'query', query: { kind: 'label', value: { kind: 'regexp', source: 'Fallback', flags: '' } } })).toEqual(['missing-ref']);
   });
 
+  it('reads one label source, aria-labelledby before aria-label before a <label>, as Playwright does', async () => {
+    const page = await testPage(handle);
+    await page.setContent(`
+      <header><input type="search" aria-label="Search" data-testid="header-search"></header>
+      <label for="members">Search</label><input id="members" type="search" aria-label="Search members" data-testid="members">
+      <span id="team-heading">Team</span><input aria-labelledby="team-heading" aria-label="Search" data-testid="team">
+      <label id="account-label" for="account" style="display: flex"><span>계정</span><span>번호</span></label>
+      <input id="account" aria-labelledby="account-label" data-testid="account">
+    `);
+    expect(await testIds(byLabel('Search', true))).toEqual(['header-search']);
+    expect(await testIds(byLabel('Team', true))).toEqual(['team']);
+    expect(await testIds(byLabel('계정번호', true))).toEqual(['account']);
+  });
+
   it('reads no labels from a labels property an app keeps on another element', async () => {
     const page = await testPage(handle);
     await page.setContent(`

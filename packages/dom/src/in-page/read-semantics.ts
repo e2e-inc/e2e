@@ -986,22 +986,23 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     return root instanceof Document || root instanceof DocumentFragment ? root.getElementById(id) : null;
   };
 
+  const labelledByTargetsOf = (el: Element): readonly Element[] | null => {
+    const reflected = labelledByElementsOf(el);
+    if (reflected !== null) return reflected;
+    const ids = (getAttr(el, 'aria-labelledby') ?? '').trim();
+    if (ids === '') return null;
+    const resolved: Element[] = [];
+    for (const id of ids.split(/\s+/)) {
+      const target = referencedElementOf(el, id);
+      if (target !== null) resolved.push(target);
+    }
+    return resolved.length === 0 ? null : resolved;
+  };
+
   const referencedNamesOf = (el: Element, walk: NameWalk): string[] | null => {
     if (walk.inReference) return null;
-    const reflected = labelledByElementsOf(el);
-    let targets: readonly Element[];
-    if (reflected !== null) {
-      targets = reflected;
-    } else {
-      const ids = (getAttr(el, 'aria-labelledby') ?? '').trim();
-      if (ids === '') return null;
-      const resolved: Element[] = [];
-      for (const id of ids.split(/\s+/)) {
-        const target = referencedElementOf(el, id);
-        if (target !== null) resolved.push(target);
-      }
-      targets = resolved;
-    }
+    const targets = labelledByTargetsOf(el);
+    if (targets === null) return null;
     const contributions: string[] = [];
     for (const target of targets) {
       contributions.push(
@@ -1265,21 +1266,24 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
 
   const associatedLabels = (el: Element): readonly HTMLLabelElement[] => labelsByControlIn(rootNodeOf(el)).get(el) ?? [];
 
-  const labelsOf = (el: Element): string[] | null => {
-    const labels: string[] = [];
-    const ariaLabel = getAttr(el, 'aria-label');
-    if (ariaLabel !== null && ariaLabel.trim() !== '') labels.push(ariaLabel.trim());
-    for (const name of referencedNamesOf(el, nameWalk([], false)) ?? []) labels.push(name);
-    for (const label of associatedLabels(el)) {
-      let text = nameTextOf(label, false);
-      if (text === '' && isReferenceHidden(label)) {
-        text = childrenNameOf(label, { ...nameWalk([label], false), hiddenAllowed: true }).replace(/\s+/g, ' ').trim();
-      }
-      if (text !== '') labels.push(text);
-      const joined = nameTextOf(label, false, label, false, false);
-      if (joined !== '' && joined !== text) labels.push(joined);
+  const labelTextsOf = (label: Element): string[] => {
+    let text = nameTextOf(label, false);
+    if (text === '' && isReferenceHidden(label)) {
+      text = childrenNameOf(label, { ...nameWalk([label], false), hiddenAllowed: true }).replace(/\s+/g, ' ').trim();
     }
-    const shown = labels.map(withoutGlyphs).filter((label) => label !== '');
+    return [text, nameTextOf(label, false, label, false, false)];
+  };
+
+  const labelSourceOf = (el: Element): string[] => {
+    const targets = labelledByTargetsOf(el);
+    if (targets !== null) return [...(referencedNamesOf(el, nameWalk([], false)) ?? []), ...targets.flatMap(labelTextsOf)];
+    const ariaLabel = (getAttr(el, 'aria-label') ?? '').trim();
+    if (ariaLabel !== '') return [ariaLabel];
+    return associatedLabels(el).flatMap(labelTextsOf);
+  };
+
+  const labelsOf = (el: Element): string[] | null => {
+    const shown = labelSourceOf(el).map(withoutGlyphs).filter((label, at, all) => label !== '' && all.indexOf(label) === at);
     for (const label of shown.slice()) {
       const unbroken = label.replace(/[\u200b\u00ad]/g, '');
       if (unbroken !== label && unbroken.trim() !== '') shown.push(unbroken);
