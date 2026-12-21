@@ -172,7 +172,11 @@ function layoutOf(index: readonly ProjectedNode[]): string {
     .flatMap(({ onKeyboard, node: { role, testId, rect } }) => {
       if (onKeyboard) return [];
 
-      if (role === 'text') return testId === undefined ? [] : [`text ${testId}`];
+      if (role === 'text') {
+        if (testId === undefined) return [];
+
+        return rect === undefined ? [`text ${testId}`] : [`text ${testId} ${Math.round(rect.x)},${Math.round(rect.y)}`];
+      }
 
       return rect === undefined
         ? []
