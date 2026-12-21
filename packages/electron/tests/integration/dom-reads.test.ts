@@ -13,6 +13,7 @@ describe('a checkbox drawn by its label', () => {
     await using context = await launchApp(oneWindow(page));
     await context.app.open();
 
+    await expect(context.screen.getByTestId('pair')).toBeAttached();
     await expect(context.screen.getByTestId('pair')).toBeHidden();
     await expect(context.screen.getByTestId('inner')).toBeAttached();
     await expect(context.screen.getByTestId('inner')).toBeHidden();
@@ -28,6 +29,7 @@ describe('a checkbox drawn by its label', () => {
     await using context = await launchApp(oneWindow(page));
     await context.app.open();
 
+    await expect(context.screen.getByTestId('wrapped')).toBeAttached();
     await expect(context.screen.getByTestId('wrapped')).toBeHidden();
     expect(await context.screen.tree()).toContain('checkbox "Wrapped"');
   });
