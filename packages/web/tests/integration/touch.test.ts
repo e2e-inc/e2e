@@ -579,8 +579,9 @@ describe('web({ touchscreen })', () => {
     expect(await session.screen.evaluate<number>('window.lifts')).toBe(4);
   });
 
-  it('completes a drag or directional swipe within its timeout when its lift opens an alert the dialog handler answers only after that timeout', async () => {
+  it('completes a tap, drag, or directional swipe within its timeout when its lift opens an alert the dialog handler answers only after that timeout', async () => {
     for (const run of [
+      (session: Session) => session.screen.getByRole('button', 'Card').tap({ timeout: 1_200 }),
       (session: Session) => session.screen.getByRole('button', 'Card').dragTo(session.screen.getByRole('region', 'Drop'), { timeout: 1_200 }),
       (session: Session) => session.screen.getByRole('list').swipe({ direction: 'down', duration: 100, timeout: 1_200 }),
     ]) {

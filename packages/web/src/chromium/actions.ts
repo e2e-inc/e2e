@@ -1124,10 +1124,12 @@ async function touchTap(page: CdpPage, budget: CallBudget, at: ViewportPoint, co
   }, Math.max(1, budget.waits.remaining()), budget.call.signal));
 }
 
+type TouchWatch = { readonly page: CdpPage; readonly frameId: string; readonly objectId: string };
+
 async function touchTapNode(step: Step, count: number, modifiers: readonly KeyModifier[] | undefined, skip?: () => Promise<boolean>): Promise<void> {
   const { page, budget } = step;
   const group = newObjectGroup();
-  let watch: { readonly page: CdpPage; readonly frameId: string; readonly objectId: string } | undefined;
+  let watch: TouchWatch | undefined;
   try {
     await touchGesture(page, budget, modifiers, async (touch) => {
       const target = await actionableTarget(step, true);
@@ -1142,17 +1144,28 @@ async function touchTapNode(step: Step, count: number, modifiers: readonly KeyMo
         for (let sent = 0; sent < count; sent += 1) await touch(target.point, sent === 0 ? () => touchLanded(step, watched, first) : undefined);
       }, Math.max(1, budget.waits.remaining()), budget.call.signal);
     }, { frameId: step.frameId });
-    const landing = watch === undefined ? 'unseen' : await op(watch, 'unwatchTouch').catch(() => 'unseen');
+    if (watch === undefined || page.hasOpenDialog()) return;
+    const landing = await touchLanding(watch, 'unwatchTouch');
     watch = undefined;
-    if (landing === 'clickMissed') throw stale('the touch reached the element, but the page moved another element under the point before the click, so the click was held back');
+    if (landing === 'clickMissed') throw clickHeldBack();
   } finally {
-    if (watch !== undefined) await op(watch, 'unwatchTouch').catch(() => undefined);
-    page.releaseGroup(step.frameId, group);
+    const release = (): void => page.releaseGroup(step.frameId, group);
+    if (watch === undefined) release();
+    else void op(watch, 'unwatchTouch').catch(() => undefined).finally(release);
   }
 }
 
-async function touchLanded(step: Step, watch: { readonly page: CdpPage; readonly frameId: string; readonly objectId: string }, first: boolean): Promise<void> {
-  if ((await op(watch, 'touchLanded').catch(() => 'unseen')) !== 'missed') return;
+function touchLanding(watch: TouchWatch, name: 'touchLanded' | 'unwatchTouch'): Promise<string> {
+  if (watch.page.hasOpenDialog()) return Promise.resolve('unseen');
+  return op(watch, name).catch(() => 'unseen');
+}
+
+function clickHeldBack(): EngineError {
+  return stale('the touch reached the element, but the page moved another element under the point before the click, so the click was held back');
+}
+
+async function touchLanded(step: Step, watch: TouchWatch, first: boolean): Promise<void> {
+  if ((await touchLanding(watch, 'touchLanded')) !== 'missed') return;
   if (first) step.budget.withdraw();
   throw stale('another element took the touch: the page moved it under the point after the check');
 }
