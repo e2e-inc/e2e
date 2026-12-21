@@ -1026,6 +1026,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   };
 
   const RANGE_ROLES = ['progressbar', 'scrollbar', 'slider', 'spinbutton', 'meter'];
+  const VALUE_WIDGET_ROLES = ['textbox', 'searchbox', 'combobox', ...RANGE_ROLES];
 
   const rangeValueOf = (el: Element): string | null => {
     const filled = (name: string): string | null => {
@@ -2094,8 +2095,9 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   const readTargetOf = (el: Element): Element => {
     const editable = (at: Element): boolean => isHtml(at) && at.isContentEditable;
     let target = el;
-    if (!elMatches(el, 'input, textarea, select') && !editable(el)) target = elClosest(el, 'button, [role=button], [role=checkbox], [role=radio]') ?? el;
-    if (elMatches(target, 'a, input, textarea, button, select, option, optgroup, [role=link], [role=button], [role=checkbox], [role=radio]') || editable(target)) return target;
+    if (!elMatches(el, 'input, textarea, select') && !editable(el)) target = elClosest(el, 'button, [role=button], [role=checkbox], [role=switch], [role=radio]') ?? el;
+    if (elMatches(target, 'a, input, textarea, button, select, option, optgroup, [role=link], [role=button], [role=checkbox], [role=switch], [role=radio]') || editable(target)) return target;
+    if (VALUE_WIDGET_ROLES.indexOf(implicitRole(target) ?? '') !== -1) return target;
     const label = elClosest(target, 'label');
     const control = label === null || !isHtml(label) || labelControlOf === undefined ? null : (labelControlOf.call(label) as Element | null);
     return control ?? target;
