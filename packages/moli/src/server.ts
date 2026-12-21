@@ -22,6 +22,7 @@ const HOST = '127.0.0.1';
 const POLL_MS = 50;
 const PROBE_TIMEOUT_MS = 500;
 const STDERR_CAP = 64 * 1024;
+const STDERR_DRAIN_MS = 1_000;
 
 export async function serveMoli(options: MoliServeOptions): Promise<MoliServer> {
   throwIfCancelled(options.signal);
@@ -42,8 +43,10 @@ export async function serveMoli(options: MoliServeOptions): Promise<MoliServer> 
   const exited = new Promise<never>((_, reject) => {
     child.once('error', (cause) => reject(new Error(`could not start ${options.binary}: ${cause.message}`)));
     child.once('exit', (code, signal) => {
-      const details = stderr().trim();
-      reject(new Error(`${options.binary} exited with ${signal ?? `code ${code}`} before its CDP server answered${details === '' ? '' : `:\n${details}`}`));
+      void drained(child, STDERR_DRAIN_MS).then(() => {
+        const details = stderr().trim();
+        reject(new Error(`${options.binary} exited with ${signal ?? `code ${code}`} before its CDP server answered${details === '' ? '' : `:\n${details}`}`));
+      });
     });
   });
   const cdpEndpoint = `http://${HOST}:${port}`;
@@ -74,6 +77,20 @@ function collectMoliStderr(child: ChildProcess): () => string {
     size += kept.length;
   });
   return () => Buffer.concat(chunks).toString('utf8');
+}
+
+function drained(child: ChildProcess, graceMs: number): Promise<void> {
+  const stream = child.stderr;
+  if (stream === null || stream.closed) return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = (): void => {
+      clearTimeout(timer);
+      stream.off('close', done);
+      resolve();
+    };
+    const timer = setTimeout(done, graceMs);
+    stream.once('close', done);
+  });
 }
 
 async function waitForMoliVersion(url: string, timeoutMs: number, signal: AbortSignal): Promise<string> {
