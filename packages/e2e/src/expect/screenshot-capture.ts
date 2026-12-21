@@ -133,8 +133,10 @@ async function captureOnce(context: ScreenContext, request: CaptureRequest, read
 function keptBox(image: ImageSize, { box, scrolls, roundsSize }: Keep, scroll: { readonly x: number; readonly y: number }, factor: number): ImageBox | undefined {
   const { x, y, width, height } = scaleBox(scrolls ? { ...box, x: box.x + scroll.x, y: box.y + scroll.y } : box, factor);
   if (!roundsSize) return clipBox(image, { x, y, width, height });
-  if (x >= image.width || y >= image.height || x + width <= 0 || y + height <= 0) return undefined;
-  return clipBox(image, { x: Math.round(x), y: Math.round(y), width: Math.max(1, Math.round(width)), height: Math.max(1, Math.round(height)) });
+  const [left, right] = [x, x + width].map((edge) => Math.max(0, Math.min(edge, image.width))) as [number, number];
+  const [top, bottom] = [y, y + height].map((edge) => Math.max(0, Math.min(edge, image.height))) as [number, number];
+  if (right <= left || bottom <= top) return undefined;
+  return clipBox(image, { x: Math.round(left), y: Math.round(top), width: Math.max(1, Math.round(right - left)), height: Math.max(1, Math.round(bottom - top)) });
 }
 
 function wholePixels(box: ImageBox): ImageBox {

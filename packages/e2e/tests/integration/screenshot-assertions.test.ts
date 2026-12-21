@@ -1172,6 +1172,11 @@ test('sliver left of the page', async ({ screen }) => {
   await screen.navigate('/');
   await expect(screen).toHaveScreenshot('left', { fullPage: true, clip: { x: -0.4, y: 0, width: 0.2, height: 10 }, timeout: 500 });
 });
+
+test('sliver across the left edge', async ({ screen }) => {
+  await screen.navigate('/');
+  await expect(screen).toHaveScreenshot('edge', { fullPage: true, clip: { x: -0.6, y: 0, width: 1.2, height: 10 } });
+});
 `;
       const { outcome: pageOutcome, project: pPage } = await runProject(
         { 'tests/page-device.e2e.ts': pageTest },
@@ -1190,6 +1195,8 @@ test('sliver left of the page', async ({ screen }) => {
         const sliver = readPng(path.join(directory, `sliver-2x${SUFFIX}.png`));
         expect([sliver.width, sliver.height]).toEqual([1, 20]);
         expect(attemptOf(pageOutcome, 'sliver left of the page').error?.message).toContain('is outside the');
+        const edge = readPng(path.join(directory, `edge${SUFFIX}.png`));
+        expect([edge.width, edge.height]).toEqual([1, 10]);
       } finally {
         pPage.cleanup();
       }
