@@ -10,9 +10,11 @@ export interface MaskState {
 /**
  * Paints a black box over every element `selector` matches in the document
  * and in each open shadow root, hides the text caret, and stops animations:
- * a finite one jumps to its end, an endless one to its start, so a field an
- * animation moves stays under the box measured for it. A scroll-driven one
- * keeps the progress its scroller gives it.
+ * a finite one jumps to its end, an endless one holds before its start (drawn
+ * without the animation unless it fills backwards), so a field an animation
+ * moves stays under the box measured for it. A scroll-driven one keeps the
+ * progress its scroller gives it. Removing the masks lets an endless one go on
+ * from where it was, still under the page's `animation-play-state`.
  */
 export function placeMasks(selector: string): MaskState {
   const earlier = (globalThis as { e2eRemoveMasks?: () => boolean }).e2eRemoveMasks;
@@ -38,14 +40,15 @@ export function placeMasks(selector: string): MaskState {
   };
   visit(document);
 
-  const resume: Animation[] = [];
+  const held: { readonly animation: Animation; readonly time: CSSNumberish | null; readonly rate: number }[] = [];
   const layer = document.createElement('div');
   const undo = (): void => {
     for (const root of adopted) root.adoptedStyleSheets = root.adoptedStyleSheets.filter((sheet) => sheet !== caret);
     layer.remove();
-    for (const animation of resume) {
+    for (const { animation, time, rate } of held) {
       try {
-        animation.play();
+        animation.playbackRate = rate;
+        if (time !== null) animation.currentTime = time;
       } catch {
       }
     }
@@ -64,8 +67,9 @@ export function placeMasks(selector: string): MaskState {
         if (Number.isFinite(Number(end))) {
           animation.finish();
         } else {
-          animation.cancel();
-          resume.push(animation);
+          held.push({ animation, time: animation.currentTime, rate: animation.playbackRate });
+          animation.currentTime = -1;
+          animation.playbackRate = 0;
         }
       } catch {
       }
