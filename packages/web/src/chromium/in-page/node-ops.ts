@@ -1152,8 +1152,9 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
         return false;
       };
       const needsTwoFrames = scrolled || initial.own === null || animated();
+      const scriptless = document.visibilityState !== 'hidden' && matchMedia('(scripting: none)').matches;
       const frame = (): Promise<boolean> => {
-        if (document.visibilityState === 'hidden' || matchMedia('(scripting: none)').matches) return Promise.resolve(false);
+        if (document.visibilityState === 'hidden' || scriptless) return Promise.resolve(false);
         return new Promise<boolean>((resolve) => {
           const clock = Reflect.get(window, '__pwClock') as ClockHost['__pwClock'];
           const native = clock?.builtins ?? window;
@@ -1187,7 +1188,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
         const hadPending = pendingAnimation();
         const rendered = await frame();
         after = read();
-        moving = changed(before, after) || (rendered && (hadPending || pendingAnimation()));
+        moving = changed(before, after) || (rendered && (hadPending || pendingAnimation())) || (scriptless && animated());
       }
       if (after === null) return { box: null, moving: false };
       if (after.own !== null) return { box: after.own, moving };
