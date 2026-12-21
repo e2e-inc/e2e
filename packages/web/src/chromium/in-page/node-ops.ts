@@ -967,20 +967,19 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const target = live();
       const host = editingHost(target);
       const doc = ownerDocOf(target);
+      const field = isInput(target) || isTextArea(target);
       let took = false;
       const onFocus = (): void => {
         took = true;
       };
       host.addEventListener('focus', onFocus, { once: true });
+      if (field) target.select();
       if (isHtmlEl(host)) host.focus();
       host.removeEventListener('focus', onFocus);
       if (took && !target.isConnected && doc.activeElement !== null && doc.activeElement !== doc.body) return 'replaced';
       live(false);
       if (!holdsFocus(host)) return 'lostFocus';
-      if (isInput(target) || isTextArea(target)) {
-        target.select();
-        return 'held';
-      }
+      if (field) return 'held';
       const range = doc.createRange();
       range.selectNodeContents(target);
       const selection = doc.getSelection();
