@@ -351,10 +351,12 @@ describe('browserstack()', () => {
       expect(shotRes.status).toBe(200);
       expect(received[1]).toEqual({ method: 'GET', url: '/wd/hub/session/bs-sess-1/screenshot', auth: undefined, body: undefined });
 
-      const ssrfSchemeRes = await fetch(`${proxyEndpoint}https:attacker.example/x`);
-      expect(ssrfSchemeRes.status).toBe(502);
-      const ssrfHostRes = await fetch(`${proxyEndpoint}http://attacker.example/x`);
-      expect(ssrfHostRes.status).toBe(502);
+      const ssrfOriginRes = await fetch(`${proxyEndpoint}https:attacker.example/x`);
+      expect(ssrfOriginRes.status).toBe(502);
+      expect(await ssrfOriginRes.text()).toContain('outside the BrowserStack endpoint');
+      const ssrfPathRes = await fetch(`${proxyEndpoint}http://127.0.0.1:${upstreamPort}/other`);
+      expect(ssrfPathRes.status).toBe(502);
+      expect(await ssrfPathRes.text()).toContain('outside the BrowserStack endpoint');
       expect(received).toHaveLength(2);
 
       let releaseDeleteStatus: number | undefined;
