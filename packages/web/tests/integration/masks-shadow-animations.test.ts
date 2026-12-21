@@ -32,7 +32,7 @@ it('holds an endless animation inside a shadow root before its start while masks
   const state = await page.evaluate(placeMasks, 'input[type=password i]');
   expect(state.count).toBe(1);
   expect((await animation()).transform).toBe('none');
-  await page.evaluate(removeMasks, 'input[type=password i]');
+  expect((await page.evaluate(removeMasks, 'input[type=password i]')).boxes).toBe(state.boxes);
   expect((await animation()).playState).toBe('running');
 });
 
