@@ -4,4 +4,4 @@
 '@e2e-dev/electron': patch
 ---
 
-Fix `getByRole('group', name)` not finding a native `<optgroup>` by its `label` attribute. `getByRole('group', 'Friday').getByRole('option', 'Intro')` now finds the option in `<optgroup label="Friday">`, as Playwright does.
+Fix `getByRole('group', name)` and the `role=group[name="..."]` selector not finding a native `<optgroup>` by its `label` attribute. `getByRole('group', 'Friday').getByRole('option', 'Intro')` now finds the option in `<optgroup label="Friday">`, as Playwright does.

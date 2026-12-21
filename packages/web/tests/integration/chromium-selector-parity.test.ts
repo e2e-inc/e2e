@@ -96,6 +96,7 @@ describe('Chromium CDP selector and role-query parity', () => {
     `);
     expect(await pwPage.getByRole('group', { name: 'Friday', exact: true }).getAttribute('data-testid')).toBe('friday');
     expect((await handle.locate(byRole('group', 'Friday'), op)).map((node) => [node.testId, node.name])).toEqual([['friday', 'Friday']]);
+    await expectSameAsPlaywright('role=group[name="Friday"]', ['friday']);
   });
 
   it('aligns raw role= names that hold a presentational icon, whose alt and title add nothing', async () => {
