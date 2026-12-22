@@ -981,10 +981,10 @@ async function hover(step: Step): Promise<void> {
       throw cause;
     });
     watched = undefined;
-    if (after === undefined) return;
+    if (after === undefined || after.moved === 'hit') return;
     if (!after.connected) {
-      if (after.reached) return;
-      throw stale('the element left the document before the pointer reached it');
+      if (after.reached && after.moved !== 'missed') return;
+      throw stale(after.reached ? 'the element was replaced before the pointer move reached it' : 'the element left the document before the pointer reached it');
     }
     const before = target.ownBox;
     if (before !== null && after.box !== null && sameBox(before, after.box) && !(await frameMoved(step, target))) return;

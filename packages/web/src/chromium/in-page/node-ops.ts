@@ -14,6 +14,8 @@ export interface WantedOption {
 
 type TouchLanding = 'unseen' | 'touched' | 'missed' | 'clicked' | 'clickMissed';
 
+type PointerMove = 'unseen' | 'hit' | 'covered' | 'missed';
+
 export type ScrollAlign = 'start' | 'center' | 'end';
 
 type ActionableProbe =
@@ -86,7 +88,7 @@ export interface NodeOps {
   };
   box(): { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null;
   watchPointer(): Element;
-  pointerReached(): { readonly reached: boolean; readonly connected: boolean; readonly box: { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null };
+  pointerReached(): { readonly reached: boolean; readonly moved: PointerMove; readonly connected: boolean; readonly box: { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null };
   watchTouch(): Element;
   touchLanded(): TouchLanding;
   unwatchTouch(): TouchLanding;
@@ -143,11 +145,11 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   const FOLLOW_LABEL_STOPS = 'a, input, textarea, button, select, option, optgroup';
   const FOLLOW_LABEL_ROLES = new Set(['link', 'button', 'checkbox', 'switch', 'radio']);
   const explicitRole = (element: Element): string => (Element.prototype.getAttribute.call(element, 'role') ?? '').trim().split(/\s+/).map((token) => token.toLowerCase()).find((token) => VALID_ARIA_ROLES.has(token)) ?? '';
-  const pointerWatches = (): WeakMap<Element, { reached: boolean; readonly stop: () => void }> => {
+  const pointerWatches = (): WeakMap<Element, { reached: boolean; moved: PointerMove; readonly stop: () => void }> => {
     const key = Symbol.for('e2e.pointerWatches');
-    const known = Reflect.get(globalThis, key) as WeakMap<Element, { reached: boolean; readonly stop: () => void }> | undefined;
+    const known = Reflect.get(globalThis, key) as WeakMap<Element, { reached: boolean; moved: PointerMove; readonly stop: () => void }> | undefined;
     if (known !== undefined) return known;
-    const created = new WeakMap<Element, { reached: boolean; readonly stop: () => void }>();
+    const created = new WeakMap<Element, { reached: boolean; moved: PointerMove; readonly stop: () => void }>();
     Reflect.set(globalThis, key, created);
     return created;
   };
@@ -1075,18 +1077,30 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const types = ['pointerover', 'pointermove'];
       const label = drawingLabel(element);
       const subjects = label === null ? [element] : [element, label];
-      const watch = {
+      const view = ownerDocOf(element).defaultView ?? globalThis;
+      const watch: { reached: boolean; moved: PointerMove; readonly stop: () => void } = {
         reached: false,
+        moved: 'unseen',
         stop: () => {
           for (const subject of subjects) for (const type of types) EventTarget.prototype.removeEventListener.call(subject, type, record, true);
+          EventTarget.prototype.removeEventListener.call(view, 'mousemove', move, true);
         },
       };
       const record = (event: Event): void => {
         if (!event.isTrusted) return;
         watch.reached = true;
-        watch.stop();
+        for (const subject of subjects) for (const type of types) EventTarget.prototype.removeEventListener.call(subject, type, record, true);
+      };
+      const move = (event: Event): void => {
+        if (!event.isTrusted) return;
+        EventTarget.prototype.removeEventListener.call(view, 'mousemove', move, true);
+        const { clientX, clientY } = event as MouseEvent;
+        const path = event.composedPath();
+        if (subjects.some((subject) => hitTestFor(subject, clientX, clientY).ok)) watch.moved = 'hit';
+        else watch.moved = subjects.some((subject) => path.includes(subject)) ? 'covered' : 'missed';
       };
       for (const subject of subjects) for (const type of types) EventTarget.prototype.addEventListener.call(subject, type, record, true);
+      EventTarget.prototype.addEventListener.call(view, 'mousemove', move, true);
       watches.set(element, watch);
       return element;
     },
@@ -1096,7 +1110,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       watch?.stop();
       if (owner !== null) watches.delete(owner);
       const connected = owner?.isConnected === true;
-      return { reached: watch?.reached === true, connected, box: connected ? ops.box() : null };
+      return { reached: watch?.reached === true, moved: watch?.moved ?? 'unseen', connected, box: connected ? ops.box() : null };
     },
     watchTouch() {
       const element = live();
