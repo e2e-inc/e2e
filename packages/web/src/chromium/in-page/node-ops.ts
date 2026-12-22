@@ -3014,6 +3014,8 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       }
       return undefined;
     };
+    const visibilityHidesFromName = (element: Element, style: CSSStyleDeclaration): boolean =>
+      style.display !== 'contents' && style.visibility !== 'visible' && !(element instanceof HTMLOptionElement && elClosest(element, 'select') !== null);
     const rawAccTextOf = (el: Element, visited: Set<Element>, inReference = false, hiddenAllowed = false, embedded = false, fromContent = false): string => {
       if (skipForText(el) || visited.has(el)) return '';
       visited.add(el);
@@ -3142,7 +3144,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
           const childStyle = getComputedStyle(childEl);
           if (!hiddenAllowed) {
             if (getAttr(childEl, 'aria-hidden')?.toLowerCase() === 'true') continue;
-            if (childStyle.display === 'none' || (childStyle.display !== 'contents' && childStyle.visibility !== 'visible')) continue;
+            if (childStyle.display === 'none' || visibilityHidesFromName(childEl, childStyle)) continue;
           }
           appendDescendant(childEl, childStyle);
         }
@@ -3156,7 +3158,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
           const ownedStyle = getComputedStyle(owned);
           if (!hiddenAllowed) {
             if (getAttr(owned, 'aria-hidden')?.toLowerCase() === 'true') continue;
-            if (ownedStyle.display === 'none' || (ownedStyle.display !== 'contents' && ownedStyle.visibility !== 'visible')) continue;
+            if (ownedStyle.display === 'none' || visibilityHidesFromName(owned, ownedStyle)) continue;
           }
           appendDescendant(owned, ownedStyle);
         }
