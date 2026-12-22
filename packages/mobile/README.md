@@ -63,10 +63,11 @@ targets unchanged. Only a check that names a platform label (`General` on iOS,
 | `permissions` | Permissions the pinned app holds on every fresh launch, `{ camera: 'grant', location: 'deny', notifications: 'reset' }`, set before the app starts and put back after `context.storage.clear()` reset them. |
 
 `app.linkBase` is the base a path given to `screen.navigate()` joins: a
-universal or App Link base, or a custom scheme such as `shopapp://`. Cache and
-saved-session entries key on the target's `identity`, then `bundleId`, then
-the normalized `appPath`. Set the target's `identity` when the build path or
-bundle id changes every run, such as a version in the file name.
+universal or App Link base, or a custom scheme such as `shopapp://`. e2e reuses
+recordings and saved sessions only for the same app, named by `bundleId` or by
+`appPath` from the project root when `bundleId` is omitted. Set the target's
+`appIdentity` when that name changes on every run, such as a version in the
+file name.
 
 `mobile()` options:
 
@@ -116,13 +117,13 @@ spread.
 ## Replay cache
 
 The runner caches `agent.act` steps by their location anchor, and a device has
-no address bar. This engine reports one anyway: `<bundle id> / <screen
-title>`, with the title read off the navigation bar on iOS and the collapsing
-toolbar on Android. The app identity is part of the location, so two apps with
-a "General" screen never share an anchor. A step recorded on
-`com.apple.Preferences / General` replays only when that app is on that
-screen again, and a flow that stays within tap, type, and scroll replays with
-zero model calls. Pass `app.bundleId`, so every test launches the app fresh and steps start on
+no address bar. This engine reports one anyway: `app / <screen title>`, using
+the navigation bar title on iOS and the collapsing toolbar title on Android.
+`app` always names the app under test, whatever its bundle id, while other
+apps use their own bundle id (such as `com.apple.Preferences / General`). A
+step recorded on `app / General` replays only when the app under test is on
+that screen again, and a flow that stays within tap, type, and scroll replays
+with zero model calls. Pass `app.bundleId`, so every test launches the app fresh and steps start on
 the same screen, and
 prefer the grammar over the `open_app` tool inside a step: a tool call is a
 replay gap.
