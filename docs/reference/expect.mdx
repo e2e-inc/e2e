@@ -414,7 +414,11 @@ await expect(screen).toHaveScreenshot('landing.png', { fullPage: true });
 ```
 
 Both forms take the [Screenshot options](#screenshot-options). `fullPage` and
-`clip` are for `expect(screen)` only: a locator compares its match's box.
+`clip` are for `expect(screen)` only: a locator compares its match's box. A
+match larger than the viewport is compared whole on an engine that captures
+`fullPage`, and only its part inside the viewport on the others or when the
+page is past the size the browser captures in one screenshot (32,767 pixels on
+a side in Firefox, 16,384 in Electron).
 
 | Property | Value |
 | --- | --- |
@@ -463,7 +467,9 @@ Both forms take the [Screenshot options](#screenshot-options). `fullPage` and
   default `threshold` and `scale`, and the default `maxDiffPixels` and `maxDiffPixelRatio`
   of a call that sets neither.
 - `mask` lists locators painted over before comparing, for content that
-  changes from run to run.
+  changes from run to run. On the web and Electron, a hidden match that keeps
+  its box, such as one under `visibility: hidden`, is painted over too, unless
+  it is inside a frame: there a hidden frame hides it, and nothing is painted.
 - `maskColor` is the color of the `mask` boxes, as `#rrggbb`.
 - `timeout` is the assertion budget in milliseconds.
 
