@@ -7,7 +7,7 @@ import { testCaseBrand } from '@e2e-dev/core/lib/internal/brands';
 import { describeValue } from '@e2e-dev/core/lib/config/validate';
 import { isRecordingMode, legacyTraceSpelling, RECORDING_MODES } from '../run/recording-modes.ts';
 import { CollectionError } from '@e2e-dev/core/lib/internal/errors';
-import { MAX_TIMER_MS } from '@e2e-dev/core/lib/internal/time';
+import { cancelledError, MAX_TIMER_MS, NEVER_ABORTS, withAbort } from '@e2e-dev/core/lib/internal/time';
 import { validateTitle } from '@e2e-dev/core/lib/internal/ids';
 import { realmSlot } from '@e2e-dev/core/lib/internal/realm-slot';
 import { registrarModuleSlot } from '../internal/registrar-modules.ts';
@@ -588,6 +588,7 @@ export async function collectModule(
   moduleFile?: string,
   redactTitle: (title: string) => string = (title) => title,
   activeConfig?: ActiveConfigContext,
+  signal: AbortSignal = NEVER_ABORTS,
 ): Promise<ModuleRegistration> {
   if (collectorSlot.get(globalThis) !== undefined) {
     throw new CollectionError('collection is already in progress');
@@ -595,7 +596,7 @@ export async function collectModule(
   const collector = new Collector(moduleFile, redactTitle, activeConfig);
   collectorSlot.set(globalThis, collector);
   try {
-    await load();
+    await withAbort(load, signal, cancelledError);
   } finally {
     collector.sourceMaps.clear();
     collectorSlot.delete(globalThis);

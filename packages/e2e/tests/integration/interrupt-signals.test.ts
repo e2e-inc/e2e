@@ -507,6 +507,75 @@ test('posts a body the service cannot parse', async ({ services }) => {
     });
   }, 60_000);
 
+  it('an uncaught error while a test file is still loading ends the run', () =>
+    withRunningCli({
+      files: {
+        'e2e.config.ts': config(),
+        'tests/load.e2e.ts': `import { appendFileSync } from 'node:fs';
+import { test } from 'e2e';
+
+${LOG_HELPER}
+
+setInterval(() => {}, 1_000);
+log('load.start');
+await new Promise(() => setImmediate(() => { throw new Error('the connection callback failed'); }));
+test('never collected', () => {});
+`,
+      },
+      until: 'load.start',
+    }, async (run) => {
+      expect(await run.exit, run.output()).toBe(3);
+      expect(run.output()).toMatch(/UNCAUGHT_ERROR[^]*the connection callback failed[^]*❯ tests\/load\.e2e\.ts:\d+/);
+      expect(run.output()).not.toContain('COLLECTION_ERROR');
+      expect(run.events()).toEqual(['load.start']);
+    }), 60_000);
+
+  it('an uncaught error while an engine is preparing stops the services and releases what it prepares late', () =>
+    withRunningCli({
+      files: {
+        'e2e.config.ts': `import { appendFileSync } from 'node:fs';
+import { defineService, type E2EConfig } from 'e2e';
+import { stubEngine } from '../../helpers/fake-engine.ts';
+
+${LOG_HELPER}
+const ready = Promise.withResolvers<void>();
+const stopped = Promise.withResolvers<void>();
+
+const queue = defineService({
+  async *start() {
+    log('service.ready');
+    ready.resolve();
+    yield {};
+    log('service.stop');
+    stopped.resolve();
+  },
+});
+
+export default {
+  tests: 'tests/**/*.e2e.ts',
+  services: { queue },
+  targets: [{ name: 'fake', needs: { queue }, engine: {
+    ...stubEngine('site'),
+    async provision() {
+      await ready.promise;
+      setImmediate(() => { throw new Error('the device callback failed'); });
+      await stopped.promise;
+      return { async dispose() { log('finish'); } };
+    },
+  } }],
+  cleanupTimeout: 1_000,
+} satisfies E2EConfig;
+`,
+        'tests/idle.e2e.ts': "import { test } from 'e2e'; test('never starts', () => {});",
+      },
+      until: 'service.ready',
+    }, async (run) => {
+      expect(await run.exit, run.output()).toBe(3);
+      expect(run.output()).toMatch(/UNCAUGHT_ERROR[^]*the device callback failed/);
+      expect(run.output()).toContain('CLEANUP_TIMEOUT');
+      expect(run.events()).toEqual(['service.ready', 'service.stop', 'finish']);
+    }), 60_000);
+
   it(
     'a second Ctrl-C forces the worker to dispose now and still exits 130 with a report',
     () =>

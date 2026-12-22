@@ -12,6 +12,7 @@ export async function collectFile(
   redactTitle: (title: string) => string,
   graph?: string,
   activeConfig?: ActiveConfigContext,
+  signal?: AbortSignal,
 ): Promise<ModuleRegistration> {
   await preloadVitestExpectIfNeeded();
   let key: string | undefined;
@@ -24,6 +25,7 @@ export async function collectFile(
     absolutePath,
     redactTitle,
     activeConfig,
+    signal,
   );
   if (key !== undefined) loadKeys.set(registration, key);
   return registration;

@@ -26,12 +26,14 @@ import {
   E2EError,
   errorMessage,
   exitCodeForCategory,
+  InfrastructureError,
   serializeError,
   type ErrorPhase,
 } from '@e2e-dev/core/lib/internal/errors';
 import { AiTraceCollector, loadAiTraceSdk } from './ai-trace.ts';
 import { DebugTrace } from '@e2e-dev/core/lib/internal/debug';
 import { resultId, timestamp, uuidv7 } from '@e2e-dev/core/lib/internal/ids';
+import { cancelledError, withAbort, withTimeout } from '@e2e-dev/core/lib/internal/time';
 import type { ExploreProgress } from '../explore/progress.ts';
 import { statusOf, buildReport, projectSource, type Report1Document, type ReportChanges, type ReportExplore, type ReportFilter, type ReportSystemLoad } from '../report/build.ts';
 import { agentStepTable } from '../report/debug-steps.ts';
@@ -828,12 +830,12 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
         debug.time('collect', async () => {
           const collection =
             options.tests === undefined
-              ? await collect(config, options.files, graph, options.selection)
+              ? await collect(config, options.files, graph, options.selection, interrupted)
               : collectInMemory(
                   config.projectRoot,
                   options.tests.file,
                   options.tests.registration,
-                  consumesSession(options.tests.registration) ? await collectSetups(config) : undefined,
+                  consumesSession(options.tests.registration) ? await collectSetups(config, interrupted) : undefined,
                 );
           const inputs = await selectionInputs(options, config);
           lastRun = inputs.lastRun;
@@ -856,7 +858,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
         }),
       );
     } catch (cause) {
-      recordFailure(cause, 'collection');
+      if (!interrupted.aborted) recordFailure(cause, 'collection');
       return;
     }
     const { collection } = planned;
@@ -960,7 +962,13 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
           emit,
         ),
       ).catch((cause: unknown) => failed(cause, 'launch'));
-      const [started, prepared] = await Promise.all([startingServices, provisioning]);
+      const provisioned = withAbort(provisioning, signal, cancelledError)
+        .catch(() => withTimeout(provisioning, config.cleanupTimeout, () => new InfrastructureError('CLEANUP_TIMEOUT', 'an engine was still preparing when the cleanup budget ended')))
+        .catch((cause: unknown) => {
+          recordFailure(cause, 'cleanup');
+          void provisioning.then(() => engines.close({ timeoutMs: config.cleanupTimeout, onFailure: () => undefined }));
+        });
+      const [started, prepared] = await Promise.all([startingServices, provisioned]);
       services = started ?? NO_SERVICES;
       if (signal.aborted || !prepared) return;
       plans = orderWorkPlans(prepared, order);
