@@ -242,7 +242,7 @@ interface DecodeFrame {
   values: number;
 }
 
-const MAX_RESULT_VALUES = 2 ** 25;
+const MAX_RESULT_VALUES = 2 ** 28;
 
 function decodeValue(wire: unknown): JsonValue {
   const built: JsonValue[] = [];
