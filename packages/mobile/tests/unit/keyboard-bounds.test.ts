@@ -1,5 +1,3 @@
-/** Soft keyboard geometry through a mobile screen over a scripted device. */
-
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AppError } from 'agent-device';
 import { launch } from '@e2e-dev/core';
@@ -154,7 +152,6 @@ describe('screen.aboveKeyboard', () => {
     const reply = screen.aboveKeyboard(screen.getByTestId('greeting'));
     let reads = 0;
     h.fake.respond('capture.snapshot', () => {
-      // The first and third keyboard tops are level with the second reply's bottom.
       const [top, bottom] = ([[524, 525], [523.5, 524], [524, 525], [524, 524]] as const)[reads++]!;
       return {
         ...ANDROID_ID_SNAPSHOT,
@@ -175,7 +172,6 @@ describe('screen.aboveKeyboard', () => {
     await context.app.open();
     const { screen } = context;
     const row = screen.aboveKeyboard(screen.getByTestId('ABOUT'));
-    // The row ends at 164. XCTest can put the suggestion strip outside the frame derived from the keys.
     const frame = { x: 0, y: 207, width: 390, height: 637 };
     for (const [role, top, matches] of [
       ['UIToolbar', 207, 1],
@@ -302,7 +298,6 @@ describe('screen.aboveKeyboard', () => {
     let reads = 0;
     h.fake.respond('capture.snapshot', () => {
       if (++reads === 1) return cut;
-      // The strip covers the last point of the row until the keyboard moves down.
       const y = reads === 2 ? 163 : 164;
       const strip = { type: 'Other', role: 'TUIPredictionView', rect: { x: 0, y, width: 390, height: 44 } };
       const nodes = SETTINGS_NODES.map((node) => node.identifier === 'ABOUT' ? { ...node, ref: `@e${40 + reads}` } : node);
@@ -320,7 +315,6 @@ describe('screen.aboveKeyboard', () => {
     const { screen } = context;
     let reads = 0;
     h.fake.respond('capture.snapshot', () => {
-      // The first resolve is clear. The transition then moves the keyboard up half a point.
       const y = ++reads === 2 ? 163.5 : 164;
       return {
         ...SETTINGS_SNAPSHOT, viewport,
@@ -333,7 +327,6 @@ describe('screen.aboveKeyboard', () => {
     expect(h.fake.lastArgs('interactions.press')).toMatchObject({ ref: '@e43' });
   });
 
-  // A capture may omit its generation, so two captures without one must not pass for the same capture.
   it.each([
     ['numbered', true],
     ['unnumbered', false],
@@ -346,7 +339,6 @@ describe('screen.aboveKeyboard', () => {
     let reads = 0;
     let covering = true;
     h.fake.respond('capture.snapshot', () => {
-      // The source resolves clear. Later captures put the keyboard a point over it until it settles back.
       const y = ++reads > 1 && covering ? 163 : 164;
       const generation = numbered ? { refsGeneration: reads } : {};
       return { ...SETTINGS_SNAPSHOT, viewport, ...generation, keyboard: { kind: 'visible', frame: { x: 0, y, width: 390, height: 844 - y } } };
@@ -368,7 +360,6 @@ describe('screen.aboveKeyboard', () => {
     await using context = await launch(h.engine, { app: { bundleId: 'Settings' } });
     await context.app.open();
     const { screen } = context;
-    // A device tree echoes a label up to the parent, so finding the target again by its looks would pick the parent.
     const drop = { type: 'static-text', label: 'Drop', rect: { x: 0, y: 70, width: 390, height: 44 }, depth: 1 };
     const nodes = [...SETTINGS_NODES, { ...drop, ref: '@e20', index: 11, parentIndex: 0 }, { ...drop, ref: '@e21', index: 12, parentIndex: 11, depth: 2 }];
     h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, viewport, nodes, keyboard: { kind: 'visible', frame: { x: 0, y: 164, width: 390, height: 680 } } }));
@@ -377,10 +368,8 @@ describe('screen.aboveKeyboard', () => {
   });
 
   const hiddenKeyboard = { kind: 'absent' };
-  // A hardware keyboard keeps the iOS soft keyboard off screen, which the device reports as a keyboard that is still moving.
   const movingKeyboard = { kind: 'tree-rejected', derivation: 'docked-tree' };
   const shownKeyboard = { kind: 'visible', frame: { x: 0, y: 164, width: 390, height: 680 } };
-  /** How long a lookup waits for a keyboard to open and settle. */
   const settleMs = 1_750;
 
   it.each([
@@ -402,21 +391,17 @@ describe('screen.aboveKeyboard', () => {
       () => row.count(),
       () => row.isVisible(),
       () => row.waitFor({ state: 'hidden', timeout }),
-      // Another branch that matches does not answer for the keyboard.
       () => row.or(back).count(),
       () => back.filter({ hasNot: row }).count(),
     ];
     for (const use of uses) {
       const startedAt = Date.now();
       await expect(use()).rejects.toMatchObject(refused);
-      // The keyboard gets the time it takes to open and settle, not the lookup's timeout.
       expect(Date.now() - startedAt).toBeGreaterThanOrEqual(settleMs);
       expect(Date.now() - startedAt).toBeLessThan(3_000);
-      // A pause lets the next lookup wait afresh.
       await sleep(5_000);
     }
     expect(h.fake.methods()).not.toContain('interactions.press');
-    // A timeout shorter than the wait ends first.
     await expect(row.tap({ timeout: 1_000 })).rejects.toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
   });
 
@@ -436,7 +421,6 @@ describe('screen.aboveKeyboard', () => {
     const closedAt = Date.now();
     await expect(row.count()).rejects.toMatchObject({ code: 'ACTION_FAILED' });
     expect(Date.now() - closedAt).toBeGreaterThanOrEqual(settleMs);
-    // A lookup right after the refusal still belongs to the same wait, so one capture answers it.
     const captures = () => h.fake.methods().filter((name) => name === 'capture.snapshot').length;
     const before = captures();
     await expect(row.count()).rejects.toMatchObject({ code: 'ACTION_FAILED' });
@@ -453,7 +437,6 @@ describe('screen.aboveKeyboard', () => {
     h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, viewport, keyboard: hiddenKeyboard }));
     await expect(row.count()).rejects.toMatchObject({ code: 'ACTION_FAILED' });
 
-    // The tap focuses a field, and its keyboard is still sliding in at the next lookup.
     await screen.getByRole('textbox', { name: 'Search' }).tap();
     let reads = 0;
     h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, viewport, keyboard: reads++ === 0 ? movingKeyboard : shownKeyboard }));
@@ -469,7 +452,6 @@ describe('screen.aboveKeyboard', () => {
     const row = screen.aboveKeyboard(screen.getByTestId('ABOUT'));
     const captureMs = 2_000;
     let reads = 0;
-    /** Captures that each take longer than a keyboard takes to open. */
     const slowly = (keyboards: readonly object[], last: object) => {
       reads = 0;
       h.fake.respond('capture.snapshot', async () => {
@@ -480,7 +462,6 @@ describe('screen.aboveKeyboard', () => {
     slowly([hiddenKeyboard, movingKeyboard], shownKeyboard);
     expect(await row.count()).toBe(1);
 
-    // A keyboard that stays away is refused on the first capture that starts after the wait.
     await sleep(5_000);
     slowly([], hiddenKeyboard);
     await expect(row.count()).rejects.toMatchObject({ code: 'ACTION_FAILED' });
@@ -514,7 +495,6 @@ describe('screen.aboveKeyboard', () => {
     const row = screen.aboveKeyboard(about);
     const back = screen.getByTestId('BackButton');
     let reads = 0;
-    /** Captures that fail as unreadable, the first `count` of them or all. */
     const unreadableFor = (count = Infinity) => {
       reads = 0;
       h.fake.respond('capture.snapshot', () => {
@@ -523,7 +503,6 @@ describe('screen.aboveKeyboard', () => {
       });
     };
     unreadableFor();
-    // Any other locator matches nothing on a screen that is still arriving, and so does a filter whose source is empty.
     expect(await about.count()).toBe(0);
     expect(await back.filter({ hasNot: row }).count()).toBe(0);
     const timeout = 2_000;
@@ -540,11 +519,9 @@ describe('screen.aboveKeyboard', () => {
       () => check(row).toBeHidden({ timeout }),
     ];
     for (const use of uses) await expect(use()).rejects.toMatchObject(stillUnread);
-    // The same matchers pass on any other locator while the screen is unreadable.
     await check(about).toBeHidden({ timeout });
     expect(h.fake.methods()).not.toContain('interactions.press');
 
-    // The screen renders with the keyboard up, and the lookup that was waiting answers.
     unreadableFor(2);
     expect(await row.count()).toBe(1);
     expect(reads).toBe(3);
@@ -556,10 +533,8 @@ describe('screen.aboveKeyboard', () => {
   const APP = 'Settings';
   const ROW_ID = 'ABOUT';
   const ABSENT_ID = 'NO_SUCH_ROW';
-  /** How a wait on a screen that stays unreadable ends: at the deadline, with no room left for another read, or cut off during one. */
   const UNREADABLE_ENDINGS = ['LOCATOR_NOT_FOUND', 'ENGINE_FAILURE', 'ACTION_FAILED'];
 
-  /** Scripts captures that take `captureMs` each and fail as unreadable while `unreadableAt` says so for the time one started. */
   const scriptUnreadable = (h: ReturnType<typeof harness>, captureMs: number, unreadableAt: (elapsedMs: number) => boolean): void => {
     const startedAt = Date.now();
     h.fake.respond('capture.snapshot', async () => {
@@ -570,7 +545,6 @@ describe('screen.aboveKeyboard', () => {
     });
   };
 
-  // The harness owns the deadline of a wait. A wait the engine kept for itself would miss both of the cases below.
   it.each([
     { captureMs: 2_000, readableAt: 4_100 },
     { captureMs: 600, readableAt: 4_900 },
@@ -581,7 +555,6 @@ describe('screen.aboveKeyboard', () => {
     await context.app.open();
     const { screen } = context;
     scriptUnreadable(h, captureMs, (at) => at < readableAt);
-    // The screen renders inside the timeout. The read that sees it ends after, in the time the harness gives a read as slow as the slowest.
     await screen.aboveKeyboard(screen.getByTestId(ROW_ID)).waitFor({ state: 'visible', timeout: 5_000 });
   });
 
@@ -598,7 +571,6 @@ describe('screen.aboveKeyboard', () => {
     const startedAt = Date.now();
     const ending: { code?: string } = await screen.aboveKeyboard(screen.getByTestId(ABSENT_ID)).waitFor({ state: 'visible', timeout }).then(() => ({}), (cause: { code?: string }) => cause);
     expect(UNREADABLE_ENDINGS).toContain(ending.code);
-    // The last read may end one capture after the timeout. The time the screen was unreadable earlier is not added.
     expect(Date.now() - startedAt).toBeLessThanOrEqual(timeout + captureMs);
   });
 
@@ -609,7 +581,6 @@ describe('screen.aboveKeyboard', () => {
     await context.app.open();
     const { screen } = context;
     let reads = 0;
-    // The keyboard is closed in the capture that refreshes the target after the transition, and back in the next.
     h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, viewport, keyboard: ++reads === 2 ? hiddenKeyboard : shownKeyboard }));
     await screen.aboveKeyboard(screen.getByTestId('ABOUT')).tap();
     expect(h.fake.methods().filter((name) => name === 'interactions.press')).toHaveLength(1);
@@ -654,7 +625,6 @@ describe('screen.aboveKeyboard', () => {
     const label = screen.aboveKeyboard(screen.getByText('About'));
     const cell = screen.getByTestId('ABOUT').filter({ has: label });
     h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, keyboard: { kind: 'absent' } }));
-    // The selector fails for its own reason before the hidden keyboard is reported.
     await expect(bad.count()).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
     await expect(cell.count()).rejects.toMatchObject({ code: 'ACTION_FAILED' });
     h.fake.respond('capture.snapshot', () => ({

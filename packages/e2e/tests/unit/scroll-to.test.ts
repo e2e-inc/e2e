@@ -1,5 +1,3 @@
-/** `screen.scrollTo` and `locator.scrollTo` over a fake engine: what reaches the engine, the step, and the refusals. */
-
 import { describe, expect, it, vi } from 'vitest';
 import {
   EngineError,
@@ -22,13 +20,10 @@ const FEED = { ref: { id: 'feed', revision: '' }, role: 'list' as const, name: '
 const TITLE = { ref: { id: 'title', revision: '' }, role: 'heading' as const, name: 'Inbox' };
 const NODES = [TITLE, FEED];
 
-/** A screen over one list, keeping every action and the ref it was addressed to. */
 async function feedScreen(options: {
   actions?: readonly LocatorActionKind[];
   perform?: (action: LocatorAction, operation: EngineCall) => Promise<void>;
-  /** Answers the locate after the first; every locate resolves the list when absent. */
   relocate?: () => Promise<never>;
-  /** Runs at each observe, with how many there have been. */
   onObserve?: (count: number) => void;
   observeMs?: number;
   timeoutMs?: number;
@@ -162,7 +157,7 @@ describe('scrollTo', () => {
     });
     const failure = await screen.getByTestId('feed').scrollTo('bottom').catch((cause: unknown) => cause);
     expect(performs).toBe(1);
-    expect(String((failure as Error).message)).not.toMatch(/did not reach the edge/);
+    expect((failure as Error).message).not.toMatch(/did not reach the edge/);
   });
 
   it('gives a first screen swipe only what the observation left of the timeout', async () => {

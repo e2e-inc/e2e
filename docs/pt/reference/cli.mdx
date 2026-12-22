@@ -62,6 +62,10 @@ $ npx e2e --version
 
 ### Comandos
 
+Uma opção sem padrão listado fica desligada, a menos que seja passada.
+
+<Fold>
+
 | Comando | Descrição |
 | --- | --- |
 | [`e2e init`](#e2e-init) | Cria a estrutura de um projeto |
@@ -69,6 +73,7 @@ $ npx e2e --version
 | [`e2e logout`](#e2e-logout) | Remove um login salvo |
 | [`e2e models`](#e2e-models) | Lista os modelos de um login salvo |
 | [`e2e mcp`](#e2e-mcp) | Serve sessões ao vivo por MCP |
+| [`e2e session`](#e2e-session) | Controla sessões ao vivo pela CLI |
 | [`e2e run`](#e2e-run) | Roda os testes |
 | [`e2e explore`](#e2e-explore) | Explora o app rumo a um objetivo |
 | [`e2e list`](#e2e-list) | Imprime os testes que uma execução seleciona |
@@ -79,8 +84,6 @@ $ npx e2e --version
 | [`e2e upgrade`](#e2e-upgrade) | Atualiza o e2e e os pacotes dele |
 | [`e2e feedback`](#e2e-feedback) | Envia feedback para a equipe do e2e |
 | [`e2e telemetry`](#e2e-telemetry) | Mostra ou alterna a telemetria de uso |
-
-Uma opção sem padrão listado fica desligada, a menos que seja passada.
 
 #### `e2e init`
 
@@ -689,6 +692,55 @@ bunx e2e mcp [--config <path>] [--target <name>] [--headed] [--max-sessions <n>]
 A página do [servidor MCP](/reference/mcp) cobre essas opções em detalhes,
 além das ferramentas e das regras de sessão.
 
+#### `e2e session`
+
+Controla uma sessão ao vivo do app pela CLI sem iniciar um servidor MCP.
+
+O primeiro `open` inicia um daemon desacoplado em segundo plano para a configuração do projeto (ou para o diretório atual, quando não há configuração), escutando em um socket Unix ou em um named pipe do Windows, ambos privados do usuário. Os comandos `list`, `tools`, `call` e `close` seguintes falam com esse daemon, autenticados com um token bearer que o daemon escreve nos metadados dele, no diretório de sessões privado do usuário. O daemon se encerra sozinho quando não resta nenhuma sessão, requisição em andamento ou conexão de cliente, e fecha uma sessão avulsa que ninguém usou por 30 minutos.
+
+<CodeGroup>
+```bash npm
+npx e2e session open [--target <name>] [--headed]
+npx e2e session open --engine @e2e-dev/web --url http://localhost:3000
+npx e2e session list [--all] [--json]
+npx e2e session tools [tool] [--session <id>] [--json]
+npx e2e session call <tool> [args-json] [--session <id>] [--file <field=path>] [--out <path>] [--json]
+npx e2e session close [--session <id>] [--all]
+```
+
+```bash pnpm
+pnpm exec e2e session open [--target <name>] [--headed]
+pnpm exec e2e session open --engine @e2e-dev/web --url http://localhost:3000
+pnpm exec e2e session list [--all] [--json]
+pnpm exec e2e session tools [tool] [--session <id>] [--json]
+pnpm exec e2e session call <tool> [args-json] [--session <id>] [--file <field=path>] [--out <path>] [--json]
+pnpm exec e2e session close [--session <id>] [--all]
+```
+
+```bash bun
+bunx e2e session open [--target <name>] [--headed]
+bunx e2e session open --engine @e2e-dev/web --url http://localhost:3000
+bunx e2e session list [--all] [--json]
+bunx e2e session tools [tool] [--session <id>] [--json]
+bunx e2e session call <tool> [args-json] [--session <id>] [--file <field=path>] [--out <path>] [--json]
+bunx e2e session close [--session <id>] [--all]
+```
+</CodeGroup>
+
+| Subcomando | Descrição |
+| --- | --- |
+| `open` | Abre uma sessão em um alvo do `e2e.config.ts`, em um teste pausado (`--attach <id>`) ou em um pacote de engine sem configuração (`--engine` com `--url` ou `--app <json>`). Também aceita `--config`, `--target`, `--headed`, `--path`, `--test` e `--json`. |
+| `list` | Lista as sessões abertas no escopo atual. `list --json` inclui `scope` em cada sessão. `--all` consulta todo daemon ativo, adiciona uma coluna `SCOPE` no texto e inclui `skipped` no JSON se não foi possível consultar um daemon. `--all` exclui `--config`. |
+| `tools [tool]` | Lista todas as ferramentas disponíveis para a configuração e a engine da sessão aberta, ou imprime a descrição completa e o JSON Schema de uma ferramenta. Passe `--json` para uma saída legível por máquina. |
+| `call <tool> [args]` | Valida os argumentos contra o schema da ferramenta, roda a ferramenta e imprime o resultado dela já ocultado. Passe um objeto JSON ou `-` para ler o JSON do stdin; passe `--file <field=path>` (ou `field=-` para o stdin) para valores de várias linhas, como em `run_code` (que roda sem restrições no daemon ou no worker do teste pausado, como no `e2e mcp`). Imagens inline de `screenshot` são salvas com modo `0600` em `--out <path>` (um caminho do lado do cliente, diferente de `screenshot`, cujo argumento `path` é relativo ao projeto) ou no diretório de artefatos da sessão, e impressas como caminhos de arquivo. |
+| `close` | Fecha uma sessão (ou todas as sessões abertas com `--all`, que exclui `--session` e encerra o daemon), salvando qualquer gravação em andamento. Uma sessão avulsa encerra a engine, os processos do app e os serviços dela; uma sessão conectada se desconecta e deixa o teste pausado. |
+
+O daemon mantém o ambiente do `open` que o iniciou, então variáveis que você exporta depois só chegam a ele depois que `e2e session close --all` (com o mesmo `--config`, se você abriu com um) o encerra. Até 4 sessões podem ficar abertas ao mesmo tempo por daemon (1 no Bun). `open` recusa flags que não podem ser usadas juntas antes de iniciar um daemon: `--attach` com qualquer outra flag de alvo, `--engine` com `--config`, `--target` ou `--test`, `--app` ou `--url` sem `--engine`, e `--path` com `--test`. `E2E_SESSION_DIR` move os sockets, os metadados e os logs de crash já ocultados do daemon para fora do diretório temporário padrão, privado do usuário (os logs são apagados quando o daemon sai normalmente e mantidos em um crash).
+
+Com `--json`, todo subcomando imprime um objeto JSON com `ok` no stdout. Uma falha, do comando, das flags dele ou da ferramenta que um `call` rodou, é `{ "ok": false, "code", "category", "message" }`; uma flag ou um argumento que o comando rejeita é `INVALID_ARGUMENT`. Um `call` que falhou depois de chegar a uma sessão aberta adiciona `sessionId` e `content`. `tools --json` imprime `{ ok, sessionId, target, tools }`, ou `{ ok, sessionId, target, tool }` para uma ferramenta só, em que cada ferramenta tem `name`, `description`, `signature`, `readOnly`, `project` e `inputSchema`. `close --json` imprime `closed: false` quando nenhuma sessão estava aberta.
+
+Um `SIGINT` durante um `call` em andamento fecha o socket do cliente, aborta a chamada ativa no daemon e sai com código `130`, deixando a sessão aberta. O código de saída `130` confirma que a CLI foi interrompida, não que um `run_code` que não cede o controle tenha parado; se os comandos seguintes atingirem o tempo limite, o erro nomeia o pid do daemon para você encerrar manualmente. Falhas de ação de ferramentas e erros de sintaxe JavaScript em `run_code` (`INVALID_ARGUMENT`, categoria `test`) saem com código `1`. Erros de configuração, de validação de argumentos ou de sessão ausente saem com código `2`. Falhas de infraestrutura do daemon ou da engine saem com código `3`.
+
 #### `e2e run`
 
 Roda os testes que a configuração descobre e escreve `report.json` no
@@ -799,6 +851,7 @@ Arquivos de teste, diretórios ou globs relativos à raiz do projeto:
 | --- | --- |
 | `--config <path>` | Caminho explícito da configuração. Padrão: o `e2e.config.ts`, `.mts`, `.js` ou `.mjs` mais próximo (veja [Carregamento](/reference/config#loading)). Um arquivo ausente é `CONFIG_NOT_FOUND`. |
 | `--target <ids>` | Alvos por nome, separados por vírgula ou repetidos. Padrão: todo alvo configurado. Só os comandos de app dos alvos selecionados iniciam. Um ID desconhecido é `UNKNOWN_TARGET`. |
+| `--selection <file>` | Restringe a execução a uma [seleção JSON em UTF-8](/filters#use-a-selection-from-ci) descrita por `schema/selection-v1.schema.json` no pacote. O caminho do documento e as entradas `include` dele são resolvidos a partir da raiz do projeto. Cada entrada precisa corresponder exatamente a um `file` descoberto, incluindo maiúsculas, minúsculas e barras normais. Um documento ausente ou inválido, uma chave extra ou um arquivo desconhecido é `INVALID_CONFIG`. Um array vazio não seleciona nenhum teste. Argumentos de arquivo e outros filtros restringem ainda mais a seleção. Os testes de preparação necessários rodam mesmo assim. |
 | `--tag <tags>` | Só os testes com as tags, separadas por vírgula ou repetidas: qualquer uma delas, ou todas com `--tag-mode all`. |
 | `--tag-mode <mode>` | Como várias tags se combinam: `any` ou `all`. Padrão: `any`. |
 | `--exclude-tag <tags>` | Deixa de fora os testes com qualquer uma das tags, separadas por vírgula ou repetidas, seja o que for que `--tag` ou um posicional tenha selecionado. Um grupo serial ainda roda inteiro quando algum membro é selecionado; coloque a tag no `describe` serial para excluir o fluxo. |
@@ -836,7 +889,7 @@ Arquivos de teste, diretórios ou globs relativos à raiz do projeto:
 
 | Opção | Descrição |
 | --- | --- |
-| `--reporter <ids>` | Substitui os reporters embutidos em `config.reporters`, separados por vírgula: `list`, `dot`, `line`, `json`, `junit`, `markdown`, `ctrf`. Padrão: a configuração. Um reporter embutido definido na configuração, como `junit({ outputFile })`, mantém as opções dele. Junto com `json`, os reporters `list`, `dot` e `line` imprimem no stderr. Dois de `list`, `dot` e `line` juntos são `INVALID_CONFIG`. [Outros reporters](/reference/reporters) na configuração continuam rodando. |
+| `--reporter <ids>` | Substitui os reporters embutidos em `config.reporters`, separados por vírgula ou com a flag repetida: `list`, `dot`, `line`, `json`, `junit`, `markdown`, `ctrf`. Padrão: a configuração. Um reporter embutido definido na configuração, como `junit({ outputFile })`, mantém as opções dele. Junto com `json`, os reporters `list`, `dot` e `line` imprimem no stderr. Dois de `list`, `dot` e `line` juntos, em uma flag ou em duas, são `INVALID_CONFIG`. [Outros reporters](/reference/reporters) na configuração continuam rodando. |
 | `--output <dir>` | O diretório de resultados desta execução, prevalecendo sobre a opção [`output`](/reference/config#output) da configuração: o relatório, os arquivos dos reporters, o trace de IA, `results/` e `sessions/`. Padrão: a configuração, ou `.e2e`. É resolvido a partir da raiz do projeto e precisa ser um diretório dentro dela, não a própria raiz; a raiz e os outros diretórios que a execução não pode ocupar (listados lá) são `INVALID_CONFIG`. `results/` é limpo assim que os testes começam; uma reexecução com `--last-failed` mantém o que o relatório anterior nomeia. |
 | `--cache-dir <dir>` | O diretório do cache de replay desta execução, prevalecendo sobre [`E2E_CACHE_DIR`](/reference/environment#replay-cache) e [`cache.dir`](/reference/config#cache). Padrão: `E2E_CACHE_DIR`, depois `cache.dir`, depois `.e2e/cache`. É resolvido a partir da raiz do projeto; `~` ou um `~/` no início é o diretório home. O modo do cache continua como configurado. Com um `cache.store` personalizado, é `INVALID_CONFIG`. |
 | `--timings <file>` | O [histórico de tempos](/ci#cache-the-timings-history) a atualizar quando a execução termina, no lugar de `<output>/timings.json`. Com mais de um worker, os arquivos sem tempo registrado começam primeiro, depois os demais, dos mais longos para os mais curtos. É resolvido a partir da raiz do projeto. Um arquivo ausente ou inválido conta como sem histórico, nunca como erro. |
@@ -895,7 +948,10 @@ testes rodam.
   que viu falhar ou não alcançou. Uma execução com
   [`ignoreSnapshots`](/reference/config#ignoresnapshots) ligado mantém um
   registro próprio, então os sucessos dela não deixam de fora nenhum teste de
-  uma execução que compara.
+  uma execução que compara. Uma execução mantém um registro próprio para cada
+  conjunto de alvos com [`failOnAppError`](/reference/config#failonapperror)
+  ligado, então ligar ou desligar essa opção em um alvo roda todos os testes
+  de novo.
 - Um teste que a execução não seleciona, como com `--grep`, um argumento
   posicional, `--target` ou `--last-failed`, mantém a árvore dele, então uma
   execução posterior ainda o roda quando um arquivo tiver mudado desde então.
@@ -939,28 +995,33 @@ Ela os lê do `report.json` que esta execução sobrescreve,
   primeira execução e todas as reexecuções desde então como um único documento
   report-1, com o mesmo id de execução de `report.json`. Ele mantém os testes
   que passaram na primeira execução e as tentativas de cada teste ao longo das
-  execuções, então um teste que falhou e depois passou é `flaky`. O
-  histórico descarta os testes que a coleta confirma terem sido removidos.
-  Uma execução sem `--last-failed` remove o arquivo de histórico.
+  execuções, então um teste que falhou e depois passou é `flaky`. Se um
+  filtro deixa de fora um teste que `--max-failures` pulou, o relatório
+  combinado mostra `failed` mesmo quando a reexecução esgota o orçamento de
+  passos. O histórico descarta os testes que a coleta confirma terem sido
+  removidos e os alvos removidos da configuração. Filtrar com `--target`
+  mantém o histórico dos outros alvos. Uma execução sem `--last-failed`
+  remove o arquivo de histórico.
 - Um teste é identificado por alvo e agente.
 - Sem relatório, é `NO_LAST_RUN`. Quando nada falhou na execução anterior, a
   flag não seleciona nada: `NO_TESTS`, a menos que haja `--pass-with-no-tests`.
 
 `--retries` e `--workers` fora do intervalo falham com `INVALID_CONFIG` antes
 de qualquer coisa iniciar, como falharia o valor da configuração. `--target`,
-`--tag`, `--exclude-tag` e `--agent` consideram cada nome uma só vez. Um
-valor vazio (`--tag ''`, ou `--tag "$TAGS"` com a variável não definida) é um
-erro de uso, código de saída 2, nunca uma seleção mais ampla. Um `--reporter`
-vazio é o mesmo erro de uso, nunca uma execução sem reporters. Uma flag
-numérica (`--retries`, `--workers`, `--max-failures`, um tempo limite) aceita
-só dígitos decimais: um valor vazio (`--retries "$RETRIES"` com a variável
-não definida), `0x1` ou `1e3` é o mesmo erro de uso, nunca lido como outro
-número.
+`--tag`, `--exclude-tag`, `--agent` e `--reporter` consideram cada nome uma
+só vez. Um valor vazio (`--tag ''`, ou `--tag "$TAGS"` com a variável não
+definida) é um erro de uso, código de saída 2, nunca uma seleção mais ampla.
+Um `--reporter` vazio é o mesmo erro de uso, nunca uma execução sem
+reporters. Uma flag numérica (`--retries`, `--workers`, `--max-failures`, um
+tempo limite) aceita só dígitos decimais: um valor vazio
+(`--retries "$RETRIES"` com a variável não definida), `0x1` ou `1e3` é o
+mesmo erro de uso, nunca lido como outro número.
 
-Os filtros só restringem, e cada um se aplica depois do anterior:
-posicionais, depois `.only`, `--tag`, `--exclude-tag`, `--grep`,
-`--grep-invert`, `--last-failed`, depois as regras de plataforma e de
-capacidade, depois `--shard`. Quando eles não deixam nada para rodar,
+Os argumentos de arquivo e `--selection` restringem os arquivos e as linhas
+antes de o e2e verificar `.only`. A CI rejeita testes focados só dentro desse
+conjunto. Em seguida, o e2e aplica `--tag`, `--exclude-tag`, `--grep`,
+`--grep-invert`, `--last-failed`, as regras de plataforma e de capacidade,
+depois `--shard`. Quando eles não deixam nada para rodar,
 `NO_TESTS` conta os testes que cada filtro removeu e nomeia as tags e os
 padrões. Ele marca cada tag que nenhum teste declara e nomeia a tag declarada
 mais próxima. Com `--changed-since`, os [filtros de testes](/filters)
@@ -1062,31 +1123,66 @@ impresso no stderr como `CODE: message`, também com `json`.
   inicialização. Um membro que um hook com falha, um predecessor com falha ou
   a interrupção da execução impediu de começar não rodou.
 
-Com `--ai-trace`, a execução também escreve `<output>/ai-trace.json`, um
-banco de dados do devtools do AI SDK. Ele tem uma execução por passo do
-agente e uma entrada por ida e volta ao modelo: o prompt exato, as definições
-de ferramentas, a resposta, o uso e os metadados do provedor. As observações
-nele já vêm com os dados sensíveis ocultados, e os bytes de imagens e
-arquivos inline viram contagens de bytes. Leia o arquivo com
-[unbox-ai](https://github.com/e2e-inc/unbox-ai) para ver os prompts, as
-chamadas de ferramenta e o uso de tokens:
+Com `--ai-trace`, a execução escreve traces do
+[OpenTelemetry](https://opentelemetry.io) em `<output>/ai-trace.json` como uma
+linha de JSON OTLP. As chamadas ao modelo usam as
+[convenções semânticas de GenAI](https://github.com/open-telemetry/semantic-conventions-genai).
+
+Instale `@e2e-dev/otel` e `ai@^7.1.4` para usar `--ai-trace`. O runner carrega
+o registrador apenas quando você ativa o tracing de IA. Se o pacote estiver
+ausente, o comando sai com código 2 antes de os testes começarem. Execuções no
+mesmo processo excluem chamadas sem relação feitas pelo host.
 
 <CodeGroup>
 ```bash npm
-npx unbox-ai runs .e2e/ai-trace.json
-npx unbox-ai summary .e2e/ai-trace.json --run 0
+npm install -D @e2e-dev/otel ai@^7.1.4
 ```
 
 ```bash pnpm
-pnpm dlx unbox-ai runs .e2e/ai-trace.json
-pnpm dlx unbox-ai summary .e2e/ai-trace.json --run 0
+pnpm add -D @e2e-dev/otel ai@^7.1.4
 ```
 
 ```bash bun
-bunx unbox-ai runs .e2e/ai-trace.json
-bunx unbox-ai summary .e2e/ai-trace.json --run 0
+bun add -d @e2e-dev/otel ai@^7.1.4
 ```
 </CodeGroup>
+
+Cada tentativa de teste que chama o modelo recebe um trace.
+
+| Span | Contém |
+| --- | --- |
+| `<test title>` | A tentativa. Agentes nomeados acrescentam ` · as <agent>`. Novas tentativas acrescentam ` · attempt <n>`, começando em 2. |
+| `agent.act "<label>"` e outros passos do agente | Um passo. |
+| `invoke_agent <functionId>` ou `invoke_agent <model>` | Uma geração, com o primeiro prompt, a saída final e o uso total de tokens. O nome usa `telemetry.functionId` quando definido e o ID do modelo caso contrário. |
+| `step <n>` | Uma rodada de uma geração: uma chamada ao modelo e as ferramentas que ele pediu. |
+| `chat <model>` | Uma chamada ao modelo com instruções de sistema, mensagens de entrada e saída, definições de ferramentas, uso de tokens, motivo de término e metadados do provedor. Citações aparecem em `ai.response.sources`. |
+| `execute_tool <tool>` | Uma ferramenta que o agente rodou, com os argumentos e o resultado dela. |
+
+Para listar os spans em ordem e ler uma resposta do modelo, defina `SPAN_ID` como o ID de um span `chat` do primeiro comando.
+
+```bash
+jq -r '[.resourceSpans[].scopeSpans[].spans[]] | sort_by(.startTimeUnixNano | tonumber)[] | [.spanId, .name, (.status.code // 0)] | @tsv' .e2e/ai-trace.json
+jq -r --arg id "$SPAN_ID" '.resourceSpans[].scopeSpans[].spans[] | select(.spanId == $id) | .attributes[] | select(.key == "gen_ai.output.messages") | .value.stringValue' .e2e/ai-trace.json
+```
+
+Todo span de um teste carrega `e2e.test.title`, `e2e.test.id`,
+`e2e.test.attempt` (baseado em zero) e `e2e.target`. Os spans de um passo
+acrescentam `e2e.step.api` e `e2e.step.label`. Os bytes de imagens e arquivos
+inline viram contagens de bytes.
+
+O e2e oculta segredos em nomes de atributos, chaves JSON e texto. Se dois nomes
+ficarem idênticos, o e2e acrescenta ` (2)` ao segundo para que ambos os valores
+sobrevivam. Ele ignora atributos numéricos que o exportador OTLP não consegue
+codificar com segurança e substitui valores estruturados ilegíveis por
+`[content omitted]`. Se o trace não puder ser escrito, a execução relata
+`REPORT_WRITE_FAILED` e mesmo assim escreve o relatório de testes.
+
+Para carregar o trace em um visualizador, envie o arquivo por POST para o receptor JSON OTLP/HTTP dele.
+
+```bash
+curl -X POST -H 'Content-Type: application/json' \
+  --data-binary @.e2e/ai-trace.json http://localhost:4318/v1/traces
+```
 
 - Um passo reproduzido não faz chamada ao modelo e não deixa trace de IA.
   Adicione `--no-cache` para capturar o fluxo inteiro no trace ou descartar a
@@ -1139,7 +1235,7 @@ Em um terminal, as teclas controlam o modo como no vitest:
 | --- | --- |
 | `a`, `enter` | todos os testes que a linha de comando selecionou, com os filtros `p` e `t` limpos |
 | `r` | a seleção de novo, sob os filtros `p` e `t` |
-| `f` | os testes que não passaram na última execução, lidos do relatório dela como `--last-failed` faz, onde quer que estejam; os posicionais e o filtro `p` não os restringem |
+| `f` | roda de novo as falhas do último relatório, como `--last-failed` faz. Ignora os argumentos de arquivo e o filtro `p`. Se a `--selection` atual exclui todas as falhas, a reexecução não roda nenhum teste |
 | `u` | a seleção atual com `--update-snapshots` |
 | `p` | pede um posicional (um arquivo, um nome simples, um glob) que as próximas execuções usam para selecionar; vazio o limpa |
 | `t` | pede um padrão de título, lido como `--grep` lê um padrão (`/refund/i` adiciona flags); vazio o limpa |
@@ -1487,7 +1583,7 @@ bunx e2e list --since-last-run
 | Opção | Descrição |
 | --- | --- |
 | `[files...]` | Como em [`run`](#positional-arguments). |
-| `--config`, `--target`, `--tag`, `--tag-mode`, `--exclude-tag`, `--grep`, `--grep-invert`, `--changed-since`, `--since-last-run`, `--last-failed`, `--shard`, `--pass-with-no-tests` | Como em [`run`](#flags). `--last-failed` lê o `report.json` no diretório [`output`](/reference/config#output) da configuração. Com `--changed-since`, os [filtros de testes](/filters) rodam como em `run`, e as linhas deles vão para o stderr. [`--since-last-run`](#since-last-run) não chama nenhum filtro configurado. |
+| `--config`, `--target`, `--selection`, `--tag`, `--tag-mode`, `--exclude-tag`, `--grep`, `--grep-invert`, `--changed-since`, `--since-last-run`, `--last-failed`, `--shard`, `--pass-with-no-tests` | Como em [`run`](#flags). `--last-failed` lê o `report.json` no diretório [`output`](/reference/config#output) da configuração. Com `--changed-since`, os [filtros de testes](/filters) rodam como em `run`, e as linhas deles vão para o stderr. [`--since-last-run`](#since-last-run) não chama nenhum filtro configurado. |
 | `--reporter <id>` | `list` ou `json`. Padrão: `list`. |
 
 | Reporter | Escreve |
@@ -1880,7 +1976,7 @@ correspondente.
 | --- | --- |
 | `--output <dir>` | Obrigatório. Um diretório novo para o `report.json`, os artefatos locais copiados, as páginas de trace e a saída dos reporters. Relativo à raiz do projeto. Com `--config`, a raiz do projeto é o diretório que contém essa configuração. |
 | `--config <path>` | A configuração a carregar para os reporters de execução concluída. Padrão: a configuração mais próxima, se houver. Com uma configuração em um subdiretório, os reporters usam como raiz dos caminhos de código-fonte e de trace a configuração padrão mais próxima nesse diretório ou acima dele. |
-| `--reporter <ids>` | Reporters de execução concluída, separados por vírgula (`json`, `junit`, `markdown` ou `ctrf`). Substitui os reporters embutidos escolhidos na configuração e mantém os reporters de terceiros configurados. `list`, `dot` e `line` imprimem a partir dos eventos ao vivo de uma execução, então a flag os recusa. Um deles citado na configuração carrega mesmo assim, e imprime só onde os outros reporters escreveram os arquivos deles. |
+| `--reporter <ids>` | Reporters de execução concluída, separados por vírgula ou com a flag repetida (`json`, `junit`, `markdown` ou `ctrf`). Substitui os reporters embutidos escolhidos na configuração e mantém os reporters de terceiros configurados. `list`, `dot` e `line` imprimem a partir dos eventos ao vivo de uma execução, então a flag os recusa. Um deles citado na configuração carrega mesmo assim, e imprime só onde os outros reporters escreveram os arquivos deles. |
 
 Os reporters precisam implementar um hook de execução concluída. O comando lê
 relatórios concluídos e não reproduz eventos ao vivo. O veredito final do
@@ -1940,6 +2036,8 @@ bunx e2e report --output out
 | `--output <dir>` | Diretório de resultados que contém `report.html` (padrão: `output` na configuração, ou `.e2e`) |
 
 - Se [`htmlReporter({ outputFile })`](/reference/reporters#htmlreporter) escreve a página em outro lugar, passe esse caminho como `[path]`: `e2e report` verifica só `<output>/report.html`.
+
+</Fold>
 
 ## Códigos de saída
 

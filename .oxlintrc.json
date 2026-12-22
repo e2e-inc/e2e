@@ -40,40 +40,41 @@
     "eslint/no-nested-ternary": "error",
     "typescript/ban-ts-comment": ["error", { "ts-expect-error": "allow-with-description", "ts-ignore": true, "ts-nocheck": true }],
     "typescript/no-confusing-non-null-assertion": "error",
+    "typescript/no-floating-promises": "error",
+    "typescript/no-meaningless-void-operator": "error",
+    "typescript/no-misused-spread": ["error", { "allow": [{ "from": "lib", "name": "string" }] }],
+    "typescript/no-unnecessary-type-arguments": "error",
+    "typescript/require-array-sort-compare": "error",
     "typescript/switch-exhaustiveness-check": ["error", { "allowDefaultCaseForExhaustiveSwitch": true, "considerDefaultExhaustiveForUnions": true }],
     "unicorn/no-abusive-eslint-disable": "error",
     "vitest/require-awaited-expect-poll": "error",
     "vitest/no-commented-out-tests": "error",
+    "vitest/no-conditional-expect": "error",
+    "vitest/no-standalone-expect": ["error", { "additionalTestBlockFunctions": ["beforeAll", "beforeEach", "afterEach"] }],
     "vitest/valid-expect-in-promise": "error",
     // Burn down promise executor returns separately (594 diagnostics).
     "eslint/no-promise-executor-return": "off",
     // Burn down Vitest rules after teaching them about the runner's test helpers and fixtures.
     "vitest/expect-expect": "off",
-    "vitest/no-conditional-expect": "off",
     "vitest/no-conditional-tests": "off",
-    "vitest/no-standalone-expect": "off",
     "vitest/require-mock-type-parameters": "off",
     "vitest/require-to-throw-message": "off",
     "vitest/valid-expect": "off",
     "vitest/valid-title": "off",
     // Burn down one type-aware rule per PR.
     "typescript/no-unsafe-type-assertion": "off",
-    "typescript/unbound-method": "off",
     "typescript/consistent-return": "off",
-    "typescript/no-unnecessary-type-assertion": "off",
     "typescript/no-unnecessary-boolean-literal-compare": "off",
-    "typescript/no-misused-spread": "off",
-    "typescript/no-unnecessary-type-conversion": "off",
-    // Burn down outside package source separately. The source override enables these now.
-    "typescript/no-floating-promises": "off",
-    "typescript/no-meaningless-void-operator": "off",
+    // These checks apply only to packages/*/src/** via the override below.
+    "typescript/no-unnecessary-type-assertion": "off",
     "typescript/no-base-to-string": "off",
-    "typescript/require-array-sort-compare": "off",
     "typescript/no-implied-eval": "off",
-    "typescript/no-unnecessary-type-arguments": "off",
     "typescript/no-unnecessary-type-parameters": "off",
+    // Enabled for package source; mocks and spies in tests reference methods unbound on purpose.
+    "typescript/unbound-method": "off",
     "e2e/no-indirect-ternary": "error",
     "e2e/no-branch-initialization": "error",
+    "e2e/no-comments": "error",
     "e2e/require-disable-reason": "error",
     // Sequential execution is the contract of a test runner, not a perf bug.
     "eslint/no-await-in-loop": "off",
@@ -96,24 +97,35 @@
     {
       "files": ["packages/*/src/**"],
       "rules": {
-        "typescript/no-floating-promises": "error",
         "typescript/no-misused-promises": "error",
         "typescript/use-unknown-in-catch-callback-variable": "error",
         "typescript/only-throw-error": "error",
         "typescript/no-base-to-string": "error",
-        "typescript/require-array-sort-compare": "error",
         "typescript/no-implied-eval": "error",
-        "typescript/no-unnecessary-type-arguments": "error",
         "typescript/no-unnecessary-type-parameters": "error",
-        "typescript/no-meaningless-void-operator": "error",
+        "typescript/no-unnecessary-type-assertion": "error",
+        "typescript/no-unsafe-argument": "error",
+        "typescript/no-unsafe-assignment": "error",
+        "typescript/no-unsafe-call": "error",
+        "typescript/no-unsafe-member-access": "error",
+        "typescript/no-unsafe-return": "error",
+        "typescript/unbound-method": "error",
         "eslint/curly": ["error", "multi-line", "consistent"],
         "oxc/no-accumulating-spread": "error",
         "eslint/max-depth": ["error", 5],
         "eslint/complexity": ["error", 65],
         "e2e/no-chained-type-assertions": "error",
+        "e2e/no-comments": ["error", { "allowPublicApiJsdoc": true }],
         "e2e/no-widen-then-assert": "error",
         "e2e/no-complex-condition": "error",
         "e2e/no-unchecked-json": "error"
+      }
+    },
+    {
+      // Page scripts capture native prototype members up front and call them with an explicit receiver, so page-defined properties cannot shadow them.
+      "files": ["packages/*/src/**/in-page/**"],
+      "rules": {
+        "typescript/unbound-method": "off"
       }
     },
     {
@@ -312,6 +324,12 @@
       ],
       "rules": {
         "e2e/no-test-sleep": "off"
+      }
+    },
+    {
+      "files": ["docs/examples/**", "apps/web-benchmark/app/src/Examples/**", "packages/desktop/src/native.ts"],
+      "rules": {
+        "e2e/no-comments": "off"
       }
     },
     {

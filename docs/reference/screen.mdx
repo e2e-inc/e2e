@@ -101,7 +101,10 @@ text, for example `screen.getByRole('listitem').filter({ hasText: 'Invoice 42' }
 
 <Note>
 A role query never matches a node hidden from the accessibility tree: one
-that does not render, or one under `aria-hidden`. On the other query kinds,
+that does not render, or one under `aria-hidden`. On the web, inert content,
+such as the page behind a modal `<dialog>`, still matches, as in Playwright,
+though `screen.tree()` leaves it out (see
+[Inert content](/reference/web#inert-content)). On the other query kinds,
 `visible: true` keeps only nodes that render, the same check `toBeVisible()`
 makes, so an `aria-hidden` node that still paints counts as visible. See
 [Hidden duplicates](#hidden-duplicates). On a device or a desktop app a role
@@ -127,7 +130,9 @@ The web engine derives the roles from HTML the way HTML-AAM does:
 - `<fieldset>` and `<details>` are `group`.
 - `<input type="number">` is `spinbutton`. `<input type="file">` is `button`.
 - `<select size="3">` is a `listbox`, like a `multiple` one. An
-  `<input list>` naming a `<datalist>` is a `combobox`.
+  `<input list>` naming a `<datalist>` is a `combobox`, and the `<datalist>`
+  is a `listbox`.
+- An image-map `<area href>` is a `link`.
 - A `<td>` of a `role="grid"` table is a `gridcell`.
 - `<thead>` and `<tbody>` are `rowgroup`.
 - `<th scope="row">` is `rowheader`. A scope-less `<th>` beside a data cell
@@ -179,11 +184,12 @@ Slate editor renders into, is a `textbox`.
 - An empty editor reads as `''`: one holding only the `<p><br></p>` or the
   zero-width no-break space its editor pads an empty line with. That padding
   is never part of a value.
-- In observations, it is named by its `aria-label`, `aria-placeholder`, or the
-  `data-placeholder` its editor paints. Strict `getByRole()` queries ignore
-  `aria-placeholder` and `data-placeholder` (matching Playwright), so they read
-  only `aria-label`, `aria-labelledby`, or `title`. The blocks inside it are
-  content, not textboxes.
+- In observations, it is named by its `aria-label`, `placeholder`,
+  `aria-placeholder`, or the `data-placeholder` its editor paints. Strict
+  `getByRole()` queries ignore `placeholder`, `aria-placeholder`, and
+  `data-placeholder` (matching Playwright), so they read only `aria-label`,
+  `aria-labelledby`, or `title`. The blocks inside it are content, not
+  textboxes.
 - The tag does not matter: an `<article contenteditable>` is the editor, not
   an article. A native control or a drawn surface made editable keeps its own
   role.
@@ -206,8 +212,10 @@ getByLabel(text: TextMatch, options?: TextMatchOptions): Locator;
 await screen.getByLabel('Email').fill('ada@example.test');
 ```
 
-In a browser, `getByLabel` matches elements labelled by `aria-label`,
-`aria-labelledby`, or a `<label>`. It doesn't match an element by its own text,
+In a browser, `getByLabel` matches elements labelled by `aria-labelledby`,
+`aria-label`, or a `<label>`, and reads only the first of these that an element
+has, as Playwright does. A field with both an `aria-label` and a `<label>`
+matches only its `aria-label`. It doesn't match an element by its own text,
 placeholder, `title`, or `alt`. On a device or desktop app, it matches the
 element's accessibility label.
 
@@ -1494,6 +1502,11 @@ On a secure field, `textContent`, `inputValue`, `getAttribute`, and
 `isDisabled`, `isChecked`, and `boundingBox` are allowed there, and
 `screenshot` masks the field.
 
+On the web, `inputValue`, `isEnabled`, `isDisabled`, and `isChecked`, and the
+matching `expect` matchers, read a `<label>` as the control it labels and an
+element inside a button as that button, as actions and Playwright do. The
+label of a secure field has no value to read.
+
 <Fold>
 
 | Method | Returns |
@@ -1548,7 +1561,8 @@ On a checkbox or radio, `inputValue()` and `toHaveValue` read its value
 attribute, `on` when it has none, whatever its checked state. `isChecked()`
 reads the state.
 
-`inputValue()` reads a range widget as
+`inputValue()` reads a range widget, or a `combobox`, `textbox`, or
+`searchbox` that is not a native form control, as
 [`toHaveValue`](/reference/expect#tohavevalue) does. Playwright's
 `inputValue()` throws on an ARIA widget.
 
@@ -1698,7 +1712,9 @@ dp because Android reports whole physical pixels (for example, 100.19 for a
 100 dp height at density 2.625). Compare Android sizes with a tolerance such as
 `toBeCloseTo(value, 0)`. It is `null` for a node that lays out no box
 (`display: none` on it or an ancestor). A `visibility: hidden` node keeps its
-box.
+box. On the web, the box of a stroked SVG shape includes its stroke, as
+Playwright's does, so a horizontal `<line>` with `stroke-width="12"` is 12
+pixels high.
 
 #### `screenshot`
 

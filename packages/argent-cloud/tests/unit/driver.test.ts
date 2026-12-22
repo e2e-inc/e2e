@@ -4,11 +4,10 @@ import type { DriverRequest } from '../../src/driver.ts';
 const mocks = vi.hoisted(() => ({ order: [] as string[], ensure: vi.fn(), list: vi.fn() }));
 vi.mock('agent-device', () => ({
   ensureDaemon: async (options: unknown) => { mocks.order.push('ensure'); mocks.ensure(options); return {}; },
-  createAgentDeviceClient: () => ({ devices: { list: async () => { mocks.order.push('list'); return mocks.list(); } } }),
+  createAgentDeviceClient: () => ({ devices: { list: async (options: unknown) => { mocks.order.push('list'); return mocks.list(options); } } }),
 }));
 afterEach(() => { mocks.order.length = 0; vi.restoreAllMocks(); vi.resetAllMocks(); vi.resetModules(); });
 
-/** Runs the driver process's `start` on `request` and returns the message it sends back. */
 async function start(request: DriverRequest): Promise<unknown> {
   const once = vi.spyOn(process, 'once');
   await import('../../src/driver.ts');
@@ -23,8 +22,13 @@ async function start(request: DriverRequest): Promise<unknown> {
 
 it('starts the daemon in the lease state directory before listing devices', async () => {
   mocks.list.mockResolvedValue([{ id: 'SIM-1' }]);
-  await expect(start({ stateDir: '/daemon', udid: 'SIM-1' })).resolves.toEqual({ ok: true });
-  // agent-device 0.22 clients only attach, so listing first would fail with daemon-not-running.
+  await expect(start({ stateDir: '/daemon', platform: 'ios', deviceId: 'SIM-1' })).resolves.toEqual({ ok: true });
   expect(mocks.order).toEqual(['ensure', 'list']);
   expect(mocks.ensure).toHaveBeenCalledWith(expect.objectContaining({ stateDir: '/daemon' }));
+});
+
+it('looks for an Android serial among Android devices', async () => {
+  mocks.list.mockResolvedValue([{ id: '127.0.0.1:15555' }]);
+  await expect(start({ stateDir: '/daemon', platform: 'android', deviceId: '127.0.0.1:15555' })).resolves.toEqual({ ok: true });
+  expect(mocks.list).toHaveBeenCalledWith({ platform: 'android' });
 });

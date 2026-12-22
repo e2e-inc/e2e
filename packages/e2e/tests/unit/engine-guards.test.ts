@@ -1,11 +1,3 @@
-/**
- * The cancellation and cleanup primitives every engine wraps its calls in:
- * `raceAbort` never dispatches cancelled work, never leaks the rejection of
- * work it abandoned, and tells a timeout from a cancellation; `CallBudget`
- * reports a failure after input went out as one that may have committed; and
- * `withinCleanupBudget` never outlives its budget.
- */
-
 import { getEventListeners } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CallBudget, EngineError, raceAbort, sleep, TestError, translateCallFailure, withinCleanupBudget, type EngineCall } from '@e2e-dev/core/lib/engine/index';
@@ -58,7 +50,7 @@ describe('raceAbort', () => {
     controller.abort(timeout);
     const failure = await raced.catch((error: unknown) => error);
     expect(failure).toMatchObject({ name: 'EngineError', code: 'OPERATION_TIMEOUT', retryable: false });
-    if (timeout instanceof EngineError) expect(failure).toBe(timeout);
+    expect(failure === timeout).toBe(timeout instanceof EngineError);
   });
 
   it('reads AbortSignal.timeout as a timeout, before and after dispatch', async () => {

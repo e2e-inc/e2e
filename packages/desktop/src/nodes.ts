@@ -1,15 +1,5 @@
-/**
- * The native driver's snapshot tree projected onto the contract's semantic
- * nodes. The driver speaks one closed role and state vocabulary (the one
- * agent-desktop defined, which the engine was first built on); this maps
- * it onto the ARIA names `screen.getByRole` and the agent use on every
- * other engine, so `getByRole('textbox')` means the same field in a
- * browser, on a phone, and in a desktop app.
- */
-
 import type { SemanticNode, ViewportSize } from '@e2e-dev/core/engine';
 
-/** A rectangle in screen points, as the driver reports bounds. */
 export interface Rect {
   readonly x: number;
   readonly y: number;
@@ -17,7 +7,6 @@ export interface Rect {
   readonly height: number;
 }
 
-/** One node of a driver snapshot. */
 export interface RawNode {
   readonly ref_id?: string;
   readonly role: string;
@@ -25,112 +14,70 @@ export interface RawNode {
   readonly value?: string;
   readonly description?: string;
   readonly hint?: string;
-  /** A heading's level, from the app's `AXHeadingLevel`. */
   readonly level?: number;
   readonly placeholder?: string;
   readonly native_id?: { readonly kind: string; readonly value: string };
   readonly states?: readonly string[];
   readonly available_actions?: readonly string[];
-  /** The axes a node offered `Scroll` scrolls along; the driver sends them whenever it offers `Scroll`. */
   readonly scroll_axes?: readonly string[];
   readonly bounds?: Rect;
   readonly subtree_truncated?: boolean;
-  /** How many children the element has, when the read stopped at the depth limit and listed none of them. */
   readonly children_count?: number;
-  /** How many children of a long list the read left out because each lies wholly out of view, so none is drawn. */
   readonly elided?: number;
   readonly children?: readonly RawNode[];
 }
 
-/** The `data` of a driver `snapshot`. */
 export interface RawSnapshot {
   readonly app?: string;
   readonly snapshot_id: string;
   readonly complete?: boolean;
-  /** The deadline stopped the read, as opposed to a stall or a limit. */
   readonly timed_out?: boolean;
-  /** The app did not answer for the window itself: the tree is a bare window, no window read yet. */
   readonly root_unread?: boolean;
   readonly truncated?: boolean;
   readonly tree: RawNode;
-  /** The window read; absent from a read of the app's status items. */
   readonly window?: { readonly id: string; readonly title?: string };
 }
 
-/** The longest accessible name a node carries as its `label` attribute, far past any control's. */
 const MAX_LABEL_CHARS = 1_000;
 
-/** The observation root's id: one window, the same id across observations, as the contract requires. */
 export const ROOT_ID = 'root';
 
-/** What an action needs to know about a node, kept beside the node the harness sees. */
 export interface NodeBinding {
   readonly id: string;
-  /** The driver's snapshot-qualified ref (`@s8f3k2p9:e3`); absent for a node it gives none, such as static text. */
   readonly ref?: string;
   readonly role?: string;
   readonly name?: string;
   readonly states: SemanticNode['states'];
-  /** The actions the driver says the element takes (`Click`, `SetValue`, `Expand`, ...). */
   readonly actions: readonly string[];
-  /** The window the snapshot read the node in. */
   readonly windowId?: string;
-  /** The node's box in the window, which finds it again where its id cannot (a look-alike's). */
   readonly rect?: Rect;
-  /** Whether the id comes from the node's identity and every ancestor's, and so names it in the next snapshot too; a look-alike's, or one inside a look-alike, is new in every snapshot. */
   readonly stable: boolean;
-  /**
-   * How many look-alikes the node and each of its ancestors have among their
-   * siblings, root first (`/1/2/1`): a look-alike found again by its role and
-   * place is the same one only if no twin around it came or went.
-   */
   readonly likeness: string;
-  /** The developer id (`AXIdentifier`), which a look-alike found again by its place must still carry. */
   readonly testId?: string;
-  /** Read with `-i`, whose ids and look-alike counts a check of the same control must read the same way to compare. */
   readonly interactive: boolean;
-  /** Read with the out-of-view items of long lists listed (a locator's read), which a check of the same control must read the same way to compare. */
   readonly offscreenItems: boolean;
-  /**
-   * Hidden only because a scroll area holds it out of view, which a scroll into view can undo; one in a minimized
-   * window, under a hidden ancestor, or with no size stays hidden whatever scrolls.
-   */
   readonly scrolledOut?: true;
 }
 
-/** A snapshot as the engine keeps it: the tree the harness sees, and a binding for every node in it. */
 export interface ProjectedScreen {
   readonly root: SemanticNode;
   readonly bindings: ReadonlyMap<string, NodeBinding>;
-  /** The window, in screen points: the viewport every node's rect is measured from. */
   readonly window: Rect;
   readonly viewport: ViewportSize;
-  /** Rects of the secure fields, in the viewport's points, for masking. Undefined when a secure field has no bounds to mask. */
   readonly secureRects: readonly Rect[] | undefined;
   readonly truncated: boolean;
-  /** A long list in the window lists only some of its items: the rest lie out of view, so the read still holds everything the window shows. */
   readonly elided: boolean;
-  /** The read was cut short by its deadline, a stall, or the node budget (`complete: false`, `truncated`), which the next read may not be; a tree cut only at its depth limit is cut the same way every time. */
   readonly cutShort: boolean;
-  /** The window as it was read, before the app's status items joined it: a screenshot is of the window alone, so only its own read says whether it can be masked. */
   readonly windowRead?: ProjectedScreen;
-  /** The deadline stopped the read: the caller's time ran out before the window was read whole. */
   readonly timedOut: boolean;
-  /** The app did not answer for the window itself (`root_unread`). */
   readonly rootUnread: boolean;
   readonly windowId?: string;
-  /** Set by the surface: the sheet on the window that held its focus when the window was read (see `sheetKey`). */
   readonly sheet?: string;
   readonly title?: string;
-  /** The first scrollable node along each axis, which the observation root's swipe in that direction scrolls. */
   readonly scrollTargets?: { readonly vertical?: string; readonly horizontal?: string };
+  readonly focusedDisabled?: { readonly role?: string };
 }
 
-/**
- * ARIA's name for each driver role that has one. A role missing here
- * keeps the driver's own token: it is still one closed vocabulary, just
- * not one a browser shares.
- */
 const ROLE_MAP: Readonly<Record<string, string>> = {
   alert: 'alert',
   alertdialog: 'alertdialog',
@@ -198,54 +145,65 @@ const ROLE_MAP: Readonly<Record<string, string>> = {
   window: 'window',
 };
 
-/** Roles whose checked state is a fact whenever it is not stated: an unchecked box reports no `checked`. */
 const CHECKABLE_ROLES = new Set(['checkbox', 'switch', 'radiobutton']);
 
-/** Roles whose name labels what they hold, so it is never their text. */
 const INPUT_ROLES = new Set(['textfield', 'combobox', 'slider', 'incrementor', 'datefield', 'timefield', 'colorwell']);
 
-/** Roles the driver reads text into `value`, which the contract calls `text`. */
 const TEXT_ROLES = new Set(['statictext', 'heading']);
 
-/** Roles the driver names by the text inside them when they have no name of their own. */
 const CONTENT_ROLES = new Set(['row', 'cell', 'treeitem', 'option', 'listitem']);
+
+const DISPLAY_CONTAINER_ROLES = new Set(['group', 'row', 'cell', 'treeitem', 'option', 'listitem', 'layoutitem']);
+
+const MAX_DISPLAY_LEAVES = 8;
+
+const LAYOUT_PANE_ROLES = new Set(['scrollarea', 'splitgroup', 'tabpanel', 'region', 'main', 'navigation', 'complementary']);
+
+const COLLECTION_ROLES = new Set(['outline', 'table', 'list', 'listbox', 'grid', 'browser', 'tablist', 'menubar', 'toolbar', 'menu']);
+
+const NON_INTERACTIVE_LEAF_ROLES = new Set([
+  'unknown',
+  'scrollbar',
+  'separator',
+  'splitter',
+  'progressbar',
+  'levelindicator',
+  'relevanceindicator',
+  'matte',
+  'layoutitem',
+  'paragraph',
+  'tooltip',
+  'helptag',
+]);
+
+const ACTION_ROLES = new Set(['button', 'link', 'menuitem', 'menubutton']);
+
+const PASSIVE_ACTIONS = new Set(['Scroll', 'ScrollTo']);
+
+const MAX_LANDMARK_NODES = 64;
+const MAX_LANDMARK_DEPTH = 4;
+
+const MAX_CONTENT_SIG_NODES = 32;
+const MAX_CONTENT_SIG_DEPTH = 4;
 
 const STATE_NAMES = ['focused', 'disabled', 'secure', 'expanded', 'selected', 'hidden', 'pressed'] as const;
 
-/**
- * A label: a whitespace-only one is no label. Nothing is cut here: `locate`
- * answers single-node reads, which carry the whole value, and the harness
- * cuts what it shows the agent.
- */
 function label(value: string | undefined): string | undefined {
   return value === undefined || value.trim() === '' ? undefined : value;
 }
 
-/** What a text node shows: its value, which the app may name otherwise (a `5` named `Words`). */
 function shownText(node: RawNode): string | undefined {
   return label(node.value ?? node.name);
 }
 
-/** A control collapsed to no width or height draws nothing. Only a leaf: a container with no box can still hold drawn children, listed or cut off at the depth limit. */
 function collapsed(node: RawNode): boolean {
   return node.bounds !== undefined && (node.bounds.width <= 0 || node.bounds.height <= 0) && (node.children ?? []).length === 0 && (node.children_count ?? 0) === 0 && (node.elided ?? 0) === 0;
 }
 
-/** Whether a node, and so everything inside it, is off screen by its own account, whatever its ancestors are. */
 function concealed(node: RawNode): boolean {
   return node.states?.includes('offscreen') === true || node.states?.includes('hidden') === true || collapsed(node);
 }
 
-/**
- * What a row or a cell shows: every text inside it in reading order, joined
- * by spaces, as the driver joins the names of those texts into its name. The
- * two differ when a text inside has a name of its own, and then the name is
- * not text the row shows. A heading with no text of its own gives the text
- * inside it. A row on screen shows only the text inside it that is on screen
- * too, so text scrolled out of it is no visible match through the row; a row
- * that is itself hidden (`hidden`) keeps all of it, which is what a query
- * finds it by to scroll to. `undefined` with no text to show.
- */
 function contentText(node: RawNode, hidden: boolean): string | undefined {
   const texts: string[] = [];
   const collect = (parent: RawNode): void => {
@@ -260,70 +218,281 @@ function contentText(node: RawNode, hidden: boolean): string | undefined {
   return label(texts.join(' '));
 }
 
-/** A node the driver reports but nothing reads: a wrapper with no name, value, id, ref, or text of its own. */
 function transparent(raw: RawNode): boolean {
-  // A secure node is never dropped: its bounds are what a screenshot masks.
   if (raw.ref_id !== undefined || raw.native_id !== undefined || raw.states?.includes('secure') === true) return false;
   if (label(raw.name) !== undefined || label(raw.value) !== undefined) return false;
   return raw.role === 'group' || raw.role === 'unknown' || raw.role === 'layoutitem' || raw.role === 'matte' || raw.role === 'splitter';
 }
 
-/**
- * What makes a node the same node in the next snapshot, among its parent's
- * children: its role and its developer id, else its role and name (or, for
- * static text, its text). A field's value is not part of it, so a field
- * keeps its id while it is typed into, and a status with a developer id
- * keeps its id while its text changes. `named` adds the name to the
- * developer id, for siblings a toolkit gives one id (AppKit menu items share
- * `menuItemSelected:`).
- */
 function identityOf(node: RawNode, named = false): string {
   const name = node.name ?? (TEXT_ROLES.has(node.role) ? node.value : undefined) ?? '';
   const id = node.native_id?.value;
-  // A tagged tuple, so no id or name, whatever characters it holds, can spell another kind's key.
   if (id === undefined) return JSON.stringify(['name', node.role, name]);
   return JSON.stringify(named ? ['id+name', node.role, id, name] : ['id', node.role, id]);
 }
 
-/** What `projectSnapshot` takes beside the snapshot and the ids. */
+function isUnnamed(node: RawNode): boolean {
+  return node.native_id === undefined && label(node.name) === undefined;
+}
+
+function displayLabel(node: RawNode): string | undefined {
+  if (!DISPLAY_CONTAINER_ROLES.has(node.role) || childrenCut(node)) return undefined;
+  const parts: string[] = [];
+  let leaves = 0;
+  let totalChars = 0;
+  let valid = true;
+  const pushPart = (kind: 'text' | 'image', value: string): void => {
+    const token = JSON.stringify([kind, value]);
+    totalChars += token.length;
+    if (totalChars > MAX_LABEL_CHARS) {
+      valid = false;
+      return;
+    }
+    parts.push(token);
+  };
+  const walk = (parent: RawNode): void => {
+    for (const child of parent.children ?? []) {
+      if (!valid) return;
+      if (child.states?.includes('unread') === true || childrenCut(child)) {
+        valid = false;
+        return;
+      }
+      if (transparent(child)) {
+        walk(child);
+        continue;
+      }
+      if (TEXT_ROLES.has(child.role)) {
+        const shown = shownText(child);
+        if (shown !== undefined) {
+          leaves += 1;
+          if (leaves > MAX_DISPLAY_LEAVES) {
+            valid = false;
+            return;
+          }
+          pushPart('text', shown);
+        }
+        if ((child.children?.length ?? 0) > 0) walk(child);
+        continue;
+      }
+      if (child.role === 'image' && (child.children?.length ?? 0) === 0) {
+        leaves += 1;
+        if (leaves > MAX_DISPLAY_LEAVES) {
+          valid = false;
+          return;
+        }
+        const imageName = label(child.name);
+        if (imageName !== undefined) pushPart('image', imageName);
+        continue;
+      }
+      valid = false;
+      return;
+    }
+  };
+  walk(node);
+  if (!valid || parts.length === 0) return undefined;
+  return JSON.stringify(parts);
+}
+
+function isNonInteractiveLeaf(node: RawNode, interactive: boolean): boolean {
+  if (!NON_INTERACTIVE_LEAF_ROLES.has(node.role)) return false;
+  if (interactive && DISPLAY_CONTAINER_ROLES.has(node.role)) return false;
+  if ((node.children?.length ?? 0) > 0 || childrenCut(node)) return false;
+  const actions = node.available_actions;
+  return actions === undefined || actions.every((action) => PASSIVE_ACTIONS.has(action));
+}
+
+function landmarkSignature(node: RawNode): {
+  readonly key: string;
+  readonly headings: readonly string[];
+  readonly hasContent: boolean;
+  readonly hasInput: boolean;
+  readonly hasAction: boolean;
+  readonly capped: boolean;
+} | undefined {
+  if ((node.children?.length ?? 0) === 0 || childrenCut(node)) return undefined;
+  const tokens: string[] = [];
+  const seenTokens = new Set<string>();
+  const headings: string[] = [];
+  const seenHeadings = new Set<string>();
+  let visited = 0;
+  let valid = true;
+  let hasContent = false;
+  let hasInput = false;
+  let hasAction = false;
+  let capped = false;
+  const addToken = (token: string): void => {
+    if (seenTokens.has(token)) return;
+    seenTokens.add(token);
+    tokens.push(token);
+  };
+  const walk = (parent: RawNode, depth: number): void => {
+    if (!valid) return;
+    if (depth > MAX_LANDMARK_DEPTH) {
+      capped = true;
+      return;
+    }
+    for (const child of parent.children ?? []) {
+      if (!valid) return;
+      if (visited >= MAX_LANDMARK_NODES) {
+        capped = true;
+        return;
+      }
+      visited += 1;
+      if (child.states?.includes('unread') === true) {
+        valid = false;
+        return;
+      }
+      if (COLLECTION_ROLES.has(child.role)) {
+        hasContent = true;
+        addToken(JSON.stringify([child.role, child.native_id?.value ?? '', label(child.name) ?? '']));
+        continue;
+      }
+      if (childrenCut(child)) {
+        valid = false;
+        return;
+      }
+      if (transparent(child)) {
+        walk(child, depth);
+        continue;
+      }
+      if (child.role === 'heading') {
+        const headingText = shownText(child) ?? '';
+        const token = JSON.stringify(['heading', headingText]);
+        addToken(token);
+        if (headingText !== '' && !seenHeadings.has(token)) {
+          seenHeadings.add(token);
+          headings.push(token);
+        }
+        if ((child.children?.length ?? 0) > 0) walk(child, depth + 1);
+        continue;
+      }
+      if (child.role === 'statictext') {
+        if (shownText(child) !== undefined) hasContent = true;
+        if ((child.children?.length ?? 0) > 0) walk(child, depth + 1);
+        continue;
+      }
+      if (child.role === 'image') {
+        if (label(child.name) !== undefined) hasContent = true;
+        continue;
+      }
+      if (isUnnamed(child) && DISPLAY_CONTAINER_ROLES.has(child.role) && displayLabel(child) !== undefined) {
+        hasContent = true;
+        addToken(JSON.stringify([child.role, '', '']));
+        continue;
+      }
+      if (INPUT_ROLES.has(child.role) || child.role === 'search') {
+        hasInput = true;
+        addToken(JSON.stringify([child.role, child.native_id?.value ?? '', label(child.name) ?? '']));
+        continue;
+      }
+      if (ACTION_ROLES.has(child.role)) hasAction = true;
+      const childName = label(child.name);
+      const childId = child.native_id?.value;
+      if (childId !== undefined || childName !== undefined) {
+        addToken(JSON.stringify([child.role, childId ?? '', childName ?? '']));
+      } else if ((child.children?.length ?? 0) > 0) {
+        addToken(JSON.stringify([child.role, '', '']));
+      }
+      if ((child.children?.length ?? 0) > 0) walk(child, depth + 1);
+    }
+  };
+  walk(node, 0);
+  if (!valid) return undefined;
+  return { key: JSON.stringify(tokens), headings, hasContent, hasInput, hasAction, capped };
+}
+
+function contentSignature(node: RawNode): string | undefined {
+  if ((node.children?.length ?? 0) === 0 || childrenCut(node)) return undefined;
+  const parts: string[] = [];
+  let visited = 0;
+  let valid = true;
+  let hasTextOrImage = false;
+  let totalChars = 0;
+  const pushPart = (part: string): void => {
+    totalChars += part.length;
+    if (totalChars > MAX_LABEL_CHARS) {
+      valid = false;
+      return;
+    }
+    parts.push(part);
+  };
+  const walk = (parent: RawNode, depth: number): void => {
+    if (!valid || depth > MAX_CONTENT_SIG_DEPTH) {
+      valid = false;
+      return;
+    }
+    for (const child of parent.children ?? []) {
+      if (!valid) return;
+      visited += 1;
+      if (visited > MAX_CONTENT_SIG_NODES || child.states?.includes('unread') === true || childrenCut(child)) {
+        valid = false;
+        return;
+      }
+      if (transparent(child)) {
+        walk(child, depth);
+        continue;
+      }
+      if (TEXT_ROLES.has(child.role)) {
+        const shown = shownText(child);
+        if (shown !== undefined) {
+          hasTextOrImage = true;
+          pushPart(JSON.stringify([child.role, shown]));
+        }
+        if ((child.children?.length ?? 0) > 0) walk(child, depth + 1);
+        continue;
+      }
+      if (child.role === 'image') {
+        const imageName = label(child.name);
+        if (imageName !== undefined) {
+          hasTextOrImage = true;
+          pushPart(JSON.stringify(['image', imageName]));
+        }
+        if ((child.children?.length ?? 0) > 0) walk(child, depth + 1);
+        continue;
+      }
+      pushPart(JSON.stringify([child.role, child.native_id?.value ?? '', label(child.name) ?? '']));
+      if ((child.children?.length ?? 0) > 0) walk(child, depth + 1);
+    }
+  };
+  walk(node, 0);
+  if (!valid || !hasTextOrImage || parts.length === 0) return undefined;
+  return JSON.stringify(parts);
+}
+
 export interface ProjectOptions {
   readonly minimized?: boolean;
   readonly interactive?: boolean;
   readonly offscreenItems?: boolean;
   readonly origin?: Rect;
-  readonly onLookAlike?: (identity: string) => void;
+  readonly onLookAlike?: (identity: string, nthGroup?: string) => void;
+  readonly onCompleteParent?: (prior: string, disambiguated: boolean) => void;
+  readonly onPriorSeen?: (identity: string) => void;
   readonly priorIdOf?: (identity: string) => string | undefined;
 }
 
 type HiddenAbove = false | 'scrolled' | 'other';
 
-/** Project control state and whether a scroll can reveal this node. */
 function controlState(node: RawNode, id: string, minimized: boolean, hiddenAbove: HiddenAbove) {
   const rawStates = new Set(node.states ?? []);
   const secure = rawStates.has('secure');
   const states: Record<string, boolean> = {};
   for (const state of STATE_NAMES) if (rawStates.has(state)) states[state] = true;
   if (rawStates.has('offscreen') || minimized || hiddenAbove !== false) states.hidden = true;
-  // A collapsed control draws nothing, and the driver will not act on it.
   const drawsNothing = id !== ROOT_ID && collapsed(node);
   if (drawsNothing) states.hidden = true;
   const scrolledOut = (rawStates.has('offscreen') || hiddenAbove === 'scrolled') && !minimized && hiddenAbove !== 'other' && !drawsNothing;
-  // A mixed checkbox is neither checked nor unchecked: no state, so check() and uncheck() always reach the control.
   if (CHECKABLE_ROLES.has(node.role) && !rawStates.has('indeterminate')) states.checked = rawStates.has('checked') || node.value === '1';
   else if (rawStates.has('checked')) states.checked = true;
-  // A status item with a menu says so while the menu is closed too.
   if (rawStates.has('collapsed')) states.expanded = false;
   if (node.role === 'combobox' || node.role === 'disclosure' || node.role === 'menubutton' || node.role === 'treeitem') {
     if (node.available_actions?.includes('Expand') === true || node.available_actions?.includes('Collapse') === true) states.expanded = rawStates.has('expanded');
   }
-  // The driver marks a text field whose value cannot be set `readonly`, and offers SetValue on one whose value can. A combo box takes text only when its value can be set; a pop-up menu takes none, which is not read-only, so it gets no state, as on a device.
   const settable = node.available_actions?.includes('SetValue') === true;
   if (node.role === 'textfield' && (settable || rawStates.has('readonly'))) states.readonly = !settable;
   else if (node.role === 'combobox' && settable) states.readonly = false;
   return { secure, states, scrolledOut };
 }
 
-/** A control shows its name as text, while a field's name labels its value. */
 function controlText(node: RawNode, name: string | undefined, hidden: boolean): string | undefined {
   if (TEXT_ROLES.has(node.role)) return shownText(node);
   if (INPUT_ROLES.has(node.role)) return undefined;
@@ -331,13 +500,11 @@ function controlText(node: RawNode, name: string | undefined, hidden: boolean): 
   return name;
 }
 
-/** Checkboxes expose their state through checked. Keep empty fields searchable without exposing secure values. */
 function controlValue(node: RawNode, secure: boolean): string | undefined {
   if (secure || TEXT_ROLES.has(node.role) || CHECKABLE_ROLES.has(node.role)) return undefined;
   return node.role === 'textfield' ? (node.value ?? '') : node.value;
 }
 
-/** Keep short labels for locators without copying a paragraph or a secure value into every observation. */
 function nodeAttributes(node: RawNode, name: string | undefined, secure: boolean): Record<string, string> {
   const attributes: Record<string, string> = {};
   if (name !== undefined && !secure && !TEXT_ROLES.has(node.role) && name.length <= MAX_LABEL_CHARS) attributes.label = name;
@@ -352,36 +519,178 @@ function nodeAttributes(node: RawNode, name: string | undefined, secure: boolean
   return attributes;
 }
 
-/** A hidden wrapper takes precedence over one that merely scrolled out of view. */
 function wrapperVisibility(child: RawNode, inherited: HiddenAbove): HiddenAbove {
   if (inherited === 'other' || child.states?.includes('hidden') === true) return 'other';
   if (inherited === 'scrolled' || child.states?.includes('offscreen') === true) return 'scrolled';
   return false;
 }
 
-/**
- * Projects one snapshot. `idFor` turns a node's identity (its parent's id,
- * and its own role and developer id or name) into the id the harness sees:
- * the caller hands out the same id for the same identity across
- * observations, so a control keeps its id for as long as it exists, as the
- * contract asks. A node with a look-alike sibling has no identity
- * (`undefined`) and gets a new id, which no later snapshot gives out again.
- * The window is always `root`.
- * Wrappers nothing reads (anonymous groups) are dropped
- * and their children lifted, so the model reads the controls, not the
- * scaffolding (the driver leaves the window's title-bar buttons out). Every node
- * of a `minimized` window is hidden: accessibility still reads its controls,
- * but nothing of it is on screen. `interactive` marks the bindings of a read
- * the driver pruned (`interactive`), whose tree, and so whose ids and look-alike
- * counts, differ from a whole read's; `offscreenItems` marks those of a read
- * that listed the items of long lists out of view, which an observation leaves
- * out. `onLookAlike` hears each identity a
- * look-alike sibling made shared, for a caller that must retire it, keyed by
- * the id the parent held before (`priorIdOf` looks it up without handing one
- * out), since a read cut short gives that parent a fresh one. `origin` is
- * the point every rect is measured from, where it is not the tree's own
- * root: the window a read of the status items is shown beside.
- */
+type LandmarkInfo = NonNullable<ReturnType<typeof landmarkSignature>>;
+
+interface SiblingSignatures {
+  readonly namedUnread: ReadonlySet<string>;
+  readonly contentLabels: ReadonlyMap<RawNode, string>;
+  readonly contentCounts: ReadonlyMap<string, number>;
+  readonly textKeys: ReadonlyMap<RawNode, string>;
+  readonly textCounts: ReadonlyMap<string, number>;
+  readonly landmarks: ReadonlyMap<RawNode, LandmarkInfo>;
+  readonly landmarkCounts: ReadonlyMap<string, number>;
+  readonly headingCounts: ReadonlyMap<string, number>;
+  readonly contentSigs: ReadonlyMap<RawNode, string>;
+  readonly contentSigCounts: ReadonlyMap<string, number>;
+}
+
+interface ChildKeyContext {
+  readonly plainKey: string;
+  readonly namedKey: string;
+  readonly plainCount: number;
+  readonly namedCount: number;
+  readonly namedIndex: number;
+  readonly contentKey: string | undefined;
+  readonly textKey: string | undefined;
+  readonly landmarkKey: string | undefined;
+  readonly contentSigKey: string | undefined;
+}
+
+function isUnread(child: RawNode): boolean {
+  return child.states?.includes('unread') === true;
+}
+
+function indexLookAlikeSiblings(kept: readonly RawNode[], named: ReadonlyMap<string, number>): SiblingSignatures {
+  const namedUnread = new Set<string>();
+  const contentLabels = new Map<RawNode, string>();
+  const contentCounts = new Map<string, number>();
+  const textKeys = new Map<RawNode, string>();
+  const textCounts = new Map<string, number>();
+  const landmarks = new Map<RawNode, LandmarkInfo>();
+  const landmarkCounts = new Map<string, number>();
+  const headingCounts = new Map<string, number>();
+  const contentSigs = new Map<RawNode, string>();
+  const contentSigCounts = new Map<string, number>();
+  for (const child of kept) {
+    const namedKey = identityOf(child, true);
+    const namedCount = named.get(namedKey) ?? 0;
+    if (isUnread(child)) {
+      if (namedCount > 1) namedUnread.add(namedKey);
+      continue;
+    }
+    if (namedCount <= 1) {
+      if (isUnnamed(child) && DISPLAY_CONTAINER_ROLES.has(child.role)) {
+        const display = displayLabel(child);
+        if (display !== undefined) {
+          contentLabels.set(child, display);
+          const contentKey = JSON.stringify(['content', namedKey, display]);
+          contentCounts.set(contentKey, (contentCounts.get(contentKey) ?? 0) + 1);
+        }
+      }
+      continue;
+    }
+    if (TEXT_ROLES.has(child.role) && (child.children?.length ?? 0) === 0 && !childrenCut(child)) {
+      const shown = shownText(child);
+      if (shown !== undefined && shown.length <= MAX_LABEL_CHARS) {
+        const textKey = JSON.stringify(['text', namedKey, shown]);
+        textKeys.set(child, textKey);
+        textCounts.set(textKey, (textCounts.get(textKey) ?? 0) + 1);
+      }
+      continue;
+    }
+    const display = displayLabel(child);
+    if (display !== undefined) {
+      contentLabels.set(child, display);
+      const contentKey = JSON.stringify(['content', namedKey, display]);
+      contentCounts.set(contentKey, (contentCounts.get(contentKey) ?? 0) + 1);
+      continue;
+    }
+    const lm = landmarkSignature(child);
+    if (lm !== undefined) {
+      landmarks.set(child, lm);
+      const landmarkKey = JSON.stringify(['landmarks', namedKey, lm.key]);
+      landmarkCounts.set(landmarkKey, (landmarkCounts.get(landmarkKey) ?? 0) + 1);
+      for (const heading of lm.headings) {
+        const headingKey = `${namedKey}\0${heading}`;
+        headingCounts.set(headingKey, (headingCounts.get(headingKey) ?? 0) + 1);
+      }
+    }
+    const cs = contentSignature(child);
+    if (cs !== undefined) {
+      contentSigs.set(child, cs);
+      const contentSigKey = JSON.stringify(['content-sig', namedKey, cs]);
+      contentSigCounts.set(contentSigKey, (contentSigCounts.get(contentSigKey) ?? 0) + 1);
+    }
+  }
+  return {
+    namedUnread,
+    contentLabels,
+    contentCounts,
+    textKeys,
+    textCounts,
+    landmarks,
+    landmarkCounts,
+    headingCounts,
+    contentSigs,
+    contentSigCounts,
+  };
+}
+
+function canUseLandmarkKey(
+  child: RawNode,
+  namedKey: string,
+  lm: LandmarkInfo | undefined,
+  landmarkKey: string | undefined,
+  sigs: SiblingSignatures,
+  interactive: boolean,
+): boolean {
+  if (lm === undefined || landmarkKey === undefined) return false;
+  if (!isUnnamed(child) || sigs.landmarkCounts.get(landmarkKey) !== 1) return false;
+  if (LAYOUT_PANE_ROLES.has(child.role)) return true;
+  if (interactive || child.role !== 'group' || lm.capped) return false;
+  if (!lm.hasContent && lm.key !== '[]') return true;
+  return lm.hasInput && !lm.hasAction && lm.headings.some((heading) => sigs.headingCounts.get(`${namedKey}\0${heading}`) === 1);
+}
+
+function resolveSiblingKey(
+  child: RawNode,
+  ctx: ChildKeyContext,
+  sigs: SiblingSignatures,
+  prior: string | undefined,
+  priorIdOf: ((identity: string) => string | undefined) | undefined,
+  interactive: boolean,
+): { readonly seen: string | undefined; readonly intrinsic: boolean } {
+  if (isUnread(child)) return { seen: undefined, intrinsic: false };
+  if (ctx.plainCount === 1) {
+    if (ctx.contentKey !== undefined && prior !== undefined && priorIdOf?.(`${prior}/${ctx.contentKey}`) !== undefined) {
+      return { seen: ctx.contentKey, intrinsic: false };
+    }
+    return { seen: ctx.plainKey, intrinsic: true };
+  }
+  if (ctx.namedCount === 1) return { seen: ctx.namedKey, intrinsic: true };
+  if (sigs.namedUnread.has(ctx.namedKey)) return { seen: undefined, intrinsic: false };
+  if (ctx.contentKey !== undefined && sigs.contentCounts.get(ctx.contentKey) === 1) return { seen: ctx.contentKey, intrinsic: false };
+  if (ctx.textKey !== undefined && sigs.textCounts.get(ctx.textKey) === 1) return { seen: ctx.textKey, intrinsic: false };
+  if (canUseLandmarkKey(child, ctx.namedKey, sigs.landmarks.get(child), ctx.landmarkKey, sigs, interactive)) return { seen: ctx.landmarkKey, intrinsic: false };
+  if (ctx.contentSigKey !== undefined && sigs.contentSigCounts.get(ctx.contentSigKey) === 1) return { seen: ctx.contentSigKey, intrinsic: false };
+  if (isNonInteractiveLeaf(child, interactive)) return { seen: JSON.stringify(['nth', ctx.namedKey, ctx.namedCount, ctx.namedIndex]), intrinsic: false };
+  return { seen: undefined, intrinsic: false };
+}
+
+function notifyLookAlikes(
+  prior: string | undefined,
+  ctx: ChildKeyContext,
+  sigs: SiblingSignatures,
+  onLookAlike: ((identity: string, nthGroup?: string) => void) | undefined,
+): void {
+  if (prior === undefined || onLookAlike === undefined) return;
+  if (ctx.plainCount > 1) onLookAlike(`${prior}/${ctx.plainKey}`);
+  if (ctx.namedCount <= 1) return;
+  const namedIdentity = `${prior}/${ctx.namedKey}`;
+  onLookAlike(namedIdentity, namedIdentity);
+  const hasUnread = sigs.namedUnread.has(ctx.namedKey);
+  if (ctx.contentKey !== undefined && (hasUnread || (sigs.contentCounts.get(ctx.contentKey) ?? 0) > 1)) onLookAlike(`${prior}/${ctx.contentKey}`);
+  if (ctx.textKey !== undefined && (hasUnread || (sigs.textCounts.get(ctx.textKey) ?? 0) > 1)) onLookAlike(`${prior}/${ctx.textKey}`);
+  if (ctx.landmarkKey !== undefined && (hasUnread || (sigs.landmarkCounts.get(ctx.landmarkKey) ?? 0) > 1)) onLookAlike(`${prior}/${ctx.landmarkKey}`);
+  if (ctx.contentSigKey !== undefined && (hasUnread || (sigs.contentSigCounts.get(ctx.contentSigKey) ?? 0) > 1)) onLookAlike(`${prior}/${ctx.contentSigKey}`);
+}
+
 export function projectSnapshot(
   raw: RawSnapshot,
   idFor: (identity: string | undefined) => string,
@@ -391,6 +700,8 @@ export function projectSnapshot(
     offscreenItems = false,
     origin,
     onLookAlike,
+    onCompleteParent,
+    onPriorSeen,
     priorIdOf,
   }: ProjectOptions = {},
 ): ProjectedScreen {
@@ -399,10 +710,9 @@ export function projectSnapshot(
   const secureRects: Rect[] = [];
   let unmaskable = false;
   const scrollTargets: { vertical?: string; horizontal?: string } = {};
+  let focusedDisabled: { readonly role?: string } | undefined;
 
-  // `hiddenAbove`: an ancestor is hidden, a wrapper left out included, so nothing under it is on screen; the resolver reads each node's own state only. `scrolled` when a scroll area is all that hides it, which a scroll into view of the node can undo, else `other`.
-  // `prior`: the id the node held before, which a cut gave it a fresh one in place of; look-alikes under it are reported against that id, which their identities are kept under.
-  const project = (node: RawNode, id: string, stable: boolean, likeness: string, hiddenAbove: HiddenAbove, prior: string | undefined): SemanticNode => {
+  const project = (node: RawNode, id: string, keyed: boolean, stable: boolean, likeness: string, hiddenAbove: HiddenAbove, prior: string | undefined): SemanticNode => {
     const role = ROLE_MAP[node.role] ?? (node.role === 'unknown' ? undefined : node.role);
     const { secure, states, scrolledOut } = controlState(node, id, minimized, hiddenAbove);
     const name = label(node.name ?? (TEXT_ROLES.has(node.role) ? node.value : undefined));
@@ -410,12 +720,10 @@ export function projectSnapshot(
     const value = controlValue(node, secure);
     const rect = node.bounds === undefined ? undefined : { x: node.bounds.x - window.x, y: node.bounds.y - window.y, width: node.bounds.width, height: node.bounds.height };
     if (secure) {
-      // A box with no area masks nothing, so it proves nothing about a field that may still show.
       if (rect === undefined || rect.width <= 0 || rect.height <= 0) unmaskable = true;
       else secureRects.push(rect);
     }
     const attributes = nodeAttributes(node, name, secure);
-    // A swipe on the window scrolls the first node the driver offers Scroll along the swipe's axis, which it scrolls only then and only while visible and enabled: a list with no scroll mechanism, a pane off screen, or a carousel for a swipe down would refuse it.
     if (node.ref_id !== undefined && node.available_actions?.includes('Scroll') === true && states.hidden !== true && states.disabled !== true) {
       const axes = node.scroll_axes ?? [];
       if (scrollTargets.vertical === undefined && axes.includes('vertical')) scrollTargets.vertical = id;
@@ -439,10 +747,13 @@ export function projectSnapshot(
     });
     const kept: RawNode[] = [];
     const underHidden = new Map<RawNode, 'scrolled' | 'other'>();
-    // Whether a wrapper left out had children the read cut off: its unread children are this node's, and one could be a twin of a listed one.
     let wrapperCut = false;
     const collect = (child: RawNode, throughHidden: HiddenAbove): void => {
       if (transparent(child)) {
+        if (child.states?.includes('focused') === true && child.states?.includes('disabled') === true && focusedDisabled === undefined) {
+          const droppedRole = ROLE_MAP[child.role] ?? (child.role === 'unknown' ? undefined : child.role);
+          focusedDisabled = droppedRole === undefined ? {} : { role: droppedRole };
+        }
         if (childrenCut(child)) wrapperCut = true;
         const hiddenWrapper = wrapperVisibility(child, throughHidden);
         for (const grandchild of child.children ?? []) collect(grandchild, hiddenWrapper);
@@ -452,9 +763,6 @@ export function projectSnapshot(
       }
     };
     for (const child of node.children ?? []) collect(child, false);
-    // A row read without its content (`unread`) has lost the name its content gives it, so it could take the identity
-    // another row held while that one was the scrolled-out row: it gets none. It still counts toward its siblings'
-    // look-alikes, so a sibling it shares an identity with does not take that identity over while it is unread.
     const tally = (named: boolean): Map<string, number> => {
       const counts = new Map<string, number>();
       for (const child of kept) counts.set(identityOf(child, named), (counts.get(identityOf(child, named)) ?? 0) + 1);
@@ -462,36 +770,46 @@ export function projectSnapshot(
     };
     const plain = tally(false);
     const named = tally(true);
-    // Siblings sharing a developer id tell themselves apart by name. A
-    // look-alike that still matches has no identity: if the first of two
-    // "Delete" buttons goes, the second must not take over its id, so each
-    // look-alike gets a new id every snapshot.
-    const uniqueKey = (child: RawNode, key: string, namedKey: string): string | undefined => {
-      if (child.states?.includes('unread')) return undefined;
-      if (plain.get(key) === 1) return key;
-      return named.get(namedKey) === 1 ? namedKey : undefined;
-    };
-    // A node whose children the read cut off lists only some of them: one that looks unique may have a twin the read did not reach, so none takes an id.
+    const sigs = indexLookAlikeSiblings(kept, named);
+    const namedCursor = new Map<string, number>();
     const cut = childrenCut(node) || wrapperCut;
+    if (prior !== undefined && !cut) onCompleteParent?.(prior, !stable);
     const previousId = (key: string | undefined): string | undefined => {
       if (prior === undefined || key === undefined) return undefined;
       return priorIdOf?.(`${prior}/${key}`);
     };
     const hiddenByParent = scrolledOut ? 'scrolled' : 'other';
     const children = kept.map((child) => {
-      const key = identityOf(child);
+      const plainKey = identityOf(child);
       const namedKey = identityOf(child, true);
-      const seen = uniqueKey(child, key, namedKey);
+      const plainCount = plain.get(plainKey) ?? 0;
+      const namedCount = named.get(namedKey) ?? 0;
+      const namedIndex = namedCursor.get(namedKey) ?? 0;
+      namedCursor.set(namedKey, namedIndex + 1);
+      const display = sigs.contentLabels.get(child);
+      const lm = sigs.landmarks.get(child);
+      const cs = sigs.contentSigs.get(child);
+      const ctx: ChildKeyContext = {
+        plainKey,
+        namedKey,
+        plainCount,
+        namedCount,
+        namedIndex,
+        contentKey: display === undefined ? undefined : JSON.stringify(['content', namedKey, display]),
+        textKey: sigs.textKeys.get(child),
+        landmarkKey: lm === undefined ? undefined : JSON.stringify(['landmarks', namedKey, lm.key]),
+        contentSigKey: cs === undefined ? undefined : JSON.stringify(['content-sig', namedKey, cs]),
+      };
+      const { seen, intrinsic } = resolveSiblingKey(child, ctx, sigs, prior, priorIdOf, interactive);
       const identity = cut ? undefined : seen;
-      // An identity two siblings share may pass on to neither, even where their names tell them apart now.
-      if (prior !== undefined && (plain.get(key) ?? 0) > 1) onLookAlike?.(`${prior}/${key}`);
-      if (prior !== undefined && (named.get(namedKey) ?? 0) > 1) onLookAlike?.(`${prior}/${namedKey}`);
-      // A child's id is built on its parent's: under a look-alike, whose id is new every snapshot, so is the child's, and no identity is kept for it.
-      const childStable = stable && identity !== undefined;
-      const childId = idFor(childStable ? `${id}/${identity}` : undefined);
-      const childPrior = childStable ? childId : previousId(seen);
+      notifyLookAlikes(prior, ctx, sigs, onLookAlike);
+      const childKeyed = keyed && identity !== undefined;
+      const childStable = stable && intrinsic && identity !== undefined;
+      const childId = idFor(childKeyed ? `${id}/${identity}` : undefined);
+      if (!childKeyed && prior !== undefined && !cut && seen !== undefined) onPriorSeen?.(`${prior}/${seen}`);
+      const childPrior = childKeyed ? childId : previousId(seen);
       const hidden = states.hidden === true ? hiddenByParent : (underHidden.get(child) ?? false);
-      return project(child, childId, childStable, `${likeness}/${plain.get(key) ?? 1}`, hidden, childPrior);
+      return project(child, childId, childKeyed, childStable, `${likeness}/${plainCount || 1}`, hidden, childPrior);
     });
     return {
       ref: { id, revision: '' },
@@ -510,7 +828,7 @@ export function projectSnapshot(
     };
   };
 
-  const root = project(raw.tree, ROOT_ID, true, '', false, ROOT_ID);
+  const root = project(raw.tree, ROOT_ID, true, true, '', false, ROOT_ID);
   const title = label(raw.tree.name) ?? label(raw.window?.title);
   return {
     root,
@@ -524,29 +842,24 @@ export function projectSnapshot(
     timedOut: raw.timed_out === true,
     rootUnread: raw.root_unread === true,
     ...(raw.window === undefined ? {} : { windowId: raw.window.id }),
-    // The window's accessibility root carries its title; the window server's is the app's name without Screen Recording permission.
     ...(title === undefined ? {} : { title }),
     ...(scrollTargets.vertical === undefined && scrollTargets.horizontal === undefined ? {} : { scrollTargets }),
+    ...(focusedDisabled === undefined ? {} : { focusedDisabled }),
   };
 }
 
-/**
- * A window's screen with the app's status items beside it: their `menubar`
- * is the last child of the window, and their nodes keep bindings with no
- * window. A read of either cut short cuts the screen short, and a list
- * either left out items of makes the screen one that did.
- */
 export function withStatusItems(screen: ProjectedScreen, items: ProjectedScreen): ProjectedScreen {
   const bindings = new Map(screen.bindings);
   for (const [id, binding] of items.bindings) if (id !== ROOT_ID) bindings.set(id, binding);
-  // An open popover can scroll on an axis the window has nothing for: a swipe on the screen then scrolls it.
   const vertical = screen.scrollTargets?.vertical ?? items.scrollTargets?.vertical;
   const horizontal = screen.scrollTargets?.horizontal ?? items.scrollTargets?.horizontal;
+  const focusedDisabled = screen.focusedDisabled ?? items.focusedDisabled;
   return {
     ...screen,
     ...(vertical === undefined && horizontal === undefined
       ? {}
       : { scrollTargets: { ...(vertical === undefined ? {} : { vertical }), ...(horizontal === undefined ? {} : { horizontal }) } }),
+    ...(focusedDisabled === undefined ? {} : { focusedDisabled }),
     windowRead: screen,
     root: { ...screen.root, children: [...(screen.root.children ?? []), ...(items.root.children ?? [])] },
     bindings,
@@ -557,33 +870,24 @@ export function withStatusItems(screen: ProjectedScreen, items: ProjectedScreen)
   };
 }
 
-/** A heading's level: the one the app reports, else one its description names (`heading level 2`). */
 function headingLevel(node: RawNode): { level?: number } {
   if (node.level !== undefined) return { level: node.level };
   const match = /\blevel (\d)\b/i.exec(node.description ?? '');
   return match === null ? {} : { level: Number(match[1]) };
 }
 
-/**
- * Whether the read listed only some of a node's children: it cut them off,
- * or left out items of a long list that are out of view. Either way, one
- * that looks unique may have a twin the read did not list.
- */
 function childrenCut(node: RawNode): boolean {
   return cutOff(node) || (node.elided ?? 0) > 0;
 }
 
-/** Whether the read cut a node's children off: the driver flags the node, or counts more children than it listed at the depth limit. */
 function cutOff(node: RawNode): boolean {
   return node.subtree_truncated === true || (node.children_count !== undefined && node.children_count > (node.children?.length ?? 0));
 }
 
-/** Whether the read cut off part of the tree, which can hold what the window shows. Items left out of view are not a cut. */
 function hasTruncatedSubtree(node: RawNode): boolean {
   return cutOff(node) || (node.children ?? []).some(hasTruncatedSubtree);
 }
 
-/** Whether the read left out items of a long list out of view anywhere in the tree. */
 function hasElided(node: RawNode): boolean {
   return (node.elided ?? 0) > 0 || (node.children ?? []).some(hasElided);
 }

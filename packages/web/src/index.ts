@@ -1,11 +1,3 @@
-/**
- * `@e2e-dev/web` public surface: the `web()` engine factory, the types of
- * what it adds to `context` and each screen, and `test`, `describe`, and the hooks typed with that
- * fixture, so a test file registers from one import. `expect`,
- * `credentials`, and `secrets` come from `e2e` itself. Without `e2e`
- * installed, `web()` still loads and `test` throws when used.
- */
-
 import type { ContextFixtures } from 'e2e';
 import type { WebLaunchOptions } from './options.ts';
 import type { WebContext } from './fixtures.ts';
@@ -26,4 +18,5 @@ export { default } from './engine-entry.ts';
 export const test = runnerTest().extend<WebFixtures>();
 
 /** `describe` and the hooks, the same functions as `test.describe` and `test.beforeEach`, typed with this engine's fixtures. */
+// oxlint-disable-next-line typescript/unbound-method -- the hooks close over their fixture chain and never read `this`
 export const { describe, beforeEach, afterEach, beforeAll, afterAll } = test;

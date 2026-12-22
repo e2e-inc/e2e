@@ -35,6 +35,8 @@ console.log(await context.screen.getByTestId('sale-price').textContent());
 
 ### Inicialização
 
+<Fold>
+
 | Função | Retorna |
 | --- | --- |
 | [`launch`](#launch) | `Promise<Context>` |
@@ -119,8 +121,10 @@ em arrays.
   limpeza. Os outros contextos continuam abertos. Feche qualquer contexto que
   você já recebeu.
 - `artifactsDir` guarda as capturas de tela, os downloads e as gravações.
-  Fechar a engine remove o diretório temporário dela. Um diretório que você
-  especifica é mantido.
+  Fechar a engine remove o diretório temporário dela. Se a remoção falhar,
+  `dispose()` informa o caminho e o motivo por `onEvent` como um `notice` ou,
+  sem um listener, por `process.emitWarning()`. Só outras falhas de limpeza
+  causam a rejeição. Um diretório que você especifica é mantido.
 - `cwd` define a base dos caminhos de upload, de `artifactsDir` e do diretório
   de cache.
 - [`onEvent`](#onevent) recebe eventos de todos os contextos da engine.
@@ -192,7 +196,7 @@ qualquer contexto que compartilha a engine. Importe o tipo de `@e2e-dev/core`.
 | `network` | `method`, `url`, `status?`, `error?` | Uma requisição que falhou ou recebeu uma resposta com status de erro. |
 | `system` | `level`, `text` | Uma linha do sistema em que o app roda, como um crash. |
 | `navigation` | `line` | Para onde o app foi por conta própria. |
-| `error` | `error` | Uma falha em um caminho que nenhuma chamada aguardava, como um handler de rota que lança um erro. O `dispose()` do contexto também falha com ela, e não a próxima chamada. |
+| `error` | `error` | Uma falha em um caminho que nenhuma chamada aguardava, como um handler de rota que lança um erro. O erro pode fazer falhar uma chamada que já está em andamento. Caso contrário, a próxima chamada nesse contexto falha antes de chegar à engine. Se o erro ainda estiver pendente no `dispose()`, o descarte falha. |
 
 Todo evento chega com os segredos ocultados, entre eles a senha de
 `app.basicAuth`. Um `error` chega como uma cópia do erro, com a mensagem e a
@@ -261,6 +265,8 @@ import { secrets } from '@e2e-dev/core';
 await context.screen.getByLabel('Password').fill(secrets.get('SHOP_PASSWORD'));
 ```
 
+</Fold>
+
 ### Contexto
 
 `launch()` retorna um `Context<Engine>`. O TypeScript infere a engine, então
@@ -286,6 +292,11 @@ adiciona `name` e `target` a cada contexto.
   personalizada.
 - Em uma engine com abas ou janelas, `screens()`, `waitForScreen()` e
   `newScreen()` dão acesso às outras. `context.screen` continua na primeira.
+- Uma operação que falha é rejeitada com um erro ocultado que você reconhece com
+  `isE2EError`. Ele tem um `code` e nenhum `cause` bruto. Um código
+  personalizado que contém um segredo vira um código genérico da categoria do
+  erro. Se a limpeza falhar, [`dispose()`](#dispose) é rejeitado com um
+  `AggregateError`.
 
 <Note>
   Aguarde toda chamada. Uma chamada não aguardada é rejeitada sem
@@ -293,12 +304,15 @@ adiciona `name` e `target` a cada contexto.
   nesse ponto.
 </Note>
 
+<Fold>
+
 #### `agent`
 
 Configure os agentes por nome em `launch`. Os mesmos
 [métodos do agente](/reference/agent) funcionam em um programa e em um teste.
 As chamadas usam `default`, a menos que você selecione outro agente. Um agente
-embutido sem modelo lança `MODEL_UNAVAILABLE`.
+embutido consegue reproduzir gravações sem modelo. Chamadas ao vivo sem modelo
+lançam `MODEL_UNAVAILABLE`.
 
 ```ts
 await using cart = await launch(web(), {
@@ -325,7 +339,8 @@ defina `cache` em `launch`. Troque, em `act`, o `cacheKey` por um `name` de cont
 #### `storage`
 
 O armazenamento persistido do contexto como um único `Blob`: cookies e local
-storage em um navegador.
+storage em um navegador, ou os dados do app em
+[dispositivos mobile suportados](/mobile#what-differs-from-the-web).
 
 | Método | Retorna |
 | --- | --- |
@@ -334,9 +349,13 @@ storage em um navegador.
 | `clear()` | `Promise<void>` |
 
 `set` fecha o app, se ele estiver rodando, e substitui todo o armazenamento pelo
-que `get()` retornou, e `clear` fecha o app e esvazia o armazenamento. O app
-continua fechado: abra-o de novo com `app.open()`. O blob contém credenciais em
-texto puro: mantenha-o fora de logs e do controle de versão. Restaurado no mesmo
+que `get()` retornou. `clear` limpa o armazenamento do navegador ou redefine o
+app mobile. No iOS, ele mantém os itens do keychain, então o app pode continuar
+com o login feito. Os dois deixam o app fechado. Abra o app de novo com
+`app.open()`.
+
+O blob contém credenciais em texto puro: mantenha-o fora de logs e do controle
+de versão. Restaurado no mesmo
 processo, o mesmo objeto `Blob` que `get()` retornou tem ocultados os valores dos segredos do contexto que o leu, e é recusado com
 `SESSION_MISMATCH` por um contexto de outra engine, outra versão de engine ou
 outro app, e com `SESSION_EXPIRED` quando o armazenamento que ele contém expira.
@@ -344,8 +363,8 @@ Uma cópia (`blob.slice()`, `new Blob([blob])`) ou bytes lidos do disco não
 trazem nada disso, então configure os segredos no contexto que restaura. Um blob
 que não contém nenhum armazenamento escrito pela engine é recusado com
 `SESSION_INVALID`. Em `web()`, esse erro mantém intactas as abas abertas e o
-armazenamento delas. Uma engine sem armazenamento para ler, como `mobile()`,
-lança `UNSUPPORTED_CAPABILITY` em `get` e `set`.
+armazenamento delas. Uma engine sem armazenamento para ler, inclusive um
+provedor mobile sem `storage`, lança `UNSUPPORTED_CAPABILITY` em `get` e `set`.
 
 ```ts
 const storage = await context.storage.get();
@@ -382,6 +401,8 @@ inicialização.
 
 [Reproduza passos gravados](/core#replay-recorded-steps) explica como a chave
 de uma gravação é formada e quando ela é salva.
+
+</Fold>
 
 ## Relacionados
 

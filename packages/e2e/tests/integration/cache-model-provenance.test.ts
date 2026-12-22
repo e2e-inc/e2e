@@ -19,7 +19,6 @@ test('${TITLE}', async ({ app, agent, screen }) => {
 
 `;
 
-/** Supplies real tool-loop responses under a distinct model id without contacting a provider. */
 function counterModel(modelId: string): ModelInstance {
   const model = installFakeLoopModel((call) => {
     const screen = call.lastToolResult === '' ? call.prompt : call.lastToolResult;
@@ -96,7 +95,8 @@ describe('model attribution on replay', () => {
     expect(step.cache?.mode).toBe('self-finalized');
     expect(step.cache?.recordedBy).toEqual(known ? source : undefined);
     expect(step.model).toBeUndefined();
-    expect(lines.filter((line) => line.includes('recorded with'))).toEqual(mode === 'different' ? [expect.stringContaining('replayed · recorded with fake-loop/model-A')] : []);
+    const replayLine = expect.stringContaining('replayed · recorded with fake-loop/model-A');
+    expect(lines.filter((line) => line.includes('recorded with'))).toEqual(mode === 'different' ? [replayLine] : []);
     expect(readFileSync(file, 'utf8')).toBe(before);
     const traces = contentsUnder(path.join(project.dir, '.e2e/results')).filter(([name]) => name.endsWith('trace.md'));
     expect(traces.some(([, text]) => text.includes('recorded with `fake-loop/model-A`'))).toBe(known);
