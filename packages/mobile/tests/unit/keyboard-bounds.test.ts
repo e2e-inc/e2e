@@ -17,7 +17,7 @@ describe('screen.keyboard.bounds', () => {
   it('requires an open app and reads only the capture that settled', async () => {
     autoAdvanceTimers();
     const h = harness();
-    await using context = await launch(h.engine, { app: { bundleId: 'Settings' } });
+    await using context = await launch(h.engine);
     const keys = context.screen.keyboard;
     await expect(keys.bounds()).rejects.toMatchObject({ code: 'APP_NOT_OPEN' });
     await context.app.open();
@@ -35,7 +35,7 @@ describe('screen.keyboard.bounds', () => {
   it('waits for a rejected frame even when iOS can already see the keyboard', async () => {
     autoAdvanceTimers();
     const h = harness({ device: 'iPhone', transition: 0 });
-    await using context = await launch(h.engine, { app: { bundleId: 'Settings' } });
+    await using context = await launch(h.engine);
     await context.app.open();
     const { screen } = context;
     const rejected = { kind: 'tree-rejected', derivation: 'docked-tree' } as const;
@@ -71,7 +71,7 @@ describe('screen.keyboard.bounds', () => {
 
   it('includes the iOS suggestion strip and reads again after dismissal', async () => {
     const h = harness({ device: 'iPhone' });
-    await using context = await launch(h.engine, { app: { bundleId: 'Settings' } });
+    await using context = await launch(h.engine);
     await context.app.open();
     const keys = context.screen.keyboard;
     const strip = { type: 'Other', identifier: 'SystemInputAssistantView', rect: { x: 0, y: 546, width: 402, height: 44 } };
@@ -86,8 +86,8 @@ describe('screen.keyboard.bounds', () => {
   });
 
   it('preserves Android coordinates when the keyboard covers half a dp of a reply', async () => {
-    const h = harness({ platform: 'android', device: 'emulator-5554' });
-    await using context = await launch(h.engine, { app: { bundleId: ANDROID_APP_PACKAGE } });
+    const h = harness({ platform: 'android', device: 'emulator-5554', bundleId: ANDROID_APP_PACKAGE });
+    await using context = await launch(h.engine);
     await context.app.open();
     const ime = { x: 0, y: 523.5, width: 390, height: 320.5 };
     h.fake.respond('capture.snapshot', () => ({
@@ -145,8 +145,8 @@ describe('screen.aboveKeyboard', () => {
   const viewport = { width: 390, height: 844 };
 
   it('compares the reply and keyboard in one capture even when their edges move together', async () => {
-    const h = harness({ platform: 'android', device: 'emulator-5554' });
-    await using context = await launch(h.engine, { app: { bundleId: ANDROID_APP_PACKAGE } });
+    const h = harness({ platform: 'android', device: 'emulator-5554', bundleId: ANDROID_APP_PACKAGE });
+    await using context = await launch(h.engine);
     await context.app.open();
     const { screen } = context;
     const reply = screen.aboveKeyboard(screen.getByTestId('greeting'));
@@ -168,7 +168,7 @@ describe('screen.aboveKeyboard', () => {
 
   it('rejects a one-point overlap with an iOS suggestion strip identified only by role', async () => {
     const h = harness();
-    await using context = await launch(h.engine, { app: { bundleId: 'Settings' } });
+    await using context = await launch(h.engine);
     await context.app.open();
     const { screen } = context;
     const row = screen.aboveKeyboard(screen.getByTestId('ABOUT'));
@@ -192,7 +192,7 @@ describe('screen.aboveKeyboard', () => {
   it('checks Send again when tapping after a visibility check', async () => {
     autoAdvanceTimers();
     const h = harness({ device: 'iPhone', transition: 0 });
-    await using context = await launch(h.engine, { app: { bundleId: 'Settings' } });
+    await using context = await launch(h.engine);
     await context.app.open();
     const { screen } = context;
     const send = screen.aboveKeyboard(screen.locator('role=button id=send enabled=true hittable=true'));
@@ -224,7 +224,7 @@ describe('screen.aboveKeyboard', () => {
   it('waits for a docked frame before pressing even when a key is already on screen', async () => {
     autoAdvanceTimers();
     const h = harness({ device: 'iPhone', transition: 0 });
-    await using context = await launch(h.engine, { app: { bundleId: 'Settings' } });
+    await using context = await launch(h.engine);
     await context.app.open();
     const { screen } = context;
     const row = screen.aboveKeyboard(screen.getByTestId('ABOUT'));
@@ -254,7 +254,7 @@ describe('screen.aboveKeyboard', () => {
   it('retries a cut tree before pressing and never presses while the keyboard state is unknown', async () => {
     autoAdvanceTimers();
     const h = harness({ device: 'iPhone', transition: 0 });
-    await using context = await launch(h.engine, { app: { bundleId: 'Settings' } });
+    await using context = await launch(h.engine);
     await context.app.open();
     const { screen } = context;
     const row = screen.aboveKeyboard(screen.getByTestId('ABOUT'));
@@ -281,7 +281,7 @@ describe('screen.aboveKeyboard', () => {
   it('waits for a complete tree when the keys alone could miss a suggestion strip', async () => {
     autoAdvanceTimers();
     const h = harness({ device: 'iPhone', transition: 0 });
-    await using context = await launch(h.engine, { app: { bundleId: 'Settings' } });
+    await using context = await launch(h.engine);
     await context.app.open();
     const { screen } = context;
     const row = screen.aboveKeyboard(screen.getByTestId('ABOUT'));
@@ -310,7 +310,7 @@ describe('screen.aboveKeyboard', () => {
   it('rechecks clearance when a transition refreshes the target before the press', async () => {
     autoAdvanceTimers();
     const h = harness({ transition: 150 });
-    await using context = await launch(h.engine, { app: { bundleId: 'Settings' } });
+    await using context = await launch(h.engine);
     await context.app.open();
     const { screen } = context;
     let reads = 0;
@@ -333,7 +333,7 @@ describe('screen.aboveKeyboard', () => {
   ])('rechecks a drag source when a %s capture for the drop target moves the keyboard over it', async (_captures, numbered) => {
     autoAdvanceTimers();
     const h = harness({ transition: 0 });
-    await using context = await launch(h.engine, { app: { bundleId: 'Settings' } });
+    await using context = await launch(h.engine);
     await context.app.open();
     const { screen } = context;
     let reads = 0;
@@ -357,7 +357,7 @@ describe('screen.aboveKeyboard', () => {
   it('keeps a drop target from the newest unnumbered capture as it was located', async () => {
     autoAdvanceTimers();
     const h = harness({ transition: 0 });
-    await using context = await launch(h.engine, { app: { bundleId: 'Settings' } });
+    await using context = await launch(h.engine);
     await context.app.open();
     const { screen } = context;
     const drop = { type: 'static-text', label: 'Drop', rect: { x: 0, y: 70, width: 390, height: 44 }, depth: 1 };
@@ -378,7 +378,7 @@ describe('screen.aboveKeyboard', () => {
   ])('refuses a %s keyboard with the reason, long before the timeout', async (_state, keyboard, reason) => {
     autoAdvanceTimers();
     const h = harness({ transition: 0 });
-    await using context = await launch(h.engine, { app: { bundleId: 'Settings' } });
+    await using context = await launch(h.engine);
     await context.app.open();
     const { screen } = context;
     const row = screen.aboveKeyboard(screen.getByTestId('ABOUT'));
@@ -408,7 +408,7 @@ describe('screen.aboveKeyboard', () => {
   it('waits for a keyboard that is still opening, and again once it was read open', async () => {
     autoAdvanceTimers();
     const h = harness({ transition: 0 });
-    await using context = await launch(h.engine, { app: { bundleId: 'Settings' } });
+    await using context = await launch(h.engine);
     await context.app.open();
     const { screen } = context;
     const row = screen.aboveKeyboard(screen.getByTestId('ABOUT'));
@@ -430,7 +430,7 @@ describe('screen.aboveKeyboard', () => {
   it('waits afresh for the keyboard an action can open', async () => {
     autoAdvanceTimers();
     const h = harness({ transition: 0 });
-    await using context = await launch(h.engine, { app: { bundleId: 'Settings' } });
+    await using context = await launch(h.engine);
     await context.app.open();
     const { screen } = context;
     const row = screen.aboveKeyboard(screen.getByTestId('ABOUT'));
@@ -446,7 +446,7 @@ describe('screen.aboveKeyboard', () => {
   it('does not count a slow capture as time the keyboard had to open', async () => {
     autoAdvanceTimers();
     const h = harness({ transition: 0 });
-    await using context = await launch(h.engine, { app: { bundleId: 'Settings' } });
+    await using context = await launch(h.engine);
     await context.app.open();
     const { screen } = context;
     const row = screen.aboveKeyboard(screen.getByTestId('ABOUT'));
@@ -471,7 +471,7 @@ describe('screen.aboveKeyboard', () => {
   it('waits out the timeout while an incomplete tree cannot tell whether the keyboard is shown', async () => {
     autoAdvanceTimers();
     const h = harness({ transition: 0 });
-    await using context = await launch(h.engine, { app: { bundleId: 'Settings' } });
+    await using context = await launch(h.engine);
     await context.app.open();
     const { screen } = context;
     h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, viewport, truncated: true }));
@@ -487,7 +487,7 @@ describe('screen.aboveKeyboard', () => {
   ])('reads again on %s, where an empty match would pass for a hidden control', async (_screen, platform, unreadable) => {
     autoAdvanceTimers();
     const h = harness({ platform, transition: 0 });
-    await using context = await launch(h.engine, { app: { bundleId: 'Settings' } });
+    await using context = await launch(h.engine);
     await context.app.open();
     const { screen } = context;
     if (platform === 'ios') await screen.navigate('myapp://orders/42');
@@ -550,8 +550,8 @@ describe('screen.aboveKeyboard', () => {
     { captureMs: 600, readableAt: 4_900 },
   ])('lets a $captureMs ms read finish that sees the screen readable from $readableAt ms', async ({ captureMs, readableAt }) => {
     autoAdvanceTimers();
-    const h = harness({ platform: 'android', transition: 0 });
-    await using context = await launch(h.engine, { app: { bundleId: APP } });
+    const h = harness({ platform: 'android', transition: 0, bundleId: APP });
+    await using context = await launch(h.engine);
     await context.app.open();
     const { screen } = context;
     scriptUnreadable(h, captureMs, (at) => at < readableAt);
@@ -560,8 +560,8 @@ describe('screen.aboveKeyboard', () => {
 
   it.each([[1_500], [3_000], [4_000]])('ends at its timeout after the screen was unreadable for %i ms and turns unreadable again', async (unreadableFor) => {
     autoAdvanceTimers();
-    const h = harness({ platform: 'android', transition: 0 });
-    await using context = await launch(h.engine, { app: { bundleId: APP } });
+    const h = harness({ platform: 'android', transition: 0, bundleId: APP });
+    await using context = await launch(h.engine);
     await context.app.open();
     const { screen } = context;
     const timeout = 5_000;
@@ -577,7 +577,7 @@ describe('screen.aboveKeyboard', () => {
   it('leaves a keyboard that closed before the press to the next lookup', async () => {
     autoAdvanceTimers();
     const h = harness({ transition: 150 });
-    await using context = await launch(h.engine, { app: { bundleId: 'Settings' } });
+    await using context = await launch(h.engine);
     await context.app.open();
     const { screen } = context;
     let reads = 0;
@@ -588,7 +588,7 @@ describe('screen.aboveKeyboard', () => {
 
   it('requires a measurable keyboard and positive target area', async () => {
     const h = harness();
-    await using context = await launch(h.engine, { app: { bundleId: 'Settings' } });
+    await using context = await launch(h.engine);
     await context.app.open();
     const { screen } = context;
     const reply = screen.aboveKeyboard(screen.getByTestId('ABOUT'));
@@ -608,8 +608,8 @@ describe('screen.aboveKeyboard', () => {
   });
 
   it('rejects a missing target or a locator from another session', async () => {
-    await using first = await launch(harness().engine, { app: { bundleId: 'Settings' } });
-    await using other = await launch(harness().engine, { app: { bundleId: 'Settings' } });
+    await using first = await launch(harness().engine);
+    await using other = await launch(harness().engine);
     const invalid = expect.objectContaining({ code: 'INVALID_LOCATOR', message: expect.stringContaining('screen.aboveKeyboard') });
     expect(() => Reflect.apply(first.screen.aboveKeyboard, first.screen, [])).toThrowError(invalid);
     expect(() => first.screen.aboveKeyboard(other.screen.getByText('About'))).toThrowError(invalid);
@@ -618,7 +618,7 @@ describe('screen.aboveKeyboard', () => {
   it('keeps the target selector valid and scoped even while the keyboard is hidden', async () => {
     autoAdvanceTimers();
     const h = harness({ transition: 0 });
-    await using context = await launch(h.engine, { app: { bundleId: 'Settings' } });
+    await using context = await launch(h.engine);
     await context.app.open();
     const { screen } = context;
     const bad = screen.aboveKeyboard(screen.locator('@e3'));
