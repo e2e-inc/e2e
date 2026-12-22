@@ -117,6 +117,10 @@ const PERMISSION_TYPES: Readonly<Record<string, Protocol.Browser.PermissionType>
   'screen-wake-lock': 'wakeLockScreen',
 };
 
+const NEWER_PERMISSION_TYPES: Readonly<Record<string, readonly Protocol.Browser.PermissionType[]>> = {
+  'local-network-access': ['localNetwork', 'loopbackNetwork'],
+};
+
 export interface ChromiumTab {
   page: CdpPage;
   readonly opener: ChromiumTab | undefined;
@@ -541,7 +545,14 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     await grantPermissions({
       grantPermissions: async (names) => {
         const types = [...new Set(names.map((name) => PERMISSION_TYPES[name]).filter((type) => type !== undefined))];
-        await root.send('Browser.grantPermissions', { permissions: types, ...context });
+        const newer = names.flatMap((name) => NEWER_PERMISSION_TYPES[name] ?? []);
+        try {
+          await root.send('Browser.grantPermissions', { permissions: [...types, ...newer], ...context });
+        } catch (error) {
+          const unknown = /Unknown permission type: ([A-Za-z]+)/.exec(error instanceof Error ? error.message : '')?.[1];
+          if (!newer.some((type) => type === unknown)) throw error;
+          await root.send('Browser.grantPermissions', { permissions: types, ...context });
+        }
       },
       clearPermissions: async () => {
         await root.send('Browser.resetPermissions', context);
@@ -576,6 +587,8 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
       }, this.pageLogs, { ownNavigation: () => false, testPage: () => undefined });
       const override = userAgentOverride(this.settings.userAgent, this.settings.locale);
       if (override !== undefined) void session.send('Emulation.setUserAgentOverride', override).catch(() => undefined);
+      const { timezoneId } = this.settings;
+      if (timezoneId !== undefined) void session.send('Emulation.setTimezoneOverride', { timezoneId }).catch(() => undefined);
       void binding.network.attachServiceWorker(session).catch(() => releaseTarget(connection, sessionId));
       return;
     }
@@ -1596,7 +1609,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
 
   measureViewportIntersection(ref: NodeRef, operation: EngineCall): Promise<ViewportIntersection> {
     return this.guard(operation, 'measure viewport intersection', (current) =>
-      this.readingTab(current, (tab) => measureCdpViewportIntersection(tab.page, ref, tab.refs, current)));
+      this.readingTab(current, (tab) => measureCdpViewportIntersection(tab.page, ref, tab.refs, current)), translateCdpError, 'full');
   }
 
   locate(expression: LocatorExpression, operation: EngineCall): Promise<readonly SemanticNode[]> {
@@ -1606,7 +1619,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
       });
       tab.check();
       return located.nodes;
-    }), translateReadError);
+    }), translateReadError, 'full');
   }
 
   private readingTab<T>(operation: EngineCall, read: (tab: ChromiumTabTarget) => Promise<T>): Promise<T> {

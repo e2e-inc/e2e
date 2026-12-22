@@ -210,6 +210,7 @@ describe('names from content and precedence', () => {
       <table>
         <tr data-testid="labelled-checkbox"><td><input type="checkbox" id="done"></td><td>Audit</td></tr>
         <tr data-testid="file"><td>Report</td><td><input type="file"></td></tr>
+        <tr data-testid="image-submit"><td>Statement</td><td><input type="image" src="${PIXEL}" width="20" height="20"></td></tr>
         <tr data-testid="labelled-switch"><td><x-toggle id="push" role="switch"></x-toggle></td></tr>
         <tr data-testid="labelled-button"><td><button id="go">Go</button></td><td>Deploy</td></tr>
       </table>
@@ -247,6 +248,7 @@ describe('names from content and precedence', () => {
       ['own-label', 'textbox', 'Inside'],
       ['labelled-checkbox', 'row', 'Done Audit'],
       ['file', 'row', 'Report Choose File'],
+      ['image-submit', 'row', 'Statement Submit'],
       ['labelled-switch', 'row', 'Notifications'],
       ['labelled-button', 'row', 'Launch Deploy'],
     ];
@@ -440,6 +442,7 @@ describe('names from content and precedence', () => {
       <h2 data-testid="note">Title <span role="note" title="Aside">Note text</span></h2>
       <a href="#" data-testid="structure"><p>Read <strong>more</strong></p><ul><li>about it</li></ul></a>
       <button aria-labelledby="reference" data-testid="reference">x</button><span id="reference">Sent <span role="status">4</span></span>
+      <table><tr><td data-testid="nested-table"><table><caption>Tracking events</caption><tr><td>Delivered</td></tr></table></td></tr></table>
     `);
     const { tree } = await capture();
     const byTestId = new Map(flatten(tree).map((node) => [node.testId, node]));
@@ -455,6 +458,7 @@ describe('names from content and precedence', () => {
       ['note', 'heading', 'Title Aside'],
       ['structure', 'link', 'Read more about it'],
       ['reference', 'button', 'Sent 4'],
+      ['nested-table', 'cell', 'Tracking events'],
     ];
     for (const [testId, role, name] of cases) {
       expect(byTestId.get(testId), testId).toMatchObject({ role, name });

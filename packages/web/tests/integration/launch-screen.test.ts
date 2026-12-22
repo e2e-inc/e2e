@@ -40,15 +40,29 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
         response.end('<title>Ready</title><img src="/hangs">');
         return;
       }
-      if (request.url === '/lazy-editor') {
+      if (request.url === '/cell-editor') {
+        response.end(`<!doctype html><div role="row"><div role="gridcell" id="price" tabindex="0">12</div><div role="gridcell" id="qty" tabindex="-1">5</div></div><script>
+          price.addEventListener('focus', () => { const field = document.createElement('input'); field.value = price.textContent; price.replaceChildren(field); field.select(); }, { once: true });
+          price.onkeydown = (event) => { if (event.target === price && event.key === 'ArrowRight') qty.focus(); };
+        </script>`);
+        return;
+      }
+      if (request.url === '/lazy-editor' || request.url === '/lazy-editor?microtask') {
         response.end(`<!doctype html><label>Formula bar <input value="Total"></label><script>
           const original = document.querySelector('input');
-          original.addEventListener('focus', () => {
+          const upgrade = () => {
             const upgraded = original.cloneNode();
             upgraded.value = original.value;
             original.replaceWith(upgraded);
             upgraded.focus();
-          }, { once: true });
+          };
+          original.addEventListener('focus', ${request.url.endsWith('?microtask') ? '() => queueMicrotask(upgrade)' : 'upgrade'}, { once: true });
+        </script>`);
+        return;
+      }
+      if (request.url === '/equation') {
+        response.end(`<!doctype html><math tabindex="0" aria-label="Formula"><mi>x</mi></math><label hidden>Formula input <input value="x"></label><script>
+          document.querySelector('math').onkeydown = (event) => { if (event.key === 'Enter') { document.querySelector('label').hidden = false; document.querySelector('input').focus(); } };
         </script>`);
         return;
       }
@@ -56,6 +70,12 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
         response.end(`<!doctype html><input id="proxy" aria-label="Search cards" readonly>
           <div id="popup" popover="manual"><label>Search query <input id="search"></label></div><script>
           proxy.onfocus = () => { popup.showPopover(); search.focus(); };
+        </script>`);
+        return;
+      }
+      if (request.url === '/grid-editor') {
+        response.end(`<!doctype html><div role="gridcell" id="price" tabindex="0">12</div><script>
+          price.onfocus = () => { const field = document.createElement('input'); field.value = price.textContent; price.replaceWith(field); field.select(); };
         </script>`);
         return;
       }
@@ -270,7 +290,7 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     expect(await context.screen.url()).toBe(`${url}/?step=pay`);
   });
 
-  it('locates again a field the app replaces as it takes focus, for focus(), press() and fill()', async () => {
+  it('reaches the copy the app swaps in for a field as it takes focus, for focus(), press() and fill()', async () => {
     await using context = await open();
     const formula = context.screen.getByRole('textbox', { name: 'Formula bar' });
     const focusedSelection = () => context.screen.evaluate(() => {
@@ -286,9 +306,12 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     await context.screen.navigate('/lazy-editor');
     await formula.fill('Sum');
     expect(await context.screen.evaluate(() => document.querySelector('input')!.value)).toBe('Sum');
+    await context.screen.navigate('/lazy-editor?microtask');
+    await formula.fill('Sum');
+    expect(await context.screen.evaluate(() => document.querySelector('input')!.value)).toBe('Sum');
   });
 
-  it('sends focus() and press() input to the field the focus handler hands focus to', async () => {
+  it('sends focus() and press() input to the field the focus handler hands focus to, even when it replaces the target', async () => {
     await using context = await open();
     const proxy = context.screen.getByRole('textbox', { name: 'Search cards' });
     const query = context.screen.getByRole('textbox', { name: 'Search query' });
@@ -299,6 +322,20 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     await context.screen.navigate('/search-popover');
     await proxy.press('d');
     expect(await query.inputValue()).toBe('d');
+    await context.screen.navigate('/grid-editor');
+    await context.screen.locator('#price').press('5');
+    expect(await context.screen.locator('input').inputValue()).toBe('5');
+  });
+
+  it('focuses a focusable MathML formula for focus() and press(), as Playwright does', async () => {
+    await using context = await open();
+    const formula = context.screen.locator('math');
+    await context.screen.navigate('/equation');
+    await formula.focus();
+    expect(await context.screen.evaluate(() => document.activeElement === document.querySelector('math'))).toBe(true);
+    await context.screen.navigate('/equation');
+    await formula.press('Enter');
+    expect(await context.screen.getByRole('textbox', { name: 'Formula input' }).isVisible()).toBe(true);
   });
 
   it('presses Playwright key names and a character off the US layout on screen.keyboard', async () => {
@@ -313,5 +350,12 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     } finally {
       await context.dispose();
     }
+  });
+
+  it('gives focus back to the target before press() when its first focus mounts an editor inside it', async () => {
+    await using context = await open();
+    await context.screen.navigate('/cell-editor');
+    await context.screen.locator('#price').press('ArrowRight');
+    expect(await context.screen.evaluate(() => document.activeElement!.id)).toBe('qty');
   });
 });

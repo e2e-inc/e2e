@@ -80,6 +80,9 @@ async function listen() {
       const body = gzipSync('żółw');
       res.writeHead(200, { 'Content-Encoding': 'gzip', 'Content-Length': body.length });
       res.end(body);
+    } else if (req.url === '/corrupt') {
+      res.writeHead(200, { 'Content-Encoding': 'gzip' });
+      res.end('{"ok":true}');
     } else if (req.url === '/encoded') {
       res.writeHead(200, { 'Content-Encoding': 'custom' });
       res.write('opaque');
@@ -104,7 +107,7 @@ async function listen() {
       res.writeHead(200, { 'Content-Type': 'application/javascript' });
       res.end(`addEventListener('message', async (event) => {
         const { headers } = await fetch('/echo').then((response) => response.json());
-        event.source.postMessage([navigator.language, headers['user-agent'], headers['accept-language']]);
+        event.source.postMessage([navigator.language, headers['user-agent'], headers['accept-language'], Intl.DateTimeFormat().resolvedOptions().timeZone]);
       });`);
     } else if (req.url === '/cross') {
       const dest = req.headers.host === new URL(app.origin).host ? other : app;
@@ -133,6 +136,9 @@ async function listen() {
     } else if (req.url === '/bad' || req.url === '/favicon.ico') {
       res.writeHead(404);
       res.end();
+    } else if (req.url === '/isolated') {
+      res.writeHead(200, { 'Content-Type': 'text/html', 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'require-corp' });
+      res.end('<html><body>isolated</body></html>');
     } else if (req.url === '/') {
       res.writeHead(200, { 'Content-Type': 'text/html' });
       res.end('<html><body>test</body></html>');
@@ -566,7 +572,7 @@ describe('direct Chromium services', () => {
     expect(errors).toEqual([]);
   });
 
-  it('decodes supported route.fetch encodings and keeps the upstream encoding headers', async () => {
+  it('decodes supported route.fetch encodings, keeps the upstream encoding headers, and rejects an undecodable body', async () => {
     const { manager, errors } = network();
     await manager.attachSession(session);
     await navigate(session);
@@ -586,6 +592,11 @@ describe('direct Chromium services', () => {
       r.headers.get('content-encoding'), r.headers.get('content-length'), await r.text()
     ])`)).toEqual(['gzip', String(gzipSync('żółw').byteLength), 'żółw']);
     expect(await evaluate("fetch('/encoded').then(r => r.json())")).toEqual({ encoding: 'custom', length: null, body: 'opaque' });
+    await manager.addRoute('/corrupt', async (route) => {
+      const body = await route.fetch().then((response) => response.text(), (cause: unknown) => String(cause));
+      await route.fulfill({ body });
+    }, call());
+    expect(await evaluate("fetch('/corrupt').then(r => r.text())")).toContain("route.fetch failed: failed to decompress 'gzip' encoding: Error: incorrect header check");
     expect(errors).toEqual([]);
   });
 
@@ -1492,11 +1503,12 @@ process.stdin.on('end', () => {
     }
   });
 
-  it('gives a service worker the configured user agent and locale', async () => {
-    const { worker } = await startWorker({ userAgent: 'Dispatch/23', locale: 'de-DE' }, { app: appAt(app.origin) });
+  it('gives a service worker in another renderer the configured user agent, locale and time zone', async () => {
+    const { worker } = await startWorker({ userAgent: 'Dispatch/23', locale: 'de-DE', timezoneId: 'Pacific/Chatham' }, { app: appAt(app.origin) });
     try {
       const tab = await testPage((await openHandle(worker)).handle);
-      await tab.goto(app.origin);
+      await tab.goto(resolveUrl('/isolated'));
+      expect(await tab.evaluate(() => crossOriginIsolated)).toBe(true);
       expect(await tab.evaluate(async () => {
         const container = navigator.serviceWorker;
         await container.register('/identity.js');
@@ -1505,7 +1517,7 @@ process.stdin.on('end', () => {
           container.addEventListener('message', (event) => resolve(event.data), { once: true });
           active?.postMessage('identify', []);
         });
-      })).toEqual(['de-DE', 'Dispatch/23', 'de-DE']);
+      })).toEqual(['de-DE', 'Dispatch/23', 'de-DE', 'Pacific/Chatham']);
     } finally {
       await worker.dispose({ signal: AbortSignal.timeout(10_000) });
     }
@@ -1541,10 +1553,15 @@ process.stdin.on('end', () => {
         if (next.state !== 'installed') {
           await new Promise<void>((resolve) => next.addEventListener('statechange', () => { if (next.state === 'installed') resolve(); }));
         }
+        const activated = new Promise<void>((resolve) => next.addEventListener('statechange', () => { if (next.state === 'activated') resolve(); }));
         next.postMessage('skip', []);
-        return (await fetch('/version')).text();
+        const during = await fetch('/version').then((response) => response.text(), (error: unknown) => String(error));
+        await activated;
+        return [during, await (await fetch('/version')).text()];
       });
-      expect(await withTimeout(fetched, 10_000, () => new Error('the fetch never settled'))).toMatch(/^v\d+$/);
+      const [during, after] = await withTimeout(fetched, 10_000, () => new Error('the fetch never settled'));
+      expect(during).toMatch(/^(v\d+|TypeError: Failed to fetch)$/);
+      expect(after).toMatch(/^v\d+$/);
     } finally {
       await worker.dispose({ signal: AbortSignal.timeout(10_000) });
     }

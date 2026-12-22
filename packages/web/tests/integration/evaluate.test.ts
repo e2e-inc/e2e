@@ -76,12 +76,12 @@ describe('screen.evaluate error boundaries', () => {
     });
   });
 
-  it('preserves JSON results, explicit arguments, and zero-argument invocation', async () => {
+  it('preserves JSON results and explicit arguments, and calls a function with one argument when none is given', async () => {
     await expect(browser.shown.evaluate((value: { count: number }) => ({ count: value.count + 1 }), { count: 4 }))
       .resolves.toEqual({ count: 5 });
     await expect(browser.shown.evaluate('async () => ({ success: false, message: "ordinary data" })'))
       .resolves.toEqual({ success: false, message: 'ordinary data' });
-    await expect(browser.shown.evaluate('function () { return arguments.length; }')).resolves.toBe(0);
+    await expect(browser.shown.evaluate('function () { return [arguments.length, typeof arguments[0]]; }')).resolves.toEqual([1, 'undefined']);
     await expect(browser.shown.evaluate('function () { return arguments.length; }', null)).resolves.toBe(1);
     const store = { name: 'Mill' };
     await expect(browser.shown.evaluate((list: { stores: object[]; selected: object }) => list.stores.indexOf(list.selected), { stores: [store], selected: store }))
@@ -132,8 +132,9 @@ describe('screen.evaluate error boundaries', () => {
     await expect(browser.shown.evaluate('() => document.body')).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     await expect(browser.shown.evaluate('() => document.querySelector("div").getBoundingClientRect().toJSON()'))
       .resolves.toMatchObject({ width: expect.any(Number) });
-    await expect(browser.shown.evaluate('() => { const item = { sku: "a" }; return [item, item]; }'))
-      .resolves.toEqual([{ sku: 'a' }, { sku: 'a' }]);
+    const [first, second] = await browser.shown.evaluate('() => { const item = { sku: "a" }; return [item, item]; }') as JsonValue[];
+    expect(first).toEqual({ sku: 'a' });
+    expect(second).toBe(first);
     await expect(browser.shown.evaluate('() => "quote \\" line\\n\\u2028 \\ud83d\\ude00 lone \\ud800"'))
       .resolves.toBe('quote " line\n\u2028 \ud83d\ude00 lone \ud800');
   });
@@ -152,6 +153,13 @@ describe('screen.evaluate error boundaries', () => {
     await expect(browser.shown.evaluate('() => typeof window.Map')).resolves.toBe('number');
     await expect(opened.handle.locate(selectorNode('div'), call({ timeoutMs: 5_000 })))
       .rejects.toMatchObject({ code: 'EVALUATE_FAILED', category: 'test' });
+  });
+
+  it('returns each object the page returned once the page replaced Map with one that lacks methods or lies', async () => {
+    await page.setContent('<script>window.Map = class {};</script>');
+    await expect(browser.shown.evaluate('() => { const item = { sku: "a" }; return [item, item]; }')).resolves.toEqual([{ sku: 'a' }, { sku: 'a' }]);
+    await page.setContent('<script>window.Map = class { set(key, id) { this.last = id; } get() { return this.last >= 1 ? 1 : undefined; } };</script>');
+    await expect(browser.shown.evaluate('() => [{ sku: "a" }, { sku: "b" }]')).resolves.toEqual([{ sku: 'a' }, { sku: 'b' }]);
   });
 
   it('runs keepNames output after the code deleted Object', async () => {

@@ -82,6 +82,7 @@ describe('role mapping', () => {
       <button aria-pressed="FALSE" data-testid="unpressed">Italic</button>
       <div role="button" aria-disabled="TRUE" tabindex="0" data-testid="disabled">Delete</div>
       <div role="Article"><header data-testid="article-header">Card</header></div>
+      <div role="feed region"><header data-testid="feed-header">Updates</header></div>
       <header data-testid="page-header">Site</header>
     `);
     const nodes = await rolesByTestId();
@@ -93,6 +94,7 @@ describe('role mapping', () => {
     expect(nodes.get('unpressed')?.states).toMatchObject({ pressed: false });
     expect(nodes.get('disabled')?.states).toMatchObject({ disabled: true });
     expect(nodes.get('article-header')?.role).toBeUndefined();
+    expect(nodes.get('feed-header')?.role).toBe('banner');
     expect(nodes.get('page-header')?.role).toBe('banner');
     expect(await page.getByRole('button', { name: 'Save' }).count()).toBe(1);
     expect(await page.getByRole('menuitem', { name: 'File' }).count()).toBe(1);
@@ -767,6 +769,19 @@ describe('HTML-AAM implicit roles in Chromium role queries', () => {
     expect(await locateIds('button', 'Hidden Shown')).toEqual([]);
   });
 
+  it('reads an image-map area link and a datalist by their implicit roles on the located node, which toHaveRole compares', async () => {
+    const tab = await testPage(handle);
+    await tab.setContent(`
+      <img usemap="#plan" alt="Floor plan" width="20" height="10" src="${PIXEL}">
+      <map name="plan"><area shape="rect" coords="0,0,10,10" href="#room" alt="Room 1" data-testid="area"></map>
+      <input list="cities" aria-label="City"><datalist id="cities" data-testid="datalist"><option value="Paris"></option></datalist>
+    `);
+    const roleOf = async (value: string) =>
+      (await handle.locate({ kind: 'query', query: { kind: 'testId', value: { kind: 'string', value, exact: true } } }, op))[0]?.role;
+    expect(await roleOf('area')).toBe('link');
+    expect(await roleOf('datalist')).toBe('listbox');
+  });
+
   it('resolves reflected ariaLabelledByElements in role queries and raw role= selectors', async () => {
     const tab = await testPage(handle);
     await tab.setContent(`
@@ -787,7 +802,7 @@ describe('HTML-AAM implicit roles in Chromium role queries', () => {
 
   it('filters testId candidates by value and positions a selector within another in-page past 50000 elements, and fails broad queries with at most 50000', async () => {
     const tab = await testPage(handle);
-    await tab.setContent('<div id="root"></div>');
+    await tab.setContent('<div id="root"></div><section data-testid="sec"><div class="wrapper"><div class="inner"><button>Go</button></div></div></section>');
     await tab.evaluate(() => {
       const root = document.getElementById('root')!;
       const frag = document.createDocumentFragment();
@@ -805,6 +820,11 @@ describe('HTML-AAM implicit roles in Chromium role queries', () => {
     const within: LocatorExpression = { kind: 'custom', type: 'selector', value: 'span', scope: { kind: 'custom', type: 'selector', value: '#root' } };
     const last = await handle.locate({ kind: 'index', source: within, index: 'last' }, op);
     expect(last.map((node) => node.testId)).toEqual(['r50000']);
+    const light: LocatorExpression = { kind: 'custom', type: 'selector', value: 'css:light=[data-testid="r1234"]', scope: { kind: 'custom', type: 'selector', value: '#root' } };
+    expect((await handle.locate(light, op)).map((node) => node.testId)).toEqual(['r1234']);
+    const button: LocatorExpression = { kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'button', exact: true } }, scope: { kind: 'custom', type: 'selector', value: 'div.wrapper > div.inner' } };
+    expect((await handle.locate({ kind: 'filter', source: { kind: 'custom', type: 'selector', value: 'section' }, has: button }, op)).map((node) => node.testId)).toEqual(['sec']);
+    expect(await handle.locate({ kind: 'filter', source: { kind: 'custom', type: 'selector', value: 'section' }, hasNot: button }, op)).toEqual([]);
     await expect(
       handle.locate({ kind: 'query', query: { kind: 'testId', value: { kind: 'regexp', source: '^r', flags: '' } } }, op),
     ).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('at most 50000 candidates') });

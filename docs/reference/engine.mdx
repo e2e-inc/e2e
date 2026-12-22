@@ -291,7 +291,7 @@ which member. Two gaps are found as the handle opens:
 | `navigate`, `back`, `resize`, `openApp`, `closeApp`, `reset` | - | `screen.navigate()`, `screen.back()`, `app.open()`, `app.close()`, `context.storage.clear()`, and the agent's `navigate`, `back`, and `resize_viewport` verbs. See [Navigation](#navigation). |
 | `flush` | - | Waiting for background handlers before the verdict. See [`flush`](#flush). |
 | `info` | - | Facts about the handle on the trace page. |
-| `domClasses: true` | - | `expect(locator).toHaveClass()` reads the DOM `class` attribute. |
+| `domClasses: true` | - | Located nodes are DOM elements: `expect(locator).toHaveClass()` reads the DOM `class` attribute, and `toHaveScreenshot({ mask })` masks them as Playwright's in-page overlays cover elements. |
 | `logs: true` | - | [`app.logs`](/reference/app#logs) and [`screen.logs`](/reference/context#screen-logs-and-screen-errors), read from the handle's `console` [events](#events). |
 | `errors: true` | - | [`app.errors`](/reference/app#errors) and [`screen.errors`](/reference/context#screen-logs-and-screen-errors), read from the handle's `pageError` [events](#events). |
 | `extend` | - | Members on `context` and each screen, and agent tools. See [Extensions](#extensions). |
@@ -437,7 +437,7 @@ the harness tapped first, or the model said the field already has it.
 
 | Throws | When |
 | --- | --- |
-| `NOT_ACTIONABLE` | `type` when nothing that accepts the keys has focus (for example, no editable field on the web, or on desktop a disabled control, status item, windowless app, or `replace: true` without an editable field). |
+| `NOT_ACTIONABLE` | `type` when nothing that accepts the keys has focus (for example, on the web the page itself or a read-only field, or on desktop a disabled control, status item, windowless app, or `replace: true` without an editable field). |
 | `UNSUPPORTED_CAPABILITY` | `press` with a key the surface cannot deliver. |
 
 ### Lifecycle

@@ -150,7 +150,7 @@ describe('browser route and waitForResponse decisions', () => {
       expect(upstream.url).toBe(`${origin}/echo`);
       expect(upstream.headers['content-type']).toContain('application/json');
       const echo = await upstream.json<Echo>();
-      expect(echo.headers['x-gate']).toBe('open-sesame');
+      expect([echo.headers['x-gate'], echo.headers['accept-encoding']]).toEqual(['open-sesame', 'gzip,deflate,br']);
       expect(JSON.parse(await upstream.text())).toEqual(echo);
       await route.fulfill({ json: { ...echo, amended: true } });
     });
@@ -475,6 +475,23 @@ describe('browser route and waitForResponse decisions', () => {
     }
   });
 
+  it('reads the loading title while a route handler holds a link navigation', async () => {
+    await browser.route('/checkout', (route) => route.fulfill({
+      contentType: 'text/html',
+      body: `<!doctype html><title>Order checkout</title><a href="${origin}/report">Open sales report</a>`,
+    }));
+    await browser.shown.navigate('/checkout');
+    let pending: string | undefined;
+    await browser.route('**/report', async (route) => {
+      pending = await browser.shown.title();
+      await route.fulfill({ contentType: 'text/html', body: '<title>Sales report</title>' });
+    });
+    const [link] = await surface.locate({ kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'link', exact: true } } }, call({ timeoutMs: 5_000 }));
+    await surface.perform(link!.ref, { kind: 'tap' }, call({ timeoutMs: 5_000 }));
+    expect(pending).toBe(`Loading ${origin}/report`);
+    expect(await browser.shown.title()).toBe('Sales report');
+  });
+
   it('finishes an action when the page opens a dialog right after it and the handler answers later', async () => {
     let answer = (): void => undefined;
     const answered = new Promise<void>((resolve) => {
@@ -709,6 +726,16 @@ describe('browser route and waitForResponse decisions', () => {
     expect(hits.get('/api/quote')).toBeUndefined();
   });
 
+  it('fallback skips an older route the handler unrouted first', async () => {
+    await browser.route('**/api/**', (route) => route.fulfill({ body: 'regular' }));
+    await browser.route(/quote$/, (route) => route.fulfill({ body: 'sale' }));
+    await browser.route('**/api/quote', async (route) => {
+      await browser.unroute(/quote$/);
+      await route.fallback();
+    });
+    expect(await fetchText(`${origin}/api/quote`)).toBe('regular');
+  });
+
   const SHARED_PATTERNS: readonly (readonly [pattern: string, pathname: string, matches: boolean])[] = [
     ['**/api/quote', '/api/quote', true],
     ['/api/quote', '/api/quote', true],
@@ -940,10 +967,14 @@ describe('browser route and waitForResponse decisions', () => {
     expect(hits.get('/api/quote')).toBe(1);
   });
 
-  it('fallback hands the request to the route before it', async () => {
-    await browser.route('**/api/**', (route) => route.fulfill({ body: 'earlier' }));
-    await browser.route('**/api/quote', (route) => route.fallback());
-    expect(await fetchText(`${origin}/api/quote`)).toBe('earlier');
+  it('fallback hands the request to the route before it once the handler ends', async () => {
+    let attempts = 0;
+    await browser.route('**/api/**', (route) => route.fulfill({ body: `earlier after ${attempts}` }));
+    await browser.route('**/api/quote', async (route) => {
+      await route.fallback();
+      attempts += 1;
+    });
+    expect(await fetchText(`${origin}/api/quote`)).toBe('earlier after 1');
     expect(hits.get('/api/quote')).toBeUndefined();
   });
 
@@ -991,9 +1022,10 @@ describe('browser route and waitForResponse decisions', () => {
   });
 
   it.each([
-    ['a 307 replays the body', '/redirect-307', 'POST', '17A'],
-    ['a 302 drops the body', '/redirect', 'GET', ''],
-  ])('reports the continue overrides the redirect carries when %s', async (_name, target, method, body) => {
+    ['the request is not redirected', '/echo', 'POST', '17A', 'hop=page'],
+    ['a 307 replays the body', '/redirect-307', 'POST', '17A', 'hop=redirect'],
+    ['a 302 drops the body', '/redirect', 'GET', '', 'hop=redirect'],
+  ])('reports the continue overrides the request carries when %s', async (_name, target, method, body, cookie) => {
     await browser.route(`**${target}`, (route) => route.continue({ postData: '17A', headers: { ...route.request.headers, 'x-tier': 'flex' } }));
     await page.evaluate(() => { document.cookie = 'hop=page'; });
     const [request, response, echo] = await Promise.all([
@@ -1001,9 +1033,9 @@ describe('browser route and waitForResponse decisions', () => {
       browser.waitForResponse('**/echo'),
       page.evaluate((url) => fetch(url, { method: 'POST', headers: { 'x-tier': 'basic' }, body: '3C' }).then((reply) => reply.json()), `${origin}${target}`) as Promise<Echo>,
     ]);
-    expect([echo.method, echo.body, echo.headers['x-tier'], echo.headers['cookie']]).toEqual([method, body, 'flex', 'hop=redirect']);
+    expect([echo.method, echo.body, echo.headers['x-tier'], echo.headers['cookie']]).toEqual([method, body, 'flex', cookie]);
     for (const view of [request, response.request]) {
-      expect([view.method, view.postData ?? '', view.headers['x-tier'], view.headers['cookie']]).toEqual([method, body, 'flex', 'hop=redirect']);
+      expect([view.method, view.postData ?? '', view.headers['x-tier'], view.headers['cookie']]).toEqual([method, body, 'flex', cookie]);
     }
   });
 
@@ -1082,6 +1114,14 @@ describe('browser route and waitForResponse decisions', () => {
     expect(await fetchBytes(`${origin}/binary`)).toEqual([...ALL_BYTES]);
   });
 
+  it('fulfills a cross-origin request readable by the page, with Origin added to Vary', async () => {
+    const vary = (url: string) => page.evaluate((target) => fetch(target, { credentials: 'include' }).then((reply) => reply.headers.get('vary')), url);
+    await browser.route('**/api/quote', (route) => route.fulfill({ json: {}, headers: { 'Access-Control-Expose-Headers': 'Vary' } }));
+    expect(await vary(`${otherOrigin}/api/quote`)).toBe('Origin');
+    await browser.route('**/api/quote', (route) => route.fulfill({ json: {}, headers: { 'Access-Control-Expose-Headers': 'Vary', Vary: 'Accept' } }));
+    expect(await vary(`${otherOrigin}/api/quote`)).toBe('Accept, Origin');
+  });
+
   it('fulfills a newline-joined set-cookie as one cookie per line', async () => {
     await browser.route('**/api/quote', (route) =>
       route.fulfill({ headers: { 'Set-Cookie': 'a=b\nc=d; Path=/' }, body: '' }));
@@ -1089,11 +1129,16 @@ describe('browser route and waitForResponse decisions', () => {
     expect((await browser.cookies()).map(({ name, value }) => `${name}=${value}`).toSorted()).toEqual(['a=b', 'c=d']);
   });
 
-  it('fulfills under the given contentType or a content-type header', async () => {
+  it('fulfills under the given contentType or the last content-type header', async () => {
     await browser.route('**/api/quote', (route) => route.fulfill({ json: { cents: 1 }, contentType: 'application/vnd.quote+json' }));
     expect(await fetchReply(`${origin}/api/quote`)).toEqual({ contentType: 'application/vnd.quote+json', body: '{"cents":1}' });
     await browser.route('**/api/quote', (route) => route.fulfill({ path: 'quote.json', headers: { 'Content-Type': 'text/plain' } }));
     expect(await fetchReply(`${origin}/api/quote`)).toEqual({ contentType: 'text/plain', body: '{"cents":4200}\n' });
+    await browser.route('**/api/quote', (route) => route.fulfill({
+      json: { cents: 2 },
+      headers: { 'content-type': 'application/json', 'Content-Type': 'application/problem+json' },
+    }));
+    expect(await fetchReply(`${origin}/api/quote`)).toEqual({ contentType: 'application/problem+json', body: '{"cents":2}' });
   });
 
   it.each([
