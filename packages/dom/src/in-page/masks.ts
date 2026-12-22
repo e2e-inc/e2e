@@ -64,7 +64,7 @@ export function placeMasks(selector: string): MaskState {
       for (const animation of root.getAnimations()) animations.add(animation);
     }
     for (const animation of animations) {
-      if (animation.effect === null || animation.playbackRate === 0 || animation.playState === 'paused') continue;
+      if (animation.effect === null || animation.playbackRate === 0) continue;
       if (typeof ScrollTimeline === 'function' && animation.timeline instanceof ScrollTimeline) continue;
       const end = animation.effect.getComputedTiming().endTime;
       try {
