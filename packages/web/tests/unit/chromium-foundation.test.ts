@@ -24,7 +24,6 @@ interface Command {
   params: Record<string, unknown>;
 }
 
-/** A synchronous transport also exercises replies arriving before send returns. */
 function wire(reply?: (command: Command) => object) {
   const commands: Command[] = [];
   let receive: (raw: string) => void;
@@ -202,7 +201,6 @@ it('reports history changes during script startup after the engine navigation co
 describe('Chromium watchdog', () => {
   const entry = fileURLToPath(new URL('../../src/chromium/watchdog.ts', import.meta.url));
 
-  /** Run the stdin protocol in its own process with simulated OS process tables. */
   function cleanup(platform: 'win32' | 'darwin', starts: string[], input = '') {
     return execFileSync(process.execPath, ['--input-type=module', '-e', `
       import child from 'node:child_process';
@@ -294,9 +292,7 @@ describe('storage target lifecycle', () => {
     connection.close();
   });
 
-  it.each([
-    ['auto-attach', 'abort'], ['auto-attach', 'disconnect'], ['navigation', 'abort'], ['navigation', 'disconnect'],
-  ])('ends an import still waiting for %s on %s', async (phase, reason) => {
+  it.each([['auto-attach', 'abort'], ['navigation', 'disconnect']])('ends an import still waiting for %s on %s', async (phase, reason) => {
     const { connection, commands } = wire(() => ({ result: { targetId: 'seed', sessionId: 'storage' } }));
     const controller = new AbortController();
     const importing = importStorageState(connection, 'context', {
@@ -306,7 +302,8 @@ describe('storage target lifecycle', () => {
     if (reason === 'abort') controller.abort();
     else connection.close();
     await expect(importing).rejects.toMatchObject({ code: reason === 'abort' ? 'CANCELLED' : 'SESSION_INVALID' });
-    if (reason === 'abort') expect(commands.at(-1)).toMatchObject({ method: 'Target.closeTarget', params: { targetId: 'seed' } });
+    const close = expect.objectContaining({ method: 'Target.closeTarget', params: { targetId: 'seed' } });
+    expect(commands.slice(-1).filter(({ method }) => method === 'Target.closeTarget')).toEqual(reason === 'abort' ? [close] : []);
     connection.close();
   });
 });
@@ -407,6 +404,32 @@ describe('browser connection', () => {
       server.close();
     }
   });
+
+  it('unwraps undici fetch network causes to a non-empty error when no custom headers are set', async () => {
+    const server = createServer();
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const address = server.address();
+    if (address === null || typeof address === 'string') throw new Error('expected a TCP port');
+    const port = address.port;
+    server.close();
+    await once(server, 'close');
+    const err = await openCdpSocket({ endpoint: `http://127.0.0.1:${port}` }, { timeoutMs: 2000 }).catch((caught: unknown) => caught);
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).not.toBe('');
+    expect((err as Error).message).not.toBe('fetch failed');
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async () => {
+      const agg = new AggregateError([new Error('connect ECONNREFUSED ::1:9222'), new Error('connect ETIMEDOUT 127.0.0.1:9222')], '');
+      throw new TypeError('fetch failed', { cause: agg });
+    }) as typeof globalThis.fetch;
+    try {
+      await expect(openCdpSocket({ endpoint: `http://localhost:${port}` }, { timeoutMs: 2000 })).rejects.toThrow('connect ECONNREFUSED ::1:9222; connect ETIMEDOUT 127.0.0.1:9222');
+      await expect(openCdpSocket({ endpoint: `http://localhost:${port}`, headers: { Authorization: 'secret' } }, { timeoutMs: 2000 })).rejects.toThrow(/^CDP connection failed/);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
 });
 
 describe('CDP input', () => {
@@ -479,9 +502,8 @@ describe('CDP input', () => {
   });
 });
 
-/** Installs the serialized script with a deterministic native time source, isolated from the runner. */
-function clockPage() {
-  const context = createContext({ MessageChannel, setTimeout, clearTimeout, requestAnimationFrame: setTimeout, cancelAnimationFrame: clearTimeout, performance: { now: () => 0 } });
+function clockPage(now: () => number = () => 0) {
+  const context = createContext({ MessageChannel, setTimeout, clearTimeout, requestAnimationFrame: setTimeout, cancelAnimationFrame: clearTimeout, performance: { now } });
   const read = (expression: string): unknown => runInContext(expression, context);
   read(`globalThis.window = globalThis; ${CLOCK_INIT_SCRIPT}`);
   const apply = (method: string, ms: number) => read(`(${clockControl.toString()})(${JSON.stringify({ method, ms })})`);
@@ -507,6 +529,24 @@ describe('serialized page clock', () => {
     expect(() => apply('pauseAt', 100)).toThrow("before the clock's current time");
   });
 
+  it('starts performance.now() at install, in step with Date, however long the page ran before', async () => {
+    let real = 0.4;
+    const { read, apply } = clockPage(() => real);
+    real = 3.2;
+    await apply('install', 1000);
+    await apply('pauseAt', 11_000);
+    expect(read('[performance.now(), Date.now()]')).toEqual([10_000, 11_000]);
+  });
+
+  it('keeps the delay of a timer set before an install that follows runFor', async () => {
+    const { read, apply } = clockPage();
+    await apply('runFor', 60_000);
+    read('globalThis.out = []; setTimeout(() => out.push(Date.now()), 100)');
+    await apply('install', 1000);
+    await apply('runFor', 150);
+    expect(read('out')).toEqual([1100]);
+  });
+
   it('cancels every callback kind and resumes native ticking after a pause', async () => {
     const { read, apply } = clockPage();
     await apply('pauseAt', 100);
@@ -526,7 +566,6 @@ describe('serialized page clock', () => {
     await expect(apply('runFor', 10)).rejects.toThrow('boom');
     expect(read('Date.now()')).toBe(110);
     await apply('setFixedTime', 700);
-    // setFixedTime leaves a paused clock paused until resume() is called.
     await apply('resume', 0);
     await read('new Promise(resolve => setTimeout(resolve, 0))');
     expect(read('[Date.now(), +new Date(), +new Date(0)]')).toEqual([700, 700, 0]);

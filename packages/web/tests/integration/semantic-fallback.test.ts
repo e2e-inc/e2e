@@ -4,18 +4,16 @@ import { web } from '../../src/index.ts';
 import { decodePng } from '../helpers/png.ts';
 import { chromiumOf, testPage, appAt, call, openHandle, startWorker, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
-/** Delay only the semantic reader's response, leaving the screenshot and mask commands live. */
 function interceptDocumentReads(handle: AnySurface, wait: () => Promise<void> | undefined): void {
   const { connection } = chromiumOf(handle).target(undefined).page;
   const send = connection.send.bind(connection);
   vi.spyOn(connection, 'send').mockImplementation(async (method, params, session) => {
     const response = await send(method, params, session);
-    if (method === 'Runtime.getProperties') await wait();
+    if (method === 'Runtime.callFunctionOn' && typeof params === 'object' && params !== null && (params as { returnByValue?: unknown }).returnByValue === false) await wait();
     return response;
   });
 }
 
-/** Every semantic ref, including nested documents. */
 function nodes(node: SemanticNode): SemanticNode[] {
   return [node, ...(node.children ?? []).flatMap(nodes)];
 }

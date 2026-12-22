@@ -19,7 +19,6 @@ test('${TITLE}', async ({ app, agent, screen }) => {
 
 `;
 
-/** Supplies real tool-loop responses under a distinct model id without contacting a provider. */
 function counterModel(modelId: string): ModelInstance {
   const model = installFakeLoopModel((call) => {
     const screen = call.lastToolResult === '' ? call.prompt : call.lastToolResult;
@@ -53,6 +52,22 @@ describe('model attribution on replay', () => {
     project?.cleanup();
   });
 
+  it('replays a recording without a model and fails before replay with --no-cache', async () => {
+    const config = { targets: [counterTarget('counter')] };
+    const replayed = await runExisting(project, { config });
+    expect(replayed.exitCode).toBe(0);
+    expect(onlyActStep(replayed, TITLE).cache?.mode).toBe('self-finalized');
+
+    const missed = await runExisting(project, { config, runOptions: { cacheDir: 'empty-cache' } });
+    expect(missed.report.run.errors).toEqual([
+      expect.objectContaining({ code: 'MODEL_UNAVAILABLE', message: expect.stringContaining('agent.act') }),
+    ]);
+
+    const uncached = await runExisting(project, { config, runOptions: { noCache: true } });
+    expect(uncached.report.run.errors.map((error) => error.code)).toEqual(['MODEL_UNAVAILABLE']);
+    expect(uncached.results[0]?.attempts[0]?.steps.some((step) => step.api === 'agent.act')).toBe(false);
+  });
+
   it.each(['same', 'different', 'legacy', 'null', 'invalid-model', 'missing-provider', 'blank-model', 'oversized-provider', 'oversized-model'])('reports recording attribution without changing replay, %s', async (mode) => {
     const { file, entry } = recording;
     const known = mode === 'same' || mode === 'different';
@@ -80,7 +95,8 @@ describe('model attribution on replay', () => {
     expect(step.cache?.mode).toBe('self-finalized');
     expect(step.cache?.recordedBy).toEqual(known ? source : undefined);
     expect(step.model).toBeUndefined();
-    expect(lines.filter((line) => line.includes('recorded with'))).toEqual(mode === 'different' ? [expect.stringContaining('replayed · recorded with fake-loop/model-A')] : []);
+    const replayLine = expect.stringContaining('replayed · recorded with fake-loop/model-A');
+    expect(lines.filter((line) => line.includes('recorded with'))).toEqual(mode === 'different' ? [replayLine] : []);
     expect(readFileSync(file, 'utf8')).toBe(before);
     const traces = contentsUnder(path.join(project.dir, '.e2e/results')).filter(([name]) => name.endsWith('trace.md'));
     expect(traces.some(([, text]) => text.includes('recorded with `fake-loop/model-A`'))).toBe(known);

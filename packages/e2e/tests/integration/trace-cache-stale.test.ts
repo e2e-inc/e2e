@@ -1,5 +1,3 @@
-/** A matching end state cannot tell a tap on the wrong control from a cache hit. */
-
 import { describe, expect, it } from 'vitest';
 import type { StepExecutor } from '@e2e-dev/core/lib/agent/executor';
 import { EngineError } from 'e2e/engine';
@@ -57,7 +55,6 @@ describe('cached action on a stale node', () => {
       agents: { default: { executor } },
       cache: 'read-write' as const,
     };
-    /** Reset the screen for recording or one replay of that recording. */
     const run = async (change?: 'keep' | 'lose', strictCache = false) => {
       remount = change;
       target.id = 'original';
@@ -88,7 +85,6 @@ describe('cached action on a stale node', () => {
     }
   }, 60_000);
 
-  // The drag case retries through the drop target's lookup, which the stale source's relocation never checks.
   it.each(['tap', 'drag', 'drag with reused destination id'])('keeps a placeholder the recording did not capture on retry for %s', async (action) => {
     const project = createProject({ 'tests/move.e2e.ts': SUITE });
     const field: ScriptedNode = { id: 'original', role: 'textbox', name: 'Address' };
@@ -143,7 +139,6 @@ describe('cached action on a stale node', () => {
       return act(strictCache);
     };
     try {
-      // Recorded before the app gave the field a placeholder.
       expect((await act(false)).cache?.write).toBe('saved');
       expect((await replay('Billing address', true)).cache?.mode).toBe('self-finalized');
       expect(attempts).toEqual(['original', replacementId]);

@@ -1,16 +1,8 @@
-/**
- * A node inside a hidden frame reads as hidden: the frame element's own
- * `hidden` state, read in the document around it, counts for every node in
- * its document and in the frames nested under it. A `visible` or role query
- * there matches nothing, under an index too, as neither matches a hidden node.
- */
-
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { LocatorExpression } from '@e2e-dev/core/engine';
 import { web } from '../../src/index.ts';
 import { testPage, type TestPage, appAt, call, openHandle, startWorker, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
-/** Wraps `source` in `frame` scopes, outermost first, as a `browser.frameLocator` chain does. */
 function withinFrames(selectors: readonly string[], source: LocatorExpression): LocatorExpression {
   return selectors.reduceRight<LocatorExpression>(
     (inner, selector) => ({ kind: 'custom', type: 'frame', value: selector, source: inner }),
@@ -35,6 +27,8 @@ const DOCUMENT = `
     <iframe id="override" style="visibility: visible" srcdoc="<button>Override</button>"></iframe>
   </div>
   <iframe id="outer" style="visibility: hidden" srcdoc="<iframe id='inner' srcdoc='<button>Nested</button>'></iframe>"></iframe>
+  <iframe id="aria-hidden" aria-hidden="true" srcdoc="<button>Zoom in</button>"></iframe>
+  <div aria-hidden="true"><iframe id="aria-hidden-parent" srcdoc="<button>Send</button>"></iframe></div>
 `;
 
 describe('a node inside a hidden frame', () => {
@@ -79,6 +73,12 @@ describe('a node inside a hidden frame', () => {
     for (const expression of [VISIBLE_BUTTON, first, ROLE_BUTTON]) {
       expect(await handle.locate(withinFrames(['#hidden'], expression), operation)).toEqual([]);
       expect(await handle.locate(withinFrames(['#override'], expression), operation)).toHaveLength(1);
+    }
+  });
+
+  it('is a match of a role query in a frame that only aria-hidden hides from its parent document', async () => {
+    for (const frames of [['#aria-hidden'], ['#aria-hidden-parent']]) {
+      expect(await handle.locate(withinFrames(frames, ROLE_BUTTON), operation)).toHaveLength(1);
     }
   });
 

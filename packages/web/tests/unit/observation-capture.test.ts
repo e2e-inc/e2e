@@ -11,14 +11,12 @@ import { call, openHandle, startWorker, type AnyWorker, playwrightOf } from '../
 type ReadStage = 'evaluation' | 'metadata' | 'elements' | 'element' | 'frame';
 const workers = new Set<AnyWorker>();
 
-/** One externally completed protocol reply. */
 function deferred() {
   let resolve!: () => void;
   const promise = new Promise<void>((done) => { resolve = done; });
   return { promise, resolve };
 }
 
-/** A document with real capture shapes and one optional stalled protocol boundary. */
 function document(stalled?: ReadStage) {
   const gate = deferred();
   const checkpoint = async (stage: ReadStage) => { if (stalled === stage) await gate.promise; };
@@ -43,7 +41,6 @@ function document(stalled?: ReadStage) {
   };
   const captured = {
     dispose: vi.fn(async () => undefined),
-    // Runs the engine's page function on the read's result, as the page would.
     evaluate: vi.fn(async (read: (observation: unknown) => unknown) => {
       await checkpoint('metadata');
       return read({ nodes: [{ ...raw, ...(stalled === 'frame' || stalled === 'element' ? { frameSelector: '#child', frameInset: { x: 0, y: 0, width: 100, height: 80 } } : {}) }], ids: ['n1'], truncated: false, href: 'https://app.test' });
@@ -55,7 +52,6 @@ function document(stalled?: ReadStage) {
   return { gate, captured, elements, element, evaluateHandle, reader };
 }
 
-/** Opens an actual handle through a scripted browser, retaining its real ref ownership. */
 async function setup(stalled?: ReadStage) {
   const doc = document(stalled);
   const screenshot = vi.fn(async () => Buffer.from([1, 2, 3]));
@@ -200,11 +196,16 @@ describe('whole observation capture ownership', () => {
     fixture.gate.resolve();
     await vi.advanceTimersByTimeAsync(0);
     expect(fixture.captured.dispose).toHaveBeenCalledOnce();
-    if (stage === 'evaluation') expect(fixture.captured.evaluate).not.toHaveBeenCalled();
-    if (stage === 'metadata') expect(fixture.captured.getProperty).not.toHaveBeenCalled();
-    if (stage === 'elements') expect(fixture.elements.evaluateHandle).not.toHaveBeenCalled();
-    if (stage === 'elements' || stage === 'element' || stage === 'frame') expect(fixture.elements.dispose).toHaveBeenCalledOnce();
-    if (stage === 'element' || stage === 'frame') expect(fixture.element.dispose).toHaveBeenCalledOnce();
+    const late = {
+      evaluation: [fixture.captured.evaluate],
+      metadata: [fixture.captured.getProperty],
+      elements: [fixture.elements.evaluateHandle],
+      element: [],
+      frame: [],
+    };
+    for (const read of late[stage]) expect(read).not.toHaveBeenCalled();
+    expect(fixture.elements.dispose).toHaveBeenCalledTimes(['elements', 'element', 'frame'].includes(stage) ? 1 : 0);
+    expect(fixture.element.dispose).toHaveBeenCalledTimes(['element', 'frame'].includes(stage) ? 1 : 0);
   });
 
   it('times out stalled metadata within the operation budget when fallback is disabled', async () => {
@@ -241,7 +242,16 @@ describe('whole observation capture ownership', () => {
     expect(fixture.elements.dispose).not.toHaveBeenCalled();
     gate.resolve();
     await vi.advanceTimersByTimeAsync(0);
-    if (stage === 'mask') expect(fixture.screenshot).not.toHaveBeenCalled();
+    expect(fixture.screenshot).toHaveBeenCalledTimes(stage === 'mask' ? 0 : 1);
+  });
+
+  it('refuses a full-page observation past the browser\'s screenshot size with UNSUPPORTED_CAPABILITY', async () => {
+    const fixture = await setup();
+    Object.assign(fixture.page, { evaluate: async () => ({ x: 0, y: 0, dpr: 1 }) });
+    fixture.screenshot.mockRejectedValue(new Error('page.screenshot: Protocol error (Page.screenshot): Cannot take screenshot larger than 32767'));
+    const refused = expect(fixture.surface.observe({ pixels: true, fullPage: true }, fixture.operation)).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining('32767') });
+    await vi.advanceTimersByTimeAsync(0);
+    await refused;
   });
 
   it('does not start a screenshot when cancelled mask probes eventually finish', async () => {

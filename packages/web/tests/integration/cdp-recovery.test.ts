@@ -1,33 +1,28 @@
-/** Real CDP transport drops preserve only the dedicated persistent context, never a replacement. */
-
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { chromium } from 'playwright-core';
 import { FIRST_SCREEN, type EngineCall, type EngineEvent } from '@e2e-dev/core/engine';
+import { Connection } from '../../src/chromium/cdp/connection.ts';
 import { web, type WebConnectOptions, type WebEngine, type WebOptions } from '../../src/index.ts';
 import { closeRemoteChrome, launchRemoteChrome, type RemoteChrome } from '../helpers/cdp-host.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { decodePng } from '../helpers/png.ts';
 import { appAt, driverOf, call, openHandle, startWorker, testStep, type Driver, type AnySurface, chromiumOf, testPage, drive, focusOpened } from '../helpers/harness.ts';
 
-/** One operation's budget, independent of model calls or the runner's test timeout. */
 function operation(timeoutMs = 10_000, signal = new AbortController().signal): EngineCall {
   return call({ timeoutMs, signal });
 }
 
-/** Cleanup owns transports; the test host owns terminating Chrome. */
 function cleanup() {
   return { signal: AbortSignal.timeout(10_000) };
 }
 
 const heading = { kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'heading', exact: true } } } as const;
 
-/** A context on a host-provisioned browser, and the engine that drives it. */
 interface Started {
   readonly engine: WebEngine;
   readonly handle: AnySurface;
-  /** Every event the handle reported but `error`, in order. */
   readonly events: EngineEvent[];
 }
 
@@ -51,22 +46,18 @@ describe('CDP session recovery', () => {
     activeHosts.clear();
   });
 
-  /** Registers the host before the context opens, so a failed setup cannot leak Chrome. */
-  async function host(): Promise<RemoteChrome> {
-    const remote = await launchRemoteChrome();
+  async function host(extraArgs: readonly string[] = []): Promise<RemoteChrome> {
+    const remote = await launchRemoteChrome(extraArgs);
     activeHosts.add(remote);
     return remote;
   }
 
-  /** The browser with the same operation budget as its caller. */
   function fixtureOf(handle: AnySurface, timeoutMs = 10_000): Driver {
     return driverOf(handle, [], { action: timeoutMs, assertion: timeoutMs, test: timeoutMs });
   }
 
-  /** The transport for the current binding, before or after a reconnect. */
   const connectionOf = (handle: AnySurface) => chromiumOf(handle).target(undefined).page.connection;
 
-  /** Starts a worker against a host-provisioned browser and opens one context on the app's login page. */
   async function start(connect: WebConnectOptions, options: Omit<WebOptions, 'connect'> = {}): Promise<Started> {
     const { engine, worker } = await startWorker(web({ ...options, connect }), { app: appAt(app.url) });
     let handle: AnySurface;
@@ -102,7 +93,6 @@ describe('CDP session recovery', () => {
       });
       const stale = (await handle.locate(heading, operation()))[0]!;
       const observation = await handle.observe({}, operation());
-      // Another tab at the same URL makes URL-based selection ambiguous.
       const { id } = await handle.screens.open!(operation());
       await handle.navigate({ url: original.url() }, call({ screenId: id }));
       await drive(handle, testStep([], {}, id)).shown.evaluate(() => { document.querySelector('h1')!.textContent = 'Wrong tab'; return null; });
@@ -124,7 +114,7 @@ describe('CDP session recovery', () => {
       expect(await recovered.evaluate(async () => (await fetch('/kept-route')).text())).toBe('route kept');
       expect(await recovered.evaluate(() => confirm('Handler survived?'))).toBe(true);
       await expect(handle.perform(stale.ref, { kind: 'tap' }, operation())).rejects.toMatchObject({ code: 'NODE_STALE' });
-      await expect(handle.perform(observation.root.ref, { kind: 'swipe', direction: 'down' }, operation()))
+      await expect(handle.perform(observation.root.ref, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400 }, operation()))
         .rejects.toMatchObject({ code: 'NODE_STALE' });
       await expect(handle.performAt({ x: 1, y: 1 }, { kind: 'tap' }, operation())).rejects.toMatchObject({ code: 'NODE_STALE' });
       await handle.observe({}, operation());
@@ -142,7 +132,6 @@ describe('CDP session recovery', () => {
   }, 60_000);
 
   it('refuses a second live handle while reconnectEndpoint is configured, and opens one again once the first closed', async () => {
-    // Each attempt provisions a fresh browser, as the persistent mode requires.
     let current = await host();
     let provisions = 0;
     const cdpEndpoint = async (): Promise<string> => {
@@ -151,7 +140,6 @@ describe('CDP session recovery', () => {
     };
     const { handle } = await start({ cdpEndpoint, reconnectEndpoint: () => current.endpoint });
     const { worker } = handle;
-    // Two at once, as two calls to `launch()` ask: `reconnectEndpoint(signal)` could not tell which browser dropped.
     await expect(openHandle(worker)).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining('reconnectEndpoint') });
     await handle.dispose(cleanup());
     activeHandles.delete(handle);
@@ -167,7 +155,6 @@ describe('CDP session recovery', () => {
     const { port } = new URL(remote.endpoint);
     const reported = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json() as { Browser: string };
     const { handle } = await start({ cdpEndpoint: () => remote.endpoint, reconnectEndpoint: () => remote.endpoint });
-    // One fixture, as a test body keeps it across the reconnect.
     const metadata = handle.extend(testStep()).metadata!;
     const identity = () => ({ name: metadata.browser, version: metadata.version });
     try {
@@ -175,7 +162,6 @@ describe('CDP session recovery', () => {
       const dropped = connectionOf(handle);
       dropped.close();
       expect((await handle.locate(heading, operation()))[0]?.name).toBe('Login');
-      // Both connections reach the same Chrome, so the value cannot tell them apart: the replacement has to be the one asked.
       const replacement = connectionOf(handle);
       expect(replacement).not.toBe(dropped);
       using asked = vi.spyOn(chromiumOf(handle), 'browserIdentity');
@@ -210,7 +196,6 @@ describe('CDP session recovery', () => {
       connectionOf(handle).close();
       expect((await handle.locate(heading, operation()))[0]?.name).toBe('Login');
       expect(await media()).toEqual({ dark: true, reduce: true });
-      // The app's own tab outlives the transport, and the new one emulates on it again.
       expect((await handle.screens.list(operation())).screens.find(({ id }) => id === popup)?.location).toBe(`${app.url}/`);
       expect(await popupReduced()).toBe(true);
     } finally {
@@ -231,7 +216,6 @@ describe('CDP session recovery', () => {
     expect(await browser.shown.evaluate(answered)).toBe(false);
     await browser.setNetwork('online');
     expect(await browser.shown.evaluate(answered)).toBe(true);
-    // The host's browser outlives an attempt that ended offline, and is online again without it.
     await browser.setNetwork('offline');
     await handle.worker.dispose(cleanup());
     const direct = await chromium.connectOverCDP(remote.endpoint);
@@ -270,10 +254,9 @@ describe('CDP session recovery', () => {
   it('reports each console message and error once across a reconnect, from the same screen', async () => {
     const remote = await host();
     const { handle, events } = await start({ cdpEndpoint: () => remote.endpoint, reconnectEndpoint: () => remote.endpoint });
-    // Chrome's own notices about `/login`'s form are `verbose` console messages, which the engine reports as `debug`.
     const reported = () =>
       events.filter((event): event is Extract<EngineEvent, { type: 'console' | 'pageError' }> => (event.type === 'console' && event.level !== 'debug') || event.type === 'pageError');
-    const texts = () => reported().map((event) => (event.type === 'pageError' ? event.error?.message : event.text)).toSorted();
+    const texts = () => reported().map((event) => (event.type === 'pageError' ? event.error?.message : event.text)).toSorted((a, b) => (a ?? '').localeCompare(b ?? ''));
     try {
       const fixture = fixtureOf(handle);
       await handle.navigate({ url: `${app.url}/page-errors` }, operation());
@@ -289,7 +272,6 @@ describe('CDP session recovery', () => {
         return null;
       });
 
-      // Chrome replays the document's earlier entries to the new CDP client, before the one logged after it.
       await expect.poll(texts).toEqual(['after', 'before', 'rejected', 'thrown']);
       const [first] = reported();
       expect(first?.screenId).toMatch(/^tab-\d+$/);
@@ -315,7 +297,6 @@ describe('CDP session recovery', () => {
         button.textContent = 'Purchase';
         button.addEventListener('click', () => {
           sessionStorage.setItem('clicks', String(Number(sessionStorage.getItem('clicks')) + 1));
-          // Pause after the mutation so the transport disappears before click completion.
           // oxlint-disable-next-line no-debugger -- a real CDP pause makes the disconnect deterministic
           debugger;
         });
@@ -420,12 +401,10 @@ describe('CDP session recovery', () => {
 
     connectionOf(handle).close();
     expect(await handle.screens.list(operation())).toEqual(before);
-    // A fresh read on either page must not revive references from the dropped connection.
     expect((await handle.locate(heading, on(FIRST_SCREEN)))[0]?.name).toBe('Login');
     expect((await handle.locate(heading, on(popup.id)))[0]?.name).toBe('Login');
     await expect(handle.perform(onFirst!.ref, { kind: 'tap' }, on(FIRST_SCREEN))).rejects.toMatchObject({ code: 'NODE_STALE' });
     await expect(handle.perform(onPopup!.ref, { kind: 'tap' }, on(popup.id))).rejects.toMatchObject({ code: 'NODE_STALE' });
-    // Evidence is each tab's own: observing the first tab says nothing of the popup.
     await handle.observe({}, on(FIRST_SCREEN));
     await handle.keyboard.press({ key: 'Tab' }, on(FIRST_SCREEN));
     await expect(handle.keyboard.press({ key: 'Tab' }, on(popup.id))).rejects.toMatchObject({ code: 'NODE_STALE' });
@@ -434,6 +413,25 @@ describe('CDP session recovery', () => {
     expect((await handle.locate(heading, on(popup.id))).length).toBeGreaterThan(0);
     expect((await handle.observe({}, on(blank.id))).location).toBe('about:blank');
     expect((await handle.screens.list(operation())).activeId).toBe(before.primaryId);
+  }, 60_000);
+
+  it('observes a recovered page that loaded before the drop without waiting for its load again', async () => {
+    const remote = await host();
+    const { handle } = await start({ cdpEndpoint: () => remote.endpoint, reconnectEndpoint: () => remote.endpoint });
+    connectionOf(handle).close();
+    expect((await handle.locate(heading, operation()))[0]?.name).toBe('Login');
+    expect((await handle.observe({}, operation(4_000))).location).toBe(`${app.url}/login`);
+  }, 60_000);
+
+  it('keeps the first tab where it was when app.open is the first call after a drop', async () => {
+    const remote = await host();
+    const { handle } = await start({ cdpEndpoint: () => remote.endpoint, reconnectEndpoint: () => remote.endpoint });
+    await (await testPage(handle)).evaluate(() => { (document.querySelector('input[name=user]') as HTMLInputElement).value = 'unsaved'; });
+    connectionOf(handle).close();
+    await handle.openApp(undefined, operation());
+    const recovered = await testPage(handle);
+    expect(recovered.url()).toBe(`${app.url}/login`);
+    expect(await recovered.evaluate(() => document.querySelector<HTMLInputElement>('input[name=user]')!.value)).toBe('unsaved');
   }, 60_000);
 
   it('bounds a hung reconnect resolver and propagates cancellation to it', async () => {
@@ -447,6 +445,29 @@ describe('CDP session recovery', () => {
       connectionOf(handle).close();
       await expect(handle.observe({}, operation(50))).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
       expect(signal?.aborted).toBe(true);
+    } finally {
+      await handle.worker.dispose(cleanup());
+      await closeRemoteChrome(remote);
+    }
+  }, 60_000);
+
+  it('closes the replacement connection when a reconnect runs out of budget while it binds', async () => {
+    const remote = await host();
+    const { handle } = await start({ cdpEndpoint: () => remote.endpoint, reconnectEndpoint: () => remote.endpoint });
+    const dropped = connectionOf(handle);
+    const send = Connection.prototype.send;
+    const stalled = new Set<Connection>();
+    using _ = vi.spyOn(Connection.prototype, 'send').mockImplementation(function (this: Connection, method, params, sessionId) {
+      if (this !== dropped && method === 'Target.setAutoAttach' && sessionId === '') {
+        stalled.add(this);
+        return new Promise(() => undefined);
+      }
+      return send.call(this, method, params, sessionId);
+    });
+    try {
+      dropped.close();
+      await expect(handle.observe({}, operation(1_600))).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+      expect([...stalled].map((connection) => connection.isClosed())).toEqual([true]);
     } finally {
       await handle.worker.dispose(cleanup());
       await closeRemoteChrome(remote);
@@ -538,10 +559,9 @@ describe('CDP session recovery', () => {
     const page = await testPage(handle);
     await page.evaluate(() => { document.body.style.background = 'blue'; });
     await handle.artifacts.screenshot({}, operation());
-    // The first segment may be lost during disconnect; the new segment must finalize.
-    await handle.artifacts.stopVideo!(operation()).catch((cause: unknown) => {
-      expect(cause).toMatchObject({ code: 'ENGINE_FAILURE' });
-    });
+    const stopped = await Promise.allSettled([handle.artifacts.stopVideo!(operation())]);
+    const failures = stopped.filter((result) => result.status === 'rejected');
+    for (const failure of failures) expect(failure.reason).toMatchObject({ code: 'ENGINE_FAILURE' });
     const video = path.join(handle.dir, 'video-part2.webm');
     expect(existsSync(video)).toBe(true);
     expect(statSync(video).size).toBeGreaterThan(0);
@@ -669,10 +689,11 @@ describe('CDP session recovery', () => {
       reconnectEndpoint: () => { requested(); return endpoint; },
     });
     const { page } = chromiumOf(handle).target(undefined);
-    const release = page.releaseGroup.bind(page);
-    const cleanupSpy = vi.spyOn(page, 'releaseGroup').mockImplementation((...args) => {
-      release(...args);
-      cleanupStarted();
+    const callFunction = page.callFunction.bind(page);
+    const cleanupSpy = vi.spyOn(page, 'callFunction').mockImplementation(async (...args) => {
+      const result = await callFunction(...args);
+      if (args[3]?.returnByValue === false) cleanupStarted();
+      return result;
     });
     const { connection } = page;
     const send = connection.send.bind(connection);
@@ -708,7 +729,6 @@ describe('CDP session recovery', () => {
     const remote = await host();
     const { handle } = await start({ cdpEndpoint: () => remote.endpoint, reconnectEndpoint: () => remote.endpoint });
     await (await testPage(handle)).evaluate(() => {
-      // A polyfill that replaces the global must not hide the record the init script made.
       Reflect.set(globalThis, 'WeakMap', Map);
       document.body.innerHTML = '';
       document.body.style.background = 'blue';
@@ -757,6 +777,86 @@ describe('CDP session recovery', () => {
       await hostControl.close();
     }
     await expect(handle.observe({ pixels: true }, operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+  });
+
+  it('reports a transport drop racing an in-flight call as ENGINE_FAILURE rather than a closed tab', async () => {
+    const remote = await host();
+    const { handle } = await start({ cdpEndpoint: () => remote.endpoint, reconnectEndpoint: () => remote.endpoint });
+    const conn = connectionOf(handle);
+    const send = conn.send.bind(conn);
+    vi.spyOn(conn, 'send').mockImplementationOnce(async (method, params, sessionId) => {
+      const pending = send(method, params, sessionId);
+      conn.close();
+      return pending;
+    });
+    await expect(handle.locate(heading, operation())).rejects.toMatchObject({
+      code: 'ENGINE_FAILURE',
+      message: expect.stringContaining('CDP transport disconnected'),
+    });
+    const recovered = await handle.locate(heading, operation());
+    expect(recovered.length).toBeGreaterThan(0);
+  });
+
+  it('screenshots a page with an out-of-process iframe after each reconnect', async () => {
+    const remote = await host(['--site-per-process']);
+    const { handle } = await start({ cdpEndpoint: () => remote.endpoint, reconnectEndpoint: () => remote.endpoint });
+    const crossOrigin = app.url.replace('127.0.0.1', 'localhost');
+    const page = await testPage(handle);
+    await page.setContent(`<main><h1>Frame host</h1><iframe src="${crossOrigin}/form" style="width:200px;height:120px"></iframe></main>`);
+    await expect.poll(() => {
+      const cdpPage = chromiumOf(handle).target(undefined).page;
+      return cdpPage.frames().find((frame) => frame.url.endsWith('/form') && frame.mainWorldId !== undefined && frame.session.sessionId !== cdpPage.session.sessionId) !== undefined;
+    }).toBe(true);
+    for (let round = 0; round < 3; round += 1) {
+      connectionOf(handle).close();
+      const shot = await handle.artifacts.screenshot({}, operation());
+      expect(shot.size).toBeGreaterThan(0);
+    }
+  });
+
+  it('reports a transport drop racing a screenshot as ENGINE_FAILURE rather than POLICY_DENIED', async () => {
+    const remote = await host();
+    const { handle } = await start({ cdpEndpoint: () => remote.endpoint, reconnectEndpoint: () => remote.endpoint });
+    const conn = connectionOf(handle);
+    const send = conn.send.bind(conn);
+    let dropped = false;
+    const spy = vi.spyOn(conn, 'send').mockImplementation(async (method, params, sessionId) => {
+      const pending = send(method, params, sessionId);
+      if (!dropped && method === 'DOMSnapshot.captureSnapshot') {
+        dropped = true;
+        conn.close();
+      }
+      return pending;
+    });
+    try {
+      await expect(handle.artifacts.screenshot({}, operation())).rejects.toMatchObject({
+        code: 'ENGINE_FAILURE',
+        message: expect.stringContaining('CDP transport disconnected'),
+      });
+      expect(dropped).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+    const recovered = await handle.artifacts.screenshot({}, operation());
+    expect(recovered.size).toBeGreaterThan(0);
+  });
+
+  it('reports a transport drop racing a WebMCP call as ENGINE_FAILURE rather than a closed tab', async () => {
+    const remote = await host();
+    const { handle } = await start({ cdpEndpoint: () => remote.endpoint, reconnectEndpoint: () => remote.endpoint });
+    const browser = driverOf(handle);
+    const conn = connectionOf(handle);
+    const send = conn.send.bind(conn);
+    vi.spyOn(conn, 'send').mockImplementationOnce(async (method, params, sessionId) => {
+      const pending = send(method, params, sessionId);
+      conn.close();
+      return pending;
+    });
+    await expect(browser.shown.webMcp.listTools()).rejects.toMatchObject({
+      code: 'ENGINE_FAILURE',
+      message: expect.stringContaining('CDP transport disconnected'),
+    });
+    expect(await browser.shown.url()).toContain('/login');
   });
 
 });

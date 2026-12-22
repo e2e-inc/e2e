@@ -1,8 +1,3 @@
-/**
- * Which steps may confirm a staged action trace (cache/context.ts): the ones
- * minted as verification steps, whatever their kind or api name.
- */
-
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -12,7 +7,7 @@ import { runInNewContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 import { StepRecorder, type StepCacheInfo } from '@e2e-dev/core/lib/run/steps';
 import { AgentError } from '@e2e-dev/core/lib/agent/error';
-import { ConfigurationError, InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
+import { ConfigurationError, InfrastructureError, TestError, withCallerCause } from '@e2e-dev/core/lib/internal/errors';
 import { processSecrets } from '@e2e-dev/core/lib/run/secrecy';
 
 const pass = async (): Promise<void> => undefined;
@@ -67,24 +62,18 @@ it('redacts a guest step cache with the host ledger and drops attribution that n
 });
 
 describe('StepRecorder.lastVerifiedStepIndex', () => {
-  it('is -1 until a verification step passes', async () => {
-    const steps = new StepRecorder('attempt');
-    expect(steps.lastVerifiedStepIndex).toBe(-1);
-    await steps.run('agent', 'agent.act', 'add an expense', pass);
-    await steps.run('app', 'app.open', '/', pass);
-    await steps.run('locator', 'locator.click', 'button "Save"', pass);
-    expect(steps.lastVerifiedStepIndex).toBe(-1);
-  });
-
-  it('advances to each passed verification step, whatever its kind', async () => {
+  it('advances only to each passed verification step, whatever its kind', async () => {
     const steps = new StepRecorder('attempt');
     await steps.run('agent', 'agent.act', 'add an expense', pass);
+    expect(steps.lastVerifiedStepIndex).toBe(-1);
     await steps.run('assertion', 'expect.toBeVisible', 'the new row', pass, { verifies: true });
     expect(steps.lastVerifiedStepIndex).toBe(1);
     await steps.run('agent', 'agent.act', 'approve it', pass);
     await steps.run('agent', 'agent.assert', 'the row reads approved', pass, { verifies: true });
     expect(steps.lastVerifiedStepIndex).toBe(3);
     await steps.run('locator', 'locator.waitFor', 'toast → visible', pass, { verifies: true });
+    expect(steps.lastVerifiedStepIndex).toBe(4);
+    await expect(steps.run('assertion', 'expect.toHaveText', 'the row', () => Promise.reject(new Error('mismatch')), { verifies: true })).rejects.toThrow('mismatch');
     expect(steps.lastVerifiedStepIndex).toBe(4);
   });
 
@@ -105,8 +94,22 @@ describe('StepRecorder.lastVerifiedStepIndex', () => {
     expect(caught).toMatchObject({ code: 'ERROR', name: 'TestError', message: expect.stringContaining('the page printed [SECRET]') });
     expect(caught).not.toHaveProperty('cause');
     expect(`${caught?.message} ${caught?.stack}`).not.toContain('hunter2');
-    // The test's own error is not rewritten.
     expect(thrown.message).toContain('hunter2');
+  });
+
+  it('omits private request causes from the step record and the redacted error copy', async () => {
+    const reason = new Error('the caller stopped at hunter2');
+    const thrown = withCallerCause(new TestError('ACTION_FAILED', 'GET /x printed hunter2'), reason);
+    const steps = new StepRecorder('attempt', { redact: text => text.replaceAll('hunter2', '[SECRET]'), redactThrown: true });
+    const caught = await steps.run('resource', 'request.get', 'GET /x', () => Promise.reject(thrown)).then(() => undefined, (cause: Error) => cause);
+    expect(caught).not.toBe(thrown);
+    expect(caught).not.toHaveProperty('cause');
+    expect(caught?.message).toBe('GET /x printed [SECRET]');
+    expect(thrown.cause).toBe(reason);
+    expect(reason.message).toBe('the caller stopped at hunter2');
+    const recorded = JSON.stringify(steps.all());
+    expect(recorded).toContain('GET /x printed [SECRET]');
+    expect(recorded + (caught?.stack ?? '')).not.toContain('the caller stopped');
   });
 
   it.each([
@@ -155,7 +158,6 @@ describe('StepRecorder.lastVerifiedStepIndex', () => {
 
   it('rebuilds a failed model call, from this copy or another, as its own agent error with its text redacted and no cause', async () => {
     const redact = (text: string): string => text.replaceAll('sk-fake-step-7d2e', '<secret:k>');
-    // As another installed copy of core throws it: the brand, not this copy's class.
     const foreign = Object.assign(new Error('provider said sk-fake-step-7d2e'), {
       code: 'MODEL_PROVIDER_FAILED', explanation: 'provider said sk-fake-step-7d2e', blocked: false,
       cause: { responseBody: 'sk-fake-step-7d2e' },
@@ -172,7 +174,6 @@ describe('StepRecorder.lastVerifiedStepIndex', () => {
   });
 
   it('keeps a stackless failed model call stackless, so no unredacted workspace path reaches the caller', async () => {
-    // Any stack captured while the failure is rebuilt has a frame under the workspace.
     const workspace = path.resolve(import.meta.dirname, '../../../..');
     const redact = (text: string): string => text.replaceAll(workspace, '<secret:workspace>');
     const own = (): Error => new AgentError('MODEL_PROVIDER_FAILED', 'the provider went away');
@@ -213,7 +214,6 @@ describe('StepRecorder.lastVerifiedStepIndex', () => {
     const secret = 'sk-fake-screenshot-61b0';
     const redact = (text: string): string => text.replaceAll(secret, '<secret:k>');
     const screenshot = `/artifacts/${secret}/failure.png`;
-    // A failed model call is rebuilt whether or not the recorder redacts what it throws; any other agent error only when it does.
     const cases = [
       { code: 'MODEL_PROVIDER_FAILED', redactThrown: false },
       { code: 'MODEL_PROVIDER_FAILED', redactThrown: true },
@@ -256,22 +256,6 @@ describe('StepRecorder.lastVerifiedStepIndex', () => {
     expect(steps.all()[0]?.error?.code).toBe('STEP_NOT_AWAITED');
   });
 
-  it('does not advance on a verification step that failed', async () => {
-    const steps = new StepRecorder('attempt');
-    await steps.run('assertion', 'expect.toBeVisible', 'the row', pass, { verifies: true });
-    await expect(
-      steps.run(
-        'assertion',
-        'expect.toHaveText',
-        'the row',
-        async () => {
-          throw new Error('mismatch');
-        },
-        { verifies: true },
-      ),
-    ).rejects.toThrow('mismatch');
-    expect(steps.lastVerifiedStepIndex).toBe(0);
-  });
 });
 
 describe('async step ownership', () => {
@@ -418,7 +402,6 @@ describe('async step ownership', () => {
   });
 });
 
-/** A gate for controlling completion order without relying on timers. */
 function deferred(): { promise: Promise<void>; resolve: () => void } {
   let resolve!: () => void;
   const promise = new Promise<void>((done) => { resolve = done; });
