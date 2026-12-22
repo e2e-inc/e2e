@@ -240,7 +240,7 @@ it.each(['screen', 'agent', 'replay'])('confirms whether the tab closed when %s 
 
 it.each(['primary close', 'restart', 'reset', 'storage'])('releases windows on %s without waiting for another listing', async (route) => {
   const fake = createFakeEngine({ screens: { open: true }, navigation: true, storage: true });
-  const { fixtures, session } = await attemptFixtures(fake.engine, { app: { url: 'https://example.test' } });
+  const { fixtures, session } = await attemptFixtures(fake.engine);
   const context = fixtures.context as TestWindowContext & { newScreen(): Promise<WindowScreen> };
   const operation = { signal: new AbortController().signal, timeoutMs: 1_000, origin: 'test' as const };
   const release = async () => {
@@ -425,7 +425,7 @@ it.each(['earlier listing', 'later listing', 'cleanup', 'cleanup after closure']
       },
     };
   };
-  const { session, fixtures } = await attemptFixtures(fake.engine, { app: { url: 'https://example.test' } });
+  const { session, fixtures } = await attemptFixtures(fake.engine);
   const context = fixtures.context as TestWindowContext;
   windows.add('Document');
   const closed = route === 'cleanup after closure';
@@ -853,7 +853,7 @@ it.each(['ok', 'ENGINE_FAILURE', 'UNSUPPORTED_CAPABILITY'] as const)('checks the
     },
   });
   fake.screens!.relist((open) => stopped ? [] : open);
-  const { fixtures } = await attemptFixtures(fake.engine, { app: { url: 'https://example.test' } });
+  const { fixtures } = await attemptFixtures(fake.engine);
   const context = fixtures.context as TestWindowContext;
   const prior = new WeakRef((await context.screens())[0]!);
   expect((await settled(context.app.open())).code).toBe(outcome);
@@ -931,7 +931,7 @@ it.each(['tab', 'restore'])('releases a screen closed by %s while newScreen is s
 it.each(['restart', 'reset'])('reuses the pinned viewport root after %s', async (route) => {
   let observations = 0;
   const fake = createFakeEngine({ screens: {}, navigation: true, observe: () => { observations++; } });
-  const { session } = await attemptFixtures(fake.engine, { app: { url: 'https://example.test' } });
+  const { session } = await attemptFixtures(fake.engine);
   const call = { screenId: FIRST_SCREEN, signal: new AbortController().signal, timeoutMs: 1_000, origin: 'test' as const };
   const root = await session.rootRef(call);
   if (route === 'restart') await session.app.open(call, { restart: true });
@@ -968,7 +968,7 @@ it.each(['listing', 'open'])('retires a pre-restart %s that returns during repla
     };
     return { ...hooks, list: (call) => delay(hooks.list(call)), open: (call) => delay(hooks.open!(call)) };
   };
-  const { session, fixtures } = await attemptFixtures(fake.engine, { app: { url: 'https://example.test' } });
+  const { session, fixtures } = await attemptFixtures(fake.engine);
   const context = fixtures.context as TestWindowContext & { newScreen(): Promise<WindowScreen> };
   const operation = { signal: new AbortController().signal, timeoutMs: 10_000, origin: 'test' as const };
   const race = async () => {
@@ -1005,7 +1005,7 @@ it('releases windows first listed while a restart is queued behind navigation', 
   const windows = fake.screens!;
   windows.add('Previous');
   windows.relist((open) => replaced ? open.filter((screen) => screen.title !== 'Previous') : open);
-  const { session, fixtures } = await attemptFixtures(fake.engine, { app: { url: 'https://example.test' } });
+  const { session, fixtures } = await attemptFixtures(fake.engine);
   const context = fixtures.context as TestWindowContext;
   const operation = { signal: new AbortController().signal, timeoutMs: 10_000, origin: 'test' as const };
   const restart = session.app.open(operation, { restart: true });
@@ -1078,7 +1078,7 @@ it('waits for a requested listing when an older engine has no cleanup method', a
     delete hooks.listForCleanup;
     return hooks;
   };
-  const { session, fixtures } = await attemptFixtures(fake.engine, { app: { url: 'https://example.test' } });
+  const { session, fixtures } = await attemptFixtures(fake.engine);
   const context = fixtures.context as TestWindowContext;
   const listings = () => fake.operations.filter((call) => call.method === 'screens.list').length;
   windows.add('Popup');
@@ -1098,7 +1098,7 @@ it('waits for a requested listing when an older engine has no cleanup method', a
 it('confirms known windows on restart and preserves extensions when the engine reattaches', async () => {
   let builds = 0;
   const fake = createFakeEngine({ screens: {}, navigation: true, extend: () => () => ({ screen: () => ({ serial: ++builds }) }) });
-  const { session, fixtures } = await attemptFixtures(fake.engine, { app: { url: 'https://example.test' } });
+  const { session, fixtures } = await attemptFixtures(fake.engine);
   const context = fixtures.context as TestWindowContext;
   const count = () => fake.operations.filter((call) => call.method === 'screens.list').length;
   const restart = () => session.app.open({ signal: new AbortController().signal, timeoutMs: 10_000, origin: 'test' }, { restart: true });
@@ -1147,7 +1147,7 @@ it('finishes a restart while the follow-up listing is stalled and cancels it on 
       },
     };
   };
-  const { session, fixtures } = await attemptFixtures(fake.engine, { app: { url: 'https://example.test' } });
+  const { session, fixtures } = await attemptFixtures(fake.engine);
   const operation = { signal: new AbortController().signal, timeoutMs: 10_000, origin: 'test' as const };
   const restart = session.app.open(operation, { restart: true });
   await navigating.promise;
@@ -1193,7 +1193,7 @@ it.each(['closed', 'open'])('tracks whether the window is %s when newScreen sett
       },
     };
   };
-  const { session, fixtures } = await attemptFixtures(fake.engine, { app: { url: 'https://example.test' } });
+  const { session, fixtures } = await attemptFixtures(fake.engine);
   const context = fixtures.context as TestWindowContext & { newScreen(): Promise<WindowScreen> };
   const race = async () => {
     const restart = session.app.open({ signal: new AbortController().signal, timeoutMs: 10_000, origin: 'test' }, { restart: true });
@@ -1277,7 +1277,7 @@ it.each(['app.open', 'screen.navigate'])('releases only the provisional screen d
   });
   const windows = fake.screens!;
   windows.relist((open) => discarded ? open.filter((screen) => screen.title !== 'Main') : open);
-  const { fixtures } = await attemptFixtures(fake.engine, { app: { url: 'https://example.test' } });
+  const { fixtures } = await attemptFixtures(fake.engine);
   const context = fixtures.context as TestWindowContext;
   await context.screen.close();
   const opening = route === 'app.open' ? context.app.open() : context.screen.navigate('/next');
@@ -1312,7 +1312,7 @@ it.each([
     extend: () => () => ({ screen: () => ({ serial: ++builds }) }),
   });
   fake.screens!.relist((open) => closed ? [] : open);
-  const { session, fixtures } = await attemptFixtures(fake.engine, { app: { url: 'https://example.test' } });
+  const { session, fixtures } = await attemptFixtures(fake.engine);
   const context = fixtures.context as TestWindowContext;
   const current = async () => {
     const screen = (await context.screens())[0] as WindowScreen & { serial: number };
@@ -1349,7 +1349,7 @@ it.each(['open', 'restart'])('rechecks a delayed listing that arrives after clea
       },
     };
   };
-  const { fixtures } = await attemptFixtures(fake.engine, { app: { url: 'https://example.test' } });
+  const { fixtures } = await attemptFixtures(fake.engine);
   const context = fixtures.context as TestWindowContext;
   const pending = context.screens().then(([main, popup]) => [new WeakRef(main!), new WeakRef(popup!)] as const);
   await captured.promise;
@@ -1393,7 +1393,7 @@ it.each(['ENGINE_FAILURE', 'UNSUPPORTED_CAPABILITY'] as const)('releases a delay
       },
     };
   };
-  const { session, fixtures } = await attemptFixtures(fake.engine, { app: { url: 'https://example.test' } });
+  const { session, fixtures } = await attemptFixtures(fake.engine);
   const context = fixtures.context as TestWindowContext;
   const pending = context.screens().then(([screen]) => new WeakRef(screen!));
   await started.promise;
@@ -1423,7 +1423,7 @@ it('keeps the restart result and the replacement screen when the follow-up listi
     if (++listings === 2) throw new EngineError('ENGINE_FAILURE', 'window server unavailable', { retryable: false });
     return open;
   });
-  const { session, fixtures } = await attemptFixtures(fake.engine, { app: { url: 'https://example.test' } });
+  const { session, fixtures } = await attemptFixtures(fake.engine);
   const context = fixtures.context as TestWindowContext;
   const restart = session.app.open({ signal: new AbortController().signal, timeoutMs: 10_000, origin: 'test' }, { restart: true });
   await navigating.promise;
@@ -1447,7 +1447,7 @@ it('keeps a replacement screen listed while a restart finishes navigating', asyn
       await resume.promise;
     },
   });
-  const { session, fixtures } = await attemptFixtures(fake.engine, { app: { url: 'https://example.test' } });
+  const { session, fixtures } = await attemptFixtures(fake.engine);
   const context = fixtures.context as TestWindowContext;
   const operation = { signal: new AbortController().signal, timeoutMs: 10_000, origin: 'test' as const };
   const restart = session.app.open(operation, { restart: true });
@@ -1495,7 +1495,7 @@ it.each(['before', 'after'])('releases a pinned screen listed %s its close durin
       },
     };
   };
-  const { fixtures, session } = await attemptFixtures(fake.engine, { app: { url: 'https://example.test' } });
+  const { fixtures, session } = await attemptFixtures(fake.engine);
   const context = fixtures.context as TestWindowContext;
   const restart = session.app.open({ signal: new AbortController().signal, timeoutMs: 10_000, origin: 'test' }, { restart: true });
   await navigating.promise;
@@ -1598,7 +1598,7 @@ it.each([
       },
     };
   };
-  const { session, fixtures } = await attemptFixtures(fake.engine, { app: { url: 'https://example.test' } });
+  const { session, fixtures } = await attemptFixtures(fake.engine);
   const context = fixtures.context as TestWindowContext & { newScreen(): Promise<WindowScreen> };
   const operation = { signal: new AbortController().signal, timeoutMs: 10_000, origin: 'test' as const };
   const discover = async () => {

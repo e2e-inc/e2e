@@ -14,7 +14,7 @@ import { ChromiumWorker } from '../../src/chromium/worker.ts';
 import { closeRemoteChrome, launchRemoteChrome, type RemoteChrome } from '../helpers/cdp-host.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { decodePng } from '../helpers/png.ts';
-import { appAt, driverOf, call, openHandle, startWorker, testStep, type Driver, type AnySurface, chromiumOf, testPage, drive, focusOpened } from '../helpers/harness.ts';
+import { driverOf, call, openHandle, startWorker, testStep, type Driver, type AnySurface, chromiumOf, testPage, drive, focusOpened } from '../helpers/harness.ts';
 
 function operation(timeoutMs = 10_000, signal = new AbortController().signal): EngineCall {
   return call({ timeoutMs, signal });
@@ -64,8 +64,8 @@ describe('CDP session recovery', () => {
 
   const connectionOf = (handle: AnySurface) => chromiumOf(handle).target(undefined).page.connection;
 
-  async function start(connect: WebConnectOptions, options: Omit<WebOptions, 'connect'> = {}): Promise<Started> {
-    const { engine, worker } = await startWorker(web({ ...options, connect }), { app: appAt(app.url) });
+  async function start(connect: WebConnectOptions, options: Omit<WebOptions, 'connect' | 'app'> = {}): Promise<Started> {
+    const { engine, worker } = await startWorker({ app: { url: app.url }, ...options, connect });
     let handle: AnySurface;
     let events: EngineEvent[];
     try {
@@ -517,9 +517,9 @@ describe('CDP session recovery', () => {
       await reconnect;
       return remote.endpoint;
     });
-    const engine = web({ connect: { cdpEndpoint: () => remote.endpoint, reconnectEndpoint } });
+    const engine = web({ app: { url: `${app.url}/login` }, connect: { cdpEndpoint: () => remote.endpoint, reconnectEndpoint } });
     using launched = vi.spyOn(ChromiumWorker.prototype, 'launch');
-    await using context = await launch(engine, { app: { url: `${app.url}/login` } });
+    await using context = await launch(engine);
     await context.app.open();
     const handle = await launched.mock.results.at(-1)!.value;
     const connection = connectionOf(handle);
@@ -567,9 +567,9 @@ describe('CDP session recovery', () => {
   it.each(['foreground', 'background', 'replaced', 'closing'])('keeps a live tab when the transport drops during a %s listing', async (route) => {
     const remote = await host();
     const reconnectEndpoint = vi.fn(() => remote.endpoint);
-    const engine = web({ connect: { cdpEndpoint: () => remote.endpoint, reconnectEndpoint } });
+    const engine = web({ app: { url: `${app.url}/login` }, connect: { cdpEndpoint: () => remote.endpoint, reconnectEndpoint } });
     using launched = vi.spyOn(ChromiumWorker.prototype, 'launch');
-    await using context = await launch(engine, { app: { url: `${app.url}/login` } });
+    await using context = await launch(engine);
     await context.app.open();
     const handle = await launched.mock.results.at(-1)!.value;
     const page = handle.target(undefined).page;
@@ -634,9 +634,9 @@ describe('CDP session recovery', () => {
     let resume!: (endpoint: string) => void;
     const endpoint = new Promise<string>((resolve) => { resume = resolve; });
     const reconnectEndpoint = vi.fn(() => endpoint);
-    const engine = web({ connect: { cdpEndpoint: () => remote.endpoint, reconnectEndpoint } });
+    const engine = web({ app: { url: `${app.url}/login` }, connect: { cdpEndpoint: () => remote.endpoint, reconnectEndpoint } });
     using launched = vi.spyOn(ChromiumWorker.prototype, 'launch');
-    await using context = await launch(engine, { app: { url: `${app.url}/login` } });
+    await using context = await launch(engine);
     await context.app.open();
     const [first] = await context.screens();
     const handle = await launched.mock.results.at(-1)!.value;
