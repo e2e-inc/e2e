@@ -153,9 +153,11 @@ model calls:
    while waiting or retrying the action. A same-named replacement without
    that ID can't take its place. Retries also check the control's observed
    role, name, placeholder, and input purpose, including details absent
-   from the recording. A drag with an ambiguous drop point stops even while
-   a source already on screen is still loading (hidden, without a box, or
-   out of view). A source not on screen yet still waits.
+   from the recording. If the control had a test ID and same-named controls
+   were on screen, the retry needs that test ID too. A drag with an
+   ambiguous drop point stops even while a source already on screen is still
+   loading (hidden, without a box, or out of view). A source not on screen
+   yet still waits.
 3. **Check the end state** (final route plus the controls that appeared,
    disappeared, or changed state).
 4. **Finish with zero model calls**, or hand off to the live agent with a

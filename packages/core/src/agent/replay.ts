@@ -1,4 +1,4 @@
-import { fieldsEqual, isRelocatableDescriptor, MAIN_LIST_SHARE, matchedTierRank, relocateDescriptor, relocationGroupCounter, type RelocationFailure, type RelocationResult } from '../cache/relocate.ts';
+import { fieldsEqual, hasTwinsWithoutTestId, isRelocatableDescriptor, MAIN_LIST_SHARE, matchedTierRank, relocateDescriptor, relocationGroupCounter, type RelocationFailure, type RelocationResult } from '../cache/relocate.ts';
 import type { CompletedToolCall } from '../cache/recorder.ts';
 import { toolOutputDigest, type ParamTemplate } from '../cache/template.ts';
 import {
@@ -552,6 +552,7 @@ export class ReplayTarget implements ExecutorTarget {
   readonly #original: ObservedNodes;
   #held: number | undefined;
   #observed: TraceTargetDescriptor | undefined;
+  #twinned: boolean;
 
   constructor(descriptor: TraceTargetDescriptor, found: Found) {
     this.id = found.id;
@@ -559,6 +560,7 @@ export class ReplayTarget implements ExecutorTarget {
     this.#original = found.screen.nodes;
     this.#held = found.rank;
     this.#observed = describeTarget(found.node);
+    this.#twinned = hasTwinsWithoutTestId(found.node, undefined, found.screen.nodes);
   }
 
   matches(node: RedactedNode, nodes: ObservedNodes): boolean {
@@ -572,7 +574,12 @@ export class ReplayTarget implements ExecutorTarget {
     if (observed === undefined || candidate === undefined) return false;
     if (!fieldsEqual(observed, candidate, ['role', 'name', 'placeholder', 'inputPurpose'])) return false;
     if (observed.name === undefined && observed.testId === undefined && !fieldsEqual(observed, candidate, ['text'])) return false;
+    if (observed.testId !== undefined && candidate.testId !== observed.testId) {
+      const same = relocateDescriptor({ ...observed, ...(this.#twinned ? { twinsWithoutTestId: true } : {}) }, nodes);
+      if (same.kind !== 'found' || same.id !== node.ref.id) return false;
+    }
     this.#observed = candidate;
+    this.#twinned ||= hasTwinsWithoutTestId(node, undefined, nodes);
     return true;
   }
 }

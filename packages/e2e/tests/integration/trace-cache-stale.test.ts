@@ -157,4 +157,67 @@ describe('cached action on a stale node', () => {
       project.cleanup();
     }
   }, 60_000);
+
+  it.each([
+    { change: 'the twins swap places', after: ['secondary', 'primary'], retried: false },
+    { change: 'the first twin leaves and another arrives', after: ['secondary', 'tertiary'], retried: false },
+    { change: 'the twins keep their places', after: ['primary', 'secondary'], retried: true },
+    { change: 'the only target gets a new test ID', after: ['secondary'], retried: true },
+  ])('holds a drop target to a test ID the recording did not capture when $change', async ({ after, retried }) => {
+    const project = createProject({ 'tests/move.e2e.ts': SUITE });
+    const status: ScriptedNode = { id: 'status', role: 'status', name: 'Result', text: 'Ready' };
+    const slots = after.map((_, index): ScriptedNode => ({ id: `slot-${index}`, role: 'button', name: 'Slot' }));
+    const label = (testIds: readonly string[]) => {
+      for (const [index, slot] of slots.entries()) slot.testId = testIds[index]!;
+    };
+    const dropped: (string | undefined)[] = [];
+    let replaying = false;
+    let calls = 0;
+    const fake = createFakeEngine({
+      actions: ['dragTo'],
+      scene: () => [{ id: 'card', role: 'button', name: 'Card' }, ...slots, status],
+      perform(_ref, operation) {
+        if (operation.kind !== 'dragTo') throw new Error(`unexpected ${operation.kind}`);
+        dropped.push(slots.find((slot) => slot.id === operation.target.id)?.testId);
+        if (replaying && dropped.length === 1) {
+          label(after);
+          throw new EngineError('NODE_STALE', 'remounted', { retryable: true });
+        }
+        status.text = 'Moved';
+      },
+    });
+    const executor: StepExecutor = {
+      name: 'move',
+      async runStep(context) {
+        calls += 1;
+        await context.observe();
+        await context.actions.drag({ id: 'card' }, { id: 'slot-0' });
+        return { status: 'passed', summary: 'moved' };
+      },
+    };
+    const config = {
+      targets: [{ name: 'fake', engine: fake.engine, app: FAKE_APP }],
+      agents: { default: { executor } },
+      cache: 'read-write' as const,
+    };
+    const act = async (strictCache: boolean) => {
+      const outcome = await runExisting(project, { config, runOptions: { strictCache } });
+      return resultByTitle(outcome, 'move').attempts[0]!.steps.find((entry) => entry.api === 'agent.act')!;
+    };
+    try {
+      expect((await act(false)).cache?.write).toBe('saved');
+      replaying = true;
+      label(['primary', 'secondary']);
+      status.text = 'Ready';
+      dropped.length = 0;
+      calls = 0;
+
+      const step = await act(true);
+      expect(dropped).toEqual(retried ? ['primary', after[0]] : ['primary']);
+      expect(step.error?.code).toBe(retried ? undefined : 'REPLAY_STALE');
+      expect(calls).toBe(0);
+    } finally {
+      project.cleanup();
+    }
+  }, 60_000);
 });
