@@ -534,6 +534,15 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     const root = rootNodeOf(target);
     return (isDocument(root) || isShadowRoot(root)) && root.activeElement === target;
   };
+  const unfocusableHost = (host: Element): boolean => getComputedStyle(host).display === 'contents';
+  const keepsInput = (host: Element): boolean => {
+    if (holdsFocus(host)) return true;
+    if (!unfocusableHost(host)) return false;
+    const doc = ownerDocOf(host);
+    if (!doc.hasFocus() || (doc.activeElement !== null && doc.activeElement !== doc.body)) return false;
+    const anchor = doc.getSelection()?.anchorNode ?? null;
+    return anchor !== null && host.contains(anchor);
+  };
   const optionIndex = (options: readonly HTMLOptionElement[], wanted: WantedOption): number => {
     if (wanted.index !== undefined) return wanted.index >= 0 && wanted.index < options.length ? wanted.index : -1;
     if (wanted.value !== undefined) return options.findIndex((option) => option.value === wanted.value);
@@ -995,14 +1004,15 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       host.removeEventListener('focus', onFocus);
       if (took && !target.isConnected && doc.activeElement !== null && doc.activeElement !== doc.body) return 'replaced';
       live(false);
-      if (!holdsFocus(host)) return 'lostFocus';
+      if (!holdsFocus(host) && (field || took || !unfocusableHost(host))) return 'lostFocus';
       if (field) return 'held';
+      if (!holdsFocus(host)) (doc.defaultView ?? window).focus();
       const range = doc.createRange();
       range.selectNodeContents(target);
       const selection = doc.getSelection();
       selection?.removeAllRanges();
       selection?.addRange(range);
-      return 'held';
+      return keepsInput(host) ? 'held' : 'lostFocus';
     },
     insertText(text) {
       const target = live();
@@ -1549,7 +1559,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       modalState = undefined;
       const target = live(false);
       const host = editingHost(target);
-      if (!holdsFocus(host)) return { kind: 'lostFocus' };
+      if (!(value === '' ? holdsFocus(host) : keepsInput(host))) return { kind: 'lostFocus' };
       return { kind: 'insert' };
     },
     checkState(want) {
