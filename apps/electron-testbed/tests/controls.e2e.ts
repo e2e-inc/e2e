@@ -255,12 +255,10 @@ test.describe('controls page', () => {
 
   test('quits promptly through a beforeunload guard, runs its quit handlers, and reopens in a new process', async ({ app, screen }) => {
     const userData = await app.evaluate(({ app: main }) => {
-      // This marker lives only in the first main process, even if the OS reuses its process ID.
       Object.assign(globalThis, { guardedLaunch: true });
       return main.getPath('userData');
     });
     await screen.getByRole('button', 'Guard unload').tap();
-    // The guard can delay shutdown. Starting the next process has its own timeout.
     const started = Date.now();
     await app.close();
     expect(Date.now() - started).toBeLessThan(4000);
