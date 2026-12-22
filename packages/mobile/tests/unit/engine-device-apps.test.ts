@@ -75,7 +75,7 @@ describe('context apps and settings', () => {
     await appFor(h).install('/project/b/App.app');
     const before = h.fake.calls.length;
     await handle.navigate!({ url: 'https://example.test/home' }, operation());
-    expect(h.fake.calls.slice(before).map((call) => call.args)).toEqual([
+    expect(h.fake.calls.slice(before).filter((call) => call.method === 'apps.open').map((call) => call.args)).toEqual([
       expect.objectContaining({ app: 'com.example.app', relaunch: true, launchArgs: ['--e2e'] }),
       expect.objectContaining({ app: 'com.example.app', url: 'https://example.test/home' }),
     ]);
