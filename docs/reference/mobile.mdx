@@ -374,9 +374,9 @@ not turn off the 2-second checks after Android launch or gestures below.
   blind point actions wait between them even on a still screen.
 - A point placed from a read after the last action goes out at once: a
   percentage (it reads the viewport), `tap({ position })`, `click({ position })`,
-  and a replayed `tap_at` or `swipe_at`. Point actions wait only when nothing
-  read the screen since the last action. Any read that started after it
-  counts, however soon, `screen.keyboard.isShown()` included, and they don't
+  and a replayed `tap_at` or `swipe_at`. Point actions wait out `transition`
+  unless a screen read started after the last action.
+  `screen.keyboard.isShown()` doesn't count as a read, and point actions don't
   compare layouts.
 - The wait counts against the action's timeout. A timeout too short for the
   rest of the budget, or for a swipe's `duration` after it, fails with
