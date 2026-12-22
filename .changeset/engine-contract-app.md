@@ -30,7 +30,7 @@
 
 - `validate`, `EngineApp`, `EngineAppDeclaration`, `EngineBasicAuth`, `EngineValidateOptions`, and `EngineValidateResult` are removed. `provision`, `start`, `doctor`, and `launch` no longer receive `app` or `basicAuth`.
 - Every engine must implement `appIdentity({ projectRoot })` and return a stable, non-empty name for the app. Use `portableAppPath(appPath, projectRoot)` for an app named by a path, or a constant for an engine that drives no app. Without it, a config fails to load with `INVALID_CONFIG`.
-- Leave `openApp` out when there's nothing to open. `e2e explore` and MCP sessions call it on start and now fail on any error it throws.
+- Leave `openApp` out when there's nothing to open. `e2e explore` and MCP sessions call it on start, and now report any error it throws.
 - Read service values in `start({ services })`. The runner calls `provision` while services start.
 - Add `validateOverrides(overrides)` to check per-client `overrides` before a launch starts anything.
 - A handle that opens URLs declares `baseUrl`.

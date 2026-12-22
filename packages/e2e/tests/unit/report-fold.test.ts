@@ -124,6 +124,36 @@ describe('foldLastRun app identities', () => {
     expect(folded.run.results.map((result) => result.status)).toEqual(['flaky']);
   });
 
+  it('keeps the history and app of a target the rerun left out, until a rerun runs its new app', () => {
+    const target = (id: string, appIdentity: string) => reportTarget({ id, appIdentity });
+    const row = (targetId: string, status: 'passed' | 'failed') =>
+      reportResult({ id: targetId, testId: targetId, targetId, status, attempts: [reportAttempt({ id: `${targetId}-${status}`, status })] });
+    const leftOut = (targetId: string) =>
+      reportResult({ id: targetId, testId: targetId, targetId, selected: false, status: 'skipped', skip: { cause: 'filtered', reason: 'not selected' }, attempts: [] });
+    const first = reportDocument({
+      id: 'first',
+      status: 'failed',
+      exitCode: 1,
+      targets: [target('web', app), target('admin', app)],
+      results: [row('web', 'failed'), row('admin', 'failed')],
+    });
+    const targets = [target('web', app), target('admin', preview)];
+    const second = foldLastRun(
+      reportDocument({
+        id: 'second',
+        targets,
+        results: [row('web', 'passed'), leftOut('admin')],
+        carried: { results: [row('admin', 'failed')], serialGroups: [], errors: [] },
+      }),
+      first,
+    );
+    expect(second.run.results.map((result) => [result.targetId, result.status])).toEqual([['web', 'flaky'], ['admin', 'failed']]);
+    expect(second.run.targets.map((entry) => entry.appIdentity)).toEqual([app, app]);
+
+    const third = reportDocument({ id: 'third', targets, results: [leftOut('web'), row('admin', 'passed')] });
+    expect(foldLastRun(third, second)).toEqual(third);
+  });
+
   it('leaves a rerun against another app unfolded', () => {
     const rerun = run('rerun', 'passed', preview);
     expect(foldLastRun(rerun, run('first', 'failed', app))).toEqual(rerun);
