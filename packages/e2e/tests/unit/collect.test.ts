@@ -173,17 +173,43 @@ describe('selectPositionals', () => {
 });
 
 describe('collect', () => {
-  it('keeps a file whose load was aborted out of the collection that is running when it resumes', async () => {
-    const gateKey = 'e2e.test.abortedLoadGate';
+  const gateKey = 'e2e.test.abortedLoadGate';
+
+  it.each([
+    {
+      resumes: 'from an import',
+      helper: `await globalThis['${gateKey}'].opened;`,
+      declares: `await import('./helper.ts');
+test('opens', () => {});`,
+    },
+    {
+      resumes: 'in a callback a helper runs',
+      helper: `export async function whenOpened(declare) {
+  await globalThis['${gateKey}'].opened;
+  declare();
+}`,
+      declares: `const { whenOpened } = await import('./helper.ts');
+await whenOpened(() => test('opens', () => {}));`,
+    },
+    {
+      resumes: 'in a helper that declares the test itself',
+      helper: `import { test } from 'e2e';
+export async function declareWhenOpened() {
+  await globalThis['${gateKey}'].opened;
+  test('opens', () => {});
+}`,
+      declares: `const { declareWhenOpened } = await import('./helper.ts');
+await declareWhenOpened();`,
+    },
+  ])('keeps a file whose load was aborted out of the collection that is running when it resumes $resumes', async ({ helper: helperSource, declares }) => {
     const helper = gate();
     let started = gate();
     Object.assign(globalThis, { [gateKey]: { opened: helper.promise, evaluating: () => started.open() } });
     const project = createProject({
-      'tests/helper.ts': `await globalThis['${gateKey}'].opened;\n`,
+      'tests/helper.ts': helperSource,
       'tests/slow.e2e.ts': `import { test } from 'e2e';
 globalThis['${gateKey}'].evaluating();
-await import('./helper.ts');
-test('opens', () => {});
+${declares}
 `,
     });
     try {
