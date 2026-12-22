@@ -209,16 +209,17 @@ describe('web({ initScripts })', () => {
 
 describe('web({ screencast })', () => {
   it('only accepts field masking on the local Chromium recorder', () => {
+    const app = { url: 'https://app.example' };
     const screencast = { maskFields: true };
-    expect(() => web({ screencast })).not.toThrow();
+    expect(() => web({ app, screencast })).not.toThrow();
     const connect = { cdpEndpoint: () => 'ws://127.0.0.1:9222' };
     const provider = { name: 'remote', acquire: async () => { throw new Error('unused'); }, release: async () => {} };
-    expect(() => web({ connect, screencast })).toThrow(/local Chromium/);
-    expect(() => web({ browser: provider, screencast })).toThrow(/local Chromium/);
+    expect(() => web({ app, connect, screencast })).toThrow(/local Chromium/);
+    expect(() => web({ app, browser: provider, screencast })).toThrow(/local Chromium/);
     for (const browser of ['firefox', 'webkit'] as const) {
-      expect(() => web({ browser, screencast })).toThrow(/local Chromium/);
+      expect(() => web({ app, browser, screencast })).toThrow(/local Chromium/);
     }
-    expect(() => web({ screencast: { maskFields: 'yes' } } as unknown as WebOptions)).toThrow(/boolean/);
+    expect(() => web({ app, screencast: { maskFields: 'yes' } } as unknown as WebOptions)).toThrow(/boolean/);
   });
 
   it('rejects a fractional or empty size, a quality outside 0-100, and an unknown key as INVALID_CONFIG', () => {

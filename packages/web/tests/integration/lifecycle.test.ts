@@ -1114,8 +1114,8 @@ describe('web engine lifecycle', () => {
   });
 
   it('starts masked attempt video on the app document and keeps the last paint before stop', async () => {
-    const engine = web({ screencast: { maskFields: true } });
-    await withHandle(engine, app, async (handle) => {
+    const engine = web({ app: { url: app.url }, screencast: { maskFields: true } });
+    await withHandle(engine, async (handle) => {
       const page = await testPage(handle);
       expect(page.url()).toBe('about:blank');
       await handle.artifacts.startVideo!(operation());
@@ -1129,10 +1129,11 @@ describe('web engine lifecycle', () => {
 
   it.each(['retry', 'stop'])('keeps a masked attempt video on %s after the first document commits but load times out', async (action) => {
     const engine = web({
+      app: { url: app.url },
       screencast: { maskFields: true },
       initScripts: [() => { if (location.pathname === '/') new Image().src = '/slow'; }],
     });
-    await withHandle(engine, app, async (handle) => {
+    await withHandle(engine, async (handle) => {
       await handle.artifacts.startVideo!(operation());
       await expect(handle.navigate({ url: app.url, options: { waitUntil: 'load' } }, call({ timeoutMs: 2_000 }))).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
       const page = await testPage(handle);
@@ -1151,8 +1152,8 @@ describe('web engine lifecycle', () => {
   });
 
   it('allows a fresh recording while a timed-out mask installation reply is still pending', async () => {
-    const engine = web({ screencast: { maskFields: true } });
-    await withHandle(engine, app, async (handle) => {
+    const engine = web({ app: { url: app.url }, screencast: { maskFields: true } });
+    await withHandle(engine, async (handle) => {
       await openHome(engine, handle, app);
       const page = await testPage(handle);
       const { connection } = chromiumOf(handle).target(undefined).page;
@@ -1183,8 +1184,8 @@ describe('web engine lifecycle', () => {
   });
 
   it.each(['retry', 'restart'])('keeps an interrupted masked stop separate from a fresh recording on %s', async (action) => {
-    const engine = web({ screencast: { maskFields: true } });
-    await withHandle(engine, app, async (handle) => {
+    const engine = web({ app: { url: app.url }, screencast: { maskFields: true } });
+    await withHandle(engine, async (handle) => {
       await openHome(engine, handle, app);
       const page = await testPage(handle);
       await page.setContent('<body style="background:linear-gradient(white 75%, black 75%) fixed"><input style="background:black;width:100%;height:80px">');
@@ -1213,8 +1214,8 @@ describe('web engine lifecycle', () => {
   });
 
   it('restores the page when masked startup is cancelled during the first screenshot', async () => {
-    const engine = web({ screencast: { maskFields: true } });
-    await withHandle(engine, app, async (handle) => {
+    const engine = web({ app: { url: app.url }, screencast: { maskFields: true } });
+    await withHandle(engine, async (handle) => {
       await openHome(engine, handle, app);
       const page = await testPage(handle);
       const cancel = new AbortController();
@@ -1237,10 +1238,11 @@ describe('web engine lifecycle', () => {
 
   it('recovers the masked final view when stop is cancelled after a navigation timeout', async () => {
     const engine = web({
+      app: { url: app.url },
       screencast: { maskFields: true },
       initScripts: [() => { if (location.pathname === '/') new Image().src = '/slow'; }],
     });
-    await withHandle(engine, app, async (handle) => {
+    await withHandle(engine, async (handle) => {
       await handle.artifacts.startVideo!(operation());
       await expect(handle.navigate({ url: app.url, options: { waitUntil: 'load' } }, call({ timeoutMs: 2_000 }))).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
       const page = await testPage(handle);
@@ -1271,9 +1273,9 @@ describe('web engine lifecycle', () => {
 
   it('hides moving and newly inserted controls until recording stops, including a password reveal', async () => {
     const screencast = { maskFields: true };
-    const engine = web({ screencast, viewport: { width: 384, height: 256 } });
+    const engine = web({ app: { url: app.url }, screencast, viewport: { width: 384, height: 256 } });
     screencast.maskFields = false;
-    await withHandle(engine, app, async (handle) => {
+    await withHandle(engine, async (handle) => {
       await openHome(engine, handle, app);
       const page = await testPage(handle);
       await page.setContent(`
@@ -1311,8 +1313,8 @@ describe('web engine lifecycle', () => {
   });
 
   it('keeps the original click targets of visible controls that overlap fields', async () => {
-    const engine = web({ screencast: { maskFields: true } });
-    await withHandle(engine, app, async (handle) => {
+    const engine = web({ app: { url: app.url }, screencast: { maskFields: true } });
+    await withHandle(engine, async (handle) => {
       await openHome(engine, handle, app);
       const page = await testPage(handle);
       await page.setContent(`
@@ -1361,8 +1363,8 @@ describe('web engine lifecycle', () => {
   });
 
   it('keeps the original click target inside a transformed wrapper while fields are masked', async () => {
-    const engine = web({ screencast: { maskFields: true } });
-    await withHandle(engine, app, async (handle) => {
+    const engine = web({ app: { url: app.url }, screencast: { maskFields: true } });
+    await withHandle(engine, async (handle) => {
       await openHome(engine, handle, app);
       const page = await testPage(handle);
       await page.setContent(`
@@ -1390,8 +1392,8 @@ describe('web engine lifecycle', () => {
   });
 
   it('hides listbox options and still verifies dropdown pickers when the select changes size', async () => {
-    const engine = web({ viewport: { width: 384, height: 256 }, screencast: { maskFields: true } });
-    await withHandle(engine, app, async (handle) => {
+    const engine = web({ app: { url: app.url }, viewport: { width: 384, height: 256 }, screencast: { maskFields: true } });
+    await withHandle(engine, async (handle) => {
       await openHome(engine, handle, app);
       const page = await testPage(handle);
       await page.setContent(`
@@ -1414,8 +1416,8 @@ describe('web engine lifecycle', () => {
   });
 
   it('hides the open select picker painted above the page', async () => {
-    const engine = web({ viewport: { width: 384, height: 256 }, screencast: { maskFields: true } });
-    await withHandle(engine, app, async (handle) => {
+    const engine = web({ app: { url: app.url }, viewport: { width: 384, height: 256 }, screencast: { maskFields: true } });
+    await withHandle(engine, async (handle) => {
       await openHome(engine, handle, app);
       const page = await testPage(handle);
       await page.setContent(`
@@ -1435,8 +1437,8 @@ describe('web engine lifecycle', () => {
   });
 
   it('refuses a view transition that still shows the page from before masking', async () => {
-    const engine = web({ screencast: { maskFields: true } });
-    await withHandle(engine, app, async (handle) => {
+    const engine = web({ app: { url: app.url }, screencast: { maskFields: true } });
+    await withHandle(engine, async (handle) => {
       await openHome(engine, handle, app);
       const page = await testPage(handle);
       await page.setContent('<style>::view-transition-old(root) { animation-play-state: paused }</style><input value="sample">');
@@ -1452,8 +1454,8 @@ describe('web engine lifecycle', () => {
     ['navigation', 'document changed'],
     ['hidden frame', 'embedded frame'],
   ])('withholds masked video on %s during capture', async (change, reason) => {
-    const engine = web({ screencast: { maskFields: true } });
-    await withHandle(engine, app, async (handle) => {
+    const engine = web({ app: { url: app.url }, screencast: { maskFields: true } });
+    await withHandle(engine, async (handle) => {
       await openHome(engine, handle, app);
       const page = await testPage(handle);
       await handle.artifacts.startVideo!(operation());
@@ -1476,8 +1478,8 @@ describe('web engine lifecycle', () => {
   });
 
   it.each(['open', 'closed', 'none'] as const)('checks masked video when the final screenshot has a shadow tree of type %s', async (mode) => {
-    const engine = web({ screencast: { maskFields: true } });
-    await withHandle(engine, app, async (handle) => {
+    const engine = web({ app: { url: app.url }, screencast: { maskFields: true } });
+    await withHandle(engine, async (handle) => {
       await openHome(engine, handle, app);
       const page = await testPage(handle);
       await handle.artifacts.startVideo!(operation());
@@ -1521,8 +1523,8 @@ describe('web engine lifecycle', () => {
   });
 
   it('keeps the first masked capture timeout and removes the mask', async () => {
-    const engine = web({ screencast: { maskFields: true } });
-    await withHandle(engine, app, async (handle) => {
+    const engine = web({ app: { url: app.url }, screencast: { maskFields: true } });
+    await withHandle(engine, async (handle) => {
       await openHome(engine, handle, app);
       const page = await testPage(handle);
       await handle.artifacts.startVideo!(operation());
@@ -1540,8 +1542,8 @@ describe('web engine lifecycle', () => {
   });
 
   it.each(['startup', 'removal'])('preserves the transport error during field mask %s and restores controls', async (stage) => {
-    const engine = web({ screencast: { maskFields: true } });
-    await withHandle(engine, app, async (handle) => {
+    const engine = web({ app: { url: app.url }, screencast: { maskFields: true } });
+    await withHandle(engine, async (handle) => {
       await openHome(engine, handle, app);
       const page = await testPage(handle);
       if (stage === 'removal') await handle.artifacts.startVideo!(operation());
@@ -1566,8 +1568,8 @@ describe('web engine lifecycle', () => {
   });
 
   it('keeps a failed mask removal retryable until the live page is restored', async () => {
-    const engine = web({ screencast: { maskFields: true } });
-    await withHandle(engine, app, async (handle) => {
+    const engine = web({ app: { url: app.url }, screencast: { maskFields: true } });
+    await withHandle(engine, async (handle) => {
       await openHome(engine, handle, app);
       const page = await testPage(handle);
       await handle.artifacts.startVideo!(operation());
@@ -1594,8 +1596,8 @@ describe('web engine lifecycle', () => {
   });
 
   it.each([false, true])('recovers when an earlier video segment disappears with maskFields=%s', async (maskFields) => {
-    const engine = web({ screencast: { maskFields } });
-    await withHandle(engine, app, async (handle) => {
+    const engine = web({ app: { url: app.url }, screencast: { maskFields } });
+    await withHandle(engine, async (handle) => {
       await openHome(engine, handle, app);
       await handle.artifacts.startVideo!(operation());
       await handle.openApp({ restart: true }, operation());
@@ -1612,8 +1614,8 @@ describe('web engine lifecycle', () => {
   });
 
   it('retries a failed segment deletion before confirming a masked recording was discarded', async () => {
-    const engine = web({ screencast: { maskFields: true } });
-    await withHandle(engine, app, async (handle) => {
+    const engine = web({ app: { url: app.url }, screencast: { maskFields: true } });
+    await withHandle(engine, async (handle) => {
       await openHome(engine, handle, app);
       await handle.artifacts.startVideo!(operation());
       await handle.openApp({ restart: true }, operation());
@@ -1637,8 +1639,8 @@ describe('web engine lifecycle', () => {
   });
 
   it('withholds the entire recording when a field overrides the mask, even transiently', async () => {
-    const engine = web({ screencast: { maskFields: true } });
-    await withHandle(engine, app, async (handle) => {
+    const engine = web({ app: { url: app.url }, screencast: { maskFields: true } });
+    await withHandle(engine, async (handle) => {
       await openHome(engine, handle, app);
       const page = await testPage(handle);
       await page.setContent('<input>');
@@ -1656,8 +1658,8 @@ describe('web engine lifecycle', () => {
   });
 
   it.each(['startup', 'stop'])('withholds masked video when the active tab closes during %s', async (stage) => {
-    const engine = web({ screencast: { maskFields: true } });
-    await withHandle(engine, app, async (handle) => {
+    const engine = web({ app: { url: app.url }, screencast: { maskFields: true } });
+    await withHandle(engine, async (handle) => {
       await openHome(engine, handle, app);
       if (stage === 'stop') await handle.artifacts.startVideo!(operation());
       const page = chromiumOf(handle).target(undefined).page;
@@ -1677,8 +1679,8 @@ describe('web engine lifecycle', () => {
   });
 
   it.each(['detach', 'navigation race'] as const)('discards all segments when the active tab closes during capture (%s)', async (event) => {
-    const engine = web({ screencast: { maskFields: true } });
-    await withHandle(engine, app, async (handle) => {
+    const engine = web({ app: { url: app.url }, screencast: { maskFields: true } });
+    await withHandle(engine, async (handle) => {
       await handle.navigate({ url: `${app.url}/form` }, operation());
       const first = await testPage(handle);
       const tab = await handle.screens.open!(operation());
@@ -1703,8 +1705,8 @@ describe('web engine lifecycle', () => {
   });
 
   it('refuses nested frames and closed shadow trees without leaving controls hidden', async () => {
-    const engine = web({ screencast: { maskFields: true } });
-    await withHandle(engine, app, async (handle) => {
+    const engine = web({ app: { url: app.url }, screencast: { maskFields: true } });
+    await withHandle(engine, async (handle) => {
       await openHome(engine, handle, app);
       const page = await testPage(handle);
       await page.setContent('<input><iframe></iframe>');
