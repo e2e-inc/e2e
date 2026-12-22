@@ -376,7 +376,7 @@ test('local ${file}', () => {});
     });
     try {
       const report = runFixtureCLI(project.dir);
-      expect(report.run.results.map((result) => result.titlePath.at(-1)).toSorted()).toEqual(['local a', 'local b', 'shared', 'shared']);
+      expect(report.run.results.map((result) => result.titlePath.at(-1) ?? '').toSorted()).toEqual(['local a', 'local b', 'shared', 'shared']);
       expect(readFileSync(path.join(project.dir, 'hooks.txt'), 'utf8')).toBe('blue\nblue\nblue\nblue\n');
     } finally {
       project.cleanup();
@@ -409,7 +409,7 @@ test('local ${file}', () => {});
     });
     try {
       const report = runFixtureCLI(project.dir);
-      expect(report.run.results.map((result) => result.titlePath.at(-1)).toSorted()).toEqual(['local a', 'local b', 'redirected', 'redirected']);
+      expect(report.run.results.map((result) => result.titlePath.at(-1) ?? '').toSorted()).toEqual(['local a', 'local b', 'redirected', 'redirected']);
     } finally {
       project.cleanup();
     }
