@@ -1221,7 +1221,8 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const doc = ownerDocOf(element);
       const hit = deepAt(doc, x, y) ?? element;
       for (let at: Element | null = hit; at !== null; at = flatParent(at)) {
-        if ((at as HTMLElement).draggable === true || getComputedStyle(at).getPropertyValue('-webkit-user-drag') === 'element') return true;
+        const drag = getComputedStyle(at).getPropertyValue('-webkit-user-drag');
+        if (drag === 'element' || (drag !== 'none' && (at as HTMLElement).draggable === true)) return true;
       }
       const selection = doc.getSelection();
       return selection !== null && !selection.isCollapsed && selection.containsNode(hit, true);

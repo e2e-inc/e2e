@@ -248,7 +248,7 @@ const PAGES: Readonly<Record<string, string>> = {
       start = null;
     });
   </script></body>`,
-  '/axis-lock-below': `<!doctype html><body style="margin:0"><div id="task" style="position:absolute;left:20px;top:20px;width:120px;height:80px">Report</div><div id="slot" style="position:absolute;left:600px;top:1600px;width:120px;height:80px">Friday</div><output></output><script>
+  '/axis-lock-below': `<!doctype html><body style="margin:0"><div id="task" style="position:absolute;left:20px;top:20px;width:120px;height:80px">Report</div><img id="photo" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='80'/%3E" style="position:absolute;left:20px;top:120px;-webkit-user-drag:none"><div id="slot" style="position:absolute;left:600px;top:1600px;width:120px;height:80px">Friday</div><output></output><script>
     addEventListener('pointerdown', (down) => {
       let axis = '';
       let over = 'nothing';
@@ -2459,10 +2459,13 @@ describe('CdpPage regressions on real Chromium', () => {
   it('first moves a pointer dragTo straight into a target below the viewport, not along the unscrolled axis, then moves again inside it', async () => {
     const own = await tab('/axis-lock-below');
     try {
-      const source = await onlyNode(own, '#task');
       const target = await onlyNode(own, '#slot');
-      await performOnNode(own, registry, source.ref, { kind: 'dragTo', target: target.ref }, call());
-      expect(await own.evaluateMainWorld<string>(own.mainFrame, `document.querySelector('output').value`)).toBe('Reschedule slot');
+      for (const selector of ['#task', '#photo']) {
+        await own.evaluateMainWorld(own.mainFrame, `scrollTo(0, 0)`);
+        const source = await onlyNode(own, selector);
+        await performOnNode(own, registry, source.ref, { kind: 'dragTo', target: target.ref }, call());
+        expect(await own.evaluateMainWorld<string>(own.mainFrame, `document.querySelector('output').value`)).toBe('Reschedule slot');
+      }
     } finally {
       await own.close();
     }
