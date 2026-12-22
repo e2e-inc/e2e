@@ -296,6 +296,8 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const nodes: readonly Node[] = assigned.length > 0 ? assigned : Array.from(childNodesOf(container));
       for (const child of nodes) {
         if (child.nodeType === 3) {
+          const parent = child.parentElement;
+          if (parent !== null && getComputedStyle(parent).visibility !== 'visible') continue;
           const range = doc.createRange();
           range.selectNode(child);
           const box = firstArea(Array.from(range.getClientRects()).filter(keep));
@@ -303,9 +305,9 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
           continue;
         }
         if (!(child instanceof Element)) continue;
-        const { display, position } = getComputedStyle(child);
-        if (display === 'none' || position === 'absolute' || position === 'fixed') continue;
-        const box = display === 'contents' ? visit(shadowOf(child) ?? child) : contentArea(child, keep);
+        const { display, position, float, visibility } = getComputedStyle(child);
+        if (display === 'none' || float !== 'none' || position === 'absolute' || position === 'fixed') continue;
+        const box = display === 'contents' || visibility !== 'visible' ? visit(shadowOf(child) ?? child) : contentArea(child, keep);
         if (box !== null) return box;
       }
       return null;
