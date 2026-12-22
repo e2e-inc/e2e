@@ -7,7 +7,7 @@ import type { TraceEntry } from '@e2e-dev/core/lib/cache/trace';
 import { main } from '../../src/cli/index.ts';
 import type { E2EConfig } from '../../src/index.ts';
 import { withAcceleratedClock } from '../helpers/accelerated-clock.ts';
-import { createFakeEngine, FAKE_APP } from '../helpers/fake-engine.ts';
+import { createFakeEngine } from '../helpers/fake-engine.ts';
 import { installFakeLoopModel, loopCalls, nodeIdFor } from '../helpers/fake-loop-model.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
@@ -263,12 +263,14 @@ test('chat', async ({ app, agent, screen }) => {
 });`;
   const project = createProject({ [FLOWS_FILE]: chat({ timeout: STEP_TIMEOUT_MS }) });
 
-  const run = async (mode: 'record' | 'replay', reply: string | undefined, read: number | 'stall' = 0) => {
+  const run = async (mode: 'record' | 'replay', reply: string | undefined, read: number | 'stall' | 'withhold' = 0) => {
     const strictCache = mode === 'replay';
     let stallAt = Number.POSITIVE_INFINITY;
     const send = vi.fn(() => { stallAt = Date.now() + STALL_AFTER_SEND_MS; });
     const aborted = vi.fn();
+    let withheld: string | undefined;
     const { engine } = createFakeEngine({
+      withheld: () => withheld,
       async observe(call) {
         let readMs = typeof read === 'number' ? read : 0;
         if (read === 'stall' && Date.now() >= stallAt) {
@@ -284,8 +286,14 @@ test('chat', async ({ app, agent, screen }) => {
         const on = () => {
           send();
           if (reply === undefined) return;
-          if (strictCache) stage.after(REPLY_DELAY_MS, () => { status.text = reply; });
-          else status.text = reply;
+          if (strictCache) {
+            stage.after(REPLY_DELAY_MS, () => {
+              status.text = reply;
+              if (read === 'withhold') withheld = 'the app hides this screen from automation';
+            });
+          } else {
+            status.text = reply;
+          }
         };
         return [{ id: 'send', role: 'button', name: 'Send', on }, status];
       },
@@ -294,7 +302,7 @@ test('chat', async ({ app, agent, screen }) => {
       ? [{ toolName: 'tap', input: { target: nodeIdFor(prompt, /button "Send"/u) } }]
       : [{ toolName: 'complete_step', input: { status: 'passed', summary: 'sent' } }]);
     const outcome = await runExisting(project, {
-      config: { ...cacheConfig(model), retries: RETRIES, targets: [{ name: 'chat', engine, app: FAKE_APP }] },
+      config: { ...cacheConfig(model), retries: RETRIES, targets: [{ name: 'chat', engine }] },
       runOptions: { strictCache },
     });
     expect(send).toHaveBeenCalledOnce();
@@ -312,10 +320,11 @@ test('chat', async ({ app, agent, screen }) => {
       expectReplayed(onlyActStep(replay, 'chat'), 1);
       const wrong = await run('replay', 'Rejected', SLOW_READ_MS);
       const stalled = await run('replay', 'Rejected', 'stall');
+      const hidden = await run('replay', 'Received', 'withhold');
       const missing = await run('replay', undefined);
       writeFileSync(path.join(project.dir, FLOWS_FILE), chat({}), 'utf8');
       const implicit = await run('replay', 'Received');
-      for (const stale of [wrong, stalled, missing, implicit]) {
+      for (const stale of [wrong, stalled, hidden, missing, implicit]) {
         expect(stale.exitCode).toBe(2);
         expect(onlyActStep(stale, 'chat')).toMatchObject({ error: { code: 'REPLAY_STALE' }, cache: { reason: 'end-mismatch' } });
       }
