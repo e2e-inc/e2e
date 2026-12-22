@@ -3579,3 +3579,4 @@ appFixture.logs.subscribe(() => undefined, { once: true });
 // @ts-expect-error a system line has no screen: only console lines and errors name one
 ({ type: 'system', level: 'info', text: 'x', screenId: 'tab-1' }) satisfies EngineEvent;
 ({ logs: true, errors: true, dispose: async () => undefined }) satisfies EngineSessionHandle;
+({ locale: 'tr-TR', dispose: async () => undefined }) satisfies EngineSessionHandle;
