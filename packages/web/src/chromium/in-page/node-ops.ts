@@ -3085,7 +3085,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       style.display !== 'contents' && style.visibility !== 'visible' && !(element instanceof HTMLOptionElement && elClosest(element, 'select') !== null);
     const hiddenFromName = (element: Element, style: CSSStyleDeclaration): boolean =>
       getAttr(element, 'aria-hidden')?.toLowerCase() === 'true' || style.display === 'none' || visibilityHidesFromName(element, style);
-    const rawAccTextOf = (el: Element, visited: Set<Element>, inReference = false, hiddenAllowed = false, embedded = false, fromContent = false, inDescription = false): string => {
+    const rawAccTextOf = (el: Element, visited: Set<Element>, inReference = false, hiddenAllowed = false, embedded = false, fromContent = false, inDescription?: boolean): string => {
       if (skipForText(el) || visited.has(el)) return '';
       visited.add(el);
       if (!inReference) {
