@@ -296,6 +296,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
   readonly testIdAttribute: string;
   readonly emit: (event: EngineEvent) => void;
   readonly settings: WebSettings;
+  readonly locale: string | undefined;
   private readonly attemptId: string;
   private readonly persistent: boolean;
   private persistentBinding: ChromiumPersistentBinding | undefined;
@@ -340,6 +341,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
 
   private constructor(readonly worker: ChromiumWorker, options: EngineLaunchOptions<WebLaunchOptions>, readonly dir: string) {
     this.settings = contextSettings(worker.settings, options.overrides);
+    this.locale = this.settings.locale;
     this.testIdAttribute = this.settings.testIdAttribute;
     this.attemptId = options.id ?? randomUUID();
     this.persistent = isPersistent(this.settings);

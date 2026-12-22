@@ -588,6 +588,9 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
     get domClasses() {
       return handle?.domClasses === true;
     },
+    get locale() {
+      return handle?.locale;
+    },
     get reportsLogs() {
       return handle?.logs === true;
     },

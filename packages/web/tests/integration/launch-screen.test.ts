@@ -6,6 +6,7 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { firefox, webkit } from 'playwright-core';
 import { launch, prepare } from '@e2e-dev/core';
+import { expect as e2eExpect } from 'e2e';
 import { missingBrowserLibraries } from '../../src/install.ts';
 import { ChromiumWorker } from '../../src/chromium/worker.ts';
 import { surfaceOf, web } from '../../src/engine.ts';
@@ -74,7 +75,7 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
 
   it('shares a browser while keeping viewport, locale and time zone local to each launch', async () => {
     const defaults = { locale: 'en-US', timezoneId: 'UTC', viewport: { width: 1024, height: 768 } };
-    const options = { locale: 'pl-PL', timezoneId: 'Europe/Warsaw', viewport: { width: 390, height: 844 } };
+    const options = { locale: 'tr-TR', timezoneId: 'Europe/Warsaw', viewport: { width: 390, height: 844 } };
     const engine = web(defaults);
     await using prepared = prepare(engine, { app: { url } });
     using acquire = vi.spyOn(ChromiumWorker.prototype, 'acquireBrowser');
@@ -92,6 +93,10 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
       timezoneId: Intl.DateTimeFormat().resolvedOptions().timeZone,
     });
     expect(await alice.screen.evaluate(profile)).toEqual(options);
+    const heading = () => { document.body.insertAdjacentHTML('beforeend', '<h1>İSTANBUL</h1>'); return null; };
+    await Promise.all([alice.screen.evaluate(heading), bob.screen.evaluate(heading)]);
+    await e2eExpect(alice.screen.getByRole('heading')).toHaveText('istanbul', { ignoreCase: true, timeout: TIMEOUT_MS });
+    await e2eExpect(bob.screen.getByRole('heading')).not.toHaveText('istanbul', { ignoreCase: true, timeout: TIMEOUT_MS });
     expect(() => surfaceOf(engine)).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringContaining('surfaceOf(context)') }));
     expect(surfaceOf({ ...engine, name: 'mobile' })).toBeUndefined();
     expect(surfaceOf(prepared)).toBeUndefined();

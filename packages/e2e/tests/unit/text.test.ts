@@ -51,6 +51,15 @@ describe('compareText', () => {
     expect(compareText('Hello World!', { kind: 'string', value: 'WORLD', exact: false }, raw)).toBe(true);
   });
 
+  it('folds case under ignoreCase in the app locale when the engine gives one', () => {
+    const folded = { mode: 'equals', normalize: true, ignoreCase: true } as const;
+    const turkish = { ...folded, locale: 'tr-TR' };
+    expect(compareText('İSTANBUL', { kind: 'string', value: 'istanbul', exact: true }, folded)).toBe(false);
+    expect(compareText('İSTANBUL', { kind: 'string', value: 'istanbul', exact: true }, turkish)).toBe(true);
+    expect(compareText('Şube: IĞDIR', { kind: 'string', value: 'ığdır', exact: true }, { ...turkish, mode: 'contains' })).toBe(true);
+    expect(compareText('IĞDIR', { kind: 'string', value: 'iğdir', exact: true }, turkish)).toBe(false);
+  });
+
   it('normalize: false compares the raw strings, newlines and trailing spaces included', () => {
     const value = 'line1\n\nline2  ';
     expect(compareText(value, { kind: 'string', value: 'line1 line2', exact: true }, raw)).toBe(false);

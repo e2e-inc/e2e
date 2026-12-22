@@ -1186,7 +1186,9 @@ timeout.
   flags. Anything else, such as a predicate function, is `INVALID_ARGUMENT`.
 - `ignoreCase: true` on `toHaveText`, `toContainText`, `toHaveAccessibleName`,
   and the value form of `toHaveAttribute` compares a string case-insensitively
-  and adds the `i` flag to a `RegExp`; `ignoreCase: false` removes it.
+  and adds the `i` flag to a `RegExp`; `ignoreCase: false` removes it. A
+  string folds case in the target's `locale` when it sets one, so under
+  `tr-TR` `İSTANBUL` matches `istanbul`.
 - `toHaveAttribute(name, value)` compares like `toHaveText`, after
   normalization.
 - [`toHaveValue`](#tohavevalue) is the exception: it compares a value as it

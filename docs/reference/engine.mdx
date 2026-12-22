@@ -213,6 +213,7 @@ export interface EngineSessionHandle<Extension extends EngineExtension = EngineE
   readonly storage?: EngineStorage;
   readonly artifacts?: EngineArtifacts;
   readonly domClasses?: boolean;
+  readonly locale?: string | undefined;
   readonly logs?: boolean;
   readonly errors?: boolean;
   extend?(step: EngineStepFactory, screen: ScreenScope): Extension;
@@ -292,6 +293,7 @@ which member. Two gaps are found as the handle opens:
 | `flush` | - | Waiting for background handlers before the verdict. See [`flush`](#flush). |
 | `info` | - | Facts about the handle on the trace page. |
 | `domClasses: true` | - | Located nodes are DOM elements: `expect(locator).toHaveClass()` reads the DOM `class` attribute, and `toHaveScreenshot({ mask })` masks them as Playwright's in-page overlays cover elements. |
+| `locale` | - | The BCP 47 locale the app runs in. String text matchers with `ignoreCase: true` fold case in it, as the app's `toLocaleLowerCase()` would. |
 | `logs: true` | - | [`app.logs`](/reference/app#logs) and [`screen.logs`](/reference/context#screen-logs-and-screen-errors), read from the handle's `console` [events](#events). |
 | `errors: true` | - | [`app.errors`](/reference/app#errors) and [`screen.errors`](/reference/context#screen-logs-and-screen-errors), read from the handle's `pageError` [events](#events). |
 | `extend` | - | Members on `context` and each screen, and agent tools. See [Extensions](#extensions). |

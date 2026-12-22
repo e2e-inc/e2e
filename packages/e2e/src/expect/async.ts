@@ -192,6 +192,10 @@ class AsyncExpectationImpl implements AsyncExpectation {
     }, { verifies: true });
   }
 
+  private inLocale(comparison: TextComparison): TextComparison {
+    return { ...comparison, locale: this.internals.context.engine.session.locale };
+  }
+
   private conditionEvaluable(spec: MatcherSpec, sample: Sample): boolean {
     if (sample.stale === true) return false;
     if (spec.wholeSet !== undefined) return true;
@@ -264,7 +268,7 @@ class AsyncExpectationImpl implements AsyncExpectation {
         evaluableNode: (node) => readField(def, node) !== undefined,
         predicate: (sample) => {
           const actual = sample.node === null ? undefined : readField(def, sample.node);
-          return actual !== undefined && compareText(actual, pattern, comparison);
+          return actual !== undefined && compareText(actual, pattern, this.inLocale(comparison));
         },
         describeExpected: def.describeExpected(describeText(pattern, ignoreCase)),
         observed: (sample) => {
@@ -294,7 +298,7 @@ class AsyncExpectationImpl implements AsyncExpectation {
     };
     const satisfies = (node: SemanticNode, pattern: TextPattern): boolean => {
       const actual = readField(def, node);
-      return actual !== undefined && compareText(actual, pattern, comparison);
+      return actual !== undefined && compareText(actual, pattern, this.inLocale(comparison));
     };
     const matchesList = def.mode === 'contains' ? matchesSubsequence : matchesPositionally;
     return this.poll(
@@ -466,7 +470,7 @@ class AsyncExpectationImpl implements AsyncExpectation {
         predicate: (sample) => {
           if (sample.node === null) return false;
           const attribute = attributeOf(sample.node, name);
-          return attribute !== null && (pattern === undefined || compareText(attribute, pattern, comparison));
+          return attribute !== null && (pattern === undefined || compareText(attribute, pattern, this.inLocale(comparison)));
         },
         describeExpected:
           pattern === undefined

@@ -57,6 +57,7 @@ export interface TextComparison {
   readonly mode: 'equals' | 'contains';
   readonly normalize: boolean;
   readonly ignoreCase?: boolean | undefined;
+  readonly locale?: string | undefined;
 }
 
 const DEFAULT_MATCH_COMPARISON: TextComparison = { mode: 'equals', normalize: true };
@@ -87,11 +88,17 @@ export function compileTextMatcher(
     const needle = read(pattern.value).toLowerCase();
     return (actual) => read(actual).toLowerCase().includes(needle);
   }
-  const fold = comparison.ignoreCase === true ? (text: string): string => text.toLowerCase() : (text: string): string => text;
+  const fold = caseFold(comparison);
   const expected = fold(read(pattern.value));
   return comparison.mode === 'equals'
     ? (actual) => fold(read(actual)) === expected
     : (actual) => fold(read(actual)).includes(expected);
+}
+
+function caseFold({ ignoreCase, locale }: TextComparison): (text: string) => string {
+  if (ignoreCase !== true) return (text) => text;
+  if (locale === undefined) return (text) => text.toLowerCase();
+  return (text) => text.toLocaleLowerCase(locale);
 }
 
 export function compareText(actual: string, pattern: TextPattern, comparison: TextComparison): boolean {

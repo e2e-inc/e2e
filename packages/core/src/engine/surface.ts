@@ -232,6 +232,7 @@ export interface TargetSession {
   readonly reportsLogs: boolean;
   readonly reportsErrors: boolean;
   readonly domClasses: boolean;
+  readonly locale: string | undefined;
   readonly measuresViewport: boolean;
   observe(operation: SessionCall, options?: EngineObserveOptions): Promise<Observation>;
   locateNodes(expression: LocatorExpression, operation: SessionCall): Promise<readonly SemanticNode[]>;

@@ -236,6 +236,12 @@ interface HandleOperations<Extension extends EngineExtension> extends EngineDisp
    * elements.
    */
   readonly domClasses?: boolean;
+  /**
+   * The BCP 47 locale the app runs in, such as `tr-TR`. Text matchers with
+   * `ignoreCase: true` fold case in it, as `toLocaleLowerCase()` in the app
+   * would. Without it they fold case with `toLowerCase()`.
+   */
+  readonly locale?: string | undefined;
 
   /** Screenshots and videos. */
   readonly artifacts?: EngineArtifacts;

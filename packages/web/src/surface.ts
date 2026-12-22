@@ -170,6 +170,7 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
   readonly requestTrackers: RequestTrackerHub;
   readonly browserName: BrowserName;
   readonly testIdAttribute: string;
+  locale: string | undefined;
   private readonly attemptId: string;
   private session: AttemptSession | undefined;
   private lease: BrowserLease | undefined;
@@ -225,6 +226,7 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
     const { worker } = this;
     const { app } = worker;
     const settings = contextSettings(worker.settings, options.overrides);
+    this.locale = settings.locale;
     this.captureDeviceScaleFactor = settings.viewport === null ? undefined : (settings.deviceScaleFactor ?? 1);
     if (settings.dedicatedProcess) this.dedicated = new BrowserConnection();
     const credentials = options.basicAuth === undefined ? undefined : httpCredentials(options.basicAuth, worker.credentialScope, this.browserName);
