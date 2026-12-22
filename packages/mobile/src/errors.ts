@@ -206,6 +206,15 @@ export function isUnreadableCapture(error: unknown): boolean {
 
 const UNREADABLE_CAPTURE_REASONS: ReadonlySet<unknown> = new Set(['empty-helper-output', 'system-window-only', 'content-poor-app-window']);
 
+const PROVIDER_BUSY_STATUSES: ReadonlySet<number> = new Set([502, 503, 504]);
+
+export function isProviderBusy(error: unknown): error is Error {
+  if (!(error instanceof Error)) return false;
+  const { reason, providerStatus } = details(error.cause);
+  if (reason === 'provider-unreachable') return true;
+  return reason === 'provider-unconfirmed' && typeof providerStatus === 'number' && PROVIDER_BUSY_STATUSES.has(providerStatus);
+}
+
 export function isAppNotRunning(error: unknown): boolean {
   return error instanceof Error && details(error.cause).runnerErrorCode === 'APP_NOT_RUNNING';
 }

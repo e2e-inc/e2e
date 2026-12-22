@@ -7,6 +7,7 @@ import type { ProviderRecordContext, ProviderRecording } from '../../src/provide
 import { connectChromium } from '../../src/chromium/launch.ts';
 import { web, type WebEngine } from '../../src/index.ts';
 import { WorkerLeases, type BrowserLease, type BrowserProvider, type BrowserReleaseContext, type BrowserRequest, type WebResource } from '../../src/provider.ts';
+import { webSettings } from '../../src/worker.ts';
 import { appAt, call, openHandle, startWorker, type AnySurface, type AnyWorker, chromiumOf, fakeChromium, testPage } from '../helpers/harness.ts';
 
 vi.mock('../../src/chromium/launch.ts', async (importOriginal) => ({
@@ -166,6 +167,20 @@ describe('web({ browser: provider })', () => {
     expect(() => web({ browser: { ...provider().impl, downloads: { dir: 'C:\\Users\\kernel\\Downloads', read } } })).not.toThrow();
     expect(() => web({ browser: provider({ scope: 'attempt' }).impl })).not.toThrow();
     expect(() => web({ browser: provider().impl, connect: { cdpEndpoint: () => 'ws://x' } })).toThrow(/two browser sources/);
+  });
+
+  it("refuses a set viewport beside a provider whose browsers keep their session's size, and leaves the window at that size when it is unset", () => {
+    const fixed = { ...provider({ scope: 'attempt' }).impl, fixedViewport: true };
+    expect(() => web({ browser: fixed, viewport: { width: 1280, height: 720 } })).toThrow(
+      'web({ viewport }) sets a size browser provider "toy-cloud" cannot apply: its browsers keep the size their session opened with and refuse a resize; leave viewport out and give the size to the provider',
+    );
+    expect(() => web({ browser: fixed, viewport: null })).not.toThrow();
+    expect(webSettings({}, fixed).viewport).toBeNull();
+    expect(webSettings({}, provider().impl).viewport).toEqual({ width: 1280, height: 720 });
+    expect(() => web({ browser: { ...fixed, fixedViewport: 'yes' } as unknown as BrowserProvider })).toThrow(/provider "toy-cloud" has a fixedViewport that is not a boolean/);
+    expect(() => web({ browser: { ...provider().impl, fixedViewport: true }, deviceScaleFactor: 2 })).toThrow(
+      'web({ deviceScaleFactor }) needs a viewport size, which browser provider "toy-cloud" cannot apply: its browsers keep the scale their session opened with',
+    );
   });
 
   it('requires a local browser for a dedicated process', async () => {

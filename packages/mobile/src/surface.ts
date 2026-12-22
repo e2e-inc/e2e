@@ -37,7 +37,7 @@ import {
 } from '@e2e-dev/core/engine';
 import { obj } from './objects.ts';
 import type { MobileAppDeclaration } from './app.ts';
-import { appNotInstalled, daemonRequestSent, densityUnknown, isAppNotRunning, isDensityUnknown, isIncompleteAndroidCapture, isNoActiveRecording, isNoSession, isSessionAlreadyActive, isSnapshotPresentationFailure, isUnreadableCapture, ORIGIN_UNKNOWN_BOUNDS, ORIGIN_WARNING, refusedSwipePath, runCommand, staleOr, translateError } from './errors.ts';
+import { appNotInstalled, daemonRequestSent, densityUnknown, isAppNotRunning, isDensityUnknown, isIncompleteAndroidCapture, isNoActiveRecording, isNoSession, isProviderBusy, isSessionAlreadyActive, isSnapshotPresentationFailure, isUnreadableCapture, ORIGIN_UNKNOWN_BOUNDS, ORIGIN_WARNING, refusedSwipePath, runCommand, staleOr, translateError } from './errors.ts';
 import { pointerInteraction, DEFAULT_LONG_PRESS_MS, MAX_TAP_COUNT } from './actions.ts';
 import { resolveExpression } from './locate.ts';
 import { stopProviderRecording, type ProviderRecording } from './provider-recording.ts';
@@ -327,6 +327,8 @@ function isTransientLaunchRead(error: unknown): error is Error {
 }
 
 const SPARSE_RETRY_BACKOFF_MS = [0, 1_200, 3_000] as const;
+
+const PROVIDER_BUSY_RETRY_MS = 1_000;
 
 const KEYBOARD_SETTLE_BACKOFF_MS = [0, 250, 500, 1_000] as const;
 
@@ -1453,7 +1455,9 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       if (signal.aborted) throw new EngineError('CANCELLED', 'snapshot cancelled', { retryable: false });
       const startedAt = Date.now();
       try {
-        last = await this.capture(signal, interactiveOnly, budget);
+        const taken = await this.capture(signal, interactiveOnly, budget);
+        last = taken.raw;
+        captureMs = taken.takeMs;
       } catch (cause) {
         if (backoffMs > 0 && !signal.aborted && cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT') {
           if (this.handle !== handle) throw invalidState('the handle has closed');
@@ -1461,7 +1465,6 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         }
         throw cause;
       }
-      captureMs = Date.now() - startedAt;
       if (this.handle !== handle) throw invalidState('the handle has closed');
       this.launching = false;
       if (last.appBundleId !== undefined || last.appName !== undefined) {
@@ -1475,7 +1478,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     return last;
   }
 
-  private async capture(signal: AbortSignal, interactiveOnly: boolean, budget: InputBudget): Promise<RawSnapshot> {
+  private async capture(signal: AbortSignal, interactiveOnly: boolean, budget: InputBudget): Promise<{ readonly raw: RawSnapshot; readonly takeMs: number }> {
     const take = (): Promise<RawSnapshot> =>
       budget.read((requestSignal) =>
         this.timed('snapshot', this.command('snapshot', async (client) => {
@@ -1484,11 +1487,24 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
           return raw;
         }, requestSignal)),
       );
-    try {
-      return await take();
-    } catch (cause) {
-      if (signal.aborted || !isSnapshotPresentationFailure(cause)) throw cause;
-      return take();
+    let presentationRetried = false;
+    let busy: Error | undefined;
+    for (;;) {
+      if (signal.aborted) throw new EngineError('CANCELLED', 'snapshot cancelled', { retryable: false });
+      const startedAt = Date.now();
+      try {
+        return { raw: await take(), takeMs: Date.now() - startedAt };
+      } catch (cause) {
+        if (signal.aborted) throw cause;
+        if (busy !== undefined && cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT') throw busy;
+        if (isSnapshotPresentationFailure(cause) && !presentationRetried) {
+          presentationRetried = true;
+          continue;
+        }
+        if (!isProviderBusy(cause) || budget.remainingMs() <= PROVIDER_BUSY_RETRY_MS + (Date.now() - startedAt)) throw cause;
+        busy = cause;
+        await sleep(PROVIDER_BUSY_RETRY_MS, signal);
+      }
     }
   }
 

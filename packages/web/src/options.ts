@@ -251,6 +251,13 @@ export function validateContextOptions(options: WebSettings, launch = false): vo
     const problem = pixelSizeProblem(viewport);
     if (problem) throw invalid('viewport', problem);
   }
+  const fixedProvider = options.provider?.fixedViewport === true ? options.provider.name : undefined;
+  if (fixedProvider !== undefined && viewport !== null) {
+    throw invalid('viewport', `sets a size browser provider "${fixedProvider}" cannot apply: its browsers keep the size their session opened with and refuse a resize; leave viewport out and give the size to the provider`);
+  }
+  if (fixedProvider !== undefined && options.deviceScaleFactor !== undefined) {
+    throw invalid('deviceScaleFactor', `needs a viewport size, which browser provider "${fixedProvider}" cannot apply: its browsers keep the scale their session opened with`);
+  }
   if (options.deviceScaleFactor !== undefined && viewport === null) {
     if (launch) throw invalid('viewport', 'cannot be null when web({ deviceScaleFactor }) is set');
     throw invalid('deviceScaleFactor', 'needs a viewport size; viewport: null leaves the window at its own scale');

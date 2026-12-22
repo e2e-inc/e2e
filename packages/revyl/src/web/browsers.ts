@@ -74,6 +74,7 @@ export function revylBrowsers(options: RevylBrowsersOptions): BrowserProvider {
 
   return {
     name: 'revyl',
+    fixedViewport: true,
     scope: 'attempt',
     async acquire(request: BrowserRequest): Promise<BrowserLease> {
       const credentials = revylCredentials(request.env);

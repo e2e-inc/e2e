@@ -55,7 +55,7 @@ export interface WebSettings {
 
 export function webSettings(options: WebOptions, provider: BrowserProvider | undefined): WebSettings {
   const browserName = typeof options.browser === 'string' ? options.browser : 'chromium';
-  const { dedicatedProcess = false, viewport = DEFAULT_VIEWPORT } = options;
+  const { dedicatedProcess = false, viewport = provider?.fixedViewport === true ? null : DEFAULT_VIEWPORT } = options;
   return {
     browserName,
     dedicatedProcess,
