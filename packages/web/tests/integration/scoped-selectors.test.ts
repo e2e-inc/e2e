@@ -23,7 +23,8 @@ const PAGE = `
 <article data-testid="outer"><article data-testid="inner"><p class="direct" data-testid="early">early</p></article><p class="direct" data-testid="late">late</p></article>
 <ol id="plans" aria-label="Plans"><li data-testid="basic">Basic</li><style>li { margin: 0 }</style><li data-testid="pro">Pro</li><li data-testid="team">Team</li></ol>
 <div id="host" data-testid="host"></div>
-<seat-map></seat-map><button class="seat" data-testid="9a">9A</button>
+<section data-testid="deck"><div><button data-testid="d1">D1</button></div></section>
+<seat-map data-testid="seats"></seat-map><button class="seat" data-testid="9a">9A</button>
 <script>
   document.querySelector('seat-map').attachShadow({ mode: 'open' }).innerHTML = '<div id="row" data-testid="row"><button class="seat" data-testid="3a">3A</button></div>';
   const root = document.getElementById('host').attachShadow({ mode: 'closed' });
@@ -128,6 +129,9 @@ describe('a selector scoped inside a locator', () => {
     expect(await located(lightUnderFirst)).toEqual(await playwright(page.locator('#row').first().locator('css:light=button')));
     expect(await located(lightUnderFirst)).toEqual(['3a']);
     expect(await located({ kind: 'filter', source: css('#row'), has: css('*css:light=button') })).toEqual(['row']);
+    const firstLightInDiv: LocatorExpression = { kind: 'filter', source: css('[data-testid="deck"], seat-map'), has: css('css:light=button >> nth=0', css('div')) };
+    expect(await located(firstLightInDiv)).toEqual(await playwright(page.locator('[data-testid="deck"], seat-map').filter({ has: page.locator('div').locator('css:light=button >> nth=0') })));
+    expect(await located(firstLightInDiv)).toEqual(['deck', 'seats']);
   });
 
   it('follows its scope into a frame, and finds nothing under a scope a hidden frame hides', async () => {

@@ -349,8 +349,9 @@ function directFilter(expression: LocatorExpression): AllCandidateFilter | undef
         if (node.kind === 'frame') return false;
         if (node.scope !== undefined) {
           if (!isSelectorOnly(node.scope)) return false;
-          if (needsCandidateScope(node.selector) && !(readsLightTree(node.selector) && scopeSelectors(node.scope) !== undefined)) return false;
-          if (!visit(node.scope, false)) return false;
+          const chained = !inHas && readsLightTree(node.selector) && scopeSelectors(node.scope) !== undefined;
+          if (needsCandidateScope(node.selector) && !chained) return false;
+          if (!visit(node.scope, inHas)) return false;
         } else if (inHas && needsCandidateScope(node.selector)) {
           return false;
         }
