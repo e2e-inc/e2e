@@ -913,6 +913,11 @@ export class CdpNetworkManager {
       }
       await session.send('Fetch.failRequest', { requestId, errorReason: 'Failed' });
     };
+    const abortOnFailure = async (cause: unknown): Promise<void> => {
+      if (cause instanceof ProtocolError && (cause.message.endsWith('Invalid InterceptionId.') || isDisconnectedError(cause))) return;
+      await abort().catch(() => undefined);
+      throw cause;
+    };
     const routes = this.routes.filter((route) =>
       route.limit?.spent !== true && route.matches(request.url) && routeMethodMatches(route.pattern, request.method));
     const release = routes.length > 0 && event.resourceType === 'Document' ? this.holdDocument(frameId) : () => undefined;
@@ -930,11 +935,7 @@ export class CdpNetworkManager {
           return Promise.reject(cause);
         }
         if (name !== 'fallback') release();
-        decision = decision.catch(async (cause: unknown) => {
-          if (cause instanceof ProtocolError && (cause.message.endsWith('Invalid InterceptionId.') || isDisconnectedError(cause))) return;
-          await abort().catch(() => undefined);
-          throw cause;
-        });
+        decision = decision.catch(abortOnFailure);
         void decision.catch(() => undefined);
         return decision;
       };
@@ -977,7 +978,12 @@ export class CdpNetworkManager {
       } finally {
         route.limit?.settle();
       }
-      if (fellBack) await next();
+      if (!fellBack) return;
+      try {
+        await next().catch(abortOnFailure);
+      } catch (cause) {
+        this.settings.handlers.fail(cause instanceof Error ? cause : new TestError('ACTION_FAILED', `route fallback failed: ${message(cause)}`));
+      }
     };
     if (!routes.length) return resume();
     state.activeRoutes += 1;
