@@ -559,6 +559,20 @@ describe('context apps and settings', () => {
     expect(h.fake.lastArgs('settings.update')).toMatchObject({ permission: 'all', state: 'reset' });
   });
 
+  it('clears storage on a hosted iOS simulator whose provider refuses the permission reset', async () => {
+    const h = harness({ bundleId: 'com.example.app' });
+    await h.start();
+    const handle = await h.open();
+    h.fake.respond('settings.update', (args) => {
+      if ((args as { setting?: string }).setting === 'permission') {
+        throw new AppError('COMMAND_FAILED', 'Revyl rejected the set_permissions action', { reason: 'provider-refused' });
+      }
+      return {};
+    });
+    await handle.reset!(operation());
+    expect(h.fake.lastArgs('settings.update')).toMatchObject({ permission: 'all', state: 'reset' });
+  });
+
   it('launches fresh after a storage clear whose iOS permission reset failed', async () => {
     const h = harness({ bundleId: 'com.example.app' });
     h.fake.respond('apps.open', () => ({ session: 's', appName: 'Example', appBundleId: 'com.example.app', identifiers: {} }));

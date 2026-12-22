@@ -95,7 +95,10 @@ describe('lifecycle', () => {
     expect(h.fake.lastArgs('apps.open')).toMatchObject({ app: 'Settings', relaunch: true });
     await handle.openApp!({ app }, operation());
     await handle.reset!(operation());
-    expect(h.fake.lastArgs('settings.update')).toMatchObject({ permission: 'all', state: 'reset', app: 'Settings' });
+    expect(h.fake.calls.slice(-2).map((call) => call.args)).toMatchObject([
+      { setting: 'clear-app-state', app: 'Settings' },
+      { setting: 'permission', permission: 'all', state: 'reset', app: 'Settings' },
+    ]);
     await handle.dispose(cleanup());
   });
 
