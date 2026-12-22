@@ -146,7 +146,7 @@ class AsyncExpectationImpl implements AsyncExpectation {
         throw new ConfigurationError('UNSUPPORTED_CAPABILITY', `${api} requires a target that exposes DOM classes`);
       }
       const deadline = engine.deadline(timeout ?? engine.assertionTimeout);
-      let lastSample: Sample = { count: 0, node: null, nodes: [] };
+      let lastSample: Sample | undefined;
       const samples = new SampleHistory('expect', (text) => engine.redact(text));
       await samples.record(engine, () =>
         engine.session.verify(engine.operationWithin(deadline), ({ signal }) =>
@@ -170,19 +170,20 @@ class AsyncExpectationImpl implements AsyncExpectation {
             },
             onTimeout: async (cause) => {
               const expected = `${this.negated ? 'not ' : ''}${spec.describeExpected}`;
-              const observed = observedOf(spec, lastSample);
-              const hint = lastSample.count === 0 && !isOperationTimeout(cause) ? await engine.missHint() : '';
+              const last = lastSample;
+              const observed = last === undefined ? 'nothing: the app did not answer a read before the timeout' : observedOf(spec, last);
+              const hint = last?.count === 0 && !isOperationTimeout(cause) ? await engine.missHint() : '';
               return new TestError(
                 'ASSERTION_FAILED',
                 [
                   withMessage(this.message, `${api} failed`),
                   `locator: ${this.label}`,
                   `expected: ${expected}`,
-                  `observed: ${observed} (match count ${lastSample.count})`,
+                  `observed: ${last === undefined ? observed : `${observed} (match count ${last.count})`}`,
                   ...(hint === '' ? [] : [hint]),
                 ].join('\n'),
                 {
-                  details: { locator: this.label, expected, observed, matches: lastSample.count },
+                  details: { locator: this.label, expected, observed, ...(last === undefined ? {} : { matches: last.count }) },
                   ...(cause === undefined ? {} : { cause }),
                 },
               );

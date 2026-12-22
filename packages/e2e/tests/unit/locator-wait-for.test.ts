@@ -137,13 +137,13 @@ describe('a slow last read', () => {
   });
 });
 
-describe('a page that stops answering after a read', () => {
-  async function stuckScreen() {
+describe('a page that stops answering', () => {
+  async function stuckScreen(answered: number) {
     let reads = 0;
     const { screen } = await screenOver({
       locate: (expression, operation) => {
         reads += 1;
-        if (reads === 1) return resolveExpression(expression, []);
+        if (reads <= answered) return resolveExpression(expression, []);
         return withTimeout(new Promise<never>(() => {}), operation.timeoutMs, () => new EngineError('OPERATION_TIMEOUT', 'locate timed out', { retryable: false }));
       },
       observe: () => snapshot([]),
@@ -153,7 +153,13 @@ describe('a page that stops answering after a read', () => {
   }
 
   it('fails waitFor and an assertion with their own errors at the timeout, not the read\'s timeout', async () => {
-    await expect((await stuckScreen()).waitFor({ timeout: 1_000 })).rejects.toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
-    await expect(expectFixture(await stuckScreen()).toBeVisible({ timeout: 1_000 })).rejects.toMatchObject({ code: 'ASSERTION_FAILED' });
+    await expect((await stuckScreen(1)).waitFor({ timeout: 1_000 })).rejects.toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
+    await expect(expectFixture(await stuckScreen(1)).toBeVisible({ timeout: 1_000 })).rejects.toMatchObject({ code: 'ASSERTION_FAILED' });
+  });
+
+  it('reports that nothing answered, not an empty match, when no read answered before the timeout', async () => {
+    const failure = await expectFixture(await stuckScreen(0)).toBeHidden({ timeout: 1_000 }).catch((error: unknown) => error);
+    expect(failure).toMatchObject({ code: 'ASSERTION_FAILED', message: expect.stringContaining('observed: nothing: the app did not answer a read before the timeout') });
+    expect((failure as Error).message).not.toContain('match count');
   });
 });
