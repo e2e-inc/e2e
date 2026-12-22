@@ -3142,7 +3142,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
           const childStyle = getComputedStyle(childEl);
           if (!hiddenAllowed) {
             if (getAttr(childEl, 'aria-hidden')?.toLowerCase() === 'true') continue;
-            if (childStyle.display === 'none' || childStyle.visibility === 'hidden') continue;
+            if (childStyle.display === 'none' || childStyle.visibility !== 'visible') continue;
           }
           appendDescendant(childEl, childStyle);
         }
@@ -3156,7 +3156,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
           const ownedStyle = getComputedStyle(owned);
           if (!hiddenAllowed) {
             if (getAttr(owned, 'aria-hidden')?.toLowerCase() === 'true') continue;
-            if (ownedStyle.display === 'none' || ownedStyle.visibility === 'hidden') continue;
+            if (ownedStyle.display === 'none' || ownedStyle.visibility !== 'visible') continue;
           }
           appendDescendant(owned, ownedStyle);
         }

@@ -125,6 +125,20 @@ describe('Chromium CDP selector and role-query parity', () => {
     await expectSameAsPlaywright('role=cell', ['coffee', 'stock', 'nested']);
   });
 
+  it('leaves the text of a visibility: collapse descendant out of a role name, as Playwright does', async () => {
+    await setBoth(`
+      <style>.hint::after { content: "Ctrl+O"; visibility: collapse; }</style>
+      <div role="menu">
+        <div role="menuitem" data-testid="save">Save <kbd style="visibility: collapse">Ctrl+S</kbd></div>
+        <div role="menuitem" data-testid="open" class="hint">Open</div>
+      </div>
+    `);
+    expect(await pwPage.getByRole('menuitem', { name: 'Save', exact: true }).getAttribute('data-testid')).toBe('save');
+    expect(await pwPage.getByRole('menuitem', { name: 'OpenCtrl+O', exact: true }).getAttribute('data-testid')).toBe('open');
+    expect((await handle.locate(byRole('menuitem'), op)).map((node) => [node.testId, node.name])).toEqual([['save', 'Save'], ['open', 'OpenCtrl+O']]);
+    await expectSameAsPlaywright('role=menuitem[name="Save"s]', ['save']);
+  });
+
   it('aligns raw role= names that any SVG element takes from its child title, not only an <svg>', async () => {
     await setBoth(`
       <svg width="100" height="40">
