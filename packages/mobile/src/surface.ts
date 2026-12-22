@@ -2359,6 +2359,12 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         throw appNotInstalled(error, app, this.where, 'clear app state of');
       });
       this.forgetRemovedApp(app, app, true);
+      if (this.options.platform !== 'ios') return;
+      try {
+        await this.permission('all', 'reset', app, operation.signal);
+      } catch (cause) {
+        if (!(cause instanceof EngineError && cause.code === 'UNSUPPORTED_CAPABILITY')) throw cause;
+      }
     });
   }
 
