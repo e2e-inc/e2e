@@ -1186,6 +1186,8 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       return contentNameOf(tableCaption, styleOf(tableCaption), { ...walk, fromContent: false, hiddenAllowed });
     }
     if (NAME_OPAQUE_TAGS.has(tagOf(el))) return '';
+    const caption = walk.accessible && walk.inReference && !presentational ? namingChildOf(el) : undefined;
+    if (caption !== undefined) return contentNameOf(caption, styleOf(caption), { ...walk, fromContent: false });
     if (walk.fromContent && !addsContentToName(el)) return excludedDescendantNameOf(el, walk);
     const content = childrenNameOf(el, walk);
     if (content !== '' || presentational) return content;
