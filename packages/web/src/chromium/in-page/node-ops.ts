@@ -1151,10 +1151,11 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       return aria === 'true';
     },
     checkSelect(wanted) {
-      const element = labelled();
+      const matched = live();
+      const element = labelled(matched);
       if (isDisabled(element)) return { ok: false, reason: 'it is disabled' };
       if (isInert(element)) return { ok: false, reason: 'it is inert (a modal or the app blocks it)' };
-      if (!visible(element)) return { ok: false, reason: 'it is not visible' };
+      if (!visible(matched)) return { ok: false, reason: 'it is not visible' };
       if (!isSelect(element)) return { ok: false, reason: 'Element is not a <select> element', final: true };
       const found = findOption(element, wanted);
       return 'index' in found ? { ok: true } : found;
@@ -1162,7 +1163,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     selectOption(wanted) {
       const ready = ops.checkSelect(wanted);
       if (!ready.ok) return ready;
-      const element = live();
+      const element = labelled();
       if (!isSelect(element)) return { ok: false, reason: 'Element is not a <select> element', final: true };
       const found = findOption(element, wanted);
       if (!('index' in found)) return found;
