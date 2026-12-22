@@ -164,7 +164,7 @@ export class ManagedProcess {
     } catch (cause) {
       throw new InfrastructureError(
         'APP_UNREACHABLE',
-        `${this.label} failed to start ${JSON.stringify(this.command.executable)}: ${errorMessage(cause)}`,
+        `${this.label} failed to start "${this.command.executable}": ${errorMessage(cause)}`,
         { cause },
       );
     } finally {

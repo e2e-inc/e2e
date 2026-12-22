@@ -78,14 +78,15 @@ export default defineConfig({
 `;
 }
 
-it.skipIf(process.platform !== 'win32')('names the executable when Windows cannot start the server', async () => {
+it('names the executable when the OS rejects the server launch', async () => {
   const port = await freePort();
+  const executable = process.platform === 'win32' ? './invalid-app.exe' : './invalid-app.exe/app';
   const project = createProject({
     'invalid-app.exe': 'This file is not a Windows executable.',
     'e2e.config.ts': `import { defineConfig, server } from 'e2e';
 import { createFakeEngine } from '../../helpers/fake-engine.ts';
 export default defineConfig({
-  services: { app: server({ executable: './invalid-app.exe', port: ${port} }) },
+  services: { app: server({ executable: ${JSON.stringify(executable)}, port: ${port} }) },
   targets: [{ name: 'local', engine: createFakeEngine().engine }],
 });`,
     'tests/app.e2e.ts': `import { test } from 'e2e';
@@ -95,7 +96,7 @@ test('app starts', async () => {});`,
     const outcome = await runExistingWithConfigFile(project, {});
     expect(outcome.exitCode).toBe(3);
     expect(outcome.report.run.errors).toEqual([
-      expect.objectContaining({ code: 'APP_UNREACHABLE', message: expect.stringContaining('./invalid-app.exe') }),
+      expect.objectContaining({ code: 'APP_UNREACHABLE', message: expect.stringContaining(`"${executable}"`) }),
     ]);
   } finally {
     project.cleanup();
