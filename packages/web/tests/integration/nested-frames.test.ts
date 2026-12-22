@@ -413,14 +413,17 @@ describe('nested frame locators', () => {
       expect(await page.evaluate(() => document.querySelector<HTMLIFrameElement>('#moving')!.contentDocument!.querySelector('#go')!.textContent)).toBe('Clicked');
     });
 
-    it('does not press a host overlay that covers the click point after the iframe moves away from it', async () => {
+    it.each([
+      ['an upright', '', 'left:100px;width:70px'],
+      ['a zoomed', 'zoom:2;', 'left:270px;width:20px'],
+    ])('does not press a host overlay that covers the click point after %s iframe moves away from it', async (_, zoom, cover) => {
       const inner = '<body style="margin:0"><button id="go" style="width:240px;height:45px" onclick="this.textContent = \'Clicked\'">Go</button>'
         + '<script>document.getElementById("go").addEventListener("mousemove", () => { if (parent.moved) return; parent.moved = true; '
         + 'parent.document.getElementById("moving").style.left = "80px"; parent.document.getElementById("cover").hidden = false; })</script></body>';
       await page.setContent(`
         <body style="margin:0">
-          <iframe id="moving" title="moving" style="position:absolute;left:20px;top:20px;width:320px;height:100px;border:0" srcdoc="${attribute(inner)}"></iframe>
-          <div id="cover" hidden onclick="window.coverClicked = true" style="position:absolute;left:100px;top:0;width:70px;height:160px;background:red"></div>
+          <iframe id="moving" title="moving" style="position:absolute;left:20px;top:20px;width:320px;height:100px;border:0;${zoom}" srcdoc="${attribute(inner)}"></iframe>
+          <div id="cover" hidden onclick="window.coverClicked = true" style="position:absolute;top:0;height:260px;background:red;${cover}"></div>
         </body>
       `);
       await expect.poll(() => handle.locate(withinFrames(['#moving'], buttonNamed('Go')), operation).catch(() => [])).toHaveLength(1);

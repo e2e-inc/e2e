@@ -297,7 +297,8 @@ export async function missedUnderPointer(target: NodeTarget, found: ActionableTa
   if (moved && !followFrame) return 'the frame the element is in moved or was covered as the pointer reached it';
   const local = { x: found.local.x + (found.point.x - placed.point.x), y: found.local.y + (found.point.y - placed.point.y) };
   const pressed = moved ? await toPage(target.page, target.frameId, local) : placed;
-  if (!pressed.hit) return 'the frame the element is in moved or was covered as the pointer reached it';
+  const strays = Math.abs(pressed.point.x - found.point.x) >= 0.01 || Math.abs(pressed.point.y - found.point.y) >= 0.01;
+  if (!pressed.hit || strays) return 'the frame the element is in moved or was covered as the pointer reached it';
   const pressable = await target.page.checkPressable(target.frameId, target.registryId, local.x, local.y, enabled);
   return pressable.ok ? undefined : `the element moved, was covered, or stopped taking the action as the pointer reached it: ${pressable.reason}`;
 }
