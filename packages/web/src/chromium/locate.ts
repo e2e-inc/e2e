@@ -225,10 +225,15 @@ const CANDIDATE_SCOPED_QUERY = `function (ids, selectors) {
   return out;
 }`;
 
+function readsLightTree(selector: string): boolean {
+  return /^\s*\*?css:light=/i.test(selector) || /:light\(/i.test(selector);
+}
+
 function needsCandidateScope(selector: string): boolean {
-  if (/:scope(?![a-z0-9_-])/i.test(selector) || selector.includes('>>') || /:nth-match\(/i.test(selector) || /:(?:left-of|right-of|above|below|near|light)\(/i.test(selector)) return true;
+  if (readsLightTree(selector)) return true;
+  if (/:scope(?![a-z0-9_-])/i.test(selector) || selector.includes('>>') || /:nth-match\(/i.test(selector) || /:(?:left-of|right-of|above|below|near)\(/i.test(selector)) return true;
   const trimmed = selector.trim();
-  if (/^(?:xpath=|(?:text|css):light=|text=|["']|\/\/|\.\.|(?:\(+\s*\/))/i.test(trimmed) || /^\.(?:\.|\/|$)/.test(trimmed)) return true;
+  if (/^(?:xpath=|text(?::light)?=|["']|\/\/|\.\.|(?:\(+\s*\/))/i.test(trimmed) || /^\.(?:\.|\/|$)/.test(trimmed)) return true;
   let quote = '';
   let parenDepth = 0;
   let bracketDepth = 0;
@@ -343,7 +348,8 @@ function directFilter(expression: LocatorExpression): AllCandidateFilter | undef
         const node = webNode(part);
         if (node.kind === 'frame') return false;
         if (node.scope !== undefined) {
-          if (needsCandidateScope(node.selector) || !isSelectorOnly(node.scope)) return false;
+          if (!isSelectorOnly(node.scope)) return false;
+          if (needsCandidateScope(node.selector) && !(readsLightTree(node.selector) && scopeSelectors(node.scope) !== undefined)) return false;
           if (!visit(node.scope, false)) return false;
         } else if (inHas && needsCandidateScope(node.selector)) {
           return false;

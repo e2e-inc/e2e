@@ -818,6 +818,8 @@ describe('HTML-AAM implicit roles in Chromium role queries', () => {
     const within: LocatorExpression = { kind: 'custom', type: 'selector', value: 'span', scope: { kind: 'custom', type: 'selector', value: '#root' } };
     const last = await handle.locate({ kind: 'index', source: within, index: 'last' }, op);
     expect(last.map((node) => node.testId)).toEqual(['r50000']);
+    const light: LocatorExpression = { kind: 'custom', type: 'selector', value: 'css:light=[data-testid="r1234"]', scope: { kind: 'custom', type: 'selector', value: '#root' } };
+    expect((await handle.locate(light, op)).map((node) => node.testId)).toEqual(['r1234']);
     await expect(
       handle.locate({ kind: 'query', query: { kind: 'testId', value: { kind: 'regexp', source: '^r', flags: '' } } }, op),
     ).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('at most 50000 candidates') });

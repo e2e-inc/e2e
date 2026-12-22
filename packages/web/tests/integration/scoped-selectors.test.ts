@@ -124,6 +124,10 @@ describe('a selector scoped inside a locator', () => {
     const withLight: LocatorExpression = { kind: 'filter', source: css('#row'), has: css('css:light=button') };
     expect(await located(withLight)).toEqual(await playwright(page.locator('#row').filter({ has: page.locator('css:light=button') })));
     expect(await located(withLight)).toEqual(['row']);
+    const lightUnderFirst = css('css:light=button', { kind: 'index', source: css('#row'), index: 'first' });
+    expect(await located(lightUnderFirst)).toEqual(await playwright(page.locator('#row').first().locator('css:light=button')));
+    expect(await located(lightUnderFirst)).toEqual(['3a']);
+    expect(await located({ kind: 'filter', source: css('#row'), has: css('*css:light=button') })).toEqual(['row']);
   });
 
   it('follows its scope into a frame, and finds nothing under a scope a hidden frame hides', async () => {
