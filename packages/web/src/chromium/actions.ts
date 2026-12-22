@@ -228,10 +228,10 @@ export function performAtPoint(page: CdpPage, at: ViewportPoint, action: Pointer
       case 'longPress':
         return touchscreen ? touchLongPress(page, budget, () => Promise.resolve(at), action.durationMs) : longPress(page, budget, at, action.durationMs);
       case 'dragTo':
-        if (touchscreen) return touchDrag(page, budget, { from: at, to: whole(action.target) }, { holdMs: DRAG_HOLD_MS });
-        return pointerDrag(page, budget, at, () => Promise.resolve(whole(action.target)));
+        if (touchscreen) return touchDrag(page, budget, { from: at, to: action.target }, { holdMs: DRAG_HOLD_MS });
+        return pointerDrag(page, budget, at, () => Promise.resolve(action.target));
       case 'swipeTo': {
-        const to = whole(action.target);
+        const to = action.target;
         if (!touchscreen) return pointerDrag(page, budget, at, () => Promise.resolve(to), action.durationMs ?? 0);
         if (Math.hypot(to.x - at.x, to.y - at.y) < MIN_TOUCH_SWIPE_PX / (await zoomOf(page))) throw notActionable('the requested touch swipe path is too short for Chromium to read as a pan');
         return touchDrag(page, budget, { from: at, to }, { durationMs: action.durationMs ?? SWIPE_TO_MS });
