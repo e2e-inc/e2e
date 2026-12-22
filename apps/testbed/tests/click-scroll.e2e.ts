@@ -77,6 +77,23 @@ test.describe('page click scroll', { platforms: ['web'], tags: ['playwright'] },
     await screen.frameLocator('iframe').getByRole('button').tap({ timeout: 5000 });
   });
 
+  test('a click in an open popover ignores the overflow of the parents it escapes', async ({ screen }) => {
+    await screen.navigate(content(`
+      <style>
+        body { height: 3000px; }
+        .card { position: relative; overflow: hidden; height: 40px; margin-top: 450px; }
+        [popover] { position: absolute; top: 500px; left: 8px; margin: 0; }
+      </style>
+      <div class=card>
+        <button popovertarget=menu>More</button>
+        <div id=menu popover><button onclick="window.clicked = scrollY">Delete</button></div>
+      </div>
+    `));
+    await screen.getByRole('button', 'More').click();
+    await screen.getByRole('button', 'Delete').click();
+    expect(await screen.evaluate('[window.clicked, scrollY]')).toEqual([0, 0]);
+  });
+
   test('should scroll instantly on retry when scroll-behavior is smooth', async ({ screen }) => {
     await screen.navigate(content(`
       <style>
@@ -110,4 +127,20 @@ test.describe('page click scroll', { platforms: ['web'], tags: ['playwright'] },
     expect(error).toMatchObject({ code: 'ACTION_FAILED' });
     expect(await screen.evaluate('scrollY')).toBe(0);
   });
+
+  for (const writingMode of ['horizontal-tb', 'vertical-rl']) {
+    test(`a click below a scroll pane scrolls it only down when the target already fits across (${writingMode})`, async ({ screen }) => {
+      await screen.navigate(content(`
+        <style>
+          #pane { width: 320px; height: 160px; overflow: auto; }
+          .row { display: grid; grid-template-columns: 160px 140px 240px; width: 540px; height: 40px; align-items: center; }
+          .row button { justify-self: start; writing-mode: ${writingMode}; }
+        </style>
+        <div id=pane>${Array.from({ length: 12 }, (_, index) => `<div class=row><span>Order ${index + 1}</span><button onclick="window.clicked = this.textContent">Inspect ${index + 1}</button><span>Address</span></div>`).join('')}</div>
+      `));
+      await screen.getByRole('button', 'Inspect 12').click();
+      expect(await screen.evaluate('window.clicked')).toBe('Inspect 12');
+      expect(await screen.evaluate('[document.querySelector("#pane").scrollLeft, document.querySelector("#pane").scrollTop > 0]')).toEqual([0, true]);
+    });
+  }
 });

@@ -1,6 +1,18 @@
-/** Compile-time assertions for route decisions: the options each one takes, and the ones it refuses at runtime too. */
 import type { WebResponse as CoreWebResponse } from '@e2e-dev/core/engine';
-import type { WebContext, Dialog, PageResponse, RouteContinueOverrides, RouteFulfillResponse, RouteMatcher, WebRequest, WebResponse, WebRoute } from '../../src/index.ts';
+import type {
+  Dialog,
+  PageResponse,
+  RequestTracker,
+  RouteContinueOverrides,
+  RouteFulfillResponse,
+  RouteMatcher,
+  RouteOptions,
+  TrackedRequest,
+  WebContext,
+  WebRequest,
+  WebResponse,
+  WebRoute,
+} from '../../src/index.ts';
 
 ({ json: { ok: true }, contentType: 'application/vnd.quote+json' }) satisfies RouteFulfillResponse;
 ({ path: 'fixtures/quote.json', status: 201 }) satisfies RouteFulfillResponse;
@@ -34,24 +46,51 @@ declare const context: WebContext;
 void (context.waitForDownload(async () => {}).then(file => file.path) satisfies Promise<string>);
 void (context.unrouteAll() satisfies Promise<void>);
 void (context.route({ method: 'POST', url: '**/api/orders' }, () => {}) satisfies Promise<void>);
+void (context.route({ method: 'POST', url: '**/api/orders' }, () => {}, { times: 2 }) satisfies Promise<void>);
+({ times: 1 }) satisfies RouteOptions;
+// @ts-expect-error route options only accepts `times`
+void context.route('**/api/orders', () => {}, { timeout: 100 });
+void (context.trackRequests() satisfies Promise<RequestTracker>);
+void (context.trackRequests('**/api/orders', { captureBodies: false }) satisfies Promise<RequestTracker>);
+void (context.trackRequests({ method: 'POST', url: '**/api/orders' }) satisfies Promise<RequestTracker>);
+void (context.trackRequests((request) => request.method === 'POST') satisfies Promise<RequestTracker>);
+// @ts-expect-error trackRequests filter predicate must be synchronous
+void context.trackRequests(async (request) => request.method === 'POST');
+// @ts-expect-error trackRequests options only accepts `captureBodies`
+void context.trackRequests('**/api/orders', { timeout: 100 });
+
+declare const tracker: RequestTracker;
+void (tracker.requests() satisfies readonly TrackedRequest[]);
+tracker.count satisfies number;
+void (tracker.first() satisfies TrackedRequest | undefined);
+void (tracker.last() satisfies TrackedRequest | undefined);
+void (tracker.at(0) satisfies TrackedRequest | undefined);
+void (tracker.waitFor() satisfies Promise<TrackedRequest>);
+void (tracker.waitFor({ stage: 'request', timeout: 500 }) satisfies Promise<TrackedRequest>);
+void (tracker.waitFor(async (entry) => entry.response?.status === 201, { stage: 'settled' }) satisfies Promise<TrackedRequest>);
+void (tracker.stop() satisfies Promise<void>);
+// @ts-expect-error `stage` only accepts 'request' or 'settled'
+void tracker.waitFor({ stage: 'response' });
+// @ts-expect-error TrackedRequest fields are read-only
+(tracker.first()!).state = 'failed';
+declare const trackedEntry: TrackedRequest;
+// @ts-expect-error TrackedRequest.response is optional and must be narrowed before reading it
+trackedEntry.response.status satisfies number;
+trackedEntry.response?.ok satisfies boolean | undefined;
 void (context.unroute({ method: 'POST', url: '**/api/orders' }) satisfies Promise<void>);
 void (context.waitForResponse({ method: 'POST', url: '**/api/orders' }) satisfies Promise<WebResponse>);
-// The web engine's response type is core's, the one the request fixture returns.
 declare const fromWeb: WebResponse;
 declare const fromCore: CoreWebResponse;
-void (fromWeb satisfies CoreWebResponse);
-void (fromCore satisfies WebResponse);
-// A wait takes a predicate over what it returns, sync or async, Playwright's `(response) => boolean | Promise<boolean>`.
+fromWeb satisfies CoreWebResponse;
+fromCore satisfies WebResponse;
 void (context.waitForResponse((response) => response.request.method === 'POST' && response.status === 201) satisfies Promise<PageResponse>);
 void (context.waitForResponse(async (response) => (await response.json<{ ready: boolean }>()).ready, { timeout: 0 }) satisfies Promise<PageResponse>);
 void (context.waitForRequest('**/api/orders') satisfies Promise<WebRequest>);
 void (context.waitForRequest({ method: 'POST', url: '**/api/orders' }) satisfies Promise<WebRequest>);
 void (context.waitForRequest((request) => request.postData?.includes('sku') === true) satisfies Promise<WebRequest>);
-// What `waitForResponse` returns is still a `WebResponse`, so `toBeOK` and helpers typed with it take it.
 declare const pageResponse: PageResponse;
-void (pageResponse satisfies CoreWebResponse);
-// A route handler reads the same request type `waitForRequest` returns.
-void (({} as WebRoute['request']) satisfies WebRequest);
+pageResponse satisfies CoreWebResponse;
+({} as WebRoute['request']) satisfies WebRequest;
 // @ts-expect-error a predicate returns a boolean, not the response
 void context.waitForResponse((response) => response);
 // @ts-expect-error the response's request is a property, not Playwright's `request()`
@@ -77,11 +116,10 @@ void route.abort('failed');
 // @ts-expect-error `fallback` takes no overrides.
 void route.fallback({ url: '/api/other' });
 
-/** Dialog handlers expose only native context kinds. */
 declare const dialog: Dialog;
-void (dialog.type satisfies 'alert' | 'confirm' | 'prompt' | 'beforeunload');
+dialog.type satisfies 'alert' | 'confirm' | 'prompt' | 'beforeunload';
 // @ts-expect-error the kind is read-only
 dialog.type = 'alert';
 // @ts-expect-error unsupported native kinds are outside the contract
 const futureKind: Dialog['type'] = 'future';
-void futureKind;
+futureKind satisfies unknown;

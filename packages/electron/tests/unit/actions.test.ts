@@ -2,8 +2,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { performOnNode, type ActionContext } from '../../src/actions.ts';
+import { performOnNode, pressKey, type ActionContext } from '../../src/actions.ts';
 import { Budget } from '../../src/budget.ts';
+import { Connection } from '../../src/cdp/connection.ts';
 import { DevTools } from '../../src/devtools.ts';
 import type { NodeOps } from '../../src/in-page/node-ops.ts';
 import { PageTarget } from '../../src/page.ts';
@@ -16,7 +17,6 @@ afterEach(() => {
   for (const directory of made.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
 
-/** setInputFiles on a node, with no window: the paths are checked before the page is touched. */
 function upload(paths: readonly string[]): Promise<void> {
   const projectRoot = mkdtempSync(path.join(tmpdir(), 'e2e-electron-actions-'));
   made.push(projectRoot);
@@ -27,16 +27,10 @@ function upload(paths: readonly string[]): Promise<void> {
 describe('setInputFiles', () => {
   it('refuses a path the file system cannot read as the test\'s argument, as a missing file', async () => {
     await expect(upload(['missing.txt'])).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringMatching(/no file at/) });
-    // ENAMETOOLONG on macOS and Linux; Windows reads a long name as missing.
     await expect(upload(['x'.repeat(300)])).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
   });
 });
 
-/**
- * The page-side calls setInputFilePayloads makes on node 1, a file input
- * that takes every check, with the arguments of each `setFiles` or
- * `clearFiles` call.
- */
 async function attachCalls(files: number): Promise<unknown[][]> {
   const calls: unknown[][] = [];
   const answers: Record<string, unknown> = { isFileInput: true, checkFileInput: { ok: true }, takesFiles: { ok: true } };
@@ -62,7 +56,6 @@ describe('fill', () => {
   it('checks and writes only the control that a label names when fill starts, not a control that the label later names', async () => {
     const calls: [number, keyof NodeOps][] = [];
     const answers: { readonly [K in keyof NodeOps]?: ReturnType<NodeOps[K]> } = { checkEditable: { ok: true }, setValue: null, selectContents: 'selected' };
-    // The label text, node 1, names control 5 when the fill starts. By any later read, the label names its replacement, node 9.
     let named = 5;
     const devtools = new (class extends DevTools {
       override async followLabel(): Promise<number> {
@@ -84,7 +77,6 @@ describe('fill', () => {
       }
     })();
 
-    // The window's protocol session answers every command at once, with no accessibility nodes.
     const sent: string[] = [];
     const session = answeringSession((method) => {
       sent.push(method);
@@ -98,5 +90,62 @@ describe('fill', () => {
 
     expect(calls).toEqual([[5, 'checkEditable'], [5, 'setValue'], [5, 'selectContents']]);
     expect(sent).toContain('Input.insertText');
+  });
+});
+
+describe('pressKey', () => {
+  it('fails at once when the browser connection drops after a navigation while the key is sent, not at its deadline', async () => {
+    let receive: (message: string) => void = () => undefined;
+    let drop: () => void = () => undefined;
+    let page: PageTarget | undefined;
+    const connection = new Connection({
+      send: (message) => {
+        const { id, method }: { readonly id: number; readonly method: string } = JSON.parse(message);
+        if (method === 'Runtime.evaluate') queueMicrotask(() => receive(JSON.stringify({ id, result: { result: { value: true } } })));
+        if (method === 'Input.dispatchKeyEvent') queueMicrotask(() => {
+          page?.navigatedToDocument();
+          drop();
+        });
+      },
+      onMessage: (handler) => {
+        receive = handler;
+      },
+      onClose: (handler) => {
+        drop = handler;
+      },
+      close: () => undefined,
+    });
+    page = new PageTarget('T1', connection.session('S1'), 'file:///popup.html');
+    const budget = new Budget({ signal: new AbortController().signal, timeoutMs: 2000, origin: 'test' }, 'keyboard.press');
+    await expect(budget.run(() => pressKey({ page, serial: 1 } as AppWindow, 'Escape', budget))).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
+    expect(budget.deadline.remaining()).toBeGreaterThan(1000);
+  });
+
+  it('fails at once when the browser connection drops after the key\'s session detached, not at its deadline', async () => {
+    let receive: (message: string) => void = () => undefined;
+    let drop: () => void = () => undefined;
+    let page: PageTarget | undefined;
+    const connection = new Connection({
+      send: (message) => {
+        const { id, method }: { readonly id: number; readonly method: string } = JSON.parse(message);
+        if (method === 'Runtime.evaluate') queueMicrotask(() => receive(JSON.stringify({ id, result: { result: { value: true } } })));
+        if (method === 'Input.dispatchKeyEvent') queueMicrotask(() => {
+          page?.navigatedToDocument();
+          receive(JSON.stringify({ method: 'Target.detachedFromTarget', params: { sessionId: 'S1' } }));
+          setImmediate(drop);
+        });
+      },
+      onMessage: (handler) => {
+        receive = handler;
+      },
+      onClose: (handler) => {
+        drop = handler;
+      },
+      close: () => undefined,
+    });
+    page = new PageTarget('T1', connection.session('S1'), 'file:///popup.html');
+    const budget = new Budget({ signal: new AbortController().signal, timeoutMs: 2000, origin: 'test' }, 'keyboard.press');
+    await expect(budget.run(() => pressKey({ page, serial: 1 } as AppWindow, 'Escape', budget))).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
+    expect(budget.deadline.remaining()).toBeGreaterThan(1000);
   });
 });

@@ -1,11 +1,10 @@
-import { describe, expect as vexpect, it } from 'vitest';
+import { assert, describe, expect as vexpect, it } from 'vitest';
 import { runInNewContext } from 'node:vm';
 import { z } from 'zod';
 import { expect as e2eExpect } from '../../src/expect/index.ts';
 import { TestError } from '@e2e-dev/core/lib/internal/errors';
 import type { WebResponse } from '@e2e-dev/core/lib/types';
 
-/** A response as the web engine returns it; only `url` and `status` matter to toBeOK. */
 function response(status: number, url = 'https://api.test/orders'): WebResponse {
   return {
     url,
@@ -20,15 +19,15 @@ function response(status: number, url = 'https://api.test/orders'): WebResponse 
 }
 
 function failsWith(fn: () => void, pattern: RegExp): void {
+  let error: unknown;
   try {
     fn();
-  } catch (error) {
-    vexpect(error).toBeInstanceOf(TestError);
-    vexpect((error as TestError).code).toBe('ASSERTION_FAILED');
-    vexpect((error as TestError).message).toMatch(pattern);
-    return;
+  } catch (cause) {
+    error = cause;
   }
-  vexpect.fail('expected assertion to fail');
+  assert(error instanceof TestError, 'expected a TestError');
+  vexpect(error.code).toBe('ASSERTION_FAILED');
+  vexpect(error.message).toMatch(pattern);
 }
 
 function refuses(fn: () => void, message: string): void {

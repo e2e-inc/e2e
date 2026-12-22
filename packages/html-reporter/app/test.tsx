@@ -1,10 +1,13 @@
 import { useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   artifactUrl,
+  attemptNetwork,
   formatClock,
   formatCost,
   formatDuration,
   formatTokens,
+  networkSeverity,
+  shortenLoopbackUrl,
   stepDepths,
   testTitle,
   timedVideos,
@@ -15,16 +18,29 @@ import {
   type ReportModel,
   type Result,
   type Step,
+  type NetworkEntry,
   type TimedVideo,
 } from './data.ts';
 import { CodeFrame, ErrorBlock, errorNote, hasFrame } from './failure.tsx';
+import { NetworkPanel } from './network.tsx';
 import { failurePrompt } from './prompt.ts';
-import { routeHref } from './route.ts';
+import { replaceRoute, routeHref } from './route.ts';
 import { isPortrait, VideoPlayer, type VideoShape } from './player.tsx';
 import { Icon, StatusTag, StepStatusIcon, Tag } from './ui.tsx';
 
-/** One test: its attempts as tabs, the error, the steps, and the video that plays along with them. */
-export function TestView({ model, result, attemptParam }: { model: ReportModel; result: Result; attemptParam: string | null }) {
+const NETWORK_TONES: Readonly<Record<NetworkEntry['severity'], string>> = { error: 'text-status-failed', warning: 'text-status-flaky', ok: 'text-shade-300' };
+
+export function TestView({
+  model,
+  result,
+  attemptParam,
+  tabParam = null,
+}: {
+  model: ReportModel;
+  result: Result;
+  attemptParam: string | null;
+  tabParam?: string | null;
+}) {
   const attempts = model.attempts(result);
   const decided = verdictAttempt(result, attempts);
   const attempt = attemptParam === null ? decided : (attempts[Number(attemptParam) - 1] ?? decided);
@@ -72,6 +88,14 @@ export function TestView({ model, result, attemptParam }: { model: ReportModel; 
           key={`${result.id}:${attempt.index}`}
           attempt={attempt}
           model={model}
+          tabParam={tabParam}
+          onTabChange={(next) =>
+            replaceRoute({
+              test: result.id,
+              ...(attemptParam === null ? {} : { attempt: attemptParam }),
+              ...(next === 'network' ? { tab: 'network' } : {}),
+            })
+          }
           prompt={() => failurePrompt(model, result, attempt, { number: attempts.indexOf(attempt) + 1, count: attempts.length })}
         />
       )}
@@ -79,23 +103,37 @@ export function TestView({ model, result, attemptParam }: { model: ReportModel; 
   );
 }
 
-/** The web engine's default viewport, and a phone's screen in points: what a recording most likely measures before it loads. */
 const WEB_SHAPE: VideoShape = { width: 1280, height: 720 };
 const PHONE_SHAPE: VideoShape = { width: 402, height: 874 };
 
-function AttemptPanel({ attempt, model, prompt, platform }: { attempt: AttemptView; model: ReportModel; prompt: () => string; platform: string }) {
+function AttemptPanel({
+  attempt,
+  model,
+  prompt,
+  platform,
+  tabParam,
+  onTabChange,
+}: {
+  attempt: AttemptView;
+  model: ReportModel;
+  prompt: () => string;
+  platform: string;
+  tabParam: string | null;
+  onTabChange: (tab: 'steps' | 'network') => void;
+}) {
   const videos = useMemo(() => timedVideos(attempt.artifacts, model.media), [attempt, model.media]);
+  const networkEntries = useMemo(() => attemptNetwork(attempt), [attempt]);
+  const networkErrors = useMemo(() => networkEntries.filter((entry) => entry.severity === 'error').length, [networkEntries]);
+  const networkWarnings = useMemo(() => networkEntries.filter((entry) => entry.severity === 'warning').length, [networkEntries]);
+  const tab: 'steps' | 'network' = tabParam === 'network' && networkEntries.length > 0 ? 'network' : 'steps';
   const videoRef = useRef<HTMLVideoElement>(null);
   const [videoIndex, setVideoIndex] = useState(0);
   const [playhead, setPlayhead] = useState<number | undefined>(undefined);
-  // A phone recording sits beside the steps instead of above them. Until the file loads, the
-  // screen the failure recorded, else the platform's usual one, stands in for its size.
   const [shape, setShape] = useState<VideoShape>(
     () => attempt.failure?.viewport ?? (platform === 'ios' || platform === 'android' ? PHONE_SHAPE : WEB_SHAPE),
   );
   const portrait = isPortrait(shape);
 
-  // The step the video is showing: the last one of the recording's session that started at or before the playhead.
   const playingActor = videos[videoIndex]?.artifact.actor;
   const playingStep =
     playhead === undefined ? undefined : attempt.steps.findLast((step) => step.actor === playingActor && Date.parse(step.startedAt) <= playhead);
@@ -104,7 +142,6 @@ function AttemptPanel({ attempt, model, prompt, platform }: { attempt: AttemptVi
     const position = videoPosition(step, videos);
     if (position === undefined) return;
     setVideoIndex(position.video);
-    // A new segment loads its source first; seek once its metadata is in.
     requestAnimationFrame(() => {
       const element = videoRef.current;
       if (element === null) return;
@@ -118,7 +155,6 @@ function AttemptPanel({ attempt, model, prompt, platform }: { attempt: AttemptVi
     });
   };
 
-  // The error points at the statement; the failed step at the call in it, which is the one the frame marks.
   const failedStep = attempt.steps.findLast((step) => step.status === 'failed');
   const depthOf = stepDepths(attempt.steps);
   const thrownAt = attempt.error?.source;
@@ -127,9 +163,7 @@ function AttemptPanel({ attempt, model, prompt, platform }: { attempt: AttemptVi
       ? failedStep.source
       : thrownAt;
 
-  // The failure evidence has its own section; the gallery and the file list leave it out.
   const evidence = new Set([attempt.failure?.screenshot, attempt.failure?.screen]);
-  // A page without media (`media: 'none'`), or a file the reporter could not embed, has no URL to show.
   const shown = attempt.artifacts.filter((artifact) => !evidence.has(artifact.id) && artifactUrl(artifact, model.media) !== undefined);
   const screenshots = shown.filter((artifact) => artifact.kind === 'screenshot');
   const files = shown.filter((artifact) => artifact.kind === 'download' || artifact.kind === 'log');
@@ -156,12 +190,41 @@ function AttemptPanel({ attempt, model, prompt, platform }: { attempt: AttemptVi
             onShape={setShape}
           />
         )}
-        <section aria-label="Steps" className="flex min-w-0 flex-col gap-e2e-1">
-          <h2 className="type-caption text-shade-500">steps · {formatDuration(attempt.durationMs)}</h2>
-          {attempt.steps.length === 0 ? (
-            <p className="type-caption text-shade-500">no steps were recorded.</p>
+        <section aria-label={tab === 'network' ? 'Network' : 'Steps'} className="flex min-w-0 flex-col gap-e2e-2">
+          {networkEntries.length === 0 ? (
+            <h2 className="type-caption text-shade-500">steps · {formatDuration(attempt.durationMs)}</h2>
           ) : (
-            <ol className="flex flex-col border-t border-shade-800">
+            <div role="tablist" aria-label="Attempt timeline" className="flex items-center gap-x-e2e-4 border-b border-shade-700">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === 'steps'}
+                aria-pressed={tab === 'steps'}
+                className="e2e-action group -mb-px flex items-baseline gap-e2e-1 border-b-2 border-transparent pb-e2e-1 aria-selected:border-shade-100 aria-selected:text-shade-100"
+                onClick={() => onTabChange('steps')}
+              >
+                <span>steps</span>
+                <span className="text-shade-500 group-aria-selected:text-shade-300">{formatDuration(attempt.durationMs)}</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === 'network'}
+                aria-pressed={tab === 'network'}
+                className="e2e-action group -mb-px flex items-baseline gap-e2e-1 border-b-2 border-transparent pb-e2e-1 aria-selected:border-shade-100 aria-selected:text-shade-100"
+                onClick={() => onTabChange('network')}
+              >
+                <span>network</span>
+                <span className="text-shade-500 group-aria-selected:text-shade-300">{networkEntries.length}</span>
+                {networkErrors > 0 ? <span className="text-status-failed">· {networkErrors} err</span> : null}
+                {networkWarnings > 0 ? <span className="text-status-flaky">· {networkWarnings} warn</span> : null}
+              </button>
+            </div>
+          )}
+          {tab === 'network' ? <NetworkPanel entries={networkEntries} /> : null}
+          {tab !== 'network' && attempt.steps.length === 0 ? <p className="type-caption text-shade-500">no steps were recorded.</p> : null}
+          {tab !== 'network' && attempt.steps.length > 0 ? (
+            <ol className={`flex flex-col ${networkEntries.length === 0 ? 'border-t border-shade-800' : ''}`}>
               {attempt.steps.map((step) => (
                 <StepRow
                   key={step.id}
@@ -175,7 +238,7 @@ function AttemptPanel({ attempt, model, prompt, platform }: { attempt: AttemptVi
                 />
               ))}
             </ol>
-          )}
+          ) : null}
         </section>
       </div>
       {attempt.appLog.length === 0 ? null : (
@@ -229,7 +292,6 @@ const CACHE_HINT: Record<CacheMode, string> = {
   missed: 'No recording this step could use, so the agent ran it with the model.',
 };
 
-/** A step `cache.strict` failed where its replay stopped: no model ran it, whatever `missed` says elsewhere. */
 const STRICT_STOP_CODES = new Set(['REPLAY_STALE', 'REPLAY_MISSING']);
 const STRICT_STOP_HINT = 'The cache could not replay this step whole, and a strict cache never calls the model for it.';
 
@@ -248,7 +310,6 @@ const PHASE_HINT: Record<NonNullable<Step['phase']>, string> = {
 
 const ACTOR_HINT = 'Ran on a client opened by the launch fixture.';
 
-/** The prefix marks added and removed screen lines. */
 function changeColor(line: string): string {
   if (line.startsWith('+')) return 'text-status-passed';
   if (line.startsWith('-')) return 'text-status-failed';
@@ -265,7 +326,6 @@ function StepRow({
   onSeek,
 }: {
   step: Step;
-  /** How many `test.step` calls the step ran inside: its row is indented once per one. */
   depth: number;
   attempt: AttemptView;
   model: ReportModel;
@@ -276,9 +336,20 @@ function StepRow({
   const [open, setOpen] = useState(step.status !== 'passed' && step.status !== 'cancelled');
   const position = videoPosition(step, videos);
   const screenshots = attempt.artifacts.filter((artifact) => artifact.kind === 'screenshot' && step.artifacts.includes(artifact.id));
-  const appLog = attempt.appLog.filter((line) => line.step === step.index);
+  const network = step.events.filter((event) => event.kind === 'network');
+  const representedNetwork = new Map<string, number>();
+  for (const event of network) {
+    if (event.detail !== undefined) representedNetwork.set(event.detail, (representedNetwork.get(event.detail) ?? 0) + (event.count ?? 1));
+  }
+  const appLog = attempt.appLog.filter((line) => {
+    if (line.step !== step.index) return false;
+    if (line.source !== 'network') return true;
+    const remaining = representedNetwork.get(line.text) ?? 0;
+    if (remaining === 0) return true;
+    representedNetwork.set(line.text, remaining - 1);
+    return false;
+  });
   const actions = step.events.filter((event) => event.kind === 'engine' && event.detail !== undefined);
-  // The step that failed the attempt carries the attempt's error, already shown above the steps.
   const error = step.error?.message === attempt.error?.message ? undefined : step.error;
   const cache = cacheTag(step);
   const hasDetail =
@@ -290,6 +361,7 @@ function StepRow({
     (step.turns?.length ?? 0) > 0 ||
     (step.screen?.changes.length ?? 0) > 0 ||
     actions.length > 0 ||
+    network.length > 0 ||
     screenshots.length > 0 ||
     appLog.length > 0;
 
@@ -401,6 +473,36 @@ function StepRow({
               </pre>
             </Detail>
           )}
+          {network.length === 0 ? null : (
+            <Detail label="network">
+              <ul className="flex flex-col gap-e2e-half">
+                {network.map((event, index) => {
+                  const net = event.network;
+                  const tone = NETWORK_TONES[networkSeverity(event)];
+                  const url = net === undefined ? (event.detail ?? 'network') : shortenLoopbackUrl(net.url);
+                  const outcome = [net?.status === undefined ? undefined : String(net.status), net?.error].filter((part) => part !== undefined).join(' ');
+                  const count = (event.count ?? 1) > 1 ? ` ×${event.count}` : '';
+                  return (
+                    <li key={`${event.startedAt}:${index}`} className="type-code-s flex flex-col gap-e2e-half">
+                      <div className="flex items-baseline justify-between gap-e2e-1">
+                        <span className={`min-w-0 truncate ${tone}`}>
+                          {net === undefined ? url : `${net.method} ${url}`}
+                          {outcome === '' ? '' : ` ${outcome}`}
+                          {count}
+                        </span>
+                        <span className="type-caption shrink-0 text-shade-500">{formatDuration(event.durationMs)}</span>
+                      </div>
+                      {net?.responseBody === undefined ? null : (
+                        <pre className="e2e-panel max-h-32 overflow-auto p-e2e-1 whitespace-pre-wrap wrap-anywhere text-shade-400">
+                          {net.responseBody}
+                        </pre>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            </Detail>
+          )}
           {appLog.length === 0 ? null : (
             <Detail label="app log">
               <pre className="type-code-s whitespace-pre-wrap text-shade-300">{appLog.map((line) => line.text).join('\n')}</pre>
@@ -434,7 +536,6 @@ function FailureEvidence({ attempt, model }: { attempt: AttemptView; model: Repo
   const find = (id: string | undefined) => (id === undefined ? undefined : attempt.artifacts.find((artifact) => artifact.id === id));
   const screenshot = find(failure.screenshot);
   const screen = find(failure.screen);
-  // A failure on a session beside the test's own is shown with the test's own screen, the one the runner can read.
   const onOtherSession = attempt.steps.findLast((step) => step.status === 'failed')?.actor !== undefined;
   return (
     <section aria-label="At failure" className="flex flex-col gap-e2e-1">
@@ -454,7 +555,6 @@ function FailureEvidence({ attempt, model }: { attempt: AttemptView; model: Repo
 function Screenshot({ artifact, model }: { artifact: Artifact; model: ReportModel }) {
   const url = artifactUrl(artifact, model.media);
   if (url === undefined) return null;
-  // Use the raw data URL for <img> when embedded so strict iframe CSPs (img-src data: without blob:) still render it.
   const imgSrc =
     model.media.mode === 'embed' && artifact.path !== undefined && Object.hasOwn(model.media.files, artifact.path)
       ? model.media.files[artifact.path]
@@ -471,7 +571,6 @@ function ArtifactLink({ artifact, model, label }: { artifact: Artifact; model: R
   const url = artifactUrl(artifact, model.media);
   const name = label ?? artifact.path?.split('/').at(-1) ?? artifact.id;
   if (url === undefined) return <span className="type-code-s text-shade-500">{name}</span>;
-  // A download is the app's bytes: saved, never opened, so an HTML one cannot run where the report is hosted.
   return (
     <a
       href={url}

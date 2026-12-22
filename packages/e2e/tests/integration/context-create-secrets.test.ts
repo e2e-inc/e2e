@@ -1,5 +1,3 @@
-/** A named client's secrets stay redacted through teardown. Standalone launches have their own lifetime. */
-
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -186,16 +184,15 @@ it.each(['normal', 'timed out'])('protects secrets in queued downloads when tear
   try {
     const attempt = resultByTitle(outcome, 'download').attempts[0]!;
     expect(attempt.status).toBe('passed');
+    expect(attempt.secondaryErrors.some((error) => error.code === 'CLEANUP_TIMEOUT')).toBe(slow);
     if (slow) {
-      expect(attempt.secondaryErrors.map((error) => error.code)).toContain('CLEANUP_TIMEOUT');
       resume.open();
       await closed.promise;
-      const files = contentsUnder(path.join(project.dir, '.e2e', 'results'));
-      expect(files.filter(([file]) => file.includes(`${path.sep}downloads${path.sep}`))).toEqual([]);
-      return;
     }
+    const files = contentsUnder(path.join(project.dir, '.e2e', 'results'));
+    expect(files.filter(([file]) => file.includes(`${path.sep}downloads${path.sep}`))).toHaveLength(slow ? 0 : 2);
     const downloads = attempt.artifacts.filter(({ kind }) => kind === 'download');
-    expect(downloads).toHaveLength(2);
+    expect(downloads).toHaveLength(slow ? 0 : 2);
     for (const download of downloads) {
       expect(download.actor).toBe('guest');
       expect(readFileSync(path.join(project.dir, '.e2e', 'results', download.path!), 'utf8')).toBe('<secret:CODE>');

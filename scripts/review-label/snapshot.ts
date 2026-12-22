@@ -1,8 +1,3 @@
-/**
- * A pull request as it is now, read over GraphQL for the scripts that gate on
- * its checks and review threads (`ready.ts`).
- */
-
 import { graphql } from '../github/client.ts';
 import type { Candidate, Check } from './gates.ts';
 
@@ -16,7 +11,9 @@ type Context = { name?: string; context?: string; status?: string; conclusion?: 
 interface PullRequest {
   state: string;
   isDraft: boolean;
+  isCrossRepository: boolean;
   mergeable: string;
+  baseRefName: string;
   headRefOid: string;
   author: { login: string } | null;
   labels: { nodes: { name: string }[] };
@@ -39,7 +36,7 @@ interface PullRequest {
 const QUERY = `query($owner: String!, $name: String!, $number: Int!, $threads: String, $checks: String) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
-      state isDraft mergeable headRefOid
+      state isDraft isCrossRepository mergeable baseRefName headRefOid
       author { login }
       labels(first: 100) { nodes { name } }
       latestOpinionatedReviews(first: 100, writersOnly: true) { nodes { state author { login } } }
@@ -67,11 +64,6 @@ const QUERY = `query($owner: String!, $name: String!, $number: Int!, $threads: S
   }
 }`;
 
-/**
- * The PR as it is now, with every review thread and every check
- * on its head. `moved` when a push landed between pages, which leaves checks
- * from two heads mixed together.
- */
 export async function snapshot(number: number): Promise<Candidate & { state: string; head: string; moved: boolean }> {
   const threads: Candidate['threads'] = [];
   const checks: Check[] = [];
@@ -83,7 +75,6 @@ export async function snapshot(number: number): Promise<Candidate & { state: str
     head ??= pr.headRefOid;
     const commit = pr.commits.nodes[0]?.commit;
     const contexts = commit?.statusCheckRollup?.contexts;
-    // A page past a list's end is empty, so a list that ends first is not read twice.
     for (const thread of pr.reviewThreads.nodes) {
       threads.push({
         isResolved: thread.isResolved,
@@ -106,10 +97,11 @@ export async function snapshot(number: number): Promise<Candidate & { state: str
       state: pr.state,
       head: pr.headRefOid,
       moved,
-      // Apps that never report leave a queued suite with no run behind it.
       runs: (commit?.checkSuites.nodes ?? []).filter(({ workflowRun }) => workflowRun !== null),
       isDraft: pr.isDraft,
+      isCrossRepository: pr.isCrossRepository,
       mergeable: pr.mergeable,
+      baseRefName: pr.baseRefName,
       author: pr.author?.login ?? null,
       labels: pr.labels.nodes.map(({ name }) => name),
       verdicts: pr.latestOpinionatedReviews.nodes.map(({ state, author }) => ({ state, author: author?.login ?? null })),

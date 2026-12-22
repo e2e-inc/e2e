@@ -1,11 +1,3 @@
-/**
- * A locator's text, which `toHaveText`, `toContainText`, and `textContent()`
- * read, includes what an open shadow root renders, as Playwright's text
- * matching and `filter({ hasText })` do: light children first, then the root.
- * A closed root stays out of both, and so do a root's style sheet, a light
- * child no slot takes, and an element the root does not display.
- */
-
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { EngineCall, LocatorExpression } from '@e2e-dev/core/engine';
 import { web } from '../../src/index.ts';
@@ -18,7 +10,11 @@ const PAGE = `
   <card-frame data-testid="card"><span>Slotted</span></card-frame>
   <plain-host data-testid="unslotted"><span>Never shown</span></plain-host>
   <closed-total data-testid="closed"></closed-total>
+  <p data-testid="separated">Shared by<x-gap></x-gap><span>Mina</span></p>
+  <p data-testid="wrapped" style="width: 60px"><a>Terms</a> <a>Policy</a> <shipping-cost></shipping-cost></p>
+  <p data-testid="tight">Save<x-gap style="display: inline-block"><i></i></x-gap>All</p>
   <button data-testid="save" style="text-transform: uppercase">Save<br>all <x-icon></x-icon></button>
+  <button data-testid="localized" lang="ja" style="text-transform: capitalize">日本語help don't _id «&#x202f;bonjour&#x202f;» <span>ab_</span>test <span>日本語</span>help <x-icon></x-icon></button>
   <drop-down data-testid="menu"><div>Delete item</div></drop-down>
   <details data-testid="folded"><summary>More</summary><p data-testid="inside">Folded <x-icon></x-icon></p></details>
   <div contenteditable data-testid="editor"><div>A   B</div><x-icon></x-icon></div>
@@ -28,11 +24,12 @@ const PAGE = `
   <up-case data-testid="cased">shout</up-case>
   <veil-box data-testid="veiled">Veiled</veil-box>
   <p data-testid="plain" style="text-transform: capitalize">ab<x-empty></x-empty>cd  ef<br>gh <svg><text>Label</text></svg></p>
-  <p data-testid="chart"><svg><text>Shown<tspan style="display: none">Hidden</tspan></text></svg> <shipping-cost></shipping-cost></p>
+  <p data-testid="chart"><svg><text style="text-transform: uppercase">Shown<tspan style="display: none">Hidden</tspan><tspan style="text-transform: lowercase"> Mon</tspan></text></svg> <shipping-cost></shipping-cost></p>
   <script>
     const attach = (tag, html, mode = 'open') => document.querySelectorAll(tag).forEach((host) => { host.attachShadow({ mode }).innerHTML = html; });
     attach('cart-total', '<style>p { margin: 0 }</style><p>Total: <b>$5.00</b></p><p style="display:none">Hidden</p>');
     attach('shipping-cost', '<b>$4.00</b>');
+    attach('x-gap', ' <slot></slot> ');
     attach('card-frame', '<i>Before </i><slot>Fallback</slot><i> after</i>');
     attach('plain-host', '<i>Only shadow</i>');
     attach('closed-total', '<p>Closed total</p>', 'closed');
@@ -85,14 +82,18 @@ describe('text an open shadow root renders', () => {
     expect(await texts(byTestId('row'))).toEqual(['Shipping $4.00']);
     expect(await texts(byTestId('card'))).toEqual(['SlottedBefore after']);
     expect(await texts(byTestId('unslotted'))).toEqual(['Only shadow']);
+    expect(await texts(byTestId('separated'))).toEqual(['Shared by Mina']);
+    expect(await texts(byTestId('tight'))).toEqual(['SaveAll']);
+    expect(await texts(byTestId('wrapped'))).toEqual(['Terms Policy $4.00']);
   });
 
   it('keeps reading an element around a host as innerText does: its case, its line breaks, and no slot the root hides', async () => {
     expect(await texts(byTestId('save'))).toEqual(['SAVE ALL *']);
+    expect(await texts(byTestId('localized'))).toEqual(["日本語Help Don't _Id « Bonjour » Ab_Test 日本語help *"]);
     expect(await texts(byTestId('menu'))).toEqual(['Menu']);
   });
 
-  it('leaves out what innerText leaves out around a host: a folded details body, skipped content, and text a slot hides or restyles', async () => {
+  it('leaves out what innerText leaves out around a host, and cases what it keeps: a folded details body, skipped content, text a slot hides or restyles, and SVG runs', async () => {
     expect(await texts(byTestId('folded'))).toEqual(['More']);
     expect(await texts(byTestId('inside'))).toEqual(['']);
     expect(await texts(byTestId('bare'))).toEqual(['']);
@@ -100,7 +101,7 @@ describe('text an open shadow root renders', () => {
     expect(await texts(byTestId('forwarded'))).toEqual(['']);
     expect(await texts(byTestId('cased'))).toEqual(['SHOUT']);
     expect(await texts(byTestId('veiled'))).toEqual(['']);
-    expect(await texts(byTestId('chart'))).toEqual(['Shown $4.00']);
+    expect(await texts(byTestId('chart'))).toEqual(['SHOWN mon $4.00']);
   });
 
   it('returns innerText unchanged when the open root under an element renders no text', async () => {

@@ -1,5 +1,3 @@
-/** The real reader maps explicit ARIA roles, implicit HTML semantics, and contenteditable hosts onto the vocabulary. */
-
 import { chromium, type Browser, type Page } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { LocatorExpression, SemanticNode } from '@e2e-dev/core/engine';
@@ -20,7 +18,6 @@ afterAll(async () => {
   await browser.close();
 });
 
-/** One observation of the page through the same capture the engine uses. */
 async function capture() {
   let nextId = 1;
   const published = new Published();
@@ -44,7 +41,6 @@ function flatten(node: SemanticNode, out: SemanticNode[] = []): SemanticNode[] {
   return out;
 }
 
-/** Roles by test id, for a page whose every element of interest carries one. */
 async function rolesByTestId(): Promise<Map<string, SemanticNode>> {
   const { tree } = await capture();
   return new Map(flatten(tree).filter((node) => node.testId !== undefined).map((node) => [node.testId!, node]));
@@ -52,11 +48,6 @@ async function rolesByTestId(): Promise<Map<string, SemanticNode>> {
 
 const PIXEL = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAAAAAAALAAAAAABAAEAAAIBRAA7';
 
-/**
- * An empty block lays out to no height and is hidden, to the reader as to
- * Playwright; the role fixtures below are about roles, so their empty
- * elements get a box.
- */
 const EMPTY_BOXES = '[data-testid]:empty { min-width: 1px; min-height: 1px }';
 
 describe('role mapping', () => {
@@ -91,6 +82,7 @@ describe('role mapping', () => {
       <button aria-pressed="FALSE" data-testid="unpressed">Italic</button>
       <div role="button" aria-disabled="TRUE" tabindex="0" data-testid="disabled">Delete</div>
       <div role="Article"><header data-testid="article-header">Card</header></div>
+      <div role="feed region"><header data-testid="feed-header">Updates</header></div>
       <header data-testid="page-header">Site</header>
     `);
     const nodes = await rolesByTestId();
@@ -102,6 +94,7 @@ describe('role mapping', () => {
     expect(nodes.get('unpressed')?.states).toMatchObject({ pressed: false });
     expect(nodes.get('disabled')?.states).toMatchObject({ disabled: true });
     expect(nodes.get('article-header')?.role).toBeUndefined();
+    expect(nodes.get('feed-header')?.role).toBe('banner');
     expect(nodes.get('page-header')?.role).toBe('banner');
     expect(await page.getByRole('button', { name: 'Save' }).count()).toBe(1);
     expect(await page.getByRole('menuitem', { name: 'File' }).count()).toBe(1);
@@ -128,10 +121,8 @@ describe('role mapping', () => {
     expect(nodes.get('card-footer')?.role).toBeUndefined();
     expect(nodes.get('page-header')?.role).toBe('banner');
     expect(nodes.get('page-footer')?.role).toBe('contentinfo');
-    if (mode === 'open') {
-      expect(await page.getByRole('banner').count()).toBe(1);
-      expect(await page.getByRole('contentinfo').count()).toBe(1);
-    }
+    expect(await page.getByRole('banner').count()).toBe(mode === 'open' ? 1 : 0);
+    expect(await page.getByRole('contentinfo').count()).toBe(mode === 'open' ? 1 : 0);
   });
 
   it('reports ARIA img as image, alongside the img element', async () => {
@@ -146,7 +137,6 @@ describe('role mapping', () => {
     expect(nodes.get('picture')).toMatchObject({ role: 'image', name: 'Logo' });
     expect(nodes.get('drawn')).toMatchObject({ role: 'image', name: 'Chart' });
     expect(nodes.get('vector')).toMatchObject({ role: 'image', name: 'Icon' });
-    // An empty alt marks decoration: the element is not an image and, with nothing else to say, not a node.
     const { tree } = await capture();
     expect(flatten(tree).filter((node) => node.role === 'image').map((node) => node.name)).toEqual(['Logo', 'Chart', 'Icon']);
     expect(flatten(tree).some((node) => node.role === 'presentation')).toBe(false);
@@ -190,7 +180,6 @@ describe('role mapping', () => {
     expect(nodes.get('titled')).toMatchObject({ role: 'image', name: 'Close' });
     expect(nodes.get('labelled')).toMatchObject({ role: 'image', name: 'Labelled' });
     expect(nodes.has('decorative')).toBe(false);
-    // A presentational svg's title names nothing, not even the link around it.
     expect(nodes.get('home')).toMatchObject({ role: 'link' });
     expect(nodes.get('home')?.name).toBeUndefined();
     const { tree } = await capture();
@@ -198,6 +187,27 @@ describe('role mapping', () => {
     expect(await page.getByRole('img').evaluateAll((els) => els.map((el) => el.getAttribute('data-testid'))))
       .toEqual(['bare', 'titled', 'labelled']);
     expect(await page.getByRole('img', { name: 'Close', exact: true }).getAttribute('data-testid')).toBe('titled');
+  });
+
+  it('lists the controls and text an inline svg draws under its image, as Playwright does', async () => {
+    await page.setContent(`
+      <svg width="300" height="40" aria-label="Office map" data-testid="map">
+        <circle cx="20" cy="20" r="14" role="button" aria-label="Berlin" tabindex="0" data-testid="berlin"/>
+        <a href="/offices/rome" aria-label="Rome office" data-testid="rome"><circle cx="60" cy="20" r="14"/></a>
+        <text x="100" y="30" data-testid="label">Paris</text>
+        <path d="M140 10 L160 30 L140 30 Z"><title>Bavaria</title></path>
+      </svg>
+      <svg width="40" height="40" data-testid="marker"><circle cx="20" cy="20" r="14" data-testid="pin"/></svg>
+    `);
+    const { tree } = await capture();
+    const nodes = flatten(tree);
+    const map = nodes.find((node) => node.testId === 'map');
+    expect(map?.children?.map((node) => [node.testId, node.role, node.name ?? node.text])).toEqual([
+      ['berlin', 'button', 'Berlin'],
+      ['rome', 'link', 'Rome office'],
+      ['label', undefined, 'Paris'],
+    ]);
+    expect(nodes.find((node) => node.testId === 'marker')?.children?.map((node) => node.testId)).toEqual(['pin']);
   });
 
   it('ignores a presentational role a focusable control or a global ARIA attribute contradicts, as getByRole does', async () => {
@@ -381,6 +391,40 @@ describe('role mapping', () => {
     expect(nodes.get('tooltip')?.name).toBe('Saves the draft');
   });
 
+  it('lists what aria-owns names under its owner the way Playwright ariaSnapshot() does', async () => {
+    await page.setContent(`
+      <div role="tree" aria-label="Pinned guides" aria-owns="pinned" data-testid="tree"></div>
+      <div role="group" aria-label="A" id="a" aria-owns="b" data-testid="a"><button>In A</button></div>
+      <div role="group" aria-label="B" id="b" aria-owns="a" data-testid="b"><button>In B</button></div>
+      <div role="treeitem" id="pinned" aria-level="1" tabindex="0" data-testid="pinned">Deployment</div>
+      <div role="group" aria-label="Actions"><button id="first">First</button><button>Second</button></div>
+      <div hidden aria-owns="first"></div>
+      <div role="group" aria-label="G" aria-owns="covered"><button>Own</button></div>
+      <div aria-hidden="true"><button id="covered">Covered</button></div>
+      <div role="group" aria-label="Picked" aria-owns="picked"><button>Clear</button></div>
+      <select size="2" aria-label="Choices"><option id="picked">One</option><option>Two</option></select>
+      <select size="2" aria-label="Late"><option id="late">Three</option><option>Four</option></select>
+      <div role="group" aria-label="Later" aria-owns="late"><button>Reset</button></div>
+      <button id="early">Early</button>
+      <div role="tree" aria-label="Late tree" aria-owns="early"></div>
+    `);
+    const { tree } = await capture();
+    const shape = (node: SemanticNode): unknown[] => [node.name, ...(node.children ?? []).map(shape)];
+    expect(tree.children?.map(shape)).toEqual([
+      ['Pinned guides', ['Deployment']],
+      ['A', ['In A'], ['B', ['In B']]],
+      ['Actions', ['First'], ['Second']],
+      ['G', ['Own']],
+      ['Picked', ['Clear'], ['One']],
+      ['Choices', ['Two']],
+      ['Late', ['Three'], ['Four']],
+      ['Later', ['Reset']],
+      ['Early'],
+      ['Late tree'],
+    ]);
+    expect(tree.children?.[0]?.states?.hidden).toBeUndefined();
+  });
+
   it('derives the vocabulary roles from HTML semantics the way HTML-AAM does', async () => {
     await page.setContent(`
       <style>${EMPTY_BOXES}</style>
@@ -443,8 +487,6 @@ describe('role mapping', () => {
     });
     expect(nodes.get('number')).toMatchObject({ name: 'Quantity', value: '2' });
     expect(nodes.get('progress')?.name).toBe('Upload');
-    // A legend, a figcaption, and a caption name their parent, so the node the reader
-    // reports carries the name the role selector matched on.
     expect(nodes.get('fieldset')?.name).toBe('Notifications');
     expect(nodes.get('figure')?.name).toBe('Figure one');
     expect(nodes.get('table')?.name).toBe('Scores');
@@ -470,7 +512,6 @@ describe('contenteditable editing hosts', () => {
     `);
     const nodes = await rolesByTestId();
     expect(nodes.get('labelled')).toMatchObject({ role: 'textbox', name: 'Notes', value: 'Hello\n\nWorld' });
-    // Only the host is the control: a block inside it is content, not a second textbox.
     expect(nodes.get('block')?.role).toBeUndefined();
     expect(nodes.get('aria-placeholder')).toMatchObject({ role: 'textbox', name: 'Write here', value: '' });
     expect(nodes.get('tiptap')).toMatchObject({ role: 'textbox', name: 'Write something' });
@@ -481,7 +522,6 @@ describe('contenteditable editing hosts', () => {
     expect(nodes.get('outer')).toMatchObject({ role: 'textbox', name: 'Outer' });
     expect(nodes.get('island')?.role).toBeUndefined();
     expect(nodes.get('nested')).toMatchObject({ role: 'textbox', name: 'Nested', value: 'Inner' });
-    // Playwright's role selector knows a textbox only through an explicit role; where it has a rule, the two agree.
     expect(await page.getByRole('textbox', { name: 'Message' }).getAttribute('data-testid')).toBe('explicit');
   });
 
@@ -502,7 +542,6 @@ describe('contenteditable editing hosts', () => {
     const nodes = await rolesByTestId();
     expect(nodes.get('pre')?.value).toBe('  keep spaces  ');
     expect(nodes.get('lines')?.value).toBe('line1\n\n  line2');
-    // Under white-space: normal the browser renders no leading or trailing space, so none is read.
     expect(nodes.get('prose')?.value).toBe('collapsed text');
     expect(nodes.get('spaces')?.value).toBe('   ');
     expect(nodes.get('empty')?.value).toBe('');
@@ -565,7 +604,6 @@ describe('contenteditable editing hosts', () => {
     await page.frames()[1]?.waitForLoadState('domcontentloaded');
     const { tree } = await capture();
     const roles = Object.fromEntries(flatten(tree).filter((node) => node.testId !== undefined).map((node) => [node.testId, node.role]));
-    // A canvas, with no role, name, or text, is not a node at all; an svg has the image role, so it is listed.
     expect(roles).toEqual({ svg: 'image', frame: 'iframe', host: 'textbox' });
   });
 
@@ -590,8 +628,6 @@ describe('contenteditable editing hosts', () => {
     for (const testId of ['tiptap', 'quill', 'aria-placeholder', 'labelled']) {
       await page.getByTestId(testId).fill('Hello');
     }
-    // TipTap's Placeholder extension paints the hint as a decoration on the
-    // empty block and removes it, class and attribute, once the block has text.
     await page.evaluate(() => {
       for (const block of document.querySelectorAll('.tiptap [data-placeholder]')) {
         block.removeAttribute('data-placeholder');
@@ -685,15 +721,12 @@ describe('HTML-AAM implicit roles in Chromium role queries', () => {
     expect(await locateIds('search')).toEqual(['search']);
     expect(await locateIds('math')).toEqual(['math']);
     expect(await locateIds('mark')).toEqual(['mark']);
-    // Raw Playwright role= selectors match the same implicit HTML-AAM roles.
     const rawRoleIds = async (role: string) => (await handle.locate({ kind: 'custom', type: 'selector', value: `role=${role}` }, op)).map((node) => node.testId);
     expect(await rawRoleIds('term')).toEqual(['dfn', 'dt']);
     expect(await rawRoleIds('math')).toEqual(['math']);
     expect(await rawRoleIds('deletion')).toEqual(['del', 's']);
-    // Neither HTML-AAM nor Playwright maps <summary> to an implicit ARIA button role.
     expect(await locateIds('button')).toEqual([]);
 
-    // Observation tree still omits implicit roles for compacted text/structural tags.
     const observed = await handle.observe({}, op);
     const byId = new Map(flatten(observed.root).map((node) => [node.testId, node]));
     expect(byId.get('strong')?.role).toBeUndefined();
@@ -736,6 +769,19 @@ describe('HTML-AAM implicit roles in Chromium role queries', () => {
     expect(await locateIds('button', 'Hidden Shown')).toEqual([]);
   });
 
+  it('reads an image-map area link and a datalist by their implicit roles on the located node, which toHaveRole compares', async () => {
+    const tab = await testPage(handle);
+    await tab.setContent(`
+      <img usemap="#plan" alt="Floor plan" width="20" height="10" src="${PIXEL}">
+      <map name="plan"><area shape="rect" coords="0,0,10,10" href="#room" alt="Room 1" data-testid="area"></map>
+      <input list="cities" aria-label="City"><datalist id="cities" data-testid="datalist"><option value="Paris"></option></datalist>
+    `);
+    const roleOf = async (value: string) =>
+      (await handle.locate({ kind: 'query', query: { kind: 'testId', value: { kind: 'string', value, exact: true } } }, op))[0]?.role;
+    expect(await roleOf('area')).toBe('link');
+    expect(await roleOf('datalist')).toBe('listbox');
+  });
+
   it('resolves reflected ariaLabelledByElements in role queries and raw role= selectors', async () => {
     const tab = await testPage(handle);
     await tab.setContent(`
@@ -754,9 +800,9 @@ describe('HTML-AAM implicit roles in Chromium role queries', () => {
     expect(rawMatched.map((node) => node.testId)).toEqual(['btn']);
   });
 
-  it('filters testId candidates by value in-page past 50000 elements and fails broad queries with at most 50000', async () => {
+  it('filters testId candidates by value and positions a selector within another in-page past 50000 elements, and fails broad queries with at most 50000', async () => {
     const tab = await testPage(handle);
-    await tab.setContent('<div id="root"></div>');
+    await tab.setContent('<div id="root"></div><section data-testid="sec"><div class="wrapper"><div class="inner"><button>Go</button></div></div></section>');
     await tab.evaluate(() => {
       const root = document.getElementById('root')!;
       const frag = document.createDocumentFragment();
@@ -771,9 +817,28 @@ describe('HTML-AAM implicit roles in Chromium role queries', () => {
     expect(exact.map((node) => node.testId)).toEqual(['r1234']);
     const regex = await handle.locate({ kind: 'query', query: { kind: 'testId', value: { kind: 'regexp', source: '^r1234$', flags: '' } } }, op);
     expect(regex.map((node) => node.testId)).toEqual(['r1234']);
+    const within: LocatorExpression = { kind: 'custom', type: 'selector', value: 'span', scope: { kind: 'custom', type: 'selector', value: '#root' } };
+    const last = await handle.locate({ kind: 'index', source: within, index: 'last' }, op);
+    expect(last.map((node) => node.testId)).toEqual(['r50000']);
+    const light: LocatorExpression = { kind: 'custom', type: 'selector', value: 'css:light=[data-testid="r1234"]', scope: { kind: 'custom', type: 'selector', value: '#root' } };
+    expect((await handle.locate(light, op)).map((node) => node.testId)).toEqual(['r1234']);
+    const button: LocatorExpression = { kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'button', exact: true } }, scope: { kind: 'custom', type: 'selector', value: 'div.wrapper > div.inner' } };
+    expect((await handle.locate({ kind: 'filter', source: { kind: 'custom', type: 'selector', value: 'section' }, has: button }, op)).map((node) => node.testId)).toEqual(['sec']);
+    expect(await handle.locate({ kind: 'filter', source: { kind: 'custom', type: 'selector', value: 'section' }, hasNot: button }, op)).toEqual([]);
     await expect(
       handle.locate({ kind: 'query', query: { kind: 'testId', value: { kind: 'regexp', source: '^r', flags: '' } } }, op),
     ).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('at most 50000 candidates') });
+  });
+
+  it('locates a button under 1500 nested elements, which a page builds by script and Chromium renders', async () => {
+    const tab = await testPage(handle);
+    await tab.setContent('<div id="root"></div>');
+    await tab.evaluate(() => {
+      let parent = document.getElementById('root')!;
+      for (let i = 0; i < 1500; i += 1) parent = parent.appendChild(document.createElement('div'));
+      parent.insertAdjacentHTML('beforeend', '<button data-testid="deep">Deep action</button>');
+    });
+    expect((await handle.locate(byRole('button', 'Deep action'), op)).map((node) => node.testId)).toEqual(['deep']);
   });
 
   it('locates a form whose named control shadows getRootNode()', async () => {

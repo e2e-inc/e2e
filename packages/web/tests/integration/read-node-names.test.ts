@@ -1,5 +1,3 @@
-/** The real reader names unlabeled text controls by placeholder, controls by their descendants, and reports a cut walk. */
-
 import { chromium, type Browser, type Page } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { SemanticNode } from '@e2e-dev/core/engine';
@@ -20,7 +18,6 @@ afterAll(async () => {
   await browser.close();
 });
 
-/** One observation of the page through the same capture the engine uses. */
 async function capture(budget = 100) {
   let nextId = 1;
   const published = new Published();
@@ -61,13 +58,10 @@ describe('placeholder names', () => {
     expect(byTestId.get('search')).toMatchObject({ role: 'searchbox', name: 'Search products' });
     expect(byTestId.get('search')?.attributes?.['placeholder']).toBe('Search products');
     expect(byTestId.get('note')).toMatchObject({ role: 'textbox', name: 'Leave a note' });
-    // A label wins over the placeholder; the placeholder still rides along as an attribute.
     expect(email).toMatchObject({ role: 'textbox', name: 'Email' });
     expect(email?.attributes?.['placeholder']).toBe('you@example.test');
-    // The title comes before the placeholder, the aria-placeholder after it.
     expect(byTestId.get('promo')?.name).toBe('Promo code');
     expect(byTestId.get('amount')?.name).toBe('Amount');
-    // Only text-like controls are placeholder-named.
     expect(byTestId.get('check')?.name).toBeUndefined();
     expect(truncated).toBe(false);
   });
@@ -97,14 +91,12 @@ describe('truncated flag', () => {
     expect(whole.truncated).toBe(false);
     expect(flatten(whole.tree).some((node) => node.name === 'Inside')).toBe(true);
 
-    // Root, button, iframe: exactly the budget, nothing left for the frame's document.
     const cut = await capture(3);
     expect(cut.truncated).toBe(true);
     expect(flatten(cut.tree).some((node) => node.name === 'Inside')).toBe(false);
   });
 
   it('does not count an off-site frame it leaves out by design, even with no budget left', async () => {
-    // With no site every non-blank URL is off-site; a data: document is never entered.
     await page.setContent(`
       <button>One</button>
       <iframe src="data:text/html,<button>Ad</button>"></iframe>
@@ -117,7 +109,6 @@ describe('truncated flag', () => {
 
   it('reports an on-site frame past the depth limit as truncation', async () => {
     await page.setContent('<button>Top</button>');
-    // Nest same-origin srcdoc frames one deeper than the capture follows.
     const nest = async (depth: number): Promise<void> => {
       await page.evaluate(async (levels) => {
         let doc = document;
@@ -146,7 +137,6 @@ describe('truncated flag', () => {
 const PIXEL = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAAAAAAALAAAAAABAAEAAAIBRAA7';
 
 describe('names from content and precedence', () => {
-  /** The test id of the one element Playwright's role selector resolves for this role and exact name. */
   async function locatedTestId(role: string, name: string): Promise<string | null> {
     return page.getByRole(role as Parameters<Page['getByRole']>[0], { name, exact: true }).getAttribute('data-testid');
   }
@@ -183,7 +173,6 @@ describe('names from content and precedence', () => {
       ['hidden', 'button', 'Kept'],
       ['link', 'link', 'Home'],
       ['image-input', 'button', 'Go'],
-      // A presentational icon has no alt or title of its own to add.
       ['presentational-alt', 'button', 'Dismiss'],
       ['presentational-title', 'button', 'Open'],
       ['presentational-svg', 'button', 'Bookmark guide'],
@@ -221,8 +210,17 @@ describe('names from content and precedence', () => {
       <table>
         <tr data-testid="labelled-checkbox"><td><input type="checkbox" id="done"></td><td>Audit</td></tr>
         <tr data-testid="file"><td>Report</td><td><input type="file"></td></tr>
+        <tr data-testid="image-submit"><td>Statement</td><td><input type="image" src="${PIXEL}" width="20" height="20"></td></tr>
+        <tr data-testid="labelled-switch"><td><x-toggle id="push" role="switch"></x-toggle></td></tr>
+        <tr data-testid="labelled-button"><td><button id="go">Go</button></td><td>Deploy</td></tr>
       </table>
-      <label for="done">Done</label>
+      <label for="done">Done</label><label for="push">Notifications</label><label for="go">Launch</label>
+      <script>
+        customElements.define('x-toggle', class extends HTMLElement {
+          static formAssociated = true;
+          constructor() { super(); this.attachInternals(); this.attachShadow({ mode: 'open' }).innerHTML = '<span>Off</span>'; }
+        });
+      </script>
     `);
     const { tree } = await capture();
     const byTestId = new Map(flatten(tree).map((node) => [node.testId, node]));
@@ -230,7 +228,6 @@ describe('names from content and precedence', () => {
       ['textbox', 'button', 'Flash the screen 3 times'],
       ['search', 'button', 'Find q now'],
       ['textarea', 'button', 'Note hi end'],
-      // An embedded control's value comes before its aria-label.
       ['aria-label-ignored', 'button', 'Name v end'],
       ['select', 'button', 'Pick B now'],
       ['option-label', 'button', 'Pick Large now'],
@@ -248,11 +245,12 @@ describe('names from content and precedence', () => {
       ['aria-hidden-control', 'button', 'Level end'],
       ['referenced', 'button', 'Count 2 rows'],
       ['label-for', 'textbox', 'Qty 5 items'],
-      // A control inside its own label is the name's subject, never part of it.
       ['own-label', 'textbox', 'Inside'],
-      // A control that adds no value adds its label, or a file input its button's text.
       ['labelled-checkbox', 'row', 'Done Audit'],
       ['file', 'row', 'Report Choose File'],
+      ['image-submit', 'row', 'Statement Submit'],
+      ['labelled-switch', 'row', 'Notifications'],
+      ['labelled-button', 'row', 'Launch Deploy'],
     ];
     for (const [testId, role, name] of cases) {
       expect(byTestId.get(testId), testId).toMatchObject({ role, name });
@@ -271,7 +269,6 @@ describe('names from content and precedence', () => {
       (await page.locator('[data-testid]').all()).map((locator) => locator.evaluate(readSemanticsFunction<typeof options.mode>, options)),
     );
     const byTestId = new Map(reads.map((raw) => [raw.testId, raw] as const));
-    // Label text is what Playwright's getByLabel matches, which reads no control value.
     expect(byTestId.get('label-for')?.labels).toEqual(['Qty items']);
     expect(await page.getByLabel('Qty items', { exact: true }).getAttribute('data-testid')).toBe('label-for');
     expect(byTestId.get('secure')?.name).toBe('Unlock now');
@@ -311,15 +308,25 @@ describe('names from content and precedence', () => {
       <label for="named">Label text</label><input id="named" aria-label="Aria text" data-testid="labelled">
       <span id="first">First</span><span id="second"><img src="${PIXEL}" alt="Pic"></span>
       <button aria-labelledby="first second" data-testid="two-references">x</button>
+      <span id="delivery">Recovery code delivery</span>
+      <label for="destination" aria-labelledby="delivery">Delivery method</label><input id="destination" data-testid="label-referenced">
+      <fieldset data-testid="legend-labelled"><legend aria-label="Account recovery">Backup settings</legend></fieldset>
+      <label for="email" title="Email"></label><input id="email" data-testid="label-titled">
     `);
     const { tree } = await capture();
     const byTestId = new Map(flatten(tree).map((node) => [node.testId, node]));
     expect(byTestId.get('referenced')).toMatchObject({ role: 'textbox', name: 'Shipping address' });
     expect(byTestId.get('labelled')).toMatchObject({ role: 'textbox', name: 'Aria text' });
     expect(byTestId.get('two-references')).toMatchObject({ role: 'button', name: 'First Pic' });
+    expect(byTestId.get('label-referenced')).toMatchObject({ role: 'textbox', name: 'Recovery code delivery' });
+    expect(byTestId.get('legend-labelled')).toMatchObject({ role: 'group', name: 'Account recovery' });
+    expect(byTestId.get('label-titled')).toMatchObject({ role: 'textbox', name: 'Email' });
     expect(await locatedTestId('textbox', 'Shipping address')).toBe('referenced');
     expect(await locatedTestId('textbox', 'Aria text')).toBe('labelled');
     expect(await locatedTestId('button', 'First Pic')).toBe('two-references');
+    expect(await locatedTestId('textbox', 'Recovery code delivery')).toBe('label-referenced');
+    expect(await locatedTestId('group', 'Account recovery')).toBe('legend-labelled');
+    expect(await locatedTestId('textbox', 'Email')).toBe('label-titled');
     expect(await page.getByRole('textbox', { name: 'Address', exact: true }).count()).toBe(0);
   });
 
@@ -331,10 +338,22 @@ describe('names from content and precedence', () => {
       <div hidden><span id="l3">Deep <i style="display:none">gone</i>label</span></div>
       <button aria-labelledby="l4" data-testid="shown-reference">x</button>
       <span id="l4">Shown <i style="display:none">gone</i></span>
+      <button aria-labelledby="l9" data-testid="zero-size-reference">x</button>
+      <span id="l9" style="position:absolute;width:0;height:0">Permissions<span aria-hidden="true"> gear</span></span>
+      <button aria-labelledby="l10" data-testid="aria-hidden-contents-reference">x</button>
+      <span id="l10" style="display:contents" aria-hidden="true">Hidden contents</span>
       <button aria-labelledby="l5" data-testid="labelled-reference">x</button>
       <span id="l5" aria-label="Own label">Text</span>
       <button aria-labelledby="l6" data-testid="aria-hidden-ancestor-reference">x</button>
       <div aria-hidden="true"><span id="l6">Label <i style="display:none">gone</i></span></div>
+      <button aria-labelledby="l7" data-testid="unslotted-reference">Copy</button>
+      <x-tip id="l7" hidden>Copy link</x-tip>
+      <button aria-labelledby="l8" data-testid="shown-unslotted-reference">x</button>
+      <x-tip id="l8">Unslotted</x-tip>
+      <script>
+        document.getElementById('l7').attachShadow({ mode: 'open' });
+        document.getElementById('l8').attachShadow({ mode: 'open' }).innerHTML = 'Drawn';
+      </script>
     `);
     const { tree } = await capture();
     const byTestId = new Map(flatten(tree).map((node) => [node.testId, node]));
@@ -343,9 +362,12 @@ describe('names from content and precedence', () => {
       ['aria-hidden-reference', 'Remove account'],
       ['nested-hidden-reference', 'Deep gone label'],
       ['shown-reference', 'Shown'],
+      ['zero-size-reference', 'Permissions'],
+      ['aria-hidden-contents-reference', 'Hidden contents'],
       ['labelled-reference', 'Own label'],
-      // An aria-hidden ancestor hides the target as its own attribute would, so it is read whole.
       ['aria-hidden-ancestor-reference', 'Label gone'],
+      ['unslotted-reference', 'Copy link'],
+      ['shown-unslotted-reference', 'Drawn'],
     ];
     for (const [testId, name] of cases) {
       expect(byTestId.get(testId), testId).toMatchObject({ role: 'button', name });
@@ -420,6 +442,7 @@ describe('names from content and precedence', () => {
       <h2 data-testid="note">Title <span role="note" title="Aside">Note text</span></h2>
       <a href="#" data-testid="structure"><p>Read <strong>more</strong></p><ul><li>about it</li></ul></a>
       <button aria-labelledby="reference" data-testid="reference">x</button><span id="reference">Sent <span role="status">4</span></span>
+      <table><tr><td data-testid="nested-table"><table><caption>Tracking events</caption><tr><td>Delivered</td></tr></table></td></tr></table>
     `);
     const { tree } = await capture();
     const byTestId = new Map(flatten(tree).map((node) => [node.testId, node]));
@@ -435,6 +458,7 @@ describe('names from content and precedence', () => {
       ['note', 'heading', 'Title Aside'],
       ['structure', 'link', 'Read more about it'],
       ['reference', 'button', 'Sent 4'],
+      ['nested-table', 'cell', 'Tracking events'],
     ];
     for (const [testId, role, name] of cases) {
       expect(byTestId.get(testId), testId).toMatchObject({ role, name });
@@ -443,7 +467,6 @@ describe('names from content and precedence', () => {
   });
 
   it('names every role accname allows from content, a shadow tree included, and a reset input by its value or default', async () => {
-    // The init script that records closed roots runs on a navigation; setContent alone is none.
     await page.addInitScript(CLOSED_SHADOW_ROOTS_INIT_SCRIPT);
     await page.goto('about:blank');
     await page.setContent(`
@@ -462,6 +485,7 @@ describe('names from content and precedence', () => {
       <input type="submit" data-testid="submit-default">
       <button data-testid="plain">Plain</button>
       <input type="submit" value="Send" data-testid="submit-value">
+      <details><summary data-testid="summary">Advanced options <span role="status">3</span></summary>Body</details>
       <script>
         document.querySelector('x-button').attachShadow({ mode: 'open' }).innerHTML = '<slot name="icon"></slot><span>Custom</span>';
         document.querySelector('x-label').attachShadow({ mode: 'open' }).innerHTML = '<b>[</b><slot></slot><b>]</b>';
@@ -491,11 +515,8 @@ describe('names from content and precedence', () => {
       expect(byTestId.get(testId), testId).toMatchObject({ role, name });
       expect(await locatedTestId(role, name), name).toBe(testId);
     }
-    // A closed root's slot lists its assigned nodes while the light child's
-    // `assignedSlot` reads null from outside, so the slotted text is read once,
-    // at the slot. Playwright's role selector cannot see a closed root and
-    // names the host "Save", so there is no locator to compare against.
     expect(byTestId.get('closed-slotted-button')).toMatchObject({ role: 'button', name: '[ Save ]' });
+    expect(byTestId.get('summary')?.name).toBe('Advanced options');
   });
 });
 

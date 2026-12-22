@@ -1,5 +1,3 @@
-/** Unit tests for local Android emulator/device session state capture, restore, and cleanup. */
-
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -96,11 +94,9 @@ describe('Android state capture and restore', () => {
     await h.handle.storage!.set(await packMobileStateBlob({ platform: 'android', appId }, [{ path: 'data.tar', data }]), stateCall());
     const clearsBefore = mock.calls.filter((c) => c.includes('rm -rf')).length;
     pmPathOverride = pmPath;
-    if (cleared) {
-      await endAttempt(h);
-    } else {
-      await expect(endAttempt(h)).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('could not confirm') });
-    }
+    const [result] = await Promise.allSettled([endAttempt(h)]);
+    const unconfirmed = expect.objectContaining({ code: 'ENGINE_FAILURE', message: expect.stringContaining('could not confirm') });
+    expect(result).toMatchObject(cleared ? { status: 'fulfilled' } : { status: 'rejected', reason: unconfirmed });
     expect(mock.calls.filter((c) => c.includes('rm -rf'))).toHaveLength(clearsBefore);
   });
 

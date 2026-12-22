@@ -1,30 +1,32 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { failingHeadChecks, staleReasons, type LabeledPullRequest } from './stale.ts';
+import { failingHeadChecks, noHumanReviewNeeded, staleReasons, sweepReasons, type LabeledPullRequest } from './stale.ts';
 
 const pr = (overrides: Partial<LabeledPullRequest> = {}): LabeledPullRequest => ({
   number: 1,
   mergeable: 'MERGEABLE',
   isDraft: false,
+  isCrossRepository: false,
+  baseRefName: 'main',
   labels: [],
   verdicts: [],
   ...overrides,
 });
 
-test('keeps the label on a mergeable PR, approved or not reviewed', () => {
+void test('keeps the label on a mergeable PR, approved or not reviewed', () => {
   assert.deepEqual(staleReasons(pr()), []);
   assert.deepEqual(staleReasons(pr({ verdicts: [{ state: 'APPROVED', author: 'ada' }] })), []);
 });
 
-test('keeps the label while mergeability is still unknown', () => {
+void test('keeps the label while mergeability is still unknown', () => {
   assert.deepEqual(staleReasons(pr({ mergeable: 'UNKNOWN' })), []);
 });
 
-test('keeps the label once a change request is dismissed', () => {
+void test('keeps the label once a change request is dismissed', () => {
   assert.deepEqual(staleReasons(pr({ verdicts: [{ state: 'DISMISSED', author: 'ada' }] })), []);
 });
 
-test('drops the label on a conflict, a draft, compliance, a pending decision, failing CI, or a standing change request', () => {
+void test('drops the label on a conflict, a draft, compliance, a pending decision, failing CI, or a standing change request', () => {
   assert.deepEqual(staleReasons(pr({ mergeable: 'CONFLICTING' })), ['merge conflict']);
   assert.deepEqual(staleReasons(pr({ isDraft: true })), ['draft']);
   assert.deepEqual(staleReasons(pr({ labels: ['needs:compliance'] })), ['the `needs:compliance` label is still on']);
@@ -46,8 +48,7 @@ test('drops the label on a conflict, a draft, compliance, a pending decision, fa
   );
 });
 
-test('failingHeadChecks uses the latest run per workflow and flags definite failures', () => {
-  // Superseded failed/cancelled run followed by a newer passing or in-progress run is not failing.
+void test('failingHeadChecks uses the latest run per workflow and flags definite failures', () => {
   assert.deepEqual(
     failingHeadChecks(
       [
@@ -65,7 +66,6 @@ test('failingHeadChecks uses the latest run per workflow and flags definite fail
     [],
   );
 
-  // Latest run ending in a definite failure or failing status context is flagged.
   assert.deepEqual(
     failingHeadChecks(
       [
@@ -79,7 +79,24 @@ test('failingHeadChecks uses the latest run per workflow and flags definite fail
   );
 });
 
-test('lists every cause at once', () => {
+void test('drops the label when a same-repo team low-risk PR targeting main needs no human review', () => {
+  const selfMergeable = pr({ labels: ['e2e team', 'risk:low', 'e2e bot approved'] });
+  assert.equal(noHumanReviewNeeded(selfMergeable), true);
+  assert.deepEqual(staleReasons(selfMergeable), []);
+  assert.deepEqual(sweepReasons(selfMergeable), [
+    'no human review needed (same-repo `e2e team`, `risk:low`, `e2e bot approved`, no `public-api`, targeting `main`)',
+  ]);
+  assert.deepEqual(sweepReasons(pr({ isCrossRepository: true, labels: ['e2e team', 'risk:low', 'e2e bot approved'] })), []);
+  assert.deepEqual(sweepReasons(pr({ labels: ['risk:low', 'e2e bot approved'] })), []);
+  assert.deepEqual(sweepReasons(pr({ labels: ['e2e team', 'risk:medium', 'e2e bot approved'] })), []);
+  assert.deepEqual(sweepReasons(pr({ labels: ['e2e team', 'risk:low', 'risk:medium', 'e2e bot approved'] })), []);
+  assert.deepEqual(sweepReasons(pr({ labels: ['e2e team', 'risk:low', 'risk:high', 'e2e bot approved'] })), []);
+  assert.deepEqual(sweepReasons(pr({ labels: ['e2e team', 'risk:low', 'public-api', 'e2e bot approved'] })), []);
+  assert.deepEqual(sweepReasons(pr({ labels: ['e2e team', 'risk:low'] })), []);
+  assert.deepEqual(sweepReasons(pr({ baseRefName: 'oskar/stack-base', labels: ['e2e team', 'risk:low', 'e2e bot approved'] })), []);
+});
+
+void test('lists every cause at once', () => {
   assert.deepEqual(staleReasons(pr({ mergeable: 'CONFLICTING', isDraft: true, verdicts: [{ state: 'CHANGES_REQUESTED', author: 'ada' }] })), [
     'merge conflict',
     'draft',

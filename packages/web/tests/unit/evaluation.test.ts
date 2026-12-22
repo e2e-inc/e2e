@@ -1,16 +1,9 @@
-/**
- * The page-side evaluation boundary: the caller's source is inlined into a
- * fresh function, so it must run whatever the loader compiled it to. The tsx
- * loader of e2e before 0.17 emits esbuild `keepNames` output, which
- * references a module-scoped `__name` helper.
- */
-
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { compileEvaluation, decodeEvaluation, pageFunctionSource, pageValueEncoder } from '../../src/evaluation.ts';
+import type { JsonValue } from '@e2e-dev/core';
+import { compileEvaluation, decodeEvaluation, encodeArgument, pageFunctionSource, pageValueEncoder } from '../../src/evaluation.ts';
 
-/** Runs the compiled boundary in this process and decodes its report like `screen.evaluate`. */
-async function run(source: string, hasArgument: boolean, arg?: unknown): Promise<unknown> {
-  return decodeEvaluation(await compileEvaluation(source, hasArgument)(arg));
+async function run(source: string, hasArgument: boolean, arg?: JsonValue): Promise<unknown> {
+  return decodeEvaluation(await compileEvaluation(source, hasArgument)(encodeArgument(arg)));
 }
 
 describe('compileEvaluation', () => {
@@ -30,7 +23,9 @@ describe('compileEvaluation', () => {
   it('leaves a page global of any name visible to the source', async () => {
     vi.stubGlobal('result', 'page value');
     vi.stubGlobal('value', 'page value');
-    await expect(run('[result, value]', false)).resolves.toEqual(['page value', 'page value']);
+    vi.stubGlobal('arg', 'page value');
+    await expect(run('[result, value, arg]', false)).resolves.toEqual(['page value', 'page value', 'page value']);
+    await expect(run('(input) => [arg, input]', true, 'test value')).resolves.toEqual(['page value', 'test value']);
   });
 
   it('reports a result that is not JSON by why', async () => {
@@ -43,14 +38,16 @@ describe('compileEvaluation', () => {
 
 describe('pageValueEncoder', () => {
   const encodePageValue = pageValueEncoder();
+  const roundTrip = (value: unknown) => decodeEvaluation(`{"ok":true,"value":${encodePageValue(value)!}}`);
 
   it.each([
     [{ a: [1, 'b', null, true], c: { d: -1.5 } }],
     ['tab\t "quoted" \\ \u0000 \u2028 \ud83d\ude00'],
     [[]],
     [{}],
-  ])('encodes JSON text that parses back to the value: %j', (value) => {
-    expect(JSON.parse(encodePageValue(value)!)).toEqual(value);
+    [JSON.parse('{"__proto__":{"admin":true}}') as JsonValue],
+  ])('encodes text that decodes back to the value: %j', (value) => {
+    expect(roundTrip(value)).toEqual(value);
   });
 
   it.each([
@@ -66,16 +63,33 @@ describe('pageValueEncoder', () => {
     expect(() => encodePageValue(value)).toThrow(expect.objectContaining({ invalid }));
   });
 
-  it('rejects a cycle but not a shared object', () => {
+  it('rejects a cycle and keeps a shared object shared', () => {
     const shared = { sku: 'a' };
-    expect(encodePageValue([shared, shared])).toBe('[{"sku":"a"},{"sku":"a"}]');
+    const [first, second] = roundTrip([shared, shared]) as JsonValue[];
+    expect(first).toEqual({ sku: 'a' });
+    expect(second).toBe(first);
     const cyclic: Record<string, unknown> = {};
     cyclic.self = cyclic;
     expect(() => encodePageValue(cyclic)).toThrow(expect.objectContaining({ invalid: 'contains a cycle' }));
   });
 
+  it('rejects a shared result that would hold too many values once each object counts at every place it appears', () => {
+    let doubled: unknown = 0;
+    for (let level = 0; level < 40; level++) doubled = [doubled, doubled];
+    expect(() => roundTrip(doubled)).toThrow(expect.objectContaining({ code: 'INVALID_ARGUMENT' }));
+  });
+
+  it('decodes a result nested deeper than the host stack allows recursion', () => {
+    const depth = 20_000;
+    const wire = `${'[1,["next",'.repeat(depth)}null${']]'.repeat(depth)}`;
+    let node = decodeEvaluation(`{"ok":true,"value":${wire}}`) as { next: unknown } | null;
+    let levels = 0;
+    for (; node !== null; node = node.next as { next: unknown } | null) levels += 1;
+    expect(levels).toBe(depth);
+  });
+
   it('encodes a null-prototype object', () => {
-    expect(encodePageValue(Object.assign(Object.create(null), { sku: 'a' }))).toBe('{"sku":"a"}');
+    expect(roundTrip(Object.assign(Object.create(null), { sku: 'a' }))).toEqual({ sku: 'a' });
   });
 
   it('returns no text for an undefined root', () => {
@@ -83,7 +97,16 @@ describe('pageValueEncoder', () => {
   });
 });
 
-// The same boundary browser.evaluate and init scripts use for serialized functions.
+describe('encodeArgument', () => {
+  it('rejects a Proxy that is a Secret only on its first read', () => {
+    let brandReads = 0;
+    const flipping = new Proxy({ token: 'value' }, {
+      get: (target, key) => (typeof key === 'symbol' && brandReads++ === 0 ? true : Reflect.get(target, key)),
+    });
+    expect(() => encodeArgument({ flipping })).toThrow(expect.objectContaining({ code: 'POLICY_DENIED' }));
+  });
+});
+
 describe('pageFunctionSource', () => {
   it('evaluates an ordinary method with its argument', async () => {
     const functions = { add(value: number) { return value + 1; } };

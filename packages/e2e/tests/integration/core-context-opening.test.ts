@@ -1,4 +1,3 @@
-/** `@e2e-dev/core` contexts as they open: secrets a storage Blob carries, opening failures, and a dispose that races an opening. */
 import { existsSync, mkdirSync, mkdtempSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
@@ -13,7 +12,6 @@ import type { ScriptedNode } from '../helpers/scripted-scene.ts';
 const PROJECTS = path.join(import.meta.dirname, '..', 'tmp-projects');
 
 const TOKEN = 'carried-token-7741';
-/** A screen that shows the token, as an app echoes a value its stored session holds. */
 const echoing = (): ScriptedNode[] => [{ id: 'echo', role: 'paragraph', name: '', text: `signed in as ${TOKEN}` }];
 
 describe('@e2e-dev/core context opening', { timeout: 30_000 }, () => {
@@ -36,7 +34,6 @@ describe('@e2e-dev/core context opening', { timeout: 30_000 }, () => {
     return opened;
   }
 
-  /** Storage read on a context configured with `TOKEN`, which is disposed of before the Blob is restored anywhere. */
   async function savedStorage(): Promise<Blob> {
     const saving = await launch(createFakeEngine({ scene: echoing, storage: true }).engine, { cwd: dir, app: FAKE_APP, secrets: { TOKEN } });
     const storage = await saving.storage.get();
@@ -58,7 +55,6 @@ describe('@e2e-dev/core context opening', { timeout: 30_000 }, () => {
     await using runtime = prepare(createFakeEngine({ scene: echoing, storage: true }).engine, { cwd: dir, app: FAKE_APP });
     const plain = await launch(runtime);
     await plain.screen.navigate('/');
-    // Nothing configured or shared names the value yet.
     expect(await plain.screen.tree()).toContain(TOKEN);
 
     const sibling = await launch(runtime, { storage });
@@ -111,12 +107,11 @@ describe('@e2e-dev/core context opening', { timeout: 30_000 }, () => {
     const results = await Promise.allSettled([launch(runtime), launch(runtime)]);
     await first.dispose();
     expect(results.map((result) => result.status).toSorted()).toEqual(['fulfilled', 'rejected']);
-    for (const result of results) {
-      if (result.status === 'rejected') {
-        expect(result.reason).toMatchObject({ message: expect.stringContaining('open refused') });
-        continue;
-      }
-      await using sibling = result.value;
+    const refused = results.find((result) => result.status === 'rejected');
+    expect(refused?.reason).toMatchObject({ message: expect.stringContaining('open refused') });
+    {
+      const opened = results.find((result) => result.status === 'fulfilled');
+      await using sibling = opened!.value;
       expect(fake.stats()).toMatchObject({ opens: 3, closes: 2, disposes: 0 });
       expect(existsSync(screenshot)).toBe(true);
       await sibling.app.open();
@@ -166,23 +161,21 @@ describe('@e2e-dev/core context opening', { timeout: 30_000 }, () => {
     const remove = vi.spyOn(fs, 'rm').mockRejectedValueOnce(new Error('EPERM'));
     syncBuiltinESMExports();
     try {
-      if (engineFails) {
-        await expect(context.dispose()).rejects.toMatchObject({
+      const [disposed] = await Promise.allSettled([context.dispose()]);
+      expect(disposed.status).toBe(engineFails ? 'rejected' : 'fulfilled');
+      const failures = disposed.status === 'rejected' ? [disposed.reason] : [];
+      for (const failure of failures) {
+        expect(failure).toMatchObject({
           name: 'AggregateError',
           errors: [{ message: expect.stringContaining('runtime cleanup failed') }],
         });
-      } else {
-        await context.dispose();
       }
       const directory = String(remove.mock.calls[0]![0]);
-      if (channel === 'onEvent') {
-        expect(onEvent).toHaveBeenCalledWith({ type: 'notice', message: expect.stringContaining(directory) });
-        expect(onEvent).toHaveBeenCalledWith({ type: 'notice', message: expect.stringContaining('EPERM') });
-        expect(warning).not.toHaveBeenCalled();
-      } else {
-        expect(warning).toHaveBeenCalledWith(expect.stringContaining(directory));
-        expect(warning).toHaveBeenCalledWith(expect.stringContaining('EPERM'));
-      }
+      const warnings = channel === 'onEvent' ? onEvent.mock.calls.filter(([event]) => event.type === 'notice').map(([event]) => event.message)
+        : warning.mock.calls.map(([message]) => message);
+      expect(warnings).toContainEqual(expect.stringContaining(directory));
+      expect(warnings).toContainEqual(expect.stringContaining('EPERM'));
+      expect(channel === 'onEvent' ? warning.mock.calls : onEvent.mock.calls).toEqual([]);
     } finally {
       const directory = remove.mock.calls[0]?.[0];
       remove.mockRestore();
@@ -253,12 +246,13 @@ describe('@e2e-dev/core context opening', { timeout: 30_000 }, () => {
     await context.dispose();
     expect(fake.stats()).toMatchObject({ closes: 1, disposes: 0 });
     release.open();
-    if (fail) {
-      await expect(opening).rejects.toThrow('open refused');
-    } else {
-      const sibling = await opening;
+    const [opened] = await Promise.allSettled([opening]);
+    expect(opened.status).toBe(fail ? 'rejected' : 'fulfilled');
+    const refusal = expect.objectContaining({ message: expect.stringContaining('open refused') });
+    expect(opened.status === 'rejected' ? opened.reason : undefined).toEqual(fail ? refusal : undefined);
+    if (opened.status === 'fulfilled') {
+      await using sibling = opened.value;
       await sibling.app.open();
-      await sibling.dispose();
     }
     expect(fake.stats().disposes).toBe(0);
     await runtime.dispose();
