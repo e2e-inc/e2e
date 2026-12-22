@@ -1153,6 +1153,7 @@ honors in `actions.kinds` and `pointerActions.kinds`.
 export interface EngineActions {
   readonly kinds: readonly LocatorActionKind[];
   readonly modifiers?: boolean;
+  readonly wheelSwipes?: boolean;
 }
 
 export interface EnginePointerActions {
@@ -1199,7 +1200,9 @@ observation root, scroll the viewport or the scroll container under its center.
 Touch engines run each drag for `durationMs`, and wheel engines ignore it. The
 harness always sets both fields. `screen.swipe()` and the agent's `scroll`
 default to `0.5` and `400` ms, while `scrollUntilVisible()` and `scroll_to`
-default to `SCROLL_STEP`.
+default to `SCROLL_STEP`. If your handle uses wheel events for swipes, set
+`actions.wheelSwipes: true` to make both searches default to `0.75` of the
+container. An explicit `distance` still takes precedence.
 
 When a `swipe` or `scrollIntoView` runs out of time before sending any input,
 throw `OPERATION_TIMEOUT`. If input may have gone out, throw

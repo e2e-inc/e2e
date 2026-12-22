@@ -8,9 +8,9 @@ export const SCROLL_EDGES = ['top', 'bottom', 'left', 'right'] as const;
 /** An edge of a scroll container, which `scrollTo` scrolls to. */
 export type ScrollEdge = (typeof SCROLL_EDGES)[number];
 /**
- * Default step for `scrollUntilVisible` and the agent's `scroll_to`. Each step
- * scrolls `0.65` of the container, which fits in one device drag, and the
- * `800` ms duration limits coasting after the finger lifts.
+ * Default step for `scrollUntilVisible` and the agent's `scroll_to` on
+ * handles without `actions.wheelSwipes`. Scrolling `0.65` of the container
+ * fits in one device drag. The `800` ms duration limits coasting after lift.
  */
 export const SCROLL_STEP = { distance: 0.65, durationMs: 800 } as const;
 /** One option of a select: its label (a bare string too), its `value` attribute, or its zero-based index. */

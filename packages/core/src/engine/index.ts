@@ -567,6 +567,8 @@ export interface EngineActions {
   readonly kinds: readonly LocatorActionKind[];
   /** The tap kinds (`tap`, `doubleTap`, `multiTap`, `secondaryTap`) honor `modifiers`. */
   readonly modifiers?: boolean;
+  /** Swipes use the wheel. `scrollUntilVisible()` and `scroll_to` default to a distance of `0.75` on these handles. */
+  readonly wheelSwipes?: boolean;
 }
 
 /** What `performAt` honors. */

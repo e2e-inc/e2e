@@ -1,11 +1,11 @@
 {
   "schemaVersion": "trace-1",
-  "createdAt": "2026-12-17T11:13:32.836Z",
+  "createdAt": "2026-12-22T17:49:23.319Z",
   "payload": {
     "actions": [
       {
         "name": "scrollUntil",
-        "summary": "scroll down on node \"table-viewport\" until \"Row 4322\" shows (497 screens)",
+        "summary": "scroll down on node \"table-viewport\" until \"Row 4322\" shows (431 screens)",
         "text": "Row 4322",
         "direction": "down",
         "target": {
@@ -48,6 +48,18 @@
         "testId": "success-message"
       },
       {
+        "text": "Row 4306"
+      },
+      {
+        "text": "Row 4307"
+      },
+      {
+        "text": "Row 4308"
+      },
+      {
+        "text": "Row 4309"
+      },
+      {
         "text": "Row 4310"
       },
       {
@@ -55,18 +67,6 @@
       },
       {
         "text": "Row 4312"
-      },
-      {
-        "text": "Row 4313"
-      },
-      {
-        "text": "Row 4314"
-      },
-      {
-        "text": "Row 4315"
-      },
-      {
-        "text": "Row 4316"
       }
     ],
     "goneAnchors": [
@@ -95,7 +95,7 @@
         "text": "Row 8"
       }
     ],
-    "endWaitMs": 10082,
+    "endWaitMs": 11397,
     "keyedBy": {
       "cacheSchema": "trace-1",
       "policyVersion": "conservative/6",

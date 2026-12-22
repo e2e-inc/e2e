@@ -1,6 +1,6 @@
 import nodePath from 'node:path';
 import { describeValue } from '../config/validate.ts';
-import { isKeyModifier, KEY_MODIFIERS, SCROLL_EDGES, SCROLL_STEP, type KeyModifier, type ScrollEdge } from '../engine/contract.ts';
+import { isKeyModifier, KEY_MODIFIERS, SCROLL_EDGES, type KeyModifier, type ScrollEdge } from '../engine/contract.ts';
 import type { LocatorAction, LocatorExpression, Observation, SemanticNode } from '../engine/surface.ts';
 import { locatorBrand } from '../internal/brands.ts';
 import { isSecret } from '../secrets.ts';
@@ -306,8 +306,8 @@ class ScreenInput {
 async function scrollUntilVisible(context: ScreenContext, scope: LocatorExpression | undefined, target: Locator, options: ScrollUntilVisibleOptions | undefined): Promise<void> {
   const internals = ownedLocator(context, target, 'scrollUntilVisible');
   rejectUnknownOptions('scrollUntilVisible', options, ['direction', 'distance', 'duration', 'timeout']);
-  const step = swipeAction('scrollUntilVisible', options?.direction === undefined ? 'down' : options.direction, options, SCROLL_STEP);
   const { engine } = context;
+  const step = swipeAction('scrollUntilVisible', options?.direction === undefined ? 'down' : options.direction, options, engine.session.scrollStep);
   const swipeStep = (deadline: Deadline, continuation: boolean) =>
     scope === undefined
       ? engine.session.swipe(continuation ? { ...step, continuation: true } : step, engine.operationWithin(deadline))
