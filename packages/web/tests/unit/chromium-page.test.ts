@@ -198,6 +198,15 @@ const PAGES: Readonly<Record<string, string>> = {
     done.addEventListener('dragover', (event) => event.preventDefault());
     done.addEventListener('drop', (event) => { event.preventDefault(); done.textContent = event.dataTransfer.getData('text/plain'); });
   </script></body>`,
+  '/card-expands-on-hover': `<!doctype html><body><style>div { width: 120px; height: 80px } #report.expanded { width: 300px } span { display: none } #report.expanded span { display: block; width: 180px; height: 80px; float: right }</style>
+    <div id="report" draggable="true"><span draggable="true">Photo</span>Report</div><div id="folder">Inbox</div><script>
+    const report = document.querySelector('#report');
+    const folder = document.querySelector('#folder');
+    report.addEventListener('mouseenter', () => { report.className = 'expanded'; });
+    report.addEventListener('dragstart', (event) => event.dataTransfer.setData('text/plain', event.target === report ? 'Report' : 'Photo'));
+    folder.addEventListener('dragover', (event) => event.preventDefault());
+    folder.addEventListener('drop', (event) => { event.preventDefault(); folder.textContent = event.dataTransfer.getData('text/plain'); });
+  </script></body>`,
   '/lane-remounts-on-press': remountsLane('mousedown'),
   '/lane-remounts-on-dragstart': remountsLane('dragstart'),
   '/lane-returns-after-press': remountsLane('mousedown', 'lane.remove(); setTimeout(() => document.body.append(fresh), 250);'),
@@ -1160,6 +1169,18 @@ describe('CdpPage regressions on real Chromium', () => {
       const target = await onlyNode(own, '#done');
       await performOnNode(own, registry, source.ref, { kind: 'dragTo', target: target.ref }, call(3_000));
       expect(await own.evaluateMainWorld<string>(own.mainFrame, `document.querySelector('#done').textContent`)).toBe('Locked');
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('presses the source where it hovered it, though the hover widened the source', async () => {
+    const own = await tab('/card-expands-on-hover');
+    try {
+      const source = await onlyNode(own, '#report');
+      const target = await onlyNode(own, '#folder');
+      await performOnNode(own, registry, source.ref, { kind: 'dragTo', target: target.ref }, call(3_000));
+      expect(await own.evaluateMainWorld<string>(own.mainFrame, `document.querySelector('#folder').textContent`)).toBe('Report');
     } finally {
       await own.close();
     }
