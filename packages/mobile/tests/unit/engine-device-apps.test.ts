@@ -55,7 +55,9 @@ describe('context apps and settings', () => {
     await appFor(h).install('/project/b/App.app');
     const before = h.fake.calls.length;
     await handle.openApp!(undefined, operation());
-    expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual(['settings.update', 'apps.open', 'capture.snapshot']);
+    const fresh = h.fake.calls.slice(before);
+    expect(fresh.find((call) => call.method === 'settings.update')?.args).toMatchObject({ permission: 'camera', state: 'grant', app: 'com.example.app' });
+    expect(fresh.findIndex((call) => call.method === 'settings.update')).toBeLessThan(fresh.findIndex((call) => call.method === 'apps.open'));
     expect(h.fake.lastArgs('apps.open')).toEqual(configured);
 
     await appFor(h).install('/project/b/App.app');

@@ -689,7 +689,8 @@ await app.open({ launchArguments: ['--onboarding'] });
   a plain install replaces the binary and keeps its data.
 - Installing over the pinned app ends it. The next `app.open()` or
   `screen.navigate()` starts it fresh, with the target's `app.launchArguments`
-  and `app.permissions`.
+  and `app.permissions`. If the agent's `open_app` without `relaunch` starts it
+  first, it runs without them.
 - `app` in the options is the build's bundle id or package, and defaults to
   the pinned app. `reinstall` needs one.
 - A remote daemon receives an upload when the build exists on the runner.
