@@ -10,13 +10,9 @@ import { SetupPrompt } from '../../snippets/setup-prompt-card.jsx';
 export const migrationPrompt = `Migre os fluxos do Maestro deste projeto para o e2e, um fluxo por vez. Documentação: \`https://e2e.com/docs/migrate/maestro.md\` e \`https://e2e.com/docs/mobile.md\`
 
 1. Leia o guia de migração e o guia mobile.
-2. Os testes do e2e são em TypeScript. Se o projeto não tem \`package.json\`, como em um projeto nativo iOS ou Android, crie o projeto de testes em uma pasta \`e2e/\` ao lado do app.
-3. Se eu escolhi só localizadores, pule a configuração do agente. Caso contrário, mantenha meu provedor ou pergunte sobre Claude Code, Codex, GitHub Copilot ou outra assinatura antes de oferecer um modelo local, acesso por API ou só localizadores.
-4. Para uma configuração nova, rode \`npx e2e init --yes --engine mobile\` no
-   projeto de testes (ou o equivalente em pnpm ou bun). Escolha um
-   \`--gateway <id>\` entre os listados em \`e2e init --help\`, ou
-   \`--gateway none\` para usar só localizadores. Adapte ou remova o exemplo
-   gerado.
+2. Mantenha o provedor que eu escolhi ou que já está configurado. Se eu não escolhi, pergunte qual login usar (Claude Code, Codex, GitHub Copilot ou outra assinatura) antes de oferecer um modelo local ou acesso por API. Pare e espere minha resposta antes de configurar ou de escrever testes. Use só localizadores quando eu pedir explicitamente, mesmo sem uma chave de API.
+3. Os testes do e2e são em TypeScript. Se o projeto não tem \`package.json\`, como em um projeto nativo iOS ou Android, crie o projeto de testes em uma pasta \`e2e/\` ao lado do app.
+4. Para uma configuração nova, rode \`npx e2e init --yes --gateway <id> --engine mobile\` no projeto de testes (ou o equivalente em pnpm ou bun). Escolha o \`<id>\` entre os listados em \`e2e init --help\`, ou \`--gateway none\` para usar só localizadores. Adapte ou remova o exemplo gerado.
 5. Siga a skill do e2e (\`.agents/skills/e2e/SKILL.md\`, \`.claude/skills/e2e/SKILL.md\` ou \`node_modules/e2e/skills/e2e/SKILL.md\`). Para um provedor novo, configure-o e mostre o comando de login, se algum for necessário. Espere eu fazer login se isso for pedido.
 6. Porte o \`appId\` dos fluxos e o \`.maestro/config.yaml\` para a configuração do e2e: um alvo por plataforma com \`mobile({ platform })\`, \`app: { bundleId }\` em cada alvo e as tags como \`{ tags }\` nos testes. Mova senhas e tokens de \`env\` para \`credentials\` ou \`secrets\`.
 7. Instale as dependências, depois rode \`npx e2e doctor\` (e2e 0.23.0 ou mais recente) e corrija o que ele apontar.
@@ -138,8 +134,8 @@ alvos pulam esse teste. Para as assinaturas dos métodos, veja
 | `inputText`, `pressKey` sem campo | `screen.keyboard.type('text')`, `screen.keyboard.press('Enter')`, `screen.keyboard.press('Backspace')` |
 | `inputRandomEmail`, `inputRandomText`, `faker` | `unique()` em volta de um valor nos params de `act`, para que o cache continue reproduzindo o passo; qualquer faker do npm para o resto |
 | `copyTextFrom`, `pasteText` | `await locator.textContent()`, depois `.fill(text)` |
-| `swipe: { direction: UP }`, `scroll` | `screen.swipe({ direction: 'down' })`; o Maestro nomeia a direção do dedo, o e2e a do conteúdo |
-| `swipe: { start, end }`, `scrollUntilVisible` | `screen.swipe({ from, to })` em pixels ou porcentagens, `screen.scrollUntilVisible(locator, { direction })` |
+| `swipe: { direction: UP }`, `scroll` | `screen.swipe({ direction: 'down' })`. O Maestro usa a direção do dedo, e o e2e usa a direção do conteúdo |
+| `swipe: { start, end }`, `scrollUntilVisible` | `screen.swipe({ from, to })` em pontos no iOS, [pixels independentes de densidade (dp)](/reference/mobile#coordinates) por padrão no Android, ou porcentagens, `screen.scrollUntilVisible(locator, { direction })` |
 
 </Accordion>
 <Accordion title="Asserções e fluxos">
@@ -190,7 +186,7 @@ deixado de fora de propósito.
 | O padrão de conceder tudo, nomes como `bluetooth` e `storage` | `app.permissions: 'all'`, que no Android concede cada permissão de tempo de execução que o app declara, ou aceite o prompt com `context.alert('accept')` |
 | `pressKey: tab` | Toque no próximo campo |
 | `addMedia` | Em um simulador iOS, `xcrun simctl addmedia` antes de o app ser iniciado; o Android não foi verificado. Veja “Fotos para um teste com o seletor de fotos” em [Controle o dispositivo](/mobile#control-the-device) |
-| `scrollUntilVisible: { centerElement, visibilityPercentage }` | Sem equivalente exato. Depois que a chamada resolver, leia `boundingBox()` e então `screen.swipe({ direction, momentum: 'slow' })` se o nó estiver fora do centro |
+| `scrollUntilVisible: { centerElement, visibilityPercentage }` | Sem equivalente exato. Em um dispositivo, `scrollUntilVisible` é interrompido na primeira correspondência visível e só a arrasta em direção ao meio do contêiner dela quando uma borda a corta ([Rolagem no mobile](/reference/mobile#scrolling)) |
 | Logs do dispositivo e relatórios de crash junto de uma falha | `adb logcat` ou `xcrun simctl spawn <udid> log stream`, coletados em uma fixture |
 | `maestro hierarchy` como comando de terminal | Um teste de uma linha que chama `screen.debug()` |
 | `--device-locale` | `context.setLocale('de-DE')` antes de o app ser iniciado, veja [Rode o app em outro idioma](/mobile#run-the-app-in-another-language) |
@@ -232,7 +228,10 @@ deixado de fora de propósito.
   `context.alert('accept')`.
 - Chamadas por [`context.unstable_raw`](/reference/mobile#unstable_raw) não
   são passos. Elas ficam fora do relatório, do trace, do cache do agente e da ocultação.
-- Um dispositivo não tem `test.setup` nem `{ session }`, veja
+- `test.setup` e `{ session }` funcionam em simuladores iOS locais, emuladores
+  e dispositivos Android locais, e `DeviceProvider`s que implementam `storage`
+  (o backend local embutido não suporta dispositivos iOS físicos, e provedores
+  sem `storage` não conseguem salvar sessões). Veja
   [o que muda em relação à web](/mobile#what-differs-from-the-web).
 
 ## Próximos passos

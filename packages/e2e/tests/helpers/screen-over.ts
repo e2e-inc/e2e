@@ -1,11 +1,3 @@
-/**
- * A `screen` over an in-memory engine for unit tests of the locator tier: the
- * engine is whatever `locate`, `observe`, `perform`, `performAt`, `viewportIntersection`, and `keyboard` the test
- * hands in, wired through the real `LocatorEngine` and `createScreen` with a
- * `StepRecorder` the test reads back. `createScreenFixture` (screen-fixture.ts)
- * is the preset over a fixed node list.
- */
-
 import {
   defineEngine,
   type EngineCall,
@@ -33,33 +25,22 @@ import { openEngineSession } from './engine-session.ts';
 import { startWith } from './fake-engine.ts';
 
 export interface ScreenOverOptions {
-  /** Answers every `locate`, with the call it runs under. */
   readonly locate: (expression: LocatorExpression, call: EngineCall) => readonly SemanticNode[] | Promise<readonly SemanticNode[]>;
-  /** Answers every `observe`; the root's ref is what a viewport swipe is addressed to. */
   readonly observe: () => EngineSnapshot | Promise<EngineSnapshot>;
-  /** Receives every node action with the call it runs under; without it the engine declares no actions. */
   readonly perform?: (ref: NodeRef, action: LocatorAction, call: EngineCall) => void | Promise<void>;
-  /** Action kinds the engine declares with `perform`; default every kind. */
   readonly actions?: readonly LocatorActionKind[];
-  /** Receives every pointer action at a viewport point; with it the engine declares the `tap` pointer action. */
   readonly performAt?: (point: ViewportPoint, action: PointerAction) => void | Promise<void>;
-  /** Answers every `measureViewportIntersection`; without it the engine declares none. */
   readonly viewportIntersection?: (ref: NodeRef) => ViewportIntersection | Promise<ViewportIntersection>;
-  /** The keyboard the engine declares, if any. */
   readonly keyboard?: EngineKeyboard;
-  /** Returns a screenshot's PNG bytes, or throws `UNSUPPORTED_CAPABILITY` for a full page it cannot take; without it the engine declares no artifacts. */
   readonly screenshot?: (options: EngineScreenshotOptions) => Uint8Array | Promise<Uint8Array>;
-  /** The attempt's artifact directory, where the session writes each screenshot; `screenshot` needs one. */
   readonly artifactsDir?: string;
-  /** Told the relative path of every artifact the screen registers. */
   readonly registered?: (relativePath: string) => void;
-  /** Whether the engine declares `actions.modifiers`; default not. */
   readonly modifiers?: boolean;
-  /** Action and assertion timeout in milliseconds. */
   readonly timeoutMs: number;
+  readonly attemptMs?: number;
+  readonly signal?: AbortSignal;
 }
 
-/** A screen, the locator engine under it, and the recorder of its steps, over the engine `options` describe. */
 export async function screenOver(options: ScreenOverOptions): Promise<{ screen: ScreenScope; steps: StepRecorder; engine: LocatorEngine }> {
   const { perform, performAt, screenshot, viewportIntersection } = options;
   const engine = defineEngine({
@@ -93,10 +74,10 @@ export async function screenOver(options: ScreenOverOptions): Promise<{ screen: 
     }),
   });
   const steps = new StepRecorder('attempt');
-  const signal = new AbortController().signal;
+  const signal = options.signal ?? new AbortController().signal;
   const locatorEngine = LocatorEngine.create({
     session: await openEngineSession(engine, options.artifactsDir === undefined ? {} : { artifactsDir: options.artifactsDir }),
-    budget: new AttemptBudget(signal, new Deadline(10_000)),
+    budget: new AttemptBudget(signal, new Deadline(options.attemptMs ?? 10_000)),
     runId: 'run',
     attemptId: 'attempt',
     actionTimeout: options.timeoutMs,

@@ -1,16 +1,10 @@
-/**
- * A web context `launch()` opened: `launch({ timeout })` bounds a navigation
- * and a URL wait as it bounds an action, and `screen.keyboard` takes
- * Playwright's key names and a character no US key types.
- */
-
 import { existsSync, mkdtempSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { webkit } from 'playwright-core';
+import { firefox, webkit } from 'playwright-core';
 import { launch, prepare } from '@e2e-dev/core';
 import { missingBrowserLibraries } from '../../src/install.ts';
 import { ChromiumWorker } from '../../src/chromium/worker.ts';
@@ -20,7 +14,6 @@ import { call } from '../helpers/harness.ts';
 
 let hasWebKit = existsSync(webkit.executablePath());
 if (hasWebKit && process.platform === 'linux') {
-  // WebKit can use a wrapper script, which ldd cannot inspect.
   const missing = await missingBrowserLibraries('webkit', process.env, false);
   const browser = missing.length === 0 ? await webkit.launch({ timeout: 10_000 }).catch(() => undefined) : undefined;
   hasWebKit = browser !== undefined;
@@ -28,15 +21,17 @@ if (hasWebKit && process.platform === 'linux') {
 }
 
 const TIMEOUT_MS = 1_500;
+const AT_TIMEOUT_MS = TIMEOUT_MS - 50;
 
 describe('a web context launch() opened', { timeout: 60_000 }, () => {
   let server: Server;
   let url = '';
 
   beforeAll(async () => {
-    // A server that never answers `/hangs`, so a navigation that waits for `load` waits until its budget ends.
     let loaded = false;
     server = createServer((request, response) => {
+      if (request.url === '/empty') return void response.writeHead(204).end();
+      if (request.url === '/download') return void response.writeHead(200, { 'Content-Disposition': 'attachment; filename="report.csv"' }).end('a,b');
       if (request.url === '/hangs') return;
       if (request.url === '/hangs-on-reload') {
         if (loaded) return;
@@ -45,6 +40,45 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
       response.setHeader('content-type', 'text/html; charset=utf-8');
       if (request.url === '/stalled') {
         response.end('<title>Ready</title><img src="/hangs">');
+        return;
+      }
+      if (request.url === '/cell-editor') {
+        response.end(`<!doctype html><div role="row"><div role="gridcell" id="price" tabindex="0">12</div><div role="gridcell" id="qty" tabindex="-1">5</div></div><script>
+          price.addEventListener('focus', () => { const field = document.createElement('input'); field.value = price.textContent; price.replaceChildren(field); field.select(); }, { once: true });
+          price.onkeydown = (event) => { if (event.target === price && event.key === 'ArrowRight') qty.focus(); };
+        </script>`);
+        return;
+      }
+      if (request.url === '/lazy-editor' || request.url === '/lazy-editor?microtask') {
+        response.end(`<!doctype html><label>Formula bar <input value="Total"></label><script>
+          const original = document.querySelector('input');
+          const upgrade = () => {
+            const upgraded = original.cloneNode();
+            upgraded.value = original.value;
+            original.replaceWith(upgraded);
+            upgraded.focus();
+          };
+          original.addEventListener('focus', ${request.url.endsWith('?microtask') ? '() => queueMicrotask(upgrade)' : 'upgrade'}, { once: true });
+        </script>`);
+        return;
+      }
+      if (request.url === '/equation') {
+        response.end(`<!doctype html><math tabindex="0" aria-label="Formula"><mi>x</mi></math><label hidden>Formula input <input value="x"></label><script>
+          document.querySelector('math').onkeydown = (event) => { if (event.key === 'Enter') { document.querySelector('label').hidden = false; document.querySelector('input').focus(); } };
+        </script>`);
+        return;
+      }
+      if (request.url === '/search-popover') {
+        response.end(`<!doctype html><input id="proxy" aria-label="Search cards" readonly>
+          <div id="popup" popover="manual"><label>Search query <input id="search"></label></div><script>
+          proxy.onfocus = () => { popup.showPopover(); search.focus(); };
+        </script>`);
+        return;
+      }
+      if (request.url === '/grid-editor') {
+        response.end(`<!doctype html><div role="gridcell" id="price" tabindex="0">12</div><script>
+          price.onfocus = () => { const field = document.createElement('input'); field.value = price.textContent; price.replaceWith(field); field.select(); };
+        </script>`);
         return;
       }
       response.end('<!doctype html><title>Form</title><input aria-label="Name">');
@@ -170,7 +204,6 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     const before = await handle.screens.list(call());
     expect(before.activeId).toBe(before.screens[1]!.id);
     const [opener, shown] = surfaceOf(context)!.context().pages();
-    // Finish the other title before the close event. WebKit classifies the close on the next turn.
     vi.spyOn(opener!, 'title').mockResolvedValueOnce('Ready');
     vi.spyOn(shown!, 'title').mockImplementationOnce(async () => {
       await new Promise<void>((resolve, reject) => {
@@ -256,6 +289,16 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     await expect(popup.url()).rejects.toMatchObject({ code: 'ACTION_FAILED' });
   });
 
+  for (const browser of ['chromium', 'firefox', 'webkit'] as const) {
+    const available = browser === 'chromium' || (browser === 'webkit' ? hasWebKit : existsSync(firefox.executablePath()));
+    it.runIf(available)(`reports navigations without a document as test failures in ${browser}`, async () => {
+      await using context = await launch(web({ browser }), { app: { url } });
+      await context.app.open();
+      await expect(context.screen.navigate('/empty')).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+      await expect(context.screen.navigate('/download')).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+    });
+  }
+
   it('retries the app URL after a failed first navigation and respects an explicit blank page', async () => {
     const context = await open();
     try {
@@ -287,6 +330,13 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     await expect(failure).rejects.not.toHaveProperty('cause');
   });
 
+  it('keeps the page of a first screen.navigate() whose load wait timed out after the document committed', async () => {
+    await using context = await open();
+    await expect(context.screen.navigate('/stalled', { waitUntil: 'load', timeout: 2_000 })).rejects.toMatchObject({ category: 'test' });
+    expect(await context.screen.title()).toBe('Ready');
+    expect(await context.screen.url()).toBe(`${url}/stalled`);
+  });
+
   it('keeps the original screen extension pointed at the new first tab after restart', async () => {
     await using context = await open();
     const { screen } = context;
@@ -316,33 +366,99 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     await expect(context.waitForScreen(async () => {}, { timeout: 100 })).rejects.toMatchObject({ code: 'ACTION_FAILED' });
   });
 
-  it('fails screen.navigate() and the history steps at the launch timeout', async () => {
+  it('fails screen.navigate() and the history steps at the launch timeout, not before', async () => {
     const context = await open(TIMEOUT_MS);
     try {
-      await context.screen.navigate('/other', { waitUntil: 'load' });
-      await expect(context.screen.navigate('/other', { waitUntil: 'invalid' } as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
       const started = Date.now();
       await expect(context.screen.navigate('/hangs')).rejects.toMatchObject({ category: 'test' });
+      expect(Date.now() - started).toBeGreaterThanOrEqual(AT_TIMEOUT_MS);
       expect(Date.now() - started).toBeLessThan(TIMEOUT_MS + 2_000);
+      await expect(context.screen.title()).rejects.toMatchObject({ code: 'APP_NOT_OPEN' });
+      expect(await context.screens()).toHaveLength(0);
 
+      await context.screen.navigate('/other', { waitUntil: 'load' });
+      await expect(context.screen.navigate('/other', { waitUntil: 'invalid' } as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
       await context.screen.navigate('/hangs-on-reload', { waitUntil: 'load' });
       const reloading = Date.now();
       await expect(context.screen.reload()).rejects.toBeInstanceOf(Error);
+      expect(Date.now() - reloading).toBeGreaterThanOrEqual(AT_TIMEOUT_MS);
       expect(Date.now() - reloading).toBeLessThan(TIMEOUT_MS + 2_000);
     } finally {
       await context.dispose();
     }
   });
 
-  it('fails screen.waitForURL() with no timeout of its own at the launch timeout', async () => {
+  it('fails screen.waitForURL() with no timeout of its own at the launch timeout, not before', async () => {
     await using context = await open(TIMEOUT_MS);
     await context.screen.navigate('/');
 
     const started = Date.now();
     await expect(context.screen.waitForURL(/\/never$/)).rejects.toMatchObject({ code: 'ASSERTION_FAILED' });
     const elapsed = Date.now() - started;
-    expect(elapsed).toBeGreaterThanOrEqual(1_000);
+    expect(elapsed).toBeGreaterThanOrEqual(AT_TIMEOUT_MS);
     expect(elapsed).toBeLessThan(TIMEOUT_MS + 2_000);
+  });
+
+  it('matches in screen.waitForURL() a URL the tab shows for less than one read', async () => {
+    await using context = await open();
+    await context.screen.navigate('/');
+    await Promise.all([
+      context.screen.waitForURL(/\?step=review$/, { timeout: 5_000 }),
+      context.screen.evaluate(() => {
+        history.pushState({}, '', '?step=review');
+        history.replaceState({}, '', '?step=pay');
+        return null;
+      }),
+    ]);
+    expect(await context.screen.url()).toBe(`${url}/?step=pay`);
+  });
+
+  it('reaches the copy the app swaps in for a field as it takes focus, for focus(), press() and fill()', async () => {
+    await using context = await open();
+    const formula = context.screen.getByRole('textbox', { name: 'Formula bar' });
+    const focusedSelection = () => context.screen.evaluate(() => {
+      const input = document.querySelector('input')!;
+      return [document.activeElement === input, input.selectionStart, input.selectionEnd];
+    });
+    await context.screen.navigate('/lazy-editor');
+    await formula.focus();
+    expect(await focusedSelection()).toEqual([true, 0, 0]);
+    await context.screen.navigate('/lazy-editor');
+    await formula.press('ControlOrMeta+a');
+    expect(await focusedSelection()).toEqual([true, 0, 5]);
+    await context.screen.navigate('/lazy-editor');
+    await formula.fill('Sum');
+    expect(await context.screen.evaluate(() => document.querySelector('input')!.value)).toBe('Sum');
+    await context.screen.navigate('/lazy-editor?microtask');
+    await formula.fill('Sum');
+    expect(await context.screen.evaluate(() => document.querySelector('input')!.value)).toBe('Sum');
+  });
+
+  it('sends focus() and press() input to the field the focus handler hands focus to, even when it replaces the target', async () => {
+    await using context = await open();
+    const proxy = context.screen.getByRole('textbox', { name: 'Search cards' });
+    const query = context.screen.getByRole('textbox', { name: 'Search query' });
+    await context.screen.navigate('/search-popover');
+    await proxy.focus();
+    await context.screen.keyboard.type('design');
+    expect(await query.inputValue()).toBe('design');
+    await context.screen.navigate('/search-popover');
+    await proxy.press('d');
+    expect(await query.inputValue()).toBe('d');
+    await context.screen.navigate('/grid-editor');
+    await context.screen.locator('#price').press('5');
+    expect(await context.screen.locator('input').inputValue()).toBe('5');
+  });
+
+  it('focuses a focusable MathML formula for focus() and press(), as Playwright does', async () => {
+    await using context = await open();
+    const formula = context.screen.locator('math');
+    await context.screen.navigate('/equation');
+    await formula.focus();
+    expect(await context.screen.evaluate(() => document.activeElement === document.querySelector('math'))).toBe(true);
+    await context.screen.navigate('/equation');
+    await formula.press('Enter');
+    expect(await context.screen.getByRole('textbox', { name: 'Formula input' }).isVisible()).toBe(true);
   });
 
   it('presses Playwright key names and a character off the US layout on screen.keyboard', async () => {
@@ -357,5 +473,12 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     } finally {
       await context.dispose();
     }
+  });
+
+  it('gives focus back to the target before press() when its first focus mounts an editor inside it', async () => {
+    await using context = await open();
+    await context.screen.navigate('/cell-editor');
+    await context.screen.locator('#price').press('ArrowRight');
+    expect(await context.screen.evaluate(() => document.activeElement!.id)).toBe('qty');
   });
 });

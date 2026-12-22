@@ -1,18 +1,11 @@
-/**
- * What a test reads off a window's page: whether a control shows, its value,
- * whether it is checked or disabled, and what a modal dialog leaves readable,
- * across shadow trees, slots, and wrappers that draw no box of their own.
- */
-
 import { describe, it } from 'vitest';
 import { expect } from 'e2e';
 import { dataUrl, launchApp, oneWindow } from './app.ts';
 
-/** The style of a checkbox that takes no room on the page, which only a label can draw. */
 const NO_BOX = 'position:absolute;width:0;height:0;margin:0;border:0;padding:0';
 
 describe('a checkbox drawn by its label', () => {
-  it('shows a checkbox drawn by a label in its own shadow tree, and hides one when only a label outside its shadow tree names it', async () => {
+  it('lists a checkbox drawn by a label in its own shadow tree, but not one only a label outside its shadow tree names, while locators read both hidden', async () => {
     const page = `<body><label for="inner">Outside</label><div id="host"></div><div id="paired"></div><script>
       document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<input type="checkbox" id="inner" data-testid="inner" style="${NO_BOX}">';
       document.getElementById('paired').attachShadow({ mode: 'open' }).innerHTML = '<div><label for="pair">Box</label></div><div><input type="checkbox" id="pair" data-testid="pair" style="${NO_BOX}"></div>';
@@ -20,25 +13,30 @@ describe('a checkbox drawn by its label', () => {
     await using context = await launchApp(oneWindow(page));
     await context.app.open();
 
-    await expect(context.screen.getByTestId('pair')).toBeVisible();
+    await expect(context.screen.getByTestId('pair')).toBeAttached();
+    await expect(context.screen.getByTestId('pair')).toBeHidden();
     await expect(context.screen.getByTestId('inner')).toBeAttached();
     await expect(context.screen.getByTestId('inner')).toBeHidden();
+    const tree = await context.screen.tree();
+    expect(tree).toContain('checkbox "Box"');
+    expect(tree.match(/checkbox/g)).toHaveLength(1);
   });
 
-  it('shows a slotted checkbox drawn by a label around its shadow host', async () => {
+  it('lists a slotted checkbox drawn by a label around its shadow host, which a locator reads hidden', async () => {
     const page = `<body><label>Wrapped <span id="host"><input type="checkbox" data-testid="wrapped" style="${NO_BOX}"></span></label><script>
       document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<b><slot></slot></b>';
     </script></body>`;
     await using context = await launchApp(oneWindow(page));
     await context.app.open();
 
-    await expect(context.screen.getByTestId('wrapped')).toBeVisible();
+    await expect(context.screen.getByTestId('wrapped')).toBeAttached();
+    await expect(context.screen.getByTestId('wrapped')).toBeHidden();
+    expect(await context.screen.tree()).toContain('checkbox "Wrapped"');
   });
 });
 
 describe('values and states read from the DOM', () => {
   it('finds controls in a closed shadow root that the first script of a new window attached', async () => {
-    // The script comes before the title, so a window that shows its title has run it.
     const page = (title: string) => dataUrl(`<head><script>document.documentElement.appendChild(document.createElement('div')).attachShadow({ mode: 'closed' }).innerHTML = '<button>Early</button>';</script><title>${title}</title></head><body><button>Late</button></body>`);
     await using context = await launchApp(oneWindow('<title>First</title>'));
     await context.app.open();
@@ -106,8 +104,6 @@ describe('values and states read from the DOM', () => {
   });
 
   it('reads a hidden control as enabled when only a fieldset in another component\'s shadow tree is disabled', async () => {
-    // A Lit-style app: the control sits in #outer's shadow tree, slotted into an inner component whose own shadow tree
-    // wraps the slot in a disabled fieldset. The fieldset is in another tree, so the browser does not disable it.
     const page = `<body><div id="outer"></div><script>
       customElements.define('x-group', class extends HTMLElement { constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = '<fieldset disabled><slot></slot></fieldset>'; } });
       document.getElementById('outer').attachShadow({ mode: 'open' }).innerHTML = '<x-group><input type="checkbox" data-testid="nested" style="display:none"></x-group>';
@@ -133,14 +129,11 @@ describe('a modal dialog', () => {
     expect(tree).not.toContain('Behind modal');
     expect(tree).not.toContain('Required');
 
-    // A locator reads every element, the blocked ones too: the click on one is what the dialog refuses.
     await expect(context.screen.getByRole('button')).toHaveText(['Behind modal', 'Submit']);
     await expect(context.screen.getByText(/only-in-script/)).toHaveCount(0);
   });
 
   it.each(['aria-modal="false"', 'role="menu"'])('never reads a script\'s source as page text when a modal dialog has %s', async (attributes) => {
-    // showModal() still blocks the page, but Chromium does not call the dialog modal, so nothing
-    // exempts the elements that hold it: blocking all of them would read <body> with the script's source.
     const page = `<body><button>Behind modal</button><dialog id="modal" ${attributes}><p>In modal</p></dialog><script>document.getElementById('modal').showModal(); // only-in-script</script></body>`;
     await using context = await launchApp(oneWindow(page));
     await context.app.open();

@@ -8,9 +8,7 @@ import { attemptFixtures } from '../helpers/attempt-fixtures.ts';
 import { createFakeEngine, startWith } from '../helpers/fake-engine.ts';
 import { gate } from '../helpers/gate.ts';
 
-/** Collect after the job that created the weak references finishes. */
 async function collect(): Promise<void> {
-  // WeakRef keeps its target alive until the end of the current job.
   await setImmediate();
   const session = new Session();
   session.connect();
@@ -66,7 +64,6 @@ it.each(['switch', 'cleanup', 'list', 'first', 'reset', 'close'])('rejects a sup
   const locate = async () => (await session.locateNodes(rows, call))[0]!.ref;
   const original = await locate();
   const updated = await locate();
-  // A large lookup in another window must not evict this window's revisions.
   await session.locateNodes(rows, { ...operation, screenId: mailbox.id });
   missing = true;
   if (reopen) {
@@ -120,14 +117,12 @@ it('releases discarded screens without changing the identity of a screen the cal
   };
   const { fixtures, session: engineSession } = await attemptFixtures(fake.engine);
   const context = fixtures.context as TestWindowContext & { newScreen(): Promise<WindowScreen> };
-  /** An engine can expose state it builds once per open screen. */
   const mainSerial = async () => ((await context.screens({ title: 'Main' }))[0] as WindowScreen & { serial: number }).serial;
   const serial = await mainSerial();
   const held = await context.newScreen();
   const stale = await context.newScreen();
   await stale.close();
 
-  /** Keep the last tab out of the async frame that runs garbage collection. */
   const closeTab = async (): Promise<WeakRef<WindowScreen>> => {
     const tab = await context.newScreen();
     await tab.close();
@@ -141,7 +136,6 @@ it('releases discarded screens without changing the identity of a screen the cal
   await context.screens();
   discarded.push(await closeTab());
 
-  /** The agent closes by index without accessing the window wrapper. */
   const closeByIndex = async (): Promise<WeakRef<WindowScreen>> => {
     const tab = await context.newScreen();
     delayed = true;
@@ -190,7 +184,6 @@ it.each(['switchTab', 'closeTab'] as const)('releases a missing screen when the 
   windows.add('Popup');
   const target = windows.add('Target');
   const popup = new WeakRef((await context.screens({ title: 'Popup' }))[0]!);
-  // The agent counts the engine's first tab, even when the primary window is listed last.
   windows.relist((open) => open.filter((screen) => screen.title !== 'Popup').toReversed());
   await session.app[method](0, { signal: new AbortController().signal, timeoutMs: 1_000, origin: 'agent' });
   expect(fake.operations.map((operation) => operation.method)).toContain(`screens.${method === 'switchTab' ? 'focus' : 'close'}(${target})`);
@@ -220,12 +213,10 @@ it.each(['screen', 'agent', 'replay'])('confirms whether the tab closed when %s 
   windows.add('Sibling');
   const siblingSerial = async () => ((await context.screens())[2] as WindowScreen & { serial: number }).serial;
   const serial = await siblingSerial();
-  // Replay addresses a tab by index but attributes the call to the test.
   const origin = route === 'replay' ? 'test' : 'agent';
   const close = async () => {
     const tab = (await context.screens())[1]!;
     const closing = route === 'screen' ? tab.close() : session.app.closeTab(1, { signal: new AbortController().signal, timeoutMs: 1_000, origin });
-    // screen.close() already treats a confirmed closure as success.
     if (discarded && route === 'screen') await closing;
     else await expect(closing).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('close failed') });
     return new WeakRef(tab);
@@ -246,7 +237,6 @@ it.each(['primary close', 'restart', 'reset', 'storage'])('releases windows on %
   const { fixtures, session } = await attemptFixtures(fake.engine, { app: { url: 'https://example.test' } });
   const context = fixtures.context as TestWindowContext & { newScreen(): Promise<WindowScreen> };
   const operation = { signal: new AbortController().signal, timeoutMs: 1_000, origin: 'test' as const };
-  /** Do not let the last tab stay alive through a local variable while checking its lifetime. */
   const release = async () => {
     if (route === 'primary close') {
       const first = (await context.screens())[0]!;
@@ -292,7 +282,6 @@ it.each(['close', 'restore', 'self-close'])('does not resurrect a popup during a
   const { fixtures } = await attemptFixtures(fake.engine);
   const context = fixtures.context as TestWindowContext & { newScreen(): Promise<WindowScreen> };
   windows.add('Popup');
-  /** Two reads can see the same popup, but the older one can return after it closes. */
   const race = async () => {
     const pending = context.screens();
     await started.promise;
@@ -348,7 +337,6 @@ it('retires a popup discovered by an earlier listing while a newer listing is pe
   const { fixtures } = await attemptFixtures(fake.engine);
   const context = fixtures.context as TestWindowContext & { newScreen(): Promise<WindowScreen> };
   windows.add('Popup');
-  /** Neither call knows the popup when it starts. Only the older result includes it. */
   const race = async () => {
     const earlier = context.screens();
     await started[0].promise;
@@ -393,7 +381,6 @@ it('keeps the extension of a popup first seen on a retry after another listing c
   };
   const { fixtures } = await attemptFixtures(fake.engine);
   const context = fixtures.context as TestWindowContext;
-  /** Return only the extension value so neither the promise nor its result keeps the screen alive. */
   const popupSerial = async () => ((await context.screens({ title: 'Popup' }))[0] as WindowScreen & { serial: number }).serial;
   const retry = popupSerial();
   await started.promise;
@@ -437,7 +424,6 @@ it.each(['earlier listing', 'later listing', 'cleanup', 'cleanup after closure']
   const closed = route === 'cleanup after closure';
   const missing = route === 'later listing' ? 1 : 0;
   const present = missing === 0 ? 1 : 0;
-  /** Hold the screen across the omission, then keep only the extension value and a weak reference. */
   const rediscover = async () => {
     const held = (await context.screens())[1] as WindowScreen & { serial: number };
     delay = true;
@@ -456,7 +442,6 @@ it.each(['earlier listing', 'later listing', 'cleanup', 'cleanup after closure']
     windows.relist((open) => (closed ? open.slice(0, 1) : open));
     resume[missing].open();
     await (missing === 0 ? first : second);
-    // The overlapping cleanup runs in the background after app.open returns.
     await setImmediate();
     resume[present].open();
     expect(await (present === 0 ? first : second)).toBe(held);
@@ -479,7 +464,6 @@ it.each(['status', 'title', 'filter', 'wait', 'close'])('tracks a rediscovered w
   const context = fixtures.context as TestWindowContext;
   const windows = fake.screens!;
   windows.add('Document');
-  /** Drop the caller's reference only after a listing has confirmed that the window is open again. */
   const rediscover = async () => {
     const held = (await context.screens())[1] as WindowScreen & { serial: number };
     const serial = held.serial;
@@ -574,7 +558,6 @@ it.each(['app.open', 'screen.navigate', 'overlapping reopen failures', 'navigati
   deliver.open();
   const popup = await listing;
   if (overlap) {
-    // The second operation sees no pending listing. It still needs to confirm the old discovery.
     const second = navigate();
     await navigating.promise;
     const rejectNavigation = async () => {
@@ -745,6 +728,54 @@ it.each(['unsupported', 'restart', 'navigation', 'navigation still pending', 'na
 });
 
 it.each([
+  ['open', true],
+  ['open', false],
+  ['restart', true],
+  ['restart', false],
+] as const)('releases a pre-reset popup after the engine refuses %s before changing a window (cleanup hook: %s)', async (method, cleanup) => {
+  const captured = gate();
+  const deliver = gate();
+  let closed = false;
+  let reads = 0;
+  const current = () => ({ screens: closed ? [] : [{ id: 'popup', title: 'Popup' }] });
+  const engine = defineEngine({
+    name: 'reader',
+    platform: 'reader',
+    version: '1.0.0',
+    start: startWith({
+      observe: async () => ({ root: { ref: { id: 'root', revision: '1' }, role: 'window' }, viewport: { width: 1, height: 1 } }),
+      reset: async () => { closed = true; },
+      openApp: async () => { throw new EngineError('UNSUPPORTED_CAPABILITY', 'cannot reopen', { retryable: false }); },
+      screens: {
+        async list() {
+          const listed = current();
+          if (++reads === 1) {
+            captured.open();
+            await deliver.promise;
+          }
+          return listed;
+        },
+        ...(cleanup ? { listForCleanup: async () => current() } : {}),
+        focus: async () => undefined,
+        close: async () => undefined,
+      },
+    }),
+  });
+  const { fixtures } = await attemptFixtures(engine);
+  const context = fixtures.context as TestWindowContext;
+  const listing = context.screens().then(([popup]) => new WeakRef(popup!));
+  await captured.promise;
+  await context.storage.clear();
+  await expect(context.app.open({ restart: method === 'restart' })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining('cannot reopen') });
+  deliver.open();
+  const popup = await listing;
+  if (!cleanup) await expect(context.screens()).resolves.toEqual([]);
+  await collect();
+  expect(reads).toBe(cleanup ? 1 : 2);
+  expect(popup.deref()).toBeUndefined();
+});
+
+it.each([
   ['restart', true],
   ['restart', false],
   ['open', true],
@@ -875,7 +906,6 @@ it.each(['tab', 'restore'])('releases a screen closed by %s while newScreen is s
   };
   const { fixtures } = await attemptFixtures(fake.engine);
   const context = fixtures.context as TestWindowContext & { newScreen(): Promise<WindowScreen> };
-  /** Drop the promise as well as its result before collecting. */
   const race = async () => {
     const pending = context.newScreen();
     await started.promise;
@@ -925,7 +955,6 @@ it.each(['listing', 'open'])('retires a pre-restart %s that returns during repla
   const hooksFor = windows.hooksFor;
   windows.hooksFor = (handle) => {
     const hooks = hooksFor(handle);
-    /** Capture the previous app's windows, but deliver them after replacement begins. */
     const delay = async <T>(work: Promise<T>): Promise<T> => {
       const value = await work;
       captured.open();
@@ -937,7 +966,6 @@ it.each(['listing', 'open'])('retires a pre-restart %s that returns during repla
   const { session, fixtures } = await attemptFixtures(fake.engine, { app: { url: 'https://example.test' } });
   const context = fixtures.context as TestWindowContext & { newScreen(): Promise<WindowScreen> };
   const operation = { signal: new AbortController().signal, timeoutMs: 10_000, origin: 'test' as const };
-  /** Drop the caller's reference before checking for collection. */
   const race = async () => {
     if (route === 'listing') windows.add('Popup');
     const pending = route === 'listing' ? context.screens().then((screens) => screens[1]!) : context.newScreen();
@@ -989,7 +1017,6 @@ it.each(['close', 'reset', 'restore'])('checks the whole session after %s queues
   const closing = gate();
   const proceed = gate();
   let closed = false;
-  /** The web engine queues these operations behind navigation on the pinned screen. */
   const close = async () => {
     closing.open();
     await proceed.promise;
@@ -1011,7 +1038,6 @@ it.each(['close', 'reset', 'restore'])('checks the whole session after %s queues
       screens: {
         listForCleanup(call) { return this.list(call); },
         async list(call) {
-          // Web rejects a listing addressed to a screen after the last tab closes.
           if (closed && call.screenId !== undefined) throw new Error('no page open');
           return { screens: closed ? [] : [{ id: 'main', title: 'Main' }, { id: 'popup', title: 'Popup' }] };
         },
@@ -1072,7 +1098,6 @@ it('confirms known windows on restart and preserves extensions when the engine r
   await restart();
   expect(count()).toBe(initial);
 
-  // A desktop engine can reattach to the same app with its existing windows.
   const serial = async () => ((await context.screens())[0] as WindowScreen & { serial: number }).serial;
   const first = await serial();
   const before = count();
@@ -1162,7 +1187,6 @@ it.each(['closed', 'open'])('tracks whether the window is %s when newScreen sett
   };
   const { session, fixtures } = await attemptFixtures(fake.engine, { app: { url: 'https://example.test' } });
   const context = fixtures.context as TestWindowContext & { newScreen(): Promise<WindowScreen> };
-  /** Release the promise holding the result before collecting. */
   const race = async () => {
     const restart = session.app.open({ signal: new AbortController().signal, timeoutMs: 10_000, origin: 'test' }, { restart: true });
     await queued.promise;
@@ -1452,7 +1476,6 @@ it.each(['before', 'after'])('releases a pinned screen listed %s its close durin
       ...hooks,
       async list(call) {
         const snapshot = await hooks.list(call);
-        // The user listing and close's status check see the new primary, but both reply after restart.
         if (++reads === 1) {
           listed.open();
           await deliver.promise;
@@ -1547,7 +1570,6 @@ it.each([
   const windows = fake.screens!;
   const hooksFor = windows.hooksFor;
   let delayed = true;
-  /** Delay discovery itself, so the result can include a window created after the call started. */
   const beforeRead = async () => {
     if (!delayed) return;
     delayed = false;
@@ -1571,7 +1593,6 @@ it.each([
   const { session, fixtures } = await attemptFixtures(fake.engine, { app: { url: 'https://example.test' } });
   const context = fixtures.context as TestWindowContext & { newScreen(): Promise<WindowScreen> };
   const operation = { signal: new AbortController().signal, timeoutMs: 10_000, origin: 'test' as const };
-  /** Only keep the extension's serial across collection. */
   const discover = async () => {
     const result = route === 'listing' ? context.screens().then((list) => list.at(-1)!) : context.newScreen();
     await pending.promise;
@@ -1654,7 +1675,6 @@ it.each(['listing', 'open'])('confirms a popup omitted by an overlapping snapsho
   };
   const { fixtures } = await attemptFixtures(fake.engine);
   const context = fixtures.context as TestWindowContext & { newScreen(): Promise<WindowScreen> };
-  /** The snapshot omits a window either because it was not open yet or because it already closed. */
   const race = async () => {
     const pending = route === 'listing' ? context.screens().then((list) => list[1]!) : context.newScreen();
     await first.promise;
@@ -1716,7 +1736,6 @@ it.each([
   };
   const { fixtures } = await attemptFixtures(fake.engine);
   const context = fixtures.context as TestWindowContext & { newScreen(): Promise<WindowScreen> };
-  /** The first call observes the closed popup after the second has already seen it open. */
   const race = async () => {
     const earlier = context.screens();
     await started.promise;
@@ -1767,7 +1786,6 @@ it.each([
   const finish = gate();
   let builds = 0;
   let current = 'old';
-  /** A queued open can expose the new tab before navigation finishes. */
   const reopen = async () => {
     opening.open();
     await create.promise;
@@ -1806,7 +1824,6 @@ it.each([
   const { session, fixtures } = await attemptFixtures(engine);
   const context = fixtures.context as TestWindowContext;
   const operation = { signal: new AbortController().signal, timeoutMs: 1_000, origin: 'test' as const };
-  /** Release the pending promise and everything it returns before collecting. */
   const discover = async () => {
     const pending = context.screens();
     await started.promise;

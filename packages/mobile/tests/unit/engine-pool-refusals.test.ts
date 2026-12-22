@@ -1,18 +1,14 @@
-/**
- * A device agent-device refuses because another session holds it, over a
- * scripted client: in `prepare`, a local slot moves to the next free device,
- * keeps its device when the refusal ends with its command, or is dropped; a
- * lease and a slot no device was found for are never moved. A second
- * context skips a device the same way.
- */
-
 import { AppError } from 'agent-device';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EngineProvisionResult } from '@e2e-dev/core/engine';
 import type { MobileResource } from '../../src/bindings.ts';
 import { buildEngine, mobileRuntime } from '../../src/engine.ts';
 import { createFakeClient, type FakeClient } from '../helpers/fake-client.ts';
 import { disposeHarnesses, harness, PROJECT_ROOT, IOS_TARGET, OWNER } from '../helpers/harness.ts';
+
+beforeEach(() => {
+  vi.stubEnv('CI', '');
+});
 
 afterEach(async () => {
   vi.unstubAllEnvs();
@@ -23,17 +19,14 @@ const device = (id: string, booted = true) => ({ platform: 'ios', id, name: id, 
 const free = [device('A'), device('B'), device('C')];
 const opened = (session = 's') => ({ session, appName: 'Settings', appBundleId: 'com.apple.Preferences', identifiers: {} });
 
-/** The devices a run's workers drive, by id, as JSON. */
 const ids = (...devices: readonly string[]): string => JSON.stringify(devices);
 
-/** A prepare's outcome as a value: the devices bound, or `rejected: <message>`. */
 const bound = (prepared: Promise<EngineProvisionResult<MobileResource>>): Promise<string> =>
   prepared.then(
     (result) => ids(...(result.resources ?? []).map(({ binding }) => binding.deviceId ?? binding.device ?? '')),
     (error: unknown) => `rejected: ${(error as Error).message}`,
   );
 
-/** One scripted client per session, as agent-device gives each its own, so a dispose is read by the sessions it closed. */
 function pool(script: (fake: FakeClient, session: string) => void) {
   const clients: [string, FakeClient][] = [];
   const engine = buildEngine(
@@ -64,9 +57,8 @@ const refuse = (refusal: (id: string) => AppError, refused: readonly string[], a
 };
 
 const NONE_FREE = 'no other ios device in the pool is free for worker slot 0: boot another one, or name a free device';
+const NONE_FREE_ATTACH = 'no other ios device in the pool is free for worker slot 0: boot another one, name a free device, or run inside a holding session with `AGENT_DEVICE_SESSION=<name>`';
 
-// agent-device refuses a device another live session holds in three shapes: a claim names the holder in
-// `owner.session`, a session of the same daemon in `session`, and a workspace session in `session`.
 const claimed = (id: string, session = 'e2e-other'): AppError =>
   new AppError('DEVICE_IN_USE', `ios device ${id} is owned by session "${session}" in workspace "/w".`, {
     reason: 'DEVICE_CLAIM_LIVE_OWNER',
@@ -76,7 +68,6 @@ const claimed = (id: string, session = 'e2e-other'): AppError =>
 const inSession = (id: string): AppError => new AppError('DEVICE_IN_USE', 'Device is already in use by session "e2e-other".', { session: 'e2e-other', deviceId: id, dispatched: 'no' });
 const inWorkspace = (id: string): AppError =>
   new AppError('DEVICE_IN_USE', 'Device is already in use by workspace session "e2e-other".', { reason: 'WORKSPACE_SESSION_SCOPE_CONFLICT', session: 'e2e-other', deviceId: id, dispatched: 'no' });
-// One command's own claim (`transient:<command>`), which ends with the command.
 const transient = (id: string): AppError =>
   new AppError('DEVICE_IN_USE', `ios device ${id} is owned by session "transient:prepare" in workspace "/elsewhere".`, {
     reason: 'DEVICE_CLAIM_LIVE_OWNER',
@@ -88,7 +79,6 @@ describe('a device another agent-device session holds', () => {
   it('moves a local slot refused at the boot or the runner start to a free device, and closes every session it warmed', async () => {
     for (const [method, refusal] of [['devices.boot', claimed], ['command.prepare', inSession], ['command.prepare', inWorkspace]] as const) {
       const h = pool((fake) => {
-        // B is claimed by another session, so the slot passes over it to C without trying it.
         fake.respond('devices.list', () => [device('A'), { ...device('B'), claimedBy: { session: 'e2e-elsewhere-0' } }, device('C')]);
         fake.respond(method, refuse(refusal, ['A']));
       });
@@ -96,11 +86,9 @@ describe('a device another agent-device session holds', () => {
       expect(await h.prepare(1, (line) => lines.push(line)), method).toBe(ids('C'));
       expect(lines, method).toContain('A is held by agent-device session "e2e-other"; trying the next free device');
       expect(lines, method).toContain('slot 0 drives C instead');
-      // The slot's session is named after the run and the slot, on A and then on C; each warm-up is closed.
       expect(await h.closed(), method).toEqual([`e2e-${OWNER}-run_1-${IOS_TARGET}-0`, `e2e-${OWNER}-run_1-${IOS_TARGET}-0`]);
     }
 
-    // A configured pool moves to its next entry too, a device no other slot drives.
     const configured = harness({ device: ['A', 'B', 'C'] });
     configured.fake.respond('devices.list', () => free);
     configured.fake.respond('devices.boot', refuse(claimed, ['B']));
@@ -152,14 +140,24 @@ describe('a device another agent-device session holds', () => {
       const prepared = h.prepare({ demand });
       const label = `${method} on ${devices.map((listed) => listed.id).join()} with ${demand} slot(s)`;
       expect(await bound(prepared), label).toBe(expected);
-      // The worker starts on the device its slot kept or moved to.
       const resources = await prepared.then((result) => result.resources ?? [], () => []);
-      if (resources.length === 1) {
-        await h.start({ resource: resources[0]! });
-        expect(h.fake.lastArgs('devices.boot'), label).toMatchObject({ udid: resources[0]!.binding.deviceId });
-      }
+      const singleSlot = expected === ids('A') || expected === ids('B');
+      expect(resources.length === 1, label).toBe(singleSlot);
+      const [resource] = resources;
+      if (singleSlot) await h.start({ resource: resource! });
+      const lastBoot = h.fake.lastArgs('devices.boot') as { udid: string } | undefined;
+      expect(singleSlot ? lastBoot?.udid : undefined, label).toBe(singleSlot ? resource?.binding.deviceId : undefined);
       await disposeHarnesses();
     }
+
+    const reserved = harness({ device: undefined });
+    reserved.fake.respond('devices.list', () => [device('A'), device('B')]);
+    reserved.fake.respond('command.prepare', refuse(transient, ['A']));
+    const kept = await reserved.prepare({ demand: 1, reservedResources: ['B'] });
+    expect(ids(...(kept.resources ?? []).map(({ binding }) => binding.deviceId ?? binding.device ?? ''))).toBe(ids('A'));
+    await reserved.start({ resource: kept.resources![0]! });
+    expect(reserved.fake.lastArgs('devices.boot')).toMatchObject({ udid: 'A' });
+    await disposeHarnesses();
   });
 
   it('never moves a leased device or a slot no device was found for, nor on a failure that is no live claim', async () => {
@@ -175,7 +173,6 @@ describe('a device another agent-device session holds', () => {
     expect(await bound(leased.prepare())).toMatch(/^rejected: boot failed: ios device A is owned by session/);
     await disposeHarnesses();
 
-    // No inventory to learn an id from: a refused runner start is left to the first test.
     const unlisted = harness({ device: 'A' });
     unlisted.fake.respond('devices.list', () => []);
     unlisted.fake.respond('command.prepare', () => {
@@ -186,7 +183,6 @@ describe('a device another agent-device session holds', () => {
     expect(lines.some((line) => /automation runner not prepared \(.*Device is already in use/.test(line)), lines.join(' | ')).toBe(true);
     await disposeHarnesses();
 
-    // A claim awaiting recovery or one agent-device cannot verify, and any other boot failure, keep their own error.
     for (const failure of [
       new AppError('DEVICE_IN_USE', 'ios device A is owned by session "e2e-gone" in workspace "/w".', { reason: 'DEVICE_CLAIM_RECOVERY_PENDING', owner: { session: 'e2e-gone' }, dispatched: 'no' }),
       new AppError('DEVICE_IN_USE', 'ios device A is owned by session "e2e-gone" in workspace "/w".', { reason: 'DEVICE_CLAIM_OWNER_UNCERTAIN', owner: { session: 'e2e-gone' }, dispatched: 'no' }),
@@ -214,13 +210,13 @@ describe('a device another agent-device session holds', () => {
     });
     expect(await blind.prepare(2)).toMatch(/^rejected: .*simctl list failed/);
 
-    // E2E_DEVICE pins one device: refused, there is nowhere to move, so the refusal is the error.
     vi.stubEnv('E2E_DEVICE', 'A');
     const pinned = harness({ device: undefined });
     pinned.fake.respond('devices.list', () => free);
     pinned.fake.respond('command.prepare', refuse(inSession, ['A']));
-    expect(await bound(pinned.prepare())).toBe(`rejected: prepare ios-runner failed: Device is already in use by session "e2e-other"; ${NONE_FREE}`);
+    expect(await bound(pinned.prepare())).toBe(`rejected: prepare ios-runner failed: Device is already in use by session "e2e-other"; ${NONE_FREE_ATTACH}`);
     vi.unstubAllEnvs();
+    vi.stubEnv('CI', '');
     await disposeHarnesses();
 
     for (const after of [free, []]) {
@@ -233,7 +229,7 @@ describe('a device another agent-device session holds', () => {
       const last = after.length === 0 ? 'A' : 'C';
       await expect(taken.prepare()).rejects.toMatchObject({
         code: 'ENGINE_FAILURE',
-        message: expect.stringMatching(new RegExp(`^boot failed: ios device ${last} is owned by session "e2e-other" in workspace "/w"; ${NONE_FREE}$`)),
+        message: expect.stringMatching(new RegExp(`^boot failed: ios device ${last} is owned by session "e2e-other" in workspace "/w"; ${NONE_FREE_ATTACH}$`)),
         cause: expect.objectContaining({ message: expect.stringMatching(new RegExp(`^boot failed: ios device ${last} is owned by`)) }),
       });
       await disposeHarnesses();
@@ -269,7 +265,7 @@ describe('a device another agent-device session holds', () => {
     expect(h.events).toContainEqual({ type: 'notice', message });
     expect(lines).not.toContain(message);
     expect(h.fake.lastArgs('devices.boot')).toMatchObject({ udid: 'C' });
-    expect(h.sessions.at(-1)).toMatch(/^e2e-run-1-0-ctx-[0-9a-f]{8}$/);
+    expect(h.sessions.at(-1)).toMatch(new RegExp(`^e2e-${OWNER}-ctx-[0-9a-f]{8}$`));
     await second.dispose({ signal: new AbortController().signal });
   });
 });

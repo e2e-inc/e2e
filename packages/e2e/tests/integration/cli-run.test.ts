@@ -1,12 +1,3 @@
-/**
- * `e2e run` and `e2e list` through the built CLI on the fake engine, for what
- * only the process boundary decides: the exit code a crashed worker maps to,
- * shards that split one selection between two machines, the defaults a
- * worker resolves for itself when `CI` is set, and where a run error prints
- * when no reporter prints to the terminal. What the reports of reruns and
- * shards hold runs in this process.
- */
-
 import { spawnSync } from 'node:child_process';
 import { readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -25,7 +16,6 @@ afterEach(() => {
   for (const project of projects.splice(0)) project.cleanup();
 });
 
-/** A config on the fake engine, `behavior` its `createFakeEngine` options, `extra` more config keys. */
 function fakeConfig(behavior = '{}', extra = ''): string {
   return `import type { E2EConfig } from 'e2e';
 import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
@@ -45,20 +35,17 @@ function historyOf(project: FixtureProject): Report1Document {
   return report;
 }
 
-/** A fixture project removed after the test. */
 function fixture(files: Record<string, string>): FixtureProject {
   const created = createProject(files);
   projects.push(created);
   return created;
 }
 
-/** Writes a project and runs one CLI command in it; `CI` is unset unless `env` sets it. */
 function cli(files: Record<string, string>, args: readonly string[], env: Record<string, string> = {}) {
   const created = fixture(files);
   return { project: created, ...rerun(created, args, env) };
 }
 
-/** Runs one more CLI command in an existing project. */
 function rerun(existing: FixtureProject, args: readonly string[], env: Record<string, string> = {}) {
   const result = spawnSync(process.execPath, [CLI, ...args], {
     cwd: existing.dir,
@@ -70,14 +57,12 @@ function rerun(existing: FixtureProject, args: readonly string[], env: Record<st
   return { exitCode: result.status, output: result.stdout + result.stderr, stdout: result.stdout, stderr: result.stderr };
 }
 
-/** The report the last run wrote. */
 function reportOf(ran: FixtureProject): Report1Document {
   const report = JSON.parse(readFileSync(path.join(ran.dir, '.e2e', 'report.json'), 'utf8')) as Report1Document;
   assertValidReport(report);
   return report;
 }
 
-/** Keeps a process alive the way a database pool opened at import does. */
 const openTimer = 'setInterval(() => {}, 60_000);\n';
 
 const test = (title: string, body = '') => `import { test } from 'e2e';\ntest('${title}', async ({ app }) => {\n  await app.open();\n  ${body}\n});\n`;
@@ -347,6 +332,33 @@ test('x', async () => { if (!existsSync(new URL('../x-ready', import.meta.url)))
     expect(folded.run.results.map((row) => [row.titlePath.at(-1), row.status, row.attempts.length])).toEqual([['x', 'flaky', 3]]);
   });
 
+  it('keeps a filtered target in rerun history until the config removes it', () => {
+    const project = fixture({
+      'e2e.config.ts': `import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
+export default {
+  tests: 'tests/**/*.e2e.ts',
+  targets: ['fake', 'retired'].map(name => ({ name, engine: createFakeEngine().engine, app: FAKE_APP })),
+  workers: 1,
+  cache: 'off',
+};
+`,
+      'tests/x.e2e.ts': `import { existsSync } from 'node:fs';
+import { test } from 'e2e';
+test('x', async () => { if (!existsSync('x-ready')) throw new Error('x failed'); });
+`,
+    });
+    expect(rerun(project, ['run']).exitCode).toBe(1);
+    expect(rerun(project, ['run', '--last-failed', '--target', 'fake']).exitCode).toBe(1);
+    expect(historyOf(project).run.results.find((row) => row.targetId === 'retired')?.status).toBe('failed');
+
+    writeFileSync(path.join(project.dir, 'e2e.config.ts'), fakeConfig());
+    writeFileSync(path.join(project.dir, 'x-ready'), '');
+    expect(rerun(project, ['run', '--last-failed']).exitCode).toBe(0);
+    const { run } = historyOf(project);
+    expect(run).toMatchObject({ status: 'passed', exitCode: 0, summary: { failed: 0 } });
+    expect(run.results.map((row) => [row.targetId, row.status, row.attempts.length])).toEqual([['fake', 'flaky', 3]]);
+  });
+
   it('names the CI run on a report the config failed to load, without a provider key it quotes', () => {
     const key = 'gw-ci-name-key-5f3a9c';
     const ran = cli({ 'e2e.config.ts': 'export default { targets: [] };\n' }, ['run', '--reporter', 'json'], {
@@ -435,6 +447,45 @@ test('records worker flags', () => writeFileSync('flags', process.execArgv.join(
     expect(report.run.results.map((result) => result.attempts[0]?.error?.code)).toEqual(['WORKER_CRASH']);
   });
 
+  it('lists and runs a JSON selection with its required setup from another file', () => {
+    const project = fixture({
+      'e2e.config.ts': fakeConfig('{ storage: true }'),
+      'ci/selection.json': '\uFEFF{"include":["tests/cart.e2e.ts"]}',
+      'tests/auth.e2e.ts': `import { test } from 'e2e';
+test.setup('sign in', { sessions: ['member'] }, async ({ app, session }) => { await app.open(); await session.save('member'); });
+test('other', async () => { throw new Error('not selected'); });`,
+      'tests/cart.e2e.ts': "import { test } from 'e2e'; test('cart', { session: 'member' }, async () => {});",
+    });
+    const flags = ['--selection', 'ci/selection.json'];
+    const listed = rerun(project, ['list', ...flags, '--reporter', 'json']);
+    expect(listed.exitCode, listed.output).toBe(0);
+    const { pairs } = JSON.parse(listed.stdout) as { pairs: { title: string }[] };
+    expect(pairs.map((pair) => pair.title)).toEqual(['sign in', 'cart']);
+    const ran = rerun(project, ['run', ...flags]);
+    expect(ran.exitCode, ran.output).toBe(0);
+    const executed = reportOf(project).run.results.filter((result) => result.attempts.length > 0);
+    expect(executed.map((result) => result.titlePath)).toEqual([['sign in'], ['cart']]);
+  });
+
+  it('rejects a broken JSON selection without printing its contents or falling back to a full run', () => {
+    const project = fixture({
+      'e2e.config.ts': fakeConfig(),
+      'tests/cart.e2e.ts': test('cart'),
+      'broken.json': '{"include":[private-selection-value]}',
+      'typo.json': '{"include":["tests/cart.e2e.ts"],"exclude":["tests/cart.e2e.ts"]}',
+      'wrong-type.json': '{"include":"tests/cart.e2e.ts"}',
+      'non-string.json': '{"include":[null]}',
+      'stale.json': '{"include":["tests/cart.e2e.ts","private-selection-value"]}',
+    });
+    for (const file of ['missing.json', 'broken.json', 'typo.json', 'wrong-type.json', 'non-string.json', 'stale.json']) {
+      const ran = rerun(project, ['run', '--selection', file, '--pass-with-no-tests']);
+      expect(ran.exitCode, ran.output).toBe(2);
+      expect(ran.output).toContain('INVALID_CONFIG');
+      expect(ran.output).toContain(file);
+      expect(ran.output).not.toContain('private-selection-value');
+    }
+  });
+
   it('splits one selection into shards that cover every test once, each with the setup its tests need', () => {
     const files: Record<string, string> = {
       'e2e.config.ts': fakeConfig('{ storage: true }'),
@@ -463,7 +514,7 @@ test('records worker flags', () => writeFileSync('flags', process.execArgv.join(
     const ran = rerun(sharded, ['run', '--shard', '2/2']);
     expect(ran.exitCode).toBe(0);
     const executed = reportOf(sharded).run.results.filter((result) => result.attempts.length > 0);
-    expect(executed.map((result) => result.titlePath.at(-1)).toSorted()).toEqual(['sign in', ...tests(second)].toSorted());
+    expect(executed.map((result) => result.titlePath.at(-1)).toSorted((a, b) => (a ?? '').localeCompare(b ?? ''))).toEqual(['sign in', ...tests(second)].toSorted());
   });
 
   it('records which shard a report is, and marks every row another shard runs or reports, a skipped test included', async () => {
@@ -474,7 +525,6 @@ test.skip('parked', async () => {});
 for (const title of ['c', 'd', 'excluded']) test(title, async ({ app }) => { await app.open(); });
 `,
     });
-    /** Each row as [title, selected, skip cause, marked as another shard's]. */
     const rows = async (index: number) => {
       const ran = await runExisting(sharded, { config: { cache: 'off' }, runOptions: { shard: { index, total: 2 }, grepInvert: [/excluded/] } });
       expect(ran.exitCode).toBe(0);
@@ -484,7 +534,6 @@ for (const title of ['c', 'd', 'excluded']) test(title, async ({ app }) => { awa
         rows: report.run.results.map((result) => [result.titlePath.at(-1), result.selected, result.skip?.cause, result.skip?.otherShard === true]),
       };
     };
-    // a, b, c, d are the items; 'parked' goes with the shard holding b, and --grep-invert leaves 'excluded' out of both.
     expect(await rows(1)).toEqual({
       shard: { index: 1, total: 2 },
       rows: [
@@ -507,7 +556,6 @@ for (const title of ['c', 'd', 'excluded']) test(title, async ({ app }) => { awa
         ['excluded', false, 'filtered', false],
       ],
     });
-    // A run that is not sharded says nothing about shards.
     expect((await runExisting(sharded, { config: { cache: 'off' } })).exitCode).toBe(0);
     const whole = reportOf(sharded);
     expect(whole.run.shard).toBeUndefined();
@@ -537,14 +585,12 @@ test('taps with its own timeout', async ({ app, screen }) => {
     );
     expect(exitCode).toBe(1);
     const results = reportOf(project).run.results;
-    /** The failed step of the test titled `title`, with the error its attempt ended on. */
     const failed = (title: string) => {
       const attempt = results.find((result) => result.titlePath.at(-1) === title)?.attempts.at(-1);
       const step = attempt?.steps.find((candidate) => candidate.status !== 'passed');
       if (attempt === undefined || step === undefined) throw new Error(`no failed step in ${title}`);
       return { error: attempt.error, step };
     };
-    // The worker is a child process that resolves the config again: the flags reach it, or these wait 30 s.
     const tap = failed('taps a button that is not there');
     expect(tap.error?.code).toBe('LOCATOR_NOT_FOUND');
     expect(tap.error?.details?.waitedMs).toBeGreaterThanOrEqual(300);
@@ -743,7 +789,6 @@ export const test = base.extend<{ workspace: string }>({
 });
 `;
 
-  /** The run's one error for `files`, through `e2e run`. */
   function collectionError(files: Record<string, string>): string {
     const ran = cli({ 'e2e.config.ts': fakeConfig('{ gadget: true }'), 'tests/support.ts': SUPPORT, ...files }, ['run', '--reporter', 'json']);
     expect(ran.exitCode).toBe(2);
@@ -768,7 +813,6 @@ export const test = base.extend<{ workspace: string }>({
     expect(collectionError({ 'tests/a.e2e.ts': `${header}test.beforeAll(({ platform }) => void platform);\n\ntest.beforeAll(({ app }) => void app);\ntest('one', () => {});\n` })).toMatch(
       /^tests\/a\.e2e\.ts:5: beforeAll hook names "app", a test fixture on target "fake"/,
     );
-    // Declared in a module the test file imports: the error points there.
     const cyclic = `import { test as base } from 'e2e';\n\nexport const test = base.extend({\n  a: async ({ b }, use) => use(b),\n  b: async ({ a }, use) => use(a),\n});\n`;
     expect(collectionError({ 'tests/cyclic.ts': cyclic, 'tests/a.e2e.ts': `import { test } from './cyclic.ts';\ntest('one', () => {});\n` })).toMatch(
       /^tests\/cyclic\.ts:3: fixtures depend on each other in a cycle: "a" -> "b" -> "a"/,

@@ -2,7 +2,6 @@ import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
 import { content, failure } from './helpers.ts';
 
-/** Records, in `window.when`, whether `event` reached `#target` while it was moving or once it was still. */
 const recordsWhen = (event: string) => `on${event}="window.when = document.querySelector('#target').getAnimations().length === 0 ? 'still' : 'moving'"`;
 
 test.describe('actions on moving elements', { platforms: ['web'] }, () => {
@@ -18,6 +17,30 @@ test.describe('actions on moving elements', { platforms: ['web'] }, () => {
     }`);
     await screen.locator('#target').hover();
     expect(await screen.evaluate('window.when')).toBe('still');
+  });
+
+  test('click waits for a requestAnimationFrame slide-in while an installed clock runs', async ({ screen, context }) => {
+    await context.clock.install({ time: new Date('2024-02-02T08:00:00Z') });
+    await screen.navigate(content(`
+      <button id=open>Open</button>
+      <div id=drawer style="position: fixed; top: 100px; left: -300px; width: 300px; height: 200px"><button id=apply style="margin: 20px">Apply</button></div>
+      <script>
+        const drawer = document.querySelector('#drawer');
+        document.querySelector('#open').onclick = () => {
+          const start = performance.now();
+          const step = () => {
+            const progress = Math.min(1, (performance.now() - start) / 600);
+            drawer.style.left = -300 + 300 * progress + 'px';
+            if (progress < 1) requestAnimationFrame(step);
+          };
+          requestAnimationFrame(step);
+        };
+        document.querySelector('#apply').onclick = () => { window.appliedAt = drawer.getBoundingClientRect().left; };
+      </script>
+    `));
+    await screen.locator('#open').click();
+    await screen.locator('#apply').click();
+    expect(await screen.evaluate('window.appliedAt')).toBe(0);
   });
 
   test('check reaches a visually hidden checkbox once its sliding label stops', async ({ screen }) => {
@@ -48,8 +71,26 @@ test.describe('actions on moving elements', { platforms: ['web'] }, () => {
       <button onclick="window.clicks = (window.clicks ?? 0) + 1">Sway</button>
     `));
     const error = await failure(() => screen.locator('button').tap({ timeout: 1000 }));
-    // The web engine words it as Playwright does: "element is not stable".
     expect(error).toMatchObject({ code: 'ACTION_FAILED', message: expect.stringMatching(/still moving|not stable/) });
     expect(await screen.evaluate('window.clicks')).toBeUndefined();
+  });
+
+  test('click waits for an offscreen element to stop moving before it scrolls to it', async ({ screen }) => {
+    await screen.navigate(content(`
+      <style>
+        #pane { width: 300px; height: 200px; overflow: auto; }
+        #spacer { height: 400px; }
+        .nudge { animation: nudge 180ms linear infinite alternate; }
+        @keyframes nudge { to { transform: translateX(30px); } }
+      </style>
+      <div id=pane><div id=spacer></div><button class=nudge onclick="window.clicks = (window.clicks ?? 0) + 1">Review</button></div>
+      <script>
+        const button = document.querySelector('button');
+        new IntersectionObserver(([entry]) => { if (entry.isIntersecting) button.classList.remove('nudge'); }, { root: document.querySelector('#pane') }).observe(button);
+      </script>
+    `));
+    const error = await failure(() => screen.getByRole('button', 'Review').click({ timeout: 1000 }));
+    expect(error).toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('still moving') });
+    expect(await screen.evaluate('[window.clicks ?? 0, document.querySelector("#pane").scrollTop]')).toEqual([0, 0]);
   });
 });

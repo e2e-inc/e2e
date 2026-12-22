@@ -1,28 +1,20 @@
-/**
- * The Chromium engine's `screens` group: the handle's tabs, each addressable
- * on its own. A call that names a tab reads or acts on it in the background;
- * `focus` alone shows it.
- */
-
 import { EngineError, type EngineCall, type EngineScreen, type EngineScreenList, type EngineScreens } from '@e2e-dev/core/engine';
 import { NO_PAGE_OPEN } from '../tab-target.ts';
+import { translateCdpError } from './errors.ts';
 import { invalidState } from '../support.ts';
 import type { ChromiumSurface, ChromiumTab } from './surface.ts';
 
-/** Reads the url or title of the call's tab, refusing when the handle has none open. */
 function readTab(surface: ChromiumSurface, call: EngineCall, field: 'title' | 'url'): Promise<string> {
   return surface.guard(call, field, (operation) => {
     if (!surface.openTabs().some((tab) => surface.isOpen(tab))) throw invalidState(NO_PAGE_OPEN);
     return surface.onTab(operation, async ({ page }) => (field === 'title' ? page.title(operation) : page.url()));
-  });
+  }, translateCdpError, 'full');
 }
 
-/** One open tab as a screen. */
 async function describe(surface: ChromiumSurface, tab: ChromiumTab): Promise<EngineScreen> {
   return { id: surface.idOf(tab), title: await tab.page.title(), location: tab.page.url() };
 }
 
-/** Read one connection's tabs without letting a cleanup read start recovery. */
 function listScreens(surface: ChromiumSurface, call: EngineCall, bound: 'deadline' | 'cleanup'): Promise<EngineScreenList> {
   return surface.guard(call, 'screens', async () => {
     const connection = surface.listingConnection();
@@ -32,12 +24,10 @@ function listScreens(surface: ChromiumSurface, call: EngineCall, bound: 'deadlin
       try {
         return await describe(surface, tab);
       } catch (cause) {
-        // A tab that closed while it was read is not an open screen.
         if (page.isClosed()) return undefined;
         throw cause;
       }
     }));
-    // A reconnect replaces each tab's page. Check the binding that supplied these titles.
     if (connection !== undefined && !connection.browser.isConnected()) {
       const message = 'the browser disconnected while listing screens';
       if (connection.identity !== undefined) throw new EngineError('NODE_STALE', message, { retryable: true });
@@ -52,7 +42,6 @@ function listScreens(surface: ChromiumSurface, call: EngineCall, bound: 'deadlin
   }, undefined, bound);
 }
 
-/** The `screens` group of `surface`'s handle: a call that names a tab reads or acts on it in the background. */
 export function chromiumScreensOf(surface: ChromiumSurface): Required<EngineScreens> {
   return {
     url: (call) => readTab(surface, call, 'url'),

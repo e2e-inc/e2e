@@ -3,7 +3,9 @@ import { describe, expect, it } from 'vitest';
 import { closedWindow, translate } from '../../src/errors.ts';
 
 function code(cause: unknown, committed: boolean): string {
-  return (translate(cause, 'tap', committed) as EngineError).code;
+  const translated = translate(cause, 'tap', committed);
+  if (!(translated instanceof EngineError)) throw translated;
+  return translated.code;
 }
 
 describe('translate', () => {
@@ -12,7 +14,6 @@ describe('translate', () => {
     const invalid = new TestError('INVALID_ARGUMENT', 'no file');
     expect(translate(denied, 'screenshot', true)).toBe(denied);
     expect(translate(invalid, 'setInputFiles', true)).toBe(invalid);
-    // The machine's failure, a download of ffmpeg, keeps its code.
     const download = new InfrastructureError('ELECTRON_INSTALL_FAILED', 'downloading ffmpeg failed: HTTP 500');
     expect(translate(download, 'video start', false)).toBe(download);
   });
@@ -35,7 +36,8 @@ describe('translate', () => {
       new EngineError('CANCELLED', 'cancelled', { retryable: false }),
       new EngineError('NODE_STALE', 'gone', { retryable: true }),
     ]) {
-      const translated = translate(cause, 'tap', true) as EngineError;
+      const translated = translate(cause, 'tap', true);
+      if (!(translated instanceof EngineError)) throw translated;
       expect(translated.code).toBe('ACTION_MAY_HAVE_COMMITTED');
       expect(translated.retryable).toBe(false);
     }

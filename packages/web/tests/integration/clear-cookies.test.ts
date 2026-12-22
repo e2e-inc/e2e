@@ -1,9 +1,3 @@
-/**
- * `context.clearCookies` against a real browser context: filters combine, a
- * string matches a field exactly and a RegExp matches its text, no options
- * clears every cookie, HttpOnly ones included, and page storage stays.
- */
-
 import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -13,7 +7,6 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import type { CookieFilter } from '../../src/browser.ts';
 import { testPage, type TestPage, appAt, driverOf, openHandle, startWorker, type OpenedHandle, type Driver, type AnyWorker } from '../helpers/harness.ts';
 
-/** Answers every path with an empty page. */
 function startServer(): Promise<{ server: Server; port: number }> {
   const server = createServer((_request, response) => {
     response.writeHead(200, { 'content-type': 'text/html' });
@@ -63,7 +56,6 @@ describe('context.clearCookies', () => {
     rmSync(projectRoot, { recursive: true, force: true });
   });
 
-  /** The remaining cookies as sorted `name=value` pairs. */
   const remaining = async (): Promise<string[]> =>
     (await browser.cookies()).map((cookie) => `${cookie.name}=${cookie.value}`).toSorted();
 
@@ -75,6 +67,13 @@ describe('context.clearCookies', () => {
   ])('%s', async (_name, filter, expected) => {
     await browser.clearCookies(filter);
     expect(await remaining()).toEqual(expected);
+  });
+
+  it('clears a nameless cookie a filter matches along with the named ones', async () => {
+    await browser.setCookies([{ name: '', value: 'legacy-session', domain: '127.0.0.1', path: '/', httpOnly: true }]);
+    expect(await remaining()).toContain('=legacy-session');
+    await browser.clearCookies({ name: /^(?:|session)$/ });
+    expect(await remaining()).toEqual(['language=en', 'session-id=x']);
   });
 
   it('clears every cookie without options and keeps page storage', async () => {

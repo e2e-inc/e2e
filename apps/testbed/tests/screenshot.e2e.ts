@@ -9,84 +9,42 @@
  * to each part of it.
  */
 
-/*
- * Not ported:
- * - should capture blinking caret if explicitly asked for: e2e has no `caret` option; its screenshots always hide the caret.
- * - should take fullPage screenshots and mask elements outside of it: `screen.screenshot` has no `mask`
- *   option; `toHaveScreenshot({ fullPage, mask })` covers the same masks below.
- * - should allow transparency: e2e has no `omitBackground` option.
- * - should render white background on jpeg file: e2e screenshots are PNG only.
- * - should produce a valid webp screenshot: e2e screenshots are PNG only.
- * - path option should detect webp: e2e has no `path` or `type` option.
- * - quality option should work for webp: e2e has no `quality` option.
- * - webp screenshots should be lossless by default: e2e screenshots are PNG only.
- * - should allow transparency with webp: e2e has no `omitBackground` option.
- * - quality option should throw for webp when out of range: e2e has no `quality` option.
- * - should work with odd clip size on Retina displays: the testbed sets no device scale factor.
- * - should work for webgl: golden only, and headless WebGL renders differently per GPU backend.
- * - path option should work: e2e has no `path` option.
- * - path option should create subdirectories: e2e has no `path` option.
- * - path option should detect jpeg: e2e has no `path` option.
- * - path option should throw for unsupported mime type: e2e has no `path` option.
- * - quality option should throw for png: e2e has no `quality` option.
- * - zero quality option should throw for png: e2e has no `quality` option.
- * - quality option should work for jpeg: e2e has no `quality` option.
- * - should prefer type over extension: e2e has no `path` or `type` option.
- * - should take fullPage screenshots during navigation: a test runs its steps one at a time, so a reload
- *   cannot run while a screenshot is taken.
- * - mask option should work with elementhandle: element handles.
- * - mask option should hide elements based on attr: e2e has no `style` option.
- * - mask option should remove elements based on attr: e2e has no `style` option.
- * - page screenshot animations (all 13 tests): e2e has no `animations` option.
- * - should throw if screenshot size is too large: Chromium takes the largest size the test uses; the
- *   error it checks is Firefox's and WebKit's.
- * - page screenshot should capture css transform: golden only, of a 3D transform with no stable pixel to check.
- * The `fullPage` option of should work while navigating and should work with Array deleted is dropped: they take the viewport.
- * should run in parallel takes its three clips one at a time: a test runs its steps one at a time.
- */
-
 import { copyFileSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { test, type WebContext, type WebScreen } from '@e2e-dev/web';
-import { expect } from 'e2e';
+import { expect, type ScreenScreenshotOptions } from 'e2e';
 import { decodeSync } from '@swc/anyfiles-image';
 import { content, CROSS, PREFIX } from './helpers.ts';
 
 const stored = new Set<string>();
 
-/** One element a mask covers: a selector and its match index, inside the iframe `frame` matches when set. */
 interface MaskTarget {
   readonly frame?: string;
   readonly selector: string;
   readonly index: number;
 }
 
-/** A decoded screenshot: 8-bit RGBA, rows top to bottom. */
 interface Rgba {
   readonly width: number;
   readonly height: number;
   readonly data: Uint8Array;
 }
 
-/** The RGB or RGBA PNG at `file`, decoded to RGBA. */
 function readPng(file: string): Rgba {
   const { width, height, data, info } = decodeSync(readFileSync(file), { formats: ['png'] });
   if (info.format !== 'png' || (info.colorType !== 'rgb' && info.colorType !== 'rgba')) throw new Error(`${file} is neither an RGB nor an RGBA PNG`);
   return { width, height, data };
 }
 
-/** The red, green, and blue of the pixel at (`x`, `y`). */
 function rgb(png: Rgba, x: number, y: number): [number, number, number] {
   const offset = (y * png.width + x) * 4;
   return [png.data[offset]!, png.data[offset + 1]!, png.data[offset + 2]!];
 }
 
-/** Whether two colors are the same within `slack` per channel. */
 function near(actual: readonly number[], expected: readonly number[], slack = 3): boolean {
   return actual.every((value, index) => Math.abs(value - expected[index]!) <= slack);
 }
 
-/** The pixels of `box` cut out of `png`, rounded out to whole pixels. */
 function crop(png: Rgba, box: { x: number; y: number; width: number; height: number }): Buffer {
   const left = Math.floor(box.x);
   const top = Math.floor(box.y);
@@ -97,16 +55,11 @@ function crop(png: Rgba, box: { x: number; y: number; width: number; height: num
   return Buffer.concat(rows);
 }
 
-/** Where `toHaveScreenshot(name)` in this file reads its stored screenshot on the `web` target. */
 function storedPath(name: string): string {
   return path.join(import.meta.dirname, 'screenshot.e2e.ts-snapshots', `${name}-web-${process.platform}.png`);
 }
 
-/**
- * Paints a `color` box over each of `targets`, as a `mask` would cover it, keeps the viewport as
- * the stored screenshot `name`, then takes the boxes away.
- */
-async function storeMaskedReference(context: WebContext, screen: WebScreen, name: string, targets: readonly MaskTarget[], color = '#ff00ff'): Promise<void> {
+async function storeMaskedReference(context: WebContext, screen: WebScreen, name: string, targets: readonly MaskTarget[], color = '#ff00ff', region: ScreenScreenshotOptions = {}): Promise<void> {
   await screen.evaluate(`({ targets, color }) => {
     for (const { frame, selector, index } of targets) {
       const host = frame === undefined ? undefined : document.querySelector(frame);
@@ -125,19 +78,17 @@ async function storeMaskedReference(context: WebContext, screen: WebScreen, name
       document.documentElement.appendChild(box);
     }
   }`, { targets: targets.map((target) => ({ ...target })), color });
-  await storeReference(screen, name);
+  await storeReference(screen, name, region);
   await screen.evaluate("() => { for (const box of document.querySelectorAll('[data-test-mask]')) box.remove(); }");
 }
 
-/** Keeps the viewport, as `screen.screenshot` takes it, as the stored screenshot `name` until the test ends. */
-async function storeReference(screen: WebScreen, name: string): Promise<void> {
+async function storeReference(screen: WebScreen, name: string, region: ScreenScreenshotOptions = {}): Promise<void> {
   const file = storedPath(name);
   mkdirSync(path.dirname(file), { recursive: true });
   stored.add(file);
-  copyFileSync(await screen.screenshot(name), file);
+  copyFileSync(await screen.screenshot(name, region), file);
 }
 
-/** Appends an iframe with `id` loading `url`, Playwright's `attachFrame`, once it has loaded. */
 async function attachFrame(context: WebContext, id: string, url: string): Promise<void> {
   await context.screen.evaluate(`async ({ id, url }) => {
     const frame = document.createElement('iframe');
@@ -148,7 +99,6 @@ async function attachFrame(context: WebContext, id: string, url: string): Promis
   }`, { id, url });
 }
 
-/** Adds a `<style>` with `css` to the page, Playwright's `addStyleTag({ content })`. */
 async function addStyleTag(context: WebContext, css: string): Promise<void> {
   await context.screen.evaluate("(css) => { const style = document.createElement('style'); style.textContent = css; document.head.appendChild(style); }", css);
 }
@@ -249,7 +199,6 @@ test.describe('page screenshot', { platforms: ['web'], tags: ['playwright'] }, (
       canvas.height = 600;
     }`);
 
-    /** Draws the horizontal line of `step`, 100 pixels below the one before. */
     async function addLine(step: number): Promise<void> {
       await screen.evaluate(`(n) => {
         const canvas = document.querySelector('canvas');
@@ -262,7 +211,6 @@ test.describe('page screenshot', { platforms: ['web'], tags: ['playwright'] }, (
       }`, step);
     }
 
-    /** Whether the line of `step` shows in `screenshot`: the canvas sits at the body margin, 8 pixels in. */
     function hasLine(screenshot: Rgba, step: number): boolean {
       const y = 8 + step * 100;
       return [y - 1, y].some((row) => row >= 8 && rgb(screenshot, 8 + 150, row)[0] < 200);
@@ -410,8 +358,9 @@ test.describe('page screenshot', { platforms: ['web'], tags: ['playwright'] }, (
     test('should work with locator', async ({ screen, context }) => {
       await context.setViewport({ width: 500, height: 500 });
       await screen.navigate('/grid.html');
-      await storeMaskedReference(context, screen, 'mask-should-work-with-locator', [{ selector: 'div', index: 5 }]);
       const bodyLocator = screen.locator('body');
+      const body = await bodyLocator.boundingBox();
+      await storeMaskedReference(context, screen, 'mask-should-work-with-locator', [{ selector: 'div', index: 5 }], '#ff00ff', { fullPage: true, clip: body! });
       await expect(bodyLocator).toHaveScreenshot('mask-should-work-with-locator', {
         mask: [screen.locator('div').nth(5)],
       });
@@ -538,7 +487,6 @@ test.describe('full page screenshot', { platforms: ['web'] }, () => {
   test('compares the whole page, masks where they sit on it however far it is scrolled', async ({ context, screen }) => {
     await context.setViewport({ width: 500, height: 500 });
     await screen.navigate('/grid.html');
-    // The boxes take the page's own coordinates, so the reference holds wherever the page is scrolled.
     await screen.evaluate(`() => {
       for (const index of [5, 144]) {
         const rect = document.querySelectorAll('.box')[index].getBoundingClientRect();

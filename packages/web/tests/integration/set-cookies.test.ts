@@ -1,10 +1,3 @@
-/**
- * `context.setCookies` against a real browser context: every shape the
- * `Cookie` type allows lands as written, and anything else is
- * `INVALID_ARGUMENT` naming the field, before the browser is asked, so a
- * test's cookie mistake is not reported as an engine failure.
- */
-
 import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -14,7 +7,6 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import type { Cookie } from '../../src/browser.ts';
 import { appAt, driverOf, openHandle, startWorker, testPage, type OpenedHandle, type Driver, type AnyWorker } from '../helpers/harness.ts';
 
-/** Answers every path with an empty page. */
 function startServer(): Promise<{ server: Server; port: number }> {
   const server = createServer((_request, response) => {
     response.writeHead(200, { 'content-type': 'text/html' });
@@ -72,6 +64,16 @@ describe('context.setCookies', () => {
       { name: 'session', value: 'root', at: '/', httpOnly: false, sameSite: 'Lax', expires: undefined },
       { name: 'theme', value: 'dark', at: '/', httpOnly: false, sameSite: 'Lax', expires: tomorrow },
     ]);
+  });
+
+  it('scopes a URL-form cookie to the RFC 6265 default path of its URL', async () => {
+    await browser.setCookies([
+      { name: 'nested', value: '1', url: `${origin}/api/login` },
+      { name: 'trailing', value: '1', url: `${origin}/api/` },
+      { name: 'top', value: '1', url: `${origin}/login` },
+    ]);
+    const paths = Object.fromEntries((await browser.cookies()).map((cookie) => [cookie.name, cookie.path]));
+    expect(paths).toEqual({ nested: '/api', trailing: '/api', top: '/' });
   });
 
   it('takes a domain with a leading dot', async () => {
