@@ -51,12 +51,15 @@ function isPrimitive(value: unknown): boolean {
 
 const MAX_ITERATOR_ITEMS = 1_000_000;
 
-function mayHaveNext(value: unknown): value is object {
-  if (typeof value !== 'object' || value === null) return false;
-  if (types.isProxy(value)) return true;
-  if (!('next' in value)) return false;
+function mayHaveNext(value: object): boolean {
   for (let current: object | null = value; current !== null; current = Reflect.getPrototypeOf(current)) {
-    if (types.isProxy(current)) return true;
+    if (types.isProxy(current)) {
+      try {
+        return typeof (value as Partial<Iterator<unknown>>).next === 'function';
+      } catch {
+        return false;
+      }
+    }
     const descriptor = Object.getOwnPropertyDescriptor(current, 'next');
     if (descriptor !== undefined) return typeof descriptor.get === 'function' || typeof descriptor.value === 'function';
   }
@@ -64,12 +67,10 @@ function mayHaveNext(value: unknown): value is object {
 }
 
 function isOneShot(value: unknown): value is Iterator<unknown> & object {
-  if (!mayHaveNext(value)) return false;
+  if (typeof value !== 'object' || value === null || !mayHaveNext(value)) return false;
   const iterate = (value as Partial<Iterable<unknown>>)[Symbol.iterator];
-  if (typeof iterate !== 'function') return false;
-  if (types.isProxy(value) && !('next' in value) && typeof (value as Partial<Iterator<unknown>>).next !== 'function') return false;
-  if (iterate.call(value) !== value) return false;
-  return typeof (value as Iterator<unknown>).next === 'function';
+  if (typeof iterate !== 'function' || iterate.call(value) !== value) return false;
+  return typeof (value as Partial<Iterator<unknown>>).next === 'function';
 }
 
 export function collectionEquality(actual: unknown, expected: unknown, testers: Tester[]): boolean | undefined {

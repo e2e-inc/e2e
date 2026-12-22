@@ -165,6 +165,51 @@ describe('unordered collection equality', () => {
     e2eExpect(new Set([iterator(1), iterator(2)])).toEqual(new Set([iterator(2), iterator(1)]));
   });
 
+  it('replays iterators whose next is only readable through a proxy, directly or by inheritance', () => {
+    const hidden = () => false;
+    const refused = (_target: object, key: PropertyKey) => {
+      if (key === 'next') throw new Error('unexpected membership check');
+      return false;
+    };
+    for (const has of [hidden, refused]) {
+      const iterator = (id: number) => {
+        const items = [id].values();
+        const get = (target: object, key: PropertyKey, receiver: unknown): unknown => {
+          if (key === Symbol.iterator) return () => receiver;
+          return key === 'next' ? () => items.next() : Reflect.get(target, key, receiver);
+        };
+        return new Proxy({}, { get, has });
+      };
+      const inherited = (id: number) => Object.create(iterator(id)) as object;
+      for (const entry of [iterator, inherited]) {
+        e2eExpect(new Set([entry(1), entry(2)])).toEqual(new Set([entry(2), entry(1)]));
+        e2eExpect(new Set([entry(1)])).not.toEqual(new Set([entry(2)]));
+      }
+    }
+  });
+
+  it('replays an iterator that returns its next method from a getter', () => {
+    class Items {
+      private readonly items: Iterator<number>;
+      constructor(id: number) { this.items = [id].values(); }
+      get next() { return () => this.items.next(); }
+      [Symbol.iterator]() { return this; }
+    }
+    e2eExpect(new Set([new Items(1), new Items(2)])).toEqual(new Set([new Items(2), new Items(1)]));
+    e2eExpect(new Set([new Items(1)])).not.toEqual(new Set([new Items(2)]));
+  });
+
+  it('matches a proxied row whose hidden next getter throws', () => {
+    const row = (id: number) => new Proxy({ id, [Symbol.iterator]: () => [id].values() }, {
+      get(target, key, receiver) {
+        if (key === 'next') throw new Error('unexpected getter');
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    e2eExpect(new Map([['row', row(1)]])).toMatchObject(new Map([['row', { id: 1 }]]));
+    e2eExpect(new Map([['row', row(1)]])).not.toMatchObject(new Map([['row', { id: 2 }]]));
+  });
+
   it('preserves shared iterator entries and reads an iterator the same on every comparison', () => {
     const shared = [1, 2].values();
     e2eExpect(new Set([shared, {}])).toEqual(new Set([shared, {}]));
