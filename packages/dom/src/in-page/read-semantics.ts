@@ -1130,6 +1130,10 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
 
   const nativeControlNameOf = (el: Element, walk: NameWalk): string | null => {
     if (isPresentational(el)) return null;
+    const native = NATIVE_CONTROL_TAGS.indexOf(tagOf(el)) !== -1;
+    if (!(el instanceof HTMLInputElement && el.type === 'file') && labelledByTargetsOf(el) !== null) {
+      return native ? (el.getAttribute('title') ?? '').trim() : null;
+    }
     const labels = associatedLabels(el);
     if (labels.length > 0) {
       return labels
@@ -1146,7 +1150,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
         .filter((text) => text !== '')
         .join(' ');
     }
-    if (NATIVE_CONTROL_TAGS.indexOf(tagOf(el)) === -1) return null;
+    if (!native) return null;
     if (el instanceof HTMLInputElement && el.type === 'file') return 'Choose File';
     const title = (el.getAttribute('title') ?? '').trim();
     if (title !== '' || !isPlaceholderNamed(el, null)) return title;
