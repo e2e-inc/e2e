@@ -601,17 +601,19 @@ describe('CDP session recovery', () => {
         finish();
       }
     });
+    let outcome: string;
     if (route === 'background') {
       const open = vi.spyOn(ChromiumSurface.prototype, 'openApp').mockRejectedValueOnce(new Error('restart refused'));
       try {
-        await expect(context.app.open({ restart: true })).rejects.toThrow(/restart refused/);
+        outcome = await context.app.open({ restart: true }).then(() => 'restarted', (error: Error) => error.message);
         await read;
       } finally {
         open.mockRestore();
       }
     } else {
-      await expect(context.screens({ title: route === 'replaced' ? 'After' : 'Before' })).resolves.toHaveLength(1);
+      outcome = await context.screens({ title: route === 'replaced' ? 'After' : 'Before' }).then((screens) => `${String(screens.length)} listed`);
     }
+    expect(outcome).toContain(route === 'background' ? 'restart refused' : '1 listed');
 
     await setImmediate();
     const inspector = new Session();
@@ -621,7 +623,7 @@ describe('CDP session recovery', () => {
     } finally {
       inspector.disconnect();
     }
-    if (route === 'background') expect(reconnectEndpoint).not.toHaveBeenCalled();
+    expect(route === 'background' && reconnectEndpoint.mock.calls.length > 0).toBe(false);
     const [current] = await context.screens();
     expect(state.get(current!)).toBe(42);
     expect(reconnectEndpoint).toHaveBeenCalledTimes(1);
@@ -642,11 +644,12 @@ describe('CDP session recovery', () => {
       await context.screen.evaluate(() => { document.title = 'Unsaved'; return null; });
       connectionOf(handle).close();
     };
+    const refusals: string[] = [];
     try {
       if (route === 'refused reset') {
         await drop();
         for (let i = 0; i < 2; i++) {
-          await expect(context.storage.clear()).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+          refusals.push(await context.storage.clear().then(() => 'cleared', (error: { code: string }) => error.code));
         }
       } else {
         const open = ChromiumSurface.prototype.openApp;
@@ -663,6 +666,7 @@ describe('CDP session recovery', () => {
     } finally {
       resume(remote.endpoint);
     }
+    expect(refusals).toEqual(route === 'refused reset' ? ['UNSUPPORTED_CAPABILITY', 'UNSUPPORTED_CAPABILITY'] : []);
     const callsBeforeRead = reconnectEndpoint.mock.calls.length;
     const restored = context.screens();
     await expect(restored).resolves.toHaveLength(1);

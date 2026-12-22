@@ -130,27 +130,26 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
         }
         const cleared = change === 'clear';
         const replacing = cleared ? context.storage.clear() : context.storage.set(saved);
+        const kept = change === 'failed restore';
+        let outcome = 'pending';
         try {
           await Promise.race([started, replacing.then(() => { throw new Error('expected to start opening a replacement context'); })]);
           const listing = context.screens();
           await expect(listing).resolves.toHaveLength(cleared ? 0 : 2);
-          if (!cleared) {
-            const listed = await listing;
-            expect(listed[0]).toBe(first);
-            expect(listed[1]).toBe(popup);
-          }
+          const listed = await listing;
+          expect(listed[0]).toBe(cleared ? undefined : first);
+          expect(listed[1]).toBe(cleared ? undefined : popup);
           expect(await context.screen.isClosed()).toBe(cleared);
           expect(await popup.isClosed()).toBe(cleared);
         } finally {
           release();
-          if (change === 'failed restore') await expect(replacing).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
-          else await replacing;
+          outcome = await replacing.then(() => 'replaced', (error: { code: string }) => error.code);
         }
+        expect(outcome).toBe(kept ? 'ENGINE_FAILURE' : 'replaced');
         const after = await context.screens();
-        if (change === 'failed restore') {
-          expect(after[0]).toBe(first);
-          expect(after[1]).toBe(popup);
-        } else expect(after).toEqual([]);
+        expect(after).toHaveLength(kept ? 2 : 0);
+        expect(after[0]).toBe(kept ? first : undefined);
+        expect(after[1]).toBe(kept ? popup : undefined);
       });
 
       it('treats screens as closed when the local browser closed before the listing', async () => {
@@ -183,13 +182,14 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
           else await surfaceOf(context)!.context().browser()!.close();
           return title();
         });
-        if (closed === 'browser') {
-          await expect(context.screens()).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
-        } else {
-          const listed = context.screens();
-          await expect(listed).resolves.toHaveLength(1);
-          expect((await listed)[0]).toBe(primary);
-        }
+        const lost = closed === 'browser';
+        const { screens, code } = await context.screens().then(
+          (listed) => ({ screens: listed, code: 'listed' }),
+          (error: { code: string }) => ({ screens: [], code: error.code }),
+        );
+        expect(code).toBe(lost ? 'ENGINE_FAILURE' : 'listed');
+        expect(screens).toHaveLength(lost ? 0 : 1);
+        expect(screens[0]).toBe(lost ? undefined : primary);
       });
     });
   }

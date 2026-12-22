@@ -93,7 +93,7 @@ export class WindowStore {
     let held = this.memories.get(id);
     if (held === undefined) {
       const located = id === ACTIVE_SCREEN ? undefined : this.omitted.get(id)?.deref();
-      held = { identity: {}, firstListing: this.issued + 1, root: undefined, located: located ?? new Map() };
+      held = { identity: {}, firstListing: this.issued + 1, root: undefined, located: located ?? new Map<string, string>() };
       this.memories.set(id, held);
     }
     return held;
@@ -197,10 +197,13 @@ export class WindowStore {
   private identify(screen: EngineScreen, closed: Set<string>, sequence: number): EngineScreen {
     const { id } = this.checkScreen(screen);
     const live = sequence > this.closedThrough && !closed.has(id);
-    if (live) this.unconfirmed.delete(id);
-    else if (this.opening > 0 && !closed.has(id)) {
+    if (live) {
+      this.unconfirmed.delete(id);
+    } else if (this.opening > 0 && !closed.has(id)) {
       if (!this.memories.has(id)) this.unconfirmed.add(id);
-    } else return sessionWindow(screen, this.identity(id));
+    } else {
+      return sessionWindow(screen, this.identity(id));
+    }
     return sessionWindow(screen, this.identity(id, this.remember(id)));
   }
 

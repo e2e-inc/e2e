@@ -19,6 +19,10 @@ async function collect(): Promise<void> {
   }
 }
 
+function settled(action: Promise<unknown>): Promise<{ code: string; message: string }> {
+  return action.then(() => ({ code: 'ok', message: '' }), ({ code, message }: EngineError) => ({ code, message }));
+}
+
 it.each(['switch', 'cleanup', 'list', 'first', 'reset', 'close'])('rejects a superseded locator across a temporary window omission during %s', async (route) => {
   const document = { id: 'document', title: 'Document' };
   const mailbox = { id: 'mailbox', title: 'Mailbox' };
@@ -66,6 +70,7 @@ it.each(['switch', 'cleanup', 'list', 'first', 'reset', 'close'])('rejects a sup
   const updated = await locate();
   await session.locateNodes(rows, { ...operation, screenId: mailbox.id });
   missing = true;
+  let restarted = 'ok';
   if (reopen) {
     await session.app.switchTab(0, operation);
     if (route === 'reset') await session.app.reset(operation);
@@ -74,10 +79,11 @@ it.each(['switch', 'cleanup', 'list', 'first', 'reset', 'close'])('rejects a sup
   } else if (route === 'switch') {
     await session.app.switchTab(0, operation);
   } else if (route === 'cleanup') {
-    await expect(session.app.open(operation, { restart: true })).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    restarted = (await settled(session.app.open(operation, { restart: true }))).code;
   } else {
     await session.windows.list(operation);
   }
+  expect(restarted).toBe(route === 'cleanup' ? 'ENGINE_FAILURE' : 'ok');
   await collect();
   missing = false;
   await expect(session.perform(original, { kind: 'tap' }, call)).rejects.toMatchObject({ code: 'NODE_STALE' });
@@ -86,10 +92,8 @@ it.each(['switch', 'cleanup', 'list', 'first', 'reset', 'close'])('rejects a sup
   await expect(session.perform({ ...original }, { kind: 'tap' }, call)).rejects.toMatchObject({ code: 'NODE_STALE' });
   await session.perform(updated, { kind: 'tap' }, call);
   expect(performed).toEqual([updated.revision, updated.revision]);
-  if (reopen) {
-    await session.rootRef(call);
-    expect(observations).toBe(2);
-  }
+  if (reopen) await session.rootRef(call);
+  expect(observations).toBe(reopen ? 2 : 0);
 });
 
 it('releases discarded screens without changing the identity of a screen the caller keeps', async () => {
@@ -217,8 +221,10 @@ it.each(['screen', 'agent', 'replay'])('confirms whether the tab closed when %s 
   const close = async () => {
     const tab = (await context.screens())[1]!;
     const closing = route === 'screen' ? tab.close() : session.app.closeTab(1, { signal: new AbortController().signal, timeoutMs: 1_000, origin });
-    if (discarded && route === 'screen') await closing;
-    else await expect(closing).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('close failed') });
+    const confirmed = discarded && route === 'screen';
+    const { code, message } = await settled(closing);
+    expect(code).toBe(confirmed ? 'ok' : 'ENGINE_FAILURE');
+    expect(message).toContain(confirmed ? '' : 'close failed');
     return new WeakRef(tab);
   };
   const live = await close();
@@ -310,7 +316,8 @@ it.each(['close', 'restore', 'self-close'])('does not resurrect a popup during a
   const { ref, opened } = await race();
   await collect();
   expect(ref.deref()).toBeUndefined();
-  if (opened !== undefined) expect((await context.screens())[1]).toBe(opened);
+  const second = (await context.screens())[1];
+  expect(opened === undefined || second === opened).toBe(true);
   expect(context.screen).toBe(fixtures.screen);
 });
 
@@ -449,13 +456,16 @@ it.each(['earlier listing', 'later listing', 'cleanup', 'cleanup after closure']
   };
   const { ref, serial } = await rediscover();
   await collect();
-  if (closed) {
-    expect(ref.deref()).toBeUndefined();
-  } else {
-    expect(ref.deref()?.serial).toBe(serial);
-    expect((await context.screens())[1]).toBe(ref.deref());
-  }
+  expect(ref.deref()?.serial).toBe(closed ? undefined : serial);
+  expect((await context.screens())[1]).toBe(ref.deref());
 });
+
+async function readScreen(route: string, screen: WindowScreen, context: TestWindowContext): Promise<string | number | boolean> {
+  if (route === 'title') return screen.title();
+  if (route === 'filter') return (await context.screens({ title: 'Main' })).length;
+  if (route === 'wait') return (await context.waitForScreen({ title: 'Main' })).title();
+  return screen.isClosed();
+}
 
 it.each(['status', 'title', 'filter', 'wait', 'close'])('tracks a rediscovered window when a listing returns no wrapper to the caller during %s', async (route) => {
   let builds = 0;
@@ -472,22 +482,18 @@ it.each(['status', 'title', 'filter', 'wait', 'close'])('tracks a rediscovered w
     await collect();
     expect(held.serial).toBe(serial);
     windows.relist((open) => open);
-    if (route === 'title') expect(await held.title()).toBe('Document');
-    else if (route === 'filter') expect(await context.screens({ title: 'Main' })).toHaveLength(1);
-    else if (route === 'wait') expect(await (await context.waitForScreen({ title: 'Main' })).title()).toBe('Main');
-    else expect(await held.isClosed()).toBe(false);
+    const answers = new Map<string, string | number | boolean>([['title', 'Document'], ['filter', 1], ['wait', 'Main']]);
+    expect(await readScreen(route, held, context)).toBe(answers.get(route) ?? false);
     if (route === 'close') await held.close();
     return { ref: new WeakRef(held), serial };
   };
   const { ref, serial } = await rediscover();
   await collect();
-  if (route === 'close') {
-    expect(ref.deref()).toBeUndefined();
-    expect(await context.screens()).toHaveLength(1);
-  } else {
-    expect(ref.deref()?.serial).toBe(serial);
-    expect((await context.screens())[1]).toBe(ref.deref());
-  }
+  const closed = route === 'close';
+  expect(ref.deref()?.serial).toBe(closed ? undefined : serial);
+  const listed = await context.screens();
+  expect(listed).toHaveLength(closed ? 1 : 2);
+  expect(listed[1]).toBe(ref.deref());
 });
 
 it('keeps a window the caller holds across an unreadable desktop listing', async () => {
@@ -557,21 +563,23 @@ it.each(['app.open', 'screen.navigate', 'overlapping reopen failures', 'navigati
   await opening.promise;
   deliver.open();
   const popup = await listing;
+  let navigated = 'ok';
   if (overlap) {
     const second = navigate();
     await navigating.promise;
     const rejectNavigation = async () => {
       failNavigation.open();
-      await expect(second).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+      navigated = (await settled(second)).code;
     };
     if (method === 'navigation failing first') await rejectNavigation();
     finish.open();
-    await expect(pending).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    await settled(pending);
     if (method !== 'navigation failing first') await rejectNavigation();
   } else {
     finish.open();
-    await pending;
   }
+  expect((await settled(pending)).code).toBe(overlap ? 'UNSUPPORTED_CAPABILITY' : 'ok');
+  expect(navigated).toBe(overlap ? 'ENGINE_FAILURE' : 'ok');
   await collect();
   expect(popup.deref()).toBeUndefined();
   expect(await context.screens({ title: 'new' })).toHaveLength(1);
@@ -705,10 +713,9 @@ it.each(['unsupported', 'restart', 'navigation', 'navigation still pending', 'na
   const listing = context.screens().then(([popup]) => new WeakRef(popup!));
   await captured.promise;
   if (!interrupted) await context.storage.clear();
-  if (held) {
-    await expect(held.swipe({ direction: 'up' })).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: 'closed' });
-    held = undefined;
-  }
+  const swiped = await settled(held === undefined ? Promise.resolve() : held.swipe({ direction: 'up' }));
+  held = undefined;
+  expect(swiped).toEqual(swipe ? { code: 'ENGINE_FAILURE', message: 'closed' } : { code: 'ok', message: '' });
   const navigation = route.startsWith('navigation');
   const reopen = navigation ? context.screen.navigate('https://example.test') : context.app.open({ restart: route === 'restart' });
   const refused = expect(reopen).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
@@ -769,7 +776,7 @@ it.each([
   await expect(context.app.open({ restart: method === 'restart' })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining('cannot reopen') });
   deliver.open();
   const popup = await listing;
-  if (!cleanup) await expect(context.screens()).resolves.toEqual([]);
+  expect(cleanup ? [] : await context.screens()).toEqual([]);
   await collect();
   expect(reads).toBe(cleanup ? 1 : 2);
   expect(popup.deref()).toBeUndefined();
@@ -829,7 +836,7 @@ it.each([
   await collect();
   expect(reads).toBe(1);
   expect(fresh.deref()).toBeDefined();
-  if (cleanup) expect(old.deref()).toBeUndefined();
+  expect(cleanup && old.deref() !== undefined).toBe(false);
   expect((await context.screens())[0]).toBe(fresh.deref());
   await collect();
   expect(old.deref()).toBeUndefined();
@@ -849,9 +856,7 @@ it.each(['ok', 'ENGINE_FAILURE', 'UNSUPPORTED_CAPABILITY'] as const)('checks the
   const { fixtures } = await attemptFixtures(fake.engine, { app: { url: 'https://example.test' } });
   const context = fixtures.context as TestWindowContext;
   const prior = new WeakRef((await context.screens())[0]!);
-  const opening = context.app.open();
-  if (outcome === 'ok') await opening;
-  else await expect(opening).rejects.toMatchObject({ code: outcome });
+  expect((await settled(context.app.open())).code).toBe(outcome);
   await collect();
   expect(prior.deref()).toBeUndefined();
 });
@@ -1050,9 +1055,12 @@ it.each(['close', 'reset', 'restore'])('checks the whole session after %s queues
   const context = fixtures.context as TestWindowContext;
   const moving = context.screen.navigate('https://example.test/next');
   await started.promise;
-  const done = route === 'close' ? context.app.close()
-    : route === 'reset' ? context.storage.clear()
-    : context.storage.set(await context.storage.get());
+  const end = async (): Promise<void> => {
+    if (route === 'close') return context.app.close();
+    if (route === 'reset') return context.storage.clear();
+    return context.storage.set(await context.storage.get());
+  };
+  const done = end();
   await closing.promise;
   const popup = await context.screens({ title: 'Popup' }).then(([screen]) => new WeakRef(screen!));
   proceed.open();
@@ -1200,8 +1208,8 @@ it.each(['closed', 'open'])('tracks whether the window is %s when newScreen sett
   };
   const ref = await race();
   await collect();
-  if (state === 'closed') expect(ref.deref()).toBeUndefined();
-  else expect(ref.deref()).toBe((await context.screens())[1]);
+  expect(ref.deref() === undefined).toBe(state === 'closed');
+  expect((await context.screens())[1]).toBe(ref.deref());
 });
 
 it.each(['before', 'after'])('releases a provisional newScreen listed %s its creation rejects', async (delivery) => {
@@ -1316,8 +1324,8 @@ it.each([
     code, message: expect.stringContaining('cannot read the window'),
   });
   await collect();
-  if (when === 'after') expect(ref.deref()).toBeUndefined();
-  else expect((await current()).serial).toBe(serial);
+  expect(ref.deref()?.serial).toBe(when === 'after' ? undefined : serial);
+  expect((await context.screens())[0]).toBe(ref.deref());
 });
 
 it.each(['open', 'restart'])('rechecks a delayed listing that arrives after cleanup for a successful %s', async (route) => {
@@ -1599,9 +1607,12 @@ it.each([
     if (overlap === 'reset' || overlap === 'navigation after reset') await session.app.reset(operation);
     if (overlap === 'restore' || overlap === 'navigation after restore') await context.storage.set(await context.storage.get());
     const reopen = overlap === 'reset' || overlap === 'restore';
-    const restart = overlap === 'later listing' ? context.screens()
-      : overlap.startsWith('navigation after') ? context.screen.navigate('/next')
-      : session.app.open(operation, { restart: !reopen });
+    const change = (): Promise<unknown> => {
+      if (overlap === 'later listing') return context.screens();
+      if (overlap.startsWith('navigation after')) return context.screen.navigate('/next');
+      return session.app.open(operation, { restart: !reopen });
+    };
+    const restart = change();
     if (overlap === 'navigation') await navigating.promise;
     else await restart;
     if (route === 'listing') windows.add('New');
@@ -1690,11 +1701,8 @@ it.each(['listing', 'open'])('confirms a popup omitted by an overlapping snapsho
   };
   const popup = await race();
   await collect();
-  if (route === 'open') expect(popup.deref()).toBeUndefined();
-  else {
-    expect(popup.deref()).toBeDefined();
-    expect((await context.screens())[1]).toBe(popup.deref());
-  }
+  expect(popup.deref() === undefined).toBe(route === 'open');
+  expect((await context.screens())[1]).toBe(popup.deref());
 });
 
 it.each([
