@@ -4,6 +4,7 @@ import { ANDROID_APP_PACKAGE, SETTINGS_NODES, SETTINGS_SNAPSHOT } from '../helpe
 import { navigationLabel } from '@e2e-dev/core/engine';
 import { cleanup, harness, navigatorFor, openHandle, operation, recordedExtensions, stepFactory, UNREAD_SCREEN } from '../helpers/harness.ts';
 import { deferred, remoteTool } from '../helpers/engine.ts';
+import { createIosRunner } from '../helpers/state-fixtures.ts';
 
 vi.mock('node:fs', async (original) => {
   const fs = await original<typeof import('node:fs')>();
@@ -13,6 +14,8 @@ vi.mock('node:fs', async (original) => {
 afterEach(() => {
   vi.useRealTimers();
 });
+
+const onLinux = () => createIosRunner(new Map(), { hostPlatform: 'linux' }).runner;
 
 describe('context apps and settings', () => {
   const { steps, labelOf, appFor, contextFor } = recordedExtensions();
@@ -195,7 +198,7 @@ describe('context apps and settings', () => {
   });
 
   it('issues one settings or system command per method', async () => {
-    const h = harness();
+    const h = harness({}, true, onLinux());
     await openHandle(h);
     h.fake.respond('command.appState', () => ({ platform: 'ios', appName: 'Settings', appBundleId: 'com.apple.Preferences' }));
     h.fake.respond('command.lockScreen', (args) => ({
@@ -265,7 +268,7 @@ describe('context apps and settings', () => {
     { platform: 'ios' as const, device: '73329AAC-8EB6-4AAD-B33C-8A8E911CD2A6', selection: { platform: 'ios', udid: '73329AAC-8EB6-4AAD-B33C-8A8E911CD2A6' } },
     { platform: 'android' as const, device: 'emulator-5554', selection: { platform: 'android', serial: 'emulator-5554' } },
   ])('keeps device commands on the selected $platform device before open and after closeApp, while leaving app commands to the session', async ({ platform, device, selection }) => {
-    const h = harness({ platform, device, bundleId: 'com.example.app' });
+    const h = harness({ platform, device, bundleId: 'com.example.app' }, true, platform === 'ios' ? onLinux() : undefined);
     h.fake.respond('recording.record', () => ({ recording: 'started' }));
     h.fake.respond('command.appState', () => ({ platform, appName: 'Example', appBundleId: 'com.example.app' }));
     h.fake.respond('command.clipboard', (args) =>

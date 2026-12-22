@@ -1157,7 +1157,16 @@ clearLocation(): Promise<void>;
 await context.clearLocation();
 ```
 
-On Android, location services stay off until the next `setLocation`.
+- On Android, location services stay off until the next `setLocation`.
+- On an iOS simulator on this Mac, while an app is open in the session, the
+  simulated location stops and the app keeps its permission. iOS can still
+  hand the app the last fix, whose timestamp no longer advances. To test an
+  app without location access, call
+  [`setPermission('location', 'deny')`](#setpermission).
+- On an iOS simulator a provider leases, or one driven by a remote daemon
+  selected by `AGENT_DEVICE_DAEMON_BASE_URL`, it revokes the location
+  permission of the app the session last opened instead, where that device
+  supports the setting.
 
 #### `setAppearance`
 
