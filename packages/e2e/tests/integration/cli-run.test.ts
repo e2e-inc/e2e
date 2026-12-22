@@ -393,7 +393,10 @@ export default { targets: ['a', 'b'].map(name => ({ name, engine: createFakeEngi
     });
   });
 
-  it('keeps serial attempts in the order they ran when split groups rejoin', () => {
+  it.each([
+    { firstStartsSerial: true, title: 'both members start in the group' },
+    { firstStartsSerial: false, title: 'the groups share no attempt' },
+  ])('keeps serial attempts in the order they ran when split groups rejoin: $title', ({ firstStartsSerial }) => {
     const file = 'tests/flow.e2e.ts';
     const member = (name: string, failure?: string) => `test('${name}', async () => { ${failure === undefined ? '' : `throw new Error('${failure}');`} });`;
     const flow = (body: string, serial = true) => `describe('flow', { serial: ${serial}, targets: ['a'] }, () => { ${body} });\n`;
@@ -402,7 +405,9 @@ export default { targets: ['a', 'b'].map(name => ({ name, engine: createFakeEngi
     const project = fixture({
       'e2e.config.ts': `import { createFakeEngine } from '../../helpers/fake-engine.ts';
 export default { targets: ['a', 'b'].map(name => ({ name, engine: createFakeEngine().engine })) };`,
-      [file]: source(flow(member('first', 'one') + member('second')), other),
+      [file]: firstStartsSerial
+        ? source(flow(member('first', 'one') + member('second')), other)
+        : source(flow(member('first', 'one')), flow(member('second', 'zero'), false), other),
     });
     expect(rerun(project, ['run']).exitCode).toBe(1);
     writeFileSync(path.join(project.dir, file), source(flow(member('first'), false), flow(member('second', 'two'))));

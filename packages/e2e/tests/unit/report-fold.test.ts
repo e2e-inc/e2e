@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { ReportSystemLoad } from '../../src/report/build.ts';
 import { foldLastRun } from '../../src/report/fold.ts';
 import { reportAttempt, reportDocument, reportError, reportResult, reportTarget } from '../helpers/report.ts';
+import { sampleReport } from '../helpers/sample-report.ts';
 
 const quiet: ReportSystemLoad = { workers: 2, cpus: 4, samples: 3, saturatedPercent: 0, peakCpuPercent: 30, peakEventLoopDelayMs: 5 };
 
@@ -158,5 +159,30 @@ describe('foldLastRun app fingerprints', () => {
     expect(second.run).not.toHaveProperty('carried');
     expect(y?.status).toBe('passed');
     expect(y?.attempts.map((attempt) => attempt.id)).toEqual(['y-passed']);
+  });
+});
+
+describe('foldLastRun serial groups', () => {
+  const sample = sampleReport().run.serialGroups[0]!;
+  const attempt = (id: string, second: number) => ({ ...sample.attempts[0]!, id, startedAt: `2026-01-01T00:00:0${second}.000Z` });
+  const row = (repeat: number) => reportResult({ id: `row-${repeat}`, repeat, serialGroupId: `group-${repeat}`, attempts: [] });
+
+  it.each([
+    {
+      title: 'keeps the attempts of parallel repeats together',
+      repeats: [[attempt('a', 0), attempt('a-retry', 5)], [attempt('b', 1), attempt('b-retry', 6)]],
+      expected: ['a', 'a-retry', 'b', 'b-retry', 'rerun'],
+    },
+    {
+      title: 'orders repeats that share an attempt by start time',
+      repeats: [[attempt('a', 0), attempt('shared', 1), attempt('late', 7)], [attempt('shared', 1), attempt('early', 5)]],
+      expected: ['a', 'shared', 'early', 'late', 'rerun'],
+    },
+  ])('$title', ({ repeats, expected }) => {
+    const group = (attempts: (typeof repeats)[number], repeat: number) => ({ ...sample, id: `group-${repeat}`, repeat, attempts });
+    const previous = reportDocument({ results: repeats.map((_, repeat) => row(repeat)), serialGroups: repeats.map(group) });
+    const rerun = reportDocument({ id: 'run-2', results: [row(0)], serialGroups: [group([attempt('rerun', 9)], 0)] });
+    const [folded] = foldLastRun(rerun, previous).run.serialGroups;
+    expect(folded?.attempts.map(({ id }) => id)).toEqual(expected);
   });
 });

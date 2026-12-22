@@ -60,7 +60,8 @@ function foldGroup(current: ReportSerialGroup, before: readonly ReportSerialGrou
   if (before.length === 0) return current;
   const prior = before.flatMap((group) => group.attempts);
   const unique = before.length === 1 ? prior : [...new Map(prior.map((attempt) => [attempt.id, attempt])).values()];
-  const ordered = unique.length === prior.length ? prior : unique.toSorted((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt));
+  const mayInterleave = unique.length < prior.length || new Set(before.map((group) => group.repeat)).size < before.length;
+  const ordered = mayInterleave ? unique.toSorted((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt)) : prior;
   const attempts = [...ordered, ...current.attempts].map((attempt, index) => ({ ...attempt, index }));
   return { ...current, attempts };
 }
