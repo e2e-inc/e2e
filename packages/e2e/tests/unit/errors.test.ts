@@ -115,6 +115,43 @@ describe('classifyError', () => {
     expect(messageWithCauses(deep)).toBe('a: b: c: d');
   });
 
+  it('reports the members of an AggregateError that is thrown itself, the way net.connect refuses localhost', async () => {
+    const refused = (address: string): Error => Object.assign(new Error(`connect ECONNREFUSED ${address}`), { code: 'ECONNREFUSED' });
+    const connect = Object.assign(new AggregateError([refused('::1:3000'), refused('127.0.0.1:3000')], ''), { code: 'ECONNREFUSED' });
+    expect(classifyError(connect).message).toBe('connect ECONNREFUSED ::1:3000; connect ECONNREFUSED 127.0.0.1:3000');
+    const rejected = await Promise.any([Promise.reject(new Error('seed db is down')), Promise.reject(new Error('cache is down'))]).catch(
+      (cause: unknown) => cause as AggregateError,
+    );
+    expect(classifyError(rejected).message).toBe(`${rejected.message}: seed db is down; cache is down`);
+    expect(classifyError(new TypeError('fetch failed', { cause: connect })).message).toBe(
+      'fetch failed: connect ECONNREFUSED ::1:3000; connect ECONNREFUSED 127.0.0.1:3000',
+    );
+  });
+
+  it.each([
+    ['members, then the cause', new AggregateError([new Error('m1')], 'agg', { cause: new Error('root') }), 'agg: m1: root'],
+    ['no leading separator when the message is empty', new AggregateError([new Error('m1')], '', { cause: new Error('root') }), 'm1: root'],
+    ['the cause when there are no members', new AggregateError([], 'agg', { cause: new Error('root') }), 'agg: root'],
+    ['nested aggregates', new AggregateError([new AggregateError([new Error('a'), new Error('b')], ''), new Error('c')], ''), 'a; b; c'],
+    ['members that are not errors', new AggregateError(['text', 7, null], ''), 'text; 7; null'],
+    ['the code of a member with no message', new AggregateError([Object.assign(new Error(''), { code: 'ECONNREFUSED' })], ''), 'ECONNREFUSED'],
+    ['the code of an aggregate with no members and no message', Object.assign(new AggregateError([], ''), { code: 'ECONNREFUSED' }), 'ECONNREFUSED'],
+    ['nothing for an aggregate with nothing to show', new AggregateError([new Error('')], ''), ''],
+    ['a repeated member once', new AggregateError([new Error('same'), new Error('same')], ''), 'same'],
+    ['a member that repeats the message once', new AggregateError([new Error('same')], 'same'), 'same'],
+    ['a subclass of AggregateError', new (class Refused extends AggregateError {})([new Error('x')], ''), 'x'],
+    ['a plain error with no message and a cause', new Error('', { cause: new Error('root') }), 'root'],
+  ])('shows %s', (_name, error, expected) => {
+    expect(classifyError(error).message).toBe(expected);
+  });
+
+  it('stops expanding an AggregateError that holds itself', () => {
+    const loop = new AggregateError([], 'loop');
+    loop.errors.push(loop);
+    expect(classifyError(loop).message).toBe('loop');
+    expect(classifyError(new Error('outer', { cause: loop })).message).toBe('outer: loop');
+  });
+
   it('applies the canonical driver mapping to EngineErrors from any surface', () => {
     const failure = classifyError(
       new EngineError('ENGINE_FAILURE', 'engine died', { retryable: false }),

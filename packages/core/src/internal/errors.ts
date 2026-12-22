@@ -103,8 +103,8 @@ export function reportedCause(error: object): unknown {
 const MAX_CAUSE_DEPTH = 3;
 
 export function messageWithCauses(error: Error): string {
-  const parts = [error.message];
-  let current: unknown = reportedCause(error);
+  const parts = error.message === '' ? [] : [error.message];
+  let current: unknown = error instanceof AggregateError ? error : reportedCause(error);
   for (let depth = 0; current !== undefined && depth < MAX_CAUSE_DEPTH; depth += 1) {
     const text = describeCause(current);
     if (text !== '' && !parts.includes(text)) parts.push(text);
@@ -113,9 +113,9 @@ export function messageWithCauses(error: Error): string {
   return parts.join(': ');
 }
 
-function describeCause(cause: unknown): string {
-  if (cause instanceof AggregateError) {
-    const members = [...new Set(cause.errors.map(describeCause).filter((text) => text !== ''))];
+function describeCause(cause: unknown, depth = 0): string {
+  if (cause instanceof AggregateError && depth < MAX_CAUSE_DEPTH) {
+    const members = [...new Set(cause.errors.map((member) => describeCause(member, depth + 1)).filter((text) => text !== ''))];
     if (members.length > 0) return members.join('; ');
   }
   if (cause instanceof Error) {
