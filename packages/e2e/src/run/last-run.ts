@@ -2,12 +2,14 @@ import { readFile } from 'node:fs/promises';
 import { ConfigurationError, errorMessage } from '@e2e-dev/core/lib/internal/errors';
 import { resultId } from '@e2e-dev/core/lib/internal/ids';
 import { isOffTarget } from './records.ts';
+import { isCutSerialRetry } from './retry.ts';
 import type { Report1Document } from '../report/build.ts';
 import { summarizeResults } from '../report/summary.ts';
 
 type ReportResult = Report1Document['run']['results'][number];
 type ReportError = Report1Document['run']['errors'][number];
 type ReportSerialGroup = Report1Document['run']['serialGroups'][number];
+type ReportSerialAttempt = ReportSerialGroup['attempts'][number];
 type ReportCarried = NonNullable<Report1Document['run']['carried']>;
 
 const UNDELIVERED_SKIPS = new Set<NonNullable<ReportResult['skip']>['cause']>([
@@ -178,6 +180,23 @@ function stillRunnable(result: ReportResult, collection: RerunCollection): boole
   return collection.uncollectedFiles.has(result.file) && (collection.uncollectedTargets?.get(result.file)?.has(result.targetId) ?? true);
 }
 
+function withoutRetired(attempt: ReportSerialAttempt, has: (testId: string) => boolean): ReportSerialAttempt {
+  const members = attempt.members.filter((member) => has(member.testId));
+  const retired = attempt.members.filter((member) => !has(member.testId));
+  const artifacts = attempt.artifacts.filter((artifact) => !retired.some((member) => artifact.id.startsWith(`${member.id}:artifact:`)));
+  const settled = members.every((member) => member.status === 'passed' || (member.status === 'skipped' && !UNDELIVERED_SKIPS.has(member.skip?.cause ?? 'infrastructure-unavailable')));
+  const hookFailed = attempt.error !== undefined && isSuiteHookFailure(attempt.error);
+  if (retired.length === 0 || attempt.status === 'interrupted' || !settled || hookFailed) return { ...attempt, members, artifacts };
+  const { error: _retiredError, ...rest } = attempt;
+  return { ...rest, status: 'passed', members, artifacts };
+}
+
+function groupVerdict(attempts: readonly ReportSerialAttempt[]): ReportSerialGroup['status'] {
+  const reached = attempts.filter((attempt, index) => !(attempt.cutRetry ?? isCutSerialRetry(attempt.status, index, true)));
+  const last = (reached.at(-1) ?? attempts.at(-1))?.status ?? 'failed';
+  return last === 'passed' && reached.some((attempt) => attempt.status !== 'passed') ? 'flaky' : last;
+}
+
 export function retainCollectedHistory(report: Report1Document, collection: RerunCollection): Report1Document {
   const { results, serialGroups, carried, ...run } = report.run;
   const retained = results.filter((result) => retainable(result, collection));
@@ -194,14 +213,14 @@ export function retainCollectedHistory(report: Report1Document, collection: Reru
   const keepMembers = (group: ReportSerialGroup): ReportSerialGroup[] => {
     const has = (testId: string): boolean => !retiredMembers.has(`${group.id}\u0000${testId}`);
     if (group.memberTestIds.every(has)) return [group];
-    const attempts = group.attempts
-      .map((attempt) => ({ ...attempt, members: attempt.members.filter((member) => has(member.testId)) }))
-      .filter((attempt) => attempt.members.length > 0);
+    const pruned = group.attempts.map((attempt) => withoutRetired(attempt, has));
+    const attempts = pruned.filter((attempt) => attempt.members.length > 0);
     if (group.status !== 'skipped' && attempts.length === 0) return [];
     const listed = group.memberTestIds.filter(has);
     const memberTestIds = listed.length > 0 ? listed : [...new Set(attempts.flatMap((attempt) => attempt.members.map((member) => member.testId)))];
     if (memberTestIds.length === 0) return [];
-    return [{ ...group, memberTestIds, attempts }];
+    const cleared = group.status !== 'skipped' && pruned.some((attempt, index) => attempt.status !== group.attempts[index]?.status);
+    return [{ ...group, status: cleared ? groupVerdict(attempts) : group.status, memberTestIds, attempts }];
   };
   const retainedGroups = serialGroups.filter((group) => groups.has(group.id)).flatMap(keepMembers);
   return {
@@ -245,7 +264,8 @@ export function carryForward(lastRun: Report1Document, current: Report1Document,
 
   const groupIds = new Set(results.flatMap((result) => (result.serialGroupId === undefined ? [] : [result.serialGroupId])));
   const currentGroupIds = new Set(current.run.serialGroups.map((group) => group.id));
-  const serialGroups: ReportSerialGroup[] = [...lastRun.run.serialGroups, ...(lastRun.run.carried?.serialGroups ?? [])].filter(
+  const pruned = retainCollectedHistory(lastRun, collected).run;
+  const serialGroups: ReportSerialGroup[] = [...pruned.serialGroups, ...(pruned.carried?.serialGroups ?? [])].filter(
     (group) => groupIds.has(group.id) && !currentGroupIds.has(group.id),
   );
   const errors = unresolved.filter((error) => !reportedAgain(error) && results.some((result) => inHookScope(result, error)));
