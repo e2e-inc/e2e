@@ -85,6 +85,7 @@ export interface NodeOps {
     readonly view: { readonly intersects: boolean; readonly ratio: number };
   };
   box(): { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null;
+  startsHtmlDrag(x: number, y: number): boolean;
   watchPointer(): Element;
   pointerReached(): { readonly reached: boolean; readonly connected: boolean; readonly box: { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null };
   watchTouch(): Element;
@@ -1214,6 +1215,16 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       guard?.stop();
       if (owner !== null) guards.delete(owner);
       return guard?.verdict ?? { ok: true };
+    },
+    startsHtmlDrag(x, y) {
+      const element = live();
+      const doc = ownerDocOf(element);
+      const hit = deepAt(doc, x, y) ?? element;
+      for (let at: Element | null = hit; at !== null; at = flatParent(at)) {
+        if ((at as HTMLElement).draggable === true || getComputedStyle(at).getPropertyValue('-webkit-user-drag') === 'element') return true;
+      }
+      const selection = doc.getSelection();
+      return selection !== null && !selection.isCollapsed && selection.containsNode(hit, true);
     },
     dragTargetPreview() {
       const element = live();
