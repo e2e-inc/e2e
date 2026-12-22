@@ -71,15 +71,22 @@ function settleScripts(): Promise<void> | undefined {
 
 const CALL_SELF = 'function (...args) { return this(...args); }';
 
+const CAPITALIZED_NAME = /(?<![\w$])[A-Z][\w$]*/g;
+
+export function withOwnBuiltins(source: string): string {
+  const names = [...new Set(source.match(CAPITALIZED_NAME))];
+  return `((${names.join(', ')}) => (${source}))(${names.map((name) => `globalThis.${name}`).join(', ')})`;
+}
+
 const GESTURE_OPS: ReadonlySet<keyof NodeOps> = new Set(['focus', 'fillValue', 'commitSetValue', 'selectOption', 'setFiles', 'clearFiles']);
 
 const NODE_OP_SOURCE = `((mayAffectGeometry, readSemanticsFunction, SECURE_FIELD_SELECTOR) => (${nodeOp.toString()}))(${mayAffectGeometry.toString()}, ${readSemanticsFunction.toString()}, ${JSON.stringify(SECURE_FIELD_SELECTOR)})`;
-const CALL_REGISTRY_OP = `function (id, op, args) {
+const CALL_REGISTRY_OP = withOwnBuiltins(`function (id, op, args) {
   const element = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})]?.get(id)?.deref();
   if (!element?.isConnected) throw new Error(${JSON.stringify(PRE_MUTATION_DETACHED)});
   return this(element, op, args);
-}`;
-const CALL_PRESSABLE = `function (id, x, y, checkEnabled) {
+}`);
+const CALL_PRESSABLE = withOwnBuiltins(`function (id, x, y, checkEnabled) {
   const element = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})]?.get(id)?.deref();
   if (!element?.isConnected) throw new Error('Node is detached: it is no longer in the document');
   if (checkEnabled) {
@@ -87,9 +94,9 @@ const CALL_PRESSABLE = `function (id, x, y, checkEnabled) {
     if (!enabled.ok) return enabled;
   }
   return this(element, 'hitTest', [x, y]);
-}`;
+}`);
 
-const CALL_FOLLOW_LABEL = `function (id) {
+const CALL_FOLLOW_LABEL = withOwnBuiltins(`function (id) {
   const registry = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})];
   const element = registry?.get(id)?.deref();
   if (!element?.isConnected) throw new Error('Node is detached: it is no longer in the document');
@@ -105,7 +112,7 @@ const CALL_FOLLOW_LABEL = `function (id) {
   control[LABEL_REF_KEY] = next;
   registry.set(next, new WeakRef(control));
   return next;
-}`;
+}`);
 
 const FRAME_BOX = `function (x, y, hitTest, scrollAlign) {
   const mayAffectGeometry = ${mayAffectGeometry.toString()};
@@ -901,7 +908,7 @@ export class CdpPage {
   private installed(frame: FrameState, contextId: number, source: string): Promise<string> {
     const cached = frame.functions.get(source);
     if (cached !== undefined && cached.contextId === contextId) return cached.handle;
-    const handle = frame.session.send('Runtime.evaluate', { expression: `(${source})`, contextId }).then(({ result, exceptionDetails }) => {
+    const handle = frame.session.send('Runtime.evaluate', { expression: withOwnBuiltins(source), contextId }).then(({ result, exceptionDetails }) => {
       if (exceptionDetails !== undefined) throw new PageScriptError(thrown(exceptionDetails));
       if (result.objectId === undefined) throw new PageScriptError('the page could not install the engine function');
       return result.objectId;
@@ -1022,7 +1029,7 @@ export class CdpPage {
 
   async callOn<T>(frameId: string, objectId: string, functionDeclaration: string, args: readonly unknown[] = []): Promise<T> {
     const frame = this.live(frameId);
-    const { result, exceptionDetails } = await frame.session.send('Runtime.callFunctionOn', { objectId, functionDeclaration, arguments: args.map(argument), returnByValue: true, awaitPromise: true });
+    const { result, exceptionDetails } = await frame.session.send('Runtime.callFunctionOn', { objectId, functionDeclaration: withOwnBuiltins(functionDeclaration), arguments: args.map(argument), returnByValue: true, awaitPromise: true });
     if (exceptionDetails !== undefined) throw new PageScriptError(thrown(exceptionDetails));
     return result.value as T;
   }
@@ -1039,7 +1046,7 @@ export class CdpPage {
     const frame = this.live(frameId);
     const contextId = await this.mainWorld(frameId);
     const { result, exceptionDetails } = await frame.session.send('Runtime.evaluate', {
-      expression: `(() => { const el = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})]?.get(${JSON.stringify(registryId)})?.deref(); return el !== undefined && el.isConnected ? el : undefined; })()`,
+      expression: withOwnBuiltins(`(() => { const el = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})]?.get(${JSON.stringify(registryId)})?.deref(); return el !== undefined && el.isConnected ? el : undefined; })()`),
       contextId,
       ...(objectGroup === undefined ? {} : { objectGroup }),
     });

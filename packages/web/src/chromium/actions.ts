@@ -35,7 +35,7 @@ import type { MouseButton } from './cdp/input.ts';
 import { classifyCdpActionError, classifyCdpInputError, isDisconnectedError, isPreMutationDetached, isStaleProtocolError, lostFocus, notActionable, stale } from './errors.ts';
 import { nextFrame, reportChecked, type NodeOps } from './in-page/node-ops.ts';
 import { locate } from './locate.ts';
-import { newObjectGroup, WORLD_NAME, type CdpPage } from './page.ts';
+import { newObjectGroup, withOwnBuiltins, WORLD_NAME, type CdpPage } from './page.ts';
 import { ROOT_NODE_ID, unchangedSinceLocate, type CdpRefRegistry, type RefHome } from './read.ts';
 
 export const WEB_ACTIONS: EngineActions = { kinds: [...LOCATOR_ACTION_KINDS, 'blur', 'setInputFilePayloads', 'multiTap', 'scrollTo'], modifiers: true };
@@ -54,6 +54,7 @@ const TOUCH_STEPS = 8;
 const MIN_TOUCH_SWIPE_PX = 16;
 const TOUCH_REST_MS = 60;
 const MAX_DRAG_SHARE = 0.65;
+const SCROLL_EXTENT = withOwnBuiltins(scrollExtent.toString());
 
 type ActionOf<K extends LocatorAction['kind']> = Extract<LocatorAction, { readonly kind: K }>;
 
@@ -1085,7 +1086,7 @@ async function swipeAt(page: CdpPage, budget: CallBudget, point: ViewportPoint, 
   if (!(action.continuation === true && page.mouse.isAt(point.x, point.y) && page.mouse.pressed().length === 0)) {
     await budget.send(() => page.mouse.move(point.x, point.y));
   }
-  const { extent } = await page.evaluateMainWorld<ReturnType<typeof scrollExtent>>(page.mainFrame, scrollExtent, [{ direction: action.direction, at: point, closedRootsKey: CLOSED_SHADOW_ROOTS_KEY }]);
+  const { extent } = await page.evaluateMainWorld<ReturnType<typeof scrollExtent>>(page.mainFrame, SCROLL_EXTENT, [{ direction: action.direction, at: point, closedRootsKey: CLOSED_SHADOW_ROOTS_KEY }]);
   budget.check();
   await wheel(page, budget, extent, action, point);
 }
@@ -1336,7 +1337,7 @@ async function touchSwipePage(page: CdpPage, budget: CallBudget, action: SwipeAc
   const slop = TOUCH_SLOP_PX / zoom;
   const measure = { direction: action.direction, at: centre, closedRootsKey: CLOSED_SHADOW_ROOTS_KEY };
   const touch = at === undefined ? { touch: { share: action.distance / drags, slop } } : {};
-  const { extent, box, start, inFrame } = await page.evaluateMainWorld<ReturnType<typeof scrollExtent>>(page.mainFrame, scrollExtent, [{ ...measure, ...touch }]);
+  const { extent, box, start, inFrame } = await page.evaluateMainWorld<ReturnType<typeof scrollExtent>>(page.mainFrame, SCROLL_EXTENT, [{ ...measure, ...touch }]);
   budget.check();
   const total = extent * action.distance;
   const from = start ?? centre;
@@ -1348,7 +1349,7 @@ async function touchSwipePage(page: CdpPage, budget: CallBudget, action: SwipeAc
     const again = box === undefined
       ? { ...(inFrame === true ? {} : { page: true }), touch: { share: action.distance / split.drags, slop } }
       : {};
-    const now = await page.evaluateMainWorld<ReturnType<typeof scrollExtent>>(page.mainFrame, scrollExtent, [{ ...measure, ...again }]).catch((cause: unknown) => {
+    const now = await page.evaluateMainWorld<ReturnType<typeof scrollExtent>>(page.mainFrame, SCROLL_EXTENT, [{ ...measure, ...again }]).catch((cause: unknown) => {
       if (isStaleProtocolError(cause)) return undefined;
       throw cause;
     });
