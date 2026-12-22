@@ -73,7 +73,7 @@ export function placeMasks(selector: string): MaskState {
         } else {
           const time = animation.currentTime;
           const start = animation.startTime;
-          if (animation.pending && start !== null) animation.startTime = start;
+          if (animation.pending && start !== null && animation.playState !== 'paused') animation.startTime = start;
           held.push({ animation, time, rate: animation.playbackRate });
           animation.currentTime = -1;
           animation.playbackRate = 0;
