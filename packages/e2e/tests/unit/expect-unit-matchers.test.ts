@@ -137,6 +137,19 @@ describe('unordered collection equality', () => {
     e2eExpect(bytes).not.toMatchObject(new Map([['x', { 0: 41 }]]));
   });
 
+  it('leaves the iterator method of a proxy without next uncalled', () => {
+    let calls = 0;
+    const row = (id: number) => new Proxy({ id, [Symbol.iterator]() { calls += 1; return [id].values(); } }, {});
+    e2eExpect(new Map([['row', row(1)]])).toMatchObject(new Map([['row', { id: 1 }]]));
+    vexpect(calls).toBe(0);
+  });
+
+  it('surfaces a TypeError thrown by the iterator method of a proxied iterator', () => {
+    const next = () => ({ done: true, value: undefined });
+    const row = new Proxy({ id: 1, next, [Symbol.iterator](): never { throw new TypeError('broken iterator'); } }, {});
+    vexpect(() => e2eExpect(new Map([['row', row]])).toMatchObject(new Map([['row', { id: 1 }]]))).toThrow('broken iterator');
+  });
+
   it('replays iterators that expose next through a proxy getter', () => {
     const iterator = (id: number) => {
       const items = [id].values();
