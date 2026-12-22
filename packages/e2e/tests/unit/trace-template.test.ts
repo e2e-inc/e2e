@@ -208,11 +208,11 @@ describe('templateTrace and expandTrace', () => {
 
   it('keeps the verdict literal and updates only new evidence for the bound input', () => {
     const company = trace('Acme Corp');
-    const recorded = templateTrace(company, inputs('Acme Corp'), new Map())!;
+    const recorded = templateTrace(company, inputs('Acme Corp'), new Map()).trace!;
     expect(recorded.actions).toEqual(company.actions);
     expect(recorded.endAnchors).toEqual([{ role: 'heading', name: '{{param:/name}}' }]);
-    expect(expandTrace(recorded, inputs('Globex'))).toEqual({ ...trace('Globex'), summary: 'created Acme Corp' });
-    expect(expandTrace(recorded, { ...inputs('Globex'), templates: [] })).toBeUndefined();
+    expect(expandTrace(recorded, inputs('Globex')).trace).toEqual({ ...trace('Globex'), summary: 'created Acme Corp' });
+    expect(expandTrace(recorded, { ...inputs('Globex'), templates: [] }).trace).toBeUndefined();
   });
 
   it('rejects a save that leaves the current or original pending item on screen', () => {
@@ -227,10 +227,10 @@ describe('templateTrace and expandTrace', () => {
       ...trace('Alpha'),
       endAnchors: delta.appeared,
       goneAnchors: delta.gone,
-    }, inputs('Alpha'), start)!;
+    }, inputs('Alpha'), start).trace!;
     const entry = readTraceEntry(buildTraceEntry(recording));
     expect(entry).toBeDefined();
-    const replay = expandTrace(entry!.payload, inputs('Beta'))!;
+    const replay = expandTrace(entry!.payload, inputs('Beta')).trace!;
     const before = redactedNodes([pending('Beta'), ...fields]);
     expect(deltaMismatch(replay, redactedNodes([saved]), before)).toBeUndefined();
     for (const company of ['Beta', 'Alpha']) {
@@ -245,7 +245,7 @@ describe('templateTrace and expandTrace', () => {
   ])('skips a receipt for %s when its text cannot be reliably bound', (value, shown, heading) => {
     const start = redactedNodes([{ ref: { id: 'title', revision: 'r' }, role: 'heading', name: heading }]);
     const receipt = { role: 'alert', name: 'Saved ' + shown };
-    expect(templateTrace({ ...trace(value), endAnchors: [receipt] }, inputs(value), start)).toBeUndefined();
+    expect(templateTrace({ ...trace(value), endAnchors: [receipt] }, inputs(value), start).trace).toBeUndefined();
   });
 
   it.each([
@@ -258,12 +258,47 @@ describe('templateTrace and expandTrace', () => {
       { ref: { id: 'receipt', revision: 'r' }, role, testId: 'receipt', name: `Saved ${value} at ${time}` },
     ]);
     const delta = describeDelta(start, receipt(original, '12:04:31'), false, name(original));
-    const recorded = templateTrace({ ...trace(original), endAnchors: delta.appeared, goneAnchors: delta.gone }, inputs(original), start)!;
-    const replay = expandTrace(readTraceEntry(buildTraceEntry(recorded))!.payload, inputs(current))!;
+    const recorded = templateTrace({ ...trace(original), endAnchors: delta.appeared, goneAnchors: delta.gone }, inputs(original), start).trace!;
+    const replay = expandTrace(readTraceEntry(buildTraceEntry(recorded))!.payload, inputs(current)).trace!;
     const live = receipt(current, '12:05:12');
     expect(deltaMismatch(replay, live, start, name(current))).toBeUndefined();
     expect(deltaMismatch(replay, receipt(original, '12:05:12'), start, name(current))?.missing).toEqual(replay.endAnchors);
     expect(deltaEvidenced(replay, live, [], name(current))).toBe(false);
+  });
+
+  it('requires the current result ID even when the old result has the same label', () => {
+    const result = (value: string) => ({ role: 'textbox', name: 'Result', testId: 'result-' + value, placeholder: 'Search ' + value });
+    const form = { ...trace('Alpha'), endAnchors: [result('Alpha')] };
+    const recorded = templateTrace(form, inputs('Alpha'), new Map()).trace!;
+    const replay = expandTrace(recorded, inputs('Beta')).trace!;
+    expect(replay.endAnchors).toEqual([result('Beta')]);
+    const stale = redactedNodes([{ ref: { id: '1', revision: 'r' }, ...result('Alpha'), attributes: { placeholder: 'Search Beta' } }]);
+    expect(deltaMismatch(replay, stale, new Map(), name('Beta'))?.missing).toEqual(replay.endAnchors);
+  });
+
+  it('refuses oversized recordings and expansions that would clip the outcome', () => {
+    const title = (label: string) => ({ ...trace('Alpha'), endAnchors: [{ role: 'heading', name: label }] });
+    expect(templateTrace(title('x'.repeat(290) + ' Alpha'), inputs('Alpha'), new Map()).trace).toBeUndefined();
+    const longPath = { ...trace('Alpha'), endPath: '/' + 'x'.repeat(4086) + '/Alpha' };
+    expect(templateTrace(longPath, inputs('Alpha'), new Map()).trace).toBeUndefined();
+    const recorded = templateTrace(title('Alpha was saved'), inputs('Alpha'), new Map()).trace!;
+    expect(expandTrace(recorded, inputs('B'.repeat(300))).trace).toBeUndefined();
+  });
+
+  it('checks bound IDs without treating sibling buttons or clock changes as evidence', () => {
+    const edit = (company: string) => ({ role: 'button', name: 'Edit', testId: 'edit-' + company });
+    const created = (company: string, time: string) => ({ testId: 'created-' + company, text: 'Today ' + time });
+    const form = { ...trace('Alpha'), goneAnchors: [edit('Alpha')], endAnchors: [created('Alpha', '10:18')] };
+    const recorded = templateTrace(form, inputs('Alpha'), new Map()).trace!;
+    const replay = expandTrace(recorded, inputs('Beta')).trace!;
+    const screen = (...companies: string[]) => redactedNodes([
+      { ref: { id: 'created', revision: 'r' }, ...created('Beta', '10:42') },
+      ...companies.map((id) => ({ ref: { id, revision: 'r' }, ...edit(id) })),
+    ]);
+    expect(deltaMismatch(replay, screen('Other'), new Map(), name('Beta'))).toBeUndefined();
+    for (const company of ['Alpha', 'Beta']) {
+      expect(deltaMismatch(replay, screen(company), new Map(), name('Beta'))?.present).toHaveLength(1);
+    }
   });
 
   it('binds announcement text and collapsed field values without changing the input', () => {
@@ -274,10 +309,11 @@ describe('templateTrace and expandTrace', () => {
       { role: 'alertdialog', name: `Created ${company}` },
     ];
     const form = { ...trace('Alpha Team'), endAnchors: result('Alpha Team') };
-    const recorded = templateTrace(form, inputs('Alpha  Team'), new Map())!;
-    expect(expandTrace(recorded, inputs('Beta   Team'))?.endAnchors).toEqual(result('Beta Team'));
-    const plain = templateTrace(form, inputs('Alpha Team'), new Map())!;
-    expect(expandTrace(plain, inputs('Beta   Team'))?.endAnchors).toEqual(result('Beta Team'));
+    const recorded = templateTrace(form, inputs('Alpha  Team'), new Map()).trace!;
+    expect(expandTrace(recorded, inputs('Beta   Team')).trace?.endAnchors).toEqual(result('Beta Team'));
+    expect(expandTrace({ ...recorded, endAnchors: form.endAnchors }, inputs('Beta Team')).trace).toBeUndefined();
+    const plain = templateTrace(form, inputs('Alpha Team'), new Map()).trace!;
+    expect(expandTrace(plain, inputs('Beta   Team')).trace?.endAnchors).toEqual(result('Beta Team'));
   });
 
   it('rebinds editable text and search results when the new value overlaps a role', () => {
@@ -287,9 +323,9 @@ describe('templateTrace and expandTrace', () => {
       { role: 'combobox', name: 'City results', value },
     ];
     const form = { ...trace('Alice'), endAnchors: echoes('Alice') };
-    const recorded = templateTrace(form, inputs('Alice'), new Map())!;
-    expect(expandTrace(recorded, inputs('Bo'))?.endAnchors).toEqual(echoes('Bo'));
-    expect(expandTrace(recorded, inputs('Name'))).toBeUndefined();
+    const recorded = templateTrace(form, inputs('Alice'), new Map()).trace!;
+    expect(expandTrace(recorded, inputs('Bo')).trace?.endAnchors).toEqual(echoes('Bo'));
+    expect(expandTrace(recorded, inputs('Name')).trace).toBeUndefined();
   });
 
   it.each(['combobox', 'listbox'])('keeps the fixed %s selection when the typed city changes', (role) => {
@@ -307,14 +343,14 @@ describe('templateTrace and expandTrace', () => {
       endAnchors: [{ ...city, value: 'Warsaw' }, { ...origin, value: 'Warsaw' }, option, previous],
       goneAnchors: [{ ...previous, states: ['selected'] as const }],
     };
-    const recorded = templateTrace(form, step('Warsaw'), new Map())!;
+    const recorded = templateTrace(form, step('Warsaw'), new Map()).trace!;
     expect(recorded).toBeDefined();
     const expected = [{ ...city, value: 'Paris' }, { ...origin, value: 'Warsaw' }, option, previous];
-    expect(expandTrace(recorded, step('Paris'))?.endAnchors).toEqual(expected);
-    const fromBerlin = templateTrace({ ...form, endAnchors: [{ ...city, value: 'Berlin' }, ...form.endAnchors.slice(1)] }, step('Berlin'), new Map())!;
-    expect(expandTrace(fromBerlin, step('Paris'))?.endAnchors).toEqual(expected);
+    expect(expandTrace(recorded, step('Paris')).trace?.endAnchors).toEqual(expected);
+    const fromBerlin = templateTrace({ ...form, endAnchors: [{ ...city, value: 'Berlin' }, ...form.endAnchors.slice(1)] }, step('Berlin'), new Map()).trace!;
+    expect(expandTrace(fromBerlin, step('Paris')).trace?.endAnchors).toEqual(expected);
     const edited = { ...recorded, endAnchors: [{ ...origin, value: '{{param:/name}}' }] };
-    expect(expandTrace(edited, step('Paris'))).toBeUndefined();
+    expect(expandTrace(edited, step('Paris')).trace).toBeUndefined();
   });
 
   it('verifies each Name in its own form after the two values change', () => {
@@ -338,8 +374,8 @@ describe('templateTrace and expandTrace', () => {
         { name: 'type', summary: 'Shipping', target: { role: 'textbox', name: 'Name', within: 'Shipping' }, value: { param: '/shipping' } },
       ],
       endAnchors: delta.appeared,
-    }, step('Alpha', 'Beta'), start)!;
-    const replay = expandTrace(recorded, step('Gamma', 'Delta'))!;
+    }, step('Alpha', 'Beta'), start).trace!;
+    const replay = expandTrace(recorded, step('Gamma', 'Delta')).trace!;
     expect(deltaMismatch(replay, forms('Gamma', 'Delta'), start)).toBeUndefined();
     expect(deltaMismatch(replay, forms('Delta', 'Gamma'), start)?.missing).toHaveLength(2);
   });
@@ -358,14 +394,14 @@ describe('templateTrace and expandTrace', () => {
       ),
     };
     const billing = (value: string) => ({ ...inputs(value), params: { name: value, form: 'Billing' } });
-    expect(templateTrace(scoped, inputs('Acme'), new Map())).toBeUndefined();
-    const recorded = templateTrace(scoped, billing('Acme'), new Map())!;
+    expect(templateTrace(scoped, inputs('Acme'), new Map()).trace).toBeUndefined();
+    const recorded = templateTrace(scoped, billing('Acme'), new Map()).trace!;
     const prefix = 'x'.repeat(79);
     const company = prefix + 'AB';
-    const replay = expandTrace(recorded, billing(company));
+    const replay = expandTrace(recorded, billing(company)).trace;
     expect(replay?.actions).toEqual(scoped.actions);
     expect(replay?.endAnchors).toEqual(result(company, prefix + '…'));
-    expect(expandTrace(recorded, billing('Billing'))).toBeUndefined();
+    expect(expandTrace(recorded, billing('Billing')).trace).toBeUndefined();
   });
 
   it('skips a trace when a fresh input was copied as a literal or used to decide a plan', () => {
@@ -373,14 +409,14 @@ describe('templateTrace and expandTrace', () => {
     const form = trace('20');
     const copied = { name: 'type', summary: 'type 20', target: { role: 'textbox', name: 'Budget' }, value: '20' } as const;
     const choice = { name: 'select', summary: 'choose Starter', target: { role: 'combobox', name: 'Plan' }, value: 'Starter' } as const;
-    expect(templateTrace({ ...form, actions: [copied] }, budget('20'), new Map())).toBeUndefined();
-    expect(templateTrace({ ...form, actions: [...form.actions, choice] }, budget('20'), new Map())).toBeUndefined();
-    expect(expandTrace({ ...form, actions: [...form.actions, choice] }, budget('40'))).toBeUndefined();
+    expect(templateTrace({ ...form, actions: [copied] }, budget('20'), new Map()).trace).toBeUndefined();
+    expect(templateTrace({ ...form, actions: [...form.actions, choice] }, budget('20'), new Map()).trace).toBeUndefined();
+    expect(expandTrace({ ...form, actions: [...form.actions, choice] }, budget('40')).trace).toBeUndefined();
   });
 
   it('refuses to template a recording whose text already spells a placeholder', () => {
     const odd = { ...trace('Acme Corp'), summary: 'typed {{param:/name}} literally' };
-    expect(templateTrace(odd, inputs('Acme Corp'), new Map())).toBeUndefined();
+    expect(templateTrace(odd, inputs('Acme Corp'), new Map()).trace).toBeUndefined();
   });
 
   it('reports a unique() value that another param spells, in any of its spellings, as a collision', () => {
@@ -410,9 +446,9 @@ describe('templateTrace and expandTrace', () => {
 
   it('templates the location paths too, in every spelling a URL gives the value, so a value in the URL follows the run', () => {
     const moved: ActionTrace = { ...trace('Acme & Co'), endPath: '/companies/Acme%20%26%20Co?search=Acme+%26+Co&name=Acme & Co' };
-    const recorded = templateTrace(moved, inputs('Acme & Co'), new Map())!;
+    const recorded = templateTrace(moved, inputs('Acme & Co'), new Map()).trace!;
     expect(recorded.endPath).toBe('/companies/{{param:/name|uri}}?search={{param:/name|form}}&name={{param:/name}}');
-    expect(expandTrace(recorded, inputs('Globex Inc'))?.endPath).toBe('/companies/Globex%20Inc?search=Globex+Inc&name=Globex Inc');
+    expect(expandTrace(recorded, inputs('Globex Inc')).trace?.endPath).toBe('/companies/Globex%20Inc?search=Globex+Inc&name=Globex Inc');
     expect(templateText('/tags/vip?q=vip', [{ pointer: '/tag', value: 'vip' }])).toBe('/tags/{{param:/tag}}?q={{param:/tag}}');
   });
 

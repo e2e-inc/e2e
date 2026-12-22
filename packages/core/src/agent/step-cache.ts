@@ -61,6 +61,7 @@ type EntryRead =
       readonly status: 'miss';
       readonly reason: 'retry' | 'no-entry' | 'invalid-entry';
       readonly unavailable?: true;
+      readonly detail?: string;
     };
 
 type StageOutcome = 'staged' | 'no-change' | 'skipped';
@@ -191,7 +192,7 @@ export class StepTraceSession {
       : { status: 'miss', reason: 'retry' };
     if (read.status === 'miss') {
       if (this.recorder !== undefined) await this.captureStart();
-      this.info = this.missed(read.reason, 0);
+      this.info = this.missed(read.reason, 0, undefined, read.detail);
       const unlisted = read.reason === 'no-entry' && (await this.failIfRekeyed()) === 'unlisted';
       this.failIfStrict(read.unavailable === true || unlisted);
       return undefined;
@@ -217,6 +218,9 @@ export class StepTraceSession {
       throw new AgentError('REPLAY_MISSING', `the screen gave no accessibility tree to replay the recording of this step against, and ${STRICT_HANDS_OFF_NOTHING}`);
     }
     const reason = this.info?.reason ?? 'no-entry';
+    if (reason === 'invalid-entry' && this.info?.detail !== undefined) {
+      throw new AgentError('REPLAY_STALE', this.info.detail);
+    }
     const { toolStop } = this;
     const uncovered =
       reason === 'gap' && toolStop !== undefined
@@ -287,8 +291,8 @@ export class StepTraceSession {
     if (read.status === 'invalid') return { status: 'miss', reason: 'invalid-entry' };
     const entry = readTraceEntry(read.entry);
     if (entry === undefined) return { status: 'miss', reason: 'invalid-entry' };
-    const payload = expandTrace(entry.payload, this.options);
-    if (payload === undefined) return { status: 'miss', reason: 'invalid-entry' };
+    const { trace: payload, detail } = expandTrace(entry.payload, this.options);
+    if (payload === undefined) return { status: 'miss', reason: 'invalid-entry', detail };
     return { status: 'hit', entry: { ...entry, payload } };
   }
 
@@ -454,7 +458,7 @@ export class StepTraceSession {
     const startNodes = redactNodesAgain(this.startNodes, this.redaction);
     const routeMoved = this.startPath !== undefined && endPath !== undefined && !sameRoute(this.startPath, endPath);
     const delta = describeDelta(startNodes, endNodes, routeMoved, this.options.templates);
-    if (delta.incomplete) return this.skipBinding();
+    if (delta.incomplete) return this.skipBinding('Too many confirmations to verify. Split the step into smaller goals.');
     if (delta.appeared.length === 0 && delta.gone.length === 0 && !routeMoved) return 'no-change';
     const trace = recorder.finalize({
       executor: this.options.executor,
@@ -470,14 +474,16 @@ export class StepTraceSession {
     });
     if (trace === undefined) return 'skipped';
     if (trace.startPath === undefined && !opensWithNavigate(trace)) return 'skipped';
-    const templated = templateTrace(trace, this.options, startNodes);
-    if (templated === undefined) return this.skipBinding();
+    const { trace: templated, detail } = templateTrace(trace, this.options, startNodes);
+    if (templated === undefined) return this.skipBinding(detail);
     this.cache.staged.push({ kind: 'write', keyHash: this.keyHash, trace: templated, step: this.options.step });
     return 'staged';
   }
 
-  private skipBinding(): 'skipped' {
-    if (this.info !== undefined && this.options.templates.length > 0) this.info = { ...this.info, notRecorded: 'param-collision' };
+  private skipBinding(detail: string): 'skipped' {
+    if (this.info !== undefined && this.options.templates.length > 0) {
+      this.info = { ...this.info, notRecorded: 'param-collision', detail: this.info.detail ?? this.reportable(detail) };
+    }
     return 'skipped';
   }
 

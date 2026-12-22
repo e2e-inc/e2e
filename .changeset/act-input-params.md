@@ -1,10 +1,17 @@
 ---
-'e2e': patch
-'@e2e-dev/core': patch
+'e2e': minor
+'@e2e-dev/core': minor
 ---
 
-Fix `agent.act` replay so a `unique()` value that matches a label or row ID cannot change the selected option or redirect a click.
+**Breaking:** Bind `unique()` inputs to field fills so a matching label or row ID cannot redirect a replayed action.
 
-Custom executors can use `actions.typeParam(target, path)` with a JSON Pointer from `step.inputParams`. The built-in agent uses `type_param`.
+#### Migration
 
-Re-record older `unique()` steps. Only simple forms replay. Fill each fresh value by reference and name the fixed options and final button in the instruction or plain params. Other `unique()` steps run live and fail under `--strict-cache` even after re-recording. See [fresh inputs](https://e2e.com/docs/reference/agent#unique).
+Re-record existing `unique()` steps. Use one submit per step and name the button and fixed choices in the instruction or plain params. Unsupported steps run live and fail under `--strict-cache`.
+
+Custom executors should pass the JSON Pointer from `step.inputParams` to `actions.typeParam`. Implement this method in action adapters. Custom cache stores must accept `{ param: string }` alongside literal strings for recorded fills.
+
+```diff
+- await actions.type(target, name)
++ await actions.typeParam(target, '/name')
+```

@@ -897,7 +897,7 @@ test('needs db', async () => {});
         const { results } = await checkout((round) => [{ toolName: 'lookup_account', input: { [accounts(round)]: true } }, 'add', 'pay'], () => ({ lookup_account: lookupAccount }), {
           params: (round) => ({ account: unique(accounts(round)) }),
         });
-        expect(results[1]?.cache).toMatchObject({ mode: 'missed', replayedActions: 0 });
+        expect(results[1]?.cache).toMatchObject({ mode: 'missed', reason: 'no-entry', replayedActions: 0 });
         expect(seen).toEqual(['acct-111', 'acct-222']);
       });
 
@@ -914,7 +914,7 @@ test('needs db', async () => {});
         const { results } = await checkout((round) => [{ toolName: 'lookup_order', input: { id: Number(ids(round)) } }, 'add', 'pay'], () => ({ lookup_order: lookupOrder }), {
           params: (round) => ({ id: unique(ids(round)) }),
         });
-        expect(results[1]?.cache).toMatchObject({ mode: 'missed', replayedActions: 0 });
+        expect(results[1]?.cache).toMatchObject({ mode: 'missed', reason: 'no-entry', replayedActions: 0 });
         expect(seen).toEqual([11_111_111, 22_222_222]);
       });
 

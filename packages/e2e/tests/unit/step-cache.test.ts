@@ -344,7 +344,7 @@ describe('StepTraceSession', () => {
         actions: [{ name: 'navigate', url, summary: 'open company' }],
       }), host, { params: { name: 'new' }, templates: [{ pointer: '/name', value: 'new' }] });
       expect(await session.begin()).toBeUndefined();
-      expect(session.cacheInfo).toMatchObject({ mode: 'missed', reason: 'invalid-entry' });
+      expect(session.cacheInfo).toMatchObject({ mode: 'missed', reason: 'invalid-entry', detail: expect.stringContaining('simple forms') });
     }
     expect(navigate).not.toHaveBeenCalled();
   });
@@ -359,7 +359,7 @@ describe('StepTraceSession', () => {
     session.record({ name: 'type', node: redacted({ ref: { id: '1', revision: 'r' }, role: 'textbox', name: 'Title' }), source: { kind: 'param', pointer: '/title', value: 'Daily' } });
     await session.conclude('passed', 'created the Daily reminder');
     expect(context.staged).toEqual([]);
-    expect(session.cacheInfo).toMatchObject({ mode: 'missed', notRecorded: 'param-collision' });
+    expect(session.cacheInfo).toMatchObject({ mode: 'missed', notRecorded: 'param-collision', detail: expect.stringContaining('overlaps') });
   });
 
   it('self-finalizes on a minted-id route match, and refuses non-matching end routes even when anchors match', async () => {

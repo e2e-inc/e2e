@@ -91,7 +91,40 @@ describe('describeDelta', () => {
     expect(delta.appeared[0]).toEqual({ role: 'listitem', text: 'Row 0' });
     expect(delta.appeared.at(-1)).toEqual({ role: 'listitem', text: `Row ${MAX_TRACE_ANCHORS - 1}` });
     expect(describeDelta(end, none, false).gone).toEqual(delta.appeared);
-    expect(describeDelta(none, end, false, [{ pointer: '/name', value: 'Row' }]).incomplete).toBe(true);
+    const inputs = [{ pointer: '/name', value: 'Row' }];
+    expect(describeDelta(none, end, false, inputs).incomplete).toBe(true);
+    const full = nodes([...list.slice(0, MAX_TRACE_ANCHORS), savedMarker]);
+    expect(describeDelta(none, full, false, inputs).incomplete).toBe(true);
+  });
+
+  it('ignores ticking announcements on both sides of a fresh fill', () => {
+    const screen = (time: string) => nodes([
+      node('sync', { role: 'alert', text: 'Last sync ' + time }),
+      node('status', { role: 'status', text: 'Viewing Alpha at ' + time }),
+    ]);
+    expect(describeDelta(screen('12:01'), screen('12:02'), false, [{ pointer: '/name', value: 'Alpha' }]))
+      .toEqual({ appeared: [], gone: [] });
+  });
+
+  it('rejects a visible error behind the same accessible success label', () => {
+    const message = (text: string) => nodes([node('s', { role: 'status', name: 'Saved', text })]);
+    const inputs = [{ pointer: '/name', value: 'Beta' }];
+    const { appeared: endAnchors } = describeDelta(none, message('Saved'), false, inputs);
+    const failed = deltaMismatch({ endAnchors }, message('Failed to save Beta'), none, inputs);
+    expect(failed?.missing).toEqual(endAnchors);
+    expect(failed?.unrecordedAlerts).toHaveLength(1);
+  });
+
+  it('keeps an empty search field scoped when a sibling form has the same field', () => {
+    const form = (name: string, value?: string) => {
+      const search = node(name, { role: 'searchbox', name: 'Search', ...(value === undefined ? {} : { value }) });
+      const legend = node(name + 'Legend', { text: name });
+      return [node(name + 'Form', { role: 'group', name, children: [legend, search] }), legend, search];
+    };
+    const start = nodes([...form('People'), ...form('Orders')]);
+    const end = nodes([...form('People', 'Alpha'), ...form('Orders')]);
+    const delta = describeDelta(start, end, false, [{ pointer: '/name', value: 'Alpha' }]);
+    expect(delta.gone).toEqual([{ role: 'searchbox', name: 'Search', within: 'People' }]);
   });
 
   it('records typed field values redacted, and never carries a secure value or secret plaintext', () => {

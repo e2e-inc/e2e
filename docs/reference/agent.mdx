@@ -553,7 +553,7 @@ or how much to spend. Changing a plain param changes the cache key. A
 recording cannot tell how a different input would affect every decision.
 
 ```ts
-await agent.act('create a company named {name}', {
+await agent.act('Enter {name} and tap Create company', {
   params: { name: unique(`Acme ${Date.now()}`) },
 });
 ```
