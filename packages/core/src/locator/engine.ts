@@ -633,7 +633,7 @@ export class LocatorEngine {
       );
     }
     const deadline = this.deadline(timeoutMs);
-    await this.performUntil(expression, { kind: 'focus' }, deadline);
+    await this.performUntil(expression, { kind: 'focus', resetSelection: true }, deadline);
     const timedOut = (typed: number): TestError =>
       new TestError(
         'ACTION_FAILED',

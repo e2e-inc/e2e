@@ -438,7 +438,8 @@ export async function dispatchLocatorAction(
       await setChecked(target, action.kind === 'check', operation);
       return;
     case 'focus':
-      if (target.kind === 'locator') await target.locator.focus({ timeout });
+      if (action.resetSelection === true) await (target.kind === 'locator' ? target.locator.pressSequentially('', { timeout }) : target.element.type(''));
+      else if (target.kind === 'locator') await target.locator.focus({ timeout });
       else await target.element.focus();
       return;
     case 'blur':

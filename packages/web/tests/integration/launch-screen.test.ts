@@ -36,6 +36,10 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
         loaded = true;
       }
       response.setHeader('content-type', 'text/html; charset=utf-8');
+      if (request.url === '/slug-form') {
+        response.end('<!doctype html><label>Slug <input></label><label>Title <input value="Draft"></label><button>Other</button>');
+        return;
+      }
       if (request.url === '/stalled') {
         response.end('<title>Ready</title><img src="/hangs">');
         return;
@@ -153,6 +157,26 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
       await context.app.open();
       await expect(context.screen.navigate('/empty')).rejects.toMatchObject({ code: 'ACTION_FAILED' });
       await expect(context.screen.navigate('/download')).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+    });
+  }
+
+  for (const browser of ['chromium', 'firefox'] as const) {
+    it.runIf(browser === 'chromium' || existsSync(firefox.executablePath()))(`moves the caret of a field that lost focus to the start before pressSequentially() types in ${browser}, as Playwright does`, async () => {
+      await using context = await launch(web({ browser }), { app: { url } });
+      const slug = context.screen.getByRole('textbox', { name: 'Slug' });
+      const title = context.screen.getByRole('textbox', { name: 'Title' });
+      const other = context.screen.getByRole('button', { name: 'Other' });
+      await context.screen.navigate('/slug-form');
+      await slug.fill('abc');
+      await other.click();
+      await slug.pressSequentially('d');
+      expect(await slug.inputValue()).toBe('dabc');
+      await title.dblclick();
+      await other.click();
+      await title.pressSequentially('X');
+      expect(await title.inputValue()).toBe('XDraft');
+      await title.pressSequentially('Y');
+      expect(await title.inputValue()).toBe('XYDraft');
     });
   }
 

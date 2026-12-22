@@ -184,7 +184,7 @@ function act(step: Step, action: LocatorAction): Promise<void> {
     case 'longPress':
       return step.touchscreen ? touchLongPressNode(step, action.durationMs) : longPressNode(step, action.durationMs);
     case 'focus':
-      return focus(step);
+      return focus(step, action.resetSelection === true);
     case 'blur':
       return waitReady(step, 'checkConnected').then(() => sendOp(step.budget, step, 'blur'));
     case 'scrollIntoView':
@@ -285,9 +285,9 @@ async function primaryTap(step: Step, skip?: () => Promise<boolean>): Promise<vo
   await clickNode(step, target, {}, skip);
 }
 
-async function focus(step: Step): Promise<void> {
+async function focus(step: Step, resetSelection: boolean): Promise<void> {
   await waitReady(step, 'checkConnected');
-  await focusNode(step, false);
+  await focusNode(step, resetSelection);
 }
 
 async function focusNode(step: Step, resetSelection: boolean): Promise<void> {

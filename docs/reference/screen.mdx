@@ -1248,7 +1248,9 @@ never reacts to it. Use [`pressSequentially`](#presssequentially) for those.
 
 #### `pressSequentially`
 
-Types through the engine's keyboard and appends to the current content.
+Types through the engine's keyboard at the field's caret. On the web, as in
+Playwright, an `<input>` that did not hold focus first gets its caret moved to
+the start, so the text goes before its value.
 
 ```ts
 pressSequentially(text: string, options?: PressSequentiallyOptions): Promise<void>;

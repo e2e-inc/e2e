@@ -405,10 +405,19 @@ export type LocatorAction =
         | 'check'
         | 'uncheck'
         | 'clear'
-        | 'focus'
         | 'blur'
         | 'hover'
         | 'scrollIntoView';
+    }
+  | {
+      readonly kind: 'focus';
+      /**
+       * Set by `pressSequentially()`. When the node did not hold focus and is
+       * an `<input>`, move its caret to the start once it takes focus, as
+       * Playwright does before it types, so the keys do not land at the
+       * caret or selection the input kept from an earlier focus.
+       */
+      readonly resetSelection?: true;
     }
   | { readonly kind: 'longPress'; readonly durationMs?: number }
   | { readonly kind: 'fill'; readonly value: string; readonly sensitive: boolean }

@@ -388,7 +388,7 @@ reaches the engine.
 | `screen.tapAt`, `tap({ position })` | `performAt` with the `tap` pointer kind |
 | `screen.doubleTapAt` | `performAt` with the `doubleTap` pointer kind |
 | `screen.swipe({ from, to })` | `performAt` with the `swipeTo` pointer kind |
-| `locator.pressSequentially` | the `focus` action and `keyboard`; the harness composes `focus` then `keyboard.type` |
+| `locator.pressSequentially` | the `focus` action and `keyboard`; the harness composes `focus` with `resetSelection` then `keyboard.type` |
 | `test.setup` sessions, the `session:` option, `context.storage.get()` and `set()` | `storage` |
 | `screen.screenshot()`, assertion evidence, the failure screenshot | `artifacts` |
 | `locator.screenshot()` | `artifacts`, with `observe` and `locate`; the `scrollIntoView` action when declared |
@@ -1122,7 +1122,7 @@ dispatch on a handle without it.
 | `press` | `key` | yes | - |
 | `check` | - | yes | - |
 | `uncheck` | - | yes | - |
-| `focus` | - | yes | - |
+| `focus` | `resetSelection?: true` from `pressSequentially()`: when the node did not hold focus and is an `<input>`, move its caret to the start, as Playwright does | yes | - |
 | `blur` | - | yes | - |
 | `hover` | - | yes | yes |
 | `scrollIntoView` | - | yes | - |
@@ -1205,11 +1205,11 @@ export type LocatorAction =
         | 'check'
         | 'uncheck'
         | 'clear'
-        | 'focus'
         | 'blur'
         | 'hover'
         | 'scrollIntoView';
     }
+  | { readonly kind: 'focus'; readonly resetSelection?: true }
   | { readonly kind: 'longPress'; readonly durationMs?: number }
   | { readonly kind: 'fill'; readonly value: string; readonly sensitive: boolean }
   | { readonly kind: 'press'; readonly key: Key }
