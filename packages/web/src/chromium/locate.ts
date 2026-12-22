@@ -309,7 +309,7 @@ function directFilter(expression: LocatorExpression): AllCandidateFilter | undef
           (part.hasNot === undefined || visit(part.hasNot, true))
         );
       case 'query': {
-        if (part.scope !== undefined && !visit(part.scope, false)) return false;
+        if (part.scope !== undefined && !visit(part.scope, inHas)) return false;
         switch (part.query.kind) {
           case 'role':
             if (part.query.value.kind !== 'string') return false;
