@@ -1,6 +1,6 @@
 
 import { spawnSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -450,6 +450,19 @@ test.describe('flow', { serial: true${skip ? ', skip: true' : ''} }, () => {
     };
     assertValidReport(folded);
     expect(folded.run.serialGroups.flatMap((group) => group.attempts.map((attempt) => [attempt.index, attempt.members.map((member) => member.status)]))).toEqual([[1, ['passed']]]);
+  });
+
+  it('refuses an output over the default tests glob when every target sets its own tests, and keeps the test files there', () => {
+    const kept = 'tests/results/keep.e2e.ts';
+    const created = project({
+      'live/a.e2e.ts': test('live'),
+      [kept]: test('keep'),
+      'e2e.config.ts': configSource([fakeTarget('web', ", tests: 'live/**/*.e2e.ts'")], "output: 'tests',"),
+    });
+    const run = cli(created.dir, ['run']);
+    expect(run.status).toBe(2);
+    expect(run.stdout + run.stderr).toContain('INVALID_CONFIG');
+    expect(existsSync(path.join(created.dir, kept))).toBe(true);
   });
 
   it('reruns a failed serial member the target grep keeps off with --last-failed, beside the member that brings it', async () => {

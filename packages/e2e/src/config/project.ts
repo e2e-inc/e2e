@@ -19,7 +19,7 @@ import { basicAuthPasswords, checkBasicAuthSecrets } from '@e2e-dev/core/lib/con
 import { isCiMode, resolveAgents, resolveCacheConfig, resolveSecrets, withProjectSecrets, type CacheDirSource, type ResolvedConfig as AutomationConfig } from '@e2e-dev/core/lib/config/resolve';
 import { resolveExpectConfig } from './expect-group.ts';
 import { bindTargets, digestTargets, resolveTargets, type PortAssignments, type ResolvedTarget } from './targets.ts';
-import { DEFAULT_TESTS_GLOB, normalizeTests, titlePatterns } from './test-globs.ts';
+import { normalizeTests, titlePatterns } from './test-globs.ts';
 
 export { isCiMode, resolveAvailableSecrets, type ResolvedCredential, type ResolvedLimits } from '@e2e-dev/core/lib/config/resolve';
 export type { PortAssignments, ResolvedTarget } from './targets.ts';
@@ -346,10 +346,7 @@ export function validateOutput(
 }
 
 function guardedTestLists(tests: readonly string[], targets: readonly ResolvedTarget[]): (readonly string[])[] {
-  const lists = new Map<string, readonly string[]>();
-  if (tests.length !== 1 || tests[0] !== DEFAULT_TESTS_GLOB) lists.set(JSON.stringify(tests), tests);
-  for (const target of targets) lists.set(JSON.stringify(target.tests), target.tests);
-  return [...lists.values()];
+  return [...new Map([tests, ...targets.map((target) => target.tests)].map((list) => [JSON.stringify(list), list])).values()];
 }
 
 const ARTIFACTS_KEYS = new Set(['store']);

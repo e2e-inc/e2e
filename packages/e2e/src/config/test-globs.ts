@@ -5,7 +5,7 @@ import { ConfigurationError } from '@e2e-dev/core/lib/internal/errors';
 import { compileGlob, compileGlobList, literalPrefix } from '@e2e-dev/core/lib/internal/globs';
 import { describeValue } from '@e2e-dev/core/lib/config/validate';
 
-export const DEFAULT_TESTS_GLOB = 'tests/**/*.e2e.ts';
+const DEFAULT_TESTS_GLOB = 'tests/**/*.e2e.ts';
 
 export function normalizeTests(tests: unknown, projectRoot: string, label = 'tests'): readonly string[] {
   const patterns = tests === undefined ? [DEFAULT_TESTS_GLOB] : tests;
