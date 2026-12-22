@@ -715,24 +715,26 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
         return outset;
       };
       const { offsetWidth, offsetHeight } = parent instanceof HTMLElement ? parent : { offsetWidth: 0, offsetHeight: 0 };
-      const span = (low: number, size: number, offset: number, client: number, overflow: string, edges: readonly string[]): readonly [number, number] => {
+      const span = (low: number, size: number, offset: number, client: number, clientLow: number, overflow: string, edges: readonly string[]): readonly [number, number] => {
         const [borderLow = 0, borderHigh = 0, paddingLow = 0, paddingHigh = 0] = edges.map(px);
         const scale = transform === 'scaled' && offset > 0 ? size / (offset * zoom) : 1;
         const rotated = transform === 'turned';
         const gutter = (offset - client) * zoom - borderLow - borderHigh;
-        const farInset = gutter > zoom ? borderHigh + gutter : borderHigh;
-        const start = rotated ? low : low + borderLow * scale;
+        const lowGutter = clientLow * zoom - borderLow > zoom ? Math.min(gutter, clientLow * zoom - borderLow) : 0;
+        const farGutter = gutter - lowGutter;
+        const farInset = farGutter > zoom ? borderHigh + farGutter : borderHigh;
+        const start = rotated ? low : low + (borderLow + lowGutter) * scale;
         const end = rotated ? low + size : low + size - farInset * scale;
         if (overflow !== 'clip') return [start, end];
         return [start - visualOutset(borderLow, paddingLow) * scale, end + visualOutset(borderHigh, paddingHigh) * scale];
       };
       if (style.overflowX !== 'visible') {
-        const [start, end] = span(inner.left, inner.width, offsetWidth, parent.clientWidth, style.overflowX, [style.borderLeftWidth, style.borderRightWidth, style.paddingLeft, style.paddingRight]);
+        const [start, end] = span(inner.left, inner.width, offsetWidth, parent.clientWidth, parent.clientLeft, style.overflowX, [style.borderLeftWidth, style.borderRightWidth, style.paddingLeft, style.paddingRight]);
         left = Math.max(left, start);
         right = Math.min(right, end);
       }
       if (style.overflowY !== 'visible') {
-        const [start, end] = span(inner.top, inner.height, offsetHeight, parent.clientHeight, style.overflowY, [style.borderTopWidth, style.borderBottomWidth, style.paddingTop, style.paddingBottom]);
+        const [start, end] = span(inner.top, inner.height, offsetHeight, parent.clientHeight, parent.clientTop, style.overflowY, [style.borderTopWidth, style.borderBottomWidth, style.paddingTop, style.paddingBottom]);
         top = Math.max(top, start);
         bottom = Math.min(bottom, end);
       }
