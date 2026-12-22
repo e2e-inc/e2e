@@ -1139,7 +1139,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     if (walk.visited.has(el)) return '';
     walk.visited.add(el);
     const contentsRoot = style?.display === 'contents' && (getAttr(el, 'aria-hidden') ?? '').toLowerCase() !== 'true';
-    if (!walk.hiddenAllowed && !contentsRoot && isNameHidden(el, style)) return '';
+    if (!walk.hiddenAllowed && (isFoldedAway(el) || (!contentsRoot && isNameHidden(el, style)))) return '';
     const referenced = referencedNamesOf(el, walk);
     if (referenced !== null) return referenced.join(' ');
     const embedded = walk.accessible ? embeddedControlNameOf(el, walk) : null;
@@ -1625,12 +1625,19 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     return skip === '' ? !details.hasAttribute('open') : skipsContents(details, style);
   });
 
+  const foldsChild = (parent: Element, el: Element): boolean =>
+    localOf(parent) === 'details' && isHtml(parent) && foldsBody(parent) && firstSummaryOf(parent) !== el;
+
   const isInClosedDetails = memoizedUp((el) => flatParentOf(el), (el: Element): boolean => {
     const parent = flatParentOf(el);
     if (parent === null) return false;
-    if (localOf(parent) === 'details' && isHtml(parent) && foldsBody(parent) && firstSummaryOf(parent) !== el) return true;
-    return isInClosedDetails(parent);
+    return foldsChild(parent, el) || isInClosedDetails(parent);
   });
+
+  const isFoldedAway = (el: Element): boolean => {
+    const parent = flatParentOf(el);
+    return parent !== null && (skipsContents(parent, styleOf(parent)) || foldsChild(parent, el));
+  };
 
   const isSkippedContent = memoizedUp((el) => flatParentOf(el), (el: Element): boolean => {
     const parent = flatParentOf(el);
