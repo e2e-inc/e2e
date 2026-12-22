@@ -169,13 +169,12 @@ describe('AttemptSession', () => {
     }
     if (reason === 'cancellation') controller.abort(failure);
     release.resolve();
-    if (reason === 'last tab closes') {
-      await expect(opening).rejects.toMatchObject({ code: 'NODE_STALE' });
-      expect(owner.current().page).toBeNull();
-    } else {
-      await expect(opening).rejects.toBe(failure);
-      expect(owner.current().page).toBe(first.page);
-    }
+    const lastTab = reason === 'last tab closes';
+    const cause: unknown = await opening.then(() => undefined, (error: unknown) => error);
+    expect(cause).toBeInstanceOf(Error);
+    expect(cause === failure).toBe(!lastTab);
+    expect((cause as { code?: string }).code).toBe(lastTab ? 'NODE_STALE' : undefined);
+    expect(owner.current().page).toBe(lastTab ? null : first.page);
     expect(close).toHaveBeenCalledOnce();
     expect(owner.openTabs().map((tab) => tab.page)).toEqual(reason === 'last tab closes' ? [] : [first.page]);
     expect(during).toEqual([first.page]);

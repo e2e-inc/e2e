@@ -243,7 +243,7 @@ test('held trigger', { timeout: 1_000 }, async ({ launch, screen }) => {
       expect(released).toEqual(held);
       expect(attempt.status).toBe('passed');
       expect(attempt.secondaryErrors).toEqual([]);
-      if (kind === 'step') expect(attempt.steps.map((step) => [step.api, step.status])).toContainEqual(['screen.navigate', 'cancelled']);
+      expect(attempt.steps.filter((step) => step.api === 'screen.navigate').map((step) => step.status)).toEqual(kind === 'step' ? ['cancelled'] : []);
     } finally {
       project.cleanup();
     }

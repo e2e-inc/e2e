@@ -459,17 +459,14 @@ describe('context.waitForScreen', () => {
     for (let tick = 0; tick < 100 && !armed(); tick++) await Promise.resolve();
     expect(armed()).toBe(true);
     vi.setSystemTime(Date.now() + delay);
-    if (delay === 40) {
-      await expect(wait).rejects.toMatchObject({
-        code: 'ACTION_FAILED',
-        message: expect.stringContaining('trigger did not finish in time'),
-      });
-      expect(trigger).not.toHaveBeenCalled();
-      expect(await context.screens()).toHaveLength(1);
-    } else {
-      await expect(wait.then((popup) => popup.title())).resolves.toBe('Popup');
-      expect(trigger).toHaveBeenCalledOnce();
-    }
+    const outcome = await wait.then((popup) => popup.title(), (error: unknown) => error);
+    const expected = delay === 40
+      ? { outcome: { code: 'ACTION_FAILED', message: 'trigger did not finish in time' }, calls: 0, screens: 1 }
+      : { outcome: 'Popup', calls: 1, screens: 2 };
+    const seen = outcome instanceof TestError
+      ? { code: outcome.code, message: /trigger did not finish in time/.exec(outcome.message)?.[0] }
+      : outcome;
+    expect({ outcome: seen, calls: trigger.mock.calls.length, screens: (await context.screens()).length }).toEqual(expected);
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -546,8 +543,10 @@ describe('context.waitForScreen', () => {
       vi.setSystemTime(Date.now() + elapsed);
       throw problem;
     }, { timeout: 60 }));
-    if (elapsed < 60) expect(result).toBe(problem);
-    else expect(result).toMatchObject({ code: 'ACTION_FAILED', cause: problem, message: expect.stringContaining('give the action a shorter timeout') });
+    const expired = elapsed >= 60;
+    expect(result === problem).toBe(!expired);
+    expect(result).toMatchObject(expired ? { code: 'ACTION_FAILED', cause: problem } : { code: 'LOCATOR_NOT_FOUND' });
+    expect(String(result).includes('give the action a shorter timeout')).toBe(expired);
     expect(vi.getTimerCount()).toBe(0);
   });
 

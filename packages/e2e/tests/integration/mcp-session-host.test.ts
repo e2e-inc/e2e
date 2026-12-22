@@ -1477,10 +1477,8 @@ return [(await first) === fallback, second === fallback];`;
       return outcomes;
     }`;
     try {
-      if (boundary === 'command') {
-        const failed = await run(`await context.waitForScreen(${subscribe})`);
-        expect(failed.result.content).toMatchObject([{ text: expect.stringContaining('stop listening') }]);
-      }
+      const failed = boundary === 'command' ? await run(`await context.waitForScreen(${subscribe})`) : undefined;
+      expect(JSON.stringify(failed?.result.content ?? []).includes('stop listening')).toBe(boundary === 'command');
       const { result } = await run(boundary === 'command' ? `return await (${deliver})();` : `
         let attempts = 0;
         let outcomes;
@@ -1748,12 +1746,12 @@ await context.waitForScreen(() => ${action}, { timeout: 200 });`);
       const waiting = route!();
       expect(await Promise.race([entered.promise.then(() => 'started'), waiting])).toBe('started');
       const next = await run('return "next";');
-      if (stage === 'slow open') {
-        expect(next.errorCode).toBe('CLEANUP_TIMEOUT');
-        expect((await run('return "blocked";')).errorCode).toBe('CLEANUP_TIMEOUT');
-      } else {
-        expect(next.result.content).toMatchObject([{ text: expect.stringMatching(/^Returned: "next"\n/) }]);
-      }
+      const slow = stage === 'slow open';
+      expect(next.errorCode).toBe(slow ? 'CLEANUP_TIMEOUT' : undefined);
+      const text = next.result.content.map((part) => ('text' in part ? part.text : '')).join('\n');
+      expect(text.startsWith('Returned: "next"\n')).toBe(!slow);
+      const blocked = slow ? await run('return "blocked";') : undefined;
+      expect(blocked?.errorCode).toBe(slow ? 'CLEANUP_TIMEOUT' : undefined);
       release.open();
       expect(await waiting).toBe('CANCELLED');
       await vi.waitFor(() => expect(windows.list()).toHaveLength(1));
@@ -1805,8 +1803,8 @@ await context.waitForScreen(() => ${action}, { timeout: 200 });`);
       const { result, errorCode } = await coded.call(id, 'navigate', { url: '/overrun' }, extra);
       expect(errorCode).toBe(failed ? 'APP_UNREACHABLE' : 'CLEANUP_TIMEOUT');
       expect(result.isError).toBe(true);
-      const cleanup = { text: expect.stringContaining('CLEANUP_TIMEOUT') };
-      expect(result.content).toMatchObject(failed ? [{ text: expect.stringContaining('navigation refused') }, cleanup] : [cleanup]);
+      const expected = failed ? ['navigation refused', 'CLEANUP_TIMEOUT'] : ['CLEANUP_TIMEOUT'];
+      expect(result.content).toMatchObject(expected.map((text) => ({ text: expect.stringContaining(text) })));
     } finally {
       clearTimeout(fallback);
       release.open();

@@ -742,10 +742,8 @@ ${overlap ? '' : 'await start(tab);'}`);
       release.open();
       await vi.waitFor(() => expect(server.requests.some(item => item.url.startsWith('/result/'))).toBe(true), { timeout: 5_000 });
       expect(server.requests.map(item => item.url)).toContain('/result/ok');
-      if (!overlap) {
-        await vi.waitFor(() => expect(server.requests.some(item => item.url.startsWith('/wait/'))).toBe(true), { timeout: 5_000 });
-        expect(server.requests.map(item => item.url)).toContain('/wait/opened');
-      }
+      const waits = () => server.requests.map(item => item.url).filter(url => url.startsWith('/wait/'));
+      await expect.poll(waits, { timeout: 5_000 }).toEqual(overlap ? [] : ['/wait/opened']);
       const next = await runCode('return new URL(await screen.url()).pathname;');
       expect(next.text).toMatch(/^Returned: "\/"\n/);
     } finally {
