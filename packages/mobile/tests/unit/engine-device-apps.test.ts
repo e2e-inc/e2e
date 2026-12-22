@@ -3,7 +3,7 @@ import { AppError } from 'agent-device';
 import { ANDROID_APP_PACKAGE, SETTINGS_NODES, SETTINGS_SNAPSHOT } from '../helpers/fake-client.ts';
 import { navigationLabel } from '@e2e-dev/core/engine';
 import { cleanup, harness, navigatorFor, openHandle, operation, recordedExtensions, stepFactory, UNREAD_SCREEN } from '../helpers/harness.ts';
-import { deferred, remoteTool } from '../helpers/engine.ts';
+import { deferred, observed, remoteTool } from '../helpers/engine.ts';
 
 vi.mock('node:fs', async (original) => {
   const fs = await original<typeof import('node:fs')>();
@@ -42,6 +42,38 @@ describe('context apps and settings', () => {
     await expect(handle.observe!({}, operation())).rejects.toMatchObject({ code: 'INVALID_STATE' });
     await handle.openApp!({ launchArguments: ['--fresh'] }, operation());
     expect(h.fake.lastArgs('apps.open')).toMatchObject({ app: 'Settings', relaunch: true, launchArgs: ['--fresh'] });
+  });
+
+  it.each(['ios', 'android'] as const)('starts the app fresh with the configured arguments and permissions after installing over it on %s', async (platform) => {
+    const h = harness({ platform, bundleId: 'com.example.app', launchArguments: { e2e: true }, permissions: { camera: 'grant' } });
+    h.fake.respond('apps.open', () => ({ appName: 'Example', appBundleId: 'com.example.app' }));
+    h.fake.respond('apps.install', () => ({ bundleId: 'com.example.app' }));
+    const handle = await openHandle(h);
+    const configured = h.fake.lastArgs('apps.open');
+    expect(configured).toMatchObject({ app: 'com.example.app', relaunch: true, launchArgs: expect.any(Array) });
+
+    await appFor(h).install('/project/b/App.app');
+    await expect(handle.observe!({}, operation())).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    const before = h.fake.calls.length;
+    await handle.openApp!(undefined, operation());
+    expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual(['settings.update', 'apps.open', 'capture.snapshot']);
+    expect(h.fake.lastArgs('apps.open')).toEqual(configured);
+
+    await appFor(h).install('/project/b/App.app');
+    await handle.openApp!({ launchArguments: ['--fresh'] }, operation());
+    expect(h.fake.lastArgs('apps.open')).toMatchObject({ relaunch: true, launchArgs: ['--fresh'] });
+  });
+
+  it('keeps the running app and its located nodes when another app is installed', async () => {
+    const h = harness();
+    h.fake.respond('apps.open', () => ({ appName: 'Settings', appBundleId: 'com.apple.Preferences' }));
+    const handle = await openHandle(h);
+    const about = await observed(h, 'About');
+    h.fake.respond('apps.install', () => ({ bundleId: 'com.other' }));
+    await appFor(h).install('/project/b/Other.app');
+    await handle.perform!(about.ref, { kind: 'tap' }, operation());
+    await handle.openApp!(undefined, operation());
+    expect(h.fake.lastArgs('apps.open')).toEqual({ snapshot: false, app: 'Settings', platform: 'ios' });
   });
 
   it('closes only a pinned app the handle launched, once, even across an unfinished launch', async () => {

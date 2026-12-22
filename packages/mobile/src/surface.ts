@@ -1389,6 +1389,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     );
     const installed: InstalledApp = installedIdentity(result, app, resolved, "the target's `app.bundleId` or installApp's `app` option");
     if (options.reinstall === true && app !== undefined) this.forgetRemovedApp(app, installed.app);
+    else if (this.handle?.launched.has(installed.app) === true) this.forgetRemovedApp(installed.app, installed.app);
     if (engineBuild) {
       const pinned = this.pinnedApp;
       this.installedApp = installed.app;
