@@ -28,9 +28,11 @@ export class SoftFailures {
   }
 }
 
+const KEPT_CODES: ReadonlySet<string> = new Set(['ASSERTION_FAILED', 'LOCATOR_AMBIGUOUS']);
+
 function keepOrThrow(error: unknown, soft: SoftFailures | undefined): void {
   const classified = classifyError(error);
-  if (classified.code !== 'ASSERTION_FAILED' || soft?.keep(classified) !== true) throw error;
+  if (!KEPT_CODES.has(classified.code) || soft?.keep(classified) !== true) throw error;
 }
 
 const CHAINS: ReadonlySet<string | symbol> = new Set(['not', 'resolves', 'rejects']);
