@@ -59,8 +59,9 @@ function foldRerun(current: ReportResult, history: readonly ReportResult[]): Rep
 function foldGroup(current: ReportSerialGroup, before: readonly ReportSerialGroup[]): ReportSerialGroup {
   if (before.length === 0) return current;
   const prior = before.flatMap((group) => group.attempts);
-  const unique = before.length === 1 ? prior : new Map(prior.map((attempt) => [attempt.id, attempt])).values();
-  const attempts = [...unique, ...current.attempts].map((attempt, index) => ({ ...attempt, index }));
+  const unique = before.length === 1 ? prior : [...new Map(prior.map((attempt) => [attempt.id, attempt])).values()];
+  const ordered = unique.length === prior.length ? prior : unique.toSorted((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt));
+  const attempts = [...ordered, ...current.attempts].map((attempt, index) => ({ ...attempt, index }));
   return { ...current, attempts };
 }
 
