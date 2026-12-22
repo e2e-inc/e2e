@@ -687,8 +687,9 @@ await app.open({ launchArguments: ['--onboarding'] });
   fixture or test, before `app.open()`.
 - `reinstall: true` removes the app first, so the build starts with no data;
   a plain install replaces the binary and keeps its data.
-- Installing over an app this test opened ends it. The next `app.open()` is a
-  fresh launch, with the target's `app.launchArguments` and `app.permissions`.
+- Installing over an app this test opened ends it. The next `app.open()` or
+  `screen.navigate()` starts it fresh, with the target's `app.launchArguments`
+  and `app.permissions`.
 - `app` in the options is the build's bundle id or package, and defaults to
   the pinned app. `reinstall` needs one.
 - A remote daemon receives an upload when the build exists on the runner.
