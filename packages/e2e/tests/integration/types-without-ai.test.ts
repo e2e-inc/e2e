@@ -107,7 +107,10 @@ describe('the e2e, e2e/engine, and e2e/runner types in a project without the ai 
 
   it('reaches no file of the ai package or an @ai-sdk package', () => {
     const offenders = closure
-      .filter((entry) => PEER_SEGMENTS.some((segment) => entry.file.includes(segment)))
+      .filter((entry) => {
+        const file = entry.file.replaceAll('\\', '/');
+        return PEER_SEGMENTS.some((segment) => file.includes(segment));
+      })
       .map((entry) => {
         const imports = new Set(entry.reasons.filter((reason) => reason.startsWith('Imported via')).map((reason) => describeReason(reason, dir)));
         return [describePath(entry.file), ...[...imports].map((reason) => `  ${reason}`)].join('\n');
