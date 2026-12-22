@@ -1,6 +1,7 @@
 import { rmSync } from 'node:fs';
 import type { LocatorExpression, SemanticNode, ViewportSize } from '../engine/surface.ts';
 import { asEngineError, TestError } from '../internal/errors.ts';
+import { enclosingBox } from '../internal/image.ts';
 import { cutScreenshotFile } from '../internal/screenshot-region.ts';
 import { pollReads, type ReadWindow } from '../internal/time.ts';
 import { artifactFile, requireScreenshot } from '../run/artifacts.ts';
@@ -54,7 +55,7 @@ export async function captureMatch(
           return false;
         }
         const visible = visiblePart(after, viewport);
-        if (visible === undefined || !(await cutScreenshotFile(file, viewport.width, visible, 'locator.screenshot()', engine.signal))) {
+        if (visible === undefined || !(await cutScreenshotFile(file, viewport.width, enclosingBox(visible), 'locator.screenshot()', engine.signal))) {
           missing = `locator is outside the screenshot the engine took, so it has no pixels to capture: ${shown}`;
           return false;
         }

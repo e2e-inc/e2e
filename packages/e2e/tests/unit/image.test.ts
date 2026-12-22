@@ -1,6 +1,6 @@
 import { crc32, deflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
-import { clipBox, compareImages, cropImage, cropPng, cropPngToRgba, decodePng, decodePngResized, diffPng, encodePng, equalBytes, paintBoxes, resizePng, type ImageBox, type RgbaImage } from '@e2e-dev/core/lib/internal/image';
+import { clipPixels, compareImages, cropImage, cropPng, cropPngToRgba, decodePng, decodePngResized, diffPng, encodePng, equalBytes, paintBoxes, resizePng, type ImageBox, type RgbaImage } from '@e2e-dev/core/lib/internal/image';
 
 const copyPaint = (image: RgbaImage, boxes: readonly ImageBox[], color: readonly [number, number, number]): RgbaImage =>
   paintBoxes({ width: image.width, height: image.height, data: new Uint8Array(image.data) }, boxes, color);
@@ -181,9 +181,12 @@ describe('image', () => {
     await expect(encodePng({ width: 2, height: 2, data: new Uint8Array(15) })).rejects.toThrow('not 15');
   });
 
-  it('clips a box to the image on whole pixels, and has none for a box outside it', () => {
-    expect(clipBox({ width: 10, height: 10 }, { x: -2.4, y: 3.6, width: 5, height: 20 })).toEqual({ x: 0, y: 4, width: 3, height: 6 });
-    expect(clipBox({ width: 10, height: 10 }, { x: 12, y: 0, width: 5, height: 5 })).toBeUndefined();
+  it('cuts a clip as Playwright does: the part inside the image, its corner rounded and its CSS size floored before scaling', () => {
+    const clip = { x: 36.25, y: 63.75, width: 100.5, height: 70.5 };
+    expect(clipPixels({ width: 1280, height: 720 }, clip, 1)).toEqual({ x: 36, y: 64, width: 100, height: 70 });
+    expect(clipPixels({ width: 1600, height: 900 }, clip, 1.25)).toEqual({ x: 45, y: 80, width: 125, height: 88 });
+    expect(clipPixels({ width: 10, height: 10 }, { x: -2.4, y: 3.6, width: 5, height: 20 }, 1)).toEqual({ x: 0, y: 4, width: 2, height: 6 });
+    expect(clipPixels({ width: 10, height: 10 }, { x: 12, y: 0, width: 5, height: 5 }, 1)).toBeUndefined();
   });
 
   it('crops the pixels of a box and paints boxes clipped to the image', () => {

@@ -1,6 +1,6 @@
 import type { LocatorExpression } from '@e2e-dev/core/lib/engine/surface';
 import { ConfigurationError, isE2EError, translateEngineError } from '@e2e-dev/core/lib/internal/errors';
-import { clipBox, cropImage, cropPngToRgba, decodePng, decodePngResized, paintBoxes, type ImageBox, type ImageSize, type RgbaImage } from '@e2e-dev/core/lib/internal/image';
+import { clipPixels, cropImage, cropPngToRgba, decodePng, decodePngResized, enclosingBox, paintBoxes, snapBox, type ImageBox, type ImageSize, type RgbaImage } from '@e2e-dev/core/lib/internal/image';
 import { clipOutsideViewport, describeClip, type ScreenshotRegion } from '@e2e-dev/core/lib/internal/screenshot-region';
 import type { ReadWindow } from '@e2e-dev/core/lib/internal/time';
 import { isNodeVisible } from '@e2e-dev/core/lib/locator/engine';
@@ -41,7 +41,7 @@ interface Cut {
 
 interface Keep {
   readonly box: ImageBox;
-  readonly scrolls: boolean;
+  readonly element: boolean;
   outside(size: ImageSize): Capture;
 }
 
@@ -104,8 +104,7 @@ async function captureOnce(context: ScreenContext, request: CaptureRequest, read
   let corner = { x: 0, y: 0 };
   if (native) {
     if (cut.keep !== undefined) {
-      const box = keptBox(cut.keep, scroll);
-      const kept = clipBox(pixels, boxScale === 1 ? box : scaleBox(box, boxScale));
+      const kept = clipPixels(pixels, keptBox(cut.fullPage, cut.keep, scroll), boxScale);
       if (kept === undefined) return cut.keep.outside(logicalSize(pixels, pixelScale));
       image = await cropPngToRgba(pixels.data, kept);
       corner = kept;
@@ -119,28 +118,28 @@ async function captureOnce(context: ScreenContext, request: CaptureRequest, read
       pixels,
     );
     if (cut.keep !== undefined) {
-      const kept = clipBox(image, keptBox(cut.keep, scroll));
+      const kept = clipPixels(image, keptBox(cut.fullPage, cut.keep, scroll), 1);
       if (kept === undefined) return cut.keep.outside(image);
       image = cropImage(image, kept);
       corner = kept;
     }
   }
   if (request.masks.length === 0) return { image: decodedImage(image) };
-  const boxes = masked.map((rect) => ({
-    x: (rect.x + scroll.x) * boxScale - corner.x,
-    y: (rect.y + scroll.y) * boxScale - corner.y,
-    width: rect.width * boxScale,
-    height: rect.height * boxScale,
-  }));
+  const boxes = masked.map((rect) => {
+    const painted = snapBox({ x: rect.x + scroll.x, y: rect.y + scroll.y, width: rect.width, height: rect.height });
+    return {
+      x: painted.x * boxScale - corner.x,
+      y: painted.y * boxScale - corner.y,
+      width: painted.width * boxScale,
+      height: painted.height * boxScale,
+    };
+  });
   return { image: decodedImage(paintBoxes(image, boxes, request.maskColor)) };
 }
 
-function keptBox({ box, scrolls }: Keep, scroll: { readonly x: number; readonly y: number }): ImageBox {
-  return scrolls ? { ...box, x: box.x + scroll.x, y: box.y + scroll.y } : box;
-}
-
-function scaleBox(box: ImageBox, factor: number): ImageBox {
-  return { x: box.x * factor, y: box.y * factor, width: box.width * factor, height: box.height * factor };
+function keptBox(fullPage: boolean, { box, element }: Keep, scroll: { readonly x: number; readonly y: number }): ImageBox {
+  if (!element) return box;
+  return enclosingBox(fullPage ? { ...box, x: box.x + scroll.x, y: box.y + scroll.y } : box);
 }
 
 function inNestedDocument(expression: LocatorExpression): boolean {
@@ -169,7 +168,7 @@ function regionCut(api: string, { fullPage, clip }: ScreenshotRegion): Cut {
     fullPage,
     keep: {
       box: clip,
-      scrolls: false,
+      element: false,
       outside: (image) => {
         if (!fullPage) throw clipOutsideViewport(api, clip, image);
         return { missing: `clip ${describeClip(clip)} is outside the ${image.width}x${image.height} page` };
@@ -212,5 +211,5 @@ async function matchCut(context: ScreenContext, expression: LocatorExpression, r
   if (node === null) return { missing: `no node matches ${shown}` };
   if (!isNodeVisible(node) || node.rect === undefined) return { missing: `${shown} is not visible` };
   const wholePage = state.wholePage === true;
-  return { fullPage: wholePage, keep: { box: node.rect, scrolls: wholePage, outside: () => ({ missing: `${shown} is outside the ${wholePage ? 'page' : 'viewport'}` }) } };
+  return { fullPage: wholePage, keep: { box: node.rect, element: true, outside: () => ({ missing: `${shown} is outside the ${wholePage ? 'page' : 'viewport'}` }) } };
 }

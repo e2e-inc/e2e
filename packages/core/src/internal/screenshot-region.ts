@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { describeValue } from '../config/validate.ts';
 import { ConfigurationError, isE2EError, TestError } from './errors.ts';
-import { clipBox, cropPng, type ImageBox } from './image.ts';
+import { clipPixels, cropPng, type ImageBox } from './image.ts';
 import { isPlainObject, rejectUnknownOptions } from './options.ts';
 import { readPngSize } from './png.ts';
 
@@ -52,8 +52,7 @@ export async function cutScreenshotFile(file: string, viewportWidth: number, box
   if (size === undefined) {
     throw new ConfigurationError('UNSUPPORTED_CAPABILITY', `${api} cuts a PNG of the viewport, and this engine's screenshot could not be read as one`);
   }
-  const scale = size.width / viewportWidth;
-  const kept = clipBox(size, { x: box.x * scale, y: box.y * scale, width: box.width * scale, height: box.height * scale });
+  const kept = clipPixels(size, box, pixelRatio(size.width, viewportWidth));
   if (kept === undefined) return false;
   let png: Uint8Array;
   try {
@@ -65,6 +64,16 @@ export async function cutScreenshotFile(file: string, viewportWidth: number, box
   signal.throwIfAborted();
   writeFileSync(file, png);
   return true;
+}
+
+function pixelRatio(imageWidth: number, viewportWidth: number): number {
+  const low = (imageWidth - 0.5) / viewportWidth;
+  const high = (imageWidth + 0.5) / viewportWidth;
+  for (let denominator = 1; denominator <= viewportWidth; denominator += 1) {
+    const numerator = Math.ceil(low * denominator);
+    if (numerator / denominator <= high) return numerator / denominator;
+  }
+  return imageWidth / viewportWidth;
 }
 
 function isFiniteNumber(value: unknown): value is number {

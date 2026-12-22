@@ -2,7 +2,7 @@ import { registerHooks } from 'node:module';
 import { afterAll, describe, expect, it } from 'vitest';
 import { downscalePixels } from '@e2e-dev/core/lib/agent/pixels';
 import { InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
-import { clipBox, compareImages, cropImage, cropPng, cropPngToRgba, decodePng, decodePngResized, diffPng, encodePng, requireImageCodec, resizePng, type RgbaImage } from '@e2e-dev/core/lib/internal/image';
+import { clipPixels, compareImages, cropImage, cropPng, cropPngToRgba, decodePng, decodePngResized, diffPng, encodePng, requireImageCodec, resizePng, type RgbaImage } from '@e2e-dev/core/lib/internal/image';
 
 let loaderFailure = new Error('Cannot find native binding. npm has a bug related to optional dependencies');
 const hooks = registerHooks({
@@ -71,6 +71,6 @@ describe('without the @swc/anyfiles-image binding', () => {
   it('still runs the image operations that need no codec', async () => {
     const image = gray(8, 8, 90);
     expect((await compareImages(image, gray(4, 4, 90), exact)).kind).toBe('size');
-    expect(cropImage(image, clipBox(image, { x: 2, y: 2, width: 3, height: 3 })!).width).toBe(3);
+    expect(cropImage(image, clipPixels(image, { x: 2, y: 2, width: 3, height: 3 }, 1)!).width).toBe(3);
   });
 });

@@ -94,11 +94,36 @@ export async function resizePng(bytes: Uint8Array, size: ImageSize): Promise<Uin
 
 const UNDECODABLE: ReadonlySet<unknown> = new Set(['ERR_UNSUPPORTED_FORMAT', 'ERR_IMAGE_DECODE']);
 
-export function clipBox(image: Pick<RgbaImage, 'width' | 'height'>, box: ImageBox): ImageBox | undefined {
-  const x0 = Math.max(0, Math.round(box.x));
-  const y0 = Math.max(0, Math.round(box.y));
-  const x1 = Math.min(image.width, Math.round(box.x + box.width));
-  const y1 = Math.min(image.height, Math.round(box.y + box.height));
+export function clipPixels(image: ImageSize, clip: ImageBox, scale: number): ImageBox | undefined {
+  const x0 = Math.max(0, clip.x);
+  const y0 = Math.max(0, clip.y);
+  const x1 = Math.min(image.width / scale, clip.x + clip.width);
+  const y1 = Math.min(image.height / scale, clip.y + clip.height);
+  return insideImage(image, {
+    x: Math.round(x0 * scale),
+    y: Math.round(y0 * scale),
+    width: Math.round(Math.floor(x1 - x0 + 1e-3) * scale),
+    height: Math.round(Math.floor(y1 - y0 + 1e-3) * scale),
+  });
+}
+
+export function enclosingBox(box: ImageBox): ImageBox {
+  const x = Math.floor(box.x + 1e-3);
+  const y = Math.floor(box.y + 1e-3);
+  return { x, y, width: Math.ceil(box.x + box.width - 1e-3) - x, height: Math.ceil(box.y + box.height - 1e-3) - y };
+}
+
+export function snapBox(box: ImageBox): ImageBox {
+  const x = Math.round(box.x);
+  const y = Math.round(box.y);
+  return { x, y, width: Math.round(box.x + box.width) - x, height: Math.round(box.y + box.height) - y };
+}
+
+function insideImage(image: ImageSize, box: ImageBox): ImageBox | undefined {
+  const x0 = Math.max(0, box.x);
+  const y0 = Math.max(0, box.y);
+  const x1 = Math.min(image.width, box.x + box.width);
+  const y1 = Math.min(image.height, box.y + box.height);
   return x1 > x0 && y1 > y0 ? { x: x0, y: y0, width: x1 - x0, height: y1 - y0 } : undefined;
 }
 
@@ -113,7 +138,7 @@ export function cropImage(image: RgbaImage, box: ImageBox): RgbaImage {
 
 export function paintBoxes(image: RgbaImage, boxes: readonly ImageBox[], color: readonly [number, number, number]): RgbaImage {
   for (const box of boxes) {
-    const clipped = clipBox(image, box);
+    const clipped = insideImage(image, enclosingBox(box));
     if (clipped === undefined) continue;
     const row = new Uint8Array(clipped.width * 4).fill(255);
     for (let at = 0; at < row.length; at += 4) row.set(color, at);
