@@ -153,6 +153,7 @@ class AsyncExpectationImpl implements AsyncExpectation {
           pollReads({
             deadline,
             reads: engine.reads(deadline),
+            readTimeoutEndsPoll: true,
             signal,
             negated: this.negated,
             evaluate: async (reads) => {

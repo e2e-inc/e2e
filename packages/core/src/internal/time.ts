@@ -169,6 +169,7 @@ export interface PollConditionOptions {
 
 export interface PollReadsOptions extends Omit<PollConditionOptions, 'evaluate'> {
   readonly reads: ReadWindow;
+  readonly readTimeoutEndsPoll?: boolean;
   evaluate(reads: ReadWindow): Promise<boolean | undefined>;
 }
 
@@ -178,12 +179,11 @@ export interface PollReadsOptions extends Omit<PollConditionOptions, 'evaluate'>
  * runs past the deadline, so the last read starts at it and never sees a
  * state that arrived later.
  *
- * A read that ends in an `OPERATION_TIMEOUT` with under one poll tick of the
- * deadline left, or after it, ends the poll with the caller's error. So does
- * a read the deadline cut off (an `OPERATION_TIMEOUT` on a read that started
- * with under one poll tick left) after an earlier one completed, and a poll
- * whose signal aborts with an `OPERATION_TIMEOUT` (its call's budget ran out)
- * after a read completed.
+ * A read the deadline cut off (an `OPERATION_TIMEOUT` on a read that started
+ * with under one poll tick left) after an earlier one completed saw nothing:
+ * the poll ends there with the caller's error. So does a poll whose signal
+ * aborts with an `OPERATION_TIMEOUT` (its call's budget ran out) after a
+ * read completed.
  */
 export function pollCondition(options: PollConditionOptions): Promise<void> {
   return pollReads({ ...options, reads: new ReadWindow(options.deadline) });
@@ -200,7 +200,7 @@ export async function pollReads(options: PollReadsOptions): Promise<void> {
       value = await options.evaluate(reads);
       sampled = true;
     } catch (cause) {
-      const ranOut = deadline.remaining() < POLL_INTERVAL_MS && isOperationTimeout(cause);
+      const ranOut = options.readTimeoutEndsPoll === true && deadline.remaining() < POLL_INTERVAL_MS && isOperationTimeout(cause);
       if (!ranOut && (!sampled || !(reads.cutOff(cause) || budgetRanOut(options.signal)))) throw cause;
       throw await options.onTimeout(cause);
     }

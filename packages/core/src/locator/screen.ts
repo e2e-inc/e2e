@@ -723,6 +723,7 @@ class LocatorImpl extends QueriesImpl implements Locator {
         pollReads({
           deadline,
           reads: engine.reads(deadline),
+          readTimeoutEndsPoll: true,
           signal: engine.signal,
           negated: false,
           evaluate: async (reads) => {

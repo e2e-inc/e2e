@@ -391,7 +391,29 @@ describe('pollCondition', () => {
     await hung;
   });
 
-  it('ends on a read that hung until its timeout at the deadline, even one its timer fired a few ms early, the read its cause, with or without a read before it', async () => {
+  it('negated: keeps a read that hung most of the wait a failure', async () => {
+    vi.useFakeTimers();
+    const cut = new EngineError('OPERATION_TIMEOUT', 'locate timed out', { retryable: false });
+    const deadline = new Deadline(2_000);
+    let calls = 0;
+    const promise = pollCondition({
+      deadline,
+      signal: new AbortController().signal,
+      negated: true,
+      evaluate: async () => {
+        calls += 1;
+        if (calls === 1) return true;
+        await sleep(deadline.remaining());
+        throw cut;
+      },
+      onTimeout: () => new Error('poll timed out'),
+    });
+    const assertion = expect(promise).rejects.toBe(cut);
+    await vi.advanceTimersByTimeAsync(3_000);
+    await assertion;
+  });
+
+  it('with readTimeoutEndsPoll, ends on a read that hung until its timeout at the deadline, even one its timer fired a few ms early, the read its cause, with or without a read before it', async () => {
     vi.useFakeTimers();
     const cut = new EngineError('OPERATION_TIMEOUT', 'locate timed out', { retryable: false });
     const poll = (negated: boolean, completesFirst: boolean) => {
@@ -400,6 +422,7 @@ describe('pollCondition', () => {
       return pollReads({
         deadline,
         reads: new ReadWindow(deadline, new Deadline(10_000)),
+        readTimeoutEndsPoll: true,
         signal: new AbortController().signal,
         negated,
         evaluate: (reads) =>
