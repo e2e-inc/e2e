@@ -1314,6 +1314,30 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
+  it('fails check on a label as not a checkbox once the app removes the disabled control it waits on', async () => {
+    const own = await tab('/plain');
+    try {
+      await own.evaluateMainWorld(own.mainFrame, `document.body.innerHTML = '<label for="en">Title</label><input type="checkbox" id="en" disabled>'`);
+      const label = (await onlyNode(own, 'label')).ref;
+      const callRegistryOp = own.callRegistryOp.bind(own);
+      let checked: (state: unknown) => void = () => undefined;
+      const firstCheck = new Promise<unknown>((resolve) => {
+        checked = resolve;
+      });
+      own.callRegistryOp = (async (frameId, registryId, opName, args, dispatch) => {
+        const outcome = await callRegistryOp(frameId, registryId, opName, args, dispatch);
+        if (opName === 'checkControlEnabled') checked(outcome);
+        return outcome;
+      }) as typeof own.callRegistryOp;
+      const acted = performOnNode(own, registry, label, { kind: 'check' }, call());
+      expect(await firstCheck).toEqual({ ok: false, reason: 'the control its label names is disabled' });
+      await own.evaluateMainWorld(own.mainFrame, `en.remove()`);
+      await expect(acted).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringContaining('Not a checkbox or radio button') });
+    } finally {
+      await own.close();
+    }
+  });
+
   it('reads a checkbox the click replaced through its locator, unless the box reported its change', async () => {
     const unchanged = expect.objectContaining({ code: 'NOT_ACTIONABLE', message: expect.stringContaining('checked state did not change') });
     const cases = [

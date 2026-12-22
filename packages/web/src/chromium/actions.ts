@@ -439,20 +439,30 @@ async function watchChecked(control: Step): Promise<{ readonly reported: () => b
   return { reported: () => reported, stop };
 }
 
+async function toggleOf(control: Step, want: boolean, verb: string): Promise<{ readonly native: boolean } | undefined> {
+  const state = await op(control, 'checkState', want);
+  if (state.kind === 'none') throw notActionable(`Not a checkbox or radio button: the element has no checked state to ${verb}`);
+  if (state.kind === 'radio') throw notActionable('uncheck cannot clear a radio button; select another radio in its group');
+  return state.kind === 'already' ? undefined : state;
+}
+
 async function setChecked(step: Step, want: boolean): Promise<void> {
   const { page, budget } = step;
   const verb = want ? 'check' : 'uncheck';
   let control = await followLabel(step);
-  const initial = await op(control, 'checkState', want);
-  if (initial.kind === 'none') throw notActionable(`Not a checkbox or radio button: the element has no checked state to ${verb}`);
-  if (initial.kind === 'already') return;
-  if (initial.kind === 'radio') throw notActionable('uncheck cannot clear a radio button; select another radio in its group');
+  let toggle = await toggleOf(control, want, verb);
+  if (toggle === undefined) return;
   if (control !== step) {
     await waitReady(step, 'checkControlEnabled');
-    control = await followLabel(step);
+    const current = await followLabel(step);
+    if (current.registryId !== control.registryId) {
+      control = current;
+      toggle = await toggleOf(control, want, verb);
+      if (toggle === undefined) return;
+    }
   }
   const unchanged = (detail = ''): EngineError => notActionable(`${verb} clicked the control but its checked state did not change${detail}`);
-  const watch = initial.native ? await watchChecked(control) : undefined;
+  const watch = toggle.native ? await watchChecked(control) : undefined;
   const tabClosed = (): boolean => page.isClosed() && !page.connection.isClosed();
   const closedFailure = (): EngineError => watch?.reported() === undefined
     ? notActionable(`${verb} clicked the control, but its tab closed before its checked state could be read`)
