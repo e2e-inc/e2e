@@ -683,9 +683,11 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
-  it('withholds a capture past the viewport during which the viewport scrolled', async () => {
+  it('takes a capture past the viewport during which the viewport scrolled with nothing masked, and withholds one with a masked field', async () => {
     const own = await tab('/scrolls');
     try {
+      expect((await captureScreenshot(own, { fullPage: true }, call())).size).toBeGreaterThan(0);
+      await own.evaluateMainWorld(own.mainFrame, `document.body.append(Object.assign(document.createElement('input'), { type: 'password', style: 'position: fixed; top: 0' }))`);
       await expect(captureScreenshot(own, { fullPage: true }, call())).rejects.toMatchObject({ code: 'POLICY_DENIED', message: expect.stringContaining('the page scrolled') });
     } finally {
       await own.close();

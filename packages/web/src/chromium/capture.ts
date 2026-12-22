@@ -313,6 +313,7 @@ function watchFailure(placed: FrameLayers, saw: Disturbance | undefined): string
     case 'lost':
       return 'the watch on the viewport did not last through the screenshot, so nothing says the page held still under its masks, and the screenshot is withheld';
     case 'scrolled':
+      if (Math.max(placed.own?.count ?? 0, placed.guard?.count ?? 0) === 0) return undefined;
       return 'the page scrolled while the screenshot was taken, which moves a field out from under its mask, so the screenshot is withheld';
     case 'sized':
       return 'the viewport was left another size by the time the screenshot was taken, which can move a field out from under its mask, so the screenshot is withheld';
