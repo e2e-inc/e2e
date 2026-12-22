@@ -435,16 +435,18 @@ describe('deterministic actions', () => {
     expect(h.fake.calls.filter((call) => call.method === 'interactions.press')).toHaveLength(2);
   });
 
-  it('sends a point at once when a keyboard check read the screen after the last action', async () => {
+  it('waits out the transition before a point when only a keyboard check read the screen after the last action', async () => {
     const h = harness({ transition: 120 });
     await openHandle(h);
     await sleep(150);
     await h.handle.perform!((await observed(h, 'About')).ref, { kind: 'tap' }, test());
+    const tappedAt = Date.now();
     h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, keyboard: { kind: 'absent' } }));
     expect(await keyboardOn(h.handle).isShown()).toBe(false);
 
-    await h.handle.performAt!({ x: 10, y: 20 }, { kind: 'tap' }, { ...test(), timeoutMs: 100 });
+    await h.handle.performAt!({ x: 10, y: 20 }, { kind: 'tap' }, test());
 
+    expect(Date.now() - tappedAt).toBe(120);
     expect(h.fake.calls.filter((call) => call.method === 'interactions.press')).toHaveLength(2);
   });
 

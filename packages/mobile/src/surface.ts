@@ -560,6 +560,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   private skippedStabilizationAt = 0;
   private screenBeforeAction: ProjectedScreen | undefined;
   private latestScreen: ProjectedScreen | undefined;
+  private screenReadAction: number | undefined;
   private unchangedCapture: { readonly raw: RawSnapshot; readonly projected: ProjectedScreen; readonly at: number } | undefined;
   private readonly transitionMs: number;
   private readonly interactiveSnapshots: boolean;
@@ -1590,7 +1591,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     return { screen: this.knownViewport, reported: this.knownViewportReported };
   }
 
-  private project(raw: Capture): ProjectedScreen {
+  private project(raw: Capture, keyboardCheck = false): ProjectedScreen {
     const projection = projectSnapshot(raw.nodes ?? [], {
       mintId: () => {
         this.idCounter += 1;
@@ -1619,6 +1620,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       },
     };
     this.latestScreen = projected;
+    if (!keyboardCheck) this.screenReadAction = raw.action;
     this.unchangedCapture = { raw, projected, at: Date.now() };
     return projected;
   }
@@ -2310,7 +2312,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     this.requireApp();
     const deterministic = operation.origin === 'test';
     const settle = deterministic ? {} : this.settleOptions;
-    if (deterministic && this.latestScreen?.read.action !== this.actions) await this.waitOutTransition(operation, input);
+    if (deterministic && this.screenReadAction !== this.actions) await this.waitOutTransition(operation, input);
     const before = this.latestScreen;
     const label = `${action.kind} at point`;
     await this.command(label, (client) => pointerInteraction(client, point, action, settle, gestureStabilization(operation), input).catch(async (cause: unknown) => {
@@ -2356,7 +2358,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       }
       const startedAt = Date.now();
       const raw = await this.snapshot(signal, false, input);
-      this.project(raw);
+      this.project(raw, true);
       this.unchangedCapture = undefined;
       captureMs = Date.now() - startedAt;
       reading = { raw, shown: keyboardShownIn(raw, isTruncated(raw)) };
