@@ -1840,7 +1840,7 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
-  it('hover throws NODE_STALE when parent hover shifts the target out from under the pointer and succeeds on retry, allows disabled targets, and succeeds when its own move covers or remounts the target', async () => {
+  it('hover throws NODE_STALE when parent hover shifts the target out from under the pointer and succeeds on retry, allows disabled targets, and succeeds when its own move covers, remounts, or navigates away from the target', async () => {
     const own = await tab('/plain');
     try {
       await own.evaluateMainWorld(
@@ -1900,6 +1900,18 @@ describe('CdpPage regressions on real Chromium', () => {
       const notifyRef = (await locate(own, selectorNode('#notify-box'), { registry: reg, settings: { testIdAttribute: 'data-testid', site: undefined, base64Transfer: true }, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes[0]!.ref;
       await performOnNode(own, reg, notifyRef, { kind: 'hover' }, call(3_000));
       expect(await own.evaluateMainWorld(own.mainFrame, `document.querySelector('#notify-tip').hidden`)).toBe(false);
+
+      await own.evaluateMainWorld(own.mainFrame, `document.body.insertAdjacentHTML('beforeend', '<a id="deals" href="/plain?deals" onmouseover="location.href = this.href" style="position:absolute;left:300px;top:500px">Deals</a>')`);
+      const dealsRef = (await locate(own, selectorNode('#deals'), { registry: reg, settings: { testIdAttribute: 'data-testid', site: undefined, base64Transfer: true }, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes[0]!.ref;
+      const navigated = own.waitForLoadState('load', 5_000, undefined, own.frame(own.mainFrame)?.loaderId);
+      const callNodeOp = own.callNodeOp.bind(own);
+      own.callNodeOp = (async (frameId, objectId, opName, args, dispatch) => {
+        if (opName === 'pointerReached') await navigated;
+        return callNodeOp(frameId, objectId, opName, args, dispatch);
+      }) as typeof own.callNodeOp;
+      await performOnNode(own, reg, dealsRef, { kind: 'hover' }, call(3_000));
+      await navigated;
+      expect(own.url()).toBe(`${origin}/plain?deals`);
     } finally {
       await own.close();
     }

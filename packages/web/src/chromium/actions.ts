@@ -973,9 +973,15 @@ async function hover(step: Step): Promise<void> {
     const objectId = await step.page.callNodeOpForObject(step.frameId, { registryId: step.registryId }, 'watchPointer', group);
     if (objectId === null) throw stale('the element left the document before the pointer moved');
     watched = { page: step.page, frameId: step.frameId, objectId };
+    const world = step.page.frame(step.frameId)?.mainWorldId;
     await step.page.mouse.move(target.point.x, target.point.y, gesture(step.budget));
-    const after = await op(watched, 'pointerReached');
+    const after = await op(watched, 'pointerReached').catch((cause: unknown) => {
+      const frame = step.page.frame(step.frameId);
+      if (frame !== undefined && frame.mainWorldId !== world) return undefined;
+      throw cause;
+    });
     watched = undefined;
+    if (after === undefined) return;
     if (!after.connected) {
       if (after.reached) return;
       throw stale('the element left the document before the pointer reached it');
