@@ -55,8 +55,9 @@ describe.skipIf(process.platform === 'win32')('an app with no inspector', () => 
     expect(await context.screen.tree()).toContain('Welcome');
 
     await context.screen.getByRole('link', 'Other').tap();
-    await expect(context.screen.getByRole('heading')).toHaveText('Other');
+    await expect(context.screen).toHaveURL(/other\/index\.html$/);
 
+    await expect(context.screen.getByRole('heading').textContent()).rejects.toMatchObject({ code: 'POLICY_DENIED', message: expect.stringContaining('the window left the app\'s directory') });
     await expect(context.screen.tree()).rejects.toThrow('the window left the app\'s directory');
   });
 });

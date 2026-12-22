@@ -229,7 +229,7 @@ camera. Every operation takes an [`EngineCall`](#enginecall) last.
 
 | Member | Type |
 | --- | --- |
-| [`baseUrl`, `allowPixels`, `mayWithhold`](#app) | `string`, `boolean`, `boolean` |
+| [`baseUrl`](#app) | `string` |
 | [`observe`](#observation) | method |
 | `locate` | method |
 | [`perform`, `actions`](#actions) | method, `EngineActions` |
@@ -249,8 +249,6 @@ camera. Every operation takes an [`EngineCall`](#enginecall) last.
 ```ts
 export interface EngineSessionHandle<Extension extends EngineExtension = EngineExtension> extends EngineDisposable {
   readonly baseUrl?: string;
-  readonly allowPixels?: boolean;
-  readonly mayWithhold?: boolean;
   observe?(options: EngineObserveOptions, call: EngineCall): Promise<EngineSnapshot>;
   locate?(expression: LocatorExpression, call: EngineCall): Promise<readonly SemanticNode[]>;
   perform?(ref: NodeRef, action: LocatorAction, call: EngineCall): Promise<void>;
@@ -288,9 +286,8 @@ without `actions` with at least one kind, `performAt` without
 `pointerActions` with at least one kind (or either group without its
 method), `keyboard` without `type` and `press`, `screens` without `list`,
 `focus`, and `close`, `storage` without `get` and `set`, `artifacts` without
-`screenshot`, `startVideo` without `stopVideo`, a `logs`, `errors`,
-`allowPixels`, or `mayWithhold` that is not a boolean, or a `baseUrl` that
-is not a non-empty string.
+`screenshot`, `startVideo` without `stopVideo`, a `logs` or `errors` that is
+not a boolean, or a `baseUrl` that is not a non-empty string.
 
 #### `EngineCall`
 
@@ -1009,7 +1006,6 @@ reads `MASKING_UNPROVEN`, not a missing screenshot.
 
 ```ts
 export interface EngineSnapshot {
-  readonly withheld?: string;
   readonly location?: string;
   readonly root: SemanticNode;
   readonly viewport: ViewportSize;
@@ -1040,7 +1036,6 @@ export interface EngineObserveOptions {
 
 | Field | Description |
 | --- | --- |
-| `withheld` | Why this screen must stay out of automated use, as one sentence. An observation for the agent fails with `POLICY_DENIED` and this reason, and the trace and failure evidence leave the screen out. A test's own reads still see the tree. Set it for a screen the engine reached outside what the app may show, such as a file outside a `file:` app's directory. |
 | `location` | Where the surface is, as an opaque address the platform understands: a URL on a document platform, the foreground screen or activity on a device, the front window on a desktop. The harness shows it to the model and the report, anchors trace replay on it, and applies the origin policy to it only when it parses as a URL. Omit it when the platform has no notion of a current location. |
 | `root` | The tree under one root the engine minted. The root's id must be stable for the surface across observations: `perform(root, swipe)` is the viewport swipe, and the harness addresses it from an earlier observation, possibly one taken before a `restart` or `reset`. So the root swipe must not depend on a live handle from that observation. A platform with several top-level elements, such as a device's windows, wraps them in a root of its own. |
 | `viewport` | The viewport size in the platform's logical unit: CSS pixels in a browser, points on iOS and macOS, and dp or physical pixels on Android. `SemanticNode.rect`, `ViewportPoint`, and `Engine.performAt` all use this unit. |
@@ -1504,17 +1499,22 @@ export function kiosk(options: { host: string; app: { url: string } }): KioskEng
   [`resolveNavigationUrl`](#resolvenavigationurl), which allows any `http:` or
   `https:` URL and `about:blank`.
 - A `file:` `baseUrl` restricts `file:` navigation to files inside that file's
-  directory (never outside it or to a directory), keeps observations inside
-  that directory, and turns screenshots off for automated observations.
+  directory (never outside it or to a directory). If the page itself moves to
+  a local `file:` document outside that directory or to a directory listing,
+  an observation for the agent fails with `POLICY_DENIED`, and the trace and
+  failure evidence leave the screen out. A test's own reads still see the
+  tree. An http(s) page stays observable. For a file app, e2e never sends
+  screenshots to a model and never takes one automatically for a failure or an
+  assertion. A screenshot the test takes itself with `screen.screenshot()`
+  still works and is kept as an artifact.
   The harness checks only the snapshot's `location`, so `observe` must
   report the location of the top-level document it read, and leave out a
   child document unless both the document read and the browser's URL for it
   after the read are the app's. A URL taken before the read decides nothing.
-- Set `allowPixels: false` on a handle whose screenshots must never reach a
-  model. It defaults to `true`, but `false` for a `file:` `baseUrl`.
-- Set `mayWithhold: false` only on a handle whose `observe` never withholds a
-  screen, to skip extra checks around automated locator reads. It defaults to
-  `true`, and a `file:` `baseUrl` always checks.
+- To block a screen under its own rule, an engine throws
+  `new ConfigurationError('POLICY_DENIED', reason)` from `observe`, `locate`,
+  and `artifacts.screenshot`. It also emits no `snapshot` event for that
+  screen. This blocks a test's own reads too.
 - HTTP Basic credentials, request headers, and other secrets the engine
   sends are its own to keep out of events and errors. The harness redacts
   the values in `config.secrets`, `launch(..., { secrets })`, and the
@@ -1792,7 +1792,7 @@ carrying a copy.
 | [`matchesText`, `toTextPattern`, `describePattern`](#text-patterns) | `boolean`, `TextPattern`, `string` |
 | [`resolveExpression`](#resolveexpression) | `SemanticNode[]` |
 | [`urlMatches`](#urlmatches) | `boolean` |
-| [`normalizeBaseUrl`, `resolveNavigationUrl`, `leftFileApp`](#resolvenavigationurl) | `NormalizedBaseUrl`, `{ url }`, `string \| undefined` |
+| [`normalizeBaseUrl`, `resolveNavigationUrl`](#resolvenavigationurl) | `NormalizedBaseUrl`, `{ url }` |
 | [`siteOf`, `sameSite`](#site-helpers) | `string`, `boolean` |
 | [`pollCondition`, `Deadline`](#pollcondition) | `Promise<void>`, `Deadline` |
 | [`validateJsonValue`](#validatejsonvalue) | `void` |
@@ -1960,19 +1960,15 @@ urlMatches('https://shop.test/cart', '/cart', 'https://shop.test/'); // true
 
 `normalizeBaseUrl` accepts HTTPS, loopback HTTP, or a local file. It throws
 `INVALID_APP_URL` for an invalid base, including one with credentials, a query,
-or a fragment. Use that base to resolve navigation and check observations.
+or a fragment. Use that base to resolve navigation.
 
 ```ts
 export function normalizeBaseUrl(raw: string): NormalizedBaseUrl;
 export function resolveNavigationUrl(input: string, base: NormalizedBaseUrl | undefined): { url: string };
-export function leftFileApp(location: string | undefined, base: NormalizedBaseUrl | undefined): string | undefined;
 ```
 
 `resolveNavigationUrl` resolves a test or agent navigation against the
 handle's [`baseUrl`](#app). The rules below apply to the resolved URL.
-For an observation, pass the document's URL to `leftFileApp`. It returns
-a reason to set [`withheld`](#observation) when a file app reaches a file outside
-its directory or a directory listing, and `undefined` otherwise.
 
 ```ts
 const base = normalizeBaseUrl('https://shop.example.com');

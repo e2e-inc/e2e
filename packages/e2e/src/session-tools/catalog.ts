@@ -43,8 +43,7 @@ export interface CatalogOptions {
   readonly session: {
     readonly artifacts: Pick<TargetSession['artifacts'], 'screenshot'>;
     readonly windows: Pick<TargetSession['windows'], 'addressable' | 'list'>;
-    readonly allowPixels: boolean;
-    readonly mayWithhold: boolean;
+    readonly fileApp: boolean;
   };
   readonly tools: Readonly<Record<string, AgentTool>>;
   readonly redaction: NodeRedaction;
@@ -97,7 +96,7 @@ export function createSessionCatalog(options: CatalogOptions): SessionCatalog {
   const builtIn: ToolSet = {
     observe: fullObserveTool(context, screen),
     ...lines.wrap(verbs),
-    locate: locateTool(locator, options.redaction, options.session.mayWithhold ? () => options.context.observe() : undefined),
+    locate: locateTool(locator, options.redaction, options.session.fileApp ? () => options.context.observe() : undefined),
     ...(options.runCode === undefined ? {} : { run_code: runCodeTool({ ...options.runCode, gateway, context, screen, record: (passed) => lines.ran(passed), onFailed: options.onRunCodeFailed }) }),
     test_lines: lines.tool(),
     ...recording,
@@ -133,8 +132,8 @@ async function saveScreenshot(
   if (options.redaction.redact(relative) !== relative) {
     throw new ConfigurationError('POLICY_DENIED', 'screenshot paths cannot contain a secret value');
   }
-  if (!options.session.allowPixels) {
-    throw new ConfigurationError('POLICY_DENIED', "the target's engine does not allow automated screenshots of this app");
+  if (options.session.fileApp) {
+    throw new ConfigurationError('POLICY_DENIED', 'the screenshot tool takes no screenshot of an app opened from a file');
   }
 
   const operation = options.locator.operation();

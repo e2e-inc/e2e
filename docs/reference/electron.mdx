@@ -991,9 +991,9 @@ through [`app.logs`](/reference/app#logs) and
   which then reads its value as a plain field's. See
   [where redaction stops](/reference/security#where-redaction-stops).
 - **Local file boundary:** if a window navigates to a `file:` path outside
-  your app's directory, the agent gets no observation, screenshots and
-  video frames of it are refused, and `context.screens()` lists it with an
-  empty title. The app's directory is what the main
+  your app's directory, locators, observations, and screenshots of it fail
+  with `POLICY_DENIED`, video skips its frames, and `context.screens()` lists
+  it with an empty title. The app's directory is what the main
   process reports, else `app.appPath`, else the directory or `.asar` archive
   of the first local page the app showed. When `app.appPath` names a main
   script, it is the script's package inside the project. When none is known,
