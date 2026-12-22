@@ -366,8 +366,8 @@ describe('flow', { serial: true, targets: ['a'] }, () => {
     const other = "describe('flow', { serial: true, targets: ['b'] }, () => { test('other', async () => {}); });";
     const file = 'tests/flow.e2e.ts';
     const project = fixture({
-      'e2e.config.ts': `import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
-export default { targets: ['a', 'b'].map(name => ({ name, engine: createFakeEngine().engine, app: FAKE_APP })) };`,
+      'e2e.config.ts': `import { createFakeEngine } from '../../helpers/fake-engine.ts';
+export default { targets: ['a', 'b'].map(name => ({ name, engine: createFakeEngine().engine })) };`,
       [file]: flow("throw new Error('initial');") + other,
     });
     expect(rerun(project, ['run', '--repeat-each', '2']).exitCode).toBe(1);
@@ -400,8 +400,8 @@ export default { targets: ['a', 'b'].map(name => ({ name, engine: createFakeEngi
     const source = (...groups: string[]) => `import { describe, test } from 'e2e';\n${groups.join('')}`;
     const other = "describe('flow', { serial: true, targets: ['b'] }, () => { test('other', async () => {}); });";
     const project = fixture({
-      'e2e.config.ts': `import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
-export default { targets: ['a', 'b'].map(name => ({ name, engine: createFakeEngine().engine, app: FAKE_APP })) };`,
+      'e2e.config.ts': `import { createFakeEngine } from '../../helpers/fake-engine.ts';
+export default { targets: ['a', 'b'].map(name => ({ name, engine: createFakeEngine().engine })) };`,
       [file]: source(flow(member('first', 'one') + member('second')), other),
     });
     expect(rerun(project, ['run']).exitCode).toBe(1);
