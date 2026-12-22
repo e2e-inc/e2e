@@ -1156,11 +1156,16 @@ describe('CdpPage regressions on real Chromium', () => {
   it('taps the row it located, not the row a list that reuses its row elements renders there after the scroll the tap made', async () => {
     const own = await tab('/recycled-rows');
     try {
+      const refused: unknown[] = [];
       await vi.waitFor(async () => {
         const [row] = await nodesOn(own, role('button', 'Open 48'));
-        await performOnNode(own, registry, row!.ref, { kind: 'tap' }, call(3_000));
+        await performOnNode(own, registry, row!.ref, { kind: 'tap' }, call(3_000)).catch((cause: unknown) => {
+          refused.push(cause);
+          throw cause;
+        });
       }, { timeout: 15_000 });
       expect(await own.evaluateMainWorld<string>(own.mainFrame, 'globalThis.opened')).toBe('Open 48');
+      for (const cause of refused) expect(cause).toMatchObject({ code: 'NODE_STALE', retryable: true });
     } finally {
       await own.close();
     }
@@ -1170,8 +1175,9 @@ describe('CdpPage regressions on real Chromium', () => {
     const own = await tab('/plain');
     try {
       for (const kind of ['doubleTap', 'secondaryTap'] as const) {
-        await own.evaluateMainWorld(own.mainFrame, `scrollTo(0, 0); globalThis.pressed = []; document.body.innerHTML = '<div style="height:1200px"></div><div style="position:relative;height:40px"><button id="danger" style="position:absolute;top:0;height:40px;width:200px">Delete</button><button id="target" style="position:absolute;top:0;height:40px;width:200px">Open</button></div><div style="height:1200px"></div>'; for (const type of ['mousedown', 'click', 'dblclick', 'contextmenu']) document.querySelector('#danger').addEventListener(type, () => pressed.push(type)); document.querySelector('#target').addEventListener('pointerover', (event) => { if (event.isTrusted) event.target.hidden = true; })`);
+        await own.evaluateMainWorld(own.mainFrame, `scrollTo(0, 0); globalThis.pressed = []; globalThis.arrived = false; document.body.innerHTML = '<div style="height:1200px"></div><div style="position:relative;height:40px"><button id="danger" style="position:absolute;top:0;height:40px;width:200px">Delete</button><button id="target" style="position:absolute;top:0;height:40px;width:200px">Open</button></div><div style="height:1200px"></div>'; for (const type of ['mousedown', 'click', 'dblclick', 'contextmenu']) document.querySelector('#danger').addEventListener(type, () => pressed.push(type)); document.querySelector('#target').addEventListener('pointerover', (event) => { if (event.isTrusted) { globalThis.arrived = true; event.target.hidden = true; } })`);
         await expect(performOnNode(own, registry, (await onlyNode(own, '#target')).ref, { kind }, call(1_500))).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
+        expect(await own.evaluateMainWorld<boolean>(own.mainFrame, 'globalThis.arrived')).toBe(true);
         expect(await own.evaluateMainWorld<string[]>(own.mainFrame, 'globalThis.pressed')).toEqual([]);
       }
     } finally {
