@@ -188,7 +188,7 @@ async function withRunningCli(fixture: Fixture, body: (run: RunningCli) => Promi
     cwd: project.dir,
     detached: true,
     stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, SIGNAL_LOG: logPath, CI: '' },
+    env: { ...process.env, SIGNAL_LOG: logPath, CI: '', NO_COLOR: '1', FORCE_COLOR: undefined },
   });
   child.stdout?.on('data', (chunk: Buffer) => chunks.push(chunk.toString()));
   child.stderr?.on('data', (chunk: Buffer) => chunks.push(chunk.toString()));
@@ -441,18 +441,29 @@ setInterval(() => {
     60_000,
   );
 
-  it('a hangup tears down like Ctrl-C and leaves no server() process behind', async () => {
+  it('the two hangups a closing terminal sends tear down like one Ctrl-C and leave no server() process behind', async () => {
     await withRunningCli({
       files: {
         'e2e.config.ts': config(serverOptions(await freePort())),
         'service.cjs': SERVER,
-        'tests/sleep.e2e.ts': SLEEPING_TEST,
+        'tests/sleep.e2e.ts': SLEEPING_TEST.replace("test('sleeps", `test.afterEach(async () => {
+  log('afterEach.start');
+  await new Promise((resolve) => setTimeout(resolve, 1_500));
+  log('afterEach.end');
+});
+
+test('sleeps`),
       },
       until: 'test.start',
     }, async (run) => {
       run.signalGroup('SIGHUP');
+      await waitFor(() => run.events().includes('afterEach.start'), 10_000, 'the afterEach hook to start');
+      run.signalGroup('SIGHUP');
       await expectServerStopped(run, 130);
-      expect(run.events()).toContain('dispose.final');
+      expect(run.output()).not.toContain('interrupted again');
+      expect(run.events().slice(run.events().indexOf('afterEach.start'))).toEqual([
+        'afterEach.start', 'afterEach.end', 'close', 'dispose', 'dispose.final', 'dispose.end', 'finish',
+      ]);
       const report = JSON.parse(readFileSync(path.join(run.projectDir, '.e2e', 'report.json'), 'utf8')) as Report1Document;
       expect(report.run.errors).toEqual([]);
       expect(report.run.results.map((result) => result.status)).toEqual(['interrupted']);
@@ -507,6 +518,40 @@ test('posts a body the service cannot parse', async ({ services }) => {
     });
   }, 60_000);
 
+  it('a rejection the last service leaves behind as it stops still ends the run with a report', () =>
+    withRunningCli({
+      files: {
+        'e2e.config.ts': `import { appendFileSync } from 'node:fs';
+import { defineService, type E2EConfig } from 'e2e';
+import { stubEngine } from '../../helpers/fake-engine.ts';
+
+${LOG_HELPER}
+
+const queue = defineService({
+  async *start() {
+    yield {};
+    log('service.stop');
+    setTimeout(() => void Promise.reject(new Error('the queue lost its connection')), 0);
+  },
+});
+
+export default {
+  tests: 'tests/**/*.e2e.ts',
+  services: { queue },
+  targets: [{ name: 'fake', needs: { queue }, engine: stubEngine('site') }],
+} satisfies E2EConfig;
+`,
+        'tests/pass.e2e.ts': "import { test } from 'e2e'; test('passes', () => {});",
+      },
+      until: 'service.stop',
+    }, async (run) => {
+      expect(await run.exit, run.output()).toBe(3);
+      const report = JSON.parse(readFileSync(path.join(run.projectDir, '.e2e', 'report.json'), 'utf8')) as Report1Document;
+      expect(report.run.errors.map(({ code }) => code)).toEqual(['UNCAUGHT_ERROR']);
+      expect(report.run.errors[0]?.message).toContain('the queue lost its connection');
+      expect(report.run.results.map((result) => result.status)).toEqual(['passed']);
+    }), 60_000);
+
   it('an uncaught error while a test file is still loading ends the run', () =>
     withRunningCli({
       files: {
@@ -530,7 +575,10 @@ test('never collected', () => {});
       expect(run.events()).toEqual(['load.start']);
     }), 60_000);
 
-  it('an uncaught error while an engine is preparing stops the services and releases what it prepares late', () =>
+  it.each([
+    { cause: 'an uncaught error', trigger: "setImmediate(() => { throw new Error('the device callback failed'); });", exitCode: 3, output: /UNCAUGHT_ERROR[^]*the device callback failed/ },
+    { cause: 'Ctrl-C', trigger: "process.kill(process.pid, 'SIGINT');", exitCode: 130, output: /interrupted/ },
+  ])('$cause while an engine is preparing stops the services and waits for the release of what it prepares late', ({ trigger, exitCode, output }) =>
     withRunningCli({
       files: {
         'e2e.config.ts': `import { appendFileSync } from 'node:fs';
@@ -558,9 +606,16 @@ export default {
     ...stubEngine('site'),
     async provision() {
       await ready.promise;
-      setImmediate(() => { throw new Error('the device callback failed'); });
+      const connection = setInterval(() => {}, 1_000);
+      ${trigger}
       await stopped.promise;
-      return { async dispose() { log('finish'); } };
+      return {
+        async dispose() {
+          await new Promise((resolve) => setTimeout(resolve, 500));
+          clearInterval(connection);
+          log('finish');
+        },
+      };
     },
   } }],
   cleanupTimeout: 1_000,
@@ -570,8 +625,8 @@ export default {
       },
       until: 'service.ready',
     }, async (run) => {
-      expect(await run.exit, run.output()).toBe(3);
-      expect(run.output()).toMatch(/UNCAUGHT_ERROR[^]*the device callback failed/);
+      expect(await run.exit, run.output()).toBe(exitCode);
+      expect(run.output()).toMatch(output);
       expect(run.output()).toContain('CLEANUP_TIMEOUT');
       expect(run.events()).toEqual(['service.ready', 'service.stop', 'finish']);
     }), 60_000);

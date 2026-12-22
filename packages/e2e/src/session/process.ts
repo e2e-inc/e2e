@@ -36,12 +36,13 @@ export function guardSessionProcess(options: {
   let signalled = false;
   let didCrash = false;
   const warn = (message: string): void => output.log(`${prefix}: [warning] ${processSecrets.redact(message)}`);
-  const onSignal = (): void => {
+  const onSignal = (signal: NodeJS.Signals): void => {
     if (!signalled) {
       signalled = true;
       onStop('signal received');
       return;
     }
+    if (signal === 'SIGHUP') return;
     killManagedProcessGroups();
     process.exit(130);
   };

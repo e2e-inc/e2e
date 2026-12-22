@@ -57,6 +57,7 @@ import { refuseBun } from './public-ownership.ts';
 import { processSecrets, redactProviderKeys, registerProviderKeys, staticOutputLedger } from '@e2e-dev/core/lib/run/secrecy';
 import { warnOfNodeDebug } from './node-debug.ts';
 import { catchUncaughtErrors } from './uncaught.ts';
+import { trackStop } from './managed-process.ts';
 import type { SpawnUnitRunner, UnitRunner } from './unit-runner.ts';
 import { nextRerunDir, pruneArtifacts } from './result-paths.ts';
 import { failedSkipIds, recordSinceLastRun, type SinceLastRun } from './since-last-run.ts';
@@ -966,7 +967,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
         .catch(() => withTimeout(provisioning, config.cleanupTimeout, () => new InfrastructureError('CLEANUP_TIMEOUT', 'an engine was still preparing when the cleanup budget ended')))
         .catch((cause: unknown) => {
           recordFailure(cause, 'cleanup');
-          void provisioning.then(() => engines.close({ timeoutMs: config.cleanupTimeout, onFailure: () => undefined }));
+          void provisioning.then(() => trackStop(engines.close({ timeoutMs: config.cleanupTimeout, onFailure: () => undefined })));
         });
       const [started, prepared] = await Promise.all([startingServices, provisioned]);
       services = started ?? NO_SERVICES;
@@ -1167,12 +1168,18 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
         recordFailure(cause);
       }
     }
+    if (options.catchUncaught === true) await eventLoopTurn();
     releaseUncaught();
     return await finish();
   } finally {
     releaseUncaught();
     for (const release of bridges) release();
   }
+}
+
+async function eventLoopTurn(): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await new Promise((resolve) => setImmediate(resolve));
 }
 
 function skippedFileReason(file: string, tests: InMemoryTests | undefined, includedFiles: ReadonlySet<string> | undefined): string {

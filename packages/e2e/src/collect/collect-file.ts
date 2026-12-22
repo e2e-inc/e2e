@@ -1,5 +1,5 @@
 import type { ActiveConfigContext } from '../config/config-identity.ts';
-import { runInLoad } from '../config/esm-hooks.ts';
+import { abandonLoad, runInLoad } from '../config/esm-hooks.ts';
 import { loadModule } from '../config/load.ts';
 import { preloadVitestExpectIfNeeded } from '../expect/vitest-expect.ts';
 import { collectModule, type ModuleRegistration } from './registry.ts';
@@ -26,7 +26,10 @@ export async function collectFile(
     redactTitle,
     activeConfig,
     signal,
-  );
+  ).catch((cause: unknown) => {
+    if (key !== undefined && signal?.aborted === true) abandonLoad(key);
+    throw cause;
+  });
   if (key !== undefined) loadKeys.set(registration, key);
   return registration;
 }
