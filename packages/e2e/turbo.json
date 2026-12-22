@@ -41,6 +41,9 @@
         "$TURBO_ROOT$/packages/{acp,argent-cloud,github,limrun,mobile}/src/**"
       ],
       "outputs": []
+    },
+    "typecheck": {
+      "dependsOn": ["$TURBO_EXTENDS$", "@e2e-dev/mobile#build", "@e2e-dev/electron#build"]
     }
   }
 }
