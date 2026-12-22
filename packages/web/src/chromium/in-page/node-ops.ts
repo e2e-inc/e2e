@@ -787,8 +787,9 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     return scrolls(scrolling) ? scrolling : null;
   };
   let scrolled = false;
-  const scroll = (target: Element, block: ScrollLogicalPosition, before = elRect(target), inline = block): void => {
-    rawScrollIntoView.call(target, { block, inline, behavior: 'instant' });
+  const scroll = (target: Element, block: ScrollLogicalPosition, before = elRect(target), inline = block, container: 'all' | 'nearest' = 'all'): void => {
+    const options: ScrollIntoViewOptions & { readonly container: 'all' | 'nearest' } = { block, inline, behavior: 'instant', container };
+    rawScrollIntoView.call(target, options);
     const after = elRect(target);
     scrolled = before.left !== after.left || before.top !== after.top;
   };
@@ -1364,11 +1365,17 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const target = laidOut(subject);
       if (clientRectsOf(target).length === 0) return false;
       const rect = elRect(target);
-      const shown = clippedRect(target, rect);
-      const across = shown.left <= rect.left && shown.right >= rect.right;
-      const down = shown.top <= rect.top && shown.bottom >= rect.bottom;
+      const fits = (box: DOMRect): readonly [across: boolean, down: boolean] => {
+        const shown = clippedRect(target, box);
+        return [shown.left <= box.left && shown.right >= box.right, shown.top <= box.top && shown.bottom >= box.bottom];
+      };
+      const [across, down] = fits(rect);
+      if (across && down) return true;
       const [block, inline] = getComputedStyle(target).writingMode.startsWith('horizontal') ? [down, across] : [across, down];
-      if (!across || !down) scroll(target, block ? 'nearest' : 'center', rect, inline ? 'nearest' : 'center');
+      const blockAlign = block ? 'nearest' : 'center';
+      const inlineAlign = inline ? 'nearest' : 'center';
+      scroll(target, blockAlign, rect, inlineAlign, 'nearest');
+      if (fits(elRect(target)).includes(false)) scroll(target, blockAlign, rect, inlineAlign);
       return true;
     },
     selectAll() {
