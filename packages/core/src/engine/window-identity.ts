@@ -21,6 +21,7 @@ type ScreenKey = string | typeof ACTIVE_SCREEN;
 interface ScreenMemory {
   identity: object;
   readonly firstListing: number;
+  confirmed: number;
   root: NodeRef | undefined;
   readonly located: Map<string, string>;
 }
@@ -93,7 +94,7 @@ export class WindowStore {
     let held = this.memories.get(id);
     if (held === undefined) {
       const located = id === ACTIVE_SCREEN ? undefined : this.omitted.get(id)?.deref();
-      held = { identity: {}, firstListing: this.issued + 1, root: undefined, located: located ?? new Map<string, string>() };
+      held = { identity: {}, firstListing: this.issued + 1, confirmed: 0, root: undefined, located: located ?? new Map<string, string>() };
       this.memories.set(id, held);
     }
     return held;
@@ -204,7 +205,9 @@ export class WindowStore {
     } else {
       return sessionWindow(screen, this.identity(id));
     }
-    return sessionWindow(screen, this.identity(id, this.remember(id)));
+    const memory = this.remember(id);
+    if (live) memory.confirmed = Math.max(memory.confirmed, sequence);
+    return sessionWindow(screen, this.identity(id, memory));
   }
 
   async open(operation: EngineCall, create: () => Promise<EngineScreen>): Promise<EngineScreen> {
@@ -230,8 +233,8 @@ export class WindowStore {
     let uncertain = false;
     for (const [key, remembered] of this.memories) {
       if (key === ACTIVE_SCREEN || key === FIRST_SCREEN || present.has(key)) continue;
-      if (remembered.firstListing <= sequence) this.forget(key, 'missing');
-      else uncertain = true;
+      if (remembered.firstListing > sequence) uncertain = true;
+      else if (remembered.confirmed < sequence) this.forget(key, 'missing');
     }
     return uncertain;
   }

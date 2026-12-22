@@ -96,6 +96,55 @@ it.each(['switch', 'cleanup', 'list', 'first', 'reset', 'close'])('rejects a sup
   expect(observations).toBe(reopen ? 2 : 0);
 });
 
+it('keeps a window that a newer listing confirmed when an older listing without it finishes last', async () => {
+  const main = { id: 'main', title: 'Main' };
+  const popup = { id: 'popup', title: 'Popup' };
+  const operation = { signal: new AbortController().signal, timeoutMs: 1_000, origin: 'test' as const };
+  const call = { ...operation, screenId: popup.id };
+  const started = gate();
+  const resume = gate();
+  let omit = false;
+  let observations = 0;
+  const engine = defineEngine({
+    name: 'reader',
+    platform: 'reader',
+    version: '1.0.0',
+    start: startWith({
+      observe: async () => {
+        observations++;
+        return { root: { ref: { id: 'root', revision: '1' }, role: 'window' }, viewport: { width: 1, height: 1 } };
+      },
+      screens: {
+        list: async () => {
+          if (!omit) return { screens: [main, popup], primaryId: main.id };
+          omit = false;
+          started.open();
+          await resume.promise;
+          return { screens: [main], primaryId: main.id };
+        },
+        focus: async () => undefined,
+        close: async () => undefined,
+      },
+    }),
+  });
+  const { session } = await attemptFixtures(engine);
+  await session.windows.list(operation);
+  await session.rootRef(call);
+  omit = true;
+  const older = session.windows.list(operation);
+  await started.promise;
+  await session.windows.list(operation);
+  resume.open();
+  await older;
+  await session.rootRef(call);
+  expect(observations).toBe(1);
+
+  omit = true;
+  await session.windows.list(operation);
+  await session.rootRef(call);
+  expect(observations).toBe(2);
+});
+
 it('releases discarded screens without changing the identity of a screen the caller keeps', async () => {
   let builds = 0;
   const fake = createFakeEngine({ screens: { open: true }, extend: () => () => ({ screen: () => ({ serial: ++builds }) }) });
