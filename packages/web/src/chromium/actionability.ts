@@ -259,6 +259,7 @@ async function scrollIntoFrameView(target: NodeTarget): Promise<void> {
   const objectGroup = newObjectGroup();
   try {
     const objectId = await target.page.resolveRegistryId(target.frameId, target.registryId, objectGroup);
+    if (target.call.signal.aborted || target.deadline.expired()) return;
     await frame.session.send('DOM.scrollIntoViewIfNeeded', { objectId });
   } catch {
   } finally {
