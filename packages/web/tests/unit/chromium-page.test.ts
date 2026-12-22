@@ -2746,6 +2746,35 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
+  it('fills a field whose focus handler blurs it to the body, as a custom keypad does, in a shadow root too, but not when the blur hands focus to another frame', async () => {
+    const own = await tab('/plain');
+    try {
+      await own.evaluateMainWorld(
+        own.mainFrame,
+        `new Promise((resolve) => {
+          document.body.innerHTML = '<input id="tel" type="tel" inputmode="none" onfocus="this.blur()"><div id="pad" contenteditable onfocus="this.blur()">old</div><input id="other"><x-editor id="ed"></x-editor><iframe id="f" srcdoc="<input id=pin onfocus=&quot;this.blur(); parent.document.querySelector(\\'#other\\').focus()&quot;>"></iframe>';
+          document.querySelector('#ed').attachShadow({ mode: 'open' }).innerHTML = '<main style="display:grid"><div id="draft" contenteditable style="display:contents"><p>Old</p></div></main><div id="keys" contenteditable onfocus="this.blur()">old</div>';
+          globalThis.inputs = [];
+          document.body.addEventListener('input', (event) => globalThis.inputs.push(event.target.id));
+          const frame = document.querySelector('#f');
+          if (frame.contentDocument?.querySelector('#pin')) resolve(true);
+          else frame.addEventListener('load', () => resolve(true), { once: true });
+        })`,
+        [],
+        true,
+      );
+      await performOnNode(own, registry, (await onlyNode(own, '#tel')).ref, { kind: 'fill', value: '5551234', sensitive: false }, call());
+      await performOnNode(own, registry, (await onlyNode(own, '#pad')).ref, { kind: 'fill', value: 'new', sensitive: false }, call());
+      await performOnNode(own, registry, (await onlyNode(own, '#draft')).ref, { kind: 'fill', value: 'Draft', sensitive: false }, call());
+      await performOnNode(own, registry, (await onlyNode(own, '#keys')).ref, { kind: 'fill', value: 'typed', sensitive: false }, call());
+      const pin = (await nodesOn(own, frameNode('#f', selectorNode('#pin'))))[0]!;
+      await expect(performOnNode(own, registry, pin.ref, { kind: 'fill', value: '0000', sensitive: true }, call())).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
+      expect(await own.evaluateMainWorld(own.mainFrame, `[document.querySelector('#tel').value, document.querySelector('#pad').textContent, document.querySelector('#other').value, document.querySelector('#f').contentDocument.querySelector('#pin').value, document.querySelector('#ed').shadowRoot.querySelector('#draft').innerHTML, document.querySelector('#ed').shadowRoot.querySelector('#keys').textContent, globalThis.inputs]`)).toEqual(['5551234', 'new', '', '', '<p>Draft</p>', 'typed', ['tel', 'pad', 'ed', 'ed']]);
+    } finally {
+      await own.close();
+    }
+  });
+
   it('rejects chained microtask focus redirection during sensitive fill', async () => {
     const own = await tab('/plain');
     try {

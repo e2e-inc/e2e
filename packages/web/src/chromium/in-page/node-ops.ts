@@ -218,7 +218,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   const childNodesOf = (target: Node): NodeListOf<ChildNode> => (rawChildNodes !== undefined ? rawChildNodes.call(target) : target.childNodes);
   const ownerDocOf = (target: Node): Document => ((rawOwnerDocument !== undefined ? rawOwnerDocument.call(target) : target.ownerDocument) as Document);
   const textContentOf = (target: Node): string => (rawTextContent !== undefined ? rawTextContent.call(target) : target.textContent) ?? '';
-  const rootNodeOf = (el: Element): Node => (typeof rawGetRootNode === 'function' ? rawGetRootNode.call(el) : el.getRootNode());
+  const rootNodeOf = (target: Node): Node => (typeof rawGetRootNode === 'function' ? rawGetRootNode.call(target) : target.getRootNode());
   const assignedSlotOf = (el: Element): HTMLSlotElement | null => (rawAssignedSlot !== undefined ? rawAssignedSlot.call(el) : el.assignedSlot);
   const execDocCommand = (doc: Document, command: string, value?: string): boolean => {
     if (rawExecCommand !== undefined) {
@@ -537,11 +537,25 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   const unfocusableHost = (host: Element): boolean => getComputedStyle(host).display === 'contents';
   const keepsInput = (host: Element): boolean => {
     if (holdsFocus(host)) return true;
-    if (!unfocusableHost(host)) return false;
     const doc = ownerDocOf(host);
     if (!doc.hasFocus() || (doc.activeElement !== null && doc.activeElement !== doc.body)) return false;
-    const anchor = doc.getSelection()?.anchorNode ?? null;
-    return anchor !== null && host.contains(anchor);
+    const selection = doc.getSelection();
+    if (!host.isConnected || selection === null || selection.rangeCount === 0) return false;
+    const range = selection.getRangeAt(0);
+    const rangeRoot = rootNodeOf(range.startContainer);
+    if (rootNodeOf(range.endContainer) !== rangeRoot) return false;
+    let outer: Element = host;
+    let scope: Element | undefined;
+    for (let root = rootNodeOf(outer); ; root = rootNodeOf(outer)) {
+      if (root === rangeRoot) scope = outer;
+      if (!isShadowRoot(root)) break;
+      if (root.activeElement !== null) return false;
+      outer = root.host;
+    }
+    if (scope === undefined) return false;
+    const own = doc.createRange();
+    own.selectNode(scope);
+    return own.compareBoundaryPoints(Range.START_TO_START, range) <= 0 && own.compareBoundaryPoints(Range.END_TO_END, range) >= 0;
   };
   const optionIndex = (options: readonly HTMLOptionElement[], wanted: WantedOption): number => {
     if (wanted.index !== undefined) return wanted.index >= 0 && wanted.index < options.length ? wanted.index : -1;
@@ -1004,7 +1018,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       host.removeEventListener('focus', onFocus);
       if (took && !target.isConnected && doc.activeElement !== null && doc.activeElement !== doc.body) return 'replaced';
       live(false);
-      if (!holdsFocus(host) && (field || took || !unfocusableHost(host))) return 'lostFocus';
+      if (!keepsInput(host) && (field || took || !unfocusableHost(host))) return 'lostFocus';
       if (field) return 'held';
       if (!holdsFocus(host)) (doc.defaultView ?? window).focus();
       const range = doc.createRange();
