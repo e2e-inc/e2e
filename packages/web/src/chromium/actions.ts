@@ -713,7 +713,7 @@ async function dropTarget(step: Step, home: RefHome, scroll = true): Promise<Dro
   try {
     const { frameId, registryId } = await currentMatch(step.page, step.registry, home, step.deadline, step.call.signal);
     const node: NodeTarget = { page: step.page, frameId, registryId, call: step.call, deadline: step.deadline };
-    return { node, found: await actionableTarget(node, false, { scroll }) };
+    return { node, found: await unrounded(node, await actionableTarget(node, false, { scroll })) };
   } catch (cause) {
     if (!(cause instanceof EngineError)) throw cause;
     const reason = `the drop target ${cause.message.replace(/^the element /, '')}`;
@@ -723,6 +723,16 @@ async function dropTarget(step: Step, home: RefHome, scroll = true): Promise<Dro
     if (cause.code === 'NOT_ACTIONABLE') throw new EngineError('NOT_ACTIONABLE', reason, { retryable: false, cause });
     throw cause;
   }
+}
+
+async function unrounded(node: NodeTarget, found: ActionableTarget): Promise<ActionableTarget> {
+  const box = found.ownBox;
+  if (box === null) return found;
+  const centre = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  if (Math.abs(centre.x - found.local.x) > 0.5 || Math.abs(centre.y - found.local.y) > 0.5) return found;
+  if (!(await op(node, 'hitTest', centre.x, centre.y)).ok) return found;
+  const placed = await toPage(node.page, node.frameId, centre);
+  return placed.hit ? { ...found, point: placed.point, local: centre } : found;
 }
 
 async function dropTargetShown(step: Step, home: RefHome): Promise<boolean> {
@@ -796,15 +806,19 @@ async function dragTo(step: Step, action: ActionOf<'dragTo'>): Promise<void> {
       return target();
     },
     undefined,
-    async () => {
-      if (before === undefined) return target();
-      const { node, found } = before;
-      const still = await op(node, 'hitTest', found.local.x, found.local.y).catch(() => undefined);
-      if (still?.ok !== true) return target();
-      const placed = await toPage(page, node.frameId, found.local).catch(() => undefined);
-      if (placed?.hit !== true) return target();
-      const now = whole(placed.point);
-      return now.x === found.point.x && now.y === found.point.y ? found.point : target();
+    {
+      source: source.ownBox === null ? null : { ...source.ownBox, x: source.ownBox.x + source.point.x - source.local.x, y: source.ownBox.y + source.point.y - source.local.y },
+      confirm: async () => {
+        if (before === undefined) return target();
+        const { node, found } = before;
+        const still = await op(node, 'hitTest', found.local.x, found.local.y).catch(() => undefined);
+        if (still?.ok !== true) return target();
+        const placed = await toPage(page, node.frameId, found.local).catch(() => undefined);
+        if (placed?.hit !== true) return target();
+        const now = whole(placed.point);
+        const was = whole(found.point);
+        return now.x === was.x && now.y === was.y ? found.point : target();
+      },
     },
   );
 }
@@ -990,17 +1004,18 @@ async function pointerDrag(
   from: ViewportPoint,
   target: () => Promise<ViewportPoint>,
   durationMs?: number,
-  confirmTarget?: () => Promise<ViewportPoint>,
+  locator?: { readonly source: Box | null; readonly confirm: () => Promise<ViewportPoint> },
 ): Promise<void> {
   const { mouse } = page;
   const down = () => (mouse.isAt(from.x, from.y) ? mouse.down() : mouse.downAt(from.x, from.y));
   await holding(page, budget, down, async (release) => {
-    const initial = whole(await target());
+    const initial = await target();
     if (durationMs === undefined) {
-      const middle = whole({ x: (from.x + initial.x) / 2, y: (from.y + initial.y) / 2 });
-      await budget.send(() => mouse.move(middle.x, middle.y, gesture(budget)));
-      const to = confirmTarget === undefined ? initial : whole(await confirmTarget());
-      await budget.send(() => mouse.move(to.x, to.y, gesture(budget)));
+      const start = locator !== undefined && mouse.isAt(from.x, from.y) ? insideToward(from, initial, locator.source) : undefined;
+      const first = locator === undefined ? whole({ x: (from.x + initial.x) / 2, y: (from.y + initial.y) / 2 }) : start;
+      if (first !== undefined) await budget.send(() => mouse.move(first.x, first.y, gesture(budget)));
+      const to = locator === undefined ? initial : await locator.confirm();
+      if (!mouse.isAt(to.x, to.y)) await budget.send(() => mouse.move(to.x, to.y, gesture(budget)));
       await budget.send(() => release());
       return;
     }
@@ -1013,6 +1028,20 @@ async function pointerDrag(
       await budget.send(() => mouse.move(from.x + ((to.x - from.x) * index) / steps, from.y + ((to.y - from.y) * index) / steps, gesture(budget)));
     }
   });
+}
+
+function insideToward(from: ViewportPoint, to: ViewportPoint, box: Box | null): ViewportPoint | undefined {
+  const length = Math.hypot(to.x - from.x, to.y - from.y);
+  if (box === null || length === 0) return undefined;
+  const unitX = (to.x - from.x) / length;
+  const unitY = (to.y - from.y) / length;
+  const room = (unit: number, at: number, low: number, high: number): number => {
+    if (unit > 0) return (high - 1 - at) / unit;
+    if (unit < 0) return (low + 1 - at) / unit;
+    return length;
+  };
+  const reach = Math.min(length / 2, room(unitX, from.x, box.x, box.x + box.width), room(unitY, from.y, box.y, box.y + box.height));
+  return reach < 1 ? undefined : whole({ x: from.x + unitX * reach, y: from.y + unitY * reach });
 }
 
 async function swipeViewport(page: CdpPage, budget: CallBudget, action: ActionOf<'swipe'>): Promise<void> {
