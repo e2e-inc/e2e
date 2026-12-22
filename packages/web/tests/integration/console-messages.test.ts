@@ -2,10 +2,10 @@ import { existsSync } from 'node:fs';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { chromium, firefox, webkit, type Page } from 'playwright-core';
 import type { EngineCall, EngineEvent } from '@e2e-dev/core/engine';
-import { web, type BrowserName, type WebOptions } from '../../src/index.ts';
+import type { BrowserName, WebOptions } from '../../src/index.ts';
 import { closeRemoteChrome, launchRemoteChrome, type RemoteChrome } from '../helpers/cdp-host.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
-import { appAt, call, driverOf, openHandle, startWorker, type Driver, type AnySurface, chromiumOf } from '../helpers/harness.ts';
+import { call, driverOf, openHandle, startWorker, type Driver, type AnySurface, chromiumOf } from '../helpers/harness.ts';
 
 type LogEvent = Extract<EngineEvent, { type: 'console' | 'pageError' }>;
 
@@ -56,8 +56,8 @@ describe('console messages and uncaught errors', () => {
     await app.close();
   });
 
-  async function start(options: WebOptions = {}): Promise<AnySurface> {
-    const { worker } = await startWorker(web(options), { app: appAt(app.url) });
+  async function start(options: Omit<WebOptions, 'app'> = {}): Promise<AnySurface> {
+    const { worker } = await startWorker({ app: { url: app.url }, ...options });
     const opened = await openHandle(worker);
     handle = opened.handle;
     events = opened.events;
@@ -69,7 +69,7 @@ describe('console messages and uncaught errors', () => {
     return opened.navigate({ url }, { ...operation(), screenId: id });
   }
 
-  async function startPersistent(prepare: (tab: Page) => Promise<void>, options: WebOptions = {}): Promise<AnySurface> {
+  async function startPersistent(prepare: (tab: Page) => Promise<void>, options: Omit<WebOptions, 'app'> = {}): Promise<AnySurface> {
     const chrome = await launchRemoteChrome();
     remote = chrome;
     const host = await chromium.connectOverCDP(chrome.endpoint);
@@ -201,17 +201,18 @@ describe('console messages and uncaught errors', () => {
     await expect.poll(() => errorsOf(entries()).map((entry) => entry.error), { timeout: 500 }).toEqual([{ name: 'SyntaxError', message: 'no frames', stack: '' }]);
   });
 
-  it('reports the name an Error inherits from its class apart from its message, and the own name of an error a function constructor builds', async () => {
+  it('reports the name an Error inherits from its class apart from its message, and the own name of an error, even an empty one', async () => {
     await start();
     await screen.navigate('/');
     await screen.evaluate((source) => {
       document.body.append(Object.assign(document.createElement('script'), { textContent: source }));
       return null;
-    }, "class DeviceError extends Error { get name() { return 'Media Error'; } }\nsetTimeout(() => { throw new DeviceError('Audio disconnected'); });\nsetTimeout(() => { throw new DeviceError('Audio disconnected: '.repeat(6)); });\nfunction AxiosError(message, code, config, request, response) { Error.captureStackTrace(this, AxiosError); this.message = message; this.name = 'AxiosError'; this.code = code; this.config = config; this.request = request; this.response = response; this.status = response.status; }\nObject.setPrototypeOf(AxiosError.prototype, Error.prototype);\nsetTimeout(() => { throw { name: 'NetworkFailure', stack: 'NetworkFailure: remote trace' }; });\nsetTimeout(() => { void Promise.reject(new AxiosError('Request failed with status code 500', 'ERR_BAD_RESPONSE', { url: '/orders' }, {}, { status: 500 })); });");
+    }, "class DeviceError extends Error { get name() { return 'Media Error'; } }\nsetTimeout(() => { throw new DeviceError('Audio disconnected'); });\nsetTimeout(() => { throw new DeviceError('Audio disconnected: '.repeat(6)); });\nclass InvoiceExportError extends Error { name = ''; }\nsetTimeout(() => { throw new InvoiceExportError('Invoice is locked'); });\nfunction AxiosError(message, code, config, request, response) { Error.captureStackTrace(this, AxiosError); this.message = message; this.name = 'AxiosError'; this.code = code; this.config = config; this.request = request; this.response = response; this.status = response.status; }\nObject.setPrototypeOf(AxiosError.prototype, Error.prototype);\nsetTimeout(() => { throw { name: 'NetworkFailure', stack: 'NetworkFailure: remote trace' }; });\nsetTimeout(() => { void Promise.reject(new AxiosError('Request failed with status code 500', 'ERR_BAD_RESPONSE', { url: '/orders' }, {}, { status: 500 })); });");
 
     await expect.poll(() => errorsOf(entries()).map((entry) => [entry.error?.name, entry.error?.message])).toEqual([
       ['Media Error', 'Audio disconnected'],
       ['Media Error', 'Audio disconnected: '.repeat(6)],
+      ['', 'Invoice is locked'],
       ['', 'Object'],
       ['AxiosError', 'AxiosError'],
     ]);
@@ -482,7 +483,7 @@ describe.each(extraBrowsers)('console messages and uncaught errors in $name', ({
   beforeAll(async () => {
     if (!installed) return;
     app = await startFixtureApp();
-    const { worker } = await startWorker(web({ browser: name }), { app: appAt(app.url) });
+    const { worker } = await startWorker({ app: { url: app.url }, browser: name });
     ({ handle, events } = await openHandle(worker));
     screen = driverOf(handle, [], TIMEOUTS).shown;
   });

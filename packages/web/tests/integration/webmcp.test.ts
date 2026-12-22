@@ -7,7 +7,7 @@ import { FIRST_SCREEN } from '@e2e-dev/core/engine';
 import { web, type BrowserName, type BrowserProvider, type WebEngine, type WebOptions } from '../../src/index.ts';
 import { webmcpLaunch } from '../../src/webmcp.ts';
 import { closeRemoteChrome, launchRemoteChrome, type RemoteChrome } from '../helpers/cdp-host.ts';
-import { appAt, drive, driverOf, call, openHandle, startWorker, testStep, type OpenedHandle, type Driver, type AnyWorker } from '../helpers/harness.ts';
+import { drive, driverOf, call, openHandle, startWorker, testStep, type OpenedHandle, type Driver, type AnyWorker } from '../helpers/harness.ts';
 
 const TOOLS_PAGE = `<!doctype html>
 <title>tools</title>
@@ -80,6 +80,16 @@ const ACTIVATION_PAGE = `<!doctype html>
     name: 'activation', description: 'Says whether the page has user activation', inputSchema: { type: 'object' },
     execute: async () => ({ content: [{ type: 'text', text: String(navigator.userActivation.isActive) }] }),
   });
+</script>`;
+
+const FRAMED_PAGE = `<!doctype html>
+<title>framed</title>
+<script>
+  (document.modelContext ?? navigator.modelContext)?.registerTool({
+    name: top === self ? 'cart' : 'gift', description: 'Shows the total', inputSchema: { type: 'object' },
+    execute: async () => ({ content: [{ type: 'text', text: '20' }] }),
+  });
+  if (top === self) document.write('<iframe src="/framed"></iframe>');
 </script>`;
 
 const PLAIN_PAGE = '<!doctype html><title>plain</title><p>no tools here</p>';
@@ -161,6 +171,7 @@ describe('screen.webMcp', () => {
       ['/acting', ACTING_PAGE],
       ['/odd', ODD_PAGE],
       ['/activation', ACTIVATION_PAGE],
+      ['/framed', FRAMED_PAGE],
     ]);
     server = createServer((request, response) => {
       if (request.url === '/reloading.js') {
@@ -182,8 +193,8 @@ describe('screen.webMcp', () => {
     await new Promise((resolve) => server.close(resolve));
   });
 
-  async function boot(options: WebOptions): Promise<Booted> {
-    const { engine, worker } = await startWorker(options, { app: appAt(`${origin}/`) });
+  async function boot(options: Omit<WebOptions, 'app'>): Promise<Booted> {
+    const { engine, worker } = await startWorker({ app: { url: `${origin}/` }, ...options });
     return { engine, worker, opened: await openHandle(worker) };
   }
 
@@ -229,8 +240,10 @@ describe('screen.webMcp', () => {
       });
     });
 
-    it.skipIf(!installed)('calls a tool and resolves with its result', async () => {
+    it.skipIf(!installed)('calls a tool and resolves with its result, reading the input once', async () => {
       expect(await browser.shown.webMcp.callTool('add', { a: 2, b: 40 })).toEqual({ content: [{ type: 'text', text: '42' }] });
+      let serial = 39;
+      expect(await browser.shown.webMcp.callTool('add', { a: 2, get b() { serial += 1; return serial; } })).toEqual({ content: [{ type: 'text', text: '42' }] });
     });
 
     it.skipIf(!installed)('calls a tool with an empty object when no input is given, and the tool acts on the page', async () => {
@@ -255,6 +268,18 @@ describe('screen.webMcp', () => {
     it.skipIf(!installed || name !== 'chromium')('runs a tool with user activation, as a person\'s input would', async () => {
       await open(engine, `${origin}/activation`);
       expect(await browser.shown.webMcp.callTool('activation')).toEqual({ content: [{ type: 'text', text: 'true' }] });
+      await open(engine, `${origin}/`);
+    });
+
+    it.skipIf(!installed || name !== 'chromium')('leaves out a tool that only a frame inside the page registered, as Playwright does', async () => {
+      await open(engine, `${origin}/framed`);
+      await expect.poll(() => browser.shown.evaluate('document.modelContext.getTools().then((tools) => tools.length)')).toBe(2);
+      expect((await browser.shown.webMcp.listTools()).map((tool) => tool.name)).toEqual(['cart']);
+      await expect(browser.shown.webMcp.callTool('gift')).rejects.toMatchObject({
+        code: 'ACTION_FAILED',
+        message: 'screen.webMcp.callTool: No WebMCP tool named "gift". Available tools: cart.',
+      });
+      expect(await browser.shown.webMcp.callTool('cart')).toEqual({ content: [{ type: 'text', text: '20' }] });
       await open(engine, `${origin}/`);
     });
 
@@ -504,12 +529,12 @@ describe('screen.webMcp', () => {
 
   it('refuses the option where the engine launches no browser, on WebKit, when misspelled, and when it is not a boolean', () => {
     const provider: BrowserProvider = { name: 'hosted', acquire: async () => ({ id: 'b1', cdpEndpoint: 'ws://127.0.0.1:1' }), release: async () => undefined };
-    expect(() => web({ webMcp: true, browser: provider })).toThrow(/web\(\{ webMcp \}\) is a launch setting, and with browser provider "hosted" the engine does not launch the browser/);
-    expect(() => web({ webMcp: true, connect: { cdpEndpoint: async () => 'ws://127.0.0.1:1' } })).toThrow(/with connect the engine does not launch the browser/);
-    expect(() => web({ webMcp: true, browser: 'webkit' })).toThrow(/web\(\{ webMcp \}\) requires the chromium or firefox browser; WebKit does not implement WebMCP/);
-    expect(() => web({ webMcp: true, browser: 'firefox' })).not.toThrow();
-    expect(() => web({ webMcp: 'yes' as unknown as boolean })).toThrow(/web\(\{ webMcp \}\) must be true or false/);
-    expect(() => web({ webMcp: false, browser: provider })).not.toThrow();
+    expect(() => web({ app: { url: 'https://app.example' }, webMcp: true, browser: provider })).toThrow(/web\(\{ webMcp \}\) is a launch setting, and with browser provider "hosted" the engine does not launch the browser/);
+    expect(() => web({ app: { url: 'https://app.example' }, webMcp: true, connect: { cdpEndpoint: async () => 'ws://127.0.0.1:1' } })).toThrow(/with connect the engine does not launch the browser/);
+    expect(() => web({ app: { url: 'https://app.example' }, webMcp: true, browser: 'webkit' })).toThrow(/web\(\{ webMcp \}\) requires the chromium or firefox browser; WebKit does not implement WebMCP/);
+    expect(() => web({ app: { url: 'https://app.example' }, webMcp: true, browser: 'firefox' })).not.toThrow();
+    expect(() => web({ app: { url: 'https://app.example' }, webMcp: 'yes' as unknown as boolean })).toThrow(/web\(\{ webMcp \}\) must be true or false/);
+    expect(() => web({ app: { url: 'https://app.example' }, webMcp: false, browser: provider })).not.toThrow();
     expect(() => web({ webmcp: true } as unknown as WebOptions)).toThrow(/webMcp/);
   });
 });

@@ -107,12 +107,31 @@ describe.each(KINDS)('through the %s target', (kind) => {
     expect(await clicks(page)).toBe(2);
   });
 
+  test('reads the native checked state, not a checked getter the page defines on the box', async ({ page }) => {
+    await page.setContent(`<label><input type="checkbox" id="all">Select all</label><script>
+      const all = document.getElementById('all');
+      all.indeterminate = true;
+      const { get, set } = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'checked');
+      Object.defineProperty(all, 'checked', { set, get() { return this.indeterminate || get.call(this); } });
+    </script>`);
+    expect(await perform(await targetOf(page, kind, '#all'), { kind: 'check' })).toBeUndefined();
+    expect(await page.isChecked('#all')).toBe(true);
+  });
+
   test('checks an ARIA checkbox', async ({ page }) => {
     await page.setContent(`
       <div role="checkbox" id="box" aria-checked="false" tabindex="0"
         onclick="this.setAttribute('aria-checked', String(this.getAttribute('aria-checked') !== 'true'))">Notify</div>`);
     expect(await perform(await targetOf(page, kind, '#box'), { kind: 'check' })).toBeUndefined();
     expect(await page.getAttribute('#box', 'aria-checked')).toBe('true');
+  });
+
+  test('checks a native option by its aria-checked', async ({ page }) => {
+    await page.setContent(`
+      <select multiple onchange="this.options[0].ariaChecked = String(this.options[0].selected)">
+        <option id="blue" aria-checked="false">Blue</option><option>Red</option></select>`);
+    expect(await perform(await targetOf(page, kind, '#blue'), { kind: 'check' })).toBeUndefined();
+    expect(await page.$eval('#blue', (option: HTMLOptionElement) => [option.selected, option.ariaChecked])).toEqual([true, 'true']);
   });
 
   test('waits for a controlled checkbox that commits its state after a timer', async ({ page }) => {

@@ -5,7 +5,7 @@ import { aroundEach, describe, expect, it } from 'vitest';
 import type { EngineObserveOptions, ObservationPixels, SemanticNode } from '@e2e-dev/core/lib/engine/index';
 import type { E2EConfig } from '../../src/index.ts';
 import { engineFailure } from '../helpers/engine-runtime.ts';
-import { createFakeEngine, FAKE_APP, FAKE_APP_URL, type FakeEngineHandle } from '../helpers/fake-engine.ts';
+import { createFakeEngine, FAKE_APP_URL, type FakeEngineHandle } from '../helpers/fake-engine.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
 import { runExisting, runProject, type RunOutcome } from '../helpers/run-project.ts';
 import { withAcceleratedClock } from '../helpers/accelerated-clock.ts';
@@ -69,19 +69,25 @@ interface ScreenEngineOptions {
   readonly tree?: SemanticNode;
   readonly observe?: () => void | Promise<void>;
   readonly fullPage?: boolean;
+  readonly domClasses?: boolean;
+  readonly platform?: string;
+  readonly gadget?: boolean;
 }
 
 function screenEngine(
   current: () => ObservationPixels | undefined,
-  { tree = TREE, observe, fullPage = false }: ScreenEngineOptions = {},
+  { tree = TREE, observe, fullPage = false, domClasses = false, platform = 'web', gadget = false }: ScreenEngineOptions = {},
 ): { fake: FakeEngineHandle; asked: EngineObserveOptions[] } {
   const asked: EngineObserveOptions[] = [];
   const fake = createFakeEngine({
-    platform: 'web',
+    platform,
     tree,
     ...(fullPage ? { fullPage: true } : {}),
+    ...(domClasses ? { domClasses: true } : {}),
+    ...(gadget ? { gadget: true } : {}),
     ...(observe === undefined ? {} : { observe }),
-    locate: (expression) => {
+    locate: (located) => {
+      const expression = located.kind === 'custom' && located.source !== undefined ? located.source : located;
       if (expression.kind === 'query' && expression.query.kind === 'role') return [tree.children![0]!];
       if (expression.kind === 'query' && expression.query.kind === 'testId') return [tree.children![1]!];
       return [];
@@ -96,7 +102,7 @@ function screenEngine(
 }
 
 function fakeConfig(fake: FakeEngineHandle, extra: Partial<E2EConfig> = {}): E2EConfig {
-  return { targets: [{ name: 'fake', engine: fake.engine, app: FAKE_APP }], ...extra } as E2EConfig;
+  return { targets: [{ name: 'fake', engine: fake.engine }], ...extra } as E2EConfig;
 }
 
 function attemptOf(outcome: RunOutcome, title: string) {
@@ -491,9 +497,11 @@ test('after a fill', async ({ screen }) => {
   );
 
   it(
-    'cuts the screen to a clip, the masks painted where they fall inside it',
+    'cuts the screen to a clip, the masks painted where they fall inside it, over a hidden match\'s box too on a DOM engine only, and never over one inside a frame',
     async () => {
-      const { fake } = screenEngine(() => screenPng(WHITE, BLUE, 2));
+      const tree: SemanticNode = { ...TREE, children: [TREE.children![0]!, { ...TREE.children![1]!, states: { hidden: true } }] };
+      const { fake } = screenEngine(() => screenPng(WHITE, BLUE, 2), { tree, domClasses: true, gadget: true });
+      const { fake: native } = screenEngine(() => screenPng(WHITE, BLUE, 2), { tree, platform: 'ios' });
       const test = `import { test, expect } from 'e2e';
 
 test('clipped', async ({ screen }) => {
@@ -501,15 +509,29 @@ test('clipped', async ({ screen }) => {
   await expect(screen).toHaveScreenshot('top', { clip: { x: 90, y: 0, width: 300, height: 100 }, mask: [screen.getByTestId('clock')], maskColor: '#00ff00' });
 });
 `;
-      const { project } = await runProject({ 'tests/clip.e2e.ts': test }, { appUrl: FAKE_APP_URL, config: fakeConfig(fake) });
+      const framedTest = `import { test, expect } from 'e2e';
+
+test('framed', async ({ screen }) => {
+  await screen.navigate('/');
+  const frame = (screen as unknown as { frame(): typeof screen }).frame();
+  await expect(screen).toHaveScreenshot('framed', { clip: { x: 90, y: 0, width: 300, height: 100 }, mask: [frame.getByTestId('clock')], maskColor: '#00ff00' });
+});
+`;
+      const { project } = await runProject({ 'tests/clip.e2e.ts': test, 'tests/framed.e2e.ts': framedTest }, { appUrl: FAKE_APP_URL, config: fakeConfig(fake) });
+      const { project: nativeProject } = await runProject({ 'tests/clip.e2e.ts': test }, { appUrl: FAKE_APP_URL, config: fakeConfig(native) });
       try {
         const top = readPng(path.join(project.dir, 'tests', 'clip.e2e.ts-snapshots', `top${SUFFIX}.png`));
         expect([top.width, top.height]).toEqual([300, 100]);
         expect(rgbAt(top, BUTTON.x - 90, BUTTON.y)).toEqual([...BLUE]);
         expect(rgbAt(top, 310 - 90, 15)).toEqual([0, 255, 0]);
         expect(rgbAt(top, 0, 0)).toEqual([...WHITE]);
+        const framed = readPng(path.join(project.dir, 'tests', 'framed.e2e.ts-snapshots', `framed${SUFFIX}.png`));
+        expect(rgbAt(framed, 310 - 90, 15)).toEqual([...WHITE]);
+        const nativeTop = readPng(path.join(nativeProject.dir, 'tests', 'clip.e2e.ts-snapshots', `top${SUFFIX}.png`));
+        expect(rgbAt(nativeTop, 310 - 90, 15)).toEqual([...WHITE]);
       } finally {
         project.cleanup();
+        nativeProject.cleanup();
       }
     },
     30_000,
@@ -609,6 +631,44 @@ test('masked button', async ({ screen }) => {
       }
     },
     30_000,
+  );
+
+  it(
+    'compares the whole box of a locator taller than the viewport on an engine that captures the page, and its part on screen elsewhere',
+    async () => {
+      const tall = { x: 50, y: -200, width: 200, height: 800 };
+      const tree: SemanticNode = { ...TREE, children: [{ ...TREE.children![0]!, rect: tall }, TREE.children![1]!] };
+      const rgba = new Uint8Array(WIDTH * 1200 * 4);
+      for (let y = 0; y < 1200; y += 1) {
+        for (let x = 0; x < WIDTH; x += 1) rgba.set(x >= 50 && x < 250 && y >= 100 && y < 900 ? [...BLUE, 255] : [...WHITE, 255], (y * WIDTH + x) * 4);
+      }
+      const page: ObservationPixels = { data: new Uint8Array(encodeSync({ width: WIDTH, height: 1200, data: rgba }, { format: 'png' })), mediaType: 'image/png', scale: 1, scroll: { x: 0, y: 300 } };
+      const test = `import { test, expect } from 'e2e';
+
+test('tall', async ({ screen }) => {
+  await screen.navigate('/');
+  await expect(screen.getByRole('button')).toHaveScreenshot('tall');
+});
+`;
+      const whole = screenEngine(() => page, { tree, fullPage: true });
+      const onPage = await runProject({ 'tests/tall.e2e.ts': test }, { appUrl: FAKE_APP_URL, config: fakeConfig(whole.fake) });
+      const viewportOnly = screenEngine(() => screenPng(WHITE, BLUE), { tree });
+      const onScreen = await runProject({ 'tests/tall.e2e.ts': test }, { appUrl: FAKE_APP_URL, config: fakeConfig(viewportOnly.fake) });
+      try {
+        const stored = readPng(path.join(onPage.project.dir, 'tests', 'tall.e2e.ts-snapshots', `tall${SUFFIX}.png`));
+        expect([stored.width, stored.height]).toEqual([200, 800]);
+        expect(rgbAt(stored, 0, 0)).toEqual([...BLUE]);
+        expect(rgbAt(stored, 199, 799)).toEqual([...BLUE]);
+        expect(whole.asked.some((options) => options.fullPage === true)).toBe(true);
+        const part = readPng(path.join(onScreen.project.dir, 'tests', 'tall.e2e.ts-snapshots', `tall${SUFFIX}.png`));
+        expect([part.width, part.height]).toEqual([200, HEIGHT]);
+        expect(viewportOnly.asked).toHaveLength(2);
+      } finally {
+        onPage.project.cleanup();
+        onScreen.project.cleanup();
+      }
+    },
+    60_000,
   );
 
   it(

@@ -303,7 +303,7 @@ export interface CdpPageOptions extends PageEmulation {
   readonly initScripts?: readonly string[];
   readonly runInitScriptsNow?: boolean;
   readonly onDialog?: (dialog: CdpDialog) => void;
-  readonly routes?: { holdsDocument(frameId: string): boolean };
+  readonly routes?: { heldDocument(frameId: string): string | undefined };
   readonly onSession?: ChildSessionHook;
   readonly childSettleDeadline?: number;
   readonly childSettleSignal?: AbortSignal;
@@ -420,7 +420,10 @@ const CLOCK_REPLAY = `function (call, at) {
       if (call.method === 'pauseAt') controller.setFixedTime(call.ms);
       // No timer is due yet, so a call that advances the clock has nothing to fire: it settles with nothing to report.
       controller[call.method](call.ms)?.catch(() => {});
-      if (call.method === 'pauseAt') replay.paused = true;
+      if (call.method === 'pauseAt') {
+        controller.setSystemTime(call.ms);
+        replay.paused = true;
+      }
       if (call.method === 'install') replay.paused = false;
     }
     if (!replay.paused && replay.realNow !== undefined) {
@@ -429,6 +432,10 @@ const CLOCK_REPLAY = `function (call, at) {
     }
   } catch {}
 }`;
+
+function initScript(source: string): string {
+  return `(() => {\n${source}\n})();`;
+}
 
 export function clockScript(calls: readonly ClockCall[], at: number = Date.now()): string {
   return calls.map((call) => `(${CLOCK_REPLAY})(${JSON.stringify(call)}, ${at});`).join('\n');
@@ -506,12 +513,13 @@ export class CdpPage {
   private readonly runInitScriptsNow: boolean;
   private emulation: PageEmulation;
   private readonly onDialog: ((dialog: CdpDialog) => void) | undefined;
-  private readonly routes: { holdsDocument(frameId: string): boolean } | undefined;
+  private readonly routes: { heldDocument(frameId: string): string | undefined } | undefined;
   private readonly openDialogs: { readonly session: Session; open: boolean; decided: boolean }[] = [];
   private closed = false;
   private crashedFlag = false;
   private crashes = 0;
   private mainFrameNavigating = false;
+  private pendingDocument: { readonly key: string; readonly url: string } | undefined;
   private readonly seenMainLoaders = new Set<string>();
   private pendingErrorNavigation: { readonly beforeCommit: number } | undefined;
   private documents = 0;
@@ -537,7 +545,7 @@ export class CdpPage {
     this.mouse = new Mouse(session, this.keyboard, this.held, this.createDragProbe());
     this.touchscreen = new Touchscreen(session, this.keyboard, this.mouse);
     this.mainFrameId = options.targetId;
-    this.initScripts = [...(options.initScripts ?? [])];
+    this.initScripts = (options.initScripts ?? []).map(initScript);
     this.runInitScriptsNow = options.runInitScriptsNow === true;
     this.emulation = {
       ...(options.viewport === undefined ? {} : { viewport: options.viewport }),
@@ -694,7 +702,12 @@ export class CdpPage {
 
   private stallHeld(): boolean {
     if (this.openDialogs.some((dialog) => dialog.open && !dialog.decided)) return true;
-    return this.mainFrameNavigating && this.routes?.holdsDocument(this.mainFrameId) === true;
+    return this.mainFrameNavigating && this.routes?.heldDocument(this.mainFrameId) !== undefined;
+  }
+
+  private loadingTitle(): string {
+    const url = this.pendingDocument?.url ?? this.routes?.heldDocument(this.mainFrameId);
+    return this.mainFrameNavigating && url !== undefined ? `Loading ${url}` : '';
   }
 
   private waitForStall(): { readonly promise: Promise<''>; readonly cancel: () => void } {
@@ -716,17 +729,19 @@ export class CdpPage {
 
   async title(options?: { readonly timeoutMs: number; readonly signal: AbortSignal }): Promise<string> {
     if (options === undefined) {
-      if (this.evaluationStalled() || this.crashedFlag) return '';
+      if (this.crashedFlag) return '';
+      if (this.evaluationStalled()) return this.loadingTitle();
       for (let tries = 0; tries < 3; tries += 1) {
         const stall = this.waitForStall();
         try {
           const read = this.evaluateIsolated<string>(this.mainFrameId, 'document.title');
           const timer = new Promise<string>((resolve) => setTimeout(() => resolve(''), TITLE_TIMEOUT_MS).unref());
-          const title = await Promise.race([read, timer, stall.promise]);
+          const title = await Promise.race([read, timer, stall.promise.then(() => this.loadingTitle())]);
           read.catch(() => undefined);
           return typeof title === 'string' ? title : '';
         } catch (cause) {
-          if (this.evaluationStalled() || this.crashedFlag) return '';
+          if (this.crashedFlag) return '';
+          if (this.evaluationStalled()) return this.loadingTitle();
           if (this.closed || !isNavigationRaceError(cause)) throw cause;
         } finally {
           stall.cancel();
@@ -737,7 +752,7 @@ export class CdpPage {
     const deadline = Date.now() + options.timeoutMs;
     for (let raceRetries = 0; ;) {
       if (this.evaluationStalled()) {
-        if (this.stallHeld()) return '';
+        if (this.stallHeld()) return this.loadingTitle();
         await this.waitFor(() => (!this.evaluationStalled() || this.stallHeld() ? true : undefined), Math.max(1, deadline - Date.now()), 'page title', options.signal);
         continue;
       }
@@ -984,7 +999,7 @@ export class CdpPage {
   async callNodeOpForObject(
     frameId: string,
     node: string | { readonly registryId: string },
-    op: 'followLabel' | 'activeUnder' | 'findScrollContainer' | 'watchPointer' | 'watchTouch',
+    op: 'followLabel' | 'activeUnder' | 'findScrollContainer' | 'watchPointer' | 'watchTouch' | 'guardPress',
     objectGroup: string,
     args: readonly unknown[] = [],
   ): Promise<string | null> {
@@ -1136,11 +1151,26 @@ export class CdpPage {
     const objectGroup = newObjectGroup();
     try {
       const objectId = await this.resolveRegistryId(frameId, registryId, objectGroup);
-      const answer = await session.send('DOM.getContentQuads', { objectId }).catch((cause: unknown) => {
+      const { quads } = await session.send('DOM.getContentQuads', { objectId }).catch((cause: unknown) => {
         if (cause instanceof ProtocolError && /Could not compute content quads/i.test(cause.message)) return { quads: [] };
         throw cause;
       });
-      return answer.quads;
+      if (frameId === this.mainFrameId || quads.length === 0) return quads;
+      const { result } = await session.send('Runtime.callFunctionOn', { objectId, functionDeclaration: 'function () { return this.ownerDocument.documentElement; }', objectGroup });
+      if (result.objectId === undefined) return [];
+      const drawn = await session.send('DOM.getBoxModel', { objectId: result.objectId }).catch((cause: unknown) => {
+        if (cause instanceof ProtocolError && /Could not compute box model/i.test(cause.message)) return null;
+        throw cause;
+      });
+      const laid = await this.callOn<{ left: number; top: number; width: number }>(frameId, result.objectId, 'function () { const { left, top, width } = this.getBoundingClientRect(); return { left, top, width }; }');
+      if (drawn === null || laid.width <= 0) return [];
+      const xs = drawn.model.border.filter((_, index) => index % 2 === 0);
+      const ys = drawn.model.border.filter((_, index) => index % 2 === 1);
+      const left = Math.min(...xs);
+      const top = Math.min(...ys);
+      const scale = (Math.max(...xs) - left) / laid.width;
+      if (!(scale > 0)) return [];
+      return quads.map((quad) => quad.map((value, index) => index % 2 === 0 ? laid.left + (value - left) / scale : laid.top + (value - top) / scale));
     } finally {
       this.releaseGroup(frameId, objectGroup);
     }
@@ -1463,7 +1493,7 @@ export class CdpPage {
       options.signal,
     );
     const ended = this.frameStates.get(this.mainFrameId);
-    if (ended?.unreachableUrl !== undefined) {
+    if (ended?.unreachableUrl !== undefined && this.documents === beforeCommit + 1) {
       const stayedOffline = wasErrorPage && ended.loadError === 'net::ERR_INTERNET_DISCONNECTED';
       if (!stayedOffline) this.throwIfErrorPage();
     }
@@ -1544,7 +1574,7 @@ export class CdpPage {
         return entries[currentIndex]?.id === targetEntry;
       },
     );
-    if (this.documents !== documents) this.throwIfErrorPage();
+    if (this.documents === documents + 1) this.throwIfErrorPage();
   }
 
   private async sendActivePage<T>(
@@ -1584,7 +1614,8 @@ export class CdpPage {
     return withTimeout(aborting, timeoutMs, () => new EngineError('OPERATION_TIMEOUT', `${what} timed out after ${timeoutMs}ms`, { retryable: false }));
   }
 
-  async addInitScript(source: string): Promise<void> {
+  async addInitScript(script: string): Promise<void> {
+    const source = initScript(script);
     this.initScripts.push(source);
     await Promise.all(this.allSessions().map((session) => session.send('Page.addScriptToEvaluateOnNewDocument', { source }).catch(() => undefined)));
   }
@@ -1817,7 +1848,6 @@ export class CdpPage {
     const { fonts } = await browserInfoFor(this.connection);
     const readerScripts = READER_INIT_SCRIPTS.map((source) => session.send('Page.addScriptToEvaluateOnNewDocument', { source, runImmediately: true }));
     const runImmediately = main && this.runInitScriptsNow;
-    const userScripts = this.initScripts.map((source) => session.send('Page.addScriptToEvaluateOnNewDocument', { source, ...(runImmediately ? { runImmediately } : {}) }));
     const tree = session.send('Page.getFrameTree');
     const commands: Promise<unknown>[] = [
       session.send('Page.enable'),
@@ -1832,7 +1862,7 @@ export class CdpPage {
       ...(fonts === undefined ? [] : [session.send('Page.setFontFamilies', fonts).catch(() => undefined)]),
       ...this.emulationCommands(session, main),
       ...readerScripts,
-      ...userScripts,
+      ...this.initScripts.map((source) => session.send('Page.addScriptToEvaluateOnNewDocument', { source, ...(runImmediately ? { runImmediately } : {}) })),
     ];
     const hooked = this.runHooks(session, info);
     const running = session.send('Runtime.runIfWaitingForDebugger').catch(() => undefined);
@@ -1940,6 +1970,7 @@ export class CdpPage {
     if (event.type === 'Script' && event.frameId === this.mainFrameId) this.scriptLoader = event.loaderId;
     if (event.type === 'Document' && event.frameId !== undefined) {
       this.documentRequests.set(key, event.frameId);
+      if (event.frameId === this.mainFrameId) this.pendingDocument = { key, url: event.request.url };
       const frame = this.frameStates.get(event.frameId);
       if (frame !== undefined) frame.loadError = undefined;
     }
@@ -1955,6 +1986,7 @@ export class CdpPage {
       this.documentRequests.delete(key);
       const frame = this.frameStates.get(documentFrame);
       if (frame !== undefined && errorText !== undefined) frame.loadError = errorText;
+      if (errorText !== undefined && this.pendingDocument?.key === key) this.pendingDocument = undefined;
     }
     if (!this.inflight.delete(requestId)) return;
     if (this.inflight.size === 0) {
@@ -1980,6 +2012,7 @@ export class CdpPage {
       session.on('Page.frameNavigated', ({ frame, type }) => {
         if (frame.id === this.mainFrameId) {
           this.mainFrameNavigating = false;
+          this.pendingDocument = undefined;
           if (frame.loaderId !== '') this.seenMainLoaders.add(frame.loaderId);
         }
         this.committed(frame, session, true, type === 'BackForwardCacheRestore');
@@ -2014,7 +2047,10 @@ export class CdpPage {
         this.changed();
       }),
       session.on('Page.frameStoppedLoading', ({ frameId }) => {
-        if (frameId === this.mainFrameId) this.mainFrameNavigating = false;
+        if (frameId === this.mainFrameId) {
+          this.mainFrameNavigating = false;
+          this.pendingDocument = undefined;
+        }
         const frame = this.frameStates.get(frameId);
         if (frame === undefined) return;
         frame.loading = false;

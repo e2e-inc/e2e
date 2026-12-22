@@ -24,10 +24,10 @@ const FILES = {
 };
 
 const fakeTarget = (name: string, extra = ''): string =>
-  `{ name: '${name}', engine: createFakeEngine({ storage: true }).engine, app: FAKE_APP${extra} }`;
+  `{ name: '${name}', engine: createFakeEngine({ storage: true }).engine${extra} }`;
 
 const configSource = (targets: readonly string[], extra = ''): string => `import type { E2EConfig } from 'e2e';
-import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
+import { createFakeEngine } from '../../helpers/fake-engine.ts';
 
 export default {
   tests: 'tests/**/*.e2e.ts',

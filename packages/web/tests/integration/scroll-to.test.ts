@@ -6,7 +6,7 @@ import { EngineError, type NodeRef, type ScrollEdge } from '@e2e-dev/core/engine
 import { CLOSED_SHADOW_ROOTS_INIT_SCRIPT } from '../../src/closed-shadow.ts';
 import { scrollToEdge } from '../../src/scroll-to.ts';
 import { selectorNode } from '../../src/locators.ts';
-import { appAt, call, openHandle, startWorker, testPage, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
+import { call, openHandle, startWorker, testPage, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
 let browser: Browser;
 let page: Page;
@@ -251,7 +251,7 @@ describe('scrolling through the engine', () => {
     });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-    ({ worker } = await startWorker({}, { app: appAt(undefined, { site: '127.0.0.1' }) }));
+    ({ worker } = await startWorker());
     opened = await openHandle(worker);
     handle = opened.handle;
   });
@@ -313,7 +313,7 @@ describe('scrolling through the engine', () => {
     await expect.poll(() => shown.evaluate(() => [document.getElementById('list')!.scrollTop, document.getElementById('pane')!.scrollTop])).toEqual([100, 0]);
   });
 
-  it.each([['visible clip', 0], ['clip', 62]] as const)('centers an overflowing list only if the wrapper clips it (%s)', async (overflow, outerTop) => {
+  it.each(['visible clip', 'clip'])('keeps the pane above still for a list clipped only across (%s)', async (overflow) => {
     const shown = await testPage(handle);
     await shown.setContent(`<!doctype html><div id="outer" style="height:480px;overflow:auto">
       <div style="height:170px"></div>
@@ -324,8 +324,23 @@ describe('scrolling through the engine', () => {
     </div>`);
     const [list] = await handle.locate(selectorNode('#list'), operation());
     await handle.perform(list!.ref, { kind: 'swipe', direction: 'down', distance: 0.75, durationMs: 400 }, operation());
-    expect(await shown.evaluate(() => document.getElementById('outer')!.scrollTop)).toBe(outerTop);
+    expect(await shown.evaluate(() => document.getElementById('outer')!.scrollTop)).toBe(0);
     expect(await shown.evaluate(() => document.getElementById('list')!.scrollTop)).toBe(180);
+  });
+
+  it.each(['clip visible', 'clip'])('keeps the pane above still for a list the wrapper clips down (%s)', async (overflow) => {
+    const shown = await testPage(handle);
+    await shown.setContent(`<!doctype html><div id="outer" style="height:480px;overflow:auto">
+      <div style="height:170px"></div>
+      <div style="width:240px;height:200px;border:12px solid;overflow:${overflow}">
+        <div id="list" style="width:240px;height:260px;overflow:auto">${ROWS}</div>
+      </div>
+      <div style="height:400px"></div>
+    </div>`);
+    const [list] = await handle.locate(selectorNode('#list'), operation());
+    await handle.perform(list!.ref, { kind: 'swipe', direction: 'down', distance: 0.75, durationMs: 400 }, operation());
+    expect(await shown.evaluate(() => document.getElementById('outer')!.scrollTop)).toBe(0);
+    expect(await shown.evaluate(() => document.getElementById('list')!.scrollTop)).toBe(195);
   });
 
   it.each(['screen', 'locator'] as const)('keeps the reason an endless feed ran out of budget on the %s form', async (form) => {

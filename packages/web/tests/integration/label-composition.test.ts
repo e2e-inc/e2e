@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { EngineCall, LocatorExpression, TextPattern } from '@e2e-dev/core/engine';
 import type { WebEngine } from '../../src/index.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
-import { appAt, call, openHandle, startWorker, testPage, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
+import { call, openHandle, startWorker, testPage, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
 function operation(): EngineCall {
   return call({ timeoutMs: 30_000 });
@@ -34,7 +34,7 @@ interface Booted {
 }
 
 async function boot(app: FixtureApp): Promise<Booted> {
-  const { engine, worker } = await startWorker({}, { app: appAt(undefined, { site: new URL(app.url).hostname }) });
+  const { engine, worker } = await startWorker({ app: { url: app.url } });
   return { engine, worker, opened: await openHandle(worker) };
 }
 
@@ -64,7 +64,7 @@ describe('an exact label query composed as a has filter', () => {
   });
 
   it('keeps the exact predicate: one row for the exact label, two for the substring, as standalone', async () => {
-    expect((await locate(byLabel('Name', true))).map((node) => node.name)).toEqual(['Name', 'Name']);
+    expect((await locate(byLabel('Name', true))).map((node) => node.name)).toEqual(['Name', '']);
     expect(await testIds(rowsWith(byLabel('Name', true)))).toEqual(['row-name', 'row-name-hidden']);
     expect(await testIds(rowsWith(byLabel('Name', false)))).toEqual(['row-last-name', 'row-name', 'row-name-hidden']);
     expect(await testIds(rowsWith(byLabel('Last Name', true)))).toEqual(['row-last-name']);

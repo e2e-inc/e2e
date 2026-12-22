@@ -4,7 +4,7 @@ import path from 'node:path';
 import { CLOSED_SHADOW_ROOTS_KEY } from '../closed-shadow.ts';
 import { scrollTimeout } from '../scroll-to.ts';
 import { scrollDelta, scrollExtent } from '../support.ts';
-import { mimeTypeForPath } from './mime.ts';
+import { mimeTypeForPath, uploadMimeTypeForName } from './mime.ts';
 import {
   CallBudget,
   EngineError,
@@ -29,11 +29,11 @@ import {
   type ViewportPoint,
   withTimeout,
 } from '@e2e-dev/core/engine';
-import { actionableTarget, beforeDeadline, confirmUnderPointer, ENDED, op, requireEditableFocus, RETRY_ALIGNS, toPage, waitFrames, waitReady, whole, type ActionableTarget, type Box, type NodeTarget } from './actionability.ts';
+import { actionableTarget, beforeDeadline, confirmUnderPointer, ENDED, hundredths, missedUnderPointer, op, requireEditableFocus, RETRY_ALIGNS, toPage, waitFrames, waitReady, whole, type ActionableTarget, type Box, type NodeTarget } from './actionability.ts';
 import type { Session } from './cdp/connection.ts';
 import type { MouseButton } from './cdp/input.ts';
 import { classifyCdpActionError, classifyCdpInputError, isDisconnectedError, isPreMutationDetached, isStaleProtocolError, lostFocus, notActionable, stale } from './errors.ts';
-import { nextFrame, reportChecked, type NodeOps } from './in-page/node-ops.ts';
+import { nextFrame, reportChecked, type NodeOps, type Readiness } from './in-page/node-ops.ts';
 import { locate } from './locate.ts';
 import { newObjectGroup, WORLD_NAME, type CdpPage } from './page.ts';
 import { ROOT_NODE_ID, unchangedSinceLocate, type CdpRefRegistry, type RefHome } from './read.ts';
@@ -94,6 +94,12 @@ class TabBudget extends CallBudget {
 }
 
 async function currentMatch(page: CdpPage, registry: CdpRefRegistry, home: RefHome, deadline: Deadline, signal: AbortSignal): Promise<Pick<RefHome, 'frameId' | 'registryId'>> {
+  const match = await matchOf(page, registry, home, deadline, signal);
+  if (match === undefined) throw stale('the located element changed before the action ran');
+  return match;
+}
+
+async function matchOf(page: CdpPage, registry: CdpRefRegistry, home: RefHome, deadline: Deadline, signal: AbortSignal): Promise<Pick<RefHome, 'frameId' | 'registryId'> | undefined> {
   const { unique } = home;
   if (unique === undefined) return home;
   const { homes = [] } = await locate(page, unique.expression, {
@@ -106,11 +112,8 @@ async function currentMatch(page: CdpPage, registry: CdpRefRegistry, home: RefHo
     if (cause instanceof EngineError && cause.code === 'FRAME_NOT_FOUND') throw stale('the frame the element was in changed before the action ran', cause);
     throw cause;
   });
-  const [match] = homes;
-  if (homes.length !== 1 || match === undefined) {
-    throw stale(homes.length > 1 ? 'the locator now matches more than one element' : 'the located element changed before the action ran');
-  }
-  return match;
+  if (homes.length > 1) throw stale('the locator now matches more than one element');
+  return homes[0];
 }
 
 async function verifyUnique(page: CdpPage, registry: CdpRefRegistry, home: RefHome, deadline: Deadline, signal: AbortSignal): Promise<void> {
@@ -199,7 +202,7 @@ function act(step: Step, action: LocatorAction): Promise<void> {
     case 'setInputFiles':
       return step.remote ? readForRemote(resolvePaths(action.paths)).then((upload) => setInputFiles(step, upload)) : setInputFiles(step, resolvePaths(action.paths));
     case 'setInputFilePayloads':
-      return setInputFiles(step, { kind: 'payloads', files: action.files.map((file) => ({ name: file.name, mimeType: file.mimeType || (mimeTypeForPath(file.name) ?? 'application/octet-stream'), base64: Buffer.from(file.buffer).toString('base64') })) });
+      return setInputFiles(step, { kind: 'payloads', files: action.files.map((file) => ({ name: file.name, mimeType: file.mimeType || (uploadMimeTypeForName(file.name) ?? 'application/octet-stream'), base64: Buffer.from(file.buffer).toString('base64') })) });
     case 'dragTo':
       return step.touchscreen ? touchDragTo(step, action) : dragTo(step, action);
     case 'swipe':
@@ -245,7 +248,7 @@ export function dispatchTypeText(page: CdpPage, { text, replace }: EngineTypeOpt
   const budget = new TabBudget(page, call, 'keyboard.type', classifyCdpInputError);
   return budget.run(async () => {
     const objectGroup = newObjectGroup();
-    const focused = await requireEditableFocus(page, objectGroup);
+    const focused = await requireEditableFocus(page, objectGroup, replace === true);
     try {
       if (replace === true) {
         if (!(await sendOp(budget, { page, frameId: focused.frameId, objectId: focused.objectId }, 'selectAll'))) throw lostFocus();
@@ -272,14 +275,14 @@ async function tap(step: Step, action: ActionOf<'tap' | 'doubleTap' | 'secondary
   const clickCount = action.kind === 'doubleTap' ? 2 : taps;
   const { modifiers } = action;
   if (step.touchscreen && action.kind !== 'secondaryTap' && action.pointer !== 'mouse') return touchTapNode(step, clickCount, modifiers);
-  await clickNode(step, await actionableTarget(step, true), { clickCount, button: action.kind === 'secondaryTap' ? 'right' : 'left', modifiers });
+  await clickNode(step, await actionableTarget(step, true, { followFrame: true }), { clickCount, button: action.kind === 'secondaryTap' ? 'right' : 'left', modifiers });
 }
 
 async function primaryTap(step: Step, skip?: () => Promise<boolean>): Promise<void> {
   if (step.touchscreen) return touchTapNode(step, 1, undefined, skip);
-  const target = await actionableTarget(step, true);
+  const target = await actionableTarget(step, true, { followFrame: true });
   if (skip !== undefined && (await skip())) return;
-  await clickNode(step, target, {});
+  await clickNode(step, target, {}, skip);
 }
 
 async function focus(step: Step): Promise<void> {
@@ -288,9 +291,7 @@ async function focus(step: Step): Promise<void> {
 }
 
 async function focusNode(step: Step, resetSelection: boolean): Promise<void> {
-  const first = !step.budget.sent;
-  const outcome = await sendOp(step.budget, step, 'focus', resetSelection);
-  if (outcome === 'replaced') throw replacedOnFocus(step.budget, first);
+  await sendOp(step.budget, step, 'focus', resetSelection);
 }
 
 function replacedOnFocus(budget: CallBudget, first: boolean): EngineError {
@@ -709,11 +710,34 @@ interface DropTarget {
   readonly found: ActionableTarget;
 }
 
+async function untilMatched<T>(step: Step, home: RefHome, use: (node: NodeTarget) => Promise<T>): Promise<T> {
+  let result: { readonly value: T } | undefined;
+  let reason = 'the located element changed before the action ran';
+  await pollCondition({
+    deadline: step.deadline,
+    signal: step.call.signal,
+    negated: false,
+    evaluate: async () => {
+      const match = await matchOf(step.page, step.registry, home, step.deadline, step.call.signal);
+      if (match === undefined) return false;
+      try {
+        result = { value: await use({ page: step.page, frameId: match.frameId, registryId: match.registryId, call: step.call, deadline: step.deadline }) };
+        return true;
+      } catch (cause) {
+        if (!isStaleProtocolError(cause) && !isPreMutationDetached(cause) && !isDetached(cause)) throw cause;
+        reason = cause instanceof EngineError ? cause.message : 'the located element changed before the action ran';
+        return false;
+      }
+    },
+    onTimeout: () => stale(reason),
+  });
+  if (result === undefined) throw stale(reason);
+  return result.value;
+}
+
 async function dropTarget(step: Step, home: RefHome, scroll = true): Promise<DropTarget> {
   try {
-    const { frameId, registryId } = await currentMatch(step.page, step.registry, home, step.deadline, step.call.signal);
-    const node: NodeTarget = { page: step.page, frameId, registryId, call: step.call, deadline: step.deadline };
-    return { node, found: await actionableTarget(node, false, { scroll }) };
+    return await untilMatched(step, home, async (node) => ({ node, found: await unrounded(node, await actionableTarget(node, false, { scroll })) }));
   } catch (cause) {
     if (!(cause instanceof EngineError)) throw cause;
     const reason = `the drop target ${cause.message.replace(/^the element /, '')}`;
@@ -723,6 +747,16 @@ async function dropTarget(step: Step, home: RefHome, scroll = true): Promise<Dro
     if (cause.code === 'NOT_ACTIONABLE') throw new EngineError('NOT_ACTIONABLE', reason, { retryable: false, cause });
     throw cause;
   }
+}
+
+async function unrounded(node: NodeTarget, found: ActionableTarget): Promise<ActionableTarget> {
+  const box = found.ownBox;
+  if (box === null) return found;
+  const centre = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  if (Math.abs(centre.x - found.local.x) > 0.5 || Math.abs(centre.y - found.local.y) > 0.5) return found;
+  if (!(await op(node, 'hitTest', centre.x, centre.y)).ok) return found;
+  const placed = await toPage(node.page, node.frameId, centre);
+  return placed.hit ? { ...found, point: placed.point, local: centre } : found;
 }
 
 async function dropTargetShown(step: Step, home: RefHome): Promise<boolean> {
@@ -753,10 +787,10 @@ async function dragTo(step: Step, action: ActionOf<'dragTo'>): Promise<void> {
       let preview: Awaited<ReturnType<NodeOps['dragTargetPreview']>>;
       let other: NodeTarget;
       try {
-        const { frameId, registryId } = await currentMatch(page, registry, otherHome, step.deadline, step.call.signal);
-        other = { page, frameId, registryId, call: step.call, deadline: step.deadline };
-        await waitReady(other, 'checkVisible');
-        preview = await op(other, 'dragTargetPreview');
+        ({ other, preview } = await untilMatched(step, otherHome, async (node) => {
+          await waitReady(node, 'checkVisible');
+          return { other: node, preview: await op(node, 'dragTargetPreview') };
+        }));
       } catch (cause) {
         if (budget.sent && cause instanceof EngineError && (cause.code === 'NOT_ACTIONABLE' || cause.code === 'NODE_STALE')) {
           throw new EngineError('ACTION_MAY_HAVE_COMMITTED', `the drop target ${cause.message.replace(/^the element /, '')}, and the source was already pressed`, { retryable: false, cause });
@@ -796,15 +830,19 @@ async function dragTo(step: Step, action: ActionOf<'dragTo'>): Promise<void> {
       return target();
     },
     undefined,
-    async () => {
-      if (before === undefined) return target();
-      const { node, found } = before;
-      const still = await op(node, 'hitTest', found.local.x, found.local.y).catch(() => undefined);
-      if (still?.ok !== true) return target();
-      const placed = await toPage(page, node.frameId, found.local).catch(() => undefined);
-      if (placed?.hit !== true) return target();
-      const now = whole(placed.point);
-      return now.x === found.point.x && now.y === found.point.y ? found.point : target();
+    {
+      source: source.ownBox === null ? null : { ...source.ownBox, x: source.ownBox.x + source.point.x - source.local.x, y: source.ownBox.y + source.point.y - source.local.y },
+      confirm: async () => {
+        if (before === undefined) return target();
+        const { node, found } = before;
+        const still = await op(node, 'hitTest', found.local.x, found.local.y).catch(() => undefined);
+        if (still?.ok !== true) return target();
+        const placed = await toPage(page, node.frameId, found.local).catch(() => undefined);
+        if (placed?.hit !== true) return target();
+        const now = whole(placed.point);
+        const was = whole(found.point);
+        return now.x === was.x && now.y === was.y ? found.point : target();
+      },
     },
   );
 }
@@ -873,20 +911,57 @@ async function click(page: CdpPage, budget: CallBudget, at: ViewportPoint, optio
   ));
 }
 
-async function clickNode(step: Step, target: ActionableTarget, options: ClickOptions): Promise<void> {
+async function clickNode(step: Step, target: ActionableTarget, options: ClickOptions, skip?: () => Promise<boolean>): Promise<void> {
   const { page, budget } = step;
-  const { point } = target;
   const { modifiers } = options;
   const run = async (): Promise<void> => {
-    if (!page.mouse.isAt(point.x, point.y)) {
-      budget.check();
-      await page.mouse.move(point.x, point.y, gesture(budget));
+    const inMainFrame = step.frameId === page.mainFrame;
+    let at = target;
+    for (;;) {
+      if (!inMainFrame && !page.mouse.isAt(at.point.x, at.point.y)) {
+        budget.check();
+        await page.mouse.move(at.point.x, at.point.y, gesture(budget));
+      }
+      let missed = await missedUnderPointer(step, at, true, true);
+      if (missed === undefined) {
+        const guarded = await guardPress(step);
+        const first = !budget.sent;
+        let verdict: Readiness = { ok: true };
+        try {
+          await click(page, budget, at.point, { ...options, modifiers: [] });
+        } finally {
+          verdict = await guarded();
+        }
+        if (verdict.ok) return;
+        missed = `the element moved, was covered, or stopped taking the action as the pointer pressed it: ${verdict.reason}`;
+        if (!first) throw stale(missed);
+        budget.withdraw();
+      }
+      if (step.deadline.expired()) throw notActionable(`the element cannot take the action: ${missed}`);
+      at = await actionableTarget(step, true, { followFrame: true });
+      if (skip !== undefined && (await skip())) return;
     }
-    await confirmUnderPointer(step, target);
-    await click(page, budget, point, { ...options, modifiers: [] });
   };
   if (modifiers === undefined) return run();
   await page.keyboard.withModifiers(modifiers, gesture(budget), run, true);
+}
+
+async function guardPress(step: Step): Promise<() => Promise<Readiness>> {
+  const group = newObjectGroup();
+  const release = (): void => step.page.releaseGroup(step.frameId, group);
+  const objectId = await step.page.callNodeOpForObject(step.frameId, { registryId: step.registryId }, 'guardPress', group).catch((cause: unknown) => {
+    release();
+    throw cause;
+  });
+  if (objectId === null) {
+    release();
+    throw stale('the element left the document before the press');
+  }
+  const guarded = { page: step.page, frameId: step.frameId, objectId };
+  return () => {
+    const read = op(guarded, 'pressGuarded').catch((): Readiness => ({ ok: true })).finally(release);
+    return step.page.hasOpenDialog() ? Promise.resolve({ ok: true }) : read;
+  };
 }
 
 async function holding<T>(page: CdpPage, budget: CallBudget, down: () => Promise<void>, held: (release: (cancel?: boolean) => Promise<void>) => Promise<T>): Promise<T> {
@@ -935,7 +1010,9 @@ async function hover(step: Step): Promise<void> {
       throw stale('the element left the document before the pointer reached it');
     }
     const before = target.ownBox;
-    if (before !== null && after.box !== null && sameBox(before, after.box) && !(await frameMoved(step, target))) return;
+    const now = after.box;
+    if (before !== null && now !== null && sameBox(before, now) && !(await frameMoved(step, target))) return;
+    if (after.reached && now !== null && !(await op(step, 'hitTest', now.x + now.width / 2, now.y + now.height / 2)).ok) return;
   } finally {
     const release = (): void => step.page.releaseGroup(step.frameId, group);
     if (watched === undefined) release();
@@ -946,7 +1023,7 @@ async function hover(step: Step): Promise<void> {
 
 async function frameMoved(step: Step, target: ActionableTarget): Promise<boolean> {
   if (step.frameId === step.page.mainFrame) return false;
-  const now = whole((await toPage(step.page, step.frameId, target.local)).point);
+  const now = hundredths((await toPage(step.page, step.frameId, target.local)).point);
   return now.x !== target.point.x || now.y !== target.point.y;
 }
 
@@ -990,17 +1067,18 @@ async function pointerDrag(
   from: ViewportPoint,
   target: () => Promise<ViewportPoint>,
   durationMs?: number,
-  confirmTarget?: () => Promise<ViewportPoint>,
+  locator?: { readonly source: Box | null; readonly confirm: () => Promise<ViewportPoint> },
 ): Promise<void> {
   const { mouse } = page;
   const down = () => (mouse.isAt(from.x, from.y) ? mouse.down() : mouse.downAt(from.x, from.y));
   await holding(page, budget, down, async (release) => {
-    const initial = whole(await target());
+    const initial = await target();
     if (durationMs === undefined) {
-      const middle = whole({ x: (from.x + initial.x) / 2, y: (from.y + initial.y) / 2 });
-      await budget.send(() => mouse.move(middle.x, middle.y, gesture(budget)));
-      const to = confirmTarget === undefined ? initial : whole(await confirmTarget());
-      await budget.send(() => mouse.move(to.x, to.y, gesture(budget)));
+      const start = locator !== undefined && mouse.isAt(from.x, from.y) ? insideToward(from, initial, locator.source) : undefined;
+      const first = locator === undefined ? whole({ x: (from.x + initial.x) / 2, y: (from.y + initial.y) / 2 }) : start;
+      if (first !== undefined) await budget.send(() => mouse.move(first.x, first.y, gesture(budget)));
+      const to = locator === undefined ? initial : await locator.confirm();
+      if (!mouse.isAt(to.x, to.y)) await budget.send(() => mouse.move(to.x, to.y, gesture(budget)));
       await budget.send(() => release());
       return;
     }
@@ -1013,6 +1091,20 @@ async function pointerDrag(
       await budget.send(() => mouse.move(from.x + ((to.x - from.x) * index) / steps, from.y + ((to.y - from.y) * index) / steps, gesture(budget)));
     }
   });
+}
+
+function insideToward(from: ViewportPoint, to: ViewportPoint, box: Box | null): ViewportPoint | undefined {
+  const length = Math.hypot(to.x - from.x, to.y - from.y);
+  if (box === null || length === 0) return undefined;
+  const unitX = (to.x - from.x) / length;
+  const unitY = (to.y - from.y) / length;
+  const room = (unit: number, at: number, low: number, high: number): number => {
+    if (unit > 0) return (high - 1 - at) / unit;
+    if (unit < 0) return (low + 1 - at) / unit;
+    return length;
+  };
+  const reach = Math.min(length / 2, room(unitX, from.x, box.x, box.x + box.width), room(unitY, from.y, box.y, box.y + box.height));
+  return reach < 1 ? undefined : whole({ x: from.x + unitX * reach, y: from.y + unitY * reach });
 }
 
 async function swipeViewport(page: CdpPage, budget: CallBudget, action: ActionOf<'swipe'>): Promise<void> {

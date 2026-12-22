@@ -221,7 +221,7 @@ async function runCode(options: RunCodeOptions, args: RunCodeArgs, signal: Abort
 }
 
 function objects(attempt: RunCodeAttempt, recorder: Recorder, soft: SoftFailures, cut: AbortSignal): Record<string, unknown> {
-  const { app, config, steps } = attempt.agentRuntime;
+  const { config, steps } = attempt.agentRuntime;
   const credentials: Credentials = { user: (name) => credentialIn(config, name) };
   const softly = (actual: unknown, message?: string): unknown => softened(Reflect.apply(expect, undefined, [actual, message]) as object, soft);
 
@@ -229,7 +229,7 @@ function objects(attempt: RunCodeAttempt, recorder: Recorder, soft: SoftFailures
     screen: attempt.client.screen,
     app: attempt.client.app,
     request: createRequest({
-      environment: { steps, target: { app }, budget: attempt.budget },
+      environment: { steps, session: attempt.session, budget: attempt.budget },
       lifetime: AbortSignal.any([attempt.signal, cut]),
       actionTimeout: () => config.actionTimeout,
     }),
@@ -261,8 +261,7 @@ function softened<E extends object>(expectation: E, soft: SoftFailures): E {
       if (key === 'not' && typeof value === 'object' && value !== null) return softened(value, soft);
       if (typeof value !== 'function') return value;
       const keep = (cause: unknown): KeptFailure => {
-        const error = classifyError(cause);
-        if (error.code !== 'ASSERTION_FAILED' || !soft.keep(error)) throw cause;
+        if (!soft.keep(classifyError(cause))) throw cause;
         return new KeptFailure(cause);
       };
       return (...args: unknown[]): unknown => {

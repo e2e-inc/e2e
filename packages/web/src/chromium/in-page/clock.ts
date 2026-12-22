@@ -2,6 +2,7 @@ import type { ClockCall } from '../../clock.ts';
 
 interface Controller {
   now(): number;
+  running(): boolean;
   countTimers(): number;
   install(ms: number): void;
   fastForward(ms: number): Promise<void>;
@@ -28,6 +29,7 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
   }
 
   const NativeDate = Date;
+  const nativeDateNow = NativeDate.now;
   const nativePerfNow = performance.now.bind(performance);
   const realNow = (): number => Math.ceil(nativePerfNow());
   const builtins = {
@@ -104,7 +106,7 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
     const id = nextId++;
     let ms = Number.isFinite(delay) ? Math.max(0, delay) : 0;
     if (ms > 2_147_483_647) ms = 1;
-    const due = elapsed() + Math.max(ms, advancing || draining ? 1 : 0);
+    const due = elapsed() + (ms || (advancing || draining ? 1 : 0));
     timers.set(id, { id, due, interval: recurring ? Math.max(1, ms) : undefined, fire: callback });
     arm();
     return id;
@@ -151,6 +153,7 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
 
   const controller: Controller = {
     now,
+    running: () => !paused,
     countTimers: () => timers.size,
     install(ms) {
       if (timeOrigin === undefined) {
@@ -173,7 +176,6 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
       const current = now();
       if (ms < current) throw new Error("the time is before the clock's current time");
       paused = true;
-      fixed = undefined;
       origin = current - Math.floor(ticks);
       timeOrigin ??= current;
       return advance(ms - current, true);
@@ -203,10 +205,13 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
   window.Date = new Proxy(NativeDate, {
     apply: () => new NativeDate(now()).toString(),
     construct: (target, args, constructor): object => Reflect.construct(target, args.length === 0 ? [now()] : args, constructor) as Date,
-    get: (target, key, receiver): unknown => key === 'now' ? now : Reflect.get(target, key, receiver),
+    get: (target, key, receiver): unknown => {
+      const value: unknown = Reflect.get(target, key, receiver);
+      return key === 'now' && value === nativeDateNow ? now : value;
+    },
   });
   Object.defineProperties(performance, {
-    now: { value: elapsed, configurable: true },
+    now: { value: elapsed, writable: true, configurable: true },
     timeOrigin: { get: () => timeOrigin ?? 0, configurable: true },
   });
   if (typeof Event === 'function') {

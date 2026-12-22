@@ -10,8 +10,7 @@ import { web } from '@e2e-dev/web';
 
 export default defineConfig({
   targets: [{
-    engine: web(),
-    app: { url: 'http://localhost:3000' },
+    engine: web({ app: { url: 'http://localhost:3000' } }),
     tests: 'tests/**/*.e2e.ts',
     grep: /login/,
     grepInvert: /slow/,
