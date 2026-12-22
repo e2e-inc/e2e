@@ -296,7 +296,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const nodes: readonly Node[] = assigned.length > 0 ? assigned : Array.from(childNodesOf(container));
       for (const child of nodes) {
         if (child.nodeType === 3) {
-          const parent = child.parentElement;
+          const parent = (child as Text).assignedSlot ?? child.parentElement;
           if (parent !== null && getComputedStyle(parent).visibility !== 'visible') continue;
           const range = doc.createRange();
           range.selectNode(child);
