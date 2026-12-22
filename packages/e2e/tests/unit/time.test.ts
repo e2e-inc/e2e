@@ -391,7 +391,7 @@ describe('pollCondition', () => {
     await hung;
   });
 
-  it('ends on a read that hung until it timed out past the deadline, the read its cause, with or without a read before it', async () => {
+  it('ends on a read that hung until its timeout at the deadline, even one its timer fired a few ms early, the read its cause, with or without a read before it', async () => {
     vi.useFakeTimers();
     const cut = new EngineError('OPERATION_TIMEOUT', 'locate timed out', { retryable: false });
     const poll = (negated: boolean, completesFirst: boolean) => {
@@ -406,7 +406,7 @@ describe('pollCondition', () => {
           reads.read(async (timeoutMs) => {
             calls += 1;
             if (completesFirst && calls === 1) return negated;
-            await withTimeout(sleep(10_000), timeoutMs, () => cut);
+            await withTimeout(sleep(10_000), timeoutMs - 5, () => cut);
             return !negated;
           }),
         onTimeout: (cause) => Object.assign(new Error('poll timed out'), { cause }),

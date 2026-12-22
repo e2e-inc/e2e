@@ -1702,9 +1702,9 @@ repeatable read. Any other retryable claim is coerced to a non-retryable
 An `OPERATION_TIMEOUT` on a locate or read that started with under 100 ms, or
 under its slowest completed locate or read, of a waiting call's deadline left,
 after one that completed, ends the wait
-instead. For `waitFor` and an assertion, so does an `OPERATION_TIMEOUT` that
-arrives once the deadline has passed, such as a read that a busy page held
-until then:
+instead. In `waitFor`, an assertion, or [`pollCondition`](#pollcondition), so
+does an `OPERATION_TIMEOUT` that arrives with under 100 ms of the deadline
+left, or after it, such as a read that a busy page held until then:
 
 | Waiting call | Fails with |
 | --- | --- |
