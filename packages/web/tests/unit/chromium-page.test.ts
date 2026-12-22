@@ -1563,6 +1563,21 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
+  it('checks a clipped checkbox through its label inside a rotated card', async () => {
+    const own = await tab('/plain');
+    try {
+      await own.evaluateMainWorld(
+        own.mainFrame,
+        `document.body.innerHTML = '<div style="margin:120px;transform:rotate(12deg)"><input id="terms" type="checkbox" style="clip-path:inset(50%)"><label for="terms" style="display:inline-block;padding:8px 16px">Accept terms</label></div>'`,
+      );
+      const [box] = await nodesOn(own, selectorNode('#terms'));
+      await performOnNode(own, registry, box!.ref, { kind: 'check' }, call(2_000));
+      expect(await own.evaluateMainWorld(own.mainFrame, `document.querySelector('#terms').checked`)).toBe(true);
+    } finally {
+      await own.close();
+    }
+  });
+
   it('carries the files of a browser on another machine in the call, never as paths', async () => {
     const own = await tab('/upload');
     const directory = mkdtempSync(path.join(os.tmpdir(), 'e2e-upload-'));
