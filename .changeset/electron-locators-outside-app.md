@@ -1,9 +1,6 @@
 ---
-'@e2e-dev/electron': minor
+'e2e': patch
+'@e2e-dev/electron': patch
 ---
 
-**Breaking:** Fail locators with `POLICY_DENIED` when a window navigates to a local `file:` page outside the app's directory, matching `screen.tree()` and screenshots.
-
-#### Migration
-
-`expect(screen).toHaveURL(...)` still works on that window, so a test can check which file opened. To check the contents of a generated file, read it in the test with Node's `fs`.
+Fix the session `locate` tool returning nodes from an Electron window that navigated to a local file outside the app's directory. It now fails with `POLICY_DENIED`.

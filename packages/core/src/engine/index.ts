@@ -171,7 +171,8 @@ interface HandleOperations<Extension extends EngineExtension> extends EngineDisp
   /**
    * One fresh semantic snapshot of the surface. For a screen the engine must
    * not show, throw `ConfigurationError` with `POLICY_DENIED` here, from
-   * `locate`, and from `artifacts.screenshot`, and emit no `snapshot` event.
+   * `artifacts.screenshot`, and from `locate` at least when `call.origin` is
+   * 'agent', and emit no `snapshot` event. A test's own locators may read it.
    */
   observe?(options: EngineObserveOptions, call: EngineCall): Promise<EngineSnapshot>;
   /**

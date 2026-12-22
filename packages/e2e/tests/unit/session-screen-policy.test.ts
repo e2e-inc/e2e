@@ -34,7 +34,7 @@ function catalog(options: { readonly fileApp: boolean; readonly denied?: string 
   const { tools } = createSessionCatalog({
     context: { ...context, observe },
     screen: new ScreenPresenter(),
-    locator: { readAllNow, operation: () => ({ signal: extra.signal, timeoutMs: 1_000, origin: 'test' }) } as never,
+    locator: { forAgent: () => ({ readAllNow }), operation: () => ({ signal: extra.signal, timeoutMs: 1_000, origin: 'test' }) } as never,
     session: { artifacts: { screenshot }, fileApp: options.fileApp, windows: { addressable: false, list: async () => ({ screens: [], activeId: undefined, primaryId: undefined }) } },
     tools: {},
     redaction: { redact: (text) => text, redactCut: (text) => text },
@@ -108,7 +108,7 @@ describe('locate', () => {
       const { tools } = createSessionCatalog({
         context: { ...context, observe },
         screen: new ScreenPresenter(),
-        locator: { readAllNow: vi.fn(async () => [NODE]), operation: () => ({ signal: extra.signal, timeoutMs: 1_000, origin: 'test' }) } as never,
+        locator: { forAgent: () => ({ readAllNow: vi.fn(async () => [NODE]) }), operation: () => ({ signal: extra.signal, timeoutMs: 1_000, origin: 'test' }) } as never,
         session: { artifacts: { screenshot: vi.fn(async () => 'shot.png') }, fileApp: true, windows: { addressable: false, list: async () => ({ screens: [], activeId: undefined, primaryId: undefined }) } },
         tools: {},
         redaction: { redact: (text) => text, redactCut: (text) => text },

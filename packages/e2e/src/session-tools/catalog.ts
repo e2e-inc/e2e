@@ -39,7 +39,7 @@ export interface CatalogOptions {
   readonly gateway?: SessionGateway | undefined;
   readonly context: ActionContext;
   readonly screen: ScreenPresenter;
-  readonly locator: Pick<LocatorEngine, 'readAllNow' | 'operation'>;
+  readonly locator: Pick<LocatorEngine, 'readAllNow' | 'operation'> & { forAgent(): Pick<LocatorEngine, 'readAllNow'> };
   readonly session: {
     readonly artifacts: Pick<TargetSession['artifacts'], 'screenshot'>;
     readonly windows: Pick<TargetSession['windows'], 'addressable' | 'list'>;
@@ -180,7 +180,7 @@ function locateTool(locator: CatalogOptions['locator'], redaction: NodeRedaction
     execute: async (args: LocateArgs) => {
       const query = locateQuery(args);
       if (checkScreen) await checkScreen();
-      const nodes = await locator.readAllNow(query.expression);
+      const nodes = await locator.forAgent().readAllNow(query.expression);
       if (checkScreen) await checkScreen();
       return describeLocate(query, nodes.length, nodes.slice(0, MAX_LOCATE_NODES), redaction);
     },

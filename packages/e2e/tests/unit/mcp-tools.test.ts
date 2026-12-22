@@ -207,6 +207,7 @@ describe('invokeTool', () => {
       locator: {
         readAllNow: async () => [{ ref: { id: 'located-n1', revision: 'l1' }, role: 'button', name: 'Status', box: { x: 0, y: 0, width: 40, height: 24 } }],
         operation: () => ({ timeoutMs: 5000, signal: new AbortController().signal, origin: 'agent' }),
+        forAgent: () => ({ readAllNow: async () => [] }),
       },
       session: {
         artifacts: {} as never,

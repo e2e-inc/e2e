@@ -304,13 +304,13 @@ export class ElectronSurface {
     return await withBudget(operation, 'locate', async (budget) => {
       const traced = this.setup.traced === true;
       const located = await this.inTarget(operation.screenId, new Deadline(Math.min(CRASH_RELOAD_WAIT_MS, budget.waits.remaining())), async (window) => {
-        this.requireInsideApp(window);
+        if (operation.origin === 'agent') this.requireInsideApp(window);
         const read = await locateIn(this.devtools, window, expression, this.readContext(), traced);
-        this.requireInsideApp(window);
+        if (operation.origin === 'agent') this.requireInsideApp(window);
         return read;
       });
       if (located === undefined) return [];
-      if (traced && located.screen !== undefined) this.emit({ type: 'snapshot', snapshot: snapshotOf(located.screen, this.windowList.open()) });
+      if (traced && located.screen !== undefined && this.leftApp(located.screen.window) === undefined) this.emit({ type: 'snapshot', snapshot: snapshotOf(located.screen, this.windowList.open()) });
       return located.nodes;
     });
   }
