@@ -212,11 +212,10 @@ function act(step: Step, action: LocatorAction): Promise<void> {
   }
 }
 
-export function performAtPoint(page: CdpPage, point: ViewportPoint, action: PointerAction, call: EngineCall, touchscreen = false): Promise<void> {
+export function performAtPoint(page: CdpPage, at: ViewportPoint, action: PointerAction, call: EngineCall, touchscreen = false): Promise<void> {
   const label = `${action.kind} at point`;
   const budget = new TabBudget(page, call, label, classifyCdpInputError);
   return budget.run(async () => {
-    const at = whole(point);
     switch (action.kind) {
       case 'tap':
         return touchscreen && action.pointer !== 'mouse' ? touchTap(page, budget, at, 1) : click(page, budget, at, {});
