@@ -1,3 +1,4 @@
+import type { NormalizedBaseUrl } from '../internal/urls.ts';
 import type {
   EngineCall,
   LocatorAction,
@@ -134,6 +135,7 @@ export type Observation = ObservationMetadata & (
 );
 
 interface ObservationMetadata {
+  readonly withheld?: string;
   readonly root: NodeRef;
   readonly location?: string;
   readonly tabs?: { readonly count: number; readonly active: number };
@@ -227,6 +229,10 @@ export interface EnvironmentFacts {
 }
 
 export interface TargetSession {
+  readonly baseUrl: NormalizedBaseUrl | undefined;
+  readonly allowPixels: boolean;
+  readonly mayWithhold: boolean;
+  readonly hasObserve: boolean;
   readonly verbs: ReadonlySet<GrammarVerb>;
   readonly actions: ReadonlySet<LocatorActionKind>;
   readonly pointerActions: ReadonlySet<PointerActionKind>;
@@ -235,7 +241,7 @@ export interface TargetSession {
   readonly reportsErrors: boolean;
   readonly domClasses: boolean;
   readonly measuresViewport: boolean;
-  observe(operation: SessionCall, options?: EngineObserveOptions): Promise<Observation>;
+  observe(operation: SessionCall, options?: EngineObserveOptions & { readonly automated?: boolean }): Promise<Observation>;
   locateNodes(expression: LocatorExpression, operation: SessionCall): Promise<readonly SemanticNode[]>;
   viewportIntersection(ref: NodeRef, operation: EngineCall): Promise<ViewportIntersection>;
   perform(ref: NodeRef, action: LocatorAction, operation: EngineCall): Promise<void>;

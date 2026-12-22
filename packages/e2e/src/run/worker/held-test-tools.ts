@@ -468,7 +468,7 @@ export class HeldTestTools {
         },
       },
       warn: () => undefined,
-      appBase: runtime.app.base,
+      appBase: session.baseUrl,
     });
   }
 

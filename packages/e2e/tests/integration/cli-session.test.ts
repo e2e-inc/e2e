@@ -31,7 +31,7 @@ import { web } from '@e2e-dev/web';
 console.log('config-boot-secret: ${SECRET_VALUE}');
 
 export default {
-  targets: [{ name: 'web', engine: web(), app: { url: process.env.APP_URL! } }],
+  targets: [{ name: 'web', engine: web({ app: { url: process.env.APP_URL! } }) }],
   credentials: { admin: { username: 'admin', password: 'admin-pass' } },
   secrets: { apiKey: '${SECRET_VALUE}' },
 } satisfies E2EConfig;
@@ -41,7 +41,7 @@ const SECRET_TARGET_CONFIG = `import type { E2EConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
 export default {
-  targets: [{ name: 'target-${SECRET_VALUE}', engine: web(), app: { url: process.env.APP_URL! } }],
+  targets: [{ name: 'target-${SECRET_VALUE}', engine: web({ app: { url: process.env.APP_URL! } }) }],
   secrets: { apiKey: '${SECRET_VALUE}', protocolWord: 'opened' },
   output: '.e2e-out-${SECRET_VALUE}',
 } satisfies E2EConfig;
@@ -55,7 +55,7 @@ import { web } from '@e2e-dev/web';
 import { z } from 'zod';
 
 export default {
-  targets: [{ name: 'web', engine: web(), app: { url: process.env.APP_URL! } }],
+  targets: [{ name: 'web', engine: web({ app: { url: process.env.APP_URL! } }) }],
   secrets: { toolKey: '${TOOL_SECRET}' },
   agents: { default: { tools: {
     lookup_${TOOL_SECRET}: defineTool(
@@ -201,7 +201,7 @@ afterAll(async () => {
 describe('e2e session CLI gateway', { timeout: 60_000 }, () => {
   it('reports an ignored input rejection while another trigger input still holds the session', async () => {
     const fixture = createProject({
-      'e2e.config.ts': `import { createFakeEngine, FAKE_APP } from ${JSON.stringify(FAKE_ENGINE_URL)};
+      'e2e.config.ts': `import { createFakeEngine } from ${JSON.stringify(FAKE_ENGINE_URL)};
 import { CallBudget } from 'e2e/engine';
 
 const held = Promise.withResolvers<void>();
@@ -218,7 +218,7 @@ const { engine } = createFakeEngine({
   }),
   async onDispose() { held.resolve(); },
 });
-export default { cleanupTimeout: 100, targets: [{ name: 'fake', engine, app: FAKE_APP }] };
+export default { cleanupTimeout: 100, targets: [{ name: 'fake', engine }] };
 `,
     });
     const env = baseEnv(makeSessionDir());
@@ -777,14 +777,14 @@ export default { cleanupTimeout: 100, targets: [{ name: 'fake', engine, app: FAK
     const marker = path.join(sessionDir, 'retiring');
     fs.writeFileSync(path.join(cwd, 'slow.config.ts'), `
       import { existsSync, writeFileSync } from 'node:fs';
-      import { createFakeEngine, FAKE_APP } from ${JSON.stringify(FAKE_ENGINE_URL)};
+      import { createFakeEngine } from ${JSON.stringify(FAKE_ENGINE_URL)};
       const { engine } = createFakeEngine({ async onDispose() {
         if (!existsSync(${JSON.stringify(marker)})) {
           writeFileSync(${JSON.stringify(marker)}, '');
           await new Promise(resolve => setTimeout(resolve, 2000));
         }
       } });
-      export default { targets: [{ name: 'fake', engine, app: FAKE_APP }] };
+      export default { targets: [{ name: 'fake', engine }] };
     `);
     const open = ['session', 'open', '--config', 'slow.config.ts', '--json'];
     const first = await runCli(open, { cwd, env });
@@ -843,10 +843,10 @@ export default { cleanupTimeout: 100, targets: [{ name: 'fake', engine, app: FAK
       crashConfig,
       `import { defineTool } from 'e2e/agent';
 import { z } from 'zod';
-import { createFakeEngine, FAKE_APP } from ${JSON.stringify(FAKE_ENGINE_URL)};
+import { createFakeEngine } from ${JSON.stringify(FAKE_ENGINE_URL)};
 const { engine } = createFakeEngine();
 export default {
-  targets: [{ name: 'fake', engine, app: FAKE_APP }],
+  targets: [{ name: 'fake', engine }],
   secrets: { crashKey: ${JSON.stringify(crashSecret)} },
   agents: { default: { tools: {
     trigger_crash: defineTool({
@@ -885,8 +885,8 @@ export default {
     const failedConfig = path.join(project.dir, 'failed-secret.config.ts');
     fs.writeFileSync(
       failedConfig,
-      `import { createFakeEngine, FAKE_APP } from ${JSON.stringify(FAKE_ENGINE_URL)};
-export default { targets: [{ name: 'fake', engine: createFakeEngine().engine, app: FAKE_APP }], secrets: { word: 'failed' } };
+      `import { createFakeEngine } from ${JSON.stringify(FAKE_ENGINE_URL)};
+export default { targets: [{ name: 'fake', engine: createFakeEngine().engine }], secrets: { word: 'failed' } };
 `,
     );
     try {
