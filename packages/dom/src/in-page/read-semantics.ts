@@ -2159,7 +2159,9 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     const autocomplete = (getAttr(el, 'autocomplete') ?? '').toLowerCase();
     const target = projection.followLabel ? readTargetOf(el) : el;
     const own = controlStateOf(el);
-    const { value, checked } = target === el ? own : controlStateOf(target);
+    const followed = target === el ? own : controlStateOf(target);
+    const { value } = followed;
+    const checked = followed.checked === null && target !== el && ARIA_CHECKED_ROLES.indexOf(implicitRole(target) ?? '') !== -1 ? false : followed.checked;
 
     const disabled = isDisabled(target);
 
