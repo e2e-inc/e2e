@@ -54,6 +54,8 @@ import type { RunnerOutput } from './process-output.ts';
 import { refuseBun } from './public-ownership.ts';
 import { processSecrets, redactProviderKeys, registerProviderKeys, staticOutputLedger } from '@e2e-dev/core/lib/run/secrecy';
 import { warnOfNodeDebug } from './node-debug.ts';
+import { catchUncaughtErrors } from './uncaught.ts';
+import type { SpawnUnitRunner, UnitRunner } from './unit-runner.ts';
 import { nextRerunDir, pruneArtifacts } from './result-paths.ts';
 import { failedSkipIds, recordSinceLastRun, type SinceLastRun } from './since-last-run.ts';
 import { carryForward, fileDurationKey, lastFailedIds, readLastRun, readWithReruns, reportArtifactPaths, rerunPairKey, retainCollectedHistory, type RerunCollection } from './last-run.ts';
@@ -266,6 +268,12 @@ export interface RunOptions {
    * the CLI's Ctrl-C ladder (`cli/signals.ts`) feeds these two.
    */
   forceSignal?: AbortSignal | undefined;
+  /**
+   * Ends the run on an uncaught exception or unhandled rejection in this
+   * process, so services still stop. For a caller that owns the process (the
+   * CLI); anyone else keeps their own handlers.
+   */
+  catchUncaught?: boolean | undefined;
   /**
    * Set `hold` to wait at held steps and pauses. Without it, a pause returns
    * right away.
@@ -546,6 +554,16 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     runAborted = true;
     recordRunError(runError);
     interruptController.abort();
+  };
+
+  let inProcessWorker: UnitRunner | undefined;
+  let uncaught = false;
+  const endOnUncaught = (error: E2EError): void => {
+    if (uncaught || inProcessWorker?.alive === true) return;
+    uncaught = true;
+    const runError: RunError = { error: serializeError(error, { projectRoot: loaded.config?.projectRoot }) };
+    if (interruptController.signal.aborted) recordRunError(runError);
+    else abortRun(runError);
   };
 
   let stoppedEarly = false;
@@ -1002,11 +1020,14 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
       targetViews,
       resourceFor: (target: string, slot: number) => allocations.get(target)?.resources?.[slot],
     };
+    const spawnInProcess = async (): Promise<SpawnUnitRunner> => {
+      const { inProcessSpawner } = await import('./in-process.ts');
+      const start = inProcessSpawner({ ...workerOptions, config, selection, inMemory: options.tests, sessionStore: store, debug });
+      return (...args) => (inProcessWorker = start(...args));
+    };
     const spawn =
       workerConfigPath === undefined
-        ? (await import('./in-process.ts')).inProcessSpawner({
-            ...workerOptions, config, selection, inMemory: options.tests, sessionStore: store, debug,
-          })
+        ? await spawnInProcess()
         : childProcessSpawner({
             ...workerOptions,
             configPath: workerConfigPath,
@@ -1119,6 +1140,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     else signal?.addEventListener('abort', onAbort, { once: true });
     return () => signal?.removeEventListener('abort', onAbort);
   });
+  const releaseUncaught = options.catchUncaught === true ? catchUncaughtErrors(endOnUncaught) : () => undefined;
   try {
     try {
       await executeRun();
@@ -1137,8 +1159,10 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
         recordFailure(cause);
       }
     }
+    releaseUncaught();
     return await finish();
   } finally {
+    releaseUncaught();
     for (const release of bridges) release();
   }
 }

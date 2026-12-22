@@ -25,9 +25,11 @@ export class SignalLadder {
     const escalate = (): void => this.escalate(exit);
     process.on('SIGINT', escalate);
     process.on('SIGTERM', escalate);
+    process.on('SIGHUP', escalate);
     return () => {
       process.removeListener('SIGINT', escalate);
       process.removeListener('SIGTERM', escalate);
+      process.removeListener('SIGHUP', escalate);
     };
   }
 }

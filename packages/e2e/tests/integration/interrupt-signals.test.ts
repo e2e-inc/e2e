@@ -95,6 +95,19 @@ test('sleeps until interrupted', async () => {
 });
 `;
 
+const SERVER = `const { appendFileSync } = require('node:fs');
+${LOG_HELPER}
+require('node:http').createServer((_request, response) => response.end('ready'))
+  .listen(Number(process.argv[2]), '127.0.0.1', () => log('service.ready'));
+`;
+
+function serverOptions(port: number): string {
+  return `executable: process.execPath,
+    args: ['service.cjs', '${port}'],
+    env: { SIGNAL_LOG: process.env.SIGNAL_LOG! },
+    port: ${port}`;
+}
+
 const SLOW_TEARDOWN_TEST = `import { appendFileSync } from 'node:fs';
 import { test } from 'e2e';
 
@@ -230,6 +243,19 @@ function alive(pid: number): boolean {
     return true;
   } catch {
     return false;
+  }
+}
+
+async function expectServerStopped(run: RunningCli, exitCode: number): Promise<void> {
+  const [serverPid] = run.pids('service.ready');
+  if (serverPid === undefined) throw new Error('the server never became ready');
+  try {
+    expect(await run.exit, run.output()).toBe(exitCode);
+    expect(alive(serverPid)).toBe(false);
+  } finally {
+    try {
+      process.kill(-serverPid, 'SIGKILL');
+    } catch {}
   }
 }
 
@@ -414,6 +440,72 @@ setInterval(() => {
     },
     60_000,
   );
+
+  it('a hangup tears down like Ctrl-C and leaves no server() process behind', async () => {
+    await withRunningCli({
+      files: {
+        'e2e.config.ts': config(serverOptions(await freePort())),
+        'service.cjs': SERVER,
+        'tests/sleep.e2e.ts': SLEEPING_TEST,
+      },
+      until: 'test.start',
+    }, async (run) => {
+      run.signalGroup('SIGHUP');
+      await expectServerStopped(run, 130);
+      expect(run.events()).toContain('dispose.final');
+      const report = JSON.parse(readFileSync(path.join(run.projectDir, '.e2e', 'report.json'), 'utf8')) as Report1Document;
+      expect(report.run.errors).toEqual([]);
+      expect(report.run.results.map((result) => result.status)).toEqual(['interrupted']);
+    });
+  }, 60_000);
+
+  it('an error a service leaves uncaught ends the run with a report and leaves no server() process behind', async () => {
+    await withRunningCli({
+      files: {
+        'base.ts': config(serverOptions(await freePort())),
+        'e2e.config.ts': `import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { text } from 'node:stream/consumers';
+import { defineService } from 'e2e';
+import base from './base.ts';
+
+const email = defineService({
+  async *start() {
+    const server = createServer(async (request, response) => {
+      JSON.parse(await text(request));
+      response.end();
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    yield { url: 'http://127.0.0.1:' + server.address().port };
+    server.close();
+    await once(server, 'close');
+  },
+});
+
+export default { ...base, services: { email, ...base.services } };
+`,
+        'service.cjs': SERVER,
+        'tests/post.e2e.ts': `import { appendFileSync } from 'node:fs';
+import { test } from 'e2e';
+
+${LOG_HELPER}
+
+test('posts a body the service cannot parse', async ({ services }) => {
+  log('test.start');
+  await fetch(services.email.url, { method: 'POST', body: 'not json' });
+});
+`,
+      },
+      until: 'test.start',
+    }, async (run) => {
+      await expectServerStopped(run, 3);
+      expect(run.output()).toMatch(/UNCAUGHT_ERROR[^]*❯ e2e\.config\.ts:\d+/);
+      const report = JSON.parse(readFileSync(path.join(run.projectDir, '.e2e', 'report.json'), 'utf8')) as Report1Document;
+      expect(report.run.errors.map(({ code, source }) => [code, source?.file])).toEqual([['UNCAUGHT_ERROR', 'e2e.config.ts']]);
+      expect(report.run.results.map((result) => result.status)).toEqual(['interrupted']);
+    });
+  }, 60_000);
 
   it(
     'a second Ctrl-C forces the worker to dispose now and still exits 130 with a report',

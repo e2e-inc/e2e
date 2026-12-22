@@ -61,6 +61,7 @@ export function guardSessionProcess(options: {
 
   process.on('SIGINT', onSignal);
   process.on('SIGTERM', onSignal);
+  process.on('SIGHUP', onSignal);
   process.on('unhandledRejection', onRejection);
   process.on('uncaughtException', onUncaught);
 
@@ -77,6 +78,7 @@ export function guardSessionProcess(options: {
     dispose: () => {
       process.off('SIGINT', onSignal);
       process.off('SIGTERM', onSignal);
+      process.off('SIGHUP', onSignal);
       process.off('unhandledRejection', onRejection);
       process.off('uncaughtException', onUncaught);
       stopRecordingConfigs();
