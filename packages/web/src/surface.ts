@@ -65,7 +65,7 @@ import { ROOT_NODE_ID } from './observation.ts';
 import { frameProbe } from './frame-probe.ts';
 import { probeMatches, withObservedFrame } from './observed-frame.ts';
 import { captureObservation } from './observation-capture.ts';
-import { maskOptions, secureFieldMasks } from './observe.ts';
+import { maskOptions, secureFieldMasks, settleFrameFonts } from './observe.ts';
 import { clipOutsidePage, regionOptions } from './screenshot-region.ts';
 import { SHOWN_SELECTOR } from './shown-selector.ts';
 import { readFrame, scaleRect, type FrameRead, type FrameScale } from './frame-transform.ts';
@@ -925,6 +925,7 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
       return readThroughNavigation(page, currentOperation, 'screenshot', async (deadline) => {
         try {
           const masks = await secureFieldMasks(page);
+          await settleFrameFonts(page, deadline.remaining(), currentOperation.signal);
           const png = await withHiddenCaret(page, () => page.screenshot({
             timeout: Math.max(1, deadline.remaining()),
             caret: 'initial',

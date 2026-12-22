@@ -336,7 +336,8 @@ function heldFailure(before: FrameMasks, now: FrameMasks | undefined): string | 
 async function settleFonts(page: CdpPage, budget: CallBudget): Promise<void> {
   const timeoutMs = Math.min(FONTS_TIMEOUT_MS, budget.deadline.remaining() / 2);
   if (timeoutMs < 1) return;
-  const ready = page.nonStallingEvaluate('document.fonts.ready.then(() => undefined)');
+  const frames = page.frames().filter((frame) => frame.frameId === page.mainFrame || (frame.mainWorldId !== undefined && !page.sessionCrashed(frame.session)));
+  const ready = Promise.all(frames.map((frame) => page.nonStallingEvaluate(frame.frameId, 'document.fonts.ready.then(() => undefined)').catch(() => undefined)));
   await withTimeout(raceAbort(ready, budget.call.signal, 'screenshot fonts'), timeoutMs, busy).catch(() => undefined);
 }
 

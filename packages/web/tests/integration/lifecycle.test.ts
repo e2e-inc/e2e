@@ -1,6 +1,7 @@
 import { existsSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { firefox } from 'playwright-core';
 import type { EngineCall, LocatorExpression, SemanticNode, VideoFile, VideoSegment } from '@e2e-dev/core/engine';
 import { web, type WebEngine } from '../../src/index.ts';
 import { selectorNode } from '../../src/locators.ts';
@@ -1203,8 +1204,8 @@ describe('web engine lifecycle', () => {
     });
   });
 
-  it('waits for the web fonts the page is loading before a screenshot and an observation\'s pixels', async () => {
-    await withHandle(web(), app, async (handle) => {
+  it.each(['chromium', ...(existsSync(firefox.executablePath()) ? ['firefox' as const] : [])] as const)('waits for the web fonts the page and its frames are loading before a screenshot and an observation\'s pixels in %s', async (browser) => {
+    await withHandle(web({ browser }), app, async (handle) => {
       await handle.navigate({ url: `${app.url}/` }, operation());
       const page = await testPage(handle);
       const loadFont = (url: string) => page.evaluate((source: string) => {
@@ -1222,6 +1223,28 @@ describe('web engine lifecycle', () => {
       expect(await loadFont('/late-font?observe')).toBe('loading');
       expect((await handle.observe({ pixels: true }, operation())).pixels).toBeDefined();
       expect(await fontsStatus()).toBe('loaded');
+
+      const loadFrameFont = (url: string) => page.evaluate(async (source: string) => {
+        const frame = document.createElement('iframe');
+        const loaded = new Promise((resolve) => frame.addEventListener('load', resolve, { once: true }));
+        frame.srcdoc = '<p>framed</p>';
+        document.body.append(frame);
+        await loaded;
+        const view = frame.contentWindow as unknown as typeof globalThis;
+        const face = new view.FontFace('Late', `url(${new URL(source, location.href).href})`);
+        view.document.fonts.add(face);
+        face.load().catch(() => undefined);
+        return view.document.fonts.status;
+      }, url);
+      const frameFontsStatus = () => page.evaluate(() => [...document.querySelectorAll('iframe')].at(-1)?.contentDocument?.fonts.status);
+
+      expect(await loadFrameFont('/late-font?frame-shot')).toBe('loading');
+      await handle.artifacts.screenshot({}, operation());
+      expect(await frameFontsStatus()).toBe('loaded');
+
+      expect(await loadFrameFont('/late-font?frame')).toBe('loading');
+      expect((await handle.observe({ pixels: true }, operation())).pixels).toBeDefined();
+      expect(await frameFontsStatus()).toBe('loaded');
     });
   });
 

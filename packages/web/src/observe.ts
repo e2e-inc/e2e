@@ -1,5 +1,5 @@
 import type { Locator, Page } from 'playwright-core';
-import { EngineError, type ObservationPixels, type EngineCall, type ScreenshotScale } from '@e2e-dev/core/engine';
+import { EngineError, raceAbort, withTimeout, type ObservationPixels, type EngineCall, type ScreenshotScale } from '@e2e-dev/core/engine';
 import { CaptureScope } from './capture-scope.ts';
 import { CLOSED_SHADOW_SELECTOR_ENGINE } from './closed-shadow.ts';
 import { readableFrames } from './frame-document.ts';
@@ -7,6 +7,8 @@ import { SECURE_FIELD_SELECTOR } from '@e2e-dev/dom';
 import { withHiddenCaret } from './screenshot-caret.ts';
 
 const PIXEL_CAPTURE_TIMEOUT_MS = 10_000;
+
+const FONTS_TIMEOUT_MS = 5_000;
 
 const MASK_COLOR = '#000000';
 
@@ -20,6 +22,13 @@ export async function secureFieldMasks(page: Page): Promise<Locator[]> {
 
 export function maskOptions(masks: readonly Locator[]): Partial<{ mask: Locator[]; maskColor: string }> {
   return masks.length === 0 ? {} : { mask: [...masks], maskColor: MASK_COLOR };
+}
+
+export async function settleFrameFonts(page: Page, remainingMs: number, signal: AbortSignal): Promise<void> {
+  const timeoutMs = Math.min(FONTS_TIMEOUT_MS, remainingMs / 2);
+  if (timeoutMs < 1) return;
+  const ready = Promise.allSettled(page.frames().map(async (frame) => frame.evaluate('document.fonts.ready.then(() => undefined)')));
+  await withTimeout(raceAbort(ready, signal, 'screenshot fonts'), timeoutMs, () => new Error('screenshot fonts timed out')).catch(() => undefined);
 }
 
 function pageScroll(page: Page): Promise<{ x: number; y: number }> {
@@ -59,6 +68,7 @@ export async function capturePixels(
     const counts = await scope.read(() => Promise.allSettled(masks.map((mask) => mask.count())));
     const dpr = scale === 'device' ? deviceScaleFactor : 1;
     const fullPageState = fullPage ? await scope.read(() => pageGeometry(page, dpr)) : undefined;
+    await scope.read(() => settleFrameFonts(page, deadline - Date.now(), operation.signal));
     const image = await scope.read(() => withHiddenCaret(page, () => page.screenshot({
       type: 'png',
       scale,
