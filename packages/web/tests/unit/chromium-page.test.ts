@@ -1089,9 +1089,10 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
-  it('taps an item hidden in a scrolling menu without scrolling the page, which closes the menu', async () => {
+  it.each(['100%', '320px'])('taps an item %s wide hidden in a scrolling menu without scrolling the page, which closes the menu', async (width) => {
     const own = await tab('/reviewers');
     try {
+      await own.evaluateMainWorld(own.mainFrame, `for (const item of document.querySelectorAll('#menu > button')) item.style.width = '${width}'`);
       await performOnNode(own, registry, (await onlyNode(own, '#menu > :nth-child(45)')).ref, { kind: 'tap' }, call(2_000));
       expect(await own.evaluateMainWorld<[string, number]>(own.mainFrame, `[document.querySelector('#picked').textContent, scrollY]`)).toEqual(['reviewer-45', 0]);
     } finally {

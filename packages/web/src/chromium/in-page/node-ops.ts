@@ -1365,17 +1365,20 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const target = laidOut(subject);
       if (clientRectsOf(target).length === 0) return false;
       const rect = elRect(target);
-      const fits = (box: DOMRect): readonly [across: boolean, down: boolean] => {
+      const horizontal = getComputedStyle(target).writingMode.startsWith('horizontal');
+      const aligns = (box: DOMRect): readonly [block: ScrollLogicalPosition, inline: ScrollLogicalPosition] | undefined => {
         const shown = clippedRect(target, box);
-        return [shown.left <= box.left && shown.right >= box.right, shown.top <= box.top && shown.bottom >= box.bottom];
+        const across = shown.left <= box.left && shown.right >= box.right;
+        const down = shown.top <= box.top && shown.bottom >= box.bottom;
+        if (across && down) return undefined;
+        const [block, inline] = horizontal ? [down, across] : [across, down];
+        return [block ? 'nearest' : 'center', inline ? 'nearest' : 'center'];
       };
-      const [across, down] = fits(rect);
-      if (across && down) return true;
-      const [block, inline] = getComputedStyle(target).writingMode.startsWith('horizontal') ? [down, across] : [across, down];
-      const blockAlign = block ? 'nearest' : 'center';
-      const inlineAlign = inline ? 'nearest' : 'center';
-      scroll(target, blockAlign, rect, inlineAlign, 'nearest');
-      if (fits(elRect(target)).includes(false)) scroll(target, blockAlign, rect, inlineAlign);
+      const first = aligns(rect);
+      if (first === undefined) return true;
+      scroll(target, first[0], rect, first[1], 'nearest');
+      const rest = aligns(elRect(target));
+      if (rest !== undefined) scroll(target, rest[0], rect, rest[1]);
       return true;
     },
     selectAll() {
