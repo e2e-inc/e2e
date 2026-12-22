@@ -81,7 +81,7 @@ describe('screen.evaluate error boundaries', () => {
       .resolves.toEqual({ count: 5 });
     await expect(browser.shown.evaluate('async () => ({ success: false, message: "ordinary data" })'))
       .resolves.toEqual({ success: false, message: 'ordinary data' });
-    await expect(browser.shown.evaluate('function () { return arguments.length; }')).resolves.toBe(1);
+    await expect(browser.shown.evaluate('function () { return [arguments.length, typeof arguments[0]]; }')).resolves.toEqual([1, 'undefined']);
     await expect(browser.shown.evaluate('function () { return arguments.length; }', null)).resolves.toBe(1);
     const store = { name: 'Mill' };
     await expect(browser.shown.evaluate((list: { stores: object[]; selected: object }) => list.stores.indexOf(list.selected), { stores: [store], selected: store }))
