@@ -248,15 +248,19 @@ const PAGES: Readonly<Record<string, string>> = {
       start = null;
     });
   </script></body>`,
-  '/axis-lock-below': `<!doctype html><body><div id="task" style="position:absolute;left:20px;top:20px;width:120px;height:80px">Report</div><div id="slot" style="position:absolute;left:600px;top:1600px;width:120px;height:80px">Friday</div><output></output><script>
-    const task = document.querySelector('#task');
-    task.addEventListener('pointerdown', (down) => {
-      task.setPointerCapture(down.pointerId);
-      task.onpointermove = (event) => {
+  '/axis-lock-below': `<!doctype html><body style="margin:0"><div id="task" style="position:absolute;left:20px;top:20px;width:120px;height:80px">Report</div><div id="slot" style="position:absolute;left:600px;top:1600px;width:120px;height:80px">Friday</div><output></output><script>
+    addEventListener('pointerdown', (down) => {
+      let axis = '';
+      let over = 'nothing';
+      onpointermove = (event) => {
         const dx = Math.abs(event.clientX - down.clientX), dy = Math.abs(event.clientY - down.clientY);
-        const output = document.querySelector('output');
-        if (Math.max(dx, dy) >= 5 && output.value === '') output.value = dx > dy ? 'Reschedule' : 'Reorder';
+        if (axis === '') {
+          if (Math.max(dx, dy) >= 8) axis = dx > dy ? 'Reschedule' : 'Reorder';
+          return;
+        }
+        over = document.elementFromPoint(event.clientX, event.clientY)?.id ?? 'nothing';
       };
+      onpointerup = () => { document.querySelector('output').value = axis + ' ' + over; };
     });
   </script></body>`,
   '/odd-row-drop': `<!doctype html><body><div id="card" draggable="true" style="height:30px">Draft</div><div id="row" style="height:45px">Review</div><script>
@@ -2452,13 +2456,13 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
-  it('first moves a pointer dragTo straight to a target below the viewport, not along the unscrolled axis', async () => {
+  it('first moves a pointer dragTo straight into a target below the viewport, not along the unscrolled axis, then moves again inside it', async () => {
     const own = await tab('/axis-lock-below');
     try {
       const source = await onlyNode(own, '#task');
       const target = await onlyNode(own, '#slot');
       await performOnNode(own, registry, source.ref, { kind: 'dragTo', target: target.ref }, call());
-      expect(await own.evaluateMainWorld<string>(own.mainFrame, `document.querySelector('output').value`)).toBe('Reschedule');
+      expect(await own.evaluateMainWorld<string>(own.mainFrame, `document.querySelector('output').value`)).toBe('Reschedule slot');
     } finally {
       await own.close();
     }
