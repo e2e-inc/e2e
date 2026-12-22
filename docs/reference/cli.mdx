@@ -62,6 +62,10 @@ $ npx e2e --version
 
 ### Commands
 
+An option with no default listed is off unless given.
+
+<Fold>
+
 | Command | Description |
 | --- | --- |
 | [`e2e init`](#e2e-init) | Scaffolds a project |
@@ -69,6 +73,7 @@ $ npx e2e --version
 | [`e2e logout`](#e2e-logout) | Forgets a stored login |
 | [`e2e models`](#e2e-models) | Lists a stored login's models |
 | [`e2e mcp`](#e2e-mcp) | Serves live sessions over MCP |
+| [`e2e session`](#e2e-session) | Drives live sessions from the CLI |
 | [`e2e run`](#e2e-run) | Runs the tests |
 | [`e2e explore`](#e2e-explore) | Explores the app toward a goal |
 | [`e2e list`](#e2e-list) | Prints the tests a run selects |
@@ -79,8 +84,6 @@ $ npx e2e --version
 | [`e2e upgrade`](#e2e-upgrade) | Upgrades e2e and its packages |
 | [`e2e feedback`](#e2e-feedback) | Sends feedback to the e2e team |
 | [`e2e telemetry`](#e2e-telemetry) | Shows or switches usage telemetry |
-
-An option with no default listed is off unless given.
 
 #### `e2e init`
 
@@ -662,6 +665,55 @@ bunx e2e mcp [--config <path>] [--target <name>] [--headed] [--max-sessions <n>]
 The [MCP server](/reference/mcp) page covers these options in full, plus the
 tools and the session rules.
 
+#### `e2e session`
+
+Drives a live app session from the CLI without starting an MCP server.
+
+The first `open` boots a detached background daemon for the project config (or the current directory when there is no config) listening on a user-private Unix socket or Windows named pipe. Subsequent `list`, `tools`, `call`, and `close` commands talk to that daemon, authenticated with a bearer token the daemon writes to its metadata in the user-private session directory. The daemon exits automatically once no sessions, in-flight requests, or client connections remain, and closes a standalone session nobody has used for 30 minutes.
+
+<CodeGroup>
+```bash npm
+npx e2e session open [--target <name>] [--headed]
+npx e2e session open --engine @e2e-dev/web --url http://localhost:3000
+npx e2e session list [--all] [--json]
+npx e2e session tools [tool] [--session <id>] [--json]
+npx e2e session call <tool> [args-json] [--session <id>] [--file <field=path>] [--out <path>] [--json]
+npx e2e session close [--session <id>] [--all]
+```
+
+```bash pnpm
+pnpm exec e2e session open [--target <name>] [--headed]
+pnpm exec e2e session open --engine @e2e-dev/web --url http://localhost:3000
+pnpm exec e2e session list [--all] [--json]
+pnpm exec e2e session tools [tool] [--session <id>] [--json]
+pnpm exec e2e session call <tool> [args-json] [--session <id>] [--file <field=path>] [--out <path>] [--json]
+pnpm exec e2e session close [--session <id>] [--all]
+```
+
+```bash bun
+bunx e2e session open [--target <name>] [--headed]
+bunx e2e session open --engine @e2e-dev/web --url http://localhost:3000
+bunx e2e session list [--all] [--json]
+bunx e2e session tools [tool] [--session <id>] [--json]
+bunx e2e session call <tool> [args-json] [--session <id>] [--file <field=path>] [--out <path>] [--json]
+bunx e2e session close [--session <id>] [--all]
+```
+</CodeGroup>
+
+| Subcommand | Description |
+| --- | --- |
+| `open` | Opens a session on a target from `e2e.config.ts`, a held test (`--attach <id>`), or an engine package without a config (`--engine` with `--url` or `--app <json>`). Also accepts `--config`, `--target`, `--headed`, `--path`, `--test`, and `--json`. |
+| `list` | Lists open sessions for the current scope. `list --json` includes `scope` for each session. `--all` queries every live daemon, adds a `SCOPE` column in text, and includes `skipped` in JSON if a daemon could not be queried. `--all` excludes `--config`. |
+| `tools [tool]` | Lists every tool available for the open session's config and engine, or prints one tool's full description and JSON Schema. Pass `--json` for machine-readable output. |
+| `call <tool> [args]` | Validates arguments against the tool's schema, runs the tool, and prints its redacted result. Pass a JSON object or `-` to read JSON from stdin; pass `--file <field=path>` (or `field=-` for stdin) for multi-line values such as `run_code` (which executes unconfined in the daemon or held test worker, like `e2e mcp`). Inline images from `screenshot` are saved at mode `0600` to `--out <path>` (a client-side path, unlike `screenshot`'s project-relative `path` argument) or the session artifact directory and printed as file paths. |
+| `close` | Closes one session (or every open session with `--all`, which excludes `--session` and stops the daemon), saving any running recording. A standalone session stops its engine, app processes, and services; an attached session detaches and leaves its test held. |
+
+The daemon keeps the environment of the `open` that started it, so variables you export later reach it only after `e2e session close --all` (with the same `--config` if you opened with one) stops it. Up to 4 sessions can be open at once per daemon (1 on Bun). `open` refuses flags that can't go together before it starts a daemon: `--attach` with any other target flag, `--engine` with `--config`, `--target`, or `--test`, `--app` or `--url` without `--engine`, and `--path` with `--test`. `E2E_SESSION_DIR` moves the daemon's sockets, metadata, and redacted crash logs out of the default user-private temp directory (logs are deleted on clean exit and kept on crash).
+
+With `--json`, every subcommand prints one JSON object with `ok`, on stdout. A failure, from the command, from its flags, or from the tool a `call` ran, is `{ "ok": false, "code", "category", "message" }`; a flag or argument the command rejects is `INVALID_ARGUMENT`. A `call` that failed once it reached an open session adds `sessionId` and `content`. `tools --json` prints `{ ok, sessionId, target, tools }`, or `{ ok, sessionId, target, tool }` for one tool, where each tool has `name`, `description`, `signature`, `readOnly`, `project`, and `inputSchema`. `close --json` prints `closed: false` when no session was open.
+
+A `SIGINT` during an in-flight `call` closes the client socket, aborts the active call in the daemon, and exits `130`, leaving the session open. Exit `130` confirms the CLI was interrupted, not that non-yielding `run_code` stopped; if follow-up commands time out, the error names the daemon pid to stop manually. Tool action failures and JavaScript syntax errors in `run_code` (`INVALID_ARGUMENT`, category `test`) exit `1`. Configuration, argument validation, or missing-session errors exit `2`. Daemon or engine infrastructure failures exit `3`.
+
 #### `e2e run`
 
 Runs the tests the config discovers and writes `report.json` under the
@@ -768,6 +820,7 @@ Test files, directories, or globs relative to the project root:
 | --- | --- |
 | `--config <path>` | Explicit config path. Default: the nearest `e2e.config.ts`, `.mts`, `.js`, or `.mjs` (see [Loading](/reference/config#loading)). A missing file is `CONFIG_NOT_FOUND`. |
 | `--target <ids>` | Targets by name, comma-separated or repeated. Default: every configured target. Only selected targets' app commands start. An unknown ID is `UNKNOWN_TARGET`. |
+| `--selection <file>` | Narrows the run to a [UTF-8 JSON selection](/filters#use-a-selection-from-ci) described by `schema/selection-v1.schema.json` in the package. The document path and its `include` entries resolve from the project root. Each entry must match a discovered `file` exactly, including case and forward slashes. A missing or invalid document, extra key, or unknown file is `INVALID_CONFIG`. An empty array selects no tests. File arguments and other filters narrow the selection further. Required setup tests still run. |
 | `--tag <tags>` | Only tests with the tags, comma-separated or repeated: any of them, or every one with `--tag-mode all`. |
 | `--tag-mode <mode>` | How several tags combine: `any` or `all`. Default: `any`. |
 | `--exclude-tag <tags>` | Leaves out tests with any of the tags, comma-separated or repeated, whatever `--tag` or a positional selected. A serial group still runs whole when any member is selected; tag the serial `describe` to exclude the flow. |
@@ -805,7 +858,7 @@ Test files, directories, or globs relative to the project root:
 
 | Option | Description |
 | --- | --- |
-| `--reporter <ids>` | Replaces the built-in reporters in `config.reporters`, comma-separated: `list`, `dot`, `line`, `json`, `junit`, `markdown`, `ctrf`. Default: the config. A built-in the config configured, such as `junit({ outputFile })`, keeps its options. Beside `json`, `list`, `dot`, and `line` print to stderr. Two of `list`, `dot`, and `line` together are `INVALID_CONFIG`. [Other reporters](/reference/reporters) in the config keep running. |
+| `--reporter <ids>` | Replaces the built-in reporters in `config.reporters`, comma-separated or repeated: `list`, `dot`, `line`, `json`, `junit`, `markdown`, `ctrf`. Default: the config. A built-in the config configured, such as `junit({ outputFile })`, keeps its options. Beside `json`, `list`, `dot`, and `line` print to stderr. Two of `list`, `dot`, and `line` together, in one flag or two, are `INVALID_CONFIG`. [Other reporters](/reference/reporters) in the config keep running. |
 | `--output <dir>` | The results directory for this run, over the config's [`output`](/reference/config#output): the report, the reporter files, the AI trace, `results/`, and `sessions/`. Default: the config, or `.e2e`. Resolved from the project root, and must be a directory inside it, not the root itself; that and the other directories the run cannot own (listed there) are `INVALID_CONFIG`. `results/` is cleared once the tests start; a `--last-failed` rerun keeps what the previous report names. |
 | `--cache-dir <dir>` | The replay cache directory for this run, over [`E2E_CACHE_DIR`](/reference/environment#replay-cache) and [`cache.dir`](/reference/config#cache). Default: `E2E_CACHE_DIR`, then `cache.dir`, then `.e2e/cache`. Resolved from the project root; `~` or a leading `~/` is the home directory. The cache mode stays as configured. With a custom `cache.store` it is `INVALID_CONFIG`. |
 | `--timings <file>` | The [timings history](/ci#cache-the-timings-history) to update when the run ends, over `<output>/timings.json`. With more than one worker, files with no recorded time start first, then the rest longest first. Resolved from the project root. A missing or invalid file is no history, never an error. |
@@ -902,15 +955,18 @@ or the config's [`output`](/reference/config#output)):
   run and every rerun since as one report-1 document, with the same run id
   as `report.json`. It keeps the first run's passes, and each test's
   attempts across the runs, so a test that failed and then passed is
-  `flaky`. The history drops tests that collection confirms were removed. A
-  run without `--last-failed` removes the history file.
+  `flaky`. If a filter leaves out a test that `--max-failures` skipped,
+  the combined report shows `failed` even when the rerun exhausts its step
+  budget. The history drops tests that collection confirms were removed and
+  targets removed from the config. Filtering with `--target` keeps the other
+  targets' history. A run without `--last-failed` removes the history file.
 - A test is named per target and agent.
 - No report is `NO_LAST_RUN`. When nothing failed in the previous run, it
   selects nothing: `NO_TESTS` unless `--pass-with-no-tests`.
 
 Out-of-range `--retries` and `--workers` fail with `INVALID_CONFIG` before
 anything starts, as the config value would. `--target`, `--tag`,
-`--exclude-tag`, and `--agent` take each name once. An empty value (`--tag ''`,
+`--exclude-tag`, `--agent`, and `--reporter` take each name once. An empty value (`--tag ''`,
 or `--tag "$TAGS"` with the variable unset) is a usage error, exit 2, never a
 wider selection. An empty `--reporter` is the same usage error, never a run
 with no reporters. A numeric flag (`--retries`, `--workers`,
@@ -918,9 +974,10 @@ with no reporters. A numeric flag (`--retries`, `--workers`,
 (`--retries "$RETRIES"` with the variable unset), `0x1`, or `1e3` is the same
 usage error, never read as some other number.
 
-Filters only narrow, and each applies after the one before: positionals, then
-`.only`, `--tag`, `--exclude-tag`, `--grep`, `--grep-invert`, `--last-failed`,
-then the platform and capability rules, then `--shard`. When they leave
+File arguments and `--selection` narrow the files and lines before e2e checks
+`.only`. CI rejects focused tests only within that set. Next, e2e applies
+`--tag`, `--exclude-tag`, `--grep`, `--grep-invert`, `--last-failed`,
+the platform and capability rules, then `--shard`. When they leave
 nothing to run, `NO_TESTS` counts the tests each filter removed and names the
 tags and patterns. It marks each tag no test declares and names the nearest
 declared one. With `--changed-since`, the configured [test filters](/filters)
@@ -1019,30 +1076,64 @@ too.
   the attempt failed on it, as at launch. A member that a failed hook, a
   failed predecessor, or the run's interrupt kept from starting did not.
 
-With `--ai-trace`, the run also writes `<output>/ai-trace.json`, an AI SDK
-devtools database. It holds one run per agent step and one entry per model
-round trip: the exact prompt, tool definitions, response, usage, and provider
-metadata. Observations in it are already redacted, and inline image and file
-bytes become byte counts. Read it with
-[unbox-ai](https://github.com/e2e-inc/unbox-ai) to see prompts, tool calls,
-and token usage:
+With `--ai-trace`, the run writes [OpenTelemetry](https://opentelemetry.io)
+traces to `<output>/ai-trace.json` as one line of OTLP JSON. Model calls use the
+[GenAI semantic conventions](https://github.com/open-telemetry/semantic-conventions-genai).
+
+Install `@e2e-dev/otel` and `ai@^7.1.4` to use `--ai-trace`. The runner
+loads the recorder only when you enable AI tracing. If the package is missing,
+the command exits with code 2 before the tests start. In-process runs exclude
+unrelated calls made by the host.
 
 <CodeGroup>
 ```bash npm
-npx unbox-ai runs .e2e/ai-trace.json
-npx unbox-ai summary .e2e/ai-trace.json --run 0
+npm install -D @e2e-dev/otel ai@^7.1.4
 ```
 
 ```bash pnpm
-pnpm dlx unbox-ai runs .e2e/ai-trace.json
-pnpm dlx unbox-ai summary .e2e/ai-trace.json --run 0
+pnpm add -D @e2e-dev/otel ai@^7.1.4
 ```
 
 ```bash bun
-bunx unbox-ai runs .e2e/ai-trace.json
-bunx unbox-ai summary .e2e/ai-trace.json --run 0
+bun add -d @e2e-dev/otel ai@^7.1.4
 ```
 </CodeGroup>
+
+Each test attempt that calls the model gets one trace.
+
+| Span | Holds |
+| --- | --- |
+| `<test title>` | The attempt. Named agents add ` · as <agent>`. Retries add ` · attempt <n>`, starting at 2. |
+| `agent.act "<label>"` and other agent steps | One step. |
+| `invoke_agent <functionId>` or `invoke_agent <model>` | One generation, with its first prompt, final output, and total token usage. The name uses `telemetry.functionId` when set and the model ID otherwise. |
+| `step <n>` | One round of a generation: a model call and the tools it asked for. |
+| `chat <model>` | One model call with system instructions, input and output messages, tool definitions, token usage, finish reason, and provider metadata. Citations appear in `ai.response.sources`. |
+| `execute_tool <tool>` | One tool the agent ran, with its arguments and result. |
+
+To list spans in order and read one model response, set `SPAN_ID` to the ID of a `chat` span from the first command.
+
+```bash
+jq -r '[.resourceSpans[].scopeSpans[].spans[]] | sort_by(.startTimeUnixNano | tonumber)[] | [.spanId, .name, (.status.code // 0)] | @tsv' .e2e/ai-trace.json
+jq -r --arg id "$SPAN_ID" '.resourceSpans[].scopeSpans[].spans[] | select(.spanId == $id) | .attributes[] | select(.key == "gen_ai.output.messages") | .value.stringValue' .e2e/ai-trace.json
+```
+
+Every span of a test carries `e2e.test.title`, `e2e.test.id`, `e2e.test.attempt`
+(zero-based), and `e2e.target`. Spans of a step add `e2e.step.api` and
+`e2e.step.label`. Inline image and file bytes become byte counts.
+
+e2e redacts secrets in attribute names, JSON keys, and text. If two names
+become identical, e2e adds ` (2)` to the second so both values survive.
+It skips numeric attributes the OTLP exporter can't encode safely and
+replaces unreadable structured values with `[content omitted]`.
+If the trace can't be written, the run reports
+`REPORT_WRITE_FAILED` and still writes the test report.
+
+To load the trace into a viewer, post the file to its OTLP/HTTP JSON receiver.
+
+```bash
+curl -X POST -H 'Content-Type: application/json' \
+  --data-binary @.e2e/ai-trace.json http://localhost:4318/v1/traces
+```
 
 - A replayed step makes no model call and leaves no AI trace. Add
   `--no-cache` to trace the whole flow or rule out a stale
@@ -1092,7 +1183,7 @@ On a terminal, keys drive it as in vitest:
 | --- | --- |
 | `a`, `enter` | every test the command line selected, with the `p` and `t` filters cleared |
 | `r` | the selection again, under the `p` and `t` filters |
-| `f` | the tests the last run did not pass, read from its report as `--last-failed` does, wherever they are; the positionals and the `p` filter do not narrow it |
+| `f` | retries failures from the last report as `--last-failed` does. It ignores file arguments and the `p` filter. If the current `--selection` excludes every failure, the retry runs no tests |
 | `u` | the current selection with `--update-snapshots` |
 | `p` | prompts for a positional (a file, a bare name, a glob) the next runs select with; empty clears it |
 | `t` | prompts for a title pattern, read as `--grep` reads one (`/refund/i` adds flags); empty clears it |
@@ -1417,7 +1508,7 @@ bunx e2e list --since-last-run
 | Option | Description |
 | --- | --- |
 | `[files...]` | As for [`run`](#positional-arguments). |
-| `--config`, `--target`, `--tag`, `--tag-mode`, `--exclude-tag`, `--grep`, `--grep-invert`, `--changed-since`, `--since-last-run`, `--last-failed`, `--shard`, `--pass-with-no-tests` | As for [`run`](#flags). `--last-failed` reads `report.json` under the config's [`output`](/reference/config#output). With `--changed-since`, [test filters](/filters) run as for `run`, and their lines go to stderr. [`--since-last-run`](#since-last-run) calls no configured filter. |
+| `--config`, `--target`, `--selection`, `--tag`, `--tag-mode`, `--exclude-tag`, `--grep`, `--grep-invert`, `--changed-since`, `--since-last-run`, `--last-failed`, `--shard`, `--pass-with-no-tests` | As for [`run`](#flags). `--last-failed` reads `report.json` under the config's [`output`](/reference/config#output). With `--changed-since`, [test filters](/filters) run as for `run`, and their lines go to stderr. [`--since-last-run`](#since-last-run) calls no configured filter. |
 | `--reporter <id>` | `list` or `json`. Default: `list`. |
 
 | Reporter | Writes |
@@ -1801,7 +1892,7 @@ still owes results after a rerun requires its matching folded report.
 | --- | --- |
 | `--output <dir>` | Required. A new directory for `report.json`, copied local artifacts, trace pages, and reporter output. Relative to the project root. With `--config`, the project root is the directory containing that config. |
 | `--config <path>` | Config to load for finished-run reporters. Defaults to the nearest config, if present. With a config in a subdirectory, reporters use the closest default config at or above that directory as the root for source and trace paths. |
-| `--reporter <ids>` | Comma-separated finished-run reporters (`json`, `junit`, `markdown`, or `ctrf`). Overrides built-in choices in the config and keeps configured third-party reporters. `list`, `dot`, and `line` print from a run's live events, so the flag refuses them. One named in the config still loads, and prints only where the other reporters wrote their files. |
+| `--reporter <ids>` | Comma-separated or repeated finished-run reporters (`json`, `junit`, `markdown`, or `ctrf`). Overrides built-in choices in the config and keeps configured third-party reporters. `list`, `dot`, and `line` print from a run's live events, so the flag refuses them. One named in the config still loads, and prints only where the other reporters wrote their files. |
 
 Reporters must implement a finished-run hook. The command reads finished
 reports and does not replay live events. Its terminal verdict goes to
@@ -1855,6 +1946,8 @@ bunx e2e report --output out
 | `--output <dir>` | Results directory containing `report.html` (default: `output` in the config, or `.e2e`) |
 
 - If [`htmlReporter({ outputFile })`](/reference/reporters#htmlreporter) writes the page elsewhere, pass that path as `[path]`: `e2e report` checks `<output>/report.html` only.
+
+</Fold>
 
 ## Exit codes
 

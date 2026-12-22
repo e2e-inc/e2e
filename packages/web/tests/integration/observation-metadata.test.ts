@@ -14,7 +14,6 @@ afterAll(async () => { await browser.close(); });
 
 const NAME = 'Zażółć "gęślą" jaźń \\ 🙂 日本語';
 
-/** Records what each document's metadata read answers across the protocol on `page`. */
 function recordMetadataAnswers(page: Page, answers: unknown[]): () => void {
   return interceptDocumentReads(page, async (read) => {
     const handle = await read();
@@ -57,7 +56,7 @@ it.each([
         // oxlint-disable-next-line no-extend-native -- Serializer detection must survive application overrides too.
         Function.prototype.toString = () => { throw new Error('disabled'); };
       } else if (kind === 'object-toJSON' || kind === 'array-toJSON') {
-        // oxlint-disable-next-line no-extend-native -- The fixture reproduces application prototype overrides.
+        // oxlint-disable-next-line no-extend-native -- applications can add toJSON to Object or Array prototypes
         Object.defineProperty(kind === 'object-toJSON' ? Object.prototype : Array.prototype, 'toJSON', {
           value: () => 'not metadata', configurable: true,
         });
@@ -66,7 +65,6 @@ it.each([
       else if (kind === 'replace-TextEncoder') {
         globalThis.TextEncoder = class { encode() { return new Uint8Array([1]); } } as unknown as typeof TextEncoder;
       } else if (kind === 'replace-encode') {
-        // oxlint-disable-next-line no-extend-native -- The fixture reproduces application prototype overrides.
         TextEncoder.prototype.encode = function encode() { return new Uint8Array([1]); };
       } else if (kind === 'throwing-toBase64') {
         // oxlint-disable-next-line no-extend-native -- The fixture reproduces application prototype overrides.
@@ -86,8 +84,7 @@ it.each([
 
     expect(answers).toHaveLength(1);
     const answer = answers[0];
-    if (sent === 'structured') expect(typeof answer).toBe('object');
-    else expect(typeof answer === 'string' && answer.slice(0, 2)).toBe(sent === 'base64' ? 'b:' : '{"');
+    expect(typeof answer === 'string' ? answer.slice(0, 2) : typeof answer).toBe({ structured: 'object', base64: 'b:', json: '{"' }[sent]);
     expect(captured.nodeCount).toBe(3);
     expect(captured.truncated).toBe(false);
     const button = captured.tree.children?.[0];
@@ -102,7 +99,6 @@ it.each([
   }
 });
 
-/** What one document's metadata read answered across the protocol for `html`. */
 async function sentFor(page: Page, html: string, base64Transfer: boolean): Promise<unknown> {
   const published = new Published();
   const answers: unknown[] = [];

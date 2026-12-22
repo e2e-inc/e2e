@@ -1,11 +1,3 @@
-/**
- * The CDP-attach seam end to end: a real Chrome is launched out-of-band with
- * remote debugging, the engine attaches to it through `connect.cdpEndpoint`
- * instead of launching its own, drives a context over that connection,
- * and on dispose detaches without killing the remote the host owns. This is
- * the exact shape a hosted-browser engine (a per-run cloud session) uses.
- */
-
 import { existsSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { EngineDisposeOptions } from '@e2e-dev/core/engine';
@@ -26,11 +18,10 @@ describe('web engine over CDP', () => {
 
   beforeAll(async () => {
     app = await startFixtureApp();
-    chrome = await launchRemoteChrome();
+    chrome = await launchRemoteChrome(['--enable-features=MemoryConsumerModeOverrides:BackForwardCache/disabled']);
   }, 60_000);
 
   afterAll(async () => {
-    // beforeAll may have failed part-way; tear down only what exists.
     await app?.close();
     if (chrome !== undefined) await closeRemoteChrome(chrome);
   });
@@ -55,7 +46,6 @@ describe('web engine over CDP', () => {
       const headings = await handle.locate({ kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'heading', exact: true } } },
         operation(),
       );
-      // Proof the context ran over the attached remote, not a local launch.
       expect(headings[0]?.name).toBe('Home');
       expect((await handle.observe({}, operation())).location).toBe(`${app.url}/`);
       await close();
@@ -63,11 +53,10 @@ describe('web engine over CDP', () => {
       await worker.dispose(cleanup());
     }
 
-    // Dispose detaches the CDP session; the remote the host owns is still alive.
     expect(chrome.proc.exitCode).toBeNull();
   }, 60_000);
 
-  it('moves through history on the attached remote, and refuses a forward with no page after the current one', async () => {
+  it('traverses same-document and cached history on the remote and refuses forward at the end', async () => {
     const { worker } = await startWorker(web({ connect: { cdpEndpoint: () => chrome.endpoint } }), { app: appAt(app.url) });
     try {
       const { handle, close } = await openHandle(worker);
@@ -83,6 +72,33 @@ describe('web engine over CDP', () => {
       expect(await browser.shown.url()).toBe(`${app.url}/next`);
       await expect(browser.shown.forward()).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: 'the tab has no page to go forward to' });
       expect(await browser.shown.url()).toBe(`${app.url}/next`);
+
+      await browser.shown.navigate('/form#section');
+      await browser.shown.evaluate("window.marker = 'form'");
+      await browser.shown.navigate('/login');
+      await browser.shown.evaluate("window.marker = 'login'");
+      await browser.shown.back();
+      expect(await browser.shown.url()).toBe(`${app.url}/form#section`);
+      expect(await browser.shown.evaluate('window.marker')).toBe('form');
+      await browser.shown.forward();
+      expect(await browser.shown.url()).toBe(`${app.url}/login`);
+      expect(await browser.shown.evaluate('window.marker')).toBe('login');
+      await close();
+    } finally {
+      await worker.dispose(cleanup());
+    }
+  }, 60_000);
+
+  it('sizes the remote tab\'s window to the viewport, at launch and on each setViewport', async () => {
+    const { worker } = await startWorker(web({ connect: { cdpEndpoint: () => chrome.endpoint } }), { app: appAt(app.url) });
+    try {
+      const { handle, close } = await openHandle(worker);
+      const browser = driverOf(handle, [], { action: 30_000, test: 30_000 });
+      await browser.shown.navigate('/');
+      const sizes = 'JSON.stringify([innerWidth, innerHeight, outerWidth, outerHeight])';
+      expect(await browser.shown.evaluate(sizes)).toBe('[1280,720,1280,720]');
+      await browser.setViewport({ width: 1000, height: 700 });
+      expect(await browser.shown.evaluate(sizes)).toBe('[1000,700,1000,700]');
       await close();
     } finally {
       await worker.dispose(cleanup());
@@ -104,19 +120,19 @@ describe('web engine over CDP', () => {
     try {
       const first = await openHandle(worker);
       await first.handle.navigate({ url: `${app.url}/` }, operation());
-      await first.close();
+      const browser = driverOf(first.handle, [], { action: 10_000, test: 10_000 });
+      const settled = (wait: Promise<unknown>) => wait.then(() => 'resolved', (cause: unknown) => (cause as { code?: unknown }).code);
+      const waits = [settled(browser.waitForRequest('**/never')), settled(browser.waitForResponse('**/never'))];
       expect(resolved).toBe(1);
 
-      // The host's session goes away: kill the remote and stand up a fresh one
-      // at a new endpoint, the way a per-run cloud session is re-provisioned.
       await closeRemoteChrome(chrome);
       expect(existsSync(chrome.userDataDir)).toBe(false);
+      expect(await Promise.all(waits)).toEqual(['ENGINE_FAILURE', 'ENGINE_FAILURE']);
+      await first.close();
       const replacement = await launchRemoteChrome();
       current = replacement;
       chrome = replacement;
 
-      // The next context must not fail on the dead browser: it reacquires,
-      // running the resolver again, and works over the new session.
       const second = await openHandle(worker);
       expect(resolved).toBe(2);
       await second.handle.navigate({ url: `${app.url}/` }, operation());
@@ -137,8 +153,6 @@ describe('web engine over CDP', () => {
       connect: {
         cdpEndpoint: () => {
           resolved += 1;
-          // Cancel right after the endpoint is handed back, so the attach
-          // completes into an already-aborted start.
           queueMicrotask(() => controller.abort());
           return chrome.endpoint;
         },
@@ -149,15 +163,12 @@ describe('web engine over CDP', () => {
     });
     expect(resolved).toBe(1);
 
-    // A fresh start must provision again. Were the late browser cached, the pool
-    // would hand it back without consulting the resolver.
     const { worker } = await startWorker(engine, { app: appAt(app.url) });
     try {
       expect(resolved).toBe(2);
     } finally {
       await worker.dispose(cleanup());
     }
-    // And the remote the host owns was detached, not killed.
     expect(chrome.proc.exitCode).toBeNull();
   }, 60_000);
 });

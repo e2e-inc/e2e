@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { uuidv7 } from '@e2e-dev/core/lib/internal/ids';
-import { connectHeldTest } from '../../src/mcp/step-attachment.ts';
+import { connectHeldTest } from '../../src/session/step-attachment.ts';
 import { AttachHello, AttachRequest, type AttachReply } from '../../src/run/step-attachment-wire.ts';
 import { parseLine, readSocketLines, stepAddress } from '../../src/run/step-socket.ts';
 
@@ -17,6 +17,7 @@ const OPENING: Extract<AttachReply, { type: 'opening' }>['opening'] = {
   projectTools: [],
   summary: '',
   catalog: [],
+  tools: [],
   observation: '',
 };
 
@@ -32,7 +33,6 @@ describe('connectHeldTest', () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'e2e-detach-'));
     cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
     const peerClosed: Promise<unknown>[] = [];
-    // Opens the attachment, then stays silent: a run stuck before it can reply to detach.
     const server = net.createServer((socket) => {
       peerClosed.push(once(socket, 'close'));
       readSocketLines(socket, (line) => {
@@ -51,14 +51,13 @@ describe('connectHeldTest', () => {
     await once(server, 'listening');
     cleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
 
-    const attachment = await connectHeldTest(dir, '0.0.0', 'held', uuidv7(), new AbortController().signal, () => undefined);
+    const attachment = await connectHeldTest(dir, '0.0.0', 'mcp', 'held', uuidv7(), new AbortController().signal, () => undefined);
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const detached = attachment.detach();
     const settled = detached.then(() => 'resolved', (error: unknown) => error);
     await vi.advanceTimersByTimeAsync(59_000);
     expect(attachment.signal.aborted).toBe(false);
     await vi.advanceTimersByTimeAsync(1_000);
-    // A close without the run's reply is no clean close: the session's close reports it.
     expect(await settled).toMatchObject({ code: 'NO_SESSION', message: expect.stringContaining('did not acknowledge detach within 60 s') });
     await expect(attachment.detach()).rejects.toMatchObject({ code: 'NO_SESSION' });
     expect(attachment.signal.reason).toMatchObject({ code: 'NO_SESSION', message: expect.stringContaining('did not acknowledge detach') });

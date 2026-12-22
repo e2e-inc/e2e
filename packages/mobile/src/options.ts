@@ -1,20 +1,9 @@
-/**
- * What the device engine is given: its options, and the agent-device client
- * it drives them through. Shared by the surface (one session per worker) and
- * the pool (the target's devices, one per worker slot).
- */
-
 import type { createAgentDeviceClient } from 'agent-device';
 import type { DeviceConnection } from './bindings.ts';
 import type { DeviceProvider } from './provider.ts';
 
 export type AgentDeviceClient = ReturnType<typeof createAgentDeviceClient>;
 
-/**
- * Mints the agent-device client for one session, with the daemon and client
- * configuration a lease supplied when a provider leased the device, else
- * against the local daemon; the seam unit tests script.
- */
 export type ClientFactory = (session: string, connection?: DeviceConnection) => AgentDeviceClient;
 
 export type MobilePlatform = 'ios' | 'android';
@@ -96,7 +85,12 @@ export interface MobileOptions<Platform extends MobilePlatform = MobilePlatform>
    * default), and a second context beside it under the worker's session
    * with `-ctx-<id>` added, owned by the worker's own pid. Every run and
    * nested `launch()` has its own run id, and a later run on the same
-   * machine closes sessions left by a killed pid.
+   * machine closes sessions left by a killed pid. When an agent-device
+   * session of exactly this name or address is already open, the target
+   * attaches to it instead: one worker on its device, nothing booted, and the
+   * session left open. `AGENT_DEVICE_SESSION` in the environment attaches to
+   * the session it names, and fails when it is not open. `app.close()` is
+   * refused on an attached session. Neither applies to a `DeviceProvider`.
    */
   readonly session?: string | undefined;
   /**
@@ -138,7 +132,9 @@ export interface MobileOptions<Platform extends MobilePlatform = MobilePlatform>
    * only when keyboard visibility is unchanged. Opening or closing the
    * keyboard and swiping the screen also use the remaining budget. Within
    * one `screen.scrollUntilVisible()` call, only the first swipe uses the
-   * full budget. Repeat swipes cap it at 500 ms.
+   * full budget. Repeat swipes cap it at 500 ms. Actions at a point chosen
+   * blind, with no read since the last action, wait out the remaining budget
+   * first in tests. Raise it for slower transitions.
    */
   readonly transition?: number | undefined;
   /**

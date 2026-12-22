@@ -7,7 +7,6 @@ const debugCdp = debuglog('e2e:cdp');
 type Commands = ProtocolMapping.Commands;
 type Events = ProtocolMapping.Events;
 
-/** A protocol command's failure: the method that failed and the protocol's own error code. */
 export class ProtocolError extends Error {
   readonly method: string;
   readonly code: number | undefined;
@@ -20,7 +19,6 @@ export class ProtocolError extends Error {
   }
 }
 
-/** Carries whole protocol messages in both directions. */
 export interface Transport {
   send(message: string): void;
   onMessage(handler: (message: string) => void): void;
@@ -28,7 +26,6 @@ export interface Transport {
   close(): void;
 }
 
-/** Chromium's debugging pipe carries NUL-terminated UTF-8 messages, independent of stream chunk boundaries. */
 export function pipeTransport(input: Readable, output: Writable): Transport {
   const messages: ((message: string) => void)[] = [];
   const closes: (() => void)[] = [];
@@ -86,7 +83,6 @@ interface Pending {
   readonly sessionId: string;
 }
 
-/** One message off the wire, or undefined for one that is not a protocol message. */
 function readMessage(raw: string): Message | undefined {
   const parsed: unknown = JSON.parse(raw);
   if (typeof parsed !== 'object' || parsed === null) return undefined;
@@ -102,17 +98,12 @@ function readMessage(raw: string): Message | undefined {
   };
 }
 
-/**
- * One connection. Sessions are flat (`Target.attachToTarget` with
- * `flatten: true`): every target's traffic shares the transport and is
- * routed by its session id.
- */
 export class Connection {
-  /** The session of the endpoint itself: the browser. */
   readonly root: Session;
   private nextId = 1;
   private readonly pending = new Map<number, Pending>();
   private readonly sessions = new Map<string, Session>();
+  private readonly parents = new Map<string, string>();
   private closed = false;
   private readonly closeListeners = new Set<() => void>();
 
@@ -123,7 +114,6 @@ export class Connection {
       try {
         message = readMessage(raw);
       } catch {
-        // A frame that is not JSON means the stream is out of step, and no later answer can be trusted.
         this.close();
         return;
       }
@@ -132,7 +122,6 @@ export class Connection {
     transport.onClose(() => this.handleClose());
   }
 
-  /** The session of an attached target, by the id `Target.attachToTarget` answered with. */
   session(sessionId: string): Session {
     if (sessionId === '') return this.root;
     let session = this.sessions.get(sessionId);
@@ -143,19 +132,16 @@ export class Connection {
     return session;
   }
 
-  /** Whether the transport has gone away. */
   isClosed(): boolean {
     return this.closed;
   }
 
-  /** Subscribes to disconnection, including one that already happened. */
   onClose(handler: () => void): () => void {
     if (this.closed) handler();
     else this.closeListeners.add(handler);
     return () => void this.closeListeners.delete(handler);
   }
 
-  /** Assigns a connection-wide id before handing the command to the transport. */
   send(method: string, params: unknown, sessionId: string): Promise<unknown> {
     if (this.closed) return Promise.reject(new ProtocolError(method, 'connection closed'));
     const id = this.nextId++;
@@ -170,7 +156,6 @@ export class Connection {
     });
   }
 
-  /** Closes the transport; every pending command fails. */
   close(): void {
     if (this.closed) return;
     try {
@@ -180,7 +165,6 @@ export class Connection {
     }
   }
 
-  /** Routes replies by command id and events by session. */
   private dispatch(message: Message): void {
     if (this.closed) return;
     if (message.id !== undefined) {
@@ -193,6 +177,10 @@ export class Connection {
     }
     if (message.method === undefined) return;
     const session = message.sessionId === undefined ? this.root : this.sessions.get(message.sessionId);
+    if (message.method === 'Target.attachedToTarget' && message.sessionId !== undefined) {
+      const id = (message.params as { sessionId?: unknown } | undefined)?.sessionId;
+      if (typeof id === 'string') this.parents.set(id, message.sessionId);
+    }
     if (message.method === 'Target.detachedFromTarget') {
       const id = (message.params as { sessionId?: unknown } | undefined)?.sessionId;
       if (typeof id === 'string') this.detachSession(id);
@@ -200,20 +188,24 @@ export class Connection {
     session?.emit(message.method, message.params ?? {});
   }
 
-  /** Drops a detached session. The browser never answers its pending commands, so they fail here rather than hang. */
   detachSession(sessionId: string): void {
     if (sessionId === '') return;
+    this.parents.delete(sessionId);
+    for (const [child, parent] of Array.from(this.parents)) if (parent === sessionId) this.detachSession(child);
     const session = this.sessions.get(sessionId);
     this.sessions.delete(sessionId);
-    for (const [id, pending] of this.pending) {
-      if (pending.sessionId !== sessionId) continue;
-      this.pending.delete(id);
-      pending.reject(new ProtocolError(pending.method, 'session detached'));
-    }
+    this.failPending(sessionId, (method) => new ProtocolError(method, 'session detached'));
     session?.markDetached();
   }
 
-  /** Rejects outstanding work before reporting the disconnect. */
+  failPending(sessionId: string, reason: (method: string) => Error): void {
+    for (const [id, pending] of this.pending) {
+      if (pending.sessionId !== sessionId) continue;
+      this.pending.delete(id);
+      pending.reject(reason(pending.method));
+    }
+  }
+
   private handleClose(): void {
     if (this.closed) return;
     this.closed = true;
@@ -221,13 +213,13 @@ export class Connection {
     this.pending.clear();
     for (const session of this.sessions.values()) session.markDetached();
     this.sessions.clear();
+    this.parents.clear();
     this.root.markDetached();
     for (const handler of this.closeListeners) handler();
     this.closeListeners.clear();
   }
 }
 
-/** One flat protocol session: the endpoint itself (an empty id) or an attached target. */
 export class Session {
   private detached = false;
   private readonly waiters = new Set<(error: Error) => void>();
@@ -239,14 +231,16 @@ export class Session {
     readonly sessionId: string,
   ) {}
 
-  /** Sends a command in this session. */
   send<M extends keyof Commands>(method: M, ...params: Commands[M]['paramsType']): Promise<Commands[M]['returnType']> {
     if (this.connection.isClosed()) return Promise.reject(new ProtocolError(method, 'connection closed'));
     if (this.detached) return Promise.reject(new ProtocolError(method, 'session detached'));
     return this.connection.send(method, params[0], this.sessionId) as Promise<Commands[M]['returnType']>;
   }
 
-  /** Listens for a protocol event of this session; returns the unsubscribe. */
+  failPending(reason: (method: string) => Error): void {
+    this.connection.failPending(this.sessionId, reason);
+  }
+
   on<E extends keyof Events>(event: E, handler: (params: Events[E][0]) => void): () => void {
     if (this.detached || this.connection.isClosed()) return () => undefined;
     let handlers = this.listeners.get(event);
@@ -258,12 +252,10 @@ export class Session {
     return () => this.off(event, handler);
   }
 
-  /** Unsubscribes a listener previously registered with on. */
   off<E extends keyof Events>(event: E, handler: (params: Events[E][0]) => void): void {
     this.listeners.get(event)?.delete(handler);
   }
 
-  /** Waits for the first matching event, failing if the session goes away. */
   once<E extends keyof Events>(event: E, predicate?: (params: Events[E][0]) => boolean): Promise<Events[E][0]> {
     return new Promise((resolve, reject) => {
       if (this.detached || this.connection.isClosed()) {
@@ -284,7 +276,6 @@ export class Session {
     });
   }
 
-  /** Runs `handler` once the session detaches, at once when it already has; returns the unsubscribe. */
   onDetach(handler: () => void): () => void {
     if (this.detached || this.connection.isClosed()) {
       handler();
@@ -294,20 +285,17 @@ export class Session {
     return () => void this.detachHandlers.delete(handler);
   }
 
-  /** Delivers an event to the subscribers present at dispatch. */
   emit(event: string, params: unknown): void {
     const listeners = [...(this.listeners.get(event) ?? [])];
     for (const handler of listeners) {
       try {
         (handler as (params: unknown) => void)(params);
       } catch (cause) {
-        // A subscriber must not interrupt delivery to other listeners or the next protocol message.
         debugCdp('CDP event listener for %s threw: %O', event, cause);
       }
     }
   }
 
-  /** Ends the session and releases listeners and pending event waits. */
   markDetached(): void {
     for (const reject of this.waiters) reject(new ProtocolError('event', this.connection.isClosed() ? 'connection closed' : 'session detached'));
     this.waiters.clear();
@@ -319,7 +307,6 @@ export class Session {
       try {
         handler();
       } catch {
-        // A listener that throws must not keep the others from learning the session went away.
       }
     }
   }

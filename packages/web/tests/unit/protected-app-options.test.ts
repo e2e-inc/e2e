@@ -1,11 +1,3 @@
-/**
- * The `headers`, `credentialOrigins`, `testIdAttribute`, `userAgent`, `locale`, `timezoneId`, `colorScheme`, `reducedMotion`, `initScripts`, and `screencast` options are checked at
- * config load, so a header the browser could never send or an attribute no
- * element could carry fails the run before a browser launches. What the
- * browser does with valid ones is in tests/integration. `app.basicAuth` is
- * core's to check and resolve; the engine only scopes the resolved credential.
- */
-
 import { describe, expect, it } from 'vitest';
 import { contextSettings } from '../../src/options.ts';
 import { webSettings } from '../../src/worker.ts';
@@ -70,7 +62,6 @@ describe('web({ credentialOrigins })', () => {
       ['ftp://api.example.com', /\[0\] must be an origin/],
       ['api.example.com', /\[0\] must be an origin/],
       [3, /\[0\] must be an origin.*got number/],
-      // These parse as URLs but match no request.
       ['https://*.vercel.app', /\[0\] must be an exact origin.*wildcard/],
       ['http://*:3000', /\[0\] must be an exact origin.*wildcard/],
       ['http://127.0.0.1:0', /\[0\] must name the port.*port 0/],
@@ -103,6 +94,35 @@ describe('web({ testIdAttribute })', () => {
         /testIdAttribute.*must be an attribute name/,
       );
     }
+  });
+});
+
+describe('web({ touchscreen })', () => {
+  it('rejects a value that is not a boolean as INVALID_CONFIG', () => {
+    // @ts-expect-error: a config written in JavaScript can pass a string, which the engine refuses at load.
+    expect(() => web({ touchscreen: 'yes' })).toThrow(
+      expect.objectContaining({ code: 'INVALID_CONFIG', message: 'web({ touchscreen }) must be a boolean, got a string' }),
+    );
+  });
+
+  it.each<'firefox' | 'webkit'>(['firefox', 'webkit'])('refuses touchscreen: true on %s', (browser) => {
+    expect(() => web({ browser, touchscreen: true })).toThrow(expect.objectContaining({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining("Use browser: 'chromium'") }));
+  });
+
+  it('accepts touchscreen: true on chromium, and any browser without it', () => {
+    expect(() => web({ touchscreen: true })).not.toThrow();
+    expect(() => web({ browser: 'chromium', touchscreen: true })).not.toThrow();
+    expect(() => web({ browser: 'firefox', touchscreen: false })).not.toThrow();
+    expect(() => web({ browser: 'webkit' })).not.toThrow();
+  });
+
+  it('includes touchscreen in replayProfile only when enabled', () => {
+    expect(web().replayProfile?.(undefined)).toBeUndefined();
+    expect(web({ touchscreen: false }).replayProfile?.(undefined)).toBeUndefined();
+    expect(web({ touchscreen: true }).replayProfile?.(undefined)).toMatchObject({
+      browser: 'chromium',
+      touchscreen: true,
+    });
   });
 });
 
@@ -153,7 +173,6 @@ describe('web({ colorScheme, reducedMotion })', () => {
     expect(() => web({ reducedMotion: true } as unknown as WebOptions)).toThrow(
       refused('web({ reducedMotion }) must be "reduce" or "no-preference", got true'),
     );
-    // A value no message could serialize still gets the configuration error, not a TypeError.
     const circular: Record<string, unknown> = {};
     circular['self'] = circular;
     expect(() => web({ colorScheme: circular } as unknown as WebOptions)).toThrow(

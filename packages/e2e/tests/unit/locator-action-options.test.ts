@@ -1,11 +1,3 @@
-/**
- * Every locator action refuses an option key it does not take. A JavaScript
- * test ported from Playwright can pass `{ trial: true }` or `{ force: true }`;
- * ignoring the key would commit the action the test meant to only rehearse,
- * so the call fails before a node is resolved or a step recorded. The same
- * file covers each action's own argument checks.
- */
-
 import { describe, expect, it, vi } from 'vitest';
 import {
   resolveExpression,
@@ -13,6 +5,7 @@ import {
   type LocatorAction,
   type LocatorActionKind,
   type LocatorExpression,
+  type PointerAction,
   LOCATOR_ACTION_KINDS,
 } from '@e2e-dev/core/lib/engine/index';
 import type { ActionOptions, Locator, ScreenScope, TapOptions } from '@e2e-dev/core/lib/types';
@@ -51,7 +44,6 @@ const CALLS: Record<string, Call> = {
   scrollTo: (locator, options) => locator.scrollTo('bottom', options),
 };
 
-/** A screen over a checkbox and a drop region, logging every node lookup and every action the engine receives. */
 async function boxScreen() {
   const performed: string[] = [];
   const actions: LocatorAction[] = [];
@@ -83,7 +75,6 @@ describe('locator action options', () => {
   });
 
   describe('modifiers', () => {
-    /** A screen over the box whose engine declares `actions.modifiers` or not, keeping every action it receives. */
     async function modifierScreen(tapModifiers: boolean | undefined) {
       const received: LocatorAction[] = [];
       const { screen, steps } = await screenOver({
@@ -99,13 +90,13 @@ describe('locator action options', () => {
     }
 
     it.each([
-      ['tap', (locator: Locator) => locator.tap({ modifiers: ['Shift'] })],
-      ['dblclick', (locator: Locator) => locator.dblclick({ modifiers: ['Shift'] })],
-      ['secondaryTap', (locator: Locator) => locator.secondaryTap({ modifiers: ['Shift'] })],
-    ] as const)('%s hands the held keys to an engine that declares actions.modifiers', async (verb, call) => {
+      ['tap', (locator: Locator) => locator.tap({ modifiers: ['Shift'] }), { kind: 'tap', modifiers: ['Shift'] }],
+      ['dblclick', (locator: Locator) => locator.dblclick({ modifiers: ['Shift'] }), { kind: 'doubleTap', pointer: 'mouse', modifiers: ['Shift'] }],
+      ['secondaryTap', (locator: Locator) => locator.secondaryTap({ modifiers: ['Shift'] }), { kind: 'secondaryTap', modifiers: ['Shift'] }],
+    ] as const)('%s hands the held keys to an engine that declares actions.modifiers', async (verb, call, expected) => {
       const { screen, steps, received } = await modifierScreen(true);
       await call(screen.getByLabel('Agree'));
-      expect(received).toEqual([{ kind: verb === 'dblclick' ? 'doubleTap' : verb, modifiers: ['Shift'] }]);
+      expect(received).toEqual([expected]);
       expect(steps.all()).toEqual([
         expect.objectContaining({ api: `locator.${verb}`, label: 'getByLabel("Agree") with Shift', status: 'passed' }),
       ]);
@@ -138,16 +129,15 @@ describe('locator action options', () => {
       expect(received).toEqual([]);
     });
 
-    it('refuses modifiers with a position, which the pointer path cannot hold yet', async () => {
+    it.each([[['Shift'] as const], [[] as const]])('refuses modifiers %j with a position, which the pointer path cannot hold yet', async (modifiers) => {
       const { screen } = await modifierScreen(true);
       await expect(
-        Promise.resolve().then(() => screen.getByLabel('Agree').tap({ modifiers: ['Shift'], position: { x: 1, y: 1 } })),
+        Promise.resolve().then(() => screen.getByLabel('Agree').tap({ modifiers, position: { x: 1, y: 1 } })),
       ).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('modifiers with a position') });
     });
   });
 
   describe('tap count', () => {
-    /** A screen over the box whose engine declares `actions`, keeping every action it receives. */
     async function countScreen(actions?: readonly LocatorActionKind[], tapModifiers?: boolean) {
       const received: LocatorAction[] = [];
       const locate = vi.fn(async (expression: LocatorExpression) => resolveExpression(expression, NODES));
@@ -263,6 +253,47 @@ describe('locator action options', () => {
     });
   });
 
+  it('sets pointer: "mouse" on click() and dblclick() forms while tap() and doubleTap() omit it', async () => {
+    const box = { ...BOX, rect: { x: 10, y: 20, width: 100, height: 40 } };
+    const received: LocatorAction[] = [];
+    const at: PointerAction[] = [];
+    const { screen } = await screenOver({
+      locate: async (expression) => resolveExpression(expression, [box]),
+      observe: () => snapshot([box]),
+      perform: (_ref, action) => {
+        received.push(action);
+      },
+      performAt: (_point, action) => {
+        at.push(action);
+      },
+      timeoutMs: 1_000,
+    });
+
+    const locator = screen.getByLabel('Agree');
+    await locator.click();
+    await locator.dblclick();
+    await locator.click({ count: 2 });
+    await locator.click({ count: 3 });
+    await locator.tap();
+    await locator.doubleTap();
+    await locator.tap({ count: 3 });
+
+    expect(received).toStrictEqual([
+      { kind: 'tap', pointer: 'mouse' },
+      { kind: 'doubleTap', pointer: 'mouse' },
+      { kind: 'doubleTap', pointer: 'mouse' },
+      { kind: 'multiTap', count: 3, pointer: 'mouse' },
+      { kind: 'tap' },
+      { kind: 'doubleTap' },
+      { kind: 'multiTap', count: 3 },
+    ]);
+
+    await locator.tap({ position: { x: 1, y: 1 } });
+    await locator.click({ position: { x: 1, y: 1 } });
+
+    expect(at).toStrictEqual([{ kind: 'tap' }, { kind: 'tap', pointer: 'mouse' }]);
+  });
+
   it('longPress sends a duration from 100 through 10000 and none when unset, so the engine default holds', async () => {
     const { screen, actions } = await boxScreen();
     const box = screen.getByLabel('Agree');
@@ -309,7 +340,7 @@ describe('locator action options', () => {
     await screen.getByLabel('Agree').setInputFiles({ ...file, buffer: buffer.subarray(0, limit - 1) });
     const action = actions[0];
     expect(action?.kind).toBe('setInputFilePayloads');
-    if (action?.kind === 'setInputFilePayloads') expect(action.files[0]?.buffer.byteLength).toBe(limit - 1);
+    expect(action?.kind === 'setInputFilePayloads' ? action.files[0]?.buffer.byteLength : undefined).toBe(limit - 1);
   });
 
   it('rejects mixed file paths and buffers in either order', async () => {
@@ -339,7 +370,7 @@ describe('locator action options', () => {
     ]);
     file.buffer[0] = 99;
     const action = actions[0];
-    if (action?.kind === 'setInputFilePayloads') expect(action.files[0]?.buffer).toEqual(new Uint8Array([0, 128, 255]));
+    expect(action).toMatchObject({ files: [{ buffer: new Uint8Array([0, 128, 255]) }] });
     expect(JSON.stringify(steps.all())).not.toContain('AID/');
   });
 

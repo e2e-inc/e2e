@@ -1,8 +1,8 @@
 name: benchmark
 
 # The web benchmark is where the runner meets deliberately hard surfaces, so
-# its suites gate every pull request that can reach them (the `changes` job
-# says which). The ruleset requires `benchmark gate` alone.
+# its suites gate every pull request and merge queue entry that can reach them
+# (the `changes` job says which). The ruleset requires `benchmark gate` alone.
 # Each suite posts one comment through @e2e-dev/github (hence
 # pull-requests: write) and edits it on rerun. The mobile benchmark has its
 # own workflow, mobile.yml.
@@ -23,6 +23,7 @@ on:
         type: string
         default: ''
   pull_request:
+  merge_group:
   push:
     branches: [main]
   workflow_dispatch:
@@ -59,8 +60,9 @@ jobs:
       web: ${{ inputs.agent-device-version != '' || github.event_name == 'workflow_dispatch' || steps.filter.outputs.web == 'true' || steps.filter.outputs.web-crosscheck == 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # A pull request's files come from the API, and a push to main is
-      # diffed against the commit before it, which the action fetches itself.
+      # A pull request's files come from the API; a merge queue entry is
+      # diffed against its base, and a push to main against the commit before
+      # it, which the action fetches itself.
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
         if: ${{ github.event_name != 'workflow_dispatch' && inputs.agent-device-version == '' }}
@@ -142,10 +144,11 @@ jobs:
       # which reads as a product defect. Say what is actually wrong instead.
       - name: Require model credential
         env:
+          E2E_API_KEY: ${{ secrets.E2E_API_KEY }}
           AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
         run: |
-          if [ -z "$AI_GATEWAY_API_KEY" ]; then
-            echo "::error::AI_GATEWAY_API_KEY is not set for this repository." \
+          if [ -z "$E2E_API_KEY" ] && [ -z "$AI_GATEWAY_API_KEY" ]; then
+            echo "::error::Neither E2E_API_KEY nor AI_GATEWAY_API_KEY is set for this repository." \
               "The agentic suite needs a real provider credential."
             exit 1
           fi
@@ -161,6 +164,7 @@ jobs:
       - name: Run test:agent
         id: strict
         env:
+          E2E_API_KEY: ${{ secrets.E2E_API_KEY }}
           AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
           # The reporter posts the comment with the job's token.
           GITHUB_TOKEN: ${{ inputs.agent-device-version == '' && github.token || '' }}
@@ -173,6 +177,7 @@ jobs:
         if: ${{ !cancelled() && (steps.strict.outcome == 'success' || steps.strict.outcome == 'failure') }}
         working-directory: apps/web-benchmark
         env:
+          E2E_API_KEY: ${{ secrets.E2E_API_KEY }}
           AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
           GITHUB_TOKEN: ${{ inputs.agent-device-version == '' && github.token || '' }}
           E2E_WEB_BENCHMARK_COMMENT: web agent live

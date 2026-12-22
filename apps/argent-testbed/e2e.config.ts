@@ -2,7 +2,6 @@ import type { E2EConfig } from 'e2e';
 import { argent } from '@e2e-dev/argent-cloud';
 import { mobile } from '@e2e-dev/mobile';
 
-// Needs ARGENT_CLOUD_API_KEY and the app built with `pnpm run build:app`; the client comes with @e2e-dev/argent-cloud.
 export default {
   targets: [
     {
@@ -13,8 +12,15 @@ export default {
         appPath: 'build/Build/Products/Debug-iphonesimulator/HelloApp.app',
       },
     },
+    {
+      name: 'android',
+      engine: mobile({ platform: 'android', device: argent() }),
+      app: {
+        bundleId: 'dev.e2e.examples.compose',
+        appPath: '../../examples/with-compose/app/build/outputs/apk/debug/app-debug.apk',
+      },
+    },
   ],
   workers: 1,
-  // With --workers 2, each test may run in its own worker, so two machines are leased at once.
   fullyParallel: true,
 } satisfies E2EConfig;

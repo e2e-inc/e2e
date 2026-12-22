@@ -11,11 +11,9 @@ type Resolution = { url: string; format?: string | null | undefined };
 const IMPORT = ['node', 'import'];
 const REQUIRE = ['node', 'require'];
 
-// Created at collection: the case tables below name files in it.
 const dir = mkdtempSync(path.join(os.tmpdir(), 'e2e-esm-hooks-'));
 const project = path.join(dir, 'app');
 
-/** Writes `files` under the project directory. */
 function write(files: Readonly<Record<string, string>>): void {
   for (const [relative, content] of Object.entries(files)) {
     const file = path.join(project, relative);
@@ -26,13 +24,12 @@ function write(files: Readonly<Record<string, string>>): void {
 
 const url = (relative: string): string => pathToFileURL(path.join(project, relative)).href;
 
-/**
- * Resolves `specifier` from `parentURL` through the hook. The stand-in for
- * Node.js's own resolution records what it was asked, resolves relative
- * specifiers and paths, and fails like Node.js for a file that is not on
- * disk or is a directory; `exports` maps a bare or `#` specifier to the URL a package's map
- * names, existing or not.
- */
+function specifierUrl(specifier: string, parentURL: string | undefined): string {
+  if (/^(?:node|data):/.test(specifier)) return specifier;
+  if (path.isAbsolute(specifier)) return pathToFileURL(specifier).href;
+  return new URL(specifier, parentURL ?? 'file:///').href;
+}
+
 function resolveFrom(
   parentURL: string | undefined,
   specifier: string,
@@ -42,8 +39,7 @@ function resolveFrom(
   const context: ResolveHookContext = { conditions, importAttributes: {}, parentURL };
   const resolution = resolve(specifier, context, (next, nextContext) => {
     asked.push(next);
-    const target =
-      exports[next] ?? (/^(?:node|data):/.test(next) ? next : path.isAbsolute(next) ? pathToFileURL(next).href : new URL(next, nextContext?.parentURL ?? 'file:///').href);
+    const target = exports[next] ?? specifierUrl(next, nextContext?.parentURL);
     if (target.startsWith('file:') && !target.startsWith('file:///app/')) {
       const stat = statSync(fileURLToPath(target), { throwIfNoEntry: false });
       if (stat === undefined) throw Object.assign(new Error(`Cannot find module '${target}'`), { code: 'ERR_MODULE_NOT_FOUND', url: target });
@@ -59,7 +55,6 @@ function resolveFrom(
 beforeAll(() => {
   write({
     'tsconfig.json': '{\n  // JSONC, as tsc reads it\n  "compilerOptions": { "baseUrl": ".", "paths": { "@lib/*": ["lib/*"] } },\n}\n',
-    // A root index, which the empty request a `#` import is not must never reach.
     'index.ts': '',
     'e2e.config.ts': '',
     'tests/example.e2e.ts': '',
@@ -87,12 +82,6 @@ afterAll(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-/**
- * Starts the fresh graph `graph` the way the runner does, and returns the
- * URL each project file has in it: `importFreshModule` evaluates an entry
- * under the graph, and `resolveFrom` then stands in for Node.js, as it does
- * in the rest of this file, resolving each file from that entry.
- */
 async function freshGraph(graph: string): Promise<(relative: string) => string> {
   const file = path.join(project, 'graph-entry.mjs');
   writeFileSync(file, '');
@@ -313,7 +302,6 @@ describe('load', () => {
     ...overrides,
   });
 
-  /** A stand-in for Node.js's own load: the file's bytes, with the format and attributes it was asked for. */
   function nextFromDisk(asked: LoadHookContext[]) {
     return (next: string, nextContext?: Partial<LoadHookContext>) => {
       asked.push(nextContext as LoadHookContext);

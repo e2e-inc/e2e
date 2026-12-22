@@ -1,11 +1,10 @@
-/** Exercises held test attachments through the built CLI and MCP server. */
-
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -27,6 +26,9 @@ const { sendStep } = (await import(builtStepControl)) as typeof import('../../sr
 
 const builtMcp = '../../dist/mcp/server.js';
 const { serveMcp } = (await import(builtMcp)) as typeof import('../../src/mcp/server.ts');
+
+const builtProcess = '../../dist/session/process.js';
+const { createProjectSessionHost } = (await import(builtProcess)) as typeof import('../../src/session/process.ts');
 
 const CLI = fileURLToPath(new URL('../../dist/cli/bin.js', import.meta.url));
 const ENV = { ...process.env, CI: '', NO_COLOR: '1' };
@@ -104,7 +106,6 @@ const projects: FixtureProject[] = [];
 const runs: ReturnType<typeof spawn>[] = [];
 const clientClosers: (() => Promise<void>)[] = [];
 
-/** Writes a test that opens its app before the given statements run; `fixtures` are the ones it takes. */
 function project(body: string, config = CONFIG, fixtures = 'screen'): string {
   const created = createProject({
     'e2e.config.ts': config,
@@ -120,7 +121,6 @@ test('completes checkout', async ({ ${fixtures} }) => {
   return created.dir;
 }
 
-/** Runs one step command from the project directory. */
 function e2e(dir: string, ...args: string[]) {
   const result = spawnSync(process.execPath, [CLI, ...args], {
     cwd: dir,
@@ -132,7 +132,6 @@ function e2e(dir: string, ...args: string[]) {
   return result;
 }
 
-/** Runs until the first explicit pause. */
 async function pause(dir: string, ...flags: string[]) {
   const child = spawn(process.execPath, [CLI, 'run', ...flags], {
     cwd: dir,
@@ -151,7 +150,6 @@ async function pause(dir: string, ...flags: string[]) {
   return { id: printedPauseId(output), exited, output: () => output };
 }
 
-/** Opens an MCP client in the run directory against a separate CLI process. */
 async function mcpProcess(dir: string) {
   const temp = Object.fromEntries(['TMPDIR', 'TEMP', 'TMP'].flatMap((name) => {
     const value = process.env[name];
@@ -174,7 +172,6 @@ async function mcpProcess(dir: string) {
   return { client, transport, log };
 }
 
-/** Opens an MCP client over the built server's stdio protocol and the real attachment socket. */
 async function mcp(dir: string) {
   const stdin = new PassThrough();
   const stdout = new PassThrough();
@@ -192,14 +189,12 @@ async function mcp(dir: string) {
   clientClosers.push(async () => {
     await client.close();
     stdin.end();
-    // A stalled run cannot acknowledge detach. Let stopRuns reach the child in that case.
     await Promise.race([served, sleep(2_000, undefined, { ref: false })]);
   });
   await client.connect(new StdioServerTransport(stdout, stdin));
   return { client, log };
 }
 
-/** Invokes a tool and collects its text, including any error reason. */
 async function invoke(client: Client, name: string, args: Record<string, unknown> = {}) {
   const result = await client.callTool({ name, arguments: args }, { timeout: 25_000 });
 
@@ -209,7 +204,6 @@ async function invoke(client: Client, name: string, args: Record<string, unknown
   };
 }
 
-/** Opens a session and reads its ID from the reply. */
 async function openSession(client: Client, args: Record<string, unknown> = {}) {
   const reply = await invoke(client, 'open_session', args);
   expect(reply.isError, reply.text).toBe(false);
@@ -222,7 +216,6 @@ async function openSession(client: Client, args: Record<string, unknown> = {}) {
   return { session, text: reply.text };
 }
 
-/** Reads the tool names from a session's catalog. */
 async function toolNames(client: Client, session: string): Promise<string[]> {
   const reply = await invoke(client, 'tools', { session });
   expect(reply.isError, reply.text).toBe(false);
@@ -230,15 +223,12 @@ async function toolNames(client: Client, session: string): Promise<string[]> {
   return [...reply.text.matchAll(/^- ([\w-]+)[ {:]/gm)].flatMap((match) => match[1] ?? []);
 }
 
-/** Closes the MCP clients the test opened. */
 async function closeClients() {
   await Promise.allSettled(clientClosers.splice(0).map((close) => close()));
 }
 
-/** Stops every run still going, then removes the projects. */
 async function stopRuns() {
   try {
-    // A stalled socket must not hold the hook past its timeout, or the runs below are never killed.
     for (const created of projects) await Promise.race([sendStep(stepAddress(created.dir), 'stop').catch(() => undefined), sleep(2_000)]);
   } finally {
     for (const run of runs.splice(0)) run.kill();
@@ -250,6 +240,55 @@ describe('MCP attachments to held tests', { timeout: 60_000 }, () => {
   afterEach(async () => {
     await closeClients();
     await stopRuns();
+  });
+
+  it('drives a held test through e2e session with CLI wording and the standalone tools --json shape', async () => {
+    const dir = project(`await screen.pause(); ${STEP}`, CONFIG.replace('secrets: {', "secrets: { key: 'checkout',"));
+    const held = await pause(dir);
+    const sessionDir = mkdtempSync(path.join(os.tmpdir(), 'e2e-attach-cli-'));
+    chmodSync(sessionDir, 0o700);
+    const env = { ...ENV, E2E_SESSION_DIR: sessionDir, E2E_TELEMETRY_DISABLED: '1', E2E_UPDATE_CHECK_DISABLED: '1' };
+    const run = (status: number, ...args: string[]) => {
+      const result = spawnSync(process.execPath, [CLI, 'session', ...args], { cwd: dir, env, encoding: 'utf8', timeout: 30_000 });
+      expect(result.status, `${args.join(' ')}\n${result.stdout}${result.stderr}`).toBe(status);
+      return result.stdout;
+    };
+
+    const session = (...args: string[]) => run(0, ...args);
+    try {
+      const { text } = JSON.parse(session('open', '--attach', held.id, '--json')) as { text: string };
+      expect(text).toContain('Use e2e session close to detach.');
+      expect(text).toContain('e2e session call observe lists its nodes.');
+      expect(text).not.toMatch(/open_session|close_session|call \{tool/);
+
+      const listed = JSON.parse(session('tools', '--json')) as { tools: { name: string; project: boolean; readOnly: boolean }[] };
+      expect(Object.keys(listed).toSorted()).toEqual(['ok', 'sessionId', 'target', 'tools']);
+      expect(listed.tools.map((tool) => tool.name)).toEqual(expect.arrayContaining(['observe', 'tap', 'run_code', '<secret:key>_status']));
+      expect(listed.tools.find((tool) => tool.name === '<secret:key>_status')).toMatchObject({ project: true, readOnly: true });
+
+      for (const suffix of ['status', 'unknown']) {
+        const reply = run(suffix === 'status' ? 0 : 2, 'call', `checkout_${suffix}`, '--json');
+        expect(reply).not.toContain('checkout');
+        expect(JSON.parse(reply)).toMatchObject({ ok: suffix === 'status' });
+      }
+
+      const detail = JSON.parse(session('tools', 'tap', '--json')) as { tool: { name: string; description: string; inputSchema: { properties: Record<string, unknown> } } };
+      expect(Object.keys(detail).toSorted()).toEqual(['ok', 'sessionId', 'target', 'tool']);
+      expect(detail.tool.name).toBe('tap');
+      expect(detail.tool.description).not.toBe('');
+      expect(detail.tool.inputSchema.properties).toHaveProperty('target');
+
+      const runCode = session('tools', 'run_code');
+      expect(runCode).toContain('the ones e2e session open lists');
+      expect(runCode).not.toContain('open_session');
+
+      expect(session('call', 'start_recording')).toContain('e2e session close saves one still running.');
+      expect(JSON.parse(session('close', '--json'))).toMatchObject({ ok: true, closed: true });
+    } finally {
+      rmSync(sessionDir, { recursive: true, force: true });
+    }
+    expect(e2e(dir, 'run', '--step', 'next').status).toBe(0);
+    expect(await held.exited).toBe(0);
   });
 
   it("reads and drives the paused test's app", async () => {
@@ -328,7 +367,6 @@ describe('MCP attachments to held tests', { timeout: 60_000 }, () => {
     expect(located.isError).toBe(false);
     expect(failed.isError).toBe(true);
     expect(failed.text).toContain('UNKNOWN_TOOL');
-    // The opening names the screen by its path, where the value sits URL-encoded once redacted.
     expect(opened.text).toContain('path /reset/%3Csecret:password%3E,');
     expect(opened.text).not.toContain(PASSWORD);
     for (const text of [observed.text, located.text, failed.text]) {
@@ -389,7 +427,6 @@ describe('MCP attachments to held tests', { timeout: 60_000 }, () => {
   it('closes the MCP session when the test resumes before detach is acknowledged', async () => {
     const dir = project(STEP);
     let peer: net.Socket | undefined;
-    // Reply to detach with ended so the test controls which frame arrives first.
     const server = net.createServer((socket) => {
       peer = socket;
       readSocketLines(socket, (line) => {
@@ -412,6 +449,7 @@ describe('MCP attachments to held tests', { timeout: 60_000 }, () => {
                 projectTools: [],
                 summary: '',
                 catalog: [],
+                tools: [],
                 observation: '',
               },
             };
@@ -446,6 +484,34 @@ describe('MCP attachments to held tests', { timeout: 60_000 }, () => {
       peer?.destroy();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+
+  async function cancelStarted(client: Client, dir: string, session: string, tool: string, args: Record<string, unknown> = {}) {
+    const cancel = new AbortController();
+    const call = client.callTool({ name: 'call', arguments: { session, tool, args } }, { timeout: 25_000, signal: cancel.signal });
+    const cancelled = expect(call).rejects.toThrow();
+    try {
+      await vi.waitFor(() => expect(existsSync(path.join(dir, 'action-started'))).toBe(true), { timeout: 5_000 });
+    } finally {
+      cancel.abort();
+      await cancelled;
+    }
+  }
+
+  it('queues attached run_code until a cancelled project tool finishes', async () => {
+    const dir = project('await screen.pause();', CONFIG.replace("async () => 'ready'", `async (_, { abortSignal }) => {
+      const { writeFileSync } = await import('node:fs');
+      writeFileSync(new URL('./action-started', import.meta.url), '');
+      await new Promise(resolve => abortSignal.addEventListener('abort', resolve, { once: true }));
+      await new Promise(resolve => setTimeout(resolve, 300));
+      writeFileSync(new URL('./finished', import.meta.url), '');
+    }`));
+    const held = await pause(dir);
+    const { client } = await mcp(dir);
+    const { session } = await openSession(client, { attach: held.id });
+    await cancelStarted(client, dir, session, 'checkout_status');
+    const code = `return (await import('node:fs')).existsSync(${JSON.stringify(path.join(dir, 'finished'))});`;
+    expect((await invoke(client, 'call', { tool: 'run_code', args: { code } })).text).toContain('Returned: true');
   });
 
   it('can observe the same session after cancelling an action in progress', async () => {
@@ -716,7 +782,6 @@ ${CONFIG.replace('  video: true,', `  video: true,
     const { client } = await mcp(dir);
     await openSession(client, { attach: held.id });
 
-    // toPass() without a timeout waits on the test's deadline, and a poll without one takes the config's 300 ms, not 5 s.
     const ran = await invoke(client, 'call', {
       tool: 'run_code',
       args: {
@@ -752,7 +817,6 @@ ${CONFIG.replace('  video: true,', `  video: true,
     const { client } = await mcp(dir);
     await openSession(client, { attach: held.id });
 
-    // The config's navigate throws for an open of /from-code that names no first screen.
     const ran = await invoke(client, 'call', {
       tool: 'run_code',
       args: { code: 'await screen.navigate("/from-code"); await screen.getByRole("button", "Submit").tap(); return await screen.getByRole("button", "Submitted").isVisible();' },
@@ -776,7 +840,6 @@ ${CONFIG.replace('  video: true,', `  video: true,
     expect(ran.text).toContain('Returned: "poked attached"');
     expect((await invoke(client, 'call', { tool: 'test_lines' })).text).toContain("await context.gadget.poke('attached');");
 
-    // A web route lives on the context it was added on: an unroute in the next call reaches it only on the same instance.
     expect((await run("context.gadget.mark = 'set in the first call'; return 'set';")).text).toContain('Returned: "set"');
     const next = await run("return context.gadget.mark ?? 'gone';");
     expect(next.isError, next.text).toBe(false);
@@ -784,7 +847,6 @@ ${CONFIG.replace('  video: true,', `  video: true,
 
     expect(await sendStep(stepAddress(dir), 'next')).toBe(0);
     expect(await held.exited).toBe(0);
-    // The code's calls are the session's: the held test's report has none of them.
     expect(readFileSync(path.join(dir, '.e2e/report.json'), 'utf8')).not.toContain('gadget.poke');
   });
 
@@ -793,7 +855,6 @@ ${CONFIG.replace('  video: true,', `  video: true,
     const held = await pause(dir);
     const { client } = await mcp(dir);
     await openSession(client, { attach: held.id });
-    // The call's timeout is an action's: a step on the test's time outlasts it under the cap the code runs with.
     const run = (code: string) => invoke(client, 'call', { tool: 'run_code', args: { code, timeout: 100 } });
 
     const first = await run('return await context.gadget.pace(300);');
@@ -870,14 +931,11 @@ ${CONFIG.replace('  video: true,', `  video: true,
     expect(snapshot.text).toContain('UNSUPPORTED_CAPABILITY');
     expect(existsSync(path.join(dir, 'tests/checkout.e2e.ts-snapshots'))).toBe(false);
 
-    // A soft failure is the call's, not the test's.
     const soft = await run('expect.soft(1).toBe(2);');
     expect(soft.isError, soft.text).toBe(true);
     expect(soft.text).toContain('1 soft assertion failed');
-    // Thrown outside the code's own promise, while the call runs: the call fails.
     const microtask = await run("queueMicrotask(() => { throw new Error('in a microtask'); });\nawait new Promise((resolve) => setTimeout(resolve, 100));");
     expect(microtask.text).toContain('Error: in a microtask');
-    // Thrown after the call ended: nobody is left to fail, and the worker goes on.
     expect((await run("setTimeout(() => { throw new Error('late'); }, 150);\nreturn 'returned';")).text).toContain('Returned: "returned"');
     await sleep(400);
 
@@ -1072,11 +1130,49 @@ describe('MCP attachments that leave the held test as it was', { timeout: 60_000
       expect(JSON.parse(reply)).toMatchObject({
         type: 'error',
         category: 'configuration',
-        message: expect.stringContaining(`e2e mcp (e2e 9.9.9) and e2e run (e2e ${version})`),
+        message: expect.stringContaining(`the session client (e2e 9.9.9) and e2e run (e2e ${version})`),
       });
-      expect(reply).toContain('Run the same e2e version for e2e mcp and e2e run.');
+      expect(reply).toContain('Run the same e2e version for both.');
     } finally {
       socket.destroy();
+    }
+  });
+
+  it('propagates worker telemetryEnabled from a held test config to attached sessions (positive and negative)', async () => {
+    const version = packageVersion(import.meta.url, '../../package.json', '0.0.0');
+
+    const enabledEnded: unknown[] = [];
+    const enabledHost = createProjectSessionHost({
+      cwd: dir,
+      version,
+      gateway: 'cli',
+      headed: false,
+      env: ENV,
+      log: () => undefined,
+      onSessionEnd: (summary) => enabledEnded.push(summary),
+    });
+    const enabledOpen = await enabledHost.open({ attach: held.id, cwd: dir });
+    await enabledHost.close('done', enabledOpen.id);
+    expect(enabledEnded).toHaveLength(1);
+
+    const noTelemetryDir = project('await screen.pause();', CONFIG.replace('workers: 1,', 'workers: 1,\n  telemetry: false,'));
+    const paused = await pause(noTelemetryDir);
+    const disabledEnded: unknown[] = [];
+    try {
+      const disabledHost = createProjectSessionHost({
+        cwd: noTelemetryDir,
+        version,
+        gateway: 'cli',
+        headed: false,
+        env: ENV,
+        log: () => undefined,
+        onSessionEnd: (summary) => disabledEnded.push(summary),
+      });
+      const disabledOpen = await disabledHost.open({ attach: paused.id, cwd: noTelemetryDir });
+      await disabledHost.close('done', disabledOpen.id);
+      expect(disabledEnded).toHaveLength(0);
+    } finally {
+      await sendStep(stepAddress(noTelemetryDir), 'stop').catch(() => undefined);
     }
   });
 });

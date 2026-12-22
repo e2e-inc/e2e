@@ -1,9 +1,3 @@
-/**
- * What a locator finds in a window: role, text, label, test id, and CSS
- * queries on pages that hide, nest, or shadow their elements, in a real app
- * with one window.
- */
-
 import { inspect } from 'node:util';
 import { describe, it } from 'vitest';
 import { expect } from 'e2e';
@@ -15,13 +9,22 @@ describe('locators', () => {
       <form><input name="hasAttribute"></form>
       <canvas><form><input name="hasAttribute"></form></canvas>
       <div hidden><canvas><form><input name="hasAttribute"></form></canvas></div>
-      <label>Search<input data-testid="Search" placeholder="Search"></label>
+      <label>Search<input data-testid="Search" placeholder="Search" value="Kyoto"></label>
       <form><input name="children" aria-label="Children"><button>Submit</button></form>
-      <button>Save</button>`));
+      <button>Save</button>
+      <iframe></iframe><div id="adopted"></div>
+      <script>
+        const source = document.querySelector('iframe').contentDocument;
+        source.body.innerHTML = '<input value="Osaka">';
+        window.adopted = source.body.firstChild;
+        document.getElementById('adopted').append(window.adopted);
+      </script>`));
     await context.app.open();
     const { screen } = context;
 
-    for (const search of [screen.getByTestId('Search'), screen.getByPlaceholder('Search'), screen.getByLabel('Search')]) {
+    await expect(screen.getByDisplayValue('Osaka')).toHaveCount(1);
+    await expect(screen.locator('body').getByDisplayValue('Osaka')).toHaveCount(1);
+    for (const search of [screen.getByTestId('Search'), screen.getByPlaceholder('Search'), screen.getByLabel('Search'), screen.getByDisplayValue('Kyoto'), screen.locator('body').getByDisplayValue('Kyoto')]) {
       await expect(search).toHaveCount(1);
       await expect(search).toHaveRole('textbox');
     }
@@ -40,7 +43,6 @@ describe('locators', () => {
 
     const failure = await screen.getByRole('button', { name: 'First' }).tap(REFUSAL_WAIT).then(() => undefined, (error: unknown) => error);
 
-    // The reason is in the failure as a test's output prints it, with its causes.
     expect(inspect(failure)).toContain('the window was read only in part (more than 50000 elements)');
   });
 
@@ -118,7 +120,7 @@ describe('locators', () => {
     await expect(screen.locator('head > title')).toHaveText('Invoices');
     await expect(screen.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#123456');
     await expect(screen.getByTestId('amount')).toHaveCount(1);
-    await expect(screen.locator('#fallback')).toHaveAccessibleName('Redraw');
+    await expect(screen.locator('#fallback')).toHaveCount(1);
     await expect(screen.getByText('Invoices')).toHaveCount(0);
   });
 

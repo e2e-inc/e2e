@@ -1,43 +1,32 @@
-/**
- * One Chromium page target: its DevTools sessions (the page's own and one
- * per out-of-process iframe), the frames they hold, the execution contexts
- * the engine's page-side code runs in, the document scripts every new
- * document runs, navigation, dialogs, file choosers, emulation, and the
- * keyboard and mouse.
- */
-
 import type { Protocol } from 'devtools-protocol';
 import { callAborted, EngineError, raceAbort, sleep, TestError, withTimeout } from '@e2e-dev/core/engine';
-import { READER_INIT_SCRIPTS, REGISTRY_KEY, unreachableReason } from '@e2e-dev/dom';
+import { READER_INIT_SCRIPTS, readSemanticsFunction, REGISTRY_KEY, SECURE_FIELD_SELECTOR, unreachableReason } from '@e2e-dev/dom';
 import type { ClockCall } from '../clock.ts';
+import { drawnRatio, readFrame, type FrameRead } from '../frame-transform.ts';
 import type { WebMedia } from '../media.ts';
 import { invalidState } from '../support.ts';
 import { ProtocolError, type Connection, type Session } from './cdp/connection.ts';
-import { HeldInput, Keyboard, Mouse, type DragProbe } from './cdp/input.ts';
-import { isNavigationRaceError, PageScriptError, PRE_MUTATION_DETACHED, stale } from './errors.ts';
+import { HeldInput, Keyboard, Mouse, Touchscreen, type DragProbe } from './cdp/input.ts';
+import { downloadCancelSignal } from './downloads.ts';
+import { closedWhileAttaching, isDisconnectedError, isNavigationRaceError, pageCrashed, PageScriptError, PRE_MUTATION_DETACHED, stale } from './errors.ts';
 import { CLOCK_INIT_SCRIPT, clockControl } from './in-page/clock.ts';
-import { nodeOp, type NodeOps, type Readiness, type ScrollAlign } from './in-page/node-ops.ts';
+import { mayAffectGeometry, nodeOp, type NodeOps, type Readiness, type ScrollAlign } from './in-page/node-ops.ts';
 
-/** The isolated world the engine's own reads run in, apart from the app's globals. */
-const WORLD_NAME = '__e2e_web__';
+export const WORLD_NAME = '__e2e_web__';
 
-/** The lifecycle point a navigation waits for, as `screen.navigate({ waitUntil })` names it. */
 export type WaitUntil = 'commit' | 'domcontentloaded' | 'load' | 'networkidle';
 
-/** How long the network must stay quiet for `networkidle`, as Playwright waits. */
 const NETWORK_IDLE_MS = 500;
 
-/** How long a page waits for a frame's execution context to appear after a navigation committed. */
 const CONTEXT_WAIT_MS = 10_000;
 
-/** How long `title()` waits on a page that does not answer before it reports no title. */
 const TITLE_TIMEOUT_MS = 1_000;
 
-/** Chromium rejects top-level Page commands with -32000 during the few ms after renderer commit before the browser marks the new RenderFrameHost active. */
+const STALLED = Symbol('stalled');
+
 const COMMITTING_PAGE = /Not attached to an active page/;
 const COMMIT_RETRY_MS = 10;
 
-/** Installs isolated-world capture listeners to detect whether a mousemove starts an un-prevented HTML5 drag. */
 const ARM_DRAG_PROBE = `function () {
   if (typeof window.__e2eCleanupDrag === 'function') void window.__e2eCleanupDrag(false);
   let dragEvent = null;
@@ -59,15 +48,10 @@ const ARM_DRAG_PROBE = `function () {
   };
 }`;
 
-/** Removes the isolated-world drag probe listeners and optionally reports whether an un-prevented `dragstart` fired. */
 const CLEANUP_DRAG_PROBE = `function (inspect) {
   return typeof window.__e2eCleanupDrag === 'function' ? window.__e2eCleanupDrag(inspect) : false;
 }`;
 
-/**
- * Async scripts can attach their event handlers after DOMContentLoaded.
- * Give their queued work a turn after paint, bounded in case a resource stalls.
- */
 function settleScripts(): Promise<void> | undefined {
   if (document.hidden || !document.querySelector('script[async][src]')) return;
   return new Promise((resolve) => {
@@ -85,16 +69,16 @@ function settleScripts(): Promise<void> | undefined {
   });
 }
 
-/** The function a cached page function is called through: the function itself is the receiver. */
 const CALL_SELF = 'function (...args) { return this(...args); }';
 
-const NODE_OP_SOURCE = nodeOp.toString();
+const GESTURE_OPS: ReadonlySet<keyof NodeOps> = new Set(['focus', 'fillValue', 'commitSetValue', 'selectOption', 'setFiles', 'clearFiles']);
+
+const NODE_OP_SOURCE = `((mayAffectGeometry, readSemanticsFunction, SECURE_FIELD_SELECTOR) => (${nodeOp.toString()}))(${mayAffectGeometry.toString()}, ${readSemanticsFunction.toString()}, ${JSON.stringify(SECURE_FIELD_SELECTOR)})`;
 const CALL_REGISTRY_OP = `function (id, op, args) {
   const element = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})]?.get(id)?.deref();
   if (!element?.isConnected) throw new Error(${JSON.stringify(PRE_MUTATION_DETACHED)});
   return this(element, op, args);
 }`;
-/** Optional `checkEnabled` then `hitTest` on a reader id, in one call: the page runs nothing between the two. */
 const CALL_PRESSABLE = `function (id, x, y, checkEnabled) {
   const element = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})]?.get(id)?.deref();
   if (!element?.isConnected) throw new Error('Node is detached: it is no longer in the document');
@@ -105,7 +89,6 @@ const CALL_PRESSABLE = `function (id, x, y, checkEnabled) {
   return this(element, 'hitTest', [x, y]);
 }`;
 
-/** Follows a label to its associated control and returns a reader id for that control, or null when unchanged. */
 const CALL_FOLLOW_LABEL = `function (id) {
   const registry = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})];
   const element = registry?.get(id)?.deref();
@@ -124,18 +107,8 @@ const CALL_FOLLOW_LABEL = `function (id) {
   return next;
 }`;
 
-/**
- * Page-side: where a point of an iframe's viewport is in its document's
- * viewport, through the iframe's own transform and those of every element
- * around it, and with `hitTest` whether a click there reaches the iframe (it
- * is shown and nothing covers it). The iframe's own transform maps its
- * untransformed box about its origin, and the linear part of each transform
- * around it (a scale, a rotation, a skew; where it moves the box does not
- * matter) maps the result on; the box's place is what its bounds on screen
- * leave once the mapped corners are taken away. The `scale` and `rotate`
- * properties count as `transform` does.
- */
 const FRAME_BOX = `function (x, y, hitTest, scrollAlign) {
+  const mayAffectGeometry = ${mayAffectGeometry.toString()};
   const matrixOf = (style) => {
     if (typeof DOMMatrix !== 'function') return undefined;
     const parts = [];
@@ -164,9 +137,10 @@ const FRAME_BOX = `function (x, y, hitTest, scrollAlign) {
     let zoom = zoomOf(style);
     // The transforms around the iframe, outermost last: [a, b, c, d] maps (px, py) to (a * px + c * py, b * px + d * py).
     let around = [1, 0, 0, 1];
-    let animated = this.getAnimations?.().some((animation) => animation.pending || animation.playState === 'running') ?? false;
+    const hasGeoAnim = (el) => el.getAnimations?.().some((animation) => (animation.pending || animation.playState === 'running') && mayAffectGeometry(animation)) ?? false;
+    let animated = hasGeoAnim(this);
     for (let at = above(this); at !== null; at = above(at)) {
-      if (!animated && (at.getAnimations?.().some((animation) => animation.pending || animation.playState === 'running') ?? false)) animated = true;
+      if (!animated && hasGeoAnim(at)) animated = true;
       const atStyle = getComputedStyle(at);
       zoom *= zoomOf(atStyle);
       const outer = matrixOf(atStyle);
@@ -213,17 +187,35 @@ const FRAME_BOX = `function (x, y, hitTest, scrollAlign) {
   if (scrollAlign !== undefined && scrollAlign !== null && !checkHit(measured.point)) {
     this.scrollIntoView({ block: scrollAlign, inline: scrollAlign, behavior: 'instant' });
     measured = measure();
+    const aim = (size) => scrollAlign === 'start' ? Math.min(16, size / 2) : scrollAlign === 'end' ? Math.max(size - 16, size / 2) : size / 2;
     const scrolling = document.scrollingElement ?? document.documentElement;
+    for (let box = above(this); box !== null; box = above(box)) {
+      if (box === scrolling) continue;
+      const flow = getComputedStyle(box);
+      const scrollsX = flow.overflowX !== 'visible' && flow.overflowX !== 'clip' && box.scrollWidth > box.clientWidth;
+      const scrollsY = flow.overflowY !== 'visible' && flow.overflowY !== 'clip' && box.scrollHeight > box.clientHeight;
+      if (!scrollsX && !scrollsY) continue;
+      const rect = box.getBoundingClientRect();
+      const left = rect.left + box.clientLeft;
+      const top = rect.top + box.clientTop;
+      const outX = scrollsX && (measured.point.x < left || measured.point.x >= left + box.clientWidth);
+      const outY = scrollsY && (measured.point.y < top || measured.point.y >= top + box.clientHeight);
+      if (!outX && !outY) continue;
+      box.scrollBy({
+        left: outX ? measured.point.x - left - aim(box.clientWidth) : 0,
+        top: outY ? measured.point.y - top - aim(box.clientHeight) : 0,
+        behavior: 'instant',
+      });
+      measured = measure();
+    }
     const viewW = scrolling?.clientWidth ?? innerWidth;
     const viewH = scrolling?.clientHeight ?? innerHeight;
-    const targetX = scrollAlign === 'start' ? Math.min(16, viewW / 2) : scrollAlign === 'end' ? Math.max(viewW - 16, viewW / 2) : viewW / 2;
-    const targetY = scrollAlign === 'start' ? Math.min(16, viewH / 2) : scrollAlign === 'end' ? Math.max(viewH - 16, viewH / 2) : viewH / 2;
     const outX = measured.point.x < 0 || measured.point.x >= viewW;
     const outY = measured.point.y < 0 || measured.point.y >= viewH;
     if (outX || outY) {
       window.scrollBy({
-        left: outX ? measured.point.x - targetX : 0,
-        top: outY ? measured.point.y - targetY : 0,
+        left: outX ? measured.point.x - aim(viewW) : 0,
+        top: outY ? measured.point.y - aim(viewH) : 0,
         behavior: 'instant',
       });
       measured = measure();
@@ -233,19 +225,17 @@ const FRAME_BOX = `function (x, y, hitTest, scrollAlign) {
   return { ...point, hit: hitTest ? checkHit(point) : true, box, animated };
 }`;
 
-/** One frame of the page, in its own document or an out-of-process one. */
+const READ_FRAME = `function () { return (${readFrame.toString()})(this); }`;
+
 export interface CdpFrame {
   readonly frameId: string;
-  /** The frame it sits in; undefined for the main frame. */
   readonly parentId: string | undefined;
-  /** The session its document answers on: the page's, or the out-of-process iframe's. */
   readonly session: Session;
   readonly url: string;
   readonly name: string;
   readonly loaderId: string;
-  /** The page's own world, where the reader's document scripts ran; undefined while the document has none. */
+  readonly loading: boolean;
   readonly mainWorldId: number | undefined;
-  /** The engine's isolated world, once made for the current document. */
   readonly isolatedWorldId: number | undefined;
 }
 
@@ -256,27 +246,22 @@ interface FrameState {
   url: string;
   name: string;
   loaderId: string;
-  /** The URL the current document failed to load, when the browser shows its error page instead. */
   unreachableUrl: string | undefined;
-  /** Why the frame's last document request failed, `net::ERR_...`. */
   loadError: string | undefined;
-  /** Lifecycle events of the current document. */
   lifecycle: Set<string>;
+  loading: boolean;
   mainWorldId: number | undefined;
   isolatedWorldId: number | undefined;
   isolated: Promise<number> | undefined;
-  /** Constant engine functions kept as handles in one context. */
   functions: Map<string, { readonly contextId: number; readonly handle: Promise<string> }>;
 }
 
-/** A request `networkidle` waits for. */
 interface InflightRequest {
   readonly sessionId: string;
-  readonly frameId: string;
+  readonly frameId: string | undefined;
   readonly loaderId: string;
 }
 
-/** A native dialog the page opened, as `DialogRouter.dispatch` reads one. */
 export interface CdpDialog {
   type(): 'alert' | 'confirm' | 'prompt' | 'beforeunload';
   message(): string;
@@ -285,27 +270,20 @@ export interface CdpDialog {
   dismiss(): Promise<void>;
 }
 
-/** A file chooser the page opened, held back from the screen. */
 export interface FileChooser {
   readonly session: Session;
   readonly frameId: string;
-  /** The input the chooser belongs to, in its frame's session; undefined when the browser names none. */
   readonly backendNodeId: number | undefined;
-  readonly mode: 'selectSingle' | 'selectMultiple';
 }
 
-/** What a hook on a page's sessions learns of each one. */
 export interface ChildSessionInfo {
   readonly targetId: string;
-  /** `page` for the page's own session, `iframe` for an out-of-process iframe, else a worker type. */
   readonly type: string;
   readonly url: string;
 }
 
-/** A hook on every session of the page: run before an attached target starts. */
 export type ChildSessionHook = (session: Session, info: ChildSessionInfo) => void | Promise<void>;
 
-/** The emulation a page applies, and every out-of-process iframe it attaches. */
 export interface PageEmulation {
   readonly viewport?: { readonly width: number; readonly height: number } | null;
   readonly deviceScaleFactor?: number;
@@ -313,52 +291,45 @@ export interface PageEmulation {
   readonly userAgent?: string;
   readonly locale?: string;
   readonly timezoneId?: string;
+  readonly touchscreen?: boolean;
 }
 
 export interface CdpPageOptions extends PageEmulation {
   readonly connection: Connection;
   readonly targetId: string;
   readonly browserContextId?: string;
-  /** The page's session when the caller attached it already. */
   readonly sessionId?: string;
-  /** Keys and buttons shared across the attempt's tabs. */
   readonly held?: HeldInput;
-  /** Scripts every new document runs before its own, after the reader's, in order. */
   readonly initScripts?: readonly string[];
-  /** Run the init scripts in the page's current document too: a tab just created for the attempt, still on its blank document. */
   readonly runInitScriptsNow?: boolean;
-  /** Each native dialog the page opens; without it a dialog is dismissed. */
   readonly onDialog?: (dialog: CdpDialog) => void;
-  /** A hook on every session of the page, the page's own included, run before its target starts (`onChildSession`). */
+  readonly routes?: { heldDocument(frameId: string): string | undefined };
   readonly onSession?: ChildSessionHook;
+  readonly childSettleDeadline?: number;
+  readonly childSettleSignal?: AbortSignal;
 }
 
 export interface NavigateOptions {
   readonly waitUntil?: WaitUntil;
   readonly timeoutMs: number;
   readonly signal?: AbortSignal;
-  /** The URL of the document request a test route aborted during this navigation, if one did. */
   readonly checkRouteAbort?: () => string | undefined;
-  /** Report a server that nothing answers at as `APP_UNREACHABLE`, as opening the app does. */
   readonly appUnreachable?: boolean;
   readonly settleScripts?: boolean;
   readonly referrer?: string;
 }
 
-/** A navigation the browser refused: its network error text, `net::ERR_...`. */
-class NavigationError extends Error {
+export class NavigationError extends Error {
   constructor(readonly errorText: string, readonly url: string) {
     super(`${errorText} at ${url}`);
     this.name = 'NavigationError';
   }
 }
 
-/** What a page function threw, as the protocol reports it. */
 function thrown(details: Protocol.Runtime.ExceptionDetails): string {
   return details.exception?.description ?? details.text;
 }
 
-/** One argument of a protocol call: JSON data, or an unserializable number. */
 function argument(value: unknown): Protocol.Runtime.CallArgument {
   if (value === undefined) return {};
   if (typeof value === 'number' && !Number.isFinite(value)) return { unserializableValue: String(value) };
@@ -368,13 +339,6 @@ function argument(value: unknown): Protocol.Runtime.CallArgument {
 
 type FontFamilies = Protocol.Page.SetFontFamiliesRequest;
 
-/**
- * The font families a desktop browser of each platform renders generic
- * families with. A headless build sets none of its own (on macOS it falls
- * back to Times New Roman, which lays text out a pixel shorter than Times),
- * so a headless page sets them as Playwright does, to lay out as a headed
- * one and as the other web engines do.
- */
 const PLATFORM_FONTS: Readonly<Record<'linux' | 'mac' | 'win', FontFamilies>> = {
   linux: { fontFamilies: { standard: 'Times New Roman', fixed: 'Monospace', serif: 'Times New Roman', sansSerif: 'Arial', cursive: 'Comic Sans MS', fantasy: 'Impact' } },
   mac: {
@@ -403,20 +367,20 @@ const PLATFORM_FONTS: Readonly<Record<'linux' | 'mac' | 'win', FontFamilies>> = 
 interface BrowserPlatformInfo {
   readonly fonts: FontFamilies | undefined;
   readonly isMac: boolean;
+  readonly headless: boolean;
 }
 
 const browserPlatformInfo = new WeakMap<Connection, Promise<BrowserPlatformInfo>>();
 
-/** Headless default fonts and browser OS derived once per connection from `Browser.getVersion`. */
 function browserInfoFor(connection: Connection): Promise<BrowserPlatformInfo> {
   let info = browserPlatformInfo.get(connection);
   if (info === undefined) {
-    info = connection.root.send('Browser.getVersion').then(({ userAgent }) => ({
-      fonts: userAgent.includes('HeadlessChrome')
-        ? PLATFORM_FONTS[userAgent.includes('Windows') ? 'win' : userAgent.includes('Macintosh') ? 'mac' : 'linux']
-        : undefined,
-      isMac: userAgent.includes('Macintosh'),
-    }), () => ({ fonts: undefined, isMac: process.platform === 'darwin' }));
+    info = connection.root.send('Browser.getVersion').then(({ userAgent }) => {
+      const isMac = userAgent.includes('Macintosh');
+      if (!userAgent.includes('HeadlessChrome')) return { fonts: undefined, isMac, headless: false };
+      if (userAgent.includes('Windows')) return { fonts: PLATFORM_FONTS.win, isMac, headless: true };
+      return { fonts: isMac ? PLATFORM_FONTS.mac : PLATFORM_FONTS.linux, isMac, headless: true };
+    }, () => ({ fonts: undefined, isMac: process.platform === 'darwin', headless: false }));
     browserPlatformInfo.set(connection, info);
   }
   return info;
@@ -424,44 +388,28 @@ function browserInfoFor(connection: Connection): Promise<BrowserPlatformInfo> {
 
 let objectGroups = 0;
 
-/** A DevTools object group of one call's own: releasing it frees that call's handles and never another's. */
 export function newObjectGroup(): string {
   objectGroups += 1;
   return `${WORLD_NAME}${objectGroups}`;
 }
 
-/** The clock's install, skipped in a document an earlier clock script already installed it in. */
 const CLOCK_INSTALL = `if (!('__pwClock' in globalThis)) ${CLOCK_INIT_SCRIPT}`;
 
-/** Where a document keeps what its clock scripts replayed so far. */
 const CLOCK_REPLAY_KEY = 'e2e.clockReplay';
 
-/**
- * Page-side: replays one clock call in a new document. The call was made at
- * `at` (the runner's epoch milliseconds), and a clock that was running then
- * has run on since: the time between the call before and this one is added
- * ahead of it, and the time since this one after it, so a reload or a new
- * tab finds the clock where the tabs already open have it, never back at
- * its first install. A paused clock, or one with a fixed time, stays where
- * the call left it. The time is read off the native `Date` the first clock
- * script of the document kept, and nothing has a timer yet, so the clock is
- * moved without firing any.
- */
 const CLOCK_REPLAY = `function (call, at) {
   const key = Symbol.for(${JSON.stringify(CLOCK_REPLAY_KEY)});
   let replay = globalThis[key];
   if (replay === undefined) {
     const NativeDate = Date;
-    replay = { realNow: '__pwClock' in globalThis ? undefined : () => NativeDate.now(), at: undefined, ahead: 0, paused: false, fixed: false };
+    replay = { realNow: '__pwClock' in globalThis ? undefined : () => NativeDate.now(), at: undefined, ahead: 0, paused: false };
     Object.defineProperty(globalThis, key, { value: replay });
   }
   ${CLOCK_INSTALL}
   const controller = globalThis.__pwClock.controller;
-  const running = () => !replay.paused && !replay.fixed;
-  const shift = (ms) => { if (ms !== 0) controller.setSystemTime(controller.now() + ms); };
   try {
     // What the call before ran ahead to reach this moment comes back off: only the time up to this call passed before it.
-    if (running() && replay.at !== undefined) shift(Math.max(0, at - replay.at) - replay.ahead);
+    if (!replay.paused && replay.at !== undefined) controller.shift(Math.max(0, at - replay.at) - replay.ahead);
     replay.ahead = 0;
     replay.at = at;
     if (call.method === 'resume') {
@@ -472,27 +420,27 @@ const CLOCK_REPLAY = `function (call, at) {
       if (call.method === 'pauseAt') controller.setFixedTime(call.ms);
       // No timer is due yet, so a call that advances the clock has nothing to fire: it settles with nothing to report.
       controller[call.method](call.ms)?.catch(() => {});
-      if (call.method === 'pauseAt') replay.paused = true;
+      if (call.method === 'pauseAt') {
+        controller.setSystemTime(call.ms);
+        replay.paused = true;
+      }
       if (call.method === 'install') replay.paused = false;
-      if (call.method !== 'fastForward' && call.method !== 'runFor') replay.fixed = call.method === 'setFixedTime';
     }
-    if (running() && replay.realNow !== undefined) {
+    if (!replay.paused && replay.realNow !== undefined) {
       replay.ahead = Math.max(0, replay.realNow() - at);
-      shift(replay.ahead);
+      controller.shift(replay.ahead);
     }
   } catch {}
 }`;
 
-/**
- * The source of a clock script a new document runs: the clock, installed
- * once per document, then each call as it was made now, each in its own
- * try, with the time a running clock has run since (`CLOCK_REPLAY`).
- */
+function initScript(source: string): string {
+  return `(() => {\n${source}\n})();`;
+}
+
 export function clockScript(calls: readonly ClockCall[], at: number = Date.now()): string {
   return calls.map((call) => `(${CLOCK_REPLAY})(${JSON.stringify(call)}, ${at});`).join('\n');
 }
 
-/** Builds Client Hints platform metadata from an explicit User-Agent string without overriding the browser's own `brands`, matching Playwright. */
 function buildUserAgentMetadata(userAgent: string): Protocol.Emulation.UserAgentMetadata {
   const androidMatch = /Android (\d+(?:\.\d+)?(?:\.\d+)?)/.exec(userAgent);
   const iPhoneMatch = /iPhone OS (\d+(?:_\d+)?)/.exec(userAgent);
@@ -525,10 +473,18 @@ function buildUserAgentMetadata(userAgent: string): Protocol.Emulation.UserAgent
     platform = 'Linux';
   }
   if (userAgent.includes('ARM')) architecture = 'arm';
-  return { mobile: /\bMobile\b/i.test(userAgent), model: '', architecture, platform, platformVersion };
+  return { mobile: false, model: '', architecture, platform, platformVersion };
 }
 
-/** Whether a frame with no world yet has a document that would paint: one that committed anything but an empty `about:blank`. */
+export function userAgentOverride(userAgent: string | undefined, locale: string | undefined): Protocol.Emulation.SetUserAgentOverrideRequest | undefined {
+  if (userAgent === undefined && locale === undefined) return undefined;
+  return {
+    userAgent: userAgent ?? '',
+    ...(locale === undefined ? {} : { acceptLanguage: locale }),
+    ...(userAgent === undefined ? {} : { userAgentMetadata: buildUserAgentMetadata(userAgent) }),
+  };
+}
+
 export function paintsWithoutWorld(frame: Pick<CdpFrame, 'mainWorldId' | 'url'>): boolean {
   return frame.mainWorldId === undefined && frame.url !== '' && frame.url !== 'about:blank';
 }
@@ -540,46 +496,43 @@ export class CdpPage {
   readonly session: Session;
   readonly keyboard: Keyboard;
   readonly mouse: Mouse;
+  readonly touchscreen: Touchscreen;
   readonly held: HeldInput;
   private mainFrameId: string;
   private readonly frameStates = new Map<string, FrameState>();
   private readonly sessions = new Map<string, { readonly session: Session; readonly info: ChildSessionInfo; readonly offs: (() => void)[] }>();
+  private readonly childParents = new Map<string, string>();
   private readonly hooks = new Set<ChildSessionHook>();
   private readonly listeners = new Set<() => void>();
   private readonly closeHandlers = new Set<() => void>();
   private readonly crashHandlers = new Set<() => void>();
-  /** The waits for a file chooser, oldest first: each chooser the page opens answers one. */
+  private readonly urlHandlers = new Set<(url: string) => void>();
   private readonly chooserWaits: ((chooser: FileChooser) => void)[] = [];
-  /** The page's chooser-opened upload in progress, which the next one waits for. */
   private chooserTurn: Promise<unknown> = Promise.resolve();
   private readonly initScripts: string[];
   private readonly runInitScriptsNow: boolean;
   private emulation: PageEmulation;
   private readonly onDialog: ((dialog: CdpDialog) => void) | undefined;
-  /** Dialogs open now, by the session that opened them, oldest first. */
-  private readonly openDialogs: { readonly session: Session; open: boolean }[] = [];
+  private readonly routes: { heldDocument(frameId: string): string | undefined } | undefined;
+  private readonly openDialogs: { readonly session: Session; open: boolean; decided: boolean }[] = [];
   private closed = false;
   private crashedFlag = false;
-  /** True between a main-frame navigation starting and its commit or stop, when Chromium stalls `Runtime.evaluate`. */
+  private crashes = 0;
   private mainFrameNavigating = false;
-  /** Every loader id seen on the main frame, so `navigate()` never settles on an older navigation's document. */
+  private pendingDocument: { readonly key: string; readonly url: string } | undefined;
   private readonly seenMainLoaders = new Set<string>();
+  private pendingErrorNavigation: { readonly beforeCommit: number } | undefined;
   private documents = 0;
   private withinDocument = 0;
-  /**
-   * Requests in flight, by request id alone (an out-of-process iframe's
-   * document request starts on its parent's session and ends on its own),
-   * with the session that reported it and the frame and document loader it
-   * belongs to, for `networkidle`.
-   */
+  private movedWithinDocument = 0;
   private readonly inflight = new Map<string, InflightRequest>();
-  /** Document requests in flight, by session and request id, with the frame each loads. */
   private readonly documentRequests = new Map<string, string>();
   private networkQuietSince = Date.now();
   private scriptLoader: string | undefined;
   private readonly rootOffs: (() => void)[] = [];
-  /** Out-of-process iframe sessions whose setup or hooks failed: what they show was not set up as the page's own is. */
   private readonly failedSessions = new WeakSet<Session>();
+  private readonly pendingChildren = new Set<Promise<void>>();
+  private readonly crashedSessions = new WeakSet<Session>();
   private frameChangeCount = 0;
 
   private constructor(options: CdpPageOptions, session: Session, browserIsMac: boolean) {
@@ -590,8 +543,9 @@ export class CdpPage {
     this.held = options.held ?? new HeldInput();
     this.keyboard = new Keyboard(session, this.held, browserIsMac);
     this.mouse = new Mouse(session, this.keyboard, this.held, this.createDragProbe());
+    this.touchscreen = new Touchscreen(session, this.keyboard, this.mouse);
     this.mainFrameId = options.targetId;
-    this.initScripts = [...(options.initScripts ?? [])];
+    this.initScripts = (options.initScripts ?? []).map(initScript);
     this.runInitScriptsNow = options.runInitScriptsNow === true;
     this.emulation = {
       ...(options.viewport === undefined ? {} : { viewport: options.viewport }),
@@ -600,17 +554,13 @@ export class CdpPage {
       ...(options.userAgent === undefined ? {} : { userAgent: options.userAgent }),
       ...(options.locale === undefined ? {} : { locale: options.locale }),
       ...(options.timezoneId === undefined ? {} : { timezoneId: options.timezoneId }),
+      ...(options.touchscreen === true ? { touchscreen: true } : {}),
     };
     this.onDialog = options.onDialog;
+    this.routes = options.routes;
     if (options.onSession !== undefined) this.hooks.add(options.onSession);
   }
 
-  /**
-   * Attaches to a page target (unless `sessionId` says it is attached) and
-   * sets up its session: the reader's and the caller's document scripts,
-   * emulation, frame and context tracking, and auto-attach to
-   * out-of-process iframes, each held until it is set up the same way.
-   */
   static async attach(options: CdpPageOptions): Promise<CdpPage> {
     const { connection } = options;
     const [{ isMac }, sessionId] = await Promise.all([
@@ -623,6 +573,31 @@ export class CdpPage {
     page.watchRoot();
     try {
       await page.setUpSession(page.session, { targetId: options.targetId, type: 'page', url: '' }, true);
+      const settleDeadline = options.childSettleDeadline ?? (Date.now() + 2_000);
+      const settleSignal = options.childSettleSignal;
+      while (page.pendingChildren.size > 0) {
+        if (settleSignal?.aborted === true) break;
+        const remaining = settleDeadline - Date.now();
+        if (remaining <= 0) break;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        let onAbort: (() => void) | undefined;
+        const settled = await Promise.race([
+          Promise.all(Array.from(page.pendingChildren)).then(() => true),
+          new Promise<boolean>((resolve) => {
+            timer = setTimeout(() => resolve(false), remaining);
+            if (settleSignal !== undefined) {
+              onAbort = () => resolve(false);
+              settleSignal.addEventListener('abort', onAbort, { once: true });
+            }
+          }),
+        ]);
+        clearTimeout(timer);
+        if (onAbort !== undefined) settleSignal?.removeEventListener('abort', onAbort);
+        if (!settled) break;
+      }
+      if (page.isClosed()) {
+        throw closedWhileAttaching();
+      }
     } catch (cause) {
       page.markClosed();
       throw cause;
@@ -630,78 +605,68 @@ export class CdpPage {
     return page;
   }
 
-  // --- state ---
-
-  /** Whether the tab closed, its session detached, or the browser went away. */
   isClosed(): boolean {
     return this.closed;
   }
 
-  /** Whether the renderer crashed since the last document committed. */
   isCrashed(): boolean {
     return this.crashedFlag;
   }
 
-  /** Runs `handler` once the tab closes; returns the unsubscribe. */
+  throwIfCrashed(afterSend = false): void {
+    if (this.crashedFlag) throw pageCrashed(afterSend);
+  }
+
   onClose(handler: () => void): () => void {
     if (this.closed) handler();
     else this.closeHandlers.add(handler);
     return () => void this.closeHandlers.delete(handler);
   }
 
-  /** Runs `handler` each time the page's renderer crashes; returns the unsubscribe. */
   onCrash(handler: () => void): () => void {
     this.crashHandlers.add(handler);
     return () => void this.crashHandlers.delete(handler);
   }
 
-  /**
-   * Runs `hook` on every session of the page: now, on the page's own and
-   * every out-of-process iframe's already attached, and on each one that
-   * attaches from here on, before its target runs. Returns the unsubscribe.
-   */
+  onUrl(handler: (url: string) => void): () => void {
+    this.urlHandlers.add(handler);
+    return () => void this.urlHandlers.delete(handler);
+  }
+
   onChildSession(hook: ChildSessionHook): () => void {
     this.hooks.add(hook);
     for (const { session, info } of this.sessions.values()) void Promise.resolve().then(() => hook(session, info)).catch(() => undefined);
     return () => void this.hooks.delete(hook);
   }
 
-  /** Every session of the page, the page's own first. */
   allSessions(): Session[] {
     return [...this.sessions.values()].filter(({ info }) => info.type === 'page' || info.type === 'iframe').map(({ session }) => session);
   }
 
-  /** How many documents the main frame committed: a read of one document is stale once it moves on. */
   get generation(): number {
     return this.documents;
   }
 
-  /** How many times a frame attached, went away, moved to another session, failed its setup, or loaded another document: a capture that saw this change is withheld. */
   get frameChanges(): number {
     return this.frameChangeCount;
   }
 
-  /** How many times the main frame moved within its document (a fragment, `pushState`). */
   get sameDocumentNavigations(): number {
     return this.withinDocument;
   }
 
-  /** Whether a JavaScript dialog is open and blocks the page. */
   hasOpenDialog(): boolean {
     return this.openDialogs.some((dialog) => dialog.open);
   }
 
-  /** The main frame's id. */
   get mainFrame(): string {
     return this.mainFrameId;
   }
 
-  /** A frame by id; undefined once it is gone. */
   frame(frameId: string): CdpFrame | undefined {
     return this.frameStates.get(frameId);
   }
 
-  /** Every frame of the page, the main frame first and each parent before its children. */
   frames(): CdpFrame[] {
     const out: CdpFrame[] = [];
     const visit = (frameId: string): void => {
@@ -714,32 +679,37 @@ export class CdpPage {
     return out;
   }
 
-  /**
-   * Whether the session a frame answers on failed its setup (its document
-   * scripts, emulation, or a session hook such as the network's): nothing
-   * the engine promises about the page holds in that frame.
-   */
   setupFailed(frameId: string): boolean {
     const frame = this.frameStates.get(frameId);
     return frame !== undefined && this.failedSessions.has(frame.session);
   }
 
-  /** The frames directly inside `frameId`. */
+  sessionCrashed(session: Session): boolean {
+    return this.crashedSessions.has(session);
+  }
+
   childFrames(frameId: string): CdpFrame[] {
     return [...this.frameStates.values()].filter((frame) => frame.parentId === frameId);
   }
 
-  /** The main frame's URL, as the browser last reported it. */
   url(): string {
     return this.frameStates.get(this.mainFrameId)?.url ?? '';
   }
 
-  /** Whether the main frame cannot answer `Runtime.evaluate` now (an uncommitted navigation or open dialog stalls it). */
   private evaluationStalled(): boolean {
     return this.mainFrameNavigating || this.hasOpenDialog();
   }
 
-  /** Resolves once `evaluationStalled()` becomes true; `cancel` removes the listener when the call ends first. */
+  private stallHeld(): boolean {
+    if (this.openDialogs.some((dialog) => dialog.open && !dialog.decided)) return true;
+    return this.mainFrameNavigating && this.routes?.heldDocument(this.mainFrameId) !== undefined;
+  }
+
+  private loadingTitle(): string {
+    const url = this.pendingDocument?.url ?? this.routes?.heldDocument(this.mainFrameId);
+    return this.mainFrameNavigating && url !== undefined ? `Loading ${url}` : '';
+  }
+
   private waitForStall(): { readonly promise: Promise<''>; readonly cancel: () => void } {
     let cancel = (): void => undefined;
     const promise = new Promise<''>((resolve) => {
@@ -757,20 +727,21 @@ export class CdpPage {
     return { promise, cancel };
   }
 
-  /** The document's title. Direct reads use `options` and propagate timeouts; background listing omits `options` and falls back to empty after a second. */
   async title(options?: { readonly timeoutMs: number; readonly signal: AbortSignal }): Promise<string> {
-    if (this.evaluationStalled()) return '';
     if (options === undefined) {
+      if (this.crashedFlag) return '';
+      if (this.evaluationStalled()) return this.loadingTitle();
       for (let tries = 0; tries < 3; tries += 1) {
         const stall = this.waitForStall();
         try {
           const read = this.evaluateIsolated<string>(this.mainFrameId, 'document.title');
           const timer = new Promise<string>((resolve) => setTimeout(() => resolve(''), TITLE_TIMEOUT_MS).unref());
-          const title = await Promise.race([read, timer, stall.promise]);
+          const title = await Promise.race([read, timer, stall.promise.then(() => this.loadingTitle())]);
           read.catch(() => undefined);
           return typeof title === 'string' ? title : '';
         } catch (cause) {
-          if (this.evaluationStalled()) return '';
+          if (this.crashedFlag) return '';
+          if (this.evaluationStalled()) return this.loadingTitle();
           if (this.closed || !isNavigationRaceError(cause)) throw cause;
         } finally {
           stall.cancel();
@@ -779,26 +750,41 @@ export class CdpPage {
       return '';
     }
     const deadline = Date.now() + options.timeoutMs;
-    for (let tries = 0; tries < 3; tries += 1) {
+    for (let raceRetries = 0; ;) {
+      if (this.evaluationStalled()) {
+        if (this.stallHeld()) return this.loadingTitle();
+        await this.waitFor(() => (!this.evaluationStalled() || this.stallHeld() ? true : undefined), Math.max(1, deadline - Date.now()), 'page title', options.signal);
+        continue;
+      }
       const stall = this.waitForStall();
       try {
         const read = this.evaluateIsolated<string>(this.mainFrameId, 'document.title');
         read.catch(() => undefined);
-        const title = await this.raceWait(Promise.race([read, stall.promise]), Math.max(1, deadline - Date.now()), options.signal, 'page title');
+        const title = await this.raceWait(Promise.race([read, stall.promise.then(() => STALLED)]), Math.max(1, deadline - Date.now()), options.signal, 'page title');
+        if (title === STALLED) continue;
         return typeof title === 'string' ? title : '';
       } catch (cause) {
-        if (this.evaluationStalled()) return '';
-        if (this.closed || !isNavigationRaceError(cause) || Date.now() >= deadline || options.signal.aborted) throw cause;
+        if (this.closed || options.signal.aborted || Date.now() >= deadline) throw cause;
+        if (this.evaluationStalled()) continue;
+        if (!isNavigationRaceError(cause) || ++raceRetries >= 3) throw cause;
       } finally {
         stall.cancel();
       }
     }
-    return '';
   }
 
-  // --- worlds and calls ---
+  async nonStallingEvaluate(expression: string): Promise<void> {
+    if (this.evaluationStalled()) return;
+    const stall = this.waitForStall();
+    try {
+      const read = this.evaluateIsolated<unknown>(this.mainFrameId, expression);
+      read.catch(() => undefined);
+      await Promise.race([read, stall.promise]);
+    } finally {
+      stall.cancel();
+    }
+  }
 
-  /** The frame `frameId` names, or a stale failure once it is gone. */
   private live(frameId: string): FrameState {
     if (this.closed) throw invalidState('the tab closed');
     const frame = this.frameStates.get(frameId);
@@ -806,7 +792,6 @@ export class CdpPage {
     return frame;
   }
 
-  /** Resolves once `ready` answers a value, re-checked on every change the page sees; rejects at `timeoutMs` or once the tab closes. */
   private waitFor<T>(ready: () => T | undefined, timeoutMs: number, what: string, signal?: AbortSignal): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -845,25 +830,25 @@ export class CdpPage {
     });
   }
 
-  /** Re-checks every wait on the page. */
   private changed(): void {
     for (const listener of Array.from(this.listeners)) listener();
   }
 
-  /** The page's own world in a frame, waiting a moment for one a navigation is about to make. */
   async mainWorld(frameId: string): Promise<number> {
     const frame = this.live(frameId);
+    this.throwIfCrashed();
     if (frame.mainWorldId !== undefined) return frame.mainWorldId;
     return this.waitFor(() => {
+      this.throwIfCrashed();
       const now = this.frameStates.get(frameId);
       if (now === undefined) throw stale(`frame ${frameId} is no longer in the page`);
       return now.mainWorldId;
     }, CONTEXT_WAIT_MS, `frame ${frameId}'s document`);
   }
 
-  /** The engine's isolated world in a frame, made once per document. */
   ensureIsolatedWorld(frameId: string): Promise<number> {
     const frame = this.live(frameId);
+    this.throwIfCrashed();
     if (frame.isolatedWorldId !== undefined) return Promise.resolve(frame.isolatedWorldId);
     if (frame.isolated === undefined) {
       const made = frame.session
@@ -881,11 +866,6 @@ export class CdpPage {
     return frame.isolated;
   }
 
-  /**
-   * Runs `fn` (a function, its source, or an expression when it takes no
-   * arguments) in a context, answering its JSON result. `userGesture` runs it
-   * as a person's input would, so the page may open a popup from it.
-   */
   private async evaluateIn<T>(frame: FrameState, contextId: number, fn: string | ((...args: never[]) => unknown), args: readonly unknown[], userGesture = false): Promise<T> {
     const source = typeof fn === 'string' ? fn : fn.toString();
     const gesture = userGesture ? { userGesture } : {};
@@ -896,25 +876,16 @@ export class CdpPage {
     return answer.result.value as T;
   }
 
-  /**
-   * Runs `fn` in the page's own world of a frame, where the app's globals and
-   * the reader's records are. `userGesture` runs it as a person's input would
-   * (as Playwright evaluates a test's function), so a `window.open` in it
-   * opens; the engine's own calls never pass it, since activation changes
-   * what the page may do next.
-   */
   async evaluateMainWorld<T>(frameId: string, fn: string | ((...args: never[]) => unknown), args: readonly unknown[] = [], userGesture = false): Promise<T> {
     const frame = this.live(frameId);
     return this.evaluateIn<T>(frame, await this.mainWorld(frameId), fn, args, userGesture);
   }
 
-  /** Runs `fn` in the engine's isolated world of a frame, apart from the app's globals. */
   async evaluateIsolated<T>(frameId: string, fn: string | ((...args: never[]) => unknown), args: readonly unknown[] = []): Promise<T> {
     const frame = this.live(frameId);
     return this.evaluateIn<T>(frame, await this.ensureIsolatedWorld(frameId), fn, args);
   }
 
-  /** Creates the page-backed probe `Mouse` uses to know whether a move triggered an HTML5 drag. */
   private createDragProbe(): DragProbe {
     let armed: FrameState[] = [];
     const cleanup = async (inspect: boolean): Promise<boolean> => {
@@ -942,11 +913,6 @@ export class CdpPage {
     };
   }
 
-  /**
-   * Keeps a constant engine function as a handle in a context until the
-   * context goes. Only engine sources belong here, never call data. A
-   * failed install leaves the next call free to try again.
-   */
   private installed(frame: FrameState, contextId: number, source: string): Promise<string> {
     const cached = frame.functions.get(source);
     if (cached !== undefined && cached.contextId === contextId) return cached.handle;
@@ -962,11 +928,6 @@ export class CdpPage {
     return handle;
   }
 
-  /**
-   * Runs one of `NodeOps` on the node `objectId` names, in the page's own
-   * world of its frame, where the reader's records of closed shadow roots
-   * and modal dialogs are.
-   */
   async callNodeOp<K extends keyof NodeOps>(
     frameId: string,
     objectId: string,
@@ -977,7 +938,6 @@ export class CdpPage {
     return this.runNodeOp(frameId, { objectId }, op, args, dispatch);
   }
 
-  /** Dereferences a reader id in the same call as the operation, without a remote object handle. */
   callRegistryOp<K extends keyof NodeOps>(
     frameId: string,
     registryId: string,
@@ -988,7 +948,6 @@ export class CdpPage {
     return this.runNodeOp(frameId, { value: registryId }, op, args, dispatch);
   }
 
-  /** Chromium requires activation to move focus into a sandboxed child document. */
   private async runNodeOp<K extends keyof NodeOps>(
     frameId: string,
     node: Protocol.Runtime.CallArgument,
@@ -1003,7 +962,7 @@ export class CdpPage {
       objectId,
       functionDeclaration: node.objectId === undefined ? CALL_REGISTRY_OP : CALL_SELF,
       arguments: [node, { value: op }, { value: args }],
-      userGesture: frameId !== this.mainFrameId && (op === 'fillValue' || op === 'focus' || op === 'selectOption'),
+      userGesture: GESTURE_OPS.has(op),
       returnByValue: true,
       awaitPromise: true,
     }));
@@ -1011,11 +970,6 @@ export class CdpPage {
     return result.value as Awaited<ReturnType<NodeOps[K]>>;
   }
 
-  /**
-   * Whether a pointer action at a point of the node's document reaches the node
-   * (and, when `enabled` is true, whether the node is enabled), read in one
-   * call so the two answers are of the same moment.
-   */
   async checkPressable(frameId: string, registryId: string, x: number, y: number, enabled = true): Promise<Readiness> {
     const frame = this.live(frameId);
     const contextId = await this.mainWorld(frameId);
@@ -1029,7 +983,6 @@ export class CdpPage {
     return result.value as Readiness;
   }
 
-  /** Follows a label node to its associated control, returning a registry id for the control or null when unchanged. */
   async followLabel(frameId: string, registryId: string): Promise<string | null> {
     const frame = this.live(frameId);
     const contextId = await this.mainWorld(frameId);
@@ -1043,26 +996,25 @@ export class CdpPage {
     return (result.value as string | null) ?? null;
   }
 
-  /** Runs one of `NodeOps` that answers an element, and keeps that element as a handle in `objectGroup`; null when it answered none. */
-  async callNodeOpForObject(frameId: string, objectId: string, op: 'followLabel' | 'activeUnder', objectGroup: string): Promise<string | null> {
+  async callNodeOpForObject(
+    frameId: string,
+    node: string | { readonly registryId: string },
+    op: 'followLabel' | 'activeUnder' | 'findScrollContainer' | 'watchPointer' | 'watchTouch' | 'guardPress',
+    objectGroup: string,
+    args: readonly unknown[] = [],
+  ): Promise<string | null> {
     const frame = this.live(frameId);
     const contextId = await this.mainWorld(frameId);
     const { result, exceptionDetails } = await frame.session.send('Runtime.callFunctionOn', {
       objectId: await this.installed(frame, contextId, NODE_OP_SOURCE),
-      functionDeclaration: CALL_SELF,
-      arguments: [{ objectId }, { value: op }, { value: [] }],
+      functionDeclaration: typeof node === 'string' ? CALL_SELF : CALL_REGISTRY_OP,
+      arguments: [typeof node === 'string' ? { objectId: node } : { value: node.registryId }, { value: op }, { value: args }],
       objectGroup,
     });
     if (exceptionDetails !== undefined) throw new PageScriptError(thrown(exceptionDetails));
     return result.objectId ?? null;
   }
 
-  /**
-   * Calls a constant engine function (`source`, kept as a handle in the
-   * context) in the page's own world of a frame, or its isolated world, with
-   * protocol arguments, and answers the raw remote object: by value, or as a
-   * handle in `objectGroup`.
-   */
   async callFunction(
     frameId: string,
     source: string,
@@ -1083,7 +1035,6 @@ export class CdpPage {
     return result;
   }
 
-  /** Calls a page function with `objectId` as its `this`, answering its JSON result. */
   async callOn<T>(frameId: string, objectId: string, functionDeclaration: string, args: readonly unknown[] = []): Promise<T> {
     const frame = this.live(frameId);
     const { result, exceptionDetails } = await frame.session.send('Runtime.callFunctionOn', { objectId, functionDeclaration, arguments: args.map(argument), returnByValue: true, awaitPromise: true });
@@ -1091,7 +1042,6 @@ export class CdpPage {
     return result.value as T;
   }
 
-  /** The node `backendNodeId` names, as a handle in the page's own world of its frame. */
   async resolveBackendNode(frameId: string, backendNodeId: number, objectGroup?: string): Promise<string> {
     const frame = this.live(frameId);
     const executionContextId = await this.mainWorld(frameId);
@@ -1100,7 +1050,6 @@ export class CdpPage {
     return object.objectId;
   }
 
-  /** The element a read listed under `registryId`, as a handle in the page's own world of its frame; stale once the document dropped it. */
   async resolveRegistryId(frameId: string, registryId: string, objectGroup?: string): Promise<string> {
     const frame = this.live(frameId);
     const contextId = await this.mainWorld(frameId);
@@ -1114,33 +1063,20 @@ export class CdpPage {
     return result.objectId;
   }
 
-  /** The backend id of the node a handle names. */
   async backendNodeOf(frameId: string, objectId: string): Promise<number> {
     const frame = this.live(frameId);
     return (await frame.session.send('DOM.describeNode', { objectId })).node.backendNodeId;
   }
 
-  /** Releases one handle; never throws. */
   releaseObject(session: Session, objectId: string): void {
     void session.send('Runtime.releaseObject', { objectId }).catch(() => undefined);
   }
 
-  /** Releases every handle of an object group in a frame's session; never throws. */
   releaseGroup(frameId: string, objectGroup: string): void {
     const session = this.frameStates.get(frameId)?.session;
     if (session !== undefined) void session.send('Runtime.releaseObjectGroup', { objectGroup }).catch(() => undefined);
   }
 
-  /**
-   * How far `point` of a frame's viewport (its origin by default) moves to
-   * reach the page's: through the content box of each iframe between them,
-   * and each one's own transform, measured now. With `point`, `hit` says
-   * whether a click there reaches every iframe on the way: each shown and
-   * uncovered. When `scrollAlign` is set, any ancestor iframe not currently
-   * hit at the mapped point is scrolled into view in its parent document.
-   * Undefined when the frame, or one on the way, is gone, or the way does not
-   * end at the main frame: the point is then no point of the page's viewport.
-   */
   async frameOffset(
     frameId: string,
     point?: { readonly x: number; readonly y: number },
@@ -1192,9 +1128,88 @@ export class CdpPage {
     return { x: at.x - start.x, y: at.y - start.y, hit, boxes, animated, ancestorFrameIds };
   }
 
-  // --- navigation ---
+  async frameGeometry(frameId: string): Promise<FrameRead> {
+    const frame = this.live(frameId);
+    if (frame.parentId === undefined) throw invalidState(`frame ${frameId} has no frame element`);
+    const parent = this.live(frame.parentId);
+    const { session } = parent;
+    const objectGroup = newObjectGroup();
+    try {
+      const { backendNodeId } = await session.send('DOM.getFrameOwner', { frameId: frame.frameId });
+      const owner = await this.resolveBackendNode(parent.frameId, backendNodeId, objectGroup);
+      const laid = await this.callOn<FrameRead>(parent.frameId, owner, READ_FRAME);
+      if (laid.scale !== null || laid.box === null) return laid;
+      if (!(await this.isDrawnUpright(parent, backendNodeId))) return laid;
+      return { ...laid, scale: { x: drawnRatio(laid.box.width, laid.width), y: drawnRatio(laid.box.height, laid.height) } };
+    } finally {
+      void session.send('Runtime.releaseObjectGroup', { objectGroup }).catch(() => undefined);
+    }
+  }
 
-  /** Waits for the main frame's current document to reach `waitUntil`, once a document other than `before` (and at least `expectedLoaderId`, when given) committed. */
+  async contentQuads(frameId: string, registryId: string): Promise<readonly (readonly number[])[]> {
+    const { session } = this.live(frameId);
+    const objectGroup = newObjectGroup();
+    try {
+      const objectId = await this.resolveRegistryId(frameId, registryId, objectGroup);
+      const { quads } = await session.send('DOM.getContentQuads', { objectId }).catch((cause: unknown) => {
+        if (cause instanceof ProtocolError && /Could not compute content quads/i.test(cause.message)) return { quads: [] };
+        throw cause;
+      });
+      if (frameId === this.mainFrameId || quads.length === 0) return quads;
+      const { result } = await session.send('Runtime.callFunctionOn', { objectId, functionDeclaration: 'function () { return this.ownerDocument.documentElement; }', objectGroup });
+      if (result.objectId === undefined) return [];
+      const drawn = await session.send('DOM.getBoxModel', { objectId: result.objectId }).catch((cause: unknown) => {
+        if (cause instanceof ProtocolError && /Could not compute box model/i.test(cause.message)) return null;
+        throw cause;
+      });
+      const laid = await this.callOn<{ left: number; top: number; width: number }>(frameId, result.objectId, 'function () { const { left, top, width } = this.getBoundingClientRect(); return { left, top, width }; }');
+      if (drawn === null || laid.width <= 0) return [];
+      const xs = drawn.model.border.filter((_, index) => index % 2 === 0);
+      const ys = drawn.model.border.filter((_, index) => index % 2 === 1);
+      const left = Math.min(...xs);
+      const top = Math.min(...ys);
+      const scale = (Math.max(...xs) - left) / laid.width;
+      if (!(scale > 0)) return [];
+      return quads.map((quad) => quad.map((value, index) => index % 2 === 0 ? laid.left + (value - left) / scale : laid.top + (value - top) / scale));
+    } finally {
+      this.releaseGroup(frameId, objectGroup);
+    }
+  }
+
+  private async isDrawnUpright(holder: FrameState, backendNodeId: number): Promise<boolean> {
+    const answer = await holder.session.send('DOM.getBoxModel', { backendNodeId }).catch((cause: unknown) => {
+      if (cause instanceof ProtocolError && /Could not compute box model/i.test(cause.message)) return null;
+      throw cause;
+    });
+    if (answer === null) return false;
+    const [x1 = Number.NaN, y1 = Number.NaN, x2 = Number.NaN, y2 = Number.NaN, x3 = Number.NaN, y3 = Number.NaN, x4 = Number.NaN, y4 = Number.NaN] = answer.model.border;
+    const near = (value: number): boolean => Math.abs(value) < 0.01;
+    return near(y2 - y1) && near(x4 - x1) && near(x3 - x2 - x4 + x1) && near(y3 - y2 - y4 + y1) && x2 > x1 && y4 > y1;
+  }
+
+  async checkFrameAncestors(frameId: string): Promise<Readiness> {
+    let frame = this.frameStates.get(frameId);
+    if (frame === undefined) throw stale('the frame the element is in went away');
+    while (frame.parentId !== undefined) {
+      const parent = this.frameStates.get(frame.parentId);
+      if (parent === undefined) throw stale('the frame the element is in went away');
+      const objectGroup = newObjectGroup();
+      try {
+        const { backendNodeId } = await parent.session.send('DOM.getFrameOwner', { frameId: frame.frameId });
+        const owner = await this.resolveBackendNode(parent.frameId, backendNodeId, objectGroup);
+        const state = await this.callNodeOp(parent.frameId, owner, 'checkFrameOwner', []);
+        if (!state.ok) return state;
+      } catch (cause) {
+        if (this.frameStates.get(frameId) === undefined || isNavigationRaceError(cause)) throw stale('the frame the element is in went away', cause);
+        throw cause;
+      } finally {
+        this.releaseGroup(parent.frameId, objectGroup);
+      }
+      frame = parent;
+    }
+    return { ok: true };
+  }
+
   private async settle(
     before: string | undefined,
     waitUntil: WaitUntil,
@@ -1203,12 +1218,15 @@ export class CdpPage {
     what: string,
     expectedLoaderId?: string,
     beforeCommit?: number,
+    crashesBefore?: number,
   ): Promise<void> {
     const event = waitUntil === 'domcontentloaded' ? 'DOMContentLoaded' : 'load';
     let idleTimer: ReturnType<typeof setTimeout> | undefined;
     try {
       await this.waitFor(() => {
-        if (this.crashedFlag) throw new EngineError('ENGINE_FAILURE', `${what}: the page crashed`, { retryable: false });
+        if (this.crashedFlag && (crashesBefore === undefined || this.crashes !== crashesBefore)) {
+          throw new EngineError('ENGINE_FAILURE', `${what}: the page crashed`, { retryable: false });
+        }
         const frame = this.frameStates.get(this.mainFrameId);
         if (frame === undefined) return undefined;
         if (expectedLoaderId !== undefined && !this.seenMainLoaders.has(expectedLoaderId) && frame.loaderId !== expectedLoaderId) return undefined;
@@ -1232,15 +1250,13 @@ export class CdpPage {
     }
   }
 
-  /** Whether any live frame that did not fail setup has committed a non-blank URL without a main execution context yet. */
   hasPendingFrameWorld(): boolean {
     for (const frame of this.frameStates.values()) {
-      if (!this.setupFailed(frame.frameId) && paintsWithoutWorld(frame)) return true;
+      if (!this.setupFailed(frame.frameId) && !this.sessionCrashed(frame.session) && paintsWithoutWorld(frame)) return true;
     }
     return false;
   }
 
-  /** Waits until every non-failed non-blank frame has a live main execution context (or detaches). */
   waitForFrameWorlds(timeoutMs: number, signal?: AbortSignal): Promise<void> {
     if (!this.hasPendingFrameWorld()) return Promise.resolve();
     return this.waitFor(() => {
@@ -1249,23 +1265,21 @@ export class CdpPage {
     }, timeoutMs, 'screenshot waiting for frames to settle', signal).then(() => undefined);
   }
 
-  /** Waits for the main frame's current document (or one newer than `beforeLoaderId`) to reach `waitUntil`. */
   waitForLoadState(waitUntil: WaitUntil, timeoutMs: number, signal?: AbortSignal, beforeLoaderId?: string): Promise<void> {
     return this.settle(beforeLoaderId, waitUntil, timeoutMs, signal, 'load state');
   }
 
-  /**
-   * Runs `action` and, if it started a main-frame navigation during dispatch,
-   * waits for that navigation to reach `DOMContentLoaded` (or stop loading, as
-   * on a download or 204) within `timeoutMs`. Non-navigating actions return
-   * immediately without waiting.
-   */
   async afterAction<T>(action: () => Promise<T>, timeoutMs: number, signal: AbortSignal): Promise<T> {
+    this.throwIfCrashed();
     const deadline = Date.now() + timeoutMs;
     const beforeLoader = this.frameStates.get(this.mainFrameId)?.loaderId;
+    const beforeDocuments = this.documents;
     let started = false;
     let stopped = false;
     let beforeUnload = false;
+    let endFlush = (): void => undefined;
+    const downloadSignal = downloadCancelSignal();
+    const waitSignal = downloadSignal === undefined ? signal : AbortSignal.any([signal, downloadSignal]);
     const offStarted = this.session.on('Page.frameStartedLoading', ({ frameId }) => {
       if (frameId === this.mainFrameId) started = true;
     });
@@ -1280,6 +1294,7 @@ export class CdpPage {
     });
     const offDialogOpened = this.session.on('Page.javascriptDialogOpening', ({ type }) => {
       beforeUnload = type === 'beforeunload';
+      if (this.openDialogs.at(-1)?.decided === false) endFlush();
     });
     const offDialogClosed = this.session.on('Page.javascriptDialogClosed', ({ result }) => {
       if (!beforeUnload) return;
@@ -1289,12 +1304,20 @@ export class CdpPage {
       this.changed();
     });
     try {
+      if (waitSignal.aborted) throw callAborted(waitSignal, 'navigation after action');
       const result = await action();
+      if (waitSignal.aborted) throw callAborted(waitSignal, 'navigation after action');
+      this.throwIfCrashed(true);
       const epilogueLeft = deadline - Date.now();
-      if (!started && !stopped && !this.hasOpenDialog() && !this.closed && epilogueLeft > 0) {
-        // Flush pending browser-side Page events so a navigation initiated by the input is observed before returning.
-        await this.raceWait(this.session.send('Page.enable').catch(() => undefined), epilogueLeft, signal, 'action epilogue');
+      const awaitingNavigation = !started && !stopped && !this.hasOpenDialog() && !this.closed;
+      if (awaitingNavigation && epilogueLeft > 0) {
+        const dialogOpened = new Promise<void>((resolve) => {
+          endFlush = resolve;
+        });
+        await this.raceWait(Promise.race([this.session.send('Page.enable').catch(() => undefined), dialogOpened]), epilogueLeft, waitSignal, 'action epilogue');
+        this.throwIfCrashed(true);
       }
+      if (waitSignal.aborted) throw callAborted(waitSignal, 'navigation after action');
       const frame = this.frameStates.get(this.mainFrameId);
       const changedLoader = frame !== undefined && beforeLoader !== undefined && frame.loaderId !== beforeLoader;
       if (!started && !changedLoader) return result;
@@ -1307,8 +1330,8 @@ export class CdpPage {
         const now = this.frameStates.get(this.mainFrameId);
         if (now === undefined) return true;
         if (beforeLoader !== undefined && now.loaderId === beforeLoader) return undefined;
-        return now.lifecycle.has('DOMContentLoaded') ? true : undefined;
-      }, left, 'navigation after action', signal);
+        return this.documents !== beforeDocuments ? true : undefined;
+      }, left, 'navigation after action', waitSignal);
       return result;
     } finally {
       offStarted();
@@ -1319,11 +1342,13 @@ export class CdpPage {
     }
   }
 
-  /** The failure of a navigation the browser refused, classified for the caller. */
   private navigationFailure(errorText: string, url: string, options: NavigateOptions): Error {
     const aborted = options.checkRouteAbort?.();
     const failure = new NavigationError(errorText, url);
     if (aborted !== undefined) return new TestError('ACTION_FAILED', `navigation failed: a route aborted the request for ${aborted}: ${failure.message}`, { cause: failure });
+    if (errorText === 'net::ERR_ABORTED' || errorText === 'Download is starting') {
+      return new TestError('ACTION_FAILED', `navigation failed: ${failure.message}`, { cause: failure });
+    }
     if (options.appUnreachable === true) {
       const reason = unreachableReason(failure);
       if (reason !== undefined) return new EngineError('APP_UNREACHABLE', reason, { retryable: false, cause: failure });
@@ -1331,32 +1356,30 @@ export class CdpPage {
     return failure;
   }
 
-  /**
-   * Navigates the main frame to `url` and waits for its new document to
-   * reach `waitUntil` (default `load`). A move within the document (a
-   * fragment) has no new document and resolves once it is made. A newer
-   * navigation that replaces this one under the wait is waited for instead.
-   */
   async navigate(url: string, options: NavigateOptions): Promise<void> {
     const deadline = Date.now() + options.timeoutMs;
     const frame = this.live(this.mainFrameId);
     const before = frame.loaderId;
     const beforeCommit = this.documents;
     const beforeWithin = this.withinDocument;
+    const crashesBefore = this.crashes;
     options.signal?.throwIfAborted();
     const sent = frame.session.send('Page.navigate', { url, frameId: this.mainFrameId, ...(options.referrer === undefined ? {} : { referrer: options.referrer }) });
     const answer = await this.raceWait(sent, Math.max(1, deadline - Date.now()), options.signal, 'navigation');
-    // The browser hands a download to its download manager and aborts the navigation: the page stays where it was.
-    if (answer.isDownload === true) throw new NavigationError('Download is starting', url);
-    if (answer.errorText !== undefined && answer.errorText !== '') throw this.navigationFailure(answer.errorText, url, options);
+    if (answer.isDownload === true) throw this.navigationFailure('Download is starting', url, options);
+    if (answer.errorText !== undefined && answer.errorText !== '') {
+      this.pendingErrorNavigation = answer.errorText !== 'net::ERR_ABORTED' && answer.loaderId !== undefined
+        ? { beforeCommit }
+        : undefined;
+      throw this.navigationFailure(answer.errorText, url, options);
+    }
+    this.pendingErrorNavigation = undefined;
     if (answer.loaderId === undefined) {
       await this.waitFor(() => (this.withinDocument !== beforeWithin || !this.mainFrameNavigating ? true : undefined), Math.max(1, deadline - Date.now()), 'navigation', options.signal);
-      if ((options.waitUntil ?? 'load') === 'networkidle') {
-        await this.settle(undefined, 'networkidle', Math.max(1, deadline - Date.now()), options.signal, 'navigation');
-      }
+      await this.settle(undefined, options.waitUntil ?? 'load', Math.max(1, deadline - Date.now()), options.signal, 'navigation');
       return;
     }
-    await this.settle(before, options.waitUntil ?? 'load', Math.max(1, deadline - Date.now()), options.signal, 'navigation', answer.loaderId, beforeCommit);
+    await this.settle(before, options.waitUntil ?? 'load', Math.max(1, deadline - Date.now()), options.signal, 'navigation', answer.loaderId, beforeCommit, crashesBefore);
     if (options.settleScripts && this.scriptLoader === answer.loaderId) {
       const allowance = Math.min(200, (deadline - Date.now()) / 2);
       if (allowance > 0) {
@@ -1367,40 +1390,129 @@ export class CdpPage {
     }
   }
 
-  /** Reloads the main frame's document and waits for the new one to reach `waitUntil`. */
-  async reload(options: Omit<NavigateOptions, 'checkRouteAbort' | 'appUnreachable' | 'referrer'>): Promise<void> {
-    const deadline = Date.now() + options.timeoutMs;
-    let before = this.live(this.mainFrameId).loaderId;
-    let beforeCommit = this.documents;
-    options.signal?.throwIfAborted();
-    await this.sendActivePage(
-      () => {
-        // Re-read before each attempt so a navigation finishing during a commit-gap retry cannot satisfy this reload.
-        before = this.live(this.mainFrameId).loaderId;
-        beforeCommit = this.documents;
-        return this.session.send('Page.reload', {});
-      },
-      deadline,
-      options.signal,
-      'reload',
-    );
-    await this.settle(before, options.waitUntil ?? 'load', Math.max(1, deadline - Date.now()), options.signal, 'reload', undefined, beforeCommit);
-    this.throwIfErrorPage();
+  private async abortOnBeforeUnloadDismissed<T>(
+    url: () => string,
+    hasCommitted: () => boolean,
+    work: (signal: AbortSignal, newAttempt: () => void) => Promise<T>,
+    outerSignal?: AbortSignal,
+    landed?: () => Promise<boolean>,
+  ): Promise<T> {
+    let beforeUnload = false;
+    let started = false;
+    let aborted = false;
+    const cancel = new AbortController();
+    const signal = outerSignal === undefined ? cancel.signal : AbortSignal.any([outerSignal, cancel.signal]);
+    const triggerAbort = (): void => {
+      aborted = true;
+      cancel.abort();
+      this.changed();
+    };
+    const offOpen = this.session.on('Page.javascriptDialogOpening', ({ type }) => {
+      if (type === 'beforeunload') beforeUnload = true;
+    });
+    const offClose = this.session.on('Page.javascriptDialogClosed', ({ result }) => {
+      if (!beforeUnload) return;
+      beforeUnload = false;
+      if (result || hasCommitted()) return;
+      triggerAbort();
+    });
+    const offStart = this.session.on('Page.frameStartedLoading', ({ frameId }) => {
+      if (frameId === this.mainFrameId) started = true;
+    });
+    const offWithin = this.session.on('Page.navigatedWithinDocument', ({ frameId }) => {
+      if (frameId === this.mainFrameId) started = false;
+    });
+    const offStop = this.session.on('Page.frameStoppedLoading', ({ frameId }) => {
+      if (frameId !== this.mainFrameId || !started) return;
+      if (hasCommitted() || this.hasOpenDialog()) return;
+      if (landed === undefined) {
+        triggerAbort();
+        return;
+      }
+      void landed().then((yes) => {
+        if (!yes && !hasCommitted()) triggerAbort();
+      }, () => undefined);
+    });
+    try {
+      return await work(signal, () => {
+        started = false;
+      });
+    } catch (cause) {
+      if (aborted && !(cause instanceof EngineError && cause.code === 'NOT_ACTIONABLE')) throw new NavigationError('net::ERR_ABORTED', url());
+      throw cause;
+    } finally {
+      offOpen();
+      offClose();
+      offStart();
+      offWithin();
+      offStop();
+    }
   }
 
-  /** Fails a navigation that ended on the browser's own error page (`chrome-error://`), as one the browser refused up front does. */
+  async reload(options: Omit<NavigateOptions, 'checkRouteAbort' | 'appUnreachable' | 'referrer'>): Promise<void> {
+    const deadline = Date.now() + options.timeoutMs;
+    const crashesBefore = this.crashes;
+    options.signal?.throwIfAborted();
+    const pendingError = this.pendingErrorNavigation;
+    this.pendingErrorNavigation = undefined;
+    if (pendingError !== undefined) {
+      const grace = Math.min(500, Math.max(0, deadline - Date.now()));
+      if (grace > 0 && !this.closed && this.documents === pendingError.beforeCommit && this.frameStates.get(this.mainFrameId)?.unreachableUrl === undefined) {
+        await this.waitFor(
+          () => (this.documents !== pendingError.beforeCommit || this.frameStates.get(this.mainFrameId)?.unreachableUrl !== undefined ? true : undefined),
+          grace,
+          'error page commit',
+          options.signal,
+        ).catch(() => undefined);
+      }
+    }
+    let current = this.live(this.mainFrameId);
+    let before = current.loaderId;
+    let wasErrorPage = current.unreachableUrl !== undefined || current.url.startsWith('chrome-error://');
+    let beforeCommit = this.documents;
+    options.signal?.throwIfAborted();
+    await this.abortOnBeforeUnloadDismissed(
+      () => current.url,
+      () => this.documents !== beforeCommit || this.frameStates.get(this.mainFrameId)?.loaderId !== before,
+      async (signal, newAttempt) => {
+        await this.sendActivePage(
+          () => {
+            newAttempt();
+            current = this.live(this.mainFrameId);
+            before = current.loaderId;
+            wasErrorPage = current.unreachableUrl !== undefined || current.url.startsWith('chrome-error://');
+            beforeCommit = this.documents;
+            return this.session.send('Page.reload', {});
+          },
+          deadline,
+          signal,
+          'reload',
+        );
+        await this.settle(before, options.waitUntil ?? 'load', Math.max(1, deadline - Date.now()), signal, 'reload', undefined, beforeCommit, crashesBefore);
+      },
+      options.signal,
+    );
+    const ended = this.frameStates.get(this.mainFrameId);
+    if (ended?.unreachableUrl !== undefined && this.documents === beforeCommit + 1) {
+      const stayedOffline = wasErrorPage && ended.loadError === 'net::ERR_INTERNET_DISCONNECTED';
+      if (!stayedOffline) this.throwIfErrorPage();
+    }
+  }
+
+  showsErrorPage(): boolean {
+    return this.frameStates.get(this.mainFrameId)?.unreachableUrl !== undefined;
+  }
+
   private throwIfErrorPage(): void {
     const frame = this.frameStates.get(this.mainFrameId);
     if (frame?.unreachableUrl === undefined) return;
     throw new NavigationError(frame.loadError ?? 'net::ERR_FAILED', frame.unreachableUrl);
   }
 
-  /** Goes one entry back in the tab's history; `NOT_ACTIONABLE` when there is none. */
   back(options: Omit<NavigateOptions, 'checkRouteAbort' | 'appUnreachable' | 'referrer'>): Promise<void> {
     return this.traverse(-1, options);
   }
 
-  /** Goes one entry forward in the tab's history; `NOT_ACTIONABLE` when there is none. */
   forward(options: Omit<NavigateOptions, 'checkRouteAbort' | 'appUnreachable' | 'referrer'>): Promise<void> {
     return this.traverse(1, options);
   }
@@ -1408,45 +1520,63 @@ export class CdpPage {
   private async traverse(delta: -1 | 1, options: Omit<NavigateOptions, 'checkRouteAbort' | 'appUnreachable' | 'referrer'>): Promise<void> {
     const direction = delta < 0 ? 'back' : 'forward';
     const deadline = Date.now() + options.timeoutMs;
-    const { before, documents, within } = await this.sendActivePage(
-      async (attemptSignal) => {
-        const { currentIndex, entries } = await this.session.send('Page.getNavigationHistory');
-        const entry = entries[currentIndex + delta];
-        if (entry === undefined) throw new EngineError('NOT_ACTIONABLE', `the tab has no page to go ${direction} to`, { retryable: false });
-        options.signal?.throwIfAborted();
-        attemptSignal.throwIfAborted();
-        if (Date.now() >= deadline) {
-          throw new EngineError('OPERATION_TIMEOUT', 'navigation timed out', { retryable: false });
+    const crashesBefore = this.crashes;
+    let targetUrl = this.live(this.mainFrameId).url;
+    let before = this.live(this.mainFrameId).loaderId;
+    let documents = this.documents;
+    let moved = this.movedWithinDocument;
+    let targetEntry: number | undefined;
+    await this.abortOnBeforeUnloadDismissed(
+      () => targetUrl,
+      () => this.movedWithinDocument !== moved || this.documents !== documents || this.frameStates.get(this.mainFrameId)?.loaderId !== before,
+      async (signal, newAttempt) => {
+        const { entryUrl, snapshot } = await this.sendActivePage(
+          async (attemptSignal) => {
+            newAttempt();
+            const { currentIndex, entries } = await this.session.send('Page.getNavigationHistory');
+            const targetIndex = currentIndex + delta;
+            const entry = entries[targetIndex];
+            if (entry === undefined) throw new EngineError('NOT_ACTIONABLE', `the tab has no page to go ${direction} to`, { retryable: false });
+            signal.throwIfAborted();
+            attemptSignal.throwIfAborted();
+            if (Date.now() >= deadline) {
+              throw new EngineError('OPERATION_TIMEOUT', 'navigation timed out', { retryable: false });
+            }
+            targetUrl = entry.url;
+            before = this.live(this.mainFrameId).loaderId;
+            documents = this.documents;
+            moved = this.movedWithinDocument;
+            targetEntry = entry.id;
+            const snap = { before, documents, moved };
+            await this.session.send('Page.navigateToHistoryEntry', { entryId: entry.id });
+            return { entryUrl: entry.url, snapshot: snap };
+          },
+          deadline,
+          signal,
+          'navigation',
+        );
+        targetUrl = entryUrl;
+        await this.waitFor(
+          () => (this.documents !== snapshot.documents || this.movedWithinDocument !== snapshot.moved ? true : undefined),
+          Math.max(1, deadline - Date.now()),
+          'navigation',
+          signal,
+        );
+        if (this.documents === snapshot.documents) {
+          await this.settle(undefined, options.waitUntil ?? 'load', Math.max(1, deadline - Date.now()), signal, 'navigation');
+          return;
         }
-        const snapshot = {
-          before: this.live(this.mainFrameId).loaderId,
-          documents: this.documents,
-          within: this.withinDocument,
-        };
-        await this.session.send('Page.navigateToHistoryEntry', { entryId: entry.id });
-        return snapshot;
+        await this.settle(snapshot.before, options.waitUntil ?? 'load', Math.max(1, deadline - Date.now()), signal, 'navigation', undefined, snapshot.documents, crashesBefore);
       },
-      deadline,
       options.signal,
-      'navigation',
+      async () => {
+        const { currentIndex, entries } = await this.session.send('Page.getNavigationHistory');
+        return entries[currentIndex]?.id === targetEntry;
+      },
     );
-    // A move to an entry of the same document commits no document: the move itself is the navigation.
-    await this.waitFor(() => (this.documents !== documents || this.withinDocument !== within ? true : undefined), Math.max(1, deadline - Date.now()), 'navigation', options.signal);
-    if (this.documents === documents) {
-      if ((options.waitUntil ?? 'load') === 'networkidle') {
-        await this.settle(undefined, 'networkidle', Math.max(1, deadline - Date.now()), options.signal, 'navigation');
-      }
-      return;
-    }
-    await this.settle(before, options.waitUntil ?? 'load', Math.max(1, deadline - Date.now()), options.signal, 'navigation', undefined, documents);
-    this.throwIfErrorPage();
+    if (this.documents === documents + 1) this.throwIfErrorPage();
   }
 
-  /**
-   * Sends a top-level `Page.*` command bounded by `deadline` and `signal`,
-   * retrying across Chromium's brief RenderDocument commit gap where the
-   * browser rejects the command with `Not attached to an active page`.
-   */
   private async sendActivePage<T>(
     send: (attemptSignal: AbortSignal) => Promise<T>,
     deadline: number,
@@ -1479,27 +1609,17 @@ export class CdpPage {
     }
   }
 
-  /** Bounds a protocol call by a timeout and a signal. */
   private raceWait<T>(work: Promise<T>, timeoutMs: number, signal: AbortSignal | undefined, what: string): Promise<T> {
     const aborting = signal === undefined ? work : raceAbort(work, signal, what);
     return withTimeout(aborting, timeoutMs, () => new EngineError('OPERATION_TIMEOUT', `${what} timed out after ${timeoutMs}ms`, { retryable: false }));
   }
 
-  // --- document scripts and clock ---
-
-  /** Adds one script every new document of the page runs before its own, in every session; a document already loaded does not run it. */
-  async addInitScript(source: string): Promise<void> {
+  async addInitScript(script: string): Promise<void> {
+    const source = initScript(script);
     this.initScripts.push(source);
     await Promise.all(this.allSessions().map((session) => session.send('Page.addScriptToEvaluateOnNewDocument', { source }).catch(() => undefined)));
   }
 
-  /**
-   * Runs one clock call in every frame of the page, installing the clock
-   * first where it is not yet, and adds it to the document scripts, so the
-   * documents that come next replay it in order with the other scripts. A
-   * frame that navigates under the call has no clock to move; a page timer
-   * the call runs that throws fails it.
-   */
   async applyClock(call: ClockCall, at?: number): Promise<void> {
     const browserAt = at ?? await this.evaluateIsolated<number>(this.mainFrameId, 'Date.now()').catch(() => Date.now());
     await this.addInitScript(clockScript([call], browserAt));
@@ -1515,26 +1635,22 @@ export class CdpPage {
     if (failures.length > 0) throw failures[0];
   }
 
-  /** The latest time a page clock reads across the frames, or undefined before any has one. */
   async clockNow(): Promise<number | undefined> {
-    // oxlint-disable-next-line no-underscore-dangle -- Playwright's name for its page clock, which the clock keeps
     const read = 'globalThis.__pwClock?.controller.now()';
     const times = await Promise.all(this.frames().map(({ frameId }) => this.evaluateMainWorld<number | undefined>(frameId, read).catch(() => undefined)));
     const known = times.filter((time) => typeof time === 'number');
     return known.length === 0 ? undefined : Math.max(...known);
   }
 
-  // --- emulation ---
-
-  /** The emulation commands for one session; `main` includes the viewport, which belongs to the page alone. */
   private emulationCommands(session: Session, main: boolean, only?: keyof PageEmulation): Promise<unknown>[] {
-    const { viewport, deviceScaleFactor, media, userAgent, locale, timezoneId } = this.emulation;
+    const { viewport, deviceScaleFactor, media, userAgent, locale, timezoneId, touchscreen } = this.emulation;
     const sends: Promise<unknown>[] = [];
     const wants = (key: keyof PageEmulation): boolean => only === undefined || only === key || (only === 'viewport' && key === 'deviceScaleFactor');
     if (main && wants('viewport') && viewport !== undefined) {
       sends.push(viewport === null
         ? session.send('Emulation.clearDeviceMetricsOverride')
         : session.send('Emulation.setDeviceMetricsOverride', { width: viewport.width, height: viewport.height, deviceScaleFactor: deviceScaleFactor ?? 1, mobile: false, screenWidth: viewport.width, screenHeight: viewport.height }));
+      if (viewport !== null) sends.push(this.sizeWindow(viewport));
     }
     if (wants('media') && media !== undefined) {
       const features: Protocol.Emulation.MediaFeature[] = [];
@@ -1542,101 +1658,88 @@ export class CdpPage {
       if (media.reducedMotion !== undefined) features.push({ name: 'prefers-reduced-motion', value: media.reducedMotion });
       sends.push(session.send('Emulation.setEmulatedMedia', { features }));
     }
-    if ((wants('userAgent') || wants('locale')) && (userAgent !== undefined || locale !== undefined)) {
-      // An empty userAgent keeps Chromium's own User-Agent and Client Hints when only locale is set.
-      const userAgentMetadata = userAgent === undefined ? undefined : buildUserAgentMetadata(userAgent);
-      sends.push(session.send('Emulation.setUserAgentOverride', {
-        userAgent: userAgent ?? '',
-        ...(locale === undefined ? {} : { acceptLanguage: locale }),
-        ...(userAgentMetadata === undefined ? {} : { userAgentMetadata }),
-      }));
-    }
+    const override = userAgentOverride(userAgent, locale);
+    if ((wants('userAgent') || wants('locale')) && override !== undefined) sends.push(session.send('Emulation.setUserAgentOverride', override));
     if (wants('locale') && locale !== undefined) {
       sends.push(
         session.send('Emulation.setLocaleOverride', { locale }).catch((cause: unknown) => {
-          // A same-origin popup can share its opener's renderer process, which already has the context's locale override.
           if (cause instanceof Error && /Another locale override is already in effect/i.test(cause.message)) return;
           throw cause;
         }),
       );
     }
     if (wants('timezoneId') && timezoneId !== undefined) sends.push(session.send('Emulation.setTimezoneOverride', { timezoneId }));
+    if (wants('touchscreen') && touchscreen === true) sends.push(session.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 }));
     return sends;
   }
 
-  /** User-agent and accept-language overrides for a dedicated worker session. */
+  private async sizeWindow(viewport: { readonly width: number; readonly height: number }): Promise<void> {
+    const { root } = this.connection;
+    try {
+      if (!(await browserInfoFor(this.connection)).headless) return;
+      const { windowId } = await root.send('Browser.getWindowForTarget', { targetId: this.targetId });
+      await root.send('Browser.setWindowBounds', { windowId, bounds: { width: viewport.width, height: viewport.height } });
+    } catch {
+    }
+  }
+
   private workerEmulationCommands(session: Session, only?: keyof PageEmulation): Promise<unknown>[] {
     if (only !== undefined && only !== 'userAgent' && only !== 'locale') return [];
-    const { userAgent, locale } = this.emulation;
-    if (userAgent === undefined && locale === undefined) return [];
-    const userAgentMetadata = userAgent === undefined ? undefined : buildUserAgentMetadata(userAgent);
-    return [
-      session.send('Emulation.setUserAgentOverride', {
-        userAgent: userAgent ?? '',
-        ...(locale === undefined ? {} : { acceptLanguage: locale }),
-        ...(userAgentMetadata === undefined ? {} : { userAgentMetadata }),
-      }).catch(() => undefined),
-    ];
+    const override = userAgentOverride(this.emulation.userAgent, this.emulation.locale);
+    return override === undefined ? [] : [session.send('Emulation.setUserAgentOverride', override).catch(() => undefined)];
   }
 
-  /** Applies one emulation setting on every session of the page and keeps it for the ones that attach later. */
   private async emulate(change: PageEmulation, key: keyof PageEmulation): Promise<void> {
     this.emulation = { ...this.emulation, ...change };
-    await Promise.all([...this.sessions.values()].flatMap(({ session, info }) =>
-      info.type === 'worker'
-        ? this.workerEmulationCommands(session, key)
-        : info.type === 'page' || info.type === 'iframe'
-          ? this.emulationCommands(session, session === this.session, key)
-          : []));
+    await Promise.all([...this.sessions.values()].flatMap(({ session, info }) => {
+      if (info.type === 'worker') return this.workerEmulationCommands(session, key);
+      if (info.type === 'page' || info.type === 'iframe') return this.emulationCommands(session, session === this.session, key);
+      return [];
+    }));
   }
 
-  /** Sizes the viewport in CSS pixels, at `deviceScaleFactor` device pixels each (default 1); null clears the override. */
   setViewport(size: { readonly width: number; readonly height: number } | null, deviceScaleFactor?: number): Promise<void> {
     return this.emulate({ viewport: size, ...(deviceScaleFactor === undefined ? {} : { deviceScaleFactor }) }, 'viewport');
   }
 
-  /** Emulates `prefers-color-scheme` and `prefers-reduced-motion`. */
   emulateMedia(media: WebMedia): Promise<void> {
     return this.emulate({ media: { ...this.emulation.media, ...media } }, 'media');
   }
 
-  /** Reports `userAgent` in `navigator.userAgent` and the request header. */
   setUserAgent(userAgent: string): Promise<void> {
     return this.emulate({ userAgent }, 'userAgent');
   }
 
-  /** Emulates a locale: `navigator.language`, `Intl`, and `Accept-Language`. */
   setLocale(locale: string): Promise<void> {
     return this.emulate({ locale }, 'locale');
   }
 
-  /** Emulates a time zone by its IANA id. */
   setTimezone(timezoneId: string): Promise<void> {
     return this.emulate({ timezoneId }, 'timezoneId');
   }
 
-  /** Shows the tab in its window. */
+  async restoreTouchEmulation(): Promise<void> {
+    if (this.emulation.touchscreen !== true) return;
+    const sends = [...this.sessions.values()].flatMap(({ session, info }) =>
+      info.type === 'page' || info.type === 'iframe' ? this.emulationCommands(session, session === this.session, 'touchscreen') : []);
+    for (const result of await Promise.allSettled(sends)) {
+      if (result.status === 'rejected' && !isDisconnectedError(result.reason)) throw result.reason;
+    }
+  }
+
   async bringToFront(): Promise<void> {
     await this.session.send('Page.bringToFront');
   }
 
-  /** The viewport's size in CSS pixels, read in the page. */
   async viewportSize(): Promise<{ width: number; height: number }> {
     return this.evaluateIsolated(this.mainFrameId, '({ width: innerWidth, height: innerHeight })');
   }
 
-  // --- file choosers ---
+  private async interceptChoosers(enabled: boolean): Promise<void> {
+    await Promise.all([...this.sessions.values()].flatMap(({ session, info }) =>
+      info.type === 'page' || info.type === 'iframe' ? [session.send('Page.setInterceptFileChooserDialog', { enabled }).catch(() => undefined)] : []));
+  }
 
-  /**
-   * Runs `trigger`, then `use` with the file chooser it opened, held back
-   * from the screen. Fails `NOT_ACTIONABLE` when none opens by `timeoutMs`.
-   * A chooser names no click that opened it, so one such upload runs on the
-   * page at a time, through `use`: two that waited at once could each take
-   * the other's chooser. The next one waits for every upload before it,
-   * each no longer than its own budget, so a reply that never comes holds
-   * up no later upload, and one whose budget ran out while it waited
-   * neither clicks nor lets the next start ahead of the one still running.
-   */
   withFileChooser<T>(trigger: () => Promise<void>, use: (chooser: FileChooser) => Promise<T>, timeoutMs: number, signal?: AbortSignal): Promise<T> {
     const deadline = Date.now() + timeoutMs;
     const left = (): number => Math.max(1, deadline - Date.now());
@@ -1645,7 +1748,6 @@ export class CdpPage {
     const thisTurn = new Promise<void>((resolve) => {
       releaseTurn = resolve;
     });
-    // Keep prior uploads in the chain: one whose budget expires while queued does not let the next start ahead of an upload still running.
     this.chooserTurn = Promise.all([before, thisTurn]).then(() => undefined);
     return (async (): Promise<T> => {
       try {
@@ -1662,11 +1764,12 @@ export class CdpPage {
       const forget = (): void => {
         const at = this.chooserWaits.indexOf(opened);
         if (at !== -1) this.chooserWaits.splice(at, 1);
+        if (this.chooserWaits.length === 0) void this.interceptChoosers(false);
       };
       try {
         if (signal?.aborted) throw callAborted(signal, 'file chooser');
         if (Date.now() >= deadline) throw new EngineError('OPERATION_TIMEOUT', `file chooser timed out after ${timeoutMs}ms`, { retryable: false });
-        // Bounded as the wait is: a trigger that never answers must not keep its wait in the queue.
+        await this.raceWait(this.interceptChoosers(true), left(), signal, 'file chooser');
         await this.raceWait(trigger(), left(), signal, 'file chooser');
         const found = await this.raceWait(chooser, left(), signal, 'file chooser').catch((cause: unknown) => {
           if (cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT') {
@@ -1682,9 +1785,6 @@ export class CdpPage {
     })();
   }
 
-  // --- lifetime ---
-
-  /** Closes the tab; resolves once the browser took the request. */
   async close(): Promise<void> {
     if (this.closed) return;
     await this.connection.root.send('Target.closeTarget', { targetId: this.targetId }).catch((cause: unknown) => {
@@ -1692,7 +1792,6 @@ export class CdpPage {
     });
   }
 
-  /** Listens on the browser session for the page's session going away. */
   private watchRoot(): void {
     const root = this.connection.root;
     this.rootOffs.push(
@@ -1721,7 +1820,6 @@ export class CdpPage {
       try {
         handler();
       } catch {
-        // A listener that throws must not keep the others from learning the tab closed.
       }
     }
     this.closeHandlers.clear();
@@ -1730,6 +1828,8 @@ export class CdpPage {
   private markCrashed(): void {
     if (this.crashedFlag) return;
     this.crashedFlag = true;
+    this.crashes += 1;
+    this.session.failPending(() => pageCrashed(true));
     this.keyboard.reset();
     this.mouse.reset();
     for (const frame of this.frameStates.values()) this.dropContexts(frame);
@@ -1738,25 +1838,16 @@ export class CdpPage {
       try {
         handler();
       } catch {
-        // As for close: every listener hears of the crash.
       }
     }
   }
 
-  // --- sessions and frames ---
-
-  /**
-   * Sets up one session: listeners first, then every command in one batch
-   * (a session runs them in order), then lets a held target run. The hooks
-   * of `onChildSession` run before it does.
-   */
   private async setUpSession(session: Session, info: ChildSessionInfo, main: boolean): Promise<void> {
     const offs = this.listen(session);
     this.sessions.set(session.sessionId, { session, info, offs });
     const { fonts } = await browserInfoFor(this.connection);
     const readerScripts = READER_INIT_SCRIPTS.map((source) => session.send('Page.addScriptToEvaluateOnNewDocument', { source, runImmediately: true }));
     const runImmediately = main && this.runInitScriptsNow;
-    const userScripts = this.initScripts.map((source) => session.send('Page.addScriptToEvaluateOnNewDocument', { source, ...(runImmediately ? { runImmediately } : {}) }));
     const tree = session.send('Page.getFrameTree');
     const commands: Promise<unknown>[] = [
       session.send('Page.enable'),
@@ -1765,19 +1856,17 @@ export class CdpPage {
       session.send('Runtime.enable'),
       session.send('Log.enable').catch(() => undefined),
       session.send('Network.enable'),
-      session.send('Page.setInterceptFileChooserDialog', { enabled: true }).catch(() => undefined),
+      ...(this.chooserWaits.length > 0 ? [session.send('Page.setInterceptFileChooserDialog', { enabled: true }).catch(() => undefined)] : []),
       session.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }),
       ...(main ? [session.send('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => undefined)] : []),
       ...(fonts === undefined ? [] : [session.send('Page.setFontFamilies', fonts).catch(() => undefined)]),
       ...this.emulationCommands(session, main),
       ...readerScripts,
-      ...userScripts,
+      ...this.initScripts.map((source) => session.send('Page.addScriptToEvaluateOnNewDocument', { source, ...(runImmediately ? { runImmediately } : {}) })),
     ];
     const hooked = this.runHooks(session, info);
-    // Sent behind the setup, never after its answers: a session runs commands in order, and Chrome holds a new window's renderer commands until its target runs.
     const running = session.send('Runtime.runIfWaitingForDebugger').catch(() => undefined);
     try {
-      // The hooks settle with the commands, so a hook that fails first is never a rejection nobody heard.
       const settled = await Promise.allSettled([...commands, hooked]);
       const failed = settled.find((result) => result.status === 'rejected');
       if (failed !== undefined) throw failed.reason;
@@ -1787,17 +1876,14 @@ export class CdpPage {
     }
   }
 
-  /** Starts every child-session hook at once, so each sends its setup before the target runs; rejects with the first that fails. */
   private async runHooks(session: Session, info: ChildSessionInfo): Promise<void> {
     await Promise.all([...this.hooks].map(async (hook) => hook(session, info)));
   }
 
-  /** Takes the frames a session's tree holds as that session's. */
   private claimTree(tree: Protocol.Page.FrameTree, session: Session): void {
     const visit = (node: Protocol.Page.FrameTree): void => {
       const { frame } = node;
       const current = this.upsertFrame(frame.id, frame.parentId, session);
-      // A popup may have committed while the remaining setup commands were in flight.
       if (current.url === '') this.committed(frame, session, false);
       for (const child of node.childFrames ?? []) visit(child);
     };
@@ -1809,7 +1895,7 @@ export class CdpPage {
   private upsertFrame(frameId: string, parentId: string | undefined, session: Session): FrameState {
     let frame = this.frameStates.get(frameId);
     if (frame === undefined) {
-      frame = { frameId, parentId, session, url: '', name: '', loaderId: '', unreachableUrl: undefined, loadError: undefined, lifecycle: new Set(), mainWorldId: undefined, isolatedWorldId: undefined, isolated: undefined, functions: new Map() };
+      frame = { frameId, parentId, session, url: '', name: '', loaderId: '', unreachableUrl: undefined, loadError: undefined, lifecycle: new Set(), loading: false, mainWorldId: undefined, isolatedWorldId: undefined, isolated: undefined, functions: new Map() };
       this.frameStates.set(frameId, frame);
       this.frameChangeCount += 1;
     } else {
@@ -1823,7 +1909,6 @@ export class CdpPage {
     return frame;
   }
 
-  /** The frame's contexts are gone: its next call waits for new ones. */
   private dropContexts(frame: FrameState): void {
     frame.mainWorldId = undefined;
     frame.isolatedWorldId = undefined;
@@ -1831,8 +1916,7 @@ export class CdpPage {
     frame.functions.clear();
   }
 
-  /** A frame committed a document (or a session reported the one it shows). */
-  private committed(frame: Protocol.Page.Frame, session: Session, navigated: boolean): void {
+  private committed(frame: Protocol.Page.Frame, session: Session, navigated: boolean, restored = false): void {
     const state = this.upsertFrame(frame.id, frame.parentId, session);
     const newDocument = state.loaderId !== frame.loaderId;
     state.url = frame.url + (frame.urlFragment ?? '');
@@ -1842,14 +1926,14 @@ export class CdpPage {
       this.frameChangeCount += 1;
       state.loaderId = frame.loaderId;
       if (navigated) {
-        state.lifecycle = new Set();
+        state.lifecycle = restored ? new Set(['DOMContentLoaded', 'load']) : new Set();
         state.isolatedWorldId = undefined;
         state.isolated = undefined;
       }
     }
     if (navigated) {
-      // The frames of the document it replaced went with it. Chromium reports each of them detached, but one whose report
-      // never arrived reads as a frame that paints with no document to mask, which would withhold every screenshot after.
+      this.mouse.clearPlaced();
+      this.crashedSessions.delete(session);
       for (const child of this.childFrames(frame.id)) this.removeFrame(child.frameId);
     }
     if (navigated && frame.id === this.mainFrameId && frame.parentId === undefined) {
@@ -1857,43 +1941,36 @@ export class CdpPage {
       this.crashedFlag = false;
     }
     if (navigated) {
-      // The old document's requests end with it; the new one's own (its document request included) still count.
       this.dropInflight((request) => request.frameId === frame.id && request.loaderId !== frame.loaderId);
       this.networkQuietSince = Date.now();
     }
   }
 
-  /** Stops counting the requests `gone` names toward `networkidle`; the quiet starts over if none is left. */
   private dropInflight(gone: (request: InflightRequest) => boolean): void {
     if (this.inflight.size === 0) return;
     for (const [requestId, request] of this.inflight) if (gone(request)) this.inflight.delete(requestId);
     if (this.inflight.size === 0) this.networkQuietSince = Date.now();
   }
 
-  /** Forgets a frame and every frame inside it. */
   private removeFrame(frameId: string): void {
     for (const child of Array.from(this.frameStates.values())) if (child.parentId === frameId) this.removeFrame(child.frameId);
     if (this.frameStates.delete(frameId)) this.frameChangeCount += 1;
     this.dropInflight((request) => request.frameId === frameId);
   }
 
-  /** The frame state a context belongs to, by its session and id. */
   private frameOfContext(session: Session, contextId: number): FrameState | undefined {
     for (const frame of this.frameStates.values()) if (frame.session === session && (frame.mainWorldId === contextId || frame.isolatedWorldId === contextId)) return frame;
     return undefined;
   }
 
-  /**
-   * Counts a request toward `networkidle`, unless it never goes over the
-   * network or stays open by design (an event stream), and notes a
-   * document request, whose failure an error page reports.
-   */
   private requestStarted(session: Session, event: Protocol.Network.RequestWillBeSentEvent): void {
-    if (event.request.url.startsWith('data:') || event.frameId === undefined) return;
+    if (event.request.url.startsWith('data:')) return;
+    if (event.frameId === undefined && this.sessions.get(session.sessionId)?.info.type !== 'worker') return;
     const key = `${session.sessionId}:${event.requestId}`;
     if (event.type === 'Script' && event.frameId === this.mainFrameId) this.scriptLoader = event.loaderId;
-    if (event.type === 'Document') {
+    if (event.type === 'Document' && event.frameId !== undefined) {
       this.documentRequests.set(key, event.frameId);
+      if (event.frameId === this.mainFrameId) this.pendingDocument = { key, url: event.request.url };
       const frame = this.frameStates.get(event.frameId);
       if (frame !== undefined) frame.loadError = undefined;
     }
@@ -1909,6 +1986,7 @@ export class CdpPage {
       this.documentRequests.delete(key);
       const frame = this.frameStates.get(documentFrame);
       if (frame !== undefined && errorText !== undefined) frame.loadError = errorText;
+      if (errorText !== undefined && this.pendingDocument?.key === key) this.pendingDocument = undefined;
     }
     if (!this.inflight.delete(requestId)) return;
     if (this.inflight.size === 0) {
@@ -1917,7 +1995,6 @@ export class CdpPage {
     }
   }
 
-  /** Every event of one session the page keeps track of; answers the unsubscribes. */
   private listen(session: Session): (() => void)[] {
     const offs: (() => void)[] = [
       session.on('Page.frameAttached', ({ frameId, parentFrameId }) => {
@@ -1925,36 +2002,40 @@ export class CdpPage {
         this.changed();
       }),
       session.on('Page.frameStartedLoading', ({ frameId }) => {
+        const frame = this.frameStates.get(frameId);
+        if (frame !== undefined) frame.loading = true;
         if (frameId === this.mainFrameId) {
           this.mainFrameNavigating = true;
           this.changed();
         }
       }),
-      session.on('Page.frameNavigated', ({ frame }) => {
+      session.on('Page.frameNavigated', ({ frame, type }) => {
         if (frame.id === this.mainFrameId) {
           this.mainFrameNavigating = false;
+          this.pendingDocument = undefined;
           if (frame.loaderId !== '') this.seenMainLoaders.add(frame.loaderId);
         }
-        this.committed(frame, session, true);
+        this.committed(frame, session, true, type === 'BackForwardCacheRestore');
+        if (frame.id === this.mainFrameId) for (const handler of this.urlHandlers) handler(this.url());
         this.changed();
       }),
-      session.on('Page.navigatedWithinDocument', ({ frameId, url }) => {
+      session.on('Page.navigatedWithinDocument', ({ frameId, url, navigationType }) => {
         const frame = this.frameStates.get(frameId);
         if (frame !== undefined) frame.url = url;
         if (frameId === this.mainFrameId) {
           this.mainFrameNavigating = false;
           this.withinDocument += 1;
+          if (navigationType !== 'historyApi') this.movedWithinDocument += 1;
+          for (const handler of this.urlHandlers) handler(url);
         }
         this.changed();
       }),
       session.on('Page.frameDetached', ({ frameId, reason }) => {
-        // A swapped frame moves to an out-of-process iframe's session, which claims it when it attaches.
         if (reason !== 'swap') this.removeFrame(frameId);
         this.changed();
       }),
       session.on('Page.lifecycleEvent', ({ frameId, loaderId, name }) => {
-        const frame = this.frameStates.get(frameId);
-        if (frame === undefined) return;
+        const frame = this.frameStates.get(frameId) ?? this.upsertFrame(frameId, undefined, session);
         if (name === 'init') {
           if (frame.loaderId !== loaderId) this.frameChangeCount += 1;
           if (frameId === this.mainFrameId && loaderId !== '') this.seenMainLoaders.add(loaderId);
@@ -1966,10 +2047,13 @@ export class CdpPage {
         this.changed();
       }),
       session.on('Page.frameStoppedLoading', ({ frameId }) => {
-        if (frameId === this.mainFrameId) this.mainFrameNavigating = false;
-        // A document that loads no resources of its own (about:blank, an error page) reports no lifecycle; stopping says it has loaded.
+        if (frameId === this.mainFrameId) {
+          this.mainFrameNavigating = false;
+          this.pendingDocument = undefined;
+        }
         const frame = this.frameStates.get(frameId);
         if (frame === undefined) return;
+        frame.loading = false;
         frame.lifecycle.add('DOMContentLoaded');
         frame.lifecycle.add('load');
         this.changed();
@@ -1980,7 +2064,6 @@ export class CdpPage {
         const frame = this.frameStates.get(aux.frameId) ?? this.upsertFrame(aux.frameId, undefined, session);
         if (frame.session !== session) return;
         if (aux.isDefault === true) {
-          // A new document can come without a commit (`document.write` on the initial `about:blank`): a capture under it is withheld.
           this.frameChangeCount += 1;
           frame.mainWorldId = context.id;
           frame.functions.clear();
@@ -2016,23 +2099,26 @@ export class CdpPage {
         }
       }),
       session.on('Network.requestWillBeSent', (event) => {
-        // A redirect reuses the request id: the request is still the same one in flight.
         this.requestStarted(session, event);
       }),
       session.on('Network.loadingFinished', ({ requestId }) => this.requestEnded(session, requestId)),
       session.on('Network.loadingFailed', ({ requestId, errorText }) => this.requestEnded(session, requestId, errorText)),
       session.on('Page.javascriptDialogOpening', (event) => this.dialogOpened(session, event)),
       session.on('Page.javascriptDialogClosed', () => {
-        // The browser closes a dialog on its own too, as when its document goes: the oldest of the session is the one.
         const record = this.openDialogs.find((dialog) => dialog.session === session && dialog.open);
         if (record !== undefined) this.dialogDone(record);
       }),
-      session.on('Page.fileChooserOpened', ({ frameId, mode, backendNodeId }) => {
-        // One wait per chooser, the oldest: two waits never share one.
-        this.chooserWaits.shift()?.({ session, frameId, mode, backendNodeId });
+      session.on('Page.fileChooserOpened', ({ frameId, backendNodeId }) => {
+        this.chooserWaits.shift()?.({ session, frameId, backendNodeId });
       }),
-      session.on('Target.attachedToTarget', (event) => void this.childAttached(event)),
+      session.on('Target.attachedToTarget', (event) => this.trackChildAttached(event, session)),
       session.on('Target.detachedFromTarget', ({ sessionId }) => this.childDetached(sessionId)),
+      session.on('Inspector.targetCrashed', () => {
+        if (session === this.session || this.crashedSessions.has(session)) return;
+        this.crashedSessions.add(session);
+        this.frameChangeCount += 1;
+        this.changed();
+      }),
     ];
     if (session === this.session) {
       offs.push(session.on('Inspector.targetCrashed', () => this.markCrashed()), session.on('Inspector.detached', () => this.markClosed()));
@@ -2040,32 +2126,42 @@ export class CdpPage {
     return offs;
   }
 
-  /** An out-of-process iframe or a worker attached, held until it is set up. */
-  private async childAttached({ sessionId, targetInfo }: Protocol.Target.AttachedToTargetEvent): Promise<void> {
+  private trackChildAttached(event: Protocol.Target.AttachedToTargetEvent, parent: Session): void {
+    const work = this.childAttached(event, parent).catch(() => undefined);
+    if (event.targetInfo.type !== 'iframe') return;
+    this.pendingChildren.add(work);
+    void work.finally(() => this.pendingChildren.delete(work));
+  }
+
+  private async childAttached({ sessionId, targetInfo }: Protocol.Target.AttachedToTargetEvent, parent: Session): Promise<void> {
     const child = this.connection.session(sessionId);
+    this.childParents.set(sessionId, parent.sessionId);
     const info: ChildSessionInfo = { targetId: targetInfo.targetId, type: targetInfo.type, url: targetInfo.url };
     if (targetInfo.type !== 'iframe') {
-      // A worker has no frames: the hooks and user-agent/locale overrides run before it starts.
-      const offs = targetInfo.type === 'worker'
-        ? [
-          child.on('Target.attachedToTarget', (event) => void this.childAttached(event)),
-          child.on('Target.detachedFromTarget', ({ sessionId: detached }) => this.childDetached(detached)),
-        ]
-        : [];
+      const offs = [
+        child.on('Inspector.targetReloadedAfterCrash', () => void child.send('Runtime.runIfWaitingForDebugger').catch(() => undefined)),
+        ...targetInfo.type === 'worker'
+          ? [
+            child.on('Target.attachedToTarget', (event) => this.trackChildAttached(event, child)),
+            child.on('Target.detachedFromTarget', ({ sessionId: detached }) => this.childDetached(detached)),
+            child.on('Network.requestWillBeSent', (event) => this.requestStarted(child, event)),
+            child.on('Network.loadingFinished', ({ requestId }) => this.requestEnded(child, requestId)),
+            child.on('Network.loadingFailed', ({ requestId, errorText }) => this.requestEnded(child, requestId, errorText)),
+          ]
+          : [],
+      ];
       this.sessions.set(sessionId, { session: child, info, offs });
-      // A worker has no frame to mark and nothing to report to: it runs whatever its hooks did.
       const setup: Promise<unknown>[] = [this.runHooks(child, info).catch(() => undefined)];
       if (targetInfo.type === 'worker') {
         setup.push(...this.workerEmulationCommands(child));
         setup.push(child.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }).catch(() => undefined));
+        setup.push(child.send('Network.enable').catch(() => undefined));
       }
       await Promise.all([...setup, child.send('Runtime.runIfWaitingForDebugger').catch(() => undefined)]);
       return;
     }
-    // The frame keeps its place in the tree while its document moves to the new session.
     const existing = this.frameStates.get(targetInfo.targetId);
     this.upsertFrame(targetInfo.targetId, existing?.parentId, child);
-    // Nothing waits on an out-of-process iframe's setup to fail with it: the frame is marked instead, and a capture withholds what it shows.
     await this.setUpSession(child, info, false).catch(() => {
       this.failedSessions.add(child);
       this.frameChangeCount += 1;
@@ -2073,8 +2169,9 @@ export class CdpPage {
     });
   }
 
-  /** A child session went away: the frames it still held go with it, unless a parent session claimed them back. */
   private childDetached(sessionId: string): void {
+    this.childParents.delete(sessionId);
+    for (const [child, parent] of Array.from(this.childParents)) if (parent === sessionId) this.childDetached(child);
     const entry = this.sessions.get(sessionId);
     if (entry === undefined) return;
     this.sessions.delete(sessionId);
@@ -2085,22 +2182,19 @@ export class CdpPage {
     this.changed();
   }
 
-  /** A dialog closed, answered or not: it blocks the page no longer. */
-  private dialogDone(record: { readonly session: Session; open: boolean }): void {
+  private dialogDone(record: { readonly session: Session; open: boolean; decided: boolean }): void {
     if (!record.open) return;
     record.open = false;
     this.openDialogs.splice(this.openDialogs.indexOf(record), 1);
     this.changed();
   }
 
-  /** Hands a dialog to the caller, or dismisses it when nobody listens. */
   private dialogOpened(session: Session, event: Protocol.Page.JavascriptDialogOpeningEvent): void {
-    const record = { session, open: true };
+    const record = { session, open: true, decided: false };
     this.openDialogs.push(record);
-    let handled = false;
     const answer = async (accept: boolean, promptText?: string): Promise<void> => {
-      if (handled) throw new Error('the dialog was already accepted or dismissed');
-      handled = true;
+      if (record.decided) throw new Error('the dialog was already accepted or dismissed');
+      record.decided = true;
       try {
         await session.send('Page.handleJavaScriptDialog', { accept, ...(promptText === undefined ? {} : { promptText }) });
       } finally {

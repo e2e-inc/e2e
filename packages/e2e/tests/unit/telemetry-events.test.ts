@@ -1,13 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { resolveConfig } from '../../src/config/resolve-run.ts';
-import type { McpSessionSummary } from '../../src/mcp/usage.ts';
+import type { McpSessionSummary } from '../../src/session/usage.ts';
 import type { ReportExplore } from '../../src/report/build.ts';
 import {
   cliSessionEvent,
   EVENT_CLI_SESSION,
+  EVENT_LIVE_SESSION,
   EVENT_MCP_SESSION,
   EVENT_RUN_COMPLETED,
   EVENT_UPGRADE_COMPLETED,
+  liveSessionEvent,
   mcpSessionEvent,
   runCompletedEvent,
   upgradeCompletedEvent,
@@ -18,20 +20,16 @@ import { REPORT_AT, reportAttempt, reportDocument, reportError, reportResult, re
 import { SAMPLE_REPORT_SECRETS, sampleReport } from '../helpers/sample-report.ts';
 import { stubEngine } from '../helpers/fake-engine.ts';
 
-/** A structurally valid AI SDK model that is never called. */
 function fakeModel(provider: string, modelId: string): unknown {
   return { specificationVersion: 'v4', provider, modelId, supportedUrls: {}, doGenerate: () => Promise.reject(new Error('not called')), doStream: () => Promise.reject(new Error('not called')) };
 }
 
-/** A run whose config never loaded, without flags. */
 const RUN: RunContext = { command: 'run', flags: [], config: undefined };
 
-/** One engine event of an agent step, as the dispatcher records an action. */
 function engineEvent(name: string): StepEvent {
   return { kind: 'engine', startedAt: REPORT_AT, durationMs: 5, status: 'passed', name };
 }
 
-/** A document whose one result has the given attempts. */
 function reportWithAttempts(...attempts: Parameters<typeof reportAttempt>[0][]) {
   return reportDocument({ results: [reportResult({ attempts: attempts.map((attempt) => reportAttempt(attempt)) })] });
 }
@@ -80,14 +78,11 @@ describe('telemetry events', () => {
         packages_linked: 1,
       },
     });
-    // A tag e2e does not publish, a version that is not one, and a name outside the scope fold.
     expect(
       upgradeCompletedEvent({ ...outcome, result: 'unknown-target', target: { kind: 'tag', tag: 'my-team/secret' }, fromVersion: 'workspace:*', toVersion: null, siblings: ['@acme/web'] }).properties,
     ).toMatchObject({ target: 'other', from_version: null, to_version: null, prerelease: null, siblings: ['other'] });
     expect(upgradeCompletedEvent({ ...outcome, target: { kind: 'version' }, toVersion: '0.21.2' }).properties).toMatchObject({ target: 'version', prerelease: false });
-    // A dist-tag spelled like the version sentinel is still a tag, and not one e2e publishes.
     expect(upgradeCompletedEvent({ ...outcome, target: { kind: 'tag', tag: 'version' } }).properties).toMatchObject({ target: 'other' });
-    // Build metadata after `+` is not a prerelease, hyphens and all.
     expect(upgradeCompletedEvent({ ...outcome, toVersion: '0.22.0+ci-build' }).properties).toMatchObject({ prerelease: false });
   });
 
@@ -289,7 +284,6 @@ describe('telemetry events', () => {
         reportResult({ id: 'serial-member', serialGroupId: serial.id, attempts: [] }),
         reportResult({ id: 'serial-self-skipped', serialGroupId: serial.id, status: 'skipped', attempts: [] }),
       ],
-      // Member 1 never started; member 2 ran and skipped itself.
       serialGroups: [{ ...serial, attempts: [{ ...serial.attempts[0]!, members: [member(0, 'passed', [replayed]), member(1, 'skipped', []), member(2, 'skipped', [reportStep()], true)] }] }],
       summary: { discovered: 9, selected: 8, executed: 8, passed: 7, failed: 0, interrupted: 0, flaky: 0, skipped: 1 },
     });
@@ -543,5 +537,20 @@ describe('the MCP session event', () => {
     });
     expect(JSON.stringify(event)).not.toContain('acme');
     expect(mcpSessionEvent(summary(), undefined).properties).toMatchObject({ client: null, client_version: null });
+  });
+
+  it('emits e2e_session for CLI sessions with the same summary and no MCP client fields', () => {
+    const event = liveSessionEvent(summary());
+    expect(event.name).toBe(EVENT_LIVE_SESSION);
+    expect(event.properties).not.toHaveProperty('client');
+    expect(event.properties).not.toHaveProperty('client_version');
+    expect(event.properties).toMatchObject({
+      outcome: 'closed',
+      ended_by: 'agent',
+      platform: 'web',
+      engine: 'web@0.11.1',
+      calls_total: 8,
+      calls_failed: 2,
+    });
   });
 });

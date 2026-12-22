@@ -45,7 +45,6 @@ test.describe('scrolling', { platforms: ['web'], tags: ['scroll'] }, () => {
 
   test('a screen swipe scrolls the container under the screen centre, like a mouse wheel', async ({ screen }) => {
     const pane = screen.getByRole('status', 'Pane position');
-    // The pane is under the screen's centre, so it scrolls half of its 200 px. The page doesn't scroll.
     await screen.swipe({ direction: 'down' });
     await expect(pane).toHaveText('100');
     await expect(screen.getByRole('status', 'Scroll position')).toHaveText('0');
@@ -57,7 +56,6 @@ test.describe('scrolling', { platforms: ['web'], tags: ['scroll'] }, () => {
     await expect(pane).toHaveText('600');
   });
 
-  // The Pane sits under the viewport's center: the screen still scrolls the page.
   test('scrollTo jumps the page to its bottom and back to its top', async ({ screen }) => {
     const position = screen.getByRole('status', 'Scroll position');
     await screen.scrollTo('bottom');
@@ -68,6 +66,14 @@ test.describe('scrolling', { platforms: ['web'], tags: ['scroll'] }, () => {
 
     await screen.scrollTo('top');
     await expect(position).toHaveText('0');
+  });
+
+  test('scrollTo scrolls a page opened after an earlier scrollTo', async ({ screen }) => {
+    const position = screen.getByRole('status', 'Scroll position');
+    await screen.scrollTo('bottom');
+    await screen.navigate('/scroll?again');
+    await screen.scrollTo('bottom');
+    await expect(position).not.toHaveText('0');
   });
 
   test('scrollTo on a node scrolls that node to its end and leaves the page where it was', async ({ screen }) => {

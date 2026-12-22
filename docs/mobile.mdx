@@ -89,7 +89,8 @@ app: {
   `-e2e YES` on iOS and `--ez e2e true` on Android. See
   [the reference](/reference/mobile#launch-arguments-and-permissions).
 - Permissions are set before the launch, so no system prompt appears.
-  `context.storage.clear()` resets them with the data, then sets them again.
+  After `context.storage.clear()`, the next `app.open()` applies the
+  configured permissions again.
 - `deny` on iOS tells the app no without a prompt. On Android it revokes
   the permission, so the OS asks again.
 - `permissions: 'all'` grants every permission the platform can set: each
@@ -248,10 +249,18 @@ network, permissions, appearance, and more. Each call, such as
 `screen.locator` takes an agent-device selector, as in the test above, for
 controls that `screen` queries can't name.
 
-`app.install` also tests upgrades and fresh installs:
+To repeat onboarding with the same Android build, set `app.bundleId` to
+the installed package. Clearing its data leaves the app installed and closed.
 
 ```ts
-await app.install('./build/MyApp.app', { reinstall: true });
+await context.storage.clear();
+await app.open();
+```
+
+Use `app.install` for upgrades and fresh installs.
+
+```ts
+await app.install('./build/app-debug.apk', { reinstall: true });
 await app.open();
 ```
 
@@ -488,11 +497,22 @@ Tests run on both targets. Set `platforms: ['ios']` or
 `platforms: ['android']` on a test with platform-specific labels or
 behavior.
 
-To run files in parallel, give a device pool and set `workers` to at least
-its size. Each device gets one worker:
+To run two test files at once on iOS, give the target two simulators.
+Each worker gets its own device. Boot both before the run to save startup
+time. The worker limit applies across all targets.
 
-```ts
-mobile({ platform: 'ios', device: ['iPhone 17', 'iPhone 17 Pro'] })
+```ts title="e2e.config.ts"
+import type { E2EConfig } from 'e2e';
+import { mobile } from '@e2e-dev/mobile';
+
+export default {
+  targets: [{
+    name: 'iphone',
+    engine: mobile({ platform: 'ios', device: ['iPhone 17', 'iPhone 17 Pro'] }),
+    app: { bundleId: 'com.example.app' },
+  }],
+  workers: 2,
+} satisfies E2EConfig;
 ```
 
 Without `device`, local runs use booted devices up to this run's slots
@@ -512,6 +532,36 @@ when the config has several mobile targets:
 `e2e run --target iphone --device 'iPad Pro 13-inch (M5)'`.
 The run drives that one device, in place of the target's `device`.
 `--device` sets `E2E_DEVICE`, which you can also set yourself.
+
+## Run in an open agent-device session
+
+A run never takes a device another agent-device session holds. So when a
+coding agent already has your app open in a session of its own, name that
+session in `AGENT_DEVICE_SESSION` and the run works inside it:
+
+<CodeGroup>
+```bash npm
+npx agent-device session list                   # find the session's name
+AGENT_DEVICE_SESSION=qa npx e2e run --target ios
+```
+
+```bash pnpm
+pnpm exec agent-device session list             # find the session's name
+AGENT_DEVICE_SESSION=qa pnpm exec e2e run --target ios
+```
+
+```bash bun
+bunx agent-device session list                  # find the session's name
+AGENT_DEVICE_SESSION=qa bunx e2e run --target ios
+```
+</CodeGroup>
+
+The target runs on one worker, on the session's device, and leaves the
+session open when the run ends. `app.close()` isn't available there,
+because it would end the session: use `app.open({ restart: true })` for a
+fresh process. You can also name an open session in
+`mobile({ platform: 'ios', session: 'qa' })`; see
+[`session`](/reference/mobile#session).
 
 ## Agent tools
 
@@ -643,7 +693,7 @@ For [Expo Simulators](/integrations/eas), use `expoSimulators()` from
 `@e2e-dev/testmu`. For [BrowserStack](/integrations/browserstack), use
 `browserstack()` from `@e2e-dev/browserstack`. For Android on [E2B](/integrations/e2b), use `e2b()` from
 `@e2e-dev/e2b`. For [Revyl](/integrations/revyl), use `revyl()` from
-`@e2e-dev/revyl`. For iOS on [Argent Cloud](/integrations/argent), use
+`@e2e-dev/revyl`. For [Argent Cloud](/integrations/argent), use
 `argent()` from `@e2e-dev/argent-cloud`. For another service, write a provider of a few dozen lines,
 such as `hostedDevices` in the example below:
 
@@ -668,6 +718,7 @@ export interface DeviceProvider {
   acquire(request: DeviceRequest): Promise<DeviceLease>;
   release(lease: DeviceLease, context: DeviceReleaseContext): Promise<void>;
   record?(lease: DeviceLease, context: ProviderRecordContext): Promise<ProviderRecording>;
+  readonly storage?: DeviceProviderStorage;
 }
 
 export interface DeviceLease {
@@ -690,7 +741,7 @@ export interface DeviceLease {
 The request carries `platform`, `runId`, `targetName`, `slot`, `slots`, `app` (the
 target's `app.bundleId`), the resolved `appPath`, `agentDeviceVersion` (for
 a service that starts a daemon of a chosen version), `projectRoot`, `env`,
-an interrupt `signal`, and a `log` that reaches the reporter.
+a cancellation `signal`, and a `log` that reaches the reporter.
 
 - Read tokens from `request.env`, not `process.env`. Read project files
   under `request.projectRoot`, not `process.cwd()`.
@@ -706,12 +757,17 @@ including when `provision()` throws. It gets
 the object `acquire` returned, so a provider can keep its own fields on it,
 and `context` carrying `timeoutMs`, the remaining cleanup budget, in
 milliseconds, when `release` starts. Only the `DeviceLease` fields reach the
-workers. When one slot fails to lease, the run ends before any test, and the
-engine still releases every lease it got. A `ConfigurationError` from
+workers. When one slot fails to lease, the run ends before any test: the
+engine aborts the `signal` of the slots still leasing and releases every
+lease it got, including one granted after that abort. A `ConfigurationError` from
 `e2e/engine` thrown by `acquire` or `release`, such as a missing API key,
 fails the run as a configuration error with the provider's code, such as
 `INVALID_CONFIG` (exit code 2); any other error is
 `ENGINE_FAILURE` (exit code 3).
+
+For providers with `storage`, `release` must revoke the old lease's access
+before wiping app data. A worker may have failed to clear credentials or
+still have a write in flight. Don't reuse the device until the wipe succeeds.
 
 **`client`** is agent-device client configuration, as JSON data, applied on
 top of the session name and the `daemon` address. A lease that sets
@@ -742,6 +798,23 @@ service keeps, which the report links. A `record` that fails fails the
 attempt's launch. A `stop` that fails is tried one more time when the
 attempt ends. Import `ProviderRecording` and `ProviderRecordContext` from
 `@e2e-dev/mobile`.
+
+**`storage`** is optional (`DeviceProviderStorage`: `{ get, set, clear }`).
+When present, handles opened on the provider's leased devices declare
+`storage` (`EngineStorageData`: `{ data: Blob, expiresAt?: string }`),
+enabling `test.setup`, `session.save()`, `{ session }`, and `@e2e-dev/core`
+`context.storage.get()` / `launch(engine, { app, storage })`. Like `record`, these hooks run in the
+worker process with only the travelled `DeviceLease` fields, plus a
+`DeviceStorageContext` carrying `platform`, `appId`, `runId`, `targetName`,
+`env`, `timeoutMs`, `signal`, and `onMutate`. Once the engine calls a provider's
+`get()` or `set()`, it calls `clear()` when the handle closes, even if the hook
+failed. If cleanup fails, the engine retries on the next launch or worker
+disposal. Call `context.onMutate?.()` before changing app data so the engine
+invalidates stale screen references immediately. `set()` must replace
+the app's persisted storage wholesale and leave the app closed. Providers must treat
+`EngineStorageData` as credentials. Never persist, cache, log, or
+echo storage bytes in error messages. Leaving `storage` out omits `storage` on
+that provider's leases.
 </Accordion>
 
 <Accordion title="Example: a provider for a session API">
@@ -749,6 +822,7 @@ A typical session API needs three requests: create a session, poll it until
 the daemon is reachable, and stop it.
 
 ```ts title="device-provider.ts" expandable
+import { setTimeout as delay } from 'node:timers/promises';
 import type { DeviceProvider } from '@e2e-dev/mobile';
 
 /**
@@ -756,13 +830,23 @@ import type { DeviceProvider } from '@e2e-dev/mobile';
  * session. Replace the three requests with your service's API.
  */
 export function hostedDevices(options: { serviceUrl: string; image: string }): DeviceProvider {
+  async function stop(id: string, token: string, signal: AbortSignal) {
+    const response = await fetch(`${options.serviceUrl}/sessions/${id}/stop`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      signal,
+    });
+    if (!response.ok) throw new Error(`could not stop session ${id}: HTTP ${response.status}`);
+  }
+
   return {
     name: 'hosted-devices',
     async acquire(request) {
       const token = request.env['DEVICE_SERVICE_TOKEN'];
       if (token === undefined || token === '') throw new Error('DEVICE_SERVICE_TOKEN is not set');
       const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
-      // 1. Ask for a device; name the session after the run so it can be found later.
+      // If the run is cancelled during creation, we still need the session ID to stop it.
+      request.signal.throwIfAborted();
       const created = await fetch(`${options.serviceUrl}/sessions`, {
         method: 'POST',
         headers,
@@ -771,30 +855,34 @@ export function hostedDevices(options: { serviceUrl: string; image: string }): D
           image: options.image,
           name: `e2e ${request.runId} ${request.targetName} ${request.slot + 1}/${request.slots}`,
         }),
-        signal: request.signal,
+        signal: AbortSignal.timeout(60_000),
       });
       if (!created.ok) throw new Error(`device service: HTTP ${created.status}`);
       const { id } = (await created.json()) as { id: string };
-      // 2. Wait until the session exposes its agent-device daemon.
-      for (;;) {
-        const response = await fetch(`${options.serviceUrl}/sessions/${id}`, { headers, signal: request.signal });
-        const session = (await response.json()) as { status: string; daemonUrl?: string; daemonToken?: string; viewerUrl?: string };
-        if (session.status === 'ready' && session.daemonUrl !== undefined) {
-          if (session.viewerUrl !== undefined) request.log(`watch at ${session.viewerUrl}`);
-          return { id, daemon: { baseUrl: session.daemonUrl, authToken: session.daemonToken } };
+      try {
+        for (;;) {
+          request.signal.throwIfAborted();
+          const response = await fetch(`${options.serviceUrl}/sessions/${id}`, { headers, signal: request.signal });
+          if (!response.ok) throw new Error(`device service: HTTP ${response.status}`);
+          const session = (await response.json()) as { status: string; daemonUrl?: string; daemonToken?: string; viewerUrl?: string };
+          if (session.status === 'ready' && session.daemonUrl !== undefined) {
+            if (session.viewerUrl !== undefined) request.log(`watch at ${session.viewerUrl}`);
+            const auth = session.daemonToken === undefined ? {} : { authToken: session.daemonToken };
+            return { id, daemon: { baseUrl: session.daemonUrl, ...auth } };
+          }
+          if (session.status !== 'starting') throw new Error(`device service: session ${id} is ${session.status}`);
+          await delay(5_000, undefined, { signal: request.signal });
         }
-        if (session.status !== 'starting') throw new Error(`device service: session ${id} is ${session.status}`);
-        await new Promise((resolve) => setTimeout(resolve, 5_000));
+      } catch (cause) {
+        // Until acquire returns a lease, the engine cannot call release for this session.
+        await stop(id, token, AbortSignal.timeout(30_000)).catch((cleanup: unknown) => {
+          throw new AggregateError([cause, cleanup], `${String(cause)}\n${String(cleanup)}`, { cause });
+        });
+        throw cause;
       }
     },
     async release(lease, context) {
-      // 3. Stop the session; the run waits for this within cleanupTimeout.
-      const token = context.env['DEVICE_SERVICE_TOKEN'] ?? '';
-      await fetch(`${options.serviceUrl}/sessions/${lease.id}/stop`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-        signal: context.signal,
-      });
+      await stop(lease.id, context.env['DEVICE_SERVICE_TOKEN'] ?? '', context.signal);
     },
   };
 }
@@ -857,10 +945,10 @@ export function cloudDevices(options: { provider: string; plugin: string; device
 | On the web | On a device |
 | --- | --- |
 | `screen.navigate('/path')` and the agent's `navigate` verb | No app URL. `app.open()` launches `app.bundleId` fresh, and `screen.navigate(url)` opens a deep link or web link into it. With [`app.linkBase`](/reference/config#linkbase), `screen.navigate('/path')` opens the path as a link |
-| `test.setup` saves a session, `session:` restores it | Not available. A simulator has no portable session snapshot; sign in per test or seed the app |
+| `test.setup` saves a session, `session:` restores it | Local iOS simulators (app container, App Groups, preferences, simulator-wide keychain) and local Android emulators or devices (`/data/data/<package>` via `run-as` for debuggable builds, or root on Google APIs emulators), plus any `DeviceProvider` that implements `storage`. Requires a reverse-DNS `app.bundleId` installed beforehand. The built-in local backend does not support physical iOS devices (a `DeviceProvider` with `storage` determines its own device support); hosted providers without `storage` cannot save sessions. |
 | Secret input | `type_secret` and `screen.getByLabel(...).fill(secret)` fill declared secrets into secure fields |
 | `--video` writes a WebM screencast | `--video` writes an MP4 of the device screen (`videoTouches: true` shows taps), or keeps a device provider's own recording |
-| The cache anchors on the page path | The cache anchors on the location `<bundle id> / <screen title>`, the title read off the navigation bar on iOS and the toolbar on Android |
+| The cache anchors on the page path | The cache anchors on `<bundle id> / <screen title>`. iOS uses the navigation bar title or, when the bar is absent, the [top heading](/reference/mobile#replay-cache-on-a-device). Android uses the toolbar title |
 
 ### Known device limitations
 
@@ -895,6 +983,39 @@ export function cloudDevices(options: { provider: string; plugin: string; device
   Android 16 emulator is one), `context.clipboard()` and
   `context.setClipboard()` throw `UNSUPPORTED_CAPABILITY`. To check a copy,
   paste into a field and read the field back.
+- On iOS simulators, `test.setup` / `session` snapshots the simulator's
+  keychain database alongside the app container. Use dedicated test simulators,
+  not simulators with personal accounts.
+- Mobile session restore runs when an attempt launches, before
+  fixtures that call `app.install()`. Set `app.bundleId` to your bundle id
+  or package name (not a display name) and install the app on each worker
+  device beforehand (do not pass `{ reinstall: true }` in a fixture after
+  restore).
+- Both saving (`session.save()`) and restoring (`{ session }`) clear the
+  app's persisted state when the attempt ends (on local iOS simulators, this
+  also resets the simulator keychain; on local Android devices, capture and
+  cleanup cover `/data/data/<package>` only, not app-specific external
+  storage, `/data/user_de/0/<package>`, or Android `AccountManager` accounts,
+  so clear those separately if your app stores credentials there; a
+  `DeviceProvider` with `storage` defines its own cleanup through `clear`), so
+  signed-in credentials do not carry into a later sessionless test on that
+  worker.
+- On Android, user 0 must be active. Keystore keys are device-bound and cannot be exported:
+  apps using `expo-secure-store`, `EncryptedSharedPreferences`, or
+  `react-native-keychain` only decrypt restored sessions on the same emulator.
+  Use `workers: 1` for the primary device and sign in separately on any second
+  device opened by [`launch`](/reference/context#launch). Unencrypted storage (`SharedPreferences`,
+  `AsyncStorage`, SQLite, MMKV, WebView) transfers across emulators. Android
+  capture stops the app (`am force-stop --user 0`) before archiving
+  `/data/data/<package>` so SQLite databases and their WAL files form a
+  crash-consistent snapshot. This leaves the device on the launcher. Call
+  `session.save()` at the end of `test.setup` (or call `app.open()` again
+  before making further screen assertions).
+- When `AGENT_DEVICE_DAEMON_BASE_URL` points a non-provider target at a remote
+  agent-device daemon, opened handles omit `storage` so the local backend
+  cannot touch devices on the wrong host (causing `session.save()` and
+  `{ session }` to fail with `UNSUPPORTED_CAPABILITY`); use a `DeviceProvider`
+  with `storage` for remote daemons.
 - On an iPhone Duo, `--video` records the display that was lit when the
   recording started. After `context.fold` moves the app to the other display,
   the rest of the video is black.

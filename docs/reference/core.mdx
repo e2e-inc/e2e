@@ -34,6 +34,8 @@ console.log(await context.screen.getByTestId('sale-price').textContent());
 
 ### Launching
 
+<Fold>
+
 | Function | Returns |
 | --- | --- |
 | [`launch`](#launch) | `Promise<Context>` |
@@ -111,7 +113,10 @@ properties set to `undefined` and rejects `undefined` entries in arrays.
   handle to close. Each wait has its own cleanup timeout. Other contexts stay
   open. Close any context you already received.
 - `artifactsDir` holds screenshots, downloads and recordings. Closing the engine
-  removes its temporary directory. A directory you specify is kept.
+  removes its temporary directory. If removal fails, `dispose()` reports the
+  path and reason through `onEvent` as a `notice` or, without a listener,
+  through `process.emitWarning()`. Only other cleanup failures cause rejection.
+  A directory you specify is kept.
 - `cwd` sets the base for upload paths, `artifactsDir` and the cache directory.
 - [`onEvent`](#onevent) receives events from every context on the engine.
 
@@ -180,7 +185,7 @@ any context sharing the engine. Import the type from `@e2e-dev/core`.
 | `network` | `method`, `url`, `status?`, `error?` | A request that failed or was answered with an error status. |
 | `system` | `level`, `text` | A line from the system the app runs on, such as a crash. |
 | `navigation` | `line` | Where the app went on its own. |
-| `error` | `error` | A failure on a path no call awaited, such as a throwing route handler. The context's `dispose()` fails with it too, not the next call. |
+| `error` | `error` | A failure on a path no call awaited, such as a throwing route handler. The error can fail a call already in progress. Otherwise, the next call into that context fails before it reaches the engine. If the error is still pending at `dispose()`, disposal fails. |
 
 Every event arrives with the secrets redacted, the `app.basicAuth` password
 among them. An `error` arrives as a copy of the error with its message and
@@ -247,6 +252,8 @@ import { secrets } from '@e2e-dev/core';
 await context.screen.getByLabel('Password').fill(secrets.get('SHOP_PASSWORD'));
 ```
 
+</Fold>
+
 ### Context
 
 `launch()` returns a `Context<Engine>`. TypeScript infers
@@ -255,7 +262,7 @@ the engine, so `launch(web())` gives you `context.cookies()` and
 from `@e2e-dev/core` for a helper that works with every engine, or use
 `Context<WebEngine>` for one that needs browser methods.
 
-The [test fixture](/reference/context#types) uses `Context` from `e2e`.
+The [test fixture](/reference/context) uses `Context` from `e2e`.
 It adds `name` and `target` to each context.
 
 | Member | Returns |
@@ -281,11 +288,13 @@ It adds `name` and `target` to each context.
   context is closed, and Node.js ends the program there.
 </Note>
 
+<Fold>
+
 #### `agent`
 
 Configure agents by name in `launch`. The same [agent methods](/reference/agent)
 work in a program and a test. Calls use `default` unless you select another
-agent. A built-in agent without a model throws `MODEL_UNAVAILABLE`.
+agent. A built-in agent can replay recordings without a model. Live calls without a model throw `MODEL_UNAVAILABLE`.
 
 ```ts
 await using cart = await launch(web(), {
@@ -312,7 +321,7 @@ and set `cache` on `launch`. Replace `act`'s `cacheKey` with a context `name`.
 #### `storage`
 
 The context's persisted storage as one `Blob`: cookies and local storage on
-a browser.
+a browser, or app data on [supported mobile devices](/mobile#what-differs-from-the-web).
 
 | Method | Returns |
 | --- | --- |
@@ -320,9 +329,12 @@ a browser.
 | `set(storage)` | `Promise<void>` |
 | `clear()` | `Promise<void>` |
 
-`set` closes the app if it runs and replaces the whole storage with what
-`get()` returned, and `clear` closes it and empties it. The app stays
-closed: open it again with `app.open()`. The blob holds credentials in the clear: keep it out of logs
+`set` closes the app if it's running and replaces the whole storage with what
+`get()` returned. `clear` clears browser storage or resets the mobile app.
+On iOS, it leaves keychain items in place, so the app may stay signed in.
+Both leave the app closed. Open it again with `app.open()`.
+
+The blob holds credentials in the clear: keep it out of logs
 and version control. Restored in the same process, the same `Blob` object
 `get()` returned has the secret values of the context that read it redacted,
 and is refused with `SESSION_MISMATCH` by a context of another engine, engine
@@ -331,8 +343,8 @@ and with `SESSION_EXPIRED` once the storage it holds has expired. A copy
 (`blob.slice()`, `new Blob([blob])`) or bytes loaded from disk carry none of
 these, so configure the secrets on the restoring context. A blob that holds
 no storage the engine wrote is refused with `SESSION_INVALID`. On `web()`,
-that error leaves open tabs and their storage intact. An engine with no storage to read, such as `mobile()`,
-throws `UNSUPPORTED_CAPABILITY` from `get` and `set`.
+that error leaves open tabs and their storage intact. An engine with no storage to read, including a mobile
+provider without `storage`, throws `UNSUPPORTED_CAPABILITY` from `get` and `set`.
 
 ```ts
 const storage = await context.storage.get();
@@ -367,6 +379,8 @@ disable replay. Every context uses the launch settings.
 
 [Replay recorded steps](/core#replay-recorded-steps) says how a recording is
 keyed and when it is saved.
+
+</Fold>
 
 ## Related
 
