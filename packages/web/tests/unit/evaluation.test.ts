@@ -73,6 +73,12 @@ describe('pageValueEncoder', () => {
     expect(() => encodePageValue(cyclic)).toThrow(expect.objectContaining({ invalid: 'contains a cycle' }));
   });
 
+  it('rejects a shared result that would hold too many values once each object counts at every place it appears', () => {
+    let doubled: unknown = 0;
+    for (let level = 0; level < 40; level++) doubled = [doubled, doubled];
+    expect(() => roundTrip(doubled)).toThrow(expect.objectContaining({ code: 'INVALID_ARGUMENT' }));
+  });
+
   it('decodes a result nested deeper than the host stack allows recursion', () => {
     const depth = 20_000;
     const wire = `${'[1,["next",'.repeat(depth)}null${']]'.repeat(depth)}`;

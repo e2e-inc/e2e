@@ -239,17 +239,33 @@ interface DecodeFrame {
   readonly list: JsonValue[] | undefined;
   readonly record: Record<string, JsonValue>;
   next: number;
+  values: number;
 }
+
+const MAX_RESULT_VALUES = 2 ** 25;
 
 function decodeValue(wire: unknown): JsonValue {
   const built: JsonValue[] = [];
   const complete: boolean[] = [];
+  const values: number[] = [];
   const open: DecodeFrame[] = [];
+  const count = (frame: DecodeFrame | undefined, more: number): void => {
+    if (frame === undefined) return;
+    frame.values += more;
+    if (frame.values > MAX_RESULT_VALUES) {
+      throw new TestError('INVALID_ARGUMENT', `evaluate result holds more than ${String(MAX_RESULT_VALUES)} values, counting a shared object at each place it appears`);
+    }
+  };
   const decode = (node: unknown): JsonValue => {
-    if (!Array.isArray(node)) return node as JsonValue;
+    const parent = open.at(-1);
+    if (!Array.isArray(node)) {
+      count(parent, 1);
+      return node as JsonValue;
+    }
     const [kind, body] = node as [unknown, unknown];
     if (kind === 2) {
       if (typeof body !== 'number' || complete[body] !== true) throw unreadable();
+      count(parent, values[body]!);
       return built[body]!;
     }
     if (!Array.isArray(body) || (kind !== 0 && kind !== 1)) throw unreadable();
@@ -257,7 +273,7 @@ function decodeValue(wire: unknown): JsonValue {
     const list: JsonValue[] | undefined = kind === 0 ? [] : undefined;
     const record: Record<string, JsonValue> = {};
     built[id] = list ?? record;
-    open.push({ id, body, list, record, next: 0 });
+    open.push({ id, body, list, record, next: 0, values: 1 });
     return built[id];
   };
   const root = decode(wire);
@@ -265,7 +281,9 @@ function decodeValue(wire: unknown): JsonValue {
     const at = frame.next;
     if (at >= frame.body.length) {
       complete[frame.id] = true;
+      values[frame.id] = frame.values;
       open.pop();
+      count(open.at(-1), frame.values);
       continue;
     }
     if (frame.list !== undefined) {
