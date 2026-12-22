@@ -3357,7 +3357,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
           .map((id): Element | null => ('getElementById' in root ? root.getElementById(id) : ownerDocOf(el).getElementById(id)))
           .filter((node): node is Element => node !== null));
         return Array.from(targets)
-          .map((node) => normalizeText(rawAccTextOf(node, new Set(), false, includeHidden, false, false, true)))
+          .map((node) => normalizeText(rawAccTextOf(node, new Set(), false, includeHidden || isAriaHidden(node), false, false, true)))
           .filter(Boolean)
           .join(' ');
       }
