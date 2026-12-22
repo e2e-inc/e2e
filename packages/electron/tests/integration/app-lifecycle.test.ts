@@ -218,6 +218,7 @@ describe('opening the app', () => {
     await context.app.open({ env: { LANGUAGE: '', LC_ALL: 'en_US.UTF-8' } });
 
     expect(await context.screen.evaluate(() => navigator.language)).toBe('de');
+    expect(await context.app.evaluate(({ app }) => app.commandLine.getSwitchValue('lang'))).toBe('de');
   });
 });
 
