@@ -409,6 +409,6 @@ function exitReason(stderr: string): string {
 }
 
 function nodeCrashMessage(dump: string): string | undefined {
-  const [, ...afterCarets] = dump.split(/^[ \t]*\^+\n\n?(?=\S)/m);
-  return afterCarets.at(-1)?.replace(/\n\S* {4,}at [^]*$/, '').trim();
+  const [, ...afterExcerpts] = dump.split(/^.+:\d+\n.*\n[ \t]*\^+\n/m);
+  return afterExcerpts.at(-1)?.replace(/\n\S* {4,}at .*(?::\d+:\d+|<anonymous>)\S*(?: \{)?\n[^]*$/, '').trim();
 }

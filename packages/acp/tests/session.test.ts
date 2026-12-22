@@ -60,6 +60,8 @@ describe('ACP session errors', () => {
 
   it.each([
     ['a thrown multi-line error', 'throw new Error("invalid settings:\\n  model is required")', /^the agent exited \(code 1\): Error: invalid settings:\n {2}model is required$/],
+    ['a message that quotes a caret and an indented "at" line', 'throw new Error("invalid settings:\\n  ^\\n\\n    at least one model is required\\nset model")', /^the agent exited \(code 1\): Error: invalid settings:\n {2}\^\n\n {4}at least one model is required\nset model$/],
+    ['a worker syntax error', 'import { Worker } from "node:worker_threads"; new Worker("import vm from \\"node:vm\\"; vm.runInThisContext(\\"const a = ;\\")", { eval: true })', /^the agent exited \(code 1\): SyntaxError: Unexpected token ';'$/],
     ['an unhandled rejection after a logged error', 'try { JSON.parse("{bad") } catch (error) { console.error(error) } Promise.reject(new TypeError("no session"))', /^the agent exited \(code 1\): TypeError: no session$/],
     ['a missing module', 'import "missing-adapter"', /^the agent exited \(code 1\): Error \[ERR_MODULE_NOT_FOUND\]: Cannot find package 'missing-adapter' imported from [^\n]+$/],
     ['a thrown value without a stack', 'throw "no login"', /^the agent exited \(code 1\): no login\n\(Use `node --trace-uncaught [^\n]+$/],
