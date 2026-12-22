@@ -29,7 +29,7 @@ import {
   type ViewportPoint,
   withTimeout,
 } from '@e2e-dev/core/engine';
-import { actionableTarget, beforeDeadline, confirmUnderPointer, ENDED, op, requireEditableFocus, RETRY_ALIGNS, toPage, waitFrames, waitReady, whole, type ActionableTarget, type Box, type NodeTarget } from './actionability.ts';
+import { actionableTarget, beforeDeadline, confirmUnderPointer, ENDED, missedUnderPointer, op, requireEditableFocus, RETRY_ALIGNS, toPage, waitFrames, waitReady, whole, type ActionableTarget, type Box, type NodeTarget } from './actionability.ts';
 import type { Session } from './cdp/connection.ts';
 import type { MouseButton } from './cdp/input.ts';
 import { classifyCdpActionError, classifyCdpInputError, isDisconnectedError, isPreMutationDetached, isStaleProtocolError, lostFocus, notActionable, stale } from './errors.ts';
@@ -94,6 +94,12 @@ class TabBudget extends CallBudget {
 }
 
 async function currentMatch(page: CdpPage, registry: CdpRefRegistry, home: RefHome, deadline: Deadline, signal: AbortSignal): Promise<Pick<RefHome, 'frameId' | 'registryId'>> {
+  const match = await matchOf(page, registry, home, deadline, signal);
+  if (match === undefined) throw stale('the located element changed before the action ran');
+  return match;
+}
+
+async function matchOf(page: CdpPage, registry: CdpRefRegistry, home: RefHome, deadline: Deadline, signal: AbortSignal): Promise<Pick<RefHome, 'frameId' | 'registryId'> | undefined> {
   const { unique } = home;
   if (unique === undefined) return home;
   const { homes = [] } = await locate(page, unique.expression, {
@@ -106,11 +112,8 @@ async function currentMatch(page: CdpPage, registry: CdpRefRegistry, home: RefHo
     if (cause instanceof EngineError && cause.code === 'FRAME_NOT_FOUND') throw stale('the frame the element was in changed before the action ran', cause);
     throw cause;
   });
-  const [match] = homes;
-  if (homes.length !== 1 || match === undefined) {
-    throw stale(homes.length > 1 ? 'the locator now matches more than one element' : 'the located element changed before the action ran');
-  }
-  return match;
+  if (homes.length > 1) throw stale('the locator now matches more than one element');
+  return homes[0];
 }
 
 async function verifyUnique(page: CdpPage, registry: CdpRefRegistry, home: RefHome, deadline: Deadline, signal: AbortSignal): Promise<void> {
@@ -279,7 +282,7 @@ async function primaryTap(step: Step, skip?: () => Promise<boolean>): Promise<vo
   if (step.touchscreen) return touchTapNode(step, 1, undefined, skip);
   const target = await actionableTarget(step, true);
   if (skip !== undefined && (await skip())) return;
-  await clickNode(step, target, {});
+  await clickNode(step, target, {}, skip);
 }
 
 async function focus(step: Step): Promise<void> {
@@ -709,11 +712,34 @@ interface DropTarget {
   readonly found: ActionableTarget;
 }
 
+async function untilMatched<T>(step: Step, home: RefHome, use: (node: NodeTarget) => Promise<T>): Promise<T> {
+  let result: { readonly value: T } | undefined;
+  let reason = 'the located element changed before the action ran';
+  await pollCondition({
+    deadline: step.deadline,
+    signal: step.call.signal,
+    negated: false,
+    evaluate: async () => {
+      const match = await matchOf(step.page, step.registry, home, step.deadline, step.call.signal);
+      if (match === undefined) return false;
+      try {
+        result = { value: await use({ page: step.page, frameId: match.frameId, registryId: match.registryId, call: step.call, deadline: step.deadline }) };
+        return true;
+      } catch (cause) {
+        if (!isStaleProtocolError(cause) && !isPreMutationDetached(cause) && !isDetached(cause)) throw cause;
+        reason = cause instanceof EngineError ? cause.message : 'the located element changed before the action ran';
+        return false;
+      }
+    },
+    onTimeout: () => stale(reason),
+  });
+  if (result === undefined) throw stale(reason);
+  return result.value;
+}
+
 async function dropTarget(step: Step, home: RefHome, scroll = true): Promise<DropTarget> {
   try {
-    const { frameId, registryId } = await currentMatch(step.page, step.registry, home, step.deadline, step.call.signal);
-    const node: NodeTarget = { page: step.page, frameId, registryId, call: step.call, deadline: step.deadline };
-    return { node, found: await unrounded(node, await actionableTarget(node, false, { scroll })) };
+    return await untilMatched(step, home, async (node) => ({ node, found: await unrounded(node, await actionableTarget(node, false, { scroll })) }));
   } catch (cause) {
     if (!(cause instanceof EngineError)) throw cause;
     const reason = `the drop target ${cause.message.replace(/^the element /, '')}`;
@@ -763,10 +789,10 @@ async function dragTo(step: Step, action: ActionOf<'dragTo'>): Promise<void> {
       let preview: Awaited<ReturnType<NodeOps['dragTargetPreview']>>;
       let other: NodeTarget;
       try {
-        const { frameId, registryId } = await currentMatch(page, registry, otherHome, step.deadline, step.call.signal);
-        other = { page, frameId, registryId, call: step.call, deadline: step.deadline };
-        await waitReady(other, 'checkVisible');
-        preview = await op(other, 'dragTargetPreview');
+        ({ other, preview } = await untilMatched(step, otherHome, async (node) => {
+          await waitReady(node, 'checkVisible');
+          return { other: node, preview: await op(node, 'dragTargetPreview') };
+        }));
       } catch (cause) {
         if (budget.sent && cause instanceof EngineError && (cause.code === 'NOT_ACTIONABLE' || cause.code === 'NODE_STALE')) {
           throw new EngineError('ACTION_MAY_HAVE_COMMITTED', `the drop target ${cause.message.replace(/^the element /, '')}, and the source was already pressed`, { retryable: false, cause });
@@ -887,17 +913,23 @@ async function click(page: CdpPage, budget: CallBudget, at: ViewportPoint, optio
   ));
 }
 
-async function clickNode(step: Step, target: ActionableTarget, options: ClickOptions): Promise<void> {
+async function clickNode(step: Step, target: ActionableTarget, options: ClickOptions, skip?: () => Promise<boolean>): Promise<void> {
   const { page, budget } = step;
-  const { point } = target;
   const { modifiers } = options;
   const run = async (): Promise<void> => {
-    if (!page.mouse.isAt(point.x, point.y)) {
-      budget.check();
-      await page.mouse.move(point.x, point.y, gesture(budget));
+    let at = target;
+    for (;;) {
+      if (!page.mouse.isAt(at.point.x, at.point.y)) {
+        budget.check();
+        await page.mouse.move(at.point.x, at.point.y, gesture(budget));
+      }
+      const missed = await missedUnderPointer(step, at);
+      if (missed === undefined) break;
+      if (step.deadline.expired()) throw notActionable(`the element cannot take the action: ${missed}`);
+      at = await actionableTarget(step, true);
+      if (skip !== undefined && (await skip())) return;
     }
-    await confirmUnderPointer(step, target);
-    await click(page, budget, point, { ...options, modifiers: [] });
+    await click(page, budget, at.point, { ...options, modifiers: [] });
   };
   if (modifiers === undefined) return run();
   await page.keyboard.withModifiers(modifiers, gesture(budget), run, true);

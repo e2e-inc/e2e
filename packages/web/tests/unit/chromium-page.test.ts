@@ -126,6 +126,8 @@ const PAGES: Readonly<Record<string, string>> = {
     document.body.append(document.adoptNode(parsed.getElementById('host')));
   </script></body></html>`,
   '/disables-on-hover': `<!doctype html><body><button onclick="globalThis.taps += 1" onpointerenter="this.disabled = true">Save</button><script>globalThis.taps = 0;</script></body>`,
+  '/flees-pointer': `<!doctype html><body><button onclick="globalThis.taps += 1" onpointerenter="this.style.marginLeft = this.style.marginLeft === '' ? '300px' : ''">Save</button><button onclick="globalThis.taps += 1">Other</button><script>globalThis.taps = 0;</script></body>`,
+  '/checks-on-hover': `<!doctype html><body><input id="box" type="checkbox" aria-label="Agree" onpointerenter="this.checked = true; this.style.marginLeft = '300px'"></body>`,
   '/tracks-pointer': `<!doctype html><body><div id="board" style="width:300px;height:200px">Board</div><script>
     let last = null;
     board.addEventListener('mousemove', (event) => { last = [event.offsetX, event.offsetY]; });
@@ -181,6 +183,8 @@ const PAGES: Readonly<Record<string, string>> = {
   </script></body>`,
   '/lane-remounts-on-press': remountsLane('mousedown'),
   '/lane-remounts-on-dragstart': remountsLane('dragstart'),
+  '/lane-returns-after-press': remountsLane('mousedown', 'lane.remove(); setTimeout(() => document.body.append(fresh), 250);'),
+  '/lane-hides-then-remounts-after-press': remountsLane('mousedown', "lane.style.visibility = 'hidden'; setTimeout(() => lane.replaceWith(fresh), 250);"),
   '/frame-shifts-on-hover': `<!doctype html><body style="margin:0"><style>#row { display: flex; justify-content: flex-end; width: 400px } #reveal { display: none; width: 120px; height: 60px } #row:hover #reveal { display: block }</style>
     <div id="row"><iframe id="f" srcdoc="<body style='margin:0'><button id='b' style='width:80px;height:40px'>Target</button></body>" style="width:100px;height:60px;border:0"></iframe><div id="reveal">Reveal</div></div></body>`,
   '/drag-escape': `<!doctype html><body style="margin:0"><style>div { width: 200px; height: 80px }</style><div id="clip" draggable="true">Clip</div><div id="track">Timeline</div><script>
@@ -263,7 +267,7 @@ function showsArchive(trigger: 'pointerdown' | 'dragstart'): string {
   </script></body>`;
 }
 
-function remountsLane(trigger: 'mousedown' | 'dragstart'): string {
+function remountsLane(trigger: 'mousedown' | 'dragstart', swap = 'lane.replaceWith(fresh);'): string {
   return `<!doctype html><body><style>#card, #lane { position: absolute; top: 60px; width: 120px; height: 60px; background: #ccc } #lane { left: 300px }</style>
     <div id="card" draggable="true">Dispatch</div><div id="lane">Assigned</div><script>
     const card = document.querySelector('#card');
@@ -273,7 +277,7 @@ function remountsLane(trigger: 'mousedown' | 'dragstart'): string {
       const fresh = lane.cloneNode(true);
       fresh.addEventListener('dragover', (event) => event.preventDefault());
       fresh.addEventListener('drop', (event) => { event.preventDefault(); fresh.textContent = event.dataTransfer.getData('text/plain'); });
-      lane.replaceWith(fresh);
+      ${swap}
     });
   </script></body>`;
 }
@@ -847,13 +851,23 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
-  it('presses nothing on a button that disables itself as the pointer enters', async () => {
-    const own = await tab('/disables-on-hover');
+  it.each(['/disables-on-hover', '/flees-pointer'])('presses nothing on a button that keeps refusing the pointer as it enters (%s)', async (route) => {
+    const own = await tab(route);
     try {
       const [button] = await nodesOn(own, role('button', 'Save'));
-      await expect(performOnNode(own, registry, button!.ref, { kind: 'tap' }, call())).rejects.toMatchObject({ code: 'NODE_STALE' });
+      await expect(performOnNode(own, registry, button!.ref, { kind: 'tap' }, call(1_000))).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
       expect(await own.evaluateMainWorld<number>(own.mainFrame, 'globalThis.taps')).toBe(0);
       expect(own.mouse.pressed()).toEqual([]);
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('leaves a checkbox checked that the app checked as it moved away from the pointer', async () => {
+    const own = await tab('/checks-on-hover');
+    try {
+      await performOnNode(own, registry, (await onlyNode(own, '#box')).ref, { kind: 'check' }, call(2_000));
+      expect(await own.evaluateMainWorld<boolean>(own.mainFrame, 'document.querySelector("#box").checked')).toBe(true);
     } finally {
       await own.close();
     }
@@ -922,16 +936,16 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
-  it('presses nothing on the row a re-sort moved under a pointer that rests on the point', async () => {
+  it('presses the row a re-sort moved away from a pointer that rests on the point, not the row moved under it', async () => {
     const own = await tab('/resorts');
     const hits = (): Promise<string[]> => own.evaluateMainWorld<string[]>(own.mainFrame, 'globalThis.hits');
     try {
       await performOnNode(own, registry, (await onlyNode(own, 'button >> nth=0')).ref, { kind: 'tap' }, call());
       const [arsenal] = await nodesOn(own, role('button', 'Bet Arsenal'));
       await own.evaluateMainWorld(own.mainFrame, 'globalThis.armed = true');
-      await expect(performOnNode(own, registry, arsenal!.ref, { kind: 'tap' }, call())).rejects.toMatchObject({ code: 'NODE_STALE' });
+      await performOnNode(own, registry, arsenal!.ref, { kind: 'tap' }, call());
       expect(await own.evaluateMainWorld<boolean>(own.mainFrame, 'globalThis.armed')).toBe(false);
-      expect(await hits()).toEqual(['Bet Arsenal']);
+      expect(await hits()).toEqual(['Bet Arsenal', 'Bet Arsenal']);
     } finally {
       await own.close();
     }
@@ -1108,7 +1122,7 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
-  it.each(['/lane-remounts-on-press', '/lane-remounts-on-dragstart'])('drops on the one element the target locator names after %s replaced it', async (pathname) => {
+  it.each(['/lane-remounts-on-press', '/lane-remounts-on-dragstart', '/lane-returns-after-press', '/lane-hides-then-remounts-after-press'])('drops on the one element the target locator names after %s replaced it', async (pathname) => {
     const own = await tab(pathname);
     try {
       const source = await onlyNode(own, '#card');

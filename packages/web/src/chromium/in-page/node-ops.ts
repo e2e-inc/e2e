@@ -775,8 +775,8 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     return scrolls(scrolling) ? scrolling : null;
   };
   let scrolled = false;
-  const scroll = (target: Element, block: ScrollAlign, before = elRect(target)): void => {
-    target.scrollIntoView({ block, inline: block, behavior: 'instant' });
+  const scroll = (target: Element, block: ScrollLogicalPosition, before = elRect(target), inline = block): void => {
+    target.scrollIntoView({ block, inline, behavior: 'instant' });
     const after = elRect(target);
     scrolled = before.left !== after.left || before.top !== after.top;
   };
@@ -1241,11 +1241,11 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       };
       const needsTwoFrames = scrolled || initial.own === null || animated();
       const scriptless = document.visibilityState !== 'hidden' && matchMedia('(scripting: none)').matches;
-      const frame = (): Promise<boolean> => {
-        if (document.visibilityState === 'hidden' || scriptless) return Promise.resolve(false);
-        return new Promise<boolean>((resolve) => {
-          const clock = Reflect.get(window, '__pwClock') as ClockHost['__pwClock'];
-          const native = clock?.builtins ?? window;
+      const frame = async (): Promise<boolean> => {
+        if (document.visibilityState === 'hidden' || scriptless) return false;
+        const clock = Reflect.get(window, '__pwClock') as ClockHost['__pwClock'];
+        const native = clock?.builtins ?? window;
+        const rendered = await new Promise<boolean>((resolve) => {
           const timer = native.setTimeout(() => {
             native.cancelAnimationFrame(request);
             resolve(false);
@@ -1255,6 +1255,18 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
             resolve(true);
           });
         });
+        if (clock?.controller.running?.() !== true) return rendered;
+        await new Promise<void>((resolve) => {
+          const timer = native.setTimeout(() => {
+            window.cancelAnimationFrame(request);
+            resolve();
+          }, 100);
+          const request = window.requestAnimationFrame(() => {
+            native.clearTimeout(timer);
+            resolve();
+          });
+        });
+        return rendered;
       };
       const changed = (before: ReturnType<typeof read>, after: ReturnType<typeof read>): boolean =>
         before === null || after === null ||
@@ -1294,8 +1306,11 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const target = laidOut(subject);
       if (clientRectsOf(target).length === 0) return false;
       const rect = elRect(target);
-      const inside = rect.top >= 0 && rect.left >= 0 && rect.bottom <= viewHeight() && rect.right <= viewWidth();
-      if (!inside || (rect.width > 0 && rect.height > 0 && intersection(target, rect).ratio < 1)) scroll(target, 'center', rect);
+      const shown = clippedRect(target, rect);
+      const across = shown.left <= rect.left && shown.right >= rect.right;
+      const down = shown.top <= rect.top && shown.bottom >= rect.bottom;
+      const [block, inline] = getComputedStyle(target).writingMode.startsWith('horizontal') ? [down, across] : [across, down];
+      if (!across || !down) scroll(target, block ? 'nearest' : 'center', rect, inline ? 'nearest' : 'center');
       return true;
     },
     selectAll() {
