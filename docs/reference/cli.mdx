@@ -893,7 +893,7 @@ a fresh checkout, as in CI, there is no record and every test runs.
 - A test whose tree is the working tree as it is, is left out. The report
   and the summary name `since-last-run` as the filter that left it out. A
   run left with no test passes.
-- `--since-last-run` compares the app by its
+- `--since-last-run` compares apps by
   [`appIdentity`](/reference/config#appidentity) alone. It leaves out a test
   that passed under the same `appIdentity`, even if the URL changed.
 - Every other selected test runs: one that passed against other files, did
@@ -1892,23 +1892,15 @@ A matching `report-with-reruns.json` takes precedence over
 recorded commits, targets with their environments and the apps they ran
 against, and test and agent selection. Fresh shards with runnable tests must have the same repeat
 count. A shard with no recorded commit can merge with shards that agree on
-a commit. Different config digests or engine metadata produce a warning.
-A missing shard fails the merge. A shard that
+a commit. Different `run.project.digest` values or engine metadata produce a
+warning. What goes into `run.project.digest` can change in any release, so
+don't rely on it in scripts. A missing shard fails the merge. A shard that
 still owes results after a rerun requires its matching folded report.
 
-Each target counts as the same app when it has the same
-[`appIdentity`](/reference/config#appidentity) in every shard:
-
-- Shards that share an `appIdentity`, or `service:<name>` for a
-  [served web app](/reference/config#a-served-app), merge even when they ran
-  against different URLs. Give each deployment its own `appIdentity` when their
-  results must not mix.
-- A build or `file:` app inside the project uses its path from the project
-  root, so checkouts in different directories merge.
-
-`e2e merge-reports` compares `run.project.digest` to spot shards with
-different configs. What goes into that digest can change in any release, so
-don't rely on it in scripts.
+Each target needs the same [`appIdentity`](/reference/config#appidentity) in
+every shard that ran it, or the merge fails. Shards with the same
+`appIdentity` merge even when they ran against different URLs, so give each
+deployment its own `appIdentity` to keep their results apart.
 
 | Flag | Meaning |
 | --- | --- |

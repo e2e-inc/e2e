@@ -601,8 +601,8 @@ Each target uses the platform its engine declares.
 
 #### `appIdentity`
 
-Names the app under test. e2e reuses recordings and saved sessions only for
-the same app.
+`appIdentity` names the app under test. e2e reuses recordings and saved
+sessions only for the same app.
 
 ```ts
 appIdentity: 'checkout-web', // default: the engine's name for the app
@@ -618,16 +618,15 @@ Without it, the engine names the app:
 | `mobile()`, `desktop()` | `bundleId`, else `appPath` from the project root |
 | `electron()` | `appPath`, else `executablePath`, from the project root |
 
-- Set `appIdentity` when that default name changes while the app stays the
-  same, such as preview URLs, build paths with a version in them, or
-  per-branch bundle ids.
+- Set `appIdentity` when the default changes for the same app, such as preview
+  URLs, versioned build paths, or per-branch bundle ids.
 - [`e2e merge-reports`](/reference/cli#e2e-merge-reports) and
-  [`--since-last-run`](/reference/cli#since-last-run) compare `appIdentity`
-  too, without looking at the URL behind it.
+  [`--since-last-run`](/reference/cli#since-last-run) also compare
+  `appIdentity` and ignore the URL behind it.
 
 <Note>
-Give different apps different names. Recordings made on one app replay on
-another that shares its `appIdentity`.
+Give each app its own name. Two apps with the same `appIdentity` replay each
+other's recordings.
 </Note>
 
 #### `environment`
@@ -720,12 +719,12 @@ one it can't drive.
 - An unknown key in `app` fails with a did-you-mean.
 
 <Note>
-The old spellings fail at config load with `INVALID_CONFIG`: an `app` key on
-the target (move `app.identity` to the target's `appIdentity`, `app.environment`
-to its `environment`, `app.command` into a [`server()`](#server) service, and
-the rest into the engine's `app`), a target's `command` or `readyUrl` (declare
-the process as a `server()` service), a top-level `app` or `url`, and
-`web({ url })`.
+Old config keys fail at load with `INVALID_CONFIG`: a top-level `app` or
+`url`, `web({ url })`, a target's `command` or `readyUrl`, and a target's
+`app`. Move `command`, `readyUrl`, or `app.command` into a
+[`server()`](#server) service. Move `app.identity` to `appIdentity`,
+`app.environment` to `environment`, and the rest of the target's `app` into
+the engine's `app`.
 </Note>
 
 <Fold>

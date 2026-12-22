@@ -1517,19 +1517,18 @@ reuses recordings, saved sessions, and storage only for the same app, and
 target, `launch()`, or `prepare()` sets `appIdentity`, that value replaces the
 engine's.
 
-- Return the same value in every process and checkout, such as a bundle ID,
-  a URL's origin and path, or `service:<name>`. Return a constant like
-  `'empty'` for an engine that drives no app.
-- Reports show it. Leave out credentials, query strings, and fragments.
+- Return the same value in every process and checkout, such as a bundle ID, a
+  URL's origin and path, or `service:<name>`. Return a constant like `'empty'`
+  when the engine drives no app.
+- Reports show this value, so leave out credentials, query strings, and
+  fragments.
 - For an app named by a path, return `portableAppPath(appPath, projectRoot)`.
-  A path inside the project becomes relative to `projectRoot`, so checkouts
-  in different directories agree, while a path outside stays as given. It
-  converts backslashes to `/`, collapses `.` and `..` segments, and drops a
-  trailing slash.
+  It makes paths inside the project relative to `projectRoot` so checkouts in
+  different directories agree, and leaves paths outside as given.
 
 | Throws | When |
 | --- | --- |
-| `INVALID_CONFIG`, from the harness | The engine has no `appIdentity` method, or it returns anything but a non-empty string. A direct `launch()` or `prepare()` rejects a missing method with `INVALID_ARGUMENT`. |
+| `INVALID_CONFIG`, from the harness | The engine has no `appIdentity` method, or it returns anything but a non-empty string. Direct `launch()` or `prepare()` throws `INVALID_ARGUMENT` for a missing method. |
 
 ```ts
 export function portableAppPath(appPath: string, projectRoot: string): string;

@@ -134,7 +134,7 @@ own `SIGINT` handler and close each context with `await using` or in `finally`.
 | `SESSION_MISMATCH` | `storage` is a `Blob` this process read on another engine, engine version, or app. |
 | `SESSION_EXPIRED` | `storage` is a `Blob` this process read whose storage has expired. |
 | `SESSION_INVALID` | `storage` holds no storage the engine wrote. |
-| `INVALID_CONFIG` | An empty `appIdentity`, an engine whose `appIdentity()` doesn't return a non-empty string, an unknown `environment`, `overrides` the engine rejects, or no `services` entry for an engine's `app: { service }`. The engine factory itself throws `INVALID_CONFIG` for an app it can't drive, such as `web()` without `app.url` or `app.service`. |
+| `INVALID_CONFIG` | An empty `appIdentity`, an unknown `environment`, `overrides` the engine rejects, or no `services` entry for an engine's `app: { service }`. The engine factory itself throws `INVALID_CONFIG` for an app it can't drive, such as `web()` without `app.url` or `app.service`. |
 
 <a id="app" />
 <a id="appidentity" />
@@ -146,13 +146,12 @@ The engine factory takes the app: `web({ app: { url } })`,
 See [web](/reference/web), [mobile](/reference/mobile), and
 [desktop](/reference/desktop) for each engine's `app` fields.
 
-`appIdentity` names the app under test. Core reuses recordings and storage only
-for the same app. Without it, the engine
-[names the app](/reference/config#appidentity), for example by a URL's origin
-and base path, so a new preview URL starts with an empty cache. Set
-`appIdentity` when that name changes on every run, or when you want separate
-recordings for builds that share a `bundleId`. `environment` defaults to `test`
-and keeps `test`, `staging`, and `production` recordings separate.
+`appIdentity` names the app under test. Core reuses recordings and storage
+only for the same app. Without it, the engine
+[names the app](/reference/config#appidentity). Set `appIdentity` when that
+name changes between runs, or when you want separate recordings for builds
+that share a `bundleId`. `environment` defaults to `test` and keeps `test`,
+`staging`, and `production` recordings separate.
 
 <a id="services" />
 

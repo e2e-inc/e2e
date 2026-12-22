@@ -124,11 +124,10 @@ targets: [{ name: 'phone', engine: hyperdrive({ device: 'iPhone 16', app: { bund
   name, and extending
   [`EngineService<Name, Value>`](/reference/engine#defineengine) in your
   factory's return type makes a standalone `launch()` pass that value.
-- `appIdentity` is required and names the app, so two apps on one target
-  never share recordings or saved sessions. A target's own `appIdentity`
-  replaces it. Leave credentials out, and return the same value in every
-  checkout. For an app named by a path, use
-  [`portableAppPath`](/reference/engine#app-identity).
+- `appIdentity` is required and names the app so different apps don't share
+  recordings or saved sessions. Return the same value in every checkout, leave
+  credentials out, and use [`portableAppPath`](/reference/engine#app-identity)
+  for an app named by a path. A target's own `appIdentity` replaces it.
 - When the engine must hide a screen, throw `ConfigurationError` with
   `POLICY_DENIED` from `observe` and `artifacts.screenshot`. Also throw from
   `locate` when `call.origin` is `'agent'`. For tests, you may throw from
