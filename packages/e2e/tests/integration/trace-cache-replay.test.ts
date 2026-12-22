@@ -254,6 +254,7 @@ it('uses the explicit act timeout for a late reply in strict replay without send
   const STALL_AFTER_SEND_MS = 26_500;
   const STALLED_READ_MS = 5_000;
   const RETRIES = 1;
+  const RECORDING_MODEL_CALLS = 2;
   const chat = (options: { timeout?: number }) => `import { test, expect } from 'e2e';
 test('chat', async ({ app, agent, screen }) => {
   await app.open();
@@ -275,6 +276,7 @@ test('chat', async ({ app, agent, screen }) => {
           readMs = STALLED_READ_MS;
           call.signal.addEventListener('abort', aborted, { once: true });
         }
+        // oxlint-disable-next-line e2e/no-test-sleep -- a fake modeling a slow screen read on the accelerated clock
         if (readMs > 0) await new Promise((resolve) => setTimeout(resolve, readMs));
       },
       scene(stage) {
@@ -297,8 +299,8 @@ test('chat', async ({ app, agent, screen }) => {
     });
     expect(send).toHaveBeenCalledOnce();
     expect(outcome.results[0]?.attempts).toHaveLength(1);
-    if (read === 'stall') expect(aborted).toHaveBeenCalledOnce();
-    if (strictCache) expect(loopCalls).toHaveLength(0);
+    expect(aborted).toHaveBeenCalledTimes(read === 'stall' ? 1 : 0);
+    expect(loopCalls).toHaveLength(strictCache ? 0 : RECORDING_MODEL_CALLS);
     return outcome;
   };
 
