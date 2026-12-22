@@ -112,6 +112,19 @@ describe('Chromium CDP selector and role-query parity', () => {
     await expectSameAsPlaywright('role=button[name="Save"]', ['pres-svg']);
   });
 
+  it('leaves out raw role= cells of a presentational row or row group, but not of a table nested in one', async () => {
+    await setBoth(`
+      <table>
+        <tr><th scope="col">Item</th><th scope="col">Available</th></tr>
+        <tr><td data-testid="coffee">Coffee</td><td data-testid="stock">14</td></tr>
+        <tr role="presentation"><td colspan="2">Last synced 09:30</td></tr>
+        <tbody role="none"><tr><td>Archived</td></tr></tbody>
+        <tr role="presentation"><td><table><tr><td data-testid="nested">Tea</td></tr></table></td></tr>
+      </table>
+    `);
+    await expectSameAsPlaywright('role=cell', ['coffee', 'stock', 'nested']);
+  });
+
   it('aligns raw role= names that any SVG element takes from its child title, not only an <svg>', async () => {
     await setBoth(`
       <svg width="100" height="40">
@@ -350,6 +363,21 @@ describe('Chromium CDP selector and role-query parity', () => {
 
     const [btn] = await handle.locate(rawSelector('#btn'), op);
     await expect(handle.perform(btn!.ref, { kind: 'check' }, op)).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
+  });
+
+  it('reads a checkbox its label draws over no box as hidden, as Playwright does, though a role query and the tree still list it', async () => {
+    await setBoth(`
+      <label><input type="checkbox" data-testid="zero" style="appearance:none;width:0;height:0;border:0;margin:0;padding:0"> I agree to the terms</label>
+      <label><input type="checkbox" data-testid="clipped" style="position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0 0 0 0)"> Send me updates</label>
+    `);
+    expect(await pwPage.getByRole('checkbox', { name: 'I agree to the terms', exact: true }).isVisible()).toBe(false);
+    expect(await pwPage.getByTestId('clipped').isVisible()).toBe(true);
+    const located = async (name: string) => (await handle.locate(byRole('checkbox', name), op)).map((node) => [node.testId, node.states?.hidden === true]);
+    expect(await located('I agree to the terms')).toEqual([['zero', true]]);
+    expect(await located('Send me updates')).toEqual([['clipped', false]]);
+    const tree = JSON.stringify((await handle.observe({}, op)).root);
+    expect(tree).toContain('"role":"checkbox","name":"I agree to the terms"');
+    expect(tree).not.toContain('"hidden":true');
   });
 
   it('reads XPath, fills, and types on a page that replaced the global Document, as MooTools does', async () => {
