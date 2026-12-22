@@ -303,7 +303,7 @@ export interface CdpPageOptions extends PageEmulation {
   readonly initScripts?: readonly string[];
   readonly runInitScriptsNow?: boolean;
   readonly onDialog?: (dialog: CdpDialog) => void;
-  readonly routes?: { holdsDocument(frameId: string): boolean };
+  readonly routes?: { heldDocument(frameId: string): string | undefined };
   readonly onSession?: ChildSessionHook;
   readonly childSettleDeadline?: number;
   readonly childSettleSignal?: AbortSignal;
@@ -506,7 +506,7 @@ export class CdpPage {
   private readonly runInitScriptsNow: boolean;
   private emulation: PageEmulation;
   private readonly onDialog: ((dialog: CdpDialog) => void) | undefined;
-  private readonly routes: { holdsDocument(frameId: string): boolean } | undefined;
+  private readonly routes: { heldDocument(frameId: string): string | undefined } | undefined;
   private readonly openDialogs: { readonly session: Session; open: boolean; decided: boolean }[] = [];
   private closed = false;
   private crashedFlag = false;
@@ -695,11 +695,12 @@ export class CdpPage {
 
   private stallHeld(): boolean {
     if (this.openDialogs.some((dialog) => dialog.open && !dialog.decided)) return true;
-    return this.mainFrameNavigating && this.routes?.holdsDocument(this.mainFrameId) === true;
+    return this.mainFrameNavigating && this.routes?.heldDocument(this.mainFrameId) !== undefined;
   }
 
   private loadingTitle(): string {
-    return this.mainFrameNavigating && this.pendingDocument !== undefined ? `Loading ${this.pendingDocument.url}` : '';
+    const url = this.pendingDocument?.url ?? this.routes?.heldDocument(this.mainFrameId);
+    return this.mainFrameNavigating && url !== undefined ? `Loading ${url}` : '';
   }
 
   private waitForStall(): { readonly promise: Promise<''>; readonly cancel: () => void } {
