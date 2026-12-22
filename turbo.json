@@ -26,23 +26,7 @@
       "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/.github/workflows/spec.yml", "$TURBO_ROOT$/.github/actions/**"],
       "outputs": []
     },
-    "test:unit": {
-      "dependsOn": ["build", "^build"],
-      "cache": false
-    },
     "test:integration": {
-      "dependsOn": ["build", "^build"],
-      "env": ["CI_RUNTIME"],
-      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/.github/workflows/spec.yml", "$TURBO_ROOT$/.github/actions/**"],
-      "outputs": []
-    },
-    "test:scroll": {
-      "dependsOn": ["build", "^build"],
-      "env": ["CI_RUNTIME"],
-      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/.github/workflows/spec.yml", "$TURBO_ROOT$/.github/actions/**"],
-      "outputs": []
-    },
-    "test:touch": {
       "dependsOn": ["build", "^build"],
       "env": ["CI_RUNTIME"],
       "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/.github/workflows/spec.yml", "$TURBO_ROOT$/.github/actions/**"],

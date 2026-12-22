@@ -243,16 +243,16 @@ jobs:
       - name: Testbed, shard ${{ matrix.part }} of 3
         if: ${{ github.event_name != 'pull_request' || inputs.agent-device-version != '' }}
         run: pnpm exec turbo run --log-order=stream --log-prefix=none test --filter=@e2e-dev/testbed -- --shard ${{ matrix.part }}/3
-      # `scroll_to` by text under a scripted executor; the default suite's
-      # arguments would not reach it, so it is a step of its own.
+      # `scroll_to` by text under a scripted executor, so its own config and a
+      # step of its own.
       - name: Testbed, scroll_to
         if: ${{ matrix.part == 1 }}
-        run: pnpm exec turbo run --log-order=stream --log-prefix=none test:scroll --filter=@e2e-dev/testbed
+        run: pnpm exec turbo run --log-order=stream --log-prefix=none test --filter=@e2e-dev/testbed -- --config e2e.scroll.config.ts
       # The playground under `web({ touchscreen: true })`, which holds for every
       # test of a target, so its own config and a step of its own.
       - name: Testbed, touchscreen
         if: ${{ matrix.part == 2 }}
-        run: pnpm exec turbo run --log-order=stream --log-prefix=none test:touch --filter=@e2e-dev/testbed
+        run: pnpm exec turbo run --log-order=stream --log-prefix=none test --filter=@e2e-dev/testbed -- --config e2e.touch.config.ts
 
   test:
     needs: changes
@@ -324,7 +324,7 @@ jobs:
           turbo=(pnpm exec turbo run --log-order=stream --log-prefix=none)
           case "$SUITE" in
             'runner unit')
-              args=(test:unit --filter=e2e) ;;
+              args=(test --filter=e2e -- tests/unit) ;;
             'runner '*)
               args=(test --filter=e2e -- --shard="${SUITE#runner }") ;;
             web)

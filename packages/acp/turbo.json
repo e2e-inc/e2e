@@ -1,9 +1,0 @@
-{
-  "$schema": "../../node_modules/turbo/schema.json",
-  "extends": ["//"],
-  "tasks": {
-    "test": {
-      "dependsOn": ["$TURBO_EXTENDS$", "@e2e-dev/web#build"]
-    }
-  }
-}
