@@ -80,7 +80,7 @@ export default defineConfig({
 
 it('names the executable when the OS rejects the server launch', async () => {
   const port = await freePort();
-  const executable = process.platform === 'win32' ? './invalid-app.exe' : './invalid-app.exe/app';
+  const executable = process.platform === 'win32' ? '.\\invalid-app.exe' : './invalid-app.exe/app';
   const project = createProject({
     'invalid-app.exe': 'This file is not a Windows executable.',
     'e2e.config.ts': `import { defineConfig, server } from 'e2e';
