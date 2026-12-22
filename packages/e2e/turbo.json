@@ -9,9 +9,38 @@
         "$TURBO_ROOT$/scripts/stamp-dist.ts",
         "$TURBO_ROOT$/README.md",
         "$TURBO_ROOT$/skills/e2e/**",
-        "$TURBO_ROOT$/packages/{core,web,mobile,electron,desktop,acp}/package.json"
+        "$TURBO_ROOT$/packages/{core,web,mobile,electron,desktop,acp}/package.json",
+        "!tests/**",
+        "!CHANGELOG.md",
+        "!vitest.config.ts"
       ],
       "outputs": ["dist/**", "skills/**", "README.md"]
+    },
+    "test": {
+      "dependsOn": ["$TURBO_EXTENDS$", "@e2e-dev/mobile#build"],
+      "inputs": [
+        "$TURBO_EXTENDS$",
+        "$TURBO_ROOT$/skills/**",
+        "$TURBO_ROOT$/examples/**",
+        "!$TURBO_ROOT$/examples/**/node_modules/**",
+        "$TURBO_ROOT$/packages/*/package.json",
+        "$TURBO_ROOT$/packages/{acp,argent-cloud,github,limrun,mobile}/src/**"
+      ]
+    },
+    "test:unit": {
+      "cache": true,
+      "env": ["CI_RUNTIME"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/.github/workflows/spec.yml",
+        "$TURBO_ROOT$/.github/actions/**",
+        "$TURBO_ROOT$/skills/**",
+        "$TURBO_ROOT$/examples/**",
+        "!$TURBO_ROOT$/examples/**/node_modules/**",
+        "$TURBO_ROOT$/packages/*/package.json",
+        "$TURBO_ROOT$/packages/{acp,argent-cloud,github,limrun,mobile}/src/**"
+      ],
+      "outputs": []
     }
   }
 }

@@ -9,6 +9,9 @@
     "typecheck": {
       "dependsOn": ["^build"],
       "outputs": []
+    },
+    "test": {
+      "cache": false
     }
   }
 }
