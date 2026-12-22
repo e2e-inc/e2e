@@ -202,8 +202,8 @@ describe('a target with its own tests', () => {
       'e2e.config.ts': configSource([fakeTarget('api', ", tests: 'tests/api/**/*.e2e.ts'"), fakeTarget('idle', ", tests: 'nowhere/**/*.e2e.ts'")]),
     });
     const notices: string[] = [];
-    const outcome = await runIt(created, { onEvent: (event) => { if (event.type === 'notice') notices.push(event.message); } });
-    expect(notices).toContain('target "idle" has no matching tests');
+    const outcome = await runIt(created, { onEvent: (event) => { if (event.type === 'notice') notices.push(`${event.source.kind} ${event.level}: ${event.message}`); } });
+    expect(notices).toContain('run warning: target "idle" has no matching tests');
     expect(notices.filter((message) => message.includes('has no matching tests'))).toHaveLength(1);
     expect(outcome.report.run.errors).toEqual([]);
     expect(outcome.exitCode).toBe(0);
