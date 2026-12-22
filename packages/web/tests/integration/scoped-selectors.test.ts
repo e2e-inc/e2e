@@ -23,7 +23,9 @@ const PAGE = `
 <article data-testid="outer"><article data-testid="inner"><p class="direct" data-testid="early">early</p></article><p class="direct" data-testid="late">late</p></article>
 <ol id="plans" aria-label="Plans"><li data-testid="basic">Basic</li><style>li { margin: 0 }</style><li data-testid="pro">Pro</li><li data-testid="team">Team</li></ol>
 <div id="host" data-testid="host"></div>
+<seat-map></seat-map><button class="seat" data-testid="9a">9A</button>
 <script>
+  document.querySelector('seat-map').attachShadow({ mode: 'open' }).innerHTML = '<div id="row" data-testid="row"><button class="seat" data-testid="3a">3A</button></div>';
   const root = document.getElementById('host').attachShadow({ mode: 'closed' });
   root.innerHTML = '<ul aria-label="Shadow"><li class="x" data-testid="s1">shade</li></ul>';
 </script>
@@ -81,6 +83,7 @@ describe('a selector scoped inside a locator', () => {
     ['nested scope matches, in scope order rather than document order', 'article', ':scope > .direct', ['late', 'early']],
     ['a position, which picks from the matches of every scope match together', 'ul', 'li >> nth=0', ['a1']],
     ['children the page does not render, such as a <style>', '#plans', ':scope > *', ['basic', null, 'pro', 'team']],
+    ['a light-tree selector, from a scope inside an open shadow root', '#row', 'css:light=button', ['3a']],
   ])('matches Playwright for %s', async (_case, scope, selector, expected) => {
     expect(await playwright(page.locator(scope).locator(selector))).toEqual(expected);
     expect(await located(css(selector, css(scope)))).toEqual(expected);
@@ -118,6 +121,9 @@ describe('a selector scoped inside a locator', () => {
     const withGrouped: LocatorExpression = { kind: 'filter', source: css('section'), has: css('.v', css('[role="group"]')) };
     expect(await located(withGrouped)).toEqual(await playwright(page.locator('section').filter({ has: page.locator('[role="group"]').locator('.v') })));
     expect(await located(withGrouped)).toEqual(['grouped']);
+    const withLight: LocatorExpression = { kind: 'filter', source: css('#row'), has: css('css:light=button') };
+    expect(await located(withLight)).toEqual(await playwright(page.locator('#row').filter({ has: page.locator('css:light=button') })));
+    expect(await located(withLight)).toEqual(['row']);
   });
 
   it('follows its scope into a frame, and finds nothing under a scope a hidden frame hides', async () => {

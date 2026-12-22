@@ -226,9 +226,9 @@ const CANDIDATE_SCOPED_QUERY = `function (ids, selectors) {
 }`;
 
 function needsCandidateScope(selector: string): boolean {
-  if (/:scope(?![a-z0-9_-])/i.test(selector) || selector.includes('>>') || /:nth-match\(/i.test(selector) || /:(?:left-of|right-of|above|below|near)\(/i.test(selector)) return true;
+  if (/:scope(?![a-z0-9_-])/i.test(selector) || selector.includes('>>') || /:nth-match\(/i.test(selector) || /:(?:left-of|right-of|above|below|near|light)\(/i.test(selector)) return true;
   const trimmed = selector.trim();
-  if (/^(?:xpath=|text(?::light)?=|["']|\/\/|\.\.|(?:\(+\s*\/))/i.test(trimmed) || /^\.(?:\.|\/|$)/.test(trimmed)) return true;
+  if (/^(?:xpath=|(?:text|css):light=|text=|["']|\/\/|\.\.|(?:\(+\s*\/))/i.test(trimmed) || /^\.(?:\.|\/|$)/.test(trimmed)) return true;
   let quote = '';
   let parenDepth = 0;
   let bracketDepth = 0;
