@@ -415,21 +415,22 @@ describe('nested frame locators', () => {
 
     it.each([
       ['an upright', '', 'left:100px;width:70px'],
+      ['a scaled', 'transform:scale(2);transform-origin:0 0;', 'left:250px;width:20px'],
       ['a zoomed', 'zoom:2;', 'left:270px;width:20px'],
-    ])('does not press a host overlay that covers the click point after %s iframe moves away from it', async (_, zoom, cover) => {
+    ])('does not press a host overlay that covers the click point after %s iframe moves away from it', async (_, sized, cover) => {
       const inner = '<body style="margin:0"><button id="go" style="width:240px;height:45px" onclick="this.textContent = \'Clicked\'">Go</button>'
-        + '<script>document.getElementById("go").addEventListener("mousemove", () => { if (parent.moved) return; parent.moved = true; '
-        + 'parent.document.getElementById("moving").style.left = "80px"; parent.document.getElementById("cover").hidden = false; })</script></body>';
+        + '<script>document.getElementById("go").addEventListener("mousemove", () => { const cover = parent.document.getElementById("cover"); if (!cover.hidden) return; '
+        + 'cover.hidden = false; parent.document.getElementById("moving").style.left = "80px"; })</script></body>';
       await page.setContent(`
         <body style="margin:0">
-          <iframe id="moving" title="moving" style="position:absolute;left:20px;top:20px;width:320px;height:100px;border:0;${zoom}" srcdoc="${attribute(inner)}"></iframe>
-          <div id="cover" hidden onclick="window.coverClicked = true" style="position:absolute;top:0;height:260px;background:red;${cover}"></div>
+          <iframe id="moving" title="moving" style="position:absolute;left:20px;top:20px;width:320px;height:100px;border:0;${sized}" srcdoc="${attribute(inner)}"></iframe>
+          <div id="cover" hidden onclick="this.textContent = 'Covered'" style="position:absolute;top:0;height:260px;background:red;${cover}"></div>
         </body>
       `);
       await expect.poll(() => handle.locate(withinFrames(['#moving'], buttonNamed('Go')), operation).catch(() => [])).toHaveLength(1);
       const [btn] = await handle.locate(withinFrames(['#moving'], buttonNamed('Go')), operation);
       await handle.perform(btn!.ref, { kind: 'tap' }, operation);
-      expect(await page.evaluate(() => [(window as unknown as { coverClicked?: boolean }).coverClicked ?? false, document.querySelector<HTMLIFrameElement>('#moving')!.contentDocument!.querySelector('#go')!.textContent])).toEqual([false, 'Clicked']);
+      expect(await page.evaluate(() => [document.querySelector('#cover')!.textContent, document.querySelector<HTMLIFrameElement>('#moving')!.contentDocument!.querySelector('#go')!.textContent])).toEqual(['', 'Clicked']);
     });
 
     it('scrolls an offscreen ancestor iframe into view before tapping inside it', async () => {
