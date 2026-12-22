@@ -71,8 +71,12 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
     return first;
   };
   const fire = (timer: Timer): void => {
-    if (timer.interval === undefined) timers.delete(timer.id);
-    else timer.due = ticks + timer.interval;
+    if (timer.interval === undefined) {
+      timers.delete(timer.id);
+    } else {
+      const due = ticks + timer.interval;
+      timer.due = due > ticks ? due : ticks + 1;
+    }
     timer.fire();
   };
   const arm = (): void => {
@@ -107,7 +111,7 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
     let ms = Number.isFinite(delay) ? Math.max(0, delay) : 0;
     if (ms > 2_147_483_647) ms = 1;
     const due = elapsed() + (ms || (advancing || draining ? 1 : 0));
-    timers.set(id, { id, due, interval: recurring ? Math.max(1, ms) : undefined, fire: callback });
+    timers.set(id, { id, due, interval: recurring ? ms : undefined, fire: callback });
     arm();
     return id;
   };
