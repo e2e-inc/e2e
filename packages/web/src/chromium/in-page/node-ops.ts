@@ -71,7 +71,7 @@ export interface NodeOps {
   focus(resetSelection?: boolean): 'held' | 'moved' | 'replaced' | 'none';
   blur(): void;
   checkEditable(): Readiness;
-  selectContents(): 'held' | 'lostFocus' | 'replaced';
+  selectContents(allowUnfocusable: boolean): 'held' | 'lostFocus' | 'replaced';
   insertText(text: string): boolean;
   readChecked(): boolean | null;
   checkSelect(wanted: WantedOption): Readiness;
@@ -539,7 +539,12 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     if (holdsFocus(host)) return true;
     if (!unfocusableHost(host)) return false;
     const doc = ownerDocOf(host);
-    if (!doc.hasFocus() || (doc.activeElement !== null && doc.activeElement !== doc.body)) return false;
+    if (!doc.hasFocus()) return false;
+    let active = doc.activeElement;
+    for (let inner = active === null ? null : shadowOf(active)?.activeElement ?? null; inner !== null; inner = shadowOf(inner)?.activeElement ?? null) active = inner;
+    let at = flatParent(host);
+    while (at !== null && at !== active) at = flatParent(at);
+    if (active !== null && at === null) return false;
     const anchor = doc.getSelection()?.anchorNode ?? null;
     return anchor !== null && host.contains(anchor);
   };
@@ -989,7 +994,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (field === undefined && !isEditableEl(element)) return { ok: false, reason: 'Element is not an <input>, <textarea> or [contenteditable] element', final: true };
       return { ok: true };
     },
-    selectContents() {
+    selectContents(allowUnfocusable) {
       const target = live();
       const host = editingHost(target);
       const doc = ownerDocOf(target);
@@ -1004,7 +1009,8 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       host.removeEventListener('focus', onFocus);
       if (took && !target.isConnected && doc.activeElement !== null && doc.activeElement !== doc.body) return 'replaced';
       live(false);
-      if (!holdsFocus(host) && (field || took || !unfocusableHost(host))) return 'lostFocus';
+      const selectsUnfocused = allowUnfocusable && !field && !took && unfocusableHost(host);
+      if (!holdsFocus(host) && !selectsUnfocused) return 'lostFocus';
       if (field) return 'held';
       if (!holdsFocus(host)) (doc.defaultView ?? window).focus();
       const range = doc.createRange();
@@ -1553,7 +1559,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
           return { kind: 'applySet', value: checked.value };
         }
       }
-      const selected = ops.selectContents();
+      const selected = ops.selectContents(value !== '');
       if (selected !== 'held') return { kind: selected };
       await drainMicrotasks();
       modalState = undefined;
