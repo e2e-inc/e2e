@@ -549,7 +549,8 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
         try {
           await root.send('Browser.grantPermissions', { permissions: [...types, ...newer], ...context });
         } catch (error) {
-          if (newer.length === 0) throw error;
+          const unknown = /Unknown permission type: ([A-Za-z]+)/.exec(error instanceof Error ? error.message : '')?.[1];
+          if (!newer.some((type) => type === unknown)) throw error;
           await root.send('Browser.grantPermissions', { permissions: types, ...context });
         }
       },

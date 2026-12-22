@@ -85,7 +85,7 @@ describe('app permissions', () => {
     try {
       await booted.opened.close();
       booted.opened = await openHandle(booted.worker);
-      expect(attempts.map((names) => names.includes('localNetworkAccess'))).toEqual([true, true, false]);
+      expect(attempts.map((names) => names.includes('localNetworkAccess'))).toEqual([true, false]);
       expect(await copy(booted, 'the rest')).toBe('the rest');
     } finally {
       spy.mockRestore();
