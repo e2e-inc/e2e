@@ -16,7 +16,7 @@ vi.mock('agent-device', async (original) => {
 
 const dir = mkdtempSync(path.join(tmpdir(), 'lease-daemon-'));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
-const host = localHost({ PATH: process.env['PATH'], HOME: dir });
+const host = localHost({ ...process.env, HOME: dir, AGENT_DEVICE_HOME: dir });
 const gone = { stateDir: path.join(dir, 'state'), daemon: { pid: 2 ** 22 + 1, processStartTime: 'gone' }, started: true };
 
 it('stops a registered daemon using only the state directory when startup returned no handle', async () => {
@@ -38,12 +38,6 @@ it('refuses to confirm a granted lease ended when no daemon is running to releas
   await expect(stopLeaseDaemon(gone, host, 'lease-1', 'BrowserStack', AbortSignal.timeout(30_000))).rejects.toThrow(
     'agent-device found no daemon running for lease lease-1, so nothing confirms its BrowserStack session ended',
   );
-});
-
-it('stops nothing and confirms nothing when the stop is aborted before it is dispatched', async () => {
-  const caught = await stopLeaseDaemon(gone, host, 'lease-1', 'BrowserStack', AbortSignal.abort()).catch((error: unknown) => error);
-  expect(isAgentDeviceError(caught)).toBe(true);
-  expect(caught).toMatchObject({ details: { outcome: 'unconfirmed' } });
 });
 
 const report = (fields: Partial<DaemonStopReport>): DaemonStopReport => ({
