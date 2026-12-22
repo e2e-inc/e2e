@@ -3,22 +3,29 @@ import { connect, createServer, type Server } from 'node:net';
 const FIRST_PORT = 20_000;
 const FIRST_EPHEMERAL_PORT = 32_768;
 const BLOCK_SIZE = 200;
+const CONNECT_TIMEOUT_MS = 500;
 
-async function accepts(port: number, host: string): Promise<boolean> {
+async function inUse(port: number, host: string): Promise<boolean> {
   return new Promise((resolve) => {
-    const socket = connect(port, host);
+    const socket = connect({ port, host, timeout: CONNECT_TIMEOUT_MS });
 
     socket.once('error', () => resolve(false));
 
-    socket.once('connect', () => {
-      socket.destroy();
-      resolve(true);
-    });
+    for (const event of ['connect', 'timeout']) {
+      socket.once(event, () => {
+        socket.destroy();
+        resolve(true);
+      });
+    }
   });
 }
 
 async function listenIfFree(port: number): Promise<Server | null> {
-  const server = createServer();
+  if (await inUse(port, '127.0.0.1') || await inUse(port, '::1')) {
+    return null;
+  }
+
+  const server = createServer((socket) => socket.destroy());
 
   return new Promise((resolve, reject) => {
     server.once('error', (error: NodeJS.ErrnoException) => {
@@ -44,10 +51,6 @@ async function* freePorts(): AsyncGenerator<number, void> {
     reservation.unref();
 
     for (let port = start + 1; port < start + BLOCK_SIZE; port += 1) {
-      if (await accepts(port, '127.0.0.1') || await accepts(port, '::1')) {
-        continue;
-      }
-
       const server = await listenIfFree(port);
 
       if (server !== null) {
