@@ -2715,7 +2715,7 @@ describe('CdpPage regressions on real Chromium', () => {
 
       await own.evaluateMainWorld(
         own.mainFrame,
-        `document.body.innerHTML = '<div style="display:grid"><a id="dc-hidden-row" href="#details" style="display:contents;visibility:hidden"><span style="visibility:visible">Order 42</span><span>Private details</span></a></div>'`,
+        `document.body.innerHTML = '<div style="display:grid"><a id="dc-hidden-row" href="#details" style="display:contents;visibility:hidden"><span>Private details</span><span style="visibility:visible">Order 42</span></a></div>'`,
       );
       await performOnNode(own, reg, await findRef('#dc-hidden-row'), { kind: 'tap' }, call(2_000));
       expect(await own.evaluateMainWorld(own.mainFrame, `location.hash`)).toBe('#details');
