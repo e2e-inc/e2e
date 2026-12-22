@@ -125,7 +125,11 @@ export async function waitFrames(page: CdpPage, frameIds: readonly string[]): Pr
   await Promise.all(frameIds.map((id) => page.evaluateMainWorld<void>(id, nextFrame).catch(() => undefined)));
 }
 
-export async function actionableTarget(target: NodeTarget, enabled: boolean | { readonly swipe: ScrollDirection }, { scroll = true }: { readonly scroll?: boolean } = {}): Promise<ActionableTarget> {
+export async function actionableTarget(
+  target: NodeTarget,
+  enabled: boolean | { readonly swipe: ScrollDirection },
+  { scroll = true, followFrame = false }: { readonly scroll?: boolean; readonly followFrame?: boolean } = {},
+): Promise<ActionableTarget> {
   let reason = 'it never became actionable';
   let found: ActionableTarget | undefined;
   let covered = false;
@@ -181,7 +185,7 @@ export async function actionableTarget(target: NodeTarget, enabled: boolean | { 
       if (shown !== undefined) ({ local, ownBox, placed: first } = shown);
     }
     if (!first.hit) return scrollUncoveredFrame();
-    if (typeof enabled === 'object') {
+    if (typeof enabled === 'object' || followFrame) {
       return { point: hundredths(first.point), local, ownBox };
     }
     const framesToTick = [...first.ancestorFrameIds, target.frameId];
@@ -282,14 +286,14 @@ export async function confirmUnderPointer(target: NodeTarget, found: ActionableT
   if (missed !== undefined) throw stale(missed);
 }
 
-export async function missedUnderPointer(target: NodeTarget, found: ActionableTarget, enabled = true): Promise<string | undefined> {
+export async function missedUnderPointer(target: NodeTarget, found: ActionableTarget, enabled = true, followFrame = false): Promise<string | undefined> {
   if (target.frameId === target.page.mainFrame) {
     const pressable = await target.page.checkPressable(target.frameId, target.registryId, found.point.x, found.point.y, enabled);
     return pressable.ok ? undefined : `the element moved, was covered, or stopped taking the action as the pointer reached it: ${pressable.reason}`;
   }
   const placed = await toPage(target.page, target.frameId, found.local);
   const now = hundredths(placed.point);
-  if (!placed.hit || now.x !== found.point.x || now.y !== found.point.y) return 'the frame the element is in moved or was covered as the pointer reached it';
+  if (!placed.hit || (!followFrame && (now.x !== found.point.x || now.y !== found.point.y))) return 'the frame the element is in moved or was covered as the pointer reached it';
   const localX = found.local.x + (found.point.x - placed.point.x);
   const localY = found.local.y + (found.point.y - placed.point.y);
   const pressable = await target.page.checkPressable(target.frameId, target.registryId, localX, localY, enabled);

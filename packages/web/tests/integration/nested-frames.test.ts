@@ -397,29 +397,20 @@ describe('nested frame locators', () => {
       expect(untouched!.states?.checked).toBe(false);
     });
 
-    it('waits for a transitioning ancestor iframe to settle before tapping inside it', async () => {
+    it('clicks inside an ancestor iframe that never stops moving, as Playwright does', async () => {
       await page.setContent(`
-        <body style="margin:0">
-          <iframe
-            id="moving"
-            title="moving"
-            style="position:absolute;left:20px;top:20px;width:240px;height:120px;border:0;transition:top 250ms linear,height 250ms linear"
-            srcdoc="${attribute('<body style="margin:0"><button id="go" style="width:120px;height:40px" onclick="window.top.clickedAt = window.top.document.querySelector(\'#moving\').getBoundingClientRect().top; this.textContent = \'Settled\'">Go</button></body>')}"
-          ></iframe>
-        </body>
+        <style>@keyframes float { to { transform: translateX(72px) } }</style>
+        <iframe
+          id="moving"
+          title="moving"
+          style="width:320px;height:180px;border:0;animation:float 800ms linear infinite alternate"
+          srcdoc="${attribute('<body style="margin:0"><button id="go" style="width:240px;height:45px" onclick="this.textContent = \'Clicked\'">Go</button></body>')}"
+        ></iframe>
       `);
       await expect.poll(() => handle.locate(withinFrames(['#moving'], buttonNamed('Go')), operation).catch(() => [])).toHaveLength(1);
       const [btn] = await handle.locate(withinFrames(['#moving'], buttonNamed('Go')), operation);
-      await page.evaluate(() => {
-        const frame = document.querySelector<HTMLIFrameElement>('#moving')!;
-        frame.getBoundingClientRect();
-        frame.style.top = '260px';
-        frame.style.height = '80px';
-      });
-      await handle.perform(btn!.ref, { kind: 'tap' }, operation);
-      const clickedAt = await page.evaluate(() => (window as unknown as { clickedAt?: number }).clickedAt);
-      expect(clickedAt).toBe(260);
-      expect(await page.evaluate(() => document.querySelector<HTMLIFrameElement>('#moving')!.contentDocument!.querySelector('#go')!.textContent)).toBe('Settled');
+      await handle.perform(btn!.ref, { kind: 'tap' }, call({ signal, timeoutMs: 3_000 }));
+      expect(await page.evaluate(() => document.querySelector<HTMLIFrameElement>('#moving')!.contentDocument!.querySelector('#go')!.textContent)).toBe('Clicked');
     });
 
     it('scrolls an offscreen ancestor iframe into view before tapping inside it', async () => {
