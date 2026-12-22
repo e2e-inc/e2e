@@ -113,6 +113,7 @@ describe('unordered collection equality', () => {
       }
     }
     e2eExpect(new Set([new IterableRow(1)])).toEqual(new Set([new IterableRow(1)]));
+    e2eExpect(new Set([new Proxy(new IterableRow(1), {})])).toEqual(new Set([new Proxy(new IterableRow(1), {})]));
   });
 
   it('skips unrelated iterator methods when next is not callable', () => {

@@ -67,7 +67,7 @@ function isOneShot(value: unknown): value is Iterator<unknown> & object {
   if (!mayHaveNext(value)) return false;
   const iterate = (value as Partial<Iterable<unknown>>)[Symbol.iterator];
   if (typeof iterate !== 'function') return false;
-  if (types.isProxy(value) && typeof (value as Partial<Iterator<unknown>>).next !== 'function') return false;
+  if (types.isProxy(value) && !('next' in value) && typeof (value as Partial<Iterator<unknown>>).next !== 'function') return false;
   if (iterate.call(value) !== value) return false;
   return typeof (value as Iterator<unknown>).next === 'function';
 }
