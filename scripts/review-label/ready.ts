@@ -29,7 +29,10 @@ if (blockers.length > 0) {
 }
 if (noHumanReviewNeeded(pr)) {
   console.log(`#${number} does not need human review; skipping the label`);
-  if (!dryRun) await setMarkerComment(number, READY_MARKER, noReviewNeededComment());
+  if (!dryRun) {
+    if (pr.labels.includes(READY_LABEL)) await removeLabel(number, READY_LABEL);
+    await setMarkerComment(number, READY_MARKER, noReviewNeededComment());
+  }
   process.exit(0);
 }
 console.log(`#${number} is ready at ${pr.head}${dryRun ? ' (dry run)' : ''}`);

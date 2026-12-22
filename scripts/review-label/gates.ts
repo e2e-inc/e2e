@@ -111,6 +111,6 @@ export function noReviewNeededComment(): string {
     READY_MARKER,
     `\`${READY_COMMAND}\` did not add the \`Ready for Human Review\` label because this PR does not need human review (\`e2e team\`, \`risk:low\`, \`e2e bot approved\`, no \`public-api\`, targeting \`main\`).`,
     '',
-    `You can enqueue it in the merge queue directly. [How the label works](${GUIDELINES}).`,
+    `Enqueue it in the merge queue once all self-merge checks pass. [How the label works](${GUIDELINES}).`,
   ].join('\n');
 }
