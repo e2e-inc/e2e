@@ -51,6 +51,15 @@ describe('compareText', () => {
     expect(compareText('Hello World!', { kind: 'string', value: 'WORLD', exact: false }, raw)).toBe(true);
   });
 
+  it('drops soft hyphens and zero-width spaces when it normalizes, and keeps them when it does not', () => {
+    const title = 'Donau\u00addampf\u00adschiff\u00adfahrt';
+    const exact = { mode: 'equals', normalize: true } as const;
+    expect(compareText(title, { kind: 'string', value: 'Donaudampfschifffahrt', exact: true }, exact)).toBe(true);
+    expect(compareText(title, { kind: 'string', value: 'dampfschiff', exact: true }, contains)).toBe(true);
+    expect(compareText('SKU-2026-\u200bABCDEF', { kind: 'regexp', source: '^SKU-2026-ABCDEF$', flags: '' }, exact)).toBe(true);
+    expect(compareText(title, { kind: 'string', value: 'Donaudampfschifffahrt', exact: true }, raw)).toBe(false);
+  });
+
   it('normalize: false compares the raw strings, newlines and trailing spaces included', () => {
     const value = 'line1\n\nline2  ';
     expect(compareText(value, { kind: 'string', value: 'line1 line2', exact: true }, raw)).toBe(false);
