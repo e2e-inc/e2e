@@ -45,8 +45,8 @@ Para uma migração que se estende por várias sessões, instale a [skill `e2e`]
 
 | Appium | e2e |
 | --- | --- |
-| `platformName`, `appium:automationName` | `mobile({ platform: 'ios' })` ou `'android'` |
-| `appium:deviceName`, `appium:udid` | `mobile({ device: 'iPhone 17' })`: um nome, o UDID de um simulador ou um serial `emulator-5554`. Um aparelho é identificado pelo nome |
+| `platformName`, `appium:automationName` | `platform: 'ios'` ou `'android'` em `mobile()` |
+| `appium:deviceName`, `appium:udid` | `device: 'iPhone 17'` em `mobile()`: um nome, o UDID de um simulador ou um serial `emulator-5554`. Um aparelho é identificado pelo nome |
 | `appium:app` | `app: { appPath }`. Instale o build você mesmo, veja [Aponte para o seu app](/mobile#point-at-your-app) |
 | `appium:bundleId`, `appium:appPackage` | `app: { bundleId }`, o app que `app.open()` inicia |
 | `appium:processArguments`, `appium:optionalIntentArguments` | `app.launchArguments`, uma lista de strings ou um objeto que mapeia o nome de cada argumento para o valor dele |
@@ -67,23 +67,28 @@ export default {
   targets: [
     {
       name: 'ios',
-      engine: mobile({ platform: 'ios', device: 'iPhone 17' }),
-      app: {
-        bundleId: 'com.example.app',
-        appPath: 'ios/build/MyApp.app',
-        launchArguments: ['-e2e', 'YES'],
-        permissions: { notifications: 'grant' },
-      },
+      engine: mobile({
+        platform: 'ios',
+        device: 'iPhone 17',
+        app: {
+          bundleId: 'com.example.app',
+          appPath: 'ios/build/MyApp.app',
+          launchArguments: ['-e2e', 'YES'],
+          permissions: { notifications: 'grant' },
+        },
+      }),
     },
     {
       name: 'android',
-      engine: mobile({ platform: 'android' }),
-      app: {
-        bundleId: 'com.example.app',
-        appPath: 'android/app/build/outputs/apk/release/app-release.apk',
-        launchArguments: ['--ez', 'e2e', 'true'],
-        permissions: { notifications: 'grant' },
-      },
+      engine: mobile({
+        platform: 'android',
+        app: {
+          bundleId: 'com.example.app',
+          appPath: 'android/app/build/outputs/apk/release/app-release.apk',
+          launchArguments: ['--ez', 'e2e', 'true'],
+          permissions: { notifications: 'grant' },
+        },
+      }),
     },
   ],
   workers: 1,
@@ -373,7 +378,7 @@ fica fora do relatório e da ocultação de segredos.
 | Capabilities do WebDriverAgent como `usePrebuiltWDA` | Nada a definir. O agent-device faz o build do próprio runner e o assina |
 | Lógica composta de `-ios predicate string`, flags de `UiSelector` e `fromParent()` | Uma consulta `getBy*` com `filter({ has })` ou uma `RegExp` |
 | Arquivos de feature do Gherkin | Um teste por cenário. Um passo pode ser um objetivo `agent.act` |
-| Sessões salvas, `test.setup` e `{ session }` | Faça login em cada teste ou pré-carregue dados no app. Um dispositivo não tem sessão para salvar, veja [O que muda em relação à web](/mobile#what-differs-from-the-web) |
+| Sessões salvas, `test.setup` e `{ session }` | Funcionam em simuladores iOS locais, emuladores e dispositivos Android locais, e `DeviceProvider`s que implementam `storage`. Dispositivos iOS físicos e provedores sem `storage` fazem login em cada teste, veja [O que muda em relação à web](/mobile#what-differs-from-the-web) |
 | Um grid ou hub de dispositivos, outras nuvens de dispositivos | Um provedor hospedado, ou um `DeviceProvider` que você escreve |
 | `sauce:options` | Escreva um [`DeviceProvider`](/mobile#hosted-devices) |
 | Appium Inspector | `screen.debug()`, ou [`npx e2e mcp`](/coding-agents#let-the-agent-use-the-app) para a sessão ao vivo de um agente de código |

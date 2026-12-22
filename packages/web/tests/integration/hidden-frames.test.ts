@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { LocatorExpression } from '@e2e-dev/core/engine';
 import { web } from '../../src/index.ts';
-import { testPage, type TestPage, appAt, call, openHandle, startWorker, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
+import { testPage, type TestPage, call, openHandle, startWorker, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
 function withinFrames(selectors: readonly string[], source: LocatorExpression): LocatorExpression {
   return selectors.reduceRight<LocatorExpression>(
@@ -27,10 +27,12 @@ const DOCUMENT = `
     <iframe id="override" style="visibility: visible" srcdoc="<button>Override</button>"></iframe>
   </div>
   <iframe id="outer" style="visibility: hidden" srcdoc="<iframe id='inner' srcdoc='<button>Nested</button>'></iframe>"></iframe>
+  <iframe id="aria-hidden" aria-hidden="true" srcdoc="<button>Zoom in</button>"></iframe>
+  <div aria-hidden="true"><iframe id="aria-hidden-parent" srcdoc="<button>Send</button>"></iframe></div>
 `;
 
 describe('a node inside a hidden frame', () => {
-  const engine = web({});
+  const engine = web({ app: { url: 'http://127.0.0.1/' } });
   let worker: AnyWorker;
   let opened: OpenedHandle;
   let handle: AnySurface;
@@ -39,7 +41,7 @@ describe('a node inside a hidden frame', () => {
   let page: TestPage;
 
   beforeAll(async () => {
-    ({ worker } = await startWorker(engine, { app: appAt(undefined) }));
+    ({ worker } = await startWorker(engine));
     opened = await openHandle(worker);
     handle = opened.handle;
     await handle.navigate({ url: 'about:blank' }, operation);
@@ -71,6 +73,12 @@ describe('a node inside a hidden frame', () => {
     for (const expression of [VISIBLE_BUTTON, first, ROLE_BUTTON]) {
       expect(await handle.locate(withinFrames(['#hidden'], expression), operation)).toEqual([]);
       expect(await handle.locate(withinFrames(['#override'], expression), operation)).toHaveLength(1);
+    }
+  });
+
+  it('is a match of a role query in a frame that only aria-hidden hides from its parent document', async () => {
+    for (const frames of [['#aria-hidden'], ['#aria-hidden-parent']]) {
+      expect(await handle.locate(withinFrames(frames, ROLE_BUTTON), operation)).toHaveLength(1);
     }
   });
 

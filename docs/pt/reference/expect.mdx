@@ -168,6 +168,9 @@ estado que o navegador aplica, não apenas o atributo, como no Playwright:
   que esteja no primeiro `<legend>` desse fieldset.
 - `aria-disabled="true"` em um ancestral desabilita os widgets abaixo desse
   ancestral até que um `aria-disabled="false"` interrompa a cadeia.
+- `aria-disabled` só conta em um papel que dá suporte a ele, como `button`,
+  `link`, `textbox` ou `option`. Um `<div>`, um `<li>` ou um `<a>` sem `href`
+  continua habilitado.
 
 #### `toBeEditable`
 
@@ -431,7 +434,11 @@ await expect(screen).toHaveScreenshot('landing.png', { fullPage: true });
 
 As duas formas aceitam as [Opções de captura de tela](#screenshot-options).
 `fullPage` e `clip` valem só para `expect(screen)`: um localizador compara a
-caixa da correspondência dele.
+caixa da correspondência dele. Uma correspondência maior que o viewport é
+comparada inteira em uma engine que captura `fullPage`, e só a parte dentro do
+viewport nas outras engines ou quando a página passa do tamanho que o navegador
+captura em uma única captura de tela (32.767 pixels de lado no Firefox, 16.384
+no Electron).
 
 | Propriedade | Valor |
 | --- | --- |
@@ -481,7 +488,10 @@ caixa da correspondência dele.
   `threshold` e a `scale` padrão, e os valores padrão de `maxDiffPixels` e de
   `maxDiffPixelRatio` de uma chamada que não define nenhum dos dois.
 - `mask` lista localizadores pintados por cima antes da comparação, para
-  conteúdo que muda de uma execução para outra.
+  conteúdo que muda de uma execução para outra. Na web e no Electron, uma
+  correspondência oculta que mantém a caixa, como uma sob `visibility: hidden`,
+  também é pintada por cima, a menos que esteja dentro de um frame: ali um
+  frame oculto a esconde, e nada é pintado.
 - `maskColor` é a cor das caixas de `mask`, como `#rrggbb`.
 - `timeout` é o orçamento da asserção em milissegundos.
 
@@ -591,7 +601,7 @@ expect(status).toBe('paid');
 
 #### `toEqual`
 
-Faz uma comparação de igualdade estrutural recursiva, como a do Jest.
+Compara valores de forma recursiva.
 
 ```ts
 expect(payload).toEqual({ ok: true, items: [{ sku: 'a' }] });
@@ -600,7 +610,9 @@ expect(payload).toEqual({ ok: true, items: [{ sku: 'a' }] });
 - Primitivos são comparados com `Object.is`, então `NaN` é igual a `NaN` e `0`
   não é igual a `-0`.
 - Arrays e objetos simples são comparados pelo conteúdo, `Date` pelo instante,
-  `RegExp` pelo padrão e pelas flags, `Map` e `Set` pelas entradas.
+  `RegExp` pelo padrão e pelas flags, `Map` e `Set` pelas entradas. Cada
+  entrada precisa corresponder a uma entrada distinta da outra coleção, em
+  qualquer ordem.
 - Uma propriedade cujo valor é `undefined` é tratada como ausente, e um array
   esparso é igual a um array que contém `undefined`.
 - Tipos de classe não são comparados: uma instância de classe é igual a um
@@ -858,9 +870,10 @@ expect(users.map((user) => user.name)).toContain('Ada');
 
 #### `toBeOK`
 
-Exige uma [`WebResponse`](/reference/request#webresponse) cujo status seja
-2xx, de 200 a 299. O matcher aceita o que `request`,
-`context.waitForResponse` e `route.fetch()` retornam.
+Exige um status de 200 a 299 em uma
+[`Response`](/reference/request#response) do Fetch vinda de `request` ou em uma
+[`WebResponse`](/reference/request#webresponse) vinda de
+`context.waitForResponse` ou de `route.fetch()`.
 
 ```ts
 const created = await request.post('/api/orders', { json: { sku: 'A1' } });
@@ -871,16 +884,16 @@ expect(created).toBeOK();
 - A falha informa o status, além da origem e do caminho de `response.url`,
   sem as credenciais, a query ou o fragmento dessa URL. Uma URL que não seja
   absoluta com `http` ou `https` fica de fora. O corpo nunca é lido.
-- Um número de status e outros tipos que não são `WebResponse` não compilam, e
-  `Response | undefined` sob `strictNullChecks` também não. Um valor tipado
-  como `any` compila. Em uma função auxiliar genérica, tipe o parâmetro como
+- Passe a própria resposta. Um número de status não compila, e `Response |
+  undefined` sob `strictNullChecks` também não. Um valor tipado como `any`
+  compila. Em uma função auxiliar genérica, tipe o parâmetro como
   `Response | WebResponse`.
 - Em tempo de execução, um objeto com um `status` numérico e uma `url` do tipo string
   é verificado como resposta. Um valor com um desses campos ausente ou de outro
   tipo falha como `ASSERTION_FAILED`, inclusive negado.
 - Para fazer polling de um status 2xx em um endpoint que suporta `HEAD`, use
   `await expect.poll(() => request.head('/api/jobs/7')).toBeOK()`.
-  Se você precisar de `GET` mas verificar só o status, cancele cada corpo antes
+  Se você precisa de `GET` mas só verifica o status, cancele cada corpo antes
   de retornar a resposta para que novas tentativas não deixem streams abertos.
 
   ```ts
@@ -981,6 +994,10 @@ ASSERTION_FAILED: 2 soft assertions failed
 - Depois que o corpo termina, e antes de `afterEach`, a tentativa falha com
   um único `ASSERTION_FAILED` que lista todas as falhas guardadas, em ordem. A
   linha de origem do erro é a do primeiro matcher suave que falhou.
+- Um matcher suave de localizador também guarda como falha o erro
+  `LOCATOR_AMBIGUOUS` de um localizador que corresponde a mais de um nó.
+  Outros erros, como uma opção inválida ou uma leitura negada, são lançados
+  mesmo assim.
 - Um matcher suave de localizador ou de navegador continua sendo um passo
   `expect.<matcher>` registrado, marcado como falho, então o relatório mostra
   em que ponto do fluxo ele aconteceu.

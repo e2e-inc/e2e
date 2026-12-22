@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { LocatorExpression, SemanticNode } from '@e2e-dev/core/engine';
 import { web } from '../../src/index.ts';
-import { testPage, type TestPage, appAt, call, chromiumOf, openHandle, startWorker, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
+import { testPage, type TestPage, call, chromiumOf, openHandle, startWorker, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
 function attribute(html: string): string {
   return html.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
@@ -67,7 +67,7 @@ const INNER_BUTTON = buttonNamed('Inner button');
 const DEEP_BUTTON = buttonNamed('Deep button');
 
 describe('nested frame locators', () => {
-  const engine = web({});
+  const engine = web({ app: { url: 'http://127.0.0.1/' } });
   let worker: AnyWorker;
   let opened: OpenedHandle;
   let handle: AnySurface;
@@ -76,7 +76,7 @@ describe('nested frame locators', () => {
   let page: TestPage;
 
   beforeAll(async () => {
-    ({ worker } = await startWorker(engine, { app: appAt(undefined) }));
+    ({ worker } = await startWorker(engine));
     opened = await openHandle(worker);
     handle = opened.handle;
     await handle.navigate({ url: 'about:blank' }, operation);
@@ -370,10 +370,12 @@ describe('nested frame locators', () => {
   });
 
   describe('ancestor iframe stability and scrolling', () => {
-    it('taps and fills controls in a sandboxed iframe that runs no script, and refuses one that keeps moving', async () => {
+    it('taps and fills controls in a sandboxed iframe that runs no script, even one a periodic animation holds still, and refuses one that keeps moving', async () => {
       const sliding = attribute('<style>@keyframes slide{to{transform:translateX(200px)}}</style><input id=sliding type=checkbox style="animation:slide 400ms linear infinite alternate">');
-      await page.setContent(`<iframe id="static" sandbox srcdoc="<label><input type=checkbox>Paid</label><input id=note>${sliding}"></iframe>`);
-      const box = withinFrames(['#static'], { kind: 'custom', type: 'selector', value: 'input[type=checkbox]:not(#sliding)' });
+      const held = attribute('<style>@keyframes nudge{0%,99%,100%{transform:none}99.5%{transform:translateX(12px)}}</style><input id=held type=checkbox style="animation:nudge 600s ease-in-out infinite">');
+      await page.setContent(`<iframe id="static" sandbox srcdoc="<label><input type=checkbox>Paid</label><input id=note>${held}${sliding}"></iframe>`);
+      const box = withinFrames(['#static'], { kind: 'custom', type: 'selector', value: 'label input' });
+      const nudged = withinFrames(['#static'], { kind: 'custom', type: 'selector', value: '#held' });
       const note = withinFrames(['#static'], { kind: 'custom', type: 'selector', value: '#note' });
       const moving = withinFrames(['#static'], { kind: 'custom', type: 'selector', value: '#sliding' });
       await expect.poll(() => handle.locate(box, operation).catch(() => [])).toHaveLength(1);
@@ -385,38 +387,53 @@ describe('nested frame locators', () => {
       await handle.perform(empty!.ref, { kind: 'fill', value: 'Net 30', sensitive: false }, operation);
       const [filled] = await handle.locate(note, operation);
       expect(filled!.value).toBe('Net 30');
+      const [still] = await handle.locate(nudged, operation);
+      await handle.perform(still!.ref, { kind: 'tap' }, operation);
+      const [tapped] = await handle.locate(nudged, operation);
+      expect(tapped!.states?.checked).toBe(true);
       const [slider] = await handle.locate(moving, operation);
       await expect(handle.perform(slider!.ref, { kind: 'tap' }, call({ signal, timeoutMs: 1_000 }))).rejects.toThrow('still moving');
       const [untouched] = await handle.locate(moving, operation);
       expect(untouched!.states?.checked).toBe(false);
     });
 
-    it('waits for a transitioning ancestor iframe to settle before tapping inside it', async () => {
+    it('clicks inside an ancestor iframe that never stops moving, as Playwright does', async () => {
+      await page.setContent(`
+        <style>@keyframes float { to { transform: translateX(72px) } }</style>
+        <iframe
+          id="moving"
+          title="moving"
+          style="width:320px;height:180px;border:0;animation:float 800ms linear infinite alternate"
+          srcdoc="${attribute('<body style="margin:0"><button id="go" style="width:240px;height:45px" onclick="this.textContent = \'Clicked\'">Go</button></body>')}"
+        ></iframe>
+      `);
+      await expect.poll(() => handle.locate(withinFrames(['#moving'], buttonNamed('Go')), operation).catch(() => [])).toHaveLength(1);
+      const [btn] = await handle.locate(withinFrames(['#moving'], buttonNamed('Go')), operation);
+      await handle.perform(btn!.ref, { kind: 'tap' }, call({ signal, timeoutMs: 3_000 }));
+      expect(await page.evaluate(() => document.querySelector<HTMLIFrameElement>('#moving')!.contentDocument!.querySelector('#go')!.textContent)).toBe('Clicked');
+    });
+
+    it.each([
+      ['an upright', '', 'left:100px;width:70px'],
+      ['a scaled', 'transform:scale(2);transform-origin:0 0;', 'left:250px;width:20px'],
+      ['a zoomed', 'zoom:2;', 'left:270px;width:20px'],
+    ])('does not press a host overlay that covers the click point after %s iframe moves away from it', async (_, sized, cover) => {
+      const inner = '<body style="margin:0"><button id="go" style="width:240px;height:45px" onclick="this.textContent = \'Clicked\'">Go</button>'
+        + '<script>document.getElementById("go").addEventListener("mousemove", () => { const cover = parent.document.getElementById("cover"); if (!cover.hidden) return; '
+        + 'cover.hidden = false; parent.document.getElementById("moving").style.left = "80px"; })</script></body>';
       await page.setContent(`
         <body style="margin:0">
-          <iframe
-            id="moving"
-            title="moving"
-            style="position:absolute;left:20px;top:20px;width:240px;height:120px;border:0;transition:top 250ms linear,height 250ms linear"
-            srcdoc="${attribute('<body style="margin:0"><button id="go" style="width:120px;height:40px" onclick="window.top.clickedAt = window.top.document.querySelector(\'#moving\').getBoundingClientRect().top; this.textContent = \'Settled\'">Go</button></body>')}"
-          ></iframe>
+          <iframe id="moving" title="moving" style="position:absolute;left:20px;top:20px;width:320px;height:100px;border:0;${sized}" srcdoc="${attribute(inner)}"></iframe>
+          <div id="cover" hidden onclick="this.textContent = 'Covered'" style="position:absolute;top:0;height:260px;background:red;${cover}"></div>
         </body>
       `);
       await expect.poll(() => handle.locate(withinFrames(['#moving'], buttonNamed('Go')), operation).catch(() => [])).toHaveLength(1);
       const [btn] = await handle.locate(withinFrames(['#moving'], buttonNamed('Go')), operation);
-      await page.evaluate(() => {
-        const frame = document.querySelector<HTMLIFrameElement>('#moving')!;
-        frame.getBoundingClientRect();
-        frame.style.top = '260px';
-        frame.style.height = '80px';
-      });
       await handle.perform(btn!.ref, { kind: 'tap' }, operation);
-      const clickedAt = await page.evaluate(() => (window as unknown as { clickedAt?: number }).clickedAt);
-      expect(clickedAt).toBe(260);
-      expect(await page.evaluate(() => document.querySelector<HTMLIFrameElement>('#moving')!.contentDocument!.querySelector('#go')!.textContent)).toBe('Settled');
+      expect(await page.evaluate(() => [document.querySelector('#cover')!.textContent, document.querySelector<HTMLIFrameElement>('#moving')!.contentDocument!.querySelector('#go')!.textContent])).toEqual(['', 'Clicked']);
     });
 
-    it('scrolls an offscreen ancestor iframe into view before tapping inside it', async () => {
+    it('scrolls an offscreen ancestor iframe into view before it waits for the target inside to turn enabled', async () => {
       await page.setContent(`
         <body style="margin:0">
           <div style="height:2000px">spacer</div>
@@ -424,7 +441,7 @@ describe('nested frame locators', () => {
             id="below"
             title="below"
             style="width:240px;height:100px;border:0"
-            srcdoc="${attribute('<body style="margin:0"><button id="far" style="width:120px;height:40px" onclick="this.textContent = \'Reached\'">Far</button></body>')}"
+            srcdoc="${attribute('<body style="margin:0"><button id="far" disabled style="width:120px;height:40px" onclick="this.textContent = \'Reached\'">Far</button><script>new IntersectionObserver(([entry]) => { if (entry.isIntersecting) entry.target.disabled = false; }).observe(document.querySelector(\'#far\'))</script></body>')}"
           ></iframe>
         </body>
       `);
@@ -432,6 +449,34 @@ describe('nested frame locators', () => {
       const [btn] = await handle.locate(withinFrames(['#below'], buttonNamed('Far')), operation);
       await handle.perform(btn!.ref, { kind: 'tap' }, operation);
       expect(await page.evaluate(() => document.querySelector<HTMLIFrameElement>('#below')!.contentDocument!.querySelector('#far')!.textContent)).toBe('Reached');
+    });
+
+    it('taps the shown part of a button in a fixed iframe that sticks out past the viewport edge', async () => {
+      const launcher = attribute('<body style="margin:0"><button style="height:80px;width:100%" onclick="this.textContent = \'Chat open\'">Chat</button></body>');
+      await page.setContent(`
+        <iframe id="below" title="below" style="position:fixed;right:20px;bottom:-90px;width:300px;height:120px;border:0" srcdoc="${launcher}"></iframe>
+        <iframe id="left" title="left" style="position:fixed;left:-250px;top:20px;width:300px;height:120px;border:0" srcdoc="${launcher}"></iframe>
+      `);
+      for (const frame of ['#below', '#left']) {
+        await expect.poll(() => handle.locate(withinFrames([frame], buttonNamed('Chat')), operation).catch(() => [])).toHaveLength(1);
+        const [btn] = await handle.locate(withinFrames([frame], buttonNamed('Chat')), operation);
+        await handle.perform(btn!.ref, { kind: 'tap' }, operation);
+        expect(await page.evaluate((selector) => document.querySelector<HTMLIFrameElement>(selector)!.contentDocument!.querySelector('button')!.textContent, frame)).toBe('Chat open');
+      }
+    });
+
+    it('scrolls inside an iframe to move the target out from under a fixed header of the host page before tapping it', async () => {
+      await page.setContent(`
+        <body style="margin:0">
+          <header style="position:fixed;inset:0 0 auto;height:80px;background:silver">Shop</header>
+          <iframe id="shop" title="shop" style="margin-top:20px;height:400px" srcdoc="${attribute('<body style="height:1200px"><button style="margin-top:500px" onclick="this.textContent = \'Ordered\'">Buy</button><script>scrollTo(0, 500)</script></body>')}"></iframe>
+        </body>
+      `);
+      await expect.poll(() => handle.locate(withinFrames(['#shop'], buttonNamed('Buy')), operation).catch(() => [])).toHaveLength(1);
+      await expect.poll(() => page.evaluate(() => document.querySelector<HTMLIFrameElement>('#shop')!.contentWindow!.scrollY)).toBe(500);
+      const [btn] = await handle.locate(withinFrames(['#shop'], buttonNamed('Buy')), operation);
+      await handle.perform(btn!.ref, { kind: 'tap' }, operation);
+      expect(await page.evaluate(() => document.querySelector<HTMLIFrameElement>('#shop')!.contentDocument!.querySelector('button')!.textContent)).toBe('Ordered');
     });
 
     it('scrolls the panel that clips a tall iframe to the target before tapping inside it', async () => {

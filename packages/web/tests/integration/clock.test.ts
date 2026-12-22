@@ -3,7 +3,7 @@ import type { EngineCall } from '@e2e-dev/core/engine';
 import { type BrowserClock, type WebEngine } from '../../src/index.ts';
 import { selectorNode } from '../../src/locators.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
-import { focusOpened, testPage, appAt, driverOf, call, openHandle, startWorker, type Driver, type AnySurface } from '../helpers/harness.ts';
+import { focusOpened, testPage, driverOf, call, openHandle, startWorker, type Driver, type AnySurface } from '../helpers/harness.ts';
 
 const T0 = Date.parse('2024-02-02T08:00:00Z');
 const HOUR = 3_600_000;
@@ -27,7 +27,7 @@ describe('context.clock', () => {
     body: (engine: WebEngine, handle: AnySurface, clock: BrowserClock, browser: Driver) => Promise<void>,
     timeoutMs = 30_000,
   ): Promise<void> {
-    const { engine, worker } = await startWorker({}, { app: appAt(`${app.url}/`) });
+    const { engine, worker } = await startWorker({ app: { url: `${app.url}/` } });
     const opened = await openHandle(worker);
     const browser = driverOf(opened.handle, [], { action: timeoutMs, test: timeoutMs });
     try {
@@ -81,7 +81,25 @@ describe('context.clock', () => {
     });
   });
 
-  it('holds Date at a fixed time while timers keep running, and lets a paused clock resume', async () => {
+  it('paints the frame a 60 Hz interval requests less than 1 ms before runFor ends', async () => {
+    await inAttempt(async (engine, handle, clock) => {
+      await open(engine, handle);
+      await clock.install({ time: 0 });
+      await clock.pauseAt(60_000);
+      const page = await testPage(handle);
+      await page.evaluate(() => {
+        let frame = 0;
+        setInterval(() => {
+          const shown = ++frame;
+          requestAnimationFrame(() => { Reflect.set(window, 'shown', shown); });
+        }, 1000 / 60);
+      });
+      await clock.runFor(384);
+      expect(await page.evaluate(() => Reflect.get(window, 'shown') as number)).toBe(23);
+    });
+  });
+
+  it('holds Date at a fixed time while timers keep running, through pauseAt and runFor on an open page, and lets a paused clock resume', async () => {
     await inAttempt(async (engine, handle, clock) => {
       await clock.setFixedTime(T0);
       await open(engine, handle);
@@ -90,10 +108,25 @@ describe('context.clock', () => {
       expect(await read(handle)).toEqual({ loaded: iso(T0), now: T0, timer: 'fired' });
 
       await clock.pauseAt(T0 + HOUR);
+      await clock.runFor(2000);
+      expect((await read(handle)).now).toBe(T0);
       await open(engine, handle);
       await clock.resume();
       await expect.poll(() => page.evaluate(() => document.getElementById('timer')!.textContent), { timeout: 5_000 }).toBe('fired');
       expect((await read(handle)).now).toBeGreaterThan(T0 + HOUR);
+    });
+  });
+
+  it('lets the page replace Date.now and performance.now on the fake clock', async () => {
+    await inAttempt(async (engine, handle, clock) => {
+      await clock.setFixedTime(T0);
+      await open(engine, handle);
+      expect(await (await testPage(handle)).evaluate(() => {
+        const localNow = Date.now;
+        Date.now = () => localNow() + 120_000;
+        const assigned = Reflect.set(performance, 'now', () => -1);
+        return { date: Date.now(), assigned, perf: performance.now() };
+      })).toEqual({ date: T0 + 120_000, assigned: true, perf: -1 });
     });
   });
 

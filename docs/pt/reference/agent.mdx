@@ -21,9 +21,11 @@ test('invite a teammate', async ({ app, agent }) => {
 });
 ```
 
-O agente embutido precisa de um modelo configurado. Sem um, o primeiro uso
-da fixture `agent` encerra a execução com `MODEL_UNAVAILABLE` (código de
-saída 2). [Executores personalizados](/executors) podem rodar `act` e `assert`
+O agente embutido pode reproduzir passos `act` gravados sem um modelo. A
+primeira chamada que precisa de um modelo ao vivo encerra a execução com
+`MODEL_UNAVAILABLE` (código de saída 2) se nenhum estiver configurado. Com o
+cache desligado, a verificação acontece na seleção do agente.
+[Executores personalizados](/executors) podem rodar `act` e `assert`
 sem um modelo; `waitFor` e `extract` continuam precisando de um, a menos que o
 executor [responda a eles por conta própria](/executors#what-the-executor-handles).
 
@@ -440,8 +442,9 @@ com Shift estende uma seleção.
 Em engines com teclado, incluindo as engines de navegador e de dispositivo,
 `type` e `press` podem omitir `target` para agir no campo em foco. `type`
 então insere o texto na posição do cursor; `replace: true` limpa o campo
-antes. A engine de navegador rejeita a digitação quando nenhum campo editável
-tem o foco, também dentro de shadow roots e frames.
+antes. A engine de navegador rejeita a digitação quando só a própria página ou
+um campo somente leitura tem o foco, e rejeita `replace: true` quando nenhum
+campo editável tem o foco, também dentro de shadow roots e frames.
 
 Quando a engine informa um texto selecionado dentro do campo em foco, a tela
 que o modelo lê mostra esse texto como `selection="..."` depois do valor. A

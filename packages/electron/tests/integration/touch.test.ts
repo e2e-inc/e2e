@@ -195,9 +195,9 @@ async function launch(touchscreen: boolean, main = MAIN): Promise<Running> {
   directories.push(directory);
   writeFileSync(path.join(directory, 'main.js'), main);
   writeFileSync(path.join(directory, 'package.json'), JSON.stringify({ name: 'touch-test', main: 'main.js' }));
-  const engine = electron({ executablePath: electronBinary(), touchscreen });
+  const engine = electron({ app: { appPath: '.' }, executablePath: electronBinary(), touchscreen });
   if (engine.start === undefined) throw new Error('electron() returned an engine without start()');
-  const worker = await engine.start({ app: { declared: { appPath: '.' } }, projectRoot: directory, headed: false, signal, onEvent: () => undefined });
+  const worker = await engine.start({ projectRoot: directory, headed: false, signal, onEvent: () => undefined });
   disposables.push(() => worker.dispose({ signal }));
   const handle = handleOf(await worker.launch({ signal }));
   await handle.openApp(undefined, callOf(undefined, 20_000));
@@ -306,6 +306,31 @@ describe('electron({ touchscreen: true })', () => {
     const fastApp = await launch(true);
     await fastApp.handle.perform(await fastApp.find('list', 'Items'), { kind: 'swipe', direction: 'down', distance: 0.65, durationMs: 100 }, callOf());
     await expect.poll(() => scrollOf(fastApp.evaluate), { timeout: 3_000 }).toBeGreaterThan(slow);
+  });
+
+  it('lets a list coast after a short swipe while the test process is too busy to send each move on time', async () => {
+    const { handle, find, evaluate } = await launch(true);
+    const list = await find('list', 'Items');
+    await evaluate(() => {
+      const items = document.getElementById('list');
+      items?.addEventListener('scrollend', () => {
+        items.dataset['restedAt'] = String(items.scrollTop);
+      });
+    });
+    const restedAt = (): Promise<number> => evaluate(() => Number(document.getElementById('list')?.dataset['restedAt'] ?? -1));
+    const busy = setInterval(() => {
+      const until = performance.now() + 50;
+      while (performance.now() < until);
+    }, 0);
+
+    try {
+      await handle.perform(list, { kind: 'swipe', direction: 'down', distance: 0.65, durationMs: 100 }, callOf());
+    } finally {
+      clearInterval(busy);
+    }
+
+    await expect.poll(restedAt, { timeout: 5_000 }).toBeGreaterThan(200);
+    expect(await restedAt()).toBeLessThan(600);
   });
 
   it('sends no drag of a split swipe when its timeout has no room for every drag', async () => {
@@ -819,7 +844,7 @@ async function openOn(route: string) {
   directories.push(directory);
   writeFileSync(path.join(directory, 'main.js'), SERVING_MAIN);
   writeFileSync(path.join(directory, 'package.json'), JSON.stringify({ name: 'touch-test', main: 'main.js' }));
-  const session = await launchHost(electron({ executablePath: electronBinary(), touchscreen: true, env: { E2E_PAGE: route } }), { app: { appPath: '.' }, cwd: directory });
+  const session = await launchHost(electron({ app: { appPath: '.' }, executablePath: electronBinary(), touchscreen: true, env: { E2E_PAGE: route } }), { cwd: directory });
   disposables.push(() => session.dispose());
   await session.app.open();
   return session;

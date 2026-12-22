@@ -76,12 +76,12 @@ describe('screen.evaluate error boundaries', () => {
     });
   });
 
-  it('preserves JSON results, explicit arguments, and zero-argument invocation', async () => {
+  it('preserves JSON results and explicit arguments, and calls a function with one argument when none is given', async () => {
     await expect(browser.shown.evaluate((value: { count: number }) => ({ count: value.count + 1 }), { count: 4 }))
       .resolves.toEqual({ count: 5 });
     await expect(browser.shown.evaluate('async () => ({ success: false, message: "ordinary data" })'))
       .resolves.toEqual({ success: false, message: 'ordinary data' });
-    await expect(browser.shown.evaluate('function () { return arguments.length; }')).resolves.toBe(0);
+    await expect(browser.shown.evaluate('function () { return [arguments.length, typeof arguments[0]]; }')).resolves.toEqual([1, 'undefined']);
     await expect(browser.shown.evaluate('function () { return arguments.length; }', null)).resolves.toBe(1);
     const store = { name: 'Mill' };
     await expect(browser.shown.evaluate((list: { stores: object[]; selected: object }) => list.stores.indexOf(list.selected), { stores: [store], selected: store }))
@@ -121,6 +121,65 @@ describe('screen.evaluate error boundaries', () => {
       .rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: 'evaluate result must be JSON-safe' });
     await expect(browser.shown.evaluate('() => ({ missing: undefined })')).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     await expect(browser.shown.evaluate('() => { const cart = {}; cart.self = cart; return cart; }')).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: 'evaluate result contains a cycle' });
+  });
+
+  it.each([
+    ['a class extending null', 'new (class Draft extends null { constructor() { return Object.create(new.target.prototype) } get sku() { return 42 } })()'],
+    ['a custom prototype', 'Object.create(Object.assign(Object.create(null), { sku: 42 }))'],
+    ['a borrowed constructor', 'Object.create(Object.assign(Object.create(null), { constructor: Object }))'],
+    ['a fabricated constructor chain', `() => {
+      const prototype = Object.create(null);
+      prototype.sku = 42;
+      prototype.constructor = function Draft() {};
+      Object.setPrototypeOf(prototype.constructor, Object.setPrototypeOf(function () {}, prototype));
+      return Object.create(prototype);
+    }`],
+    ['a fabricated valueOf chain', `() => {
+      const prototype = Object.create(null);
+      prototype.valueOf = Object.setPrototypeOf(function valueOf() {}, Object.setPrototypeOf(function () {}, prototype));
+      return Object.create(prototype);
+    }`],
+    ['a constructor getter', `() => {
+      const prototype = Object.defineProperty(Object.create(null), 'constructor', { get() { throw Error() } });
+      Object.defineProperty(Object.prototype, 'value', { get() { throw Error() } });
+      return Object.create(prototype);
+    }`],
+  ])('rejects a result with %s even when its prototype inherits from null', async (_, source) => {
+    await expect(browser.shown.evaluate(source)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+  });
+
+  it.each(['function () {}', 'function () {}.bind(null)', 'new Proxy(function () {}, {})'])(
+    'rejects a borrowed native method with a fabricated parent %s', async (parent) => {
+      await expect(browser.shown.evaluate(`() => {
+        const prototype = Object.assign(Object.create(null), { sku: 42, valueOf: Object.prototype.valueOf });
+        Object.setPrototypeOf(prototype.valueOf, Object.setPrototypeOf(${parent}, prototype));
+        return Object.create(prototype);
+      }`)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    },
+  );
+
+  it.each(['Array.isArray', 'Function.prototype'])('does not invoke a toString accessor on %s', async (object) => {
+    await page.setContent(`<script>Object.defineProperty(${object}, 'toString', { get() { throw Error() } })</script>`);
+    await expect(browser.shown.evaluate('42')).resolves.toBe(42);
+  });
+
+  it.each([
+    'delete Object.prototype.constructor',
+    'Object.prototype.constructor = null',
+    'delete Object.prototype.valueOf; delete Object.prototype.hasOwnProperty',
+  ])(
+    'preserves plain iframe objects after %s', async (change) => {
+      await page.setContent(`<iframe srcdoc="<script>window.draft = { sku: 42 }; ${change}</script>"></iframe>`);
+      await expect(browser.shown.evaluate('frames[0].draft')).resolves.toEqual({ sku: 42 });
+    },
+  );
+
+  it('does not call an iframe prototype getter when checking its realm', async () => {
+    await page.setContent(`<iframe srcdoc="<script>
+      window.draft = { sku: 42 };
+      Object.defineProperty(Object.prototype, 'valueOf', { get() { throw Error() } });
+    </script>"></iframe>`);
+    await expect(browser.shown.evaluate('frames[0].draft')).resolves.toEqual({ sku: 42 });
   });
 
   it('returns JSON only', async () => {

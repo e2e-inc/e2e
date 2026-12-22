@@ -1,10 +1,10 @@
 import { existsSync } from 'node:fs';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { EngineDisposeOptions } from '@e2e-dev/core/engine';
 import { web } from '../../src/index.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { closeRemoteChrome, launchRemoteChrome, type RemoteChrome } from '../helpers/cdp-host.ts';
-import { appAt, driverOf, call, openHandle, startWorker } from '../helpers/harness.ts';
+import { driverOf, call, openHandle, startWorker } from '../helpers/harness.ts';
 
 function cleanup(): EngineDisposeOptions {
   return { signal: AbortSignal.timeout(30_000) };
@@ -29,6 +29,7 @@ describe('web engine over CDP', () => {
   it('attaches to the remote, drives a context, and detaches on dispose without killing it', async () => {
     let resolved = 0;
     const engine = web({
+      app: { url: app.url },
       connect: {
         cdpEndpoint: () => {
           resolved += 1;
@@ -37,7 +38,7 @@ describe('web engine over CDP', () => {
       },
     });
 
-    const { worker } = await startWorker(engine, { app: appAt(app.url) });
+    const { worker } = await startWorker(engine);
     expect(resolved).toBe(1);
 
     try {
@@ -57,7 +58,7 @@ describe('web engine over CDP', () => {
   }, 60_000);
 
   it('traverses same-document and cached history on the remote and refuses forward at the end', async () => {
-    const { worker } = await startWorker(web({ connect: { cdpEndpoint: () => chrome.endpoint } }), { app: appAt(app.url) });
+    const { worker } = await startWorker({ app: { url: app.url }, connect: { cdpEndpoint: () => chrome.endpoint } });
     try {
       const { handle, close } = await openHandle(worker);
       const browser = driverOf(handle, [], { action: 30_000, test: 30_000 });
@@ -90,7 +91,7 @@ describe('web engine over CDP', () => {
   }, 60_000);
 
   it('sizes the remote tab\'s window to the viewport, at launch and on each setViewport', async () => {
-    const { worker } = await startWorker(web({ connect: { cdpEndpoint: () => chrome.endpoint } }), { app: appAt(app.url) });
+    const { worker } = await startWorker(web({ connect: { cdpEndpoint: () => chrome.endpoint }, app: { url: app.url } }));
     try {
       const { handle, close } = await openHandle(worker);
       const browser = driverOf(handle, [], { action: 30_000, test: 30_000 });
@@ -105,10 +106,30 @@ describe('web engine over CDP', () => {
     }
   }, 60_000);
 
+  it('scrolls with a timed touch swipe when the clock of the remote is behind', async () => {
+    const { worker } = await startWorker({ app: { url: app.url }, connect: { cdpEndpoint: () => chrome.endpoint }, touchscreen: true });
+    const now = Date.now;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now() + 3_600_000);
+    try {
+      const { handle, close } = await openHandle(worker);
+      const browser = driverOf(handle, [], { action: 30_000, test: 30_000 });
+      await browser.shown.navigate('/');
+      await browser.shown.evaluate("document.body.style.height = '5000px'");
+      const { root } = await handle.observe({}, operation());
+      await handle.perform(root.ref, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 100 }, operation());
+      await expect.poll(() => browser.shown.evaluate<number>('window.scrollY'), { timeout: 5_000 }).toBeGreaterThanOrEqual(300);
+      await close();
+    } finally {
+      clock.mockRestore();
+      await worker.dispose(cleanup());
+    }
+  }, 60_000);
+
   it('reacquires a dropped remote at the next context by resolving the endpoint again', async () => {
     let current = chrome;
     let resolved = 0;
     const engine = web({
+      app: { url: app.url },
       connect: {
         cdpEndpoint: () => {
           resolved += 1;
@@ -116,7 +137,7 @@ describe('web engine over CDP', () => {
         },
       },
     });
-    const { worker } = await startWorker(engine, { app: appAt(app.url) });
+    const { worker } = await startWorker(engine);
     try {
       const first = await openHandle(worker);
       await first.handle.navigate({ url: `${app.url}/` }, operation());
@@ -150,6 +171,7 @@ describe('web engine over CDP', () => {
     let resolved = 0;
     const controller = new AbortController();
     const engine = web({
+      app: { url: app.url },
       connect: {
         cdpEndpoint: () => {
           resolved += 1;
@@ -158,12 +180,12 @@ describe('web engine over CDP', () => {
         },
       },
     });
-    await expect(startWorker(engine, { app: appAt(app.url), signal: controller.signal })).rejects.toMatchObject({
+    await expect(startWorker(engine, { signal: controller.signal })).rejects.toMatchObject({
       code: 'CANCELLED',
     });
     expect(resolved).toBe(1);
 
-    const { worker } = await startWorker(engine, { app: appAt(app.url) });
+    const { worker } = await startWorker(engine);
     try {
       expect(resolved).toBe(2);
     } finally {

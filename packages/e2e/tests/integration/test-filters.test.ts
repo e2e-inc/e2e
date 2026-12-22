@@ -9,7 +9,8 @@ import { renderMarkdownReport } from '../../src/report/markdown.ts';
 import type { ListedPair, ListOptions } from '../../src/run/runner.ts';
 import type { RunEvent } from '../../src/run/events.ts';
 import type { E2EConfig, TestFilter, TestFilterCandidate, TestFilterContext } from '../../src/run-types.ts';
-import { createFakeEngine, FAKE_APP } from '../helpers/fake-engine.ts';
+import { server } from '../../src/config/server.ts';
+import { createFakeEngine } from '../helpers/fake-engine.ts';
 import { freePort } from '../helpers/free-port.ts';
 import { commitFiles, initRepo, runGit } from '../helpers/git-repo.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
@@ -49,7 +50,7 @@ function listExisting(project: FixtureProject, options: Omit<Partial<ListOptions
     env: LOCAL_ENV,
     changedSince: 'main',
     ...options,
-    config: { targets: [{ name: 'fake', engine: createFakeEngine().engine, app: FAKE_APP }], ...options.config },
+    config: { targets: [{ name: 'fake', engine: createFakeEngine().engine }], ...options.config },
   });
 }
 
@@ -104,19 +105,21 @@ function recording(filter: TestFilter) {
   return { filter: recorded, calls };
 }
 
-async function markedTarget(dir: string): Promise<Target> {
-  const fake = createFakeEngine({ storage: true }).engine;
+async function marked(dir: string): Promise<Pick<E2EConfig, 'targets' | 'services'>> {
   const port = await freePort();
+  const fake = createFakeEngine({ storage: true, app: { url: `http://127.0.0.1:${port}` } }).engine;
   return {
-    name: 'fake',
-    engine: {
-      ...fake,
-      async provision() {
-        writeFileSync(path.join(dir, 'prepared'), '');
-        return {};
+    services: { app: server({ executable: process.execPath, args: ['server.cjs', String(port)], port }) },
+    targets: [{
+      name: 'fake',
+      engine: {
+        ...fake,
+        async provision() {
+          writeFileSync(path.join(dir, 'prepared'), '');
+          return {};
+        },
       },
-    },
-    app: { url: `http://127.0.0.1:${port}`, command: { executable: process.execPath, args: ['server.cjs', String(port)] } },
+    }],
   };
 }
 
@@ -141,7 +144,7 @@ function executedTests(report: Report1Document): string[] {
 
 function describeEvent(event: RunEvent): string {
   if (event.type === 'setup') return `setup:${event.step.kind}${event.step.kind === 'filter' ? `(${event.step.name})` : ''}:${event.state}`;
-  if (event.type === 'notice') return `notice:${event.target}:${event.message}`;
+  if (event.type === 'notice') return `notice:${event.source.kind}${'name' in event.source ? `(${event.source.name})` : ''}:${event.level}:${event.message}`;
   return event.type;
 }
 
@@ -149,11 +152,11 @@ function cliConfig(filters: string): string {
   return `import { appendFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { E2EConfig } from 'e2e';
-import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
+import { createFakeEngine } from '../../helpers/fake-engine.ts';
 
 export default {
   tests: 'tests/**/*.e2e.ts',
-  targets: [{ name: 'fake', engine: createFakeEngine({ storage: true }).engine, app: FAKE_APP }],
+  targets: [{ name: 'fake', engine: createFakeEngine({ storage: true }).engine }],
   workers: 1,
   cache: 'off',
   filters: ${filters},
@@ -217,11 +220,11 @@ describe('test filters on a run', () => {
       'run-started',
       'setup:collect:started',
       'setup:collect:finished',
-      `notice:filter:judging 1 file changed since ${base.slice(0, 7)}`,
+      `notice:filter:info:judging 1 file changed since ${base.slice(0, 7)}`,
       'setup:filter(areas):started',
-      'notice:filter:areas: judging 3 tests',
+      'notice:filter(areas):info:judging 3 tests',
       'setup:filter(areas):finished',
-      'notice:filter:areas kept 1 of 3 tests, left out 2',
+      'notice:filter(areas):info:kept 1 of 3 tests, left out 2',
       'plan',
       'collected',
     ]);
@@ -230,7 +233,7 @@ describe('test filters on a run', () => {
   it('calls no filter without changedSince through the public e2e/runner run(), and applies them with it', async () => {
     const project = fixture(THREE_TESTS);
     const { filter, calls } = recording(keepOnly('areas', ['alpha']));
-    const config = { targets: [{ name: 'fake', engine: createFakeEngine({ storage: true }).engine, app: FAKE_APP }], filters: [filter] } satisfies E2EConfig;
+    const config = { targets: [{ name: 'fake', engine: createFakeEngine({ storage: true }).engine }], filters: [filter] } satisfies E2EConfig;
 
     const unfiltered = await publicRunner.run({ cwd: project.dir, config });
     expect(unfiltered.exitCode).toBe(0);
@@ -267,7 +270,7 @@ describe('test filters on a run', () => {
     writeFileSync(path.join(stale, 'trace.md'), 'from an earlier run\n');
     const events: string[] = [];
     const outcome = await runExisting(project, {
-      config: { targets: [await markedTarget(project.dir)], filters: [keepOnly('areas', [])] },
+      config: { ...await marked(project.dir), filters: [keepOnly('areas', [])] },
       runOptions: { onEvent: (event) => { events.push(describeEvent(event)); } },
     });
     expect(outcome.report.run.errors).toEqual([]);
@@ -275,7 +278,7 @@ describe('test filters on a run', () => {
     expect(outcome.status).toBe('passed');
     expect(existsSync(path.join(project.dir, 'prepared'))).toBe(false);
     expect(existsSync(path.join(project.dir, 'startup.log'))).toBe(false);
-    expect(events).toContain('notice:filter:areas left out all 3 tests');
+    expect(events).toContain('notice:filter(areas):info:left out all 3 tests');
     expect(events).toContain('collected');
     expect(events.filter((event) => event.startsWith('setup:') && !/^setup:(collect|filter)/.test(event))).toEqual([]);
     expect(existsSync(stale)).toBe(false);
@@ -295,7 +298,6 @@ describe('test filters on a run', () => {
           throw new Error('no simulator');
         },
       },
-      app: FAKE_APP,
     };
     const finished: string[] = [];
     const outcome = await runExisting(project, {
@@ -320,7 +322,7 @@ describe('test filters on a run', () => {
     const prepared = path.join(project.dir, 'prepared');
     const startupLog = path.join(project.dir, 'startup.log');
     const unfiltered = await runExisting(project, {
-      config: { targets: [await markedTarget(project.dir)] },
+      config: await marked(project.dir),
       runOptions: { tags: ['nope'], passWithNoTests: true },
     });
     expect(unfiltered.report.run.errors).toEqual([]);
@@ -331,20 +333,20 @@ describe('test filters on a run', () => {
     const { filter, calls } = recording(keepOnly('areas', []));
     const events: string[] = [];
     const filtered = await runExisting(project, {
-      config: { targets: [await markedTarget(project.dir)], filters: [filter] },
+      config: { ...await marked(project.dir), filters: [filter] },
       runOptions: { tags: ['nope'], passWithNoTests: true, onEvent: (event) => { events.push(describeEvent(event)); } },
     });
     expect(filtered.report.run.errors).toEqual([]);
     expect(filtered.exitCode).toBe(0);
     expect(calls).toEqual([]);
-    expect(events).toContain('notice:filter:no tests to judge, so no filter ran');
+    expect(events).toContain('notice:filter:info:no tests to judge, so no filter ran');
     expect(events.some((event) => event.startsWith('setup:filter'))).toBe(false);
     expect(reportOf(project).run.filters).toBeUndefined();
     expect(reportOf(project).run.changes).toEqual({ skipped: 'no tests to judge' });
     expect(existsSync(prepared)).toBe(false);
     expect(existsSync(startupLog)).toBe(false);
 
-    const ran = await runExisting(project, { config: { targets: [await markedTarget(project.dir)] } });
+    const ran = await runExisting(project, { config: await marked(project.dir) });
     expect(ran.report.run.errors).toEqual([]);
     expect(ran.exitCode).toBe(0);
     expect(existsSync(prepared)).toBe(true);
@@ -452,7 +454,7 @@ ${edit}
       runOptions: {
         filterTimeout: 50,
         onEvent: (event) => {
-          if (event.type === 'notice' && event.target === 'filter') notices.push(event.message);
+          if (event.type === 'notice') notices.push(describeEvent(event));
           if (event.type === 'setup' && event.step.kind === 'filter' && event.state === 'finished') finished.push({ name: event.step.name, outcome: event.outcome });
         },
       },
@@ -466,7 +468,7 @@ ${edit}
       { name: 'boom', candidates: 3, excluded: 0, note: 'failed, so it leaves nothing out: kaboom', outcome: 'failed' },
       { name: 'areas', candidates: 3, excluded: 1 },
     ]);
-    expect(notices).toContain('warning: boom failed, so it leaves nothing out: kaboom');
+    expect(notices).toContain('notice:filter(boom):warning:failed, so it leaves nothing out: kaboom');
     expect(finished).toEqual([{ name: 'slow', outcome: 'timed-out' }, { name: 'boom', outcome: 'failed' }, { name: 'areas', outcome: undefined }]);
   });
 
@@ -483,15 +485,15 @@ ${edit}
 
   it('warns that the config has no filters when changedSince has none to run, asking no git, on run and list', async () => {
     const project = fixture({ ...THREE_TESTS, 'e2e.config.ts': cliConfig('[]') });
-    const warning = 'warning: --changed-since: the config has no filters, so every test runs';
+    const warning = '--changed-since: the config has no filters, so every test runs';
     const notices: string[] = [];
     const outcome = await runExisting(project, {
       config: { filters: [] },
-      runOptions: { changedSince: 'nope', onEvent: (event) => { if (event.type === 'notice' && event.target === 'filter') notices.push(event.message); } },
+      runOptions: { changedSince: 'nope', onEvent: (event) => { if (event.type === 'notice') notices.push(describeEvent(event)); } },
     });
     expect(outcome.report.run.errors).toEqual([]);
     expect(outcome.exitCode).toBe(0);
-    expect(notices).toEqual([warning]);
+    expect(notices).toEqual([`notice:filter:warning:${warning}`]);
     const report = reportOf(project);
     expect(executedTests(report)).toEqual(['alpha', 'beta', 'gamma']);
     expect(report.run.changes).toBeUndefined();
@@ -500,7 +502,7 @@ ${edit}
     const listed = cli(project, ['list', '--reporter', 'json', '--changed-since', 'nope']);
     expect(listed.exitCode, listed.output).toBe(0);
     expect((JSON.parse(listed.stdout) as { pairs: ListedPair[] }).pairs.map((pair) => pair.disposition)).toEqual(['run', 'run', 'run']);
-    expect(listed.stderr).toBe(`${warning}\n`);
+    expect(listed.stderr).toBe(`warning: ${warning}\n`);
   });
 
   it('ignores a collected test a filter names but was not given, such as one outside the shard, whose fate stands', async () => {
@@ -580,10 +582,10 @@ describe('starting the likeliest tests first', () => {
     const { titles, events, outcome, report } = await started(THREE_TESTS, [scoring('areas', { gamma: 1, alpha: 0.3 })]);
     expect(outcome.exitCode).toBe(0);
     expect(titles).toEqual(['gamma', 'alpha', 'beta']);
-    expect(events.filter((event) => event.includes('ranked'))).toEqual([`notice:filter:${RANKED}`]);
-    expect(events.indexOf(`notice:filter:${RANKED}`)).toBeLessThan(events.indexOf('collected'));
-    expect(events).toContain('notice:filter:areas kept all 3 tests');
-    expect(events.indexOf('notice:filter:areas kept all 3 tests')).toBeLessThan(events.indexOf(`notice:filter:${RANKED}`));
+    expect(events.filter((event) => event.includes('ranked'))).toEqual([`notice:filter:info:${RANKED}`]);
+    expect(events.indexOf(`notice:filter:info:${RANKED}`)).toBeLessThan(events.indexOf('collected'));
+    expect(events).toContain('notice:filter(areas):info:kept all 3 tests');
+    expect(events.indexOf('notice:filter(areas):info:kept all 3 tests')).toBeLessThan(events.indexOf(`notice:filter:info:${RANKED}`));
     expect(report.run.results.map((result) => result.titlePath.at(-1))).toEqual(['alpha', 'beta', 'gamma']);
     expect(report.run.filters).toEqual([{ name: 'areas', candidates: 3, excluded: 0 }]);
   });
@@ -597,7 +599,7 @@ describe('starting the likeliest tests first', () => {
   it('takes the highest score across filters, and ranks only the tests the filters left in', async () => {
     const { titles, events, report } = await started(THREE_TESTS, [scoring('areas', { alpha: 0.9, beta: 0.1 }), scoring('jev', { beta: 0.8, gamma: 0.6 }), keepOnly('last', ['beta', 'gamma'])]);
     expect(titles).toEqual(['beta', 'gamma']);
-    expect(events.filter((event) => event.includes('ranked'))).toEqual(['notice:filter:ranked 2 of 2 tests by relevance, likeliest first']);
+    expect(events.filter((event) => event.includes('ranked'))).toEqual(['notice:filter:info:ranked 2 of 2 tests by relevance, likeliest first']);
     expect(row(report, 'alpha').skip).toMatchObject({ cause: 'filtered', filter: 'last' });
   });
 
@@ -627,8 +629,8 @@ describe('starting the likeliest tests first', () => {
     const { titles, events, outcome, report } = await started(files, [down], { maxFailures: 1 });
     expect(titles).toEqual(['gamma']);
     expect(outcome.exitCode).toBe(1);
-    expect(events).toContain('notice:filter:warning: areas failed, so it leaves nothing out: no key');
-    expect(events).toContain('notice:filter:ranked 3 of 3 tests by relevance, likeliest first');
+    expect(events).toContain('notice:filter(areas):warning:failed, so it leaves nothing out: no key');
+    expect(events).toContain('notice:filter:info:ranked 3 of 3 tests by relevance, likeliest first');
     expect(report.run.filters).toEqual([{ name: 'areas', candidates: 3, excluded: 0, note: 'failed, so it leaves nothing out: no key', outcome: 'failed' }]);
     expect(row(report, 'gamma').status).toBe('failed');
   });
@@ -744,7 +746,7 @@ describe('interrupting a filter that ignores its signal', () => {
       expect(stdout).toContain(`diff line 19999 ${'x'.repeat(40)}`);
       expect(stdout).toContain('interrupted while running filter "slow"');
       expect(stdout.trimEnd().split('\n').at(-1)).toMatch(/Report\s+\(not written\)/);
-      expect(stdout + stderr).not.toContain('warning: slow');
+      expect(stdout + stderr).not.toContain('warn    slow');
       expect(existsSync(path.join(project.dir, '.e2e', 'report.json'))).toBe(false);
     } finally {
       if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
@@ -769,14 +771,14 @@ describe('interrupting a filter that ignores its signal', () => {
           },
         ],
       },
-      runOptions: { interruptSignal: controller.signal, onEvent: (event) => { if (event.type === 'notice') notices.push(event.message); } },
+      runOptions: { interruptSignal: controller.signal, onEvent: (event) => { if (event.type === 'notice' && event.level === 'warning') notices.push(event.message); } },
     });
     expect(outcome.status).toBe('interrupted');
     expect(outcome.exitCode).toBe(130);
     expect(outcome.report.run.errors).toEqual([]);
     expect(outcome.results).toEqual([]);
     expect(seen?.aborted).toBe(true);
-    expect(notices.filter((message) => message.startsWith('warning:'))).toEqual([]);
+    expect(notices).toEqual([]);
     assertValidReport(outcome.report);
     expect(existsSync(path.join(project.dir, '.e2e', 'report.json'))).toBe(false);
   });
@@ -844,7 +846,7 @@ describe('e2e list with filters', () => {
       ['beta', 'filtered', 'areas', 'the diff misses beta'],
       ['gamma', 'filtered', 'areas', 'the diff misses gamma'],
     ]);
-    expect(listed.stderr).toBe([judging, 'areas: asking about 3 tests', 'areas kept 1 of 3 tests, left out 2 (only alpha changed)', ''].join('\n'));
+    expect(listed.stderr).toBe([judging, 'areas: asking about 3 tests', 'areas: kept 1 of 3 tests, left out 2 (only alpha changed)', ''].join('\n'));
 
     const thrown = cli(project, ['list', '--reporter', 'json', '--changed-since', 'main'], { FILTER_MODE: 'boom' });
     expect(thrown.exitCode, thrown.output).toBe(0);

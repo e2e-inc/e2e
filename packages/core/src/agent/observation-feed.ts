@@ -1,7 +1,6 @@
 import { diagnosticCall, type SemanticNode } from '../engine/surface.ts';
 import { hasTwinsWithoutTestId, matchedTierRank, relocateDescriptor } from '../cache/relocate.ts';
 import { TestError } from '../internal/errors.ts';
-import { checkObservedLocation } from '../internal/urls.ts';
 import { takesText } from '../internal/roles.ts';
 import type { StepAgentDetails, VisionDegradation } from '../run/steps.ts';
 import type { TraceTargetDescriptor } from '../cache/trace.ts';
@@ -27,6 +26,7 @@ import {
 import { observationByteBudget } from './observation-budget.ts';
 import type { OperationQueue } from '../internal/operation-queue.ts';
 import { instrumentPhase, recordPolicyEvent, retryingObserve } from './phases.ts';
+import { ReplayTarget } from './replay.ts';
 import { HELD_STILL_MS, type SettleMode } from './settle-policy.ts';
 import type { StepAccounting } from './step-accounting.ts';
 
@@ -150,7 +150,7 @@ export class ObservationFeed {
       text: observation.text,
       truncated: observation.truncated,
       ...(observation.keyboardVisible === undefined ? {} : { keyboardVisible: observation.keyboardVisible }),
-      ...(options.tree === true ? { tree: projectTree(observation.tree, this.runtime.app.base?.origin) } : {}),
+      ...(options.tree === true ? { tree: projectTree(observation.tree, this.runtime.engine.session.baseUrl?.origin) } : {}),
       ...pixels,
     };
   }
@@ -183,7 +183,9 @@ export class ObservationFeed {
     if (latest.kind === 'pixels') {
       throw new AgentError('LOCATOR_NOT_FOUND', 'semantic capture is unavailable; previous node ids are no longer valid, so use the current screenshot');
     }
-    return { id, node: latest.nodes.get(id) ?? this.refound(id, latest), observation: latest };
+    let node = latest.nodes.get(id) ?? this.refound(id, latest);
+    if (node !== undefined && target instanceof ReplayTarget && !target.matches(node, latest.nodes)) node = undefined;
+    return { id, node, observation: latest };
   }
 
   lastSeen(id: string): { readonly node: RedactedNode; readonly observation: PastScreen } | undefined {
@@ -197,10 +199,22 @@ export class ObservationFeed {
 
   async relocate(
     stale: RedactedNode,
+    target: ExecutorTarget,
     previous: SemanticAgentObservation,
     placement?: Placement,
     allowGlobalStrict = true,
-  ): Promise<{ node: RedactedNode; observation: SemanticAgentObservation } | undefined> {
+  ): Promise<Resolved | undefined> {
+    const found = await this.relocateStale(stale, previous, placement, allowGlobalStrict);
+    if (found === undefined || !(target instanceof ReplayTarget)) return found;
+    return target.matches(found.node, found.observation.nodes) ? found : undefined;
+  }
+
+  private async relocateStale(
+    stale: RedactedNode,
+    previous: SemanticAgentObservation,
+    placement: Placement | undefined,
+    allowGlobalStrict: boolean,
+  ): Promise<Resolved | undefined> {
     const base = describeTarget(stale);
     if (base === undefined) return undefined;
     const wasUniqueGlobal =
@@ -358,25 +372,23 @@ export class ObservationFeed {
     const raw = await retryingObserve({
       capture: () => {
         const operation = this.accounting.operation();
-        return this.runtime.engine.session.observe(diagnostic ? diagnosticCall(operation) : operation, { pixels, pixelFallback: this.options.pixelsAllowed });
+        return this.runtime.engine.session.observe(diagnostic ? diagnosticCall(operation) : operation, { automated: true, pixels, pixelFallback: this.options.pixelsAllowed });
       },
       guard: (cause) => this.accounting.checkpoint(cause),
       signal: this.runtime.engine.signal,
     });
-    checkObservedLocation(raw.location, this.runtime.app.base);
     if (raw.kind === 'pixels') {
       this.semanticHistory = false;
       this.newest = undefined;
       this.recent.length = 0;
     }
-    const prepared = prepareObservation(raw, {
+    return prepareObservation(raw, {
       redact: this.runtime.redact,
       redactCut: this.runtime.redactCut,
       maxBytes: this.byteBudget(pixels || raw.kind === 'pixels'),
       pixelsAllowed: this.options.pixelsAllowed,
-      appOrigin: this.runtime.app.base?.origin,
+      appOrigin: this.runtime.engine.session.baseUrl?.origin,
     });
-    return prepared;
   }
 
   private byteBudget(pixels: boolean): number {

@@ -4,7 +4,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { withTimeout, type EngineStepFactory } from '@e2e-dev/core/engine';
 import type { PageResponse, WebRequest } from '../../src/browser.ts';
 import { urlResolver } from '../../src/page-members.ts';
-import { call, testPage, type TestPage, drive, appAt, openHandle, startWorker, type OpenedHandle, type Driver, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
+import { call, testPage, type TestPage, drive, openHandle, startWorker, type OpenedHandle, type Driver, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
 function startBodyServer(): Promise<{ server: Server; url: string }> {
   const server = createServer((request, response) => {
@@ -27,6 +27,10 @@ function startBodyServer(): Promise<{ server: Server; url: string }> {
       case '/api/full':
         response.writeHead(200, { 'content-type': 'application/json' });
         response.end(JSON.stringify({ ok: true }));
+        return;
+      case '/api/statement.csv':
+        response.writeHead(200, { 'content-type': 'application/octet-stream' });
+        response.end('\ufeffDate,Amount\r\n');
         return;
       case '/api/orders':
         response.writeHead(request.method === 'POST' ? 201 : 200, { 'content-type': 'application/json' });
@@ -113,7 +117,7 @@ describe('context.waitForResponse and waitForRequest', () => {
 
   beforeAll(async () => {
     ({ server, url: origin } = await startBodyServer());
-    ({ worker } = await startWorker({}, { app: appAt(`${origin}/`) }));
+    ({ worker } = await startWorker({ app: { url: `${origin}/` } }));
   });
 
   beforeEach(async () => {
@@ -171,6 +175,11 @@ describe('context.waitForResponse and waitForRequest', () => {
     expect([response.ok, response.statusText]).toEqual([true, 'OK']);
     await expect(response.text()).resolves.toBe('{"ok":true}');
     await expect(response.json()).resolves.toEqual({ ok: true });
+  });
+
+  it('keeps a leading byte order mark in text()', async () => {
+    const response = await observe('/api/statement.csv');
+    await expect(response.text()).resolves.toBe('\ufeffDate,Amount\r\n');
   });
 
   it.each([

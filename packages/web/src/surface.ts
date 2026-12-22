@@ -149,6 +149,8 @@ const WEB_POINTER_ACTIONS: EnginePointerActions = { kinds: POINTER_ACTION_KINDS 
 export const PLAYWRIGHT_SURFACE = Symbol('e2e.web.surface');
 
 export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
+  get baseUrl(): string { return this.worker.app.base.href; }
+
   readonly actions = WEB_ACTIONS;
   readonly pointerActions = WEB_POINTER_ACTIONS;
   readonly domClasses = true;
@@ -227,10 +229,10 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
     const settings = contextSettings(worker.settings, options.overrides);
     this.captureDeviceScaleFactor = settings.viewport === null ? undefined : (settings.deviceScaleFactor ?? 1);
     if (settings.dedicatedProcess) this.dedicated = new BrowserConnection();
-    const credentials = options.basicAuth === undefined ? undefined : httpCredentials(options.basicAuth, worker.credentialScope, this.browserName);
+    const credentials = app.basicAuth === undefined ? undefined : httpCredentials(app.basicAuth, worker.credentialScope, this.browserName);
     const persistent = await worker.persistentBinding(this.attemptId, options.signal, this.leaseLog);
     this.lease = persistent?.lease;
-    const permissions = app.declared['permissions'];
+    const { permissions } = app;
     const granted = grantedPermissions(this.browserName, permissions);
     const { documentSetup, routes, dialogs, clockState } = this;
     const session = new AttemptSession({
@@ -583,7 +585,7 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
         if (first !== session.shownTab()) await this.guard(current, 'tab', () => session.showTab(first));
         return;
       }
-      const url = this.worker.app.base?.href ?? urlResolver(this.worker.app)('');
+      const url = this.baseUrl;
       const deadline = new Deadline(current.timeoutMs);
       if (options?.restart) await this.closeTabs(current);
       else if (first?.needsNavigation) await this.guard(current, 'tab', () => session.closeTab(first));

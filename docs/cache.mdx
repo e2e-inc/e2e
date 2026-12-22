@@ -93,7 +93,7 @@ and agent. A cache miss happens if you:
 - rename the test, its `describe` block, or the target, or move the test file,
 - change the instruction text or a normal param,
 - switch to a different agent or change its `context` / `agentContext`,
-- switch engines, or change `projectId`, `app.identity` or `app.environment`.
+- switch engines, or change `projectId` or the target's `identity` or `environment`.
 
 Switching models or upgrading the engine does **not** invalidate your cache.
 Use `--no-cache` when you want to test how a new model performs.
@@ -116,9 +116,9 @@ that step. For how `unique()` matches in a read-only project tool's output,
 see [Cached runs](/tools#cached-runs).
 
 For preview URLs that change on every deploy, set a stable
-[`app.identity`](/reference/config#identity). To reuse recordings from
-`localhost`, use the same identity locally and set
-[`app.environment`](/reference/config#environment) to `'test'` on the preview.
+[`identity`](/reference/config#identity) on the target. To reuse recordings
+from `localhost`, use the same identity locally and set
+[`environment`](/reference/config#environment) to `'test'` on the preview.
 If both runs share a cache, use [`cache: 'read-only'`](#modes) on the preview
 so it can't overwrite or delete local recordings.
 
@@ -149,10 +149,14 @@ model calls:
    a control waits until the point lands inside that control on screen, and
    a drag that waits for one end stops if a control named like the other
    end appears meanwhile, or leaves while the recorded point has to pick
-   between them. While it waits for a control it found by test ID, it never
-   falls back to a same-named control without that ID, and a drag whose drop
-   point is ambiguous stops even while a source already on screen is still
-   loading (hidden, without a box, or out of view); a source not on screen
+   between them. Once replay matches a control by test ID, it keeps that ID
+   while waiting or retrying the action. A same-named replacement without
+   that ID can't take its place. Retries also check the control's observed
+   role, name, placeholder, and input purpose, including details absent
+   from the recording. If the control had a test ID and same-named controls
+   were on screen, the retry needs that test ID too. A drag with an
+   ambiguous drop point stops even while a source already on screen is still
+   loading (hidden, without a box, or out of view). A source not on screen
    yet still waits.
 3. **Check the end state** (final route plus the controls that appeared,
    disappeared, or changed state).
@@ -174,7 +178,7 @@ route, while `?tab=notes` vs `?tab=billing` or `/products/a` vs
 `/products/b` are treated as different routes.
 
 Pages on your app's own origin are compared by path only, so recordings work
-across preview URLs that share an `app.identity` and `app.environment`.
+across preview URLs that share an `identity` and `environment`.
 </Accordion>
 
 <Accordion title="How the end check verifies the screen">
@@ -186,8 +190,8 @@ across preview URLs that share an `app.identity` and `app.environment`.
   long as a stable UI change also happened. A labeled count that appeared on
   the same screen (like `3 records imported`) must still match on replay.
 - Unnamed controls are matched by their position inside their named row,
-  list item, or group. If a test ID changes, e2e falls back to role and name
-  when that match is unambiguous.
+  list item, or group. If a test ID changed before replay found the control,
+  e2e can still match it by role and name when that match is unambiguous.
 </Accordion>
 
 ## Why a step was not replayed
@@ -262,8 +266,10 @@ live agent there. A gap is:
 
 Under `--strict-cache`, any of these gaps fails with `REPLAY_MISSING`.
 
-Recordings made before `e2e` 0.27.0 skip read-only tools and replay any text
-typed from them without calling the tool. To record a step again, delete its
+`e2e` 0.27.0 uses a new cache key, so recordings made before 0.27.0 miss once
+and are re-recorded on a `read-write` run. Under `--strict-cache`, they fail
+with `REPLAY_STALE` (or `REPLAY_MISSING` when the app identity changed or with
+a custom `cache.store`) until re-recorded. To record a step again, delete its
 file under the [cache directory](/reference/config#cache), remove its entry in
 a custom `cache.store`, or run `e2e cache clear`. An older version of `e2e`
 treats a recording that includes a tool call as an invalid entry

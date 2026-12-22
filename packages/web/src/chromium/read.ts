@@ -137,12 +137,7 @@ export interface ReadSettings {
   readonly deviceScaleFactor?: number | undefined;
 }
 
-export interface AriaRead {
-  readonly role: string | null;
-  readonly name: string | null;
-  readonly rawName?: string | null;
-  readonly level: number | null;
-}
+type AriaRead = NonNullable<RawObservedNode['ariaRead']>;
 
 export type PageTextPattern =
   | { readonly kind: 'regexp'; readonly source: string; readonly flags: string; readonly innermost: boolean }
@@ -153,7 +148,7 @@ export type SelectorNarrowStep =
   | { readonly kind: 'index'; readonly index: 'first' | 'last' | number };
 
 export interface DocumentRead {
-  readonly nodes: (RawObservedNode & { readonly ariaRead?: AriaRead })[];
+  readonly nodes: RawObservedNode[];
   readonly ids: string[];
   readonly truncated: boolean;
   readonly href: string;
@@ -179,6 +174,7 @@ export interface ReadRequest {
   readonly narrow?: readonly SelectorNarrowStep[];
   readonly narrowWithin?: readonly string[];
   readonly watch?: number;
+  readonly scopeChains?: readonly (readonly string[])[];
 }
 
 const LOCATE_WATCH_KEY = 'e2e.locateWatch';
@@ -229,7 +225,7 @@ export async function unchangedSinceLocate(page: CdpPage, frameId: string, watch
   return answer?.value === true;
 }
 
-const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatterns, collectValued, labelPatterns, narrow, narrowWithin, watch) {
+const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatterns, collectValued, labelPatterns, narrow, narrowWithin, watch, scopeChains) {
   if (typeof watch === 'number') (${locateWatch.toString()})(true, watch, ${JSON.stringify(CLOSED_SHADOW_ROOTS_KEY)}, ${JSON.stringify(LOCATE_WATCH_KEY)});
   const readSemantics = ${readSemanticsFunction.toString()};
   const encodeJsonTransfer = ${encodeJsonTransfer.toString()};
@@ -339,6 +335,15 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
       invalid[selector] = error instanceof Error ? error.message : String(error);
     }
   }
+  for (const chain of Array.isArray(scopeChains) ? scopeChains : []) {
+    let found = document;
+    try {
+      for (const selector of chain) found = querySelectorAllDeep(found, selector, queryXPath);
+    } catch {
+      continue;
+    }
+    for (const element of found) keep.add(element);
+  }
   if (document.documentElement === null) {
     const empty = encodeJsonTransfer({ nodes: [], ids: [], truncated: false, href: location.href, title: '', viewport: { width: innerWidth, height: innerHeight }, scroll: { x: scrollX, y: scrollY }, selected: {}, invalid }, base64);
     if (!enterFrames) return empty;
@@ -437,8 +442,9 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
       }
       return byControl.get(element) ?? [];
     };
+    const getAriaLabelledByElements = Object.getOwnPropertyDescriptor(Element.prototype, 'ariaLabelledByElements')?.get;
     const primaryLabelsOf = (element) => {
-      const labelledByElements = element.ariaLabelledByElements;
+      const labelledByElements = getAriaLabelledByElements?.call(element);
       if (labelledByElements && labelledByElements.length > 0) {
         return Array.from(labelledByElements, (target) => domTextOf(target));
       }
@@ -597,6 +603,7 @@ export async function readDocument(page: CdpPage, frameId: string, settings: Rea
     { value: request.narrow ?? [] },
     { value: request.narrowWithin ?? [] },
     { value: request.watch ?? null },
+    { value: request.scopeChains ?? [] },
   ];
   if (!enterFrames) {
     const value: unknown = (await page.callFunction(frameId, PAGE_READ, args)).value;
@@ -662,6 +669,7 @@ export interface Walk {
   readonly narrow?: readonly SelectorNarrowStep[];
   readonly narrowWithin?: readonly string[];
   readonly watch?: number;
+  readonly scopeChains?: readonly (readonly string[])[];
   readonly deadline: number;
   readonly signal: AbortSignal;
 }
@@ -742,6 +750,7 @@ async function readFrame(walk: Walk, frameId: string, depth: number, budget: num
       ...(walk.valued === undefined ? {} : { valued: walk.valued }),
       ...(depth === 0 && walk.narrow !== undefined ? { narrow: walk.narrow, ...(walk.narrowWithin === undefined ? {} : { narrowWithin: walk.narrowWithin }) } : {}),
       ...(depth === 0 && walk.watch !== undefined ? { watch: walk.watch } : {}),
+      ...(depth === 0 && walk.scopeChains !== undefined ? { scopeChains: walk.scopeChains } : {}),
     }),
     until - Date.now(),
     walk.signal,
@@ -880,7 +889,7 @@ export async function walkFrames(walk: Walk, frameId: string, framePath: readonl
     truncated ||= inner.truncated;
     truncatedByLimit ||= inner.truncatedByLimit;
     truncatedByDeadline ||= inner.truncatedByDeadline;
-    for (const id of raw.ariaHidden === true || raw.states.hidden ? inner.documentOf.keys() : inner.ariaHidden) ariaHidden.add(id);
+    for (const id of raw.states.hidden ? inner.documentOf.keys() : inner.ariaHidden) ariaHidden.add(id);
     addAll(mixed, inner.mixed);
     addAll(frameElements, inner.frameElements);
     for (const [id, aria] of inner.ariaReads) ariaReads.set(id, aria);

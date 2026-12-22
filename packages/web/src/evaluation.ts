@@ -32,15 +32,15 @@ export function pageFunctionSource(fn: (...args: never[]) => unknown): string {
   }
 }
 
-export function encodeArgument(arg: unknown): unknown {
+export function snapshotArgument(arg: unknown, label: string): JsonValue | undefined {
   const copies = new Map<object, object>();
   const copy = (value: unknown): unknown => {
     if (typeof value !== 'object' || value === null) return value;
     const known = copies.get(value);
     if (known !== undefined) return known;
-    if (isSecret(value)) throw new ConfigurationError('POLICY_DENIED', 'evaluate argument must not contain a Secret');
+    if (isSecret(value)) throw new ConfigurationError('POLICY_DENIED', `${label} must not contain a Secret`);
     const prototype: unknown = Object.getPrototypeOf(value);
-    if (!Array.isArray(value) && prototype !== Object.prototype && prototype !== null) throw new TestError('INVALID_ARGUMENT', 'evaluate argument must be JSON-safe');
+    if (!Array.isArray(value) && prototype !== Object.prototype && prototype !== null) throw new TestError('INVALID_ARGUMENT', `${label} must be JSON-safe`);
     const target: unknown[] | Record<string, unknown> = Array.isArray(value) ? [] : {};
     copies.set(value, target);
     if (Array.isArray(target)) {
@@ -51,7 +51,12 @@ export function encodeArgument(arg: unknown): unknown {
     return target;
   };
   const snapshot = copy(arg);
-  validateJsonValue(snapshot, 'evaluate argument');
+  validateJsonValue(snapshot, label);
+  return snapshot as JsonValue | undefined;
+}
+
+export function encodeArgument(arg: unknown): unknown {
+  const snapshot = snapshotArgument(arg, 'evaluate argument');
   const seen = new Map<object, number>();
   const encode = (value: unknown): unknown => {
     if (Object.is(value, -0)) return [3];
@@ -101,8 +106,23 @@ type EvaluationReport =
   | { ok: false; invalid: string };
 
 export function pageValueEncoder(): (root: unknown) => string | undefined {
-  const { getPrototypeOf, keys } = ({}).constructor as ObjectConstructor;
+  const { getOwnPropertyDescriptor, getPrototypeOf, hasOwn, keys, prototype: objectPrototype } = ({}).constructor as ObjectConstructor;
   const { isArray } = ([] as unknown[]).constructor as ArrayConstructor;
+  const ownData = (prototype: object, name: string): unknown => {
+    const descriptor = getOwnPropertyDescriptor(prototype, name);
+    return descriptor && hasOwn(descriptor, 'value') ? descriptor.value : undefined;
+  };
+  const source = ownData(getPrototypeOf(() => {}) as object, 'toString');
+  const hasFrameMethod = (prototype: object, name: string): boolean => {
+    const method = ownData(prototype, name);
+    if (typeof method !== 'function' || typeof source !== 'function') return false;
+    const functionPrototype: unknown = getPrototypeOf(method);
+    if (typeof functionPrototype !== 'function' || getPrototypeOf(functionPrototype) !== prototype) return false;
+    const frameSource = ownData(functionPrototype, 'toString');
+    if (typeof frameSource !== 'function' || getPrototypeOf(frameSource) !== functionPrototype || source.call(frameSource) !== source.call(source)) return false;
+    const local = ownData(objectPrototype, name);
+    return typeof local === 'function' && source.call(method) === source.call(local);
+  };
   // oxlint-disable-next-line typescript/unbound-method -- captured before any page code runs and called with .call on each string
   const charCodeAt = ''.charCodeAt;
   const hex = '0123456789abcdef';
@@ -159,7 +179,10 @@ export function pageValueEncoder(): (root: unknown) => string | undefined {
     }
     const array = isArray(value);
     const prototype: unknown = getPrototypeOf(value);
-    if (!array && prototype !== null && getPrototypeOf(prototype) !== null) return invalid('must be JSON-safe');
+    if (!array && prototype !== null && prototype !== objectPrototype) {
+      if (typeof prototype !== 'object' || getPrototypeOf(prototype) !== null) return invalid('must be JSON-safe');
+      if (!hasFrameMethod(prototype, 'valueOf') && !hasFrameMethod(prototype, 'hasOwnProperty') && !hasFrameMethod(prototype, 'toString')) return invalid('must be JSON-safe');
+    }
     for (let i = 0; i < ancestors.length; i++) {
       if (ancestors[i] === value) return invalid('contains a cycle');
     }
@@ -222,7 +245,7 @@ export function compileEvaluation(source: string, hasArgument: boolean): (arg: u
           }
           return '{"ok":false,"message":"evaluate result cannot be read"}';
         }
-      })((${pageValueEncoder.toString()})(), (${pageArgumentDecoder.toString()})(), async () => ((result) => typeof result === 'function' ? result(${hasArgument ? 'arguments[0]' : ''}) : result)((${source}\n)));
+      })((${pageValueEncoder.toString()})(), (${pageArgumentDecoder.toString()})(), async () => ((result) => typeof result === 'function' ? result(${hasArgument ? 'arguments[0]' : 'undefined'}) : result)((${source}\n)));
     `) as (arg: unknown) => Promise<string>;
   } catch (cause) {
     throw new TestError('EVALUATE_FAILED', message(cause), { cause });

@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import http, { STATUS_CODES } from 'node:http';
+import http from 'node:http';
 import https from 'node:https';
 import zlib from 'node:zlib';
 import { mimeTypeForPath } from './mime.ts';
@@ -16,6 +16,7 @@ import { routeMethodMatches, routePatternsEqual, toRoutePattern, toWaitPattern, 
 import { message, type BackgroundHandlers } from '../support.ts';
 import { ProtocolError, type Session } from './cdp/connection.ts';
 import { isDisconnectedError } from './errors.ts';
+import { statusPhrase } from './status-phrase.ts';
 
 interface Settings {
   readonly resolveUrl: (url: string) => string;
@@ -45,6 +46,7 @@ interface Route {
 
 interface Interception {
   readonly request: WebRequest;
+  announced?: WebRequest;
   continued?: ContinueDecision;
   fulfilled?: Buffer;
 }
@@ -101,7 +103,7 @@ function decodeBody(raw: Buffer, encodings: readonly string[]): Buffer | undefin
   let current = raw;
   for (const encoding of [...encodings].toReversed()) {
     if (encoding === 'gzip' || encoding === 'x-gzip') {
-      current = zlib.gunzipSync(current);
+      current = zlib.gunzipSync(current, { flush: zlib.constants.Z_SYNC_FLUSH, finishFlush: zlib.constants.Z_SYNC_FLUSH });
     } else if (encoding === 'deflate') {
       try {
         current = zlib.inflateSync(current);
@@ -109,7 +111,7 @@ function decodeBody(raw: Buffer, encodings: readonly string[]): Buffer | undefin
         current = zlib.inflateRawSync(current);
       }
     } else if (encoding === 'br') {
-      current = zlib.brotliDecompressSync(current);
+      current = zlib.brotliDecompressSync(current, { flush: zlib.constants.BROTLI_OPERATION_FLUSH, finishFlush: zlib.constants.BROTLI_OPERATION_FLUSH });
     } else if (encoding === 'zstd') {
       const zstdDecompress = (zlib as typeof zlib & { zstdDecompressSync?: (buf: Buffer) => Buffer }).zstdDecompressSync;
       if (typeof zstdDecompress !== 'function') return undefined;
@@ -169,7 +171,9 @@ function rawHttpRequest(
         if (!bodyless && encodings !== undefined && encodings.length > 0 && rawBytes.byteLength > 0) {
           try {
             body = decodeBody(rawBytes, encodings) ?? rawBytes;
-          } catch {
+          } catch (cause) {
+            reject(new Error(`failed to decompress '${encodings.join(', ')}' encoding: ${String(cause)}`, { cause }));
+            return;
           }
         }
         resolve({ url, status, statusText: res.statusMessage ?? '', headers: responseHeaders, setCookies, body });
@@ -208,7 +212,7 @@ async function readResponseBody(api: 'route.fetch' | 'waitForResponse', read: Bo
 }
 
 function webResponse(url: string, status: number, statusText: string, headers: HeadersMap, body: Body): WebResponse {
-  const text = async () => new TextDecoder().decode(await body());
+  const text = async () => new TextDecoder('utf-8', { ignoreBOM: true }).decode(await body());
   return {
     url, status, ok: status >= 200 && status <= 299, statusText, headers, body, text,
     // oxlint-disable-next-line e2e/no-unchecked-json -- the public caller names T, unknown by default
@@ -347,13 +351,14 @@ async function fulfill(session: Session, requestId: string, interception: Interc
   if (origin && origin !== URL.parse(request.url)?.origin && headers['access-control-allow-origin'] === undefined) {
     headers['access-control-allow-origin'] = origin;
     headers['access-control-allow-credentials'] ??= 'true';
+    headers['vary'] = headers['vary'] === undefined ? 'Origin' : `${headers['vary']}, Origin`;
   }
   const type = responseContentType(decision);
   if (type !== undefined) headers['content-type'] = type;
   if (bytes.length) headers['content-length'] ??= String(bytes.length);
   interception.fulfilled = bytes;
   await session.send('Fetch.fulfillRequest', {
-    requestId, responseCode: status, responsePhrase: STATUS_CODES[status] ?? 'Unknown',
+    requestId, responseCode: status, responsePhrase: statusPhrase(status),
     responseHeaders: headerEntries(headers), body: bytes.toString('base64'),
   });
 }
@@ -448,7 +453,7 @@ export class CdpNetworkManager {
   private readonly responses = new Set<Listener<PageResponse>>();
   private readonly abortListeners = new Set<AbortListener>();
   private readonly aborted = new Map<string, string>();
-  private readonly heldDocuments = new Map<string, number>();
+  private readonly heldDocuments = new Map<string, { readonly count: number; readonly url: string }>();
   private readonly readBody: ReadBody;
   private readonly headers: HeadersMap | undefined;
   private routes: Route[] = [];
@@ -464,18 +469,18 @@ export class CdpNetworkManager {
     return () => void this.abortListeners.delete(listener);
   }
 
-  holdsDocument(frameId: string): boolean {
-    return this.heldDocuments.has(frameId);
+  heldDocument(frameId: string): string | undefined {
+    return this.heldDocuments.get(frameId)?.url;
   }
 
-  private holdDocument(frameId: string): () => void {
-    this.heldDocuments.set(frameId, (this.heldDocuments.get(frameId) ?? 0) + 1);
+  private holdDocument(frameId: string, url: string): () => void {
+    this.heldDocuments.set(frameId, { count: (this.heldDocuments.get(frameId)?.count ?? 0) + 1, url });
     let held = true;
     return () => {
       if (!held) return;
       held = false;
-      const count = (this.heldDocuments.get(frameId) ?? 1) - 1;
-      if (count > 0) this.heldDocuments.set(frameId, count);
+      const current = this.heldDocuments.get(frameId);
+      if (current !== undefined && current.count > 1) this.heldDocuments.set(frameId, { count: current.count - 1, url: current.url });
       else this.heldDocuments.delete(frameId);
     };
   }
@@ -500,12 +505,14 @@ export class CdpNetworkManager {
           headers: { ...sent.request.headers, ...paused.request.headers },
           ...(postData === undefined ? {} : { postData }),
         };
+        paused.announced = sent.request;
       }
       const waiting = sent.waiting;
       delete sent.waiting;
       for (const listener of waiting ?? []) {
         if (this.requests.has(listener)) listener(sent.request, () => ({ view: sent.request }));
       }
+      if (paused?.continued) Object.assign(sent.request, paused.continued);
     };
     const ownerOf = (id: string, field: 'requests' | 'fetchIds' | 'redirects' = 'requests') => {
       if (state[field].has(id)) return state;
@@ -708,17 +715,16 @@ export class CdpNetworkManager {
   private configure(session: Session, state: SessionState, detach = false): Promise<void> {
     if (!detach && state.activeRoutes > 0 && !this.routes.length) return Promise.resolve();
     const bypass = !detach && this.headers !== undefined && !state.serviceWorker;
-    const disableCache = bypass || (!detach && this.routes.length > 0);
     const handleAuthRequests = !detach && this.settings.basicAuth !== undefined;
-    const intercept = disableCache || handleAuthRequests;
+    const intercept = bypass || handleAuthRequests || (!detach && this.routes.length > 0);
     if (state.worker) {
       state.intercepting = intercept;
       return Promise.resolve();
     }
     const apply = async () => {
       const changes: Promise<void>[] = [];
-      if (state.cacheDisabled !== disableCache) {
-        changes.push(session.send('Network.setCacheDisabled', { cacheDisabled: disableCache }).then(() => { state.cacheDisabled = disableCache; }));
+      if (state.cacheDisabled !== intercept) {
+        changes.push(session.send('Network.setCacheDisabled', { cacheDisabled: intercept }).then(() => { state.cacheDisabled = intercept; }));
       }
       if (state.bypassing !== bypass) {
         changes.push(session.send('Network.setBypassServiceWorker', { bypass }).then(() => { state.bypassing = bypass; }));
@@ -775,7 +781,7 @@ export class CdpNetworkManager {
   private async upstream(session: Session, request: WebRequest, original: Protocol.Network.Request, timeoutMs: number): Promise<WebResponse> {
     const signal = AbortSignal.timeout(timeoutMs);
     const { basicAuth, credentialScope } = this.settings;
-    const headers = { ...request.headers, ...this.configured(request.url) };
+    const headers: Record<string, string> = { 'accept-encoding': 'gzip,deflate,br', ...request.headers, ...this.configured(request.url) };
     const entries = original.postDataEntries;
     let payload: string | Buffer<ArrayBuffer> | undefined = request.postData;
     if (entries?.length) {
@@ -881,6 +887,7 @@ export class CdpNetworkManager {
           ...(sentHeaders === undefined ? {} : { headers: sentHeaders }),
           ...(postData === undefined ? {} : { postData }),
         };
+        if (interception.announced) Object.assign(interception.announced, interception.continued);
       }
       if (networkId && merged) {
         const overrides = { ...lowercaseNames(given ?? {}) };
@@ -905,14 +912,20 @@ export class CdpNetworkManager {
       }
       await session.send('Fetch.failRequest', { requestId, errorReason: 'Failed' });
     };
+    const abortOnFailure = async (cause: unknown): Promise<void> => {
+      if (cause instanceof ProtocolError && (cause.message.endsWith('Invalid InterceptionId.') || isDisconnectedError(cause))) return;
+      await abort().catch(() => undefined);
+      throw cause;
+    };
     const routes = this.routes.filter((route) =>
       route.limit?.spent !== true && route.matches(request.url) && routeMethodMatches(route.pattern, request.method));
-    const release = routes.length > 0 && event.resourceType === 'Document' ? this.holdDocument(frameId) : () => undefined;
+    const release = routes.length > 0 && event.resourceType === 'Document' ? this.holdDocument(frameId, request.url) : () => undefined;
     const next = async (): Promise<void> => {
       const route = routes.shift();
       if (!route) return resume();
-      if (route.limit?.admit() === false) return next();
+      if (!this.routes.includes(route) || route.limit?.admit() === false) return next();
       let decision: Promise<void> | undefined;
+      let fellBack = false;
       const decide = (name: string, act: () => Promise<void>): Promise<void> => {
         if (decision) return Promise.reject(new TestError('ACTION_FAILED', `route handler already decided; ${name} called twice`));
         try {
@@ -921,11 +934,7 @@ export class CdpNetworkManager {
           return Promise.reject(cause);
         }
         if (name !== 'fallback') release();
-        decision = decision.catch(async (cause: unknown) => {
-          if (cause instanceof ProtocolError && (cause.message.endsWith('Invalid InterceptionId.') || isDisconnectedError(cause))) return;
-          await abort().catch(() => undefined);
-          throw cause;
-        });
+        decision = decision.catch(abortOnFailure);
         void decision.catch(() => undefined);
         return decision;
       };
@@ -949,7 +958,8 @@ export class CdpNetworkManager {
         }),
         fallback: (...args: unknown[]) => decide('fallback', () => {
           requireNoArguments('route.fallback', args);
-          return next();
+          fellBack = true;
+          return Promise.resolve();
         }),
         abort: (...args: unknown[]) => decide('abort', () => {
           requireNoArguments('route.abort', args);
@@ -966,6 +976,12 @@ export class CdpNetworkManager {
         else await decision.catch(() => undefined);
       } finally {
         route.limit?.settle();
+      }
+      if (!fellBack) return;
+      try {
+        await next().catch(abortOnFailure);
+      } catch (cause) {
+        this.settings.handlers.fail(cause instanceof Error ? cause : new TestError('ACTION_FAILED', `route fallback failed: ${message(cause)}`));
       }
     };
     if (!routes.length) return resume();

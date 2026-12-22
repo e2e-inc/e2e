@@ -1,9 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { AppPermissionState } from '@e2e-dev/core/engine';
-import { type WebEngine } from '../../src/index.ts';
+import type { WebEngine } from '../../src/index.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { Connection } from '../../src/chromium/cdp/connection.ts';
-import { testPage, appAt, call, openHandle, startWorker, type OpenedHandle, type AnyWorker } from '../helpers/harness.ts';
+import { testPage, call, openHandle, startWorker, type OpenedHandle, type AnyWorker } from '../helpers/harness.ts';
 
 const operation = () => call({ timeoutMs: 30_000 });
 
@@ -24,9 +23,8 @@ describe('app permissions', () => {
     await app.close();
   });
 
-  async function boot(permissions?: Readonly<Record<string, AppPermissionState>> | 'all'): Promise<Booted> {
-    const declared = permissions === undefined ? {} : { permissions };
-    const { engine, worker } = await startWorker({}, { app: appAt(app.url, { declared }) });
+  async function boot(permissions?: Readonly<Record<string, 'grant' | undefined>> | 'all'): Promise<Booted> {
+    const { engine, worker } = await startWorker({ app: { url: app.url, permissions } });
     return { engine, worker, opened: await openHandle(worker) };
   }
 
@@ -89,6 +87,40 @@ describe('app permissions', () => {
       expect(await copy(booted, 'the rest')).toBe('the rest');
     } finally {
       spy.mockRestore();
+      await shutdown(booted);
+    }
+  });
+
+  it('grants local-network-access under every Chromium name for it, and the one name an older Chromium knows', async () => {
+    const booted = await boot({ 'local-network-access': 'grant' });
+    const states = async () => {
+      const { handle } = booted.opened;
+      await handle.navigate({ url: app.url }, operation());
+      return (await testPage(handle)).evaluate(() => Promise.all(['local-network-access', 'local-network', 'loopback-network'].map(async (name) => {
+        try {
+          return (await navigator.permissions.query({ name } as unknown as PermissionDescriptor)).state;
+        } catch {
+          return 'unknown';
+        }
+      })));
+    };
+    const send = Connection.prototype.send;
+    try {
+      expect(await states()).toEqual(['granted', 'granted', 'granted']);
+      const spy = vi.spyOn(Connection.prototype, 'send').mockImplementation(async function (this: Connection, method, params, session) {
+        if (method === 'Browser.grantPermissions' && (params as { permissions: string[] }).permissions.includes('localNetwork')) {
+          throw new Error('Unknown permission type: localNetwork');
+        }
+        return send.call(this, method, params, session);
+      });
+      try {
+        await booted.opened.close();
+        booted.opened = await openHandle(booted.worker);
+      } finally {
+        spy.mockRestore();
+      }
+      expect((await states())[0]).toBe('granted');
+    } finally {
       await shutdown(booted);
     }
   });
