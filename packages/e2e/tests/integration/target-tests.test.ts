@@ -489,6 +489,46 @@ test.describe('flow', { serial: true${skip ? ', skip: true' : ''} }, () => {
     expect(text).not.toContain(`${retired?.id}:`);
   });
 
+  it('counts a remaining serial member with its group once the member that made both flaky retires', async () => {
+    const flow = (...members: string[]): string =>
+      `import { existsSync, writeFileSync } from 'node:fs';\nimport { test } from 'e2e';\ntest.describe('flow', { serial: true, retries: 1 }, () => {\n${members.join('\n')}\n});\n`;
+    const passes = "test('a', async () => {});";
+    const failsOnce =
+      "test('b', async () => { const ran = new URL('./ran', import.meta.url); if (!existsSync(ran)) { writeFileSync(ran, ''); throw new Error('failed b'); } });";
+    const created = project({ 'tests/flow.e2e.ts': flow(passes, failsOnce), 'e2e.config.ts': configSource([fakeTarget('g')]) });
+    expect((await runIt(created)).report.run.summary).toMatchObject({ flaky: 2 });
+
+    writeFileSync(path.join(created.dir, 'tests/flow.e2e.ts'), flow(passes));
+    await runIt(created, { lastFailed: true, passWithNoTests: true });
+    const folded = JSON.parse(readFileSync(path.join(created.dir, '.e2e', 'report-with-reruns.json'), 'utf8')) as Awaited<ReturnType<typeof runIt>>['report'];
+    assertValidReport(folded);
+    expect(folded.run.serialGroups.map((group) => group.status)).toEqual(['passed']);
+    expect(folded.run.results.map((result) => result.status)).toEqual(['passed']);
+    expect(folded.run.summary).toMatchObject({ passed: 1, flaky: 0 });
+  });
+
+  it('drops a retired serial member the last rerun filtered out, and keeps the filtered member still there', async () => {
+    const flow = (...members: string[]): string =>
+      `import { test } from 'e2e';\ntest.describe('flow', { serial: true }, () => {\n${members.join('\n')}\n});\n`;
+    const passes = "test('a', async () => {});";
+    const stays = "test('c', async () => {});";
+    const fails = "test('b', async () => { throw new Error('failed b'); });";
+    const created = project({
+      'tests/flow.e2e.ts': flow(passes, stays, fails),
+      'tests/other.e2e.ts': "import { test } from 'e2e';\ntest('other', async () => { throw new Error('failed other'); });\n",
+      'e2e.config.ts': configSource([fakeTarget('g')]),
+    });
+    await runIt(created);
+    const rerun = { lastFailed: true, grep: [/other/] };
+    const before = await runIt(created, rerun);
+    expect(before.report.run.carried?.serialGroups.map((group) => group.memberTestIds.length)).toEqual([3]);
+
+    writeFileSync(path.join(created.dir, 'tests/flow.e2e.ts'), flow(stays, fails));
+    const after = await runIt(created, rerun);
+    assertValidReport(after.report);
+    expect(after.report.run.carried?.serialGroups.map((group) => [group.memberTestIds.length, group.attempts.flatMap((attempt) => attempt.members.map((member) => member.status))])).toEqual([[2, ['passed', 'failed']]]);
+  });
+
   it('keeps the attempt failed when a retired serial member is why a remaining one never ran, without its artifacts', async () => {
     const flow = (...members: string[]): string =>
       `import { test } from 'e2e';\ntest.describe('flow', { serial: true }, () => {\n${members.join('\n')}\n});\n`;
