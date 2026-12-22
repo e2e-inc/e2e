@@ -25,6 +25,8 @@ interface FreshnessState {
   readonly atWork: AsyncLocalStorage<string>;
   readonly keys: Set<string>;
   readonly graphs: Set<string>;
+  fragmentHook?: ReturnType<typeof nodeModule.registerHooks>;
+  resolvingFragment?: FragmentResolution | undefined;
   sequence: number;
 }
 
@@ -111,6 +113,10 @@ export function importFreshModule(absolutePath: string, key: string, graph: stri
   if (graph !== undefined) {
     url.searchParams.set(GRAPH_PARAM, graph);
     graphs.add(graph);
+  }
+  if (graph === undefined && !onBun) {
+    freshness.fragmentHook?.deregister();
+    freshness.fragmentHook = nodeModule.registerHooks({ resolve: finishFragment, load: loadFragment });
   }
   return atWork.run(key, () => import(url.href));
 }
@@ -312,6 +318,36 @@ function writtenIn(url: string | undefined): Written | undefined {
   return { key, graph, original: `${url.slice(0, queryAt)}${query}${url.slice(end)}` };
 }
 
+interface FragmentResolution {
+  inFreshLoad?: typeof inFreshLoad;
+}
+
+const fragmentLoads = new WeakMap<object, { readonly keyed: string; readonly resolved: string }>();
+
+const loadFragment: LoadHookSync = (url, context, next) => {
+  const pair = fragmentLoads.get(context.importAttributes);
+  return next(pair?.keyed === url ? pair.resolved : url, context);
+};
+
+const finishFragment: ResolveHookSync = (specifier, context, next) => {
+  const previous = freshness.resolvingFragment;
+  const current: FragmentResolution = {};
+  freshness.resolvingFragment = current;
+  try {
+    const { parentURL, importAttributes } = context;
+    const result = next(specifier, context);
+    if (!current.inFreshLoad || writtenIn(result.url)) return result;
+    const key = writtenIn(parentURL)?.key ?? atWork.getStore();
+    const fresh = current.inFreshLoad(parentURL, result, key);
+    if (fresh !== result) {
+      fragmentLoads.set(result.importAttributes ?? importAttributes, { keyed: fresh.url, resolved: result.url });
+    }
+    return fresh;
+  } finally {
+    freshness.resolvingFragment = previous;
+  }
+};
+
 export const resolve: ResolveHookSync = (specifier, context, nextResolve) => {
   const importer = compiledSource(context.parentURL);
   const parent = writtenIn(context.parentURL);
@@ -326,7 +362,15 @@ export const resolve: ResolveHookSync = (specifier, context, nextResolve) => {
   if (requires(context)) return resolution;
   const reused = reuseLoadedConfig(specifier, context.parentURL, graph, resolution);
   if (reused !== resolution) return reused;
-  return inFreshLoad(context.parentURL, inGraph(how, graph, resolution), parent?.key ?? atWork.getStore());
+  const key = parent?.key ?? atWork.getStore();
+  if (graph === null && freshness.resolvingFragment && resolution.url.startsWith('file:')) {
+    const hashAt = resolution.url.indexOf('#');
+    if (hashAt !== -1 && !resolution.url.slice(0, hashAt).includes('?')) {
+      freshness.resolvingFragment.inFreshLoad = inFreshLoad;
+      return resolution;
+    }
+  }
+  return inFreshLoad(context.parentURL, inGraph(how, graph, resolution), key);
 };
 
 export const load: LoadHookSync = (url, context, nextLoad) => {
