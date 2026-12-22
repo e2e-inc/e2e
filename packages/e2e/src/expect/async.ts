@@ -12,7 +12,7 @@ import {
   type TextPattern,
 } from '@e2e-dev/core/lib/internal/text';
 import { isValueControl } from '@e2e-dev/core/lib/internal/roles';
-import { pollReads, type ReadWindow } from '@e2e-dev/core/lib/internal/time';
+import { isOperationTimeout, pollReads, type ReadWindow } from '@e2e-dev/core/lib/internal/time';
 import { SampleHistory } from '@e2e-dev/core/lib/expect/samples';
 import { attributeOf, denySecureRead, isNodeVisible } from '@e2e-dev/core/lib/locator/engine';
 import { canonicalRole, describeExpression } from '@e2e-dev/core/lib/locator/expression';
@@ -170,7 +170,7 @@ class AsyncExpectationImpl implements AsyncExpectation {
             onTimeout: async (cause) => {
               const expected = `${this.negated ? 'not ' : ''}${spec.describeExpected}`;
               const observed = observedOf(spec, lastSample);
-              const hint = lastSample.count === 0 ? await engine.missHint() : '';
+              const hint = lastSample.count === 0 && !isOperationTimeout(cause) ? await engine.missHint() : '';
               return new TestError(
                 'ASSERTION_FAILED',
                 [

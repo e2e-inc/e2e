@@ -136,3 +136,24 @@ describe('a slow last read', () => {
     await expect(expectFixture(await slowScreen()).toBeVisible()).resolves.toBeUndefined();
   });
 });
+
+describe('a page that stops answering after a read', () => {
+  async function stuckScreen() {
+    let reads = 0;
+    const { screen } = await screenOver({
+      locate: (expression, operation) => {
+        reads += 1;
+        if (reads === 1) return resolveExpression(expression, []);
+        return withTimeout(new Promise<never>(() => {}), operation.timeoutMs, () => new EngineError('OPERATION_TIMEOUT', 'locate timed out', { retryable: false }));
+      },
+      observe: () => snapshot([]),
+      timeoutMs: 1_000,
+    });
+    return screen.getByTestId('banner');
+  }
+
+  it('fails waitFor and an assertion with their own errors at the timeout, not the read\'s timeout', async () => {
+    await expect((await stuckScreen()).waitFor({ timeout: 1_000 })).rejects.toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
+    await expect(expectFixture(await stuckScreen()).toBeVisible({ timeout: 1_000 })).rejects.toMatchObject({ code: 'ASSERTION_FAILED' });
+  });
+});

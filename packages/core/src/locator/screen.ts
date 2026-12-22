@@ -733,7 +733,7 @@ class LocatorImpl extends QueriesImpl implements Locator {
             return inWaitForState(node, state);
           },
           onTimeout: async (cause) =>
-            new TestError('LOCATOR_NOT_FOUND', withHint(`locator did not become ${state}: ${this.label}`, absent ? await engine.missHint() : ''), {
+            new TestError('LOCATOR_NOT_FOUND', withHint(`locator did not become ${state}: ${this.label}`, absent && !isOperationTimeout(cause) ? await engine.missHint() : ''), {
               details: locatorDetails(this.expression, deadline.elapsed()),
               ...(cause === undefined ? {} : { cause }),
             }),
