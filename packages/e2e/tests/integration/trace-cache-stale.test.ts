@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { StepExecutor } from '@e2e-dev/core/lib/agent/executor';
 import { EngineError } from 'e2e/engine';
-import { createFakeEngine, FAKE_APP } from '../helpers/fake-engine.ts';
+import { createFakeEngine } from '../helpers/fake-engine.ts';
 import { createProject, resultByTitle, runExisting } from '../helpers/run-project.ts';
 import type { ScriptedNode } from '../helpers/scripted-scene.ts';
 
@@ -51,7 +51,7 @@ describe('cached action on a stale node', () => {
       },
     };
     const config = {
-      targets: [{ name: 'fake', engine: fake.engine, app: FAKE_APP }],
+      targets: [{ name: 'fake', engine: fake.engine }],
       agents: { default: { executor } },
       cache: 'read-write' as const,
     };
@@ -121,7 +121,7 @@ describe('cached action on a stale node', () => {
       },
     };
     const config = {
-      targets: [{ name: 'fake', engine: fake.engine, app: FAKE_APP }],
+      targets: [{ name: 'fake', engine: fake.engine }],
       agents: { default: { executor } },
       cache: 'read-write' as const,
     };
@@ -196,7 +196,7 @@ describe('cached action on a stale node', () => {
       },
     };
     const config = {
-      targets: [{ name: 'fake', engine: fake.engine, app: FAKE_APP }],
+      targets: [{ name: 'fake', engine: fake.engine }],
       agents: { default: { executor } },
       cache: 'read-write' as const,
     };
