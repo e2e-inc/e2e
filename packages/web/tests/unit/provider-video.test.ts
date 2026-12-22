@@ -112,4 +112,18 @@ describe('ProviderVideo', () => {
     const texts = await Promise.all([first, second].map(async (segment) => segment !== undefined && 'data' in segment ? segment.data.text() : undefined));
     expect(texts).toEqual(['take 1', 'take 2']);
   });
+
+  it('lets go of a recording whose stop ended it with no video, so a later stop does not ask again', async () => {
+    let stops = 0;
+    const none: LeaseRecording = {
+      recording: { startedAt: '2026-09-28T10:00:00.000Z', stop: async () => (stops++, { none: 'the service discarded it' }) },
+      provider: 'browser provider "cloud"',
+      leaseId: 'lease-0',
+    };
+    const video = new ProviderVideo(async () => none, videoDir());
+    await video.arm(PAGE, new AbortController().signal);
+    await expect(video.stop(new AbortController().signal)).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('ended without a video: the service discarded it') });
+    expect(await video.stop(new AbortController().signal)).toEqual([]);
+    expect(stops).toBe(1);
+  });
 });

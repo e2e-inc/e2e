@@ -38,12 +38,10 @@ export class ProviderVideo implements AttemptVideo {
   stop(signal: AbortSignal): Promise<readonly VideoSegment[]> {
     const started = this.started;
     if (started === undefined) return Promise.resolve([]);
-    this.stopping ??= this.stopLease(started, this.recordingDir(), signal).then(
-      (segment) => {
-        if (this.started === started) this.started = undefined;
-        return [segment];
-      },
-    ).finally(() => {
+    const ended = (): void => {
+      if (this.started === started) this.started = undefined;
+    };
+    this.stopping ??= this.stopLease(started, this.recordingDir(), signal, ended).then((segment) => [segment]).finally(() => {
       this.stopping = undefined;
     });
     return this.stopping;
@@ -61,8 +59,16 @@ export class ProviderVideo implements AttemptVideo {
     if (this.abandoned) await rmdir(this.dir).catch(() => undefined);
   }
 
-  private stopLease(started: LeaseRecording, dir: string, signal: AbortSignal): Promise<VideoSegment> {
-    return stopProviderRecording(started.recording, {
+  private stopLease(started: LeaseRecording, dir: string, signal: AbortSignal, ended: () => void = () => undefined): Promise<VideoSegment> {
+    const { recording } = started;
+    return stopProviderRecording({
+      startedAt: recording.startedAt,
+      stop: async (context) => {
+        const result = await recording.stop(context);
+        ended();
+        return result;
+      },
+    }, {
       dir,
       provider: started.provider,
       leaseId: started.leaseId,

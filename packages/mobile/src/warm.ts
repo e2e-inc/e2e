@@ -157,7 +157,7 @@ export async function warmSession(
   try {
     await timed(took, 'boot', () => runCommand('boot', () => (boot = client.devices.boot(bootRequest(where))), info.signal, at));
     progress.booted = true;
-    if (platform === 'ios') await timed(took, 'iOS runner', () => prepareRunner(client, where, info, at, warm.movable));
+    if (platform === 'ios') await timed(took, 'iOS runner', () => prepareRunner(client, where, info, at, warm.movable, binding.leaseId !== undefined));
   } catch (cause) {
     if (!progress.booted && boot !== undefined && info.signal.aborted) sessions.abandonBoot(boot, client, session);
     if (cause instanceof Error && isDpUnsupported(cause.cause)) sessions.forget(session);
@@ -176,11 +176,12 @@ async function timed<T>(took: string[], name: string, step: () => Promise<T>): P
   }
 }
 
-async function prepareRunner(client: AgentDeviceClient, where: DeviceSelection, info: PoolPrepareInfo, at: string, movable: boolean): Promise<void> {
+async function prepareRunner(client: AgentDeviceClient, where: DeviceSelection, info: PoolPrepareInfo, at: string, movable: boolean, leased: boolean): Promise<void> {
   try {
     await runCommand('prepare ios-runner', () => client.command.prepare({ action: 'ios-runner', ...where }), info.signal, at);
   } catch (cause) {
     if (info.signal.aborted || isRunnerFailure(cause) || (movable && deviceHolder(cause) !== undefined)) throw cause;
+    if (leased && cause instanceof EngineError && cause.code === 'UNSUPPORTED_CAPABILITY') return;
     info.log(`${at}: automation runner not prepared (${message(cause)}); the first attempt starts it`);
   }
 }

@@ -191,6 +191,19 @@ describe('device provider', () => {
     expect(worker.fake.lastArgs('apps.install')).toMatchObject({ device: 'sim-0', app: 'Settings', appPath: path.join(PROJECT_ROOT, 'build/App.app') });
   });
 
+  it('warms a leased device whose runtime refuses the runner step as unsupported without a runner log line', async () => {
+    const cloud = provider();
+    const h = harness({ device: cloud.impl });
+    h.fake.respond('command.prepare', () => {
+      throw new AppError('UNSUPPORTED_OPERATION', 'This lifecycle operation is unavailable for Revyl.', { reason: 'unsupported-provider-mode' });
+    });
+    const lines: string[] = [];
+    const prepared = await prepare(h, 1, (line) => lines.push(line));
+    expect(h.fake.methods()).toEqual(['devices.boot', 'command.prepare']);
+    expect(lines.filter((line) => line.includes('runner not prepared'))).toEqual([]);
+    await release(prepared);
+  });
+
   it('keeps a leased session for a replacement worker until the prepared run is disposed', async () => {
     const cloud = provider();
     const runner = harness({ device: cloud.impl });

@@ -132,6 +132,15 @@ describe('prepare', () => {
     expect(lines[2]).toMatch(/runner not prepared.*runner still building/);
     await prepared.dispose!({ signal: new AbortController().signal });
 
+    const local = harness({ device: 'iPhone 16e' });
+    local.fake.respond('command.prepare', () => {
+      throw new AppError('UNSUPPORTED_OPERATION', 'prepare ios-runner is not supported by this daemon');
+    });
+    const localLines: string[] = [];
+    const localPrepared = await local.prepare({ onEvent: (event) => localLines.push(event.message) });
+    expect(localLines[2]).toMatch(/runner not prepared.*not supported/);
+    await localPrepared.dispose!({ signal: new AbortController().signal });
+
     h.fake.respond('command.prepare', () => {
       throw new AppError('RUNNER_BUSY', 'the runner is still finishing a command');
     });

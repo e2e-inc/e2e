@@ -78,6 +78,18 @@ describe('stopProviderRecording', () => {
     });
   });
 
+  it('fails a recording the provider ended without a video, with its reason, and refuses a none with no reason', async () => {
+    await expect(stopProviderRecording(recording(async () => ({ none: ' the service discarded an empty recording ' })), target())).rejects.toMatchObject({
+      code: 'ENGINE_FAILURE',
+      message: 'browser provider "cloud" recording lease lease-7 ended without a video: the service discarded an empty recording',
+    });
+    for (const result of [{ none: ' ' }, { none: true }]) {
+      await expect(stopProviderRecording(recording(async () => result), target())).rejects.toMatchObject({
+        message: expect.stringContaining('finished without naming a file'),
+      });
+    }
+  });
+
   it('names the provider and the lease when the stop itself fails', async () => {
     await expect(stopProviderRecording(recording(async () => { throw new Error('502 from the recorder'); }), target())).rejects.toMatchObject({
       code: 'ENGINE_FAILURE',

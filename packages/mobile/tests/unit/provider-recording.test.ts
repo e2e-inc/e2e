@@ -119,6 +119,21 @@ describe('device provider recording', () => {
     ]);
   });
 
+  it('ends a provider recording that stops with no video, so the next handle starts and records', async () => {
+    const cloud = recordingProvider({ stop: async () => ({ none: 'the service discarded an empty recording' }) });
+    const worker = await leasedWorker(cloud.impl);
+    await worker.handle.artifacts!.startVideo!(testCall());
+    await expect(worker.handle.artifacts!.stopVideo!(testCall())).rejects.toMatchObject({
+      code: 'ENGINE_FAILURE',
+      message: expect.stringContaining('ended without a video: the service discarded an empty recording'),
+    });
+    await worker.handle.dispose(cleanup());
+    expect(cloud.stopped).toHaveLength(1);
+    await worker.open({ id: 'attempt-1' });
+    await worker.handle.artifacts!.startVideo!(testCall());
+    expect(cloud.recorded.map(({ context }) => context.attemptId)).toEqual([expect.any(String), 'attempt-1']);
+  });
+
   it('keeps the agent-device recording for a provider without record', async () => {
     const worker = await leasedWorker(plainProvider);
     await worker.handle.artifacts!.startVideo!(testCall());
