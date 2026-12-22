@@ -286,6 +286,32 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     for (const rect of rects) if (rect.width > 0 && rect.height > 0) return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
     return null;
   };
+  const replacedTags = new Set(['img', 'video', 'audio', 'canvas', 'iframe', 'embed', 'object', 'input', 'textarea', 'select', 'button', 'meter', 'progress']);
+  const firstContentArea = (element: Element): { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null => {
+    const own = (): ReturnType<typeof firstArea> => firstArea(Array.from(clientRectsOf(element)));
+    if (!isHtmlEl(element) || replacedTags.has(tagOf(element).toLowerCase()) || getComputedStyle(element).display !== 'inline') return own();
+    const doc = ownerDocOf(element);
+    const visit = (container: Element | ShadowRoot): ReturnType<typeof firstArea> => {
+      const assigned = container instanceof HTMLSlotElement ? container.assignedNodes() : [];
+      const nodes: readonly Node[] = assigned.length > 0 ? assigned : Array.from(childNodesOf(container));
+      for (const child of nodes) {
+        if (child.nodeType === 3) {
+          const range = doc.createRange();
+          range.selectNode(child);
+          const box = firstArea(Array.from(range.getClientRects()));
+          if (box !== null) return box;
+          continue;
+        }
+        if (!(child instanceof Element)) continue;
+        const { display, position } = getComputedStyle(child);
+        if (display === 'none' || position === 'absolute' || position === 'fixed') continue;
+        const box = display === 'contents' ? visit(shadowOf(child) ?? child) : firstContentArea(child);
+        if (box !== null) return box;
+      }
+      return null;
+    };
+    return visit(shadowOf(element) ?? element) ?? own();
+  };
   const contentsBox = (element: Element): { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null => {
     if (clientRectsOf(element).length > 0 || getComputedStyle(element).display !== 'contents') return null;
     if (shadowOf(element) === null) {
@@ -1076,7 +1102,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       return intersection(live());
     },
     box() {
-      return firstArea(Array.from(clientRectsOf(live())));
+      return firstContentArea(live());
     },
     watchPointer() {
       const element = live();
