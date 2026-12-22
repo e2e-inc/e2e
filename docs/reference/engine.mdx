@@ -1153,7 +1153,6 @@ honors in `actions.kinds` and `pointerActions.kinds`.
 export interface EngineActions {
   readonly kinds: readonly LocatorActionKind[];
   readonly modifiers?: boolean;
-  readonly wheelSwipes?: boolean;
 }
 
 export interface EnginePointerActions {
@@ -1185,7 +1184,7 @@ dispatch on a handle without it.
 | `setInputFiles` | `paths`; empty clears the input | yes | - |
 | `setInputFilePayloads` | `files` with `name`, `mimeType`, and `Uint8Array` `buffer`. An empty `files` array clears the input. The runner uses it to clear when the engine declares this action without `setInputFiles`. | yes | - |
 | `dragTo` | `target`: a `NodeRef` or a `ViewportPoint` | yes | yes |
-| `swipe` | `direction`, `distance`, `durationMs`, `continuation?` | yes | yes |
+| `swipe` | `direction`, `distance?`, `durationMs`, `continuation?` | yes | yes |
 | `scrollTo` | `edge`: `'top'`, `'bottom'`, `'left'`, or `'right'`. Not in `LOCATOR_ACTION_KINDS`, so list it explicitly. | yes | - |
 | `swipeTo` | `target`, `durationMs?` | - | yes |
 
@@ -1197,12 +1196,12 @@ an agent tool an engine adds through [`extend`](#agent-tools).
 A `swipe` scrolls `distance`, greater than `0` and up to `1`, of the target box
 along `direction`. On a locator, the target is the node itself. On the
 observation root, scroll the viewport or the scroll container under its center.
-Touch engines run each drag for `durationMs`, and wheel engines ignore it. The
-harness always sets both fields. `screen.swipe()` and the agent's `scroll`
-default to `0.5` and `400` ms, while `scrollUntilVisible()` and `scroll_to`
-default to `SCROLL_STEP`. If your handle uses wheel events for swipes, set
-`actions.wheelSwipes: true` to make both searches default to `0.75` of the
-container. An explicit `distance` still takes precedence.
+Touch engines run each drag for `durationMs`, and wheel engines ignore it.
+`screen.swipe()` and the agent's `scroll` default to `0.5` and `400` ms.
+`scrollUntilVisible()` and `scroll_to` use `SCROLL_STEP` and omit `distance`
+unless the caller sets it. Choose a step that keeps part of the previous
+view visible. Web and Electron use `0.75` with a wheel and `0.65` with touch
+emulation.
 
 When a `swipe` or `scrollIntoView` runs out of time before sending any input,
 throw `OPERATION_TIMEOUT`. If input may have gone out, throw
@@ -1286,12 +1285,12 @@ export type LocatorAction =
 export type SwipeAction = {
   readonly kind: 'swipe';
   readonly direction: ScrollDirection;
-  readonly distance: number;
+  readonly distance?: number;
   readonly durationMs: number;
   readonly continuation?: true;
 };
 
-export const SCROLL_STEP = { distance: 0.65, durationMs: 800 } as const;
+export const SCROLL_STEP = { durationMs: 800 } as const;
 
 export type LocatorActionKind = LocatorAction['kind'];
 

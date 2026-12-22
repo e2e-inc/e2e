@@ -28,7 +28,7 @@ import type {
   EngineRuntime,
   VideoSegment,
 } from './index.ts';
-import { FIRST_SCREEN, SCROLL_STEP, type EngineCall } from './contract.ts';
+import { FIRST_SCREEN, type EngineCall } from './contract.ts';
 import { MAX_UNSETTLED, PendingErrors } from './pending-errors.ts';
 import { checkExtension, checkIntersection, checkStorage, handleShapeProblem, withScreenSteps } from './results.ts';
 import { acceptLogEvent, appLogEntry, logEventEntry, createAppLogRoute, createDownloadRoute, createEnvironmentFacts, normalizeNetworkEvent, redactHeardEvent, tell, type LogEvent } from './session-routes.ts';
@@ -587,9 +587,6 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
     },
     get tapModifiers() {
       return handle?.actions?.modifiers === true;
-    },
-    get scrollStep() {
-      return handle?.actions?.wheelSwipes === true ? { ...SCROLL_STEP, distance: 0.75 } : SCROLL_STEP;
     },
     get domClasses() {
       return handle?.domClasses === true;

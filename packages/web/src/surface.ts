@@ -142,7 +142,7 @@ function candidateFilter({ displayValue, name }: ProjectedLocator): ((raw: RawNo
 
 type DocumentSetup = { readonly script: string } | { readonly clock: ClockCall };
 
-const WEB_ACTIONS: EngineActions = { kinds: [...LOCATOR_ACTION_KINDS, 'blur', 'setInputFilePayloads', 'multiTap', 'scrollTo'], modifiers: true, wheelSwipes: true };
+const WEB_ACTIONS: EngineActions = { kinds: [...LOCATOR_ACTION_KINDS, 'blur', 'setInputFilePayloads', 'multiTap', 'scrollTo'], modifiers: true };
 
 const WEB_POINTER_ACTIONS: EnginePointerActions = { kinds: POINTER_ACTION_KINDS };
 

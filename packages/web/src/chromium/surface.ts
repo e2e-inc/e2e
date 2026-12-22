@@ -271,7 +271,7 @@ export class ChromiumTabTarget {
 }
 
 export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
-  readonly actions: typeof WEB_ACTIONS;
+  readonly actions = WEB_ACTIONS;
   readonly pointerActions = WEB_POINTER_ACTIONS;
   readonly domClasses = true;
   readonly logs = true;
@@ -345,7 +345,6 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
 
   private constructor(readonly worker: ChromiumWorker, options: EngineLaunchOptions<WebLaunchOptions>, readonly dir: string) {
     this.settings = contextSettings(worker.settings, options.overrides);
-    this.actions = { ...WEB_ACTIONS, wheelSwipes: !this.settings.touchscreen };
     this.testIdAttribute = this.settings.testIdAttribute;
     this.attemptId = options.id ?? randomUUID();
     this.persistent = isPersistent(this.settings);

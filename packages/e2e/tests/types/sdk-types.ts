@@ -1028,8 +1028,7 @@ type SwipeAction = Extract<import('../../src/engine/index.ts').LocatorAction, { 
 ({ kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400, continuation: true }) satisfies SwipeAction;
 // @ts-expect-error Only a repeat swipe carries the hint.
 ({ kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400, continuation: false }) satisfies SwipeAction;
-// @ts-expect-error An engine swipe always names its distance.
-({ kind: 'swipe', direction: 'down', durationMs: 400 }) satisfies SwipeAction;
+({ kind: 'swipe', direction: 'down', durationMs: 800 }) satisfies SwipeAction;
 // @ts-expect-error An engine swipe always names its drag duration.
 ({ kind: 'swipe', direction: 'down', distance: 0.5 }) satisfies SwipeAction;
 

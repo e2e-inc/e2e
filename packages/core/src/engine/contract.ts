@@ -8,11 +8,10 @@ export const SCROLL_EDGES = ['top', 'bottom', 'left', 'right'] as const;
 /** An edge of a scroll container, which `scrollTo` scrolls to. */
 export type ScrollEdge = (typeof SCROLL_EDGES)[number];
 /**
- * Default step for `scrollUntilVisible` and the agent's `scroll_to` on
- * handles without `actions.wheelSwipes`. Scrolling `0.65` of the container
- * fits in one device drag. The `800` ms duration limits coasting after lift.
+ * Default step for `scrollUntilVisible` and the agent's `scroll_to`. The
+ * engine chooses the distance. A slow drag limits coasting on touchscreens.
  */
-export const SCROLL_STEP = { distance: 0.65, durationMs: 800 } as const;
+export const SCROLL_STEP = { durationMs: 800 } as const;
 /** One option of a select: its label (a bare string too), its `value` attribute, or its zero-based index. */
 export type SelectOption =
   | string
@@ -450,9 +449,10 @@ export type SwipeAction = {
    * Fraction of the target box to scroll along `direction`, greater than `0`
    * and up to `1`. The box is the node itself, or the scroll container under
    * the viewport's center for the root. Touch engines may split a long
-   * distance into multiple drags.
+   * distance into multiple drags. When omitted, choose a step that leaves
+   * part of the previous view visible.
    */
-  readonly distance: number;
+  readonly distance?: number;
   /**
    * Duration of each touch drag in milliseconds. Wheel engines ignore this
    * field. If the remaining timeout isn't enough for the drags, throw

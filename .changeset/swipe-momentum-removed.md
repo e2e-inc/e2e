@@ -7,7 +7,7 @@
 '@e2e-dev/electron': minor
 ---
 
-**Breaking:** Remove the `momentum` option from `screen.swipe()`, `locator.swipe()`, and `scrollUntilVisible()`, along with the `Momentum` type. Use `distance` to set what fraction of the container to scroll and `duration` to set each touch drag in milliseconds. Swipes default to `distance: 0.5` and `duration: 400`. For `scrollUntilVisible()`, the default duration is `800` ms and the default distance is `0.75` on web without touch emulation and `0.65` elsewhere.
+**Breaking:** Remove the `momentum` option from `screen.swipe()`, `locator.swipe()`, and `scrollUntilVisible()`, along with the `Momentum` type. Use `distance` to set what fraction of the container to scroll and `duration` to set each touch drag in milliseconds. Swipes default to `distance: 0.5` and `duration: 400`. For `scrollUntilVisible()`, the default duration is `800` ms and the default distance is `0.75` on web and Electron without touch emulation and `0.65` elsewhere.
 
 On web and mobile, `screen.swipe()` and `screen.scrollUntilVisible()` now scroll the container under the screen's center. Mobile and touch emulation use one or more touch drags. Wheel swipes send one event and ignore `duration`.
 
@@ -26,4 +26,4 @@ Replace `momentum` with `distance`. On the web, `'fast'` scrolled `1.5` viewport
 + await screen.scrollUntilVisible(row, { distance: 0.5 });
 ```
 
-For engine authors, `SwipeAction` now requires `distance` and `durationMs` instead of `momentum`. See [screen.swipe](https://e2e.com/docs/reference/screen#screen-swipe) and [Locator actions](https://e2e.com/docs/reference/engine#locator-actions).
+For engine authors, `SwipeAction` replaces `momentum` with `durationMs` and optional `distance`. When `distance` is absent, choose a scroll step that leaves part of the previous view visible. See [screen.swipe](https://e2e.com/docs/reference/screen#screen-swipe) and [Locator actions](https://e2e.com/docs/reference/engine#locator-actions).

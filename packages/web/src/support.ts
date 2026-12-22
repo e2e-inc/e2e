@@ -348,7 +348,7 @@ export async function performPointSwipe(
   page: Page,
   point: ViewportPoint,
   direction: ScrollDirection,
-  distance: number,
+  distance: number | undefined,
   signal?: AbortSignal,
   onInputSent?: () => void,
 ): Promise<void> {
@@ -357,7 +357,7 @@ export async function performPointSwipe(
   signal?.throwIfAborted();
   const { extent } = await page.evaluate(scrollExtent, { direction, at: point, closedRootsKey: CLOSED_SHADOW_ROOTS_KEY });
   signal?.throwIfAborted();
-  const [deltaX, deltaY] = scrollDelta(direction, Math.max(1, Math.round(extent * distance)));
+  const [deltaX, deltaY] = wheelDelta(direction, extent, distance);
   onInputSent?.();
   await wheelRendered(page, deltaX, deltaY);
 }
@@ -402,7 +402,7 @@ export async function performPointDrag(
 export async function performElementSwipe(
   target: ActionTarget,
   direction: ScrollDirection,
-  distance: number,
+  distance: number | undefined,
   timeout: number,
 ): Promise<void> {
   const aimed = await (target.kind === 'locator'
@@ -416,7 +416,7 @@ export async function performElementSwipe(
     });
   }
   const extent = direction === 'up' || direction === 'down' ? box.height : box.width;
-  const [deltaX, deltaY] = scrollDelta(direction, Math.max(1, Math.round(extent * distance)));
+  const [deltaX, deltaY] = wheelDelta(direction, extent, distance);
   const page = await targetPage(target);
   if (aimed.aim === 'centre') await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await wheelRendered(page, deltaX, deltaY);
@@ -554,6 +554,10 @@ export function scrollExtent({ direction, at, closedRootsKey, touch, page = fals
     return { extent, ...(box === undefined ? {} : { box }), start: candidate, ...inFrame };
   }
   return { extent, ...(box === undefined ? {} : { box }), ...(page ? {} : { start: at }), ...inFrame };
+}
+
+export function wheelDelta(direction: ScrollDirection, extent: number, distance = 0.75): [number, number] {
+  return scrollDelta(direction, Math.max(1, Math.round(extent * distance)));
 }
 
 export function scrollDelta(direction: ScrollDirection, distance: number): [number, number] {

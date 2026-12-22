@@ -383,13 +383,15 @@ describe('web({ touchscreen })', () => {
   });
 
   it('pages a windowed list by three quarters with a wheel and in one drag with touch', async () => {
-    const reveal = async ({ screen }: Session) => {
+    const reveal = async ({ screen }: Session, options?: { distance: number }) => {
       await screen.navigate('/windowed-list');
-      await screen.getByRole('list').scrollUntilVisible(screen.getByRole('button', 'Next row'));
+      await screen.getByRole('list').scrollUntilVisible(screen.getByRole('button', 'Next row'), options);
     };
     await using mouse = await launch(defaultHost);
     await reveal(mouse);
     expect(await mouse.screen.evaluate<number>(LIST_TOP)).toBe(150);
+    await reveal(mouse, { distance: 0.65 });
+    expect(await mouse.screen.evaluate<number>(LIST_TOP)).toBe(130);
 
     await using touch = await launch(touchHost);
     await reveal(touch);

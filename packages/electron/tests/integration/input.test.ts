@@ -35,6 +35,17 @@ describe('pointer input in a hidden window', () => {
     await expect(screen.getByRole('status')).toHaveText('move hover down up down dropped scrolled');
   });
 
+  it('scrolls a windowed list by three quarters of its height to reveal a row', async () => {
+    const page = `<title>List</title><div role="list" style="height:200px;overflow:auto" onscroll="this.querySelector('button').hidden = false">
+      <div style="height:240px"></div><button hidden>Next row</button><div style="height:1000px"></div>
+    </div>`;
+    await using context = await launchApp(oneWindow(page));
+    await context.app.open();
+    const { screen } = context;
+    await screen.getByRole('list').scrollUntilVisible(screen.getByRole('button', 'Next row'));
+    expect(await screen.evaluate(() => document.querySelector('[role=list]')?.scrollTop)).toBe(150);
+  });
+
   it.skipIf(process.platform !== 'linux')('scrolls a hidden window with the mouse wheel, and again once it is shown', async () => {
     const page = '<title>Scroll</title><body style="height: 5000px"><output>0</output><script>addEventListener(\'wheel\', () => { const output = document.querySelector(\'output\'); output.textContent = Number(output.textContent) + 1; })</script>';
     await using context = await launchApp(oneWindow(page));

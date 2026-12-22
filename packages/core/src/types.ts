@@ -534,7 +534,7 @@ export interface SwipeOptions {
 export interface ScrollUntilVisibleOptions {
   /** Direction the content scrolls. Default `down`. */
   direction?: ScrollDirection;
-  /** Fraction of the container to scroll per step, greater than `0` and up to `1`. Defaults to `0.75` on web without touch emulation and `0.65` otherwise. */
+  /** Fraction of the container to scroll per step, greater than `0` and up to `1`. The engine chooses the default step. */
   distance?: number;
   /**
    * Duration of each touch drag in milliseconds, an integer from `16` to
