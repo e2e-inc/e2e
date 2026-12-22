@@ -3085,7 +3085,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       style.display !== 'contents' && style.visibility !== 'visible' && !(element instanceof HTMLOptionElement && elClosest(element, 'select') !== null);
     const hiddenFromName = (element: Element, style: CSSStyleDeclaration): boolean =>
       getAttr(element, 'aria-hidden')?.toLowerCase() === 'true' || style.display === 'none' || visibilityHidesFromName(element, style);
-    const rawAccTextOf = (el: Element, visited: Set<Element>, inReference = false, hiddenAllowed = false, embedded = false, fromContent = false): string => {
+    const rawAccTextOf = (el: Element, visited: Set<Element>, inReference = false, hiddenAllowed = false, embedded = false, fromContent = false, inDescription = false): string => {
       if (skipForText(el) || visited.has(el)) return '';
       visited.add(el);
       if (!inReference) {
@@ -3149,7 +3149,10 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
           });
           return [...unassignedLight, ...shadowChildren];
         }
-        return Array.from(rawChildNodesOf(node));
+        const children = Array.from(rawChildNodesOf(node));
+        if (hiddenAllowed || !(node instanceof HTMLDetailsElement) || node.open) return children;
+        const summary = children.find((child) => nodeTypeOf(child) === 1 && tagOf(child as Element).toLowerCase() === 'summary');
+        return summary === undefined ? [] : [summary];
       };
       const appendDescendant = (childEl: Element, childStyle: CSSStyleDeclaration): void => {
         const childRole = implicitRoleOf(childEl);
@@ -3205,7 +3208,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
             return;
           }
         }
-        const sub = rawAccTextOf(childEl, visited, inReference, hiddenAllowed, true, fromContent);
+        const sub = rawAccTextOf(childEl, visited, inReference, hiddenAllowed, !inDescription, fromContent, inDescription);
         const inline = tagOf(childEl) !== 'BR' && childStyle.display === 'inline';
         if (!inline) parts.push(' ');
         if (sub !== '') parts.push(sub);
@@ -3346,22 +3349,19 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     };
     const descriptionOf = (el: Element): string => {
       const describedBy = getAttr(el, 'aria-describedby');
-      if (describedBy) {
+      if (describedBy !== null) {
         const root = rootNodeOf(el) as Document | ShadowRoot;
-        const parts = describedBy
+        const targets = new Set(describedBy
           .trim()
           .split(/\s+/)
           .map((id): Element | null => ('getElementById' in root ? root.getElementById(id) : ownerDocOf(el).getElementById(id)))
-          .filter((node): node is Element => node !== null)
-          .map((node) => accTextOf(node))
-          .filter(Boolean);
-        if (parts.length > 0) return parts.join(' ');
+          .filter((node): node is Element => node !== null));
+        return Array.from(targets)
+          .map((node) => normalizeText(rawAccTextOf(node, new Set(), false, includeHidden, false, false, true)))
+          .filter(Boolean)
+          .join(' ');
       }
-      const ariaDesc = getAttr(el, 'aria-description');
-      if (ariaDesc !== null && ariaDesc.trim() !== '') return normalizeText(ariaDesc);
-      const title = getAttr(el, 'title');
-      if (title !== null && title.trim() !== '') return normalizeText(title);
-      return '';
+      return normalizeText(getAttr(el, 'aria-description') ?? getAttr(el, 'title') ?? '');
     };
     const firstLegendCache = new Map<HTMLFieldSetElement, HTMLLegendElement | null>();
     const firstLegendOf = (fieldset: HTMLFieldSetElement): HTMLLegendElement | null => {
