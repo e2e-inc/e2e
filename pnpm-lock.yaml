@@ -216,8 +216,8 @@ importers:
         specifier: 26.6.12
         version: 26.6.12
       ai:
-        specifier: 7.1.18
-        version: 7.1.18(zod@4.6.7)
+        specifier: 7.1.11
+        version: 7.1.11(zod@4.6.7)
       typescript:
         specifier: 7.0.2
         version: 7.0.2
@@ -259,8 +259,8 @@ importers:
         specifier: 26.6.12
         version: 26.6.12
       ai:
-        specifier: 7.1.18
-        version: 7.1.18(zod@4.6.7)
+        specifier: 7.1.11
+        version: 7.1.11(zod@4.6.7)
       electron:
         specifier: 45.8.2
         version: 45.8.2(supports-color@8.1.1)
@@ -347,8 +347,8 @@ importers:
         specifier: 19.3.4
         version: 19.3.4
       ai:
-        specifier: 7.1.18
-        version: 7.1.18(zod@4.6.7)
+        specifier: 7.1.11
+        version: 7.1.11(zod@4.6.7)
       e2e:
         specifier: workspace:*
         version: link:../../packages/e2e
@@ -396,8 +396,8 @@ importers:
         specifier: 26.6.12
         version: 26.6.12
       ai:
-        specifier: 7.1.18
-        version: 7.1.18(zod@4.6.7)
+        specifier: 7.1.11
+        version: 7.1.11(zod@4.6.7)
       typescript:
         specifier: 7.0.2
         version: 7.0.2
@@ -442,8 +442,8 @@ importers:
         specifier: 19.3.0
         version: 19.3.0(@types/react@19.3.4)
       ai:
-        specifier: 7.1.18
-        version: 7.1.18(zod@4.6.7)
+        specifier: 7.1.11
+        version: 7.1.11(zod@4.6.7)
       typescript:
         specifier: 7.0.2
         version: 7.0.2
@@ -494,7 +494,7 @@ importers:
         version: link:../packages/web
       '@openrouter/ai-sdk-provider':
         specifier: 3.1.0
-        version: 3.1.0(ai@7.1.18(zod@4.6.7))(zod@4.6.7)
+        version: 3.1.0(ai@7.1.11(zod@4.6.7))(zod@4.6.7)
       '@playwright/test':
         specifier: 1.66.1
         version: 1.66.1
@@ -505,8 +505,8 @@ importers:
         specifier: 0.5.63
         version: 0.5.63
       ai:
-        specifier: 7.1.18
-        version: 7.1.18(zod@4.6.7)
+        specifier: 7.1.11
+        version: 7.1.11(zod@4.6.7)
       e2b:
         specifier: 2.68.0
         version: 2.68.0
@@ -638,8 +638,8 @@ importers:
         specifier: 26.6.12
         version: 26.6.12
       ai:
-        specifier: 7.1.18
-        version: 7.1.18(zod@4.6.7)
+        specifier: 7.1.11
+        version: 7.1.11(zod@4.6.7)
       typescript:
         specifier: 7.0.2
         version: 7.0.2
@@ -669,8 +669,8 @@ importers:
         specifier: 26.6.12
         version: 26.6.12
       ai:
-        specifier: 7.1.18
-        version: 7.1.18(zod@4.6.7)
+        specifier: 7.1.11
+        version: 7.1.11(zod@4.6.7)
       ajv:
         specifier: 8.20.0
         version: 8.20.0
@@ -851,7 +851,7 @@ importers:
         version: 2.6.0
       '@openrouter/ai-sdk-provider':
         specifier: 3.1.0
-        version: 3.1.0(ai@7.1.18(zod@4.6.7))(zod@4.6.7)
+        version: 3.1.0(ai@7.1.11(zod@4.6.7))(zod@4.6.7)
       '@opentelemetry/api':
         specifier: 1.10.0
         version: 1.10.0
@@ -871,8 +871,8 @@ importers:
         specifier: 26.6.12
         version: 26.6.12
       ai:
-        specifier: 7.1.18
-        version: 7.1.18(zod@4.6.7)
+        specifier: 7.1.11
+        version: 7.1.11(zod@4.6.7)
       typescript:
         specifier: 7.0.2
         version: 7.0.2
@@ -1070,7 +1070,7 @@ importers:
         version: 0.4.0
       agent-device:
         specifier: 0.22.9
-        version: 0.22.9(ai@7.1.18(zod@4.6.7))
+        version: 0.22.9(ai@7.1.11(zod@4.6.7))
       tar:
         specifier: 8.1.12
         version: 8.1.12
@@ -1088,8 +1088,8 @@ importers:
         specifier: 26.6.12
         version: 26.6.12
       ai:
-        specifier: 7.1.18
-        version: 7.1.18(zod@4.6.7)
+        specifier: 7.1.11
+        version: 7.1.11(zod@4.6.7)
       e2e:
         specifier: workspace:*
         version: link:../e2e
@@ -9253,9 +9253,9 @@ snapshots:
 
   '@onkernel/sdk@0.166.0': {}
 
-  '@openrouter/ai-sdk-provider@3.1.0(ai@7.1.18(zod@4.6.7))(zod@4.6.7)':
+  '@openrouter/ai-sdk-provider@3.1.0(ai@7.1.11(zod@4.6.7))(zod@4.6.7)':
     dependencies:
-      ai: 7.1.18(zod@4.6.7)
+      ai: 7.1.11(zod@4.6.7)
       zod: 4.6.7
 
   '@opentelemetry/api@1.10.0': {}
@@ -10194,9 +10194,9 @@ snapshots:
     optionalDependencies:
       ai: 7.0.164(zod@4.6.7)
 
-  agent-device@0.22.9(ai@7.1.18(zod@4.6.7)):
+  agent-device@0.22.9(ai@7.1.11(zod@4.6.7)):
     optionalDependencies:
-      ai: 7.1.18(zod@4.6.7)
+      ai: 7.1.11(zod@4.6.7)
 
   agent-device@0.22.9(ai@7.1.4(zod@4.6.7)):
     optionalDependencies:
