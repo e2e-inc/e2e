@@ -2,7 +2,8 @@ import { CallBudget, callAborted, ConfigurationError, EngineError, raceAbort, Te
 import { CLOSED_SHADOW_ROOTS_KEY, placeMasks, removeMasks, SECURE_FIELD_SELECTOR, type MaskState } from '@e2e-dev/dom';
 import type { Session } from './cdp/connection.ts';
 import { translateCdpError } from './errors.ts';
-import { newObjectGroup, paintsWithoutWorld, withOwnBuiltins, type CdpPage } from './page.ts';
+import { withOwnBuiltins } from './own-builtins.ts';
+import { newObjectGroup, paintsWithoutWorld, type CdpPage } from './page.ts';
 
 const PIXEL_CAPTURE_TIMEOUT_MS = 10_000;
 

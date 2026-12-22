@@ -585,7 +585,7 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
-  it('locates, taps, swipes, and captures a page that declares a top-level class named after every built-in', async () => {
+  it('locates, taps, swipes, captures, and sets the clock on a page that declares a top-level class named after every built-in', async () => {
     const own = await tab('/page-classes');
     try {
       expect(await own.evaluateMainWorld<boolean>(own.mainFrame, 'Map === globalThis.Map || Element === globalThis.Element')).toBe(false);
@@ -595,6 +595,8 @@ describe('CdpPage regressions on real Chromium', () => {
       await performOnNode(own, registry, { id: ROOT_NODE_ID, revision: '' }, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 200 }, call());
       await expect.poll(() => own.evaluateMainWorld<number>(own.mainFrame, 'window.scrollY')).toBeGreaterThan(0);
       expect((await captureScreenshot(own, {}, call())).size).toBeGreaterThan(0);
+      await own.applyClock({ method: 'setFixedTime', ms: 86_400_000 });
+      expect(await own.clockNow()).toBe(86_400_000);
     } finally {
       await own.close();
     }

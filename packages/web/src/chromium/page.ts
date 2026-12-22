@@ -11,6 +11,7 @@ import { downloadCancelSignal } from './downloads.ts';
 import { closedWhileAttaching, isDisconnectedError, isNavigationRaceError, pageCrashed, PageScriptError, PRE_MUTATION_DETACHED, stale } from './errors.ts';
 import { CLOCK_INIT_SCRIPT, clockControl } from './in-page/clock.ts';
 import { mayAffectGeometry, nodeOp, type NodeOps, type Readiness, type ScrollAlign } from './in-page/node-ops.ts';
+import { withOwnBuiltins } from './own-builtins.ts';
 
 export const WORLD_NAME = '__e2e_web__';
 
@@ -70,13 +71,6 @@ function settleScripts(): Promise<void> | undefined {
 }
 
 const CALL_SELF = 'function (...args) { return this(...args); }';
-
-const CAPITALIZED_NAME = /(?<![\w$])[A-Z][\w$]*/g;
-
-export function withOwnBuiltins(source: string): string {
-  const names = [...new Set(source.match(CAPITALIZED_NAME))];
-  return `((${names.join(', ')}) => (${source}))(${names.map((name) => `globalThis.${name}`).join(', ')})`;
-}
 
 const GESTURE_OPS: ReadonlySet<keyof NodeOps> = new Set(['focus', 'fillValue', 'commitSetValue', 'selectOption', 'setFiles', 'clearFiles']);
 
@@ -859,7 +853,7 @@ export class CdpPage {
   }
 
   private async evaluateIn<T>(frame: FrameState, contextId: number, fn: string | ((...args: never[]) => unknown), args: readonly unknown[], userGesture = false): Promise<T> {
-    const source = typeof fn === 'string' ? fn : fn.toString();
+    const source = typeof fn === 'string' ? fn : withOwnBuiltins(fn.toString());
     const gesture = userGesture ? { userGesture } : {};
     const answer = typeof fn === 'string' && args.length === 0
       ? await frame.session.send('Runtime.evaluate', { expression: source, contextId, returnByValue: true, awaitPromise: true, ...gesture })
