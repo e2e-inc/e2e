@@ -288,8 +288,7 @@ export class ElectronSurface {
     return await withBudget(operation, 'observe', async () => {
       const raw = await this.readTarget(operation.screenId, new Deadline(0));
       if (raw === undefined) return { root: { ref: { id: ROOT_ID, revision: '' }, role: 'document' }, viewport: { width: 0, height: 0 } };
-      const left = this.leftApp(raw.window);
-      if (left !== undefined) throw new ConfigurationError('POLICY_DENIED', left);
+      this.requireInsideApp(raw.window);
       const snapshot = snapshotOf(raw, this.windowList.open());
       return options.pixels === true
         ? await withPixels(this.devtools, raw, snapshot, {
@@ -304,9 +303,12 @@ export class ElectronSurface {
     if (!this.app.running) throw this.app.notRunning();
     return await withBudget(operation, 'locate', async (budget) => {
       const traced = this.setup.traced === true;
-      const located = await this.inTarget(operation.screenId, new Deadline(Math.min(CRASH_RELOAD_WAIT_MS, budget.waits.remaining())), (window) =>
-        locateIn(this.devtools, window, expression, this.readContext(), traced),
-      );
+      const located = await this.inTarget(operation.screenId, new Deadline(Math.min(CRASH_RELOAD_WAIT_MS, budget.waits.remaining())), async (window) => {
+        if (operation.origin === 'agent') this.requireInsideApp(window);
+        const read = await locateIn(this.devtools, window, expression, this.readContext(), traced);
+        if (operation.origin === 'agent') this.requireInsideApp(window);
+        return read;
+      });
       if (located === undefined) return [];
       if (traced && located.screen !== undefined && this.leftApp(located.screen.window) === undefined) this.emit({ type: 'snapshot', snapshot: snapshotOf(located.screen, this.windowList.open()) });
       return located.nodes;
@@ -329,11 +331,22 @@ export class ElectronSurface {
       projectRoot: this.setup.projectRoot,
       screen: operation.screenId,
       touchscreen: this.options.touchscreen,
+      chromiumMajor: this.chromiumMajor(),
     };
+  }
+
+  private chromiumMajor(): number | undefined {
+    const major = Number.parseInt(this.versions?.['chromium'] ?? '', 10);
+    return Number.isNaN(major) ? undefined : major;
   }
 
   private leftApp(window: AppWindow): string | undefined {
     return outsideApp(window.page.url(), this.app.appDirectory);
+  }
+
+  private requireInsideApp(window: AppWindow): void {
+    const left = this.leftApp(window);
+    if (left !== undefined) throw new ConfigurationError('POLICY_DENIED', left);
   }
 
   private requireWindow(operation: EngineCall): AppWindow {
@@ -503,8 +516,7 @@ export class ElectronSurface {
   }
 
   async currentTitle(window: AppWindow, operation: EngineCall): Promise<string> {
-    const left = this.leftApp(window);
-    if (left !== undefined) throw new ConfigurationError('POLICY_DENIED', left);
+    this.requireInsideApp(window);
     const { page } = window;
     const read = async (): Promise<string> => {
       const document = await page.title();
@@ -559,9 +571,8 @@ export class ElectronSurface {
   async measureViewportIntersection(ref: NodeRef, operation: EngineCall): Promise<ViewportIntersection> {
     const { window, node } = this.windowList.bind(ref, operation.screenId);
     if (window.page.touchEmulationError !== undefined) throw window.page.touchEmulationError;
-    const chromiumMajor = Number.parseInt(this.versions?.['chromium'] ?? '', 10);
     return await withBudget(operation, 'measure viewport intersection', async () =>
-      this.devtools.viewportIntersection(window.page, await this.devtools.backendNodeOf(window.page, node), Number.isNaN(chromiumMajor) ? undefined : chromiumMajor),
+      this.devtools.viewportIntersection(window.page, await this.devtools.backendNodeOf(window.page, node), this.chromiumMajor()),
     );
   }
 
