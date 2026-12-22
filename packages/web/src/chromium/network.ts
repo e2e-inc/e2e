@@ -921,6 +921,7 @@ export class CdpNetworkManager {
       if (!route) return resume();
       if (!this.routes.includes(route) || route.limit?.admit() === false) return next();
       let decision: Promise<void> | undefined;
+      let fellBack = false;
       const decide = (name: string, act: () => Promise<void>): Promise<void> => {
         if (decision) return Promise.reject(new TestError('ACTION_FAILED', `route handler already decided; ${name} called twice`));
         try {
@@ -957,7 +958,8 @@ export class CdpNetworkManager {
         }),
         fallback: (...args: unknown[]) => decide('fallback', () => {
           requireNoArguments('route.fallback', args);
-          return next();
+          fellBack = true;
+          return Promise.resolve();
         }),
         abort: (...args: unknown[]) => decide('abort', () => {
           requireNoArguments('route.abort', args);
@@ -975,6 +977,7 @@ export class CdpNetworkManager {
       } finally {
         route.limit?.settle();
       }
+      if (fellBack) await next();
     };
     if (!routes.length) return resume();
     state.activeRoutes += 1;
