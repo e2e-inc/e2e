@@ -584,7 +584,7 @@ export async function readDocument(page: CdpPage, frameId: string, settings: Rea
   const frame = page.frame(frameId);
   if (frame === undefined) throw stale(`frame ${frameId} is no longer in the page`);
   const { session } = frame;
-  const options = { testIdAttribute: settings.testIdAttribute, secureFieldSelector: SECURE_FIELD_SELECTOR, mode: request.mode };
+  const options = { testIdAttribute: settings.testIdAttribute, secureFieldSelector: SECURE_FIELD_SELECTOR, mode: request.mode, paintedSvgBoxes: true };
   const enterFrames = request.enterFrames ?? request.mode.kind === 'tree';
   const args = [
     { value: options },

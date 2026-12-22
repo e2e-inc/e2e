@@ -20,6 +20,7 @@ const READ_OPTIONS = {
   testIdAttribute: 'data-testid',
   secureFieldSelector: SECURE_FIELD_SELECTOR,
   mode: { kind: 'node' as const },
+  paintedSvgBoxes: true,
 };
 
 async function hiddenOf(selector: string): Promise<{ reader: boolean; playwright: boolean }> {
@@ -177,10 +178,17 @@ describe('the bounding box', () => {
     ['a diagonal non-scaling stroke under a rotation, measured on the rotated line', '<g transform="translate(60 20) rotate(45)"><line id="box" x1="0" y1="0" x2="100" y2="100" stroke="teal" stroke-width="10" vector-effect="non-scaling-stroke"/></g>', { width: 161.42, height: 161.42 }],
     ['a curved non-scaling stroke under a rotation, measured on its control points', '<g transform="translate(60 20) rotate(30)"><path id="box" d="M0 0 c0 100 100 100 100 0" fill="none" stroke="teal" stroke-width="10" stroke-linejoin="round" vector-effect="non-scaling-stroke"/></g>', { width: 273.56, height: 273.56 }],
     ['a non-scaling stroke under a root viewBox', '<svg width="300" height="200" viewBox="0 0 150 100"><line id="box" x1="10" x2="140" y1="50" y2="50" stroke="teal" stroke-width="8" vector-effect="non-scaling-stroke"/></svg>', { width: 268, height: 8 }],
+    ['a line with an arrowhead marker', '<defs><marker id="arrow" markerWidth="10" markerHeight="10" refY="3" orient="auto"><path d="M0 0L6 3L0 6Z"/></marker></defs><line id="box" x1="20" y1="40" x2="180" y2="40" stroke="blue" stroke-width="8" marker-end="url(#arrow)"/>', { width: 212, height: 48 }],
+    ['a group around a stroked rect', '<g id="box"><rect x="40" y="80" width="160" height="40" stroke="blue" stroke-width="8"/></g>', { width: 168, height: 48 }],
+    ['a use of a circle, which takes the stroke of the use', '<defs><circle id="pin" r="12"/></defs><use id="box" x="200" y="120" href="#pin" stroke="blue" stroke-width="8"/>', { width: 32, height: 32 }],
+    ['a use of a symbol, scaled by its viewBox', '<defs><symbol id="icon" viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></symbol></defs><use id="box" x="200" y="20" width="40" height="40" href="#icon" stroke="blue" stroke-width="1"/>', { width: 36, height: 36 }],
+    ['a use of a symbol from a hidden sprite sheet, which keeps its client rect', '<svg style="display:none"><symbol id="sprite" viewBox="0 0 24 24"><path d="M2 2h20v20H2z"/></symbol></svg><svg width="48" height="48"><use id="box" href="#sprite"/></svg>', { width: 40, height: 40 }],
+    ['stroked text, whose width depends on the font', '<text id="box" x="40" y="190" stroke="white" stroke-width="2" paint-order="stroke">Local trains</text>', null],
   ])('of an SVG shape: %s', async (_case, shape, size) => {
     await page.setContent(`<body style="margin:8px"><div style="zoom:2">${shape.startsWith('<svg') ? shape : `<svg width="300" height="200">${shape}</svg>`}</div></body>`);
     const { reader, playwright } = await boxOf('#box');
     for (const key of ['x', 'y', 'width', 'height'] as const) expect(reader![key], key).toBeCloseTo(playwright![key], 1);
+    if (size === null) return;
     expect(reader!.width / 2).toBeCloseTo(size.width, 1);
     expect(reader!.height / 2).toBeCloseTo(size.height, 1);
   });

@@ -35,6 +35,8 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     registry?: Registry;
     /** Elements an `all` read lists though the walk does not read them, set by a caller already in the page: the ones a selector matched. */
     keep?: ReadonlySet<Element>;
+    /** Measures an SVG element's box as Chromium paints it, with strokes, markers, and the content of a `<g>`, `<use>`, or `<text>`, set by a Chromium caller: Chromium's `getBoundingClientRect()` of an SVG element is its geometry box. Other browsers already return the painted box there. */
+    paintedSvgBoxes?: boolean;
   },
 ): SemanticResult<Mode, Registry> => {
   const hasAttribute = Element.prototype.hasAttribute;
@@ -781,9 +783,10 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     return boxAround(xs.flatMap((x) => ys.map((y) => mappedPoint(matrix, [x, y]))));
   };
   const PATH_ARITY: Readonly<Record<string, number>> = { M: 2, L: 2, H: 1, V: 1, C: 6, S: 4, Q: 4, T: 2, A: 7, Z: 0 };
-  const pathPointsOf = (data: string): Point[] | null => {
+  type PathElement = { readonly kind: 'M' | 'L' | 'C' | 'Q' | 'Z'; readonly from: Point; readonly c1: Point; readonly c2: Point; readonly to: Point };
+  const pathElementsOf = (data: string): PathElement[] | null => {
     const tokens = Array.from(data.matchAll(PATH_TOKEN), ([token]) => token);
-    const points: Point[] = [];
+    const elements: PathElement[] = [];
     let at: Point = [0, 0];
     let start: Point = at;
     let command = '';
@@ -802,29 +805,33 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       i += arity;
       const [ox, oy] = command === kind ? [0, 0] : at;
       const point = (k: number): Point => [ox + args[k]!, oy + args[k + 1]!];
-      if (kind !== 'M') points.push(at);
       if (kind === 'C' || kind === 'S') {
-        points.push(kind === 'C' ? point(0) : reflected('CS'));
+        const c1 = kind === 'C' ? point(0) : reflected('CS');
         lastControl = point(arity - 4);
-        points.push(lastControl);
+        elements.push({ kind: 'C', from: at, c1, c2: lastControl, to: point(arity - 2) });
       } else if (kind === 'Q' || kind === 'T') {
         lastControl = kind === 'Q' ? point(0) : reflected('QT');
-        points.push(lastControl);
+        elements.push({ kind: 'Q', from: at, c1: lastControl, c2: lastControl, to: point(arity - 2) });
+      } else {
+        const lineEnd = (): Point => {
+          if (kind === 'Z') return start;
+          if (kind === 'H') return [ox + args[0]!, at[1]];
+          return kind === 'V' ? [at[0], oy + args[0]!] : point(0);
+        };
+        const to = lineEnd();
+        elements.push({ kind: kind === 'M' || kind === 'Z' ? kind : 'L', from: at, c1: at, c2: to, to });
       }
-      if (kind === 'Z') at = start;
-      else if (kind === 'H') at = [ox + args[0]!, at[1]];
-      else if (kind === 'V') at = [at[0], oy + args[0]!];
-      else at = point(arity - 2);
+      at = elements[elements.length - 1]!.to;
       if (kind === 'M') {
         start = at;
         command = command === 'm' ? 'l' : 'L';
-      } else {
-        points.push(at);
       }
       previous = kind;
     }
-    return points;
+    return elements;
   };
+  const pathPointsOf = (data: string): Point[] | null =>
+    pathElementsOf(data)?.flatMap(({ kind, from, c1, c2, to }) => (kind === 'M' ? [] : [from, c1, c2, to])) ?? null;
   const geometryBoxOf = (el: Element, tag: string, style: CSSStyleDeclaration, box: Box, matrix: Affine): Box => {
     let points: Point[] | null = null;
     if (tag === 'path') {
@@ -839,53 +846,305 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     return points === null || points.length === 0 ? mappedBox(matrix, box, 0) : boxAround(points.map((point) => mappedPoint(matrix, point)));
   };
 
-  const strokeRectOf = (el: Element, style: CSSStyleDeclaration | undefined): Box | undefined => {
-    if (rawGetBBox === undefined || rawGetScreenCTM === undefined || rawGetCTM === undefined) return undefined;
-    if (style === undefined || style.stroke === 'none') return undefined;
-    if (typeof SVGGeometryElement !== 'function' || !(el instanceof SVGGeometryElement) || clientRectsOf(el).length === 0) return undefined;
-    const box = rawGetBBox.call(el);
+  type Paint = Pick<CSSStyleDeclaration, 'stroke' | 'strokeWidth' | 'strokeLinecap' | 'strokeLinejoin' | 'strokeMiterlimit' | 'markerStart' | 'markerMid' | 'markerEnd'>;
+  type PaintScope = 'live' | 'resource' | 'instance';
+  const INHERITED_PAINT: readonly (readonly [keyof Paint, string])[] = [
+    ['stroke', 'stroke'],
+    ['strokeWidth', 'stroke-width'],
+    ['strokeLinecap', 'stroke-linecap'],
+    ['strokeLinejoin', 'stroke-linejoin'],
+    ['strokeMiterlimit', 'stroke-miterlimit'],
+    ['markerStart', 'marker-start'],
+    ['markerMid', 'marker-mid'],
+    ['markerEnd', 'marker-end'],
+  ];
+  const IDENTITY: Affine = [1, 0, 0, 1, 0, 0];
+  const bboxOf = (el: SVGGraphicsElement): Box => rawGetBBox!.call(el);
+  const screenCTMOf = (el: SVGGraphicsElement): DOMMatrix | null => rawGetScreenCTM!.call(el);
+  const isEmptyBox = (box: Box): boolean => !(box.width > 0 && box.height > 0);
+  const unionOf = (into: Box | null, box: Box | null): Box | null => {
+    if (box === null || (into !== null && isEmptyBox(box))) return into;
+    if (into === null || isEmptyBox(into)) return box;
+    return boxAround([[into.x, into.y], [into.x + into.width, into.y + into.height], [box.x, box.y], [box.x + box.width, box.y + box.height]]);
+  };
+  const ownTransformOf = (el: SVGGraphicsElement): Affine => {
+    const list = el.transform.animVal;
+    let matrix = IDENTITY;
+    for (let k = 0; k < list.numberOfItems; k++) matrix = productOf(matrix, affineOf(list.getItem(k).matrix));
+    return matrix;
+  };
+  const instancePaintOf = (el: SVGElement, style: CSSStyleDeclaration, inherited: Paint): Paint => {
+    const parent = parentElOf(el);
+    const parentStyle = parent === null ? undefined : styleOf(parent);
+    const own = (key: keyof Paint, name: string): boolean =>
+      getAttr(el, name) !== null || el.style.getPropertyValue(name) !== '' || parentStyle === undefined || style[key] !== parentStyle[key];
+    return Object.fromEntries(INHERITED_PAINT.map(([key, name]) => [key, own(key, name) ? style[key] : inherited[key]])) as Paint;
+  };
+  const viewportSizeOf = (el: SVGElement): Point => {
+    const viewport = el.ownerSVGElement;
+    const viewBox = viewport?.viewBox.baseVal;
+    return viewBox !== undefined && viewBox !== null && viewBox.width > 0 && viewBox.height > 0
+      ? [viewBox.width, viewBox.height]
+      : [viewport?.width.baseVal.value ?? 0, viewport?.height.baseVal.value ?? 0];
+  };
+  const strokeWidthOf = (el: SVGElement, paint: Paint): number => {
+    let width = Number.parseFloat(paint.strokeWidth);
+    if (paint.strokeWidth.endsWith('%')) {
+      const [w, h] = viewportSizeOf(el);
+      width = (width / 100) * Math.sqrt((w * w + h * h) / 2);
+    }
+    return width > 0 ? width : 0;
+  };
+
+  const strokeBoxOf = (el: SVGGeometryElement, tag: string, style: CSSStyleDeclaration, paint: Paint, screen: Affine, box: Box, joins: boolean): Box => {
+    const width = paint.stroke === 'none' ? 0 : strokeWidthOf(el, paint);
+    if (width === 0) return box;
+    let factor = 1;
+    if (tag !== 'rect' && tag !== 'circle' && tag !== 'ellipse' && paint.strokeLinecap === 'square') factor = Math.SQRT2;
+    if (joins && paint.strokeLinejoin === 'miter') factor = Math.max(factor, Number.parseFloat(paint.strokeMiterlimit) || 4);
+    const grow = (width / 2) * factor;
+    if (style.vectorEffect !== 'non-scaling-stroke') return mappedBox(IDENTITY, box, grow);
+    let root = el.ownerSVGElement;
+    while (root?.ownerSVGElement) root = root.ownerSVGElement;
+    const rootScreen = root === null ? null : screenCTMOf(root);
+    const rootViewBox = root === null ? null : rawGetCTM!.call(root);
+    const fromScreen = rootScreen === null ? null : inverseOf(affineOf(rootScreen));
+    if (rootViewBox === null || fromScreen === null) return box;
+    const [a, b, c, d] = productOf(productOf(affineOf(rootViewBox), fromScreen), screen);
+    const toViewport: Affine = [a, b, c, d, 0, 0];
+    const fromViewport = inverseOf(toViewport);
+    if (fromViewport === null) return box;
+    return mappedBox(fromViewport, geometryBoxOf(el, tag, style, box, toViewport), grow);
+  };
+
+  const shapeElementsOf = (el: SVGGeometryElement, tag: string, style: CSSStyleDeclaration): PathElement[] | null => {
+    if (tag === 'path') return pathElementsOf(pathDataOf(el, style));
+    let points: Point[];
+    if (tag === 'line') {
+      const line = el as SVGLineElement;
+      points = [[line.x1.animVal.value, line.y1.animVal.value], [line.x2.animVal.value, line.y2.animVal.value]];
+    } else if (tag === 'polyline' || tag === 'polygon') {
+      const list = (el as SVGPolylineElement).points;
+      points = Array.from({ length: list.numberOfItems }, (_, k): Point => [list.getItem(k).x, list.getItem(k).y]);
+    } else {
+      return null;
+    }
+    if (points.length < 2) return null;
+    const elements = points.map((to, k): PathElement => {
+      const from = points[k - 1] ?? [0, 0];
+      return { kind: k === 0 ? 'M' : 'L', from, c1: from, c2: to, to };
+    });
+    if (tag === 'polygon') elements.push({ kind: 'Z', from: points[points.length - 1]!, c1: points[points.length - 1]!, c2: points[0]!, to: points[0]! });
+    return elements;
+  };
+  const markerPositionsOf = (elements: readonly PathElement[]): { readonly at: Point; angle: number }[] => {
+    const positions: { readonly at: Point; angle: number }[] = [];
+    const minus = ([x1, y1]: Point, [x2, y2]: Point): Point => [x1 - x2, y1 - y2];
+    const isZero = ([x, y]: Point): boolean => x === 0 && y === 0;
+    const degreesOf = ([x, y]: Point): number => (Math.atan2(y, x) * 180) / Math.PI;
+    const quadTangents = (start: Point, control: Point, end: Point): [Point, Point] => {
+      const out = minus(control, start);
+      const into = minus(end, control);
+      if (isZero(out)) return [into, into];
+      return isZero(into) ? [out, out] : [out, into];
+    };
+    let lastKind: PathElement['kind'] = 'M';
+    let subpathStart: Point = [0, 0];
+    let inSlope: Point = [0, 0];
+    let outSlope: Point = [0, 0];
+    let movetoSlope: Point = [0, 0];
+    let movetoIndex = 0;
+    const updateAngle = (endsSubpath: boolean): void => {
+      if (lastKind === 'Z') outSlope = movetoSlope;
+      let [into, out] = [degreesOf(inSlope), degreesOf(outSlope)];
+      const bisecting = lastKind === 'Z' || (!endsSubpath && lastKind !== 'M');
+      if (bisecting && (into - out > 180 || into - out <= -180)) into += 360;
+      let angle = endsSubpath ? into : out;
+      if (bisecting) angle = (into + out) / 2;
+      if (lastKind === 'Z') positions[movetoIndex]!.angle = angle;
+      positions[positions.length - 1]!.angle = angle;
+    };
+    for (const { kind, from, c1, c2, to } of elements) {
+      let at = to;
+      let [start, end] = [minus(to, from), minus(to, from)];
+      if (kind === 'C') {
+        [start, end] = [minus(c1, from), minus(to, c2)];
+        if (isZero(start)) [start, end] = quadTangents(c1, c2, to);
+        else if (isZero(end)) [start, end] = quadTangents(from, c1, c2);
+      } else if (kind === 'Q') {
+        [start, end] = quadTangents(from, c1, to);
+      } else if (kind === 'Z') {
+        const tangent = minus(subpathStart, from);
+        at = subpathStart;
+        start = end = lastKind !== 'M' && isZero(tangent) ? movetoSlope : tangent;
+      }
+      outSlope = start;
+      if (lastKind === 'M') movetoSlope = outSlope;
+      if (positions.length > 0) updateAngle(kind === 'M');
+      inSlope = end;
+      if (kind === 'M') {
+        subpathStart = to;
+        movetoIndex = positions.length;
+      }
+      lastKind = kind;
+      positions.push({ at, angle: 0 });
+    }
+    if (positions.length > 0) updateAngle(true);
+    return positions;
+  };
+  const markerOf = (el: Element, value: string): SVGMarkerElement | null => {
+    const id = /^url\(\s*["']?#([^"')]+)["']?\s*\)$/.exec(value.trim())?.[1];
+    const found = id === undefined ? null : referencedElementOf(el, id);
+    return typeof SVGMarkerElement === 'function' && found instanceof SVGMarkerElement ? found : null;
+  };
+  const viewBoxTransformOf = (el: SVGMarkerElement | SVGSymbolElement, width: number, height: number): Affine => {
+    const viewBox = el.viewBox.animVal;
+    if (getAttr(el, 'viewBox') === null || !(viewBox.width > 0 && viewBox.height > 0)) return IDENTITY;
+    const ratio = el.preserveAspectRatio.animVal;
+    let [sx, sy, tx, ty] = [width / viewBox.width, height / viewBox.height, 0, 0];
+    if (ratio.align !== SVGPreserveAspectRatio.SVG_PRESERVEASPECTRATIO_NONE) {
+      sx = sy = ratio.meetOrSlice === SVGPreserveAspectRatio.SVG_MEETORSLICE_SLICE ? Math.max(sx, sy) : Math.min(sx, sy);
+      const align = Math.max(0, ratio.align - SVGPreserveAspectRatio.SVG_PRESERVEASPECTRATIO_XMINYMIN);
+      tx = ((align % 3) / 2) * (width - viewBox.width * sx);
+      ty = (Math.floor(align / 3) / 2) * (height - viewBox.height * sy);
+    }
+    return [sx, 0, 0, sy, tx - viewBox.x * sx, ty - viewBox.y * sy];
+  };
+  const markerBoxOf = (marker: SVGMarkerElement, at: Point, angle: number, strokeWidth: number, screen: Affine, active: Set<Element>): Box | null => {
+    const style = styleOf(marker);
+    const width = marker.markerWidth.animVal.value;
+    const height = marker.markerHeight.animVal.value;
+    if (style === undefined || active.has(marker) || !(width > 0 && height > 0)) return null;
+    const view = viewBoxTransformOf(marker, width, height);
+    const [refX, refY] = mappedPoint(view, [marker.refX.animVal.value, marker.refY.animVal.value]);
+    const inner = productOf([1, 0, 0, 1, -refX, -refY], view);
+    const radians = (angle * Math.PI) / 180;
+    const scale = marker.markerUnits.animVal === SVGMarkerElement.SVG_MARKERUNITS_USERSPACEONUSE ? 1 : strokeWidth;
+    const outer: Affine = [Math.cos(radians) * scale, Math.sin(radians) * scale, -Math.sin(radians) * scale, Math.cos(radians) * scale, at[0], at[1]];
+    active.add(marker);
+    const content = childrenBoxOf(marker, style, productOf(screen, productOf(outer, inner)), 'resource', active);
+    active.delete(marker);
+    return content === null ? null : mappedBox(outer, mappedBox(inner, content, 0), 0);
+  };
+  const markersBoxOf = (el: SVGGeometryElement, tag: string, style: CSSStyleDeclaration, paint: Paint, screen: Affine, box: Box, active: Set<Element>): Box | null => {
+    const [start, mid, end] = [paint.markerStart, paint.markerMid, paint.markerEnd].map((value) => markerOf(el, value));
+    if (start === null && mid === null && end === null) return box;
+    const positions = markerPositionsOf(shapeElementsOf(el, tag, style) ?? []);
+    const strokeWidth = strokeWidthOf(el, paint);
+    let decorated: Box | null = box;
+    positions.forEach(({ at, angle }, k) => {
+      let marker = k === 0 ? start : mid;
+      if (k === positions.length - 1) marker = end;
+      if (marker === null || marker === undefined) return;
+      const orient = getAttr(marker, 'orient')?.trim();
+      const reverse = k === 0 && positions.length > 1 && orient === 'auto-start-reverse';
+      const auto = orient === 'auto' || orient === 'auto-start-reverse';
+      const turn = auto ? angle + Number(reverse) * 180 : marker.orientAngle.animVal.value;
+      decorated = unionOf(decorated, markerBoxOf(marker, at, turn, strokeWidth, screen, active));
+    });
+    return decorated;
+  };
+
+  const shapeBoxOf = (el: SVGGeometryElement, style: CSSStyleDeclaration, paint: Paint, screen: Affine, active: Set<Element>): Box | null => {
+    const box = bboxOf(el);
     const tag = localOf(el);
     let joins = false;
     if (tag === 'path') {
       const shape = pathShapeOf(el, style).replace(/^(?:Mnn)+(?=M)/, '');
-      if (!shape.startsWith('M')) return undefined;
+      if (!shape.startsWith('M')) return null;
       joins = !/^Mnn(?:L?nn|[HV]n)$/.test(shape);
     } else if (tag === 'polyline' || tag === 'polygon') {
       const points = (el as SVGPolylineElement).points.numberOfItems;
-      if (points === 0) return undefined;
+      if (points === 0) return null;
       joins = tag === 'polygon' || points !== 2;
     } else if (tag !== 'line' && (box.width <= 0 || box.height <= 0)) {
-      return undefined;
+      return null;
     }
-    let width = Number.parseFloat(style.strokeWidth);
-    if (style.strokeWidth.endsWith('%')) {
-      const viewport = el.ownerSVGElement;
-      const viewBox = viewport?.viewBox.baseVal;
-      const [w, h] = viewBox !== undefined && viewBox !== null && viewBox.width > 0 && viewBox.height > 0
-        ? [viewBox.width, viewBox.height]
-        : [viewport?.width.baseVal.value ?? 0, viewport?.height.baseVal.value ?? 0];
-      width = (width / 100) * Math.sqrt((w * w + h * h) / 2);
+    return markersBoxOf(el, tag, style, paint, screen, strokeBoxOf(el, tag, style, paint, screen, box, joins), active);
+  };
+
+  const CONTAINER_TAGS = new Set(['g', 'a', 'switch', 'svg']);
+  const unrenderedOf = (el: Element): boolean => {
+    for (let at = parentElOf(el); at !== null; at = parentElOf(at)) if (styleOf(at)?.display === 'none') return true;
+    return false;
+  };
+  const decoratedBoxOf = (el: SVGGraphicsElement, style: CSSStyleDeclaration, paint: Paint, screen: Affine, scope: PaintScope, active: Set<Element>): Box | null => {
+    const tag = localOf(el);
+    if (typeof SVGGeometryElement === 'function' && el instanceof SVGGeometryElement) return shapeBoxOf(el, style, paint, screen, active);
+    if (tag === 'text') {
+      const box = bboxOf(el);
+      if (!(box.width > 0 || box.height > 0)) return null;
+      return mappedBox(IDENTITY, box, paint.stroke === 'none' ? 0 : strokeWidthOf(el, paint));
     }
-    if (!(width > 0)) return undefined;
-    let factor = 1;
-    if (tag !== 'rect' && tag !== 'circle' && tag !== 'ellipse' && style.strokeLinecap === 'square') factor = Math.SQRT2;
-    if (joins && style.strokeLinejoin === 'miter') factor = Math.max(factor, Number.parseFloat(style.strokeMiterlimit) || 4);
-    const grow = (width / 2) * factor;
-    const screenCTM = rawGetScreenCTM.call(el);
-    if (screenCTM === null) return undefined;
-    const screen = affineOf(screenCTM);
-    if (style.vectorEffect !== 'non-scaling-stroke') return mappedBox(screen, box, grow);
-    let root = el.ownerSVGElement;
-    while (root?.ownerSVGElement) root = root.ownerSVGElement;
-    const rootScreen = root === null ? null : rawGetScreenCTM.call(root);
-    const rootViewBox = root === null ? null : rawGetCTM.call(root);
-    const fromScreen = rootScreen === null ? null : inverseOf(affineOf(rootScreen));
-    if (rootViewBox === null || fromScreen === null) return undefined;
-    const [a, b, c, d] = productOf(productOf(affineOf(rootViewBox), fromScreen), screen);
-    const toViewport: Affine = [a, b, c, d, 0, 0];
-    const fromViewport = inverseOf(toViewport);
-    if (fromViewport === null) return undefined;
-    return mappedBox(screen, mappedBox(fromViewport, geometryBoxOf(el, tag, style, box, toViewport), grow), 0);
+    if (tag === 'image' || tag === 'foreignObject') return bboxOf(el);
+    if (CONTAINER_TAGS.has(tag)) return tag === 'svg' && scope !== 'live' ? null : childrenBoxOf(el, paint, screen, scope, active);
+    if (tag !== 'use') return null;
+    const use = el as SVGUseElement;
+    const id = /^#(.+)$/.exec(use.href.animVal.trim())?.[1];
+    const source = id === undefined ? null : referencedElementOf(use, id);
+    const sourceStyle = source === null ? undefined : styleOf(source);
+    if (!(source instanceof SVGElement) || sourceStyle === undefined || active.has(source) || unrenderedOf(source)) return bboxOf(use);
+    const symbol = localOf(source) === 'symbol';
+    let local: Affine;
+    if (symbol) {
+      const [w, h] = viewportSizeOf(use);
+      const width = getAttr(use, 'width') === null ? w : use.width.animVal.value;
+      const height = getAttr(use, 'height') === null ? h : use.height.animVal.value;
+      if (!(width > 0 && height > 0)) return null;
+      local = viewBoxTransformOf(source as SVGSymbolElement, width, height);
+    } else if (source instanceof SVGGraphicsElement && localOf(source) !== 'svg') {
+      local = ownTransformOf(source);
+    } else {
+      return bboxOf(use);
+    }
+    const place = productOf([1, 0, 0, 1, use.x.animVal.value, use.y.animVal.value], local);
+    const sourcePaint = instancePaintOf(source, sourceStyle, paint);
+    active.add(source);
+    const box = !symbol && source instanceof SVGGraphicsElement
+      ? decoratedBoxOf(source, sourceStyle, sourcePaint, productOf(screen, place), 'instance', active)
+      : childrenBoxOf(source, sourcePaint, productOf(screen, place), 'instance', active);
+    active.delete(source);
+    return box === null ? null : mappedBox(place, box, 0);
+  };
+  const liveBoxOf = memoized((el: Element): { readonly box: Box; readonly screen: Affine } | null => {
+    if (typeof SVGGraphicsElement !== 'function' || !(el instanceof SVGGraphicsElement) || clientRectsOf(el).length === 0) return null;
+    const style = styleOf(el);
+    const matrix = screenCTMOf(el);
+    if (style === undefined || matrix === null) return null;
+    const screen = affineOf(matrix);
+    const box = decoratedBoxOf(el, style, style, screen, 'live', new Set());
+    return box === null ? null : { box, screen };
+  });
+  const childrenBoxOf = (parent: Element, paint: Paint, screen: Affine, scope: PaintScope, active: Set<Element>): Box | null => {
+    let box: Box | null = null;
+    const fromScreen = inverseOf(screen);
+    for (let child = firstElChild(parent); child !== null; child = nextElSibling(child)) {
+      if (!(child instanceof SVGGraphicsElement)) continue;
+      if (scope === 'live') {
+        const live = liveBoxOf(child);
+        if (live !== null && fromScreen !== null) box = unionOf(box, mappedBox(productOf(fromScreen, live.screen), live.box, 0));
+        continue;
+      }
+      const style = styleOf(child);
+      if (style === undefined || style.display === 'none') continue;
+      const local = ownTransformOf(child);
+      const childBox = decoratedBoxOf(child, style, scope === 'instance' ? instancePaintOf(child, style, paint) : style, productOf(screen, local), scope, active);
+      if (childBox !== null) box = unionOf(box, mappedBox(local, childBox, 0));
+    }
+    return box;
+  };
+  const paintedRectOf = (el: Element): Box | undefined => {
+    if (options.paintedSvgBoxes !== true || rawGetBBox === undefined || rawGetScreenCTM === undefined || rawGetCTM === undefined) return undefined;
+    if (!(el instanceof SVGGraphicsElement) || el.ownerSVGElement === null) return undefined;
+    const painted = liveBoxOf(el);
+    if (painted === null) return undefined;
+    const geometry = bboxOf(el);
+    const { box } = painted;
+    const near = (a: number, b: number): boolean => Math.abs(a - b) < 1e-4;
+    if (near(box.x, geometry.x) && near(box.y, geometry.y) && near(box.width, geometry.width) && near(box.height, geometry.height)) return undefined;
+    const covers = box.x <= geometry.x + 1e-3 && box.y <= geometry.y + 1e-3
+      && box.x + box.width >= geometry.x + geometry.width - 1e-3 && box.y + box.height >= geometry.y + geometry.height - 1e-3;
+    return covers ? mappedBox(painted.screen, box, 0) : undefined;
   };
 
   const BOXES_THAT_SKIP_NOTHING = new Set(['contents', 'inline', 'inline list-item', 'table', 'inline-table', 'table-row', 'table-row-group', 'table-header-group', 'table-footer-group', 'ruby', 'ruby-text']);
@@ -2199,7 +2458,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     const isDocumentRoot = projection.documentRoot && tag === 'html';
     if (isDocumentRoot) name = ownerDocOf(el).title;
 
-    const rawRect = strokeRectOf(el, style) ?? rectOf(el);
+    const rawRect = paintedRectOf(el) ?? rectOf(el);
     const rect = rawRect.width > 0 || rawRect.height > 0 || clientRectsOf(el).length > 0 ? rawRect : null;
     const role = isDocumentRoot ? 'document' : roleOf(el, tag);
     const level = levelOf(el, tag, role);

@@ -302,7 +302,7 @@ export class DevTools {
     const { result, exceptionDetails } = await page.session.send('Runtime.callFunctionOn', {
       objectId: await page.script(PAGE_READ),
       functionDeclaration: CALL,
-      arguments: [{ value: read }, { value: selectors }, { value: screen ?? null }, { value: valued === true }],
+      arguments: [{ value: { ...read, paintedSvgBoxes: true } }, { value: selectors }, { value: screen ?? null }, { value: valued === true }],
       returnByValue: true,
     });
     if (exceptionDetails !== undefined) throw new Error(thrown(exceptionDetails));
