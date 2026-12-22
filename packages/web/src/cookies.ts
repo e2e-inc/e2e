@@ -3,7 +3,10 @@ import { ConfigurationError, rejectUnknownKeys, TestError } from '@e2e-dev/core/
 import type { Cookie } from './browser.ts';
 import { describe } from './support.ts';
 
-const COOKIE_KEYS = ['name', 'value', 'url', 'domain', 'path', 'expires', 'httpOnly', 'secure', 'sameSite'] as const;
+const COOKIE_KEYS = ['name', 'value', 'url', 'domain', 'path', 'expires', 'httpOnly', 'secure', 'sameSite', 'partitionKey'] as const;
+const CROSS_SITE_ANCESTOR = '_crHasCrossSiteAncestor';
+
+export type CookieInput = Cookie & { [CROSS_SITE_ANCESTOR]?: boolean };
 const SAME_SITE = ['Strict', 'Lax', 'None'] as const;
 const MAX_EXPIRES = 253_402_300_799;
 
@@ -31,7 +34,7 @@ export function cookieUrlsLabel(urls?: unknown): string {
   return Array.isArray(urls) ? urls.filter((url) => typeof url === 'string').join(', ') : '';
 }
 
-export function validateCookies(cookies: unknown): asserts cookies is readonly Cookie[] {
+export function validateCookies(cookies: unknown): asserts cookies is readonly CookieInput[] {
   if (!Array.isArray(cookies)) {
     throw new TestError('INVALID_ARGUMENT', `context.setCookies takes an array of cookies, got ${describe(cookies)}`);
   }
@@ -41,7 +44,7 @@ export function validateCookies(cookies: unknown): asserts cookies is readonly C
     if (typeof cookie !== 'object' || cookie === null || Array.isArray(cookie)) {
       throw new TestError('INVALID_ARGUMENT', `${label} must be an object, got ${describe(cookie)}`);
     }
-    rejectUnknownKeys(label, cookie, COOKIE_KEYS, 'INVALID_ARGUMENT');
+    rejectUnknownKeys(label, Object.fromEntries(Object.entries(cookie).filter(([key]) => key !== CROSS_SITE_ANCESTOR)), COOKIE_KEYS, 'INVALID_ARGUMENT');
     const problem = cookieProblem(cookie);
     if (problem !== undefined) throw new TestError('INVALID_ARGUMENT', `${label} ${problem}`);
   }
@@ -52,7 +55,7 @@ function cookieProblem(cookie: object): string | undefined {
   for (const key of ['name', 'value'] as const) {
     if (typeof field(key) !== 'string') return `${key} must be a string, got ${describe(field(key))}`;
   }
-  for (const key of ['url', 'path'] as const) {
+  for (const key of ['url', 'path', 'partitionKey'] as const) {
     if (field(key) !== undefined && typeof field(key) !== 'string') return `${key} must be a string, got ${describe(field(key))}`;
   }
   const domain = field('domain');
@@ -70,6 +73,8 @@ function cookieProblem(cookie: object): string | undefined {
   for (const key of ['httpOnly', 'secure'] as const) {
     if (field(key) !== undefined && typeof field(key) !== 'boolean') return `${key} must be a boolean, got ${describe(field(key))}`;
   }
+  const ancestor: unknown = Reflect.get(cookie, CROSS_SITE_ANCESTOR);
+  if (ancestor !== undefined && typeof ancestor !== 'boolean') return `${CROSS_SITE_ANCESTOR} must be a boolean, got ${describe(ancestor)}`;
   const sameSite = field('sameSite');
   if (sameSite !== undefined && !(SAME_SITE as readonly unknown[]).includes(sameSite)) {
     return `sameSite must be "Strict", "Lax", or "None", got ${describe(sameSite)}`;

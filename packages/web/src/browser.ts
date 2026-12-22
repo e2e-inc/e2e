@@ -231,6 +231,8 @@ export interface CookieFields {
   secure?: boolean;
   /** SameSite attribute. */
   sameSite?: 'Strict' | 'Lax' | 'None';
+  /** Top-level site of a partitioned (CHIPS) cookie, such as `https://example.com`. */
+  partitionKey?: string;
 }
 
 /** `url`, or `domain` with an optional `path`, never both. */
@@ -727,6 +729,7 @@ export function createBrowser(surface: PlaywrightSurface, step: EngineStepFactor
             httpOnly: cookie.httpOnly,
             secure: cookie.secure,
             ...(cookie.sameSite !== undefined ? { sameSite: cookie.sameSite } : {}),
+            ...(cookie.partitionKey ? { partitionKey: cookie.partitionKey } : {}),
           }),
         );
       });
@@ -748,6 +751,7 @@ export function createBrowser(surface: PlaywrightSurface, step: EngineStepFactor
             ...(cookie.httpOnly !== undefined ? { httpOnly: cookie.httpOnly } : {}),
             ...(cookie.secure !== undefined ? { secure: cookie.secure } : {}),
             ...(cookie.sameSite !== undefined ? { sameSite: cookie.sameSite } : {}),
+            ...(cookie.partitionKey ? { partitionKey: cookie.partitionKey } : {}),
           })),
         );
       });

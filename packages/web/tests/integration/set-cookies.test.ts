@@ -8,7 +8,8 @@ import type { Cookie } from '../../src/browser.ts';
 import { appAt, driverOf, openHandle, startWorker, testPage, type OpenedHandle, type Driver, type AnyWorker } from '../helpers/harness.ts';
 
 function startServer(): Promise<{ server: Server; port: number }> {
-  const server = createServer((_request, response) => {
+  const server = createServer((request, response) => {
+    if (request.url === '/partitioned') response.setHeader('set-cookie', 'idp=known; Path=/; SameSite=None; Secure; Partitioned');
     response.writeHead(200, { 'content-type': 'text/html' });
     response.end('<!doctype html><title>Cookies</title>');
   });
@@ -119,11 +120,17 @@ describe('context.setCookies', () => {
   });
 
   it('takes back the cookies browser.cookies returns', async () => {
+    await (await testPage(opened.handle)).goto(`${origin}/partitioned`);
     await browser.setCookies([
       { name: 'session', value: 'root', domain: '127.0.0.1', httpOnly: true, sameSite: 'Strict' },
       { name: 'theme', value: 'dark', url: '/settings', expires: Math.floor(Date.now() / 1000) + 86_400 },
+      { name: 'idp', value: 'known', domain: '127.0.0.1', secure: true, sameSite: 'None', partitionKey: 'http://localhost' },
     ]);
     const saved = await browser.cookies();
+    expect(saved.filter((cookie) => cookie.name === 'idp').toSorted((a, b) => String(a.partitionKey).localeCompare(String(b.partitionKey)))).toEqual([
+      expect.objectContaining({ partitionKey: 'http://127.0.0.1', _crHasCrossSiteAncestor: false }),
+      expect.objectContaining({ partitionKey: 'http://localhost', _crHasCrossSiteAncestor: true }),
+    ]);
     await browser.clearCookies();
     await browser.setCookies(saved);
     expect(await browser.cookies()).toEqual(saved);

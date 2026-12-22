@@ -1497,6 +1497,10 @@ const either = await context.cookies(['/api/orders', 'https://auth.example.com']
   `localhost`.
 - A relative URL resolves against the base URL, as `screen.navigate` resolves it.
 - An empty list returns no cookies.
+- A partitioned (CHIPS) cookie has `partitionKey`, the top-level site it was
+  set under. On Chromium it also has `_crHasCrossSiteAncestor`, as in
+  Playwright, so `setCookies` restores the same partition. Firefox reports no
+  partitions.
 
 | Throws | When |
 | --- | --- |
@@ -1532,6 +1536,7 @@ export interface CookieFields {
   httpOnly?: boolean;
   secure?: boolean;
   sameSite?: 'Strict' | 'Lax' | 'None';
+  partitionKey?: string;
 }
 
 export type Cookie = CookieFields &

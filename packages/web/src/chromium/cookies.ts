@@ -19,10 +19,15 @@ export async function getCookies(root: Session, browserContextId: string | undef
   const targets = urls?.map((url) => new URL(url));
   const { cookies } = await root.send('Storage.getCookies', browserContextId === undefined ? {} : { browserContextId });
   return cookies.filter((cookie) => targets === undefined || targets.some((url) => matches(cookie, url)))
-    .map(({ name, value, domain, path, expires, httpOnly, secure, sameSite }) => ({
+    .map(({ name, value, domain, path, expires, httpOnly, secure, sameSite, partitionKey }) => ({
       name, value, domain, path, httpOnly, secure, sameSite: sameSite ?? 'Lax',
       ...(expires >= 0 ? { expires: Math.floor(expires) } : {}),
+      ...(partitionKey ? { partitionKey: partitionKey.topLevelSite, _crHasCrossSiteAncestor: partitionKey.hasCrossSiteAncestor } : {}),
     }));
+}
+
+function partitionParam(partitionKey: string | undefined, hasCrossSiteAncestor: boolean | undefined): Pick<Protocol.Network.CookieParam, 'partitionKey'> {
+  return partitionKey ? { partitionKey: { topLevelSite: partitionKey, hasCrossSiteAncestor: hasCrossSiteAncestor ?? true } } : {};
 }
 
 export async function setCookies(
@@ -34,13 +39,14 @@ export async function setCookies(
 ): Promise<void> {
   validateCookies(cookies);
   const scheme = new URL(baseHref()).protocol === 'https:' ? 'https' : 'http';
-  const batch = cookies.map((cookie, index): Protocol.Network.CookieParam => {
+  const batch = cookies.map(({ partitionKey, _crHasCrossSiteAncestor, ...cookie }, index): Protocol.Network.CookieParam => {
+    const partition = partitionParam(partitionKey, _crHasCrossSiteAncestor);
     if (cookie.url === undefined) {
       resolveCookieUrl(`${scheme}://${cookie.domain.replace(/^\./, '')}`, resolveUrl);
       if (cookie.sameSite === 'None' && cookie.secure !== true) {
         throw new TestError('INVALID_ARGUMENT', `context.setCookies cookies[${index}] sameSite "None" requires secure: true`);
       }
-      return { ...cookie, path: cookie.path ?? '/' };
+      return { ...cookie, path: cookie.path ?? '/', ...partition };
     }
     const { url: rawUrl, ...rest } = cookie;
     const url = new URL(resolveCookieUrl(rawUrl, resolveUrl));
@@ -54,6 +60,7 @@ export async function setCookies(
       domain: url.hostname,
       secure: effectiveSecure,
       path: url.pathname.lastIndexOf('/') > 0 ? url.pathname.slice(0, url.pathname.lastIndexOf('/')) : '/',
+      ...partition,
     };
   });
   await root.send('Storage.setCookies', { cookies: batch, ...(browserContextId === undefined ? {} : { browserContextId }) });
@@ -65,7 +72,7 @@ export function savedCookieParams(cookie: StorageSnapshot['cookies'][number]): P
     name, value, domain, path,
     ...(secure === undefined ? {} : { secure }), ...(expires === undefined ? {} : { expires }),
     ...(sameSite === undefined ? {} : { sameSite }), ...(httpOnly === undefined ? {} : { httpOnly }),
-    ...(partitionKey === undefined ? {} : { partitionKey: { topLevelSite: partitionKey, hasCrossSiteAncestor: _crHasCrossSiteAncestor ?? true } }),
+    ...partitionParam(partitionKey, _crHasCrossSiteAncestor),
   };
 }
 
