@@ -323,6 +323,7 @@ describe('Chromium CDP selector and role-query parity', () => {
     await expectSameAsPlaywright(':is(button:above(#exit))', ['2a', '1a']);
     await expectSameAsPlaywright('button:is(:above(#exit))', ['2a', '1a']);
     await expectSameAsPlaywright(':is(button:above(#exit), span)', ['1a', '2a']);
+    await expectSameAsPlaywright(':is(:is(button:above(#exit), span))', ['1a', '2a']);
   });
 
   it('validates CSS syntax up front while matching Playwright on empty-prefix non-CSS chains, shorthand quotes, and uppercase pseudo-classes', async () => {

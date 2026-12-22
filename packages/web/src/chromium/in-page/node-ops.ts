@@ -2579,9 +2579,10 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     if (!scoped && !hasPseudo && items.every((item) => item.combinators.length === 0)) return candidates.filter((element) => elMatches(element, text));
     const scores = new Map<Element, number>();
     const leadScores = new Map<Element, number>();
-    const lead = items.length === 1 ? leadIsOf(items[0]!.compounds.at(-1)!) : undefined;
+    const soleTerminal = items.length === 1 ? items[0]!.compounds.at(-1) : undefined;
+    const lead = soleTerminal === undefined ? undefined : leadIsOf(soleTerminal);
     const outerLead = leadIs;
-    leadIs = lead === undefined ? undefined : { pseudo: lead, scores: split(lead.arg, (idx) => (lead.arg[idx] === ',' ? 1 : 0)).length === 1 ? leadScores : undefined };
+    leadIs = soleTerminal === undefined || lead === undefined ? undefined : { pseudo: lead, scores: sortsInDocOrder(soleTerminal) ? undefined : leadScores };
     const matched = withLayoutScores(items.length === 1 ? scores : undefined, () => candidates.filter((element) => {
       const fromSibling = siblingCandidates.has(element);
       return items.some((item) => {
