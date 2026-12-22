@@ -605,6 +605,7 @@ export class CdpPage {
   private readonly inflight = new Map<string, InflightRequest>();
   private readonly documentRequests = new Map<string, string>();
   private networkQuietSince = Date.now();
+  private networkIdleLoader: string | undefined;
   private scriptLoader: string | undefined;
   private readonly rootOffs: (() => void)[] = [];
   private readonly failedSessions = new WeakSet<Session>();
@@ -1456,7 +1457,9 @@ export class CdpPage {
     this.pendingErrorNavigation = undefined;
     if (answer.loaderId === undefined) {
       await this.waitFor(() => (this.withinDocument !== beforeWithin ? true : undefined), Math.max(1, deadline - Date.now()), 'navigation', options.signal);
-      await this.settle(undefined, options.waitUntil ?? 'load', Math.max(1, deadline - Date.now()), options.signal, 'navigation');
+      const waitUntil = options.waitUntil ?? 'load';
+      const reachedIdle = waitUntil === 'networkidle' && this.networkIdleLoader !== undefined && this.frameStates.get(this.mainFrameId)?.loaderId === this.networkIdleLoader;
+      await this.settle(undefined, reachedIdle ? 'load' : waitUntil, Math.max(1, deadline - Date.now()), options.signal, 'navigation');
       return;
     }
     await this.settle(before, options.waitUntil ?? 'load', Math.max(1, deadline - Date.now()), options.signal, 'navigation', answer.loaderId, beforeCommit, crashesBefore);
@@ -2055,6 +2058,10 @@ export class CdpPage {
       if (frame !== undefined) frame.loadError = undefined;
     }
     if (event.type === 'EventSource' || event.type === 'WebSocket') return;
+    if (this.inflight.size === 0) {
+      const main = this.frameStates.get(this.mainFrameId);
+      if (main?.lifecycle.has('load') === true && Date.now() - this.networkQuietSince >= NETWORK_IDLE_MS) this.networkIdleLoader = main.loaderId;
+    }
     if (this.inflight.size === 0 || this.pendingDocument?.key === key) this.changed();
     this.inflight.set(event.requestId, { sessionId: session.sessionId, frameId: event.frameId, loaderId: event.loaderId });
   }
