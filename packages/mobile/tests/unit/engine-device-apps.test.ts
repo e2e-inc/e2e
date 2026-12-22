@@ -61,6 +61,8 @@ describe('context apps and settings', () => {
     await appFor(h).install('/project/b/App.app');
     await handle.openApp!({ launchArguments: ['--fresh'] }, operation());
     expect(h.fake.lastArgs('apps.open')).toMatchObject({ relaunch: true, launchArgs: ['--fresh'] });
+    await handle.openApp!(undefined, operation());
+    expect(h.fake.lastArgs('apps.open')).not.toHaveProperty('relaunch');
   });
 
   it('starts the app fresh before a link that follows an install over it', async () => {
@@ -77,14 +79,15 @@ describe('context apps and settings', () => {
     ]);
   });
 
-  it('ends the agent-device session on close after an install over the running app', async () => {
+  it('closes the pinned app, not the one in front, after an install over the pinned app', async () => {
     const h = harness({ bundleId: 'com.example.app' });
-    h.fake.respond('apps.open', () => ({ appName: 'Example', appBundleId: 'com.example.app' }));
+    h.fake.respond('apps.open', (args) => ({ appBundleId: (args as { app: string }).app }));
     h.fake.respond('apps.install', () => ({ bundleId: 'com.example.app' }));
     const handle = await openHandle(h);
     await appFor(h).install('/project/b/App.app');
+    await handle.openApp!({ app: 'com.other' }, operation());
     await handle.closeApp!(operation());
-    expect(h.fake.methods().at(-1)).toBe('sessions.close');
+    expect(h.fake.calls.at(-1)).toMatchObject({ method: 'apps.close', args: { app: 'com.example.app' } });
     await expect(handle.observe!({}, operation())).rejects.toMatchObject({ code: 'INVALID_STATE' });
   });
 
