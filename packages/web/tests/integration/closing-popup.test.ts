@@ -14,11 +14,17 @@ const ROUTES: Readonly<Record<string, string>> = {
     <button onclick="window.open('/covered', '_blank')">Open covered</button>
     <button onclick="window.open('/disabled', '_blank')">Open disabled</button>
     <button onclick="window.open('/pointer', '_blank')">Open pointer</button>
+    <button onclick="window.open('/compose', '_blank')">Open compose</button>
     <label><input type="checkbox" checked><span role="switch" aria-checked="false">Stuck switch</span></label>`,
   '/pointer': `<!doctype html>
     <style>body{margin:0}button{display:block;width:100px;height:40px}</style>
     <button onclick="window.close()">Close</button>
     <button onmousedown="window.close()">Close on press</button>`,
+  '/compose': `<!doctype html>
+    <form action="/sent" onsubmit="setTimeout(() => window.close())">
+      <label>Subject <input name="subject"></label>
+      <button>Send and close</button>
+    </form>`,
   '/cleanup': `<!doctype html>
     <script>
       const active = new Set();
@@ -167,6 +173,21 @@ describe.each(BROWSERS)('a popup tab a checkbox closes, in $name', ({ name, inst
       const popup = await session.waitForScreen(() => session.screen.getByRole('button', 'Open pointer').click());
       await expect(popup.tapAt(point), `${point.y}`).resolves.toBeUndefined();
       await expect.poll(async () => (await session.screens()).length, { message: `${point.y}` }).toBe(1);
+    }
+  });
+
+  it.skipIf(name !== 'chromium')('treats a click or an Enter press that submits a form and then closes its own popup tab as done', async () => {
+    await using session = await launch(prepared);
+    await session.screen.navigate('/opener');
+    const submits: readonly (readonly [string, (popup: Screen) => Promise<void>])[] = [
+      ['click', (popup) => popup.getByRole('button', 'Send and close').click()],
+      ['press', (popup) => popup.getByLabel('Subject').press('Enter')],
+    ];
+    for (const [label, submit] of submits) {
+      const popup = await session.waitForScreen(() => session.screen.getByRole('button', 'Open compose').click());
+      const [result] = await Promise.allSettled([submit(popup)]);
+      expect(result, label).toMatchObject({ status: 'fulfilled', value: undefined });
+      await expect.poll(async () => (await session.screens()).length, { message: label }).toBe(1);
     }
   });
 

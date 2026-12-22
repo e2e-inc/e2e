@@ -1301,7 +1301,9 @@ export class CdpPage {
         if (now === undefined) return true;
         if (beforeLoader !== undefined && now.loaderId === beforeLoader) return undefined;
         return this.documents !== beforeDocuments ? true : undefined;
-      }, left, 'navigation after action', waitSignal);
+      }, left, 'navigation after action', waitSignal).catch((cause: unknown) => {
+        if (!this.closed || this.crashedFlag || waitSignal.aborted) throw cause;
+      });
       return result;
     } finally {
       offStarted();
