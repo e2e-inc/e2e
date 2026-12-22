@@ -212,7 +212,14 @@ interface NodeBinding {
   readonly originUnknown: boolean;
   readonly captureViewport: ViewportSize | undefined;
   readonly takesText: boolean;
+  readonly ordinal: number;
+  readonly lookalikes: number;
   readonly read: ScreenRead;
+}
+
+interface Lookalikes {
+  readonly groups: ReadonlyMap<string, readonly ProjectedNode[]>;
+  readonly places: ReadonlyMap<ProjectedNode, { readonly ordinal: number; readonly group: readonly ProjectedNode[] }>;
 }
 
 const DEFAULT_TRANSITION_MS = 500;
@@ -260,15 +267,39 @@ function sameRect(a: Rect | undefined, b: Rect | undefined): boolean {
   return Math.abs(a.x - b.x) < 1 && Math.abs(a.y - b.y) < 1 && Math.abs(a.width - b.width) < 1 && Math.abs(a.height - b.height) < 1;
 }
 
-function lookalikes(entry: NodeBinding): {
+function lookalikeKey({ role, testId, name, text }: SemanticNode): string {
+  return JSON.stringify([role, testId, name, text]);
+}
+
+const lookalikesByIndex = new WeakMap<readonly ProjectedNode[], Lookalikes>();
+
+function lookalikesIn(index: readonly ProjectedNode[]): Lookalikes {
+  const known = lookalikesByIndex.get(index);
+  if (known !== undefined) return known;
+
+  const groups = new Map<string, ProjectedNode[]>();
+  const places = new Map<ProjectedNode, { ordinal: number; group: readonly ProjectedNode[] }>();
+  for (const entry of index) {
+    const key = lookalikeKey(entry.node);
+    const group = groups.get(key) ?? [];
+    places.set(entry, { ordinal: group.length, group });
+    group.push(entry);
+    groups.set(key, group);
+  }
+
+  const grouped = { groups, places };
+  lookalikesByIndex.set(index, grouped);
+  return grouped;
+}
+
+function lookalikes(entry: { readonly node: SemanticNode }): {
   named: (nodes: readonly ProjectedNode[]) => ProjectedNode[];
-  alike: (nodes: readonly ProjectedNode[]) => ProjectedNode[];
+  alike: (nodes: readonly ProjectedNode[]) => readonly ProjectedNode[];
 } {
-  const { role, testId, name, text } = entry.node;
+  const { role, testId } = entry.node;
   const named = (nodes: readonly ProjectedNode[]): ProjectedNode[] =>
     nodes.filter((candidate) => candidate.node.role === role && candidate.node.testId === testId);
-  const alike = (nodes: readonly ProjectedNode[]): ProjectedNode[] =>
-    named(nodes).filter((candidate) => candidate.node.name === name && candidate.node.text === text);
+  const alike = (nodes: readonly ProjectedNode[]): readonly ProjectedNode[] => lookalikesIn(nodes).groups.get(lookalikeKey(entry.node)) ?? [];
   return { named, alike };
 }
 
@@ -1759,6 +1790,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   private bind(entry: ProjectedNode, snapshot: ProjectedScreen): NodeBinding {
     const { children: _children, ...node } = entry.node;
     const control = this.controlOf(entry, snapshot.index);
+    const place = lookalikesIn(snapshot.index).places.get(entry);
     return {
       id: entry.id,
       ref: entry.ref,
@@ -1767,6 +1799,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       originUnknown: snapshot.originUnknown,
       captureViewport: snapshot.screen,
       takesText: mayTakeText(entry.node),
+      ordinal: place?.ordinal ?? -1,
+      lookalikes: place?.group.length ?? 0,
       refsGeneration: snapshot.refsGeneration,
       read: snapshot.read,
     };
@@ -1788,22 +1822,17 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   private refind(entry: NodeBinding, index: readonly ProjectedNode[]): ProjectedNode | undefined {
-    const candidates = index.filter(
-      (candidate) =>
-        candidate.node.role === entry.node.role &&
-        candidate.node.testId === entry.node.testId &&
-        candidate.node.name === entry.node.name &&
-        candidate.node.text === entry.node.text,
-    );
+    const candidates = lookalikes(entry).alike(index);
     if (candidates.length <= 1 || entry.node.rect === undefined) return candidates[0];
     const was = centreOf(entry.node.rect);
     let best = candidates[0];
     let bestDistance = Number.POSITIVE_INFINITY;
-    for (const candidate of candidates) {
+    const ordered = candidates.length === entry.lookalikes;
+    for (const [position, candidate] of candidates.entries()) {
       if (candidate.node.rect === undefined) continue;
       const at = centreOf(candidate.node.rect);
       const distance = Math.hypot(at.x - was.x, at.y - was.y);
-      if (distance < bestDistance || (distance === bestDistance && candidate.ref === entry.ref)) {
+      if (distance < bestDistance || (distance === bestDistance && ordered && position === entry.ordinal)) {
         best = candidate;
         bestDistance = distance;
       }

@@ -1826,6 +1826,76 @@ describe('deterministic actions', () => {
     expect(h.fake.lastArgs('interactions.press')).toEqual({ ref: '@b2' });
   });
 
+  it('taps the first of two identical controls at the same place when a node before them left the screen after the read that picked it', async () => {
+    const h = harness({ transition: 500 });
+    const banner: RawNode = { ref: '@b1', index: 11, parentIndex: 0, depth: 1, type: 'text', label: 'Saved', rect: { x: 0, y: 650, width: 390, height: 20 } };
+    const continueAt = (ref: string, index: number): RawNode => ({ ref, index, parentIndex: 0, depth: 1, type: 'button', label: 'Continue', identifier: 'go', rect: { x: 0, y: 700, width: 390, height: 44 } });
+    h.fake.respond('capture.snapshot', () => settingsWith(banner, continueAt('@b2', 12), continueAt('@b3', 13)));
+    await openHandle(h);
+    await sleep(600);
+    await h.handle.perform!((await observed(h, 'Back')).ref, { kind: 'tap' }, test());
+    const { root } = await h.handle.observe!({}, operation());
+    const first = [...walk(root)].find((node) => node.name === 'Continue');
+    if (first === undefined) throw new Error('no Continue control');
+    h.fake.respond('capture.snapshot', () => settingsWith(continueAt('@b1', 11), continueAt('@b2', 12)));
+
+    await h.handle.perform!(first.ref, { kind: 'tap' }, test());
+
+    expect(h.fake.lastArgs('interactions.press')).toEqual({ ref: '@b1' });
+  });
+
+  it('taps the last of two identical controls at the same place when a node before them left the screen after the read that picked it', async () => {
+    const h = harness({ transition: 500 });
+    const banner: RawNode = { ref: '@b1', index: 11, parentIndex: 0, depth: 1, type: 'text', label: 'Saved', rect: { x: 0, y: 650, width: 390, height: 20 } };
+    const continueAt = (ref: string, index: number): RawNode => ({ ref, index, parentIndex: 0, depth: 1, type: 'button', label: 'Continue', identifier: 'go', rect: { x: 0, y: 700, width: 390, height: 44 } });
+    h.fake.respond('capture.snapshot', () => settingsWith(banner, continueAt('@b2', 12), continueAt('@b3', 13)));
+    await openHandle(h);
+    await sleep(600);
+    await h.handle.perform!((await observed(h, 'Back')).ref, { kind: 'tap' }, test());
+    const { root } = await h.handle.observe!({}, operation());
+    const last = [...walk(root)].findLast((node) => node.name === 'Continue');
+    if (last === undefined) throw new Error('no Continue control');
+    h.fake.respond('capture.snapshot', () => settingsWith(continueAt('@b1', 11), continueAt('@b2', 12)));
+
+    await h.handle.perform!(last.ref, { kind: 'tap' }, test());
+
+    expect(h.fake.lastArgs('interactions.press')).toEqual({ ref: '@b2' });
+  });
+
+  it('taps the first nearest of identical controls at the same place when one of them left the screen after the read that picked the second', async () => {
+    const h = harness({ transition: 500 });
+    const continueAt = (ref: string, index: number): RawNode => ({ ref, index, parentIndex: 0, depth: 1, type: 'button', label: 'Continue', identifier: 'go', rect: { x: 0, y: 700, width: 390, height: 44 } });
+    h.fake.respond('capture.snapshot', () => settingsWith(continueAt('@b1', 11), continueAt('@b2', 12), continueAt('@b3', 13)));
+    await openHandle(h);
+    await sleep(600);
+    await h.handle.perform!((await observed(h, 'Back')).ref, { kind: 'tap' }, test());
+    const { root } = await h.handle.observe!({}, operation());
+    const second = [...walk(root)].filter((node) => node.name === 'Continue')[1];
+    if (second === undefined) throw new Error('no second Continue control');
+    h.fake.respond('capture.snapshot', () => settingsWith(continueAt('@b1', 11), continueAt('@b2', 12)));
+
+    await h.handle.perform!(second.ref, { kind: 'tap' }, test());
+
+    expect(h.fake.lastArgs('interactions.press')).toEqual({ ref: '@b1' });
+  });
+
+  it('taps the first nearest of identical controls when one of them changed its name after the read that picked the middle one', async () => {
+    const h = harness({ transition: 500 });
+    const buttonAt = (ref: string, index: number, label: string, y: number): RawNode => ({ ref, index, parentIndex: 0, depth: 1, type: 'button', label, identifier: 'go', rect: { x: 0, y, width: 390, height: 44 } });
+    h.fake.respond('capture.snapshot', () => settingsWith(buttonAt('@b1', 11, 'Continue', 20), buttonAt('@b2', 12, 'Continue', 300), buttonAt('@b3', 13, 'Continue', 500)));
+    await openHandle(h);
+    await sleep(600);
+    await h.handle.perform!((await observed(h, 'Back')).ref, { kind: 'tap' }, test());
+    const { root } = await h.handle.observe!({}, operation());
+    const middle = [...walk(root)].filter((node) => node.name === 'Continue')[1];
+    if (middle === undefined) throw new Error('no middle Continue control');
+    h.fake.respond('capture.snapshot', () => settingsWith(buttonAt('@b1', 11, 'Done', 20), buttonAt('@b2', 12, 'Continue', 250), buttonAt('@b3', 13, 'Continue', 350)));
+
+    await h.handle.perform!(middle.ref, { kind: 'tap' }, test());
+
+    expect(h.fake.lastArgs('interactions.press')).toEqual({ ref: '@b2' });
+  });
+
   it('acts at once when only text changed with the last action', async () => {
     const h = harness({ transition: 120 });
     await openHandle(h);
