@@ -42,7 +42,7 @@ test('orders in dark mode', async ({ screen, context }) => {
 drives it. The `app` fields are documented under
 [the app under test](/reference/config#the-app-under-test). A
 [`server()`](/reference/config#server) service starts the app, and its
-`identity` and `environment` stay on the target.
+`appIdentity` and `environment` stay on the target.
 
 ```ts
 web({ app: { url: 'http://localhost:3000' }, viewport: { width: 390, height: 844 }, locale: 'de-DE' });
@@ -616,6 +616,9 @@ replaces all tabs with one at `app.url` in the same browser context.
 `app.close()` closes every tab and keeps the context: cookies, storage,
 routes, dialog handlers, and init scripts. `screen.navigate()` or
 `app.open()` then reopens the same `screen`. See [`app`](/reference/app).
+
+After a local Chromium crash, `app.open()` or `screen.navigate()` launches a
+fresh browser with empty cookies and browser storage.
 
 ```ts
 await app.open();
