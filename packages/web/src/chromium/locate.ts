@@ -296,20 +296,20 @@ function directFilter(expression: LocatorExpression): AllCandidateFilter | undef
         return false;
     }
   };
-  const visit = (part: LocatorExpression, inHas: boolean): boolean => {
+  const visit = (part: LocatorExpression, inHas: boolean, underHas: boolean): boolean => {
     switch (part.kind) {
       case 'index':
-        return visit(part.source, inHas);
+        return visit(part.source, inHas, underHas);
       case 'union':
-        return visit(part.left, inHas) && visit(part.right, inHas);
+        return visit(part.left, inHas, underHas) && visit(part.right, inHas, underHas);
       case 'filter':
         return (
-          visit(part.source, inHas) &&
-          (part.has === undefined || visit(part.has, true)) &&
-          (part.hasNot === undefined || visit(part.hasNot, true))
+          visit(part.source, inHas, underHas) &&
+          (part.has === undefined || visit(part.has, true, true)) &&
+          (part.hasNot === undefined || visit(part.hasNot, true, true))
         );
       case 'query': {
-        if (part.scope !== undefined && !visit(part.scope, inHas)) return false;
+        if (part.scope !== undefined && !visit(part.scope, false, underHas)) return false;
         switch (part.query.kind) {
           case 'role':
             if (part.query.value.kind !== 'string') return false;
@@ -349,10 +349,10 @@ function directFilter(expression: LocatorExpression): AllCandidateFilter | undef
         if (node.kind === 'frame') return false;
         if (node.scope !== undefined) {
           if (!isSelectorOnly(node.scope)) return false;
-          const chained = !inHas && readsLightTree(node.selector) && scopeSelectors(node.scope) !== undefined;
+          const chained = !underHas && readsLightTree(node.selector) && scopeSelectors(node.scope) !== undefined;
           if (needsCandidateScope(node.selector) && !chained) return false;
-          if (!visit(node.scope, inHas)) return false;
-        } else if (inHas && needsCandidateScope(node.selector)) {
+          if (!visit(node.scope, false, underHas)) return false;
+        } else if ((inHas && needsCandidateScope(node.selector)) || (underHas && readsLightTree(node.selector))) {
           return false;
         }
         add({ kind: 'keep' });
@@ -360,7 +360,7 @@ function directFilter(expression: LocatorExpression): AllCandidateFilter | undef
       }
     }
   };
-  if (!visit(expression, false) || filters.length === 0) return undefined;
+  if (!visit(expression, false, false) || filters.length === 0) return undefined;
   return filters.length === 1 ? filters[0] : { kind: 'any', filters };
 }
 
