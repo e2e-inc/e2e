@@ -94,7 +94,7 @@ export interface NodeOps {
   watchTouch(): Element;
   touchLanded(): TouchLanding;
   unwatchTouch(): TouchLanding;
-  guardPress(): Element;
+  guardPress(frame?: boolean): Element;
   pressGuarded(): PressVerdict;
   stableBox(wait?: boolean): Promise<{ readonly box: { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null; readonly moving: boolean }>;
   scrollIntoViewIfNeeded(label?: boolean): boolean;
@@ -1325,7 +1325,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (owner !== null) watches.delete(owner);
       return watch?.landing ?? 'unseen';
     },
-    guardPress() {
+    guardPress(frame = false) {
       const element = live();
       const view = ownerDocOf(element).defaultView ?? window;
       const guards = pressGuards();
@@ -1343,7 +1343,8 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
         if (guard.verdict === undefined) {
           const { clientX, clientY } = event as MouseEvent;
           const ready = element.isConnected ? ops.checkEnabled(true) : { ok: false as const, reason: 'it left the document' };
-          guard.verdict = ready.ok ? hitTestFor(element, clientX, clientY) : ready;
+          const hit = ready.ok ? hitTestFor(element, clientX, clientY) : ready;
+          guard.verdict = frame && hit.ok ? { ok: false, reason: 'the frame it is in did not take the press' } : hit;
         }
         if (guard.verdict.ok) return;
         if (event.type === 'pointerdown' || event.type === 'pointerup') guard.blocked += 1;

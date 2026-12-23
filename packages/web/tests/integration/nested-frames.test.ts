@@ -436,6 +436,17 @@ describe('nested frame locators', () => {
       expect(await page.evaluate(() => [document.querySelector('#cover')!.textContent, document.querySelector<HTMLIFrameElement>('#moving')!.contentDocument!.querySelector('#go')!.textContent])).toEqual(['', 'Clicked']);
     });
 
+    it('clicks a button inside an iframe before the tooltip it shows under the pointer one frame after the pointer enters, as Playwright does', async () => {
+      const inner = '<body style="margin:0"><button id="play" style="width:200px;height:100px" onclick="this.textContent = \'Clicked\'">Play</button>'
+        + '<script>play.addEventListener("mouseenter", (e) => requestAnimationFrame(() => { const tip = document.createElement("div"); tip.id = "tip"; tip.textContent = "Play the video"; '
+        + 'tip.style = `position:fixed;left:${e.clientX - 5}px;top:${e.clientY - 5}px;padding:6px;background:#333`; document.body.append(tip); }))</script></body>';
+      await page.setContent(`<body style="margin:0"><iframe id="player" title="player" style="position:absolute;left:300px;top:300px;width:400px;height:200px;border:0" srcdoc="${attribute(inner)}"></iframe></body>`);
+      await expect.poll(() => handle.locate(withinFrames(['#player'], buttonNamed('Play')), operation).catch(() => [])).toHaveLength(1);
+      const [btn] = await handle.locate(withinFrames(['#player'], buttonNamed('Play')), operation);
+      await handle.perform(btn!.ref, { kind: 'tap' }, operation);
+      expect(await page.evaluate(() => document.querySelector<HTMLIFrameElement>('#player')!.contentDocument!.querySelector('#play')!.textContent)).toBe('Clicked');
+    });
+
     it('scrolls an offscreen ancestor iframe into view before it waits for the target inside to turn enabled', async () => {
       await page.setContent(`
         <body style="margin:0">

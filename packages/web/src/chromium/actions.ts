@@ -949,13 +949,8 @@ async function clickNode(step: Step, target: ActionableTarget, options: ClickOpt
   const { page, budget } = step;
   const { modifiers } = options;
   const run = async (): Promise<void> => {
-    const inMainFrame = step.frameId === page.mainFrame;
     let at = target;
     for (;;) {
-      if (!inMainFrame && !page.mouse.isAt(at.point.x, at.point.y)) {
-        budget.check();
-        await page.mouse.move(at.point.x, at.point.y, gesture(budget));
-      }
       let missed = await missedUnderPointer(step, at, true, true);
       if (missed === undefined) {
         const settledBefore = page.mouse.pressInputsSettled;
@@ -989,9 +984,36 @@ async function clickNode(step: Step, target: ActionableTarget, options: ClickOpt
 }
 
 async function guardPress(step: Step): Promise<() => Promise<PressVerdict>> {
-  const group = newObjectGroup();
-  const release = (): void => step.page.releaseGroup(step.frameId, group);
-  const objectId = await step.page.callNodeOpForObject(step.frameId, { registryId: step.registryId }, 'guardPress', group).catch((cause: unknown) => {
+  const { page } = step;
+  const reads = [await guardOn(page, step.frameId, { registryId: step.registryId }, newObjectGroup())];
+  try {
+    for (let frame = page.frame(step.frameId); frame?.parentId !== undefined; ) {
+      const parent = page.frame(frame.parentId);
+      if (parent === undefined) throw stale('the frame the element is in went away');
+      const group = newObjectGroup();
+      const owner = await parent.session.send('DOM.getFrameOwner', { frameId: frame.frameId })
+        .then(({ backendNodeId }) => page.resolveBackendNode(parent.frameId, backendNodeId, group))
+        .catch((cause: unknown) => {
+          page.releaseGroup(parent.frameId, group);
+          throw cause;
+        });
+      reads.push(await guardOn(page, parent.frameId, owner, group, [true]));
+      frame = parent;
+    }
+  } catch (cause) {
+    await Promise.all(reads.map((read) => read()));
+    throw cause;
+  }
+  return async () => {
+    const verdicts = await Promise.all(reads.map((read) => read()));
+    const blocked = verdicts.reduce((sum, verdict) => sum + verdict.blocked, 0);
+    return { ...(verdicts.find((verdict) => !verdict.ok) ?? { ok: true }), blocked };
+  };
+}
+
+async function guardOn(page: CdpPage, frameId: string, node: string | { readonly registryId: string }, group: string, args: readonly unknown[] = []): Promise<() => Promise<PressVerdict>> {
+  const release = (): void => page.releaseGroup(frameId, group);
+  const objectId = await page.callNodeOpForObject(frameId, node, 'guardPress', group, args).catch((cause: unknown) => {
     release();
     throw cause;
   });
@@ -999,10 +1021,10 @@ async function guardPress(step: Step): Promise<() => Promise<PressVerdict>> {
     release();
     throw stale('the element left the document before the press');
   }
-  const guarded = { page: step.page, frameId: step.frameId, objectId };
+  const guarded = { page, frameId, objectId };
   return () => {
     const read = op(guarded, 'pressGuarded').catch((): PressVerdict => ({ ok: true, blocked: 0 })).finally(release);
-    return step.page.hasOpenDialog() ? Promise.resolve({ ok: true, blocked: 0 }) : read;
+    return page.hasOpenDialog() ? Promise.resolve({ ok: true, blocked: 0 }) : read;
   };
 }
 
