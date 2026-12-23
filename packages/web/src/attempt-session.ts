@@ -262,7 +262,7 @@ export class AttemptSession {
       this.check(token);
       signal?.throwIfAborted();
       this.state = { kind: 'ready', binding: { ...binding, page, ...(identity === undefined ? {} : { identity }) } };
-      const tab = this.adopt(this.tab(page, undefined, identity?.target), 'attempt');
+      const tab = this.adopt(page, undefined, identity?.target, 'attempt');
       tab.needsNavigation = signal !== undefined;
       tab.shownAt = ++this.shown;
       return page;
@@ -401,22 +401,14 @@ export class AttemptSession {
     return tab;
   }
 
-  private async createTab(origin: 'first' | 'blank', signal?: AbortSignal): Promise<AttemptTab> {
+  private async createTab(origin: TabOrigin, signal?: AbortSignal): Promise<AttemptTab> {
     const token = this.token();
     const page = await this.createPage(this.current().context);
     try {
       this.check(token);
       signal?.throwIfAborted();
-      const tab = this.tab(page);
-      if (origin === 'first') return this.adopt(tab, origin);
-      const position = this.tabs.reserve();
-      await this.readied(tab);
-      this.check(token);
-      signal?.throwIfAborted();
-      if (page.isClosed()) throw invalidState(NO_PAGE_OPEN);
-      return this.adopt(tab, origin, position);
+      return this.adopt(page, undefined, undefined, origin);
     } catch (cause) {
-      this.pageLogs.release(page);
       await page.close().catch(() => undefined);
       throw cause;
     }
@@ -425,7 +417,17 @@ export class AttemptSession {
   async openTab(signal: AbortSignal): Promise<AttemptTab> {
     const page = this.current().page;
     if (page === null || page.isClosed()) throw invalidState(NO_PAGE_OPEN);
-    return this.createTab('blank', signal);
+    const tab = await this.createTab('blank', signal);
+    try {
+      await this.readied(tab);
+      signal.throwIfAborted();
+      if (!this.isOpen(tab)) throw invalidState(NO_PAGE_OPEN);
+    } catch (cause) {
+      await tab.page.close().catch(() => undefined);
+      await this.tabsSettled();
+      throw cause;
+    }
+    return tab;
   }
 
   async closeTab(tab: AttemptTab): Promise<void> {
@@ -441,16 +443,13 @@ export class AttemptSession {
     return this.tabWork;
   }
 
-  private tab(page: Page, opener?: AttemptTab, target?: TargetIdentity): AttemptTab {
-    return {
+  private adopt(page: Page, opener: AttemptTab | undefined, target: TargetIdentity | undefined, origin: TabOrigin): AttemptTab {
+    const tab: AttemptTab = {
       page, opener, target, shownAt: 0,
       refs: new RefRegistry(this.ids), observed: true, observing: Promise.resolve(),
     };
-  }
-
-  private adopt(tab: AttemptTab, origin: TabOrigin, position = this.tabs.reserve()): AttemptTab {
-    this.tabs.add(tab, origin, position);
-    this.pageLogs.assign(tab.page, { id: this.tabs.idOf(tab), first: this.tabs.isFirst(tab) });
+    this.tabs.add(tab, origin);
+    this.pageLogs.assign(page, { id: this.tabs.idOf(tab), first: this.tabs.isFirst(tab) });
     this.watchTab(tab);
     return tab;
   }
@@ -522,7 +521,7 @@ export class AttemptSession {
       targetIdentity(popup).then((read) => { this.join(popup, opener, read); }, () => { this.pageLogs.release(popup); });
       return;
     }
-    this.adopt(this.tab(popup, opener, target), 'app');
+    this.adopt(popup, opener, target, 'app');
   }
 
   private closed(tab: AttemptTab, page: Page): void {

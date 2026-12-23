@@ -112,15 +112,12 @@ export class HeldTestTools {
 
         case 'call': {
           const { attachment, catalog } = this.catalogFor(request.attachmentId);
-          const overdue: unknown[] = [];
 
           try {
             return await this.run(requestId, attachment, async (signal) => {
+              const result = await invokeTool(request.name, this.tool(attachment, catalog, request.name), request.args, { signal }, attachment.gateway);
               const store = heldTestToolCallScope.getStore();
-              const output = await catalog.invoke(async () => {
-                const result = await invokeTool(request.name, this.tool(attachment, catalog, request.name), request.args, { signal }, attachment.gateway);
-                return actionResult(request.name, result, store?.errorCode !== undefined);
-              }, (cleanup) => { overdue.push(cleanup); });
+              const output = actionResult(request.name, result, store?.errorCode !== undefined);
 
               return {
                 kind: 'call',
@@ -135,7 +132,7 @@ export class HeldTestTools {
             return {
               kind: 'call',
               tool: redact(request.name),
-              result: redactResult(errorResult(cause, overdue), redact),
+              result: redactResult(errorResult(cause), redact),
               errorCode: redact(classified.code),
               errorCategory: classified.category,
             };
@@ -460,7 +457,6 @@ export class HeldTestTools {
         }
       },
       runCode: {
-        cleanupTimeout: config.cleanupTimeout,
         attempt: (requestSignal) => {
           statementBudget.enter(requestSignal ?? signal, Number.POSITIVE_INFINITY);
           codeAttempt ??= buildCodeAttempt();

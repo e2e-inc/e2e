@@ -14,7 +14,6 @@ import type {
   ViewportSize,
 } from './contract.ts';
 import type { EngineExtension, EngineObserveOptions, EngineScreen, EngineScreenList, EngineScreenshotOptions, EngineSnapshot, EngineStepFactory, EngineStorageData } from './index.ts';
-import type { ScreenOpenings } from './screen-openings.ts';
 import type { LogLevel, LogLocation, ScreenScope } from '../types.ts';
 
 export type * from './contract.ts';
@@ -161,7 +160,6 @@ export interface SessionApp {
 }
 
 export interface SessionWindows {
-  readonly openings: ScreenOpenings;
   readonly addressable: boolean;
   readonly opens: boolean;
   list(operation: SessionCall): Promise<EngineScreenList>;

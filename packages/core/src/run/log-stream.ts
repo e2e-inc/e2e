@@ -1,11 +1,9 @@
-import { AsyncLocalStorage } from 'node:async_hooks';
 import { FIRST_SCREEN } from '../engine/contract.ts';
 import type { AppLogEntry, AppLogField, TargetSession } from '../engine/surface.ts';
 import { CUT_MARKER, cutField, redactErrorParts } from '../engine/session-routes.ts';
 import { ConfigurationError, TestError } from '../internal/errors.ts';
 import { rejectUnknownOptions } from '../internal/options.ts';
 import type { AppError, LogEntry, LogStream } from '../types.ts';
-import { screenTriggerTimeout } from './operation-scope.ts';
 import { registerProviderKeys } from './secrecy.ts';
 import type { StepRecorder } from './steps.ts';
 
@@ -179,7 +177,6 @@ export class AppLogStore {
             throw new TestError('INVALID_ARGUMENT', `${api}.subscribe() options.signal must be an AbortSignal`);
           }
 
-          const notify = screenTriggerTimeout() === undefined ? listener : AsyncLocalStorage.bind(listener);
           let active = true;
           let replaying = false;
           let had = after;
@@ -206,7 +203,7 @@ export class AppLogStore {
             had = kept.index;
             registerProviderKeys(process.env);
             try {
-              const result: unknown = notify(kind.redact(kept.value, kept.cut));
+              const result: unknown = listener(kind.redact(kept.value, kept.cut));
               if (typeof result === 'object' && result !== null && 'then' in result) {
                 Promise.resolve(result).catch(() => undefined);
               }

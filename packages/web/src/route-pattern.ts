@@ -1,4 +1,3 @@
-import { AsyncLocalStorage } from 'node:async_hooks';
 import { types } from 'node:util';
 import {
   rejectUnknownKeys,
@@ -24,7 +23,7 @@ export function toWaitPattern<Predicate extends (candidate: never) => unknown>(
   api: string,
   pattern: string | RegExp | { readonly method: string; readonly url: string | RegExp } | Predicate,
 ): NormalizedRoutePattern | Predicate {
-  if (typeof pattern === 'function') return AsyncLocalStorage.bind(pattern);
+  if (typeof pattern === 'function') return pattern;
   return normalize(api, pattern, 'a string, RegExp, { method, url }, or a predicate function');
 }
 

@@ -328,18 +328,6 @@ Test lines: 2, 1 failed.
   not in the result or the draft. Await the entire chain, for example
   `await request.get('/first').then(() => request.post('/second'))`.
   Without `await`, the POST can reach the server without appearing in `test_lines`.
-- When `context.waitForScreen()` times out while its trigger still runs,
-  `run_code` cancels pending e2e actions when the command ends. The trigger
-  can still run JavaScript. It cannot start another screen action in a later
-  command. A saved route or dialog handler can start a fresh screen wait
-  during a command or between commands. If the wait starts between commands,
-  the next command cancels any trigger actions still running.
-- When cleanup takes longer than `cleanupTimeout`, the reply keeps the
-  original error and reports `CLEANUP_TIMEOUT`. Calls on that session fail
-  with `CLEANUP_TIMEOUT` while cleanup is pending. Close the session if the
-  driver never finishes. For web sessions, upgrade `@e2e-dev/web` together
-  with `e2e` so that request, response, and download waits release the
-  session when they time out.
 - `expect.soft` keeps its failures for the end of the call, which then fails
   with them.
 - The result lists the lines that ran. A read shows its value there when the

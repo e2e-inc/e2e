@@ -14,7 +14,6 @@ import { outsideAttempt } from '../expect/attempt.ts';
 import { SoftFailures } from '../expect/soft.ts';
 import { expect } from '../expect/index.ts';
 import { KeptFailure, Recorder, type Drafted, type Outcome } from './code-recorder.ts';
-import type { SessionTriggers } from './screen-triggers.ts';
 import { asRunCodeCall, queueRunCodeMicrotask } from './code-strays.ts';
 import { sessionHints, type SessionGateway } from './surface.ts';
 
@@ -31,13 +30,11 @@ type RunCodeAttempt = Pick<AutomationSession, 'agentRuntime' | 'budget' | 'sessi
 };
 
 export interface RunCodeSession {
-  readonly cleanupTimeout: number;
   readonly attempt: (signal: AbortSignal | undefined) => RunCodeAttempt;
   readonly outsideAttempt?: boolean | undefined;
 }
 
 interface RunCodeOptions extends RunCodeSession {
-  readonly triggers: SessionTriggers;
   readonly gateway?: SessionGateway | undefined;
   readonly context: Pick<StepExecutorContext, 'observe'>;
   readonly screen: Pick<ScreenPresenter, 'update'>;
@@ -62,7 +59,7 @@ interface Ended {
   readonly notes: readonly string[];
 }
 
-export function runCodeApi(session: Pick<RunCodeSession, 'attempt'>, gateway: SessionGateway = 'mcp'): readonly string[] {
+export function runCodeApi(session: RunCodeSession, gateway: SessionGateway = 'mcp'): readonly string[] {
   const hints = sessionHints(gateway);
   let context: object | undefined;
   let members: readonly string[] = [];
@@ -152,8 +149,7 @@ async function runCode(options: RunCodeOptions, args: RunCodeArgs, signal: Abort
   const attempt = options.attempt(signal);
   const redact = attempt.agentRuntime.redact;
   const usernames = new Map([...attempt.agentRuntime.config.credentials].map(([name, credential]) => [credential.username, `credentials.user('${name.replaceAll('\\', '\\\\').replaceAll("'", "\\'")}').username`]));
-  const triggers = options.triggers.current;
-  const recorder = new Recorder(redact, nextHandle, (text) => usernames.get(text), options.triggers);
+  const recorder = new Recorder(redact, nextHandle, (text) => usernames.get(text));
   const logs: string[] = [];
   const stray: { readonly cause: unknown }[] = [];
   const soft = new SoftFailures();
@@ -207,24 +203,19 @@ async function runCode(options: RunCodeOptions, args: RunCodeArgs, signal: Abort
   }
   const { unawaited, lost } = await drain();
   clearTimeout(deadline);
-  const unfinished = triggers.close();
-  const cleanup = await triggers.settle(config.cleanupTimeout);
   end();
   const notes = unawaited === 0 ? [] : [`Note: ${String(unawaited)} call(s) on the app were not awaited when the code ended. Lines without await start together and do not run in order; await each one.`];
-  const finalFailure = soft.close(redact) ?? unfinished;
-  const failure = thrown ?? lost ?? stray[0] ?? (finalFailure === undefined ? cleanup : { cause: finalFailure });
-  if (cleanup !== undefined && failure !== cleanup) notes.push(codedMessage(cleanup.cause));
+  const softFailure = soft.close(redact);
+  const failure = thrown ?? lost ?? stray[0] ?? (softFailure === undefined ? undefined : { cause: softFailure });
   const ended: Ended = { value: failure === undefined ? plain(value) : undefined, error: failure === undefined ? undefined : describe(failure.cause, Object.keys(scope)), logs, notes };
   const { outcomes } = recorder;
   if (ended.error !== undefined) options.onFailed?.(ended.error.code ?? 'ERROR', failure?.cause);
   options.record?.(recorder.drafted);
-  let screen = 'Screen observation skipped while cleanup is pending.';
-  if (cleanup === undefined) {
-    try {
-      screen = options.screen.update(await options.context.observe(), { expectChange: false });
-    } catch (cause) {
-      screen = `Observing the screen afterwards failed: ${codedMessage(cause)}`;
-    }
+  let screen: string;
+  try {
+    screen = options.screen.update(await options.context.observe(), { expectChange: false });
+  } catch (cause) {
+    screen = `Observing the screen afterwards failed: ${codedMessage(cause)}`;
   }
   return { text: redact(render(ended, outcomes, screen, redact)), failed: ended.error !== undefined };
 }

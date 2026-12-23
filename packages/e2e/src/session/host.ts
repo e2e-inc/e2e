@@ -303,17 +303,13 @@ export class SessionHost {
     }
     const redact = live.owner.automation.agentRuntime.redact;
     let recordedFailure: CallFailureRecord | undefined;
-    const overdue: unknown[] = [];
     return this.run(
       live,
       name,
       async (activeSignal) => {
         live.lastFailure = undefined;
         try {
-          return await live.catalog.invoke(async () => {
-            const result = await invokeTool(name, tool, args, { signal: activeSignal }, this.hints.gateway);
-            return actionResult(name, result, live.lastFailure !== undefined);
-          }, (cleanup) => { overdue.push(cleanup); });
+          return await invokeTool(name, tool, args, { signal: activeSignal }, this.hints.gateway);
         } finally {
           recordedFailure = live.lastFailure;
           live.lastFailure = undefined;
@@ -321,7 +317,8 @@ export class SessionHost {
       },
       extra.signal,
     ).then(
-      (result) => {
+      (raw) => {
+        const result = actionResult(name, raw, recordedFailure !== undefined);
         const failed = result.isError === true;
         const errorInfo = failed ? callFailure(recordedFailure, extra.signal) : undefined;
         if (failed) live.usage.failed(errorInfo?.code);
@@ -338,7 +335,7 @@ export class SessionHost {
         return {
           sessionId: live.id,
           outputDir: live.outputDir,
-          result: redactResult(errorResult(cause, overdue), redact),
+          result: redactResult(errorResult(cause), redact),
           errorCode: classified.code,
           errorCategory: classified.category,
         };
@@ -510,7 +507,7 @@ export class SessionHost {
         onRunCodeFailed: (code, cause) => {
           recordFailure(code, cause === undefined ? 'test' : classifyError(cause).category);
         },
-        runCode: { attempt: () => attempt, cleanupTimeout: config.cleanupTimeout, outsideAttempt: true },
+        runCode: { attempt: () => attempt, outsideAttempt: true },
       });
       const now = new Date().toISOString();
       const live: LiveSession = {

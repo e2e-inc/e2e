@@ -152,7 +152,6 @@ function clientSurface(environment: EngineMemberEnvironment) {
   const app = lazily(() => createApp(lifecycleOf(pinned.engine), extension()?.app));
   const context = lazily(() => createSessionContext({
     platform: environment.target.platform,
-    cleanupTimeout: environment.config.cleanupTimeout,
     screen: screen(),
     app,
     base: screenContext,

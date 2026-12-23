@@ -1,15 +1,9 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { ReadableStreamIteratorOptions } from 'node:stream/web';
-import { markAbandonedRejection } from '@e2e-dev/core/lib/internal/abandoned';
 import { classifyError, type E2EError } from '@e2e-dev/core/lib/internal/errors';
-import { operationOwner, type OperationScope } from '@e2e-dev/core/lib/internal/operation-owner';
 import { isPlainObject } from '@e2e-dev/core/lib/internal/options';
-import { cancelledError } from '@e2e-dev/core/lib/internal/time';
 import { isPromiseLike } from '../internal/promise-like.ts';
 import { isLogStream } from '@e2e-dev/core/lib/run/log-stream';
-import { inScreenTrigger, operationSignal } from '@e2e-dev/core/lib/run/operation-scope';
-import { currentPollScope, pollRead, runInPollScope } from '../expect/poll-scope.ts';
-import type { SessionTriggers } from './screen-triggers.ts';
 
 export type Outcome = { readonly source: string; readonly read: boolean; readonly kept?: true; readonly value: unknown } | { readonly source: string; readonly error: E2EError };
 
@@ -37,7 +31,6 @@ const BODY_READS: ReadonlySet<string> = new Set(['json', 'text', 'arrayBuffer', 
 type BodyRead = 'keep' | 'name' | undefined;
 type Cancellation = 'cancel' | 'return';
 const MAX_DEPTH = 50;
-const TRIGGER_METHODS = new Set(['context.waitForScreen', 'context.waitForDownload', 'context.waitForDownloads']);
 
 class Line<T> extends Promise<T> {
   seen = false;
@@ -80,51 +73,13 @@ export class KeptFailure {
 
 const insideFunction = new AsyncLocalStorage<true>();
 
-class ListenerCall {
-  readonly inCall = AsyncLocalStorage.snapshot();
-  private pending = 1;
-
-  constructor(
-    readonly owner: OperationScope | undefined,
-    readonly sentAsText: WeakSet<object>,
-    private readonly listeners: Set<Listener>,
-  ) {
-    for (const listener of listeners) listener.calls.add(this);
-  }
-
-  trackTriggerAction(work: Promise<unknown>): void {
-    this.owner?.scope?.trackTriggerAction?.(work);
-    if (this.pending === 0) return;
-    this.pending++;
-    void work.then(this.release, this.release);
-  }
-
-  readonly release = (): void => {
-    if (--this.pending !== 0) return;
-    for (const listener of this.listeners) listener.calls.delete(this);
-    this.listeners.clear();
-  };
-}
-
-interface Listener {
-  readonly value: object;
-  readonly calls: Set<ListenerCall>;
-}
-
-interface SessionListeners {
-  readonly callbacks: WeakMap<object, Listener>;
-  readonly saved: WeakMap<object, Listener>;
-}
-
-const sessionListeners = new WeakMap<SessionTriggers, SessionListeners>();
-
 export class Recorder {
   private readonly slots = new Map<number, Outcome | Gap | undefined>();
   private nextSlot = 0;
   private readonly reals = new WeakMap<object, object>();
   private readonly proxies = new WeakMap<object, object>();
   private readonly sources = new WeakMap<object, string>();
-  private readonly handlers: SessionListeners;
+  private readonly handlers = new WeakMap<object, object>();
   private readonly functions: object[] = [];
   private readonly sentAsText = new WeakSet<object>();
   private readonly sent = new Set<Sent>();
@@ -144,12 +99,7 @@ export class Recorder {
     private readonly redact: (text: string) => string,
     private readonly nextHandle: () => number,
     private readonly named: (text: string) => string | undefined = () => undefined,
-    private readonly triggers?: SessionTriggers,
-  ) {
-    const shared = triggers && sessionListeners.get(triggers);
-    this.handlers = shared ?? { callbacks: new WeakMap(), saved: new WeakMap() };
-    if (triggers && !shared) sessionListeners.set(triggers, this.handlers);
-  }
+  ) {}
 
   private readonly reading = new Set<string>();
 
@@ -287,7 +237,7 @@ export class Recorder {
     const unread = receiver instanceof Response && !receiver.bodyUsed;
     let returned: unknown;
     try {
-      returned = this.invoke(method, receiver, text, args, requestOptions);
+      returned = Reflect.apply(method as (...values: unknown[]) => unknown, receiver, args.map((arg, index) => this.real(arg, 0, requestOptions(index))));
     } catch (cause) {
       if (recording) this.reserve({ source: `${called};`, error: classifyError(cause) });
       throw cause;
@@ -486,104 +436,44 @@ export class Recorder {
     return this.given(value, name);
   }
 
-  private invoke(method: object, receiver: object | undefined, text: string, args: unknown[], requestOptions: (index: number) => boolean): unknown {
-    const storage = operationOwner.get(globalThis);
-    const owner = storage?.getStore();
-    const listeners = text === 'context.route' || text === 'context.onDialog' ? undefined : new Set<Listener>();
-    const values = args.map((arg, index) => {
-      if (index === 0 && typeof arg === 'function') {
-        if (expectsConstructor(text)) return this.reals.get(arg) ?? arg;
-        if (TRIGGER_METHODS.has(text)) return this.handler(arg, listeners);
-      }
-      return this.real(arg, 0, listeners, requestOptions(index));
-    });
-    const run = () => Reflect.apply(method as (...values: unknown[]) => unknown, receiver, values);
-    if (!listeners?.size) return run();
-    const call = new ListenerCall(owner, this.sentAsText, listeners);
-    try {
-      const fresh = text === 'context.waitForScreen' && owner?.triggerTimeout === undefined;
-      const scope = fresh ? this.triggers?.current : undefined;
-      const dispatch = storage && owner?.triggerTimeout !== undefined ? () => storage.run({ ...owner, driverActions: call }, run) : run;
-      const read = owner?.readSignal;
-      const result = scope ? runInPollScope(scope, () => read ? pollRead(dispatch, read) : dispatch()) : dispatch();
-      if (isPromiseLike(result)) return Promise.resolve(result).finally(call.release);
-      call.release();
-      return result;
-    } catch (cause) {
-      call.release();
-      throw cause;
-    }
-  }
-
-  private real(value: unknown, depth: number, listeners: Set<Listener> | undefined, requestOptions = false): unknown {
+  private real(value: unknown, depth: number, requestOptions = false): unknown {
     if ((typeof value !== 'object' && typeof value !== 'function') || value === null || depth > MAX_DEPTH) return value;
     const real = this.reals.get(value);
     if (real !== undefined) return real;
-    if (typeof value === 'function') {
-      if (!isCallback(value, true)) return value;
-      return this.handler(value, listeners, listeners ? this.handlers.callbacks : this.handlers.saved);
-    }
+    if (typeof value === 'function') return isCallback(value) ? this.handler(value) : value;
     if (Array.isArray(value)) {
-      const items = value.map((item) => this.real(item, depth + 1, listeners));
+      const items = value.map((item) => this.real(item, depth + 1));
       return items.every((item, index) => item === value[index]) ? value : items;
     }
     if (!isPlainObject(value)) return value;
     if (requestOptions && (hasGetter(value, 'headers') || hasGetter(value, 'body'))) return value;
     const entries = Object.entries(value).map(([key, item]) => {
       const keep = requestOptions && (key === 'headers' || (key === 'body' && streamedBody(item) && this.textOf(item) === undefined));
-      return [key, keep ? item : this.real(item, depth + 1, listeners)] as const;
+      return [key, keep ? item : this.real(item, depth + 1)] as const;
     });
     return entries.every(([key, item]) => item === Reflect.get(value, key)) ? value : Object.fromEntries(entries);
   }
 
-  private handler(code: object, listeners: Set<Listener> | undefined, registry?: WeakMap<object, Listener>): object {
-    const known = registry?.get(code);
-    if (known) {
-      listeners?.add(known);
-      return known.value;
-    }
-    const triggers = this.triggers;
-    const calls = new Set<ListenerCall>();
-    const registered = listenerContext(operationOwner.get(globalThis)?.getStore());
+  private handler(code: object): object {
+    const known = this.handlers.get(code);
+    if (known !== undefined) return known;
+    const inCall = AsyncLocalStorage.snapshot();
     const handler = function (this: unknown, ...args: unknown[]): unknown {
-      const owner = operationOwner.get(globalThis)?.getStore();
-      const run = () => insideFunction.run(true, () => Reflect.apply(code as (...values: unknown[]) => unknown, this, args));
-      const invoke = () => {
-        const read = owner?.readSignal;
-        if (!read) return run();
-        const signal = operationSignal();
-        return pollRead(run, signal && signal !== read ? AbortSignal.any([signal, read]) : read);
-      };
-      const timeout = owner?.triggerTimeout;
-      const connection = waitingCall(calls);
-      if (connection && (timeout === undefined || connection.owner?.scope?.over)) {
-        return callbackResult(connection.inCall(invoke), connection.owner?.scope?.endSignal);
-      }
-      const active = calls.values().next().value;
-      const scope = owner?.scope?.trackTriggerAction ? currentPollScope() : triggers?.current;
-      const result = (active?.inCall ?? registered)(() => {
-        if (timeout === undefined) return invoke();
-        const read = active?.owner?.readSignal;
-        const trigger = () => inScreenTrigger(timeout, invoke);
-        return runInPollScope(scope, () => read ? pollRead(trigger, read) : trigger());
-      });
-      return callbackResult(result, owner?.driverAction ? owner.scope?.endSignal : undefined);
+      return inCall(() => insideFunction.run(true, () => Reflect.apply(code as (...values: unknown[]) => unknown, this, args)));
     };
     const name: unknown = Reflect.get(code, 'name');
     const length: unknown = Reflect.get(code, 'length');
     Object.defineProperties(handler, {
       toString: {
         value: () => {
-          calls.values().next().value?.sentAsText.add(code);
+          this.sentAsText.add(code);
           return Function.prototype.toString.call(code);
         },
       },
       name: { value: name },
       length: { value: length },
     });
-    const listener = { value: handler, calls };
-    registry?.set(code, listener);
-    listeners?.add(listener);
+    this.handlers.set(code, handler);
     return handler;
   }
 
@@ -718,45 +608,9 @@ function memberText(text: string, key: string): string {
   return IDENTIFIER.test(key) ? `${text}.${key}` : `${text}[${JSON.stringify(key)}]`;
 }
 
-function waitingCall(calls: ReadonlySet<ListenerCall>): ListenerCall | undefined {
-  for (const call of calls) {
-    const { owner } = call;
-    if (owner?.triggerTimeout !== undefined && owner.scope?.trackTriggerAction) return call;
-  }
-  return undefined;
-}
-
-function listenerContext(owner: OperationScope | undefined): ReturnType<typeof AsyncLocalStorage.snapshot> {
-  if (owner?.triggerTimeout === undefined && owner?.readSignal === undefined) return AsyncLocalStorage.snapshot();
-  return runInPollScope(undefined, () => AsyncLocalStorage.snapshot());
-}
-
-function expectsConstructor(text: string): boolean {
-  return text === 'expect.any' || (rootOf(text) === 'expect' && (text.endsWith('.toBeInstanceOf') || text.endsWith('.toThrow')));
-}
-
-function isCallback(value: object, includeAnonymousNative = false): boolean {
+function isCallback(value: object): boolean {
   const source = Function.prototype.toString.call(value);
-  if (source.startsWith('class') && Object.hasOwn(value, 'prototype')) return false;
-  if (!/\{\s*\[native code\]\s*\}$/.test(source)) return true;
-  return includeAnonymousNative && /^function\s*\(/.test(source);
-}
-
-function callbackResult(result: unknown, end: AbortSignal | undefined): unknown {
-  if (end === undefined || !isPromiseLike(result)) return result;
-  let cancel: () => void = () => undefined;
-  const waiting = new Promise<unknown>((resolve, reject) => {
-    cancel = () => {
-      void waiting.catch(() => undefined);
-      const cause = cancelledError();
-      markAbandonedRejection(cause);
-      reject(cause);
-    };
-    void Promise.resolve(result).then(resolve, reject).finally(() => end.removeEventListener('abort', cancel));
-  });
-  if (end.aborted) cancel();
-  else end.addEventListener('abort', cancel, { once: true });
-  return waiting;
+  return !source.startsWith('class') && !/\{\s*\[native code\]\s*\}$/.test(source);
 }
 
 function isData(value: unknown, depth: number): boolean {

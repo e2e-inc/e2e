@@ -9,7 +9,6 @@ import {
 } from '../internal/errors.ts';
 import { baseMediaType, writeBlob } from '../internal/blob.ts';
 import { requireKey } from '../internal/keys.ts';
-import { inDriverAction } from '../internal/operation-owner.ts';
 import { isFileBase, leftFileApp, normalizeBaseUrl, type NormalizedBaseUrl } from '../internal/urls.ts';
 import { pollDelay, sleep, withAbort } from '../internal/time.ts';
 import { pixelsProvenMasked, registerProviderKeys } from '../run/secrecy.ts';
@@ -33,7 +32,6 @@ import { FIRST_SCREEN, type EngineCall } from './contract.ts';
 import { MAX_UNSETTLED, PendingErrors } from './pending-errors.ts';
 import { checkExtension, checkIntersection, checkStorage, handleShapeProblem, withScreenSteps } from './results.ts';
 import { acceptLogEvent, appLogEntry, logEventEntry, createAppLogRoute, createDownloadRoute, createEnvironmentFacts, normalizeNetworkEvent, redactHeardEvent, tell, type LogEvent } from './session-routes.ts';
-import { ScreenOpenings } from './screen-openings.ts';
 import { engineCall, raceAbort } from './timing.ts';
 import {
   EngineError,
@@ -253,12 +251,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
       what: string,
       receiver: (current: EngineSessionHandle) => Owner | undefined,
       member: (owner: Owner) => ((...args: [...A, EngineCall]) => Promise<R>) | undefined,
-      { steps = true, read, bound = false, mutates = false }: {
-        steps?: boolean;
-        bound?: boolean;
-        mutates?: boolean;
-        read?: (result: R) => Promise<R>;
-      } = {},
+      { steps = true, read, bound = false }: { steps?: boolean; bound?: boolean; read?: (result: R) => Promise<R> } = {},
     ) =>
     async (operation: SessionCall, ...args: A): Promise<R> => {
       const owner = receiver(requireHandle());
@@ -270,8 +263,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
       const { call, done } = engineCall(operation);
       try {
         const run = () => Reflect.apply(invoke, owner, [...args, call]);
-        const dispatch = bound ? () => raceAbort(run, call.signal, what) : run;
-        const result = await (mutates ? inDriverAction(call.signal, dispatch) : dispatch());
+        const result = await (bound ? raceAbort(run, call.signal, what) : run());
         return read === undefined ? result : await read(result);
       } catch (cause) {
         if (step) pending.throwOver(cause, operation.signal);
@@ -285,8 +277,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
     (step: EngineStepFactory): EngineStepFactory =>
     (stepOptions, run) => {
       const verifies = stepOptions.verifies ?? stepOptions.kind === 'assertion';
-      return step(stepOptions, (call, ...args) =>
-        pending.step(call, (watched) => inDriverAction(watched.signal, () => run(watched, ...args)), verifies));
+      return step(stepOptions, (call, ...args) => pending.step(call, (watched) => run(watched, ...args), verifies));
     };
 
   let locateRevision = 0;
@@ -301,37 +292,36 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
   };
 
   const onHandle = (current: EngineSessionHandle) => current;
-  const openings = new ScreenOpenings();
   /* oxlint-disable typescript/unbound-method -- guard reads each member once and calls it on its owner with Reflect.apply */
   const listScreensRaw = guard('screens', (h) => h.screens, (screens) => screens.list, { bound: true });
-  const focusScreenRaw = guard('screens', (h) => h.screens, (screens) => screens.focus, { mutates: true });
-  const closeScreenRaw = guard('screens', (h) => h.screens, (screens) => screens.close, { mutates: true });
-  const openScreenRaw = guard('opening a screen', (h) => h.screens, (screens) => screens.open, { mutates: true });
+  const focusScreenRaw = guard('screens', (h) => h.screens, (screens) => screens.focus);
+  const closeScreenRaw = guard('screens', (h) => h.screens, (screens) => screens.close);
+  const openScreenRaw = guard('opening a screen', (h) => h.screens, (screens) => screens.open);
   const screenTitle = guard('screen title', (h) => h.screens, (screens) => screens.title, { bound: true });
   const locateRaw = guard('locators (screen)', onHandle, (h) => h.locate);
   const observeRaw = guard('observation', onHandle, (h) => h.observe);
   const viewportIntersectionRaw = guard('viewport geometry (toBeInViewport)', onHandle, (h) => h.measureViewportIntersection);
-  const performRaw = guard('actions', onHandle, (h) => h.perform, { mutates: true });
-  const performAtRaw = guard('point actions', onHandle, (h) => h.performAt, { mutates: true });
+  const performRaw = guard('actions', onHandle, (h) => h.perform);
+  const performAtRaw = guard('point actions', onHandle, (h) => h.performAt);
   const screenshotRaw = guard('screenshots', (h) => h.artifacts, (artifacts) => artifacts.screenshot);
-  const navigateRaw = guard('navigation', onHandle, (h) => h.navigate, { mutates: true });
+  const navigateRaw = guard('navigation', onHandle, (h) => h.navigate);
   const storageGetRaw = guard('storage read', (h) => h.storage, (storage) => storage.get, {
     read: (state) => inMemory(checkStorage(state, engine.name)),
   });
-  const storageSetRaw = guard('storage restore', (h) => h.storage, (storage) => storage.set, { mutates: true });
-  const typeRaw = guard('keyboard input', (h) => h.keyboard, (keyboard) => keyboard.type, { mutates: true });
-  const pressRaw = guard('keyboard input', (h) => h.keyboard, (keyboard) => keyboard.press, { mutates: true });
+  const storageSetRaw = guard('storage restore', (h) => h.storage, (storage) => storage.set);
+  const typeRaw = guard('keyboard input', (h) => h.keyboard, (keyboard) => keyboard.type);
+  const pressRaw = guard('keyboard input', (h) => h.keyboard, (keyboard) => keyboard.press);
   const startVideoRaw = guard('video recording', (h) => h.artifacts, (artifacts) => artifacts.startVideo);
   const stopVideoRaw = guard('video recording', (h) => h.artifacts, (artifacts) => artifacts.stopVideo, { steps: false });
   const flushRaw = guard('flushing background handlers', onHandle, (h) => h.flush, { steps: false });
   const infoRaw = guard('handle facts', onHandle, (h) => h.info, { steps: false });
-  const resizeRaw = guard('viewport resizing', onHandle, (h) => h.resize, { mutates: true });
-  const openAppRaw = guard('opening the app', onHandle, (h) => h.openApp, { bound: true, mutates: true });
-  const closeAppRaw = guard('closing the app', onHandle, (h) => h.closeApp, { mutates: true });
-  const backRaw = guard('back navigation', onHandle, (h) => h.back, { mutates: true });
-  const resetRaw = guard('app state reset', onHandle, (h) => h.reset, { mutates: true });
+  const resizeRaw = guard('viewport resizing', onHandle, (h) => h.resize);
+  const openAppRaw = guard('opening the app', onHandle, (h) => h.openApp, { bound: true });
+  const closeAppRaw = guard('closing the app', onHandle, (h) => h.closeApp);
+  const backRaw = guard('back navigation', onHandle, (h) => h.back);
+  const resetRaw = guard('app state reset', onHandle, (h) => h.reset);
   const screenUrlRaw = guard('screen URL', (h) => h.screens, (screens) => screens.url, { bound: true });
-  const dismissRaw = guard('keyboard dismissal', (h) => h.keyboard, (keyboard) => keyboard.dismiss, { mutates: true });
+  const dismissRaw = guard('keyboard dismissal', (h) => h.keyboard, (keyboard) => keyboard.dismiss);
   /* oxlint-enable typescript/unbound-method */
 
   const readFacts = async (signal: AbortSignal): Promise<void> => {
@@ -343,7 +333,6 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
 
   const screenAt = async (index: number, operation: EngineCall): Promise<EngineScreen> => {
     const { screens: listed } = await listScreensRaw(operation);
-    openings.listed(listed);
     const screen = Number.isSafeInteger(index) ? listed[index] : undefined;
     if (screen === undefined) throw new TestError('ACTION_FAILED', `there is no tab ${String(index + 1)}: ${String(listed.length)} ${listed.length === 1 ? 'is' : 'are'} open`);
     return checkScreen(screen);
@@ -362,7 +351,6 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
         done();
       }
       const { screens: listed } = await listScreensRaw(leftSince(operation, startedMs));
-      openings.listed(listed);
       if (listed.length <= 1) throw new TestError('ACTION_FAILED', 'the last open tab cannot be closed');
       const screen = Number.isSafeInteger(index) ? listed[index] : undefined;
       if (screen === undefined) throw new TestError('ACTION_FAILED', `there is no tab ${String(index + 1)}: ${String(listed.length)} are open`);
@@ -576,7 +564,6 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
   const listWindows = async (operation: SessionCall): Promise<EngineScreenList> => {
     const list = await retryListing(listScreensRaw, operation);
     const listed = list.screens.map(checkScreen);
-    openings.listed(listed);
     forgetClosedScreens(list);
     const first = listed.findIndex((screen) => screen.id === list.primaryId);
     return first <= 0 ? list : { ...list, screens: [listed[first]!, ...listed.slice(0, first), ...listed.slice(first + 1)] };
@@ -749,7 +736,6 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
       await performAtRaw(operation, point, action);
     },
     windows: {
-      openings,
       get addressable() {
         return handle?.screens !== undefined;
       },

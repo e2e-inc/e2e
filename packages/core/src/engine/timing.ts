@@ -1,5 +1,4 @@
 import { asEngineError, errorMessage, isE2EError } from '../internal/errors.ts';
-import { bindDriverBudget, trackDriver } from '../internal/operation-owner.ts';
 import { abortError, Deadline, MAX_TIMER_MS, sampledPoll, withAbort, withTimeout, type PollReadsOptions } from '../internal/time.ts';
 import { EngineError, isTimeoutReason, type EngineCall } from './contract.ts';
 
@@ -122,7 +121,6 @@ export class CallBudget {
   ) {
     this.deadline = new Deadline(call.timeoutMs);
     this.waits = waitDeadline(call.timeoutMs);
-    bindDriverBudget(this, call.signal);
   }
 
   /** Whether input went out. */
@@ -148,8 +146,7 @@ export class CallBudget {
   send<T>(input: () => Promise<T>): Promise<T> {
     this.check();
     this.committed = true;
-    const sent = input();
-    return trackDriver(sent, this) ? sent.then() : sent;
+    return input();
   }
 
   /**
@@ -185,7 +182,6 @@ export class CallBudget {
       });
       aborted.catch(() => undefined);
       const started = work();
-      trackDriver(started, this);
       if (signal.aborted) {
         started.catch(() => undefined);
         throw abortError(signal, () => this.aborted());

@@ -14,14 +14,9 @@ interface SetTab {
   readonly refs: { clear(): void };
 }
 
-interface TabPosition {
-  readonly id: string;
-  readonly order: number;
-}
-
 export class TabSet<Tab extends SetTab = AttemptTab> {
   private list: Tab[] = [];
-  private readonly ids = new Map<Tab, TabPosition>();
+  private readonly ids = new Map<Tab, string>();
   private readonly byId = new Map<string, Tab>();
   private ordinal = 0;
   private first: Tab | undefined;
@@ -34,18 +29,13 @@ export class TabSet<Tab extends SetTab = AttemptTab> {
     return this.list.some((tab) => !tab.page.isClosed());
   }
 
-  reserve(): TabPosition {
-    const order = ++this.ordinal;
-    return { id: `tab-${String(order)}`, order };
-  }
-
-  add(tab: Tab, origin: TabOrigin, position = this.reserve()): void {
+  add(tab: Tab, origin: TabOrigin): void {
     if (origin === 'first' || (origin === 'attempt' && (this.first === undefined || !this.anyOpen))) this.first = tab;
-    this.ids.set(tab, position);
-    this.byId.set(position.id, tab);
-    const next = position.order === this.ordinal ? -1 : this.list.findIndex((other) => this.ids.get(other)!.order > position.order);
-    if (next < 0) this.list.push(tab);
-    else this.list.splice(next, 0, tab);
+    this.ordinal += 1;
+    const id = `tab-${String(this.ordinal)}`;
+    this.ids.set(tab, id);
+    this.byId.set(id, tab);
+    this.list.push(tab);
   }
 
   get firstOpen(): boolean {
@@ -54,7 +44,7 @@ export class TabSet<Tab extends SetTab = AttemptTab> {
 
   drop(tab: Tab): void {
     tab.refs.clear();
-    const id = this.ids.get(tab)?.id;
+    const id = this.ids.get(tab);
     if (id === undefined) return;
     this.ids.delete(tab);
     this.byId.delete(id);
@@ -81,7 +71,7 @@ export class TabSet<Tab extends SetTab = AttemptTab> {
   }
 
   idOf(tab: Tab): string {
-    const id = this.ids.get(tab)?.id;
+    const id = this.ids.get(tab);
     if (id === undefined) throw new TestError('ACTION_FAILED', 'the tab has closed');
     return id;
   }

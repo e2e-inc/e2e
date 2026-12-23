@@ -10,7 +10,6 @@ import {
 import { urlPattern } from '@e2e-dev/dom';
 import type { Protocol } from 'devtools-protocol';
 import type { BrowserMembers, PageResponse, WebRequest, WebRoute } from '../browser.ts';
-import { pendingEvent } from '../operation-budget.ts';
 import { configuredHeadersFor, lowercaseNames } from '../protected-app.ts';
 import { parseContinue, parseFulfill, requireNoArguments, type ContinueDecision, type FulfillDecision } from '../route-options.ts';
 import { routeMethodMatches, routePatternsEqual, toRoutePattern, toWaitPattern, type NormalizedRoutePattern, type RouteLimit } from '../route-pattern.ts';
@@ -296,7 +295,7 @@ async function waitFor<T>(
   const signal = AbortSignal.any([scope.signal, call.signal]);
   let listener!: Listener<T>;
   let offDisconnect: () => void = () => undefined;
-  const match = pendingEvent<Candidate<T>>(scope.signal, (resolve, reject) => {
+  const match = new Promise<Candidate<T>>((resolve, reject) => {
     offDisconnect = onDisconnect(() => reject(new EngineError('ENGINE_FAILURE', `${api} failed: connection closed`, { retryable: false })));
     listener = (request, make) => {
       if (typeof wanted !== 'function' && (!url?.matches(request.url) || !routeMethodMatches(wanted, request.method))) return;

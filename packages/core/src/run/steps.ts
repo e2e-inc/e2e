@@ -18,7 +18,7 @@ import type { AppEvent, AppLogEntry, AppLogSource, AppNetworkEvent } from '../en
 import { APP_LOG_LIMITS, CUT_MARKERS, isNetworkErrorOrWarning, NETWORK_LOG_LIMITS, networkUrlLabel } from '../engine/session-routes.ts';
 import { MAX_EVENT_DETAIL_CHARS, type STEP_KINDS, type StepEvent, type StepEventNetwork } from './step-event.ts';
 import { compareScreens, type ScreenText, type StepScreen } from './step-screens.ts';
-import { operationSignal, readSignal, screenTriggerTimeout, trackTriggerAction } from './operation-scope.ts';
+import { readSignal } from './operation-scope.ts';
 import { processSecrets, redactError, registerProviderKeys } from './secrecy.ts';
 import { redactedCopy } from './redact-opening.ts';
 import { AppLogStore } from './log-stream.ts';
@@ -278,7 +278,6 @@ export interface StepHoldRequest {
 }
 
 interface HeldCall {
-  readonly triggerTimeout: AbortSignal | undefined;
   readonly group: ActiveGroup | undefined;
   readonly kind: StepKind;
   readonly api: string;
@@ -290,7 +289,6 @@ interface HeldCall {
 }
 
 interface HeldPause {
-  readonly triggerTimeout: AbortSignal | undefined;
   readonly api: string;
   readonly owner: string;
   readonly stack: string | undefined;
@@ -417,7 +415,6 @@ function isWeakKey(value: unknown): value is object {
 }
 
 interface ActiveStep {
-  readonly triggerTimeout: AbortSignal | undefined;
   readonly record: StepRecord;
   completion?: TraceStep;
   readonly group: ActiveGroup | undefined;
@@ -508,10 +505,6 @@ export class StepRecorder {
     );
   }
 
-  timeOutIfDue(): boolean {
-    return this.report.phaseTimeout?.timeOutIfDue() === true;
-  }
-
   timedBy(timeout: PhaseTimeout): () => void {
     this.phaseTimeout = timeout;
     return () => {
@@ -539,17 +532,14 @@ export class StepRecorder {
     this.cut = true;
     this.appLogs.close();
     for (const step of this.active.values()) {
-      if (!step.abandoned) this.cancelStep(step);
+      if (step.abandoned) continue;
+      step.abandoned = true;
+      step.pending?.catch(() => undefined);
+      step.record.status = 'cancelled';
+      this.finalizeAgentRecord(step.record, `${step.record.api} cancelled`);
+      step.record.durationMs = Math.max(0, Date.now() - Date.parse(step.record.startedAt));
+      this.publishEnd(step.record);
     }
-  }
-
-  private cancelStep(step: ActiveStep): void {
-    step.abandoned = true;
-    step.pending?.catch(() => undefined);
-    step.record.status = 'cancelled';
-    this.finalizeAgentRecord(step.record, `${step.record.api} cancelled`);
-    step.record.durationMs = Math.max(0, Date.now() - Date.parse(step.record.startedAt));
-    this.publishEnd(step.record);
   }
 
   sourceOf(thrown: unknown): SourceLocation | undefined {
@@ -571,10 +561,7 @@ export class StepRecorder {
   }
 
   get busy(): boolean {
-    for (const step of this.active.values()) {
-      if (!step.abandoned || !step.triggerTimeout?.aborted) return true;
-    }
-    return false;
+    return this.active.size > 0;
   }
 
   get currentStepId(): string | undefined {
@@ -610,7 +597,7 @@ export class StepRecorder {
     const group = this.report.enclosingGroup();
     const stack = stepStack(this.projectRoot);
     if (this.hold?.steps === true && this.holdable && this.current() === undefined && readSignal() === undefined) {
-      return this.runHeld(this.hold.ask, { triggerTimeout: screenTriggerTimeout(), group, kind, api, label, stack, options, cancel: new AbortController(), promise: Promise.resolve() }, body);
+      return this.runHeld(this.hold.ask, { group, kind, api, label, stack, options, cancel: new AbortController(), promise: Promise.resolve() }, body);
     }
     return this.start(kind, api, label, stack, body, options, group);
   }
@@ -627,7 +614,7 @@ export class StepRecorder {
   }
 
   private refuseInAbortedRead(): Promise<never> | undefined {
-    const reading = operationSignal();
+    const reading = readSignal();
     if (reading?.aborted === true) {
       const error = abortError(reading, cancelledError);
       markAbandonedRejection(error);
@@ -640,7 +627,7 @@ export class StepRecorder {
   private async executeGroup<T>(step: ActiveGroup, body: () => T | Promise<T>, options: StepGroupOptions): Promise<T> {
     const { record } = step;
     const startedMs = Date.now();
-    const reading = operationSignal();
+    const reading = readSignal();
     const cut = this.cutAfterCallsInside(step, this.cutSignal(reading, options.signal));
     try {
       const work = this.inside({ group: step }, async () => body());
@@ -701,7 +688,7 @@ export class StepRecorder {
     const request: StepHoldRequest = { kind: 'pause', number: 0, api: 'screen.pause', label: '' };
     const stack = stepStack(this.projectRoot);
     const source = sourceLocation(stack, this.projectRoot);
-    const pause: HeldPause = { triggerTimeout: screenTriggerTimeout(), api: request.api, owner: this.owner, stack, cancel: new AbortController(), promise: Promise.resolve() };
+    const pause: HeldPause = { api: request.api, owner: this.owner, stack, cancel: new AbortController(), promise: Promise.resolve() };
 
     try {
       if (!this.holdable) {
@@ -809,7 +796,7 @@ export class StepRecorder {
 
   private open(kind: StepKind, api: string, label: string, stack: string | undefined, options: StepRunOptions, group: ActiveGroup | undefined): ActiveStep {
     const record = this.file({ kind, api, label, source: sourceLocation(stack, this.projectRoot), agent: options.agent, parent: group?.record.index });
-    const step: ActiveStep = { record, group, triggerTimeout: screenTriggerTimeout(), owner: this.owner, ...(stack === undefined ? {} : { stack }) };
+    const step: ActiveStep = { record, group, owner: this.owner, ...(stack === undefined ? {} : { stack }) };
     this.active.set(record.id, step);
     while (this.retainSteps !== undefined && this.steps.length > this.retainSteps && !this.active.has(this.steps[0]!.id)) this.steps.shift();
     this.publishStart(record);
@@ -846,12 +833,11 @@ export class StepRecorder {
   private async execute<T>(step: ActiveStep, body: () => Promise<T>, options: StepRunOptions): Promise<T> {
     const { record } = step;
     const startedMs = Date.now();
-    const reading = operationSignal();
+    const reading = readSignal();
     const signal = this.cutSignal(reading);
     try {
       const result = await withAiTraceStep(record, () => {
         const work = this.inside({ record }, body);
-        if (step.triggerTimeout !== undefined) void trackTriggerAction(work);
         return signal === undefined ? work : withAbort(work, signal, () => new TestError('CANCELLED', `${record.api} cancelled`));
       });
       if (step.abandoned) return result;
@@ -875,7 +861,7 @@ export class StepRecorder {
       }
       record.durationMs = Date.now() - startedMs;
       const failed = classifyError(cause);
-      const cut = failed.code !== 'CANCELLED' && this.timeOutIfDue() ? cancelledError(failure ?? cause) : undefined;
+      const cut = failed.code !== 'CANCELLED' && this.phaseTimeout?.timeOutIfDue() === true ? cancelledError(failure ?? cause) : undefined;
       const error = cut ?? failed;
       record.status = failedStatus(error, cause);
       const needsRedaction = this.redactThrown && (failure === undefined || cut !== undefined);
@@ -903,17 +889,13 @@ export class StepRecorder {
       call.cancel.abort();
       const step = this.open(call.kind, call.api, call.label, call.stack, call.options, call.group);
       step.pending = call.promise;
-      if (call.triggerTimeout?.aborted) this.cancelStep(step);
       return step;
     });
-    const pauses = [...this.pauses].filter((pause) => !pause.triggerTimeout?.aborted);
-    for (const pause of this.pauses) {
+    const pauses = [...this.pauses];
+    for (const pause of pauses) {
       this.pauses.delete(pause);
       pause.cancel.abort();
       this.abandonedPromises.push(pause.promise);
-    }
-    for (const step of this.active.values()) {
-      if (!step.abandoned && step.triggerTimeout?.aborted) this.cancelStep(step);
     }
     const running = [...this.active.values()].filter((step) => step.abandoned === undefined);
     const count = running.length + pauses.length;

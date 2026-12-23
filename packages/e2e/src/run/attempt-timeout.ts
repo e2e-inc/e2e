@@ -86,7 +86,6 @@ export class AttemptTimeout {
       if (timedOut || workSettled) return;
       timedOut = true;
       stop();
-      if (!this.budget.clock.expired()) this.budget.clock = new Deadline(0);
       fail(onTimeout());
     };
     const check = (): void => {

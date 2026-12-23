@@ -202,7 +202,8 @@ const [receipt] = await context.screens({ title: /^Receipt/ });
 
 #### `waitForScreen`
 
-Runs the trigger and waits for a new screen, such as a popup, tab, or window.
+Runs a trigger and resolves with the screen it opened: a popup, a new tab, a
+new window.
 
 ```ts
 const settings = await context.waitForScreen(
@@ -213,36 +214,17 @@ const settings = await context.waitForScreen(
 
 - The new screen does not become the [active one](#which-screen-a-call-goes-to),
   and `screen` stays the first.
-- The trigger form selects the first eligible new screen, even if it opens
-  after the trigger returns.
-- The web engine lists a tab opened by `context.newScreen()` in
-  `context.screens()` only after setup succeeds. For `context.newScreen(url)`,
-  the trigger form skips that tab until navigation succeeds. If navigation
-  fails and the browser cannot close the tab, `context.screens()` still lists it.
-- While a concurrent `context.newScreen()` call is opening a tab, the wait
-  may be unable to tell it apart from an app popup. Even if `context.screens()`
-  already lists the popup, the wait can delay selecting it, time out, or
-  select a later tab. To wait for a specific popup, use a `title` or `url`
-  [matcher](#screens).
-- The timeout covers the trigger and the search for a new screen. If the
-  wait times out while the trigger is still running, the trigger can continue
-  and its calls keep their own timeouts. When a test exits the phase that
-  started the wait, the runner cancels any running trigger actions.
-- A held step or `screen.pause()` can stop the test clock while the wait
-  timeout keeps running.
-- By default the wait and `tap` use the same action timeout,
-  and the wait starts first. To see the tap's error, give it a shorter timeout
-  than the wait. For example, use `pay.tap({ timeout: 3_000 })` inside a
-  wait with `timeout: 5_000`.
+- It takes the first screen that was not open before the trigger ran, and
+  keeps waiting after the trigger returned.
+- The timeout counts from the call and includes the trigger's own time.
 - A screen that closes itself right after it opens, such as a print or
   sign-in popup, is missed.
-- A trigger that throws before the timeout fails the wait with its own error.
+- A trigger that throws fails with its own error.
 - It is a recorded step named `context.waitForScreen`.
 
 For a screen the app opens on its own, pass a
 [matcher](#screens) instead of a trigger. It resolves with the first open
-screen that matches, including a screen that was already open. Both forms
-ignore listings that arrive after the timeout.
+screen that matches, one already open included, and waits for one to open.
 On desktop, a matcher with `url` always times out, even if `title` matches.
 
 ```ts
@@ -253,7 +235,7 @@ const docs = await context.waitForScreen({ url: /\/docs\// });
 | Throws | When |
 | --- | --- |
 | `INVALID_ARGUMENT` | The first argument is neither a function nor a matcher with a `title` or a `url`, or an option other than `timeout`. |
-| `ACTION_FAILED` | The wait timed out before the initial listing or trigger finished, or before finding a new or matching screen. For a matcher the message lists the open titles. |
+| `ACTION_FAILED` | No new screen, or none that matches, was open in time. For a matcher the message lists the open titles. |
 
 #### `newScreen`
 

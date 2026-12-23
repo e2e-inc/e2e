@@ -9,19 +9,6 @@ const PLAYWRIGHT_TIMEOUT_LEAD_MS = 250;
 
 export type OperationBound = 'deadline' | 'full' | 'test-code' | 'mutation';
 
-export function pendingEvent<T>(
-  lifetime: AbortSignal,
-  listen: (resolve: (value: T) => void, reject: (cause: unknown) => void) => void,
-): Promise<T> {
-  const event = new Promise<T>((resolve, reject) => {
-    lifetime.throwIfAborted();
-    lifetime.addEventListener('abort', () => reject(lifetime.reason), { once: true });
-    listen(resolve, reject);
-  });
-  void event.catch(() => undefined);
-  return event;
-}
-
 export function withOperationDeadline<T>(
   budget: ConnectionBudget,
   label: string,

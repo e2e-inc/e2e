@@ -44,8 +44,8 @@ export function textResult(text: string): McpToolResult {
   return { content: [{ type: 'text', text }] };
 }
 
-export function errorResult(cause: unknown, behind: readonly unknown[] = []): McpToolResult {
-  return { content: [cause, ...behind].map((failure) => ({ type: 'text', text: codedMessage(failure) })), isError: true };
+export function errorResult(cause: unknown): McpToolResult {
+  return { content: [{ type: 'text', text: codedMessage(cause) }], isError: true };
 }
 
 export function actionResult(name: string, result: McpToolResult, recordedFailure: boolean): McpToolResult {

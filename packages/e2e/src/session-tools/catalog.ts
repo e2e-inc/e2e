@@ -20,8 +20,6 @@ import type { AgentTool, Role } from '@e2e-dev/core/lib/types';
 import { recordingTools, type RecordingControls } from './recording.ts';
 import { SessionTestLines, type TestLineFills } from './test-lines.ts';
 import { runCodeTool, type RunCodeSession } from './run-code.ts';
-import { SessionTriggers } from './screen-triggers.ts';
-import type { McpToolResult } from './tools.ts';
 import { sessionHints, type SessionGateway } from './surface.ts';
 
 const MAX_LOCATE_NODES = 10;
@@ -30,7 +28,6 @@ export function isGrammarVerb(name: string): boolean {
 }
 
 export interface SessionCatalog {
-  readonly invoke: (call: () => Promise<McpToolResult>, overdue: (cleanup: unknown) => void) => Promise<McpToolResult>;
   readonly tools: ToolSet;
   readonly readOnly: ReadonlySet<string>;
   readonly project: ReadonlySet<string>;
@@ -96,14 +93,11 @@ export function createSessionCatalog(options: CatalogOptions): SessionCatalog {
     ...(attemptDir === undefined ? {} : { saveScreenshot: (file: string) => saveScreenshot(options, attemptDir, file) }),
   });
   const recording = options.recorder === undefined ? {} : recordingTools(options.recorder);
-  const triggers = new SessionTriggers();
-  const code = options.runCode;
-  const invoke: SessionCatalog['invoke'] = (call, overdue) => code === undefined ? call() : triggers.run(code.cleanupTimeout, call, overdue);
   const builtIn: ToolSet = {
     observe: fullObserveTool(context, screen),
     ...lines.wrap(verbs),
     locate: locateTool(locator, options.redaction, options.session.fileApp ? () => options.context.observe() : undefined),
-    ...(code === undefined ? {} : { run_code: runCodeTool({ ...code, gateway, triggers, context, screen, record: (passed) => lines.ran(passed), onFailed: options.onRunCodeFailed }) }),
+    ...(options.runCode === undefined ? {} : { run_code: runCodeTool({ ...options.runCode, gateway, context, screen, record: (passed) => lines.ran(passed), onFailed: options.onRunCodeFailed }) }),
     test_lines: lines.tool(),
     ...recording,
   };
@@ -118,7 +112,7 @@ export function createSessionCatalog(options: CatalogOptions): SessionCatalog {
     project[name] = tool;
     if (defined[name]?.annotations.mutates === false) readOnly.add(name);
   }
-  return { tools: { ...builtIn, ...project }, invoke, readOnly, project: new Set(Object.keys(project)), context, lines };
+  return { tools: { ...builtIn, ...project }, readOnly, project: new Set(Object.keys(project)), context, lines };
 }
 
 async function saveScreenshot(

@@ -199,45 +199,6 @@ afterAll(async () => {
 });
 
 describe('e2e session CLI gateway', { timeout: 60_000 }, () => {
-  it('reports an ignored input rejection while another trigger input still holds the session', async () => {
-    const fixture = createProject({
-      'e2e.config.ts': `import { createFakeEngine } from ${JSON.stringify(FAKE_ENGINE_URL)};
-import { CallBudget } from 'e2e/engine';
-
-const held = Promise.withResolvers<void>();
-const { engine } = createFakeEngine({
-  screens: { open: true },
-  extend: () => (_handle, step) => ({
-    context: {
-      submit: step({ name: 'context.submit' }, async (call) => {
-        const budget = new CallBudget(call, 'submit');
-        void budget.send(() => held.promise);
-        void budget.send(async () => { throw new Error('driver refused second input'); });
-      }),
-    },
-  }),
-  async onDispose() { held.resolve(); },
-});
-export default { cleanupTimeout: 100, targets: [{ name: 'fake', engine }] };
-`,
-    });
-    const env = baseEnv(makeSessionDir());
-    const invoke = (...args: string[]) => runCli(['session', ...args, '--json'], { cwd: fixture.dir, env });
-    try {
-      const opened = await invoke('open');
-      expect(opened.status, opened.stdout + opened.stderr).toBe(0);
-      const code = 'await context.waitForScreen(async () => { await context.submit(); await context.newScreen(); });';
-      const failed = await invoke('call', 'run_code', JSON.stringify({ code }));
-      expect(JSON.parse(failed.stdout)).toMatchObject({ ok: false, code: 'ERROR', message: expect.stringContaining('driver refused second input') });
-      expect(failed.stdout).toContain('CLEANUP_TIMEOUT');
-      const blocked = await invoke('call', 'run_code', '{"code":"return 1;"}');
-      expect(JSON.parse(blocked.stdout)).toMatchObject({ ok: false, code: 'CLEANUP_TIMEOUT' });
-    } finally {
-      await invoke('close', '--all');
-      fixture.cleanup();
-    }
-  });
-
   it('runs a full session lifecycle (open, list, tools, observe, screenshot, run_code, close) and auto-exits the daemon', async () => {
     const sessionDir = makeSessionDir();
     const env = baseEnv(sessionDir);

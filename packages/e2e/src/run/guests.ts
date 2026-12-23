@@ -10,7 +10,6 @@ import { writeAppLogFile, type AttemptArtifacts, type ContextArtifacts } from '.
 import type { TestArtifacts } from './screenshots.ts';
 import type { AttemptRecord } from './records.ts';
 import type { AppLogStore } from '@e2e-dev/core/lib/run/log-stream';
-import { screenTriggerTimeout } from '@e2e-dev/core/lib/run/operation-scope';
 import type { StepRecorder, StepRecorderOptions } from '@e2e-dev/core/lib/run/steps';
 
 const VIDEO_DIR = 'video';
@@ -35,7 +34,6 @@ type HeldVideo = { readonly actor: string } & (
 );
 
 interface Opening {
-  readonly triggerTimeout: AbortSignal | undefined;
   readonly onTimeout: (() => void) | undefined;
   work?: Promise<void>;
 }
@@ -78,8 +76,7 @@ export class AttemptGuestSessions {
       const error = opened.abandonRunning();
       return error === undefined ? [] : [classifyError(error)];
     });
-    for (const opening of this.opening.values()) {
-      if (opening.triggerTimeout?.aborted) continue;
+    for (let i = 0; i < this.opening.size; i++) {
       errors.push(new TestError('STEP_NOT_AWAITED', withHint('the test body returned before launch() finished', 'put `await` in front of it')));
     }
     await this.quiesce();
@@ -168,7 +165,7 @@ export class AttemptGuestSessions {
 
   session(made: GuestName, onTimeout?: () => void) {
     const opening = new AbortController();
-    const pending: Opening = { onTimeout, triggerTimeout: screenTriggerTimeout() };
+    const pending: Opening = { onTimeout };
     if (this.closing) opening.abort();
     else this.opening.set(opening, pending);
     const report = {

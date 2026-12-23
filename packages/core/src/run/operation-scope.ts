@@ -1,34 +1,18 @@
-import { AsyncLocalStorage } from 'node:async_hooks';
-import { operationOwner as slot, type OperationScope } from '../internal/operation-owner.ts';
+import type { AsyncLocalStorage } from 'node:async_hooks';
+import { pollScopesBrand } from '../internal/brands.ts';
+import { realmSlot } from '../internal/realm-slot.ts';
 
-export function screenTriggerTimeout(): AbortSignal | undefined {
-  return slot.get(globalThis)?.getStore()?.triggerTimeout;
+export interface OperationScope {
+  readonly scope: { readonly over: boolean } | undefined;
+  readonly readSignal?: AbortSignal;
+  readonly outlives?: true;
 }
 
-export function trackTriggerAction<T>(work: Promise<T>): Promise<T> {
-  const owner = slot.get(globalThis)?.getStore();
-  if (owner?.triggerTimeout !== undefined) owner.scope?.trackTriggerAction?.(work);
-  return work;
+export function operationSlot<T extends OperationScope>() {
+  return realmSlot<AsyncLocalStorage<T>>(pollScopesBrand);
 }
 
-export function inScreenTrigger<T>(timeout: AbortSignal, run: () => T): T {
-  let storage = slot.get(globalThis);
-  if (storage === undefined) {
-    storage = new AsyncLocalStorage<OperationScope>();
-    slot.set(globalThis, storage);
-  }
-  const owner = storage.getStore();
-  const triggerTimeout = owner?.triggerTimeout === undefined ? timeout : AbortSignal.any([owner.triggerTimeout, timeout]);
-  const end = owner?.scope?.endSignal;
-  const reading = owner?.readSignal;
-  const signal = reading && end ? AbortSignal.any([reading, end]) : reading;
-  return storage.run({ ...owner, scope: owner?.scope, triggerTimeout, ...(signal === undefined ? {} : { readSignal: signal }) }, run);
-}
-
-export function operationSignal(): AbortSignal | undefined {
-  const owner = slot.get(globalThis)?.getStore();
-  return owner?.readSignal ?? (owner?.triggerTimeout === undefined ? undefined : owner.scope?.endSignal);
-}
+const slot = operationSlot<OperationScope>();
 
 export function readSignal(): AbortSignal | undefined {
   return slot.get(globalThis)?.getStore()?.readSignal;

@@ -9,7 +9,7 @@ import {
 import type { Protocol } from 'devtools-protocol';
 import type { DownloadedFile } from '../browser.ts';
 import { downloadTimeout } from '../downloads.ts';
-import { callTimedOut, pendingEvent } from '../operation-budget.ts';
+import { callTimedOut } from '../operation-budget.ts';
 import type { LeaseDownloads } from '../provider.ts';
 import { message, sanitizeFilename } from '../support.ts';
 import type { Connection } from './cdp/connection.ts';
@@ -98,7 +98,7 @@ export class CdpDownloadManager {
     const collect = async (): Promise<SavedFile[]> => {
       const source = await this.configure();
       check();
-      const completed = pendingEvent<void>(scope.signal, (resolve, reject) => {
+      const completed = new Promise<void>((resolve, reject) => {
         off.push(
           this.connection.onClose(() => reject(new EngineError('ENGINE_FAILURE', 'download failed: connection closed', { retryable: false }))),
           root.on('Target.attachedToTarget', ({ targetInfo }) => {
@@ -126,6 +126,7 @@ export class CdpDownloadManager {
           }),
         );
       });
+      void completed.catch(() => undefined);
       const start = Date.now();
       const runTrigger = Promise.resolve().then(() => activeDownloadSignal.run(scope.signal, trigger));
       triggerSettled = runTrigger.then(() => undefined, () => undefined);

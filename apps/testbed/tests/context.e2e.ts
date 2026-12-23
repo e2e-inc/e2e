@@ -37,7 +37,7 @@ test.describe('context screens', { platforms: ['web'] }, () => {
   });
 
   test('fails as ACTION_FAILED when the trigger opens no screen', async ({ screen, context }) => {
-    const waiting = context.waitForScreen(() => screen.getByRole('status').tap(), { timeout: 1_000 });
+    const waiting = context.waitForScreen(() => screen.getByRole('status').tap(), { timeout: 400 });
     await expect(waiting).rejects.toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('no new screen was open in time') });
   });
 

@@ -14,6 +14,5 @@ export declare const engineServiceType: 'e2e.engine.service.v1';
 export declare const engineSurfaceTypes: 'e2e.engine.surface.v2';
 export const locatorBrand = brand('e2e.locator');
 export const pollScopesBrand: unique symbol = Symbol.for('e2e.pollScopes.v1');
-export const driverOwnersBrand: unique symbol = Symbol.for('e2e.driverOwners.v1');
 export const sharedSecretsBrand: unique symbol = Symbol.for('e2e.sharedSecrets.v1');
 export const abandonedRejectionsBrand: unique symbol = Symbol.for('e2e.abandonedRejections.v1');

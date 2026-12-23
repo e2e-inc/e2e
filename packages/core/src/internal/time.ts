@@ -1,5 +1,4 @@
 import { asEngineError, E2EError, errorMessage, isE2EError, TestError } from './errors.ts';
-import { trackDriver } from './operation-owner.ts';
 
 export class Deadline {
   readonly endsAt: number;
@@ -91,12 +90,10 @@ const EARLY_READS_MS: readonly number[] = [20, 50];
 
 const MIN_POLL_GAP_MS = 10;
 
-export function pollDelay(elapsedMs: number, remainingMs = Infinity): number {
+export function pollDelay(elapsedMs: number): number {
   const earliest = elapsedMs + MIN_POLL_GAP_MS;
   const next = EARLY_READS_MS.find((at) => at >= earliest) ?? Math.ceil(earliest / POLL_INTERVAL_MS) * POLL_INTERVAL_MS;
-  const delay = Math.min(next - elapsedMs, POLL_INTERVAL_MS);
-  if (remainingMs >= 2 * MIN_POLL_GAP_MS) return Math.min(delay, remainingMs - MIN_POLL_GAP_MS);
-  return remainingMs;
+  return Math.min(next - elapsedMs, POLL_INTERVAL_MS);
 }
 
 export class ReadWindow {
@@ -300,15 +297,17 @@ export async function withAbort<T>(
   signal: AbortSignal,
   fallback: () => Error,
 ): Promise<T> {
-  if (typeof work === 'function' && signal.aborted) throw abortError(signal, fallback);
+  if (signal.aborted) {
+    if (typeof work !== 'function') void work.catch(() => undefined);
+    throw abortError(signal, fallback);
+  }
   const promise = typeof work === 'function' ? work() : work;
-  trackDriver(promise, signal);
+  if (signal.aborted) {
+    void promise.catch(() => undefined);
+    throw abortError(signal, fallback);
+  }
   let listener: (() => void) | undefined;
   try {
-    if (signal.aborted) {
-      void promise.catch(() => undefined);
-      throw abortError(signal, fallback);
-    }
     return await Promise.race([
       promise,
       new Promise<never>((_, reject) => {

@@ -3,7 +3,7 @@ import { ConfigurationError, errorMessage, TestError } from '@e2e-dev/core/lib/i
 import { isPlainObject, rejectUnknownKeys } from '@e2e-dev/core/lib/internal/options';
 import { abortError, cancelledError, Deadline, MAX_TIMER_MS, sleep, withAbort, withTimeout } from '@e2e-dev/core/lib/internal/time';
 import type { PublishedAttempt } from './attempt.ts';
-import { readSignal as pollReadSignal, screenTriggerTimeout } from '@e2e-dev/core/lib/run/operation-scope';
+import { readSignal as pollReadSignal } from '@e2e-dev/core/lib/run/operation-scope';
 import { currentPollScope, pollRead } from './poll-scope.ts';
 import { isRuntimeSkip } from '../internal/skip.ts';
 
@@ -96,8 +96,8 @@ export function retry(
   const run = async (trackSignal?: AbortSignal): Promise<unknown> => {
     const { api, label, timeout, intervals, message, noSample } = options;
     const budget = context?.budget;
-    const phaseSignal = budget?.phaseSignal;
-    const signal = anySignal([budget?.signal, trackSignal]);
+    const phaseSignal = budget?.signal;
+    const signal = anySignal([phaseSignal, trackSignal]);
     if (signal?.aborted) throw abortError(signal, cancelledError);
 
     const startedAt = Date.now();
@@ -159,8 +159,7 @@ export function retry(
       }
     } catch (error) {
       const deadline = currentDeadline();
-      const phaseTimedOut = deadline !== own && deadline.expired() && phaseSignal?.aborted === true;
-      if (phaseTimedOut && last !== undefined && !screenTriggerTimeout()?.aborted) {
+      if (deadline !== own && deadline.expired() && phaseSignal?.aborted === true && last !== undefined) {
         context?.recordSecondaryError(assertionFailure(deadline, end?.deadline === deadline ? end.at : Date.now()));
       }
       throw error;

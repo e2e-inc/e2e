@@ -1,5 +1,5 @@
 import { Deadline } from '../internal/time.ts';
-import { leftRunning, operationSignal } from './operation-scope.ts';
+import { leftRunning, readSignal } from './operation-scope.ts';
 
 interface Phase {
   readonly signal: AbortSignal;
@@ -20,13 +20,9 @@ export class AttemptBudget {
     this.current = { signal, deadline };
   }
 
-  get phaseSignal(): AbortSignal {
-    return this.phase.signal;
-  }
-
   get signal(): AbortSignal {
-    const reading = this.parent?.signal ?? operationSignal();
-    const phase = this.phaseSignal;
+    const reading = this.parent?.signal ?? readSignal();
+    const phase = this.phase.signal;
     if (reading === undefined) return phase;
     if (this.combined?.reading !== reading || this.combined.phase !== phase) {
       this.combined = { reading, phase, signal: AbortSignal.any([reading, phase]) };
