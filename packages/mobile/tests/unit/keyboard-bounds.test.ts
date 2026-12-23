@@ -586,6 +586,31 @@ describe('screen.aboveKeyboard', () => {
     expect(h.fake.methods().filter((name) => name === 'interactions.press')).toHaveLength(1);
   });
 
+  it.each([
+    ['still fits above the keyboard', 164, undefined, 2],
+    ['ended up behind the keyboard', 163, 'LOCATOR_NOT_FOUND', 1],
+  ] as const)('looks a covered control up against the keyboard again when it %s', async (_state, top, code, presses) => {
+    autoAdvanceTimers();
+    const h = harness({ transition: 0 });
+    await using context = await launch(h.engine);
+    await context.app.open();
+    const { screen } = context;
+    let refsGeneration = 0;
+    let covered = false;
+    h.fake.respond('capture.snapshot', () => {
+      const y = covered ? top : 164;
+      return { ...SETTINGS_SNAPSHOT, viewport, refsGeneration: ++refsGeneration, keyboard: { kind: 'visible', frame: { x: 0, y, width: 390, height: 844 - y } } };
+    });
+    h.fake.respond('interactions.press', () => {
+      if (covered) return {};
+      covered = true;
+      throw new AppError('COMMAND_FAILED', '@e4 is covered by another visible element', { reason: 'target_covered', dispatched: 'no' });
+    });
+    const ending = await screen.aboveKeyboard(screen.getByTestId('ABOUT')).tap({ timeout: 1_000 }).then(() => undefined, (cause: { code?: string }) => cause.code);
+    expect(ending).toBe(code);
+    expect(h.fake.methods().filter((name) => name === 'interactions.press')).toHaveLength(presses);
+  });
+
   it('requires a measurable keyboard and positive target area', async () => {
     const h = harness();
     await using context = await launch(h.engine);
