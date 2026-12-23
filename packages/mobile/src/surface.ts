@@ -2380,6 +2380,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     } else {
       const found = this.refind(entry, first.projected.index);
       if (found === undefined) throw new EngineError('NODE_STALE', `node ${entry.id} is gone from the screen; re-resolve`, { retryable: true });
+      this.rebind(entry, found, first.projected);
       const { read } = first.projected;
       const unchanged = read.complete && read.layout === entry.read.layout && read.keyboardVisible === entry.read.keyboardVisible && sameRect(found.node.rect, entry.node.rect);
       if (recheck && !unchanged) {

@@ -31,13 +31,24 @@ export function keyboardForBounds(raw: KeyboardCapture, truncated: boolean): boo
   return keyboardShownIn(raw, truncated);
 }
 
+const OFF_SCREEN: KeyboardUnknown = { code: 'ENGINE_FAILURE', message: 'the soft keyboard is still off screen', settling: true };
+
 export type LocatorKeyboard = number | null | KeyboardUnknown;
+
+function offScreen(raw: KeyboardCapture): boolean {
+  const frame = keyboardFrame(raw);
+  const screen = raw.viewport ?? screenOf(raw.nodes ?? []);
+  if (frame === undefined || screen === undefined || raw.warnings?.includes(ORIGIN_WARNING)) return false;
+  const shown = clipTo(frame, screen);
+  return shown.width === 0 || shown.height === 0;
+}
 
 export function locatorKeyboardTop(raw: KeyboardCapture, truncated: boolean): () => LocatorKeyboard {
   let keyboard: LocatorKeyboard | undefined;
   return () => {
     if (keyboard === undefined) {
-      const reading = keyboardForBounds(raw, truncated);
+      const shown = keyboardForBounds(raw, truncated);
+      const reading = shown === true && offScreen(raw) ? OFF_SCREEN : shown;
       const unsettled = typeof reading !== 'boolean' && reading.code === 'ENGINE_FAILURE';
       keyboard = unsettled ? reading : keyboardBoundsIn(raw, reading)?.y ?? null;
     }
@@ -66,7 +77,7 @@ export function keyboardBoundsIn(raw: KeyboardCapture, reading: boolean | Keyboa
     throw unsupported('the soft keyboard is shown but the device did not report its bounds in screen coordinates');
   }
   const frame = clipTo(measured, screen);
-  if (frame.width === 0 || frame.height === 0) throw unsupported('the device reported the soft keyboard outside the screen');
+  if (offScreen(raw)) throw unsupported('the device reported the soft keyboard outside the screen');
   let left = frame.x;
   let right = frame.x + frame.width;
   let top = frame.y;

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AppError } from 'agent-device';
+import { AppError, formatPinnedRef } from 'agent-device';
 import { launch } from '@e2e-dev/core';
 import { expect as check } from 'e2e';
 import { ORIGIN_WARNING } from '../../src/errors.ts';
@@ -354,6 +354,46 @@ describe('screen.aboveKeyboard', () => {
     expect(drags()).toHaveLength(1);
   });
 
+  it.each(['dragTo', 'fill'] as const)('sends %s to a control nested in a lookalike that every capture renumbers', async (action) => {
+    const h = harness({ transition: 0 });
+    await using context = await launch(h.engine);
+    await context.app.open();
+    const { screen } = context;
+    const twin = { type: 'TextField', label: 'Note', enabled: true, hittable: true, rect: { x: 0, y: 70, width: 390, height: 44 } };
+    const nodes = [...SETTINGS_NODES, { ...twin, ref: '@e20', index: 11, parentIndex: 0, depth: 1 }, { ...twin, ref: '@e21', index: 12, parentIndex: 11, depth: 2 }];
+    let refsGeneration = 0;
+    h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, viewport, nodes, refsGeneration: ++refsGeneration, keyboard: { kind: 'visible', frame: { x: 0, y: 164, width: 390, height: 680 } } }));
+    const note = screen.aboveKeyboard(screen.getByLabel('Note'));
+    if (action === 'fill') await note.fill('hi', { timeout: 500 });
+    else await note.dragTo(screen.getByRole('button', { name: 'Back' }), { timeout: 500 });
+    const newest = formatPinnedRef('e21', refsGeneration);
+    const sent = action === 'fill' ? h.fake.lastArgs('interactions.fill') : h.fake.lastArgs('interactions.drag');
+    expect(sent).toMatchObject(action === 'fill' ? { ref: newest } : { source: newest });
+  });
+
+  it.each([
+    ['closes', { kind: 'absent' }],
+    ['covers the control', { kind: 'visible', frame: { x: 0, y: 163, width: 390, height: 681 } }],
+  ])('sends no scrollTo when the keyboard %s after the lookup', async (_change, changed) => {
+    autoAdvanceTimers();
+    const h = harness({ transition: 0 });
+    await using context = await launch(h.engine);
+    await context.app.open();
+    const { screen } = context;
+    const open = { kind: 'visible', frame: { x: 0, y: 164, width: 390, height: 680 } };
+    const row = screen.aboveKeyboard(screen.getByTestId('ABOUT'));
+    let reads = 0;
+    let after: object = changed;
+    h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, viewport, keyboard: ++reads === 1 ? open : after }));
+    const swipes = () => h.fake.methods().filter((name) => name === 'interactions.swipe').length;
+    await expect(row.scrollTo('bottom', { timeout: 1_000 })).rejects.toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
+    expect(swipes()).toBe(0);
+
+    after = open;
+    await row.scrollTo('bottom');
+    expect(swipes()).toBeGreaterThan(0);
+  });
+
   it('keeps a drop target from the newest unnumbered capture as it was located', async () => {
     autoAdvanceTimers();
     const h = harness({ transition: 0 });
@@ -370,11 +410,13 @@ describe('screen.aboveKeyboard', () => {
   const hiddenKeyboard = { kind: 'absent' };
   const movingKeyboard = { kind: 'tree-rejected', derivation: 'docked-tree' };
   const shownKeyboard = { kind: 'visible', frame: { x: 0, y: 164, width: 390, height: 680 } };
+  const offScreenKeyboard = { kind: 'visible', frame: { x: 0, y: 844, width: 390, height: 260 } };
   const settleMs = 1_750;
 
   it.each([
     ['hidden', hiddenKeyboard, 'no soft keyboard is shown'],
     ['never settling', movingKeyboard, 'the soft keyboard never settled on screen'],
+    ['never arriving', offScreenKeyboard, 'the soft keyboard never settled on screen'],
   ])('refuses a %s keyboard with the reason, long before the timeout', async (_state, keyboard, reason) => {
     autoAdvanceTimers();
     const h = harness({ transition: 0 });
@@ -403,6 +445,18 @@ describe('screen.aboveKeyboard', () => {
     }
     expect(h.fake.methods()).not.toContain('interactions.press');
     await expect(row.tap({ timeout: 1_000 })).rejects.toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
+  });
+
+  it('waits for a keyboard still below the screen to slide in', async () => {
+    autoAdvanceTimers();
+    const h = harness({ transition: 0 });
+    await using context = await launch(h.engine);
+    await context.app.open();
+    const { screen } = context;
+    let reads = 0;
+    h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, viewport, keyboard: ++reads <= 2 ? offScreenKeyboard : shownKeyboard }));
+    expect(await screen.aboveKeyboard(screen.getByTestId('ABOUT')).count()).toBe(1);
+    expect(reads).toBe(3);
   });
 
   it('waits for a keyboard that is still opening, and again once it was read open', async () => {
