@@ -35,6 +35,7 @@ import type { MouseButton } from './cdp/input.ts';
 import { classifyCdpActionError, classifyCdpInputError, isDisconnectedError, isPreMutationDetached, isStaleProtocolError, lostFocus, notActionable, stale } from './errors.ts';
 import { nextFrame, reportChecked, type NodeOps, type PressVerdict } from './in-page/node-ops.ts';
 import { locate } from './locate.ts';
+import { withOwnBuiltins } from './own-builtins.ts';
 import { newObjectGroup, WORLD_NAME, type CdpPage } from './page.ts';
 import { ROOT_NODE_ID, unchangedSinceLocate, type CdpRefRegistry, type RefHome } from './read.ts';
 
@@ -191,14 +192,14 @@ function act(step: Step, action: LocatorAction): Promise<void> {
       return scrollIntoView(step);
     case 'fill':
     case 'clear':
-      return followLabel(step).then((target) => fill(target, action.kind === 'fill' ? action.value : ''));
+      return fill(step, action.kind === 'fill' ? action.value : '');
     case 'check':
     case 'uncheck':
       return setChecked(step, action.kind === 'check');
     case 'press':
       return press(step, action.key);
     case 'selectOption':
-      return followLabel(step).then((target) => selectOption(target, action));
+      return selectOption(step, action);
     case 'setInputFiles':
       return step.remote ? readForRemote(resolvePaths(action.paths)).then((upload) => setInputFiles(step, upload)) : setInputFiles(step, resolvePaths(action.paths));
     case 'setInputFilePayloads':
@@ -329,9 +330,10 @@ async function scrollIntoView(step: Step): Promise<void> {
   });
 }
 
-async function fill(step: Step, value: string): Promise<void> {
+async function fill(label: Step, value: string): Promise<void> {
+  await waitReady(label, 'checkEditable');
+  const step = await followLabel(label);
   const { budget, page } = step;
-  await waitReady(step, 'checkEditable');
   const inSubframe = step.frameId !== page.mainFrame;
   const first = !budget.sent;
   const outcome = await sendOp(budget, step, 'fillValue', value);
@@ -436,17 +438,30 @@ async function watchChecked(control: Step): Promise<{ readonly reported: () => b
   return { reported: () => reported, stop };
 }
 
+async function toggleOf(control: Step, want: boolean, verb: string): Promise<{ readonly native: boolean } | undefined> {
+  const state = await op(control, 'checkState', want);
+  if (state.kind === 'none') throw notActionable(`Not a checkbox or radio button: the element has no checked state to ${verb}`);
+  if (state.kind === 'radio') throw notActionable('uncheck cannot clear a radio button; select another radio in its group');
+  return state.kind === 'already' ? undefined : state;
+}
+
 async function setChecked(step: Step, want: boolean): Promise<void> {
   const { page, budget } = step;
   const verb = want ? 'check' : 'uncheck';
-  const control = await followLabel(step);
-  const initial = await op(control, 'checkState', want);
-  if (initial.kind === 'none') throw notActionable(`Not a checkbox or radio button: the element has no checked state to ${verb}`);
-  if (initial.kind === 'already') return;
-  if (initial.kind === 'radio') throw notActionable('uncheck cannot clear a radio button; select another radio in its group');
-  if (control !== step) await waitReady(control, 'checkControlEnabled');
+  let control = await followLabel(step);
+  let toggle = await toggleOf(control, want, verb);
+  if (toggle === undefined) return;
+  if (control !== step) {
+    await waitReady(step, 'checkControlEnabled');
+    const current = await followLabel(step);
+    if (current.registryId !== control.registryId) {
+      control = current;
+      toggle = await toggleOf(control, want, verb);
+      if (toggle === undefined) return;
+    }
+  }
   const unchanged = (detail = ''): EngineError => notActionable(`${verb} clicked the control but its checked state did not change${detail}`);
-  const watch = initial.native ? await watchChecked(control) : undefined;
+  const watch = toggle.native ? await watchChecked(control) : undefined;
   const tabClosed = (): boolean => page.isClosed() && !page.connection.isClosed();
   const closedFailure = (): EngineError => watch?.reported() === undefined
     ? notActionable(`${verb} clicked the control, but its tab closed before its checked state could be read`)
@@ -526,9 +541,10 @@ async function press(step: Step, key: string): Promise<void> {
   ));
 }
 
-async function selectOption(step: Step, action: ActionOf<'selectOption'>): Promise<void> {
+async function selectOption(label: Step, action: ActionOf<'selectOption'>): Promise<void> {
   const option = typeof action.value === 'string' ? { label: action.value } : action.value;
-  await waitReady(step, 'checkSelect', option);
+  await waitReady(label, 'checkSelect', option);
+  const step = await followLabel(label);
   const outcome = await sendOp(step.budget, step, 'selectOption', option);
   if (!outcome.ok) throw notActionable(outcome.reason);
 }
@@ -671,7 +687,7 @@ async function attach(budget: CallBudget, input: { page: CdpPage; frameId: strin
   if (upload.directory) {
     const armed = frame.session.send('Runtime.callFunctionOn', {
       objectId: input.objectId,
-      functionDeclaration: `function () {
+      functionDeclaration: withOwnBuiltins(`function () {
         const events = ['input', 'change', 'cancel'];
         this.__e2eDirDone = new Promise((resolve) => {
           const onDone = () => { cleanup(); resolve(true); };
@@ -681,7 +697,7 @@ async function attach(budget: CallBudget, input: { page: CdpPage; frameId: strin
           for (const type of events) this.addEventListener(type, onDone, true);
           this.__e2eDirCleanup = cleanup;
         });
-      }`,
+      }`),
       returnByValue: true,
     });
     await armed;
@@ -779,6 +795,9 @@ async function dragTo(step: Step, action: ActionOf<'dragTo'>): Promise<void> {
     before = await dropTarget(step, otherHome);
     return before.found.point;
   };
+  const inViewport = (found: ActionableTarget): Box | null => (found.ownBox === null ? null : { ...found.ownBox, x: found.ownBox.x + found.point.x - found.local.x, y: found.ownBox.y + found.point.y - found.local.y });
+  let scrolled = false;
+  let unscrolled: ViewportPoint | undefined;
   await pointerDrag(
     page,
     budget,
@@ -807,7 +826,9 @@ async function dragTo(step: Step, action: ActionOf<'dragTo'>): Promise<void> {
         throw new EngineError('ACTION_MAY_HAVE_COMMITTED', 'the frame the drop target is in went away, and the source was already pressed', { retryable: false });
       }
       const visibleWithoutScroll = view.ratio >= 1 && (inMainFrame || offset?.hit === true);
-      if (!visibleWithoutScroll) {
+      scrolled = !visibleWithoutScroll;
+      unscrolled = localCenter === undefined || offset === undefined ? undefined : { x: localCenter.x + offset.x - source.point.x, y: localCenter.y + offset.y - source.point.y };
+      if (scrolled && await op(step, 'startsHtmlDrag', source.local.x, source.local.y).catch(() => true)) {
         const viewport = await page.viewportSize();
         const stepToward = (origin: number, delta: number, limit: number): number => {
           const away = origin >= 10 ? -1 : 1;
@@ -816,9 +837,8 @@ async function dragTo(step: Step, action: ActionOf<'dragTo'>): Promise<void> {
           return candidate >= 0 && candidate < limit ? candidate : origin - dir * 10;
         };
         let start: ViewportPoint;
-        if (localCenter !== undefined && offset !== undefined) {
-          const dx = localCenter.x + offset.x - source.point.x;
-          const dy = localCenter.y + offset.y - source.point.y;
+        if (unscrolled !== undefined) {
+          const { x: dx, y: dy } = unscrolled;
           start = Math.abs(dx) >= Math.abs(dy)
             ? whole({ x: stepToward(source.point.x, dx, viewport.width), y: source.point.y })
             : whole({ x: source.point.x, y: stepToward(source.point.y, dy, viewport.height) });
@@ -831,7 +851,12 @@ async function dragTo(step: Step, action: ActionOf<'dragTo'>): Promise<void> {
     },
     undefined,
     {
-      source: source.ownBox === null ? null : { ...source.ownBox, x: source.ownBox.x + source.point.x - source.local.x, y: source.ownBox.y + source.point.y - source.local.y },
+      start: (to) => {
+        if (!scrolled) return insideToward(source.point, to, inViewport(source));
+        if (before === undefined) return undefined;
+        const toward = unscrolled === undefined || Math.hypot(to.x - source.point.x, to.y - source.point.y) >= 20 ? source.point : { x: to.x + unscrolled.x, y: to.y + unscrolled.y };
+        return insideToward(to, toward, inViewport(before.found));
+      },
       confirm: async () => {
         if (before === undefined) return target();
         const { node, found } = before;
@@ -841,7 +866,7 @@ async function dragTo(step: Step, action: ActionOf<'dragTo'>): Promise<void> {
         if (placed?.hit !== true) return target();
         const now = whole(placed.point);
         const was = whole(found.point);
-        return now.x === was.x && now.y === was.y ? found.point : target();
+        return now.x === was.x && now.y === was.y ? hundredths(placed.point) : target();
       },
     },
   );
@@ -1075,18 +1100,18 @@ async function pointerDrag(
   from: ViewportPoint,
   target: () => Promise<ViewportPoint>,
   durationMs?: number,
-  locator?: { readonly source: Box | null; readonly confirm: () => Promise<ViewportPoint> },
+  locator?: { readonly start: (to: ViewportPoint) => ViewportPoint | undefined; readonly confirm: () => Promise<ViewportPoint> },
 ): Promise<void> {
   const { mouse } = page;
   const down = () => (mouse.isAt(from.x, from.y) ? mouse.down() : mouse.downAt(from.x, from.y));
   await holding(page, budget, down, async (release) => {
     const initial = await target();
     if (durationMs === undefined) {
-      const start = locator !== undefined && mouse.isAt(from.x, from.y) ? insideToward(from, initial, locator.source) : undefined;
+      const start = locator !== undefined && mouse.isAt(from.x, from.y) ? locator.start(initial) : undefined;
       const first = locator === undefined ? whole({ x: (from.x + initial.x) / 2, y: (from.y + initial.y) / 2 }) : start;
       if (first !== undefined) await budget.send(() => mouse.move(first.x, first.y, gesture(budget)));
       const to = locator === undefined ? initial : await locator.confirm();
-      if (!mouse.isAt(to.x, to.y)) await budget.send(() => mouse.move(to.x, to.y, gesture(budget)));
+      if (first === undefined || !mouse.isAt(to.x, to.y)) await budget.send(() => mouse.move(to.x, to.y, gesture(budget)));
       await budget.send(() => release());
       return;
     }
@@ -1226,9 +1251,9 @@ async function touchTapNode(step: Step, count: number, modifiers: readonly KeyMo
   const group = newObjectGroup();
   let watch: TouchWatch | undefined;
   try {
+    const target = await actionableTarget(step, true);
+    if (skip !== undefined && (await skip())) return;
     await touchGesture(page, budget, modifiers, async (touch) => {
-      const target = await actionableTarget(step, true);
-      if (skip !== undefined && (await skip())) return;
       await confirmUnderPointer(step, target);
       const first = !budget.sent;
       const objectId = await page.callNodeOpForObject(step.frameId, { registryId: step.registryId }, 'watchTouch', group);
