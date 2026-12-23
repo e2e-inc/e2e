@@ -466,6 +466,46 @@ test('reads the fixture in ${file}', async ({ value }) => {
   }, 30_000);
 
   it.each([
+    ['returns an unencoded fragment', "result.url.replace('#db', '#db?tenant=North 서울')", ''],
+  ])('sets up a worker fixture once when a resolver %s', (_case, url, before) => {
+    const project = createProject({
+      'e2e.config.ts': `import './instrument.mjs';\n${workerFakeConfigSource(1)}`,
+      'instrument.mjs': `
+import { registerHooks } from 'node:module';
+registerHooks({ resolve(specifier, context, next) {
+  if (!specifier.endsWith('/shared.ts#db')) return next(specifier, context);
+  ${before}
+  const result = next(specifier, context);
+  return { ...result, url: ${url} };
+} });
+`,
+      'other.ts': 'export {};',
+      'shared.ts': `
+import { test as base } from 'e2e';
+import { appendFileSync } from 'node:fs';
+export const test = base.extend({
+  value: [async ({}, use) => {
+    appendFileSync('events.txt', 'setup\\n');
+    await use('value');
+    appendFileSync('events.txt', 'teardown\\n');
+  }, { scope: 'worker' }],
+});
+test.beforeEach(() => {});
+`,
+      ...Object.fromEntries(['a', 'b'].map((file) => [`tests/${file}.e2e.ts`, `
+import { test } from '../shared.ts#db';
+test('uses the fixture in ${file}', ({ value }) => {});
+`])),
+    });
+    try {
+      runFixtureCLI(project.dir);
+      expect(readFileSync(path.join(project.dir, 'events.txt'), 'utf8')).toBe('setup\nteardown\n');
+    } finally {
+      project.cleanup();
+    }
+  }, 30_000);
+
+  it.each([
     ['sets a query parameter', "const url = new URL(result.url);\n  url.searchParams.set('instrumented', '1');\n  return { ...result, url: url.href };", ['?variant=one#one', '?variant=two#one']],
     ['appends to an import with only a fragment', "return { ...result, url: result.url + (result.url.includes('?') ? '&' : '?') + 'instrumented=1' };", ['#variant', '?variant=two']],
     ['checks URL.search with a question mark in the fragment', "return { ...result, url: result.url + (new URL(result.url).search ? '&' : '?') + 'instrumented=1' };", ['#primary?tenant=blue', '?variant=two#primary?tenant=blue']],

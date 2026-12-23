@@ -88,15 +88,15 @@ function inFreshLoad(parentURL: string | undefined, resolution: Resolution, key:
   if (key === undefined) return resolution;
   if (!firstLoads.has(childFile)) firstLoads.set(childFile, key);
   if (!registrars.has(childFile) || firstLoads.get(childFile) === key || writtenIn(resolution.url)?.key !== undefined) return resolution;
-  return { ...resolution, url: appendQuery(child, FRESH_PARAM, key) };
+  return { ...resolution, url: appendQuery(resolution.url, FRESH_PARAM, key) };
 }
 
-function appendQuery(url: URL, name: string, value: string): string {
-  const fragment = url.href.indexOf('#');
-  const end = fragment === -1 ? url.href.length : fragment;
-  const beforeHash = url.href.slice(0, end);
+function appendQuery(url: string, name: string, value: string): string {
+  const fragment = url.indexOf('#');
+  const end = fragment === -1 ? url.length : fragment;
+  const beforeHash = url.slice(0, end);
   const separator = beforeHash.includes('?') ? '&' : '?';
-  return `${beforeHash}${separator}${new URLSearchParams([[name, value]])}${url.href.slice(end)}`;
+  return `${beforeHash}${separator}${new URLSearchParams([[name, value]])}${url.slice(end)}`;
 }
 
 type Reach = 'path' | 'own-imports' | 'package';
@@ -245,7 +245,7 @@ function inGraph(how: Reach, graph: string | null, resolution: Resolution): Reso
   if (graph === null || how === 'package' || !resolution.url.startsWith('file:')) return resolution;
   const file = new URL(resolution.url);
   if (!isProjectFile(file) || writtenIn(resolution.url)?.graph !== undefined) return resolution;
-  return { ...resolution, url: appendQuery(file, GRAPH_PARAM, graph) };
+  return { ...resolution, url: appendQuery(resolution.url, GRAPH_PARAM, graph) };
 }
 
 function typeScriptFileFor(missing: URL, view: ProjectView): string | undefined {
