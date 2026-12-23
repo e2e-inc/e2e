@@ -349,6 +349,7 @@ async function fill(label: Step, value: string): Promise<void> {
   }
   if (outcome.kind === 'applySet') {
     const committed = await sendOp(budget, step, 'commitSetValue', outcome.value);
+    if (committed === 'replaced') throw replacedOnFocus(budget, first);
     if (!committed.ok) throw notActionable(committed.reason);
     return;
   }
