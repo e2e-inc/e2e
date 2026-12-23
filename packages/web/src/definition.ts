@@ -19,6 +19,9 @@ import { DEFAULT_VIEWPORT } from './support.ts';
 import { ChromiumWorker } from './chromium/worker.ts';
 import { doctorWeb, prepareWeb, WebWorker, type WebSettings } from './worker.ts';
 
+export const MISSING_APP_MESSAGE =
+  "web() needs app.url or app.service in its options, such as web({ app: { url: 'http://localhost:3000' } }). If app is set in the target, move it into web().";
+
 const NATIVE_APP_KEYS = ['bundleId', 'appPath', 'launchArguments', 'linkBase'] as const;
 
 const WEB_APP_KEYS = ['url', 'service', 'basicAuth', 'permissions', 'headers', 'credentialOrigins'] as const;
@@ -83,7 +86,7 @@ export function defineWebEngine(settings: WebSettings, options: WebOptions): Eng
 
 function validateWebApp(options: WebOptions, settings: WebSettings): ValidatedWebApp {
   const { app } = options;
-  if (!isPlainObject(app)) throw new ConfigurationError('INVALID_CONFIG', 'web() needs app.url or app.service');
+  if (!isPlainObject(app)) throw new ConfigurationError('INVALID_CONFIG', MISSING_APP_MESSAGE);
   for (const key of NATIVE_APP_KEYS) {
     if (Reflect.get(app, key) !== undefined) {
       throw new ConfigurationError('INVALID_CONFIG', `app.${key} is declared, which describes an installed device app; a web() target opens app.url`);

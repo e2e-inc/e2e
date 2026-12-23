@@ -35,7 +35,7 @@ export function electron(options: ElectronOptions): ElectronEngine {
   if (program === undefined) {
     throw new ConfigurationError(
       'INVALID_CONFIG',
-      "electron() needs app.appPath, the Electron app's directory or main script, such as app: { appPath: '.' }; or name a packaged app with electron({ executablePath })",
+      "electron() needs app.appPath in its options, the Electron app's directory or main script, such as electron({ app: { appPath: '.' } }), or executablePath for a packaged app. If app is set in the target, move it into electron().",
     );
   }
   return defineEngine<undefined, 'electron', ElectronExtension>({

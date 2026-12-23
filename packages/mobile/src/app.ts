@@ -26,7 +26,12 @@ function nonBlank(declared: MobileAppOptions, field: keyof MobileAppDeclaration)
 }
 
 export function validateApp(declared: MobileAppOptions, platform: MobilePlatform): NamedMobileApp {
-  if (typeof declared !== 'object' || declared === null || Array.isArray(declared)) throw new ConfigurationError('INVALID_CONFIG', 'mobile() needs an app object');
+  if (typeof declared !== 'object' || declared === null || Array.isArray(declared)) {
+    throw new ConfigurationError(
+      'INVALID_CONFIG',
+      "mobile() needs app.bundleId or app.appPath in its options, such as mobile({ platform: 'ios', app: { bundleId: 'com.example.app' } }). If app is set in the target, move it into mobile().",
+    );
+  }
   const url = 'url' in declared ? declared.url : undefined;
   if (typeof url === 'string' && url.startsWith('file:')) {
     throw new ConfigurationError(

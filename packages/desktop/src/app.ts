@@ -11,7 +11,12 @@ export interface DesktopApp {
 export type NamedDesktopApp = DesktopApp & ({ readonly bundleId: string } | { readonly bundleId?: undefined; readonly appPath: string });
 
 export function validateDesktopApp(app: DesktopAppOptions, platform: DesktopPlatform): NamedDesktopApp {
-  if (typeof app !== 'object' || app === null || Array.isArray(app)) throw new ConfigurationError('INVALID_CONFIG', 'desktop() needs app.bundleId or app.appPath');
+  if (typeof app !== 'object' || app === null || Array.isArray(app)) {
+    throw new ConfigurationError(
+      'INVALID_CONFIG',
+      "desktop() needs app.bundleId or app.appPath in its options, such as desktop({ app: { bundleId: 'com.example.app' } }). If app is set in the target, move it into desktop().",
+    );
+  }
   if ('url' in app && app.url !== undefined) {
     throw new ConfigurationError('INVALID_CONFIG', 'app.url is declared, but a desktop() target drives an installed app; name it with app.bundleId or app.appPath');
   }
