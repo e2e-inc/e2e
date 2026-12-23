@@ -1504,7 +1504,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       if (el.type === 'submit') return 'Submit';
       if (el.type === 'reset') return 'Reset';
       const btnTitle = getAttr(el, 'title');
-      if (btnTitle !== null && btnTitle.trim() !== '') return btnTitle.trim();
+      return btnTitle !== null && btnTitle.trim() !== '' ? btnTitle.trim() : null;
     }
     const labels = associatedLabels(el);
     const accnameOf = (target: Element): string =>
