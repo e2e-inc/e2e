@@ -11,6 +11,7 @@ import { locatorInternals } from '@e2e-dev/core/lib/locator/screen';
 import type { ScreenshotContext } from '../../src/run/screenshots.ts';
 import { expect as check } from '../../src/expect/index.ts';
 import { parseScreenshotCall } from '../../src/expect/screenshot-call.ts';
+import { gate } from '../helpers/gate.ts';
 import { ATTEMPT_TARGET, attemptFixtures } from '../helpers/attempt-fixtures.ts';
 import { engineFailure } from '../helpers/engine-runtime.ts';
 import { openEngineSession } from '../helpers/engine-session.ts';
@@ -339,6 +340,41 @@ describe('context.waitForScreen', () => {
       code: 'ACTION_FAILED',
       message: 'context.waitForScreen: no screen with title "Settings" and url /settings/ was open in time; open: "Main", "Popup"',
     });
+  });
+
+  it('gives up on a trigger that never finishes, and refuses what it does later', async () => {
+    const { context } = await windowed({ navigation: true });
+    const resume = gate();
+    const done = gate();
+    let late: unknown;
+    const failed = await failure(() => context.waitForScreen(async () => {
+      await resume.promise;
+      late = await failure(() => context.screen.navigate('https://example.test/late'));
+      done.open();
+    }, { timeout: 60 }));
+    expect(failed).toMatchObject({ code: 'ACTION_FAILED', message: 'context.waitForScreen: the trigger did not finish in time' });
+    resume.open();
+    await done.promise;
+    expect(late).toMatchObject({ code: 'CANCELLED' });
+  });
+
+  it("fails with the trigger's own error when a button is missing", async () => {
+    const { context } = await windowed({ locate: () => [] });
+    expect(await failure(() => context.waitForScreen(() => context.screen.getByRole('button', 'Buy').tap(), { timeout: 400 }))).toMatchObject({
+      code: 'LOCATOR_NOT_FOUND', message: expect.stringContaining('Buy'),
+    });
+  });
+
+  it('closes a tab whose navigation the wait cancelled', async () => {
+    const { context } = await windowed({
+      screens: { open: true },
+      navigation: true,
+      // oxlint-disable-next-line e2e/no-test-sleep -- input that outlasts the wait
+      onNavigate: () => new Promise((resolve) => { setTimeout(resolve, 150); }),
+    });
+    const failed = await failure(() => context.waitForScreen(async () => { await (context as WindowContext & { newScreen(url: string): Promise<WindowScreen> }).newScreen('https://example.test/slow'); }, { timeout: 60 }));
+    expect(failed).toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('still running: screen.navigate') });
+    expect(await context.screens()).toHaveLength(1);
   });
 
   it('stops at its own timeout while the screens cannot be listed, and names that as the cause', async () => {

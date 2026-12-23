@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { describe, expect, it } from 'vitest';
 import {
   patternLabel,
@@ -11,6 +12,12 @@ import { urlPattern } from '@e2e-dev/dom';
 function routeUrlMatches(pattern: ReturnType<typeof toRoutePattern>, url: string): boolean {
   return urlPattern(pattern.url, () => 'http://x.test/').matches(url);
 }
+
+it('runs a wait predicate in the async context of its caller', () => {
+  const caller = new AsyncLocalStorage<string>();
+  const predicate = caller.run('caller', () => toWaitPattern('context.waitForRequest', () => caller.getStore() === 'caller'));
+  expect((predicate as () => boolean)()).toBe(true);
+});
 
 describe('routeUrlMatches and routeMethodMatches', () => {
   it('supports regexp wire patterns', () => {

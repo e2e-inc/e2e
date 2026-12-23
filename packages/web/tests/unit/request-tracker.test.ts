@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { setImmediate } from 'node:timers/promises';
 import { describe, expect, it } from 'vitest';
 import {
   compileTrackPattern,
@@ -132,6 +134,18 @@ describe('RequestTrackerHub & createRequestTracker', () => {
 
     expect(await matched.response!.json<{ ok: boolean }>()).toEqual({ ok: true });
     expect(steps.map((s) => s.name)).toEqual(['context.trackRequests.waitFor', 'context.trackRequests.body']);
+  });
+
+  it('runs a waitFor predicate in the async context of its caller', async () => {
+    const hub = new RequestTrackerHub(new BackgroundHandlers());
+    const tracker = createRequestTracker(hub, testStep(), { matches: () => true, label: '"**/*"' }, { captureBodies: false });
+    const caller = new AsyncLocalStorage<string>();
+    let seen: string | undefined;
+    const waiting = caller.run('caller', () => tracker.waitFor(() => { seen = caller.getStore(); return true; }, { timeout: 1_000 }));
+    await setImmediate();
+    settled(hub, 'http://localhost/api/one');
+    await waiting;
+    expect(seen).toBe('caller');
   });
 
   it('does not consume a candidate when its predicate resolves after the waitFor deadline expired', async () => {

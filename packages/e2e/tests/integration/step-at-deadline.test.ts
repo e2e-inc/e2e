@@ -38,6 +38,39 @@ for (let round = 1; round <= ${ROUNDS}; round++) {
 }
 `;
 
+const TRIGGERS = `import { expect, test } from 'e2e';
+import { setTimeout as sleep } from 'node:timers/promises';
+
+const cut = (wait) => expect(wait).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+
+test.describe('hook', () => {
+  test.beforeEach(({ context, screen }) => cut(context.waitForScreen(async () => {
+    await sleep(300);
+    await screen.navigate('https://example.test/late');
+  }, { timeout: 100 })));
+  test('hook trigger', () => sleep(400));
+});
+
+test('late verdict', async ({ context }) => {
+  await cut(context.waitForScreen(async () => { await sleep(200); test.fail(); }, { timeout: 60 }));
+  await sleep(300);
+  throw new Error('real failure');
+});
+
+test('launch', async ({ context, launch }) => {
+  await cut(context.waitForScreen(() => launch({ name: 'guest', overrides: { hang: true } }), { timeout: 100 }));
+});
+
+test('extended', { timeout: 400 }, async ({ context }) => {
+  await context.waitForScreen(async () => { test.setTimeout(5_000); await sleep(700); await context.newScreen(); }, { timeout: 0 });
+});
+
+test.describe('teardown', () => {
+  test.afterEach(({ screen }) => screen.navigate('https://example.test/cleanup'));
+  test('sent input', ({ context, screen }) => cut(context.waitForScreen(() => screen.navigate('https://example.test/slow'), { timeout: 100 })));
+});
+`;
+
 const ONE = `import { test } from 'e2e';
 
 test('waits past its timeout', { timeout: 300 }, async ({ screen }) => {
@@ -112,4 +145,30 @@ describe('a step waiting on the engine at its deadline', () => {
       project.cleanup();
     }
   });
+});
+
+it('cancels what a waitForScreen trigger left running, and waits for input already sent', async () => {
+  const events: string[] = [];
+  const fake = createFakeEngine({
+    screens: { open: true },
+    async onOpen({ overrides, signal }) {
+      if (overrides === undefined || !('hang' in overrides)) return;
+      await new Promise<void>((resolve) => { signal.addEventListener('abort', () => resolve(), { once: true }); });
+    },
+    async onNavigate(url) {
+      events.push(`start ${url}`);
+      // oxlint-disable-next-line e2e/no-test-sleep -- input that outlasts the wait
+      if (url.endsWith('/slow')) await new Promise((resolve) => { setTimeout(resolve, 400); });
+      events.push(`end ${url}`);
+    },
+  });
+  const { outcome, project } = await runProject({ 'tests/triggers.e2e.ts': TRIGGERS }, { config: engineConfig(fake.engine, { retries: 0, workers: 1 }) });
+  try {
+    const attempt = (name: string) => resultByTitle(outcome, name).attempts[0]!;
+    for (const name of ['hook trigger', 'launch', 'extended', 'sent input']) expect(attempt(name).error, name).toBeUndefined();
+    expect(attempt('late verdict')).toMatchObject({ status: 'failed', error: { message: 'real failure' } });
+    expect(events).toEqual(['start https://example.test/slow', 'end https://example.test/slow', 'start https://example.test/cleanup', 'end https://example.test/cleanup']);
+  } finally {
+    project.cleanup();
+  }
 });

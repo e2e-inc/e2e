@@ -1,3 +1,4 @@
+import { heldByTrigger } from '@e2e-dev/core/lib/run/operation-scope';
 import { ConfigurationError, E2EError, InfrastructureError, TestError, withHint, type SerializedError } from '@e2e-dev/core/lib/internal/errors';
 import { validateEngineOverrides } from '@e2e-dev/core/lib/engine/results';
 import { isRecord } from '@e2e-dev/core/lib/internal/objects';
@@ -95,7 +96,7 @@ export function createLaunch(environment: ClientEnvironment, hosting: Hosting): 
     const guest = hosting.guests.session(made, options.destination ? undefined : () => hosting.engine.retire());
     let sessionOpened = false;
     const opening = openClient(environment, hosting, made, guest, options, () => { sessionOpened = true; });
-    guest.wait(opening);
+    guest.wait(heldByTrigger('launch()', opening));
     try {
       return await opening;
     } catch (cause) {

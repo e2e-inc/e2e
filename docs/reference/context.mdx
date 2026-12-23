@@ -216,7 +216,13 @@ const settings = await context.waitForScreen(
   and `screen` stays the first.
 - It takes the first screen that was not open before the trigger ran, and
   keeps waiting after the trigger returned.
-- The timeout counts from the call and includes the trigger's own time.
+- The timeout covers the trigger and the search for the screen. Calls inside
+  the trigger end a little earlier than the wait, even with a longer `timeout`
+  of their own, so a button that isn't there fails as `LOCATOR_NOT_FOUND`.
+- When the wait fails, it cancels the calls its trigger left running, and
+  later calls from the trigger fail with `CANCELLED`. An action the app already
+  received can't be undone, so the wait gives it up to `cleanupTimeout` to
+  finish before it fails. Other JavaScript in the trigger keeps running.
 - A screen that closes itself right after it opens, such as a print or
   sign-in popup, is missed.
 - A trigger that throws fails with its own error.
@@ -235,7 +241,7 @@ const docs = await context.waitForScreen({ url: /\/docs\// });
 | Throws | When |
 | --- | --- |
 | `INVALID_ARGUMENT` | The first argument is neither a function nor a matcher with a `title` or a `url`, or an option other than `timeout`. |
-| `ACTION_FAILED` | No new screen, or none that matches, was open in time. For a matcher the message lists the open titles. |
+| `ACTION_FAILED` | The trigger did not finish in time, and the message names the calls still running. Or no new screen, or none that matches, was open in time. For a matcher the message lists the open titles. |
 
 #### `newScreen`
 
