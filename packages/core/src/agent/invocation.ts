@@ -246,7 +246,7 @@ export class Invocation {
       const schema = request.schema === undefined
         ? undefined
         : maskSchemaDescriptions(request.schema, this.runtime.redact, 'the response schema');
-      this.consumeModelCall();
+      this.requireModelCall();
       const prompt = this.runtime.redact(
         buildPrompt({
           ...request.prompt,
@@ -275,6 +275,9 @@ export class Invocation {
               providerOptions: this.agent.config.providerOptions,
               signal: this.runtime.engine.signal,
               timeoutMs: Math.max(1, this.deadline.remaining()),
+              onDispatch: () => {
+                this.metrics.modelCalls += 1;
+              },
             }),
           (generated) => ({
             count: this.usage.record(generated.usage),
@@ -367,14 +370,13 @@ export class Invocation {
     return this.usage.report({ ...provenance, policyVersion: POLICY_VERSION }, this.metrics.modelCalls);
   }
 
-  private consumeModelCall(): void {
+  private requireModelCall(): void {
     if (this.metrics.modelCalls >= this.options.maxModelCalls) {
       throw new AgentError(
         'STEP_BUDGET_EXHAUSTED',
         `${this.options.api} exhausted its model-call budget of ${this.options.maxModelCalls}`,
       );
     }
-    this.metrics.modelCalls += 1;
   }
 }
 

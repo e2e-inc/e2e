@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import type { StepExecutor } from '@e2e-dev/core/lib/agent/executor';
 import { defineEngine } from '@e2e-dev/core/lib/engine/index';
 import { judgment } from '../helpers/fake-model.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
@@ -8,6 +9,11 @@ import { createProject, runExisting } from '../helpers/run-project.ts';
 import { createScriptedInstance, scriptedResult } from '../helpers/scripted-model.ts';
 import { snapshot } from '../helpers/snapshot.ts';
 import { startWith } from '../helpers/fake-engine.ts';
+
+const OVER_INPUT_LIMIT = 'x'.repeat(5_000);
+const MAX_INPUT_TOKENS = 5_000;
+const CALL_COST_USD = 0.25;
+const CALL_TOKENS = { inputTokens: 100, outputTokens: 20 };
 
 describe('reported model usage', () => {
   it('blocks live judgments before dispatch even without a replay cache or on a retryable run', async () => {
@@ -124,6 +130,60 @@ describe('reported model usage', () => {
       expect(seen).toEqual([0.25]);
       expect(outcome.report.run.usage.estimatedCostUsd).toBe(0.25);
       expect(JSON.parse(readFileSync(path.join(project.dir, '.e2e/report.json'), 'utf8')).run.usage.estimatedCostUsd).toBe(0.25);
+    } finally {
+      project.cleanup();
+    }
+  });
+
+  const pricedModel = (onCall: () => void) => createScriptedInstance('test', 'usage', async () => {
+    onCall();
+    return {
+      ...scriptedResult([{ type: 'text', text: JSON.stringify(judgment(true, 'ready')) }], 'stop'),
+      usage: { inputTokens: { total: CALL_TOKENS.inputTokens }, outputTokens: { total: CALL_TOKENS.outputTokens } },
+      providerMetadata: { gateway: { cost: String(CALL_COST_USD) } },
+    };
+  });
+  const answeringExecutor = (onCall: () => void): StepExecutor => ({
+    name: 'house-brain',
+    runStep: async () => ({ status: 'passed', summary: 'looked' }),
+    async answer() {
+      onCall();
+      return { text: JSON.stringify(judgment(true, 'ready')), ...CALL_TOKENS, estimatedCostUsd: CALL_COST_USD };
+    },
+  });
+
+  it.each([
+    { judge: 'a model', agentWith: (onCall: () => void) => ({ model: pricedModel(onCall) }) },
+    { judge: 'a custom executor', agentWith: (onCall: () => void) => ({ executor: answeringExecutor(onCall) }) },
+  ])('counts a judgment by $judge only once it is sent, not when maxInputTokens rejects it', async ({ agentWith }) => {
+    const project = createProject({ 'tests/usage.e2e.ts': `import { test } from 'e2e';
+      test('judge twice', async ({ agent }) => {
+        await agent.waitFor('ready');
+        await agent.waitFor(${JSON.stringify(OVER_INPUT_LIMIT)});
+      });
+      test('judge offline', ({ agent }) => agent.waitFor('ready'));` });
+    let requests = 0;
+    const answerOnce = () => {
+      requests += 1;
+      if (requests > 1) throw new Error('provider unavailable');
+    };
+    try {
+      const outcome = await runExisting(project, { config: {
+        targets: [{ name: 'fake', engine: defineEngine({ platform: 'custom',
+          name: 'fake', version: '1', appIdentity: () => 'fake', start: startWith({ observe: async () => snapshot([]) }),
+        }) }],
+        agents: { default: { ...agentWith(answerOnce), maxInputTokens: MAX_INPUT_TOKENS } },
+        cache: 'off',
+      } });
+      const [, rejected] = outcome.results[0]!.attempts[0]!.steps;
+      expect(rejected?.error?.code).toBe('STEP_BUDGET_EXHAUSTED');
+      expect(rejected?.metrics?.modelCalls).toBe(0);
+      const [failed] = outcome.results[1]!.attempts[0]!.steps;
+      expect(failed?.error?.code).toBe('MODEL_PROVIDER_FAILED');
+      expect(failed?.metrics?.modelCalls).toBe(1);
+      expect(requests).toBe(2);
+      expect(outcome.report.run.usage).toMatchObject({ modelCalls: requests, pricedModelCalls: 1, estimatedCostUsd: CALL_COST_USD });
+      assertValidReport(outcome.report);
     } finally {
       project.cleanup();
     }
