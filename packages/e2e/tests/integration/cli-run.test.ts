@@ -40,8 +40,7 @@ function serialHistory({ run }: Report1Document, title: string) {
     .filter((row) => row.selected && row.titlePath.at(-1) === title)
     .map((row) => {
       const group = run.serialGroups.find((candidate) => candidate.id === row.serialGroupId);
-      const members = group?.attempts.flatMap((attempt) => attempt.members.filter((member) => member.testId === row.testId));
-      return { repeat: row.repeat, members };
+      return group?.attempts.flatMap((attempt) => attempt.members.filter((member) => member.testId === row.testId));
     });
 }
 
@@ -392,7 +391,7 @@ describe('flow', { serial: true, targets: ['a'] }, () => {
 export default { workers: 1, targets: ['a', 'b'].map(name => ({ name, engine: createFakeEngine().engine })) };`,
       [file]: flow(false) + other,
     });
-    const linked = (title: string) => serialHistory(historyOf(project), title).map(({ members }) => members?.map((member) => member.status));
+    const linked = (title: string) => serialHistory(historyOf(project), title).map((members) => members?.map((member) => member.status));
     expect(rerun(project, ['run', '--repeat-each', '2']).exitCode).toBe(1);
     writeFileSync(path.join(project.dir, file), flow(true));
     expect(rerun(project, ['run', '--last-failed', '--max-failures', '1']).exitCode).toBe(1);
@@ -404,7 +403,11 @@ export default { workers: 1, targets: ['a', 'b'].map(name => ({ name, engine: cr
     expect(linked('first')).toEqual([['passed'], ['passed']]);
   });
 
-  it.each([false, true])('keeps serial attempts linked when a namesake disappears and returns (first member leaves the group: %s)', (split) => {
+  it.each([
+    [false, false],
+    [true, false],
+    [true, true],
+  ])('keeps attempts when a namesake disappears and returns (split: %s, repeat again: %s)', (split, expand) => {
     const first = "test('first', async () => {});";
     const flow = (body: string, separate = false) => `import { describe, test } from 'e2e';
 ${separate ? `describe('flow', { targets: ['a'] }, () => { ${first} });` : ''}
@@ -421,11 +424,10 @@ export default { targets: ['a', 'b'].map(name => ({ name, engine: createFakeEngi
       [file]: flow("throw new Error('initial');") + other,
     });
     expect(rerun(project, ['run', '--repeat-each', '2']).exitCode).toBe(1);
-    const firstAttempts = (report: Report1Document) =>
-      serialHistory(report, 'first').map(({ repeat, members }) => [repeat, members?.map((member) => member.id)]);
-    const original = firstAttempts(reportOf(project));
+    const runs = [reportOf(project)];
     writeFileSync(path.join(project.dir, file), flow("throw new Error('again');", split));
     expect(rerun(project, ['run', '--last-failed']).exitCode).toBe(1);
+    runs.push(reportOf(project));
     const history = historyOf(project).run;
     const failed = history.results.find((row) => row.status === 'failed');
     const linked = history.serialGroups.find((group) => group.id === failed?.serialGroupId);
@@ -437,16 +439,19 @@ export default { targets: ['a', 'b'].map(name => ({ name, engine: createFakeEngi
     const groupIds = new Set(history.serialGroups.map((group) => group.id));
     expect(history.results.flatMap((row) => row.serialGroupId ?? []).filter((id) => !groupIds.has(id))).toEqual([]);
 
-    writeFileSync(path.join(project.dir, file), flow('', split) + other);
-    expect(rerun(project, ['run', '--last-failed']).exitCode).toBe(0);
+    writeFileSync(path.join(project.dir, file), flow('', split && !expand) + other);
+    expect(rerun(project, ['run', '--last-failed', ...(expand ? ['--repeat-each', '2'] : [])]).exitCode).toBe(0);
+    runs.push(reportOf(project));
     const combined = historyOf(project);
-    if (split) expect(firstAttempts(combined)).toEqual(original);
-    const { run } = combined;
-    const second = run.results.find((row) => row.selected && row.titlePath.at(-1) === 'second');
+    for (const title of ['first', 'second']) {
+      const ids = (report: Report1Document) => serialHistory(report, title).flatMap((members) => members?.map((member) => member.id) ?? []);
+      expect(ids(combined).toSorted()).toEqual(runs.flatMap(ids).toSorted());
+    }
+    const second = combined.run.results.find((row) => row.selected && row.titlePath.at(-1) === 'second');
     expect(second?.status).toBe('flaky');
-    expect(run.serialGroups.find((group) => group.id === second?.serialGroupId)).toMatchObject({
+    expect(combined.run.serialGroups.find((group) => group.id === second?.serialGroupId)).toMatchObject({
       targetId: 'a',
-      attempts: ['failed', 'failed', 'failed', 'passed'].map((status, index) => ({ status, index })),
+      attempts: (expand ? ['failed', 'failed', 'passed'] : ['failed', 'failed', 'failed', 'passed']).map((status, index) => ({ status, index })),
     });
   });
 
