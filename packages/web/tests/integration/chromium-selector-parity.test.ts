@@ -430,6 +430,21 @@ describe('Chromium CDP selector and role-query parity', () => {
     expect(tree).toContain('"name":"Notes"');
   });
 
+  it('reads a located file input as "Choose File" and a labelled submit input by its value, as Playwright does', async () => {
+    await setBoth(`
+      <input type="file" data-testid="file">
+      <input type="file" title="Upload essay" data-testid="essay">
+      <label for="start">Ready?</label> <input type="submit" id="start" value="Start quiz" data-testid="start">
+    `);
+    const nameOf = async (value: string) =>
+      (await handle.locate({ kind: 'query', query: { kind: 'testId', value: { kind: 'string', value, exact: true } } }, op)).map((node) => node.name ?? '');
+    expect(await pwPage.getByRole('button', { name: 'Choose File', exact: true }).count()).toBe(2);
+    expect(await pwPage.getByRole('button', { name: 'Start quiz', exact: true }).getAttribute('data-testid')).toBe('start');
+    expect(await nameOf('file')).toEqual(['Choose File']);
+    expect(await nameOf('essay')).toEqual(['Choose File']);
+    expect(await nameOf('start')).toEqual(['Start quiz']);
+  });
+
   it('leaves an aria-owns target inside a hidden container out of the owner name, as Playwright getByRole() does', async () => {
     await setBoth('<div role="tablist"><button role="tab" aria-owns="count" data-testid="tab">Events</button></div><div hidden><span id="count">10</span></div>');
     for (const [name, ids] of [['Events', ['tab']], ['Events10', []]] as const) {
