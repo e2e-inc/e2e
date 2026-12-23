@@ -467,6 +467,7 @@ test('reads the fixture in ${file}', async ({ value }) => {
 
   it.each([
     ['returns an unencoded fragment', "result.url.replace('#db', '#db?tenant=North 서울')", ''],
+    ['resolves another module first', "result.url + (result.url.includes('?') ? '&' : '?') + 'variant=1'", "import.meta.resolve('./other.ts');"],
   ])('sets up a worker fixture once when a resolver %s', (_case, url, before) => {
     const project = createProject({
       'e2e.config.ts': `import './instrument.mjs';\n${workerFakeConfigSource(1)}`,
