@@ -1615,6 +1615,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   async observe(operation: EngineCall, options: EngineObserveOptions | undefined, budget: InputBudget): Promise<EngineSnapshot> {
     this.requireApp();
     if (options?.pixels === true && options.fullPage === true) throw unsupported('a device observation captures the screen; there is no page beyond it to capture');
+    if (!this.traits.screenshots && this.interactiveSnapshots) this.knownViewport ??= await this.probeViewport(operation.signal, budget);
     const raw = await this.snapshotOrEmpty(operation, this.interactiveSnapshots, budget);
     const projected = this.project(raw);
     this.generation = new Map(projected.index.map((entry) => [entry.id, this.bind(entry, projected)]));

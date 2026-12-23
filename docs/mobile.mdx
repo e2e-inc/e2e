@@ -723,6 +723,15 @@ vega virtual-device start
 vega device install-app -p build/aarch64-release/app_aarch64.vpkg
 ```
 
+A TV in developer mode is connected instead of started. agent-device reads the
+screen through the TV's Automation Toolkit, which has to be enabled again after
+each reboot:
+
+```bash
+vda connect 192.168.0.10:5555
+vda -s 192.168.0.10:5555 shell touch /tmp/automation-toolkit.enable
+```
+
 `bundleId` is the component id from the app's `manifest.toml`:
 
 ```ts title="e2e.config.ts"

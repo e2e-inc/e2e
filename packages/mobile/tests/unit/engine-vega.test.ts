@@ -161,6 +161,20 @@ describe('platform: vega', () => {
     expect(h.fake.calls).toHaveLength(before);
   });
 
+  it('hands out refs from its newest snapshot on the first interactive observation', async () => {
+    const h = harness({ platform: 'vega', bundleId: APP, snapshot: 'interactive' });
+    h.fake.respond('devices.list', () => [DEVICE]);
+    let refsGeneration = 0;
+    h.fake.respond('capture.snapshot', () => {
+      refsGeneration += 1;
+      return { nodes: HUB, appName: APP, truncated: false, refsGeneration };
+    });
+    const handle = await openHandle(h);
+    const field = await observed(h, 'Name');
+    await handle.perform!(field.ref, { kind: 'tap' }, operation());
+    expect(h.fake.lastArgs('interactions.press')).toMatchObject({ ref: expect.stringMatching(new RegExp(`-s${refsGeneration}$`)) });
+  });
+
   it('offers no navigation, so core refuses it and keeps the tool from the agent', async () => {
     expect((await openHandle(vega())).navigate).toBeUndefined();
   });
