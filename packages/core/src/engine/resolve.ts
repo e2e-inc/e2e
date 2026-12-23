@@ -174,7 +174,8 @@ function resolve(
       }
       const own = textQuery === 'text' && expression.query.kind === 'text' ? (scope ?? []).filter(matchesQuery) : [];
       const matches = own.length === 0 ? inside : inDocumentOrder([...own, ...inside], within, tree);
-      return innermost ? innermostOnly(matches, tree) : matches;
+      const kept = innermost ? innermostOnly(matches, tree) : matches;
+      return scope === undefined ? kept : inScopeOrder(kept, scope, tree);
     }
     case 'filter': {
       const source = resolve(expression.source, within, tree, options);
@@ -245,6 +246,18 @@ function orderedUnique(nodes: readonly SemanticNode[], within: Range, tree: Tree
     ordered.push(node);
   }
   return ordered;
+}
+
+function inScopeOrder(matches: SemanticNode[], scopes: readonly SemanticNode[], tree: TreeIndex): SemanticNode[] {
+  const enter = (node: SemanticNode): number => tree.subtrees.get(node)?.enter ?? -1;
+  if (scopes.every((scope, at) => at === 0 || enter(scopes[at - 1]!) <= enter(scope))) return matches;
+  const ordered = new Set<SemanticNode>();
+  for (const scope of scopes) {
+    for (const node of matches) {
+      if (node === scope || contains(scope, node, tree)) ordered.add(node);
+    }
+  }
+  return [...ordered];
 }
 
 const INNERMOST_KINDS: ReadonlySet<SemanticQuery['kind']> = new Set(['text', 'label']);

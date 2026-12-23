@@ -6,7 +6,7 @@ import { querySelectorAllDeep, queryXPath } from '../../src/chromium/in-page/nod
 
 const op = call({ timeoutMs: 15_000 });
 
-const byRole = (role: string, name?: string): LocatorExpression => ({
+const byRole = (role: string, name?: string): Extract<LocatorExpression, { kind: 'query' }> => ({
   kind: 'query',
   query: {
     kind: 'role',
@@ -536,6 +536,15 @@ describe('Chromium CDP selector and role-query parity', () => {
       drawer.querySelector('x-action')!.attachShadow({ mode: 'open' }).innerHTML = '<button data-testid="close">Close</button>';
     });
     await expectSameAsPlaywright('x-drawer >> button', ['light', 'expand', 'close']);
+  });
+
+  it('lists a role query under scopes out of document order by scope, as Playwright does', async () => {
+    await setBoth('<article data-testid="post"><button data-testid="a">Reply</button><article data-testid="comment"><button data-testid="b">Reply</button><small>Pending</small></article><small>Pending</small></article>');
+    const pending = 'small >> xpath=..';
+    expect(await pwPage.locator(pending).getByRole('button').evaluateAll((els) => els.map((el) => el.getAttribute('data-testid')))).toEqual(['b', 'a']);
+    for (const query of [byRole('button'), byRole('button', 'Reply')]) {
+      expect((await handle.locate({ ...query, scope: rawSelector(pending) }, op)).map((node) => node.testId)).toEqual(['b', 'a']);
+    }
   });
 
   it('finds a banner and contentinfo inside an element whose explicit role is not sectioning, as Playwright does', async () => {
