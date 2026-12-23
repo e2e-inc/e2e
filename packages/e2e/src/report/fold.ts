@@ -2,6 +2,7 @@ import { BLOCKABLE_CODES } from '@e2e-dev/core/lib/agent/executor';
 import type { AgentErrorCode } from '@e2e-dev/core/lib/types';
 import { E2EError, serializeError } from '@e2e-dev/core/lib/internal/errors';
 import { isUnreached } from '../run/last-run.ts';
+import { isCutSerialRetry } from '../run/retry.ts';
 import type { Report1Document as Report, ReportError } from './build.ts';
 import { outcome } from './outcome.ts';
 import { summarizeResults } from './summary.ts';
@@ -63,7 +64,11 @@ function foldGroup(destination: ReportSerialGroup, before: ReportSerialGroup[], 
   const unique = before.length === 1 ? prior : [...new Map(prior.map((attempt) => [attempt.id, attempt])).values()];
   const mayInterleave = unique.length < prior.length || new Set(before.map((group) => group.repeat)).size < before.length;
   const ordered = mayInterleave ? unique.toSorted((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt)) : prior;
-  const attempts = [...ordered, ...(rerun?.attempts ?? [])].map((attempt, index) => ({ ...attempt, index }));
+  const attempts = [...ordered, ...(rerun?.attempts ?? [])].map((attempt, index) => ({
+    ...attempt,
+    cutRetry: attempt.cutRetry ?? isCutSerialRetry(attempt.status, attempt.index, true),
+    index,
+  }));
   return { ...destination, attempts };
 }
 

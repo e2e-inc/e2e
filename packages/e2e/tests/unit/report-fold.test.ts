@@ -167,6 +167,20 @@ describe('foldLastRun serial groups', () => {
   const attempt = (id: string, second: number) => ({ ...sample.attempts[0]!, id, startedAt: `2026-01-01T00:00:0${second}.000Z` });
   const row = (repeat: number) => reportResult({ id: `row-${repeat}`, repeat, serialGroupId: `group-${repeat}`, attempts: [] });
 
+  it('keeps an interrupted first attempt from an older report distinct from a cut retry when renumbering repeats', () => {
+    const interrupted = (index: number) => ({ ...attempt(`old-${index}`, index + 1), index, status: 'interrupted' as const });
+    const previous = reportDocument({
+      results: [row(0), row(1)],
+      serialGroups: [
+        { ...sample, id: 'group-0', repeat: 0, attempts: [attempt('initial', 0)] },
+        { ...sample, id: 'group-1', repeat: 1, attempts: [interrupted(0)] },
+      ],
+    });
+    const rerun = reportDocument({ results: [row(0)], serialGroups: [{ ...sample, id: 'group-0', attempts: [attempt('rerun', 3)] }] });
+    const [folded] = foldLastRun(rerun, previous).run.serialGroups;
+    expect(folded?.attempts[1]).toMatchObject({ id: 'old-0', index: 1, cutRetry: false });
+  });
+
   it.each([
     {
       title: 'keeps the attempts of parallel repeats together',

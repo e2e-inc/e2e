@@ -39,6 +39,13 @@ describe('serial verdict attempt', () => {
     expect(result.attempts.map((attempt) => attempt.durationMs)).toEqual([1200, 300]);
   });
 
+  it('recognizes an interrupted retry in an older report even when the first attempt lacks this member', () => {
+    const other = serialAttempt(0, 'failed', 1200);
+    other.members = [{ ...other.members[0]!, testId: 'sibling' }];
+    const result = serialOutcome([other, serialAttempt(1, 'interrupted', 300)]);
+    expect(result.attempts.map((attempt) => attempt.cut)).toEqual([true]);
+  });
+
   it.each([true, false])('reads the runner decision when a failed retry cutRetry is %s', (cutRetry) => {
     const error = reportError({ message: 'member assertion failed' });
     const launchError = reportError({ message: 'retry launch failed' });
