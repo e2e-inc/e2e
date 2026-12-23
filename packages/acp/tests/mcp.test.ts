@@ -6,6 +6,8 @@ import { setImmediate } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { inspect } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { z } from 'zod';
 import { serveTools, type ToolServer } from '../src/mcp.ts';
 import { startSession, type AcpSession } from '../src/session.ts';
 
@@ -136,6 +138,35 @@ describe('MCP transport selection', () => {
       await expect(exited).resolves.toEqual([0, null]);
     } finally {
       relay.kill();
+    }
+  });
+});
+
+describe('step-tool registration metadata', () => {
+  it('lists each step tool with antigravity alwaysLoad', async () => {
+    const server = await serveTools([{
+      name: 'observe',
+      description: 'Read the current screen.',
+      inputSchema: z.object({}),
+      readOnly: true,
+      openWorld: false,
+      run: async () => ({ text: 'Current screen' }),
+    }], 'e2e_step');
+    servers.push(server);
+    const client = new Client({ name: 'test', version: '1' });
+    try {
+      await client.connect(new StreamableHTTPClientTransport(new URL(server.url)));
+      const { tools } = await client.listTools();
+      expect(tools).toEqual([
+        expect.objectContaining({
+          name: 'observe',
+          description: 'Read the current screen.',
+          annotations: { readOnlyHint: true, openWorldHint: false },
+          _meta: { 'antigravity/alwaysLoad': true },
+        }),
+      ]);
+    } finally {
+      await client.close();
     }
   });
 });

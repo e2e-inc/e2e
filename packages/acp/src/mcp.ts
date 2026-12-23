@@ -49,6 +49,7 @@ export async function serveTools(tools: readonly ServedTool[], name: string): Pr
           description: tool.description,
           inputSchema: tool.inputSchema,
           annotations: { readOnlyHint: tool.readOnly, openWorldHint: tool.openWorld },
+          _meta: { 'antigravity/alwaysLoad': true },
         },
         async (args: Record<string, unknown>) => {
           const result = await tool.run(args);
