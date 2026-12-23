@@ -769,8 +769,8 @@ Inside iframes moved or scaled by CSS transforms, `boundingBox()`,
 where elements appear on screen. For other transforms, `boundingBox()` returns
 `null`, and positioned actions and `locator.screenshot()` fail with
 `LOCATOR_NOT_FOUND`. On Chromium, `toHaveScreenshot()` with a `mask` that
-matches an element there fails and writes no screenshot; mask the iframe
-itself instead. Chromium supports any transform that keeps the frame upright
+matches an element there fails and writes no screenshot, except in an iframe
+from another site; mask the iframe itself instead. Chromium supports any transform that keeps the frame upright
 and unmirrored, while Firefox and WebKit support 2D moves and positive scales.
 
 ```ts

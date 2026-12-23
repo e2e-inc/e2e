@@ -87,7 +87,7 @@ async function captureOnce(context: ScreenContext, request: CaptureRequest, read
     throw new ConfigurationError('POLICY_DENIED', `${request.api} could not prove every secure field on screen was masked, so the screenshot is not kept`);
   }
   const masked: ImageBox[] = [];
-  let unplaced: ReadonlySet<string> | undefined;
+  let frames: FramePlacement | undefined;
   for (const mask of request.masks) {
     const hiddenKeepBox = engine.session.domClasses && !inNestedDocument(mask);
     for (const node of await engine.readAllNow(mask, reads)) {
@@ -97,10 +97,13 @@ async function captureOnce(context: ScreenContext, request: CaptureRequest, read
         continue;
       }
       if (node.framePath === undefined || observation.kind !== 'semantic') continue;
-      const frames = (unplaced ??= unplacedFrames(observation.tree));
+      const { unplaced, observed } = (frames ??= framePlacement(observation.tree));
       const { framePath } = node;
-      if (framePath.some((_, depth) => frames.has(JSON.stringify(framePath.slice(0, depth + 1))))) {
-        return { missing: `mask ${describeExpression(mask)} matches an element inside a frame that a CSS transform rotates, skews, or mirrors, so it has no box to paint over; mask the frame itself or remove the transform` };
+      if (framePath.some((_, depth) => unplaced.has(JSON.stringify(framePath.slice(0, depth + 1))))) {
+        return { missing: `mask ${describeExpression(mask)} matches an element inside a frame whose content has no place on screen, as in a frame that a CSS transform rotates, skews, or mirrors, so it has no box to paint over; mask the frame itself` };
+      }
+      if (observation.truncated && !observed.has(JSON.stringify(framePath))) {
+        return { missing: `mask ${describeExpression(mask)} matches an element inside a frame that the page read did not reach, so it has no box to paint over; mask the frame itself` };
       }
     }
   }
@@ -170,12 +173,19 @@ function inNestedDocument(expression: LocatorExpression): boolean {
   }
 }
 
-function unplacedFrames(tree: SemanticNode): Set<string> {
+interface FramePlacement {
+  readonly unplaced: ReadonlySet<string>;
+  readonly observed: ReadonlySet<string>;
+}
+
+function framePlacement(tree: SemanticNode): FramePlacement {
   const shownFrames = new Set<string>();
   const placedFrames = new Set<string>();
+  const observed = new Set<string>();
   const pending: SemanticNode[] = [tree];
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
     const own = node.framePath === undefined ? undefined : JSON.stringify(node.framePath);
+    if (own !== undefined) observed.add(own);
     if (own !== undefined && node.rect !== undefined) placedFrames.add(own);
     for (const child of node.children ?? []) {
       const inner = child.framePath === undefined ? undefined : JSON.stringify(child.framePath);
@@ -183,7 +193,7 @@ function unplacedFrames(tree: SemanticNode): Set<string> {
       pending.push(child);
     }
   }
-  return new Set([...shownFrames].filter((frame) => !placedFrames.has(frame)));
+  return { unplaced: new Set([...shownFrames].filter((frame) => !placedFrames.has(frame))), observed };
 }
 
 function logicalSize(size: ImageSize, scale: number): ImageSize {

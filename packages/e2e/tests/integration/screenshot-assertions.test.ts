@@ -73,16 +73,18 @@ interface ScreenEngineOptions {
   readonly platform?: string;
   readonly gadget?: boolean;
   readonly clock?: SemanticNode;
+  readonly truncated?: boolean;
 }
 
 function screenEngine(
   current: () => ObservationPixels | undefined,
-  { tree = TREE, observe, fullPage = false, domClasses = false, platform = 'web', gadget = false, clock = tree.children![1]! }: ScreenEngineOptions = {},
+  { tree = TREE, observe, fullPage = false, domClasses = false, platform = 'web', gadget = false, clock = tree.children![1]!, truncated = false }: ScreenEngineOptions = {},
 ): { fake: FakeEngineHandle; asked: EngineObserveOptions[] } {
   const asked: EngineObserveOptions[] = [];
   const fake = createFakeEngine({
     platform,
     tree,
+    ...(truncated ? { truncated: true } : {}),
     ...(fullPage ? { fullPage: true } : {}),
     ...(domClasses ? { domClasses: true } : {}),
     ...(gadget ? { gadget: true } : {}),
@@ -539,7 +541,7 @@ test('framed', async ({ screen }) => {
   );
 
   it(
-    'skips a mask match its frame clips away, nested frames included, and writes no screenshot when a frame around the match has a box but places none of its content, as a rotated one',
+    'skips a mask match its frame clips away, nested frames included, and writes no screenshot when a frame around the match has a box but places none of its content, as a rotated one, or when a cut-short page read never reached the frame',
     async () => {
       const box = { x: 200, y: 100, width: 150, height: 100 };
       const node = (id: string, framePath: readonly string[] | undefined, placed: boolean, children: SemanticNode[] = []): SemanticNode => ({
@@ -560,6 +562,7 @@ test('framed', async ({ screen }) => {
         { name: 'nested', clock: inInner, frames: frame(['#outer'], true, true, [frame(['#outer', '#inner'], false, false, [inInner])]), fails: false },
         { name: 'rotated', clock: inPreview, frames: frame(['#preview'], true, false, [inPreview]), fails: true },
         { name: 'outer-rotated', clock: inInner, frames: frame(['#outer'], true, false, [frame(['#outer', '#inner'], false, false, [inInner])]), fails: true },
+        { name: 'unread', clock: inPreview, frames: node('frame-preview', undefined, true), truncated: true, fails: true },
       ];
       const test = `import { test, expect } from 'e2e';
 
@@ -571,7 +574,7 @@ test('framed', async ({ screen }) => {
 `;
       for (const row of rows) {
         const tree: SemanticNode = { ...TREE, children: [TREE.children![0]!, row.frames] };
-        const { fake } = screenEngine(() => screenPng(WHITE, BLUE), { tree, clock: row.clock, domClasses: true, gadget: true });
+        const { fake } = screenEngine(() => screenPng(WHITE, BLUE), { tree, clock: row.clock, truncated: row.truncated === true, domClasses: true, gadget: true });
         const { outcome, project } = await runProject({ 'tests/framed.e2e.ts': test }, { appUrl: FAKE_APP_URL, config: fakeConfig(fake), runOptions: { updateSnapshots: true } });
         try {
           const error = attemptOf(outcome, 'framed').error;

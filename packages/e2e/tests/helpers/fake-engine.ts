@@ -117,6 +117,7 @@ export interface FakeEngineBehavior {
   perform?(ref: NodeRef, action: LocatorAction, call: EngineCall, index: number): void | Promise<void>;
   observe?(call: EngineCall, index: number): void | Promise<void>;
   tree?: SemanticNode;
+  truncated?: boolean;
   pixels?(options: EngineObserveOptions, index: number): { readonly pixels?: ObservationPixels; readonly maskedRegionCount?: number } | undefined;
   unaskedPixels?: boolean;
   scene?(stage: Stage): ScriptedNode[];
@@ -335,6 +336,7 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
           location: scene?.location ?? location,
           root: scene?.root() ?? shownOn(call, tree),
           viewport: FAKE_VIEWPORT,
+          ...(behavior.truncated === true ? { truncated: true } : {}),
           ...(listed.length >= 2 && active >= 0 ? { screens: { count: listed.length, active } } : {}),
           ...(captured?.pixels === undefined ? {} : { pixels: captured.pixels }),
           ...(captured?.maskedRegionCount === undefined ? {} : { maskedRegionCount: captured.maskedRegionCount }),
