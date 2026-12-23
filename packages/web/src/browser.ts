@@ -1,13 +1,3 @@
-/**
- * Web context operations shared by all tabs of one browser context.
- *
- * Layering rule: validation (URL resolution, JSON checks, cookie URLs, the
- * download trigger) runs outside `surface.guard`, so a runner error keeps its
- * classification and only Playwright faults are translated. The URL rule is
- * never re-implemented here: `resolveNavigationUrl` is the one place that
- * says which URLs a test may open.
- */
-
 import { openAsBlob } from 'node:fs';
 import { copyFile, mkdtemp } from 'node:fs/promises';
 import path from 'node:path';
@@ -39,7 +29,7 @@ import {
 } from './clock.ts';
 import { cookieUrlsLabel, resolveCookieUrl, resolveCookieUrls, validateCookies } from './cookies.ts';
 import type { DialogHandler } from './dialogs.ts';
-import { downloadTimeout, onDownloads, saveDownloadsTo, saveFromBrowser, saveLocally } from './downloads.ts';
+import { downloadTimeout, onDownloads } from './downloads.ts';
 import { message as causeMessage, sanitizeFilename, translatePwError } from './support.ts';
 import { callTimedOut } from './operation-budget.ts';
 import { initScriptLabel, testInitScriptSource } from './init-scripts.ts';
@@ -48,14 +38,26 @@ import { lowercaseNames } from './protected-app.ts';
 import { parseContinue, parseFulfill, requireNoArguments } from './route-options.ts';
 import {
   patternLabel,
+  RouteLimit,
   routeMethodMatches,
   routePatternsEqual,
+  routeTimes,
   toRoutePattern,
   toWaitPattern,
   type NormalizedRoutePattern,
 } from './route-pattern.ts';
 import { urlPattern } from '@e2e-dev/dom';
 import type { BrowserName } from './browser-connection.ts';
+import { webRequest } from './network.ts';
+import {
+  compileTrackPattern,
+  createRequestTracker,
+  parseTrackRequestsOptions,
+  trackPatternLabel,
+  type RequestTracker,
+  type TrackRequestsOptions,
+  type TrackRequestsPattern,
+} from './request-tracker.ts';
 import type { PlaywrightSurface } from './surface.ts';
 
 /**
@@ -125,6 +127,12 @@ export interface WebRoute {
   abort(): Promise<void>;
 }
 
+/** Options for `context.route`. */
+export interface RouteOptions {
+  /** How many matching requests the route handles; later ones go to the routes registered before it, or the network. */
+  readonly times?: number;
+}
+
 /** A URL pattern narrowed to one HTTP method. */
 export interface RouteMatcher {
   /** The HTTP method to match, case-insensitive: `'POST'` and `'post'` are the same. */
@@ -140,17 +148,6 @@ export interface RouteMatcher {
 /** Browser response returned by `route.fetch()` and `context.waitForResponse()`. */
 export type { WebResponse } from '@e2e-dev/core/engine';
 
-/**
- * Reads the body once the response is known and keeps the outcome: a body
- * that arrived returns a copy of its bytes on every call, a body the browser could not
- * read rejects every call with `ACTION_FAILED` naming the cause. Swallowing
- * that failure would hand the test an empty string the server never sent,
- * indistinguishable from a real empty body. `failure` names the reason the
- * browser reported on a page request (`net::ERR_CONTENT_LENGTH_MISMATCH` for
- * a connection cut short of the declared length, `net::ERR_ABORTED` for a
- * request the page aborted), and the error behind the read is the fallback,
- * as for a redirect, whose body the browser never keeps.
- */
 async function readResponseBody(
   api: 'waitForResponse' | 'route.fetch',
   body: () => Promise<Buffer>,
@@ -168,27 +165,6 @@ async function readResponseBody(
   }
 }
 
-/** The `WebRequest` over a Playwright request: one reading for route handlers and `waitForRequest`, so the two cannot drift. */
-function webRequest(request: Request): WebRequest {
-  const postData = request.postData();
-  return {
-    url: request.url(),
-    method: request.method(),
-    headers: request.headers(),
-    ...(postData === null ? {} : { postData }),
-  };
-}
-
-/**
- * Keeps the failure of a test's wait predicate away from Playwright: its
- * waiter rewrites the message of whatever the predicate throws, in place,
- * and fails on a thrown non-`Error`. `call` throws a stand-in that remembers
- * the cause, and `translate`, given to `surface.guard`, throws that cause
- * untranslated, so an `expect` in a predicate keeps `ASSERTION_FAILED` and a
- * plain throw reads as the test's own `ERROR`, never `ENGINE_FAILURE`. Only
- * the rejection that ended the wait is translated, so a predicate that fails
- * after a timeout cannot replace it.
- */
 function predicateFailures() {
   const causes = new WeakMap<Error, { readonly cause: unknown }>();
   return {
@@ -201,7 +177,7 @@ function predicateFailures() {
         throw standIn;
       }
     },
-    translate(cause: unknown, label: string): Error {
+    translate: (cause: unknown, label: string): Error => {
       const failure = cause instanceof Error ? causes.get(cause) : undefined;
       if (failure !== undefined) throw failure.cause;
       return translatePwError(cause, label);
@@ -211,7 +187,6 @@ function predicateFailures() {
 
 type PredicateFailures = ReturnType<typeof predicateFailures>;
 
-/** Memoizes `make` per candidate, so the view a wait predicate saw is the one the wait returns. */
 function viewOnce<Candidate extends object, View>(make: (candidate: Candidate) => View): (candidate: Candidate) => View {
   const views = new WeakMap<Candidate, View>();
   return (candidate) => {
@@ -224,15 +199,11 @@ function viewOnce<Candidate extends object, View>(make: (candidate: Candidate) =
   };
 }
 
-/**
- * The `WebResponse` over a Playwright response's metadata and a reader for its body bytes.
- * `ok` is the 2xx rule `request` and `toBeOK` hold to, not Playwright's `ok()`, which also passes status 0.
- */
 function webResponse(
   response: { url(): string; status(): number; statusText(): string; headers(): Record<string, string> },
   body: () => Promise<Buffer>,
 ): WebResponse {
-  const text = async (): Promise<string> => new TextDecoder().decode(await body());
+  const text = async (): Promise<string> => new TextDecoder('utf-8', { ignoreBOM: true }).decode(await body());
   const status = response.status();
   return {
     url: response.url(),
@@ -286,11 +257,18 @@ export interface BrowserMembers {
   addInitScript(script: string | { path: string } | (() => unknown)): Promise<void>;
   /** Adds an init script function called with one JSON argument. */
   addInitScript<Arg extends JsonValue>(script: (arg: Arg) => unknown, arg: Arg): Promise<void>;
-  /** Adds an attempt-scoped network route, optionally narrowed to one HTTP method. */
+  /** Adds an attempt-scoped network route, optionally narrowed to one HTTP method and limited to `times` requests. */
   route(
     pattern: string | RegExp | RouteMatcher,
     handler: (route: WebRoute) => void | Promise<void>,
+    options?: RouteOptions,
   ): Promise<void>;
+  /**
+   * Records the page requests that match `pattern` (every request when
+   * omitted) from every tab, without intercepting them, so a test can wait
+   * for one after an action, read the history, and count calls.
+   */
+  trackRequests(pattern?: TrackRequestsPattern, options?: TrackRequestsOptions): Promise<RequestTracker>;
   /**
    * Removes the routes registered with the same pattern: the same string or
    * `RegExp` source and flags, and the same method for a `{ method, url }`
@@ -383,7 +361,6 @@ export interface DownloadedFile {
 
 type Options = { timeout?: number } | undefined;
 
-/** The error a trigger threw, so a wait's translation keeps its classification: the trigger is test code. */
 function keepTriggerFailure(failure: () => { cause: unknown } | undefined): (cause: unknown, label: string) => Error {
   return (cause, label) => {
     const trigger = failure();
@@ -392,22 +369,11 @@ function keepTriggerFailure(failure: () => { cause: unknown } | undefined): (cau
   };
 }
 
-/**
- * What a trigger wait that failed throws: the trigger's own failure as it
- * was, else its timeout message when the call's budget ran out first.
- */
 function timeoutUnlessTrigger(call: EngineCall, cause: unknown, triggerFailure: { cause: unknown } | undefined, timedOut: () => TestError): unknown {
   if (triggerFailure !== undefined && Object.is(cause, triggerFailure.cause)) return cause;
   return callTimedOut(call) ? timedOut() : cause;
 }
 
-/**
- * Runs `trigger` once and saves the first `count` downloads it starts, in
- * start order, into the handle's directory, and reports each as a
- * `download` event, a blob of the saved file, for the attempt's folder. One budget bounds the start,
- * completion and save of every file; on failure the unfinished downloads are
- * canceled and nothing is reported after it.
- */
 async function collectDownloads(
   surface: PlaywrightSurface,
   call: EngineCall,
@@ -432,9 +398,6 @@ async function collectDownloads(
     return await withTimeout(surface.guard({ ...call, signal }, 'download', async (currentOperation) => {
       requireOpen();
       const browserContext = surface.requireContext();
-      const remote = surface.remoteDownloads();
-      if (remote !== undefined) await saveDownloadsTo(browserContext, remote.dir, currentOperation.signal);
-      requireOpen();
       let allStarted!: () => void;
       const received = new Promise<void>((resolve) => { allStarted = resolve; });
       const onDownload = (download: Download): void => {
@@ -457,13 +420,10 @@ async function collectDownloads(
       for (const [index, download] of started.entries()) {
         const suggestedFilename = download.suggestedFilename();
         const file = path.join(dir, `${String(index + 1)}-${sanitizeFilename(suggestedFilename)}`);
-        if (remote === undefined) await saveLocally(download, file, surface.unservedDownloads());
-        else await saveFromBrowser(download, remote, file, currentOperation.signal);
+        await download.saveAs(file);
         if (currentOperation.signal.aborted) throw timedOut();
         files.push({ path: file, suggestedFilename });
       }
-      // Every file is opened before any is reported, and none is once the wait gave up: a late one reports nothing into a later step.
-      // The report reads a copy of its own, so a test that moves or deletes its file right away loses nothing.
       const copies = await mkdtemp(path.join(surface.dir, 'download-report-'));
       const opened: Blob[] = [];
       for (const [index, { path: saved }] of files.entries()) {
@@ -481,7 +441,6 @@ async function collectDownloads(
   } catch (cause) {
     throw timeoutUnlessTrigger(call, cause, triggerFailure, timedOut);
   } finally {
-    // The owner closes even when a trigger never settles; late work cannot report a download.
     scope.abort();
     stopListening();
     if (!finished) {
@@ -498,16 +457,10 @@ export interface WebMetadata {
   readonly version: string;
 }
 
-/** Bind context operations and live browser metadata to an open handle. */
 export function createBrowser(surface: PlaywrightSurface, step: EngineStepFactory, resolveUrl: (url: string) => string): { members: BrowserMembers; metadata: WebMetadata } {
   const { handlers } = surface;
   const routes: StoredRoute[] = [];
 
-  /**
-   * One checked clock call as a step. `pauseAt` is compared with the page
-   * clock first: Playwright logs a call for the next documents before it
-   * runs it, so a time it refused would still move them.
-   */
   const clockStep = <Args extends unknown[]>(method: ClockCall['method'], label: ((...args: Args) => string) | undefined, build: (...args: Args) => ClockCall) => {
     const name = `context.clock.${method}`;
     return step<Args, void>({ name, ...(label === undefined ? {} : { label }) }, (call, ...args) => {
@@ -519,35 +472,30 @@ export function createBrowser(surface: PlaywrightSurface, step: EngineStepFactor
     });
   };
 
-  /** Unregisters the stored routes `match` selects, newest first. */
   const removeRoutes = async (match: (stored: StoredRoute) => boolean): Promise<void> => {
-    for (let i = routes.length - 1; i >= 0; i -= 1) {
-      const stored = routes[i]!;
-      if (!match(stored)) continue;
+    for (const stored of routes.filter(match).toReversed()) {
       await surface.unroute(stored.predicate, stored.pwHandler);
-      routes.splice(i, 1);
+      const index = routes.indexOf(stored);
+      if (index !== -1) routes.splice(index, 1);
     }
   };
 
-  /**
-   * Relative URLs and URL matching need the configured base. Resolving the
-   * empty reference yields the base itself, and raises `APP_URL_REQUIRED`
-   * when there is none.
-   */
   const baseHref = (): string => resolveUrl('');
 
-  /**
-   * What Playwright's waiter calls with each candidate of `waitForResponse`
-   * or `waitForRequest`: the test's predicate over the candidate's view, or
-   * the route pattern over its request's URL and method. The pattern compiles
-   * here, before the wait, so an invalid glob fails before anything waits.
-   */
+  const requestViews = new WeakMap<Request, WebRequest>();
+  const requestView = (request: Request): WebRequest => {
+    const known = requestViews.get(request);
+    if (known) return known;
+    const view = webRequest(request);
+    requestViews.set(request, view);
+    return view;
+  };
+
   const waitMatcher = <Candidate, View>(
     wanted: NormalizedRoutePattern | ((view: View) => unknown),
     requestOf: (candidate: Candidate) => Request,
     failures: PredicateFailures,
   ): ((view: (candidate: Candidate) => View) => (candidate: Candidate) => boolean | Promise<boolean>) => {
-    // The context also reports what a service worker fetches itself, which a page never saw: the wait is for a request of a page, in any tab.
     const ofPage = (candidate: Candidate): boolean => requestOf(candidate).serviceWorker() === null;
     if (typeof wanted === 'function') return (view) => (candidate) => ofPage(candidate) && failures.call(wanted, view(candidate));
     const { matches } = urlPattern(wanted.url, baseHref);
@@ -566,17 +514,6 @@ export function createBrowser(surface: PlaywrightSurface, step: EngineStepFactor
     );
   });
 
-  /**
-   * The `PageResponse` over one response a wait saw. Its body is read once,
-   * when first asked for. While the wait runs, a read is bounded by
-   * `waitSignal` only, since the wait's own timeout already bounds a predicate
-   * that reads it; a read still pending when the wait ends is cancelled with
-   * it, unless its response is the one the wait returns. `settle` starts
-   * reading that response at once, while the browser still holds the body. A
-   * read that starts after the wait is a step of its own on the action
-   * budget: the wait's timeout bounds the match, never a body still
-   * streaming in behind headers that already arrived.
-   */
   const responseView = (response: Response, waitSignal: AbortSignal) => {
     let started: Promise<() => Promise<Buffer>> | undefined;
     let settled = false;
@@ -585,7 +522,6 @@ export function createBrowser(surface: PlaywrightSurface, step: EngineStepFactor
     const read = async (): Promise<Buffer> => {
       if (!settled && !waitSignal.aborted) {
         const inWait = await raceAbort(start(), waitSignal, 'waitForResponse body').catch((cause: unknown) => {
-          // The wait returned this response while the read was pending: it goes on as a read of that response.
           if (settled) return undefined;
           throw cause;
         });
@@ -598,7 +534,6 @@ export function createBrowser(surface: PlaywrightSurface, step: EngineStepFactor
       response: view,
       settle(): PageResponse {
         settled = true;
-        // Never rejects: `readResponseBody` keeps a failed read for the readers.
         void start();
         return view;
       },
@@ -606,19 +541,20 @@ export function createBrowser(surface: PlaywrightSurface, step: EngineStepFactor
   };
 
 
-  const route = (pattern: string | RegExp | RouteMatcher, handler: (route: WebRoute) => void | Promise<void>, call: EngineCall): Promise<void> => {
+  const route = (
+    pattern: string | RegExp | RouteMatcher,
+    handler: (route: WebRoute) => void | Promise<void>,
+    options: RouteOptions | undefined,
+    call: EngineCall,
+  ): Promise<void> => {
     const wirePattern = toRoutePattern('context.route', pattern);
+    const times = routeTimes(options);
     const { matches } = urlPattern(wirePattern.url, baseHref);
     const predicate = (url: URL) => matches(url.href);
-    /** `route.fetch`, bounded by the action timeout of the step that registered the route, as no step awaits a handler. */
     const fetchMs = call.timeoutMs;
-    // Playwright never surfaces a throwing route handler to the test, so a
-    // contract violation (no decision, two decisions) or a failing handler
-    // goes out as the handle's error event, which fails the next step with its real cause.
     const handleRoute = async (pwRoute: Route): Promise<void> => {
       let decided = false;
       const request = pwRoute.request();
-      // Noted before the abort, so a navigation it fails reads as aborted by the test.
       const abort = async (): Promise<void> => {
         surface.noteRouteAbort(request);
         await pwRoute.abort();
@@ -629,9 +565,6 @@ export function createBrowser(surface: PlaywrightSurface, step: EngineStepFactor
         }
         decided = true;
       };
-      // Validation runs before `decide`, so a rejected option leaves the
-      // request to the abort below. A Playwright call that fails after the
-      // decision aborts too, rather than leaving the page's request pending.
       const decideWith = async (name: string, act: () => Promise<void>): Promise<void> => {
         decide(name);
         try {
@@ -671,15 +604,18 @@ export function createBrowser(surface: PlaywrightSurface, step: EngineStepFactor
         },
         continue: async (overrides) => {
           const { headers, ...decision } = parseContinue(overrides, request.url(), resolveUrl);
-          // `continue` skips every route registered before this one, the
-          // configured-headers route included, so it merges those headers itself.
           const configured = surface.configuredHeaders(decision.url ?? request.url());
-          await decideWith('continue', () => pwRoute.continue({
-            ...decision,
-            ...(headers === undefined && configured === undefined
-              ? {}
-              : { headers: { ...lowercaseNames(headers ?? request.headers()), ...configured } }),
-          }));
+          await decideWith('continue', () => {
+            const continued = pwRoute.continue({
+              ...decision,
+              ...(headers === undefined && configured === undefined
+                ? {}
+                : { headers: { ...lowercaseNames(headers ?? request.headers()), ...configured } }),
+            });
+            const announced = requestViews.get(request);
+            if (announced) Object.assign(announced, webRequest(request));
+            return continued;
+          });
         },
         fallback: async (...args: unknown[]) => {
           requireNoArguments('route.fallback', args);
@@ -700,23 +636,22 @@ export function createBrowser(surface: PlaywrightSurface, step: EngineStepFactor
         if (!decided) await abort().catch(() => undefined);
       }
     };
-    // Tracked so `flush` waits for a handler still running.
     const pwHandler = (pwRoute: Route): Promise<void> => {
-      // A route narrowed to another method steps aside for the routes
-      // registered before it, exactly as if its URL predicate had not
-      // matched: the request still reaches an older route, or the network.
-      if (!routeMethodMatches(wirePattern, pwRoute.request().method())) {
-        // Nothing awaits a route handler; a fallback that fails because the
-        // page closed under the request is dropped, as the configured
-        // headers route drops its own.
+      if (!routeMethodMatches(wirePattern, pwRoute.request().method()) || limit?.admit() === false) {
         return pwRoute.fallback().catch(() => undefined);
       }
-      const work = handleRoute(pwRoute);
+      const work = limit === undefined ? handleRoute(pwRoute) : handleRoute(pwRoute).finally(() => limit.settle());
       handlers.track('route', work);
       return work;
     };
+    const stored: StoredRoute = { pattern: wirePattern, pwHandler, predicate };
+    const limit = times === undefined ? undefined : new RouteLimit(times, () => {
+      const index = routes.indexOf(stored);
+      if (index !== -1) routes.splice(index, 1);
+      void surface.detachRoute(predicate, pwHandler);
+    });
     return surface.guard(call, 'route', async () => {
-      routes.push({ pattern: wirePattern, pwHandler, predicate });
+      routes.push(stored);
       await surface.route(predicate, pwHandler);
     });
   };
@@ -731,7 +666,21 @@ export function createBrowser(surface: PlaywrightSurface, step: EngineStepFactor
       const source = await testInitScriptSource(script, rest.length === 0 ? undefined : { arg: rest[0] }, (file) => surface.projectPath(file));
       await surface.guard(call, 'addInitScript', () => surface.addInitScript(source));
     }) as BrowserMembers['addInitScript'],
-    route: step<[pattern: string | RegExp | RouteMatcher, handler: (route: WebRoute) => void | Promise<void>], void>({ name: 'context.route', label: (pattern) => patternLabel(pattern) }, (call, pattern: string | RegExp | RouteMatcher, handler: (route: WebRoute) => void | Promise<void>) => route(pattern, handler, call)),
+    route: step<[pattern: string | RegExp | RouteMatcher, handler: (route: WebRoute) => void | Promise<void>, options?: RouteOptions], void>(
+      { name: 'context.route', label: (pattern) => patternLabel(pattern) },
+      (call, pattern, handler, options) => route(pattern, handler, options, call),
+    ),
+    trackRequests: step<[pattern?: TrackRequestsPattern, options?: TrackRequestsOptions], RequestTracker>(
+      { name: 'context.trackRequests', label: (pattern) => trackPatternLabel(pattern) },
+      (call, pattern, options) => {
+        const parsed = parseTrackRequestsOptions(options);
+        const compiled = compileTrackPattern(pattern, baseHref);
+        return surface.guard(call, 'trackRequests', async () => {
+          surface.requireContext();
+          return createRequestTracker(surface.requestTrackers, step, compiled, parsed);
+        });
+      },
+    ),
     unroute: step({ name: 'context.unroute', label: (pattern) => patternLabel(pattern) }, (call, pattern: string | RegExp | RouteMatcher) => {
       const wirePattern = toRoutePattern('context.unroute', pattern);
       return surface.guard(call, 'unroute', () => removeRoutes((stored) => routePatternsEqual(stored.pattern, wirePattern)));
@@ -744,10 +693,7 @@ export function createBrowser(surface: PlaywrightSurface, step: EngineStepFactor
         const failures = predicateFailures();
         const match = waitMatcher(toWaitPattern('context.waitForResponse', pattern), (response: Response) => response.request(), failures);
         return surface.guard(call, 'waitForResponse', async (currentOperation) => {
-          // On the context: the tab that answers need not be the active one, as `screen` stays on the first.
           const browserContext = surface.requireContext();
-          // Ends the body reads of the responses the wait passed over once it settles,
-          // so a predicate still reading one stops instead of holding it for the context.
           const waited = new AbortController();
           const reads = AbortSignal.any([currentOperation.signal, waited.signal]);
           try {
@@ -771,21 +717,18 @@ export function createBrowser(surface: PlaywrightSurface, step: EngineStepFactor
         const failures = predicateFailures();
         const match = waitMatcher(toWaitPattern('context.waitForRequest', pattern), (request: Request) => request, failures);
         return surface.guard(call, 'waitForRequest', async (currentOperation) => {
-          const view = viewOnce(webRequest);
           const request = await surface.requireContext().waitForEvent('request', {
-            predicate: match(view),
+            predicate: match(requestView),
             timeout: currentOperation.timeoutMs,
             signal: currentOperation.signal,
           });
-          return view(request);
+          return requestView(request);
         }, failures.translate);
       },
     ),
     cookies: step({ name: 'context.cookies', label: cookieUrlsLabel }, (call, urls?: string | readonly string[]) => {
       const targets = resolveCookieUrls(urls, resolveUrl);
       return surface.guard(call, 'cookies', async () => {
-        // The driver reads an empty list as no filter; a list that came out
-        // empty must not widen to every site's cookies.
         const cookies = targets?.length === 0 ? [] : await surface.requireContext().cookies(targets);
         return cookies.map(
           (cookie): Cookie => ({
@@ -804,11 +747,6 @@ export function createBrowser(surface: PlaywrightSurface, step: EngineStepFactor
     setCookies: step({ name: 'context.setCookies' }, (call, cookies: readonly Cookie[]) => {
       validateCookies(cookies);
       const scheme = new URL(baseHref()).protocol === 'https:' ? 'https' : 'http';
-      // The harness's URL rule decides which cookie targets are admitted; a
-      // domain cookie is checked as the origin it would be sent to. The rule
-      // admits `about:blank` for navigation, which holds no cookie. A `url`
-      // cookie is set on the URL the rule resolved, so a relative one lands
-      // on the base URL the way `goto` would.
       const targets = cookies.map((cookie) => {
         const target = resolveCookieUrl(cookie.url === undefined ? `${scheme}://${cookie.domain.replace(/^\./, '')}` : cookie.url, resolveUrl);
         return cookie.url === undefined ? { domain: cookie.domain, path: cookie.path ?? '/' } : { url: target };
@@ -847,17 +785,15 @@ export function createBrowser(surface: PlaywrightSurface, step: EngineStepFactor
         const problem = mediaProblem((name) => `context.emulateMedia({ ${name} })`, key, media[key]);
         if (problem !== undefined) throw new TestError('INVALID_ARGUMENT', problem);
       }
-      // Read once, so a test that changes its object later changes nothing here.
       const requested = obj({ colorScheme: media.colorScheme, reducedMotion: media.reducedMotion });
       await surface.guard(call, 'emulateMedia', () => surface.emulateMedia(requested));
     }),
-    setNetwork: step({ name: 'context.setNetwork', label: (state) => String(state) }, async (call, state: 'online' | 'offline') => {
+    setNetwork: step({ name: 'context.setNetwork', label: (state: unknown) => String(state) }, async (call, state: 'online' | 'offline') => {
       if (state !== 'online' && state !== 'offline') {
         throw new TestError('INVALID_ARGUMENT', `context.setNetwork takes "online" or "offline", got ${JSON.stringify(state)}`);
       }
       await surface.guard(call, 'setNetwork', () => surface.setOffline(state === 'offline'));
     }),
-    // A step, so the registration is recorded as `context.onDialog`.
     onDialog: step({ name: 'context.onDialog' }, async (_call, handler: DialogHandler) => {
       const unsubscribe = surface.dialogs.add(handler);
       return async () => unsubscribe();
@@ -880,7 +816,6 @@ export function createBrowser(surface: PlaywrightSurface, step: EngineStepFactor
         return collectDownloads(surface, call, trigger, count, 'context.waitForDownloads');
       },
     ),
-    // Steps, so an argument a check refuses rejects like a failed call.
     clock: {
       install: clockStep('install', (value) => clockInstallLabel(value), (options?: { time?: number | string | Date }) => {
         rejectUnknownOptions('context.clock.install', options, ['time']);

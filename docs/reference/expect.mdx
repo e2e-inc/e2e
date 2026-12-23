@@ -164,6 +164,9 @@ the state the browser applies, not the attribute alone, as in Playwright:
   that fieldset's first `<legend>`.
 - `aria-disabled="true"` on an ancestor disables the widgets below it until
   an `aria-disabled="false"` cuts the chain.
+- `aria-disabled` counts only on a role that supports it, such as `button`,
+  `link`, `textbox`, or `option`. A `<div>`, a `<li>`, or an `<a>` without
+  `href` stays enabled.
 
 #### `toBeEditable`
 
@@ -263,6 +266,25 @@ exists, so `not.toContainText(['Deleted'])` fails while any match contains
 `Deleted`.
 </Note>
 
+Both list forms check order. To check a complete list of exact, normalized
+strings in any order, read every row in the intended list with
+[`allTextContents()`](/reference/screen#alltextcontents) and compare sorted
+copies with [`toEqual`](#toequal). Each string must appear the expected
+number of times. This comparison rejects extra rows and does not match
+substrings or regular expressions.
+
+`allTextContents()` does not wait. Wait for the page to confirm that the
+current list finished loading. Polling the rows alone can pass before the
+final batch arrives. In the example below, `Items loaded` appears only after
+that batch. A single read can miss rows in a paginated or virtualized list.
+
+```ts
+const rows = screen.getByRole('list', 'Items').getByRole('listitem');
+await screen.getByText('Items loaded').waitFor();
+const actual = await rows.allTextContents();
+expect([...actual].sort()).toEqual(['Beta', 'Alpha'].sort());
+```
+
 #### `toHaveValue`
 
 Waits for a control's value, compared as it is.
@@ -285,6 +307,9 @@ await expect(screen.getByLabel('Search')).toHaveValue('');
   built-in `.value`, clamped to its range. A `slider` or `spinbutton`
   with none reads as `''`, and any other widget with none, such as an
   indeterminate `<progress>`, has no value and is refused.
+- On the web, a `textbox` or `searchbox` that is not a native form control or
+  an editor reads its rendered text. Such a `combobox` reads the text of its
+  contents, so a select-only combobox reads the option it shows.
 - On a device, a node reads the accessibility value the platform reports.
   Android drops the value of a non-editable node when it repeats the node's
   label.
@@ -392,7 +417,11 @@ await expect(screen).toHaveScreenshot('landing.png', { fullPage: true });
 ```
 
 Both forms take the [Screenshot options](#screenshot-options). `fullPage` and
-`clip` are for `expect(screen)` only: a locator compares its match's box.
+`clip` are for `expect(screen)` only: a locator compares its match's box. A
+match larger than the viewport is compared whole on an engine that captures
+`fullPage`, and only its part inside the viewport on the others or when the
+page is past the size the browser captures in one screenshot (32,767 pixels on
+a side in Firefox, 16,384 in Electron).
 
 | Property | Value |
 | --- | --- |
@@ -441,7 +470,9 @@ Both forms take the [Screenshot options](#screenshot-options). `fullPage` and
   default `threshold` and `scale`, and the default `maxDiffPixels` and `maxDiffPixelRatio`
   of a call that sets neither.
 - `mask` lists locators painted over before comparing, for content that
-  changes from run to run.
+  changes from run to run. On the web and Electron, a hidden match that keeps
+  its box, such as one under `visibility: hidden`, is painted over too, unless
+  it is inside a frame: there a hidden frame hides it, and nothing is painted.
 - `maskColor` is the color of the `mask` boxes, as `#rrggbb`.
 - `timeout` is the assertion budget in milliseconds.
 
@@ -558,7 +589,8 @@ expect(payload).toEqual({ ok: true, items: [{ sku: 'a' }] });
   equal `-0`.
 - Arrays and plain objects compare by their contents, `Date` by time,
   `RegExp` by source and flags, `Map` and `Set` by their entries. Each entry must match
-  a distinct entry in the other collection, in any order.
+  a distinct entry in the other collection, in any order. A `Map` or `Set`
+  subclass can equal its base type when their entries match.
 - A property whose value is `undefined` is treated as absent, and a sparse
   array equals one holding `undefined`.
 - Class types are not compared: a class instance equals a plain object with
@@ -930,6 +962,9 @@ ASSERTION_FAILED: 2 soft assertions failed
 - Once the body has settled, and before `afterEach`, the attempt fails with
   one `ASSERTION_FAILED` that lists every kept failure in order. The error's
   source line is the first soft matcher that failed.
+- A soft locator matcher keeps the `LOCATOR_AMBIGUOUS` error of a locator
+  that matches more than one node as a failure too. Other errors, such as an
+  invalid option or a denied read, still throw.
 - A soft locator or browser matcher is still a recorded `expect.<matcher>`
   step, marked failed, so the report shows where in the flow it landed.
 - A soft value matcher is not a step, the same as a hard one; its failure

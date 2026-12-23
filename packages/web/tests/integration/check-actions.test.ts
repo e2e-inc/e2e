@@ -1,14 +1,3 @@
-/**
- * `check` and `uncheck` against a real page, through both kinds of target the
- * engine acts on: a deterministic locator and an element handle from an agent
- * observation. A control the app replaces or navigates away from once it is
- * picked took the click, so the action is done; a control the click never
- * reached stays a stale node, one that commits its state after a timer is
- * waited for, and one the click never changes fails at the deadline. A box
- * the app sets to the wanted state while the check waits for it is not
- * clicked, on Chromium and WebKit.
- */
-
 import { existsSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -58,10 +47,6 @@ const test = it.extend<{ page: Page }>({
 
 const KINDS = ['locator', 'element'] as const;
 
-/**
- * The control as the engine would hold it: a locator, or the element handle
- * an observed ref resolves to, made on first use from the walk's in-page array.
- */
 async function targetOf(page: Page, kind: (typeof KINDS)[number], selector: string): Promise<ActionTarget> {
   const locator = page.locator(selector);
   if (kind === 'locator') return { kind, locator };
@@ -69,10 +54,8 @@ async function targetOf(page: Page, kind: (typeof KINDS)[number], selector: stri
   return { kind, element: await walk.at(0) };
 }
 
-/** A refusal waits out the whole deadline, so the cases that expect one take a short one. */
 const REFUSAL_TIMEOUT_MS = 500;
 
-/** Performs one action and returns the contract error it failed with, classified as the engine reports it. */
 async function perform(target: ActionTarget, action: LocatorAction, timeoutMs = 2000): Promise<Error | undefined> {
   try {
     await dispatchLocatorAction(target, action, { timeoutMs, signal: new AbortController().signal }, () => {
@@ -84,7 +67,6 @@ async function perform(target: ActionTarget, action: LocatorAction, timeoutMs = 
   }
 }
 
-/** Clicks the page saw, counted in the page. */
 function clicks(page: Page): Promise<number> {
   return page.evaluate(() => (window as unknown as { clicks: number }).clicks);
 }
@@ -125,12 +107,35 @@ describe.each(KINDS)('through the %s target', (kind) => {
     expect(await clicks(page)).toBe(2);
   });
 
+  test('reads the native checked state and type, not getters the page defines on the box', async ({ page }) => {
+    await page.setContent(`<label><input type="checkbox" id="all">Select all</label>
+    <label><input is="digest-switch" type="checkbox" id="digest">Daily digest</label><script>
+      const all = document.getElementById('all');
+      all.indeterminate = true;
+      const { get, set } = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'checked');
+      Object.defineProperty(all, 'checked', { set, get() { return this.indeterminate || get.call(this); } });
+      customElements.define('digest-switch', class extends HTMLInputElement { get type() { return 'switch'; } }, { extends: 'input' });
+    </script>`);
+    expect(await perform(await targetOf(page, kind, '#all'), { kind: 'check' })).toBeUndefined();
+    expect(await page.isChecked('#all')).toBe(true);
+    expect(await perform(await targetOf(page, kind, '#digest'), { kind: 'check' })).toBeUndefined();
+    expect(await page.isChecked('#digest')).toBe(true);
+  });
+
   test('checks an ARIA checkbox', async ({ page }) => {
     await page.setContent(`
       <div role="checkbox" id="box" aria-checked="false" tabindex="0"
         onclick="this.setAttribute('aria-checked', String(this.getAttribute('aria-checked') !== 'true'))">Notify</div>`);
     expect(await perform(await targetOf(page, kind, '#box'), { kind: 'check' })).toBeUndefined();
     expect(await page.getAttribute('#box', 'aria-checked')).toBe('true');
+  });
+
+  test('checks a native option by its aria-checked', async ({ page }) => {
+    await page.setContent(`
+      <select multiple onchange="this.options[0].ariaChecked = String(this.options[0].selected)">
+        <option id="blue" aria-checked="false">Blue</option><option>Red</option></select>`);
+    expect(await perform(await targetOf(page, kind, '#blue'), { kind: 'check' })).toBeUndefined();
+    expect(await page.$eval('#blue', (option: HTMLOptionElement) => [option.selected, option.ariaChecked])).toEqual([true, 'true']);
   });
 
   test('waits for a controlled checkbox that commits its state after a timer', async ({ page }) => {
@@ -148,6 +153,12 @@ describe.each(KINDS)('through the %s target', (kind) => {
         onclick="setTimeout(() => this.setAttribute('aria-checked', String(this.getAttribute('aria-checked') !== 'true')), 300)">Wi-Fi</button>`);
     expect(await perform(await targetOf(page, kind, '#toggle'), { kind: 'uncheck' })).toBeUndefined();
     expect(await page.getAttribute('#toggle', 'aria-checked')).toBe('false');
+  });
+
+  test('checks the checkbox a switch label wraps, not the label', async ({ page }) => {
+    await page.setContent('<label role="switch" aria-checked="false" id="sms"><input type="checkbox" id="box" hidden>SMS reminders</label>');
+    expect(await perform(await targetOf(page, kind, '#sms'), { kind: 'check' })).toBeUndefined();
+    expect(await page.isChecked('#box')).toBe(true);
   });
 
   test('fails a rejected click on a control a later re-render replaces', async ({ page }) => {
@@ -190,9 +201,13 @@ describe.each(KINDS)('through the %s target', (kind) => {
     });
   });
 
-  test('refuses a control that cannot be checked', async ({ page }) => {
-    await page.setContent('<button id="go">Go</button>');
+  test('refuses a control that cannot be checked, and the text inside a non-button switch', async ({ page }) => {
+    await page.setContent(`
+      <button id="go">Go</button>
+      <div role="switch" aria-checked="false" tabindex="0" onclick="this.setAttribute('aria-checked', 'true')"><span id="wifi">Wi-Fi</span></div>`);
     expect(await perform(await targetOf(page, kind, '#go'), { kind: 'check' })).toMatchObject({ code: 'NOT_ACTIONABLE' });
+    expect(await perform(await targetOf(page, kind, '#wifi'), { kind: 'check' }, REFUSAL_TIMEOUT_MS)).toMatchObject({ code: 'NOT_ACTIONABLE' });
+    expect(await page.getAttribute('[role=switch]', 'aria-checked')).toBe('false');
   });
 });
 
@@ -230,6 +245,35 @@ describe('a locator that matches another control after the state read', () => {
     expect(await perform({ kind: 'locator', locator: moved }, { kind: 'check' })).toBeUndefined();
     expect(await page.isChecked('#first')).toBe(true);
     expect(await page.isChecked('#second')).toBe(false);
+  });
+
+  test('checks the control the locator matches once its hidden frame shows', async ({ page }) => {
+    await page.setContent('<iframe hidden srcdoc="<input type=checkbox id=old checked data-pick><input type=checkbox id=new>"></iframe>');
+    const locator = page.frameLocator('iframe').locator('[data-pick]');
+    let shown = false;
+    const revealed = new Proxy(locator, {
+      get(real, property) {
+        if (property === 'elementHandle') {
+          return async (options?: { timeout?: number }) => {
+            const element = await real.elementHandle(options);
+            if (!shown) {
+              shown = true;
+              await page.evaluate(() => {
+                const frame = document.querySelector('iframe')!;
+                frame.contentDocument!.getElementById('old')!.removeAttribute('data-pick');
+                frame.contentDocument!.getElementById('new')!.setAttribute('data-pick', '');
+                frame.hidden = false;
+              });
+            }
+            return element;
+          };
+        }
+        const value: unknown = Reflect.get(real, property);
+        return typeof value === 'function' ? value.bind(real) : value;
+      },
+    });
+    expect(await perform({ kind: 'locator', locator: revealed }, { kind: 'check' })).toBeUndefined();
+    expect(await page.frameLocator('iframe').locator('#new').isChecked()).toBe(true);
   });
 });
 
@@ -452,7 +496,6 @@ describe('a checkbox or radio an observation lists over no box', () => {
         expect(await perform({ kind: 'element', element }, { kind: 'tap' }), node.name ?? '').toBeUndefined();
         expect(await element.evaluate((input) => (input as HTMLInputElement).checked), node.name ?? '').toBe(true);
       }
-      // The one a `display: contents` label holds is left out; a tap on the label text sets it.
       const text = nodes.find((node) => node.text === 'Contents');
       expect(text).toBeDefined();
       expect(await perform({ kind: 'element', element: await published.element(text!.ref.id) }, { kind: 'tap' })).toBeUndefined();
@@ -498,15 +541,12 @@ describe('a selectOption for an option the select does not have', () => {
     const missing = await perform(target, { kind: 'selectOption', value: 'Poland' }, REFUSAL_TIMEOUT_MS);
     expect(missing).toMatchObject({ code: 'NOT_ACTIONABLE', retryable: false });
     expect(missing?.message).toMatch(/^selectOption found no option labeled "Poland": .*Timeout \d+ms exceeded/s);
-    // Playwright's own words for the cause: the headline above is chosen from this line.
     expect(missing?.message).toContain('did not find some options');
-    // A select that was disabled while its options loaded still lacks the option once it is enabled.
     await page.setContent('<select id="late" disabled><option>Germany</option></select>');
     void page.evaluate(() => setTimeout(() => ((document.getElementById('late') as HTMLSelectElement).disabled = false), 150));
     const late = await perform({ kind: 'locator', locator: page.locator('#late') }, { kind: 'selectOption', value: 'Poland' }, 1000);
     expect(late?.message).toMatch(/^selectOption found no option labeled "Poland": /);
     await page.setContent('<select id="country"><option>Germany</option><option>France</option></select>');
-    // An option the select has is still selected.
     expect(await perform(target, { kind: 'selectOption', value: 'France' }, REFUSAL_TIMEOUT_MS)).toBeUndefined();
   });
 });
@@ -525,7 +565,6 @@ describe('an action cancelled while its stand-in read is in flight', () => {
     for (const [selector, action] of [['#install', { kind: 'tap' }], ['#install', { kind: 'check' }], ['#plain', { kind: 'tap' }]] as const) {
       await page.setContent(`${ELEMENT_PLUS_PAGE}<input type="checkbox" id="plain">`);
       const target = await targetOf(page, kind, selector);
-      // Holds the page's main thread, so the read waits behind it until after the abort.
       await page.evaluate(() => setTimeout(() => { const until = Date.now() + 400; while (Date.now() < until); }, 0));
       const controller = new AbortController();
       setTimeout(() => controller.abort(new Error('cancelled')), 100);
@@ -539,7 +578,6 @@ describe('an action cancelled while its stand-in read is in flight', () => {
   });
 });
 
-/** Chromium, and WebKit when its build is installed: the run may lack it, as CI does. */
 const ENGINES = [
   { name: 'Chromium', options: {}, installed: true },
   { name: 'WebKit', options: { browser: 'webkit' }, installed: existsSync(webkit.executablePath()) },
@@ -564,7 +602,6 @@ describe.each(ENGINES)('a box the app checks while the check waits for it, in $n
     const shown = await testPage(handle);
     await shown.setContent('<input type="checkbox" id="box" disabled onchange="window.saved = this.checked">');
     const [box] = await handle.locate({ kind: 'custom', type: 'selector', value: '#box' }, call());
-    // A settings page that loads the saved preference, then enables the box.
     await shown.evaluate(() => {
       setTimeout(() => {
         const loaded = document.querySelector<HTMLInputElement>('#box')!;

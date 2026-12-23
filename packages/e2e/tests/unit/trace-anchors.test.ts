@@ -1,5 +1,3 @@
-/** Anchors: the step's delta as relocatable descriptors, both what appeared and what vanished. */
-
 import { describe, expect, it } from 'vitest';
 import { deltaEvidenced, deltaMismatch, describeDelta } from '@e2e-dev/core/lib/cache/anchors';
 import { MAX_TRACE_ANCHORS } from '@e2e-dev/core/lib/cache/trace';
@@ -24,7 +22,6 @@ const emptyMarker = node('m0', { role: 'status', name: 'Marker', text: 'empty' }
 const savedMarker = node('m1', { role: 'status', name: 'Marker', text: 'saved' });
 const row = node('r', { role: 'link', name: 'PB-Twin-Alpha', selector: 'a[href="/pb/1"]' });
 const toast = node('t', { text: 'Playbook saved' });
-// A flow editor's node: a box only a test id minted per node identifies.
 const mintedA = 'rf__node-3f9c2a1b-7d4e-4c1a-9b2e-0a1b2c3d4e5f';
 const mintedB = 'rf__node-8e21d0c4-5b6a-4f3e-8d2c-1a0b9c8d7e6f';
 const canvasNode = (id: string, testId: string) => node(id, { role: 'box', testId });
@@ -33,7 +30,6 @@ describe('describeDelta', () => {
   it('keeps what appeared and what vanished, compared by descriptor rather than by id, and is empty when unchanged', () => {
     const start = nodes([heading, emptyMarker]);
     const end = nodes([
-      // Same heading, freshly minted id: not a delta.
       node('h2', { role: 'heading', name: 'Playbooks' }),
       savedMarker,
       row,
@@ -95,6 +91,40 @@ describe('describeDelta', () => {
     expect(delta.appeared[0]).toEqual({ role: 'listitem', text: 'Row 0' });
     expect(delta.appeared.at(-1)).toEqual({ role: 'listitem', text: `Row ${MAX_TRACE_ANCHORS - 1}` });
     expect(describeDelta(end, none, false).gone).toEqual(delta.appeared);
+    const inputs = [{ pointer: '/name', value: 'Row' }];
+    expect(describeDelta(none, end, false, inputs).incomplete).toBe(true);
+    const full = nodes([...list.slice(0, MAX_TRACE_ANCHORS), savedMarker]);
+    expect(describeDelta(none, full, false, inputs).incomplete).toBe(true);
+  });
+
+  it('ignores ticking announcements on both sides of a fresh fill', () => {
+    const screen = (time: string) => nodes([
+      node('sync', { role: 'alert', text: 'Last sync ' + time }),
+      node('status', { role: 'status', text: 'Viewing Alpha at ' + time }),
+    ]);
+    expect(describeDelta(screen('12:01'), screen('12:02'), false, [{ pointer: '/name', value: 'Alpha' }]))
+      .toEqual({ appeared: [], gone: [] });
+  });
+
+  it('rejects a visible error behind the same accessible success label', () => {
+    const message = (text: string) => nodes([node('s', { role: 'status', name: 'Saved', text })]);
+    const inputs = [{ pointer: '/name', value: 'Beta' }];
+    const { appeared: endAnchors } = describeDelta(none, message('Saved'), false, inputs);
+    const failed = deltaMismatch({ endAnchors }, message('Failed to save Beta'), none, inputs);
+    expect(failed?.missing).toEqual(endAnchors);
+    expect(failed?.unrecordedAlerts).toHaveLength(1);
+  });
+
+  it('keeps an empty search field scoped when a sibling form has the same field', () => {
+    const form = (name: string, value?: string) => {
+      const search = node(name, { role: 'searchbox', name: 'Search', ...(value === undefined ? {} : { value }) });
+      const legend = node(name + 'Legend', { text: name });
+      return [node(name + 'Form', { role: 'group', name, children: [legend, search] }), legend, search];
+    };
+    const start = nodes([...form('People'), ...form('Orders')]);
+    const end = nodes([...form('People', 'Alpha'), ...form('Orders')]);
+    const delta = describeDelta(start, end, false, [{ pointer: '/name', value: 'Alpha' }]);
+    expect(delta.gone).toEqual([{ role: 'searchbox', name: 'Search', within: 'People' }]);
   });
 
   it('records typed field values redacted, and never carries a secure value or secret plaintext', () => {
@@ -337,7 +367,6 @@ describe('describeDelta', () => {
     const recorded = { endAnchors: delta.appeared, goneAnchors: delta.gone };
 
     expect(deltaMismatch(recorded, end, start)).toBeUndefined();
-    // Status reads "Express" too, so the vanished label cannot be recorded by text alone.
     expect(delta.gone).not.toContainEqual({ text: 'Express' });
     expect(delta.gone).toContainEqual({ role: 'radio', name: 'Express' });
     expect(delta.gone).toContainEqual({ text: 'Standard' });
@@ -377,6 +406,21 @@ describe('deltaMismatch', () => {
     expect(holds([savedAnchor], [savedMarker, declined])).toBe(false);
     expect(holds([savedAnchor], [savedMarker, declined], [declined])).toBe(true);
     expect(holds([savedAnchor, { role: 'alert', text: 'Card declined' }], [savedMarker, declined])).toBe(true);
+
+    const rollback = node('r', { role: 'status', text: 'Save failed. Transaction rolled back.' });
+    const inputs = [{ pointer: '/name', value: 'Beta123456789' }];
+    const failed = node('f', { role: 'status', text: 'Failed to save Beta123456789' });
+    const mismatch = deltaMismatch({ endAnchors: [savedAnchor] }, nodes([savedMarker, rollback, failed]), none, inputs);
+    expect(mismatch?.unrecordedAlerts).toEqual([{ role: 'status', text: rollback.text }, { role: 'status', text: failed.text }]);
+
+    const created = { role: 'alert', text: 'Created Beta123456789 at 12:04:31' };
+    const current = node('a', { role: 'alert', text: 'Created Beta123456789 at 13:05:32' });
+    const stale = node('a', { role: 'alert', text: 'Created Alpha12345678 at 13:05:32' });
+    const replaced = { endAnchors: [created], goneAnchors: [{ role: 'alert', text: stale.text! }] };
+    expect(deltaMismatch(replaced, nodes([current]), nodes([stale]), inputs)).toBeUndefined();
+    expect(deltaEvidenced(replaced, nodes([current]), [], inputs)).toBe(false);
+    expect(deltaMismatch(replaced, nodes([current, stale]), nodes([stale]), inputs)?.present).toEqual(replaced.goneAnchors);
+    expect(deltaMismatch({ endAnchors: [created] }, nodes([stale]), none, inputs)?.missing).toEqual([created]);
   });
 
   it('masks volatile clock times, ISO instants, and ordinal dates as placeholders when comparing alerts', () => {
@@ -408,7 +452,6 @@ describe('deltaMismatch', () => {
     expect(holds([mintedAnchor], [canvasNode('b', mintedB)])).toBe(true);
     expect(holds([mintedAnchor], [canvasNode('b', 'rf__edge-8e21d0c4-5b6a-4f3e-8d2c-1a0b9c8d7e6f')])).toBe(false);
     expect(holds([mintedAnchor], [node('b', { role: 'button', name: 'Delete', testId: mintedB })])).toBe(false);
-    // Vanished anchors stay exact rather than matching by shape.
     expect(holds([], [heading, canvasNode('b', mintedB)], [heading, canvasNode('a', mintedA)], [mintedAnchor])).toBe(true);
     expect(holds([], [heading, canvasNode('a', mintedA)], [heading, canvasNode('a', mintedA)], [mintedAnchor])).toBe(false);
   });

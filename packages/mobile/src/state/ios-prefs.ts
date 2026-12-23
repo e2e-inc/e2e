@@ -1,8 +1,3 @@
-/**
- * Live `cfprefsd` preference export, validation, import, and stale-domain
- * cleanup for local iOS simulator containers and App Groups.
- */
-
 import { chmodSync, lstatSync, mkdirSync, readdirSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { EngineError } from '@e2e-dev/core/engine';
@@ -12,16 +7,10 @@ import {
   isValidPlistName,
   MAX_STATE_UNCOMPRESSED_BYTES,
 } from './codec.ts';
-import type { CommandExecOptions, StateCommandRunner } from './runner.ts';
+import { commandFailure, type CommandExecOptions, type StateCommandRunner } from './runner.ts';
 
 const EMPTY_PLIST = /<dict\s*\/>\s*<\/plist>/;
 
-/**
- * Resolves `<containerDir>/Library/Preferences` only when every existing
- * ancestor (`Library`, `Preferences`) is a real directory strictly inside
- * `containerDir` (never following symlinks outside the sandbox). Missing
- * directories are allowed so live unflushed `cfprefsd` domains still export.
- */
 function resolveSafeIosPrefsDir(containerDir: string): { readonly prefsDir: string; readonly exists: boolean } | undefined {
   let canonicalRoot: string;
   try {
@@ -62,7 +51,6 @@ function resolveSafeIosPrefsDir(containerDir: string): { readonly prefsDir: stri
   return { prefsDir: current, exists: false };
 }
 
-/** True when `plistPath` does not exist yet (cfprefsd-only domain) or is a real regular file (never a symlink). */
 function isSafeIosPlistFile(plistPath: string): boolean {
   try {
     const stat = lstatSync(plistPath);
@@ -72,7 +60,6 @@ function isSafeIosPlistFile(plistPath: string): boolean {
   }
 }
 
-/** Lists valid, symlink-free `.plist` domain filenames under `<containerDir>/Library/Preferences/`. */
 function listContainerPlists(containerDir: string, primaryPlistName: string): Set<string> {
   const names = new Set<string>();
   const resolved = resolveSafeIosPrefsDir(containerDir);
@@ -87,7 +74,6 @@ function listContainerPlists(containerDir: string, primaryPlistName: string): Se
   return names;
 }
 
-/** Validates decoded plist syntax via `plutil -lint -s -` before any container mutation. */
 export async function validatePlistMap(
   plists: ReadonlyMap<string, Buffer>,
   label: string,
@@ -105,7 +91,6 @@ export async function validatePlistMap(
   }
 }
 
-/** Exports every sandboxed plist in `<containerDir>/Library/Preferences/` live through `cfprefsd`. */
 export async function exportIosContainerPreferences(
   udid: string,
   containerDir: string,
@@ -134,11 +119,7 @@ export async function exportIosContainerPreferences(
     if (result.exitCode !== 0) {
       const detail = result.stderr.trim();
       if (/does not exist|not found/i.test(detail)) continue;
-      throw new EngineError(
-        'ENGINE_FAILURE',
-        `could not export iOS preferences "${name}" on simulator ${udid}${detail === '' ? '' : `: ${detail}`}`,
-        { retryable: false },
-      );
+      throw commandFailure(`could not export iOS preferences "${name}" on simulator ${udid}`, result.stderr);
     }
     if (result.stdout.length === 0 || EMPTY_PLIST.test(result.stdout.toString('utf8'))) continue;
     if (result.stdout.length > remaining) {
@@ -154,7 +135,6 @@ export async function exportIosContainerPreferences(
   return exported;
 }
 
-/** Imports captured sandboxed plists through `cfprefsd` after unpacking the container. */
 export async function importIosContainerPreferences(
   udid: string,
   containerDir: string,
@@ -212,17 +192,11 @@ export async function importIosContainerPreferences(
     }
     const imported = await runner.execWithStdin('xcrun', ['simctl', 'spawn', udid, 'defaults', 'import', plistPath, '-'], plist, options);
     if (imported.exitCode !== 0) {
-      const detail = imported.stderr.trim();
-      throw new EngineError(
-        'ENGINE_FAILURE',
-        `could not restore iOS preferences "${name}" on simulator ${udid}${detail === '' ? '' : `: ${detail}`}`,
-        { retryable: false },
-      );
+      throw commandFailure(`could not restore iOS preferences "${name}" on simulator ${udid}`, imported.stderr);
     }
   }
 }
 
-/** Delete every existing domain before unpacking removes the filenames needed to find them. */
 export async function clearIosContainerPreferences(
   udid: string,
   containerDir: string,
@@ -239,12 +213,7 @@ export async function clearIosContainerPreferences(
     }
     const deleted = await runner.execText('xcrun', ['simctl', 'spawn', udid, 'defaults', 'delete', plistPath], options);
     if (deleted.exitCode !== 0 && !/does not exist|not found/i.test(deleted.stderr)) {
-      const detail = deleted.stderr.trim();
-      throw new EngineError(
-        'ENGINE_FAILURE',
-        `could not clear stale iOS preferences "${staleName}" on simulator ${udid}${detail === '' ? '' : `: ${detail}`}`,
-        { retryable: false },
-      );
+      throw commandFailure(`could not clear stale iOS preferences "${staleName}" on simulator ${udid}`, deleted.stderr);
     }
   }
 }

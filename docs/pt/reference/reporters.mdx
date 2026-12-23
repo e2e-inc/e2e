@@ -15,7 +15,7 @@ import { web } from '@e2e-dev/web';
 import { github } from '@e2e-dev/github';
 
 export default {
-  targets: [{ engine: web(), app: { url: 'http://localhost:3000' } }],
+  targets: [{ engine: web({ app: { url: 'http://localhost:3000' } }) }],
   reporters: ['list', 'junit', github()],
 } satisfies E2EConfig;
 ```
@@ -31,6 +31,17 @@ então um reporter seu pode fazer tudo o que eles fazem.
 
 ### Reporters embutidos
 
+| Lança | Quando |
+| --- | --- |
+| `INVALID_CONFIG` | `reporters` não é um array. |
+| `INVALID_CONFIG` | Um id diferente de `list`, `dot`, `line`, `json`, `junit`, `markdown` ou `ctrf`. |
+| `INVALID_CONFIG` | Uma factory não chamada, como `junit` no lugar de `junit()`. |
+| `INVALID_CONFIG` | Uma entrada que não é um id nem um objeto com um `name` e pelo menos um hook. |
+| `INVALID_CONFIG` | Mais de um reporter [interativo](#interactive), como `list` e `dot`. |
+| `INVALID_CONFIG` | `list`, `dot` ou `line` com `stream: 'stdout'` junto com `json`. |
+
+<Fold>
+
 | Reporter | Descrição |
 | --- | --- |
 | [`list`](#list) | Progresso no terminal e resumo da execução |
@@ -42,15 +53,6 @@ então um reporter seu pode fazer tudo o que eles fazem.
 | [`ctrf`](#ctrf) | Escreve `<output>/ctrf.json` |
 | [`github()`](#github) | Comentário no pull request e resumo do job |
 | [`htmlReporter()`](#htmlreporter) | Escreve `<output>/report.html` |
-
-| Lança | Quando |
-| --- | --- |
-| `INVALID_CONFIG` | `reporters` não é um array. |
-| `INVALID_CONFIG` | Um id diferente de `list`, `dot`, `line`, `json`, `junit`, `markdown` ou `ctrf`. |
-| `INVALID_CONFIG` | Uma factory não chamada, como `junit` no lugar de `junit()`. |
-| `INVALID_CONFIG` | Uma entrada que não é um id nem um objeto com um `name` e pelo menos um hook. |
-| `INVALID_CONFIG` | Mais de um reporter [interativo](#interactive), como `list` e `dot`. |
-| `INVALID_CONFIG` | `list`, `dot` ou `line` com `stream: 'stdout'` junto com `json`. |
 
 #### `list`
 
@@ -225,6 +227,9 @@ reporters: ['list', 'ctrf'],
   tentativas anteriores são `retryAttempts`, e uma nova tentativa que a
   execução cortou depois dela só é contada, em `extra`. Um teste que falhou e
   depois passou tem `flaky: true`.
+- Para um teste de preparação mesclado, o CTRF usa o shard de menor número que
+  chegou ao veredito mesclado. `report.json` mantém as tentativas de todos os
+  shards.
 - Em um [grupo serial](/reference/test#serial), um teste roda de novo quando
   o grupo tenta novamente, então ele tem `retries` mesmo quando passou todas
   as vezes; uma ferramenta que lê `retries` como instabilidade o conta como
@@ -363,6 +368,8 @@ const reporter = htmlReporter({ media: 'screenshots' });
   caminhos, a partir da raiz do projeto, do que existir entre a página de
   trace, a árvore da tela, a captura de tela e o vídeo dessa tentativa.
 
+</Fold>
+
 ### Reporters personalizados
 
 Um objeto reporter tem um `name` e pelo menos um hook. Cada hook é chamado em
@@ -387,19 +394,10 @@ const upload: Reporter = {
 };
 
 export default {
-  targets: [{ engine: web(), app: { url: 'localhost:3000' } }],
+  targets: [{ engine: web({ app: { url: 'localhost:3000' } }) }],
   reporters: ['list', upload],
 } satisfies E2EConfig;
 ```
-
-| Membro | Tipo |
-| --- | --- |
-| [`name`](#name) | `string` |
-| [`interactive`](#interactive) | `boolean` |
-| [`onEvent`](#onevent) | `(event: RunEvent) => void` |
-| [`reportFiles`](#reportfiles) | `(run, signal) => ReportFile[]` |
-| [`onRunFinished`](#onrunfinished) | `(run, signal) => Promise<…>` |
-| [`onSummary`](#onsummary) | `(rows, run) => void` |
 
 ```ts
 interface Reporter {
@@ -418,6 +416,17 @@ omitem. O console imprime `replayed · recorded with provider/model` só quando
 essa identidade difere do modelo configurado. Essa linha não aparece em
 execuções com vários agentes nem para agentes fixados cujo modelo não está no
 cabeçalho da execução.
+
+<Fold>
+
+| Membro | Tipo |
+| --- | --- |
+| [`name`](#name) | `string` |
+| [`interactive`](#interactive) | `boolean` |
+| [`onEvent`](#onevent) | `(event: RunEvent) => void` |
+| [`reportFiles`](#reportfiles) | `(run, signal) => ReportFile[]` |
+| [`onRunFinished`](#onrunfinished) | `(run, signal) => Promise<…>` |
+| [`onSummary`](#onsummary) | `(rows, run) => void` |
 
 #### `name`
 
@@ -590,8 +599,8 @@ reporter `json` não as inclui.
 - O próprio relatório da reexecução lista os testes que ela deixou de fora
   como não selecionados. Um reporter que mantém um único lugar atualizado, do
   jeito que `@e2e-dev/github` mantém um comentário de pull request, incorpora
-  a reexecução a `lastRun` com `foldLastRun(run.report, run.lastRun)` para
-  mostrar todas as execuções como uma só.
+  a reexecução a `lastRun` com `foldLastRun(run.report, run.lastRun)`,
+  importada de `e2e`, para mostrar todas as execuções como uma só.
 - `lastRun` contém as execuções anteriores a esta, já incorporadas umas às
   outras, então uma segunda reexecução continua vendo os testes que passaram
   na primeira execução. O runner escreve a mesma incorporação, incluindo esta
@@ -668,6 +677,8 @@ escrito, incluindo o stdout, então um reporter pode imprimir ali um documento
 próprio. Junto com `json`, o stdout contém só o relatório JSON, e o que
 qualquer outro reporter escreve no stdout é impresso no stderr.
 
+</Fold>
+
 ## Eventos
 
 `onEvent` recebe um destes fatos. Cada evento também tem um número de
@@ -678,10 +689,10 @@ type RunEventFact =
   | { type: 'run-started'; runId; projectId; projectRoot; artifactsRoot; runner; environment; git?; ci?; shard?; targets; agents?; model?; judge?; stepping? }
   | { type: 'plan'; total; files: { file; target; tests }[] } // deprecated
   | { type: 'collected'; total; files: { file; target; tests }[]; repeatEach; tests: CollectedTestInfo[] }
-  | { type: 'notice'; target; message }
+  | { type: 'notice'; target; level: NoticeLevel; source: NoticeSource; message }
   | { type: 'output'; target?; pair?; stream: 'stdout' | 'stderr'; text }
   | { type: 'setup'; step: SetupStep; state: 'started' }
-  | { type: 'setup'; step: SetupStep; state: 'finished'; durationMs; outcome?: 'reused' | 'failed' | 'timed-out' }
+  | { type: 'setup'; step: SetupStep; state: 'finished'; durationMs; outcome?: 'failed' | 'timed-out' }
   | { type: 'run-hold'; heldMs: number; heldSince: number | null }
   | { type: 'test-started'; testId; agent; repeat; title; file; serialId; target }
   | { type: 'step'; testId; agent; repeat; target; progress: StepProgress }
@@ -735,15 +746,12 @@ type RunEventFact =
   `issue_comment` faz checkout do branch padrão, então não tem nenhum.
 - `setup` delimita o trabalho antes de os testes começarem. O `step.kind`
   dele é `collect`, `filter` (um [filtro de testes](/filters), pelo `name`
-  dele), `prepare`, `service` ou `app`. Em um passo `app`, `url` é a URL que
-  a verificação de prontidão do passo consulta, com uma porta livre
-  preenchida e sem userinfo nem query. `outcome` é `reused` quando um comando
-  de serviço ou de app se conectou a um processo que já servia a URL desse
-  comando, `failed` quando um filtro lançou um erro ou retornou um resultado
-  inválido, e `timed-out` quando um filtro passou de 5 minutos.
-- Um `notice` nomeia em `target` o assunto da linha dele: um alvo, `app`,
-  `collect`, `filter` para o progresso e o resumo de um filtro de testes, ou
-  `run`.
+  dele), `prepare` ou `service`. Um passo `service` traz `name` e um `label`
+  igual a `service "<name>"`. O runner não emite mais o tipo `app` antigo.
+  `outcome` é `failed` quando um filtro lançou um erro ou retornou um
+  resultado inválido, e `timed-out` quando um filtro passou de 5 minutos.
+- Um `notice` é uma linha de progresso ou de aviso, vinda de fora dos
+  testes. [Avisos](#notices) o descreve.
 - `collected` vem depois que os testes são coletados e selecionados, antes
   que qualquer um rode. [Testes coletados](#collected-tests) o descreve.
 - `plan` está obsoleto: leia `collected`, que vem depois dele com os mesmos
@@ -768,6 +776,32 @@ type RunEventFact =
   quiser mudar.
 - Novos tipos de evento são adicionados com o tempo. Trate os tipos que você
   conhece e ignore o resto; deixe vazio o ramo `default` de um `switch`.
+
+### Avisos
+
+O `level` de um `notice` é `info` ou `warning`, `source` diz de onde a linha
+veio, e `message` é só o texto. Se você imprimir uma linha dessas, adicione
+você mesmo o nome ou um rótulo `warning:`:
+
+```ts
+onEvent(event) {
+  if (event.type !== 'notice') return;
+  const { source, level, message } = event;
+  const from = source.kind === 'service' ? `${source.name}: ` : '';
+  console.log(`${level === 'warning' ? 'warning: ' : ''}${from}${message}`);
+},
+```
+
+| `source` | De onde a linha veio | `target` |
+| --- | --- | --- |
+| `{ kind: 'service', name }` | Um [serviço](/services), pelo nome dele. | `service` |
+| `{ kind: 'filter', name? }` | Um [filtro de testes](/filters). `name` fica ausente quando a linha trata dos filtros como um todo, como a contagem de arquivos alterados. | `filter` |
+| `{ kind: 'prepare', target }` | Uma engine preparando um alvo antes dos testes, como no download de um navegador. | o alvo |
+| `{ kind: 'collect' }` | Um arquivo de teste que a execução pulou porque o arquivo falhou ao carregar. | `collect` |
+| `{ kind: 'worker', target }` | Um worker enquanto os testes rodam. `message` normalmente começa com o slot do worker, como em `worker 1: booted`. | o alvo |
+| `{ kind: 'run' }` | A própria execução, como uma gravação que ela não vai fazer. | `run` |
+
+`NoticeLevel` e `NoticeSource` são exportados de `e2e`.
 
 ### Testes coletados
 
@@ -870,7 +904,7 @@ Em uma fase `end`, `error` e `explanation` passam pela ocultação. Mantenha o
 não passou como uma falha do produto.
 
 Em uma fase `end`, o `cache` é o `mode` e o `reason` do
-[`StepCacheInfo`](/reference/agent#agent-act) do passo: o
+[resultado `cache`](/reference/agent#agent-act) do passo: o
 [papel do cache de replay](/cache#why-a-step-was-not-replayed) em um passo de
 `agent.act`. Ele fica ausente quando o cache não foi consultado.
 
@@ -1005,7 +1039,7 @@ cada resultado com falha guarda:
 | --- | --- |
 | `error` | O código, a mensagem, a linha do código-fonte e os detalhes da asserção |
 | `failure` | Os artefatos de tela e de captura de tela, e quaisquer candidatos do localizador |
-| `steps` | As chamadas que levaram à falha. Os `events` de cada passo guardam o que ele fez (`engine`), o que ele consultou em polling (`poll`) e para onde o app foi (`navigation`). Os passos do agente acrescentam `cache` e os turnos recentes do modelo. `observationTruncated: true` significa que pelo menos uma observação semântica ficou incompleta. |
+| `steps` | As chamadas que levaram à falha. Os `events` de cada passo guardam o que ele fez (`engine`), o que ele consultou em polling (`poll`), para onde o app foi (`navigation`) e, em execuções com trace, as requisições de rede observadas enquanto ele rodava (`network`). Os passos do agente acrescentam `cache` e os turnos recentes do modelo. `observationTruncated: true` significa que pelo menos uma observação semântica ficou incompleta. |
 | `appLog` | Os eventos do app capturados. O `step` de cada linha é o `index` do passo dela, ausente antes do primeiro passo. |
 | `artifacts` | Os arquivos capturados |
 

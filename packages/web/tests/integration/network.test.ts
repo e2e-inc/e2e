@@ -1,19 +1,9 @@
-/**
- * `context.setNetwork` in a real browser: offline fails the page's requests
- * and navigations the way a lost connection does, reaches the page's service
- * worker, so a cached document still loads, and holds for the rest of the
- * handle, through `app.open({ restart: true })` and `context.storage.clear()`, until the test
- * goes back online. The next handle starts online. Driven through the engine
- * and the context, as core drives them.
- * Firefox and WebKit run where Playwright's builds are installed.
- */
-
 import { existsSync } from 'node:fs';
 import { firefox, webkit } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { type BrowserName } from '../../src/index.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
-import { testPage, appAt, driverOf, call, openHandle, startWorker, type Driver, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
+import { testPage, driverOf, call, openHandle, startWorker, type Driver, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
 const operation = () => call({ timeoutMs: 30_000 });
 
@@ -31,7 +21,7 @@ describe.each(browsers)('context.setNetwork in $name', ({ name, installed }) => 
   beforeAll(async () => {
     if (!installed) return;
     app = await startFixtureApp();
-    ({ worker } = await startWorker({ browser: name }, { app: appAt(`${app.url}/`) }));
+    ({ worker } = await startWorker({ app: { url: `${app.url}/` }, browser: name }));
   });
 
   afterAll(async () => {
@@ -40,7 +30,6 @@ describe.each(browsers)('context.setNetwork in $name', ({ name, installed }) => 
     await app.close();
   });
 
-  /** Runs `body` on a handle of its own on the worker's one browser, as the runner runs each test. */
   async function attempt(body: (browser: Driver) => Promise<void>): Promise<void> {
     const opened = await openHandle(worker);
     handle = opened.handle;
@@ -51,11 +40,6 @@ describe.each(browsers)('context.setNetwork in $name', ({ name, installed }) => 
     }
   }
 
-  /**
-   * What the open page sees of the network: `navigator.onLine`, and whether a
-   * request to the app is answered. The request skips the HTTP cache, which
-   * answers offline in some browsers.
-   */
   async function reading(): Promise<{ onLine: boolean; answered: boolean }> {
     return (await testPage(handle)).evaluate(async () => ({
       onLine: navigator.onLine,
@@ -79,7 +63,6 @@ describe.each(browsers)('context.setNetwork in $name', ({ name, installed }) => 
       await browser.setNetwork('offline');
       expect(await reading()).toEqual(OFFLINE);
       expect(await page.evaluate(() => (window as unknown as { heard: string[] }).heard)).toEqual(['offline']);
-      // Whether a route still fulfills a request offline is the browser's own: Firefox fails it.
       await browser.route('**/mocked', (route) => route.fulfill({ body: 'mocked' }));
       const mocked = await page.evaluate(() => fetch('/mocked').then((response) => response.text(), () => 'failed'));
       expect(mocked).toBe(name === 'firefox' ? 'failed' : 'mocked');
@@ -87,22 +70,27 @@ describe.each(browsers)('context.setNetwork in $name', ({ name, installed }) => 
         code: 'ACTION_FAILED',
         message: expect.stringContaining("navigation failed: the browser is offline (context.setNetwork('offline'))"),
       });
-      if (name === 'chromium') {
-        await browser.shown.reload();
-        expect(await browser.shown.url()).toBe('chrome-error://chromewebdata/');
-        await browser.setNetwork('online');
-        await browser.route('**/form', (route) => route.abort());
-        await expect(browser.shown.reload()).rejects.toMatchObject({
-          code: 'ACTION_FAILED',
-          message: expect.stringContaining('a route aborted the request'),
-        });
-        await browser.unroute('**/form');
-      } else {
-        await browser.setNetwork('online');
-      }
+      await browser.setNetwork('online');
       await browser.shown.navigate('/form');
       expect(await browser.shown.title()).toBe('Fixture Form');
       expect(await reading()).toEqual(ONLINE);
+    });
+  });
+
+  it.skipIf(!installed || name !== 'chromium')('reloads the offline error page and reports a route-aborted reload', async () => {
+    await attempt(async (browser) => {
+      await browser.shown.navigate('/');
+      await browser.setNetwork('offline');
+      await expect(browser.shown.navigate('/form')).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+      await browser.shown.reload();
+      expect(await browser.shown.url()).toBe('chrome-error://chromewebdata/');
+      await browser.setNetwork('online');
+      await browser.route('**/form', (route) => route.abort());
+      await expect(browser.shown.reload()).rejects.toMatchObject({
+        code: 'ACTION_FAILED',
+        message: expect.stringContaining('a route aborted the request'),
+      });
+      await browser.unroute('**/form');
     });
   });
 
@@ -149,7 +137,6 @@ describe.each(browsers)('context.setNetwork in $name', ({ name, installed }) => 
 
   it.skipIf(!installed)('holds through a restart, a context reset, and on a tab opened after, for the rest of the handle', async () => {
     await attempt(async (browser) => {
-      // Before the first page: the page that opens next is offline from its first request.
       await browser.setNetwork('offline');
       await expect(browser.shown.navigate('/')).rejects.toMatchObject({ code: 'ACTION_FAILED' });
       await expect(handle.openApp({ restart: true }, operation())).rejects.toMatchObject({ code: 'ACTION_FAILED' });
@@ -164,7 +151,6 @@ describe.each(browsers)('context.setNetwork in $name', ({ name, installed }) => 
       expect(await reading()).toEqual(ONLINE);
       await browser.setNetwork('offline');
     });
-    // The handle above closed offline; the next one starts online.
     await attempt(async (browser) => {
       await browser.shown.navigate('/');
       expect(await reading()).toEqual(ONLINE);

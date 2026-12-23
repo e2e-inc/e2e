@@ -1,7 +1,5 @@
-/** Which attempts keep a trace or a video under each mode, how firmly the engine is asked for the video, and one keep rule for both. */
-
 import { describe, expect, it } from 'vitest';
-import { attemptKeep, attemptVideo, keeps, recordsOnSomeAttempt } from '../../src/run/recording-modes.ts';
+import { attemptKeep, attemptVideo, keeps } from '../../src/run/recording-modes.ts';
 
 describe('attemptKeep', () => {
   it('chooses the keep rule for on and retain-on-failure', () => {
@@ -29,17 +27,5 @@ describe('keeps', () => {
     const statuses = ['passed', 'failed', 'timed-out', 'interrupted', 'skipped'] as const;
     expect(statuses.map((status) => keeps('always', status))).toEqual([true, true, true, true, false]);
     expect(statuses.map((status) => keeps('on-failure', status))).toEqual([false, true, true, true, false]);
-  });
-});
-
-describe('recordsOnSomeAttempt', () => {
-  it('asks the engine only when some attempt records', () => {
-    expect(recordsOnSomeAttempt('off', 3)).toBe(false);
-    expect(recordsOnSomeAttempt('on', 0)).toBe(true);
-    expect(recordsOnSomeAttempt('retain-on-failure', 0)).toBe(true);
-    expect(recordsOnSomeAttempt('on-first-retry', 0)).toBe(false);
-    expect(recordsOnSomeAttempt('on-first-retry', 1)).toBe(true);
-    expect(recordsOnSomeAttempt('on-all-retries', 0)).toBe(false);
-    expect(recordsOnSomeAttempt('on-all-retries', 2)).toBe(true);
   });
 });

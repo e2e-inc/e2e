@@ -1,5 +1,3 @@
-/** The list reporter through the built runner: what a piped log shows, with no terminal to size against. */
-
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
@@ -33,7 +31,7 @@ describe('list reporter output', () => {
         {
           appUrl: 'http://127.0.0.1:4599',
           config: {
-            targets: [{ name: 'fake', engine: defineEngine({ name: 'fake', version: '1', start: startWith({ observe: async () => snapshot([]) }), platform: 'custom'}) }],
+            targets: [{ name: 'fake', engine: defineEngine({ name: 'fake', version: '1', appIdentity: () => 'fake', start: startWith({ observe: async () => snapshot([]) }), platform: 'custom'}) }],
             cache: 'off',
             workers: 1,
             retries: 1,
@@ -45,8 +43,6 @@ describe('list reporter output', () => {
       stdoutWrite.mockRestore();
       const output = stripVTControlCharacters(written.join(''));
       expect(output).toMatch(/Repeats {2}1 of 2 tests passed all 3 runs\n/u);
-      // The target badge is `|fake|` without color and ` fake ` on a background with it.
-      // Repeat 0 passes at once; 1 and 2 fail their first attempt and pass the retry.
       const line = '1/3 passed · repeat 1 flaky (ASSERTION_FAILED) · repeat 2 flaky (ASSERTION_FAILED)';
       expect(output).toMatch(new RegExp(`× [| ]fake[| ] tests/repeat\\.e2e\\.ts > fails every other <b>attempt</b> {2}${line.replaceAll('(', '\\(').replaceAll(')', '\\)')}\n`, 'u'));
       const summary = readFileSync(path.join(project.dir, '.e2e', 'summary.md'), 'utf8');

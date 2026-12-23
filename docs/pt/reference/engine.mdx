@@ -83,14 +83,26 @@ Retorna a engine sem alterações, com os tipos `Resource`, `Platform`,
 [handle de sessão](#enginesessionhandle) quando o handle abre.
 
 ```ts
-import { defineEngine, type Engine } from 'e2e/engine';
+import { defineEngine, type EngineDefinition, type EngineExtension, type EngineRuntime } from 'e2e/engine';
 
 export function defineEngine<
   Resource = undefined,
   Platform extends string = string,
   Extension extends EngineExtension = EngineExtension,
   Options extends object = object,
->(engine: Engine<Resource, Platform, Extension, Options>): Engine<Resource, Platform, Extension, Options>;
+  Started extends EngineRuntime<Extension, Options> = EngineRuntime<Extension, Options>,
+  Service extends string = string,
+>(
+  engine: EngineDefinition<Resource, Platform, Options, Started> & { readonly service: Service },
+): EngineDefinition<Resource, Platform, Options, Started> & { readonly service: Service };
+
+export function defineEngine<
+  Resource = undefined,
+  Platform extends string = string,
+  Extension extends EngineExtension = EngineExtension,
+  Options extends object = object,
+  Started extends EngineRuntime<Extension, Options> = EngineRuntime<Extension, Options>,
+>(engine: EngineDefinition<Resource, Platform, Options, Started>): EngineDefinition<Resource, Platform, Options, Started>;
 ```
 
 Tanto objetos literais quanto instâncias de classe funcionam diretamente.
@@ -101,10 +113,37 @@ Tanto objetos literais quanto instâncias de classe funcionam diretamente.
 | `Platform` | O tipo literal de `platform`, como `'ios'`. Ele distingue os alvos quando [as fixtures de uma configuração são tipadas](/reference/test#engine-fixtures-across-targets), e é o tipo de `context.platform`. |
 | `Extension` | O que [`extend`](#extensions) retorna. O TypeScript infere os membros a partir dos hooks. Para declarar explicitamente o contexto completo, passe `EngineExtensionOf<MyContext>`. |
 | `Options` | Os `overrides` que a [fixture de teste](/reference/context#launch) e o [launch avulso](/reference/core#launch) aceitam. Valide e aplique esses valores em `runtime.launch`. |
+| `Started` | O tipo do runtime que [`start`](#start) retorna. O padrão é `EngineRuntime<Extension, Options>`. |
+| `Service` | O nome literal de [`service`](#engine) quando a engine declara um, como `'bus'`. |
 
-`defineEngine` infere esses parâmetros a partir da engine. Passe-os
-explicitamente para nomear os seus próprios tipos, como a engine web faz:
-`defineEngine<WebResource, 'web', WebExtension, WebLaunchOptions>(...)`.
+`defineEngine` infere esses parâmetros a partir da engine e mantém um nome
+literal de [`service`](#engine) (`service: 'bus'` em vez de `service: string`)
+quando você não passa argumentos de tipo. Passe argumentos explícitos para
+nomear os seus próprios tipos, como em
+`defineEngine<WebResource, 'web', WebExtension, WebLaunchOptions>(...)`. Em uma
+engine com `service`, passar menos que os seis argumentos amplia `service`
+para `string` e faz `defineConfig` rejeitar a configuração. Para manter um nome
+de serviço literal com argumentos explícitos, passe os seis, com o nome por
+último:
+
+```ts
+defineEngine<KioskResource, 'kiosk', EngineExtension, object, EngineRuntime<EngineExtension, object>, 'bus'>(/* ... */)
+```
+
+Para tipar o valor que um `launch()` avulso precisa passar para esse serviço,
+estenda `EngineService<Name, Value>` no tipo de retorno da factory, como
+`web({ app: { service } })` faz com `{ url: string }`. Assim,
+[`launch()` e `prepare()`](/reference/core#services) exigem
+`services: { [Name]: Value }` em tempo de compilação, e `defineConfig` recusa
+um serviço que não produz `Value`.
+
+```ts
+import type { Engine, EngineService } from 'e2e/engine';
+
+export interface KioskServedEngine<Name extends string> extends Engine, EngineService<Name, { readonly url: string }> {
+  readonly service: Name;
+}
+```
 
 Retorne da factory uma interface própria, como `KioskEngine` faz acima. Assim,
 uma configuração que infere o próprio tipo nomeia o seu pacote. Uma `Engine`
@@ -129,7 +168,12 @@ const empty = defineEngine({ name: 'empty', version: '1.0.0', platform: 'none' }
 | `name` | `string` |
 | `version` | `string` |
 | `platform` | `string` |
-| [`validate`](#validate) | método |
+| `appIdentity` | `string` |
+| `appFingerprint` | `string` |
+| `reportAppFingerprint` | método |
+| `service` | `string` |
+| `redactions` | `() => { name: string; values: string[] }[]` |
+| `validateOverrides` | método |
 | [`doctor`](#doctor) | método |
 | `replayProfile` | método |
 | [`provision`](#provision) | método |
@@ -140,7 +184,12 @@ export interface Engine<Resource = unknown, Platform extends string = string, Ex
   readonly name: string;
   readonly version: string;
   readonly platform: Platform;
-  validate?(app: EngineAppDeclaration, options: EngineValidateOptions): EngineValidateResult | void;
+  readonly appIdentity?: string;
+  readonly appFingerprint?: string;
+  reportAppFingerprint?(options: { projectRoot: string; services?: Readonly<Record<string, unknown>> }): string;
+  readonly service?: string;
+  redactions?(): readonly { readonly name: string; readonly values: readonly string[] }[];
+  validateOverrides?(overrides: Options): void;
   doctor?(options: EngineDoctorOptions): Promise<readonly EngineDoctorCheck[]>;
   replayProfile?(overrides?: Options): object | undefined;
   provision?(options: EngineProvisionOptions): Promise<EngineProvisionResult<Resource>>;
@@ -153,8 +202,14 @@ Os membros sem seção própria:
 | Membro | Descrição |
 | --- | --- |
 | `name` | Aparece nos diagnósticos. |
-| `version` | Registrada nos relatórios e nas sessões. Uma sessão salva nunca é restaurada entre versões da engine; um trace em cache é reproduzido entre elas e encontra os nós de novo. |
+| `version` | Registrada nos relatórios e nas sessões. Fica fora da chave do cache de replay, então um trace em cache é reproduzido entre versões e encontra os nós de novo. Uma sessão salva nunca é restaurada entre versões da engine. |
 | `platform` | O rótulo da plataforma: `web`, `ios`, `android` ou um rótulo próprio da engine. Os testes filtram por ele com `platforms`, o leem como `context.platform`, e os pacotes de ferramentas têm o escopo definido por ele; o harness não atribui significado a nenhum valor. Um alvo herda esse rótulo. |
+| `appIdentity` | Um nome estável e não secreto para o app, como um bundle ID. As entradas do cache de replay e das sessões salvas usam como chave a `identity` do alvo (ou a de `launch()`), depois este valor, depois o `baseUrl` do handle. Uma `identity` declarada chega a `start` como [`identity`](#start). |
+| `appFingerprint` | Um digest SHA-256 em hexadecimal minúsculo das configurações não secretas do app, como uma URL ou um caminho de build. Gere-o com [`canonicalDigest`](#app-identity), deixe as credenciais de fora e retorne o mesmo valor em todo processo de worker. |
+| `reportAppFingerprint` | Uma impressão digital opcional registrada nos relatórios para a [mesclagem de shards](/reference/cli#e2e-merge-reports) quando `appFingerprint` difere entre shards de um mesmo app (por exemplo, um app servido em uma porta livre) ou coincide entre apps diferentes. Recebe `projectRoot` e `services`. O padrão é `appFingerprint`. |
+| `service` | O nome de um [serviço](/reference/config#services) do runner de que a engine precisa. Uma execução o inicia antes de chamar `start`, que recebe o valor dele em `services`. Retorne um tipo literal (ou estenda `EngineService`) para que `defineConfig` verifique o nome. |
+| `redactions` | As credenciais que a engine guarda, como uma chave de acesso de um provedor, cada valor com pelo menos 6 caracteres. O runner as lê quando a configuração carrega ou quando `launch()` começa, então retorne valores que a factory já tem. Ele as substitui por `<secret:NAME>` na saída, nos relatórios e nas sessões. Elas nunca viram segredos preenchíveis. |
+| `validateOverrides` | Valida os `overrides` por cliente antes de um launch iniciar ou reutilizar um runtime. Lance `INVALID_CONFIG` para substituições que a engine não consegue respeitar, sem mudar os padrões do runtime. |
 
 Use `replayProfile(overrides)` para identificar as configurações que mudam o que
 o agente vê. Retorne um objeto simples que contém só valores não secretos,
@@ -177,6 +232,7 @@ diferentes, como um segundo dispositivo sem câmera. Toda operação recebe um
 
 | Membro | Tipo |
 | --- | --- |
+| [`baseUrl`](#app) | `string` |
 | [`observe`](#observation) | método |
 | `locate` | método |
 | [`perform`, `actions`](#actions) | método, `EngineActions` |
@@ -195,6 +251,7 @@ diferentes, como um segundo dispositivo sem câmera. Toda operação recebe um
 
 ```ts
 export interface EngineSessionHandle<Extension extends EngineExtension = EngineExtension> extends EngineDisposable {
+  readonly baseUrl?: string;
   observe?(options: EngineObserveOptions, call: EngineCall): Promise<EngineSnapshot>;
   locate?(expression: LocatorExpression, call: EngineCall): Promise<readonly SemanticNode[]>;
   perform?(ref: NodeRef, action: LocatorAction, call: EngineCall): Promise<void>;
@@ -232,8 +289,8 @@ harness fecha o handle): `perform` sem `actions` com pelo menos um tipo,
 `performAt` sem `pointerActions` com pelo menos um tipo (ou qualquer um dos
 grupos sem o método dele), `keyboard` sem `type` e `press`, `screens` sem
 `list`, `focus` e `close`, `storage` sem `get` e `set`, `artifacts` sem
-`screenshot`, `startVideo` sem `stopVideo`, ou um `logs` ou `errors` que não é
-um booleano.
+`screenshot`, `startVideo` sem `stopVideo`, um `logs` ou `errors` que não é
+um booleano, ou um `baseUrl` que não é uma string não vazia.
 
 #### `EngineCall`
 
@@ -255,7 +312,7 @@ export function isTimeoutReason(reason: unknown): boolean;
 | --- | --- |
 | `signal` | Aborta quando o orçamento da chamada acaba, e quando a tentativa, ou o hook que roda a chamada, é cancelado. Quando o tempo limite estoura, o `reason` dele é um `OPERATION_TIMEOUT`, um `EngineError` que `isTimeoutReason` reconhece vindo de qualquer cópia do contrato. Distinga os dois casos, e mesmo assim lance `ACTION_MAY_HAVE_COMMITTED` quando a entrada já foi despachada. |
 | `timeoutMs` | O orçamento que resta quando a chamada começa, como uma dica para APIs que recebem um tempo limite em milissegundos. O último locate ou a última leitura de uma chamada que espera pode receber mais do que o prazo dela deixa: tanto quanto o mais lento que ela já viu. Sempre finito, no máximo 2147483647 ms. |
-| `origin` | `'test'` para um passo determinístico do próprio teste, `'agent'` para o agente agindo sobre uma tela que observou. Um passo determinístico verifica o resultado com `expect`, então uma engine pode agir assim que o alvo ficar parado. Um agente lê a tela logo depois de agir, então uma engine pode esperar a transição terminar primeiro. |
+| `origin` | `'test'` para um passo determinístico do próprio teste, `'agent'` para o agente agindo sobre uma tela que observou, ou testando um localizador com a ferramenta [`locate`](/reference/mcp#locate) de uma sessão. Um passo determinístico verifica o resultado com `expect`, então uma engine pode agir assim que o alvo ficar parado. Um agente lê a tela logo depois de agir, então uma engine pode esperar a transição terminar primeiro. |
 | `screenId` | A [tela](#screens) que a chamada lê ou sobre a qual age: um id que `screens.list` deu, ou `FIRST_SCREEN`. Quando omitido, a chamada vai para a tela com foco. Só um handle que declara `screens` recebe esse campo. |
 
 ```ts
@@ -294,7 +351,7 @@ são detectadas quando o handle abre:
 | `navigate`, `back`, `resize`, `openApp`, `closeApp`, `reset` | - | `screen.navigate()`, `screen.back()`, `app.open()`, `app.close()`, `context.storage.clear()` e os verbos `navigate`, `back` e `resize_viewport` do agente. Veja [Navegação](#navigation). |
 | `flush` | - | A espera pelos handlers em segundo plano antes do veredito. Veja [`flush`](#flush). |
 | `info` | - | Fatos sobre o handle na página de trace. |
-| `domClasses: true` | - | `expect(locator).toHaveClass()` lê o atributo `class` do DOM. |
+| `domClasses: true` | - | Os nós localizados são elementos DOM: `expect(locator).toHaveClass()` lê o atributo `class` do DOM, e `toHaveScreenshot({ mask })` os mascara como as sobreposições na página do Playwright cobrem elementos. |
 | `logs: true` | - | [`app.logs`](/reference/app#logs) e [`screen.logs`](/reference/context#screen-logs-and-screen-errors), lidos dos [eventos](#events) `console` do handle. |
 | `errors: true` | - | [`app.errors`](/reference/app#errors) e [`screen.errors`](/reference/context#screen-logs-and-screen-errors), lidos dos [eventos](#events) `pageError` do handle. |
 | `extend` | - | Membros em `context` e em cada tela, e ferramentas do agente. Veja [Extensões](#extensions). |
@@ -405,7 +462,7 @@ As APIs voltadas aos testes que cada membro do handle sustenta. Um método de
 | `app.errors`, `screen.errors` | `errors: true` |
 | `context.storage.clear()` | `reset` |
 
-Para um alvo com `app.url`, `e2e explore` chama `openApp` ou recorre a
+Para um handle com um `baseUrl`, `e2e explore` chama `openApp` ou recorre a
 `navigate`. Sem nenhum dos dois hooks, ele falha com `UNSUPPORTED_CAPABILITY`
 antes da primeira observação.
 
@@ -434,13 +491,13 @@ o harness tocou antes, ou o modelo disse que o campo já está com o foco.
 
 | Membro | Descrição |
 | --- | --- |
-| `type` | Digita `options.text` no campo com foco como uma pessoa digitaria, pelo caminho de teclado da plataforma. Onde a plataforma tem eventos de tecla, o app precisa recebê-los: definir o valor sem pressionar teclas não está em conformidade, já que `locator.pressSequentially` e o `type` do agente contam com o app reagindo como reage a um usuário. Com `replace`, limpe o campo primeiro. |
+| `type` | Digita `options.text` pelo caminho de teclado da plataforma no controle com foco (ou direto na key window quando nenhum controle informa foco, nas engines que suportam isso). Onde a plataforma tem eventos de tecla, o app precisa recebê-los: definir o valor sem pressionar teclas não está em conformidade, já que `locator.pressSequentially` e o `type` do agente contam com o app reagindo como reage a um usuário. Com `replace`, limpe primeiro o campo editável com foco. |
 | `press` | Envia uma tecla da [gramática de teclas](#keys), com os `modifiers` pressionados, para o que estiver com o foco. O harness já validou o formato da tecla. |
 | `dismiss` | Esconde um teclado virtual. Deixe-o indefinido em uma plataforma sem teclado virtual. |
 
 | Lança | Quando |
 | --- | --- |
-| `NOT_ACTIONABLE` | `type` quando nada que aceita texto está com o foco. |
+| `NOT_ACTIONABLE` | `type` quando nada que aceita as teclas está com o foco (por exemplo, na web a própria página ou um campo somente leitura ou, no desktop, um controle desabilitado, um item de status, um app sem janela ou `replace: true` sem um campo editável). |
 | `UNSUPPORTED_CAPABILITY` | `press` com uma tecla que a superfície não consegue entregar. |
 
 ### Ciclo de vida
@@ -482,10 +539,11 @@ A [configuração](/reference/config) define os tempos limite.
 #### `provision`
 
 O runner chama o hook opcional `provision` uma vez por alvo agendado, depois
-da coleta e antes do início dos workers, dos comandos do app e do relógio da
-execução. Um [launch em um teste](/reference/context#launch) em outro alvo
-provisiona o próprio runtime com `demand: 1`. A automação avulsa e as sessões
-MCP também usam `demand: 1`.
+da coleta, enquanto os serviços da execução iniciam, e antes do início dos
+workers e do relógio da execução. Um
+[launch em um teste](/reference/context#launch) em outro alvo provisiona o
+próprio runtime com `demand: 1`. A automação avulsa e as sessões MCP também
+usam `demand: 1`.
 
 ```ts
 async provision({ demand, signal, onEvent }) {
@@ -528,7 +586,6 @@ export interface EngineProvisionOptions {
   readonly overrides?: object | undefined;
   readonly runId: string;
   readonly targetName: string;
-  readonly app: EngineApp;
   readonly projectRoot: string;
   readonly headed: boolean;
   readonly demand: number;
@@ -571,10 +628,9 @@ execuções independentes.
 | --- | --- |
 | `runId` | Um id opaco da execução, para os nomes de build e os registros de limpeza de um provedor na nuvem. |
 | `targetName` | O alvo sendo preparado, para as tags e os logs de um provedor na nuvem. |
-| `app` | O app que o alvo declara; veja [`EngineApp`](#engineapp). O que um dispositivo instala ou aquece aqui. |
 | `projectRoot` | O diretório a partir do qual os caminhos relativos da configuração são resolvidos: o diretório do arquivo de configuração, ou o `cwd` da execução para uma configuração programática. Resolva aqui uma opção da engine que nomeia um arquivo, como um build para instalar, e nunca com base em `process.cwd()`, que uma execução no mesmo processo não muda. |
 | `headed` | Se a execução pediu uma superfície visível (`--headed`). |
-| `demand` | O número máximo de runtimes pedidos, limitado pelo trabalho disponível e pela concorrência do runner. Zero significa só a verificação prévia. |
+| `demand` | O número máximo de runtimes pedidos, limitado pelo trabalho disponível e pela concorrência do runner. |
 | `reservedResources` | Os IDs já reservados para esta engine em toda a execução. |
 | `overrides` | As configurações de uma inicialização dedicada, como um dispositivo local pedido. |
 | `signal` | Aborta em uma interrupção ou no cancelamento de uma inicialização dedicada. |
@@ -613,7 +669,6 @@ aborto.
 
 ```ts
 export interface EngineDoctorOptions {
-  readonly app: EngineApp;
   readonly projectRoot: string;
   readonly headed: boolean;
   readonly signal: AbortSignal;
@@ -629,7 +684,6 @@ export interface EngineDoctorCheck {
 
 | Campo | Descrição |
 | --- | --- |
-| `app` | O app que o alvo declara, como `provision` o recebe. |
 | `projectRoot` | O diretório a partir do qual os caminhos relativos da configuração são resolvidos, como em [`provision`](#provision). |
 | `headed` | Se a execução mostraria a superfície (`--headed`). |
 | `onEvent` | Informa uma linha de progresso como `{ type: 'notice', message }`; `e2e doctor` a imprime no stderr. |
@@ -662,7 +716,8 @@ async start({ resource, signal, onEvent }) {
   em uma interrupção ou quando o tempo limite de inicialização estoura.
 - Uma falha é memorizada para o worker: toda tentativa nele falha com a mesma
   causa, e nenhuma ganha nova tentativa.
-- `start` nunca recebe uma URL para abrir; as URLs chegam só por
+- `start` só recebe uma URL das opções da própria engine ou de um valor de
+  `services`; as URLs dos testes chegam por
   [`navigate`](#navigation).
 - Leia o que `provision` provisionou de `resource`, nunca de `process.env`: um
   worker no mesmo processo compartilha o processo com o runner e com todos os
@@ -675,9 +730,10 @@ async start({ resource, signal, onEvent }) {
 
 ```ts
 export interface EngineStartOptions<Resource> {
+  readonly identity?: string | undefined;
+  readonly services?: Readonly<Record<string, unknown>> | undefined;
   readonly overrides?: object | undefined;
   readonly getReservedResources?: (signal: AbortSignal) => Promise<readonly string[]>;
-  readonly app: EngineApp;
   readonly projectRoot: string;
   readonly resource?: Resource;
   readonly headed: boolean;
@@ -692,8 +748,9 @@ export interface EngineRuntime<Extension extends EngineExtension = EngineExtensi
 
 | Campo | Descrição |
 | --- | --- |
-| `app` | O app que o alvo declara; veja [`EngineApp`](#engineapp). |
+| `identity` | A `identity` declarada no alvo ou passada para `launch()`, se houver. |
 | `projectRoot` | O diretório a partir do qual os caminhos relativos da configuração são resolvidos, como em [`provision`](#provision). |
+| `services` | Os valores dos serviços do runner disponíveis para o alvo, indexados por nome. |
 | `overrides` | As configurações de um runtime dedicado. Os runtimes compartilhados usam os padrões da engine. |
 | `getReservedResources` | Retorna os IDs reservados no momento para esta engine. Chame-o com o sinal da inicialização toda vez que precisar de um recurso extra. |
 | `resource` | Uma reserva de `provision`. Um runtime substituto recebe a mesma reserva. Omitido para engines sem reservas. |
@@ -711,8 +768,8 @@ handle. Vários podem estar abertos ao mesmo tempo em um runtime. O core fecha
 cada um quando o contexto dele termina.
 
 ```ts
-launch: async ({ basicAuth, onEvent, signal }) => {
-  const session = await client.openSession({ basicAuth, signal });
+launch: async ({ onEvent, signal }) => {
+  const session = await client.openSession({ signal });
   session.on('console', (line) => onEvent?.({ type: 'console', level: line.level, text: line.text }));
   session.on('handlerError', (error) => onEvent?.({ type: 'error', error }));
   return {
@@ -733,7 +790,6 @@ launch: async ({ basicAuth, onEvent, signal }) => {
 export interface EngineLaunchOptions<Options extends object = object> {
   readonly overrides?: Options;
   readonly id?: string;
-  readonly basicAuth?: { readonly username: string; readonly password: string };
   readonly traced?: boolean;
   readonly onTiming?: (phase: string, durationMs: number) => void;
   readonly onEvent?: (event: EngineEvent) => void;
@@ -745,7 +801,6 @@ export interface EngineLaunchOptions<Options extends object = object> {
 | --- | --- |
 | `overrides` | As [configurações por cliente](/reference/web#per-context-options) passadas à fixture `launch` ou a `launch(engine, { overrides })`. Aplique-as só a este handle. |
 | `id` | Um ID de cliente opaco para reservas e gravações. Quando o runner abre o handle do próprio teste, esse ID é igual ao ID da tentativa no relatório. |
-| `basicAuth` | As credenciais HTTP Basic resolvidas para `app.origin`, quando o app do alvo declara [`basicAuth`](/reference/config#the-app-under-test). O harness já registrou a senha e as formas em base64 de `username:password` para ocultação, então uma página que ecoa os cabeçalhos da requisição também é ocultada. Uma página que mostra a senha fora de um campo seguro não é mascarada nas capturas de tela. |
 | `traced` | O handle mantém um trace: a engine pode emitir eventos `snapshot`. |
 | `onTiming` | Com [`--debug`](/reference/cli#debug-output), registra uma fase concluída em milissegundos. Use um nome fixo, como `mobile.snapshot`. Não coloque argumentos nem conteúdo do app nos nomes das fases. |
 | `onEvent` | Informa o que o app fez por conta própria, o progresso e as falhas em um caminho que nenhum passo aguardou. Veja [Eventos](#events). |
@@ -774,6 +829,12 @@ export type EngineEvent =
       readonly status?: number;
       readonly statusText?: string;
       readonly error?: string;
+      readonly resourceType?: string;
+      readonly durationMs?: number;
+      readonly startedAt?: string;
+      readonly contentType?: string;
+      readonly responseBytes?: number;
+      readonly responseBody?: string;
     }
   | { readonly type: 'system'; readonly level: 'error' | 'warning' | 'info'; readonly text: string }
   | { readonly type: 'navigation'; readonly line: string }
@@ -801,7 +862,7 @@ export interface LogLocation {
 | `notice` | Uma linha de progresso, como a reserva de um dispositivo. Vai para onde vão os avisos de `start`, com o mesmo prefixo de worker no `e2e run`, e antes é ocultada com os segredos da sessão. |
 | `console` | Uma mensagem do console do app. Alimenta `app.logs` e `screen.logs` quando o handle declara `logs`. |
 | `pageError` | Um erro não capturado do app. Alimenta `app.errors` e `screen.errors` quando o handle declara `errors`. |
-| `network` | Uma requisição que falhou (`error`) ou recebeu um status de erro. O log do app mostra o método, a URL e o erro ou o status, incluindo a frase de motivo HTTP (`statusText`) quando presente. Status a partir de 400 são avisos. Status a partir de 500 e requisições que falharam são erros. |
+| `network` | Uma requisição de rede observada: que falhou (`error`), respondida com um status de erro ou (quando `traced`) uma requisição de API/documento concluída com `resourceType`, `durationMs`, `startedAt`, `contentType` e `responseBytes` opcionais, mais `responseBody` bruto apenas em respostas 4xx/5xx (o core descarta `responseBody` em 2xx/3xx e em erros sem status); recursos estáticos bem-sucedidos e eventos além das cotas de rede são omitidos. Repetições idênticas consecutivas são agrupadas, e o core remove userinfo, query strings e fragmentos de URL e oculta `method`, URLs, `statusText`, `error`, `resourceType`, `contentType` e `responseBody` pelo registro de segredos antes do corte; falhas relatadas e respostas 4xx/5xx também entram no `appLog` da tentativa (incluindo `statusText` quando presente), sujeitas às cotas dele. |
 | `system` | O sistema em que o app roda, como um crash ou um log do sistema operacional. |
 | `navigation` | Para onde o app foi por conta própria, como uma linha do tipo `navigated to /login`: uma navegação que a engine não iniciou, uma aba, um frame. Aparece sob o passo que estava rodando. |
 | `download` | Um arquivo que o app baixou, como um `Blob`. O core o escreve na pasta da tentativa, um arquivo de texto ocultado antes; veja [Ocultação](#redaction). `openAsBlob(file)` de `node:fs` entrega um arquivo em disco sem lê-lo para a memória; mantenha o arquivo até o handle ser descartado. O core mantém só uma extensão conhecida de `suggestedFilename`. |
@@ -995,7 +1056,7 @@ export interface EngineObserveOptions {
 | --- | --- |
 | `location` | Onde a superfície está, como um endereço opaco que a plataforma entende: uma URL em uma plataforma de documentos, a tela ou activity em primeiro plano em um dispositivo, a janela da frente em um desktop. O harness mostra esse endereço ao modelo e no relatório, ancora nele o replay de traces e aplica a ele a política de origem só quando ele pode ser lido como uma URL. Omita quando a plataforma não tem noção de localização atual. |
 | `root` | A árvore sob uma raiz que a engine gerou. O id da raiz precisa ser estável para a superfície entre observações: `perform(root, swipe)` é o gesto de deslizar no viewport, e o harness endereça a raiz a partir de uma observação anterior, possivelmente uma feita antes de um `restart` ou `reset`. Então o gesto de deslizar na raiz não pode depender de um handle ativo dessa observação. Uma plataforma com vários elementos de nível superior, como as janelas de um dispositivo, envolve esses elementos em uma raiz própria. |
-| `viewport` | O viewport em que `SemanticNode.rect` e `ViewportPoint` são medidos, em pixels CSS. |
+| `viewport` | O tamanho do viewport na unidade lógica da plataforma: pixels CSS em um navegador, pontos no iOS e no macOS, e dp ou pixels físicos no Android. `SemanticNode.rect`, `ViewportPoint` e `Engine.performAt` usam todos essa unidade. |
 | `keyboardVisible` | Se um teclado virtual está aparecendo, conforme a engine mediu à parte de `root`. Defina `false` quando a medição não encontrou nenhum; omita só quando a engine não fez a medição. |
 | `pixels` | Pixels mascarados, quando pedidos e possíveis de produzir; omitidos caso contrário. |
 | `pixels.data` | Os bytes do PNG. O e2e lê o tamanho da imagem no cabeçalho do PNG; bytes sem um cabeçalho PNG legível fazem a observação falhar com `ENGINE_FAILURE`. |
@@ -1060,6 +1121,49 @@ O runner verifica o formato em tempo de execução:
 | `UNSUPPORTED_CAPABILITY` | Um fallback sem pixels permitidos. |
 | `INVALID_STATE` | Um fallback cuja raiz traz campos semânticos. |
 
+#### Nós semânticos
+
+Um `SemanticNode` traz `ref` e, quando a plataforma os tem, `role`, `name`,
+`text`, `value`, `selection`, `testId`, `inputPurpose`, `states`, `level`,
+`attributes`, `rect`, `origin`, `selector`, `framePath`, `childrenOutOfView` e
+`children`. `states` guarda as flags que a plataforma informa, entre
+`checked`, `disabled`, `selected`, `expanded`, `pressed`, `focused`, `hidden`,
+`secure`, `readonly` e `empty`.
+
+| Campo | Descrição |
+| --- | --- |
+| `ref` | Válido em relação à observação de onde veio. |
+| `value` | O valor atual da entrada. Nunca é informado para um campo seguro. |
+| `selection` | O texto selecionado dentro do nó, para o campo com foco ou o host de edição cuja seleção a plataforma informa. Ausente quando a seleção está recolhida, e nunca informado para um campo seguro. |
+| `testId` | O test id do nó, quando a plataforma atribui um: o valor do atributo de test id do projeto em uma plataforma de documentos, um accessibility identifier no iOS, um resource id no Android, um automation id em um desktop. A consulta `testId` é resolvida com base neste campo. Uma engine também pode fazer a correspondência do id sem o namespace da plataforma. |
+| `inputPurpose` | O que um campo aceita, e com isso quais segredos podem preenchê-lo: `username`, `password`, `one-time-code`, `generic-secret` ou `none`. |
+| `states.pressed` | O estado pressionado de um botão de alternância. |
+| `states.secure` | Marca um campo cujo valor nunca é observado. |
+| `states.expanded` | Presente só quando a plataforma informa um estado de expansão: a ausência significa que o nó não pode se expandir ou que a plataforma dele não diz, nunca que ele está recolhido, então o `expanded: false` de uma consulta de papel o ignora, como faz o seletor de papel do Playwright. A engine mobile lê esse estado só do valor de acessibilidade do React Native no iOS, então um spinner do Android ou um controle de expansão nativo do iOS não tem nenhum. |
+| `states.readonly` | Presente só em um nó que tem um estado somente leitura, e só onde a plataforma sabe, como no Android: ausente significa que não há estado somente leitura para ler, não `false`. Na web, é o que o `getReadonly` do Playwright decide: um input, textarea ou select pelo atributo `readonly`, um elemento cujo papel ARIA aceita `aria-readonly` por esse atributo, e qualquer outro host de edição como `false`. |
+| `states.empty` | Se o nó não contém nada. Na web, é o que o `toBeEmpty` do Playwright lê: um input ou textarea pelo valor bruto, qualquer outro elemento pelo conteúdo de texto sem espaços nas pontas. Em um dispositivo, é um campo de texto pelo valor dele, e qualquer outro nó pelo texto e pelos valores da subárvore. Informe esse estado nos nós que `locate` retorna, nunca em uma observação, e nunca em um campo seguro: ausente significa que a engine não diz. |
+| `level` | O nível de um nó de título, de `1` a `6` em uma plataforma de documentos, ou o nível que um item de lista, uma linha ou um item de árvore declara. Ausente nos demais casos. |
+| `attributes` | Atributos da plataforma: o que `getAttribute` lê. Informe em minúsculas um nome que a plataforma lê em qualquer caixa, como o de um atributo HTML: `getAttribute` tenta o nome como foi escrito e depois em minúsculas. |
+| `rect` | A caixa do nó na unidade lógica do viewport de nível superior, o mesmo espaço de `ViewportPoint`, para todo nó. Uma engine que mede um documento filho em relação ao viewport próprio dele desloca as caixas pela caixa do elemento de fronteira antes de informá-las. |
+| `origin` | O ponto a partir do qual um deslocamento dentro do nó é medido, no espaço de `rect`, quando não é o canto superior esquerdo de `rect`: a padding box de um elemento de documento, dentro da borda, ou o canto de uma caixa da qual um frame recortou `rect`. `tap({ position })` soma o deslocamento a esse ponto. |
+| `selector` | Um seletor da plataforma que endereça o nó dentro do próprio documento, quando a plataforma tem um. Ele é estrutural, não semântico: sobrevive às mudanças de conteúdo que renomeiam um nó, e um runner pode armazená-lo para encontrar o nó de novo em uma execução posterior. Ele nunca faz parte da identidade do nó, então o resultado da resolução é verificado mesmo assim antes do uso. Ancore o seletor em um atributo que nomeia o nó ou um dos ancestrais dele. Deixe o seletor de fora em vez de torná-lo posicional até a raiz do documento, já que qualquer coisa inserida acima do nó desloca um caminho assim. |
+| `framePath` | A cadeia de documentos aninhados que envolve o nó, como o seletor de cada nó de fronteira, do mais externo para o mais interno. Ausente para nós no documento principal. |
+| `childrenOutOfView` | Quantos filhos a engine deixou de fora de `children` porque estão inteiramente fora de vista, como as linhas de uma lista longa que saíram da área visível com a rolagem; uma rolagem os traz para uma observação posterior. Ausente quando todo filho lido está listado. O harness mostra o valor na linha do nó, `(1125 more out of view)`, para que o modelo não tome as linhas listadas pela lista inteira. |
+
+#### Limites dos campos observados
+
+| Constante | Valor | Corta |
+| --- | --- | --- |
+| `OBSERVED_NAME_LIMIT` | 256 | `name` |
+| `OBSERVED_TEXT_LIMIT` | 512 | `text` e qualquer `value` ou `selection` que a engine corte |
+
+- Uma engine que corta um campo observado faz o corte exatamente no limite do
+  campo. Um campo com tamanho exatamente igual ao limite pode ter sido
+  cortado; um mais curto, ou um mais longo que a engine deixou inteiro, está
+  completo.
+- Mantenha o início e corte o fim.
+- Leituras de um único nó não têm limite e sempre trazem o valor completo.
+
 ### Ações
 
 `perform` realiza uma `LocatorAction` em um nó; `performAt` realiza uma
@@ -1083,9 +1187,9 @@ despacho em um handle sem esse campo.
 
 | Tipo | Campos | `actions.kinds` | `pointerActions.kinds` |
 | --- | --- | --- | --- |
-| `tap` | `modifiers?` em um nó | sim | sim |
-| `doubleTap` | `modifiers?` em um nó | sim | sim |
-| `multiTap` | `count` (3 ou mais), `modifiers?`; `tap({ count })` | sim | - |
+| `tap` | `modifiers?` em um nó, `pointer?: 'mouse'` vindo de `click()` | sim | sim |
+| `doubleTap` | `modifiers?` em um nó, `pointer?: 'mouse'` em um nó vindo de `dblclick()` ou de `click({ count: 2 })` | sim | sim |
+| `multiTap` | `count` (3 ou mais), `modifiers?`, `pointer?: 'mouse'` vindo de `click({ count })` | sim | - |
 | `secondaryTap` | `modifiers?` em um nó | sim | sim |
 | `longPress` | `durationMs?` | sim | sim |
 | `fill` | `value`, `sensitive` | sim | - |
@@ -1101,7 +1205,7 @@ despacho em um handle sem esse campo.
 | `setInputFiles` | `paths`; vazio limpa o campo | sim | - |
 | `setInputFilePayloads` | `files` com `name`, `mimeType` e um `Uint8Array` em `buffer`. Um array `files` vazio limpa o campo. O runner usa essa ação para limpar o campo quando a engine a declara sem `setInputFiles`. | sim | - |
 | `dragTo` | `target`: um `NodeRef` ou um `ViewportPoint` | sim | sim |
-| `swipe` | `direction`, `momentum?`, `continuation?` | sim | sim |
+| `swipe` | `direction`, `distance`, `durationMs`, `continuation?` | sim | sim |
 | `scrollTo` | `edge`: `'top'`, `'bottom'`, `'left'` ou `'right'`. Não está em `LOCATOR_ACTION_KINDS`, então liste esse tipo explicitamente. | sim | - |
 | `swipeTo` | `target`, `durationMs?` | - | sim |
 
@@ -1111,10 +1215,38 @@ agente, ou uma ferramenta do agente que uma engine adiciona por
 
 #### Ações de localizador
 
-Em um gesto de deslizar no viewport, `continuation: true` significa que a
-mesma chamada de `screen.scrollUntilVisible()` já deslizou e verificou o alvo
-de novo. As engines podem usar isso para encurtar a espera entre os gestos. O
-primeiro gesto, os gestos avulsos e o replay do agente omitem o campo.
+Um `swipe` rola `distance`, maior que `0` e até `1`, da caixa do alvo ao
+longo de `direction`. Em um localizador, o alvo é o próprio nó. Na raiz da
+observação, role o viewport ou o contêiner de rolagem sob o centro da raiz. As
+engines de toque fazem cada arrasto durar `durationMs`, e as engines de roda do
+mouse ignoram esse campo. O harness sempre define os dois campos.
+`screen.swipe()` e o `scroll` do agente usam por padrão `0.5` e `400` ms,
+enquanto `scrollUntilVisible()` e `scroll_to` usam por padrão `SCROLL_STEP`.
+
+Quando um `swipe` ou um `scrollIntoView` fica sem tempo antes de enviar qualquer
+entrada, lance `OPERATION_TIMEOUT`. Se alguma entrada pode ter saído, lance
+`ACTION_MAY_HAVE_COMMITTED` com `OPERATION_TIMEOUT` como `cause`. Se você
+recusar antecipadamente porque o tempo restante não comporta o gesto, anexe
+`OPERATION_TIMEOUT` como `cause` nos dois casos: lance `OPERATION_TIMEOUT`
+quando nenhuma entrada saiu, ou `ACTION_MAY_HAVE_COMMITTED` quando alguma
+entrada já saiu. Em um `swipe`, `scrollUntilVisible()` trata todos esses erros
+como o fim do tempo limite dele.
+
+Quando `scrollUntilVisible()` ou o `scroll_to({ text })` do agente chama
+`scrollIntoView`, ele limita `timeoutMs` a 10 segundos. Se essa chamada lançar
+um desses erros de tempo limite ou `NOT_ACTIONABLE`, a busca lê o alvo de novo
+e tem sucesso se ele ainda aparecer como visível. `scroll_to({ target })` usa o
+tempo limite normal de uma ação.
+
+`scrollUntilVisible()` e `scroll_to({ text })` chamam `scrollIntoView` depois
+de encontrar o alvo, mesmo que ele tenha correspondido na primeira verificação.
+Não mexa em um nó que já está inteiro à vista. Por exemplo, a engine web só
+rola quando parte do nó fica fora do viewport, e a engine mobile só arrasta um
+nó em direção ao meio do contêiner dele quando uma borda o corta.
+
+Só os gestos de deslizar repetidos no viewport dentro de
+`screen.scrollUntilVisible()` definem `continuation: true`, para que as engines
+possam encurtar a espera entre os gestos.
 
 ```ts
 async perform(ref, action, call) {
@@ -1132,13 +1264,19 @@ async perform(ref, action, call) {
 ```ts
 export type LocatorAction =
   | {
-      readonly kind: 'tap' | 'doubleTap' | 'secondaryTap';
+      readonly kind: 'tap' | 'doubleTap';
+      readonly modifiers?: readonly KeyModifier[];
+      readonly pointer?: 'mouse';
+    }
+  | {
+      readonly kind: 'secondaryTap';
       readonly modifiers?: readonly KeyModifier[];
     }
   | {
       readonly kind: 'multiTap';
       readonly count: number;
       readonly modifiers?: readonly KeyModifier[];
+      readonly pointer?: 'mouse';
     }
   | {
       readonly kind:
@@ -1160,16 +1298,21 @@ export type LocatorAction =
       readonly files: readonly { readonly name: string; readonly mimeType: string; readonly buffer: Uint8Array }[];
     }
   | { readonly kind: 'dragTo'; readonly target: NodeRef }
-  | {
-      readonly kind: 'swipe';
-      readonly direction: ScrollDirection;
-      readonly momentum?: Momentum;
-      readonly continuation?: true;
-    }
+  | SwipeAction
   | {
       readonly kind: 'scrollTo';
       readonly edge: ScrollEdge;
     };
+
+export type SwipeAction = {
+  readonly kind: 'swipe';
+  readonly direction: ScrollDirection;
+  readonly distance: number;
+  readonly durationMs: number;
+  readonly continuation?: true;
+};
+
+export const SCROLL_STEP = { distance: 0.65, durationMs: 800 } as const;
 
 export type LocatorActionKind = LocatorAction['kind'];
 
@@ -1201,6 +1344,10 @@ export const LOCATOR_ACTION_KINDS = [
 - `multiTap` são `count` toques seguidos: um clique múltiplo em um navegador,
   toques no ritmo do dispositivo em um dispositivo. Dois toques são um
   `doubleTap`.
+- `click()` e `dblclick()` enviam `pointer: 'mouse'` em `tap`, `doubleTap` e
+  `multiTap`, enquanto `tap()` e `doubleTap()` o omitem. Uma engine que emula
+  uma tela sensível ao toque envia um clique de mouse nesse caso; qualquer
+  outra engine pode ignorar o campo.
 - `scrollTo` rola um contêiner até uma das bordas dele, o máximo possível. Em um
   nó, o contêiner é o próprio nó quando ele rola no eixo da borda, senão o
   ancestral mais próximo que rola nesse eixo; uma engine que não consegue saber
@@ -1225,28 +1372,29 @@ As ações de ponteiro usam coordenadas do viewport quando não há nó semânti
 disponível.
 
 - `dragTo` termina em outro ponto.
+- `click({ position })` envia `pointer: 'mouse'` em `tap`, enquanto
+  `tap({ position })` e `screen.tapAt()` o omitem. Uma engine que emula uma
+  tela sensível ao toque envia um clique de mouse nesse caso; qualquer outra
+  engine pode ignorar o campo.
 - `swipe` inicia um gesto de rolagem no ponto dado.
 - `swipeTo` é o único tipo sem forma de nó: o caminho do dedo do ponto até
   `target`, um gesto de deslizar por toque em um dispositivo e um arrasto de
   ponteiro em uma plataforma de documentos. Ele difere de `dragTo`, em que a
   plataforma segura o ponteiro antes de arrastar.
-- O ponto está nos pixels CSS de `SemanticNode.rect`. Dispare o ponteiro no
-  ponto exatamente como ele veio: o harness já limitou o ponto de um agente ao
-  viewport e validou o de um teste.
+- O ponto está na mesma unidade lógica de `SemanticNode.rect`. Dispare o
+  ponteiro no ponto exatamente como ele veio: o harness já limitou o ponto de um
+  agente ao viewport e validou o de um teste.
 - Lance `UNSUPPORTED_CAPABILITY` para um tipo declarado que a superfície não
   consegue entregar neste ponto em particular.
 - `POINTER_ACTION_KINDS` é a lista fechada dos tipos de ponteiro.
 
 ```ts
 export type PointerAction =
-  | { readonly kind: 'tap' | 'doubleTap' | 'secondaryTap' | 'hover' }
+  | { readonly kind: 'tap'; readonly pointer?: 'mouse' }
+  | { readonly kind: 'doubleTap' | 'secondaryTap' | 'hover' }
   | { readonly kind: 'longPress'; readonly durationMs?: number }
   | { readonly kind: 'dragTo'; readonly target: ViewportPoint }
-  | {
-      readonly kind: 'swipe';
-      readonly direction: ScrollDirection;
-      readonly momentum?: Momentum;
-    }
+  | Omit<SwipeAction, 'continuation'>
   | {
       readonly kind: 'swipeTo';
       readonly target: ViewportPoint;
@@ -1334,133 +1482,104 @@ export function parseKey(key: string): ParsedKey | undefined;
 
 ### App
 
-O app em teste é declarado no alvo (`targets: [{ engine, app }]`, veja
-[o app em teste](/reference/config#the-app-under-test)); uma engine apenas
-controla o app. O harness verifica o formato de todo campo. Depois, entrega a
-declaração a [`validate`](#validate) no carregamento da configuração.
+<a id="validate" />
+<a id="engineapp" />
 
-| Campo do alvo | Chega à engine como |
-| --- | --- |
-| `url` | `validate`, e `app.declared.url`. As engines de navegador abrem a URL em `openApp`. |
-| a origem de `url`, na porta da execução | `app.origin` em `provision`, `start` e `doctor` |
-| o site de `url` | `app.site` em `provision`, `start` e `doctor` |
-| `basicAuth` | `validate`, e resolvido em [`launch`](#launch) |
-| `bundleId`, `appPath`, `linkBase`, `launchArguments`, `permissions` | `validate`, e `app.declared`, como o alvo os declarou |
-| `command`, `readyUrl` | Nunca. O runner inicia o app. |
-
-`CommandConfig` é exportado por `e2e`, não por `e2e/engine`.
-
-#### `validate`
-
-Verifica o app declarado no carregamento da configuração, de forma síncrona.
+A factory da engine recebe o app em teste, o verifica ao ser chamada e lança
+`INVALID_CONFIG` para campos ausentes ou não suportados. O alvo mantém
+`identity` (passada para [`start`](#start)), `environment` e `needs`. Para um
+app que o runner inicia como um serviço [`server()`](/reference/config#server),
+declare o nome dele em `service` e leia a `url` dele em `services`, dentro de
+`start`, como `web({ app: { service } })` faz.
 
 ```ts
-validate(app, { fileApp }) {
-  if (app.url === undefined) throw new ConfigurationError('INVALID_CONFIG', 'kiosk needs app.url');
-  if (fileApp) throw new ConfigurationError('INVALID_CONFIG', 'kiosk cannot open a file from this machine');
-},
+import { canonicalDigest, defineEngine, normalizeBaseUrl } from '@e2e-dev/core/engine';
+
+export function kiosk(options: { host: string; app: { url: string } }): KioskEngine {
+  const base = normalizeBaseUrl(options.app.url);
+  return defineEngine({
+    // ...
+    appIdentity: base.origin + base.basePath,
+    appFingerprint: canonicalDigest({ url: base.href }),
+    async start({ signal }) {
+      const client = await connect(options.host, { signal });
+      return {
+        async launch() {
+          const session = await client.openSession();
+          return { baseUrl: base.href, /* ... */ dispose: () => session.dispose() };
+        },
+        dispose: () => client.close(),
+      };
+    },
+  });
+}
 ```
 
-- Roda para todo alvo que a engine atende, com `{}` para um alvo que não
-  declara `app`. O core verifica antes `url`, `basicAuth` e o formato de todo
-  campo; o que a plataforma precisa cabe à engine dizer.
-- `basicAuth.password` é um placeholder aqui, para que um erro nunca possa
-  mostrar a senha. A senha chega em [`launch`](#lifecycle).
-- `@e2e-dev/web` exige `url`; `@e2e-dev/mobile` exige `bundleId` ou
-  `appPath` e recusa `url`.
-- O launch avulso passa para cá os `options.overrides` do primeiro cliente
-  antes do início. Valide-os sem mudar os padrões do runtime compartilhado.
-- `options.fileApp` é definido quando o `url` do app nomeia um arquivo no
-  disco do runner. O core aceita um app assim por padrão e verifica toda
-  navegação de arquivo nesse disco, então recuse-o aqui em uma superfície que
-  não consegue ler esse disco, como um navegador em outra máquina. O harness
-  verifica só o `location` do snapshot, então `observe` precisa informar a
-  localização do documento de nível superior que leu, e deixar de fora um
-  documento filho, a menos que tanto o documento lido quanto a URL que o
-  navegador dá a ele depois da leitura sejam do app. Uma URL obtida antes da
+- Receba o app em uma opção `app`, como as factories embutidas fazem, e
+  recuse uma chave desconhecida nela.
+- Um handle que abre URLs declara `baseUrl`, normalmente a URL do app. O core
+  usa a origem dessa URL para rotular rotas e registrar caminhos da mesma
+  origem nos replays. As entradas do cache de replay e das sessões salvas
+  usam como chave a `identity` do alvo, depois o `appIdentity` da engine,
+  depois a origem e o caminho base de `baseUrl`. Sem nenhum desses, a chave é
+  só o alvo, a engine e o ambiente. A própria engine resolve as URLs de
+  `navigate` com [`resolveNavigationUrl`](#resolvenavigationurl), que permite
+  qualquer URL `http:` ou `https:` e `about:blank`.
+- Com um esquema `file:`, o `baseUrl` restringe a navegação `file:` a
+  arquivos dentro do diretório desse arquivo (nunca fora dele nem para um
+  diretório). Se a própria página for para um documento local `file:` fora
+  desse diretório ou para uma listagem de diretório, uma observação para o
+  agente falha com `POLICY_DENIED`, e o trace e as evidências de falha deixam
+  a tela de fora. As leituras do próprio teste continuam vendo a árvore. Uma
+  página http(s) continua observável. Para um app de arquivo, o e2e nunca
+  envia capturas de tela a um modelo e nunca faz capturas automáticas em caso
+  de falha ou asserção. Uma captura de tela que o próprio teste faz com
+  `screen.screenshot()` continua funcionando e é mantida como artefato. O
+  harness verifica só o `location` do snapshot, então `observe` precisa
+  informar a localização do documento de nível superior que leu, e deixar de
+  fora um documento filho, a menos que tanto o documento lido quanto a URL que
+  o navegador dá a ele depois da leitura sejam do app. Uma URL obtida antes da
   leitura não decide nada.
-- `launchArguments` chega como o alvo o escreveu, uma lista ou um objeto, e
-  `permissions` como um mapa ou `'all'`. Recuse uma forma que a plataforma não
-  consegue respeitar.
-- Retorne `{ appIdentity }` para vincular sessões salvas e traces em cache
-  quando o app não tem `url`: uma identidade estável e não secreta, como um
-  bundle id ou o caminho resolvido de um build. O `app.identity` do próprio
-  alvo, e depois a URL dele, vêm primeiro.
-- O harness prefixa a mensagem com o nome do alvo. Um erro do runner mantém o
-  próprio código; qualquer outro vira `INVALID_CONFIG`.
+- Para bloquear uma tela por uma regra própria, uma engine lança
+  `new ConfigurationError('POLICY_DENIED', reason)` em `observe` e em
+  `artifacts.screenshot`. Ela também lança em `locate` quando `call.origin` é
+  `'agent'`. Para testes, ela pode lançar em `locate` ou deixar que os
+  localizadores do próprio teste leiam a tela. Ela não emite nenhum evento
+  `snapshot` para essa tela.
+- Credenciais HTTP Basic, cabeçalhos de requisição e outros segredos que a
+  engine envia cabem a ela manter fora de eventos e erros. O harness oculta
+  os valores em `config.secrets`, `launch(..., { secrets })` e nas
+  `redactions` da engine. Chame
+  [`validateRedactionValue`](#validateredactionvalue) na factory para
+  rejeitar uma credencial curta demais para ser ocultada.
 
-| Lança | Quando |
-| --- | --- |
-| `INVALID_CONFIG` | Falta um campo de que a plataforma precisa, ou há um campo que a engine não consegue controlar. Do harness: um `appIdentity` que não é uma string não vazia. |
+#### Funções auxiliares de identidade do app
+
+`canonicalDigest(value)` gera o hash de um valor JSON na forma canônica da
+RFC 8785 e retorna o hexadecimal SHA-256 em minúsculas que `appFingerprint`
+recebe. `portableAppPath(appPath, projectRoot?)` normaliza um caminho de build
+do mesmo jeito em toda máquina, para `appIdentity` ou `reportAppFingerprint`:
+barras invertidas viram `/`, os segmentos `.` e `..` são resolvidos e uma
+barra final é removida. Sem `projectRoot`, um caminho absoluto continua
+absoluto e um relativo não é resolvido em relação ao diretório de trabalho.
+Com `projectRoot`, um caminho dentro do projeto passa a ser relativo a
+`projectRoot`, para que `reportAppFingerprint` coincida entre checkouts em
+diretórios diferentes, enquanto caminhos de fora ficam como foram passados.
 
 ```ts
-export interface EngineAppDeclaration {
-  readonly url?: string;
-  readonly basicAuth?: EngineBasicAuth;
-  readonly [field: string]: unknown;
-}
+export function canonicalDigest(value: unknown): string;
+export function portableAppPath(appPath: string, projectRoot?: string): string;
+export function portableAppPath(appPath: undefined, projectRoot?: string): undefined;
+export function portableAppPath(appPath: string | undefined, projectRoot?: string): string | undefined;
+```
 
-export interface EngineBasicAuth {
-  readonly username: string;
-  readonly password: string | Secret;
-}
+`AppPermissionState` é exportado por `e2e/engine`, e `LaunchArgumentValue` e
+`LaunchArguments` por `@e2e-dev/core` e `e2e`, para uma engine que recebe as
+mesmas `permissions` e `launchArguments` que as embutidas.
 
-export interface EngineValidateOptions {
-  readonly overrides?: object | undefined;
-  readonly fileApp?: boolean;
-}
-
-export interface EngineValidateResult {
-  readonly appIdentity?: string;
-}
-
+```ts
 export type AppPermissionState = 'grant' | 'deny' | 'reset';
 ```
-
-`LaunchArgumentValue` e `LaunchArguments` são exportados por `@e2e-dev/core` e `e2e`.
-
-| Campo | Descrição |
-| --- | --- |
-| `bundleId` | O app instalado que deve ser iniciado. |
-| `appPath` | O build que deve ser instalado, relativo a `projectRoot`. |
-| `launchArguments` | Uma lista de strings, ou um objeto de `LaunchArgumentValue`s com toda propriedade `undefined` deixada de fora. Uma engine de iOS ou macOS escreve um objeto como user defaults (`-name value`); uma engine de outra plataforma o escreve do jeito dela. |
-| `permissions` | As permissões que o app tem, por nome: `'grant'` para concedida, `'deny'` para recusada, `'reset'` para ainda não pedida, para que o sistema operacional pergunte de novo. O que cada estado significa na plataforma cabe à engine; um dispositivo define os estados antes de toda nova inicialização. `'all'` concede toda permissão que a engine consegue conceder. |
-
-#### `EngineApp`
-
-O app resolvido, como `provision`, `start` e `doctor` o recebem: a URL
-normalizada, a origem e o site dela, e a declaração que `validate` aceitou,
-com todo caminho relativo como foi escrito. Resolva uma URL que um teste
-escreve com base em `base`. Restrinja à origem exata uma credencial que a
-engine injeta. Aplique o site aos frames observados com
-[`sameSite`](#site-helpers).
-
-```ts
-const { url } = resolveNavigationUrl(written, app.base);
-if (new URL(request.url).origin === app.origin) request.headers.set('x-api-key', key);
-```
-
-```ts
-export interface EngineApp {
-  readonly origin?: string;
-  readonly base?: NormalizedBaseUrl;
-  readonly site?: string;
-  readonly declared: EngineAppDeclaration;
-}
-
-export interface NormalizedBaseUrl {
-  readonly href: string;
-  readonly origin: string;
-  readonly basePath: string;
-}
-```
-
-| Campo | Descrição |
-| --- | --- |
-| `base` | O `url` do app como o core o normalizou, na porta da execução: aquilo com base em que [`resolveNavigationUrl`](#resolvenavigationurl) resolve uma URL relativa. Um app de arquivo tem um, com `origin` `file://`. Ausente quando o app não tem URL, e para uma porta livre que a execução ainda não atribuiu. |
-| `origin` | A origem da URL do app na porta da execução (`scheme://host:port`, como `URL.origin` a serializa). Ausente quando o app não tem URL ou quando a URL dele é um arquivo, e para uma porta livre que a execução ainda não atribuiu (`e2e doctor`). |
-| `site` | O domínio registrável da URL do app. Ausente quando o app não tem URL ou quando a URL dele é um arquivo. |
-| `declared` | A declaração que [`validate`](#validate) aceitou. |
 
 ### Navegação
 
@@ -1600,7 +1719,7 @@ mapeia cada código para o erro que um teste vê.
 | `CANCELLED` | `CANCELLED` de infraestrutura | não |
 | `UNSUPPORTED_CAPABILITY` | `UNSUPPORTED_CAPABILITY` de configuração | não |
 | `INVALID_STATE` | `APP_NOT_OPEN` | não |
-| `APP_UNREACHABLE` | `APP_UNREACHABLE` de infraestrutura (o core anexa a dica sobre `app.url` / `app.command`) | não |
+| `APP_UNREACHABLE` | `APP_UNREACHABLE` de infraestrutura (o core anexa uma dica que nomeia o serviço do app, ou como iniciar um) | não |
 | `ENGINE_FAILURE`, qualquer erro que não seja `EngineError` | `ENGINE_FAILURE` de infraestrutura | não |
 
 #### `EngineError`
@@ -1635,6 +1754,10 @@ export type EngineErrorCode =
 descrevem uma leitura que pode ser repetida. Qualquer outro erro que alegue
 permitir nova tentativa é convertido em um `ENGINE_FAILURE` que não permite
 nova tentativa.
+
+Uma leitura de localizador cujo prazo se esgota em um `NODE_STALE` que permite
+nova tentativa falha com `node became stale (<your message>)`, então escreva a
+mensagem como aquilo que a leitura estava esperando.
 
 #### Tempos limite perto do prazo
 
@@ -1708,14 +1831,15 @@ funções em vez de manter uma cópia própria.
 | [`matchesText`, `toTextPattern`, `describePattern`](#text-patterns) | `boolean`, `TextPattern`, `string` |
 | [`resolveExpression`](#resolveexpression) | `SemanticNode[]` |
 | [`urlMatches`](#urlmatches) | `boolean` |
-| [`resolveNavigationUrl`](#resolvenavigationurl) | `{ url }` |
-| [`sameSite`](#site-helpers) | `boolean` |
+| [`normalizeBaseUrl`, `resolveNavigationUrl`](#resolvenavigationurl) | `NormalizedBaseUrl`, `{ url }` |
+| [`siteOf`, `sameSite`](#site-helpers) | `string`, `boolean` |
 | [`pollCondition`, `Deadline`](#pollcondition) | `Promise<void>`, `Deadline` |
 | [`validateJsonValue`](#validatejsonvalue) | `void` |
 | [`rejectUnknownKeys`](#rejectunknownkeys) | `void` |
 | [`rejectUnknownOptions`](#rejectunknownoptions) | `void` |
 | [`raceAbort`, `callAborted`, `withTimeout`, `sleep`, `withinCleanupBudget`](#timing-helpers) | `Promise<T>`, `EngineError`, `Promise<T>`, `Promise<void>`, `Promise<void>` |
 | [`CallBudget`, `waitDeadline`, `translateCallFailure`](#callbudget) | `CallBudget`, `Deadline`, `Error` |
+| [`validateRedactionValue`](#validateredactionvalue) | `void` |
 | [`isSecret`](#issecret) | `boolean` |
 | `OperationQueue` | Chame `queue.run(work, signal?)` na mesma fila para rodar funções assíncronas em ordem. Abortar pula uma chamada que está esperando. Um trabalho que já está rodando mantém a vez dele até terminar. |
 | `guardKeyboard(keyboard, owner?)` | Um teclado que rejeita argumentos secretos com `POLICY_DENIED`. O dono padrão é `screen`. |
@@ -1793,14 +1917,14 @@ async locate(expression) {
   passadas): na web, é um nó fora da árvore de acessibilidade, sob `aria-hidden`
   ou oculto por estilo, enquanto um nó sem caixa continua incluído. Outros tipos
   de consulta mantêm esse nó, e `visible` lê `states.hidden`.
-- Com `mixed`, uma consulta `role` que pede `checked` ou `pressed` pula cada
-  nó para o qual a opção responde `true`, seja qual for o valor pedido. Na
-  web, é um checkbox indeterminado, ou `aria-checked` ou `aria-pressed`
-  definido como `mixed`, que o seletor de papel do Playwright também trata
-  como nem marcado nem desmarcado.
+- Com `mixed`, uma consulta `role` que pede `checked` ou `pressed` pula cada nó
+  para o qual a opção responde `true`, seja qual for o valor pedido. Na web, é
+  um checkbox ou radio que esteja indeterminado e sob um papel marcável, ou
+  `aria-checked` ou `aria-pressed` definido como `mixed`, que o seletor de
+  papel do Playwright também trata como nem marcado nem desmarcado.
 - Com `labels`, uma consulta `label` corresponde às strings que o callback
-  retorna para um nó, em vez do `name` dele. Na web, isso inclui
-  `aria-label`, cada alvo de `aria-labelledby` e cada `<label>` associado,
+  retorna para um nó, em vez do `name` dele. Na web, elas vêm de cada alvo de
+  `aria-labelledby`, senão de `aria-label`, senão de cada `<label>` associado,
   então um botão nomeado pelo próprio texto não corresponde. Ela também
   mantém toda correspondência, em vez de só a mais interna. Sem `labels`, uma
   consulta `label` corresponde ao `name`, que em um dispositivo ou em um app
@@ -1816,6 +1940,39 @@ async locate(expression) {
   separadamente, mescladas na ordem do documento (ou sobre o intervalo inteiro
   sem escopo). Sem a opção, um nó custom é `UNSUPPORTED_CAPABILITY`.
 - Uma expressão `union` corresponde a qualquer um dos ramos, na ordem do documento, sem nós duplicados.
+
+#### Nós de localizador personalizados
+
+Uma `LocatorExpression` tem os tipos `query`, `filter`, `index` e `union`, e
+um nó aberto, `custom`, para o que o vocabulário compartilhado não tem palavra:
+um seletor da plataforma, ou uma consulta dentro de um documento aninhado ou
+de uma WebView. O tipo de um nó `query` é `role`, `label`, `placeholder`,
+`text`, `displayValue` ou `testId`.
+
+| Campo de `custom` | Descrição |
+| --- | --- |
+| `type` | O nome que a engine dá a esse tipo de nó, como `selector` ou `frame`. |
+| `value` | O conteúdo do nó, como JSON. |
+| `source` | A expressão que esse nó envolve, como a consulta dentro de um frame ou de uma WebView. |
+| `scope` | O escopo dentro do qual esse nó roda, a partir de cada nó que o escopo encontra. |
+
+- O core passa um nó custom para `locate` intacto e nunca lê `type` nem
+  `value`. Ele percorre `source` e `scope` para descrições, ocultação e
+  verificações de ausência.
+- Um nó com um `scope` roda a partir de cada nó que o escopo encontra, do
+  jeito que a plataforma encadeia um seletor depois do outro. O
+  `screen.locator(selector, { within })` da engine web monta um nó assim com
+  [`customLocator`](#context-and-screen-members), e `resolveExpression` passa
+  os descendentes do escopo para a sua opção `custom`.
+- Uma engine que resolve as expressões por conta própria precisa respeitar
+  todo `scope`: uma que o ignora corresponde à tela inteira.
+
+Uma `SemanticQuery` com `visible: true` só pode corresponder a nós cujo
+`states.hidden` não é `true` (um nó presente sem `states.hidden` conta como
+visível). Use o mesmo predicado que a engine informa em `SemanticNode`, para
+que `getByText('x', { visible: true })` e `toBeVisible()` nunca discordem.
+Aplique o predicado onde quer que a consulta esteja na expressão, também sob
+um escopo, um filtro ou um índice.
 
 #### `urlMatches`
 
@@ -1842,22 +1999,24 @@ urlMatches('https://shop.test/cart', '/cart', 'https://shop.test/'); // true
 
 #### `resolveNavigationUrl`
 
-A regra do navegador para uma URL para a qual um teste ou o agente navega,
-para `navigate` e para um membro que navega por conta própria, como um
-`screen.navigate`. Resolve `input` com base na URL base do app,
-[`EngineApp.base`](#engineapp), e recusa todo esquema além de `http:` e
-`https:`, exceto o `about:blank` exato.
+`normalizeBaseUrl` aceita HTTPS, HTTP em loopback ou um arquivo local. Lança
+`INVALID_APP_URL` para uma base inválida, incluindo uma com credenciais, uma
+query ou um fragmento. Use essa base para resolver a navegação.
 
 ```ts
+export function normalizeBaseUrl(raw: string): NormalizedBaseUrl;
 export function resolveNavigationUrl(input: string, base: NormalizedBaseUrl | undefined): { url: string };
 ```
 
+`resolveNavigationUrl` resolve uma navegação de um teste ou do agente com base
+no [`baseUrl`](#app) do handle. As regras abaixo se aplicam à URL resolvida.
+
 ```ts
-const { url } = resolveNavigationUrl('/cart', app.base);
+const base = normalizeBaseUrl('https://shop.example.com');
+const { url } = resolveNavigationUrl('/cart', base);
 ```
 
-- Qualquer origem `http(s)` é aceita: um clique consegue chegar a ela do
-  mesmo jeito.
+- A navegação permite qualquer origem `http(s)` e a URL exata `about:blank`.
 - Uma URL `file:` passa só quando a própria base é um arquivo, e só para um
   arquivo no diretório desse arquivo ou abaixo dele, nunca um diretório.
 
@@ -1868,11 +2027,15 @@ const { url } = resolveNavigationUrl('/cart', app.base);
 
 #### Funções auxiliares de site
 
-`sameSite` diz se uma URL está em um site, um domínio registrável como
-[`EngineApp.site`](#engineapp).
+`siteOf` retorna o site de um hostname, o domínio registrável dele, e
+`sameSite` diz se uma URL está em um site, como o do app. `isLoopbackHost` diz
+se um hostname é esta máquina (`localhost`, `*.localhost`, `127.0.0.0/8` ou
+`::1`), onde HTTP simples é permitido e uma porta pode mudar entre execuções.
 
 ```ts
+export function siteOf(hostname: string): string;
 export function sameSite(url: string | URL, site: string): boolean;
+export function isLoopbackHost(hostname: string): boolean;
 ```
 
 #### `pollCondition`
@@ -2066,6 +2229,16 @@ regra que `send` descreve e transforma qualquer outra coisa em
 `ENGINE_FAILURE`, ou em `ACTION_MAY_HAVE_COMMITTED` depois que a entrada saiu.
 Uma engine com falhas próprias, como o “node is gone” de um protocolo, mapeia
 essas falhas primeiro e entrega o resto a `translateCallFailure`.
+
+#### `validateRedactionValue`
+
+Verifica um valor antes que a engine o retorne de `redactions()`. Lança
+`INVALID_CONFIG` a menos que o valor seja uma string de pelo menos seis pontos
+de código Unicode. O erro nomeia o campo pelo `label` dele e omite o valor.
+
+```ts
+export function validateRedactionValue(value: unknown, label: string): asserts value is string;
+```
 
 #### `isSecret`
 
@@ -2503,8 +2676,8 @@ screen: (screen) => ({
 
 Implemente [`screens.url`](#screens) para habilitar os
 [matchers de navegador](/reference/expect#browser-matchers) do runner. O runner
-resolve URLs relativas com base em `app.url`. Para uma janela sem URL base, use
-uma URL absoluta ou uma expressão regular.
+resolve URLs relativas com base no `baseUrl` do handle. Para uma janela sem URL
+base, use uma URL absoluta ou uma expressão regular.
 
 Implemente `screens.title` se a listagem das janelas puder retornar um título
 provisório. Tanto as leituras diretas quanto as asserções usam os mesmos

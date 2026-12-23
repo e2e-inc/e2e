@@ -180,13 +180,33 @@
         "estimatedCostUsd": { "type": "number", "minimum": 0 }
       }
     },
+    "eventNetwork": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["method", "url"],
+      "if": { "required": ["responseBody"] },
+      "then": { "required": ["status"], "properties": { "status": { "minimum": 400 } } },
+      "properties": {
+        "method": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "url": { "type": "string", "minLength": 1, "maxLength": 1024 },
+        "status": { "type": "integer", "minimum": 0 },
+        "error": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "resourceType": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "contentType": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "responseBytes": { "type": "integer", "minimum": 0 },
+        "responseBody": { "type": "string", "maxLength": 2048 }
+      }
+    },
     "event": {
       "type": "object",
       "additionalProperties": false,
       "required": ["kind", "startedAt", "durationMs", "status"],
+      "if": { "properties": { "kind": { "const": "network" } } },
+      "then": { "required": ["network"] },
+      "else": { "not": { "required": ["network"] } },
       "properties": {
         "kind": {
-          "enum": ["poll", "observation", "model", "tool-proposal", "policy", "engine", "schema", "navigation"]
+          "enum": ["poll", "observation", "model", "tool-proposal", "policy", "engine", "schema", "navigation", "network"]
         },
         "startedAt": { "$ref": "#/$defs/timestamp" },
         "durationMs": { "type": "integer", "minimum": 0 },
@@ -200,6 +220,7 @@
         "code": { "type": "string", "maxLength": 128 },
         "detail": { "type": "string", "maxLength": 300 },
         "reasoning": { "type": "string", "maxLength": 600 },
+        "network": { "$ref": "#/$defs/eventNetwork" },
         "extensions": { "$ref": "#/$defs/extensions" }
       }
     },
@@ -653,12 +674,12 @@
     "target": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "index", "platform", "environment", "engine"],
+      "required": ["id", "index", "platform", "appIdentity", "environment", "engine"],
       "properties": {
         "id": { "type": "string", "minLength": 1 },
         "index": { "type": "integer", "minimum": 0 },
         "platform": { "type": "string", "minLength": 1 },
-        "baseOrigin": { "type": "string", "format": "uri" },
+        "appIdentity": { "type": "string", "minLength": 1 },
         "environment": { "enum": ["test", "staging", "production"] },
         "engine": {
           "type": "object",
@@ -750,10 +771,10 @@
         "project": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["id", "configDigest"],
+          "required": ["id", "digest"],
           "properties": {
             "id": { "type": "string", "minLength": 1, "maxLength": 256 },
-            "configDigest": { "$ref": "#/$defs/sha256" }
+            "digest": { "$ref": "#/$defs/sha256" }
           }
         },
         "environment": {
@@ -808,13 +829,13 @@
       "description": "One source shard combined into a merged report, in ascending shard index order.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["index", "id", "status", "exitCode", "configDigest"],
+      "required": ["index", "id", "status", "exitCode", "projectDigest"],
       "properties": {
         "index": { "type": "integer", "minimum": 1 },
         "id": { "$ref": "#/$defs/uuidV7" },
         "status": { "enum": ["passed", "failed", "blocked", "error", "interrupted"] },
         "exitCode": { "enum": [0, 1, 2, 3, 4, 130] },
-        "configDigest": { "$ref": "#/$defs/sha256" },
+        "projectDigest": { "$ref": "#/$defs/sha256" },
         "ci": { "$ref": "#/$defs/ci" },
         "changes": { "$ref": "#/$defs/changes" },
         "filters": { "type": "array", "items": { "$ref": "#/$defs/filter" } },

@@ -1,5 +1,4 @@
 import { combineExitCodes } from '@e2e-dev/core/lib/internal/errors';
-import { isLoopbackAddress } from '@e2e-dev/core/lib/internal/urls';
 import { uuidv7 } from '@e2e-dev/core/lib/internal/ids';
 import type { CiInfo } from '../internal/ci.ts';
 import { compareTests, statusOf, type Report1Document, type ReportMerge, type ReportMergeShard, type ReportResult, type ReportSerialGroup } from './build.ts';
@@ -71,23 +70,11 @@ function checkCoverage(inputs: readonly ShardInput[]): void {
     if (runIds.has(input.document.run.id)) throw new Error(`shard ${input.shard.index} repeats another shard's run id`);
     runIds.add(input.document.run.id);
   }
-  // Report the first gap without walking a potentially large declared total.
   const gap = inputs.findIndex((input, index) => input.shard.index !== index + 1);
   if (gap !== -1 || inputs.length !== first.shard.total) {
     const missing = gap === -1 ? inputs.length + 1 : gap + 1;
     throw new Error(`missing shard ${missing} of ${first.shard.total}; download the output of every shard from this CI run`);
   }
-}
-
-function sameOrigin(first: string | undefined, other: string | undefined, sameConfig: boolean): boolean {
-  if (first === other) return true;
-  if (!sameConfig || first === undefined || other === undefined) return false;
-  // The digest includes the declared app URL. Only the assigned port can
-  // differ between shards with matching declarations on a literal loopback.
-  const a = URL.parse(first);
-  const b = URL.parse(other);
-  return a !== null && b !== null && a.origin === first && b.origin === other &&
-    isLoopbackAddress(a.hostname) && a.hostname === b.hostname && a.protocol === b.protocol;
 }
 
 function engineIdentity(target: Target): string {
@@ -99,13 +86,15 @@ function checkRun(first: Run, other: Run, index: number, warnings: string[]): vo
   if (other.project.id !== first.project.id) throw new Error(`shard ${index} has a different project id`);
   if (other.runner.version !== first.runner.version) throw new Error(`shard ${index} has a different runner version`);
   const firstTargets = new Map(first.targets.map((target) => [target.id, target]));
-  const sameConfig = first.project.configDigest === other.project.configDigest;
+  const sameConfig = first.project.digest === other.project.digest;
   if (first.targets.length !== other.targets.length) throw new Error(`shard ${index} has different targets`);
   for (const target of other.targets) {
     const original = firstTargets.get(target.id);
-    if (original === undefined || original.platform !== target.platform || original.environment !== target.environment ||
-        !sameOrigin(original.baseOrigin, target.baseOrigin, sameConfig)) {
+    if (original === undefined || original.platform !== target.platform || original.environment !== target.environment) {
       throw new Error(`shard ${index} has different targets`);
+    }
+    if (original.appIdentity !== target.appIdentity) {
+      throw new Error(`shard ${index} ran target "${target.id}" against a different app`);
     }
     firstTargets.delete(target.id);
     if (engineIdentity(original) !== engineIdentity(target)) {
@@ -184,8 +173,6 @@ function mergeResults(inputs: readonly ShardInput[]) {
 }
 
 function mergedStatus(exitCode: Run['exitCode'], runs: readonly Run[], hasRunErrors: boolean): Run['status'] {
-  // The shard builders already examined their setup and test failures. A merge
-  // remains blocked only when every non-passing shard was itself blocked.
   const nonPassing = runs.filter((run) => run.exitCode !== 0);
   if (exitCode === 1 && !hasRunErrors && nonPassing.length > 0 && nonPassing.every((run) => run.status === 'blocked')) {
     return 'blocked';
@@ -208,8 +195,7 @@ export function mergeShardReports(shards: readonly ShardInput[], ci?: CiInfo): M
     if (run.git?.commit === undefined && git?.commit !== undefined) {
       warnings.push(`shard ${shard.index} did not record a commit`);
     }
-    if (run === first) continue;
-    checkRun(first, run, shard.index, warnings);
+    if (run !== first) checkRun(first, run, shard.index, warnings);
   }
   const { results, serialGroups } = mergeResults(inputs);
   assertUniqueIds(results, 'merged report repeats result id');
@@ -220,8 +206,6 @@ export function mergeShardReports(shards: readonly ShardInput[], ci?: CiInfo): M
   const runs = inputs.map((input) => input.document.run);
   const summary = summarizeResults(results, serialGroups);
   const errors = runs.flatMap((run) => run.errors);
-  // Fresh shards already report why they stopped. Only a folded shard
-  // can bring back an interrupted verdict from an earlier invocation.
   const interruptions = new Map(inputs.map((input) => [input.shard.index, input.carriedInterruptions]));
   const interruptedHistory = results.some((row) => {
     if (!row.selected || row.status !== 'interrupted') return false;
@@ -243,7 +227,7 @@ export function mergeShardReports(shards: readonly ShardInput[], ci?: CiInfo): M
       id: run.id,
       status: run.status,
       exitCode: run.exitCode,
-      configDigest: run.project.configDigest,
+      projectDigest: run.project.digest,
       ...(run.ci === undefined ? {} : { ci: run.ci }),
       ...(run.changes === undefined ? {} : { changes: run.changes }),
       ...(run.filters === undefined ? {} : { filters: run.filters }),

@@ -1,16 +1,14 @@
-/** Overlapping steps share a timeline, even across clients. */
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { launch, prepare } from '@e2e-dev/core';
 import { AgentError } from '@e2e-dev/core/lib/agent/error';
 import type { StepExecutor } from '@e2e-dev/core/lib/agent/executor';
 import { scripted, shop } from '../helpers/core-shop.ts';
-import { createFakeEngine, FAKE_APP } from '../helpers/fake-engine.ts';
+import { createFakeEngine } from '../helpers/fake-engine.ts';
 import { gate } from '../helpers/gate.ts';
 import { nodeIdFor } from '../helpers/fake-loop-model.ts';
 import { counterTarget, createProject, resultByTitle, runExisting } from '../helpers/run-project.ts';
 import { readEntries } from '../helpers/trace-cache.ts';
 
-/** A counter per client and a shared count of live executor calls. */
 function counter() {
   const calls = { count: 0 };
   const executor: StepExecutor = {
@@ -93,11 +91,10 @@ it('evicts a replay when the only check runs inside the acting client\'s hook', 
   } finally { project.cleanup(); }
 });
 
-/** Shared project and cache across independent launches of the same checkout. */
 function checkoutSessions(executor: StepExecutor) {
   const project = createProject({ 'package.json': '{}' });
   const runtime = prepare(createFakeEngine({ scene: shop }).engine, {
-    cwd: project.dir, app: FAKE_APP, agents: { default: { executor } }, cache: 'read-write',
+    cwd: project.dir, agents: { default: { executor } }, cache: 'read-write',
   });
   onTestFinished(async () => {
     await runtime.dispose();

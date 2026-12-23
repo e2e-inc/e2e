@@ -14,7 +14,6 @@ import { StepRecorder } from '@e2e-dev/core/lib/run/steps';
 import { ModelAdapters } from '@e2e-dev/core/lib/run/model-adapters';
 import type { StepExecutor } from '@e2e-dev/core/lib/agent/executor';
 import { defineTool, getToolContext } from '@e2e-dev/core/lib/agent/tool';
-import type { TargetApp } from '../../src/types/project.ts';
 import type { E2EConfig } from '../../src/run-types.ts';
 import { installFakeLoopModel } from '../helpers/fake-loop-model.ts';
 import { extracted, fakeCalls, installFakeModel, judgment, notFound } from '../helpers/fake-model.ts';
@@ -24,21 +23,17 @@ import { snapshot } from '../helpers/snapshot.ts';
 import { locatorInternals } from '@e2e-dev/core/lib/locator/screen';
 import type { Locator, Screen } from '@e2e-dev/core/lib/types';
 
-/** Where every attempt here writes its screenshots. */
 const ARTIFACTS = mkdtempSync(path.join(tmpdir(), 'e2e-fixture-runtime-'));
 afterAll(() => rmSync(ARTIFACTS, { recursive: true, force: true }));
 
-/** A screenshot as an engine hands it over: a PNG, here the signature alone. */
 const PNG = new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])], { type: 'image/png' });
 
-/** An engine on platform `custom` whose worker opens handles with `members`. */
 function engineOf(members: Omit<EngineSessionHandle, 'dispose'>, name = 'fake'): Engine {
-  return defineEngine({ name, version: '1', platform: 'custom', start: startWith(members) });
+  return defineEngine({ name, version: '1', platform: 'custom', appIdentity: () => name, start: startWith(members) });
 }
 
-/** A real fixture graph with an in-memory engine and no runner process or model provider. */
-async function runtime(engine: Engine, overrides: Partial<E2EConfig> = {}, app?: TargetApp) {
-  const config = resolveConfig({ targets: [{ name: 'fake', engine, ...(app === undefined ? {} : { app }) }], cache: 'off', ...overrides }, {
+async function runtime(engine: Engine, overrides: Partial<E2EConfig> = {}) {
+  const config = resolveConfig({ targets: [{ name: 'fake', engine }], cache: 'off', ...overrides }, {
     projectRoot: process.cwd(), env: {},
   });
   const signal = new AbortController().signal;
@@ -163,9 +158,9 @@ describe('generic secrets', () => {
   });
 
   it('allows deterministic secret fills without a site or on a third-party origin', async () => {
-    for (const [location, app] of [
+    for (const [location, baseUrl] of [
       ['app://device/com.example.app/Sign%20In', undefined],
-      ['https://accounts.idp.test/', { url: 'https://app.test' }],
+      ['https://accounts.idp.test/', 'https://app.test'],
     ] as const) {
       let filled: string | undefined;
       const engine = engineOf({
@@ -173,8 +168,9 @@ describe('generic secrets', () => {
         locate: async () => [{ ref: { id: 'key', revision: '' }, role: 'textbox', name: 'API key' }],
         actions: { kinds: LOCATOR_ACTION_KINDS },
         perform: async (_ref, action) => { if (action.kind === 'fill') filled = action.value; },
+        ...(baseUrl === undefined ? {} : { baseUrl }),
       });
-      const { fixtures, config } = await runtime(engine, { secrets: { key: 'sk_live_1' } }, app);
+      const { fixtures, config } = await runtime(engine, { secrets: { key: 'sk_live_1' } });
       setSecretRegistry(config);
       try {
         await fixtures.screen.getByLabel('API key').fill(secrets.get('key'));
@@ -198,7 +194,6 @@ describe('generic secrets', () => {
     });
     setSecretRegistry(config);
     try {
-      // secrets.get() always returns an opaque reference without throwing; resolution fails at use.
       expect(secrets.get('unknown').name).toBe('unknown');
       await expect(fixtures.screen.getByLabel('API key').fill(secrets.get('unknown'))).rejects.toMatchObject({
         code: 'SECRET_UNAVAILABLE',
@@ -215,7 +210,6 @@ describe('generic secrets', () => {
 });
 
 describe('engine extension members', () => {
-  /** An engine whose `extend` adds what `members` builds with its step factory to the context. */
   const extended = (members: (step: EngineStepFactory) => Record<string, unknown>) =>
     engineOf({ observe: async () => snapshot([]), extend: (step) => ({ context: members(step) }) });
 
@@ -251,7 +245,6 @@ describe('engine extension members', () => {
     const selector = { kind: 'custom', type: 'selector', value: 'td' } as const;
     const row = fixtures.screen.getByRole('row');
     expect(locatorInternals(customLocator(fixtures.screen, selector, { within: row }))?.expression).toEqual({ ...selector, scope: locatorInternals(row)?.expression });
-    // A locator of another attempt resolves through another engine session: refused, never bound to that session's engine.
     const other = (await runtime(engine)).fixtures.screen.getByRole('row');
     expect(() => customLocator(fixtures.screen, selector, { within: other, api: 'screen.locator({ within })' })).toThrowError(
       expect.objectContaining({ code: 'INVALID_LOCATOR', message: expect.stringContaining('screen.locator({ within }) requires a locator made by this screen') }),
@@ -331,7 +324,6 @@ describe('engine extension members', () => {
     }));
     const { fixtures } = await runtime(engine, { actionTimeout: 2_000, assertionTimeout: 3_000 });
     const { gadget } = fixtures.context as unknown as { gadget: { expect(options?: { timeout?: number }): Promise<void> } };
-    // A millisecond between creating the deadline and reading its remaining budget changes the value.
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       await gadget.expect();
@@ -522,7 +514,6 @@ describe('project tool dispatch', () => {
 });
 
 describe('press key grammar', () => {
-  /** An engine that records every located expression and performed action. */
   function keyboard() {
     const locates: number[] = [];
     const performed: string[] = [];
@@ -583,9 +574,10 @@ describe('press key grammar', () => {
 });
 
 describe('app steering hooks', () => {
-  function steerable(app: TargetApp) {
+  function steerable(app: { readonly url?: string }) {
     const calls: string[] = [];
     const engine = engineOf({
+      ...(app.url === undefined ? {} : { baseUrl: app.url }),
       observe: async () => snapshot([]),
       navigate: async ({ url }) => { calls.push(`open ${url}`); },
       openApp: async (options) => {
@@ -595,13 +587,13 @@ describe('app steering hooks', () => {
       },
       reset: async () => { calls.push('reset'); },
     });
-    return { engine, calls, app };
+    return { engine, calls };
   }
 
   it('explores a URL through navigate when the handle has no openApp', async () => {
     const navigate = vi.fn(async () => undefined);
     const url = 'https://app.example.test/nested/';
-    const { fixtures, steps } = await runtime(engineOf({ navigate }), {}, { url });
+    const { fixtures, steps } = await runtime(engineOf({ navigate, baseUrl: url }));
     await openInitialApp(fixtures.app);
     expect(navigate).toHaveBeenCalledWith({ url }, expect.objectContaining({ origin: 'test' }));
     expect(steps.all().map((step) => step.api)).toEqual(['screen.navigate']);
@@ -611,7 +603,7 @@ describe('app steering hooks', () => {
   it('names the configured URL when the handle can neither open nor navigate', async () => {
     for (const url of ['https://app.example.test/', 'file:///work/site/index.html']) {
       const observe = vi.fn(async () => snapshot([]));
-      const { fixtures, steps } = await runtime(engineOf({ observe }), {}, { url });
+      const { fixtures, steps } = await runtime(engineOf({ observe, baseUrl: url }));
       await expect(openInitialApp(fixtures.app)).rejects.toMatchObject({
         code: 'UNSUPPORTED_CAPABILITY',
         message: expect.stringContaining(`can neither open the app nor navigate to ${url}`),
@@ -622,8 +614,8 @@ describe('app steering hooks', () => {
   });
 
   it('restarts the app and reopens it after clearing storage', async () => {
-    const { engine, calls, app } = steerable({ url: 'http://127.0.0.1:4599' });
-    const { fixtures, steps } = await runtime(engine, {}, app);
+    const { engine, calls } = steerable({ url: 'http://127.0.0.1:4599' });
+    const { fixtures, steps } = await runtime(engine);
     await fixtures.app.open({ restart: true });
     await fixtures.context.storage.clear();
     await fixtures.app.open();
@@ -632,30 +624,28 @@ describe('app steering hooks', () => {
   });
 
   it('shares one app with the context and exposes only the lifecycle and logs on a generic engine', async () => {
-    const { engine, app } = steerable({ url: 'http://127.0.0.1:4599/app/' });
-    const { fixtures } = await runtime(engine, {}, app);
+    const { engine } = steerable({ url: 'http://127.0.0.1:4599/app/' });
+    const { fixtures } = await runtime(engine);
     expect(fixtures.app).toBe(fixtures.context.app);
     expect(Object.keys(fixtures.app).toSorted()).toEqual(['close', 'errors', 'logs', 'open']);
   });
 
   it('opens nothing on a surface without an address: a restart is APP_URL_REQUIRED, and opening after a clear fails the same way', async () => {
-    const { engine, calls, app } = steerable({});
-    const { fixtures } = await runtime(engine, {}, app);
+    const { engine, calls } = steerable({});
+    const { fixtures } = await runtime(engine);
     await expect(fixtures.app.open({ restart: true })).rejects.toMatchObject({ code: 'APP_URL_REQUIRED' });
     await fixtures.context.storage.clear();
     await expect(fixtures.app.open()).rejects.toMatchObject({ code: 'APP_URL_REQUIRED' });
     expect(calls).toEqual(['reset']);
   });
 
-  /** A device: no address, a pinned app `openApp` launches fresh, and links it opens (`navigate`); `links: false` is a desktop app's engine, which opens none. */
   function device(pinned = true, links = true) {
     const calls: string[] = [];
     const engine = defineEngine({
       name: 'fake',
       version: '1',
       platform: 'custom',
-      // A device engine pins the app its bundle id names.
-      validate: (app) => (typeof app.bundleId === 'string' ? { appIdentity: app.bundleId } : {}),
+      appIdentity: () => 'fake',
       start: startWith({
         observe: async () => snapshot([]),
         ...(pinned ? { openApp: async () => { calls.push('restart'); } } : {}),
@@ -667,7 +657,7 @@ describe('app steering hooks', () => {
 
   it('app.open() on a device launches the pinned app through openApp, as one app.open step', async () => {
     const { engine, calls } = device();
-    const { fixtures, steps } = await runtime(engine, {}, { bundleId: 'com.example.app' });
+    const { fixtures, steps } = await runtime(engine);
     await fixtures.app.open();
     expect(calls).toEqual(['restart']);
     expect(steps.all().map((step) => [step.api, step.status])).toEqual([['app.open', 'passed']]);
@@ -687,7 +677,7 @@ describe('app steering hooks', () => {
       async type() { expect(this).toBe(frozen); },
     });
     const { fixtures: frozenFixtures } = await runtime(engineOf({ extend: () => ({ keyboard: () => frozen }) }));
-    expect(`${frozenFixtures.screen.keyboard}`).toBe('[object Object]');
+    expect(String(frozenFixtures.screen.keyboard)).toBe('[object Object]');
     await frozenFixtures.screen.keyboard.press('Enter');
     await frozenFixtures.screen.keyboard.type('text');
     await expect(frozenFixtures.screen.keyboard.type(secrets.get('token') as never)).rejects.toMatchObject({ code: 'POLICY_DENIED' });
@@ -712,8 +702,13 @@ describe('app steering hooks', () => {
       await expect(fixtures.app.open(invalid as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     }
     expect(openApp).not.toHaveBeenCalled();
-    await fixtures.app.open({ timeout: 123, restart: true });
-    expect(openApp).toHaveBeenCalledWith({ restart: true }, expect.objectContaining({ timeoutMs: 123 }));
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      await fixtures.app.open({ timeout: 123, restart: true });
+      expect(openApp).toHaveBeenCalledWith({ restart: true }, expect.objectContaining({ timeoutMs: 123 }));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('rejects a string path passed to app.open() without echoing credentials, suggesting navigate only when available', async () => {
@@ -740,8 +735,9 @@ describe('app steering hooks', () => {
       navigate: async ({ url }) => {
         throw new EngineError('APP_UNREACHABLE', 'ECONNREFUSED', { retryable: false, cause: new Error(url) });
       },
+      baseUrl: 'https://example.test',
     });
-    const { fixtures, steps } = await runtime(engine, {}, { url: 'https://example.test' });
+    const { fixtures, steps } = await runtime(engine);
     const link = 'https://user:pw@example.test/verify?token=private#test';
     const error = await fixtures.screen.navigate(link).catch((cause: unknown) => cause);
     expect(error).toMatchObject({ code: 'APP_UNREACHABLE', message: expect.stringContaining('https://example.test/verify (ECONNREFUSED)') });
@@ -753,7 +749,7 @@ describe('app steering hooks', () => {
 
   it('keeps credentials out of navigation labels while passing paths and URLs to the engine as written', async () => {
     const { engine, calls } = device();
-    const { fixtures, steps } = await runtime(engine, {}, { bundleId: 'com.example.app' });
+    const { fixtures, steps } = await runtime(engine);
     const links = ['myapp://user:secret@example/test', '/user:secret@example/test', '/test?token=secret#secret', '/orders'];
     for (const link of links) await fixtures.screen.navigate(link);
     expect(calls).toEqual(links.map((link) => `navigate ${link}`));
@@ -790,7 +786,7 @@ describe('app steering hooks', () => {
     const refused = await linkless.screen.navigate('/settings').then(() => undefined, (error: unknown) => error);
     expect(refused).toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining('takes no path') });
     await expect(linkless.screen.back()).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
-    expect(String((refused as Error).message)).not.toContain('linkBase');
+    expect((refused as Error).message).not.toContain('linkBase');
     expect(calls).toEqual([]);
 
     const { engine: noRelaunch } = device(false);
@@ -854,7 +850,6 @@ describe('coordinate input', () => {
   });
 
   it('resolves percentages against one viewport read and labels the step as written', async () => {
-    // The fake engine's viewport is 1280 by 720 (tests/helpers/snapshot.ts).
     const { engine, performedAt, observes } = pointer();
     const { fixtures, steps } = await runtime(engine);
     await fixtures.screen.tapAt({ x: '50%', y: '25%' });
@@ -978,7 +973,10 @@ describe('assert evidence under a custom executor', () => {
   const judging: StepExecutor = {
     name: 'judging',
     version: '1',
-    runStep: async () => ({ status: 'passed', summary: 'holds' }),
+    runStep: async (step) => {
+      await step.observe();
+      return { status: 'passed', summary: 'holds' };
+    },
   };
   const engineWith = (screenshot: () => Promise<Blob>) => engineOf({ observe: async () => snapshot([]), artifacts: { screenshot } });
 
@@ -1003,9 +1001,9 @@ describe('assert evidence under a custom executor', () => {
       const asserting = fixtures.agent.assert('the screen holds', { timeout: 2_000 }).then(() => {
         settled = true;
       });
-      // The capture is bounded by the operation budget: actionTimeout, capped by the step clock.
-      await vi.advanceTimersByTimeAsync(199);
+      for (let waited = 0; screenshot.mock.calls.length === 0 && waited < 1_000; waited += 1) await vi.advanceTimersByTimeAsync(1);
       expect(screenshot).toHaveBeenCalledExactlyOnceWith({}, expect.objectContaining({ origin: 'agent', timeoutMs: 200 }));
+      await vi.advanceTimersByTimeAsync(199);
       expect(settled).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
       await asserting;

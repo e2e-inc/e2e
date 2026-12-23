@@ -1,16 +1,8 @@
-/**
- * Web uses Playwright's URL pattern grammar. `screen.waitForURL`,
- * `route`, `unroute`, `waitForResponse`, and `waitForRequest` read every string as a URL glob,
- * so one with no wildcard matches that URL exactly, and a RegExp against the
- * full URL. `expect(screen).toHaveURL` compares a string exactly
- * (`urlMatches` in core): Playwright's `toHaveURL` never reads a glob, so only
- * these read one.
- */
-
 import { TestError, type TextPattern } from '@e2e-dev/core/engine';
 
-/** Schemes whose URLs Playwright never resolves against a base, so a glob that starts with one stays as written. */
 const UNRESOLVED_GLOB_SCHEMES = ['about:', 'data:', 'chrome:', 'edge:', 'file:'];
+const SCHEME_AND_PORT = /^((?:[a-z0-9+.*-]|\{[a-z0-9+.*,-]*\})+:)(\/\/[^/?#]*?):(\d+)(?=[/?#]|$)/i;
+const DEFAULT_PORT_SCHEMES = new Map([[80, '(?:http|ws)'], [443, '(?:https|wss)'], [21, 'ftp']]);
 
 /** A URL pattern compiled once against the base URL. */
 interface UrlPattern {
@@ -37,34 +29,35 @@ export function urlPattern(expected: TextPattern, base: () => string): UrlPatter
     };
   }
   if (expected.value === '') return { matches: () => true, label: '' };
-  // Refuse a bad `{` in the glob as written, before resolving: `..` can drop the segment that holds it (`/{bad/../x`).
   urlGlobSource(expected.value);
   if (!/[*{}\\]/.test(expected.value)) {
-    // The URL parser normalizes the whole string, query included, as it does the browser's URL, so the two compare as they are.
     const baseHref = baseFor(expected.value, base);
     const exact = URL.canParse(expected.value, baseHref) ? new URL(expected.value, baseHref).href : expected.value;
     return { matches: (url) => serialized(url) === exact, label: exact };
   }
-  const glob = resolveUrlGlob(expected.value, base);
-  const pattern = new RegExp(urlGlobSource(glob));
+  const { glob, pattern } = resolveUrlPattern(expected.value, base);
   return { matches: (url) => pattern.test(serialized(url)), label: glob };
 }
 
-/**
- * Whether a glob's first segment is in a scheme's place: it ends in `:` and
- * holds no `?` or `#`, so `login?next=https:` is a relative path whose query
- * holds a URL.
- */
+function resolveUrlPattern(input: string, base: () => string): { glob: string; pattern: RegExp } {
+  const glob = resolveUrlGlob(input, base);
+  try {
+    return { glob, pattern: new RegExp(urlGlobSource(glob)) };
+  } catch (error) {
+    if (!(error instanceof TestError)) throw error;
+    const preserved = resolveUrlGlob(input, base, true);
+    return { glob: preserved, pattern: new RegExp(urlGlobSource(preserved)) };
+  }
+}
+
 function inSchemePlace(segment: string): boolean {
   return segment.endsWith(':') && !/[?#]/.test(segment);
 }
 
-/** Whether a scheme segment is a pattern rather than a scheme: it holds a `*` or a `{`, as Playwright reads it. */
 function isSchemePattern(segment: string): boolean {
   return segment.includes('*') || segment.includes('{');
 }
 
-/** The current URL as `urlMatches` compares it: serialized by the URL parser, else as given. */
 function serialized(url: string): string {
   try {
     return new URL(url).href;
@@ -73,13 +66,10 @@ function serialized(url: string): string {
   }
 }
 
-/** Escapes one character for literal use inside a regexp source. */
 function escapeRegexpChar(ch: string): string {
   return /[a-zA-Z0-9_-]/.test(ch) ? ch : `\\${ch}`;
 }
 
-// A glob alternative can cross a delimiter. Check the actual URL component
-// only after seeing the corresponding percent-encoded bytes.
 const URL_PATH = /[a-z][a-z0-9+.-]*:(?:\/\/[^/?#]*\/|\/(?!\/))[^?#]*/.source;
 const URL_QUERY = /[^?#]*\?[^#]*/.source;
 const URL_FRAGMENT = /[^#]*#[\s\S]*/.source;
@@ -102,11 +92,6 @@ const ENCODED_LITERALS = new Map([
   ['}', encodedLiteral('}', URL_PATH)],
 ]);
 
-/**
- * One literal glob character as a regexp source. Printable punctuation that
- * the browser encodes follows the rules of its URL component. Other printable
- * ASCII stays literal, and non-ASCII text and spaces match their encoding.
- */
 function literalSource(ch: string): string {
   const spelling = ENCODED_LITERALS.get(ch);
   if (spelling !== undefined) return spelling;
@@ -120,13 +105,6 @@ function literalSource(ch: string): string {
   return [...encoded].map(escapeRegexpChar).join('');
 }
 
-/**
- * The base a string resolves against, read only when the string needs one.
- * A real or globbed scheme and a full URL stand alone, while `a_b:/x` and
- * `login?next=https://...` are relative. `http:/x`, `http:x`, and a globbed
- * `http{,s}:/x` are relative to a base of that scheme, and the full URLs they
- * parse to on a target with no app URL.
- */
 function baseFor(glob: string, base: () => string): string | undefined {
   const first = glob.split('/', 1)[0]!;
   const noAuthority = /^(?:https?|wss?|ftp):(?!\/\/)/i.test(glob)
@@ -144,7 +122,6 @@ function baseFor(glob: string, base: () => string): string | undefined {
 
 const COMPONENT_PUNCTUATION = /['`"<>^]/g;
 
-/** Find a punctuation-bearing authority using the URL parser's slash and base rules. */
 function authoritySegment(segments: readonly string[], baseHref: string | undefined, tag: string): number {
   // oxlint-disable-next-line no-control-regex -- the URL parser strips these characters at the start of its input
   const first = segments[0]!.replace(/^[\x00-\x20]+|[\t\n\r]/g, '');
@@ -156,26 +133,17 @@ function authoritySegment(segments: readonly string[], baseHref: string | undefi
   return URL.parse(prefix + host, baseHref)?.hostname === host ? index : -1;
 }
 
-/**
- * Resolves a relative URL glob against the base URL, as Playwright's
- * `resolveGlobBase` does: each path segment that holds a glob character is
- * swapped for a placeholder the URL parser leaves alone, the rest resolves,
- * and the segments go back, lowercased where they landed in the origin (the
- * scheme and host match in any case). Unlike Playwright, which hides a `#`
- * in a placeholder and so lets a `..` after it eat a path segment, a fragment
- * is held behind its `#` like a query. A glob that starts with `*` matches any
- * origin and stays as written; so does one that starts with an unresolved
- * scheme, or does not parse against the base.
- */
-function resolveUrlGlob(glob: string, base: () => string): string {
+function resolveUrlGlob(glob: string, base: () => string, preserveDotSegments = false): string {
   if (glob.startsWith('*')) return glob;
   const baseHref = baseFor(glob, base);
   if (UNRESOLVED_GLOB_SCHEMES.some((scheme) => glob.startsWith(scheme))) return glob;
-  const segments = glob.split('/');
+  // oxlint-disable-next-line no-control-regex -- the URL parser strips control characters before glob placeholders can hide them
+  const segments = glob.replace(/^[\x00-\x20]+|[\x00-\x20]+$/g, '').replace(/[\t\n\r]/g, '').split('/');
   const first = segments[0]!;
   const schemeGlob = inSchemePlace(first) && isSchemePattern(first) ? first.toLowerCase() : undefined;
-  if (schemeGlob !== undefined) segments[0] = 'http:';
-  // The URL parser can create marker text, for example by decoding a hostname.
+  if (schemeGlob !== undefined) {
+    segments[0] = Number(SCHEME_AND_PORT.exec(glob)?.[3]) === 80 ? 'https:' : 'http:';
+  }
   const normalizedGlob = URL.parse(segments.join('/'), baseHref)?.href;
   const normalizedBase = baseHref === undefined ? undefined : URL.parse(baseHref)?.href;
   let tag = '$_';
@@ -184,30 +152,25 @@ function resolveUrlGlob(glob: string, base: () => string): string {
   const originals = new Map<string, string>();
   const hold = (original: string): string => {
     if (original === '') return '';
-    // A marker ends without the leading '$', so adjacent input cannot start a marker inside it.
     const placeholder = `${tag}${originals.size}z`;
     originals.set(placeholder, original);
     return placeholder;
   };
   const relative = segments.map((segment, index) => {
-    if (segment === '.' || segment === '..' || segment === '') return segment;
     if (index === 0 && inSchemePlace(segment)) return segment;
-    if (!/[*?{}\\]/.test(segment)) {
-      if (index === authority) return segment;
-      // A delimiter in an earlier alternative does not determine the actual
-      // component of a literal in this segment. Preserve its spelling.
-      return segment.replace(COMPONENT_PUNCTUATION, hold);
-    }
-    // The query or fragment is held behind its own `?` or `#`, so the URL parser still sees where the path ends
-    // and a later `..` stays in the query or fragment instead of eating a path segment.
     const end = segment.search(/[?#]/);
-    if (end === -1) return hold(segment);
-    const delimiter = segment[end]!;
-    return hold(segment.slice(0, end)) + delimiter + hold(segment.slice(end + 1));
+    const prefix = end === -1 ? segment : segment.slice(0, end);
+    const suffix = end === -1 ? '' : segment[end]! + hold(segment.slice(end + 1));
+    if (/[*{}\\]/.test(prefix)) return hold(prefix) + suffix;
+    if (preserveDotSegments && /^(?:\.|%2e){1,2}$/i.test(prefix)) return hold(prefix) + suffix;
+    if (index === authority) return prefix + suffix;
+    return prefix.replace(COMPONENT_PUNCTUATION, hold) + suffix;
   }).join('/');
   const url = URL.parse(relative, baseHref);
   if (url === null) return glob;
-  const resolved = url.href.replace(new RegExp(`\\${tag}[0-9]+z`, 'g'), (placeholder) => {
+  const href = url.href.replace(/^(\w[\w+.-]*:\/\/)([^/?#]*)/i, (_match, scheme: string, host: string) =>
+    scheme + host.replace(/[*{}]/g, '\\$&'));
+  const resolved = href.replace(new RegExp(`\\${tag}[0-9]+z`, 'g'), (placeholder) => {
     const original = originals.get(placeholder);
     if (original === undefined) return placeholder;
     return url.origin.includes(placeholder) ? original.toLowerCase() : original;
@@ -215,18 +178,14 @@ function resolveUrlGlob(glob: string, base: () => string): string {
   return schemeGlob === undefined ? resolved : schemeGlob + resolved.slice(url.protocol.length);
 }
 
-/**
- * Compiles a URL glob to a regexp source matching the whole URL, in
- * Playwright's grammar: `*` matches within one path segment, `**` across `/`
- * (a `**` segment may also match none), `{a,b}` matches either, and `\`
- * escapes the next character. `?` and everything else is literal, so a query
- * string reads as written, with literals encoded by `literalSource`. A nested
- * or unbalanced `{` is `INVALID_ARGUMENT`.
- */
+function portSource(port: string): string {
+  const scheme = DEFAULT_PORT_SCHEMES.get(Number(port));
+  return scheme === undefined ? `:${port}` : `:${port}|(?=/)(?<!:\\d+)(?<=^${scheme}://[^/?#]+)`;
+}
+
 function urlGlobSource(glob: string): string {
   const invalid = (problem: string): TestError =>
     new TestError('INVALID_ARGUMENT', `URL glob ${JSON.stringify(glob)} ${problem}`);
-  /** The whole character (code point) at `index`, so an astral one is encoded as one. */
   const charAt = (index: number): string => String.fromCodePoint(glob.codePointAt(index)!);
   let source = '^';
   let inGroup = false;
@@ -237,6 +196,14 @@ function urlGlobSource(glob: string): string {
       source += literalSource(next);
       i += next.length;
       continue;
+    }
+    if (ch === ':') {
+      const port = /^:(?:\d+|\{\d+(?:,\d+)*\})(?=[/?#,}]|$)/.exec(glob.slice(i))?.[0];
+      if (port !== undefined && !(inGroup && port.startsWith(':{'))) {
+        source += `(?:${port.match(/\d+/g)!.map(portSource).join('|')})`;
+        i += port.length - 1;
+        continue;
+      }
     }
     if (ch === '*') {
       const before = glob[i - 1];

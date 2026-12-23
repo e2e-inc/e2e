@@ -1,9 +1,3 @@
-/**
- * A target whose app is a file on disk, in a real browser through the
- * runner: the file opens with no server, navigation reaches the files beside
- * it, and a file outside its directory or a directory is refused.
- */
-
 import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -86,7 +80,6 @@ test('an executor judgment on the app file', async ({ app, agent }) => {
 });
 `;
 
-/** Judges from one observation, and fails with what the observation was refused for. */
 const observing: StepExecutor = {
   name: 'observing',
   async runStep(context) {
@@ -130,9 +123,8 @@ describe('a file app', () => {
     expect(outcome.results.flatMap((result) => result.attempts.flatMap((each) => each.artifacts)).filter((artifact) => artifact.kind === 'screenshot')).toEqual([]);
   });
 
-  it('reports no origin for the target', () => {
-    expect(outcome.report.run.targets).toHaveLength(1);
-    expect(outcome.report.run.targets[0]).not.toHaveProperty('baseOrigin');
+  it('reports the file relative to the project as the app', () => {
+    expect(outcome.report.run.targets.map((target) => target.appIdentity)).toEqual(['site/index.html']);
   });
 
   it('refuses a file outside the directory, however it is spelled, and a directory', () => {
@@ -181,13 +173,10 @@ describe('the agent on a file app', () => {
     try {
       const outcome = await runExisting(project, { appUrl: fileUrl(project), config: { tests: 'tests/**/*.e2e.ts', agents: { default: { model } } } });
       expect(loopCalls).toHaveLength(4);
-      // A file app's pixels can show a frame of another local file, so the model is sent none, even on request.
       expect(loopCalls.map((call) => call.imageParts)).toEqual([0, 0, 0, 0]);
-      // The typed URL is the navigation rule's: the model reads the refusal and the page has not moved.
       expect(loopCalls[2]!.lastToolResult).toContain('POLICY_DENIED');
       expect(loopCalls[2]!.lastToolResult).toContain("stays in the directory of the app's file");
-      // The link is the page's own, so the browser follows it; what it shows there is refused in place of the screen.
-      expect(loopCalls[3]!.lastToolResult).toContain("a file app stays in the directory of the app's file");
+      expect(loopCalls[3]!.lastToolResult).toContain("stays in the directory of the app's file");
       expect(resultByTitle(outcome, 'the agent cannot be led out of the directory').attempts).toHaveLength(1);
       for (const call of loopCalls) {
         expect([call.prompt, call.lastPrompt, ...call.toolResults].join('\n')).not.toContain('TOP-SECRET-NOTES');
@@ -218,7 +207,7 @@ describe('a judgment on a file app', () => {
 
   it("refuses vision: 'only' before any model call", () => {
     const attempt = resultByTitle(outcome, 'refuses a judgment from pixels alone').attempts[0]!;
-    expect(attempt.error).toMatchObject({ code: 'POLICY_DENIED', message: expect.stringContaining('no screenshot of an app opened from a file') });
+    expect(attempt.error).toMatchObject({ code: 'POLICY_DENIED', message: expect.stringContaining("vision: 'only', but no screenshot of an app opened from a file is sent to a model") });
     expect(fakeCalls).toHaveLength(2);
   });
 
@@ -241,7 +230,7 @@ describe("an executor's judgment on a file app", () => {
 
   it('keeps no screenshot of the page outside the directory', () => {
     const attempt = resultByTitle(outcome, 'an executor judgment after the page left the directory').attempts[0]!;
-    expect(attempt.error?.message).toContain("a file app stays in the directory of the app's file");
+    expect(attempt.error?.message).toContain("stays in the directory of the app's file");
     expect(attempt.failure).toEqual({ url: expect.stringMatching(/secret\.html$/) });
     expect(attempt.artifacts.filter((artifact) => artifact.kind === 'screenshot')).toEqual([]);
   });

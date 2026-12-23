@@ -1,24 +1,16 @@
-/**
- * Runner<->engine contract tests (`e2e/engine`). Drives the real
- * runner with an instrumented in-memory engine so the guarantees out-of-tree
- * engines rely on - lifecycle order, operation contexts, error mapping,
- * capability gating - can never silently regress.
- */
-
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { engineFailure } from '../helpers/engine-runtime.ts';
-import { createFakeEngine, FAKE_APP, FAKE_APP_URL, FAKE_STORAGE, type FakeEngineHandle } from '../helpers/fake-engine.ts';
+import { createFakeEngine, FAKE_APP_URL, FAKE_STORAGE, type FakeEngineHandle } from '../helpers/fake-engine.ts';
 import { engineConfig } from '../helpers/fixture-config.ts';
 import { installFakeModel, judgment } from '../helpers/fake-model.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
 import { freePort } from '../helpers/free-port.ts';
 import { contentsUnder, resultByTitle, runProject } from '../helpers/run-project.ts';
-import type { E2EConfig } from '../../src/index.ts';
+import { server, type E2EConfig } from '../../src/index.ts';
 import { TestError, type EngineLaunchOptions } from '@e2e-dev/core/lib/engine/index';
-import { secrets } from '@e2e-dev/core/lib/secrets';
 
 const APP_URL = FAKE_APP_URL;
 
@@ -58,16 +50,13 @@ describe('runner <-> engine contract', () => {
       expect(resultByTitle(outcome, 'taps a node').status).toBe('passed');
       expect(fake.starts).toHaveLength(1);
       const info = fake.starts[0]!;
-      expect(info.app.site).toBe('127.0.0.1');
-      expect(info.app.origin).toBe(new URL(APP_URL).origin);
-      expect((info.app as { baseUrl?: unknown }).baseUrl).toBeUndefined();
+      expect(info).not.toHaveProperty('app');
       expect((info as { testIdAttribute?: unknown }).testIdAttribute).toBeUndefined();
       expect(info.headed).toBe(false);
-      // An engine without prepare hands its workers nothing.
       expect(info.resource).toBeUndefined();
 
       expect(fake.opens).toHaveLength(1);
-      expect(fake.opens[0]!.basicAuth).toBeUndefined();
+      expect(fake.opens[0]).not.toHaveProperty('basicAuth');
 
       const target = outcome.report.run.targets.find((entry) => entry.id === 'fake');
       expect(target?.engine).toEqual({ name: 'fake', version: '1.0.0' });
@@ -121,7 +110,6 @@ test('third test', async ({ screen }) => {
           throw new Error('no device for you');
         },
       });
-      // The boot failure is memoized for the worker, so a retry could only record it again.
       const { outcome, project } = await runProject(
         { 'tests/init-fails.e2e.ts': PASSING_TEST },
         { appUrl: APP_URL, config: engineConfig(fake.engine, { retries: 2 }) },
@@ -162,7 +150,6 @@ test('third test', async ({ screen }) => {
     'ends the attempt after a failure and starts a fresh one for the retry',
     async () => {
       const fake = createFakeEngine();
-      // Attempts run in fresh module realms, so first-attempt state lives on disk.
       const file = `import { existsSync, writeFileSync } from 'node:fs';
 import { test } from 'e2e';
 
@@ -187,7 +174,6 @@ test('flaky against engine', { retries: 1 }, async ({ screen }) => {
       expect(result.status).toBe('flaky');
       expect(fake.events.filter((event) => /^(open|close):/.test(event))).toEqual(['open:0', 'close:0', 'open:1', 'close:1']);
       expect(fake.stats().maxConcurrentHandles).toBe(1);
-      // Each open names the attempt the report records, so a provider's lease and recording are found by it.
       expect(fake.opens.map((open) => open.id)).toEqual(result.attempts.map((attempt) => attempt.id));
       expect(new Set(fake.opens.map((open) => open.id)).size).toBe(2);
       project.cleanup();
@@ -220,7 +206,6 @@ test('flaky against engine', { retries: 1 }, async ({ screen }) => {
       expect(error?.message).toContain('engine exploded');
       expect(result.attempts).toHaveLength(3);
       expect(outcome.exitCode).toBe(3);
-      // The fake disposes what each failed open half-opened; the worker survives every retry.
       expect(fake.stats().closes).toBe(3);
       expect(fake.stats().disposes).toBe(1);
       project.cleanup();
@@ -315,7 +300,6 @@ test.describe('wizard', { serial: true, retries: 2 }, () => {
         { 'tests/serial-launch-fail.e2e.ts': file },
         { appUrl: APP_URL, config: engineConfig(fake.engine) },
       );
-      // The first member fails with the launch error, as an ordinary test would; the rest skip behind it.
       expect(resultByTitle(outcome, 'step 1').status).toBe('failed');
       expect(resultByTitle(outcome, 'step 2').skip?.cause).toBe('serial-predecessor-failed');
       const group = outcome.report.run.serialGroups[0]!;
@@ -511,7 +495,7 @@ test.describe('wizard', { serial: true, retries: 1 }, () => {
         category: 'infrastructure',
         code: 'APP_UNREACHABLE',
         message: expect.stringMatching(
-          /^nothing answered at http:\/\/\S+ \(ERR_CONNECTION_REFUSED\); start the app there, point the target's app.url at where it runs, or give the target an app.command so the runner starts it$/,
+          /^nothing answered at http:\/\/\S+ \(ERR_CONNECTION_REFUSED\); start the app there, point the engine's app at where it runs, or serve it from a server\(\) service so the runner starts it$/,
         ),
       });
       expect(outcome.exitCode).toBe(3);
@@ -521,42 +505,36 @@ test.describe('wizard', { serial: true, retries: 1 }, () => {
   );
 
   it.each([
-    {
-      name: 'the configured command',
-      reuseExisting: false,
-      says: ["check the target's app.command output and app.url", 'Set app.command.log if output is not captured'],
-    },
-    {
-      name: 'a process it may not have started under reuseExisting',
-      reuseExisting: true,
-      says: ['With reuseExisting the runner may use a process it did not start', 'app.command.log captures only a command the runner started'],
-    },
-  ])('points at $name when a managed app navigation is refused', async ({ reuseExisting, says }) => {
+    { name: 'a server the runner started', reuseExisting: false },
+    { name: 'a server it may not have started under reuseExisting', reuseExisting: true },
+  ])('points at the service when navigation to $name is refused', async ({ reuseExisting }) => {
     const port = await freePort();
-    const url = `http://127.0.0.1:${port}`;
+    const says = ['check that service "app" still serves the app', 'Set log on its server() to keep its output', 'with reuseExisting the runner may use a process it did not start'];
     const refused = createFakeEngine({
+      app: { service: 'app' },
       onNavigate() {
         throw engineFailure('APP_UNREACHABLE', 'NS_ERROR_CONNECTION_REFUSED');
       },
     });
     const { outcome, project } = await runProject({ 'tests/refused.e2e.ts': PASSING_TEST }, {
-      appUrl: url,
       config: engineConfig(refused.engine, {
-        targets: [{ name: 'managed', engine: refused.engine,
-          app: { url, command: {
+        services: {
+          app: server({
             executable: process.execPath,
             args: ['-e', `require('node:http').createServer((_request, response) => response.end('ready')).listen(${port}, '127.0.0.1');`],
+            port,
             shutdownTimeout: 1000,
             ...(reuseExisting ? { reuseExisting } : {}),
-          } },
-        }],
+          }),
+        },
+        targets: [{ name: 'managed', engine: refused.engine }],
       }),
     });
     try {
       const error = resultByTitle(outcome, 'taps a node').attempts[0]?.error;
-      expect(error?.code).toBe('APP_UNREACHABLE');
+      expect(error?.code, error?.message).toBe('APP_UNREACHABLE');
       for (const text of says) expect(error?.message).toContain(text);
-      expect(error?.message).not.toContain('give the target an app.command');
+      expect(error?.message).not.toContain('serve it from a server() service');
     } finally {
       project.cleanup();
     }
@@ -576,7 +554,6 @@ test.describe('wizard', { serial: true, retries: 1 }, () => {
       expect(result.status).toBe('failed');
       expect(result.attempts[0]!.error?.code).toBe('LAUNCH_TIMEOUT');
       expect(result.attempts[0]!.error?.category).toBe('infrastructure');
-      // The open that outlived its budget was told to stop, so nothing of it can race a retry.
       expect(fake.opens[0]!.signal.aborted).toBe(true);
       project.cleanup();
     },
@@ -624,7 +601,6 @@ test.describe('wizard', { serial: true, retries: 1 }, () => {
       expect(attempt.error).toMatchObject({ code: 'ASSERTION_FAILED', phase: 'body' });
       expect(attempt.cleanup).toBe('complete');
       expect(outcome.exitCode).toBe(1);
-      // Flushed while the handle is still open, so a handler it waits for still has its page.
       expect(fake.events.indexOf('flush:0')).toBeGreaterThan(fake.events.indexOf('open:0'));
       expect(fake.events.indexOf('flush:0')).toBeLessThan(fake.events.indexOf('close:0'));
       project.cleanup();
@@ -651,7 +627,6 @@ test.describe('wizard', { serial: true, retries: 1 }, () => {
       const attempt = resultByTitle(outcome, 'taps a node').attempts[0]!;
       expect(attempt.status).toBe('failed');
       expect(attempt.error).toMatchObject({ code: 'ASSERTION_FAILED', message: expect.stringContaining('a dialog handler the body set failed') });
-      // Reported, never thrown into the step that happened to be running.
       expect(attempt.steps.find((step) => step.api === 'locator.tap')?.status).toBe('passed');
       expect(outcome.exitCode).toBe(1);
       project.cleanup();
@@ -660,7 +635,7 @@ test.describe('wizard', { serial: true, retries: 1 }, () => {
   );
 
   it(
-    'opens each handle with the app\'s basicAuth resolved from a provider, and redacts the password and its encoding from what the run writes',
+    'redacts what an engine echoes of its app credentials when the config declares them as secrets',
     async () => {
       const password = 'gate-provider-pass-7Qx';
       const encoded = Buffer.from(`ada:${password}`, 'utf8').toString('base64');
@@ -674,15 +649,15 @@ test.describe('wizard', { serial: true, retries: 1 }, () => {
         {
           appUrl: APP_URL,
           config: {
-            targets: [{ name: 'fake', engine: fake.engine, app: { ...FAKE_APP, basicAuth: { username: 'ada', password: secrets.get('gate') } } }],
-            secrets: { gate: () => password },
+            targets: [{ name: 'fake', engine: fake.engine }],
+            secrets: { gate: password, gateHeader: encoded },
           },
         },
       );
       try {
-        expect(fake.opens.map((open) => open.basicAuth)).toEqual([{ username: 'ada', password }]);
+        expect(fake.opens.every((open) => !('basicAuth' in open))).toBe(true);
         const attempt = resultByTitle(outcome, 'taps a node').attempts[0]!;
-        expect(attempt.error?.message).toContain('the gate refused <secret:gate>');
+        expect(attempt.error?.message).toContain('the gate refused <secret:gate> sent as Basic <secret:gateHeader>');
         expect(JSON.stringify(outcome.report)).not.toContain(password);
         expect(JSON.stringify(outcome.report)).not.toContain(encoded.replace(/=+$/, ''));
         for (const [file, content] of contentsUnder(path.join(project.dir, '.e2e'))) {
@@ -709,8 +684,6 @@ test.describe('wizard', { serial: true, retries: 1 }, () => {
         { appUrl: APP_URL, config: engineConfig(fake.engine) },
       );
       expect(resultByTitle(outcome, 'taps a node').status).toBe('passed');
-      // Disposal happens after the last unit reported, so its error rides the
-      // worker's final message; it must still reach the report and exit code.
       const disposal = outcome.report.run.errors.find((entry) =>
         entry.message.includes('device lease release exploded'),
       );
@@ -733,15 +706,13 @@ test.describe('wizard', { serial: true, retries: 1 }, () => {
           appUrl: APP_URL,
           config: engineConfig(fake.engine, {
             targets: [
-              { name: 'first', engine: fake.engine, app: FAKE_APP },
-              { name: 'second', engine: fake.engine, app: FAKE_APP },
+              { name: 'first', engine: fake.engine },
+              { name: 'second', engine: fake.engine },
             ],
           }),
         },
       );
       expect(outcome.exitCode).toBe(0);
-      // One in-process worker at a time: the first target's worker is disposed
-      // before the second boots, on the very same config-held handle.
       const lifecycle = fake.events.filter((event) => event === 'start' || event === 'dispose');
       expect(lifecycle).toEqual(['start', 'dispose', 'start', 'dispose']);
       project.cleanup();
@@ -792,8 +763,8 @@ test('pokes the gadget where there is one', async ({ screen, platform, context }
           appUrl: APP_URL,
           config: {
             targets: [
-              { name: 'plain', engine: plain.engine, app: FAKE_APP },
-              { name: 'gadgets', engine: gadgets.engine, app: FAKE_APP },
+              { name: 'plain', engine: plain.engine },
+              { name: 'gadgets', engine: gadgets.engine },
             ],
           },
         },
@@ -829,7 +800,6 @@ test('reads the member on context', async ({ context }: { context: { gadget: Gad
       assertValidReport(read.outcome.report);
       read.project.cleanup();
 
-      // An engine member is never a fixture of its own name, only a deprecated alias the engine keeps is; any other is a typo before anything opens.
       const named = createFakeEngine({ gadget: true, platform: 'gadgets' });
       const fixture = `import { test } from 'e2e';
 
@@ -849,7 +819,6 @@ test('names the member as a fixture', async ({ gadget }: { gadget: unknown }) =>
     'a session saved on a handle without storage fails its setup test, and the test that consumes it is skipped',
     async () => {
       const fake = createFakeEngine({ storage: false });
-      // Setup tests only run when a selected test depends on their session.
       const files = {
         'tests/no-state.setup.e2e.ts': `import { test } from 'e2e';
 
@@ -869,7 +838,6 @@ test('wants session', { session: 'acct' }, async ({ screen }) => {
         appUrl: APP_URL,
         config: engineConfig(fake.engine),
       });
-      // Storage is the opened handle's, so the setup test learns it has none where it saves.
       expect(outcome.report.run.errors).toEqual([]);
       expect(resultByTitle(outcome, 'capture session').attempts[0]!.error).toMatchObject({
         code: 'UNSUPPORTED_CAPABILITY',
@@ -973,7 +941,6 @@ test('consumes session', { session: 'acct' }, async ({ screen }) => {
       expect(result.status).toBe('failed');
       const error = result.attempts.at(-1)!.error!;
       expect(error.code).toBe('ASSERTION_INCONCLUSIVE');
-      // A retry with vision: true could only record UNSUPPORTED_CAPABILITY here.
       expect(error.message).toBe('the tree lists no state for the Submit button');
       project.cleanup();
     },
@@ -983,10 +950,6 @@ test('consumes session', { session: 'acct' }, async ({ screen }) => {
   it(
     'leaves vision out of an inconclusive judgment once a pixel request of the attempt was degraded',
     async () => {
-      // The engine declares screenshots and returns no pixels: the first
-      // judgment asked for them, got the tree, and recorded the degradation.
-      // Asking again could only degrade again, so the hint would send the
-      // user down a path this attempt has already seen fail.
       const fake = createFakeEngine({ artifacts: true });
       const model = installFakeModel((call) =>
         call.instruction === 'the Submit button is visible'
@@ -1021,10 +984,6 @@ test('asserts after a degraded pixel request', async ({ screen, agent }) => {
   it(
     'reports the step timeout when an observation outlives the deadline that bounded it',
     async () => {
-      // An observation is handed whatever remains of the invocation deadline,
-      // so one starting near the end cannot finish. The engine failure that
-      // follows describes a truncated budget, not a broken app. Only the
-      // second poll stalls, so the failure evidence after it observes at once.
       let observeCalls = 0;
       const fake = createFakeEngine({
         async observe(operation) {
@@ -1152,7 +1111,6 @@ test('refuses a negative timeout', async ({ context }) => {
       expect(apis).toEqual(
         expect.arrayContaining(['gadget.poke', 'gadget.knobs.turn', 'gadget.slow', 'gadget.checkPoked']),
       );
-      // Undeclared synchronous accessors keep their identity and are never steps.
       expect(apis).not.toContain('gadget.describe');
       expect(apis).not.toContain('gadget.broken');
       expect(steps.find((step) => step.api === 'gadget.poke')?.label).toBe('once');
@@ -1193,7 +1151,6 @@ test('takes evidence', async ({ screen }) => {
       expect(evidence.status).toBe('passed');
       const screenshot = evidence.attempts[0]!.artifacts.find((artifact) => artifact.kind === 'screenshot');
       expect(fake.operations.some((op) => op.method === 'artifacts.screenshot')).toBe(true);
-      // Core writes the bytes the engine returned, unchanged, into the attempt's directory.
       const written = readFileSync(path.join(project.dir, '.e2e', 'results', screenshot!.path!));
       expect(written.subarray(0, 8)).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
       expect(written.subarray(8).toString('utf8')).toBe('handle-0');
@@ -1219,7 +1176,6 @@ test('shift-clicks', async ({ screen }) => {
         );
         project.cleanup();
         const result = resultByTitle(outcome, 'shift-clicks');
-        // The test's one attempt ran on the fake's first handle.
         return { result, performs: fake.callsOf(0, 'perform').map((call) => call.action) };
       };
 
@@ -1249,13 +1205,11 @@ test('fails on purpose', async ({ screen }) => {
 });
 `;
 
-  /** The video artifacts of one attempt of a result, the first by default. */
   const videosOf = (outcome: Awaited<ReturnType<typeof runProject>>['outcome'], title: string, attempt = 0) =>
     resultByTitle(outcome, title).attempts[attempt]!.artifacts.filter((artifact) => artifact.kind === 'video');
 
-  /** A config that sets no recording, so `--video` is the only one asking. */
   const plainConfig = (fake: FakeEngineHandle): Partial<E2EConfig> => ({
-    targets: [{ name: 'fake', engine: fake.engine, app: FAKE_APP }],
+    targets: [{ name: 'fake', engine: fake.engine }],
   });
 
   it(
@@ -1353,7 +1307,6 @@ test('fails on purpose', async ({ screen }) => {
       const kept = videosOf(outcome, 'fails on purpose');
       expect(kept).toHaveLength(1);
       expect(existsSync(path.join(project.dir, '.e2e', 'results', kept[0]!.path!))).toBe(true);
-      // The passing attempt's recording was written, then removed with its verdict.
       const passedVideos = readdirSync(passedDir, { recursive: true })
         .map(String)
         .filter((entry) => entry.endsWith('.webm') && entry.includes('pass'));
@@ -1452,7 +1405,6 @@ test.describe('checkout', () => {
       });
       refused.project.cleanup();
 
-      // on-first-retry with no retries never records, and a --video run whose tests all opt out asks nothing.
       for (const [config, runOptions, body] of [
         [{ video: 'on-first-retry' as const, retries: 0 }, {}, PASSING_TEST],
         [{}, { video: 'on' as const }, PASSING_TEST.replace("test('taps a node', async", "test('taps a node', { video: 'off' }, async")],
@@ -1468,13 +1420,12 @@ test.describe('checkout', () => {
 });
 
 describe('video capability and plan notices', () => {
-  /** Runs `files` on `fake` with `config` and returns the outcome with the run's notices. */
   const runWithNotices = async (fake: FakeEngineHandle, files: Record<string, string>, config: Partial<E2EConfig> = {}) => {
     const notices: string[] = [];
     const { outcome, project } = await runProject(files, {
       appUrl: APP_URL,
       config: engineConfig(fake.engine, config),
-      runOptions: { onEvent: (event) => { if (event.type === 'notice') notices.push(event.message); } },
+      runOptions: { onEvent: (event) => { if (event.type === 'notice') notices.push(`${event.source.kind} ${event.level}: ${event.message}`); } },
     });
     project.cleanup();
     return { outcome, notices };
@@ -1485,7 +1436,7 @@ describe('video capability and plan notices', () => {
     async () => {
       const set = await runWithNotices(createFakeEngine({ artifacts: true }), { 'tests/a.e2e.ts': PASSING_TEST }, { video: 'on' });
       expect(set.outcome.status).toBe('passed');
-      expect(set.notices).toEqual(['video records only on targets whose engine can record it; target "fake" (engine fake) records no video']);
+      expect(set.notices).toEqual(['worker info: video records only on targets whose engine can record it; target "fake" (engine fake) records no video']);
       const fallback = await runWithNotices(createFakeEngine({ artifacts: true }), { 'tests/a.e2e.ts': PASSING_TEST });
       expect(fallback.outcome.status).toBe('passed');
       expect(fallback.notices).toEqual([]);
@@ -1500,7 +1451,7 @@ describe('video capability and plan notices', () => {
       const { outcome, notices } = await runWithNotices(fake, { 'tests/a.e2e.ts': PASSING_TEST }, { video: 'on-all-retries', retries: 0 });
       expect(outcome.status).toBe('passed');
       expect(notices).toEqual([
-        "video: 'on-all-retries' records retries only, and 1 test runs with retries: 0, so no videos will be recorded for it; set retries, or video: 'on'",
+        "run warning: video: 'on-all-retries' records retries only, and 1 test runs with retries: 0, so no videos will be recorded for it; set retries, or video: 'on'",
       ]);
       expect(fake.operations.some((operation) => operation.method === 'artifacts.startVideo')).toBe(false);
     },
@@ -1509,7 +1460,6 @@ describe('video capability and plan notices', () => {
 });
 
 describe('artifact directories', () => {
-  /** A describe long enough that the two tests below share every word their artifact directories keep. */
   const LONG_DESCRIBE =
     'a returning customer with a saved card and an expired coupon on file who reloads the checkout page twice before paying';
   const SHARED_PREFIX_FILE = `import { test } from 'e2e';
@@ -1550,7 +1500,6 @@ test.describe(${JSON.stringify(LONG_DESCRIBE)}, () => {
         expect(existsSync(absolute)).toBe(true);
         expect(createHash('sha256').update(readFileSync(absolute)).digest('hex')).toBe(artifact.sha256);
       }
-      // One directory per test, the same words and another id, not one written twice.
       const dirs = readdirSync(path.join(project.dir, '.e2e', 'results'));
       expect(dirs).toHaveLength(2);
       expect(dirs.map((dir) => dir.slice(0, -16))).toEqual(['checkouts-a-returning-customer-with-a-', 'checkouts-a-returning-customer-with-a-']);

@@ -30,6 +30,11 @@ o que essa engine adiciona.
 
 ### Contexto
 
+`screens`, `waitForScreen` e `newScreen` existem só onde
+[a engine os tem](#what-each-engine-has).
+
+<Fold>
+
 | Membro | Retorna |
 | --- | --- |
 | [`name`, `target`](#name-target) | `string` |
@@ -42,9 +47,6 @@ o que essa engine adiciona.
 | [`waitForScreen`](#waitforscreen) | `Promise<WindowScreen>` |
 | [`newScreen`](#newscreen) | `Promise<WebScreen>` |
 | [`dispose`](#dispose) | `Promise<void>` |
-
-`screens`, `waitForScreen` e `newScreen` existem só onde
-[a engine os tem](#what-each-engine-has).
 
 #### `storage`
 
@@ -61,7 +63,7 @@ await context.storage.clear();
 | --- | --- |
 | `get()` | Lê o armazenamento. |
 | `set(storage)` | Substitui o armazenamento inteiro pelo que `get()` retornou e deixa o app fechado. Uma restauração que falha na web mantém as abas abertas. |
-| `clear()` | Limpa o armazenamento e deixa o app fechado. Se a engine não suporta o reset, o app continua aberto. |
+| `clear()` | Limpa o armazenamento e deixa o app fechado. No iOS, os itens do keychain permanecem. Se a engine não suporta o reset, o app continua aberto. |
 
 O app fica fechado depois de `set` e `clear`: chame
 [`app.open()`](/reference/app#open) em seguida.
@@ -71,9 +73,11 @@ await context.storage.clear();
 await app.open();
 ```
 
-- `get` e `set` funcionam só na web. Em um
+- `get` e `set` funcionam na web e em
+  [dispositivos mobile suportados](/reference/mobile#session-storage). Em
+  dispositivos Android locais, `get` interrompe o app. Em um
   [contexto persistente da web](/reference/web#recovering-a-cdp-transport) ou
-  em outra plataforma, falham com `UNSUPPORTED_CAPABILITY`.
+  em um alvo sem suporte, falham com `UNSUPPORTED_CAPABILITY`.
 - `get`, `set` e `clear` são limitados pelo
   [`timeout`](/reference/config#timeout).
 
@@ -269,6 +273,10 @@ await reviewer.dispose(); // or let await using do it
 | --- | --- |
 | `INVALID_ARGUMENT` | Chamado no próprio contexto do teste, que termina com o teste. |
 
+</Fold>
+
+<Fold>
+
 <a id="create" />
 
 ### `launch`
@@ -322,11 +330,15 @@ test('approve login', { targets: ['web'] }, async ({ screen, launch }) => {
   separados. Um provedor com `scope: 'attempt'` reserva um navegador por
   cliente. Um provedor como o [smol](/integrations/smol) com `app` também roda
   uma cópia do app por navegador. O Electron inicia outro processo do app. O
-  mobile usa outro dispositivo livre e mantém os dados do app nele.
+  mobile usa outro dispositivo livre do pool local. Ele mantém os dados do app
+  desse dispositivo, a menos que você passe `session` ou `storage` para
+  [restaurar um snapshot](/reference/mobile#session-storage).
 - Um alvo diferente recebe o próprio runtime. Inclua o tempo de
   inicialização no tempo limite do teste. A abertura pula os testes de
-  preparação desse alvo e recusa um alvo com `app.command`. Inicie o servidor
-  separadamente para esse alvo.
+  preparação desse alvo. Ela recusa um alvo que precisa de um serviço com
+  `autoStart: false` que a execução não iniciou: adicione esse serviço ao
+  [`needs`](/reference/config#needs) do alvo que faz a chamada, ou tire o
+  `autoStart: false` desse serviço.
 - Passe um objeto JSON simples em `overrides` só para este cliente. A
   [web](/reference/web#per-context-options) aceita `viewport`, `locale`,
   `timezoneId` e, para um navegador local, `dedicatedProcess`. Em um
@@ -351,7 +363,8 @@ para o relatório do teste.
 
 O relatório da CLI identifica os passos de cada cliente com o nome dele.
 Capturas de tela, downloads e gravações manuais ficam em `contexts/<name>/` no
-diretório da tentativa.
+diretório da tentativa, e o [log do app](/reference/config#app-log-files) do
+cliente vai para `logs/<name>.jsonl`.
 A política de vídeo do teste também vale para o vídeo de cada cliente, salvo
 como `video/<name>.webm`, com as partes seguintes nomeadas
 `video/<name>~part<n>.webm`.
@@ -369,11 +382,13 @@ clientes no lugar.
 | `INVALID_ARGUMENT` | Um nome ausente, inválido ou reutilizado, uma opção desconhecida, `signal`, `storage`, `session` ou `overrides` inválido, ou `session` e `storage` juntos. |
 | `UNKNOWN_TARGET` | Nenhum alvo configurado tem esse nome. |
 | `INVALID_CONFIG` | O teste não listou essa sessão. |
-| `UNSUPPORTED_CAPABILITY` | A engine não consegue abrir outro cliente, o recurso já está reservado, ou um alvo diferente declara `app.command` ou recebe o pedido de restaurar uma sessão salva. |
+| `UNSUPPORTED_CAPABILITY` | A engine não consegue abrir outro cliente, o recurso já está reservado, um alvo diferente precisa de um serviço que a execução não iniciou, ou um alvo diferente recebe o pedido de restaurar uma sessão salva. Também quando [`failOnAppError`](/reference/config#failonapperror) está ativado para o teste e a engine do cliente não informa erros. |
 | `ENGINE_FAILURE` | Outro cliente ocupa temporariamente o último slot de runtime, ou uma reserva cancelada ainda está sendo liberada. O teste pode tentar novamente, se configurado. |
 | `POLICY_DENIED` | `overrides` contém um `Secret`. |
 | `CANCELLED` | O sinal abortou ou a fase do teste terminou durante a abertura. |
 | `SESSION_MISMATCH`, `SESSION_EXPIRED`, `SESSION_INVALID` | O [Blob de armazenamento](/reference/core#storage) pertence a outro app ou outra engine, expirou ou contém dados inválidos. |
+
+</Fold>
 
 ### Telas
 
@@ -382,6 +397,18 @@ dispositivo. Cada tela de um contexto tem a
 [API de `screen`](/reference/screen) inteira e, em uma engine com abas ou
 janelas, também estes membros, cada um nas engines
 [que o têm](#what-each-engine-has):
+
+Toda chamada vai para essa tela, em segundo plano. Só `activate()` faz dela a
+tela ativa. A fixture `screen` também tem esses membros.
+
+```ts
+const popup = await context.waitForScreen(() => screen.getByRole('link', 'Receipt').tap());
+expect(await popup.title()).toBe('Receipt');
+await popup.getByRole('button', 'Print').tap();
+await popup.close();
+```
+
+<Fold>
 
 | Membro | Retorna |
 | --- | --- |
@@ -398,16 +425,6 @@ janelas, também estes membros, cada um nas engines
 | [`reload`](#screen-reload) | `Promise<void>` |
 | [`forward`](#screen-forward) | `Promise<void>` |
 | [`keyboard`, `mouse`](#screen-keyboard-screen-mouse) | `Keyboard`, `WebMouse` |
-
-Toda chamada vai para essa tela, em segundo plano. Só `activate()` a torna a
-ativa. A fixture `screen` também tem esses membros.
-
-```ts
-const popup = await context.waitForScreen(() => screen.getByRole('link', 'Receipt').tap());
-expect(await popup.title()).toBe('Receipt');
-await popup.getByRole('button', 'Print').tap();
-await popup.close();
-```
 
 #### `screen.title`
 
@@ -522,6 +539,8 @@ await screen.mouse.up();
 await screen.keyboard.up('Shift');
 ```
 
+</Fold>
+
 ## Para qual tela uma chamada vai
 
 - `screen` fica na primeira tela durante o teste inteiro: a primeira aba ou
@@ -580,17 +599,17 @@ await agent.act('Pay with the saved card');
 | `forward` em uma tela | sim | - | - | - |
 | `logs`, `errors` em uma tela | sim | sim | - | - |
 | [`keyboard.dismiss`, `keyboard.isShown`](/reference/mobile#screen) em uma tela | - | - | - | sim |
-| `context.storage.get`, `context.storage.set` | sim | - | - | - |
+| `context.storage.get`, `context.storage.set` | sim | - | - | [sim, em dispositivos suportados](/reference/mobile#session-storage) |
 | [`launch({ name })`](#launch) no mesmo alvo | sim | sim | - | sim |
-| `launch({ name, session })` | sim | - | - | - |
+| `launch({ name, session })` | sim | - | - | [sim, em dispositivos locais suportados](/reference/mobile#session-storage) |
 
 Um traço em geral indica um erro de tipo com o `test` da engine ou com
 [`createTest`](/reference/test#createtest). Algumas chamadas compilam e falham
 em tempo de execução.
 
 - `screen.navigate()` lança `UNSUPPORTED_CAPABILITY` no Electron e no desktop. No desktop, `screen.back()` também.
-- `context.storage.get()` e `context.storage.set()` lançam `UNSUPPORTED_CAPABILITY` no Electron, no desktop e no mobile.
-- `launch({ name, session })` falha no Electron e no mobile, onde testes de preparação não conseguem salvar sessões.
+- `context.storage.get()` e `context.storage.set()` lançam `UNSUPPORTED_CAPABILITY` no Electron, no desktop e em dispositivos mobile sem suporte.
+- `launch({ name, session })` falha no Electron, que não consegue salvar sessões, e em dispositivos reservados. Um segundo contexto mobile precisa de outro dispositivo livre no pool local.
 - `launch({ name })` falha em um alvo web sem um contexto de navegador novo.
 - `dispose()` falha no próprio contexto do teste.
 - `logs` e `errors` em uma tela lançam `UNSUPPORTED_CAPABILITY` no desktop.

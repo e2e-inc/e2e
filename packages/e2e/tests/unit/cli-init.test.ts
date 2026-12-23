@@ -24,26 +24,23 @@ import { planSkillInstall } from '../../src/cli/init/agent-skill.ts';
 import { dependencyRange } from '../../src/cli/init/versions.ts';
 import { readSkillFiles } from '../../src/cli/skill.ts';
 
-/** The built engine module, which an existing config in a temporary directory imports by path. */
 const CORE_ENGINE = import.meta.resolve('@e2e-dev/core/engine');
 
-/** The lines that declare `engine`, a web engine that drives nothing, for an existing config init loads. */
-const WEB_ENGINE = `import { defineEngine } from ${JSON.stringify(CORE_ENGINE)};\nconst engine = defineEngine({ name: 'stub', version: '1.0.0', platform: 'web', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) });\n`;
+const WEB_ENGINE = `import { defineEngine } from ${JSON.stringify(CORE_ENGINE)};\nconst engine = defineEngine({ name: 'stub', version: '1.0.0', platform: 'web', appIdentity: () => 'stub', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) });\n`;
+
+const WEB_SERVER = `${WEB_ENGINE}import { server } from ${JSON.stringify(new URL('../../dist/config/server.js', import.meta.url).href)};\n`;
 
 vi.mock('@clack/prompts', { spy: true });
 vi.mock('../../src/cli/skill.ts', { spy: true });
 vi.mock('node:child_process', () => ({ spawnSync: vi.fn() }));
 
-/** The spec `init` writes for the runner the tests run, which an existing project on this release declares. */
 const RUNNER_VERSION = (JSON.parse(readFileSync(path.resolve(import.meta.dirname, '../../package.json'), 'utf8')) as { version: string }).version;
 const RUNNER_RANGE = dependencyRange(RUNNER_VERSION);
 
 let dir: string;
 let stdoutSpy: ReturnType<typeof vi.spyOn>;
-/** What each multiselect question answers; a test sets one before calling init. */
 let answers: Record<'engines' | 'skills' | 'mcp', string[] | typeof clack.CANCEL_SYMBOL>;
 
-/** Whether this host lets the tests create symlinks; Windows needs a privilege for them. */
 const symlinks = ((): boolean => {
   const probe = mkdtempSync(path.join(os.tmpdir(), 'e2e-init-symlink-'));
   try {
@@ -57,12 +54,10 @@ const symlinks = ((): boolean => {
   }
 })();
 
-/** Captures user-facing output without ANSI formatting. */
 function output(): string {
   return stdoutSpy.mock.calls.map((call: readonly unknown[]) => String(call[0])).join('');
 }
 
-/** Installs a stand-in for package `name` in the throwaway project, whose ESM entry is `source`. */
 function stubPackage(name: string, source: string): void {
   const root = path.join(dir, 'node_modules', ...name.split('/'));
   mkdirSync(root, { recursive: true });
@@ -70,12 +65,10 @@ function stubPackage(name: string, source: string): void {
   writeFileSync(path.join(root, 'index.js'), source);
 }
 
-/** Reads one file from the throwaway project. */
 function read(file: string): string {
   return readFileSync(path.join(dir, file), 'utf8');
 }
 
-/** Writes the bundled skill into `<location>/e2e` as an earlier init left it, every file holding `content` when given. */
 function writeCopy(location: string, content?: string): void {
   for (const file of readSkillFiles()) {
     const absolute = path.join(dir, location, 'e2e', file.relative);
@@ -84,7 +77,6 @@ function writeCopy(location: string, content?: string): void {
   }
 }
 
-/** A completed `spawnSync` result with the given exit status. */
 function spawnResult(status: number | null): ReturnType<typeof spawnSync> {
   return { pid: 1, output: [], stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), status, signal: null };
 }
@@ -100,14 +92,13 @@ beforeEach(() => {
   vi.mocked(clack.multiselect)
     .mockReset()
     .mockImplementation(async (prompt) => {
-      const message = String(prompt.message);
+      const message = prompt.message;
       if (message.includes('MCP')) return answers.mcp;
       if (message.includes('Which engines')) return answers.engines;
       return answers.skills;
     });
   vi.mocked(clack.isCancel).mockImplementation((value) => typeof value === 'symbol');
   vi.mocked(spawnSync).mockReset().mockReturnValue(spawnResult(0));
-  // Offline unless a test serves the provider list or a model listing.
   vi.stubGlobal('fetch', vi.fn(async () => Promise.reject(new Error('offline'))));
 });
 
@@ -121,7 +112,6 @@ afterEach(() => {
 describe('e2e init', () => {
   it('adds the runner, Playwright, and AI with --yes and does not install or prompt', async () => {
     expect((await init(dir, { yes: true })).exitCode).toBe(0);
-    // The runner pins itself the way it pins engines: a caret on a stable version, exact on a canary.
     expect(JSON.parse(read('package.json'))).toEqual({
       private: true,
       type: 'module',
@@ -130,15 +120,14 @@ describe('e2e init', () => {
     });
     expect(read('e2e.config.ts')).toContain('agents: {\n    default: {\n      model: ');
     expect(read('e2e.config.ts')).not.toContain('e2e/agent');
-    // The default gateway is written out as its own provider's constructor, never implied by the runner.
     expect(read('e2e.config.ts')).toContain("import { gateway } from 'ai';");
     expect(read('e2e.config.ts')).toContain("model: gateway('openai/gpt-6-luna-fast'),");
     expect(read('e2e.config.ts')).toContain('// The Vercel AI Gateway serves the model id and reads AI_GATEWAY_API_KEY, or the OIDC token of a linked Vercel project.');
     expect(read('tests/example.e2e.ts')).toContain('// Adapt and uncomment this example to use Vercel AI Gateway.');
     expect(read('tests/example.e2e.ts')).toContain("//   await agent.act('open the settings page');");
     expect(read('tests/example.e2e.ts')).toContain("//   await expect(screen.getByRole('heading', 'Settings')).toBeVisible();");
-    expect(read('e2e.config.ts')).toContain("engine: web(),\n    app: {\n      url: process.env.APP_URL ?? 'http://localhost:3000',");
-    expect(read('e2e.config.ts')).toContain('// command: {');
+    expect(read('e2e.config.ts')).toContain("engine: web({ app: { url: process.env.APP_URL ?? 'http://localhost:3000' } }),");
+    expect(read('e2e.config.ts')).toContain("// services: { app: server({ executable: 'npm', args: ['run', 'dev'], port: 3000 }) }\n    // and open it with web({ app: { service: 'app' } }).");
     expect(read('e2e.config.ts')).toContain("import { defineConfig } from 'e2e';");
     expect(read('e2e.config.ts')).toContain('export default defineConfig({');
     expect(read('tests/e2e-fixtures.ts')).toBe(`import { createTest } from 'e2e';
@@ -173,7 +162,6 @@ export const { describe, beforeEach, afterEach, beforeAll, afterAll } = test;
     expect(output()).toContain('Add scripts: test:e2e (e2e run)');
     expect(output()).toContain('No tsconfig.json');
     expect(output()).toContain('Next: npm install, then APP_URL=http://localhost:3000 npm run test:e2e');
-    // Off a terminal, as when an agent runs init, there is no star strip.
     expect(output()).not.toContain('Star e2e on GitHub');
   });
 
@@ -302,23 +290,22 @@ export const { describe, beforeEach, afterEach, beforeAll, afterAll } = test;
     expect(clack.text).not.toHaveBeenCalled();
     expect(read('e2e.config.ts').includes('@e2e-dev/web')).toBe(engine === 'web');
     expect(read('e2e.config.ts').includes('@e2e-dev/mobile')).toBe(device);
-    expect(read('e2e.config.ts').includes("engine: electron(), app: { appPath: '.' }")).toBe(engine === 'electron');
-    // The scaffold uses no deprecated member: windows are the context's screens.
+    expect(read('e2e.config.ts').includes("engine: electron({ app: { appPath: '.' } })")).toBe(engine === 'electron');
     expect(read('tests/example.e2e.ts').includes('expect((await context.screens()).length).toBeGreaterThan(0);')).toBe(engine === 'electron');
     expect(read('tests/example.e2e.ts')).not.toContain('windows()');
     const example = read('tests/example.e2e.ts');
     expect(example.includes('uncomment this example to use OpenRouter')).toBe(ai);
     expect(example.includes('agent.act(')).toBe(ai);
-    if (ai && engine === 'electron') {
-      expect(example).toContain("// test('the agent opens settings', async ({ agent, app, screen }) => {");
-      expect(example).toContain("//   await expect(screen.getByRole('heading', 'Settings')).toBeVisible();");
-    }
-    expect(read('e2e.config.ts').includes("{ name: 'macos', engine: desktop(), app: { bundleId: 'com.apple.calculator' } }")).toBe(engine === 'desktop');
+    const electronExample = [
+      "// test('the agent opens settings', async ({ agent, app, screen }) => {",
+      "//   await expect(screen.getByRole('heading', 'Settings')).toBeVisible();",
+    ];
+    expect(electronExample.every((line) => example.includes(line))).toBe(ai && engine === 'electron');
+    expect(read('e2e.config.ts').includes("{ name: 'macos', engine: desktop({ app: { bundleId: 'com.apple.calculator' } }) }")).toBe(engine === 'desktop');
     expect(read('tests/e2e-fixtures.ts')).toContain('export const test = createTest(config);');
     expect(read('tests/example.e2e.ts')).toContain("import { expect } from 'e2e';");
     expect(read('tests/example.e2e.ts')).toContain("import { test } from './e2e-fixtures.js';");
     expect(read('tests/example.e2e.ts').includes('@e2e-dev/')).toBe(false);
-    // A digit key reads the same in every system language, where a named key such as All Clear is translated.
     expect(read('tests/example.e2e.ts').includes("await expect(screen.getByRole('button', '7')).toBeVisible();")).toBe(engine === 'desktop');
     expect(read('tests/example.e2e.ts').includes("// test('the agent adds two numbers', async ({ agent, app }) => {")).toBe(engine === 'desktop');
     expect(read('e2e.config.ts').includes('APP_URL')).toBe(engine === 'web');
@@ -348,7 +335,7 @@ export const { describe, beforeEach, afterEach, beforeAll, afterAll } = test;
         expect.objectContaining({ value: 'desktop', label: 'Desktop', hint: 'macOS' }),
       ],
     }));
-    expect(read('e2e.config.ts')).toContain(`engine: mobile({ platform: '${platform}' }), app: { bundleId: '${app}' }`);
+    expect(read('e2e.config.ts')).toContain(`engine: mobile({ platform: '${platform}', app: { bundleId: '${app}' } })`);
     expect(read('tests/example.e2e.ts')).toContain(label);
   });
 
@@ -356,7 +343,7 @@ export const { describe, beforeEach, afterEach, beforeAll, afterAll } = test;
     vi.spyOn(os, 'platform').mockReturnValue('linux');
     expect(await init(dir, { yes: true, engines: ['web', 'desktop'] })).toMatchObject({ exitCode: 0, engine: 'web,desktop' });
     expect(output()).toContain('Desktop does not run on this operating system: pick the other targets here with --target');
-    expect(read('e2e.config.ts')).toContain("engine: desktop(), app: { bundleId: 'com.apple.calculator' }");
+    expect(read('e2e.config.ts')).toContain("engine: desktop({ app: { bundleId: 'com.apple.calculator' } })");
 
     vi.spyOn(os, 'platform').mockReturnValue('darwin');
     const mac = mkdtempSync(path.join(os.tmpdir(), 'e2e-init-desktop-mac-'));
@@ -379,15 +366,13 @@ export const { describe, beforeEach, afterEach, beforeAll, afterAll } = test;
     expect(read('e2e.config.ts')).toContain("import { web } from '@e2e-dev/web';\nimport { mobile } from '@e2e-dev/mobile';\n");
     expect(read('e2e.config.ts')).toContain(`  targets: [
     {
-      engine: web(),
-      app: {
-        url: process.env.APP_URL ?? 'http://localhost:3000',
-        // Or let the runner start the dev server:
-        // command: { executable: 'npm', args: ['run', 'dev'] },
-      },
+      engine: web({ app: { url: process.env.APP_URL ?? 'http://localhost:3000' } }),
+      // Or let the runner start the dev server: declare
+      // services: { app: server({ executable: 'npm', args: ['run', 'dev'], port: 3000 }) }
+      // and open it with web({ app: { service: 'app' } }).
     },
     // Replace Settings with your app's bundle id.
-    { name: 'ios', engine: mobile({ platform: 'ios' }), app: { bundleId: 'Settings' } },
+    { name: 'ios', engine: mobile({ platform: 'ios', app: { bundleId: 'Settings' } }) },
   ],
   workers: 1,
 }`);
@@ -438,13 +423,11 @@ export const { describe, beforeEach, afterEach, beforeAll, afterAll } = test;
     { gateway: 'claude-code', binding: 'claudeCode', adapter: '@agentclientprotocol/claude-agent-acp', key: 'ANTHROPIC_API_KEY', keys: ['ANTHROPIC_API_KEY'], signIn: 'claude' },
     { gateway: 'codex', binding: 'codex', adapter: '@agentclientprotocol/codex-acp', key: 'OPENAI_API_KEY', keys: ['OPENAI_API_KEY', 'CODEX_API_KEY'], signIn: 'codex login' },
   ] as const)('writes $gateway as the executor, without the AI SDK or a key to set first', async ({ gateway, binding, adapter, key, keys, signIn }) => {
-    // An empty key signs nobody in.
     for (const name of keys) vi.stubEnv(name, '');
     expect(await init(dir, { yes: true, gateway, model: 'sonnet', ci: 'github-actions', continueWith: ['e2e', 'explore'] })).toMatchObject({ exitCode: 0, gateway });
     expect(read('e2e.config.ts')).toContain(`import { ${binding} } from '@e2e-dev/acp';`);
     expect(read('e2e.config.ts')).toContain(`      executor: ${binding}(),\n`);
     expect(read('e2e.config.ts')).not.toContain('model:');
-    // The config refuses the built-in agent's `system` beside an executor.
     expect(read('e2e.config.ts')).not.toContain('system:');
     const { devDependencies } = JSON.parse(read('package.json')) as { devDependencies: Record<string, string> };
     expect(devDependencies).toMatchObject({ '@e2e-dev/acp': '0.x', [adapter]: expect.stringMatching(/^\^\d/u) });
@@ -452,12 +435,10 @@ export const { describe, beforeEach, afterEach, beforeAll, afterAll } = test;
     expect(output()).toContain('Ignoring --model');
     expect(output()).not.toContain(`set ${key},`);
     expect(output()).toContain(`then ${signIn} to sign in, then `);
-    // The agent's own sign-in stays on this machine; CI reads the key.
     expect(read('.github/workflows/e2e.yml')).toContain(`${key}: \${{ secrets.${key} }}`);
   });
 
   describe('with the network', () => {
-    /** Serves `routes` by URL prefix as JSON; any other URL is unreachable. */
     function serve(routes: Record<string, unknown>): void {
       vi.mocked(fetch).mockImplementation(async (input) => {
         const route = Object.keys(routes).find((prefix) => String(input).startsWith(prefix));
@@ -486,7 +467,6 @@ export const { describe, beforeEach, afterEach, beforeAll, afterAll } = test;
             provider,
             { ...provider, id: 'later', since: '999.0.0' },
             { ...provider, id: 'odd', field: 'swarm' },
-            // The list on main only adds providers: a shipped one stays as shipped, and an added one is one call of what it imports.
             { ...provider, id: 'vercel', label: 'Not Vercel' },
             { ...provider, id: 'runs-code', expression: "(await import('node:child_process')).execSync('id'), acme({model})" },
             { ...provider, id: 'other-call', expression: 'evil({model})' },
@@ -510,10 +490,8 @@ export const { describe, beforeEach, afterEach, beforeAll, afterAll } = test;
             { ...provider, id: 'unknown-login', login: 'acme' },
             { ...provider, id: 'lookalike', label: 'vercel ai gateway ' },
             { ...provider, id: 'reserved-word', import: "import { default } from '@acme/ai';", expression: 'default({model})' },
-            // A key the runner does not redact, which the CI pipeline would also read as a repository secret.
             { ...provider, id: 'new-key', keys: ['ACME_API_KEY'] },
             { ...provider, id: 'ci-token', keys: ['GITHUB_TOKEN'] },
-            // An import this release may not have yet says which release has it.
             { ...provider, id: 'our-module', dependencies: {}, import: "import { acme } from 'e2e/oauth/acme';" },
             { ...provider, id: 'released-module', dependencies: {}, import: "import { acme } from 'e2e/oauth/acme';", since: '0.1.0' },
             { ...provider, id: 'our-package', dependencies: { '@e2e-dev/acp': 'sibling' }, import: "import { acme } from '@e2e-dev/acp';" },
@@ -568,7 +546,6 @@ export const { describe, beforeEach, afterEach, beforeAll, afterAll } = test;
           { value: '~acme/latest', label: '~acme/latest' },
         ],
       }));
-      // The default first, then newest first; words match the id or the name in any order.
       const { filter, options } = vi.mocked(clack.autocomplete<string>).mock.calls[0]![0];
       const found = (search: string) => (options as { value: string }[]).filter((option) => filter!(search, option)).map((option) => option.value);
       expect(found('Sonnet claude')).toEqual(['anthropic/claude-sonnet-5']);
@@ -965,7 +942,6 @@ export const { describe, beforeEach, afterEach, beforeAll, afterAll } = test;
     writeFileSync(path.join(dir, 'ai/targets.ts'), 'export const targets = [];\n');
     writeFileSync(path.join(dir, 'e2e.config.ts'), "import { targets } from 'ai/targets';\nimport { web } from '@e2e-dev/web';\nexport default { targets, web };\n");
     expect((await init(dir, { yes: true })).exitCode).toBe(0);
-    // `@e2e-dev/web` matches a pattern too, but no file is behind it, so the loader leaves it to the package.
     expect(JSON.parse(read('package.json')).devDependencies).toEqual({ e2e: RUNNER_RANGE, '@e2e-dev/web': '0.x', '@e2e-dev/core': '0.x' });
   });
 
@@ -987,7 +963,6 @@ export const { describe, beforeEach, afterEach, beforeAll, afterAll } = test;
     expect(output()).toContain(
       `e2e.config.ts imports @e2e-dev/web, @e2e-dev/core, ai, zod, which package.json lacks. Not added: package.json has e2e@0.0.1 and this is e2e ${RUNNER_VERSION}, whose ranges for them may not fit it. Run npm install, then npm exec -- e2e init, for the project's own e2e to add them, or add them at versions that fit it.`,
     );
-    // No engine is declared, so there is still no pipeline to write.
     expect(output()).toContain('Ignoring --ci');
   });
 
@@ -1106,7 +1081,7 @@ export const { describe, beforeEach, afterEach, beforeAll, afterAll } = test;
       ['the gateway key is unset', ['web'], 'openrouter', true, `Next: set OPENROUTER_API_KEY, then APP_URL=http://localhost:3000 npm exec -- ${quoted}`],
       ['no gateway was chosen', ['web'], 'none', true, 'Next: add a model to agents in e2e.config.ts, then APP_URL='],
       ['the mobile target is a placeholder', ['mobile'], 'vercel', true, `Next: point the mobile target in e2e.config.ts at your app, then npm exec -- ${quoted}`],
-      ['the Electron and macOS targets are placeholders', ['electron', 'desktop'], 'vercel', true, `Next: point app.appPath in e2e.config.ts at your Electron app, then point the macos target in e2e.config.ts at your app, then npm exec -- ${quoted}`],
+      ['the Electron and macOS targets are placeholders', ['electron', 'desktop'], 'vercel', true, `Next: point the electron engine's app.appPath in e2e.config.ts at your Electron app, then point the macos target in e2e.config.ts at your app, then npm exec -- ${quoted}`],
     ])('ends the Next line with the command and is not ready when %s', async (_case, engines, gateway, install, next) => {
       answers.engines = engines;
       vi.mocked(clack.select).mockResolvedValueOnce(gateway);
@@ -1371,7 +1346,7 @@ export const { describe, beforeEach, afterEach, beforeAll, afterAll } = test;
     expect(read(config)).toBe('// custom config\n');
     expect(Object.keys(JSON.parse(read('package.json')).devDependencies)).toEqual(['e2e']);
     expect(JSON.parse(read('package.json')).scripts).toEqual({ 'test:e2e': 'e2e run' });
-    if (config !== 'e2e.config.ts') expect(existsSync(path.join(dir, 'e2e.config.ts'))).toBe(false);
+    expect(existsSync(path.join(dir, 'e2e.config.ts'))).toBe(config === 'e2e.config.ts');
     expect(existsSync(path.join(dir, 'tests'))).toBe(false);
     expect(output().includes('No tsconfig.json')).toBe(!config.endsWith('js'));
   });
@@ -1482,7 +1457,6 @@ export const { describe, beforeEach, afterEach, beforeAll, afterAll } = test;
   });
 
   describe.skipIf(!symlinks)('with pnpm linking the skill', () => {
-    /** The installed e2e's skill, and pnpm's link to it in `location` as pnpm 12 writes it. */
     function pnpmLink(location: string, name = 'e2e'): void {
       const target = path.join(dir, 'node_modules', 'e2e', 'skills', 'e2e');
       mkdirSync(target, { recursive: true });
@@ -1614,7 +1588,6 @@ export const { describe, beforeEach, afterEach, beforeAll, afterAll } = test;
     writeCopy('.claude/skills', 'stale\n');
     vi.mocked(clack.confirm).mockResolvedValueOnce(true).mockResolvedValueOnce(false);
     expect((await init(dir)).exitCode).toBe(0);
-    // Both directories hold the skill, so the locations are not asked again.
     expect(clack.multiselect).not.toHaveBeenCalledWith(expect.objectContaining({ message: 'Install the e2e skill for coding agents?' }));
     expect(output()).toContain('  - Link .claude/skills/e2e -> ../../.agents/skills/e2e (replacing the copy)\n');
     expect(clack.confirm).toHaveBeenNthCalledWith(1, expect.objectContaining({ message: 'Apply these changes?' }));
@@ -1744,7 +1717,6 @@ export const { describe, beforeEach, afterEach, beforeAll, afterAll } = test;
   });
 
   describe.skipIf(!symlinks)('a symlinked skill directory', () => {
-    /** Links `<location>/e2e` to `target`, which holds the user's own SKILL.md. */
     function linkSkill(location: string, target: string): void {
       mkdirSync(target, { recursive: true });
       writeFileSync(path.join(target, 'SKILL.md'), 'mine\n');
@@ -1752,7 +1724,6 @@ export const { describe, beforeEach, afterEach, beforeAll, afterAll } = test;
       symlinkSync(target, path.join(dir, location, 'e2e'), 'dir');
     }
 
-    /** The target holds exactly what the user put there. */
     function untouched(target: string): void {
       expect(readdirSync(target)).toEqual(['SKILL.md']);
       expect(readFileSync(path.join(target, 'SKILL.md'), 'utf8')).toBe('mine\n');
@@ -1771,7 +1742,6 @@ export const { describe, beforeEach, afterEach, beforeAll, afterAll } = test;
         expect(read('e2e.config.ts')).toContain('targets:');
         expect(JSON.parse(read('.mcp.json'))).toHaveProperty('mcpServers.e2e');
         expect(read('.gitignore')).toContain('.e2e/cache/');
-        // The link counts as the installed location, so no other one is added.
         expect(existsSync(path.join(dir, '.agents'))).toBe(false);
         expect(clack.confirm).not.toHaveBeenCalled();
       } finally {
@@ -1822,7 +1792,6 @@ export const { describe, beforeEach, afterEach, beforeAll, afterAll } = test;
       expect(lstatSync(link).isSymbolicLink()).toBe(true);
       expect(existsSync(link)).toBe(false);
       expect(existsSync(path.join(dir, 'gone'))).toBe(false);
-      // A link to nothing is no installed copy, so --yes takes every location and the other one gets the skill.
       expect(read('.agents/skills/e2e/SKILL.md')).toMatch(/^---\nname: e2e\n/);
       expect(clack.confirm).not.toHaveBeenCalled();
     });
@@ -1899,9 +1868,7 @@ export const { describe, beforeEach, afterEach, beforeAll, afterAll } = test;
   });
 
   describe('a linked MCP config', () => {
-    // A junction works on Windows without the symlink privilege, and a symlink on POSIX.
     const dirLink = process.platform === 'win32' ? 'junction' : 'dir';
-    // A junction needs no privilege, so the directory case runs on Windows whatever `symlinks` says; POSIX still needs it.
     const canLinkDir = process.platform === 'win32' || symlinks;
 
     it.skipIf(!symlinks)('is left alone under --yes, the warning names it, and the target keeps its own servers', async () => {
@@ -1914,7 +1881,6 @@ export const { describe, beforeEach, afterEach, beforeAll, afterAll } = test;
         expect((await init(dir, { yes: true })).exitCode).toBe(0);
         expect(output()).toContain(`Symlink, not touching: .mcp.json -> ${realpathSync(target)} (e2e mcp server)`);
         expect(output()).not.toContain('Updated .mcp.json');
-        // The linked file is untouched and still a link; the other location is written normally.
         expect(readFileSync(target, 'utf8')).toBe(original);
         expect(lstatSync(path.join(dir, '.mcp.json')).isSymbolicLink()).toBe(true);
         expect(JSON.parse(read('.cursor/mcp.json'))).toHaveProperty('mcpServers.e2e');
@@ -1938,7 +1904,6 @@ export const { describe, beforeEach, afterEach, beforeAll, afterAll } = test;
   });
 
   describe('in a Next.js app', () => {
-    /** Writes the package.json `create-next-app` writes, with `scripts` in place of its own. */
     function nextApp(scripts: Record<string, string> = { dev: 'next dev', build: 'next build', start: 'next start' }, extra: object = {}): void {
       writeFileSync(path.join(dir, 'package.json'), JSON.stringify({
         name: 'my-app',
@@ -1956,17 +1921,17 @@ export const { describe, beforeEach, afterEach, beforeAll, afterAll } = test;
 const ci = !['', '0', 'false'].includes(process.env.CI?.trim().toLowerCase() ?? '');
 
 export default defineConfig({`);
-      expect(read('e2e.config.ts')).toContain(`  targets: [{
-    engine: web(),
-    app: {
-      url: 'http://localhost:3000',
-      // Next.js: the dev server here, or one you already started on that port.
-      // CI serves the production build: run \`npm run build\` before \`e2e run\`.
-      command: ci
-        ? { executable: 'npm', args: ['run', 'start'] }
-        : { executable: 'npm', args: ['run', 'dev'], reuseExisting: true },
-    },
+      expect(read('e2e.config.ts')).toContain(`  services: {
+    // Next.js: the dev server here, or one you already started on that port.
+    // CI serves the production build: run \`npm run build\` before \`e2e run\`.
+    app: server(ci
+      ? { executable: 'npm', args: ['run', 'start'], port: 3000, host: 'localhost', autoStart: false }
+      : { executable: 'npm', args: ['run', 'dev'], port: 3000, host: 'localhost', reuseExisting: true, autoStart: false }),
+  },
+  targets: [{
+    engine: web({ app: { service: 'app' } }),
   }],`);
+      expect(read('e2e.config.ts')).toContain("import { defineConfig, server } from 'e2e';");
       expect(read('e2e.config.ts')).not.toContain('APP_URL');
       expect(output()).toContain('Found Next.js: the web target starts npm run dev on http://localhost:3000, and npm run start in CI after npm run build');
       expect(output()).toContain('Next: npm install, then npm run test:e2e');
@@ -1976,9 +1941,8 @@ export default defineConfig({`);
     it('starts next dev in CI too when start serves on another port', async () => {
       nextApp({ dev: 'next dev -p 3100', build: 'next build', start: 'next start' });
       expect((await init(dir, { yes: true })).exitCode).toBe(0);
-      expect(read('e2e.config.ts')).toContain(`      url: 'http://localhost:3100',
-      // The runner starts the Next.js dev server, or uses one you already started on that port.
-      command: { executable: 'npm', args: ['run', 'dev'], reuseExisting: true },`);
+      expect(read('e2e.config.ts')).toContain(`    // The runner starts the Next.js dev server, or uses one you already started on that port.
+    app: server({ executable: 'npm', args: ['run', 'dev'], port: 3100, host: 'localhost', reuseExisting: true, autoStart: false }),`);
       expect(read('e2e.config.ts')).not.toContain('const ci');
       expect(output()).toContain('Found Next.js: the web target starts npm run dev on http://localhost:3100\n');
     });
@@ -1986,8 +1950,8 @@ export default defineConfig({`);
     it('keeps the placeholder target and says why when it cannot start the app', async () => {
       nextApp({ build: 'next build', start: 'next start' });
       expect((await init(dir, { yes: true })).exitCode).toBe(0);
-      expect(read('e2e.config.ts')).toContain("url: process.env.APP_URL ?? 'http://localhost:3000',");
-      expect(output()).toContain('Found Next.js, but package.json has no dev script; set app.url and app.command in e2e.config.ts, see https://e2e.com/docs/frameworks/nextjs');
+      expect(read('e2e.config.ts')).toContain("engine: web({ app: { url: process.env.APP_URL ?? 'http://localhost:3000' } }),");
+      expect(output()).toContain("Found Next.js, but package.json has no dev script; set the web engine's app.url, or add a server() service and open it with web({ app: { service } }) in e2e.config.ts, see https://e2e.com/docs/frameworks/nextjs");
       expect(output()).toContain('APP_URL=http://localhost:3000 npm run test:e2e');
     });
 
@@ -2011,17 +1975,13 @@ export default defineConfig({`);
 
     it('builds the app in a pipeline added later, when the existing config serves the start script', async () => {
       nextApp(undefined, { devDependencies: { '@e2e-dev/web': '*' } });
-      writeFileSync(path.join(dir, 'e2e.config.ts'), `${WEB_ENGINE}const ci = process.env.CI === 'true';
+      writeFileSync(path.join(dir, 'e2e.config.ts'), `${WEB_SERVER}const ci = process.env.CI === 'true';
+const app = server(ci
+  ? { executable: 'npm', args: ['run', 'start'], port: 3000 }
+  : { executable: 'npm', args: ['run', 'dev'], port: 3000, reuseExisting: true });
 export default {
-  targets: [{
-    engine,
-    app: {
-      url: 'http://localhost:3000',
-      command: ci
-        ? { executable: 'npm', args: ['run', 'start'] }
-        : { executable: 'npm', args: ['run', 'dev'], reuseExisting: true },
-    },
-  }],
+  services: { app },
+  targets: [{ engine, needs: { app } }],
 };
 `);
       expect((await init(dir, { yes: true, ci: 'gitlab' })).exitCode).toBe(0);
@@ -2031,7 +1991,6 @@ export default {
   });
 
   describe('in a Vite app', () => {
-    /** Writes the package.json `create vite` writes for its React template, with `scripts` in place of its own. */
     function viteApp(scripts: Record<string, string> = { dev: 'vite', build: 'tsc -b && vite build', preview: 'vite preview' }): void {
       writeFileSync(path.join(dir, 'package.json'), JSON.stringify({
         name: 'my-app',
@@ -2046,13 +2005,12 @@ export default {
     it('starts the Vite dev server on its port, and asks for no APP_URL', async () => {
       viteApp();
       expect((await init(dir, { yes: true })).exitCode).toBe(0);
-      expect(read('e2e.config.ts')).toContain(`  targets: [{
-    engine: web(),
-    app: {
-      url: 'http://localhost:5173',
-      // The runner starts the Vite dev server, or uses one you already started on that port.
-      command: { executable: 'npm', args: ['run', 'dev'], reuseExisting: true },
-    },
+      expect(read('e2e.config.ts')).toContain(`  services: {
+    // The runner starts the Vite dev server, or uses one you already started on that port.
+    app: server({ executable: 'npm', args: ['run', 'dev'], port: 5173, host: 'localhost', reuseExisting: true, autoStart: false }),
+  },
+  targets: [{
+    engine: web({ app: { service: 'app' } }),
   }],`);
       expect(read('e2e.config.ts')).not.toContain('const ci');
       expect(read('e2e.config.ts')).not.toContain('APP_URL');
@@ -2078,8 +2036,7 @@ export default {
       expect(read(workflow)).toContain('AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}');
       expect(output()).toContain(`Created ${workflow} (GitHub Actions)`);
       expect(output()).toContain('add it with gh secret set AI_GATEWAY_API_KEY');
-      // The new config leaves app.command commented out, so nothing would start the app on the runner.
-      expect(output()).toContain('Nothing starts the app in CI: set app.command in e2e.config.ts');
+      expect(output()).toContain('Nothing starts the app in CI: declare it as a server() service in e2e.config.ts');
     });
 
     it('writes none under --yes alone, and none over an existing workflow', async () => {
@@ -2109,7 +2066,6 @@ export default {
         ],
       }));
       expect(output()).toContain(`Create ${workflow}`);
-      // No model was chosen, so the workflow reads no key.
       expect(read(workflow)).not.toContain('env:');
 
       vi.mocked(clack.select).mockClear();
@@ -2131,9 +2087,7 @@ export default {
       const jobs = (parseYaml(read(workflow)) as { jobs: Record<string, unknown> }).jobs;
       expect(Object.keys(jobs)).toEqual([platform]);
       expect(read(workflow)).toContain(`npx e2e run --target ${platform} --workers 1 --reporter list,junit`);
-      // Not an Expo or React Native project, so the build is the user's to write.
       expect(output()).toContain("The Android job's build step is a placeholder that fails");
-      // app.command starts a web app; a phone job installs its build.
       expect(output()).not.toContain('Nothing starts the app in CI');
     });
 
@@ -2213,8 +2167,8 @@ export default {
       stubPackage('@openrouter/ai-sdk-provider', 'export const openrouter = () => undefined;');
       writeFileSync(path.join(dir, 'e2e.config.ts'), [
         "import { openrouter } from '@openrouter/ai-sdk-provider';",
-        WEB_ENGINE,
-        "export default { model: openrouter, targets: [{ engine, app: { url: 'http://localhost:3100', command: { executable: 'npm', args: ['run', 'dev'] } } }] };",
+        WEB_SERVER,
+        "const app = server({ executable: 'npm', args: ['run', 'dev'], port: 3100 }); export default { model: openrouter, services: { app }, targets: [{ engine, needs: { app } }] };",
         '',
       ].join('\n'));
       expect((await init(dir, { yes: true, ci: 'github-actions' })).exitCode).toBe(0);
@@ -2227,7 +2181,6 @@ export default {
       expect(read('.gitlab-ci.yml')).toContain('    - npx e2e run --reporter list,junit\n');
       expect(output()).toContain('Created .gitlab-ci.yml (GitLab CI/CD)');
       expect(output()).toContain('glab variable set AI_GATEWAY_API_KEY --masked --hidden --raw');
-      // A second run finds the job in the pipeline and asks nothing more.
       expect(await init(dir, { yes: true, ci: 'gitlab' })).toMatchObject({ result: 'already-initialized' });
       expect(output()).toContain('Exists, not touching: .gitlab-ci.yml');
     });
@@ -2259,7 +2212,7 @@ export default {
       writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ devDependencies: { e2e: '*', '@e2e-dev/web': '*', '@e2e-dev/mobile': '*' } }));
       writeFileSync(path.join(dir, 'e2e.config.ts'), [
         `import { defineEngine } from ${JSON.stringify(CORE_ENGINE)};`,
-        "const engine = (platform: string) => defineEngine({ name: 'stub', version: '1.0.0', platform, start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) });",
+        "const engine = (platform: string) => defineEngine({ name: 'stub', version: '1.0.0', platform, appIdentity: () => 'stub', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) });",
         "export default { targets: [{ name: 'chromium', engine: engine('web') }, { name: 'iphone', engine: engine('ios') }, { name: 'pixel', engine: engine('android') }] };",
         '',
       ].join('\n'));
@@ -2323,7 +2276,6 @@ export default {
     it('loads an existing config only after the changes are confirmed and the dependencies installed', async () => {
       writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ devDependencies: { e2e: '*', '@e2e-dev/web': '*' } }));
       writeFileSync(path.join(dir, 'e2e.config.ts'), "import { engine } from 'late-engine';\nexport default { targets: [{ name: 'chromium', engine }] };\n");
-      // The install puts the engine in place; before it, the config could not load.
       vi.mocked(spawnSync).mockImplementationOnce(() => {
         stubPackage('late-engine', `${WEB_ENGINE}export { engine };`);
         return spawnResult(0);
@@ -2332,7 +2284,6 @@ export default {
       expect(read(workflow)).toContain('run: npx e2e run --reporter list,junit');
       expect(output()).not.toContain('Could not read the targets');
 
-      // Cancelled at the confirmation, the config never runs.
       rmSync(path.join(dir, workflow));
       writeFileSync(path.join(dir, 'e2e.config.ts'), `${WEB_ENGINE}globalThis.configRan = true;\nexport default { targets: [{ engine }] };\n`);
       vi.mocked(clack.confirm).mockResolvedValueOnce(false);
@@ -2365,7 +2316,6 @@ export default {
       expect(output()).toContain('The model endpoint is on this machine, so agent steps fail in CI');
     });
 
-    // A junction needs no symlink privilege on Windows.
     it.skipIf(!symlinks && process.platform !== 'win32')('writes nothing through a symlinked .github folder', async () => {
       const elsewhere = mkdtempSync(path.join(os.tmpdir(), 'e2e-init-elsewhere-'));
       try {

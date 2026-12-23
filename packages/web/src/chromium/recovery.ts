@@ -4,7 +4,9 @@ import type { Protocol } from 'devtools-protocol';
 import type { CdpTarget } from '../browser-connection.ts';
 import { withConnectionBudget, type ConnectionBudget } from '../operation-budget.ts';
 import type { Connection, Session } from './cdp/connection.ts';
+import { isDisconnectedError } from './errors.ts';
 import { connectChromium, type LaunchedChromium } from './launch.ts';
+import { withOwnBuiltins } from './own-builtins.ts';
 
 export type CdpEndpointResolver = (signal: AbortSignal) => string | CdpTarget | Promise<string | CdpTarget>;
 
@@ -27,12 +29,10 @@ export interface CdpSessionBinding {
   readonly identity: CdpPersistentIdentity;
 }
 
-/** Never substitute a new context or document when recovery cannot prove its identity. */
-function recoveryFailed(detail: string): EngineError {
+export function recoveryFailed(detail: string): EngineError {
   return new EngineError('ENGINE_FAILURE', `CDP recovery failed: ${detail}`, { retryable: false });
 }
 
-/** A surviving document would otherwise hand out the previous connection's node ids on its next read. */
 function recoverDocument(shadowKey: string, registryKey: string): boolean {
   if (!(Symbol.for(shadowKey) in globalThis)) return false;
   const refs = Reflect.get(globalThis, Symbol.for(registryKey)) as Map<string, WeakRef<Element>> | undefined;
@@ -46,7 +46,6 @@ function recoverDocument(shadowKey: string, registryKey: string): boolean {
   return true;
 }
 
-/** Checks each document's main world, including frames running in other renderer processes. */
 async function verifyFrames(connection: Connection, session: Session): Promise<void> {
   const worlds = new Map<string, string>();
   const children: Session[] = [];
@@ -67,7 +66,7 @@ async function verifyFrames(connection: Connection, session: Session): Promise<v
   const check = async ({ frame, childFrames }: Protocol.Page.FrameTree): Promise<void> => {
     const uniqueContextId = worlds.get(frame.id);
     const tracked = uniqueContextId !== undefined && await session.send('Runtime.evaluate', {
-      uniqueContextId, expression: `(${recoverDocument.toString()})(${JSON.stringify(CLOSED_SHADOW_ROOTS_KEY)}, ${JSON.stringify(REGISTRY_KEY)})`,
+      uniqueContextId, expression: withOwnBuiltins(`(${recoverDocument.toString()})(${JSON.stringify(CLOSED_SHADOW_ROOTS_KEY)}, ${JSON.stringify(REGISTRY_KEY)})`),
     });
     if (tracked && tracked.exceptionDetails) throw recoveryFailed('the document could not clear stale node references');
     if (!tracked || tracked.result.value !== true) {
@@ -78,7 +77,6 @@ async function verifyFrames(connection: Connection, session: Session): Promise<v
   await Promise.all([check(frameTree), ...children.map((child) => verifyFrames(connection, child))]);
 }
 
-/** Resolves and verifies the dedicated browser before transferring ownership of the socket. */
 export function attachPersistentChromium(
   resolve: CdpEndpointResolver,
   budget: ConnectionBudget,
@@ -108,18 +106,32 @@ export function attachPersistentChromium(
       if (browserContextId !== previous.target.browserContextId || (browserContextId !== undefined && browserContextId !== contextId)) {
         throw recoveryFailed('the original page belongs to a different context');
       }
-      // A background tab may have closed. Never inspect a page another client opened in its place.
       const owned = new Set([targetId, ...previous.otherTargetIds ?? []]);
       const pages = targetInfos.filter((info) => info.type === 'page' && owned.has(info.targetId));
+      const detachedIds = new Set<string>();
+      const offDetached = root.on('Target.detachedFromTarget', ({ sessionId }) => detachedIds.add(sessionId));
       await Promise.all(pages.map(async (page) => {
         if (page.browserContextId !== browserContextId) throw recoveryFailed('a page belongs to a different context');
-        const { sessionId } = await root.send('Target.attachToTarget', { targetId: page.targetId, flatten: true });
+        const gone = (cause: unknown): void => {
+          if (connection.isClosed()) throw cause;
+          if (page.targetId === targetId) throw recoveryFailed('the original page no longer exists');
+        };
+        let sessionId: string;
+        try {
+          ({ sessionId } = await root.send('Target.attachToTarget', { targetId: page.targetId, flatten: true }));
+        } catch (cause) {
+          if (!isDisconnectedError(cause)) throw cause;
+          return gone(cause);
+        }
         try {
           await verifyFrames(connection, connection.session(sessionId));
+        } catch (cause) {
+          if (!detachedIds.has(sessionId)) throw cause;
+          gone(cause);
         } finally {
           await root.send('Target.detachFromTarget', { sessionId }).catch(() => undefined);
         }
-      }));
+      })).finally(offDetached);
       remaining();
       const target = {
         targetId, ...(browserContextId === undefined ? {} : { browserContextId }), ...(openerId === undefined ? {} : { openerId }),

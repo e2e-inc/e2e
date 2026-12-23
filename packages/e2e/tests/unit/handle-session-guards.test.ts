@@ -1,10 +1,3 @@
-/**
- * What the handle session holds an opened handle to at its seam: a
- * half-declared capability fails at open, storage outlives the handle, a
- * pending `error` event fails the next step, and a program's `onEvent` hears
- * every event redacted and never fails the engine.
- */
-
 import { mkdtempSync, openAsBlob, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -18,12 +11,12 @@ import { openEngineSession } from '../helpers/engine-session.ts';
 const OP: EngineCall = { signal: new AbortController().signal, timeoutMs: 1_000, origin: 'test' };
 const noop = async (): Promise<void> => undefined;
 
-/** A session over a handle with `members`, opened by an engine that disposes it into `disposed`. */
 function openOver(members: Omit<EngineSessionHandle, 'dispose'>, disposed: string[] = []) {
   const engine = defineEngine({
     name: 'toy',
     version: '1.0.0',
     platform: 'toy',
+    appIdentity: () => 'toy',
     start: async () => ({ launch: async () => ({ ...members, dispose: async () => void disposed.push('handle') }), dispose: noop }),
   });
   return openEngineSession(engine, { targetName: 'toy' });
@@ -64,7 +57,7 @@ describe('HandleSession.open refuses a half-declared handle', () => {
   it('disposes a handle whose members throw when read, and refuses it', async () => {
     const disposed: string[] = [];
     const handle = Object.defineProperty({ dispose: async () => void disposed.push('handle') }, 'keyboard', { get: () => { throw new Error('getter exploded'); } });
-    const engine = defineEngine({ name: 'toy', version: '1.0.0', platform: 'toy', start: async () => ({ launch: async () => handle, dispose: noop }) });
+    const engine = defineEngine({ name: 'toy', version: '1.0.0', platform: 'toy', appIdentity: () => 'toy', start: async () => ({ launch: async () => handle, dispose: noop }) });
     await expect(openEngineSession(engine, { targetName: 'toy' })).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: 'engine toy opened a handle that could not be read: getter exploded' });
     expect(disposed).toEqual(['handle']);
   });
@@ -92,7 +85,6 @@ describe('HandleSession operations', () => {
       get dismiss() {
         return this.hide;
       }
-      /** Accessing a private field requires the keyboard as receiver. */
       async hide(): Promise<void> {
         this.#calls += 1;
       }
@@ -122,7 +114,6 @@ describe('HandleSession app lifecycle', () => {
 });
 
 describe('HandleSession.close', () => {
-  /** A session over a handle whose dispose waits for `release`, counting its disposes and its `back` calls. */
   async function openHeld() {
     const counts = { disposed: 0, back: 0 };
     let release!: () => void;
@@ -133,6 +124,7 @@ describe('HandleSession.close', () => {
       name: 'toy',
       version: '1.0.0',
       platform: 'toy',
+      appIdentity: () => 'toy',
       start: async () => ({
         launch: async () => ({
           back: async () => void (counts.back += 1),
@@ -176,7 +168,7 @@ describe('HandleSession.close', () => {
   });
 
   it('refuses open() after close() without invoking worker.open(), and fails open() if closed during info()', async () => {
-    const engine = defineEngine({ name: 'toy', version: '1.0.0', platform: 'toy', start: async () => ({ launch: async () => ({ dispose: noop }), dispose: noop }) });
+    const engine = defineEngine({ name: 'toy', version: '1.0.0', platform: 'toy', appIdentity: () => 'toy', start: async () => ({ launch: async () => ({ dispose: noop }), dispose: noop }) });
     let opens = 0;
     const closedFirst = createHandleSession({ engine, targetName: 'toy', artifactsDir: tmpdir() });
     await closedFirst.session.close(OP);
@@ -219,13 +211,13 @@ describe('HandleSession.close', () => {
 });
 
 describe('HandleSession pending error events', () => {
-  /** A session over a handle with `members`, and what reports an `error` event on it, as a route or dialog handler would. */
   async function failing(members: Omit<EngineSessionHandle, 'dispose'>) {
     let report: ((event: EngineEvent) => void) | undefined;
     const engine = defineEngine({
       name: 'toy',
       version: '1.0.0',
       platform: 'toy',
+      appIdentity: () => 'toy',
       start: async () => ({
         launch: async (options) => {
           report = options.onEvent;
@@ -311,10 +303,8 @@ describe('HandleSession pending error events', () => {
     const { session, fail } = await failing({ flush: async () => void flushed.push('flush'), info: async () => ({ browser: 'toy' }), reset: noop });
     fail(new Error('first'));
     fail(new Error('second'));
-    // The harness's own reads leave them, and the flush is skipped: the failure is the verdict already.
     await expect(session.settle(OP)).rejects.toThrow('first');
     expect(flushed).toEqual([]);
-    // Nothing of the cascade is left to fail what runs after the settle, such as an afterEach.
     await expect(session.app.reset(OP)).resolves.toBeUndefined();
     await expect(session.settle(OP)).resolves.toBeUndefined();
     expect(flushed).toEqual(['flush']);
@@ -492,7 +482,6 @@ describe('HandleSession pending error events', () => {
     await expect(waiting).rejects.toThrow('unhandled confirm dialog: Later?');
     expect(Date.now() - started).toBeLessThan(1_000);
     await expect(context.toHaveTitle()).rejects.toThrow('During title read?');
-    // Each went to its step alone.
     await expect(opened.session.settle(OP)).resolves.toBeUndefined();
   });
 
@@ -545,12 +534,12 @@ describe('HandleSession onEvent', () => {
   const SECRET = 'hunter22-secret';
   const redact = (text: string): string => text.replaceAll(SECRET, '<secret>');
 
-  /** Opens a session whose engine reports `events` on open, heard by `onEvent`. */
   async function hearing(events: readonly EngineEvent[], onEvent: (event: SessionEvent) => void): Promise<void> {
     const engine = defineEngine({
       name: 'toy',
       version: '1.0.0',
       platform: 'toy',
+      appIdentity: () => 'toy',
       start: async () => ({
         launch: async (options) => {
           for (const event of events) options.onEvent?.(event);

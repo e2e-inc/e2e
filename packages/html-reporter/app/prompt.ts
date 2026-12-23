@@ -1,15 +1,8 @@
 import { formatDuration, stepCall, stepDepths, testTitle, type Artifact, type AttemptView, type ReportError, type ReportModel, type Result, type Step } from './data.ts';
 
-/** Agent turns quoted per failed step; the trace page has every one. */
 const MAX_TURNS = 3;
-/** App errors quoted; the trace page has the whole log. */
 const MAX_APP_ERRORS = 10;
 
-/**
- * The text "copy prompt" puts on the clipboard: one failed attempt as a
- * coding agent reads it, with the files to open for the rest. The agent runs
- * in the project, so file paths are from the project root.
- */
 export function failurePrompt(model: ReportModel, result: Result, attempt: AttemptView, position: { readonly number: number; readonly count: number }): string {
   const depthOf = stepDepths(attempt.steps);
   const sections = [
@@ -46,27 +39,44 @@ export function failurePrompt(model: ReportModel, result: Result, attempt: Attem
   return `${sections.filter((text) => text !== '').join('\n\n')}\n`;
 }
 
-/** A Markdown section, or nothing when it has no lines. */
 function section(title: string, lines: readonly string[]): string {
   return lines.length === 0 ? '' : [`# ${title}`, ...lines].join('\n');
 }
 
 function errorLines(error: ReportError): string[] {
   const where = error.source === undefined ? '' : ` at ${error.source.file}:${error.source.line}`;
-  // Longer than any backtick run in the message, so the message cannot close it.
   const fence = '`'.repeat(Math.max(3, ...(error.message.match(/`+/gu) ?? []).map((run) => run.length + 1)));
   return [`${error.code}${where}`, fence, error.message, fence];
 }
 
-/** One line per step; a step that did not pass also gets what it did and why it stopped. */
+function networkLines(step: Step, errorsOnly: boolean): string[] {
+  return step.events.flatMap((event) => {
+    if (event.kind !== 'network') return [];
+    const net = event.network;
+    if (net === undefined) {
+      if (errorsOnly && event.status === 'passed') return [];
+      return event.detail === undefined ? [] : [`network: ${event.detail} (${formatDuration(event.durationMs)})`];
+    }
+    const isErrorOrWarning = net.error !== undefined || (net.status ?? 0) >= 400 || event.status !== 'passed';
+    if (errorsOnly && !isErrorOrWarning) return [];
+    const outcome = [net.status === undefined ? undefined : String(net.status), net.error].filter((part) => part !== undefined).join(' ');
+    const count = (event.count ?? 1) > 1 ? ` x${event.count}` : '';
+    const line = `network: ${net.method} ${net.url}${outcome === '' ? '' : ` ${outcome}`}${count} (${formatDuration(event.durationMs)})`;
+    return net.responseBody === undefined ? [line] : [`${line} body=${JSON.stringify(net.responseBody)}`];
+  });
+}
+
 function stepLines(step: Step, index: number, attempt: AttemptView, depth: number): string[] {
   const label = step.label === '' ? '' : `: ${step.label.replaceAll('\n', ' ')}`;
   const notes = [formatDuration(step.durationMs), step.phase, step.cache === undefined ? undefined : `cache ${step.cache.mode}`].filter((note) => note !== undefined);
   const head = `${index + 1}. ${'↳ '.repeat(depth)}${step.status} ${stepCall(step)}${label} (${notes.join(', ')})`;
-  if (step.status === 'passed') return [head];
+  if (step.status === 'passed') {
+    const failedRequests = networkLines(step, true);
+    return failedRequests.length === 0 ? [head] : [head, ...failedRequests.map((line) => `   ${line.replaceAll('\n', '\n   ')}`)];
+  }
   const actions = step.events.flatMap((event) => (event.kind === 'engine' && event.detail !== undefined ? [`${event.detail}${event.status === 'passed' ? '' : ` (${event.status})`}`] : []));
+  const requests = networkLines(step, false);
   const turns = (step.turns ?? []).slice(-MAX_TURNS).map((turn) => `turn ${turn.index}: ${turn.calls.join(', ')} -> ${turn.outcome}`);
-  // The attempt's own error is quoted above; a step's differing error is new.
   const error = step.error === undefined || step.error.message === attempt.error?.message ? undefined : `${step.error.code}: ${step.error.message}`;
   return [
     head,
@@ -74,6 +84,7 @@ function stepLines(step: Step, index: number, attempt: AttemptView, depth: numbe
       step.explanation === undefined ? undefined : `explanation: ${step.explanation}`,
       error === undefined ? undefined : `error: ${error}`,
       ...actions.map((action) => `action: ${action}`),
+      ...requests,
       ...turns,
     ]
       .filter((line) => line !== undefined)
@@ -90,7 +101,6 @@ function failureLines(attempt: AttemptView): string[] {
   ];
 }
 
-/** The trace page, the failure evidence, the videos, and the files the test left; the step screenshots are in the trace. */
 function fileLines(model: ReportModel, result: Result, attempt: AttemptView): string[] {
   const trace = Object.hasOwn(model.traces, result.id) ? model.traces[result.id] : undefined;
   const describe = (artifact: Artifact): string | undefined => {

@@ -1,17 +1,8 @@
-/**
- * The waits before an action: until the node can take it, and for a pointer
- * action the point to send it to, moved from the node's own document into
- * the page's viewport through the frames between. Every check runs in the
- * node's document, in the page's own world, where the reader's records of
- * closed shadow roots and modal dialogs are.
- */
-
-import { EngineError, pollCondition, type Deadline, type EngineCall, type ViewportPoint } from '@e2e-dev/core/engine';
-import { notActionable, stale } from './errors.ts';
+import { EngineError, pollCondition, sleep, type Deadline, type EngineCall, type ScrollDirection, type ViewportPoint } from '@e2e-dev/core/engine';
+import { isPreMutationDetached, notActionable, stale } from './errors.ts';
 import { activeUnder, nextFrame, type NodeOps, type Readiness, type ScrollAlign } from './in-page/node-ops.ts';
 import { newObjectGroup, type CdpPage } from './page.ts';
 
-/** A box in CSS pixels. */
 export interface Box {
   readonly x: number;
   readonly y: number;
@@ -19,7 +10,6 @@ export interface Box {
   readonly height: number;
 }
 
-/** One node an action works on: the page, the frame whose document holds it, its reader id there, and the wait's deadline. */
 export interface NodeTarget {
   readonly page: CdpPage;
   readonly frameId: string;
@@ -28,17 +18,14 @@ export interface NodeTarget {
   readonly deadline: Deadline;
 }
 
-/** Where a pointer action goes: the point in the page's viewport, the same point in the viewport of the element's own document, and the element's own box there (null when only a label draws it). */
 export interface ActionableTarget {
   readonly point: ViewportPoint;
   readonly local: ViewportPoint;
   readonly ownBox: Box | null;
 }
 
-/** The checks `waitReady` runs: the `NodeOps` that answer `Readiness`. */
 type ReadinessCheck = { [K in keyof NodeOps]: ReturnType<NodeOps[K]> extends Readiness ? K : never }[keyof NodeOps];
 
-/** Runs one of `NodeOps` on the target's node. */
 export function op<K extends keyof NodeOps>(
   target: Pick<NodeTarget, 'page' | 'frameId' | 'registryId'> | { readonly page: CdpPage; readonly frameId: string; readonly objectId: string },
   name: K,
@@ -49,14 +36,8 @@ export function op<K extends keyof NodeOps>(
     : target.page.callRegistryOp(target.frameId, target.registryId, name, args);
 }
 
-/** What a page read answers once the wait it ran for ended. */
 export const ENDED = Symbol('ended');
 
-/**
- * A page read raced against the wait's deadline: one that would end past it
- * (a stability check that waits for frames a background tab never renders)
- * leaves the wait to report what it waited for.
- */
 export async function beforeDeadline<T>(target: NodeTarget, read: Promise<T>): Promise<T | typeof ENDED> {
   read.catch(() => undefined);
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -72,7 +53,6 @@ export async function beforeDeadline<T>(target: NodeTarget, read: Promise<T>): P
   }
 }
 
-/** Waits until a page-side check passes, for actions that need no point. Gives up with the check's last reason at the deadline, or at once on a final refusal. */
 export async function waitReady<K extends ReadinessCheck>(target: NodeTarget, check: K, ...args: Parameters<NodeOps[K]>): Promise<void> {
   let reason = '';
   await pollCondition({
@@ -99,15 +79,38 @@ export async function waitReady<K extends ReadinessCheck>(target: NodeTarget, ch
   });
 }
 
-/** Where a pointer action scrolls a covered element on each retry, in turn. */
+export async function waitFrameShown(target: NodeTarget, stillMatches: () => Promise<void>): Promise<void> {
+  if (target.frameId === target.page.mainFrame) return;
+  let reason = '';
+  await pollCondition({
+    deadline: target.deadline,
+    signal: target.call.signal,
+    negated: false,
+    evaluate: async () => {
+      await op(target, 'box');
+      await stillMatches();
+      const shown = await target.page.checkFrameAncestors(target.frameId, false);
+      if (!shown.ok) reason = shown.reason;
+      return shown.ok;
+    },
+    onTimeout: () => notActionable(`the element cannot take the action: ${reason}`),
+  });
+}
+
 export const RETRY_ALIGNS: readonly ScrollAlign[] = ['end', 'center', 'start'];
 
-/** Rounds a point to whole CSS pixels: Chromium truncates fractional pointer coordinates. */
+const COVERED_ALIGNS: readonly (ScrollAlign | undefined)[] = [undefined, ...RETRY_ALIGNS];
+
+const COVERED_WAITS_MS: readonly number[] = [0, 20, 100, 100, 500];
+
 export function whole(point: ViewportPoint): ViewportPoint {
   return { x: Math.round(point.x), y: Math.round(point.y) };
 }
 
-/** One page-viewport placement read through every ancestor iframe. */
+export function hundredths(point: ViewportPoint): ViewportPoint {
+  return { x: Math.trunc(point.x * 100) / 100, y: Math.trunc(point.y * 100) / 100 };
+}
+
 interface PlacedPoint {
   readonly point: ViewportPoint;
   readonly hit: boolean;
@@ -116,11 +119,6 @@ interface PlacedPoint {
   readonly ancestorFrameIds: readonly string[];
 }
 
-/**
- * Where a point of a frame's viewport is in the page's, and whether a click
- * there reaches through every iframe on the way. Stale when a frame on the
- * way went away.
- */
 export async function toPage(page: CdpPage, frameId: string, point: ViewportPoint, scrollAlign?: ScrollAlign): Promise<PlacedPoint> {
   if (frameId === page.mainFrame) return { point, hit: true, boxes: [], animated: false, ancestorFrameIds: [] };
   const offset = await page.frameOffset(frameId, point, scrollAlign);
@@ -134,7 +132,6 @@ export async function toPage(page: CdpPage, frameId: string, point: ViewportPoin
   };
 }
 
-/** Whether the transformed page point or any ancestor iframe's box changed between two animation frames. */
 function frameMoved(before: PlacedPoint, after: PlacedPoint): boolean {
   if (before.point.x !== after.point.x || before.point.y !== after.point.y) return true;
   if (before.boxes.length !== after.boxes.length) return true;
@@ -146,44 +143,76 @@ function frameMoved(before: PlacedPoint, after: PlacedPoint): boolean {
   return false;
 }
 
-/** Waits for the next animation frame in each listed frame. */
 export async function waitFrames(page: CdpPage, frameIds: readonly string[]): Promise<void> {
   await Promise.all(frameIds.map((id) => page.evaluateMainWorld<void>(id, nextFrame).catch(() => undefined)));
 }
 
-/**
- * Waits until the node can take a pointer action, then returns the point to
- * send it to in the page's viewport: in the document, enabled when `enabled`
- * asks, scrolled into view, laid out with a box that holds still for a
- * frame, still enabled then, and the topmost thing at its centre (or a label
- * for it), through every frame around it. After each read where something
- * covered it, it is scrolled to the end, the centre, then the start of the
- * view in turn, as Playwright retries, to clear sticky chrome at an edge.
- * A swipe uses the current box without waiting for stability. With
- * `scroll` false nothing is scrolled, a covered element included: a finger
- * that holds a drag's source cannot scroll to its target.
- */
-export async function actionableTarget(target: NodeTarget, enabled: boolean | 'swipe', { scroll = true }: { readonly scroll?: boolean } = {}): Promise<ActionableTarget> {
+export async function actionableTarget(
+  target: NodeTarget,
+  enabled: boolean | { readonly swipe: ScrollDirection },
+  { scroll = true, followFrame = false }: { readonly scroll?: boolean; readonly followFrame?: boolean } = {},
+): Promise<ActionableTarget> {
   let reason = 'it never became actionable';
   let found: ActionableTarget | undefined;
   let covered = false;
   let retries = 0;
   let frameRetries = 0;
   let frameScrolled = false;
+  const scrollsFrameFirst = scroll && typeof enabled !== 'object' && target.frameId !== target.page.mainFrame;
   const probe = async (): Promise<ActionableTarget | string> => {
-    const align = covered && scroll ? RETRY_ALIGNS[retries++ % RETRY_ALIGNS.length] : undefined;
+    let align: ScrollAlign | undefined;
+    if (covered && scroll) {
+      retries += 1;
+      const pause = Math.min(COVERED_WAITS_MS[Math.min(retries, COVERED_WAITS_MS.length) - 1]!, target.deadline.remaining());
+      if (pause > 0) await sleep(pause, target.call.signal).catch(() => undefined);
+      if (target.call.signal.aborted) return reason;
+      align = COVERED_ALIGNS[retries % COVERED_ALIGNS.length];
+    }
     covered = false;
     const alignment = align === undefined ? [] as const : [align] as const;
-    const check = enabled === 'swipe' ? op(target, 'swipeBox', ...alignment) : op(target, 'probeActionable', enabled, scroll, ...alignment);
-    const checked = await beforeDeadline(target, check);
-    if (checked === ENDED || target.call.signal.aborted) return reason;
-    if (!checked.ok) {
-      if (checked.final) throw notActionable(`the element cannot take the action: ${checked.reason}`);
-      covered = checked.covered === true;
-      return checked.reason;
+    if (scrollsFrameFirst && align === undefined && frameRetries === 0) {
+      const shown = await beforeDeadline(target, scrollIntoFrameView(target));
+      if (shown === ENDED || target.call.signal.aborted) return reason;
+    }
+    if (typeof enabled !== 'object') {
+      const still = await beforeDeadline(target, op(target, 'stableBox'));
+      if (still === ENDED || target.call.signal.aborted) return reason;
+      if (still.box === null) return 'it has no box on screen (hidden, or empty)';
+      if (still.moving) return 'it is still moving';
+    }
+    const check = typeof enabled === 'object'
+      ? op(target, 'swipeBox', enabled.swipe === 'up' || enabled.swipe === 'down', ...alignment)
+      : op(target, 'probeActionable', enabled, scroll, ...alignment);
+    const probed = await beforeDeadline(target, check);
+    if (probed === ENDED || target.call.signal.aborted) return reason;
+    if (!probed.ok && probed.final) throw notActionable(`the element cannot take the action: ${probed.reason}`);
+    const viewed = typeof enabled === 'object' ? undefined : await beforeDeadline(target, aimFrameInPage(target, probed));
+    if (viewed === ENDED || target.call.signal.aborted) return reason;
+    let checked: { readonly point: ViewportPoint; readonly ownBox: Box | null };
+    if (viewed !== undefined) {
+      checked = viewed;
+    } else if (probed.ok) {
+      checked = probed;
+      if (probed.turned !== undefined && target.frameId === target.page.mainFrame) {
+        const aimed = await beforeDeadline(target, aimAtQuads(target, probed.turned));
+        if (aimed === ENDED || target.call.signal.aborted) return reason;
+        if (typeof aimed === 'string') {
+          covered = true;
+          return aimed;
+        }
+        if (aimed !== undefined) checked = aimed;
+      }
+    } else {
+      covered = probed.covered === true || probed.outside === true;
+      if (probed.turned === undefined) return probed.reason;
+      const aimed = await beforeDeadline(target, aimAtQuads(target, probed.turned));
+      if (aimed === ENDED || target.call.signal.aborted) return reason;
+      if (typeof aimed !== 'object') return probed.reason;
+      covered = false;
+      checked = aimed;
     }
     if (target.frameId === target.page.mainFrame) {
-      return { point: whole(checked.point), local: checked.point, ownBox: checked.ownBox };
+      return { point: hundredths(checked.point), local: checked.point, ownBox: checked.ownBox };
     }
     const scrollUncoveredFrame = async (): Promise<string> => {
       if (!scroll) return 'the frame it is in is hidden, or something covers the frame there';
@@ -191,19 +220,26 @@ export async function actionableTarget(target: NodeTarget, enabled: boolean | 's
       frameRetries += 1;
       await beforeDeadline(target, toPage(target.page, target.frameId, checked.point, frameAlign));
       frameScrolled = true;
+      covered = true;
       return 'the frame it is in is hidden, or something covers the frame there';
     };
-    // The frames on the way are measured over the protocol: one that does not answer must not outlast the wait.
-    const first = await beforeDeadline(target, toPage(target.page, target.frameId, checked.point));
+    let local = checked.point;
+    let ownBox = checked.ownBox;
+    let first = await beforeDeadline(target, toPage(target.page, target.frameId, local));
     if (first === ENDED || target.call.signal.aborted) return reason;
+    if (!first.hit && (frameRetries > 0 || !scroll)) {
+      const shown = await beforeDeadline(target, aimInPageView(target, local, first.point));
+      if (shown === ENDED || target.call.signal.aborted) return reason;
+      if (shown !== undefined) ({ local, ownBox, placed: first } = shown);
+    }
     if (!first.hit) return scrollUncoveredFrame();
-    if (enabled === 'swipe') {
-      return { point: whole(first.point), local: checked.point, ownBox: checked.ownBox };
+    if (typeof enabled === 'object' || followFrame) {
+      return { point: hundredths(first.point), local, ownBox };
     }
     const framesToTick = [...first.ancestorFrameIds, target.frameId];
     const ticked = await beforeDeadline(target, waitFrames(target.page, framesToTick));
     if (ticked === ENDED || target.call.signal.aborted) return reason;
-    const second = await beforeDeadline(target, toPage(target.page, target.frameId, checked.point));
+    const second = await beforeDeadline(target, toPage(target.page, target.frameId, local));
     if (second === ENDED || target.call.signal.aborted) return reason;
     if (!second.hit) return scrollUncoveredFrame();
     const justScrolled = frameScrolled;
@@ -213,13 +249,13 @@ export async function actionableTarget(target: NodeTarget, enabled: boolean | 's
     if (justScrolled || first.animated || second.animated) {
       const tickedAgain = await beforeDeadline(target, waitFrames(target.page, framesToTick));
       if (tickedAgain === ENDED || target.call.signal.aborted) return reason;
-      const third = await beforeDeadline(target, toPage(target.page, target.frameId, checked.point));
+      const third = await beforeDeadline(target, toPage(target.page, target.frameId, local));
       if (third === ENDED || target.call.signal.aborted) return reason;
       if (!third.hit) return scrollUncoveredFrame();
       if (frameMoved(second, third)) return 'the frame it is in is still moving';
       settled = third;
     }
-    return { point: whole(settled.point), local: checked.point, ownBox: checked.ownBox };
+    return { point: hundredths(settled.point), local, ownBox };
   };
   await pollCondition({
     deadline: target.deadline,
@@ -240,37 +276,110 @@ export async function actionableTarget(target: NodeTarget, enabled: boolean | 's
   return found;
 }
 
-/**
- * Checks, once the pointer rests on the point `actionableTarget` found, that
- * a press there still reaches the node and the node still takes it: an app
- * that remounts, moves, covers, or disables its target as the pointer enters
- * it has another element at the point by then, or one a press does nothing
- * to. Stale when it does not, so the node is located and waited for again
- * before anything is pressed.
- */
-export async function confirmUnderPointer(target: NodeTarget, found: ActionableTarget, enabled = true): Promise<void> {
-  // A node that left its document fails the read as a stale one.
-  if (target.frameId === target.page.mainFrame) {
-    const pressable = await target.page.checkPressable(target.frameId, target.registryId, found.point.x, found.point.y, enabled);
-    if (!pressable.ok) throw stale(`the element moved, was covered, or stopped taking the action as the pointer reached it: ${pressable.reason}`);
-    return;
-  }
-  const placed = await toPage(target.page, target.frameId, found.local);
-  const now = whole(placed.point);
-  if (!placed.hit || now.x !== found.point.x || now.y !== found.point.y) throw stale('the frame the element is in moved or was covered as the pointer reached it');
-  const localX = found.local.x + (found.point.x - placed.point.x);
-  const localY = found.local.y + (found.point.y - placed.point.y);
-  const pressable = await target.page.checkPressable(target.frameId, target.registryId, localX, localY, enabled);
-  if (!pressable.ok) throw stale(`the element moved, was covered, or stopped taking the action as the pointer reached it: ${pressable.reason}`);
+async function aimInPage(target: NodeTarget, offset: ViewportPoint, pageOnly: boolean): Promise<ReturnType<NodeOps['aimWithin']>> {
+  const view = await target.page.viewportSize();
+  return op(target, 'aimWithin', -offset.x, -offset.y, view.width - offset.x, view.height - offset.y, pageOnly);
 }
 
-/**
- * The focused element of a frame's document, through open and recorded
- * closed shadow roots; none when focus is on the page itself (unless its
- * body is editable, as an iframe editor's is) or in a frame inside it, whose
- * own document answers, or when the document does not hold focus at all: a
- * sibling frame focus left keeps its `activeElement`.
- */
+async function aimFrameInPage(target: NodeTarget, probed: ReturnType<NodeOps['aimWithin']>): Promise<{ readonly point: ViewportPoint; readonly ownBox: Box | null } | undefined> {
+  if (target.frameId === target.page.mainFrame || probed.turned !== undefined) return undefined;
+  if (!probed.ok && probed.covered !== true) return undefined;
+  const offset = await target.page.frameOffset(target.frameId);
+  if (offset === undefined) throw stale('the frame the element is in went away');
+  if (offset.scaled) return undefined;
+  const aimed = await aimInPage(target, offset, true);
+  if (!aimed.ok) return undefined;
+  const shown = await toPage(target.page, target.frameId, aimed.point);
+  return shown.hit ? aimed : undefined;
+}
+
+async function aimInPageView(target: NodeTarget, local: ViewportPoint, placed: ViewportPoint): Promise<{ readonly local: ViewportPoint; readonly ownBox: Box | null; readonly placed: PlacedPoint } | undefined> {
+  const aimed = await aimInPage(target, { x: placed.x - local.x, y: placed.y - local.y }, false);
+  if (!aimed.ok || (aimed.point.x === local.x && aimed.point.y === local.y)) return undefined;
+  const shown = await toPage(target.page, target.frameId, aimed.point);
+  return shown.hit ? { local: aimed.point, ownBox: aimed.ownBox, placed: shown } : undefined;
+}
+
+async function scrollIntoFrameView(target: NodeTarget): Promise<void> {
+  const frame = target.page.frame(target.frameId);
+  if (frame === undefined) return;
+  const objectGroup = newObjectGroup();
+  try {
+    const objectId = await target.page.resolveRegistryId(target.frameId, target.registryId, objectGroup);
+    if (target.call.signal.aborted || target.deadline.expired()) return;
+    await frame.session.send('DOM.scrollIntoViewIfNeeded', { objectId });
+  } catch {
+  } finally {
+    target.page.releaseGroup(target.frameId, objectGroup);
+  }
+}
+
+async function aimAtQuads(target: NodeTarget, view: { readonly width: number; readonly height: number }): Promise<{ readonly point: ViewportPoint; readonly ownBox: Box | null } | string | undefined> {
+  for (const quad of await target.page.contentQuads(target.frameId, target.registryId)) {
+    const shown = clipToView(quad, view);
+    if (polygonArea(shown) <= 0.99) continue;
+    const point = hundredths({ x: shown.reduce((sum, { x }) => sum + x, 0) / shown.length, y: shown.reduce((sum, { y }) => sum + y, 0) / shown.length });
+    const hit = await op(target, 'hitTest', point.x, point.y);
+    if (!hit.ok) return hit.reason;
+    return { point, ownBox: await op(target, 'box') };
+  }
+  return undefined;
+}
+
+function clipToView(quad: readonly number[], view: { readonly width: number; readonly height: number }): ViewportPoint[] {
+  let polygon: ViewportPoint[] = [];
+  for (let index = 0; index + 1 < quad.length; index += 2) polygon.push({ x: quad[index]!, y: quad[index + 1]! });
+  const edges = [['x', 0, 1], ['x', view.width, -1], ['y', 0, 1], ['y', view.height, -1]] as const;
+  for (const [axis, edge, inward] of edges) {
+    const input = polygon;
+    polygon = [];
+    for (let index = 0; index < input.length; index += 1) {
+      const a = input[index]!;
+      const b = input[(index + 1) % input.length]!;
+      const aInside = inward * (a[axis] - edge) >= 0;
+      const bInside = inward * (b[axis] - edge) >= 0;
+      if (aInside !== bInside) {
+        const t = (edge - a[axis]) / (b[axis] - a[axis]);
+        polygon.push(axis === 'x' ? { x: edge, y: a.y + t * (b.y - a.y) } : { x: a.x + t * (b.x - a.x), y: edge });
+      }
+      if (bInside) polygon.push(b);
+    }
+  }
+  return polygon;
+}
+
+function polygonArea(polygon: readonly ViewportPoint[]): number {
+  let twice = 0;
+  for (let index = 0; index < polygon.length; index += 1) {
+    const a = polygon[index]!;
+    const b = polygon[(index + 1) % polygon.length]!;
+    twice += a.x * b.y - b.x * a.y;
+  }
+  return Math.abs(twice) / 2;
+}
+
+export async function confirmUnderPointer(target: NodeTarget, found: ActionableTarget, enabled = true, followFrame = false): Promise<void> {
+  const missed = await missedUnderPointer(target, found, enabled, followFrame);
+  if (missed !== undefined) throw stale(missed);
+}
+
+export async function missedUnderPointer(target: NodeTarget, found: ActionableTarget, enabled = true, followFrame = false): Promise<string | undefined> {
+  if (target.frameId === target.page.mainFrame) {
+    const pressable = await target.page.checkPressable(target.frameId, target.registryId, found.point.x, found.point.y, enabled);
+    return pressable.ok ? undefined : `the element moved, was covered, or stopped taking the action as the pointer reached it: ${pressable.reason}`;
+  }
+  const placed = await toPage(target.page, target.frameId, found.local);
+  const now = hundredths(placed.point);
+  const moved = now.x !== found.point.x || now.y !== found.point.y;
+  if (moved && !followFrame) return 'the frame the element is in moved or was covered as the pointer reached it';
+  const local = { x: found.local.x + (found.point.x - placed.point.x), y: found.local.y + (found.point.y - placed.point.y) };
+  const pressed = moved ? await toPage(target.page, target.frameId, local) : placed;
+  const strays = Math.abs(pressed.point.x - found.point.x) >= 0.01 || Math.abs(pressed.point.y - found.point.y) >= 0.01;
+  if (!pressed.hit || strays) return 'the frame the element is in moved or was covered as the pointer reached it';
+  const pressable = await target.page.checkPressable(target.frameId, target.registryId, local.x, local.y, enabled);
+  return pressable.ok ? undefined : `the element moved, was covered, or stopped taking the action as the pointer reached it: ${pressable.reason}`;
+}
+
 const FOCUSED = `function () {
   if (!document.hasFocus()) return undefined;
   const activeUnder = ${activeUnder.toString()};
@@ -282,13 +391,11 @@ const FOCUSED = `function () {
   return active;
 }`;
 
-/** A focused element's handle in its frame's own world. */
 interface FocusedHandle {
   readonly frameId: string;
   readonly objectId: string;
 }
 
-/** The element that holds keyboard focus, as a handle in its frame's own world, in `objectGroup`; undefined when focus is on no element of any frame. Every other frame's answer is released. */
 async function focusedElement(page: CdpPage, objectGroup: string): Promise<FocusedHandle | undefined> {
   const answers = await Promise.all(
     page
@@ -299,7 +406,6 @@ async function focusedElement(page: CdpPage, objectGroup: string): Promise<Focus
           const result = await page.callFunction(frame.frameId, FOCUSED, [], { returnByValue: false, objectGroup });
           return result.objectId === undefined ? undefined : { frameId: frame.frameId, session: frame.session, objectId: result.objectId };
         } catch {
-          // A frame that navigated or went away under the read holds no focus to type into.
           return undefined;
         }
       }),
@@ -309,27 +415,26 @@ async function focusedElement(page: CdpPage, objectGroup: string): Promise<Focus
   return found === undefined ? undefined : { frameId: found.frameId, objectId: found.objectId };
 }
 
-/**
- * Refuses typing when nothing that takes keystrokes has focus, in any frame
- * of the page: keys sent to a document body are accepted by the browser and
- * lost. A text field, an editing host, or any element the app made focusable
- * (a canvas, a widget with key handlers) takes them. Answers the focused
- * element, as a handle in `objectGroup`; a refusal releases it.
- */
-export async function requireEditableFocus(page: CdpPage, objectGroup: string = newObjectGroup()): Promise<FocusedHandle> {
-  const focused = await focusedElement(page, objectGroup);
-  if (focused === undefined) throw noEditableFocus();
-  try {
-    if (await page.callNodeOp(focused.frameId, focused.objectId, 'takesText', [])) return focused;
-  } catch (cause) {
+const FOCUS_READS = 3;
+
+export async function requireEditableFocus(page: CdpPage, objectGroup: string, replacing: boolean): Promise<FocusedHandle> {
+  for (let read = 1; ; read += 1) {
+    const focused = await focusedElement(page, objectGroup);
+    if (focused === undefined) throw noEditableFocus();
+    let takesText: boolean;
+    try {
+      takesText = await page.callNodeOp(focused.frameId, focused.objectId, 'takesText', [replacing]);
+    } catch (cause) {
+      page.releaseGroup(focused.frameId, objectGroup);
+      if (read < FOCUS_READS && isPreMutationDetached(cause)) continue;
+      throw cause;
+    }
+    if (takesText) return focused;
     page.releaseGroup(focused.frameId, objectGroup);
-    throw cause;
+    throw noEditableFocus();
   }
-  page.releaseGroup(focused.frameId, objectGroup);
-  throw noEditableFocus();
 }
 
-/** The refusal to type with nothing that takes keystrokes focused. */
 function noEditableFocus(): EngineError {
   return new EngineError('NOT_ACTIONABLE', 'nothing that takes keystrokes has focus: the typed text would reach no field. Tap the field first, or type into a listed input by id.', { retryable: false });
 }

@@ -1,14 +1,7 @@
-/**
- * The arguments that open a session, shared by `open_session` over MCP and
- * the `e2e session` daemon's `open` request, so both gateways accept the same
- * shape. The descriptions are what MCP clients read.
- */
-
 import { z } from 'zod';
 import { ConfigurationError } from '@e2e-dev/core/lib/internal/errors';
 import type { SessionHints } from '../session-tools/surface.ts';
 
-/** A factory call written as data (`FactoryRef`): the engine of a session opened without a config file. */
 export const FactoryRefSchema = z
   .object({
     package: z.string().min(1).describe('The package, with a subpath when the factory lives on one: @e2e-dev/testmu/web'),
@@ -20,7 +13,6 @@ export const FactoryRefSchema = z
   })
   .strict();
 
-/** What `open_session` takes. */
 export const OpenSessionArgsSchema = z
   .object({
     attach: z.string().min(1).optional().describe('The ID from a pause header; excludes every other argument'),
@@ -34,7 +26,7 @@ export const OpenSessionArgsSchema = z
       .string()
       .min(1)
       .optional()
-      .describe('The page to open instead of the app\'s root: "/settings/members", against the app URL, or on a device against its app.linkBase'),
+      .describe('The page to open instead of the app\'s root: "/settings/members", against the app URL, or on a device against its linkBase'),
     test: z
       .string()
       .min(1)
@@ -44,53 +36,32 @@ export const OpenSessionArgsSchema = z
       .union([z.string().min(1), FactoryRefSchema])
       .optional()
       .describe(
-        'Only where the project has no config file: the engine to open on. A package name calls its default export with no options: "@e2e-dev/web". An object passes options, and an option of this same shape is called first and replaced by its result, which is how an engine gets a device or browser provider: {package: "@e2e-dev/mobile", options: {platform: "ios", device: {package: "@e2e-dev/limrun", export: "limrun", options: {region: "eu"}}}}. Excludes target, config, and test',
-      ),
-    app: z
-      .looseObject({
-        url: z.string().min(1).optional().describe('The URL the session opens, and the base of relative navigation'),
-        bundleId: z.string().min(1).optional().describe("An installed app to launch, as the engine names one: a bundle id, a package, an app's name, or an executable's name"),
-        appPath: z.string().min(1).optional().describe("A build, relative to the server's working directory: a desktop .app or .exe the engine launches, or a mobile .app, .ipa, or .apk it installs and launches"),
-      })
-      .optional()
-      .describe(
-        "With engine: the app under test, with any key of a config target's app, such as launchArguments, permissions, or command. @e2e-dev/web needs url; @e2e-dev/mobile and @e2e-dev/desktop need bundleId or appPath",
+        'Only where the project has no config file: the engine to open on, with the app under test in its options: {package: "@e2e-dev/web", options: {app: {url: "http://localhost:3000"}}}. @e2e-dev/web needs app.url; @e2e-dev/mobile and @e2e-dev/desktop need app.bundleId or app.appPath, an appPath relative to the server\'s working directory. A bare package name calls its default export with no options (custom engines only; first-party engines require app). An option of this same shape is called first and replaced by its result, which is how an engine gets a device or browser provider: {package: "@e2e-dev/mobile", options: {platform: "ios", app: {bundleId: "com.example.app"}, device: {package: "@e2e-dev/limrun", export: "limrun", options: {region: "eu"}}}}. Excludes target, config, and test',
       ),
   })
   .strict();
 
-/** `open_session`'s arguments plus the client's working directory (for `attach`). */
 export const OpenSessionSchema = OpenSessionArgsSchema.extend({
   cwd: z.string().min(1).optional(),
 });
 
-/** What opens a session, over either gateway. */
 export type OpenSessionOptions = z.infer<typeof OpenSessionSchema>;
 
-/** The first of `names` that `options` sets. */
 function firstSet(options: OpenSessionOptions, names: readonly (keyof OpenSessionOptions)[]): keyof OpenSessionOptions | undefined {
   return names.find((name) => options[name] !== undefined);
 }
 
-/**
- * Refuses arguments that cannot go together, before anything loads or boots:
- * `attach` with any other, `engine` with what only a config file gives (a
- * path to one, a target of it, a test it discovers), `app` without `engine`,
- * and `path` with `test`.
- */
 export function validateOpenSessionOptions(options: OpenSessionOptions, hints: SessionHints): void {
   const refuse = (message: string): never => {
     throw new ConfigurationError('INVALID_ARGUMENT', `${hints.openName}: ${message}`);
   };
   const name = hints.argName;
   if (options.attach !== undefined) {
-    const clash = firstSet(options, ['target', 'config', 'test', 'engine', 'app', 'path', 'headed']);
+    const clash = firstSet(options, ['target', 'config', 'test', 'engine', 'path', 'headed']);
     if (clash !== undefined) refuse(`${name('attach')} cannot be combined with ${name(clash)}`);
     return;
   }
-  if (options.engine === undefined) {
-    if (options.app !== undefined) refuse(`${name('app')} describes the session ${name('engine')} opens; pass ${name('engine')} with it, or leave it out`);
-  } else {
+  if (options.engine !== undefined) {
     const needsConfig = firstSet(options, ['config', 'target', 'test']);
     if (needsConfig !== undefined) {
       refuse(`${name(needsConfig)} names part of a config file, and ${name('engine')} opens a session without one; pass one or the other`);

@@ -6,7 +6,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
-import { EngineError, TestError, type EngineCall, type EngineEvent } from '@e2e-dev/core/engine';
+import { EngineError, TestError, withTimeout, type EngineCall, type EngineEvent } from '@e2e-dev/core/engine';
 import { CLOSED_SHADOW_ROOTS_KEY, REGISTRY_KEY } from '@e2e-dev/dom';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -18,6 +18,7 @@ import { isNavigationRaceError } from '../../src/chromium/errors.ts';
 import { Ffmpeg } from '../../src/chromium/ffmpeg.ts';
 import * as launch from '../../src/chromium/launch.ts';
 import { CdpNetworkManager } from '../../src/chromium/network.ts';
+import { CdpNetworkTrace } from '../../src/chromium/network-trace.ts';
 import { attachPersistentChromium } from '../../src/chromium/recovery.ts';
 import { exportStorageState, importStorageState } from '../../src/chromium/storage.ts';
 import { TargetRouter } from '../../src/chromium/targets.ts';
@@ -27,11 +28,10 @@ import * as install from '../../src/install.ts';
 import { selectorNode } from '../../src/locators.ts';
 import { parseStorageState, restoreStorage, serializeStorageState } from '../../src/storage-state.ts';
 import { BackgroundHandlers } from '../../src/support.ts';
-import { appAt, chromiumOf, driverOf, openHandle, startWorker, testPage } from '../helpers/harness.ts';
+import { chromiumOf, driverOf, openHandle, startWorker, testPage } from '../helpers/harness.ts';
 import { closeRemoteChrome, launchRemoteChrome, type RemoteChrome } from '../helpers/cdp-host.ts';
 import { blobBytes, decodePng } from '../helpers/png.ts';
 
-/** A second port on the same host must never receive a challenge response. */
 async function listen() {
   const hits: string[] = [];
   const auth: (string | undefined)[] = [];
@@ -80,6 +80,9 @@ async function listen() {
       const body = gzipSync('żółw');
       res.writeHead(200, { 'Content-Encoding': 'gzip', 'Content-Length': body.length });
       res.end(body);
+    } else if (req.url === '/corrupt') {
+      res.writeHead(200, { 'Content-Encoding': 'gzip', 'Set-Cookie': 'session=renewed; Path=/' });
+      res.end('{"ok":true}');
     } else if (req.url === '/encoded') {
       res.writeHead(200, { 'Content-Encoding': 'custom' });
       res.write('opaque');
@@ -95,11 +98,16 @@ async function listen() {
     } else if (req.url === '/worker.js') {
       res.writeHead(200, { 'Content-Type': 'application/javascript' });
       res.end("console.log('worker started')");
+    } else if (req.url === '/versioned.js') {
+      const version = hits.filter((hit) => hit === req.url).length;
+      res.writeHead(200, { 'Content-Type': 'application/javascript' });
+      res.end(`addEventListener('message', (event) => { if (event.data === 'skip') skipWaiting(); });
+        addEventListener('fetch', (event) => { if (event.request.url.endsWith('/version')) event.respondWith(new Response('v${version}')); });`);
     } else if (req.url === '/identity.js') {
       res.writeHead(200, { 'Content-Type': 'application/javascript' });
       res.end(`addEventListener('message', async (event) => {
         const { headers } = await fetch('/echo').then((response) => response.json());
-        event.source.postMessage([navigator.language, headers['user-agent'], headers['accept-language']]);
+        event.source.postMessage([navigator.language, headers['user-agent'], headers['accept-language'], Intl.DateTimeFormat().resolvedOptions().timeZone]);
       });`);
     } else if (req.url === '/cross') {
       const dest = req.headers.host === new URL(app.origin).host ? other : app;
@@ -128,6 +136,9 @@ async function listen() {
     } else if (req.url === '/bad' || req.url === '/favicon.ico') {
       res.writeHead(404);
       res.end();
+    } else if (req.url === '/isolated') {
+      res.writeHead(200, { 'Content-Type': 'text/html', 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'require-corp' });
+      res.end('<html><body>isolated</body></html>');
     } else if (req.url === '/') {
       res.writeHead(200, { 'Content-Type': 'text/html' });
       res.end('<html><body>test</body></html>');
@@ -159,14 +170,12 @@ const contexts: string[] = [];
 const resolveUrl = (url: string) => new URL(url, app.origin).href;
 const call = (timeoutMs = 5000): EngineCall => ({ timeoutMs, origin: 'test', signal: new AbortController().signal });
 
-/** Creates a sibling context on the same debugging connection. */
 async function context() {
   const { browserContextId } = await root.send('Target.createBrowserContext');
   contexts.push(browserContextId);
   return browserContextId;
 }
 
-/** Attaches an independent page without enabling Runtime until logging is ready. */
 async function page(browserContextId?: string) {
   const created = await root.send('Target.createTarget', { url: 'about:blank', ...(browserContextId === undefined ? {} : { browserContextId }) });
   const { sessionId } = await root.send('Target.attachToTarget', { targetId: created.targetId, flatten: true });
@@ -175,19 +184,16 @@ async function page(browserContextId?: string) {
   return { targetId: created.targetId, session: attached };
 }
 
-/** Waits for a complete document before running page-side assertions. */
 async function navigate(tab: Session, url = app.origin) {
   await Promise.all([tab.once('Page.loadEventFired'), tab.send('Page.navigate', { url })]);
 }
 
-/** Fails the test on browser-side exceptions. */
 async function evaluate(expression: string, tab = session): Promise<unknown> {
   const { result, exceptionDetails } = await tab.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
   if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
   return result.value;
 }
 
-/** Loads and attaches a cross-site iframe under site isolation. */
 async function otherFrame(tab: Session) {
   const url = other.origin.replace('127.0.0.1', 'localhost');
   await evaluate(`new Promise(resolve => {
@@ -205,7 +211,6 @@ async function otherFrame(tab: Session) {
   return frameSession;
 }
 
-/** Installs routing on all pages of this test's context. */
 function network(protectedApp = false) {
   const errors: unknown[] = [];
   const manager = new CdpNetworkManager({
@@ -260,7 +265,7 @@ describe('direct Chromium services', () => {
   });
 
   it('closes the remaining tabs even when the first close fails', async () => {
-    const { worker } = await startWorker({}, { app: appAt(app.origin) });
+    const { worker } = await startWorker({ app: { url: app.origin } });
     try {
       const surface = chromiumOf((await openHandle(worker)).handle);
       await testPage(surface);
@@ -275,7 +280,7 @@ describe('direct Chromium services', () => {
   });
 
   it('disposes the browser context even when a session never finishes detaching', async () => {
-    const { worker } = await startWorker({}, { app: appAt(app.origin) });
+    const { worker } = await startWorker({ app: { url: app.origin } });
     try {
       const opened = await openHandle(worker);
       const surface = chromiumOf(opened.handle);
@@ -298,6 +303,7 @@ describe('direct Chromium services', () => {
       throw new Error('lease release failed');
     });
     const engine = web({
+      app: { url: app.origin },
       browser: {
         name: 'test-provider',
         scope: 'attempt',
@@ -308,7 +314,6 @@ describe('direct Chromium services', () => {
     const prepared = await engine.provision!({
       runId: 'run-1',
       targetName: 'web',
-      app: appAt(app.origin),
       projectRoot: process.cwd(),
       headed: false,
       demand: 1,
@@ -316,10 +321,7 @@ describe('direct Chromium services', () => {
       onEvent() {},
     });
     const resource = prepared.resources?.[0];
-    const { worker } = await startWorker(engine, {
-      app: appAt(app.origin),
-      ...(resource === undefined ? {} : { resource }),
-    });
+    const { worker } = await startWorker(engine, resource === undefined ? {} : { resource });
     try {
       const opened = await openHandle(worker);
       const surface = chromiumOf(opened.handle);
@@ -341,7 +343,7 @@ describe('direct Chromium services', () => {
   });
 
   it('retries screenshot capture with fresh masks when a child iframe navigates inside the capture window, without retrying invalid clips', async () => {
-    const { worker } = await startWorker({}, { app: appAt(app.origin) });
+    const { worker } = await startWorker({ app: { url: app.origin } });
     try {
       const opened = await openHandle(worker);
       const surface = chromiumOf(opened.handle);
@@ -361,9 +363,8 @@ describe('direct Chromium services', () => {
               `document.getElementById('sub').srcdoc = '<body style="margin:0;background:white"><input type="password" value="topsecret" style="position:fixed;inset:0;width:100vw;height:100vh;border:0;margin:0;background:white"></body>'`,
             );
             await vi.waitFor(() => {
-              const now = cdpPage.frame(childBefore.frameId);
-              expect(now?.mainWorldId).toBeDefined();
-              expect(now?.mainWorldId).not.toBe(beforeWorldId);
+              const world = cdpPage.frame(childBefore.frameId)?.mainWorldId;
+              if (world === undefined || world === beforeWorldId) throw new Error('the child frame has not entered a new main world');
             });
           }
         }
@@ -376,7 +377,6 @@ describe('direct Chromium services', () => {
       expect([r, g, b]).toEqual([0, 0, 0]);
       sendSpy.mockRestore();
 
-      // A real invalid-clip error must fail on the first attempt with INVALID_ARGUMENT even when a child iframe changes mid-attempt.
       let layoutMetricsCount = 0;
       const worldBeforeClip = cdpPage.frame(childBefore.frameId)?.mainWorldId;
       using clipSpy = vi.spyOn(cdpPage.session, 'send').mockImplementation((async (method: string, params?: unknown) => {
@@ -385,9 +385,8 @@ describe('direct Chromium services', () => {
           if (layoutMetricsCount === 1) {
             await tab.evaluate(`document.getElementById('sub').srcdoc = '<p>clip-nav</p>'`);
             await vi.waitFor(() => {
-              const now = cdpPage.frame(childBefore.frameId);
-              expect(now?.mainWorldId).toBeDefined();
-              expect(now?.mainWorldId).not.toBe(worldBeforeClip);
+              const world = cdpPage.frame(childBefore.frameId)?.mainWorldId;
+              if (world === undefined || world === worldBeforeClip) throw new Error('the child frame has not entered a new main world');
             });
           }
         }
@@ -399,7 +398,6 @@ describe('direct Chromium services', () => {
       expect(layoutMetricsCount).toBe(1);
       clipSpy.mockRestore();
 
-      // If a first capture is withheld by a child-frame change and the retry's captureScreenshot times out, preserve the withhold reason.
       let timeoutAttempts = 0;
       const worldBeforeTimeout = cdpPage.frame(childBefore.frameId)?.mainWorldId;
       using timeoutSpy = vi.spyOn(cdpPage.session, 'send').mockImplementation((async (method: string, params?: unknown) => {
@@ -408,9 +406,8 @@ describe('direct Chromium services', () => {
           if (timeoutAttempts === 1) {
             await tab.evaluate(`document.getElementById('sub').srcdoc = '<p>nav-before-timeout</p>'`);
             await vi.waitFor(() => {
-              const now = cdpPage.frame(childBefore.frameId);
-              expect(now?.mainWorldId).toBeDefined();
-              expect(now?.mainWorldId).not.toBe(worldBeforeTimeout);
+              const world = cdpPage.frame(childBefore.frameId)?.mainWorldId;
+              if (world === undefined || world === worldBeforeTimeout) throw new Error('the child frame has not entered a new main world');
             });
           } else {
             return new Promise(() => {});
@@ -419,7 +416,7 @@ describe('direct Chromium services', () => {
         return origSend(method, params);
       }) as typeof cdpPage.session.send);
       await expect(
-        opened.handle.artifacts!.screenshot!({}, call(350)),
+        opened.handle.artifacts!.screenshot!({}, call(2_000)),
       ).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT', message: expect.stringContaining('withheld') });
       expect(timeoutAttempts).toBe(2);
       timeoutSpy.mockRestore();
@@ -429,7 +426,7 @@ describe('direct Chromium services', () => {
   });
 
   it('lets a one-shot route replace itself during first-screen navigation', async () => {
-    const { worker } = await startWorker({}, { app: appAt(app.origin) });
+    const { worker } = await startWorker({ app: { url: app.origin } });
     try {
       const { handle, errors } = await openHandle(worker);
       const driver = driverOf(handle);
@@ -453,7 +450,7 @@ describe('direct Chromium services', () => {
   });
 
   it.each(['setup', 'route replay'])('keeps concurrent route changes during storage replacement: %s', async (phase) => {
-    const { worker } = await startWorker({}, { app: appAt(app.origin) });
+    const { worker } = await startWorker({ app: { url: app.origin } });
     let resume!: () => void;
     const held = new Promise<string>((resolve) => { resume = () => resolve(dir); });
     try {
@@ -473,7 +470,6 @@ describe('direct Chromium services', () => {
         surface.unroute('/old'),
         surface.route('/new', (route) => route.fulfill({ body: 'fresh' }), call()),
       ]);
-      // Setup can overlap route changes. Replay and publication must share a single turn.
       if (phase === 'setup') await changes;
       else await new Promise<void>((resolve) => setImmediate(resolve));
       resume();
@@ -489,7 +485,7 @@ describe('direct Chromium services', () => {
   });
 
   it('closes an app popup whose network setup failed', async () => {
-    const { worker } = await startWorker({}, { app: appAt(app.origin) });
+    const { worker } = await startWorker({ app: { url: app.origin } });
     try {
       const surface = chromiumOf((await openHandle(worker)).handle);
       const main = await testPage(surface);
@@ -504,7 +500,7 @@ describe('direct Chromium services', () => {
   });
 
   it('keeps applying scripts and clock changes when a background tab closes mid-call', async () => {
-    const { worker } = await startWorker({}, { app: appAt(app.origin) });
+    const { worker } = await startWorker({ app: { url: app.origin } });
     try {
       const surface = chromiumOf((await openHandle(worker)).handle);
       const main = await testPage(surface);
@@ -573,7 +569,7 @@ describe('direct Chromium services', () => {
     expect(errors).toEqual([]);
   });
 
-  it('decodes supported route.fetch encodings with matching headers and preserves unsupported ones', async () => {
+  it('decodes supported route.fetch encodings, keeps the upstream encoding headers, and rejects an undecodable body after storing its cookies', async () => {
     const { manager, errors } = network();
     await manager.attachSession(session);
     await navigate(session);
@@ -591,8 +587,14 @@ describe('direct Chromium services', () => {
     }, call());
     expect(await evaluate(`fetch('/compressed').then(async r => [
       r.headers.get('content-encoding'), r.headers.get('content-length'), await r.text()
-    ])`)).toEqual([null, String(Buffer.byteLength('żółw')), 'żółw']);
+    ])`)).toEqual(['gzip', String(gzipSync('żółw').byteLength), 'żółw']);
     expect(await evaluate("fetch('/encoded').then(r => r.json())")).toEqual({ encoding: 'custom', length: null, body: 'opaque' });
+    await manager.addRoute('/corrupt', async (route) => {
+      const body = await route.fetch().then((response) => response.text(), (cause: unknown) => String(cause));
+      await route.fulfill({ body });
+    }, call());
+    expect(await evaluate("fetch('/corrupt').then(r => r.text())")).toContain("route.fetch failed: failed to decompress 'gzip' encoding: Error: incorrect header check");
+    expect(await evaluate('document.cookie')).toContain('session=renewed');
     expect(errors).toEqual([]);
   });
 
@@ -767,7 +769,7 @@ describe('direct Chromium services', () => {
     await navigate(session);
     await evaluate("document.cookie = 'version=old'");
     await manager.addRoute('/rewrite', async (route) => {
-      await evaluate("document.cookie = 'version=new'");
+      await evaluate("cookieStore.set('version', 'new')");
       await route.continue({ url: '/echo', headers: { ...route.request.headers, Host: 'invalid', Cookie: 'forged' } });
     }, call());
     const response = manager.waitForResponse('/echo', undefined, call());
@@ -806,6 +808,30 @@ describe('direct Chromium services', () => {
     }, session.sessionId);
     expect(manager['sessions'].get(session)?.redirects.size).toBe(0);
     connection.detachSession(worker.sessionId);
+  });
+
+  it('continues a cross-origin redirect hop paused before Chromium announces it, without routing it', async () => {
+    const { manager } = network();
+    await manager.attachSession(session);
+    const routed: string[] = [];
+    await manager.addRoute('**/*', (route) => {
+      routed.push(route.request.url);
+      return route.continue();
+    }, call());
+    using send = vi.spyOn(connection, 'send').mockResolvedValue({});
+    const first = { url: resolveUrl('/orders'), method: 'POST', headers: {}, postData: 'sku=1' };
+    const second = { ...first, url: other.origin + '/eu/orders' };
+    const requestId = 'cross-origin-redirect';
+    const initiator = { type: 'script' };
+    session.emit('Network.requestWillBeSent', { requestId, request: first, initiator });
+    session.emit('Fetch.requestPaused', { requestId: 'first', networkId: requestId, request: first });
+    session.emit('Fetch.requestPaused', { requestId: 'second', networkId: requestId, request: second });
+    session.emit('Network.requestWillBeSent', {
+      requestId, request: second, initiator, redirectResponse: { url: first.url, status: 307, headers: {} },
+    });
+    session.emit('Network.loadingFinished', { requestId });
+    expect(routed).toEqual([first.url]);
+    expect(send).toHaveBeenCalledWith('Fetch.continueRequest', { requestId: 'second' }, session.sessionId);
   });
 
   it('reads and releases an iframe document that finishes in a different renderer', async () => {
@@ -917,7 +943,6 @@ describe('direct Chromium services', () => {
     await expect(manager.waitForRequest('/never', undefined, call(30))).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
     await manager.detachSession(second.session);
   });
-
 
   it('returns the accepted predicate view and cancels pending reads of other responses', async () => {
     const { manager } = network();
@@ -1052,7 +1077,8 @@ describe('direct Chromium services', () => {
         const sparse = new Array(3);
         sparse[0] = undefined;
         sparse[2] = 1;
-        open.result.createObjectStore('items').add({ invalid: new Date(NaN), sparse }, 'key');
+        const when = new Date(1700000000000);
+        open.result.createObjectStore('items').add({ invalid: new Date(NaN), sparse, when, byDate: new Map([[when, 'meeting']]) }, 'key');
       };
       open.onsuccess = () => { open.result.close(); resolve(true); };
       open.onerror = () => reject(open.error);
@@ -1075,11 +1101,12 @@ describe('direct Chromium services', () => {
           has1: 1 in read.result.sparse,
           has2: 2 in read.result.sparse,
           v2: read.result.sparse[2],
+          sharedDate: read.result.byDate.get(read.result.when),
         });
         read.onerror = () => reject(read.error);
       };
       open.onerror = () => reject(open.error);
-    })`, tab.session)).toEqual({ isDate: true, isNaN: true, length: 3, has0: true, v0: true, has1: false, has2: true, v2: 1 });
+    })`, tab.session)).toEqual({ isDate: true, isNaN: true, length: 3, has0: true, v0: true, has1: false, has2: true, v2: 1, sharedDate: 'meeting' });
   });
 
   it('preserves shared ArrayBuffer references and view offsets across IndexedDB snapshots', async () => {
@@ -1150,8 +1177,9 @@ describe('direct Chromium services', () => {
         const sparse = new Array(3);
         sparse[0] = 'a';
         sparse[2] = 'c';
+        const when = new Date(1700000000000);
         open.result.createObjectStore('views').add(
-          { ab, slice, same: slice, badDate: new Date(Number.NaN), status: 'hole', map: new Map([['kind', 'hole']]), sparse },
+          { ab, slice, same: slice, badDate: new Date(Number.NaN), status: 'hole', map: new Map([['kind', 'hole']]), sparse, when, byDate: new Map([[when, 'meeting']]) },
           'key',
         );
       };
@@ -1186,6 +1214,7 @@ describe('direct Chromium services', () => {
                 mapKind: v.map.get('kind'),
                 sparse: [v.sparse[0], v.sparse[1], v.sparse[2]],
                 sparseLen: v.sparse.length,
+                dateKey: [...v.byDate.keys()].map((key) => key instanceof Date && key.getTime() === v.when.getTime()),
               });
             });
             req.addEventListener('error', () => reject(req.error));
@@ -1201,6 +1230,7 @@ describe('direct Chromium services', () => {
           mapKind: 'hole',
           sparse: ['a', undefined, 'c'],
           sparseLen: 3,
+          dateKey: [true],
         });
       } finally {
         await pwBrowser.close();
@@ -1259,7 +1289,6 @@ describe('direct Chromium services', () => {
       expect((err as Error).message).not.toContain('secret-kind-token');
       expect(setStorageState).not.toHaveBeenCalled();
     }
-    // Large valid Base64 payloads (8 MiB) must validate without exhausting the regex stack.
     const largeSnapshot = makeSnapshot({ ab: { b: Buffer.alloc(8 * 1024 * 1024).toString('base64') } });
     const forwardLarge = vi.fn(async () => undefined);
     await expect(restoreStorage({ setStorageState: forwardLarge } as never, largeSnapshot)).resolves.toBeUndefined();
@@ -1291,7 +1320,6 @@ describe('direct Chromium services', () => {
   it('reads an origin in the background when its tab moves to another origin during the read', async () => {
     await navigate(session);
     await evaluate("localStorage.setItem('token', 'saved')");
-    // The tab leaves after the export picked it for its origin, before the read reaches its document, as a redirect or a silent-renew frame does.
     let left = false;
     const leaving = Object.assign(Object.create(Object.getPrototypeOf(session)), session, {
       send: async (method: string, params?: unknown) => {
@@ -1308,7 +1336,7 @@ describe('direct Chromium services', () => {
   });
 
   it('exports local storage and IndexedDB after closing the last tab and before reopening a restored origin', async () => {
-    const { worker } = await startWorker({}, { app: appAt(app.origin) });
+    const { worker } = await startWorker({ app: { url: app.origin } });
     try {
       const { handle, events } = await openHandle(worker);
       const tab = await testPage(handle);
@@ -1367,7 +1395,6 @@ echo libvpx-vp9
 
   it('rejects a failed encoder even if the output file contains bytes', async () => {
     const binaries = new Ffmpeg();
-    // Node rejects ffmpeg's arguments, leaving the incomplete output untouched.
     vi.spyOn(binaries, 'ensure').mockResolvedValue(process.execPath);
     const recorder = new VideoRecorder(dir, binaries);
     await navigate(session);
@@ -1378,114 +1405,75 @@ echo libvpx-vp9
 
   it.skipIf(process.platform === 'win32')('feeds repeat frames before stop() while idle and gates idle ticks under stdin backpressure', async () => {
     const binaries = new Ffmpeg();
-    const liveFile = path.join(dir, 'live-bytes.txt');
-    const fakeFast = path.join(dir, 'fake-fast.mjs');
-    await writeFile(fakeFast, `#!/usr/bin/env node
+    const fake = path.join(dir, 'fake-ffmpeg.mjs');
+    await writeFile(fake, `#!/usr/bin/env node
 import { renameSync, writeFileSync } from 'node:fs';
 const out = process.argv.at(-1);
+writeFileSync(out + '.pid', String(process.pid));
 let total = 0;
 process.stdin.on('data', (chunk) => {
   total += chunk.length;
   // A rename replaces the count in one step, so a concurrent read never sees the file emptied by a rewrite.
-  writeFileSync(${JSON.stringify(liveFile + '.tmp')}, String(total));
-  renameSync(${JSON.stringify(liveFile + '.tmp')}, ${JSON.stringify(liveFile)});
+  writeFileSync(out + '.tmp', String(total));
+  renameSync(out + '.tmp', out + '.bytes');
 });
 process.stdin.on('end', () => {
-  writeFileSync(out, Buffer.from('webm-data'));
+  writeFileSync(out, 'webm-data');
   process.exit(0);
 });
 `, { mode: 0o755 });
-    const ensureSpy = vi.spyOn(binaries, 'ensure').mockResolvedValue(fakeFast);
-    const recorder = new VideoRecorder(dir, binaries);
-    await navigate(session);
-    // Draw a complex canvas so every JPEG frame is large enough to measure and trigger pipe backpressure.
-    await evaluate(`(() => {
-      const c = document.createElement('canvas');
-      c.width = 640; c.height = 480;
-      document.body.innerHTML = '';
-      document.body.appendChild(c);
-      const ctx = c.getContext('2d');
-      const img = ctx.createImageData(640, 480);
-      for (let i = 0; i < img.data.length; i += 4) {
-        img.data[i] = (i * 37) & 255;
-        img.data[i + 1] = (i * 73) & 255;
-        img.data[i + 2] = (i * 19) & 255;
-        img.data[i + 3] = 255;
+    const frame = 100_000;
+    const data = Buffer.alloc(frame, 7).toString('base64');
+    const received = async (output: string) => Number(await readFile(output + '.bytes', 'utf8').catch(() => '0'));
+    const until = async (output: string, bytes: number) => {
+      const deadline = Date.now() + 10_000;
+      while (await received(output) < bytes) {
+        if (Date.now() > deadline) throw new Error(`${output} got ${String(await received(output))} bytes, expected ${String(bytes)}`);
+        await new Promise((resolve) => setTimeout(resolve, 20));
       }
-      ctx.putImageData(img, 0, 0);
-    })()`);
-    await recorder.arm(session);
-    await vi.waitFor(async () => expect(Number(await readFile(liveFile, 'utf8').catch(() => '0'))).toBeGreaterThan(0));
-    const initialBytes = Number(await readFile(liveFile, 'utf8'));
-    // Wait past the 1s idle repeat ticker and confirm repeat frames reached ffmpeg BEFORE stop() is called.
-    await new Promise((resolve) => setTimeout(resolve, 1_250));
-    const beforeStopBytes = Number(await readFile(liveFile, 'utf8'));
-    expect(beforeStopBytes).toBeGreaterThan(initialBytes * 5);
-    const segments = await recorder.stop();
-    expect(segments.length).toBe(1);
-
-    // Backpressure: stall stdin for >2 idle ticks (2.3s) and verify pending === 0 prevented multi-tick queueing.
-    const stalledFile = path.join(dir, 'stalled-bytes.txt');
-    const fakeStalled = path.join(dir, 'fake-stalled.mjs');
-    // The fake pauses only once the first frames went quiet, since pausing on the first chunk could leave the
-    // first frame stuck in the pipe, so tick 1 saw pending > 0 and queued nothing. The encoder spawns the fake
-    // as it starts its ticker, so the fake's uptime tracks the ticks: it resumes between ticks 2 and 3, and
-    // measures the flush on its own clock, before tick 3 queues the frames the gate deferred.
-    await writeFile(fakeStalled, `#!/usr/bin/env node
-import { renameSync, writeFileSync } from 'node:fs';
-let total = 0;
-let stalled = false;
-let measured = false;
-let quiet;
-const report = (value) => {
-  measured = true;
-  writeFileSync(${JSON.stringify(stalledFile + '.tmp')}, String(value));
-  renameSync(${JSON.stringify(stalledFile + '.tmp')}, ${JSON.stringify(stalledFile)});
-};
-const settled = () => {
-  if (stalled) {
-    report(total);
-    return;
-  }
-
-  // The stall must start before tick 1, or tick 1 flows unpaused and the flush measures tick 2 instead.
-  if (performance.now() > 900) {
-    report(-1);
-    return;
-  }
-
-  stalled = true;
-  process.stdin.pause();
-  setTimeout(() => process.stdin.resume(), 2_500 - performance.now());
-};
-process.stdin.on('data', (chunk) => {
-  if (measured) {
-    return;
-  }
-
-  total += chunk.length;
-  clearTimeout(quiet);
-  quiet = setTimeout(settled, 150);
-});
-`, { mode: 0o755 });
-    ensureSpy.mockResolvedValue(fakeStalled);
+    };
     const stalledDir = await mkdtemp(path.join(tmpdir(), 'e2e-video-stall-'));
+    const recorder = new VideoRecorder(dir, binaries, { size: { width: 640, height: 480 } });
+    const stalled = new VideoRecorder(stalledDir, binaries, { size: { width: 640, height: 480 } });
+    const spies: { mockRestore(): void }[] = [];
     try {
-      const stalledRecorder = new VideoRecorder(stalledDir, binaries);
-      await stalledRecorder.arm(session);
-      // Hold through 2+ ticks while stdin stays paused, then let resume flush ONLY what tick 1 queued before aborting.
-      const flushedAfterResume = await vi.waitFor(async () => Number(await readFile(stalledFile, 'utf8')), { timeout: 10_000, interval: 100 });
-      await stalledRecorder.abandon();
-      // Tick 1 queued ~1s of frames (~25 frames), whereas without the pending === 0 gate ticks 2+ would have queued ~2x more.
-      expect(flushedAfterResume).toBeGreaterThan(initialBytes * 5);
-      expect(flushedAfterResume).toBeLessThan(beforeStopBytes * 1.6);
+      spies.push(vi.spyOn(binaries, 'ensure').mockResolvedValue(fake));
+      spies.push(vi.spyOn(session, 'send').mockImplementation(((method: string) => Promise.resolve(method === 'Page.captureScreenshot' ? { data } : {})) as Session['send']));
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] });
+      const output = path.join(dir, 'video.webm');
+      await recorder.arm(session);
+      await until(output, frame);
+      vi.advanceTimersByTime(1_000);
+      await until(output, 25 * frame);
+      expect(await received(output)).toBe(25 * frame);
+      expect(await recorder.stop()).toHaveLength(1);
+
+      const stalledOutput = path.join(stalledDir, 'video.webm');
+      await stalled.arm(session);
+      await until(stalledOutput, frame);
+      const pid = Number(await readFile(stalledOutput + '.pid', 'utf8'));
+      process.kill(pid, 'SIGSTOP');
+      try {
+        vi.advanceTimersByTime(1_000);
+        await new Promise((resolve) => setImmediate(resolve));
+        vi.advanceTimersByTime(1_000);
+      } finally {
+        process.kill(pid, 'SIGCONT');
+      }
+      await until(stalledOutput, 25 * frame);
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      expect(await received(stalledOutput)).toBe(25 * frame);
     } finally {
+      vi.useRealTimers();
+      await recorder.abandon();
+      await stalled.abandon();
+      for (const spy of spies) spy.mockRestore();
       await rm(stalledDir, { recursive: true, force: true });
     }
   });
 
   it('sends upload bytes to a connected browser without exposing the local path', async () => {
-    const { worker } = await startWorker({ connect: { cdpEndpoint: () => chrome.endpoint } }, { app: appAt(app.origin) });
+    const { worker } = await startWorker({ app: { url: app.origin }, connect: { cdpEndpoint: () => chrome.endpoint } });
     try {
       const surface = chromiumOf((await openHandle(worker)).handle);
       const tab = await testPage(surface);
@@ -1503,7 +1491,7 @@ process.stdin.on('data', (chunk) => {
   });
 
   it('routes and observes dedicated worker fetches with the configured headers', async () => {
-    const { worker } = await startWorker({ headers: { 'X-Gate': 'open' } }, { app: appAt(app.origin) });
+    const { worker } = await startWorker({ app: { url: app.origin, headers: { 'X-Gate': 'open' } } });
     try {
       const surface = chromiumOf((await openHandle(worker)).handle);
       const tab = await testPage(surface);
@@ -1537,12 +1525,12 @@ process.stdin.on('data', (chunk) => {
     }
   });
 
-  // Its navigator.userAgent stays the browser's own: a service worker takes it as it starts, before any session can override it.
-  it('gives a service worker the configured user agent and locale', async () => {
-    const { worker } = await startWorker({ userAgent: 'Dispatch/23', locale: 'de-DE' }, { app: appAt(app.origin) });
+  it('gives a service worker in another renderer the configured user agent, locale and time zone', async () => {
+    const { worker } = await startWorker({ userAgent: 'Dispatch/23', locale: 'de-DE', timezoneId: 'Pacific/Chatham', app: { url: app.origin } });
     try {
       const tab = await testPage((await openHandle(worker)).handle);
-      await tab.goto(app.origin);
+      await tab.goto(resolveUrl('/isolated'));
+      expect(await tab.evaluate(() => crossOriginIsolated)).toBe(true);
       expect(await tab.evaluate(async () => {
         const container = navigator.serviceWorker;
         await container.register('/identity.js');
@@ -1551,14 +1539,14 @@ process.stdin.on('data', (chunk) => {
           container.addEventListener('message', (event) => resolve(event.data), { once: true });
           active?.postMessage('identify', []);
         });
-      })).toEqual(['de-DE', 'Dispatch/23', 'de-DE']);
+      })).toEqual(['de-DE', 'Dispatch/23', 'de-DE', 'Pacific/Chatham']);
     } finally {
       await worker.dispose({ signal: AbortSignal.timeout(10_000) });
     }
   });
 
   it('records service-worker console output from the first script instruction', async () => {
-    const { worker } = await startWorker({}, { app: appAt(app.origin) });
+    const { worker } = await startWorker({ app: { url: app.origin } });
     try {
       const { handle, events } = await openHandle(worker);
       const tab = await testPage(handle);
@@ -1570,8 +1558,39 @@ process.stdin.on('data', (chunk) => {
     }
   });
 
+  it('keeps a page fetching through its service worker after an update restarts the old version', async () => {
+    const { worker } = await startWorker({ app: { url: app.origin } });
+    try {
+      const tab = await testPage((await openHandle(worker)).handle);
+      await tab.goto(app.origin);
+      await tab.evaluate(async () => {
+        await navigator.serviceWorker.register('/versioned.js');
+        await navigator.serviceWorker.ready;
+      });
+      await tab.goto(app.origin);
+      const fetched = tab.evaluate(async () => {
+        const registration = await navigator.serviceWorker.getRegistration();
+        await registration!.update();
+        const next = (registration!.installing ?? registration!.waiting)!;
+        if (next.state !== 'installed') {
+          await new Promise<void>((resolve) => next.addEventListener('statechange', () => { if (next.state === 'installed') resolve(); }));
+        }
+        const activated = new Promise<void>((resolve) => next.addEventListener('statechange', () => { if (next.state === 'activated') resolve(); }));
+        next.postMessage('skip', []);
+        const during = await fetch('/version').then((response) => response.text(), (error: unknown) => String(error));
+        await activated;
+        return [during, await (await fetch('/version')).text()];
+      });
+      const [during, after] = await withTimeout(fetched, 10_000, () => new Error('the fetch never settled'));
+      expect(during).toMatch(/^(v\d+|TypeError: Failed to fetch)$/);
+      expect(after).toMatch(/^v\d+$/);
+    } finally {
+      await worker.dispose({ signal: AbortSignal.timeout(10_000) });
+    }
+  });
+
   it('starts a shared worker that no handle sets up', async () => {
-    const { worker } = await startWorker({}, { app: appAt(app.origin) });
+    const { worker } = await startWorker({ app: { url: app.origin } });
     try {
       const tab = await testPage((await openHandle(worker)).handle);
       await tab.goto(app.origin);
@@ -1592,7 +1611,6 @@ process.stdin.on('data', (chunk) => {
     try {
       const { root: ownerRoot } = owner.connection;
       const { browserContextId } = await ownerRoot.send('Target.createBrowserContext', { disposeOnDetach: true });
-      // The owner lets its page run and holds the shared worker, as if still setting it up.
       let tab: Session | undefined;
       const worker = new Promise<Session>((resolve) => ownerRoot.on('Target.attachedToTarget', ({ sessionId, targetInfo }) => {
         const attached = owner.connection.session(sessionId);
@@ -1657,14 +1675,17 @@ process.stdin.on('data', (chunk) => {
     await rm(files[0]!.path);
     expect(await files[0]!.text()).toBe('contents');
     expect(events).toMatchObject([{ type: 'download', suggestedFilename: 'my file.txt' }]);
-    expect(read).toHaveBeenCalledTimes(remote ? 1 : 0);
-    if (remote) {
-      expect(read).toHaveBeenCalledWith(expect.stringContaining(dir), expect.any(AbortSignal), 'my file.txt');
-    } else {
-      const failure = new Error('trigger');
-      await expect(downloads.collectDownloads(async () => { throw failure; }, 1, 'context.waitForDownload', call())).rejects.toBe(failure);
-      await expect(downloads.collectDownloads(async () => {}, 2, 'context.waitForDownloads', call(50))).rejects.toThrow('0 of 2 downloads');
-    }
+    const providerCall = [expect.stringContaining(dir), expect.any(AbortSignal), 'my file.txt'];
+    expect(read.mock.calls).toEqual(remote ? [providerCall] : []);
+  });
+
+  it('reports trigger failures and deadlines while collecting local downloads', async () => {
+    const downloads = new CdpDownloadManager(connection, contextId, {
+      dir, emit: () => {}, ownsFrame: (frame) => frame === targetId,
+    });
+    const failure = new Error('trigger');
+    await expect(downloads.collectDownloads(async () => { throw failure; }, 1, 'context.waitForDownload', call())).rejects.toBe(failure);
+    await expect(downloads.collectDownloads(async () => {}, 2, 'context.waitForDownloads', call(50))).rejects.toThrow('0 of 2 downloads');
   });
 
   it('gives concurrent waits distinct downloads from the same tab', async () => {
@@ -1751,7 +1772,6 @@ process.stdin.on('data', (chunk) => {
     const started = new Promise<void>((resolve) => {
       triggerStarted = resolve;
     });
-    // An action that runs alongside the trigger but outside it must see no cancel signal while the trigger waits.
     const unrelated = started.then(() => downloadCancelSignal());
     await expect(downloads.collectDownloads(async () => {
       triggerSignal = downloadCancelSignal();
@@ -1776,7 +1796,7 @@ process.stdin.on('data', (chunk) => {
     const events: EngineEvent[] = [];
     const off = installCdpAppLog(session, targetId, (event) => events.push(event), tracker, {
       ownNavigation: () => false, testPage: () => targetId,
-    });
+    }, new CdpNetworkTrace({ traced: false }));
     await Promise.all([session.send('Runtime.enable'), session.send('Network.enable')]);
     await navigate(session);
     await evaluate("console.warn('hello'); setTimeout(()=>{throw new Error('boom')},0); Promise.all([fetch('/bad'),fetch('/favicon.ico')]).then(()=>true)");
@@ -1850,6 +1870,10 @@ process.stdin.on('data', (chunk) => {
     await recovered.browser.close();
     await root.send('Target.closeTarget', { targetId: background.targetId });
     await root.send('Target.closeTarget', { targetId: tab.targetId });
+    await vi.waitFor(async () => {
+      const { targetInfos } = await root.send('Target.getTargets');
+      expect(targetInfos.map((info) => info.targetId)).not.toContain(tab.targetId);
+    });
     await expect(attachPersistentChromium(endpoint, call(), identity)).rejects.toThrow('original page no longer exists');
     await expect(attachPersistentChromium(endpoint, call(), { contextId: 'different' })).rejects.toThrow('different browser');
     await expect(attachPersistentChromium(endpoint, { ...call(), signal: AbortSignal.abort() })).rejects.toMatchObject({ code: 'CANCELLED' });

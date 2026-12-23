@@ -44,11 +44,13 @@ A Playwright key such as `testDir`, `baseURL`, `use`, `webServer`, or
 
 | Playwright | e2e |
 | --- | --- |
-| `use.baseURL`, `webServer` | `app: { url, command }` on the target, see [Starting your app](/web#starting-your-app) |
-| `webServer.reuseExistingServer` | `app.command: { reuseExisting: true }`; CI ignores it |
+| `use.baseURL`, `webServer` | `web({ app: { url } })`, or a `server()` service opened with `web({ app: { service } })`, see [Starting your app](/web#starting-your-app) |
+| `webServer.reuseExistingServer` | `server({ port, reuseExisting: true })`; CI ignores it |
 | `globalSetup`, `globalTeardown`, a `webServer` array | [Services](/services) for the dependencies, or a script around the run |
 | `projects` | `targets`, one engine instance each |
-| `testDir`, `testMatch`, `testIgnore` | `tests`, globs from the project root; a leading `!` excludes |
+| `testDir`, `testMatch`, `testIgnore` | `tests`, globs from the project root; each `testIgnore` entry becomes an entry with a leading `!`. `tests` takes glob strings only, so rewrite a RegExp `testMatch` or `testIgnore` as globs |
+| `projects[].testMatch`, `testDir`, `testIgnore` | [`tests`](/reference/config#targets) on the target, written the same way |
+| `projects[].grep`, `grepInvert` | [`grep`](/reference/config#targets) and `grepInvert` on the target, matched against the test's title path; a `grep: /@smoke/` that picked tags becomes `--target <name> --tag smoke` |
 | `retries`, `workers`, `timeout` | the same names, with [other defaults](#defaults-that-differ); `workers` is an integer |
 | `expect.timeout`, `use.actionTimeout`, `globalTimeout` | `expect.timeout`, `actionTimeout`, `maxDuration`; the `maxDuration` clock starts with the tests, not app startup |
 | `expect.toPass` | [`expect.toPass`](/reference/config#expect-topass) |
@@ -58,10 +60,10 @@ A Playwright key such as `testDir`, `baseURL`, `use`, `webServer`, or
 | `reporter`, `outputDir` | `reporters: ['list', 'junit', htmlReporter()]`, with `htmlReporter` from `@e2e-dev/html-reporter`; also `dot`, `line`, `json`, `markdown`, and `ctrf`; `output`, default `.e2e` |
 | `use.viewport`, `deviceScaleFactor`, `locale`, `timezoneId`, `colorScheme`, `reducedMotion`, `userAgent`, `testIdAttribute` | the same keys in `web({ ... })` |
 | `use.hasTouch` | `web({ touchscreen: true })` on Chromium; Firefox and WebKit fail when the config loads. See [`touchscreen`](/reference/web#touchscreen) |
-| `use.browserName`, `httpCredentials`, `extraHTTPHeaders` | `web({ browser, headers })` and `app: { url, basicAuth }`; `basicAuth` and `headers` apply to the app's origin only, [`credentialOrigins`](/reference/web#credentialorigins) adds more |
+| `use.browserName`, `httpCredentials`, `extraHTTPHeaders` | `web({ browser, app: { url, basicAuth, headers } })`. `app.basicAuth` and `app.headers` apply to the app's origin only, and [`app.credentialOrigins`](/reference/web#credentialorigins) adds more |
 | `chromium.connectOverCDP(url)` | `web({ connect: { cdpEndpoint: () => url } })`, chromium only |
 | `use.trace`, `use.video` | `trace`, `video`: a mode in the config, on a target, or on a test. `web({ screencast: { size } })` sets the video size |
-| `use.permissions` | `app.permissions` on the target, see [Granting browser permissions](/web#granting-browser-permissions) |
+| `use.permissions` | `web({ app: { permissions } })`, see [Granting browser permissions](/web#granting-browser-permissions) |
 | `use.storageState` from a `setup` project | `test.setup` with `session.save(name)`, then `{ session }` on a test, see [Authentication](/authentication) |
 | `use.storageState: { cookies }` with fixed values | `context.setCookies(cookies)` in a fixture |
 
@@ -318,10 +320,10 @@ purpose. Use the workaround, or keep the test in Playwright.
 | --- | --- |
 | `devices['iPhone 15']`, `isMobile` | `web({ viewport, userAgent, deviceScaleFactor, touchscreen: true })` for size, user agent, scale factor, and touch on Chromium. `touchscreen` turns on touch only and doesn't emulate `isMobile` or a phone; use a mobile target for a simulator, emulator, or real device, and see [`touchscreen`](/reference/web#touchscreen) |
 | `waitForFunction()` | `expect.poll` over `screen.evaluate` |
-| `page.on('request')`, `response.ok()` | Wait for one request with `context.waitForRequest` or `context.waitForResponse`. To observe every request, record `route.request` in a `context.route` handler and call `route.fallback()`. For `response.ok()`, use `expect(response).toBeOK()`, or read the `ok` property. Older versions of `@e2e-dev/web` may leave `ok` unset. Both pass on a 200 to 299 status only, where Playwright's `ok()` also passes on status `0` |
+| `page.on('request')`, `page.requests()`, `response.ok()` | Use [`context.trackRequests(pattern?)`](/reference/web#trackrequests) to record matching requests, inspect `tracker.requests()`, wait after an action with `tracker.waitFor()`, or count calls with `await expect.poll(() => tracker.count).toBe(n)`. For a single upcoming request, use `context.waitForRequest` or `context.waitForResponse`. For `response.ok()`, use `expect(response).toBeOK()`, or read the `ok` property. Older versions of `@e2e-dev/web` may leave `ok` unset. Both pass on a 200 to 299 status only, where Playwright's `ok()` also passes on status `0` |
 | `route.fulfill({ response })`, `route.abort(code)`, `route.fetch(options)`, `request.postDataJSON()` | Pass `status`, `headers`, and `body` from `route.fetch()` to `route.fulfill()`. For `postDataJSON()`, read `postData` on the `WebRequest`: `undefined` with no body, where Playwright returns `null`; `JSON.parse` it for JSON, `Object.fromEntries(new URLSearchParams(postData))` for a form |
 | `page.addLocatorHandler()` | Dismiss the overlay in `beforeEach`, or set its consent cookie with `context.setCookies` |
-| `setGeolocation()`, `grantPermissions()` | A `context.addInitScript` stub; `app.permissions` on the target |
+| `setGeolocation()`, `grantPermissions()` | A `context.addInitScript` stub; `app.permissions` in `web()` |
 | `ignoreHTTPSErrors`, `proxy`, `channel`, `launchOptions` | Serve the app over `http`; start the browser yourself and attach with `web({ connect })` |
 
 </Accordion>
@@ -332,7 +334,6 @@ purpose. Use the workaround, or keep the test in Playwright.
 | `testInfo.attach()` | `screen.screenshot(label)` attaches a screenshot |
 | `test.info()`, `testInfo` in hooks and fixtures, `annotations` | Your own fixture or module state; an issue id in the title or a tag |
 | `mergeTests()` | One chain of `extend` calls |
-| `projects[].testMatch`, `testDir`, `testIgnore`, `grep` | `platforms` or tags on the tests, or one run for each target |
 | `--ui`, `npx playwright show-report`, `--reporter html` | `--watch --headed`; `npx e2e report` (opens `<output>/report.html` written by `htmlReporter()`) |
 | `test.describe.fixme()`, `test.fixme(title, details, body)` | `{ timeout }` or `{ skip: 'fixme' }` on the test or group, with any `tags` from the details beside it, reported with skip cause `explicit`, not `fixme` |
 | `test.skip(callback, description)`, `test.fixme(callback, description)` | `test.skip(condition, reason)` or `test.fixme(condition, reason)` inside the body, or `platforms` on the test |
@@ -369,7 +370,7 @@ purpose. Use the workaround, or keep the test in Playwright.
 | `page.waitForTimeout(ms)`, `page.waitForNavigation()` | A locator assertion on the state you wait for; `screen.waitForURL(url)` |
 | `--only-changed` | `--changed-since <ref>` with a [test filter](/filters) in `filters` |
 | `page.$()`, `$eval()`, `elementHandle()`, non-JSON `evaluate` values, `locator.page()` | Locators, and `screen.evaluate` with JSON in and out, which the report records and redacts. Pass `screen` to a page object |
-| A dialog with no handler, dismissed silently | `context.onDialog('dismiss')`. An unhandled dialog fails the next step |
+| A dialog with no handler, dismissed silently | `context.onDialog('dismiss')`. An unhandled `alert`, `confirm`, or `prompt` fails the next step |
 | `page.goto('data:...')`, `'file://...'` | `route.fulfill({ body, contentType: 'text/html' })` on an app URL. Only `http` and `https` open |
 | `getByRole(role, { includeHidden })` | `screen.locator('role=button[include-hidden=true]')`. A role query follows the accessibility tree |
 | `--grep @smoke` for a tag, a regex positional, `file:line:column` | `--tag smoke`; a glob or a bare name; `file:line` |
@@ -435,13 +436,13 @@ purpose. Use the workaround, or keep the test in Playwright.
 
 A suite that drives an Electron app with Playwright's `_electron` moves to the
 [Electron engine](/electron), not the web one: a target with
-`engine: electron()` and `app: { appPath: '.' }`, and `test` from
+`engine: electron({ app: { appPath: '.' } })`, and `test` from
 `@e2e-dev/electron`. `npx e2e init --yes --gateway <id> --engine electron` writes
 that config and an example test.
 
 | Playwright | e2e |
 | --- | --- |
-| `_electron.launch({ args })` in a fixture, `electronApp.firstWindow()` | `await app.open()` at the start of the test. Arguments the app reads, and Chromium switches, go in the target's `app.launchArguments`, the same for every test |
+| `_electron.launch({ args })` in a fixture, `electronApp.firstWindow()` | `await app.open()` at the start of the test. Arguments the app reads, and Chromium switches, go in `electron({ app: { launchArguments } })`, the same for every test |
 | `_electron.launch({ args, env })` with values of one test, a data directory filled before the launch | `await app.open({ launchArguments, env })` and `app.userDataDir`, see [per-test arguments](/electron#launch-with-per-test-arguments). The app doesn't inherit the runner's environment: name a variable it reads, such as `PLAYWRIGHT_TEST`, in `electron({ env })` |
 | `electronApp.evaluate(fn, arg)` | `app.evaluate(fn, arg)` |
 | `page.evaluate(fn, arg)` in the renderer, `page.reload()`, `page.url()` | `screen.evaluate(fn, arg)`, `reload()`, `url()` on the window's screen |

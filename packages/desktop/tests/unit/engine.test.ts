@@ -1,9 +1,10 @@
+import path from 'node:path';
 import { decodeSync } from '@swc/anyfiles-image';
 import { EngineError, type EngineCall, type EngineEvent, type EngineStepFactory, type EngineStepOptions, type EngineRuntime, type Screen } from '@e2e-dev/core/engine';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { defineDesktop, desktop } from '../../src/engine.ts';
 import type { DesktopExtension } from '../../src/fixtures.ts';
-import { resolveOptions } from '../../src/options.ts';
+import { resolveOptions, type DesktopAppOptions } from '../../src/options.ts';
 import { DesktopSurface } from '../../src/surface.ts';
 import { alive, fakeDriver, killSpawned, snapshotAnswer, type Answer, type FakeDriver } from '../helpers/fake-driver.ts';
 import { gone } from '../helpers/surface.ts';
@@ -18,28 +19,36 @@ afterEach(async () => {
 
 const call = (extra: Partial<EngineCall> = {}): EngineCall => ({ signal, timeoutMs: 10_000, origin: 'test', ...extra });
 
-/** A step builder that records nothing and runs each call on the test's own budget. */
 const steps: EngineStepFactory = <Args extends unknown[], Result>(options: EngineStepOptions<Args>, run: (step: EngineCall, ...args: Args) => Promise<Result>) =>
   async (...args: Args): Promise<Result> => {
     return await run(call(), ...args);
   };
 
-/** A desktop engine on the scripted driver, its one runtime started for the sign-in form. */
 async function started(fake: FakeDriver = fakeDriver({ snapshot: [snapshotAnswer('macos/sign-in-form')] }), options: Parameters<typeof resolveOptions>[0] = {}) {
-  const engine = defineDesktop(resolveOptions({ settle: false, ...options }), 'macos', () => fake);
+  const engine = defineDesktop(resolveOptions({ settle: false, ...options }), 'macos', () => fake, { bundleId: 'dev.e2e.spike.form' });
   const notices: string[] = [];
-  const runtime = await engine.start!({ app: { declared: { bundleId: 'dev.e2e.spike.form' } }, projectRoot: process.cwd(), headed: false, signal, onEvent: (event) => notices.push(event.message) });
+  const runtime = await engine.start!({ projectRoot: process.cwd(), headed: false, signal, onEvent: (event) => notices.push(event.message) });
   runtimes.push(runtime);
   return { engine, runtime, fake, notices };
 }
 
 describe('desktop()', () => {
+  it('identifies an app by its bundle id, else by its path relative to the project', () => {
+    const identity = (app: DesktopAppOptions, projectRoot: string) => desktop({ app }).appIdentity({ projectRoot });
+    const first = path.resolve('/runner-a/repo');
+    const second = path.resolve('/runner-b/checkout');
+    for (const appPath of ['./build/../Example.app', path.join(first, 'Example.app')]) expect(identity({ appPath }, first)).toBe('Example.app');
+    expect(identity({ appPath: path.join(second, 'Example.app') }, second)).toBe('Example.app');
+    expect(identity({ appPath: '\\\\buildhost\\share\\App.exe' }, first)).toBe('//buildhost/share/App.exe');
+    expect(identity({ appPath: '\\buildhost\\share\\App.exe' }, first)).toBe('/buildhost/share/App.exe');
+    expect(identity({ appPath: 'Example.app', bundleId: 'com.example.app' }, first)).toBe('com.example.app');
+  });
+
   it('offers keys without physicalInput, and the pointer-only actions with physicalInput alone', async () => {
     const plainRuntime = (await started()).runtime;
     const plain = await plainRuntime.launch({ signal });
     expect(plain.actions?.kinds).not.toContain('doubleTap');
     expect(plain.actions?.kinds).not.toContain('hover');
-    // A key goes into the app's own event queue, which reaches its key window while it stays in the background.
     expect(plain.actions?.kinds).toContain('press');
     expect(plain.keyboard).toBeDefined();
     expect(plain.pointerActions).toBeUndefined();
@@ -55,7 +64,6 @@ describe('desktop()', () => {
 
   it('refuses options it does not take', () => {
     expect(() => resolveOptions({ settle: 1.5 })).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG' }));
-    // The agent-desktop executable is gone: a config that still names one fails to load, rather than run on something else.
     expect(() => resolveOptions({ binary: '/usr/local/bin/agent-desktop' } as never)).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG' }));
     expect(() => resolveOptions({ snapshot: 'all' as never })).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG' }));
     expect(() => resolveOptions({ bogus: 1 } as never)).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG' }));
@@ -68,32 +76,29 @@ describe('desktop()', () => {
     expect(() => resolveOptions(null as unknown as undefined)).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG' }));
   });
 
-  it('refuses an app it cannot launch, and names the app it binds saved sessions to', () => {
-    const engine = desktop();
-    const check = (app: Record<string, unknown>, fileApp = false) => () => engine.validate?.(app, fileApp ? { fileApp } : {});
+  it('refuses apps it cannot launch at factory time', () => {
+    const check = (app: object) => () => desktop({ app: app as never });
     expect(check({ url: 'http://localhost:3000' })).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG' }));
-    expect(check({ url: 'file:///tmp/index.html' }, true)).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringMatching(/names a file/) }));
+    expect(check({ url: 'file:///tmp/index.html' })).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG' }));
     expect(check({})).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG' }));
     expect(check({ bundleId: 42 })).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG' }));
     expect(check({ bundleId: 'com.example.app', permissions: { camera: 'grant' } })).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG' }));
     expect(check({ bundleId: 'com.example.app', launchArguments: { '-e2e': true } })).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG' }));
-    expect(check({ bundleId: 'com.example.app', launchArguments: { e2e: true } })()).toEqual({ appIdentity: 'com.example.app' });
+    expect(check({ bundleId: 'com.example.app', launchArguments: ['--profile', 'test'] })).not.toThrow();
     expect(check({ appPath: 'build/App.zip' })).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG' }));
-    expect(check({ appPath: 'build/App.app' })()).toEqual({ appIdentity: 'build/App.app' });
-    // A config loads on any OS, so a Windows build passes here too; start refuses the other OS's.
+    expect(check({ appPath: 'build/App.app' })).not.toThrow();
     expect(check({ appPath: 'build\\App.exe' })).not.toThrow();
     expect(check({ appPath: 'build/APP.EXE' })).not.toThrow();
     expect(check({ appPath: 'build/App.exe.zip' })).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG' }));
-    // The engine owns every field core does not read: a misspelling fails, naming the field it meant.
     expect(check({ bundleId: 'com.example.app', bundleID: 'com.example.app' })).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringMatching(/unknown key "bundleID"/) }));
     expect(check({ bundleId: 'com.example.app', linkBase: 'example://' })).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringMatching(/opens no links/) }));
     expect(check({ bundleId: 'com.example.app', launchArguments: 'yes' })).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG' }));
-    expect(check({ bundleId: 'com.example.app', launchArguments: ['--profile', 'test'], identity: 'mac-app', environment: 'test' })()).toEqual({ appIdentity: 'com.example.app' });
+    expect(check({ bundleId: 'com.example.app', launchArguments: ['--profile', 'test'], identity: 'mac-app', environment: 'test' })).toThrow('app.identity belongs on the target: { engine: desktop({ app }), appIdentity }');
   });
 
   it('labels its platform with the OS the config loads on', async () => {
-    await onPlatform('darwin', async () => expect(desktop().platform).toBe('macos'));
-    await onPlatform('win32', async () => expect(desktop().platform).toBe('windows'));
+    await onPlatform('darwin', async () => expect(desktop({ app: { bundleId: 'Example' } }).platform).toBe('macos'));
+    await onPlatform('win32', async () => expect(desktop({ app: { bundleId: 'Example' } }).platform).toBe('windows'));
   });
 
   it("gives the app's quit the budget core gave the runtime's dispose", async () => {
@@ -114,24 +119,23 @@ describe('desktop()', () => {
     await disposing;
   });
 
-  it('limits the target to one runtime and checks the driver during preflight', async () => {
+  it('limits the target to one runtime, reserves the desktop, and checks the driver', async () => {
     let loads = 0;
     const engine = defineDesktop(resolveOptions({}), 'macos', () => {
       loads += 1;
       return fakeDriver();
-    });
+    }, { bundleId: 'com.example.app' });
     const scope = {
-      runId: 'run', targetName: 'mac', app: { declared: { bundleId: 'com.example.app' } },
+      runId: 'run', targetName: 'mac',
       projectRoot: process.cwd(), headed: false, signal, onEvent: () => undefined,
     };
-    await expect(engine.provision?.({ ...scope, demand: 0 })).resolves.toEqual({ limit: 1, reservedResources: [] });
     await expect(engine.provision?.({ ...scope, demand: 4 })).resolves.toEqual({ limit: 1, reservedResources: ['desktop'] });
-    expect(loads).toBe(2);
+    expect(loads).toBe(1);
   });
 
   it.each(['linux', 'freebsd'] as const)('loads on %s, and reports a target there as unsupported before it starts', async (platform) => {
     await onPlatform(platform, async () => {
-      const engine = desktop();
+      const engine = desktop({ app: { bundleId: 'Example' } });
       const unsupported = { code: 'UNSUPPORTED_CAPABILITY', message: `desktop() is not supported on ${platform}: it drives macOS and Windows apps only` };
       await expect(Promise.resolve().then(() => engine.provision?.({} as never))).rejects.toMatchObject(unsupported);
       await expect(Promise.resolve().then(() => engine.start!({} as never))).rejects.toMatchObject(unsupported);
@@ -148,7 +152,6 @@ describe('desktop(): runtime and handles', () => {
     await expect(first.info?.(call())).resolves.toEqual({ platform: 'macos', 'desktop-driver': '0.0.0-test' });
     await expect(runtime.launch({ signal })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringMatching(/one context at a time/) });
     await first.dispose({ signal });
-    // A disposed handle is closed for good, and the runtime serves the next one.
     await expect(first.info?.(call())).rejects.toMatchObject({ code: 'INVALID_STATE' });
     await expect(first.openApp?.({ restart: true }, call())).rejects.toMatchObject({ code: 'INVALID_STATE' });
     const second = await runtime.launch({ signal });
@@ -167,7 +170,6 @@ describe('desktop(): runtime and handles', () => {
     await first.openApp?.({ restart: true }, call());
     const firstApp = fake.pid;
     if (step === 'quits its app') {
-      // The quit looks up the processes the app started before it kills any: held there, the app still runs.
       const lookUp = fake.processesCarrying.bind(fake);
       vi.spyOn(fake, 'processesCarrying').mockImplementationOnce(async (token) => {
         await held;
@@ -178,7 +180,6 @@ describe('desktop(): runtime and handles', () => {
     try {
       await vi.waitFor(() => expect(step === 'restores the clipboard' ? fake.of('releaseClipboard') : vi.mocked(fake.processesCarrying).mock.calls).toHaveLength(1));
       await expect(runtime.launch({ signal })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringMatching(/still closing/) });
-      // A second dispose of the closing handle shares its close: it frees nothing early, and starts no close of its own.
       void first.dispose({ signal });
       await expect(runtime.launch({ signal })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
       expect(alive(firstApp)).toBe(true);
@@ -216,8 +217,8 @@ describe('desktop(): runtime and handles', () => {
 
   it('attaches to a running copy on macOS in any session, and refuses attach on Windows', async () => {
     await expect(started(undefined, { attach: true })).resolves.toBeDefined();
-    const windows = defineDesktop(resolveOptions({ attach: true }), 'windows', () => fakeDriver());
-    await expect(windows.start!({ app: { declared: { bundleId: 'notepad' } }, projectRoot: process.cwd(), headed: false, signal, onEvent: () => undefined })).rejects.toMatchObject({
+    const windows = defineDesktop(resolveOptions({ attach: true }), 'windows', () => fakeDriver(), { bundleId: 'notepad' });
+    await expect(windows.start!({ projectRoot: process.cwd(), headed: false, signal, onEvent: () => undefined })).rejects.toMatchObject({
       code: 'INVALID_CONFIG',
       message: expect.stringMatching(/attaches on macOS only/),
     });
@@ -231,7 +232,6 @@ describe('desktop(): runtime and handles', () => {
   });
 
   it('hands a screenshot over as a PNG blob', async () => {
-    // The window the fake lists by default, so the read after the capture finds the same one.
     const form = JSON.parse(JSON.stringify(snapshotAnswer('macos/sign-in-form')).replaceAll('w-8321', 'w-mine')) as Answer;
     const { width, height } = (form as Answer & { data: { tree: { bounds: { width: number; height: number } } } }).data.tree.bounds;
     const { runtime } = await started(fakeDriver({ snapshot: [form], screenshot: [{ ok: true, writePng: { width, height }, data: { scale_factor: 1 } }] }));
@@ -265,7 +265,6 @@ describe('desktop(): runtime and handles', () => {
     await handle.keyboard?.press({ key: 'a', modifiers: ['ControlOrMeta'] }, call());
     expect(fake.of('press').at(-1)?.args[0]).toMatchObject({ combo: 'cmd+a' });
     await expect(handle.artifacts?.screenshot({ fullPage: true }, call())).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
-    // An observation's pixels too, before anything is read.
     const reads = fake.calls.length;
     await expect(handle.observe!({ pixels: true, fullPage: true }, call())).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining('full-page screenshot is not supported') });
     expect(fake.calls).toHaveLength(reads);
@@ -296,7 +295,6 @@ describe('desktop(): runtime and handles', () => {
   });
 });
 
-/** Runs `body` while `process.platform` reads `platform`. */
 async function onPlatform(platform: NodeJS.Platform, body: () => Promise<void>): Promise<void> {
   const real = Object.getOwnPropertyDescriptor(process, 'platform');
   Object.defineProperty(process, 'platform', { value: platform, configurable: true });

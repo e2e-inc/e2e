@@ -1,8 +1,8 @@
-/** The clock's argument grammar, Playwright's own, the step labels, and in-page replay under advancing real time. */
 import vm from 'node:vm';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { clockInstallLabel, clockTicks, clockTicksLabel, clockTime, clockTimeLabel, translateClockError } from '../../src/clock.ts';
 import { clockScript } from '../../src/chromium/page.ts';
+import { CLOCK_INIT_SCRIPT } from '../../src/chromium/in-page/clock.ts';
 
 describe('clock arguments', () => {
   it('reads ticks as Playwright does: milliseconds, or ss, mm:ss, hh:mm:ss with fields under 60', () => {
@@ -22,7 +22,6 @@ describe('clock arguments', () => {
     expect(clockTime('api', -1)).toBe(-1);
     expect(clockTime('api', '2024-02-02T08:00:00Z')).toBe(at);
     expect(clockTime('api', new Date(at))).toBe(at);
-    // 1e16 is past the range a Date holds, which Playwright refuses as an invalid date.
     for (const refused of ['', ' ', 'soon', new Date(Number.NaN), Number.NaN, Infinity, 1e16, {}, null]) {
       expect(() => clockTime('api', refused)).toThrow(expect.objectContaining({ code: 'INVALID_ARGUMENT' }));
     }
@@ -76,16 +75,16 @@ describe('clock errors', () => {
 });
 
 describe('clock replay script', () => {
-  /** Runs `clockScript` calls inside a sandbox whose native `performance.now()` advances on every read. */
-  function replayInAdvancingClock(steps: readonly { readonly call: Parameters<typeof clockScript>[0][number]; readonly at: number }[]): {
+  function replayInAdvancingClock(steps: readonly { readonly call: Parameters<typeof clockScript>[0][number]; readonly at: number }[], perfStep = 5): {
     readonly readNow: () => number;
     readonly runFor: (ms: number) => Promise<void>;
+    readonly evaluate: (code: string) => unknown;
   } {
     let perfMs = 100;
     const context: Record<string, unknown> = {
       performance: {
         now() {
-          perfMs += 5;
+          perfMs += perfStep;
           return perfMs;
         },
       },
@@ -103,6 +102,7 @@ describe('clock replay script', () => {
     return {
       readNow: () => vm.runInContext('Date.now()', context) as number,
       runFor: (ms: number) => vm.runInContext(`globalThis.__pwClock.controller.runFor(${ms})`, context) as Promise<void>,
+      evaluate: (code: string) => vm.runInContext(code, context),
     };
   }
 
@@ -113,7 +113,6 @@ describe('clock replay script', () => {
       { call: { method: 'install', ms: T0 }, at: 1_000 },
       { call: { method: 'pauseAt', ms: T0 + HOUR }, at: 1_010 },
     ]);
-    // Repeated reads must stay frozen at T0 + HOUR even though native performance.now() keeps advancing.
     expect(readNow()).toBe(T0 + HOUR);
     expect(readNow()).toBe(T0 + HOUR);
     await runFor(500);
@@ -130,5 +129,92 @@ describe('clock replay script', () => {
     expect(readNow()).toBe(T0 + HOUR);
     await runFor(250);
     expect(readNow()).toBe(T0 + HOUR + 250);
+  });
+
+  it('leaves a timeout past the 32-bit delay limit pending at tick zero and fires it 1 ms later, as Playwright does', async () => {
+    const T0 = Date.parse('2024-02-02T08:00:00Z');
+    const { evaluate, runFor } = replayInAdvancingClock([
+      { call: { method: 'install', ms: T0 }, at: 1_000 },
+      { call: { method: 'pauseAt', ms: T0 }, at: 1_010 },
+    ]);
+    evaluate(`globalThis.reminder = 'scheduled'; setTimeout(() => { reminder = 'due'; }, 50 * 86_400_000);`);
+    await runFor(0);
+    expect(evaluate('reminder')).toBe('scheduled');
+    await runFor(1);
+    expect(evaluate('reminder')).toBe('due');
+  });
+
+  it('fires a fractional interval tick whose summed delays land on the end of runFor, as Playwright does', async () => {
+    const { evaluate, runFor } = replayInAdvancingClock([{ call: { method: 'pauseAt', ms: 0 }, at: 1_000 }], 0);
+    evaluate('globalThis.firings = 0; globalThis.fine = setInterval(() => { firings += 1; }, 0.1);');
+    await runFor(1);
+    expect(evaluate('firings')).toBe(10);
+    evaluate('clearInterval(fine); globalThis.frames = 0; setInterval(() => { frames += 1; }, 1000 / 60);');
+    await runFor(250);
+    expect(evaluate('frames')).toBe(15);
+  });
+
+  it('runs performance on with Date when a new document replays a clock that has been running', () => {
+    const T0 = Date.parse('2024-02-02T08:00:00Z');
+    const { evaluate } = replayInAdvancingClock([{ call: { method: 'install', ms: T0 }, at: Date.now() - 500 }]);
+    const { wall, origin, monotonic } = JSON.parse(evaluate('JSON.stringify({ wall: Date.now(), origin: performance.timeOrigin, monotonic: performance.now() })') as string) as { wall: number; origin: number; monotonic: number };
+    expect(origin).toBe(T0);
+    expect(monotonic).toBeGreaterThanOrEqual(500);
+    expect(Math.abs(wall - (origin + monotonic))).toBeLessThan(100);
+  });
+
+  it('keeps the delay of a timer an init script set between two replayed clock calls', async () => {
+    const T0 = Date.parse('2024-02-02T08:00:00Z');
+    const installedAt = Date.now() - 60_000;
+    const { evaluate, runFor } = replayInAdvancingClock([{ call: { method: 'install', ms: T0 }, at: installedAt }]);
+    evaluate(`globalThis.reminder = 'scheduled'; setTimeout(() => { reminder = 'due'; }, 10_000);`);
+    evaluate(clockScript([{ method: 'pauseAt', ms: T0 + 5_000 }], installedAt + 5_000));
+    await runFor(10_000);
+    expect(evaluate('reminder')).toBe('due');
+  });
+});
+
+describe('running clock', () => {
+  it('fires every page timer due at one native alarm before the next, and leaves later ones to a fresh alarm', async () => {
+    let real = 0;
+    let lastAlarm = 0;
+    const alarms = new Map<number, () => void>();
+    const context: Record<string, unknown> = {
+      performance: { now: () => real },
+      setTimeout: (alarm: () => void) => {
+        alarms.set(++lastAlarm, alarm);
+        return lastAlarm;
+      },
+      clearTimeout: (id: number) => alarms.delete(id),
+      requestAnimationFrame: () => 0,
+      cancelAnimationFrame: () => undefined,
+      MessageChannel: globalThis.MessageChannel,
+    };
+    context['window'] = context;
+    vm.createContext(context);
+    vm.runInContext(CLOCK_INIT_SCRIPT, context);
+    vm.runInContext(`
+      globalThis.rows = 0;
+      globalThis.polls = 0;
+      globalThis.indicator = 'loading';
+      for (let i = 0; i < 250; i++) setTimeout(() => { rows += 1; }, 50);
+      setTimeout(function poll() { polls += 1; setTimeout(poll, 0); }, 50);
+      setTimeout(() => { indicator = 'shown'; }, 100);
+    `, context);
+    const ring = (at: number): void => {
+      expect(alarms.size).toBe(1);
+      const [[id, alarm]] = [...alarms] as [[number, () => void]];
+      alarms.delete(id);
+      real = at;
+      alarm();
+    };
+    ring(50);
+    await vi.waitFor(() => expect(alarms.size).toBe(1));
+    expect(context['rows']).toBe(250);
+    expect(context['polls']).toBe(1);
+    expect(context['indicator']).toBe('loading');
+    ring(100);
+    await vi.waitFor(() => expect(context['indicator']).toBe('shown'));
+    expect(context['polls']).toBe(2);
   });
 });

@@ -18,7 +18,7 @@ import { pauseEvents, type HeldStep, type NumberedStep, type StepPrompt } from '
 import type { ResultStatus, AttemptRecord, SerialGroupRecord, SerialMemberRecord, SkipInfo } from '../../src/run/records.ts';
 import type { ReportSystemLoad } from '../../src/report/build.ts';
 
-// eslint-disable-next-line no-control-regex
+// oxlint-disable-next-line no-control-regex -- terminal escape sequences contain control characters
 const ANSI_PATTERN = /\u001b\[[0-9;?]*[a-zA-Z]/g;
 
 function capture() {
@@ -55,13 +55,9 @@ function result(overrides: {
   attempts?: AttemptRecord[];
   skipReason?: string;
   skip?: SkipInfo;
-  /** Marks a serial member: the group id its details live under. */
   serialGroupId?: string;
-  /** The agent the test ran as; `default` unless the case is about personas. */
   agent?: string;
-  /** Which `--repeat-each` run this is; 0 unless the case is about repeats. */
   repeat?: number;
-  /** The line the test is declared on in its file, recorded under `/project` as a run records it. */
   line?: number;
 }): RunEventResult {
   const file = overrides.file ?? 'tests/case.e2e.ts';
@@ -102,7 +98,6 @@ function serialMember(testId: string, overrides: Partial<SerialMemberRecord> = {
   };
 }
 
-/** A finished serial group with one attempt per entry of `attempts`. */
 function serialGroup(
   id: string,
   attempts: { members: SerialMemberRecord[]; error?: SerialMemberRecord['error'] }[],
@@ -158,7 +153,6 @@ function runStarted(
   };
 }
 
-/** Tells `reporter` of `shown` as the runner does: a `paused` event, or `resumed` for the test of the last one. */
 type ShownPrompt = Pick<StepPrompt, 'steps' | 'holdSteps'> & { help: boolean; viewer?: boolean; keyboard?: false };
 const pausesOf = new WeakMap<ListReporter, ReturnType<typeof pauseEvents>>();
 function showStepPrompt(reporter: ListReporter, shown: ShownPrompt | undefined): void {
@@ -233,12 +227,20 @@ function failedAttempt(message: string, stack?: string): AttemptRecord {
   });
 }
 
-/** Reporter with colors off, so assertions read the plain text. */
 function plainReporter(output: { write(line: string): void; raw?(text: string): void }, live = false) {
   return new ListReporter(output, { live, colors: false });
 }
 
-/** Overrides the reported terminal size for one test; returns the restore function. */
+function serviceReady(reporter: ListReporter): void {
+  const app = { kind: 'service', name: 'app', label: 'service "app"' } as const;
+  reporter.handle({ type: 'setup', step: app, state: 'started' });
+  reporter.handle({ type: 'setup', step: app, state: 'finished', durationMs: 900 });
+}
+
+function workerNotice(reporter: ListReporter): void {
+  reporter.handle({ type: 'notice', target: 'chromium', level: 'info', source: { kind: 'worker', target: 'chromium' }, message: 'worker 1: watch live at https://live.example' });
+}
+
 function withTerminalSize(size: { rows?: number; columns?: number }): () => void {
   const saved = { rows: process.stdout.rows, columns: process.stdout.columns };
   const set = (key: 'rows' | 'columns', value: number | undefined) =>
@@ -327,7 +329,6 @@ describe('ListReporter', () => {
       reporter.handle({ type: 'test-started', testId: 't1', agent: 'default', repeat: 0, title: 'checkout > pays', file: 'tests/checkout.e2e.ts', serialId: undefined, target: 'chromium' });
       reporter.handle({ type: 'test-started', testId: 't1', agent: 'buyer', repeat: 0, title: 'checkout > pays', file: 'tests/checkout.e2e.ts', serialId: undefined, target: 'chromium' });
       reporter.handle({ type: 'test-started', testId: 't1', agent: 'admin', repeat: 0, title: 'checkout > pays', file: 'tests/checkout.e2e.ts', serialId: undefined, target: 'chromium' });
-      // Steps route by test id and agent, so the buyer's step stays with the buyer's line.
       reporter.handle({ type: 'step', testId: 't1', agent: 'buyer', repeat: 0, target: 'chromium', progress: { phase: 'start', kind: 'agent', api: 'agent.act', label: 'pay' } });
       reporter.handle({ type: 'step', testId: 't1', agent: 'buyer', repeat: 0, target: 'chromium', progress: { phase: 'end', kind: 'agent', api: 'agent.act', label: 'pay', status: 'passed', durationMs: 4_200, modelCalls: 3 } });
       for (const agent of ['default', 'buyer', 'admin']) {
@@ -560,7 +561,6 @@ describe('ListReporter', () => {
 
   describe('summary', () => {
     it('closes with each failed test after the reporter rows: its file and failing line, else its declaration, the error, and the trace page', () => {
-      /** A failed attempt whose error the runner located at `file:line`. */
       const thrownAt = (message: string, file: string, line: number): AttemptRecord => {
         const failed = failedAttempt(message);
         failed.error!.source = { file, line, column: 1 };
@@ -618,7 +618,6 @@ describe('ListReporter', () => {
     });
 
     it('counts the tests each filter left out on a Left out row, a test once across targets and repeats, as the filter line counts them', () => {
-      /** An unselected result `filter` left out. */
       const leftOut = (id: string, target: string, filter: string): RunEventResult =>
         ({ ...result({ status: 'skipped', id, target, selected: false, attempts: [] }), skip: { cause: 'filtered', reason: 'unaffected', filter } }) as RunEventResult;
       const { lines, output } = capture();
@@ -660,6 +659,8 @@ describe('ListReporter', () => {
         reporter.handle({
           type: 'notice',
           target: 'web',
+          level: 'info',
+          source: { kind: 'prepare', target: 'web' },
           message: 'Downloading missing Playwright browsers (first run): chromium...',
         });
         vi.advanceTimersByTime(15_000);
@@ -787,7 +788,6 @@ describe('ListReporter', () => {
       expect(lines[ai + 1]).toBe('      Cache  2 replayed · 1 handed off');
     });
 
-    /** An `act` step that missed the cache and settled its recording as `write`. */
     const cacheStep = (id: string, write: CacheWrite) =>
       ({
         id,
@@ -804,7 +804,6 @@ describe('ListReporter', () => {
         model: { provider: 'openai', model: 'gpt-5.6-luna-fast', calls: 1, inputTokens: 1_000, outputTokens: 100 },
       }) as unknown as AttemptRecord['steps'][number];
 
-    /** The `Cache` row of the run summary after `facts`. */
     const cacheRow = (facts: readonly RunEventFact[]) => {
       const { lines, output } = capture();
       const reporter = plainReporter(output);
@@ -928,18 +927,18 @@ describe('ListReporter', () => {
       const { lines, output } = capture();
       const reporter = plainReporter(output);
       reporter.handle(runStarted());
-      reporter.handle({ type: 'setup', step: { kind: 'service', label: 'service "compose"' }, state: 'started' });
-      reporter.handle({ type: 'setup', step: { kind: 'service', label: 'service "compose"' }, state: 'finished', durationMs: 41_200 });
-      const app = { kind: 'app', label: 'target "chromium" command', url: 'http://127.0.0.1:4310/' } as const;
+      reporter.handle({ type: 'setup', step: { kind: 'service', name: 'compose', label: 'service "compose"' }, state: 'started' });
+      reporter.handle({ type: 'setup', step: { kind: 'service', name: 'compose', label: 'service "compose"' }, state: 'finished', durationMs: 41_200 });
+      const app = { kind: 'service', name: 'app', label: 'service "app"' } as const;
       reporter.handle({ type: 'setup', step: app, state: 'started' });
-      reporter.handle({ type: 'setup', step: app, state: 'finished', durationMs: 1_800, outcome: 'reused' });
+      reporter.handle({ type: 'setup', step: app, state: 'finished', durationMs: 1_800 });
       reporter.handle(runFinished({ reportPath: 'r.json' }));
-      expect(lines).toContain(' ✓ service "compose" ready 41.20s');
-      expect(lines).toContain(' ✓ target "chromium" command at http://127.0.0.1:4310/ reused 1.80s');
+      expect(lines).toContain(' service compose  ready 41.20s');
+      expect(lines).toContain(' service app  ready 1.80s');
       expect(lines.find((line) => line.includes('Duration'))).toMatch(/^   Duration  \S+ \(startup 43\.00s\)$/);
     });
 
-    it('prints a filter step once it narrated, never checks off one that timed out, and names the one an interrupt cuts', () => {
+    it('prints a filter step that narrated or timed out, and names the one an interrupt cuts', () => {
       const outcome = 'timed-out';
       const { lines, output } = capture();
       const reporter = plainReporter(output);
@@ -949,33 +948,64 @@ describe('ListReporter', () => {
       reporter.handle({ type: 'setup', step: silent, state: 'finished', durationMs: 300, outcome });
       const jev = { kind: 'filter', name: 'jev' } as const;
       reporter.handle({ type: 'setup', step: jev, state: 'started' });
-      reporter.handle({ type: 'notice', target: 'filter', message: 'jev: asking Jev about 4 tests in tests/todos.e2e.ts' });
+      reporter.handle({ type: 'notice', target: 'filter', level: 'info', source: { kind: 'filter', name: 'jev' }, message: 'asking Jev about 4 tests in tests/todos.e2e.ts' });
       reporter.handle({ type: 'setup', step: jev, state: 'finished', durationMs: 1_200 });
       const areas = { kind: 'filter', name: 'areas' } as const;
       reporter.handle({ type: 'setup', step: areas, state: 'started' });
-      reporter.handle({ type: 'notice', target: 'filter', message: 'areas: asking the model about 3 tests' });
+      reporter.handle({ type: 'notice', target: 'filter', level: 'info', source: { kind: 'filter', name: 'areas' }, message: 'asking the model about 3 tests' });
       reporter.handle({ type: 'setup', step: areas, state: 'finished', durationMs: 302, outcome });
+      reporter.handle({ type: 'notice', target: 'filter', level: 'warning', source: { kind: 'filter', name: 'areas' }, message: 'did not finish within 5 minutes, so it leaves nothing out' });
       reporter.handle({ type: 'setup', step: { kind: 'filter', name: 'slow' }, state: 'started' });
       reporter.handle({ type: 'run-interrupted', mode: 'graceful' });
       reporter.handle(runFinished({ status: 'interrupted', exitCode: 130 }));
       expect(lines.filter((line) => /jev|areas|silent|slow/u.test(line))).toEqual([
-        'ℹ jev: asking Jev about 4 tests in tests/todos.e2e.ts',
-        ' ✓ filter "jev" done 1.20s',
-        'ℹ areas: asking the model about 3 tests',
-        ' × filter "areas" timed out 302ms',
+        ' filter  × silent  timed out 300ms',
+        ' filter  jev  asking Jev about 4 tests in tests/todos.e2e.ts',
+        ' filter  jev  done 1.20s',
+        ' filter  areas  asking the model about 3 tests',
+        ' filter  × areas  timed out 302ms',
+        ' warn    areas  did not finish within 5 minutes, so it leaves nothing out',
         'interrupted while running filter "slow": tearing down (interrupt again to force)',
       ]);
-
-      const chunks: string[] = [];
-      const colored = new ListReporter({ write: (line) => chunks.push(line) }, { live: false, colors: true });
-      colored.handle(runStarted());
-      colored.handle({ type: 'setup', step: areas, state: 'started' });
-      colored.handle({ type: 'notice', target: 'filter', message: 'areas: asking the model about 3 tests' });
-      colored.handle({ type: 'setup', step: areas, state: 'finished', durationMs: 302, outcome });
-      expect(chunks.at(-1)).toBe(' \u001b[33m×\u001b[39m filter "areas" \u001b[33mtimed out 302ms\u001b[39m');
     });
 
-    it('prints a provisioning step only when it narrated, and never the collection', () => {
+    it('colors the label column and the state of each setup row and notice', () => {
+      const lines: string[] = [];
+      const reporter = new ListReporter({ write: (line) => lines.push(line) }, { live: false, colors: true });
+      const app = { kind: 'service', name: 'app', label: 'service "app"' } as const;
+      const areas = { kind: 'filter', name: 'areas' } as const;
+      const web = { kind: 'prepare', target: 'web', engine: 'playwright' } as const;
+      const collect = { kind: 'collect' } as const;
+
+      reporter.handle({ type: 'setup', step: app, state: 'started' });
+      reporter.handle({ type: 'notice', target: 'service', level: 'info', source: { kind: 'service', name: 'app' }, message: 'listening at http://127.0.0.1:4271/' });
+      reporter.handle({ type: 'setup', step: app, state: 'finished', durationMs: 92 });
+      reporter.handle({ type: 'setup', step: areas, state: 'started' });
+      reporter.handle({ type: 'notice', target: 'filter', level: 'info', source: { kind: 'filter' }, message: 'judging 2 files changed since 4f73721' });
+      reporter.handle({ type: 'setup', step: areas, state: 'finished', durationMs: 302, outcome: 'timed-out' });
+      reporter.handle({ type: 'notice', target: 'filter', level: 'warning', source: { kind: 'filter', name: 'areas' }, message: 'did not finish within 5 minutes' });
+      reporter.handle({ type: 'setup', step: web, state: 'started' });
+      reporter.handle({ type: 'notice', target: 'web', level: 'info', source: { kind: 'prepare', target: 'web' }, message: 'Downloading chromium...' });
+      reporter.handle({ type: 'setup', step: web, state: 'finished', durationMs: 13_200 });
+      reporter.handle({ type: 'setup', step: collect, state: 'started' });
+      reporter.handle({ type: 'setup', step: collect, state: 'finished', durationMs: 310 });
+      reporter.handle({ type: 'notice', target: 'collect', level: 'warning', source: { kind: 'collect' }, message: 'skipped tests/broken.e2e.ts' });
+      reporter.handle({ type: 'notice', target: 'web', level: 'info', source: { kind: 'worker', target: 'web' }, message: 'worker 1: watch live at https://live.example' });
+
+      expect(lines).toEqual([
+        ' \u001b[2mservice \u001b[22mapp  \u001b[2mlistening at http://127.0.0.1:4271/\u001b[22m',
+        ' \u001b[2mservice \u001b[22mapp  \u001b[2mready 92ms\u001b[22m',
+        ' \u001b[2mfilter  \u001b[22mjudging 2 files changed since 4f73721',
+        ' \u001b[2mfilter  \u001b[22m\u001b[33m×\u001b[39m areas  \u001b[33mtimed out 302ms\u001b[39m',
+        ' \u001b[33mwarn    \u001b[39mareas  \u001b[33mdid not finish within 5 minutes\u001b[39m',
+        ' \u001b[2mprepare \u001b[22mDownloading chromium...',
+        ' \u001b[2mprepare \u001b[22mplaywright for web  \u001b[2mprepared 13.20s\u001b[22m',
+        ' \u001b[33mwarn    \u001b[39m\u001b[33mskipped tests/broken.e2e.ts\u001b[39m',
+        ' \u001b[2minfo    \u001b[22mworker 1: watch live at https://live.example',
+      ]);
+    });
+
+    it('prints a provisioning step only when it narrated, and no collection that stayed silent', () => {
       const { lines, output } = capture();
       const reporter = plainReporter(output);
       reporter.handle(runStarted());
@@ -985,15 +1015,42 @@ describe('ListReporter', () => {
       reporter.handle({ type: 'setup', step: prepare, state: 'started' });
       reporter.handle({ type: 'setup', step: prepare, state: 'finished', durationMs: 2 });
       reporter.handle({ type: 'setup', step: prepare, state: 'started' });
-      reporter.handle({ type: 'notice', target: 'web', message: 'Downloading missing Playwright browsers (first run): chromium...' });
+      reporter.handle({ type: 'notice', target: 'web', level: 'info', source: { kind: 'prepare', target: 'web' }, message: 'Downloading missing Playwright browsers (first run): chromium...' });
       reporter.handle({ type: 'setup', step: prepare, state: 'finished', durationMs: 13_200 });
       reporter.handle(runFinished({ reportPath: 'r.json' }));
       expect(lines.filter((line) => line.includes('collected'))).toEqual([]);
       expect(lines.filter((line) => line.includes('prepared'))).toEqual([
-        ' ✓ playwright engine for target "web" prepared 13.20s',
+        ' prepare playwright for web  prepared 13.20s',
       ]);
-      // Provisioning is off the clock: no startup split for it.
       expect(lines.find((line) => line.includes('Duration'))).not.toContain('startup');
+    });
+
+    it('keeps each step that runs at once, so an engine provisioning beside services prints only its own narration and an interrupt names them all', () => {
+      const { lines, output } = capture();
+      const reporter = plainReporter(output);
+      reporter.handle(runStarted());
+      const web = { kind: 'prepare', target: 'web', engine: 'playwright' } as const;
+      const android = { kind: 'prepare', target: 'android', engine: 'mobile' } as const;
+      const compose = { kind: 'service', name: 'compose', label: 'service "compose"' } as const;
+      const db = { kind: 'service', name: 'db', label: 'service "db"' } as const;
+      reporter.handle({ type: 'setup', step: web, state: 'started' });
+      reporter.handle({ type: 'setup', step: compose, state: 'started' });
+      reporter.handle({ type: 'notice', target: 'web', level: 'info', source: { kind: 'prepare', target: 'web' }, message: 'Downloading missing Playwright browsers (first run): chromium...' });
+      reporter.handle({ type: 'setup', step: compose, state: 'finished', durationMs: 900 });
+      reporter.handle({ type: 'setup', step: android, state: 'started' });
+      reporter.handle({ type: 'setup', step: db, state: 'started' });
+      reporter.handle({ type: 'notice', target: 'service', level: 'info', source: { kind: 'service', name: 'db' }, message: 'reusing the process already serving http://127.0.0.1:5432/' });
+      reporter.handle({ type: 'setup', step: web, state: 'finished', durationMs: 13_200 });
+      reporter.handle({ type: 'setup', step: android, state: 'finished', durationMs: 4 });
+      reporter.handle({ type: 'setup', step: android, state: 'started' });
+      reporter.handle({ type: 'run-interrupted', mode: 'graceful' });
+      expect(lines.filter((line) => /^( service | prepare |interrupted)/u.test(line))).toEqual([
+        ' prepare Downloading missing Playwright browsers (first run): chromium...',
+        ' service compose  ready 900ms',
+        ' service db  reusing the process already serving http://127.0.0.1:5432/',
+        ' prepare playwright for web  prepared 13.20s',
+        'interrupted while starting service "db" and preparing mobile engine for target "android": tearing down (interrupt again to force)',
+      ]);
     });
 
     it('takes down a setup step that failed with a run error, so an interrupt after it does not name it', () => {
@@ -1001,15 +1058,45 @@ describe('ListReporter', () => {
       const lines: string[] = [];
       const reporter = plainReporter({ write: (line) => lines.push(line), raw: (text) => chunks.push(text) }, true);
       reporter.handle(runStarted());
-      const app = { kind: 'app', label: 'target "chromium" command', url: 'http://127.0.0.1:4310/' } as const;
+      const app = { kind: 'service', name: 'app', label: 'service "app"' } as const;
       reporter.handle({ type: 'setup', step: app, state: 'started' });
-      expect(chunks.at(-1)).toContain('starting target "chromium" command');
-      reporter.handle({ type: 'run-error', error: { category: 'infrastructure', code: 'APP_UNREACHABLE', message: 'the app command exited with code 1', retryable: false, phase: 'launch' } });
+      expect(chunks.at(-1)).toContain('starting service "app"');
+      reporter.handle({ type: 'run-error', error: { category: 'infrastructure', code: 'APP_UNREACHABLE', message: 'service "app" exited with code 1', retryable: false, phase: 'launch' } });
       expect(chunks.at(-1)).not.toContain('starting');
       reporter.handle({ type: 'run-interrupted', mode: 'graceful' });
       expect(lines.join('\n')).not.toContain('interrupted while starting');
     });
 
+    it.each([false, true])('leaves one blank line between setup rows or a worker notice and the first test, and none extra after a silent setup, live=%s', (live) => {
+      const planned = plan([{ file: 'tests/case.e2e.ts', tests: 1 }]);
+      const run = (beforeTest: (reporter: ListReporter) => void) => {
+        const lines: string[] = [];
+        const reporter = plainReporter({ write: (line) => lines.push(line), raw: () => undefined }, live);
+        reporter.handle(runStarted());
+        beforeTest(reporter);
+        reporter.handle(testStarted('a', 'alpha', 'chromium'));
+        reporter.handle(finished(result({ status: 'passed', id: 'a', title: ['alpha'] })));
+        reporter.handle(runFinished());
+        return lines.slice(3, lines.findIndex((line) => line.startsWith(' Test Files')));
+      };
+      const rows = live
+        ? [' ✓ |chromium| tests/case.e2e.ts (1 test) 120ms', '   ✓ alpha 120ms']
+        : ['   ✓ |chromium| tests/case.e2e.ts > alpha 120ms', ' ✓ |chromium| tests/case.e2e.ts (1 test) 120ms'];
+
+      const afterService = run((reporter) => {
+        serviceReady(reporter);
+        reporter.handle(planned);
+      });
+      expect(afterService).toEqual(['', ' service app  ready 900ms', '', ...rows, '']);
+
+      const afterWorkerNotice = run((reporter) => {
+        reporter.handle(planned);
+        workerNotice(reporter);
+      });
+      expect(afterWorkerNotice).toEqual(['', ' info    worker 1: watch live at https://live.example', '', ...rows, '']);
+
+      expect(run((reporter) => reporter.handle(planned))).toEqual(['', ...rows, '']);
+    });
   });
 
   describe('serial groups', () => {
@@ -1041,7 +1128,6 @@ describe('ListReporter', () => {
       ]);
       reporter.handle(runFinished({ status: 'failed', exitCode: 1 }));
       expect(lines).toContain('ASSERTION_FAILED: plan step failed');
-      // Usage is counted once, through the member lines, not again from the group.
       expect(lines.find((line) => line.trimStart().startsWith('AI'))).toContain('1.0k tokens · 1 model calls · typesafe-ai/jev');
     });
 
@@ -1322,7 +1408,6 @@ describe('ListReporter', () => {
         } as never);
       const shown = () => chunks.at(-1)!.replace(ANSI_PATTERN, '');
       step('s0', { phase: 'start', kind: 'agent', api: 'agent.act', label: 'pay' });
-      // An onAction hook takes a screenshot while the act runs.
       step('s1', { phase: 'start', kind: 'locator', api: 'screen.screenshot', label: 'after tap' });
       expect(shown()).toContain('screen.screenshot "after tap"');
       step('s0', { phase: 'activity', api: 'agent.act', activity: 'observe' });
@@ -1335,13 +1420,14 @@ describe('ListReporter', () => {
       expect(shown()).toContain('agent.act "pay"');
       expect(shown()).toContain('tap button "Pay"');
       expect(shown()).toContain('Acting');
+      step('s0', { phase: 'event', api: 'agent.act', event: { kind: 'network', detail: 'GET /api/cart 200', startedAt: new Date(0).toISOString(), durationMs: 12, status: 'passed', network: { method: 'GET', url: '/api/cart', status: 200 } } });
+      expect(shown()).toContain('Acting');
       expect(shown()).not.toContain('screen.screenshot');
       step('s0', { phase: 'end', kind: 'agent', api: 'agent.act', label: 'pay', status: 'passed', durationMs: 900, modelCalls: 1 });
       expect(shown()).not.toContain('Acting');
     });
 
     describe('test.step', () => {
-      /** Feeds step progress of attempt `a1` of test `t1`; `parent` is the index of the `test.step` around the step. */
       const feed = (reporter: ListReporter, testId = 't1') => (stepIndex: number, parent: number | undefined, progress: object) =>
         reporter.handle({
           type: 'step',
@@ -1366,7 +1452,6 @@ describe('ListReporter', () => {
         reporter.handle(testStarted('t1', 'pays', 'chromium'));
         const step = feed(reporter);
         const shown = () => chunks.at(-1)!.replace(ANSI_PATTERN, '');
-        // Two side by side: each one's steps stay under it however their ends interleave.
         step(0, undefined, { phase: 'start', ...group('Log in') });
         step(1, undefined, { phase: 'start', ...group('Check out') });
         step(2, 1, { phase: 'start', ...act });
@@ -1383,7 +1468,6 @@ describe('ListReporter', () => {
 
         reporter.handle(finished(result({ status: 'passed', id: 't1', title: ['pays'] })));
         const block = lines.slice(lines.findIndex((line) => line.includes('pays')) + 1).filter((line) => /[×✓]/.test(line));
-        // The passed `Type the password` had no agent step in it: it is not kept.
         expect(block).toEqual([
           '     × Log in 1.20s failed',
           '     ✓ Check out 1.20s',
@@ -1533,7 +1617,6 @@ describe('ListReporter', () => {
           progress: { ...progress, identity: { attemptId: 'a1', attemptIndex: 0, stepId, stepIndex: Number(stepId.slice(1)) } },
         } as never);
       const shown = () => chunks.at(-1)!.replace(ANSI_PATTERN, '');
-      // Promise.all: an assertion polls while an act runs beside it, and the assertion settles first.
       step('s0', { phase: 'start', kind: 'assertion', api: 'expect.toBeVisible', label: 'locator("p")' });
       step('s1', { phase: 'start', kind: 'agent', api: 'agent.act', label: 'pay' });
       step('s1', { phase: 'replay', api: 'agent.act', active: true });
@@ -1563,7 +1646,6 @@ describe('ListReporter', () => {
           progress: { ...progress, identity: { attemptId, attemptIndex: Number(attemptId.slice(1)), stepId: `${attemptId}:${stepIndex}`, stepIndex } },
         } as never);
       const shown = () => chunks.at(-1)!.replace(ANSI_PATTERN, '');
-      // The first attempt times out with its act still running: no end ever comes.
       step('a0', 0, { phase: 'start', kind: 'agent', api: 'agent.act', label: 'pay' });
       step('a1', 0, { phase: 'start', kind: 'locator', api: 'locator.tap', label: 'Pay' });
       step('a1', 0, { phase: 'end', kind: 'locator', api: 'locator.tap', label: 'Pay', status: 'passed', durationMs: 5, modelCalls: 0 });
@@ -1590,7 +1672,6 @@ describe('ListReporter', () => {
       step('a0', 0, { phase: 'start', kind: 'agent', api: 'agent.act', label: 'old pay' });
       step('a1', 0, { phase: 'start', kind: 'agent', api: 'agent.act', label: 'pay' });
       step('a1', 0, { phase: 'activity', api: 'agent.act', activity: 'observe' });
-      // The timed-out act's onAction hook still runs and takes a screenshot.
       step('a0', 1, { phase: 'start', kind: 'screen', api: 'screen.screenshot', label: 'after tap' });
       expect(shown()).not.toContain('screen.screenshot');
       step('a0', 1, { phase: 'end', kind: 'screen', api: 'screen.screenshot', label: 'after tap', status: 'passed', durationMs: 5, modelCalls: 0 });
@@ -1748,9 +1829,7 @@ describe('ListReporter', () => {
       };
       reporter.handle(testStarted('t1', 'orders a drink', 'chromium'));
       showStepPrompt(reporter, { steps: [{ step: held, number: 3 }], help: false, holdSteps: true, viewer: true });
-      // The same wait told again prints nothing.
       showStepPrompt(reporter, { steps: [{ step: held, number: 3 }], help: false, holdSteps: true, viewer: true });
-      // `h` lists every key on a line of its own.
       showStepPrompt(reporter, { steps: [{ step: held, number: 3 }], help: true, holdSteps: true, viewer: true });
       showStepPrompt(reporter, { steps: [{ step: held, number: 3 }, { step: { ...held, api: 'locator.click', label: 'Pay' }, number: 4 }], help: true, holdSteps: true });
       showStepPrompt(reporter, undefined);
@@ -1797,7 +1876,6 @@ describe('ListReporter', () => {
         ]);
         showStepPrompt(reporter, { steps: [{ step: held, number: 0 }], help: true, holdSteps: false, viewer: true });
         const help = chunks.at(-1)!.replace(ANSI_PATTERN, '').split('\n').filter((line) => line.trim() !== '');
-        // More than three keys get a row each.
         expect(help.slice(-5)).toEqual([
           'Paused (k3f9) at screen.pause()',
           '  press enter to resume',
@@ -1826,7 +1904,6 @@ describe('ListReporter', () => {
         source: { file: 'tests/coffee.e2e.ts', line: 9, column: 3 },
       };
 
-      // A wait no keyboard answers prints nothing.
       showStepPrompt(reporter, { steps: [{ step: held, number: 0 }], help: false, holdSteps: false, keyboard: false });
       showStepPrompt(reporter, { steps: [{ step: held, number: 0 }], help: false, holdSteps: false });
       expect(lines).toEqual([
@@ -1859,7 +1936,6 @@ describe('ListReporter', () => {
       try {
         const { chunks, lines, output } = liveCapture();
         const reporter = plainReporter(output, true);
-        // The header's configured label stands in on the row until the steps' own models do (#428).
         reporter.handle(runStarted({ model: 'custom/日本語エージェント' }));
         reporter.handle(plan([{ file: 'tests/a.e2e.ts', tests: 2 }]));
         const step = (id: string, provider: string, model: string, calls: number) =>
@@ -1886,7 +1962,6 @@ describe('ListReporter', () => {
         expect(() => encodeURIComponent(frame)).not.toThrow();
         const row = frame.replace(ANSI_PATTERN, '').split('\n').find((line) => line.trimStart().startsWith('AI '))!;
         expect(row).toMatch(/^ {9}AI {2}2\.2k tokens · 3 model calls · .*…$/u);
-        // Content stops at the width less WIDTH_MARGIN, then the ellipsis: one column under the terminal, never on it.
         expect(visibleWidth(row)).toBeLessThanOrEqual(59);
         expect(visibleWidth(row)).toBeGreaterThanOrEqual(57);
         expect(row).not.toContain('custom/日本語エージェント');
@@ -1931,12 +2006,12 @@ describe('ListReporter', () => {
       reporter.handle({
         type: 'notice',
         target: 'web',
+        level: 'info',
+        source: { kind: 'prepare', target: 'web' },
         message: 'Downloading missing Playwright browsers (first run): chromium...',
       });
-      expect(lines).toContain('ℹ Downloading missing Playwright browsers (first run): chromium...');
-      // The window is erased before the notice prints and repainted after it,
-      // so a first-run download narrates in scrollback instead of under the block.
-      // eslint-disable-next-line no-control-regex
+      expect(lines).toContain(' prepare Downloading missing Playwright browsers (first run): chromium...');
+      // oxlint-disable-next-line no-control-regex -- terminal escape sequences contain control characters
       const eraseIndex = chunks.findIndex((chunk) => /\u001b\[\d+A\u001b\[0J$/.test(chunk));
       const noticeIndex = chunks.findIndex((chunk) => chunk.includes('Downloading'));
       expect(eraseIndex).toBeGreaterThan(-1);
@@ -1991,7 +2066,6 @@ describe('ListReporter', () => {
       reporter.handle(finished(result({ status: 'passed', title: ['signs in'], id: 't1' })));
       const from = lines.indexOf('next');
       expect(from).toBeGreaterThan(-1);
-      // The fragment prints before the test's own line does.
       expect(lines.slice(from).some((line) => line.includes('signs in'))).toBe(true);
     });
 
@@ -2001,7 +2075,7 @@ describe('ListReporter', () => {
       reporter.handle(runStarted());
       reporter.handle(testStarted('t1', 'signs in', 'chromium'));
       reporter.handle({ type: 'output', target: 'chromium', pair: { testId: 't1', agent: 'default', repeat: 0 }, stream: 'stdout', text: 'one\n' });
-      reporter.handle({ type: 'notice', target: 'chromium', message: 'between' });
+      reporter.handle({ type: 'notice', target: 'chromium', level: 'info', source: { kind: 'worker', target: 'chromium' }, message: 'between' });
       reporter.handle({ type: 'output', target: 'chromium', pair: { testId: 't1', agent: 'default', repeat: 0 }, stream: 'stdout', text: 'two\n' });
       expect(lines.filter((line) => line.startsWith('stdout |'))).toHaveLength(2);
       expect(lines.at(-1)).toBe('two');
@@ -2038,13 +2112,10 @@ describe('ListReporter', () => {
         reporter.handle(plan([{ file: 'tests/case.e2e.ts', tests: 2 }]));
         reporter.handle(testStarted('t1', 'signs in', 'chromium'));
         const painted = (chunk: string) => chunk.split('\n').length - 1;
-        // The header took the rows above; the block takes every row under
-        // it but the cursor's, so the summary sits at the bottom of the screen.
         const above = lines.length;
         expect(painted(chunks.at(-1)!)).toBe(60 - 1 - above);
         expect(chunks.at(-1)!.replace(ANSI_PATTERN, '')).toMatch(/Duration {2}\d+m?s\n\n$/);
-        // A permanent notice above the block takes one row from it: no scroll.
-        reporter.handle({ type: 'notice', target: 'chromium', message: 'one more line' });
+        reporter.handle({ type: 'notice', target: 'chromium', level: 'info', source: { kind: 'worker', target: 'chromium' }, message: 'one more line' });
         expect(painted(chunks.at(-1)!)).toBe(60 - 1 - above - 1);
       } finally {
         restore();
@@ -2060,10 +2131,9 @@ describe('ListReporter', () => {
         reporter.handle(plan([{ file: 'tests/case.e2e.ts', tests: 2 }]));
         reporter.handle(testStarted('t1', 'signs in', 'chromium'));
         for (let i = 0; i < 40; i += 1) {
-          reporter.handle({ type: 'notice', target: 'chromium', message: `line ${i}` });
+          reporter.handle({ type: 'notice', target: 'chromium', level: 'info', source: { kind: 'worker', target: 'chromium' }, message: `line ${i}` });
         }
         const rows = chunks.at(-1)!.split('\n').length - 1;
-        // Fourteen running rows plus the frame and the summary, no more.
         expect(rows).toBeGreaterThanOrEqual(14 + 3 + 2);
         expect(rows).toBeLessThan(29);
         expect(chunks.at(-1)!).toContain('└── signs in');
@@ -2080,9 +2150,8 @@ describe('ListReporter', () => {
         reporter.handle(runStarted());
         reporter.handle(testStarted('t1', 'signs in', 'chromium'));
         const before = chunks.at(-1)!.split('\n').length - 1;
-        reporter.handle({ type: 'notice', target: 'chromium', message: 'x'.repeat(70) });
+        reporter.handle({ type: 'notice', target: 'chromium', level: 'info', source: { kind: 'worker', target: 'chromium' }, message: 'x'.repeat(70) });
         expect(lines.at(-1)).toContain('x'.repeat(70));
-        // Seventy-two visible characters on a forty-column terminal wrap onto two rows.
         expect(chunks.at(-1)!.split('\n').length - 1).toBe(before - 2);
       } finally {
         restore();
@@ -2119,7 +2188,7 @@ describe('ListReporter', () => {
         }
         const rowsPainted = chunks.map((chunk) => chunk.split('\n').length - 1);
         expect(Math.max(...rowsPainted)).toBeLessThanOrEqual(7);
-        // eslint-disable-next-line no-control-regex
+        // oxlint-disable-next-line no-control-regex -- terminal escape sequences contain control characters
         const rowsErased = chunks.map((chunk) => Number(/\u001b\[(\d+)A/.exec(chunk)?.[1] ?? 0));
         expect(Math.max(...rowsErased)).toBeLessThanOrEqual(7);
         expect(chunks.at(-1)).toContain('more running');
@@ -2184,7 +2253,7 @@ describe('ListReporter', () => {
     });
     reporter.handle(runFinished({ status: 'failed', exitCode: 1, reportPath: `/project/${esc}/report.json`, aiTracePath: `${esc}t.json` }));
     expect(raw.length).toBeGreaterThan(10);
-    // eslint-disable-next-line no-control-regex
+    // oxlint-disable-next-line no-control-regex -- terminal escape sequences contain control characters
     expect(raw.some((line) => /[\u0000-\u001f\u007f]/.test(line))).toBe(false);
   });
 
@@ -2203,10 +2272,6 @@ const GOLDEN_DIR = fileURLToPath(new URL('../fixtures/list-reporter/', import.me
 const UPDATE_GOLDENS = process.env['E2E_GOLDEN_UPDATE'] === '1';
 const FROZEN_NOW = new Date('2026-09-08T10:00:00.000Z');
 
-/**
- * Compares `text` with `tests/fixtures/list-reporter/<name>`. `E2E_GOLDEN_UPDATE=1`
- * rewrites the file instead; review the diff like any other change.
- */
 function expectGolden(name: string, text: string): void {
   const file = path.join(GOLDEN_DIR, name);
   if (UPDATE_GOLDENS) {
@@ -2217,16 +2282,11 @@ function expectGolden(name: string, text: string): void {
   expect(text).toBe(readFileSync(file, 'utf8'));
 }
 
-/** Masks what differs between releases and machines: the package version and, when given, a temporary project root. */
 function stable(text: string, root?: string): string {
   const versioned = text.replace(/ e2e v\S+ /g, ' e2e v<version> ');
   return root === undefined ? versioned : versioned.split(root).join('/project');
 }
 
-/**
- * Runs each test of the calling suite at an 80x30 terminal in UTC on a frozen
- * clock, so durations, start times, and spinner frames print the same on every machine.
- */
 function useGoldenTerminal(): void {
   let restoreSize: () => void = () => undefined;
   let savedTimeZone: string | undefined;
@@ -2244,7 +2304,6 @@ function useGoldenTerminal(): void {
   });
 }
 
-/** A finished `agent.act` step record with the model usage given and, optionally, its cache facts. */
 function agentStepRecord(
   label: string,
   usage: { provider: string; model: string; calls: number; inputTokens: number; outputTokens: number; estimatedCostUsd?: number },
@@ -2346,8 +2405,8 @@ describe('recording model mismatch', () => {
       delete cached.model;
       reporter.handle(finished(result({ status: 'passed', agent, attempts: [attempt({ steps: [cached] })] })));
       const replays = lines.filter((line) => line.includes('recorded with'));
-      expect(replays).toHaveLength(expected ? 1 : 0);
-      if (expected) expect(replays[0]).toContain('replayed · recorded with example/A');
+      const replayLine = expect.stringContaining('replayed · recorded with example/A');
+      expect(replays).toEqual(expected ? [replayLine] : []);
       expect(lines.join('\n')).not.toContain('configured model');
     }
   });
@@ -2356,15 +2415,14 @@ describe('recording model mismatch', () => {
 describe('ListReporter goldens', () => {
   useGoldenTerminal();
 
-  /** A step event for test `testId` on chromium. */
   const step = (testId: string, progress: RunEventOf<'step'>['progress']): RunEventFact => ({ type: 'step', testId, agent: 'default', repeat: 0, target: 'chromium', progress });
 
   it('prints a passing run: header with agents, model, and CI, a ready service, file blocks, usage, cache, and the summary', () => {
     const { lines, output } = capture();
     const reporter = plainReporter(output);
     reporter.handle({ ...(runStarted({ targets: ['chromium', 'firefox'], ci: true, model: 'openai/gpt-5.6-luna-fast' }) as RunEventOf<'run-started'>), agents: ['buyer', 'admin'] });
-    reporter.handle({ type: 'setup', step: { kind: 'service', label: 'service "compose"' }, state: 'started' });
-    reporter.handle({ type: 'setup', step: { kind: 'service', label: 'service "compose"' }, state: 'finished', durationMs: 43_000 });
+    reporter.handle({ type: 'setup', step: { kind: 'service', name: 'compose', label: 'service "compose"' }, state: 'started' });
+    reporter.handle({ type: 'setup', step: { kind: 'service', name: 'compose', label: 'service "compose"' }, state: 'finished', durationMs: 43_000 });
     reporter.handle(plan([{ file: 'tests/checkout.e2e.ts', tests: 2 }, { file: 'tests/home.e2e.ts', tests: 1 }]));
     reporter.handle(testStarted('pays', 'checkout > pays', 'chromium', 'tests/checkout.e2e.ts'));
     reporter.handle(step('pays', { phase: 'start', kind: 'agent', api: 'agent.act', label: 'pay for the cart' }));
@@ -2433,7 +2491,7 @@ describe('ListReporter goldens', () => {
     const { lines, output } = capture();
     const reporter = plainReporter(output);
     reporter.handle({ ...(runStarted({ model: 'gateway/openai/gpt-5.6-luna' }) as RunEventOf<'run-started'>), agents: ['ux'] });
-    reporter.handle({ type: 'setup', step: { kind: 'service', label: 'service "postgres"' }, state: 'started' });
+    reporter.handle({ type: 'setup', step: { kind: 'service', name: 'postgres', label: 'service "postgres"' }, state: 'started' });
     reporter.handle({ type: 'run-interrupted', mode: 'graceful' });
     reporter.handle({ type: 'run-interrupted', mode: 'forced' });
     reporter.handle({ type: 'run-stopped', failures: 3, limit: 3 });
@@ -2455,12 +2513,15 @@ describe('ListReporter goldens', () => {
     const reporter = plainReporter(output, true);
     const at = FROZEN_NOW.toISOString();
     reporter.handle(runStarted());
-    reporter.handle({ type: 'notice', target: 'chromium', message: 'Downloading missing Playwright browsers (first run): chromium...' });
+    const prepare = { kind: 'prepare', target: 'chromium', engine: 'playwright' } as const;
+    reporter.handle({ type: 'setup', step: prepare, state: 'started' });
+    reporter.handle({ type: 'notice', target: 'chromium', level: 'info', source: { kind: 'prepare', target: 'chromium' }, message: 'Downloading missing Playwright browsers (first run): chromium...' });
+    reporter.handle({ type: 'setup', step: prepare, state: 'finished', durationMs: 13_200 });
     snap('before the plan, no clock');
-    reporter.handle({ type: 'setup', step: { kind: 'service', label: 'service "compose"' }, state: 'started' });
+    reporter.handle({ type: 'setup', step: { kind: 'service', name: 'compose', label: 'service "compose"' }, state: 'started' });
     vi.advanceTimersByTime(900);
     snap('a setup step in flight');
-    reporter.handle({ type: 'setup', step: { kind: 'service', label: 'service "compose"' }, state: 'finished', durationMs: 900 });
+    reporter.handle({ type: 'setup', step: { kind: 'service', name: 'compose', label: 'service "compose"' }, state: 'finished', durationMs: 900 });
     reporter.handle(plan([{ file: 'tests/checkout.e2e.ts', tests: 2 }, { file: 'tests/home.e2e.ts', tests: 1 }, { file: 'tests/admin.e2e.ts', tests: 1 }]));
     snap('the plan');
     reporter.handle(testStarted('pays', 'pays', 'chromium', 'tests/checkout.e2e.ts'));
@@ -2549,7 +2610,6 @@ describe('explore runs', () => {
     });
   }
 
-  /** The whole exploration from its start to the closing assessment, as the run's stream carries it. */
   function play(reporter: ListReporter): void {
     reporter.handle(runStarted({ targets: ['web'] }));
     reporter.handle(plan([{ file: 'explore', target: 'web', tests: 1 }]));
@@ -2688,7 +2748,6 @@ describe('explore runs', () => {
     reporter.handle(explore({ phase: 'planning', closing: false }));
     expect(frames.at(-1)).toContain('↳ planning step 1 of 4');
     expect(frames.at(-1)).toContain('Steps  0 done of 4 · planning');
-    // The budget can end the run before the step cap: the planner is then writing the assessment, not a step.
     reporter.handle(explore({ phase: 'planning', closing: true }));
     expect(frames.at(-1)).toContain('↳ planning the closing assessment');
     expect(frames.at(-1)).toContain('Steps  0 done of 4 · closing');
@@ -2725,6 +2784,17 @@ describe('explore runs', () => {
     expect(lines).toContain('   ✓ 1  Cart 32.00s · 2 actions · 1 finding');
     expect(lines).toContain('   × 2  Checkout 91.00s · 1 finding failed');
     expect(lines.join('\n')).not.toContain('Failed Tests');
+  });
+
+  it('leaves one blank line between setup rows and the exploration', () => {
+    const { lines, output } = capture();
+    const reporter = plainReporter(output);
+    reporter.handle(runStarted({ targets: ['web'] }));
+    serviceReady(reporter);
+    reporter.handle(plan([{ file: 'explore', target: 'web', tests: 1 }]));
+    reporter.handle(testStarted('t1', GOAL, 'web', 'explore'));
+    reporter.handle(explore({ phase: 'started', goal: GOAL, budgets: { maxSteps: 4, timeoutMs: 300_000 } }));
+    expect(lines.slice(-3)).toEqual([' service app  ready 900ms', '', ` ❯ |web| Exploring  ${GOAL}`]);
   });
 
   it('keeps a failure that is not the findings verdict, such as a run that explored nothing', () => {
@@ -2848,6 +2918,95 @@ describe('line progress', () => {
     expect(lines.some((line) => line.includes('Failed Tests 1'))).toBe(true);
   });
 
+  it.each([
+    {
+      first: 'test output',
+      event: { type: 'output', target: 'chromium', pair: { testId: 'a', agent: 'default', repeat: 0 }, stream: 'stdout', text: 'hello\n' },
+      printed: 'hello\n.\n',
+    },
+    {
+      first: 'a pause',
+      event: {
+        type: 'paused', attachId: 'k3f9', testId: 'a', agent: 'default', repeat: 0, target: 'chromium', titlePath: ['alpha'], reason: 'pause',
+        steps: [{ number: 0, api: 'screen.pause', label: '' }],
+        keys: [{ key: 'enter', does: 'resume' }],
+      },
+      printed: 'paused (k3f9) in alpha [chromium]: screen.pause() · press enter to resume\n.\n',
+    },
+    { first: 'a mark', event: undefined, printed: '.\n' },
+  ] satisfies { first: string; event: RunEventFact | undefined; printed: string }[])('with dot, leaves one blank line between setup rows and $first', ({ event, printed }) => {
+    let text = '';
+    const progress = new DotProgress('stdout', (_stream, chunk) => { text += chunk; }, false);
+    const reporter = new ListReporter({ write: (line) => { text += `${line}\n`; } }, { live: false, colors: false, progress });
+    reporter.handle(runStarted());
+    serviceReady(reporter);
+    reporter.handle(plan([{ file: 'tests/case.e2e.ts', tests: 1 }]));
+    reporter.handle(testStarted('a', 'alpha', 'chromium'));
+    if (event !== undefined) reporter.handle(event);
+    reporter.handle(finished(result({ status: 'passed', id: 'a', title: ['alpha'] })));
+    reporter.handle(runFinished());
+    expect(text).toContain(` service app  ready 900ms\n\n${printed}\n Test Files`);
+  });
+
+  it('on a terminal, keeps one blank line between setup rows and the painted row until a failure prints its own', () => {
+    const frames: string[] = [];
+    const lines: string[] = [];
+    const reporter = new ListReporter(
+      { write: (line) => lines.push(line), raw: (text) => frames.push(text.replace(ANSI_PATTERN, '')) },
+      { live: true, colors: false, progress: new LineProgress() },
+    );
+    reporter.handle(runStarted());
+    serviceReady(reporter);
+    reporter.handle(plan([{ file: 'tests/case.e2e.ts', tests: 2 }]));
+    reporter.handle(testStarted('b', 'beta', 'chromium'));
+    expect(frames.at(-1)).toBe('\n[0/2] |chromium| tests/case.e2e.ts > beta (running)\n');
+
+    workerNotice(reporter);
+    expect(lines.slice(-2)).toEqual([' service app  ready 900ms', ' info    worker 1: watch live at https://live.example']);
+    expect(frames.at(-1)).toBe('\n[0/2] |chromium| tests/case.e2e.ts > beta (running)\n');
+
+    reporter.handle(failed());
+    expect(lines.slice(-5)).toEqual([
+      ' info    worker 1: watch live at https://live.example',
+      '',
+      ' FAIL  |chromium| tests/case.e2e.ts > beta',
+      'ASSERTION_FAILED: wrong value',
+      '',
+    ]);
+    expect(frames.at(-1)).toBe('[1/2] |chromium| tests/case.e2e.ts > beta (failed)\n');
+    reporter.handle(runFinished({ status: 'failed', exitCode: 1 }));
+  });
+
+  it('on a terminal after a silent setup, spaces the painted row from a worker notice printed before the first test, not from one printed after it', () => {
+    const run = (events: (reporter: ListReporter) => void) => {
+      const frames: string[] = [];
+      const reporter = new ListReporter(
+        { write: () => undefined, raw: (text) => frames.push(text.replace(ANSI_PATTERN, '')) },
+        { live: true, colors: false, progress: new LineProgress() },
+      );
+      reporter.handle(runStarted());
+      reporter.handle(plan([{ file: 'tests/case.e2e.ts', tests: 1 }]));
+      events(reporter);
+      const frame = frames.at(-1);
+      reporter.handle(runFinished());
+      return frame;
+    };
+    const started = testStarted('a', 'alpha', 'chromium');
+    const row = '[0/1] |chromium| tests/case.e2e.ts > alpha (running)\n';
+
+    const noticeFirst = run((reporter) => {
+      workerNotice(reporter);
+      reporter.handle(started);
+    });
+    expect(noticeFirst).toBe(`\n${row}`);
+
+    const testFirst = run((reporter) => {
+      reporter.handle(started);
+      workerNotice(reporter);
+    });
+    expect(testFirst).toBe(row);
+  });
+
   it('on a terminal, keeps one row painted under the log: the test that started or finished last', () => {
     const restore = withTerminalSize({ columns: 60, rows: 40 });
     try {
@@ -2855,7 +3014,6 @@ describe('line progress', () => {
       const lines: string[] = [];
       const output = { write: (line: string) => lines.push(line), raw: (text: string) => chunks.push(text) };
       const reporter = new ListReporter(output, { live: true, colors: false, progress: new LineProgress() });
-      /** The rows the last paint left under the log. */
       const painted = () => chunks.at(-1)!.replace(ANSI_PATTERN, '').split('\n').filter((row) => row !== '');
       reporter.handle(runStarted());
       expect(painted()).toEqual([]);
@@ -2869,7 +3027,6 @@ describe('line progress', () => {
       expect(painted()).toEqual(['[1/3] |chromium| tests/case.e2e.ts > alpha (passed)']);
       expect(lines.slice(logged)).toEqual([]);
 
-      // A permanent line erases the row and paints it back underneath.
       reporter.handle({ type: 'output', stream: 'stdout', text: 'runner says hi\n' });
       expect(lines.slice(logged)).toEqual(['stdout | runner', 'runner says hi']);
       expect(chunks.at(-2)).toBe('\u001b[1A\u001b[0J');
@@ -2879,7 +3036,6 @@ describe('line progress', () => {
       expect(lines.slice(-3)).toEqual([' FAIL  |chromium| tests/case.e2e.ts > beta', 'ASSERTION_FAILED: wrong value', '']);
       expect(painted()).toEqual(['[2/3] |chromium| tests/case.e2e.ts > beta (failed)']);
 
-      // A row wider than the terminal is one row that clips the test and keeps its state, so the erase stays exact.
       reporter.handle(testStarted('c', `gamma\n${'wide 漢字 '.repeat(12)}`, 'chromium'));
       expect(painted()).toEqual(['[2/3] |chromium| tests/case.e2e.ts > gamma wide… (running)']);
       reporter.handle(finished(result({ status: 'timed-out', id: 'c', title: [`gamma ${'wide '.repeat(12)}`], declarationIndex: 2, attempts: [failedAttempt('too slow')] })));
@@ -2897,7 +3053,6 @@ describe('line progress', () => {
 });
 
 describe('colors of a view that paints', () => {
-  // picocolors decides at import, from stdout and `CI`: a view on stderr beside a piped stdout gets false.
   const supported = picocolors.isColorSupported;
   beforeEach(() => {
     picocolors.isColorSupported = false;

@@ -1,7 +1,6 @@
-/** Touchscreen emulation through the public `launch(web({ touchscreen }))` API, in Chromium. */
 import { createServer } from 'node:http';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { launch, prepare, type Context, type PreparedEngine } from '@e2e-dev/core';
 import type { StepExecutor } from '@e2e-dev/core/agent';
 import type { LocatorAction, SemanticNode } from '@e2e-dev/core/engine';
@@ -37,15 +36,13 @@ const LISTEN = `<script>
   }
 </script>`;
 
-/** A list, a card, and a drop zone inside `open` and `close`, an ancestor that clips its overflow. */
 function wrapped(open: string, close: string): string {
   const content = `<div role="list" style="height:150px;overflow:auto"><div style="height:2000px">Rows</div></div><div role="button" aria-label="Card" style="width:80px;height:40px">Card</div><div role="region" aria-label="Drop" style="width:80px;height:40px;margin-left:150px">Drop</div>`;
   return `<!doctype html><style>body{margin:0}</style>${open}${content}${close}${LISTEN}`;
 }
 
-/** A page whose frame, styled with `frameStyle`, shows only a 300 by 300 list, below `before`. */
-function framedList(before: string, frameStyle: string): string {
-  return `<!doctype html><style>body{margin:0}</style>${before}<iframe style="display:block;border:0;width:300px;height:300px;${frameStyle}" srcdoc="<style>body{margin:0}</style><div role='list' style='height:300px;overflow:auto'><div style='height:3000px'>Rows</div></div>"></iframe>`;
+function framedList(before: string, frameStyle: string, frameAttributes = ''): string {
+  return `<!doctype html><style>body{margin:0}</style>${before}<iframe ${frameAttributes} style="display:block;border:0;width:300px;height:300px;${frameStyle}" srcdoc="<style>body{margin:0}</style><div role='list' style='height:300px;overflow:auto'><div style='height:3000px'>Rows</div></div>"></iframe>`;
 }
 
 const ROUTES: Record<string, string> = {
@@ -54,13 +51,13 @@ const ROUTES: Record<string, string> = {
   '/tiny': `<!doctype html><style>body{margin:0}</style><button style="border:0;width:200px;height:10px">Tiny</button>${LISTEN}`,
   '/labelled': `<!doctype html><label><input type="checkbox" style="position:absolute;opacity:0;width:0;height:0;margin:0">Accept</label>${LISTEN}`,
   '/list': `<!doctype html><div role="list" style="height:200px;overflow:auto;margin-top:300px"><button>Row</button><div style="height:2000px"></div></div><div style="height:3000px"></div>${LISTEN}`,
-  // A list taller than the 720 px viewport, so a drag of its share of the list runs into the viewport's edge.
   '/tall-list': `<!doctype html><style>body{margin:0}</style><div role="list" style="height:1400px;overflow:auto"><div style="height:6000px">Rows</div></div>`,
-  // A pane that covers the viewport's centre and ends 40 px below it, above a page that scrolls.
   '/pane-past-centre': `<!doctype html><style>body{margin:0}</style><div role="list" style="height:calc(50vh + 40px);overflow:auto"><div style="height:4000px">Rows</div></div><div style="height:3000px"></div>`,
   '/blocked-list': `<!doctype html><div role="list" style="height:200px;overflow:auto;margin-top:50px"><div style="height:2000px">Row</div></div><div role="dialog" style="position:fixed;inset:0;background:rgba(0,0,0,0.5)">Modal</div>${LISTEN}`,
   '/blocked-swipe-start': `<!doctype html><style>body{margin:0}</style><div role="list" style="height:200px;overflow:auto"><div style="height:2000px">Row</div></div><div style="position:fixed;left:0;right:0;top:140px;height:80px;background:rgba(0,0,0,0.5)">Bar</div>${LISTEN}`,
-  '/aria-disabled': `<!doctype html><button aria-disabled="true" style="width:120px;height:60px">Direct</button>${LISTEN}`,
+  '/aria-disabled': `<!doctype html><button aria-disabled="true" style="width:120px;height:60px">Direct</button>${LISTEN}<script>
+    document.addEventListener('keydown', (e) => { if (e.key === 'Shift') document.querySelector('button').ariaDisabled = 'false'; });
+  </script>`,
   '/swipe-navigates': `<!doctype html><style>body{margin:0}</style><div role="list" ontouchstart="location.href = '/swiped'" style="height:200px;overflow:auto"><div style="height:2000px">Rows</div></div>`,
   '/frame-swipe-navigates': `<!doctype html><style>body{margin:0}</style><iframe src="/swipe-navigates" style="border:0;width:300px;height:400px"></iframe>`,
   '/swiped': `<!doctype html><style>body{margin:0;height:3000px}</style><script>window.touches = 0; document.addEventListener('touchstart', () => { window.touches += 1; }, { passive: true })</script>`,
@@ -75,6 +72,17 @@ const ROUTES: Record<string, string> = {
       window.clicks += 1;
       document.getElementById('host').innerHTML = '<button aria-label="Like" style="width:120px;height:60px">Liked ' + window.clicks + '</button>';
     });
+  </script>`,
+  '/remount': `<!doctype html><div id="host"><button style="width:120px;height:60px">Pay</button></div><script>
+    window.paid = [];
+    const host = document.getElementById('host');
+    host.addEventListener('click', (event) => window.paid.push(event.target.className));
+    host.addEventListener('touchstart', () => { host.innerHTML = '<button class="pressed" style="width:120px;height:60px">Pay</button>'; });
+  </script>`,
+  '/removes-on-press': `<!doctype html><input id="address" aria-label="Address" value="12 m"><ul id="list" role="listbox" style="position:absolute;margin:0;padding:0;list-style:none;width:300px;background:#fff"><li role="option" style="padding:12px">12 Market Street</li><li role="option" style="padding:12px">120 Market Street</li></ul><p>Delivery time</p><p id="out">open</p>
+    <div id="backdrop" data-testid="backdrop" style="position:fixed;inset:0;background:#0006"></div><script>
+    for (const option of document.querySelectorAll('[role=option]')) option.onpointerdown = () => { document.querySelector('#address').value = option.textContent; document.querySelector('#list').remove(); };
+    document.querySelector('#backdrop').onpointerup = () => { document.querySelector('#backdrop').remove(); document.querySelector('#out').textContent = 'closed'; };
   </script>`,
   '/moving': `<!doctype html><style>body{margin:0}</style><button id="b" style="position:fixed;left:0;top:0;width:80px;height:40px">Move</button>${LISTEN}<script>
     document.getElementById('b').addEventListener('touchstart', () => {
@@ -95,7 +103,6 @@ const ROUTES: Record<string, string> = {
         });
       }
     </script>`,
-  // A card and a drop region, and a passive touchend listener that counts lifts.
   '/lift': `<!doctype html><style>body{margin:0}</style>
     <div role="button" aria-label="Card" style="position:fixed;left:20px;top:20px;width:80px;height:40px">Card</div>
     <div role="region" aria-label="Drop" style="position:fixed;left:220px;top:20px;width:80px;height:40px">Drop</div>
@@ -103,8 +110,6 @@ const ROUTES: Record<string, string> = {
       window.lifts = 0;
       document.addEventListener('touchend', () => { window.lifts += 1; }, { passive: true });
     </script>`,
-  // A card and a drop region, where a lift opens an alert in a task the touchend listener queues. The listener cancels
-  // the touch, so Chromium answers the lift once the listener returns, before the alert opens.
   '/lift-alert': `<!doctype html><style>body{margin:0}</style>
     <div role="button" aria-label="Card" style="position:fixed;left:20px;top:20px;width:80px;height:40px">Card</div>
     <div role="region" aria-label="Drop" style="position:fixed;left:220px;top:20px;width:80px;height:40px">Drop</div>
@@ -116,29 +121,22 @@ const ROUTES: Record<string, string> = {
         setTimeout(() => alert('lifted'), 0);
       }, { passive: false });
     </script>`,
-  // A scrollable page whose bottom half holds a nested scroller; a viewport swipe must still scroll the page measured at centre.
   '/viewport-nested-bottom': `<!doctype html><style>body{margin:0}</style>
     <div style="height:2400px">Page</div>
     <div id="nested" role="list" style="position:fixed;left:0;right:0;bottom:0;height:280px;overflow:auto;background:#eee"><div style="height:2000px">Nested</div></div>`,
-  // Below the viewport's centre, where a viewport swipe down would start: a band whose `touch-action` pans only up, one
-  // that pans nowhere, and a frame.
   '/pan-up-bottom': `<!doctype html><style>body{margin:0;height:3000px}</style><div style="position:fixed;left:0;right:0;bottom:0;height:280px;touch-action:pan-up">Band</div>${LISTEN}`,
   '/no-pan-bottom': `<!doctype html><style>body{margin:0;height:3000px}</style><div style="position:fixed;left:0;right:0;bottom:0;height:280px;touch-action:none">Band</div>${LISTEN}`,
   '/frame-bottom': `<!doctype html><style>body{margin:0;height:3000px}</style><iframe srcdoc="Frame" style="position:fixed;left:0;bottom:0;width:100%;height:280px;border:0"></iframe>${LISTEN}`,
-  // A page that shows a pane that scrolls across the viewport's centre once it scrolls, as a sticky player does.
   '/pane-on-scroll': `<!doctype html><style>body{margin:0;height:5000px}</style><div id="pane" role="list" style="display:none;position:fixed;left:0;right:0;top:300px;height:120px;overflow:auto"><div style="height:2000px">Pane</div></div>${LISTEN}<script>
     addEventListener('scroll', () => { document.getElementById('pane').style.display = 'block'; });
   </script>`,
-  // A full-viewport scrollable iframe: a multi-drag viewport swipe must keep sending drags inside the frame.
   '/full-frame': `<!doctype html><style>html,body,iframe{margin:0;width:100%;height:100%;border:0;display:block}</style><iframe srcdoc="<style>body{margin:0;height:5000px}</style>${LISTEN.replaceAll('"', '&quot;')}"></iframe>`,
-  // A list in a drawer that closes, or a list that leaves the page, once the list scrolls, above a page that scrolls.
   '/drawer-closes': `<!doctype html><style>body{margin:0;height:5000px}</style><div id="drawer" style="position:fixed;left:0;top:0;width:300px;height:400px"><div role="list" style="height:400px;overflow:auto"><div style="height:3000px">Rows</div></div></div>${LISTEN}<script>
     document.querySelector('[role=list]').addEventListener('scroll', () => { document.getElementById('drawer').style.transform = 'translateX(-300px)'; });
   </script>`,
   '/list-leaves': `<!doctype html><style>body{margin:0;height:5000px}</style><div role="list" style="position:fixed;left:0;top:0;width:300px;height:400px;overflow:auto"><div style="height:3000px">Rows</div></div>${LISTEN}<script>
     document.querySelector('[role=list]').addEventListener('scroll', (event) => event.target.remove());
   </script>`,
-  // A card and a drop region that a cover hides once a finger touches the card.
   '/cover-on-touch': `<!doctype html><style>body{margin:0}</style>
     <div role="button" aria-label="Card" style="position:fixed;left:20px;top:20px;width:80px;height:40px" ontouchstart="document.getElementById('cover').style.display = 'block'">Card</div>
     <div role="region" aria-label="Drop" style="position:fixed;left:220px;top:20px;width:80px;height:40px">Drop</div>
@@ -168,8 +166,7 @@ const ROUTES: Record<string, string> = {
   '/clipped-list': `<!doctype html><style>body{margin:0}</style><div style="margin-top:300px;height:200px;overflow:clip"><div role="list" style="height:600px;overflow:auto"><div style="height:3000px">Rows</div></div></div><div style="height:2000px"></div>${LISTEN}`,
   '/iframe-list': `<!doctype html><style>body{margin:0}</style><div style="height:200px"></div><iframe style="border:0;width:300px;height:400px" srcdoc="<style>body{margin:0}</style><div role='list' style='height:400px;overflow:auto'><div style='height:3000px'>Rows</div></div>"></iframe><div style="height:2000px"></div>`,
   '/mirrored-list': framedList('', 'transform:scaleX(-1)'),
-  // A fixed bar over the top 500 px of the viewport, which covers where a swipe on the list starts once the frame is
-  // scrolled to the viewport's centre.
+  '/scriptless-frame-list': framedList('', '', 'sandbox="allow-same-origin"'),
   '/covered-frame-list': framedList('<style>body{height:3000px}</style><div style="position:fixed;left:0;right:0;top:0;height:500px;background:rgba(0,0,0,0.5)">Bar</div><div style="height:1500px"></div>', ''),
   '/upload': `<!doctype html><button id="pick">Upload</button><input id="file" type="file" style="display:none">${LISTEN}<script>
     window.uploaded = '';
@@ -201,7 +198,6 @@ const ROUTES: Record<string, string> = {
       }, true);
     }
   </script>`,
-  // Once armed, a pointer that enters Go moves it away, so a click that presses Go without moving there first misses the move.
   '/hover-moves': `<!doctype html><style>body{margin:0}button{position:fixed;top:0;width:120px;height:60px;border:0}</style><button id="go" style="left:0">Go</button><button id="other" style="left:300px">Other</button><script>
     window.hits = [];
     const go = document.getElementById('go');
@@ -228,8 +224,7 @@ const ROUTES: Record<string, string> = {
     document.querySelector('[role=list]').scrollTop = 500;
   </script>`,
   '/frame-drawer': `<!doctype html><style>body{margin:0}iframe{position:fixed;left:0;top:0;width:300px;height:400px;border:0;transform:translateX(300px);transition:transform 450ms linear}iframe.open{transform:none}</style><iframe srcdoc="<style>body{margin:0}</style><div role='list' ontouchstart='parent.frameAt = parent.document.querySelector(&quot;iframe&quot;).getBoundingClientRect().x' style='height:400px;overflow:auto'><div style='height:3000px'>Rows</div></div>"></iframe>`,
-  // The page holds the touch until after the touch was cancelled, short of the step's deadline.
-  '/briefly-blocking-touch': `<!doctype html><style>body{margin:0}button{display:block;width:200px;height:100px;border:0}</style><script>window.heard = []</script><button ontouchstart="if (!window.blocked) { window.blocked = true; const end = Date.now() + 450; while (Date.now() < end); }" ontouchmove="heard.push('moved')">Block</button><button onclick="heard.push('Other')">Other</button>`,
+  '/briefly-blocking-touch': `<!doctype html><style>body{margin:0}button{display:block;width:200px;height:100px;border:0}</style><script>window.heard = []</script><button ontouchstart="if (!window.blocked) { window.blocked = true; const request = new XMLHttpRequest(); request.open('GET', '/held-touch', false); request.send(); }" ontouchmove="heard.push('moved')" ontouchcancel="heard.push('cancelled')">Block</button><button onclick="heard.push('Other')">Other</button>`,
   '/blocking-touch': `<!doctype html><style>body{margin:0}button{display:block;width:200px;height:100px;border:0}</style><script>window.heard = []</script><button ontouchstart="if (!window.blocked) { window.blocked = true; const end = Date.now() + 1500; while (Date.now() < end); }">Block</button><button onclick="heard.push('Other')" ontouchcancel="heard.push('cancelled')">Other</button>`,
   '/list-at-edge': `<!doctype html><style>body{margin:0}</style><div role="list" ontouchstart="window.touched = true" style="position:fixed;left:0;top:100%;width:200px;height:200px;overflow:auto"><div style="height:2000px">Rows</div></div>`,
   '/hidden-list-below': `<!doctype html><style>body{margin:0}</style><div style="height:2000px"></div><div role="list" aria-label="Hidden" style="visibility:hidden;height:200px;overflow:auto"><div style="height:2000px">Rows</div></div>`,
@@ -241,7 +236,6 @@ const ROUTES: Record<string, string> = {
   </script>`,
 };
 
-/** The first node of an observed tree with `name`. */
 function named(tree: SemanticNode, name: string): SemanticNode | undefined {
   if (tree.name === name) return tree;
   for (const child of tree.children ?? []) {
@@ -251,7 +245,6 @@ function named(tree: SemanticNode, name: string): SemanticNode | undefined {
   return undefined;
 }
 
-/** A scripted agent step that taps the button named Go. */
 const TAP_GO: StepExecutor = {
   name: 'tap-go',
   async runStep(context) {
@@ -263,7 +256,6 @@ const TAP_GO: StepExecutor = {
   },
 };
 
-/** A scripted agent step that scrolls the page down once. */
 const SCROLL_DOWN: StepExecutor = {
   name: 'scroll-down',
   async runStep(context) {
@@ -274,11 +266,13 @@ const SCROLL_DOWN: StepExecutor = {
 };
 
 describe('web({ touchscreen })', () => {
+  let whileTouchHeld = (): void => undefined;
+
   const server = createServer((request, response) => {
     void (async () => {
       const pathname = (request.url ?? '/').split('?')[0] ?? '/';
-      // A slow page, so a tap that returned before its navigation ended would read the old one.
       if (pathname === '/slow') await sleep(400);
+      if (pathname === '/held-touch') whileTouchHeld();
       if (pathname === '/list-below-fold') {
         const address = server.address();
         const port = address === null || typeof address === 'string' ? 0 : address.port;
@@ -301,8 +295,8 @@ describe('web({ touchscreen })', () => {
     const address = server.address();
     if (address === null || typeof address === 'string') throw new Error('test server has no port');
     url = `http://127.0.0.1:${address.port}`;
-    touchHost = prepare(web({ touchscreen: true }), { app: { url }, agents: { default: { executor: TAP_GO }, scroll: { executor: SCROLL_DOWN } } });
-    defaultHost = prepare(web(), { app: { url } });
+    touchHost = prepare(web({ touchscreen: true, app: { url } }), { agents: { default: { executor: TAP_GO }, scroll: { executor: SCROLL_DOWN } } });
+    defaultHost = prepare(web({ app: { url } }));
   }, 60_000);
 
   afterAll(async () => {
@@ -313,7 +307,6 @@ describe('web({ touchscreen })', () => {
 
   type Session = Context<ReturnType<typeof web>>;
 
-  /** The scroll offset `expression` reads once two frames in a row read the same: a fling has stopped. */
   async function settled(session: Session, expression: string): Promise<number> {
     let last = await session.screen.evaluate<number>(expression);
     for (let frames = 0; frames < 300; frames += 1) {
@@ -325,7 +318,6 @@ describe('web({ touchscreen })', () => {
     throw new Error(`${expression} never settled`);
   }
 
-  /** How far the finger travelled up the screen in each touch since the strokes were last cleared, from where it touched down to where it lifted. */
   async function strokes(session: Session): Promise<number[]> {
     return await session.screen.evaluate<number[]>('window.strokes.map(([from, to]) => from - to)');
   }
@@ -376,13 +368,14 @@ describe('web({ touchscreen })', () => {
   it('taps a viewport point and a locator position at the requested coordinates', async () => {
     await using session = await launch(touchHost);
     await session.screen.navigate('/');
-    await session.screen.tapAt({ x: 50, y: 30 });
+    await session.screen.evaluate("window.exact = [], addEventListener('touchstart', (event) => exact.push([event.touches[0].clientX, event.touches[0].clientY]))");
+    await session.screen.tapAt({ x: 49.5, y: 30.25 });
     await session.screen.getByRole('button', 'Go').tap({ position: { x: 12, y: 18 } });
     expect(await session.screen.evaluate<string[]>('window.events')).toEqual([
       'touchstart', 'touchend', 'click',
       'touchstart', 'touchend', 'click',
     ]);
-    expect(await session.screen.evaluate<[number, number][]>('window.touchPoints')).toEqual([[50, 30], [12, 18]]);
+    expect(await session.screen.evaluate<[number, number][]>('window.exact')).toEqual([[49.5, 30.25], [12, 18]]);
   });
 
   it('keeps emulating touch after context.storage.clear()', async () => {
@@ -405,11 +398,8 @@ describe('web({ touchscreen })', () => {
       );
       expect(listTop).toBeGreaterThan(0);
       expect(pageTopBefore).toBe(0);
-      // Blink can synthesize a hover-refresh mousemove at the existing pointer position during scroll,
-      // but the pointer itself must never move away from (10, 10) toward the swiped list.
       expect(movesAfterList.every(([x, y]) => x === 10 && y === 10)).toBe(true);
 
-      // The list is under the viewport's centre, so a viewport swipe scrolls it further, by at least half its height.
       const settledTop = await settled(session, LIST_TOP);
       await screen.evaluate('window.events = []');
       await screen.swipe({ direction: 'down' });
@@ -488,10 +478,10 @@ describe('web({ touchscreen })', () => {
     expect(await session.screen.evaluate<string[]>('window.events')).toContain('dblclick');
   });
 
-  it('waits for an element and its frame as a click does: refuses a disabled element, a covered frame, and a frame that never stops moving', async () => {
+  it('waits for an element and its frame as a click does: refuses a disabled element before it presses the modifiers, a covered frame, and a frame that never stops moving', async () => {
     await using session = await launch(touchHost);
     await session.screen.navigate('/aria-disabled');
-    await expect(session.screen.getByRole('button', 'Direct').tap({ timeout: 1_500 })).rejects.toMatchObject({
+    await expect(session.screen.getByRole('button', 'Direct').tap({ modifiers: ['Shift'], timeout: 1_500 })).rejects.toMatchObject({
       code: 'ACTION_FAILED',
       message: expect.stringContaining('is disabled'),
     });
@@ -531,13 +521,30 @@ describe('web({ touchscreen })', () => {
     expect(await session.screen.evaluate<[number, number][]>('window.touchPoints')).toEqual([[40, 20], [40, 20], [40, 20]]);
   });
 
+  it('taps a control the page remounts as the touch presses it, and the remounted control gets the click', async () => {
+    await using session = await launch(touchHost);
+    await session.screen.navigate('/remount');
+    await session.screen.getByRole('button', 'Pay').tap();
+    await session.screen.getByRole('button', 'Pay').tap();
+    expect(await session.screen.evaluate<string[]>('window.paid')).toEqual(['pressed', 'pressed']);
+  });
+
+  it('taps a backdrop and an option that the page removes in its own pointerup or pointerdown handler, as Playwright does', async () => {
+    await using session = await launch(touchHost);
+    await session.screen.navigate('/removes-on-press');
+    await session.screen.getByTestId('backdrop').tap();
+    await session.screen.getByRole('option', '120 Market Street').tap();
+    expect(await session.screen.evaluate<[string, string]>("[document.querySelector('#out').textContent, document.querySelector('#address').value]")).toEqual(['closed', '120 Market Street']);
+  });
+
   it('dispatches touch hold for longPress() without advancing click detail', async () => {
     await using session = await launch(touchHost);
     await session.screen.navigate('/');
     await session.screen.getByRole('button', 'Go').longPress({ duration: 250 });
     const times = await session.screen.evaluate<[string, number][]>('window.touchTimes');
     expect(times.map(([type]) => type)).toEqual(['touchstart', 'touchend']);
-    const [[, down = 0] = [], [, up = 0] = []] = times;
+    const down = times[0]![1];
+    const up = times[1]![1];
     expect(up - down).toBeGreaterThanOrEqual(220);
     const events = await session.screen.evaluate<string[]>('window.events');
     expect(events.slice(0, 2)).toEqual(['touchstart', 'touchend']);
@@ -551,7 +558,6 @@ describe('web({ touchscreen })', () => {
     const startedAt = Date.now();
     await expect(session.screen.getByRole('button', 'Go').longPress({ duration: 5_000, timeout: 1_200 })).rejects.toThrow();
     expect(await session.screen.evaluate<string[]>('window.events')).toEqual(['touchstart', 'touchcancel']);
-    // The hold ends 100 ms before the step's timeout, which leaves the cancel the time it takes to reach the page.
     const held = (await session.screen.evaluate<number>('window.cancelledAt')) - startedAt;
     expect(held).toBeGreaterThan(900);
     expect(held).toBeLessThan(1_200);
@@ -592,8 +598,9 @@ describe('web({ touchscreen })', () => {
     expect(await session.screen.evaluate<number>('window.lifts')).toBe(4);
   });
 
-  it('completes a drag or directional swipe within its timeout when its lift opens an alert the dialog handler answers only after that timeout', async () => {
+  it('completes a tap, drag, or directional swipe within its timeout when its lift opens an alert the dialog handler answers only after that timeout', async () => {
     for (const run of [
+      (session: Session) => session.screen.getByRole('button', 'Card').tap({ timeout: 1_200 }),
       (session: Session) => session.screen.getByRole('button', 'Card').dragTo(session.screen.getByRole('region', 'Drop'), { timeout: 1_200 }),
       (session: Session) => session.screen.getByRole('list').swipe({ direction: 'down', duration: 100, timeout: 1_200 }),
     ]) {
@@ -602,7 +609,6 @@ describe('web({ touchscreen })', () => {
       const types: string[] = [];
       await session.onDialog(async (dialog) => {
         types.push(dialog.type);
-        // A handler slower than the step's timeout.
         await sleep(1_600);
         await dialog.accept();
       });
@@ -622,13 +628,23 @@ describe('web({ touchscreen })', () => {
   });
 
   it('fails a swipe whose touch the page holds past its timeout as a touch cut short, and lifts its finger', async () => {
-    await using session = await launch(web({ touchscreen: true }), { app: { url }, timeout: 500 });
+    const timeout = 10_000;
+    await using session = await launch(web({ touchscreen: true, app: { url } }), { timeout });
     await session.screen.navigate('/briefly-blocking-touch');
+
+    whileTouchHeld = () => {
+      vi.advanceTimersByTime(timeout - 50);
+      vi.useRealTimers();
+    };
+    onTestFinished(() => void vi.useRealTimers());
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+
     await expect(session.screen.swipe({ from: { x: 100, y: 80 }, to: { x: 100, y: 20 } })).rejects.toMatchObject({
       message: expect.stringContaining('the touch was cancelled before it ended'),
     });
+
     await session.screen.tapAt({ x: 100, y: 150 });
-    expect(await session.screen.evaluate('window.heard')).toEqual(['Other']);
+    expect(await session.screen.evaluate('window.heard')).toEqual(['cancelled', 'Other']);
   });
 
   it('taps a point with a timeout of a tenth of a second', async () => {
@@ -639,20 +655,18 @@ describe('web({ touchscreen })', () => {
   });
 
   it('fails a paced swipe that outlasts the step timeout as a timeout, with the finger lifted', async () => {
-    await using host = await launch(web({ touchscreen: true }), { app: { url }, timeout: 4_000 });
+    await using host = await launch(web({ touchscreen: true, app: { url } }), { timeout: 4_000 });
     await host.screen.navigate('/drag');
     await expect(host.screen.swipe({ from: { x: 40, y: 120 }, to: { x: 240, y: 120 }, duration: 10_000 })).rejects.toMatchObject({
       code: 'ACTION_FAILED',
       message: expect.stringContaining('timed out'),
     });
-    expect((await host.screen.evaluate<[string, number, number][]>('window.drag')).at(-1)?.[0]).toBe('touchcancel');
+    await expect.poll(async () => (await host.screen.evaluate<[string, number, number][]>('window.drag')).at(-1)?.[0], { timeout: 5_000 }).toBe('touchcancel');
   }, 15_000);
 
   it('refuses a touch drag onto a covered destination before any touch', async () => {
     await using session = await launch(touchHost);
     await session.screen.navigate('/blocked-drag');
-    // The source's checks and the destination's come out of one timeout, and the cover is found only once the destination
-    // is hit-tested: on a slow runner, 500 ms ran out on the source's checks first.
     await expect(
       session.screen.getByRole('button', 'Card').dragTo(session.screen.getByRole('region', 'Drop'), { timeout: 1_500 }),
     ).rejects.toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('would receive the click') });
@@ -674,7 +688,6 @@ describe('web({ touchscreen })', () => {
     await session.screen.navigate('/cover-on-touch');
     await expect(session.screen.getByRole('button', 'Card').dragTo(session.screen.getByRole('region', 'Drop'), { timeout: 1_000 })).rejects.toMatchObject({
       code: 'ACTION_FAILED',
-      // Only input that may have reached the page names the pressed source.
       message: expect.stringMatching(/the drop target .*would receive the click, and the source was already pressed/),
     });
     expect(await session.screen.evaluate<string[]>('window.events')).toEqual(['touchstart', 'touchcancel']);
@@ -768,30 +781,34 @@ describe('web({ touchscreen })', () => {
     await expect.poll(() => session.screen.evaluate<string>('location.pathname')).toBe('/');
   });
 
-  it('presses the modifiers before it finds where to tap', async () => {
+  it('taps the element where a held modifier moves it', async () => {
     await using session = await launch(touchHost);
     await session.screen.navigate('/shift-moves');
     await session.screen.getByRole('button', 'Go').doubleTap({ modifiers: ['Shift'] });
     expect(await session.screen.evaluate<string[]>('window.hits')).toEqual(['go+shift', 'go+shift']);
   });
 
-  it('leaves a key the test holds down when a tap asks for it too, temporarily replaces other held modifiers, and restores them afterward', async () => {
+  it('leaves a key the test holds down when a tap asks for it too, temporarily replaces other held modifiers, an empty list included, and restores them afterward', async () => {
     await using session = await launch(touchHost);
     await session.screen.navigate('/held-keys');
     await session.screen.keyboard.down('Shift');
     await session.screen.getByRole('button', 'Go').tap({ modifiers: ['Shift'] });
     await session.screen.getByRole('button', 'Go').tap({ modifiers: ['Shift', 'Alt'] });
     await session.screen.getByRole('button', 'Go').tap({ modifiers: ['Alt'] });
+    await session.screen.getByRole('button', 'Go').tap({ modifiers: [] });
+    await session.screen.getByRole('button', 'Go').click({ modifiers: [] });
     await session.screen.getByRole('button', 'Go').click();
     await session.screen.keyboard.up('Shift');
     const seen = await session.screen.evaluate<string[]>('window.seen');
     expect(seen.filter((event) => event.startsWith('key'))).toEqual([
       'keydown:Shift+shift',
       'keydown:Alt+shift+alt', 'keyup:Alt+shift',
-      'keyup:Shift', 'keydown:Alt+alt', 'keyup:Alt', 'keydown:Shift+shift',
+      'keydown:Alt+shift+alt', 'keyup:Shift+alt', 'keyup:Alt', 'keydown:Shift+shift',
+      'keyup:Shift', 'keydown:Shift+shift',
+      'keyup:Shift', 'keydown:Shift+shift',
       'keyup:Shift',
     ]);
-    expect(seen.filter((event) => event.startsWith('click'))).toEqual(['click+shift', 'click+shift+alt', 'click+alt', 'click+shift']);
+    expect(seen.filter((event) => event.startsWith('click'))).toEqual(['click+shift', 'click+shift+alt', 'click+alt', 'click', 'click', 'click+shift']);
   });
 
   it('swipes a page at least its distance of the viewport, whether or not its touch listeners block scrolling', async () => {
@@ -861,9 +878,9 @@ describe('web({ touchscreen })', () => {
     expect(await session.screen.evaluate<number>(FRAME_LIST_TOP)).toBeGreaterThanOrEqual(200);
   });
 
-  it('swipes a list in a mirrored frame, and in a frame the page covers where the swipe would start until the frame scrolls clear', async () => {
+  it('swipes a list in a mirrored frame, in a sandboxed frame that runs no script, and in a frame the page covers where the swipe would start until the frame scrolls clear', async () => {
     await using session = await launch(touchHost);
-    for (const route of ['/mirrored-list', '/covered-frame-list']) {
+    for (const route of ['/mirrored-list', '/scriptless-frame-list', '/covered-frame-list']) {
       await session.screen.navigate(route);
       await session.screen.frameLocator('iframe').getByRole('list').swipe({ direction: 'down', timeout: 3_000 });
       expect(await session.screen.evaluate<number>(FRAME_LIST_TOP), route).toBeGreaterThanOrEqual(150);
@@ -882,7 +899,6 @@ describe('web({ touchscreen })', () => {
     const cases: [number, number][] = [[0.5, 1], [0.65, 1], [0.6501, 2], [0.75, 2], [1, 2]];
     for (const [distance, drags] of cases) {
       const label = `${distance}`;
-      // Each drag moves the finger as far as its share of the scroll, and further by the few pixels Chromium waits before a touch pans.
       const travel = (200 * distance) / drags;
       const expectDrags = async (): Promise<void> => {
         const moved = await strokes(session);
@@ -898,7 +914,6 @@ describe('web({ touchscreen })', () => {
       const first = await settled(session, LIST_TOP);
       expect(first, label).toBeGreaterThanOrEqual(200 * distance);
 
-      // A viewport swipe is sized by the list under the viewport's centre, which it scrolls.
       await session.screen.evaluate('window.strokes = []');
       await session.screen.swipe({ direction: 'down', distance });
       await expectDrags();
@@ -939,7 +954,6 @@ describe('web({ touchscreen })', () => {
     expect(await settled(session, 'window.scrollY')).toBeGreaterThan(0);
     expect(await session.screen.evaluate<number>('document.getElementById("nested").scrollTop')).toBe(0);
 
-    // The band and the frame start 280 px above the 720 px viewport's bottom edge.
     for (const route of ['/pan-up-bottom', '/no-pan-bottom', '/frame-bottom']) {
       await session.screen.navigate(route);
       await session.screen.swipe({ direction: 'down' });
@@ -984,6 +998,25 @@ describe('web({ touchscreen })', () => {
     const [slow = 0, fast = 0] = scrolled;
     expect(slow).toBeGreaterThanOrEqual(100);
     expect(fast).toBeGreaterThan(slow);
+  });
+
+  it('lets a list coast after a short swipe while the test process is too busy to send each move on time', async () => {
+    await using session = await launch(touchHost);
+    await session.screen.navigate('/list');
+    const busy = setInterval(() => {
+      const until = performance.now() + 50;
+      while (performance.now() < until);
+    }, 0);
+
+    try {
+      await session.screen.getByRole('list').swipe({ direction: 'down', distance: 0.5, duration: 100 });
+    } finally {
+      clearInterval(busy);
+    }
+
+    const scrolled = await settled(session, LIST_TOP);
+    expect(scrolled).toBeGreaterThan(200);
+    expect(scrolled).toBeLessThan(600);
   });
 
   it('swipes and drags inside inline, display: contents, svg, scaled-up, and zoomed ancestors that clip their overflow', async () => {
@@ -1046,7 +1079,6 @@ describe('web({ touchscreen })', () => {
     await session.screen.navigate('/agent');
     await session.agent.act('scroll down', { agent: 'scroll' });
     const [scrolled, height] = await session.screen.evaluate<[number, number]>('[window.scrollY, window.innerHeight]');
-    // The agent scrolls half the viewport, and the page coasts on once the finger lifts.
     expect(scrolled).toBeGreaterThanOrEqual(Math.round(height * 0.5));
     expect(await session.screen.evaluate<string[]>('window.heard')).toEqual(['pointerdown:touch', 'touchstart']);
   });
@@ -1060,14 +1092,12 @@ describe('web({ touchscreen })', () => {
         `({ maxTouchPoints: navigator.maxTouchPoints > 0, onTouchStart: 'ontouchstart' in window, coarse: matchMedia('(pointer: coarse)').matches, noHover: matchMedia('(hover: none)').matches })`,
       );
       expect(await read()).toEqual({ maxTouchPoints: expected, onTouchStart: expected, coarse: expected, noHover: expected });
-      if (expected) {
-        // Taller than the 720 px viewport, so the screenshot captures beyond it.
-        await session.screen.evaluate(`document.body.style.height = '2000px'`);
-        await session.screen.screenshot({ fullPage: true });
-        expect(await read()).toEqual({ maxTouchPoints: true, onTouchStart: true, coarse: true, noHover: true });
-        await session.screen.getByRole('button', 'Go').tap();
-        expect(await session.screen.evaluate<string[]>('window.events')).toEqual(['touchstart', 'touchend', 'click']);
-      }
+      await session.screen.evaluate(`document.body.style.height = '2000px'`);
+      await session.screen.screenshot({ fullPage: true });
+      expect(await read()).toEqual({ maxTouchPoints: expected, onTouchStart: expected, coarse: expected, noHover: expected });
+      await session.screen.getByRole('button', 'Go').tap();
+      const events = await session.screen.evaluate<string[]>('window.events');
+      expect(events).toEqual(expected ? ['touchstart', 'touchend', 'click'] : ['click']);
     }
   });
 });
@@ -1108,7 +1138,6 @@ describe('a touch gesture on an observed element that left the page', () => {
 });
 
 describe('a touch swipe split into drags', () => {
-  /** A list whose `blocked`th touch holds the page for `ms`, counting each touch's start, end, and cancel. */
   function list(blocked: number, ms: number): string {
     return `<div role="list" aria-label="Rows" style="height:200px;overflow:auto"><div style="height:2000px">Rows</div></div><script>
       window.touches = [];
@@ -1124,7 +1153,6 @@ describe('a touch swipe split into drags', () => {
     </script>`;
   }
 
-  /** Swipes the Rows list on `content` and answers what the swipe failed with, and the page. */
   async function swipeList(content: string, action: { readonly distance: number; readonly durationMs: number }, timeoutMs: number): Promise<{ readonly error: unknown; readonly page: Awaited<ReturnType<typeof testPage>> }> {
     const { worker } = await startWorker({ touchscreen: true });
     const opened = await openHandle(worker);
@@ -1154,16 +1182,12 @@ describe('a touch swipe split into drags', () => {
   });
 
   it('starts no later drag once its timeout has no room for it, and reports the swipe as possibly committed', async () => {
-    // The first touch holds the page long enough that the first drag ends with less time left than a drag takes, and
-    // seconds before the call's end, so a slow machine cannot cut the first drag short.
     const { error, page } = await swipeList(list(1, 2_500), { distance: 1, durationMs: 3_000 }, 8_000);
     expect(error).toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED', cause: { code: 'OPERATION_TIMEOUT' } });
-    // Chromium sends the touchend of a touch that scrolls without waiting for the page, so the page can read it later.
     await expect.poll(() => page.evaluate('window.touches')).toEqual(['touchstart', 'touchend']);
   });
 
   it('reports a later drag cut short by its timeout as possibly committed', async () => {
-    // The second touch holds the page past the call's end.
     const { error, page } = await swipeList(list(2, 3_000), { distance: 1, durationMs: 300 }, 2_000);
     expect(error).toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED', cause: { code: 'OPERATION_TIMEOUT' } });
     await expect.poll(() => page.evaluate('window.touches'), { timeout: 5_000 }).toEqual(['touchstart', 'touchend', 'touchstart', 'touchcancel']);
@@ -1182,9 +1206,7 @@ describe('a touch swipe split into drags', () => {
     </script>`;
     const { error, page } = await swipeList(content, { distance: 0.5, durationMs: 400 }, 10_000);
     expect(error).toBeUndefined();
-    // Chromium sends the touchend of a touch that scrolls without waiting for the page, so the page can read it later.
     await expect.poll(() => page.evaluate<number[]>('window.times')).toHaveLength(2);
-    // Each of the drag's 25 moves takes the page 60 ms, so moves that each waited for their answer would take 1.5 s.
     const [start = 0, end = 0] = await page.evaluate<number[]>('window.times');
     expect(end - start).toBeGreaterThan(0);
     expect(end - start).toBeLessThan(1_000);

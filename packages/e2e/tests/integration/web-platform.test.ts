@@ -372,8 +372,6 @@ test('a route handler assertion that no step follows, then a teardown that navig
 });
 `;
 
-// A local file the wrapped schemes would load. Each test navigates once and
-// fails with POLICY_DENIED; a navigation that went through fails differently.
 const WRAPPED_SCHEMES = `import { test } from '@e2e-dev/web';
 const marker = new URL('../marker.txt', import.meta.url).href;
 const leakCheck = async (screen) => {
@@ -403,15 +401,22 @@ test('screen.navigate refuses view-source', async ({ app, screen }) => {
 });
 `;
 
-// Loaded from a config file, as a project loads it: the engine's `e2e/engine`
-// and the runner's core are two module copies, so `instanceof` cannot tell a
-// runner error apart and a missing node must still keep the matcher polling.
 const CLASSES = `import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
 
 test('class assertions poll for a node that arrives late', async ({ context, screen }) => {
-  await screen.navigate('/classes');
-  await expect(screen.locator('#late-card')).toHaveClass('card late', { timeout: 1800 });
+  await screen.navigate('/about');
+  await Promise.all([
+    expect(screen.locator('#late-card')).toHaveClass('card late', { timeout: 5_000 }),
+    screen.evaluate(() => {
+      setTimeout(() => {
+        const card = document.createElement('div');
+        card.id = 'late-card';
+        card.className = 'card late';
+        document.body.append(card);
+      }, 600);
+    }),
+  ]);
 });
 
 test('reads wait for a node that arrives late', async ({ screen }) => {
@@ -473,16 +478,19 @@ test('waitForURL reads URL globs, and toHaveURL compares exactly, as in Playwrig
   await expect(screen).toHaveURL('/classes?filter={"a":1}');
 });
 
+test('toHaveURL reads the URL without its text fragment directive, as in Playwright', async ({ screen }) => {
+  await screen.navigate('/classes#cards:~:text=card');
+  await expect(screen).toHaveURL('/classes#cards');
+  await screen.navigate('/classes?tab=a#:~:text=card');
+  await expect(screen).toHaveURL('/classes?tab=a');
+});
+
 test('a URL glob prints as written', async ({ context, screen }) => {
   await screen.navigate('/classes');
   await screen.waitForURL('**/checkout', { timeout: 300 });
 });
 `;
 
-// A route predicate, which Playwright accepts and a migrated test may still
-// pass, is refused instead of reading as a pattern that matches everything;
-// the two waits take one, as Playwright's do. An option the call does not
-// take is refused instead of leaving it on its default.
 const URL_PATTERNS = `import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
 
@@ -612,6 +620,7 @@ describe('web platform integration', () => {
     'reads wait for a node that arrives late',
     'toHaveURL ignoreCase folds the comparison',
     'waitForURL reads URL globs, and toHaveURL compares exactly, as in Playwright',
+    'toHaveURL reads the URL without its text fragment directive, as in Playwright',
     'string and RegExp URL patterns match what they name',
     'toHaveRole compares the role the tree reads',
     'toBeEmpty reads an input or textarea by value and anything else by text content',
@@ -644,12 +653,10 @@ describe('web platform integration', () => {
     expect(error?.code).toBe('ACTION_FAILED');
     const timing = /^no download started within (\d+)ms; the trigger resolved after (\d+)ms$/.exec(error?.message ?? '');
     expect(timing).not.toBeNull();
-    // The operation reports its remaining budget after setup, capped by the requested 500ms.
     const waitMs = Number(timing?.[1]);
     expect(waitMs).toBeGreaterThan(0);
     expect(waitMs).toBeLessThanOrEqual(500);
     const triggerMs = Number(timing?.[2]);
-    // The trigger sleeps 200ms; a timer can fire a millisecond or two early.
     expect(triggerMs).toBeGreaterThanOrEqual(190);
   });
 
@@ -684,7 +691,7 @@ test('resize', async ({ app, context, screen }) => {
     }, {
       appUrl: app.url,
       configSource: `import { web } from '@e2e-dev/web';
-export default { targets: [{ name: 'scaled', engine: web({ deviceScaleFactor: 2 }), app: { url: process.env.APP_URL } }] };`,
+export default { targets: [{ name: 'scaled', engine: web({ deviceScaleFactor: 2, app: { url: process.env.APP_URL } }) }] };`,
       runOptions: { updateSnapshots: true },
     });
     try {
@@ -713,6 +720,38 @@ export default { targets: [{ name: 'scaled', engine: web({ deviceScaleFactor: 2 
     }
   });
 
+  it('scrolls a locator screenshot into view again once later content pushes it out of the viewport', async () => {
+    const pushed = await runProjectWithConfigFile({
+      'tests/pushed.e2e.ts': `import { test } from '@e2e-dev/web';
+import { expect } from 'e2e';
+
+test('pushed', async ({ app, screen }) => {
+  await app.open();
+  await screen.evaluate(() => {
+    document.documentElement.style.overflowAnchor = 'none';
+    document.body.innerHTML = '<div id="spacer" style="height: 2000px"></div><section data-testid="card" style="width: 200px; height: 100px; background: rgb(0, 0, 255)"></section>';
+    addEventListener('scroll', () => { document.getElementById('spacer')!.style.height = '4000px'; }, { once: true });
+  });
+  await expect(screen.getByTestId('card')).toHaveScreenshot('card.png');
+});`,
+    }, {
+      appUrl: app.url,
+      configSource: `import { web } from '@e2e-dev/web';
+export default { assertionTimeout: 4_000, targets: [{ name: 'chromium', engine: web({ browser: 'chromium', app: { url: process.env.APP_URL } }) }] };`,
+      runOptions: { updateSnapshots: true },
+    });
+    try {
+      const result = resultByTitle(pushed.outcome, 'pushed');
+      expect(result.status, JSON.stringify(result.attempts[0]?.error)).toBe('passed');
+      const snapshotsDir = path.join(pushed.project.dir, 'tests', 'pushed.e2e.ts-snapshots');
+      const file = readdirSync(snapshotsDir).find((entry) => entry.startsWith('card-'));
+      const bytes = readFileSync(path.join(snapshotsDir, file!));
+      expect([bytes.readUInt32BE(16), bytes.readUInt32BE(20)]).toEqual([200, 100]);
+    } finally {
+      pushed.project.cleanup();
+    }
+  });
+
   it('sets a viewport before the first navigation without opening a page', () => {
     const result = resultByTitle(outcome, 'a viewport set before the first navigation opens no page');
     expect(result.attempts[0]!.steps.map((step) => [step.api, step.status])).toEqual([
@@ -723,8 +762,6 @@ export default { targets: [{ name: 'scaled', engine: web({ deviceScaleFactor: 2 
   });
 
   it('fails toHaveValue on a textarea against the raw value, and prints what it compared', () => {
-    // The web engine reports the value raw, and the matcher neither collapses
-    // the newlines to match nor prints a string it never compared.
     const result = resultByTitle(outcome, 'a textarea value is never normalized to match');
     expect(result.status).toBe('failed');
     expect(result.attempts[0]!.error?.code).toBe('ASSERTION_FAILED');
@@ -732,8 +769,6 @@ export default { targets: [{ name: 'scaled', engine: web({ deviceScaleFactor: 2 
   });
 
   it('denies toHaveAttribute on a password field that has a value attribute with POLICY_DENIED, negated too', () => {
-    // The engine withholds a secure field's value attribute, so the matcher
-    // must not read the gap as absent and pass the negated form.
     for (const title of ['toHaveAttribute never judges a secure field', 'a negated toHaveAttribute never judges a secure field']) {
       const result = resultByTitle(outcome, title);
       expect(result.status, title).toBe('failed');
@@ -792,8 +827,6 @@ export default { targets: [{ name: 'scaled', engine: web({ deviceScaleFactor: 2 
   });
 
   it('denies toHaveValue on a filled password field with POLICY_DENIED, never judging it empty', () => {
-    // The engine withholds a secure field's value, so the matcher must not
-    // read the gap as '' and pass a filled password field as cleared.
     const result = resultByTitle(outcome, 'toHaveValue never judges a secure field');
     expect(result.status).toBe('failed');
     expect(result.attempts[0]!.error?.code).toBe('POLICY_DENIED');
@@ -860,8 +893,6 @@ export default { targets: [{ name: 'scaled', engine: web({ deviceScaleFactor: 2 
   });
 
   it('exits with configuration precedence and writes report.json', () => {
-    // POLICY_DENIED failures classify as configuration errors, and exit-code
-    // precedence is 130 > 4 > 3 > 2 > 1 > 0.
     expect(outcome.exitCode).toBe(2);
     expect(outcome.status).toBe('error');
     expect(outcome.reportPath).toBeDefined();

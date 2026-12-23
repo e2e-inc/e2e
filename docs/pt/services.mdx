@@ -4,18 +4,21 @@ description: "Inicie as dependências de que o seu app precisa, como uma API de 
 ---
 
 Um serviço inicia uma dependência de que o seu app precisa, como uma API de
-e-mail, um provedor de OAuth ou um banco de dados. Os serviços iniciam antes
-do seu app e são encerrados depois que o seu app é encerrado. Você pode usá-los
-no `e2e run`, no `e2e explore` e no [`e2e mcp`](#services-in-e2e-mcp).
+e-mail, um provedor de OAuth ou um banco de dados, ou o próprio app com
+[`server()`](/reference/config#server). Os serviços iniciam antes de as engines
+abrirem o app e são encerrados depois que elas o fecham. Você pode usá-los no
+`e2e run`, no `e2e explore` e no [`e2e mcp`](#services-in-e2e-mcp).
 
 ## Defina um serviço
 
 Em `defineService`, use um gerador assíncrono para `start`. Inicie a
 dependência antes do `yield`, faça yield do objeto de que a sua configuração e
-os seus testes precisam e coloque a limpeza depois do `yield`. Passe `signal`
-para tudo o que você inicia ou encerra: assim, nada fica esperando quando a
+os seus testes precisam e coloque a limpeza depois do `yield`. `start` recebe
+`{ signal, services, projectRoot, env, notice, fail }`. Passe `signal` para
+tudo o que você inicia ou encerra: assim, nada fica esperando quando a
 inicialização é cancelada ou um
-[tempo limite](#timeouts-and-cancellation) se esgota.
+[tempo limite](#timeouts-and-cancellation) se esgota. Use `notice` para linhas
+de progresso e `fail` para informar um crash inesperado depois do `yield`.
 
 ```ts title="services/email.ts" expandable
 import { randomUUID } from 'node:crypto';
@@ -79,49 +82,44 @@ export const email = defineService({
 
 ## Passe o serviço para o app
 
-Adicione o serviço em `services` na sua configuração e passe o endereço do
-serviço para o app a partir de uma função `env`:
+Adicione o serviço em `services` na sua configuração. Declare o app depois
+dele como um serviço [`server()`](/reference/config#server) e passe o endereço
+do serviço para o app a partir da função `env` do app:
 
 ```ts title="e2e.config.ts"
-import { defineConfig } from 'e2e';
+import { defineConfig, server } from 'e2e';
 import { web } from '@e2e-dev/web';
 import { email } from './services/email.ts';
 
 export default defineConfig({
   projectId: 'dev.example.signup',
-  services: { email },
-  targets: [
-    {
-      name: 'web',
-      engine: web(),
-      app: {
-        url: 'http://127.0.0.1:0',
-        command: {
-          executable: 'node',
-          args: ['app/server.mjs'],
-          env: async ({ services }) => ({
-            PORT: '{port}',
-            EMAIL_API_URL: services.email.url,
-          }),
-        },
-      },
-    },
-  ],
+  services: {
+    email,
+    // The app under test, started after email so its env can point at it.
+    app: server({
+      executable: 'node',
+      args: ['app/server.mjs'],
+      needs: { email },
+      env: async ({ port, services }) => ({
+        PORT: String(port),
+        EMAIL_API_URL: services.email.url,
+      }),
+    }),
+  },
+  targets: [{ name: 'web', engine: web({ app: { service: 'app' } }) }],
 });
 ```
 
-Os serviços iniciam na ordem das chaves em `services` e são encerrados na
-ordem inversa.
+Cada serviço inicia depois dos serviços de que ele
+[precisa](#use-a-service-in-another-service), com os empates seguindo a ordem
+das chaves em `services`, e é encerrado na ordem inversa à de início, depois
+das engines. Sem uma `port`, o app escuta em uma porta livre que cada execução
+escolhe, e `web({ app: { service: 'app' } })` abre o app nessa porta.
 
-A função `env` é chamada depois que os serviços iniciam e antes de qualquer
-comando do app iniciar, uma vez para cada conjunto de serviços visto pelos alvos
-que compartilham a função. Isso dá uma vez por execução quando todos esses alvos
-veem os mesmos serviços. Para as outras regras de `env`, veja
-[`command`](/reference/config#command) na referência da configuração.
-
-Use [`defineConfig`](/reference/config#defineconfig) aqui em vez de
-`satisfies E2EConfig`, para que `services` em `env` seja tipado a partir da
-sua configuração.
+As funções `args` e `env` rodam uma vez por execução, depois que os serviços
+em `needs` iniciam, com `services` tipado a partir de `needs`. Para as outras
+regras, veja [`server()`](/reference/config#server) na referência da
+configuração.
 
 ## Use o serviço nos testes
 
@@ -159,9 +157,6 @@ test('signing up sends one welcome email', async ({ screen, services }) => {
 Cada worker recebe uma cópia dos dados entregues pelo yield. Toda função
 entregue pelo yield vira uma função assíncrona nos testes, então
 `services.email.createInbox()` retorna uma promise.
-Quando um teste chama essa função, o processo que iniciou os serviços roda a
-função real e devolve uma cópia do resultado. Esse processo é o do runner no
-`e2e run` e o servidor no `e2e mcp`.
 
 No `e2e run` e no `e2e explore`, todos os workers compartilham a mesma
 instância do serviço, então um teste pode ver e-mails enviados por outros
@@ -176,7 +171,8 @@ teste acima, `createInbox()` retorna uma caixa de entrada com um endereço
 ## Inicie um serviço só para alguns alvos
 
 Se só alguns alvos usam um serviço, defina `autoStart: false` no serviço e
-liste o nome dele em [`needs`](/reference/config#needs) nesses alvos:
+liste o serviço em [`needs`](/reference/config#needs) nesses alvos (ou abra o
+serviço com `web({ app: { service } })`):
 
 ```ts title="e2e.config.ts"
 import { defineConfig, defineService } from 'e2e';
@@ -198,8 +194,8 @@ const payments = defineService({
 export default defineConfig({
   services: { email, payments },
   targets: [
-    { name: 'shop', engine: web(), needs: ['payments'], app: { url: 'http://localhost:3000' } },
-    { name: 'blog', engine: web(), app: { url: 'http://localhost:3001' } },
+    { name: 'shop', engine: web({ app: { url: 'http://localhost:3000' } }), needs: { payments } },
+    { name: 'blog', engine: web({ app: { url: 'http://localhost:3001' } }) },
   ],
 });
 ```
@@ -209,22 +205,52 @@ Aqui, `payments` só inicia quando um teste de `shop` roda, então
 `services.payments` é `undefined`, mesmo quando testes de `shop` rodam ao
 mesmo tempo.
 
-Restrinja um teste com [`targets`](/reference/test#targets) para usar
-`services.payments` sem verificar se é `undefined`:
+## Use um serviço em outro serviço
 
-```ts title="tests/checkout.e2e.ts"
-import { expect } from 'e2e';
-import { test } from './fixtures.ts';
+Se um serviço usa outros serviços, liste esses serviços no `needs` dele. O e2e
+inicia esses serviços primeiro, mesmo com `autoStart: false`, e os encerra
+depois do serviço que precisa deles. `start` (ou, no `server()`, a
+função `env`) recebe os valores deles em `services`:
 
-test('charges the card', { targets: ['shop'] }, async ({ screen, services }) => {
-  const orderId = crypto.randomUUID();
+```ts title="e2e.config.ts"
+import { defineConfig, defineService } from 'e2e';
+import { web } from '@e2e-dev/web';
+import { startBackend } from './services/backend.ts';
 
-  await screen.navigate(`/checkout?order=${orderId}`);
-  await screen.getByRole('button', { name: 'Pay' }).click();
+const backend = defineService({
+  autoStart: false,
 
-  await expect.poll(() => services.payments.charges(orderId)).toHaveLength(1);
+  async *start({ signal }) {
+    const server = await startBackend({ signal });
+
+    yield { url: server.url, createUser: (name: string) => server.createUser(name) };
+
+    await server.close();
+  },
+});
+
+const seed = defineService({
+  needs: { backend },
+  autoStart: false,
+
+  async *start({ services }) {
+    yield { user: await services.backend.createUser('ada') };
+  },
+});
+
+export default defineConfig({
+  services: { backend, seed },
+  targets: [{ name: 'shop', engine: web({ app: { url: 'http://localhost:3000' } }), needs: { seed } }],
 });
 ```
+
+`start` recebe as mesmas cópias que os testes, então `createUser` é uma função
+assíncrona.
+
+Um alvo vê todo serviço com `autoStart: true` e também os que a engine ou o
+`needs` do alvo exigem. Aqui, os testes de `shop` podem ler `services.seed`,
+enquanto `services.backend` é `undefined` porque `shop` não lista esse
+serviço.
 
 ## Use um serviço em ferramentas do agente
 
@@ -283,7 +309,7 @@ A inicialização é cancelada quando:
 
 Quando a inicialização é cancelada ou um tempo limite se esgota, o `signal`
 passado para `start` é abortado. Para a lista completa, veja
-[`ServiceStartContext`](/reference/config#services).
+[`services`](/reference/config#services).
 
 ## Quando um serviço falha
 
@@ -296,18 +322,24 @@ falha:
 - `SERVICE_STOP_FAILED`: a execução falha com um erro de limpeza. No
   `e2e mcp`, o resumo de fechamento da última sessão inclui esse erro como
   uma linha de limpeza.
+- Crash em tempo de execução via `fail(cause)`: depois do `yield`, chamar
+  `fail(cause)` interrompe os alvos dependentes que ainda não terminaram no
+  `e2e run` (com `APP_UNREACHABLE` como padrão para erros que não são do e2e)
+  e pula os testes deles que estão na fila. No `e2e mcp` e no `e2e session`,
+  essa chamada registra um aviso e remove o serviço, para que a próxima sessão
+  o inicie de novo.
 
 ## Serviços no e2e mcp
 
-O `e2e mcp` inicia cada serviço de um arquivo de configuração quando abre a
-primeira sessão nesse arquivo que usa o serviço, e o encerra quando a última
-dessas sessões fecha. Todas as sessões nesse arquivo compartilham os serviços.
-Um serviço com `autoStart: false` inicia quando abre a primeira sessão para um
-alvo que lista o serviço em `needs`, e é encerrado quando fecha a última sessão
-que o usa. Se você editar a configuração enquanto há sessões abertas nela, os
-serviços em execução não mudam. Uma sessão nova usa um serviço em execução do
-jeito que ele está, e as mudanças que você fizer nesse serviço passam a valer
-depois que a última sessão que o usa fecha e uma nova abre.
+O `e2e mcp` compartilha os serviços entre todas as sessões no mesmo arquivo de
+configuração. Cada serviço inicia quando abre a primeira sessão que o usa e é
+encerrado quando a última fecha. Veja [`services`](/reference/config#services)
+para todas as regras do ciclo de vida.
+
+Se você editar a configuração enquanto há sessões abertas, os serviços em
+execução não mudam. Sessões novas usam cada serviço em execução do jeito que
+ele está, e as suas mudanças passam a valer depois que a última sessão que usa
+o serviço fecha e uma nova sessão abre.
 
 ## Rode um emulador de API local
 
@@ -322,6 +354,6 @@ Stripe, Google, Twilio, Slack e provedores de IA.
     Prepare os dados de teste antes de cada teste e limpe-os depois.
   </Card>
   <Card title="Referência da configuração" icon="code" href="/reference/config#services">
-    A chave `services` e a função `env`.
+    A chave `services`, o `server()` e o `needs`.
   </Card>
 </CardGroup>

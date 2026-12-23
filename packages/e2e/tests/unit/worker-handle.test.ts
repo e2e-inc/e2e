@@ -1,9 +1,3 @@
-/**
- * The child-process runner against a real forked worker whose IPC channel is
- * severed before the worker code runs: the state a runner reaches between a
- * worker's `disconnect` and its `close`.
- */
-
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -18,29 +12,20 @@ import { TargetWorker, type TargetWorkerHost } from '../../src/run/worker/sessio
 import { childProcessSpawner } from '../../src/run/worker/handle.ts';
 import { NO_SERVICES } from '../../src/run/services.ts';
 
-/** A promise the test releases after observing a lifecycle event. */
 function deferred<T = void>(): { promise: Promise<T>; resolve: (value: T | PromiseLike<T>) => void } {
   let resolve!: (value: T | PromiseLike<T>) => void;
   const promise = new Promise<T>((done) => { resolve = done; });
   return { promise, resolve };
 }
 
-/** The worker runs from the package like the runner's own do. */
 const PACKAGE_ROOT = path.resolve(fileURLToPath(import.meta.url), '..', '..', '..');
 
-/**
- * Preloaded into the worker ahead of its entry: drops the channel at once and
- * holds the process open for a second, past the exit the entry itself asks
- * for on `disconnect`. The runner then sees a child whose channel is gone but
- * whose process is not.
- */
 const SEVER_CHANNEL = `const exit = process.exit.bind(process);
 process.exit = () => undefined;
 setTimeout(() => exit(0), 1000);
 process.disconnect();
 `;
 
-/** Longer than the second the preload holds the worker open, shorter than the test budget. */
 const WORKER_LIFETIME_MS = 10_000;
 
 describe('ChildProcessRunner', () => {
@@ -64,17 +49,15 @@ describe('ChildProcessRunner', () => {
         projectRoot: PACKAGE_ROOT,
         configDigest: 'none',
         cli: {},
-        ports: {},
         runId: 'run',
-        artifactsRoot: dir,
+        output: dir,
         rerunDir: undefined,
         headed: false,
-        sessionsRoot: dir,
         sessionKeyBase64: '',
         debug: false,
         aiTrace: false,
         holdSteps: false,
-        servicesFor: () => NO_SERVICES,
+        targetViews: new Map([['web', NO_SERVICES]]),
         env: { ...process.env, NODE_OPTIONS: `--import ${pathToFileURL(preload).href}` },
         resourceFor: () => undefined,
         reserveHost: new HostReservations().reserve,
@@ -86,8 +69,6 @@ describe('ChildProcessRunner', () => {
           exit = detail;
         },
       });
-      // Two sends per turn until the process is gone: the pair the scheduler
-      // issues in one loop iteration, an interrupt and then a terminate.
       const deadline = Date.now() + WORKER_LIFETIME_MS;
       try {
         while (runner.alive && Date.now() < deadline) {
@@ -96,7 +77,6 @@ describe('ChildProcessRunner', () => {
           await new Promise((resolve) => setTimeout(resolve, 10));
         }
       } finally {
-        // A worker that outlived its second would otherwise hold the channel, and this process, open.
         if (runner.alive) runner.kill();
       }
       await runner.exit;
@@ -108,10 +88,8 @@ describe('ChildProcessRunner', () => {
   });
 });
 
-/** Where the attempts `bootedWorker` runs write. */
 const ARTIFACTS_ROOT = mkdtempSync(path.join(tmpdir(), 'e2e-worker-artifacts-'));
 
-/** The one test `bootedWorker` runs: it names `app`, so its attempt starts the engine worker. */
 const BOOT_TEST: CollectedTest = {
   kind: 'test',
   title: 'boots',
@@ -132,16 +110,11 @@ const BOOT_TEST: CollectedTest = {
   parallel: { declared: false, ordered: undefined, suiteHooks: false },
   serialId: undefined,
   selected: true,
-  focused: false,
 };
 
-/**
- * A target worker on `engine` that ran one test, so its engine worker is
- * started: disposal reaches only a worker an attempt started.
- */
-async function bootedWorker(engine: Engine, host: Omit<TargetWorkerHost, 'emit'> & { onShutdownDone?: () => void }): Promise<TargetWorker> {
-  const ready = deferred<void>();
-  const unitDone = deferred<void>();
+async function bootedWorker(engine: Engine, host: Pick<TargetWorkerHost, 'fatal' | 'finished'> & { onShutdownDone?: () => void }): Promise<TargetWorker> {
+  const ready = deferred();
+  const unitDone = deferred();
   const config = resolveConfig({ targets: [{ name: 'fake', engine }], cache: 'off' }, { projectRoot: PACKAGE_ROOT, env: {} });
   const target = config.targets[0]!;
   const pair = {
@@ -159,10 +132,11 @@ async function bootedWorker(engine: Engine, host: Omit<TargetWorkerHost, 'emit'>
       else if (message.type === 'unit-done') unitDone.resolve();
       else if (message.type === 'shutdown-done') host.onShutdownDone?.();
     },
+    emitCleanupError: () => undefined,
   }, async () => ({
     config, target, sessionStore: SessionStore.create('run', tmpdir()),
     runId: 'run', artifactsRoot: ARTIFACTS_ROOT, rerunDir: undefined, headed: false, workerSlot: 0,
-    isolated: true, holdSteps: false, services: {}, reserveHost: new HostReservations().reserve,
+    isolated: true, holdSteps: false, servicesForTarget: () => ({}), reserveHost: new HostReservations().reserve,
     loadTests: async () => ({ tests: new Map([[BOOT_TEST.id, BOOT_TEST]]), registration: { tests: [BOOT_TEST], hooks: [] } }),
   }));
   worker.start();
@@ -175,11 +149,10 @@ async function bootedWorker(engine: Engine, host: Omit<TargetWorkerHost, 'emit'>
   return worker;
 }
 
-/** An engine whose worker scope reports each disposal to `dispose`. */
 function disposingEngine(dispose: (options: EngineDisposeOptions) => Promise<void>): Engine {
   return defineEngine({
     platform: 'ios',
-    name: 'cleanup', version: '1.0.0',
+    name: 'cleanup', version: '1.0.0', appIdentity: () => 'cleanup',
     start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: dispose }),
   });
 }
@@ -190,9 +163,9 @@ describe('TargetWorker disposal', () => {
   });
 
   it.each(['terminate', 'shutdown'] as const)('keeps a started reusable disposal on %s and disposes once', async (escalation) => {
-    const disposing = deferred<void>();
-    const finishDisposal = deferred<void>();
-    const finished = deferred<void>();
+    const disposing = deferred();
+    const finishDisposal = deferred();
+    const finished = deferred();
     const events: string[] = [];
     const engine = disposingEngine(async (options) => {
       events.push(options.reuseSignal !== undefined && !options.reuseSignal.aborted ? 'dispose-reusable' : 'dispose-final');
@@ -222,7 +195,7 @@ describe('TargetWorker disposal', () => {
     { messages: [{ type: 'shutdown' }] as const },
     { messages: [{ type: 'shutdown', preserveResources: true }, { type: 'shutdown' }] as const },
   ])('defaults to final cleanup and revokes reuse before queued disposal starts %#', async ({ messages }) => {
-    const finished = deferred<void>();
+    const finished = deferred();
     const events: string[] = [];
     const engine = disposingEngine(async (options) => {
       events.push(options.reuseSignal !== undefined && !options.reuseSignal.aborted ? 'reusable' : 'final');

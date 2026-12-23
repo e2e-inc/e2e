@@ -8,14 +8,12 @@ import { cleanUp, last, launched, operation, signal, startedSurface, gone, ok, L
 
 afterEach(cleanUp);
 
-/** The status items of an app as the driver answers them: one item, its menu open or closed. */
 function statusItems(open: boolean): RawSnapshot {
   const menu = { role: 'menu', children: [{ ref_id: '@s:e2', role: 'menuitem', name: 'Start focus', native_id: { kind: 'ax_identifier', value: 'start' }, bounds: { x: 1405, y: 60, width: 162, height: 24 } }] };
   const item = { ref_id: '@s:e1', role: 'menuitem', name: 'Focus', native_id: { kind: 'ax_identifier', value: 'focus' }, states: [open ? 'expanded' : 'collapsed'], bounds: { x: 1409, y: 3, width: 59, height: 24 }, children: open ? [menu] : [] };
   return { snapshot_id: 's', tree: { role: 'application', children: [{ role: 'menubar', children: [item] }] } };
 }
 
-/** A menu bar app: no Dock icon, no window, and the status items above, their menu open once `menu.open` is set. */
 function menuBarApp(scenario: Scenario = {}): { fake: FakeDriver; menu: { open: boolean } } {
   const menu = { open: false };
   const fake = fakeDriver({ listWindows: [ok([])], statusItems: [() => ok(statusItems(menu.open))], ...scenario });
@@ -120,7 +118,6 @@ describe('DesktopSurface: reading', () => {
     const observed = await surface.observe(operation(), undefined);
     expect(observed.root).toMatchObject({ role: 'application', children: [{ role: 'menubar', children: [{ role: 'menuitem', name: 'Focus', states: { expanded: false } }] }] });
     expect(observed.location).toBe('SpikeForm');
-    // With no window, its box is where it is on the screen.
     const [focus] = await surface.locate(testId('focus'), operation());
     expect(focus).toMatchObject({ rect: { x: 1409, y: 3, width: 59, height: 24 } });
     expect(await surface.locate(testId('start'), operation())).toEqual([]);
@@ -133,18 +130,36 @@ describe('DesktopSurface: reading', () => {
     expect(await surface.locate(testId('start'), operation())).toHaveLength(1);
   });
 
+  it('keeps the window on observe and reports non-retryable OPERATION_TIMEOUT on locate when statusItems times out', async () => {
+    const timedOut: RawSnapshot = {
+      snapshot_id: 'sto',
+      complete: false,
+      timed_out: true,
+      tree: { role: 'application', children: [{ role: 'menubar', children: [], subtree_truncated: true }] },
+    };
+    const { surface } = await launched(
+      { statusItems: [ok(null), ok(timedOut), ok(timedOut)] },
+      { observe: false },
+    );
+    const observed = await surface.observe(operation(), undefined);
+    expect(observed.root.role).toBe('window');
+    expect(observed.truncated).toBe(true);
+    await expect(surface.locate(testId('username'), operation())).rejects.toMatchObject({
+      code: 'OPERATION_TIMEOUT',
+      retryable: false,
+    });
+  });
+
   it('reads the status items beside the window, as its last child, in no window of their own', async () => {
     const minimized = windows(() => [{ id: 'w-mine', visible: false, minimized: true }]);
     const { surface, fake } = await launched({ statusItems: [ok(statusItems(false))], listWindows: [windows(() => [{ id: 'w-mine', is_focused: true }, { id: 'w-panel' }]), windows(() => [{ id: 'w-mine', is_focused: true }, { id: 'w-panel' }]), minimized] }, { observe: false });
     const observed = await surface.observe(operation(), undefined);
     expect(observed.root.role).toBe('window');
     expect(observed.root.children?.at(-1)).toMatchObject({ role: 'menubar', children: [{ role: 'menuitem', name: 'Focus' }] });
-    // The window's minimized state is the window's: the menu bar still shows the item, with the id it had.
     const [focus] = await surface.locate(testId('focus'), operation());
     expect(focus?.states?.hidden).toBeUndefined();
     expect((await surface.locate(testId('username'), operation()))[0]?.states?.hidden).toBe(true);
     expect(focus?.ref.id).toBe(observed.root.children?.at(-1)?.children?.[0]?.ref.id);
-    // A key goes through a window, and the item is in none.
     await expect(surface.perform(focus!.ref, { kind: 'press', key: 'Enter' }, operation())).rejects.toThrow(/belongs to a status item, in no window, and a key goes through a window/);
     expect(fake.of('press')).toEqual([]);
   });
@@ -156,7 +171,6 @@ describe('DesktopSurface: reading', () => {
     const [focus] = await surface.locate(testId('focus'), first);
     await surface.perform(focus!.ref, { kind: 'tap' }, first);
     expect(last(fake, 'act')).toMatchObject({ ref: '@s:e1', action: 'click' });
-    // The snapshot fixture is of window w-8032: the listing names it so, which makes it the first window.
     const windowed = await launched({ statusItems: [ok(statusItems(false))], listWindows: [windows(() => [{ id: 'w-8032', is_focused: true }])] }, { observe: false });
     const [item] = await windowed.surface.locate(testId('focus'), first);
     await windowed.surface.perform(item!.ref, { kind: 'tap' }, first);
@@ -186,7 +200,6 @@ describe('DesktopSurface: reading', () => {
     const { surface } = await launched(fake, { observe: false });
     stalled = true;
     await expect(surface.locate(testId('focus'), operation())).rejects.toMatchObject({ code: 'NODE_STALE', retryable: true });
-    // Beside a window too: the window alone is not the whole screen.
     let stalls = false;
     const windowed = await launched({ statusItems: [() => (stalls ? busy : ok(null))] }, { observe: false });
     stalls = true;
@@ -238,7 +251,6 @@ describe('DesktopSurface: reading', () => {
     await surface.activateWindow('w-panel', { signal, timeoutMs: 5_000 });
     fake.locked = true;
     await expect(surface.locate(testId('username'), operation())).rejects.toMatchObject(LOCKED);
-    // The window stays the active one: a locked screen lists none, which is no proof that it closed.
     await expect(surface.locate(testId('username'), operation())).rejects.toMatchObject(LOCKED);
   });
 
@@ -319,7 +331,6 @@ describe('DesktopSurface: reading', () => {
   it('takes a process whose start time changed as the app quit, as when another process took its id, and kills nothing', async () => {
     const { surface, fake } = await launched({}, { observe: false });
     const pid = fake.pid;
-    // Another process holds the id: its start time differs from the app's, and it carries no launch token of the engine's.
     fake.startTimes.set(pid, 42);
     fake.carriers.delete(pid);
     await expect(surface.locate(testId('nowhere'), operation())).rejects.toMatchObject({ code: 'INVALID_STATE', message: expect.stringMatching(/quit/) });
@@ -334,7 +345,6 @@ describe('DesktopSurface: reading', () => {
     await expect(surface.locate(placeholder, operation())).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
     const textbox = { kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'textbox', exact: true } } } as const;
     await expect(surface.locate({ kind: 'filter', source: textbox, has: placeholder }, operation())).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
-    // Under a custom node too, before the node itself is refused for want of a custom resolver.
     const underCustom = { kind: 'custom', type: 'selector', value: 'input', scope: placeholder } as const;
     await expect(surface.locate(underCustom, operation())).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining('placeholder') });
     const named = { kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'textbox', exact: true }, name: { kind: 'string', value: 'Username', exact: true } } } as const;
@@ -362,21 +372,17 @@ describe('DesktopSurface: reading', () => {
     const role = (value: string, name?: string) =>
       ({ kind: 'query', query: { kind: 'role', value: { kind: 'string', value, exact: true }, ...(name === undefined ? {} : { name: { kind: 'string', value: name, exact: true } as const }) } }) as const;
     const text = (value: string) => ({ kind: 'query', query: { kind: 'text', value: { kind: 'string', value, exact: true } } }) as const;
-    // A role query never matches a node out of view, as on the web, so the items left out change none of its answers: none for a row out of view too.
     await expect(surface.locate(role('button', '% CPU'), operation())).resolves.toHaveLength(1);
     await expect(surface.locate(role('row'), operation())).resolves.toHaveLength(1);
     await expect(surface.locate(role('row', 'Safari'), operation())).resolves.toHaveLength(0);
     await expect(surface.locate({ kind: 'filter', source: role('row'), hasText: { kind: 'string', value: 'Finder', exact: false } }, operation())).resolves.toHaveLength(1);
     await expect(surface.locate({ ...role('row'), scope: role('table') }, operation())).resolves.toHaveLength(1);
-    // A text query matches hidden nodes, so an item left out could be one more match, even beside one on screen; so could a filter on what the table holds,
-    // and the first match of a text scope could be an item left out, whose rows a role query would then not reach.
     const table = { kind: 'filter', source: role('table'), hasText: { kind: 'string', value: 'Safari', exact: false } } as const;
     const scoped = { ...role('row'), scope: { kind: 'index', source: text('Finder'), index: 'first' } } as const;
     for (const expression of [text('Finder'), text('Dock'), table, scoped]) {
       await expect(surface.locate(expression, operation())).rejects.toMatchObject({ code: 'NODE_STALE', retryable: true, message: expect.stringMatching(/too long to read whole/) });
     }
     const offscreen = fake.of('snapshot').map((call) => (call.args[0] as { offscreenItems: boolean }).offscreenItems);
-    // Opening the app and observing read as the agent sees the window; each of the nine locates lists the items out of view.
     expect(offscreen.slice(0, -9).every((listed) => !listed)).toBe(true);
     expect(offscreen.slice(-9)).toEqual(Array.from({ length: 9 }, () => true));
   });
@@ -477,15 +483,222 @@ describe('DesktopSurface: reading', () => {
     const rowId = (root: SemanticNode, name: string) => root.children?.[0]?.children?.find((node) => node.name === name)?.ref.id;
     const idOf = (root: SemanticNode, name: string) => root.children?.find((node) => node.name === name)?.ref.id;
     const first = await surface.observe(operation(), undefined);
-    // The rows of a list that left items out may have a twin it did not list, so none takes an id; nor do they keep their earlier ones, which a row that went
-    // could otherwise pass on to a new row named the same.
     const middle = await surface.observe(operation(), undefined);
     expect(middle.root.children?.[0]).toMatchObject({ childrenOutOfView: 1 });
     const final = await surface.observe(operation(), undefined);
     expect(rowId(final.root, 'Finder')).not.toBe(rowId(first.root, 'Finder'));
     expect(rowId(final.root, 'Dock')).not.toBe(rowId(first.root, 'Dock'));
-    // The button went while the list left items out, a read whole for everything else: it never passes its id on.
     expect(idOf(final.root, 'Send')).not.toBe(idOf(first.root, 'Send'));
+  });
+
+  it('retires old count-keyed look-alike ids when the sibling count changes, even across a partial read (growth, shrink to 1, and shrink to 0)', async () => {
+    const marker = (ref: string, index: number) => ({
+      role: 'unknown',
+      ref_id: ref,
+      available_actions: ['ScrollTo'],
+      bounds: { x: 20 * (index + 1), y: 10, width: 8, height: 10 },
+    });
+    const read = (count: number, complete = true) =>
+      screen('w-mine', { name: 'Ruler', bounds: { x: 0, y: 0, width: 300, height: 300 }, children: Array.from({ length: count }, (_, index) => marker(`@s:e${index}`, index)) }, { complete });
+    const markerIds = (root: SemanticNode) => (root.children ?? []).map((node) => node.ref.id);
+    for (const middleCount of [3, 1, 0]) {
+      const { surface } = await launched({ snapshot: [read(2), read(2), read(middleCount, false), read(2)] }, { observe: false });
+      const first = markerIds((await surface.observe(operation(), undefined)).root);
+      await surface.observe(operation(), undefined);
+      const back = markerIds((await surface.observe(operation(), undefined)).root);
+      expect(back.some((id) => first.includes(id))).toBe(false);
+    }
+  });
+
+  it('keeps unchanged count-keyed leaves across a partial read that truncated an ancestor', async () => {
+    const marker = (snap: string, index: number) => ({
+      role: 'unknown',
+      ref_id: `@${snap}:m${index}`,
+      available_actions: ['ScrollTo'],
+      bounds: { x: 20 * (index + 1), y: 10, width: 8, height: 10 },
+    });
+    const read = (snap: string, rootCut: boolean) =>
+      screen(
+        'w-mine',
+        {
+          name: 'Doc',
+          bounds: { x: 0, y: 0, width: 300, height: 300 },
+          ...(rootCut ? { subtree_truncated: true } : {}),
+          children: [{ role: 'group', name: 'Ruler', children: [marker(snap, 0), marker(snap, 1), marker(snap, 2)] }],
+        },
+        rootCut ? { complete: false, truncated: true } : {},
+      );
+    const { surface } = await launched({ snapshot: [read('s0', false), read('s1', false), read('s2', true), read('s3', false)] }, { observe: false });
+    const markerIds = (root: SemanticNode) => (root.children?.[0]?.children ?? []).map((node) => node.ref.id);
+    const first = markerIds((await surface.observe(operation(), undefined)).root);
+    await surface.observe(operation(), undefined);
+    const after = markerIds((await surface.observe(operation(), undefined)).root);
+    expect(after).toEqual(first);
+  });
+
+  it('retires absent disambiguated card ids on partial reads and keeps DesktopSurface.ids bounded as titles rotate', async () => {
+    const card = (snap: string, title: string, ref: string) => ({
+      role: 'group',
+      name: 'Card',
+      ref_id: `@${snap}:c-${ref}`,
+      bounds: { x: 10, y: 10, width: 200, height: 40 },
+      children: [
+        { role: 'statictext', value: title },
+        { role: 'button', name: 'Open', ref_id: `@${snap}:b-${ref}`, available_actions: ['Click'], bounds: { x: 120, y: 15, width: 50, height: 24 } },
+      ],
+    });
+    const read = (snap: string, a: string, b: string, complete: boolean, truncatedSibling = false) =>
+      screen(
+        'w-mine',
+        {
+          name: 'Cards',
+          bounds: { x: 0, y: 0, width: 300, height: 300 },
+          children: [
+            card(snap, a, '1'),
+            card(snap, b, '2'),
+            ...(truncatedSibling ? [{ role: 'list', name: 'Other', subtree_truncated: true, children: [] }] : []),
+          ],
+        },
+        { complete },
+      );
+    const { surface: lifecycle } = await launched(
+      { snapshot: [read('s0', 'A', 'B', true), read('s1', 'A', 'B', true), read('s2', 'C', 'B', false), read('s3', 'A', 'B', true)] },
+      { observe: false },
+    );
+    const openId = (root: SemanticNode, title: string) =>
+      root.children?.find((node) => node.children?.[0]?.text === title)?.children?.find((node) => node.name === 'Open')?.ref.id;
+    const before = await lifecycle.observe(operation(), undefined);
+    await lifecycle.observe(operation(), undefined);
+    const after = await lifecycle.observe(operation(), undefined);
+    expect(openId(after.root, 'B')).toBe(openId(before.root, 'B'));
+    expect(openId(after.root, 'A')).not.toBe(openId(before.root, 'A'));
+    const snapshots = [read('r0', 'Item 0', 'Fixed', false, true)];
+    for (let index = 1; index <= 40; index += 1) snapshots.push(read(`r${index}`, `Item ${index}`, 'Fixed', false, true));
+    const { surface: bounded } = await launched({ snapshot: snapshots }, { observe: false });
+    const ids = (bounded as unknown as { ids: Map<string, string> }).ids;
+    for (let index = 0; index < 40; index += 1) await bounded.observe(operation(), undefined);
+    expect(ids.size).toBeLessThanOrEqual(8);
+  });
+
+  it('retires absent intrinsic descendants inside complete disambiguated subtrees on partial reads', async () => {
+    const view = (snap: string, itemName: string, complete: boolean) =>
+      screen(
+        'w-mine',
+        {
+          name: 'Split',
+          bounds: { x: 0, y: 0, width: 600, height: 400 },
+          children: [
+            {
+              role: 'scrollarea',
+              ref_id: `@${snap}:s1`,
+              available_actions: ['Scroll'],
+              scroll_axes: ['vertical'],
+              children: [{ role: 'outline', ref_id: `@${snap}:out`, children: [{ role: 'treeitem', name: 'Nav', ref_id: `@${snap}:nav` }] }],
+            },
+            {
+              role: 'scrollarea',
+              ref_id: `@${snap}:s2`,
+              available_actions: ['Scroll'],
+              scroll_axes: ['vertical'],
+              children: [
+                {
+                  role: 'list',
+                  name: 'Actions',
+                  ref_id: `@${snap}:actions`,
+                  children: [{ role: 'button', name: itemName, ref_id: `@${snap}:item`, available_actions: ['Click'], bounds: { x: 20, y: 20, width: 80, height: 24 } }],
+                },
+              ],
+            },
+            { role: 'list', name: 'Slow', subtree_truncated: !complete, children: [] },
+          ],
+        },
+        { complete },
+      );
+    const { surface: lifecycle } = await launched(
+      { snapshot: [view('s0', 'Item 1', true), view('s1', 'Item 1', true), view('s2', 'Item 2', false), view('s3', 'Item 1', true)] },
+      { observe: false },
+    );
+    const buttonId = (root: SemanticNode) => root.children?.[1]?.children?.[0]?.children?.[0]?.ref.id;
+    const first = buttonId((await lifecycle.observe(operation(), undefined)).root);
+    await lifecycle.observe(operation(), undefined);
+    const back = buttonId((await lifecycle.observe(operation(), undefined)).root);
+    expect(back).not.toBe(first);
+    const rotating = [view('r0', 'Item 0', false)];
+    for (let index = 1; index <= 30; index += 1) rotating.push(view(`r${index}`, `Item ${index}`, false));
+    const { surface: bounded } = await launched({ snapshot: rotating }, { observe: false });
+    const ids = (bounded as unknown as { ids: Map<string, string> }).ids;
+    for (let index = 0; index < 30; index += 1) await bounded.observe(operation(), undefined);
+    expect(ids.size).toBeLessThanOrEqual(8);
+  });
+
+  it('routes actions to the right interactive card after reorder and never redirects after same-count replacement', async () => {
+    const card = (snap: string, title: string, ref: string) => ({
+      role: 'group',
+      name: 'Card',
+      ref_id: `@${snap}:card-${title}`,
+      bounds: { x: 10, y: 10, width: 200, height: 40 },
+      children: [
+        { role: 'statictext', value: title },
+        { role: 'button', name: 'Delete', ref_id: ref, available_actions: ['Click'], bounds: { x: 140, y: 15, width: 50, height: 24 } },
+      ],
+    });
+    const cards = (snap: string, items: readonly [string, string][]) =>
+      screen('w-mine', { name: 'Cards', bounds: { x: 0, y: 0, width: 300, height: 300 }, children: items.map(([title, ref]) => card(snap, title, ref)) });
+    const { surface, fake } = await launched(
+      {
+        snapshot: [
+          cards('s0', [['A', '@s0:A'], ['B', '@s0:B']]),
+          cards('s1', [['A', '@s1:A'], ['B', '@s1:B']]),
+          cards('s2', [['B', '@s2:B'], ['A', '@s2:A']]),
+          cards('s3', [['B', '@s3:B'], ['C', '@s3:C']]),
+        ],
+      },
+      { observe: false },
+    );
+    const first = await surface.observe(operation(), undefined);
+    const deleteOf = (root: SemanticNode, title: string) =>
+      root.children?.find((node) => node.children?.[0]?.text === title)?.children?.find((node) => node.name === 'Delete')?.ref;
+    const deleteA = deleteOf(first.root, 'A')!;
+    await surface.locate(
+      { kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'button', exact: true }, name: { kind: 'string', value: 'Delete', exact: true } } },
+      operation(),
+    );
+    await surface.perform(deleteA, { kind: 'tap' }, operation());
+    expect(last(fake, 'act')).toMatchObject({ ref: '@s2:A', action: 'click' });
+    const replaced = await surface.observe(operation(), undefined);
+    expect(deleteOf(replaced.root, 'B')?.id).not.toBe(deleteA.id);
+    expect(deleteOf(replaced.root, 'C')?.id).not.toBe(deleteA.id);
+    await surface.perform(deleteA, { kind: 'tap' }, operation());
+    expect(last(fake, 'act')).toMatchObject({ ref: '@s2:A', action: 'click' });
+  });
+
+  it('keeps sibling unnamed scrollarea and marker ids stable across DesktopSurface observations', async () => {
+    const doc = (snap: string, value: string) =>
+      screen('w-mine', {
+        name: 'Editor',
+        bounds: { x: 0, y: 0, width: 600, height: 400 },
+        children: [
+          { role: 'scrollarea', ref_id: `@${snap}:s1`, available_actions: ['Scroll'], scroll_axes: ['vertical'], children: [{ role: 'statictext', value: 'Sidebar' }] },
+          {
+            role: 'scrollarea',
+            ref_id: `@${snap}:s2`,
+            available_actions: ['Scroll'],
+            scroll_axes: ['vertical'],
+            children: [
+              ...Array.from({ length: 15 }, (_, index) => ({ role: 'unknown', ref_id: `@${snap}:m${index}`, available_actions: ['ScrollTo'] })),
+              { role: 'textfield', name: 'Body', ref_id: `@${snap}:body`, value, available_actions: ['SetValue', 'TypeText'] },
+            ],
+          },
+        ],
+      });
+    const { surface } = await launched({ snapshot: [doc('s0', ''), doc('s1', ''), doc('s2', ''), doc('s3', 'abc')] }, { observe: false });
+    const allNodes = (node: SemanticNode): SemanticNode[] => [node, ...(node.children ?? []).flatMap(allNodes)];
+    const first = await surface.observe(operation(), undefined);
+    const second = await surface.observe(operation(), undefined);
+    const typed = await surface.observe(operation(), undefined);
+    expect(allNodes(second.root).map((node) => node.ref.id)).toEqual(allNodes(first.root).map((node) => node.ref.id));
+    expect(allNodes(typed.root).map((node) => node.ref.id)).toEqual(allNodes(first.root).map((node) => node.ref.id));
+    expect(allNodes(typed.root).find((node) => node.name === 'Body')?.value).toBe('abc');
   });
 });
 
@@ -571,7 +784,6 @@ describe('DesktopSurface: pixels', () => {
     surface.open({});
     const bytes = await surface.screenshot({}, operation());
     expect(decodeSync(Buffer.from(bytes))).toMatchObject({ width: 420, height: 352 });
-    // The unmasked capture goes to the worker's private directory, and is removed.
     const file = last<{ path: string; windowId: string }>(fake, 'screenshot')!;
     expect(file.windowId).toBe('w-mine');
     expect(file.path.startsWith(workerHome(surface))).toBe(true);
@@ -588,7 +800,6 @@ describe('DesktopSurface: pixels', () => {
     await expect(surface.screenshot({}, operation())).rejects.toMatchObject({ code: 'POLICY_DENIED', message: expect.stringMatching(/did not read the whole window/) });
     const observed = await surface.observe(operation(), { pixels: true });
     expect(observed.pixels).toBeUndefined();
-    // Withheld pixels still report the regions masked, none, so the harness reads unproven masking, not a missing screenshot.
     expect(observed.maskedRegionCount).toBe(0);
   });
 
@@ -645,7 +856,6 @@ describe('DesktopSurface: pixels', () => {
     const shot = form();
     for (const take of ['screenshot', 'observe'] as const) {
       const controller = new AbortController();
-      // The read after the capture answers, then the step is cancelled: the masking and encoding that follow find it so.
       const cancelAfterRead: Scripted = (fake) => {
         if (fake.of('screenshot').length > 0) controller.abort();
         return shot;
@@ -659,7 +869,6 @@ describe('DesktopSurface: pixels', () => {
   });
 
   it('refuses a screenshot as a policy when a password field has no bounds to mask', async () => {
-    // The AppKit form's password field was captured with no bounds.
     const { surface } = await launched({});
     surface.open({});
     await expect(surface.screenshot({}, operation())).rejects.toMatchObject({ code: 'POLICY_DENIED' });

@@ -1,13 +1,3 @@
-/**
- * Record and replay of `agent.act()` steps through the real browser engine,
- * driven by a scripted tool-calling model: the first run records each flow,
- * the second replays it with no model call, and every promise `docs/cache.mdx`
- * makes about what replays, what relocates, what invalidates an entry, and what
- * an entry may hold is checked against the report and the entry files. The
- * suites about cache keys, targets, and repeats run the counter flow on the
- * fake engine's counter scene.
- */
-
 import { createHash } from 'node:crypto';
 import { readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -16,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { TraceEntry } from '@e2e-dev/core/lib/cache/trace';
 import { main } from '../../src/cli/index.ts';
 import type { E2EConfig } from '../../src/index.ts';
-import { loopCalls } from '../helpers/fake-loop-model.ts';
+import { loopCalls, nodeIdFor } from '../helpers/fake-loop-model.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { counterTarget, createProject, runExisting, type FixtureProject, type RunOutcome } from '../helpers/run-project.ts';
@@ -39,7 +29,6 @@ import {
 
 const FLOWS_FILE = 'tests/flows.e2e.ts';
 
-/** The counter flow's entry file: its bytes and modification time, to prove a replay left it alone. */
 function counterEntryFile(project: FixtureProject): { bytes: string; mtimeMs: number } {
   const counter = readEntries(project).filter(({ entry }) => entry.payload.recordedFor?.testId.endsWith(`::${encodeURIComponent('increments the counter')}`));
   expect(counter).toHaveLength(1);
@@ -47,7 +36,6 @@ function counterEntryFile(project: FixtureProject): { bytes: string; mtimeMs: nu
   return { bytes: readFileSync(file, 'utf8'), mtimeMs: statSync(file).mtimeMs };
 }
 
-/** One entry per act step every flow makes. */
 const ENTRY_COUNT = FLOWS.reduce((total, flow) => total + flow.actions.length, 0);
 
 describe('trace cache: every flow records on the first run and replays without a model on the second', () => {
@@ -55,9 +43,7 @@ describe('trace cache: every flow records on the first run and replays without a
   let project: FixtureProject;
   let recorded: RunOutcome;
   let recordedModelCalls = 0;
-  /** The archive entry as the first run wrote it; the second run opens the record under another id. */
   let recordedArchive: TraceEntry | undefined;
-  /** The counter entry's bytes and modification time as the first run wrote them. */
   let recordedCounter: { bytes: string; mtimeMs: number } | undefined;
   let replayed: RunOutcome;
 
@@ -69,7 +55,6 @@ describe('trace cache: every flow records on the first run and replays without a
     [recordedArchive] = entriesFor(project, 'archives a record');
     recordedCounter = counterEntryFile(project);
     writeFileSync(path.join(project.dir, FLOWS_FILE), flowsSuite(FLOWS, 'replay'), 'utf8');
-    // The twins form moves every node, and the offers reverse, under the URL the recording saw.
     app.setVariant('b');
     replayed = await runExisting(project, { appUrl: app.url, config: cacheConfig(flowsModel()) });
   }, 240_000);
@@ -119,7 +104,7 @@ describe('trace cache: every flow records on the first run and replays without a
     const [entry] = entriesFor(project, 'creates a company');
     const { payload } = entry!;
     expect(payload.actions.map((action) => action.name)).toEqual(['type', 'tap']);
-    expect(payload.actions[0]).toMatchObject({ name: 'type', value: '{{param:/name}}' });
+    expect(payload.actions[0]).toMatchObject({ name: 'type', value: { param: '/name' } });
     expect(payload.startPath).toBe('/companies/new');
     expect(payload.endPath).toBe('/companies/{{param:/name|uri}}');
     expect(payload.endAnchors).toContainEqual({ role: 'heading', name: '{{param:/name}}' });
@@ -175,15 +160,106 @@ describe('trace cache: every flow records on the first run and replays without a
 
   it('keeps the two entries of the mixed test apart and re-stages both after the replay', () => {
     const entries = entriesFor(project, 'mixes deterministic and agent steps');
-    const anchors = entries.map((entry) => entry.payload.endAnchors?.find((anchor) => anchor.name === 'Counter')?.text).toSorted();
+    const anchors = entries.map((entry) => entry.payload.endAnchors?.find((anchor) => anchor.name === 'Counter')?.text).toSorted((a, b) => (a ?? '').localeCompare(b ?? ''));
     expect(anchors).toEqual(['1', '3']);
   });
+});
+
+describe('trace cache: fresh inputs on a reminder form', () => {
+  const save: Flow = {
+    title: 'save a reminder',
+    open: () => '/reminders',
+    body: `  const name = 'Daily';
+  await agent.act('Save a reminder named {name} that repeats Daily', {
+    params: { reminders: [{ name: unique(name) }] },
+  });
+  await expect(screen.getByRole('status')).toHaveAttribute('data-name', name);
+  await expect(screen.getByRole('status')).toHaveAttribute('data-frequency', 'Daily');`,
+    script: {
+      'Save a reminder named {name} that repeats Daily': {
+        act: ({ prompt }) => [
+          { toolName: 'type_param', input: { target: nodeIdFor(prompt, /textbox "Name"/u), param: '/reminders/0/name' } },
+          { toolName: 'select', input: { target: nodeIdFor(prompt, /combobox "Frequency"/u), value: 'Daily' } },
+          { toolName: 'tap', input: { target: nodeIdFor(prompt, /button "Save"/u) } },
+        ],
+        done: /Saved/u,
+      },
+    },
+    actions: [3],
+  };
+  const remove: Flow = {
+    title: 'delete a fixed row',
+    open: () => '/reminders',
+    body: `  await agent.act('Delete r1', { params: { unrelated: unique('r1') } });
+  await expect(screen.getByTestId('r1')).toHaveCount(0);
+  await expect(screen.getByTestId('r2')).toBeVisible();`,
+    script: {
+      'Delete r1': {
+        act: ({ prompt }) => [{ toolName: 'tap', input: { target: nodeIdFor(prompt, /button "Delete"/u) } }],
+        done: /Tapped/u,
+      },
+    },
+    actions: [1],
+  };
+
+  it('keeps a named receipt live when the name also identifies a fixed option', async () => {
+    const app = await startFixtureApp();
+    const receipt = { ...save, open: () => '/reminders?receipt' };
+    const suite = flowsSuite([receipt], 'record');
+    const project = createProject({ [FLOWS_FILE]: suite });
+    const config = cacheConfig(flowsModel([receipt]));
+    try {
+      const first = await runExisting(project, { appUrl: app.url, config });
+      expectPassed(first);
+      expect(onlyActStep(first, receipt.title).cache?.notRecorded).toBe('param-collision');
+      writeFileSync(path.join(project.dir, FLOWS_FILE), suite.replace("name = 'Daily'", "name = 'Weekly'"));
+      const strict = await runExisting(project, { appUrl: app.url, config, runOptions: { strictCache: true } });
+      expect(onlyActStep(strict, receipt.title).error?.code).toBe('REPLAY_MISSING');
+      const live = await runExisting(project, { appUrl: app.url, config });
+      expectPassed(live);
+      expectMissed(onlyActStep(live, receipt.title), 'no-entry', 0);
+    } finally {
+      project.cleanup();
+      await app.close();
+    }
+  }, 120_000);
+
+  it('replays only the bound field and rejects an edited target before the first action', async () => {
+    const app = await startFixtureApp();
+    const flows = [save, remove];
+    const suite = flowsSuite(flows, 'record');
+    const project = createProject({ [FLOWS_FILE]: suite });
+    const run = () => runExisting(project, { appUrl: app.url, config: cacheConfig(flowsModel(flows)) });
+    try {
+      expectPassed(await run());
+      const entries = readEntries(project);
+      expect(entries).toHaveLength(1);
+      const { file, entry } = entries[0]!;
+      expect(entry.payload.actions[0]).toMatchObject({ target: { within: 'Reminder' }, value: { param: '/reminders/0/name' } });
+      expect(entry.payload.actions[1]).toMatchObject({ value: 'Daily' });
+      writeFileSync(path.join(project.dir, FLOWS_FILE), suite.replace("name = 'Daily'", "name = 'Weekly'").replace("unique('r1')", "unique('r2')"));
+      const second = await run();
+      expectPassed(second);
+      expectReplayed(onlyActStep(second, save.title), 3);
+      expectMissed(onlyActStep(second, remove.title), 'no-entry', 0);
+
+      const actions = entry.payload.actions.map((action) =>
+        action.name === 'tap' ? { ...action, target: { ...action.target, testId: '{{param:/reminders/0/name}}' } } : action,
+      );
+      writeFileSync(file, JSON.stringify({ ...entry, payload: { ...entry.payload, actions } }));
+      const edited = await run();
+      expectPassed(edited);
+      expectMissed(onlyActStep(edited, save.title), 'invalid-entry', 0);
+    } finally {
+      project.cleanup();
+      await app.close();
+    }
+  }, 120_000);
 });
 
 const company = flowByTitle('creates a company');
 const archives = flowByTitle('archives a record');
 
-/** The flows whose second run changes the screen under the recording: run under the `renamed` variant (`FixtureApp.setVariant`), one of them on another route. */
 const DIVERGENCE: readonly Flow[] = [
   company,
   { ...archives, open: (variant) => (variant === 'replay' ? '/drafts/1a2b3c4d5e6f' : '/records/1a2b3c4d5e6f') },
@@ -203,7 +279,6 @@ describe('trace cache: a changed screen hands the step to the agent, which re-re
     expectPassed(await runExisting(project, { appUrl: app.url, config: cacheConfig(flowsModel()) }));
     writeFileSync(path.join(project.dir, FLOWS_FILE), flowsSuite(DIVERGENCE, 'replay'), 'utf8');
     app.setVariant('renamed');
-    // A strict run first: it keeps the stale entries it failed on, so the lenient run after it meets the same recordings.
     strict = await runExisting(project, { appUrl: app.url, config: cacheConfig(flowsModel()), runOptions: { strictCache: true } });
     strictModelCalls = loopCalls.length;
     replayed = await runExisting(project, { appUrl: app.url, config: cacheConfig(flowsModel()) });
@@ -262,17 +337,14 @@ describe('trace cache: a changed screen hands the step to the agent, which re-re
   });
 });
 
-/** The one-flow suite the target, repeat, and re-keyed suites run: the counter, incremented twice. */
 const COUNTER_SUITE = flowsSuite([flowByTitle('increments the counter')], 'record');
 
 describe('trace cache: --strict-cache fails a step whose key changed under its recording', () => {
   let project: FixtureProject;
   let oldEntry = '';
 
-  /** The counter flow's config on the counter scene. */
   const counterConfig = (): E2EConfig => ({ ...cacheConfig(flowsModel()), targets: [counterTarget('counter')] });
 
-  /** The agent's context is part of every key, so changing it re-keys every recorded step. */
   const rekeyed = (): E2EConfig => {
     const model = flowsModel();
     return { ...cacheConfig(model), targets: [counterTarget('counter')], agents: { default: { model, context: 'The counter starts at zero.' } } };
@@ -286,9 +358,7 @@ describe('trace cache: --strict-cache fails a step whose key changed under its r
     const { file, entry } = entries[0]!;
     const recordedFor = entry.payload.recordedFor!;
     expect(recordedFor).toMatchObject({ paramsDigest: expect.stringMatching(/^[a-f0-9]{64}$/u), callIndex: 0, agent: 'default' });
-    // The test's title reaches the prompt, not the context, so the key's context digest stays empty.
     expect(entry.payload.keyedBy?.agentContextDigest).toBe(createHash('sha256').update('').digest('hex'));
-    // An entry from before the occurrence fields: a read-write replay completes it.
     const { testId, targetId, instructionDigest } = recordedFor;
     writeFileSync(file, JSON.stringify({ ...entry, payload: { ...entry.payload, recordedFor: { testId, targetId, instructionDigest } } }), 'utf8');
     const replayed = await runExisting(project, { config: counterConfig() });
@@ -309,7 +379,6 @@ describe('trace cache: --strict-cache fails a step whose key changed under its r
     const step = onlyActStep(outcome, 'increments the counter');
     expect(step.error?.code).toBe('REPLAY_STALE');
     expect(step.error?.message).toContain(`the store holds it under another cache key (${oldEntry})`);
-    // The entry recorded its key's context, so the message names what changed.
     expect(step.error?.message).toContain("since the agent's context (its context, or the test's agentContext) changed after it was recorded");
     expect(step.error?.message).toMatch(/commit the changed entry under \.e2e\/cache$/u);
     expect(step.cache?.reason).toBe('no-entry');
@@ -328,11 +397,10 @@ describe('trace cache: --strict-cache fails a step whose key changed under its r
   }, 120_000);
 });
 
-/** Runs `e2e cache <command>` against the project, returning what it printed. */
 async function cacheCli(project: FixtureProject, command: 'ls' | 'stats'): Promise<string> {
   writeFileSync(
     path.join(project.dir, 'e2e.config.ts'),
-    `import { defineEngine } from ${JSON.stringify(import.meta.resolve('@e2e-dev/core/engine'))};\nexport default { targets: [{ name: 'web', engine: defineEngine({ name: 'stub', version: '1.0.0', platform: 'web', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) }) }] };\n`,
+    `import { defineEngine } from ${JSON.stringify(import.meta.resolve('@e2e-dev/core/engine'))};\nexport default { targets: [{ name: 'web', engine: defineEngine({ name: 'stub', version: '1.0.0', platform: 'web', appIdentity: () => 'stub', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) }) }] };\n`,
     'utf8',
   );
   const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
@@ -368,7 +436,7 @@ describe('trace cache: two targets keep separate entries', () => {
     expectPassed(outcome);
     expect(outcome.results.map((result) => result.target.name).toSorted()).toEqual(['web', 'web-b']);
     const entries = readEntries(project);
-    expect(entries.map(({ entry }) => entry.payload.recordedFor?.targetId).toSorted()).toEqual(['web', 'web-b']);
+    expect(entries.map(({ entry }) => entry.payload.recordedFor?.targetId).toSorted((a, b) => (a ?? '').localeCompare(b ?? ''))).toEqual(['web', 'web-b']);
     const listing = await cacheCli(project, 'ls');
     expect(listing).toMatch(/increments%20the%20counter\s+web\s+/u);
     expect(listing).toMatch(/increments%20the%20counter\s+web-b\s+/u);

@@ -24,7 +24,7 @@ import type { E2EConfig } from 'e2e';
 import { electron } from '@e2e-dev/electron';
 
 export default {
-  targets: [{ name: 'electron', engine: electron(), app: { appPath: '.' } }],
+  targets: [{ name: 'electron', engine: electron({ app: { appPath: '.' } }) }],
 } satisfies E2EConfig;
 ```
 
@@ -48,21 +48,13 @@ test('opens settings in its own window', async ({ app, context, screen }) => {
 
 ### Opções
 
-`electron(options)` define como a engine inicia o Electron e lê as janelas
-dele. O próprio app é o `app` do alvo; veja
+`electron(options)` recebe o app em teste em `app` e define como a engine
+inicia o Electron e lê as janelas dele; veja
 [O app em teste](#the-app-under-test).
 
 ```ts
 electron({ executablePath: 'dist/mac/MyApp.app/Contents/MacOS/MyApp', env: { APP_ENV: 'test' } });
 ```
-
-| Opção | Tipo | Padrão |
-| --- | --- | --- |
-| [`executablePath`](#executablepath) | `string` | o `electron` do projeto |
-| [`env`](#env) | `Record<string, string>` | `{}` |
-| [`cwd`](#cwd) | `string` | a raiz do projeto |
-| [`testIdAttribute`](#testidattribute) | `string` | `'data-testid'` |
-| [`settle`](#settle) | `number \| false` | `100` |
 
 Todo valor opcional também aceita `undefined`, então um valor de
 `process.env` não definido não precisa de spread condicional. Para `settle`,
@@ -76,6 +68,19 @@ converta antes um valor definido: uma string ali é `INVALID_CONFIG`.
 | `INVALID_CONFIG` | `cwd` não é uma string não vazia ou, quando o worker inicia, indica um caminho que não é um diretório. |
 | `INVALID_CONFIG` | `testIdAttribute` não é um nome de atributo como `data-testid`. |
 | `INVALID_CONFIG` | `settle` não é um número inteiro não negativo de milissegundos nem `false`. |
+| `INVALID_CONFIG` | `touchscreen` não é `true` nem `false`. |
+
+<Fold>
+
+| Opção | Tipo | Padrão |
+| --- | --- | --- |
+| [`app`](#the-app-under-test) | `{ appPath?, launchArguments? }` | - |
+| [`executablePath`](#executablepath) | `string` | o `electron` do projeto |
+| [`env`](#env) | `Record<string, string>` | `{}` |
+| [`cwd`](#cwd) | `string` | a raiz do projeto |
+| [`testIdAttribute`](#testidattribute) | `string` | `'data-testid'` |
+| [`settle`](#settle) | `number \| false` | `100` |
+| [`touchscreen`](#touchscreen) | `boolean` | `false` |
 
 #### `executablePath`
 
@@ -84,7 +89,7 @@ readonly executablePath?: string | undefined;
 ```
 
 ```ts
-electron(); // default: the project's electron package
+electron({ app: { appPath: '.' } }); // default: the project's electron package
 electron({ executablePath: 'dist/win-unpacked/MyApp.exe' });
 ```
 
@@ -162,9 +167,73 @@ Quanto tempo a engine espera, em milissegundos, depois de uma ação do agente
 antes que o agente observe de novo. `false` pula a espera. Os passos do
 próprio teste nunca esperam: `expect` faz polling do resultado deles.
 
+#### `touchscreen`
+
+```ts
+readonly touchscreen?: boolean | undefined;
+```
+
+```ts
+electron({ touchscreen: true }); // default: false
+```
+
+Emula uma tela sensível ao toque em toda janela e em todo frame que o app abre,
+para que você possa testar handlers de toque. Todo documento tem eventos de
+toque desde o primeiro script, inclusive a primeira janela, então
+`'ontouchstart' in window` é `true`.
+
+No Electron 45 e versões mais novas, `navigator.maxTouchPoints` lê `1`,
+enquanto releases mais antigas leem `0`. Se a primeira janela do app abrir
+durante a inicialização antes de a engine se conectar, um script inicial nela
+pode ler `0`. Depois que a engine se conecta, essa janela lê `1`, e janelas
+abertas depois leem `1` desde o primeiro script.
+
+- `tap()`, `doubleTap()`, `tap({ count })`, `tap({ position })`, `check()`,
+  `uncheck()`, `longPress()`, `dragTo()`, `swipe()`, `screen.tapAt()`,
+  `screen.doubleTapAt()`, `screen.swipe()`, toques em botão de diálogo de
+  escolha de arquivos em `setInputFiles()` e toques, toques longos, arrastos e
+  gestos de deslizar do agente enviam entrada de toque.
+- `click()`, `dblclick()`, `hover()`, `secondaryTap()` e
+  [`screen.mouse`](#mouse) continuam como entrada de mouse, então um mesmo
+  teste pode usar ambos.
+- As páginas correspondem a `(pointer: coarse)` e `(hover: none)`. Um menu
+  exibido apenas sob `@media (hover: hover)` permanece oculto, mesmo que
+  `hover()` continue movendo o mouse.
+- Eventos de toque incluem quaisquer teclas modificadoras mantidas pressionadas
+  com `screen.keyboard.down()`, mais os `modifiers` do próprio toque. As teclas
+  que você mantém pressionadas com `screen.keyboard.down()` continuam
+  pressionadas depois do gesto.
+- Um toque, toque longo, arrasto ou gesto de deslizar que fecha a própria
+  janela tem sucesso enquanto o app continuar aberto; veja
+  [Janelas e a janela ativa](#windows-and-the-active-window).
+- Ações de toque em um elemento esperam ele parar de se mover, como uma gaveta
+  animada ou um carrossel se estabilizando, e verificam se ele está descoberto.
+  Toques, marcações, toques longos e a origem de um arrasto também exigem que o
+  elemento esteja habilitado. Entrada de mouse e ações por coordenadas,
+  incluindo `tap({ position })` e ações de toque de `screen`, não esperam o
+  movimento parar.
+- Para um `swipe()` ou `screen.swipe({ direction })` por toque, cada arrasto
+  cobre no máximo `0.65` do elemento alvo (ou do contêiner de rolagem sob o
+  centro da tela, ou da janela se não houver nenhum), então valores maiores de
+  `distance` são divididos em arrastos iguais. Se um arrasto fosse cortado pela
+  borda do viewport, como em um elemento maior que a janela, o gesto de
+  deslizar é dividido em arrastos iguais que cabem. Cada arrasto leva
+  `duration`, o conteúdo pode seguir por inércia além de `distance` e um
+  `duration` menor rola mais longe. Se o tempo limite restante não comportar
+  todos os arrastos, o gesto de deslizar falha antes de tocar na tela. Para
+  `screen.swipe({ from, to })`, o arrasto é ritmado ao longo de `duration`
+  (300 ms por padrão).
+- Um `dragTo()` por toque envia eventos de toque e não inicia arrastar e soltar
+  HTML em elementos `draggable="true"`.
+
+| Lança | Quando |
+| --- | --- |
+| `ACTION_FAILED` | Um elemento nunca deixa de se mover, está coberto ou está desabilitado; um gesto de deslizar por toque é curto demais ou não tem espaço na tela; ou o alvo de um `dragTo()` por toque está fora da tela ou coberto depois que a origem fica visível, já que `dragTo()` não rola até o alvo. |
+| `ACTION_FAILED` | Um gesto de toque atinge o `timeout` antes de terminar, ou o app se encerra ou desconecta no meio do gesto. |
+
 #### O app em teste
 
-O app é o `app` do alvo, documentado na seção
+`electron({ app })` recebe o app, com os campos documentados na seção
 [O app em teste](/reference/config#the-app-under-test).
 
 ```ts title="e2e.config.ts"
@@ -172,8 +241,7 @@ export default {
   targets: [
     {
       name: 'electron',
-      engine: electron(),
-      app: { appPath: '.', launchArguments: ['--no-update-check'] },
+      engine: electron({ app: { appPath: '.', launchArguments: ['--no-update-check'] } }),
     },
   ],
 } satisfies E2EConfig;
@@ -208,9 +276,9 @@ export default {
 
 #### Argumentos de inicialização
 
-A engine inicia todo app com flags próprias, antes do `app.launchArguments`
-do alvo e do [`app.open({ launchArguments })`](#open) de um teste, e no macOS
-com uma depois deles. Um app com um parser de argumentos estrito precisa
+A engine inicia todo app com flags próprias, antes de `app.launchArguments`
+e do [`app.open({ launchArguments })`](#open) de um teste, e no macOS com uma
+depois deles. Um app com um parser de argumentos estrito precisa
 aceitar essas flags.
 
 | Flag | Por quê |
@@ -222,14 +290,15 @@ aceitar essas flags.
 | `--disable-features=CalculateNativeWinOcclusion` | O mesmo. Fica de fora quando os seus argumentos definem `--disable-features`. |
 | `--no-sandbox` | Só no Linux. |
 | `--user-data-dir=<directory>` | O [diretório de dados do usuário](#userdatadir) do próprio teste. |
+| `--touch-events=enabled` | Apenas quando [`touchscreen`](#touchscreen) é `true`: ativa eventos de toque em toda janela desde o primeiro script. |
 | `-ApplePersistenceIgnoreState YES` | Só no macOS, depois dos seus argumentos: o macOS não pergunta a um app que a engine encerrou à força, em um alerta modal, se ele deve reabrir as janelas. O macOS só lê essa configuração como dois argumentos, então o `process.argv` do app termina com os dois, `-ApplePersistenceIgnoreState` e depois `YES`, que não é uma flag. Um app que abre os argumentos que sobram como arquivos ou URLs precisa ignorar os dois. |
 
-`app.launchArguments` e `app.open({ launchArguments })` não podem definir
-`--user-data-dir`, `--inspect`, `--inspect-brk`, `--inspect-brk-node`,
-`--inspect-port`, `--debug-port`, `--inspect-publish-uid`,
-`--remote-debugging-port` nem `--remote-debugging-pipe`, com `-` ou `--` (ou
-`/` no Windows) e com qualquer combinação de maiúsculas e minúsculas: essas
-flags pertencem à engine.
+Tanto `app.launchArguments` quanto `app.open({ launchArguments })` recebem uma
+lista de strings sem caracteres NUL. A engine reserva `--user-data-dir`,
+`--inspect`, `--inspect-brk`, `--inspect-brk-node`, `--inspect-port`,
+`--debug-port`, `--inspect-publish-uid`, `--remote-debugging-port` e
+`--remote-debugging-pipe`, com `-` ou `--` (ou `/` no Windows) e com qualquer
+combinação de maiúsculas e minúsculas.
 
 #### Ambiente
 
@@ -258,10 +327,11 @@ Nenhuma das duas camadas pode definir `ELECTRON_RUN_AS_NODE` nem
 | `screens` | Cada janela é uma [tela do `context` do teste](/reference/context): `context.screens()` e `context.waitForScreen()`, e em cada tela `title`, `url`, `locator`, `evaluate`, `isClosed`, `activate` e `close`. Sem `newScreen`: só o app abre uma janela. `launch({ name })` inicia um segundo processo do app com um diretório de dados do usuário próprio. |
 | `locate` | Toda consulta de `screen`, e seletores CSS por [`screen.locator()`](/reference/context#screen-locator). |
 | `measureViewportIntersection` | [`toBeInViewport`](/reference/expect#tobeinviewport). |
-| `validate` | Veja [O app em teste](#the-app-under-test). |
 | `back`, `openApp`, `closeApp`, `reset` | `app.open()` inicia o app. `app.open({ restart: true })` inicia o app do zero. `app.close()` encerra o app. O agente pode alternar entre janelas e fechar todas menos a última. |
 | `artifacts` | Capturas de tela da janela, ou, com `fullPage`, da página inteira, com os campos de senha pintados de preto, e vídeo como `video/video.webm`. Uma gravação que um teste inicia depois, na mesma tentativa, é `video/video-part<n>.webm`. |
 | `storage` | Não declarado. `test.setup` e `session:` não estão disponíveis. |
+
+</Fold>
 
 ### App
 
@@ -277,14 +347,6 @@ test('opens on saved settings', async ({ app, screen }) => {
   await expect(screen.getByRole('heading', 'Projects')).toBeVisible();
 });
 ```
-
-| Membro | Retorna |
-| --- | --- |
-| [`open`](#open) | `Promise<void>` |
-| [`close`](#close) | `Promise<void>` |
-| [`userDataDir`](#userdatadir) | `string` |
-| [`evaluate`](#evaluate) | `Promise<R>` |
-| [`menu`](#menu) | `ElectronMenu` |
 
 Todo membro assíncrono é um passo registrado chamado `app.<method>`. A
 [configuração](/reference/config) define o orçamento de cada membro:
@@ -302,6 +364,16 @@ Todo membro assíncrono é um passo registrado chamado `app.<method>`. A
 | `APP_NOT_OPEN` | O app não está rodando, não tem nenhuma janela aberta ou se encerrou sozinho. Inicie o app de novo com `app.open()`. |
 | `APP_NOT_OPEN` | O passo vem depois de um diálogo que nenhum handler respondeu. Veja [`onDialog`](#ondialog). |
 | `ACTION_FAILED` | O orçamento do membro se esgotou. |
+
+<Fold>
+
+| Membro | Retorna |
+| --- | --- |
+| [`open`](#open) | `Promise<void>` |
+| [`close`](#close) | `Promise<void>` |
+| [`userDataDir`](#userdatadir) | `string` |
+| [`evaluate`](#evaluate) | `Promise<R>` |
+| [`menu`](#menu) | `ElectronMenu` |
 
 <a id="launch" />
 <a id="restart" />
@@ -333,7 +405,7 @@ await app.open({ restart: true }); // fresh, with the target's defaults
 | `cwd` | `string` | o `cwd` da engine |
 | `timeout` | `number` | o `timeout` do teste |
 
-- `launchArguments` vêm depois do `app.launchArguments` do alvo.
+- `launchArguments` vêm depois do `app.launchArguments` da engine.
 - `env` se sobrepõe ao [`env`](#env) da engine. `cwd` substitui o
   [`cwd`](#cwd) da engine, absoluto ou relativo à raiz do projeto.
 - As substituições valem para uma inicialização. Tanto `app.open()` depois
@@ -347,7 +419,7 @@ await app.open({ restart: true }); // fresh, with the target's defaults
 | `POLICY_DENIED` | Um segredo em qualquer parte das opções. |
 | `INVALID_ARGUMENT` | As opções não são um objeto, ou nomeiam uma opção além destas cinco. |
 | `INVALID_ARGUMENT` | Opções de inicialização enquanto o app roda, sem `restart: true`. |
-| `INVALID_ARGUMENT` | `launchArguments` não é uma lista de strings, ou define uma flag que pertence à engine (veja [Argumentos de inicialização](#launch-arguments)). |
+| `INVALID_ARGUMENT` | `launchArguments` precisa ser uma lista de strings sem caracteres NUL nem flags que pertencem à engine (veja [Argumentos de inicialização](#launch-arguments)). |
 | `INVALID_ARGUMENT` | `env` não é um objeto que associa nomes de variáveis a valores string, tem um nome de variável vazio ou com `=`, ou define `ELECTRON_RUN_AS_NODE` ou `NODE_OPTIONS`, com qualquer combinação de maiúsculas e minúsculas. |
 | `INVALID_ARGUMENT` | `cwd` não é uma string não vazia, ou indica um caminho que não é um diretório. |
 
@@ -487,6 +559,8 @@ const items = await app.menu.items();
 | `INVALID_STATE` | O app se encerrou antes ou durante a chamada. |
 | `ENGINE_FAILURE` | Sem a permissão de Acessibilidade, ou o driver nativo não está instalado. |
 
+</Fold>
+
 ### Membros de contexto
 
 O `context` de um alvo Electron guarda os diálogos e os downloads do app, ao
@@ -501,6 +575,8 @@ lado das [telas](/reference/context#screens) dele.
 Cada um é um passo registrado chamado `context.<method>`, limitado por
 [`actionTimeout`](/reference/config#actiontimeout), ou, em
 `waitForDownload`, pela própria opção `timeout`.
+
+<Fold>
 
 #### `waitForDownload`
 
@@ -575,7 +651,9 @@ Os outros erros aparecem no próximo passo, não em `onDialog`:
 | --- | --- |
 | `APP_NOT_OPEN` | Nenhum handler tratou o diálogo, ou um handler em forma de função não respondeu de nenhum dos dois jeitos. |
 | `ASSERTION_FAILED` | O `expect` do handler falhou. |
-| `ENGINE_FAILURE` | O handler lançou um erro não classificado. |
+| `ENGINE_FAILURE` | O Electron recusou a resposta `'accept'` ou `'dismiss'`, ou o handler lançou um erro não classificado. |
+
+</Fold>
 
 ### Membros de tela
 
@@ -591,6 +669,8 @@ Cada tela de um alvo Electron, `screen` e cada janela de
 | [`waitForURL`](#waitforurl) | `Promise<void>` |
 | `url`, `evaluate`, `reload` | veja [Janelas](#windows-and-the-active-window) |
 | [`expect(screen)`](#window-matchers) | [Matchers de navegador](/reference/expect#browser-matchers) |
+
+<Fold>
 
 #### `locator`
 
@@ -709,9 +789,10 @@ await screen.mouse.up();
   o evento de soltar para a janela da tela dele, ou até todas as janelas onde
   o botão foi pressionado fecharem ou caírem. Um `up` cuja janela fecha antes
   do envio do evento solta o botão mesmo assim. Um único mouse atende todas
-  as janelas: um toque, um toque longo, um arrasto ou outra ação que clica
-  solta o botão que pressiona quando esse botão está segurado, em qualquer
-  janela.
+  as janelas: quando um toque, um toque longo, um arrasto ou outra ação usa o
+  mouse, essa ação solta o botão que pressiona se esse botão estiver segurado, em
+  qualquer janela. Entrada de toque com
+  [`touchscreen: true`](#touchscreen) não solta os botões do mouse segurados.
 - `wheel` espera o próximo quadro da janela, então a página já recebeu o
   evento quando a chamada resolve. Se a página informa que está oculta,
   `wheel` resolve assim que o evento é enviado.
@@ -736,7 +817,9 @@ waitForURL(url: string | RegExp, options?: { timeout?: number }): Promise<void>;
 await screen.waitForURL(/\/workspace\/[^/]+\/debug$/);
 ```
 
-- Espera a URL desta janela até o `timeout` ou o prazo do teste.
+- Espera a URL desta janela até o `timeout` ou o prazo do teste. Resolve
+  assim que a URL corresponde, sem esperar o `load` (ao contrário do padrão
+  de `page.waitForURL` do Playwright).
 - Uma string é uma URL absoluta e é comparada como tal. Um app Electron não tem
   URL base, então uma string sem esquema é recusada. Uma string nunca é um
   glob: use um `RegExp` para um padrão.
@@ -832,6 +915,20 @@ await settings.reload();
   fechou não faz nada.
 - Quando a janela ativa fecha, a janela que a abriu volta a ficar ativa;
   senão, a janela ativa antes dela que ainda está aberta; senão, a mais nova.
+- `click()`, `dblclick()`, `tapAt()`, o `press()` de um localizador e
+  `screen.keyboard.press()` têm sucesso quando a ação fecha a própria janela
+  e o app continua aberto.
+- `check()` e `uncheck()` em um checkbox nativo, e `check()` em um rádio
+  nativo, têm sucesso quando a mudança fecha a janela e o controle termina no
+  estado desejado. Eles falham com `ACTION_FAILED` se o clique é cancelado,
+  se o controle continua sem mudança ou se o handler de `change` de um
+  checkbox nativo chama `event.stopPropagation()` antes de fechar a janela.
+  `check()` e `uncheck()` em um controle ARIA personalizado, como
+  `role="checkbox"`, `role="switch"` ou `role="radio"`, podem falhar com
+  `ACTION_FAILED` quando a mudança fecha a janela.
+- Se a janela fecha enquanto o app está se encerrando, ou em um app
+  empacotado gerado com o fuse `EnableNodeCliInspectArguments` desativado, a
+  ação falha com `ACTION_FAILED`.
 - O agente vê as janelas como abas e alterna entre elas por conta própria.
 - `title()`, `url()`, `evaluate()` e `reload()` falham com `ACTION_FAILED`
   se a janela fechar enquanto o app continua aberto. Se o app se encerrar,
@@ -843,6 +940,8 @@ await settings.reload();
 | `POLICY_DENIED` | `evaluate` com um `arg` que é ou contém um segredo. |
 | `INVALID_ARGUMENT` | `evaluate` com um `arg` que não é JSON, ou com uma `fn` que não é uma função ou não pode ser enviada como código-fonte. |
 | `EVALUATE_FAILED` | A função que `evaluate` rodou lançou um erro. |
+
+</Fold>
 
 ## Comportamento no Electron
 

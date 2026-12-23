@@ -1,10 +1,3 @@
-/**
- * `createTest(config)` runtime behavior, single-evaluation config reuse,
- * mismatched `--config` rejection (including shallow-cloned configs from
- * `e2e mcp` and symlinked project roots), fresh-graph reload, and
- * `tsc --noEmit` verification of generated multi-engine scaffolds.
- */
-
 import { builtExplore as explore } from '../helpers/built-explore.ts';
 import { execFile } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -62,6 +55,7 @@ describe('createTest', () => {
       name: 'local',
       version: '1.0.0',
       platform: 'test',
+      appIdentity: () => 'local',
       start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }),
     });
     const config = defineConfig({ targets: [{ name: 'local', engine }] });
@@ -89,7 +83,7 @@ appendFileSync(${JSON.stringify(countFile)}, \`\${process.pid}\\n\`);
 export default defineConfig({
   targets: [{
     name: 'local',
-    engine: defineEngine({ name: 'local', version: '1.0.0', platform: 'test', start: ${STUB_START} }),
+    engine: defineEngine({ name: 'local', version: '1.0.0', platform: 'test', appIdentity: () => 'local', start: ${STUB_START} }),
   }],
 });
 `,
@@ -118,7 +112,6 @@ test('runs b', () => {
       const { stdout } = await execFileAsync(process.execPath, [CLI, 'run', '--workers', String(workers), '--no-cache'], { cwd: dir });
       expect(stdout).toContain('2 passed');
 
-      // Each process (runner, plus each worker) evaluates e2e.config.ts at most once.
       const pids = readFileSync(countFile, 'utf8').trim().split('\n');
       expect(pids.length).toBeGreaterThanOrEqual(1);
       expect(new Set(pids).size).toBe(pids.length);
@@ -139,7 +132,7 @@ import { defineEngine } from 'e2e/engine';
 export default defineConfig({
   targets: [{
     name: 'local',
-    engine: defineEngine({ name: 'local', version: '1.0.0', platform: 'test', start: ${STUB_START} }),
+    engine: defineEngine({ name: 'local', version: '1.0.0', platform: 'test', appIdentity: () => 'local', start: ${STUB_START} }),
   }],
 });
 `,
@@ -206,14 +199,12 @@ defineSharedTest('file c');
       return pids;
     };
 
-    // 1. e2e list evaluates tests/e2e-fixtures.ts and tests/helper.ts once in the process.
     const listed = await execFileAsync(process.execPath, [CLI, 'list'], { cwd: dir });
     expect(listed.stdout).toContain('file a');
     expect(listed.stdout).toContain('file c');
     expect(assertOncePerProcess(evalLog)).toHaveLength(1);
     expect(assertOncePerProcess(helperEvalLog)).toHaveLength(1);
 
-    // 2. e2e run --workers 1 evaluates both modules once per process, sets up worker fixture once, and keeps module state.
     resetLogs();
     const runOne = await execFileAsync(process.execPath, [CLI, 'run', '--workers', '1', '--no-cache'], { cwd: dir });
     expect(runOne.stdout).toContain('3 passed');
@@ -222,7 +213,6 @@ defineSharedTest('file c');
     expect(readFileSync(workerSetupLog, 'utf8').trim().split('\n')).toHaveLength(1);
     expect(readFileSync(callLog, 'utf8').trim().split('\n')).toEqual(['1', '2', '3']);
 
-    // 3. e2e run --workers 2 proves both workers ran, evaluates both modules once per process, and preserves instanceof.
     resetLogs();
     const runTwo = await execFileAsync(process.execPath, [CLI, 'run', '--workers', '2', '--no-cache'], { cwd: dir });
     expect(runTwo.stdout).toContain('3 passed');
@@ -235,7 +225,7 @@ defineSharedTest('file c');
     linkWorkspacePackages(dir, 'e2e', 'core');
     write({
       'e2e.config.mjs': `import { defineEngine } from 'e2e/engine';
-export default { targets: [{ engine: defineEngine({ name: 'local', version: '1.0.0', platform: 'test', start: ${STUB_START} }) }] };
+export default { targets: [{ engine: defineEngine({ name: 'local', version: '1.0.0', platform: 'test', appIdentity: () => 'local', start: ${STUB_START} }) }] };
 `,
       'tests/example.e2e.ts': `import { createTest } from 'e2e';
 import config from '../e2e.config.mjs';
@@ -274,7 +264,7 @@ import { defineEngine } from 'e2e/engine';
 export default defineConfig({
   targets: [{
     name: 'local',
-    engine: defineEngine({ name: 'local', version: '1.0.0', platform: 'test', start: ${STUB_START} }),
+    engine: defineEngine({ name: 'local', version: '1.0.0', platform: 'test', appIdentity: () => 'local', start: ${STUB_START} }),
   }],
 });
 `,
@@ -313,7 +303,7 @@ import { defineEngine } from 'e2e/engine';
 export default defineConfig({
   targets: [{
     name: 'local',
-    engine: defineEngine({ name: 'local', version: '1.0.0', platform: 'test', start: ${STUB_START} }),
+    engine: defineEngine({ name: 'local', version: '1.0.0', platform: 'test', appIdentity: () => 'local', start: ${STUB_START} }),
   }],
 });
 `,
@@ -345,7 +335,7 @@ import { defineEngine } from 'e2e/engine';
 export default defineConfig({
   targets: [{
     name: 'default',
-    engine: defineEngine({ name: 'default', version: '1.0.0', platform: 'test', start: ${STUB_START} }),
+    engine: defineEngine({ name: 'default', version: '1.0.0', platform: 'test', appIdentity: () => 'default', start: ${STUB_START} }),
   }],
 });
 `,
@@ -355,7 +345,7 @@ import { defineEngine } from 'e2e/engine';
 export default defineConfig({
   targets: [{
     name: 'other',
-    engine: defineEngine({ name: 'other', version: '1.0.0', platform: 'other-test', start: ${STUB_START} }),
+    engine: defineEngine({ name: 'other', version: '1.0.0', platform: 'other-test', appIdentity: () => 'other', start: ${STUB_START} }),
   }],
 });
 `,
@@ -393,7 +383,7 @@ import { defineEngine } from 'e2e/engine';
 export default defineConfig({
   targets: [{
     name: 'default',
-    engine: defineEngine({ name: 'default', version: '1.0.0', platform: 'test', start: ${STUB_START} }),
+    engine: defineEngine({ name: 'default', version: '1.0.0', platform: 'test', appIdentity: () => 'default', start: ${STUB_START} }),
   }],
 });
 `,
@@ -403,7 +393,7 @@ import { defineEngine } from 'e2e/engine';
 export default defineConfig({
   targets: [{
     name: 'other',
-    engine: defineEngine({ name: 'other', version: '1.0.0', platform: 'other-test', start: ${STUB_START} }),
+    engine: defineEngine({ name: 'other', version: '1.0.0', platform: 'other-test', appIdentity: () => 'other', start: ${STUB_START} }),
   }],
 });
 `,
@@ -418,14 +408,12 @@ test('runs under mcp config', () => {});
 `,
     });
 
-    // Simulate a symlinked project root (like /var -> /private/var on macOS) and a ..-prefixed folder inside it.
     const linkParent = mkdtempSync(path.join(os.tmpdir(), 'e2e-create-test-link-'));
     const linkDir = path.join(linkParent, 'project');
     try {
       symlinkSync(dir, linkDir, process.platform === 'win32' ? 'junction' : 'dir');
       const otherConfigPath = path.join(linkDir, '..config', 'e2e.other.config.ts');
       const loaded = await loadProjectConfig(otherConfigPath, {}, 'mcp-mismatch-1');
-      // Use the project root (not ..config) so displayPath formats `..config/e2e.other.config.ts` as relative.
       const withProjectRoot = { ...loaded, projectRoot: linkDir };
       setSecretRegistry(withProjectRoot);
       await expect(collect(withProjectRoot, [], 'mcp-mismatch-1')).rejects.toThrow(
@@ -444,7 +432,7 @@ import { defineEngine } from 'e2e/engine';
 export default defineConfig({
   targets: [{
     name: ${JSON.stringify(name)},
-    engine: defineEngine({ name: ${JSON.stringify(name)}, version: '1.0.0', platform: 'test', start: ${STUB_START} }),
+    engine: defineEngine({ name: ${JSON.stringify(name)}, version: '1.0.0', platform: 'test', appIdentity: () => ${JSON.stringify(name)}, start: ${STUB_START} }),
   }],
 });
 `;
@@ -488,7 +476,7 @@ import { defineEngine } from 'e2e/engine';
 export default defineConfig({
   targets: [{
     name: ${JSON.stringify(name)},
-    engine: defineEngine({ name: ${JSON.stringify(name)}, version: '1.0.0', platform: 'test', start: ${STUB_START} }),
+    engine: defineEngine({ name: ${JSON.stringify(name)}, version: '1.0.0', platform: 'test', appIdentity: () => ${JSON.stringify(name)}, start: ${STUB_START} }),
   }],
 });
 `;
@@ -533,7 +521,6 @@ register('collects b from fixture');
     const primaryPath = path.join(dir, 'e2e.config.ts');
     const otherPath = path.join(dir, 'e2e.other.config.ts');
 
-    // Fresh-graph collection (watch mode / e2e mcp) rejects a mismatch and recovers on the next graph.
     const rawOther = await loadConfigModule(otherPath, { graph: 'recover-1' });
     const resolvedOther = resolveConfig(rawOther, { projectRoot: dir, configPath: otherPath, env: {} });
     setSecretRegistry(resolvedOther);
@@ -546,7 +533,6 @@ register('collects b from fixture');
     const recovered = await collect(resolvedPrimaryGraph, [], 'recover-2');
     expect(recovered.tests.map((entry) => entry.title)).toEqual(['collects a from fixture', 'collects b from fixture']);
 
-    // Default graph: repeated list() followed by run() with the same config evaluate tests/e2e-fixtures.ts and tests/helper.ts once in this process.
     rmSync(evalLog, { force: true });
     rmSync(helperEvalLog, { force: true });
     const listed1 = await list({ cwd: dir, config: primaryPath });
@@ -559,12 +545,10 @@ register('collects b from fixture');
     expect(readFileSync(evalLog, 'utf8').trim().split('\n').filter((entry) => entry === pid)).toHaveLength(1);
     expect(readFileSync(helperEvalLog, 'utf8').trim().split('\n').filter((entry) => entry === pid)).toHaveLength(1);
 
-    // A subsequent mismatch still throws COLLECTION_ERROR.
     await expect(list({ cwd: dir, config: otherPath })).rejects.toThrow(
       /a fixture created with createTest\(config\) does not match e2e\.other\.config\.ts; run with the config file it imports, import it with a plain path, and restart a process that already hit this error \(or keep variants in one config\)/,
     );
 
-    // An inline config object without a configPath skips the file-based mismatch check.
     const rawPrimary = await loadConfigModule(primaryPath);
     const listedInline = await list({ cwd: dir, config: { ...rawPrimary, workers: 1 } });
     expect(listedInline.pairs.map((entry) => entry.title)).toEqual(['collects a from fixture', 'collects b from fixture']);
@@ -613,6 +597,7 @@ export default defineConfig({
       name: ${JSON.stringify(name)},
       version: '1.0.0',
       platform: 'test',
+      appIdentity: () => ${JSON.stringify(name)},
       start: ${STUB_START},
     }),
   }],
@@ -680,7 +665,6 @@ export const test = base.extend<{}, {}, typeof config>();
       ...compiler, '--declaration', '--emitDeclarationOnly', '--outDir', 'dist', 'tests/e2e-fixtures.ts', 'tests/extended.ts',
     ], { cwd: dir });
 
-    // A recursive type can become `any` only when TypeScript writes the .d.ts.
     for (const fixture of ['e2e-fixtures', 'extended']) {
       write({
         'consumer.ts': `import { test } from './dist/tests/${fixture}.js';

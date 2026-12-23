@@ -41,7 +41,6 @@ describe('registration', () => {
         });
       }),
     ).rejects.toThrow(`describe options: ${rule}`);
-    // Inner spaces are legal: `--tag 'Login Form'` spells this back.
     const registration = await collectModule(async () => {
       test('x', { tags: ['smoke', 'Login Form', 'billing:refunds', 'v2.0'] }, noop);
     });
@@ -287,18 +286,9 @@ describe('registration', () => {
 
   it('reads a test.each body\'s fixtures from the parameter after the row', async () => {
     const registration = await collectModule(async () => {
-      test.each([[1, 2]])('spread %#', async (_a: number, _b: number, { app, screen }: { app: unknown; screen: unknown }) => {
-        void app;
-        void screen;
-      });
-      test.each([{ user: 'Ada' }])('object %#', async ({ user }: { user: string }, { app }: { app: unknown }) => {
-        void user;
-        void app;
-      });
-      test.for([[1, 2]])('for %#', async ([a]: number[], { screen }: { screen: unknown }) => {
-        void a;
-        void screen;
-      });
+      test.each([[1, 2]])('spread %#', async (_a: number, _b: number, { app: _app, screen: _screen }: { app: unknown; screen: unknown }) => {});
+      test.each([{ user: 'Ada' }])('object %#', async ({ user: _user }: { user: string }, { app: _app }: { app: unknown }) => {});
+      test.for([[1, 2]])('for %#', async ([_a]: number[], { screen: _screen }: { screen: unknown }) => {});
       test.each([1])('no fixtures %#', async (_n: number) => {});
     });
     expect(registration.tests.map((item) => [item.title, item.names])).toEqual([
@@ -308,18 +298,13 @@ describe('registration', () => {
       ['no fixtures 0', []],
     ]);
     await expect(collectModule(async () => {
-      test.each([[1, 2]])('whole %#', async (_a: number, _b: number, fixtures: unknown) => {
-        void fixtures;
-      });
+      test.each([[1, 2]])('whole %#', async (_a: number, _b: number, fixtures: unknown) => { fixtures satisfies unknown; });
     })).rejects.toThrow(/test "whole 0" must destructure parameter 3, where it takes the fixtures, as in \(\{ app, screen \}\) => \{\}; it takes "fixtures"/);
     await expect(collectModule(async () => {
-      test.each([[1, 2]])('rest %#', async (...args: unknown[]) => {
-        void args;
-      });
+      test.each([[1, 2]])('rest %#', async (...args: unknown[]) => { args satisfies unknown; });
     })).rejects.toThrow(/test "rest 0" must destructure parameter 3, where it takes the fixtures.*it takes "\.\.\.args"/);
-    // Each row is spread on its own, so a row with fewer items puts the fixtures in a parameter that names an item.
     await expect(collectModule(async () => {
-      test.each([[1, 2], [3]] as number[][])('short %#', (async (a: number, b: number, { app }: { app: unknown }) => void [a, b, app]) as never);
+      test.each([[1, 2], [3]] as number[][])('short %#', (async (_a: number, b: number, { app: _app }: { app: unknown }) => { b satisfies number; }) as never);
     })).rejects.toThrow(/test "short 1" must destructure parameter 2, where it takes the fixtures.*it takes "b"/);
   });
 
@@ -577,7 +562,7 @@ describe('registration', () => {
 });
 
 describe('the fixtures a registration names', () => {
-  const whole = (async (fixtures: object) => void fixtures) as never;
+  const whole = (async (_fixtures: object) => {}) as never;
 
   it('refuses a test body or a hook that takes the whole fixture object, and records hook source locations', async () => {
     const thisFile = fileURLToPath(import.meta.url);
@@ -599,11 +584,11 @@ describe('the fixtures a registration names', () => {
       expect(hook.message).toContain(`${kind} hook must destructure its first parameter`);
       expect(hook.declaredAt?.file).toBe(thisFile);
     }
-    const rest = await failure(() => test('rest', (async ({ ...all }: object) => void all) as never));
+    const rest = await failure(() => test('rest', (async ({ ...all }: object) => { all satisfies object; }) as never));
     expect(rest.message).toContain('test "rest" takes the rest property "...all"');
 
     const registration = await collectModule(async () => {
-      test.beforeEach(async ({ app }) => void app);
+      test.beforeEach(async ({ app: _app }) => {});
     }, thisFile);
     expect(registration.hooks[0]!.source?.file).toBe(thisFile);
   });
@@ -612,7 +597,6 @@ describe('the fixtures a registration names', () => {
 describe('declaration sites from a JavaScriptCore stack', () => {
   const file = path.join(os.tmpdir(), 'declared.e2e.ts');
 
-  /** Collects one test declared in `file` while every stack reads as `frames`, as Bun writes them. */
   async function sourceUnder(frames: readonly string[]): Promise<unknown> {
     const original = Error.prepareStackTrace;
     Error.prepareStackTrace = () => ['Error', ...frames.map((frame) => `    at ${frame}`)].join('\n');
@@ -680,7 +664,6 @@ describe('serial groups', () => {
         }),
       ).rejects.toThrow(`describe option "${key}" cannot be set inside a serial group`);
     }
-    // A falsy value below a plain describe fails a check that only reads the immediate parent or truthy values.
     await expect(
       collectModule(async () => {
         test.describe('unit', { serial: true }, () => {
@@ -782,7 +765,6 @@ describe('test.extend', () => {
       extended('configured', noop);
     });
     expect(registration.tests[0]!.fixtures.map(({ name, scope, auto, layer, fn }) => ({ name, scope, auto, layer, sameFn: fn === fixture }))).toEqual([
-      // A plain function declares neither: it has the scope and auto of the fixture it extends, if any.
       { name: 'plain', scope: undefined, auto: undefined, layer: 0, sameFn: true },
       { name: 'page', scope: 'test', auto: undefined, layer: 0, sameFn: true },
       { name: 'database', scope: 'worker', auto: undefined, layer: 0, sameFn: true },
@@ -805,19 +787,15 @@ describe('test.extend', () => {
   it('refuses a cycle and a worker fixture that names a test fixture, where they are declared', () => {
     const needs = (name: string) => new Function(`return async ({ ${name} }, use) => { await use(${name}); };`)() as typeof fixture;
     expect(() => test.extend({ a: needs('b'), b: needs('a') } as never)).toThrow(/fixtures depend on each other in a cycle: "a" -> "b" -> "a"/);
-    // A fixture that names itself extends one of its name: a built-in, or one earlier in the chain.
     expect(() => test.extend({ app: needs('app') } as never)).not.toThrow();
     expect(() => test.extend({ a: fixture }).extend({ a: needs('a') } as never)).not.toThrow();
-    // A name neither the chain nor the built-ins have is a typo.
     expect(() => test.extend({ a: needs('a') } as never)).toThrow(/fixture "a" names "a": no fixture is called "a"/);
     expect(() => test.extend({ device: needs('device') } as never)).toThrow(/no fixture is called "device"/);
     expect(() => test.extend({ cache: [needs('device'), { scope: 'worker' }] } as never)).toThrow(/no fixture is called "device"/);
     const withPage = test.extend<{ page: string }>({ page: [fixture, { scope: 'test' }] });
     expect(() => withPage.extend({ cache: [needs('page'), { scope: 'worker' }] } as never)).toThrow(/worker fixture "cache" names "page", a test fixture/);
-    // A plain function is a test fixture.
     expect(() => test.extend({ page: fixture }).extend({ cache: [needs('page'), { scope: 'worker' }] } as never)).toThrow(/worker fixture "cache" names "page", a test fixture/);
     expect(() => test.extend({ cache: [needs('app'), { scope: 'worker' }] } as never)).toThrow(/worker fixture "cache" names "app", a test fixture/);
-    // Siblings may name each other in any order.
     expect(() => test.extend({ member: needs('owner'), owner: fixture } as never)).not.toThrow();
   });
 
@@ -843,11 +821,8 @@ describe('test.extend', () => {
       extended('extends', noop);
     });
     expect(registration.tests[0]!.fixtures.map(({ name, layer }) => [name, layer])).toEqual([['app', 0], ['platform', 0], ['app', 1]]);
-    // An override without a scope is a test fixture, so a worker fixture can't name it.
     expect(() => extended.extend({ seeded: [needs('app'), { scope: 'worker' }] } as never)).toThrow(/worker fixture "seeded" names "app", a test fixture/);
-    // A worker-scoped override can't name a built-in that is a test fixture on every engine, itself included.
     expect(() => test.extend({ agent: [needs('agent'), { scope: 'worker' }] } as never)).toThrow(/worker fixture "agent" names "agent", a test fixture/);
-    // A test-scoped override of a worker fixture is fine: a test fixture sees worker fixtures.
     expect(() => test.extend({ platform: [needs('platform'), { scope: 'test' }] } as never)).not.toThrow();
     const withWorkspace = test.extend({ workspace: [fixture, { scope: 'worker' }] } as never);
     expect(() => withWorkspace.extend({ workspace: [needs('workspace'), { scope: 'test' }] } as never)).not.toThrow();
@@ -956,6 +931,215 @@ describe('collectFromRegistration', () => {
     });
     expect(() => collectFromRegistration('/root/app', '/elsewhere/b.e2e.ts', registration)).toThrow(
       /outside the project root/,
+    );
+  });
+
+  it('allows duplicate title paths when effective platforms or targets are pairwise disjoint', async () => {
+    const byPlatform = await collectModule(async () => {
+      test.describe('Legacy native module', () => {
+        test('returns the expected value', { platforms: ['ios'] }, noop);
+        test('returns the expected value', { platforms: ['android'] }, noop);
+      });
+    });
+    const collectedPlatform = collectFromRegistration('/root', '/root/tests/native.e2e.ts', byPlatform);
+    const [iosId, androidId] = collectedPlatform.tests.map((item) => item.id);
+    expect(iosId).toMatch(/^tests\/native\.e2e\.ts::Legacy%20native%20module::returns%20the%20expected%20value::#[0-9a-f]{12}$/);
+    expect(androidId).toMatch(/^tests\/native\.e2e\.ts::Legacy%20native%20module::returns%20the%20expected%20value::#[0-9a-f]{12}$/);
+    expect(iosId).not.toBe(androidId);
+
+    const reversed = await collectModule(async () => {
+      test.describe('Legacy native module', () => {
+        test('returns the expected value', { platforms: ['web', 'android'] }, noop);
+        test('returns the expected value', { platforms: ['ios'] }, noop);
+      });
+    });
+    const forward = await collectModule(async () => {
+      test.describe('Legacy native module', () => {
+        test('returns the expected value', { platforms: ['ios'] }, noop);
+        test('returns the expected value', { platforms: ['android', 'web'] }, noop);
+      });
+    });
+    const collectedReversed = collectFromRegistration('/root', '/root/tests/native.e2e.ts', reversed);
+    const collectedForward = collectFromRegistration('/root', '/root/tests/native.e2e.ts', forward);
+    expect(collectedReversed.tests[1]!.id).toBe(iosId);
+    expect(collectedReversed.tests[0]!.id).toBe(collectedForward.tests[1]!.id);
+
+    const byDescribe = await collectModule(async () => {
+      test.describe('Legacy native module', { platforms: ['ios'] }, () => {
+        test('returns the expected value', noop);
+      });
+      test.describe('Legacy native module', { platforms: ['android'] }, () => {
+        test('returns the expected value', noop);
+      });
+    });
+    const collectedDescribe = collectFromRegistration('/root', '/root/tests/native.e2e.ts', byDescribe);
+    expect(collectedDescribe.tests.map((item) => item.id)).toEqual([iosId, androidId]);
+
+    const byTargets = await collectModule(async () => {
+      test('same title', { targets: ['a'] }, noop);
+      test('same title', { targets: ['b'] }, noop);
+    });
+    const collectedTargets = collectFromRegistration('/root', '/root/tests/targets.e2e.ts', byTargets);
+    expect(collectedTargets.tests[0]!.id).toMatch(/^tests\/targets\.e2e\.ts::same%20title::#[0-9a-f]{12}$/);
+    expect(collectedTargets.tests[1]!.id).toMatch(/^tests\/targets\.e2e\.ts::same%20title::#[0-9a-f]{12}$/);
+    expect(collectedTargets.tests[0]!.id).not.toBe(collectedTargets.tests[1]!.id);
+
+    const bySetup = await collectModule(async () => {
+      test.setup('auth', { sessions: ['ios-auth'], platforms: ['ios'] }, noop);
+      test.setup('auth', { sessions: ['android-auth'], platforms: ['android'] }, noop);
+    });
+    const collectedSetup = collectFromRegistration('/root', '/root/tests/auth.setup.e2e.ts', bySetup);
+    expect(collectedSetup.tests[0]!.id).toMatch(/^setup::tests\/auth\.setup\.e2e\.ts::auth::#[0-9a-f]{12}$/);
+    expect(collectedSetup.tests[1]!.id).toMatch(/^setup::tests\/auth\.setup\.e2e\.ts::auth::#[0-9a-f]{12}$/);
+    expect(collectedSetup.tests[0]!.id).not.toBe(collectedSetup.tests[1]!.id);
+  });
+
+  it('keeps single-test IDs unchanged when platforms or targets are set', async () => {
+    const registration = await collectModule(async () => {
+      test('only ios', { platforms: ['ios'] }, noop);
+      test.describe('wizard', { serial: true, platforms: ['ios'] }, () => {
+        test('step 1', noop);
+      });
+    });
+    const collected = collectFromRegistration('/root', '/root/tests/single.e2e.ts', registration);
+    expect(collected.tests.map((item) => [item.id, item.serialId])).toEqual([
+      ['tests/single.e2e.ts::only%20ios', undefined],
+      ['tests/single.e2e.ts::wizard::step%201', 'serial::tests/single.e2e.ts::wizard'],
+    ]);
+  });
+
+  it('disambiguates serialIds when sibling serial groups share a title path on disjoint platforms or targets', async () => {
+    const registration = await collectModule(async () => {
+      test.describe('Checkout', { serial: true, platforms: ['ios'] }, () => {
+        test('step 1', noop);
+        test('step 2', noop);
+      });
+      test.describe('Checkout', { serial: true, platforms: ['android'] }, () => {
+        test('step 1', noop);
+        test('step 2', noop);
+      });
+    });
+    const collected = collectFromRegistration('/root', '/root/tests/checkout.e2e.ts', registration);
+    expect(collected.tests[0]!.serialId).toMatch(/^serial::tests\/checkout\.e2e\.ts::Checkout::#[0-9a-f]{12}$/);
+    expect(collected.tests[0]!.serialId).toBe(collected.tests[1]!.serialId);
+    expect(collected.tests[2]!.serialId).toMatch(/^serial::tests\/checkout\.e2e\.ts::Checkout::#[0-9a-f]{12}$/);
+    expect(collected.tests[2]!.serialId).toBe(collected.tests[3]!.serialId);
+    expect(collected.tests[0]!.serialId).not.toBe(collected.tests[2]!.serialId);
+    expect(collected.tests[0]!.id).not.toBe(collected.tests[2]!.id);
+    expect(collected.tests[1]!.id).not.toBe(collected.tests[3]!.id);
+    expect(collected.tests[0]!.parallel.ordered).not.toBe(collected.tests[2]!.parallel.ordered);
+  });
+
+  it('rejects duplicate title paths when effective platforms or targets can overlap', async () => {
+    const overlappingPlatforms = await collectModule(async () => {
+      test('same', { platforms: ['ios', 'web'] }, noop);
+      test('same', { platforms: ['web', 'android'] }, noop);
+    });
+    expect(() => collectFromRegistration('/root', '/root/tests/overlap.e2e.ts', overlappingPlatforms)).toThrow(
+      'duplicate title path same in tests/overlap.e2e.ts',
+    );
+
+    const oneUnconstrained = await collectModule(async () => {
+      test('same', { platforms: ['ios'] }, noop);
+      test('same', noop);
+    });
+    expect(() => collectFromRegistration('/root', '/root/tests/unconstrained.e2e.ts', oneUnconstrained)).toThrow(
+      'duplicate title path same in tests/unconstrained.e2e.ts',
+    );
+
+    const platformVsTarget = await collectModule(async () => {
+      test('same', { platforms: ['ios'] }, noop);
+      test('same', { targets: ['a'] }, noop);
+    });
+    expect(() => collectFromRegistration('/root', '/root/tests/mixed.e2e.ts', platformVsTarget)).toThrow(
+      'duplicate title path same in tests/mixed.e2e.ts',
+    );
+
+    const innerOverride = await collectModule(async () => {
+      test.describe('group', { platforms: ['ios'] }, () => {
+        test('same', noop);
+        test('same', { platforms: ['ios', 'android'] }, noop);
+      });
+    });
+    expect(() => collectFromRegistration('/root', '/root/tests/override.e2e.ts', innerOverride)).toThrow(
+      'duplicate title path group > same in tests/override.e2e.ts',
+    );
+  });
+
+  it('keeps transitively overlapping sibling serial groups in one unit while separating disjoint components', async () => {
+    const bridged = await collectModule(async () => {
+      test.describe('flow', { serial: true, platforms: ['ios'] }, () => {
+        test('step a', noop);
+      });
+      test.describe('flow', { serial: true, platforms: ['ios', 'android'] }, () => {
+        test('step b', noop);
+      });
+      test.describe('flow', { serial: true, platforms: ['android'] }, () => {
+        test('step c', noop);
+      });
+    });
+    const collectedBridged = collectFromRegistration('/root', '/root/tests/bridged.e2e.ts', bridged);
+    expect(collectedBridged.tests.map((item) => item.serialId)).toEqual([
+      'serial::tests/bridged.e2e.ts::flow',
+      'serial::tests/bridged.e2e.ts::flow',
+      'serial::tests/bridged.e2e.ts::flow',
+    ]);
+
+    const twoComponents = await collectModule(async () => {
+      test.describe('flow', { serial: true, platforms: ['ios'] }, () => {
+        test('step a', noop);
+      });
+      test.describe('flow', { serial: true, platforms: ['ios', 'web'] }, () => {
+        test('step b', noop);
+      });
+      test.describe('flow', { serial: true, platforms: ['android'] }, () => {
+        test('step c', noop);
+      });
+    });
+    const collectedTwo = collectFromRegistration('/root', '/root/tests/two.e2e.ts', twoComponents);
+    expect(collectedTwo.tests[0]!.serialId).toBe(collectedTwo.tests[1]!.serialId);
+    expect(collectedTwo.tests[0]!.serialId).not.toBe(collectedTwo.tests[2]!.serialId);
+    expect(collectedTwo.tests[2]!.serialId).toMatch(/^serial::tests\/two\.e2e\.ts::flow::#[0-9a-f]{12}$/);
+
+    const inheritedScope = await collectModule(async () => {
+      test.describe('flow', { platforms: ['ios', 'android'] }, () => {
+        test.describe('steps', { serial: true }, () => {
+          test('step 1', noop);
+        });
+      });
+      test.describe('flow', { platforms: ['android'] }, () => {
+        test.describe('steps', { serial: true }, () => {
+          test('step 2', noop);
+        });
+      });
+    });
+    const collectedInherited = collectFromRegistration('/root', '/root/tests/inherited-serial.e2e.ts', inheritedScope);
+    expect(collectedInherited.tests[0]!.serialId).toBe('serial::tests/inherited-serial.e2e.ts::flow::steps');
+    expect(collectedInherited.tests[1]!.serialId).toBe('serial::tests/inherited-serial.e2e.ts::flow::steps');
+  });
+
+  it('keeps scope values opaque in derived IDs without NFC collisions and rejects empty platform duplicates', async () => {
+    const unicode = await collectModule(async () => {
+      test('same', { platforms: ['caf\u00e9'] }, noop);
+      test('same', { platforms: ['cafe\u0301'] }, noop);
+    });
+    const collectedUnicode = collectFromRegistration('/root', '/root/tests/unicode.e2e.ts', unicode);
+    expect(collectedUnicode.tests[0]!.id).not.toBe(collectedUnicode.tests[1]!.id);
+    expect(collectedUnicode.tests[0]!.id).not.toContain('caf');
+
+    const secretLike = await collectModule(async () => {
+      test('same', { platforms: ['super-secret-token-value'] }, noop);
+      test('same', { platforms: ['other'] }, noop);
+    });
+    const collectedSecret = collectFromRegistration('/root', '/root/tests/secret.e2e.ts', secretLike);
+    expect(collectedSecret.tests[0]!.id).not.toContain('super-secret-token-value');
+
+    const empty = await collectModule(async () => {
+      test('same', { platforms: [] }, noop);
+      test('same', { platforms: ['ios'] }, noop);
+    });
+    expect(() => collectFromRegistration('/root', '/root/tests/empty.e2e.ts', empty)).toThrow(
+      'duplicate title path same in tests/empty.e2e.ts',
     );
   });
 });

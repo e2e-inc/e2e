@@ -1,18 +1,17 @@
-/** What `--last-failed` reads back from the previous run's report. */
-
 import { readFile } from 'node:fs/promises';
 import { ConfigurationError, errorMessage } from '@e2e-dev/core/lib/internal/errors';
 import { resultId } from '@e2e-dev/core/lib/internal/ids';
 import { isOffTarget } from './records.ts';
+import { isCutSerialRetry } from './retry.ts';
 import type { Report1Document } from '../report/build.ts';
 import { summarizeResults } from '../report/summary.ts';
 
 type ReportResult = Report1Document['run']['results'][number];
 type ReportError = Report1Document['run']['errors'][number];
 type ReportSerialGroup = Report1Document['run']['serialGroups'][number];
+type ReportSerialAttempt = ReportSerialGroup['attempts'][number];
 type ReportCarried = NonNullable<Report1Document['run']['carried']>;
 
-/** Skip causes that prevented the run from carrying out a test. */
 const UNDELIVERED_SKIPS = new Set<NonNullable<ReportResult['skip']>['cause']>([
   'setup-failed',
   'serial-predecessor-failed',
@@ -22,33 +21,22 @@ const UNDELIVERED_SKIPS = new Set<NonNullable<ReportResult['skip']>['cause']>([
   'time-limit',
 ]);
 
-/** The id `--last-failed` names a result by: its test, target, and agent, whichever its repeat. */
 function rerunId(result: ReportResult): string {
   return resultId(result.testId, result.targetId, result.agent);
 }
 
-/** Whether a run error is a failed `beforeAll` or `afterAll`, the failures `--last-failed` runs the scope of again. */
 export function isSuiteHookFailure(error: ReportError): boolean {
   return error.phase === 'beforeAll' || error.phase === 'afterAll';
 }
 
-/** Whether the run was interrupted or had to skip the test before reaching a verdict. */
 export function isUnreached(result: ReportResult): boolean {
   return result.status === 'interrupted' || (result.status === 'skipped' && result.skip !== undefined && UNDELIVERED_SKIPS.has(result.skip.cause));
 }
 
-/** Whether `--last-failed` should run this test again. */
 function didNotPass(result: ReportResult): boolean {
   return result.status === 'failed' || result.status === 'timed-out' || isUnreached(result);
 }
 
-/**
- * Whether a failed suite hook covered a result: same file and target, and
- * declared inside the hook's describe. A hook failure is a run error no
- * result carries, so a test whose body passed there still has to run again.
- * An error that names no scope covers every test, since nothing narrower is
- * known to be safe.
- */
 function inHookScope(result: ReportResult, error: ReportError): boolean {
   const scope = error.scope;
   if (scope === undefined) return true;
@@ -64,12 +52,6 @@ function noLastRun(message: string, cause?: unknown): ConfigurationError {
   return new ConfigurationError('NO_LAST_RUN', message, cause === undefined ? {} : { cause });
 }
 
-/**
- * The previous run's report, read from where this run will write its own. It
- * is what `--last-failed` selects from, and reporters receive it as
- * `FinishedRun.lastRun` so one can fold the rerun into it. A missing or
- * unreadable report is `NO_LAST_RUN`.
- */
 export async function readLastRun(reportPath: string): Promise<Report1Document> {
   let text: string;
   try {
@@ -92,14 +74,6 @@ export async function readLastRun(reportPath: string): Promise<Report1Document> 
   return document;
 }
 
-/**
- * The runs before a `--last-failed` rerun, folded into one: the
- * `report-with-reruns.json` the last run wrote when it was a rerun itself,
- * and undefined when there is none, or it is not a report of the same run as
- * `lastRun` (`report.json`): a run that stopped part way, or a file left by
- * another tool. Like the timings history the file only adds to the report,
- * so one that cannot be read is no history.
- */
 export async function readWithReruns(filePath: string, lastRun: Report1Document): Promise<Report1Document | undefined> {
   try {
     const document: unknown = JSON.parse(await readFile(filePath, 'utf8'));
@@ -109,7 +83,6 @@ export async function readWithReruns(filePath: string, lastRun: Report1Document)
   }
 }
 
-/** The usage totals `foldLastRun` adds up, each a number in a report-1 document. */
 const USAGE_FIELDS = [
   'maxAgentContextBytes',
   'maxLedgerBytes',
@@ -122,12 +95,6 @@ const USAGE_FIELDS = [
   'maxActionStepsInStep',
 ] as const;
 
-/**
- * Whether a report holds what `foldLastRun` reads beyond what `isReport`
- * checks: the run's project, start, and usage, each result's test, target,
- * agent, and repeat, and each serial group's id, repeat, and members. A history file without them is no history,
- * rather than a fold that throws part way.
- */
 function isFoldable(document: Report1Document): boolean {
   const run = document.run as Partial<Record<keyof Report1Document['run'], unknown>> & { project?: { id?: unknown }; usage?: Record<string, unknown> };
   const results = [...document.run.results, ...(document.run.carried?.results ?? [])] as Partial<Record<keyof ReportResult, unknown>>[];
@@ -147,12 +114,13 @@ function isFoldable(document: Report1Document): boolean {
   );
 }
 
-/** Whether a serial group has the id, repeat, and attempt members the fold and the tally read. */
 function isFoldableGroup(group: unknown): boolean {
-  const { id, repeat, attempts } = group as { id?: unknown; repeat?: unknown; attempts?: unknown };
+  const { id, repeat, memberTestIds, attempts } = group as { id?: unknown; repeat?: unknown; memberTestIds?: unknown; attempts?: unknown };
   return (
     typeof id === 'string' &&
     typeof repeat === 'number' &&
+    Array.isArray(memberTestIds) &&
+    memberTestIds.every((testId) => typeof testId === 'string') &&
     Array.isArray(attempts) &&
     attempts.every((attempt) => {
       const { members } = attempt as { members?: unknown };
@@ -164,18 +132,6 @@ function isFoldableGroup(group: unknown): boolean {
   );
 }
 
-/**
- * The result ids of a report's tests that did not pass: failed, timed out,
- * interrupted, or skipped because a setup, a serial predecessor, a hook, the
- * worker, or the failure limit stopped it, every selected test in the scope
- * of a `beforeAll` or `afterAll` that failed, until a run where that hook
- * passes, and every test the report carries from an earlier run that it did
- * not run again. A report older than `selected` counts every result as
- * selected. An explicit skip and a filtered test passed in the sense that
- * matters here: nothing to run again. The ids are
- * `resultId(testId, target, agent)`, so a test is named per target and agent
- * whichever of its `--repeat-each` runs did not pass.
- */
 export function lastFailedIds(document: Report1Document): ReadonlySet<string> {
   const hookFailures = document.run.errors.filter(isSuiteHookFailure);
   const rerun = (result: ReportResult): boolean =>
@@ -185,7 +141,6 @@ export function lastFailedIds(document: Report1Document): ReadonlySet<string> {
   return ids;
 }
 
-/** Whether two suite hook failures are the same hook's: one phase, one scope. */
 function sameHook(a: ReportError, b: ReportError): boolean {
   if (a.phase !== b.phase) return false;
   if (a.scope === undefined || b.scope === undefined) return a.scope === b.scope;
@@ -197,39 +152,98 @@ function sameHook(a: ReportError, b: ReportError): boolean {
   );
 }
 
-/** What a rerun's collection found: the tests it collected by id, and the files it discovered but could not collect. */
 export interface RerunCollection {
   readonly testIds: ReadonlySet<string>;
   readonly uncollectedFiles: ReadonlySet<string>;
+  readonly targetIds: ReadonlySet<string>;
+  readonly uncollectedTargets?: ReadonlyMap<string, ReadonlySet<string>>;
+  readonly reported?: ReadonlySet<string>;
+  readonly runs?: ReadonlySet<string>;
 }
 
-function stillCollected(result: ReportResult, collection: RerunCollection): boolean {
-  return collection.testIds.has(result.testId) || collection.uncollectedFiles.has(result.file);
+export function rerunPairKey(testId: string, targetId: string): string {
+  return `${targetId}\u0000${testId}`;
+}
+function retainable(result: ReportResult, collection: RerunCollection): boolean {
+  if (!collection.targetIds.has(result.targetId)) return false;
+  if (collection.testIds.has(result.testId)) {
+    const allowed = result.status === 'skipped' && !didNotPass(result) ? collection.reported : collection.runs;
+    return allowed?.has(rerunPairKey(result.testId, result.targetId)) ?? true;
+  }
+  return collection.uncollectedFiles.has(result.file) && (collection.uncollectedTargets?.get(result.file)?.has(result.targetId) ?? true);
+}
+function stillRunnable(result: Pick<ReportResult, 'testId' | 'targetId' | 'file'>, collection: RerunCollection): boolean {
+  if (!collection.targetIds.has(result.targetId)) return false;
+  if (collection.testIds.has(result.testId)) {
+    return collection.runs?.has(rerunPairKey(result.testId, result.targetId)) ?? true;
+  }
+  return collection.uncollectedFiles.has(result.file) && (collection.uncollectedTargets?.get(result.file)?.has(result.targetId) ?? true);
 }
 
-/** Retire deleted tests from history before the next fold can carry their old verdicts. */
+function withoutRetired(attempt: ReportSerialAttempt, has: (testId: string) => boolean): ReportSerialAttempt {
+  const members = attempt.members.filter((member) => has(member.testId));
+  const retired = attempt.members.filter((member) => !has(member.testId));
+  const artifacts = attempt.artifacts.filter((artifact) => !retired.some((member) => artifact.id.startsWith(`${member.id}:artifact:`)));
+  const settled = members.every((member) => member.status === 'passed' || (member.status === 'skipped' && !UNDELIVERED_SKIPS.has(member.skip?.cause ?? 'infrastructure-unavailable')));
+  const hookFailed = attempt.error !== undefined && isSuiteHookFailure(attempt.error);
+  if (retired.length === 0 || attempt.status === 'interrupted' || !settled || hookFailed) return { ...attempt, members, artifacts };
+  const { error: _retiredError, ...rest } = attempt;
+  return { ...rest, status: 'passed', members, artifacts };
+}
+
+function groupVerdict(attempts: readonly ReportSerialAttempt[]): ReportSerialGroup['status'] {
+  const reached = attempts.filter((attempt, index) => !(attempt.cutRetry ?? isCutSerialRetry(attempt.status, index, true)));
+  const last = (reached.at(-1) ?? attempts.at(-1))?.status ?? 'failed';
+  return last === 'passed' && reached.some((attempt) => attempt.status !== 'passed') ? 'flaky' : last;
+}
+
 export function retainCollectedHistory(report: Report1Document, collection: RerunCollection): Report1Document {
   const { results, serialGroups, carried, ...run } = report.run;
-  const retained = results.filter((result) => stillCollected(result, collection));
-  const retainedCarried = carried?.results.filter((result) => stillCollected(result, collection));
+  const retained = results.filter((result) => retainable(result, collection));
+  const retainedCarried = carried?.results.filter((result) => stillRunnable(result, collection));
   if (retained.length === results.length && retainedCarried?.length === carried?.results.length) return report;
 
-  const groups = new Set([...retained, ...(retainedCarried ?? [])].map((result) => result.serialGroupId));
-  const retainedGroups = serialGroups.filter((group) => groups.has(group.id));
+  const kept = [...retained, ...(retainedCarried ?? [])];
+  const groups = new Set(kept.map((result) => result.serialGroupId));
+  const memberKey = (result: ReportResult): string => `${result.serialGroupId}\u0000${result.testId}`;
+  const keptMembers = new Set(kept.map(memberKey));
+  const clearedGroups = new Map<string | undefined, ReportSerialGroup['status']>();
+  const keepMembers = (group: ReportSerialGroup): ReportSerialGroup[] => {
+    const has = (testId: string): boolean =>
+      keptMembers.has(`${group.id}\u0000${testId}`) || stillRunnable({ testId, targetId: group.targetId, file: group.file }, collection);
+    if (group.memberTestIds.every(has)) return [group];
+    const pruned = group.attempts.map((attempt) => withoutRetired(attempt, has));
+    const attempts = pruned.filter((attempt) => attempt.members.length > 0);
+    if (group.status !== 'skipped' && attempts.length === 0) return [];
+    const listed = group.memberTestIds.filter(has);
+    const memberTestIds = listed.length > 0 ? listed : [...new Set(attempts.flatMap((attempt) => attempt.members.map((member) => member.testId)))];
+    if (memberTestIds.length === 0) return [];
+    const cleared = group.status !== 'skipped' && pruned.some((attempt, index) => attempt.status !== group.attempts[index]?.status);
+    const status = cleared ? groupVerdict(attempts) : group.status;
+    if (cleared) clearedGroups.set(group.id, status);
+    return [{ ...group, status, memberTestIds, attempts }];
+  };
+  const withGroupVerdict = (result: ReportResult): ReportResult => {
+    const status = clearedGroups.get(result.serialGroupId);
+    const passes = (value: ReportResult['status'] | undefined): boolean => value === 'passed' || value === 'flaky';
+    return status !== undefined && passes(status) && passes(result.status) ? { ...result, status } : result;
+  };
+  const retainedGroups = serialGroups.filter((group) => groups.has(group.id)).flatMap(keepMembers);
+  const settled = retained.map(withGroupVerdict);
   return {
     ...report,
     run: {
       ...run,
-      results: retained,
+      results: settled,
       serialGroups: retainedGroups,
-      summary: summarizeResults(retained, retainedGroups),
+      summary: summarizeResults(settled, retainedGroups),
       usage: { ...run.usage, discoveredResults: retained.length },
       ...(carried === undefined || retainedCarried === undefined || retainedCarried.length === 0
         ? {}
         : {
             carried: {
               results: retainedCarried,
-              serialGroups: carried.serialGroups.filter((group) => groups.has(group.id)),
+              serialGroups: carried.serialGroups.filter((group) => groups.has(group.id)).flatMap(keepMembers),
               errors: carried.errors.filter((error) => retainedCarried.some((result) => inHookScope(result, error))),
             },
           }),
@@ -237,29 +251,9 @@ export function retainCollectedHistory(report: Report1Document, collection: Reru
   };
 }
 
-/**
- * What a `--last-failed` rerun carries forward from the report it selected
- * from: every result that report owed a rerun and this run did not run, as
- * the run that last ran it reported it; the serial groups those results'
- * attempts live on; and the suite hook failures whose scope still holds one
- * of them. A result is owed when it did not pass, or when it is in the scope
- * of a failed `beforeAll` or `afterAll` this run did not see pass: a hook
- * whose scope this run ran again without it failing is resolved, and one
- * that failed again is this run's own error, which still makes its left-out
- * tests owed. A test this run did not run is one it collected (`collected`,
- * by test id), on a target the config still has, that it did not select:
- * left out by a filter, on a target or agent the run did not ask for, or a
- * setup no selected test needed, which the report lists no row for. A test in
- * a file the run found but could not collect (`uncollectedFiles`, a narrowed
- * run past a file that fails to import) is still there and stays carried. A
- * test the run no longer collects cannot run again and is dropped. A test
- * this run selected is no longer carried, whatever its outcome: its own
- * result says it now. Undefined when nothing is carried.
- */
 export function carryForward(lastRun: Report1Document, current: Report1Document, collected: RerunCollection): ReportCarried | undefined {
   const selected = new Set(current.run.results.filter((result) => result.selected !== false).map(rerunId));
-  const targets = new Set(current.run.targets.map((target) => target.id));
-  const notRun = (result: ReportResult): boolean => !selected.has(rerunId(result)) && stillCollected(result, collected) && targets.has(result.targetId);
+  const notRun = (result: ReportResult): boolean => !selected.has(rerunId(result)) && stillRunnable(result, collected);
 
   const failedAgain = current.run.errors.filter(isSuiteHookFailure);
   const hooks = [...lastRun.run.errors.filter(isSuiteHookFailure), ...(lastRun.run.carried?.errors ?? [])];
@@ -269,7 +263,6 @@ export function carryForward(lastRun: Report1Document, current: Report1Document,
     current.run.results.some((result) => result.selected !== false && result.status !== 'skipped' && inHookScope(result, error));
   const unresolved = hooks.filter((error) => !passedAgain(error));
 
-  // A test the run before left out is known by the row it carried, not by its filtered one.
   const history = [...lastRun.run.results.filter((result) => result.selected !== false), ...(lastRun.run.carried?.results ?? [])];
   const results = history.filter(
     (result) => notRun(result) && (didNotPass(result) || unresolved.some((error) => inHookScope(result, error))),
@@ -278,18 +271,14 @@ export function carryForward(lastRun: Report1Document, current: Report1Document,
 
   const groupIds = new Set(results.flatMap((result) => (result.serialGroupId === undefined ? [] : [result.serialGroupId])));
   const currentGroupIds = new Set(current.run.serialGroups.map((group) => group.id));
-  const serialGroups: ReportSerialGroup[] = [...lastRun.run.serialGroups, ...(lastRun.run.carried?.serialGroups ?? [])].filter(
+  const pruned = retainCollectedHistory(lastRun, collected).run;
+  const serialGroups: ReportSerialGroup[] = [...pruned.serialGroups, ...(pruned.carried?.serialGroups ?? [])].filter(
     (group) => groupIds.has(group.id) && !currentGroupIds.has(group.id),
   );
   const errors = unresolved.filter((error) => !reportedAgain(error) && results.some((result) => inHookScope(result, error)));
   return { results, serialGroups, errors };
 }
 
-/**
- * The artifact paths a report names, relative to the artifacts root: every
- * attempt's of its results and serial groups, and of what it carries. What a
- * `--last-failed` rerun keeps of the tree when it starts.
- */
 export function reportArtifactPaths(document: Report1Document): ReadonlySet<string> {
   const parts = [document.run, ...(document.run.carried === undefined ? [] : [document.run.carried])];
   const attempts = parts.flatMap((part) => [
@@ -299,11 +288,6 @@ export function reportArtifactPaths(document: Report1Document): ReadonlySet<stri
   return new Set(attempts.flatMap((attempt) => attempt.artifacts.flatMap((artifact) => (artifact.path === undefined ? [] : [artifact.path]))));
 }
 
-/**
- * The shape the read relies on: a report-1 envelope whose every result has
- * the fields read here. A hand-edited or truncated file that lacks them is
- * not a report, rather than a crash on the first bad entry.
- */
 function isReport(value: unknown): value is Report1Document {
   if (typeof value !== 'object' || value === null) return false;
   const document = value as { schemaVersion?: unknown; run?: { carried?: unknown } };
@@ -314,7 +298,6 @@ function isReport(value: unknown): value is Report1Document {
   );
 }
 
-/** A run, or what one carries: results and errors of the shape read here, and its serial groups. */
 function isRunPart(value: unknown): value is { results: ReportResult[]; errors: ReportError[]; serialGroups: unknown[] } {
   if (typeof value !== 'object' || value === null) return false;
   const part = value as { results?: unknown; errors?: unknown; serialGroups?: unknown };
@@ -324,17 +307,15 @@ function isRunPart(value: unknown): value is { results: ReportResult[]; errors: 
     Array.isArray(part.errors) &&
     part.errors.every(isError) &&
     Array.isArray(part.serialGroups) &&
-    part.serialGroups.every((group) => typeof group === 'object' && group !== null && hasAttempts(group))
+    part.serialGroups.every((group: unknown) => typeof group === 'object' && group !== null && hasAttempts(group))
   );
 }
 
-/** Whether a result or serial group lists its attempts, each with its artifacts, the way a rerun reads them. */
 function hasAttempts(value: object): boolean {
   const { attempts } = value as { attempts?: unknown };
   return Array.isArray(attempts) && attempts.every(hasArtifacts);
 }
 
-/** Whether an attempt lists its artifacts as records whose path, when there is one, is a string. */
 function hasArtifacts(attempt: unknown): boolean {
   if (typeof attempt !== 'object' || attempt === null) return false;
   const { artifacts } = attempt as { artifacts?: unknown };
@@ -376,26 +357,11 @@ function isError(value: unknown): value is ReportError {
   );
 }
 
-/**
- * Whether a result stands for a test its run did not carry out whole: left
- * out by a filter, never reached, or with an attempt cut short, which a retry
- * after a failure leaves under the earlier verdict. A test its `platforms`
- * or `targets` list keeps off the target is not left out: no run of that
- * target would ever carry it out, so it does not make its file partial.
- */
 function leftUnmeasured(result: ReportResult): boolean {
   if ((result.selected === false && !isOffTarget(result.skip?.cause)) || result.status === 'interrupted' || result.attempts.some((attempt) => attempt.status === 'interrupted')) return true;
   return result.skip !== undefined && UNDELIVERED_SKIPS.has(result.skip.cause);
 }
 
-/**
- * How long each file took for each target in a report, keyed by
- * `target::file`: every attempt of every result and serial group summed. A
- * file has an entry only when the run carried out all of it, once: a file with
- * a test a filter or `--last-failed` left out, or one an interrupt or a limit
- * cut short, would read as faster than it is, and a repeat past the first
- * would read as slower. A file with no attempt has none either.
- */
 export function fileDurationsOf(report: Report1Document): ReadonlyMap<string, number> {
   const cutShort = report.run.serialGroups.filter((group) => group.attempts.some((attempt) => attempt.status === 'interrupted'));
   const partial = new Set([...report.run.results.filter(leftUnmeasured), ...cutShort].map((unit) => fileDurationKey(unit.targetId, unit.file)));
@@ -409,11 +375,6 @@ export function fileDurationsOf(report: Report1Document): ReadonlyMap<string, nu
   return durations;
 }
 
-/**
- * How long each file took for each target in the previous run, read from its
- * report (see `fileDurationsOf`). No readable report is no history, never an
- * error.
- */
 export async function previousFileDurations(reportPath: string): Promise<ReadonlyMap<string, number>> {
   try {
     return fileDurationsOf(await readLastRun(reportPath));
@@ -422,7 +383,6 @@ export async function previousFileDurations(reportPath: string): Promise<Readonl
   }
 }
 
-/** The key `fileDurationsOf` files one target's file under. */
 export function fileDurationKey(targetName: string, file: string): string {
   return `${targetName}::${file}`;
 }

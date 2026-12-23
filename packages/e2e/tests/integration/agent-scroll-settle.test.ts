@@ -1,10 +1,8 @@
-/** Scrolling to text settles each page once, including on a zero-turn replay. */
-
 import { describe, expect, it } from 'vitest';
 import type { StepExecutor } from '@e2e-dev/core/lib/agent/executor';
 import { isE2EError } from '@e2e-dev/core/lib/internal/errors';
 import { engineFailure } from '../helpers/engine-runtime.ts';
-import { createFakeEngine, FAKE_APP, FAKE_APP_URL } from '../helpers/fake-engine.ts';
+import { createFakeEngine, FAKE_APP_URL } from '../helpers/fake-engine.ts';
 import { nodeIdFor } from '../helpers/fake-loop-model.ts';
 import { createProject, resultByTitle, runExisting } from '../helpers/run-project.ts';
 import type { ScriptedNode } from '../helpers/scripted-scene.ts';
@@ -21,7 +19,7 @@ describe('the look after scrolling to text', () => {
     let observations = 0;
     let afterScroll = 0;
     let executorCalls = 0;
-    let observationsAtLastSwipe = 0;
+    let observationsAtLastSwipe: number | undefined;
     const beforeTap: number[] = [];
     const fake = createFakeEngine({
       platform: 'ios',
@@ -29,7 +27,7 @@ describe('the look after scrolling to text', () => {
       observe: () => { observations += 1; },
       perform: (_ref, action) => {
         if (action.kind === 'swipe') observationsAtLastSwipe = observations;
-        if (action.kind === 'tap') beforeTap.push(observations - observationsAtLastSwipe);
+        if (action.kind === 'tap' && observationsAtLastSwipe !== undefined) beforeTap.push(observations - observationsAtLastSwipe);
       },
       scene: () => {
         const result: ScriptedNode = { id: 'result', role: 'status', name: 'Result', text: 'waiting' };
@@ -56,7 +54,7 @@ describe('the look after scrolling to text', () => {
     const project = createProject({ 'tests/scroll.e2e.ts': SUITE });
     const options = {
       appUrl: FAKE_APP_URL,
-      config: { tests: 'tests/**/*.e2e.ts', targets: [{ name: 'device', engine: fake.engine, app: FAKE_APP }], agents: { default: { executor } }, cache: 'read-write' as const },
+      config: { tests: 'tests/**/*.e2e.ts', targets: [{ name: 'device', engine: fake.engine }], agents: { default: { executor } }, cache: 'read-write' as const },
     };
     try {
       const recorded = await runExisting(project, options);
@@ -67,7 +65,7 @@ describe('the look after scrolling to text', () => {
       const replay = resultByTitle(replayed, 'reaches and taps the row').attempts[0]!.steps.find((step) => step.api === 'agent.act');
       expect(replay?.cache).toMatchObject({ mode: 'self-finalized', replayedActions: 2 });
       expect(afterScroll).toBe(2);
-      if (pages > 0) expect(beforeTap).toEqual([4, 4]);
+      expect(beforeTap).toEqual(pages > 0 ? [4, 4] : []);
     } finally {
       project.cleanup();
     }
@@ -84,7 +82,6 @@ describe('the look after scrolling to text', () => {
           id: 'row', role: 'button', name: 'Final row',
           rect: { x: 0, y: 900, width: 100, height: 40 },
           on: (action, row) => {
-            // The browser scrolls the row in at once; the page reacts to it later.
             if (action.kind === 'scrollIntoView') {
               row.rect = { x: 0, y: 20, width: 100, height: 40 };
               stage.after(250, () => { result.text = 'in view'; });
@@ -109,7 +106,7 @@ describe('the look after scrolling to text', () => {
     try {
       const outcome = await runExisting(project, {
         appUrl: FAKE_APP_URL,
-        config: { tests: 'tests/**/*.e2e.ts', targets: [{ name: 'surface', engine: fake.engine, app: FAKE_APP }], agents: { default: { executor } } },
+        config: { tests: 'tests/**/*.e2e.ts', targets: [{ name: 'surface', engine: fake.engine }], agents: { default: { executor } } },
       });
       expect(outcome.exitCode, JSON.stringify(outcome.report.run.errors)).toBe(0);
       expect(afterScroll).toContain('in view');
@@ -118,12 +115,6 @@ describe('the look after scrolling to text', () => {
     }
   });
 
-  /**
-   * Runs one step that scrolls to "Final row" on `engine` and returns the
-   * code of the error the scroll threw and the code the report gives the
-   * step, each undefined when there was none. With `stepTimeout`, the step
-   * has that timeout. `interrupt` interrupts the run when it aborts.
-   */
   async function scrollToFinalRow(
     engine: ReturnType<typeof createFakeEngine>['engine'],
     options: { readonly actionTimeout?: number; readonly stepTimeout?: number; readonly interrupt?: AbortSignal } = {},
@@ -151,7 +142,7 @@ describe('the look after scrolling to text', () => {
         appUrl: FAKE_APP_URL,
         config: {
           tests: 'tests/**/*.e2e.ts',
-          targets: [{ name: 'surface', engine, app: FAKE_APP }],
+          targets: [{ name: 'surface', engine }],
           agents: { default: { executor } },
           ...(options.actionTimeout === undefined ? {} : { actionTimeout: options.actionTimeout }),
         },

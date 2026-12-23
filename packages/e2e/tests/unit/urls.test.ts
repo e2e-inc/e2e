@@ -6,32 +6,19 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { launch } from '@e2e-dev/core';
 import { createFakeEngine } from '../helpers/fake-engine.ts';
 import {
-  checkObservedLocation,
+  leftFileApp,
   containsSensitiveUrl,
   isFileBase,
-  isImplicitTestHost,
   isLoopbackHost,
+  navigationLabel,
   normalizeBaseUrl,
-  portOf,
   printableUrl,
   redactUrlsInText,
-  requestsFreePort,
   resolveNavigationUrl,
   sameSite,
   siteOf,
   urlMatches,
 } from '@e2e-dev/core/lib/internal/urls';
-
-describe('base URL ports', () => {
-  it('tells a free-port request from a fixed or default port', () => {
-    const requested = normalizeBaseUrl('http://[::1]:0/app/');
-    expect(requestsFreePort(requested)).toBe(true);
-    expect(portOf(requested)).toBe(0);
-    expect(requestsFreePort(normalizeBaseUrl('https://app.test'))).toBe(false);
-    expect(portOf(normalizeBaseUrl('https://app.test'))).toBe(443);
-    expect(portOf(normalizeBaseUrl('http://localhost:3000'))).toBe(3000);
-  });
-});
 
 describe('normalizeBaseUrl', () => {
   it('rejects userinfo, query, and fragment', () => {
@@ -45,12 +32,19 @@ describe('normalizeBaseUrl', () => {
     expect(normalizeBaseUrl('http://127.0.0.1:8080').origin).toBe('http://127.0.0.1:8080');
   });
 
-  it('accepts port 0 on a literal loopback address only, where the run picks a free port', () => {
-    expect(normalizeBaseUrl('http://127.0.0.1:0').origin).toBe('http://127.0.0.1:0');
-    expect(normalizeBaseUrl('http://[::1]:0/app').href).toBe('http://[::1]:0/app');
-    // A name may resolve to another address than the one the command binds.
-    expect(() => normalizeBaseUrl('localhost:0/app')).toThrow(/port 0 .* 127\.0\.0\.1 or \[::1\]/);
-    expect(() => normalizeBaseUrl('https://app.test:0')).toThrow(/port 0 .* 127\.0\.0\.1 or \[::1\]/);
+  it('rejects port 0 everywhere', () => {
+    expect(() => normalizeBaseUrl('http://127.0.0.1:0')).toThrow(/port 0 is not supported/);
+    expect(() => normalizeBaseUrl('http://[::1]:0/app')).toThrow(/port 0 is not supported/);
+    expect(() => normalizeBaseUrl('localhost:0/app')).toThrow(/port 0 is not supported/);
+    expect(() => normalizeBaseUrl('https://app.test:0')).toThrow(/port 0 is not supported/);
+  });
+
+  it('suppresses potential first-segment userinfo in navigationLabel when base is unknown', () => {
+    expect(navigationLabel('123:sample-password@orders/42')).toBe('');
+    expect(navigationLabel('/demo-token@orders/42')).toBe('');
+    expect(navigationLabel('https:/user:pass@host/x')).toBe('https://host/x');
+    expect(navigationLabel('/orders/42?token=secret')).toBe('/orders/42');
+    expect(navigationLabel('/orders/alice@example.com')).toBe('/orders/alice@example.com');
   });
 
   it('treats root-terminated localhost names as loopback, not remote HTTP', () => {
@@ -59,7 +53,6 @@ describe('normalizeBaseUrl', () => {
       expect(normalizeBaseUrl(`${host}:3000`).origin).toBe(`http://${host}:3000`);
       expect(normalizeBaseUrl(`http://${host}:3000`).origin).toBe(`http://${host}:3000`);
     }
-    expect(isImplicitTestHost('api.test.')).toBe(true);
     expect(isLoopbackHost('example.org.')).toBe(false);
     expect(() => normalizeBaseUrl('http://example.org.:3000')).toThrow(/loopback/);
     expect(isLoopbackHost('localhost..')).toBe(false);
@@ -67,7 +60,6 @@ describe('normalizeBaseUrl', () => {
 
   it('rejects every scheme but http(s) and file', () => {
     expect(() => normalizeBaseUrl('javascript:alert(1)')).toThrow(/must be http\(s\)/);
-    // A single-slash scheme is still a scheme, never a host named after it.
     expect(() => normalizeBaseUrl('ftp:/server/path')).toThrow(/must be http\(s\)/);
   });
 
@@ -94,12 +86,10 @@ describe('redactUrlsInText', () => {
     expect(containsSensitiveUrl('navigating to https://user:secret@app.test/cb?token=xyz#frag failed.')).toBe(true);
     expect(redactUrlsInText('navigating to https://user:secret@app.test/cb?token=xyz#frag failed.')).toBe('navigating to https://app.test/cb failed.');
     expect(redactUrlsInText('failed (myapp://callback?code=123), retry')).toBe('failed (myapp://callback), retry');
-    // Apostrophes inside passwords and fragments must stay part of the sensitive component.
     expect(containsSensitiveUrl("navigating to https://user:p'ass@app.test/ failed")).toBe(true);
     expect(redactUrlsInText("navigating to https://user:p'ass@app.test/ failed")).toBe('navigating to https://app.test/ failed');
     expect(redactUrlsInText("failed at https://app.test/cb#alpha'SECRET")).toBe('failed at https://app.test/cb');
     expect(redactUrlsInText("failed at 'https://user:p'ass@app.test/x?t=1' now")).toBe("failed at 'https://app.test/x' now");
-    // Comma-separated URLs, digit-prefixed scheme runs, nested redirect URLs, backticks, punctuation after apostrophes, file:, protocol-relative, and root-relative URLs.
     expect(containsSensitiveUrl('navigation failed https://clean.test/,https://user:secret@app.test/')).toBe(true);
     expect(redactUrlsInText('navigation failed https://clean.test/,https://user:secret@app.test/')).toBe('navigation failed https://clean.test/,https://app.test/');
     expect(redactUrlsInText('hop 2.https://sso.test/cb?code=SECRET')).toBe('hop 2.https://sso.test/cb');
@@ -110,7 +100,6 @@ describe('redactUrlsInText', () => {
     expect(redactUrlsInText('failed at https://app.test/cb?token=abc`SECRET')).toBe('failed at https://app.test/cb');
     expect(containsSensitiveUrl('navigation failed file:///tmp/app/missing.html?token=SECRET#FRAGMENT')).toBe(true);
     expect(redactUrlsInText('navigation failed file:///tmp/app/missing.html?token=SECRET#FRAGMENT')).toBe('navigation failed file:///tmp/app/missing.html');
-    // Schemeless/relative redirects and protocol-relative userinfo are detected so navigation errors fail closed without mangling regexes or XPath.
     for (const residual of [
       'Location: callback?code=PRIVATE',
       'redirect to /cb?token=SECRET failed',
@@ -123,11 +112,9 @@ describe('redactUrlsInText', () => {
     ]) {
       expect(containsSensitiveUrl(residual), residual).toBe(true);
     }
-    // Ordinary prose and regex literals stay unrewritten by redactUrlsInText.
     expect(redactUrlsInText('frame #3 detached; issue #12?')).toBe('frame #3 detached; issue #12?');
     expect(containsSensitiveUrl('frame #3 detached; issue #12?')).toBe(false);
     expect(redactUrlsInText('expected /foo?/ to match')).toBe('expected /foo?/ to match');
-    // Long non-matching URL paths and dotted host runs scan in linear time without backtracking.
     expect(containsSensitiveUrl(`navigation failed at https://app.test/${'a'.repeat(64_000)}`)).toBe(false);
     expect(containsSensitiveUrl(`navigation failed at https://${'a.'.repeat(32_000)}test/`)).toBe(false);
   });
@@ -139,14 +126,16 @@ describe('redactUrlsInText', () => {
   });
 
   it('scrubs driver errors carrying redirected credential or token URLs even for a clean relative path', async () => {
+    const LOCAL_APP = { url: 'http://127.0.0.1:8080' };
     let failMode: 'redirect' | 'clean' = 'redirect';
     const { engine } = createFakeEngine({
+      app: LOCAL_APP,
       onNavigate: () => {
         if (failMode === 'redirect') throw new Error('page.goto: net::ERR_CERT_AUTHORITY_INVALID at https://user:hunter2@sso.test/cb?token=secret123#frag');
         throw new Error('page.goto: net::ERR_ABORTED at http://127.0.0.1:8080/ok');
       },
     });
-    await using context = await launch(engine, { app: { url: 'http://127.0.0.1:8080' } });
+    await using context = await launch(engine);
     const redacted = await context.screen.navigate('/auth').then(() => undefined, (cause: unknown) => cause as Error);
     expect(redacted?.message).toContain('ERR_CERT_AUTHORITY_INVALID');
     expect(redacted?.message).toContain('https://sso.test/cb');
@@ -156,44 +145,42 @@ describe('redactUrlsInText', () => {
     const clean = await context.screen.navigate('/ok').then(() => undefined, (cause: unknown) => cause as Error);
     expect(clean?.message).toContain('ERR_ABORTED');
 
-    // Relative/slash-free redirects (e.g. Location: callback?code=PRIVATE, .//cb?token=x, //user:SECRET@sso) fail closed to generic fallback.
     for (const driverMsg of [
       'Location: callback?code=PRIVATE',
       'redirect to .//cb?token=PRIVATE',
       'failed at //user:SECRET[@sso.test/cb?ids[]=1&token=PRIVATE',
     ]) {
-      const { engine: relEngine } = createFakeEngine({ onNavigate: () => { throw new Error(driverMsg); } });
-      await using relCtx = await launch(relEngine, { app: { url: 'http://127.0.0.1:8080' } });
+      const { engine: relEngine } = createFakeEngine({ app: LOCAL_APP, onNavigate: () => { throw new Error(driverMsg); } });
+      await using relCtx = await launch(relEngine);
       const err = await relCtx.screen.navigate('/auth').then(() => undefined, (cause: unknown) => cause as Error);
       expect(err?.message).toBe('navigation to /auth failed');
       expect(err?.message).not.toMatch(/PRIVATE|SECRET/);
     }
 
-    // Replacement-string tokens like $& must not expand and reintroduce the raw query.
     const { engine: dollarEngine } = createFakeEngine({
+      app: LOCAL_APP,
       onNavigate: () => {
         throw new Error('failed at /$&?token=SECRET');
       },
     });
-    await using dollarCtx = await launch(dollarEngine, { app: { url: 'http://127.0.0.1:8080' } });
+    await using dollarCtx = await launch(dollarEngine);
     const dollarErr = await dollarCtx.screen.navigate('/$&?token=SECRET').then(() => undefined, (cause: unknown) => cause as Error);
     expect(dollarErr?.message).not.toContain('SECRET');
 
-    // Deeply nested AggregateError chains must still trigger redaction.
     const { engine: deepEngine } = createFakeEngine({
+      app: LOCAL_APP,
       onNavigate: () => {
         let err: Error = new Error('https://user:deepsecret@sso.test/cb');
         for (let i = 0; i < 8; i += 1) err = new AggregateError([err], 'wrapper');
         throw err;
       },
     });
-    await using deepCtx = await launch(deepEngine, { app: { url: 'http://127.0.0.1:8080' } });
+    await using deepCtx = await launch(deepEngine);
     const deepErr = await deepCtx.screen.navigate('/auth').then(() => undefined, (cause: unknown) => cause as Error);
     expect(deepErr?.cause).toBeUndefined();
     expect(deepErr?.message).not.toContain('deepsecret');
 
-    // Spaced/quoted sensitive inputs with no app.url must fall back to the safe fixed message without leaking raw fragments.
-    const { engine: noBaseEngine } = createFakeEngine();
+    const { engine: noBaseEngine } = createFakeEngine({ app: {} });
     await using noBaseCtx = await launch(noBaseEngine);
     for (const bad of ['/cb?q=a b&token=SECRET', ' /user:SECRET@sso.test/cb?code=xyz ', '/cb?a="x"&token=SECRET']) {
       const err = await noBaseCtx.screen.navigate(bad).then(() => undefined, (cause: unknown) => cause as Error);
@@ -215,7 +202,6 @@ describe('a file app URL', () => {
   const directory = mkdtempSync(path.join(tmpdir(), 'e2e-file-app-'));
   mkdirSync(path.join(directory, 'site', 'pages'), { recursive: true });
   for (const file of ['site/index.html', 'site/pages/about.html', 'site/..notes.html', 'secret.html']) writeFileSync(path.join(directory, file), '<p>hi</p>');
-  // Links inside the directory: one to the directory above it, one to a file there.
   symlinkSync(directory, path.join(directory, 'site', 'up'));
   symlinkSync(path.join(directory, 'secret.html'), path.join(directory, 'site', 'linked.html'));
   afterAll(() => rmSync(directory, { recursive: true, force: true }));
@@ -223,12 +209,10 @@ describe('a file app URL', () => {
   const base = normalizeBaseUrl(at('site/index.html'));
   const denied = (message: RegExp) => expect.objectContaining({ code: 'POLICY_DENIED', message: expect.stringMatching(message) });
 
-  it('names one file on this machine, with an origin no other URL has and no port', () => {
+  it('names one file on this machine, with an origin no other URL has', () => {
     expect(base.href).toBe(at('site/index.html'));
     expect(isFileBase(base)).toBe(true);
     expect(base.origin).toBe('file://');
-    expect(portOf(base)).toBeUndefined();
-    // A single slash is the same file, `localhost` is this machine, and the file may not exist yet.
     expect(normalizeBaseUrl(at('site/index.html').replace('file:///', 'file:/')).href).toBe(base.href);
     expect(normalizeBaseUrl(at('site/index.html').replace('file://', 'file://localhost')).href).toBe(base.href);
     expect(normalizeBaseUrl(at('site/not-built-yet.html')).href).toBe(at('site/not-built-yet.html'));
@@ -239,7 +223,6 @@ describe('a file app URL', () => {
     const refused = (message: RegExp) => expect.objectContaining({ code: 'INVALID_APP_URL', message: expect.stringMatching(message) });
     expect(() => normalizeBaseUrl('file://fileserver/share/index.html')).toThrow(refused(/with no host/));
     expect(() => normalizeBaseUrl(`${at('site')}/`)).toThrow(refused(/not a directory/));
-    // A directory named without its slash is still one: the browser would list it.
     expect(() => normalizeBaseUrl(at('site'))).toThrow(refused(/not a directory/));
     expect(() => normalizeBaseUrl(`${at('site/index.html')}?tab=1`)).toThrow(refused(/query/));
     expect(() => normalizeBaseUrl(`${at('site/index.html')}#top`)).toThrow(refused(/fragment/));
@@ -250,7 +233,6 @@ describe('a file app URL', () => {
     expect(resolveNavigationUrl('index.html?tab=2#top', base).url).toBe(`${at('site/index.html')}?tab=2#top`);
     expect(resolveNavigationUrl(at('site/pages/about.html'), base).url).toBe(at('site/pages/about.html'));
     expect(resolveNavigationUrl('https://other.test/x', base).url).toBe('https://other.test/x');
-    // Two leading dots are a name, not a way up; a file that does not exist yet is still in the directory.
     expect(resolveNavigationUrl('..notes.html', base).url).toBe(at('site/..notes.html'));
     expect(resolveNavigationUrl('pages/new.html', base).url).toBe(at('site/pages/new.html'));
   });
@@ -283,18 +265,17 @@ describe('a file app URL', () => {
   });
 
   it('refuses what a model would observe once the page has left the directory', () => {
-    expect(() => checkObservedLocation(at('site/pages/about.html'), base)).not.toThrow();
-    expect(() => checkObservedLocation(`${at('site/index.html')}#top`, base)).not.toThrow();
-    expect(() => checkObservedLocation('https://other.test/x', base)).not.toThrow();
-    expect(() => checkObservedLocation('about:blank', base)).not.toThrow();
-    expect(() => checkObservedLocation(undefined, base)).not.toThrow();
-    expect(() => checkObservedLocation(at('secret.html'), base)).toThrow(denied(/a file app stays in the directory of the app's file/));
-    expect(() => checkObservedLocation(at('site/linked.html'), base)).toThrow(denied(/stays in the directory/));
-    expect(() => checkObservedLocation(`${at('site/pages')}/`, base)).toThrow(denied(/opens a file, not a directory/));
-    expect(() => checkObservedLocation('file:///', base)).toThrow(denied(/stays in the directory/));
-    // Another app's observations are not this rule's: an http app cannot be led to a file at all.
-    expect(() => checkObservedLocation(at('secret.html'), normalizeBaseUrl('http://localhost:3000'))).not.toThrow();
-    expect(() => checkObservedLocation(at('secret.html'), undefined)).not.toThrow();
+    expect(leftFileApp(at('site/pages/about.html'), base)).toBeUndefined();
+    expect(leftFileApp(`${at('site/index.html')}#top`, base)).toBeUndefined();
+    expect(leftFileApp('https://other.test/x', base)).toBeUndefined();
+    expect(leftFileApp('about:blank', base)).toBeUndefined();
+    expect(leftFileApp(undefined, base)).toBeUndefined();
+    expect(leftFileApp(at('secret.html'), base)).toMatch(/a file app stays in the directory of the app's file/);
+    expect(leftFileApp(at('site/linked.html'), base)).toMatch(/stays in the directory/);
+    expect(leftFileApp(`${at('site/pages')}/`, base)).toMatch(/opens a file, not a directory/);
+    expect(leftFileApp('file:///', base)).toMatch(/stays in the directory/);
+    expect(leftFileApp(at('secret.html'), normalizeBaseUrl('http://localhost:3000'))).toBeUndefined();
+    expect(leftFileApp(at('secret.html'), undefined)).toBeUndefined();
   });
 
   it('stays denied on a target whose app is not a file', () => {

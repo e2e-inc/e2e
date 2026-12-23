@@ -1,21 +1,4 @@
-/**
- * Services through the built runner: they start in key order, each after
- * the services it needs and with copies of their values, before the app
- * commands and stop in reverse after them, a failed start stops the ones
- * already started, the start and stop limits abort their signal, a service
- * cancelled while it starts still stops, the yielded value is checked, tests
- * in worker processes and in the runner process call service functions and
- * get copies back, an `env` function reads the services once per run,
- * `e2e list` and the config digest start none, and `e2e mcp` sessions on one
- * config file share one start. An
- * agent tool built from the services by a factory calls them the same ways,
- * a factory that fails stops the services before any app command starts, and
- * a cached replay runs each recorded read-only tool call again and hands the
- * step to the model when one returns anything new, and a `read-write` run
- * that then passes and is confirmed stores its own recording.
- */
-
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -25,12 +8,13 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { defineTool } from '@e2e-dev/core/lib/agent/tool';
-import { InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
-import { credentials, defineService, secrets } from '../../src/index.ts';
-import type { AgentToolEntry, CommandConfig, E2EConfig, RunEvent, Service, ServiceNeeds } from '../../src/index.ts';
-import { createFakeEngine, FAKE_APP } from '../helpers/fake-engine.ts';
+import { ConfigurationError, InfrastructureError, TestError } from '@e2e-dev/core/lib/internal/errors';
+import { credentials, defineService, secrets, server } from '../../src/index.ts';
+import type { AgentToolEntry, E2EConfig, RunEvent, RunEventOf, ServerOptions, Service, ServiceNeeds } from '../../src/index.ts';
+import { createFakeEngine } from '../helpers/fake-engine.ts';
 import { installFakeLoopModel, nodeIdFor } from '../helpers/fake-loop-model.ts';
 import { freePort } from '../helpers/free-port.ts';
+import { gate } from '../helpers/gate.ts';
 import { contentsUnder, createProject, listProject, resultByTitle, runExisting, runExistingWithConfigFile, runProject, type FixtureProject, type RunOutcome } from '../helpers/run-project.ts';
 import type { ScriptedNode } from '../helpers/scripted-scene.ts';
 
@@ -38,22 +22,24 @@ const resolveModule = new URL('../../dist/config/resolve-run.js', import.meta.ur
 const { resolveConfig } = (await import(resolveModule)) as typeof import('../../src/config/resolve-run.ts');
 const sessionModule = new URL('../../dist/session/host.js', import.meta.url).href;
 const { SessionHost } = (await import(sessionModule)) as typeof import('../../src/session/host.ts');
+const abandonedModule = '@e2e-dev/core/lib/internal/abandoned';
+const { leftWorkBehind } = (await import(abandonedModule)) as typeof import('@e2e-dev/core/lib/internal/abandoned');
+const managedProcessModule = new URL('../../dist/run/managed-process.js', import.meta.url).href;
+const { trackStop } = (await import(managedProcessModule)) as typeof import('../../src/run/managed-process.ts');
 const CLI = fileURLToPath(new URL('../../dist/cli/bin.js', import.meta.url));
 
-/** An app that logs its start, with `PORT` and `ALPHA_URL`, and its stop, then serves on `PORT`. */
 const SERVER = `const { appendFileSync } = require('node:fs');
 appendFileSync('events.log', 'app start ' + process.env.PORT + ' ' + process.env.ALPHA_URL + '\\n');
 process.on('SIGTERM', () => {
   appendFileSync('events.log', 'app stop\\n');
   process.exit(0);
 });
-require('node:http').createServer((_request, response) => response.end('ready')).listen(Number(process.env.PORT), '127.0.0.1');
+require('node:http').createServer((request, response) => {
+  if (request.url === '/never-ready') response.statusCode = 503;
+  response.end('ready');
+}).listen(Number(process.env.PORT), '127.0.0.1');
 `;
 
-/**
- * An app server like `SERVER` that, on SIGTERM, logs `app stopping` and
- * waits for a `release` file before it logs `app stop` and exits.
- */
 const SLOW_SERVER = `const { appendFileSync, existsSync } = require('node:fs');
 appendFileSync('events.log', 'app start\\n');
 process.on('SIGTERM', () => {
@@ -68,7 +54,6 @@ process.on('SIGTERM', () => {
 require('node:http').createServer((_request, response) => response.end('ready')).listen(Number(process.env.PORT), '127.0.0.1');
 `;
 
-/** A service module for file-backed configs: each service logs its start, its calls, and its stop to `events.log`. */
 const SERVICES = `import { appendFileSync } from 'node:fs';
 import { defineService } from 'e2e';
 
@@ -93,36 +78,37 @@ export const logged = (name: string) =>
   });
 `;
 
-const CONFIG = `import { appendFileSync } from 'node:fs';
-import { defineConfig } from 'e2e';
+const configFile = (port: number): string => `import { appendFileSync } from 'node:fs';
+import { defineConfig, server } from 'e2e';
 import { createFakeEngine } from '../../helpers/fake-engine.ts';
 import { logged } from './services.ts';
 
+const alpha = logged('alpha');
+const beta = logged('beta');
+const app = server({
+  executable: ${JSON.stringify(process.execPath)},
+  args: ['server.cjs'],
+  port: ${port},
+  shutdownTimeout: 2000,
+  autoStart: false,
+  needs: { alpha },
+  env: ({ port, services }) => {
+    appendFileSync(new URL('./events.log', import.meta.url), 'env\\n');
+    return { PORT: String(port), ALPHA_URL: services.alpha.url };
+  },
+});
+
 export default defineConfig({
   workers: 2,
-  services: { alpha: logged('alpha'), beta: logged('beta') },
-  targets: [
-    {
-      name: 'fake',
-      engine: createFakeEngine().engine,
-      app: {
-        url: 'http://127.0.0.1:0',
-        command: {
-          executable: ${JSON.stringify(process.execPath)},
-          args: ['server.cjs'],
-          shutdownTimeout: 2000,
-          env: ({ services }) => {
-            appendFileSync(new URL('./events.log', import.meta.url), 'env\\n');
-            return { PORT: '{port}', ALPHA_URL: services.alpha.url };
-          },
-        },
-      },
-    },
-  ],
+  services: {
+    alpha,
+    beta,
+    app,
+  },
+  targets: [{ name: 'fake', engine: createFakeEngine().engine, needs: { app } }],
 });
 `;
 
-/** A test file whose test records its worker's pid through `services.alpha`. */
 const recordingTest = (title: string): string => `import { test } from 'e2e';
 test('${title}', async ({ services }) => {
   const alpha = services['alpha'] as { record(what: string): Promise<number> };
@@ -133,29 +119,19 @@ test('${title}', async ({ services }) => {
 });
 `;
 
-/** The run's errors as code and message. */
 const runErrors = (outcome: RunOutcome) => outcome.report.run.errors.map(({ code, message }) => ({ code, message }));
 
-/** The last attempt's error message of the test titled `title`. */
 const failureOf = (outcome: RunOutcome, title: string): string | undefined =>
   outcome.results.find((result) => result.test.title === title)?.attempts.at(-1)?.error?.message;
 
-/** A fake target whose app command runs `server.cjs` on a free port, with `env` as its env and `extra` on top. */
-function commandTarget(env: NonNullable<CommandConfig['env']>, extra: Partial<CommandConfig> = {}) {
-  return {
-    name: 'fake',
-    engine: createFakeEngine().engine,
-    app: { url: 'http://127.0.0.1:0', command: { executable: process.execPath, args: ['server.cjs'], shutdownTimeout: 2000, env, ...extra } },
-  };
+const UNSERVED_PORT = 1;
+
+function appServer(env: NonNullable<ServerOptions['env']>, extra: Pick<ServerOptions, 'inheritEnv' | 'startupTimeout' | 'reuseExisting'> = {}, port = UNSERVED_PORT) {
+  return server({ executable: process.execPath, args: ['server.cjs'], port, shutdownTimeout: 2000, env, ...extra });
 }
 
-/**
- * A config on the fake engine whose `alpha` and `beta` services and app
- * command log to `events.log` in `dir`, as `CONFIG` does. The app runs
- * `SERVER` on `port`, so sessions that open on it share one process.
- * `failing` names a service that throws as it starts, or `env` for an env
- * function that throws. `agents` is the config's agents.
- */
+const appTarget = (name = 'fake') => ({ name, engine: createFakeEngine().engine });
+
 function loggingConfig(dir: string, port: number, failing?: string, agents?: E2EConfig['agents']): E2EConfig {
   const log = (line: string): void => appendFileSync(path.join(dir, 'events.log'), `${line}\n`);
 
@@ -181,53 +157,48 @@ function loggingConfig(dir: string, port: number, failing?: string, agents?: E2E
       },
     });
 
+  const alpha = service('alpha');
+  const beta = service('beta');
   return {
-    services: { alpha: service('alpha'), beta: service('beta') },
-    ...(agents === undefined ? {} : { agents }),
-    targets: [
-      {
-        name: 'kiosk',
-        engine: createFakeEngine().engine,
-        app: {
-          url: `http://127.0.0.1:${port}`,
-          command: {
-            executable: process.execPath,
-            args: ['server.cjs'],
-            shutdownTimeout: 2000,
-            env: ({ services }) => {
-              log('env');
+    services: {
+      alpha,
+      beta,
+      app: server({
+        executable: process.execPath,
+        args: ['server.cjs'],
+        port,
+        shutdownTimeout: 2000,
+        needs: { alpha },
+        env: ({ port: listening, services }) => {
+          log('env');
 
-              if (failing === 'env') {
-                throw new Error('env is down');
-              }
+          if (failing === 'env') {
+            throw new Error('env is down');
+          }
 
-              return { PORT: String(port), ALPHA_URL: (services['alpha'] as { url: string }).url };
-            },
-          },
+          return { PORT: String(listening), ALPHA_URL: (services.alpha as { url: string }).url };
         },
-      },
-    ],
+      }),
+    },
+    ...(agents === undefined ? {} : { agents }),
+    targets: [{ name: 'kiosk', engine: createFakeEngine().engine }],
   };
 }
 
-/** A JSON-RPC message from `e2e mcp`: the answer to the request with `id`, or a notification without one. */
 type McpMessage = { readonly id?: number; readonly result?: { readonly isError?: boolean; readonly content: readonly { readonly text: string }[] } };
 
-/** The lines of `events.log` in the project. */
 const eventLines = (project: Pick<FixtureProject, 'dir'>): string[] => readFileSync(path.join(project.dir, 'events.log'), 'utf8').trim().split('\n');
 
 const PASSING_TEST = `import { test } from 'e2e';
 test('passes', async () => {});
 `;
 
-/** A test that has its agent record through the `alpha` service. */
 const AGENT_TEST = `import { test } from 'e2e';
 test('records through the agent', async ({ agent }) => {
   await agent.act('record from the agent');
 });
 `;
 
-/** A tool factory whose tool reads the `alpha` service's URL and records `what` through it. */
 const recordTool: AgentToolEntry = ({ services }) => {
   const alpha = services['alpha'] as { url: string; record(what: string): Promise<number> };
 
@@ -237,11 +208,10 @@ const recordTool: AgentToolEntry = ({ services }) => {
   );
 };
 
-/** A config file whose agent records through the `alpha` service of `./services.ts`, on the fake engine with no app command. */
 const AGENT_CONFIG = `import { defineConfig } from 'e2e';
 import { defineTool } from 'e2e/agent';
 import { z } from 'zod';
-import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
+import { createFakeEngine } from '../../helpers/fake-engine.ts';
 import { installFakeLoopModel } from '../../helpers/fake-loop-model.ts';
 import { logged } from './services.ts';
 
@@ -254,7 +224,7 @@ export default defineConfig({
   workers: 1,
   cache: 'off',
   services: { alpha: logged('alpha') },
-  targets: [{ name: 'fake', engine: createFakeEngine().engine, app: FAKE_APP }],
+  targets: [{ name: 'fake', engine: createFakeEngine().engine }],
   agents: {
     default: {
       model,
@@ -278,7 +248,6 @@ describe('services', { timeout: 60_000 }, () => {
     }
   });
 
-  /** Runs `files` in-process with `config` on top of the fake target. */
   async function runInProcess(files: Readonly<Record<string, string>>, config: Partial<E2EConfig>, runOptions = {}): Promise<RunOutcome> {
     const { outcome, project } = await runProject(files, { config, runOptions });
 
@@ -287,11 +256,12 @@ describe('services', { timeout: 60_000 }, () => {
     return outcome;
   }
 
-  it('starts services in key order before the app commands, stops them in reverse after, and serves calls from worker processes', async () => {
+  it('starts services in key order before the engines, stops them in reverse after, and serves calls from worker processes', async () => {
+    const port = await freePort();
     const project = createProject({
       'services.ts': SERVICES,
       'server.cjs': SERVER,
-      'e2e.config.ts': CONFIG,
+      'e2e.config.ts': configFile(port),
       'tests/one.e2e.ts': recordingTest('one'),
       'tests/two.e2e.ts': recordingTest('two'),
       'tests/fail.e2e.ts': `import { test } from 'e2e';
@@ -306,9 +276,8 @@ test('calls a function that throws', async ({ services }) => {
     const outcome = await runExistingWithConfigFile(project, {});
 
     const events = eventLines(project);
-    const port = outcome.config?.ports['fake'];
 
-    expect(port).toBeGreaterThan(0);
+    expect(runErrors(outcome)).toEqual([]);
     expect(events.filter((line) => !line.includes(' record '))).toEqual([
       'start alpha',
       'start beta',
@@ -472,8 +441,8 @@ test('adds an item', async ({ services }) => {
           }),
         },
         targets: [
-          { name: 'a', engine: createFakeEngine().engine, app: FAKE_APP },
-          { name: 'b', engine: createFakeEngine().engine, app: FAKE_APP },
+          { name: 'a', engine: createFakeEngine().engine },
+          { name: 'b', engine: createFakeEngine().engine },
         ],
       },
     );
@@ -538,7 +507,7 @@ test('${title}', async ({ services }) => {
     const project = createProject({
       'e2e.config.ts': `import { appendFileSync } from 'node:fs';
 import { defineConfig, defineService } from 'e2e';
-import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
+import { createFakeEngine } from '../../helpers/fake-engine.ts';
 
 let count = 0;
 const counter = defineService({
@@ -560,7 +529,7 @@ const counter = defineService({
 export default defineConfig({
   workers: 2,
   services: { counter },
-  targets: [{ name: 'fake', engine: createFakeEngine().engine, app: FAKE_APP }],
+  targets: [{ name: 'fake', engine: createFakeEngine().engine }],
 });
 `,
       'tests/one.e2e.ts': changingTest('one'),
@@ -694,7 +663,8 @@ test('reads each type', async ({ services }) => {
     expect(outcome.results.map((result) => [result.status, failureOf(outcome, result.test.title)])).toEqual([['passed', undefined]]);
   });
 
-  it('calls an env function once, after the services start, with {port} expanded', async () => {
+  it('calls args and env functions once, after the services before them start', async () => {
+    const port = await freePort();
     const project = createProject({ 'server.cjs': SERVER, 'tests/a.e2e.ts': PASSING_TEST });
 
     projects.push(project);
@@ -710,39 +680,50 @@ test('reads each type', async ({ services }) => {
           }
         },
       },
-      config: {
-        services: {
-          alpha: defineService({
-            async *start() {
-              yield { url: 'http://alpha.test' };
-            },
-          }),
-        },
-        targets: [
-          commandTarget(({ services }) => {
-            seen.push(services);
-            return { PORT: '{port}', ALPHA_URL: (services['alpha'] as { url: string }).url };
-          }),
-        ],
-      },
+      config: (() => {
+        const alpha = defineService({
+          async *start() {
+            yield { url: 'http://alpha.test' };
+          },
+        });
+        return {
+          services: {
+            alpha,
+            app: server({
+              executable: process.execPath,
+              args: ({ port: listening, services }) => {
+                seen.push({ from: 'args', listening, services });
+                return ['server.cjs'];
+              },
+              port,
+              shutdownTimeout: 2000,
+              needs: { alpha },
+              env: ({ port: listening, services }) => {
+                seen.push({ from: 'env', listening, services });
+                return { PORT: String(listening), ALPHA_URL: services.alpha.url };
+              },
+            }),
+          },
+          targets: [appTarget()],
+        };
+      })(),
     });
 
-    expect(seen).toEqual([{ alpha: { url: 'http://alpha.test' } }]);
-    expect(readFileSync(path.join(project.dir, 'events.log'), 'utf8')).toBe(`app start ${outcome.config?.ports['fake']} http://alpha.test\napp stop\n`);
+    expect(seen).toEqual(['args', 'env'].map((from) => ({ from, listening: port, services: { alpha: { url: 'http://alpha.test' } } })));
+    expect(readFileSync(path.join(project.dir, 'events.log'), 'utf8')).toBe(`app start ${port} http://alpha.test\napp stop\n`);
     expect(runErrors(outcome)).toEqual([]);
-    // The runner started the app itself, so it got the variables and there's nothing to warn about.
     expect(notices.filter((notice) => notice.includes("didn't get the variables"))).toEqual([]);
   });
 
   it.each([
-    { returned: () => ({ PORT: 4000 }), message: 'target "fake" app.command.env.PORT must be a string, got' },
-    { returned: () => 'PORT=4000', message: 'target "fake" app.command.env must return an object of variable names to strings, like { PORT: \'3000\' }, got a string' },
-    { returned: () => new Map([['PORT', '4000']]), message: 'target "fake" app.command.env must return an object of variable names to strings, like { PORT: \'3000\' }, got an object' },
+    { returned: () => ({ PORT: 4000 }), message: 'service "app": server() env.PORT must be a string, got' },
+    { returned: () => 'PORT=4000', message: 'service "app": server() env must return an object of variable names to strings, like { PORT: \'3000\' }, got a string' },
+    { returned: () => new Map([['PORT', '4000']]), message: 'service "app": server() env must return an object of variable names to strings, like { PORT: \'3000\' }, got an object' },
     {
       returned: () => {
         throw new Error('no port today');
       },
-      message: 'target "fake" app.command.env threw: no port today',
+      message: 'service "app": server() env threw: no port today',
     },
   ])('fails the run before spawning when an env function returns $message', async ({ returned, message }) => {
     const project = createProject({ 'server.cjs': SERVER, 'tests/a.e2e.ts': PASSING_TEST });
@@ -750,7 +731,7 @@ test('reads each type', async ({ services }) => {
     projects.push(project);
 
     // @ts-expect-error -- each case returns what the env type refuses, so the runner's own check is what fails the run.
-    const outcome = await runExisting(project, { config: { targets: [commandTarget(returned)] } });
+    const outcome = await runExisting(project, { config: { services: { app: appServer(returned) }, targets: [appTarget()] } });
 
     expect(runErrors(outcome)).toEqual([{ code: 'INVALID_CONFIG', message: expect.stringContaining(message) }]);
     expect(existsSync(path.join(project.dir, 'events.log'))).toBe(false);
@@ -763,15 +744,16 @@ test('reads each type', async ({ services }) => {
 
     const outcome = await runExisting(project, {
       config: {
-        targets: [
-          commandTarget(() => {
+        services: {
+          app: appServer(() => {
             throw new InfrastructureError('APP_UNREACHABLE', 'the database is down');
           }),
-        ],
+        },
+        targets: [appTarget()],
       },
     });
 
-    expect(runErrors(outcome)).toEqual([{ code: 'APP_UNREACHABLE', message: 'the database is down' }]);
+    expect(runErrors(outcome)).toEqual([{ code: 'APP_UNREACHABLE', message: 'service "app": the database is down' }]);
   });
 
   it('fails the run as a config error when an env function passes a service a value it cannot copy', async () => {
@@ -779,171 +761,251 @@ test('reads each type', async ({ services }) => {
 
     projects.push(project);
 
+    const alpha = defineService({
+      async *start() {
+        yield { take: (value: string) => value };
+      },
+    });
     const outcome = await runExisting(project, {
       config: {
         services: {
-          alpha: defineService({
-            async *start() {
-              yield { take: (value: string) => value };
+          alpha,
+          app: server({
+            executable: process.execPath,
+            args: ['server.cjs'],
+            port: UNSERVED_PORT,
+            shutdownTimeout: 2000,
+            needs: { alpha },
+            env: async ({ services }) => {
+              return { PORT: String(UNSERVED_PORT), ALPHA: await services.alpha.take((() => 'not data') as unknown as string) };
             },
           }),
         },
-        targets: [
-          commandTarget(async ({ services }) => {
-            const alpha = services['alpha'] as { take(value: unknown): Promise<string> };
-            return { PORT: '{port}', ALPHA: await alpha.take(() => 'not data') };
-          }),
-        ],
+        targets: [appTarget()],
       },
     });
 
-    expect(runErrors(outcome)).toEqual([{ code: 'INVALID_CONFIG', message: expect.stringContaining('target "fake" app.command.env threw: services.alpha.take()') }]);
+    expect(runErrors(outcome)).toEqual([{ code: 'INVALID_CONFIG', message: expect.stringContaining('service "app": server() env threw: services.alpha.take()') }]);
     expect(outcome.exitCode).toBe(2);
   });
 
-  it.each([
-    { order: 'the long budget first', names: ['long', 'short'] },
-    { order: 'the short budget first', names: ['short', 'long'] },
-  ])('holds each target that shares an env function to its own startupTimeout, with $order', async ({ names }) => {
-    const project = createProject({ 'server.cjs': SERVER, 'tests/a.e2e.ts': PASSING_TEST });
+  it('serves the targets of one run from one server, and gives every run its own port', async () => {
+    const project = createProject({
+      'server.cjs': SERVER,
+      'tests/a.e2e.ts': PASSING_TEST,
+      'e2e.config.ts': `import { appendFileSync } from 'node:fs';
+import { defineConfig, server } from 'e2e';
+import { createFakeEngine } from '../../helpers/fake-engine.ts';
 
-    projects.push(project);
-
-    const env = async () => {
-      await new Promise((resolve) => setTimeout(resolve, 300));
-      return { PORT: '{port}' };
-    };
-
-    const target = (name: string) => ({ ...commandTarget(env, { startupTimeout: name === 'long' ? 5000 : 100 }), name });
-
-    const outcome = await runExisting(project, { config: { targets: names.map(target) } });
-
-    expect(runErrors(outcome)).toEqual([{ code: 'APP_UNREACHABLE', message: 'target "short" app.command.env didn\'t return within 100 ms' }]);
-  });
-
-  it('calls an env function that two targets share once, and starts one process when it returns the same variables', async () => {
-    const port = await freePort();
-    const project = createProject({ 'server.cjs': SERVER, 'tests/a.e2e.ts': PASSING_TEST });
-
-    projects.push(project);
-
-    let calls = 0;
-
-    const command = {
+export default defineConfig({
+  services: {
+    frontend: server({
       executable: process.execPath,
       args: ['server.cjs'],
       shutdownTimeout: 2000,
-      env: () => {
-        calls += 1;
+      env: ({ port }) => {
+        appendFileSync(new URL('./events.log', import.meta.url), 'env ' + port + '\\n');
         return { PORT: String(port), ALPHA_URL: 'shared' };
       },
-    };
-
-    const outcome = await runExisting(project, {
-      config: {
-        targets: [
-          { name: 'a', engine: createFakeEngine().engine, app: { url: `http://127.0.0.1:${port}`, command } },
-          { name: 'b', engine: createFakeEngine().engine, app: { url: `http://127.0.0.1:${port}`, command } },
-        ],
-      },
+    }),
+  },
+  targets: [
+    { name: 'chromium', engine: createFakeEngine({ app: { service: 'frontend' } }).engine },
+    { name: 'firefox', engine: createFakeEngine({ app: { service: 'frontend' } }).engine },
+  ],
+});
+`,
     });
-
-    expect(calls).toBe(1);
-    expect(readFileSync(path.join(project.dir, 'events.log'), 'utf8')).toBe(`app start ${port} shared\napp stop\n`);
-    expect(outcome.results.map((result) => result.status)).toEqual(['passed', 'passed']);
-  });
-
-  it('starts one process for each set of variables the env functions return', async () => {
-    const ports = [await freePort(), await freePort()];
-    const project = createProject({ 'server.cjs': SERVER, 'tests/a.e2e.ts': PASSING_TEST });
 
     projects.push(project);
 
-    const target = (name: string, port: number) => ({
-      name,
-      engine: createFakeEngine().engine,
-      app: {
-        readyUrl: `http://127.0.0.1:${port}`,
-        command: { executable: process.execPath, args: ['server.cjs'], shutdownTimeout: 2000, env: () => ({ PORT: String(port), ALPHA_URL: name }) },
-      },
+    const run = async (output: string): Promise<{ code: number | null; passed: number }> => {
+      const child = spawn(process.execPath, [CLI, 'run', '--output', output], { cwd: project.dir, env: { ...process.env, CI: '', E2E_TELEMETRY_DISABLED: '1' }, stdio: 'ignore' });
+      const [code] = (await once(child, 'exit')) as [number | null];
+      const report = JSON.parse(readFileSync(path.join(project.dir, output, 'report.json'), 'utf8')) as { run: { summary: { passed: number } } };
+      return { code, passed: report.run.summary.passed };
+    };
+    const runs = await Promise.all([run('.e2e-a'), run('.e2e-b')]);
+
+    expect(runs).toEqual([{ code: 0, passed: 2 }, { code: 0, passed: 2 }]);
+
+    const ports = eventLines(project).filter((line) => line.startsWith('env ')).map((line) => Number(line.slice('env '.length)));
+
+    expect(ports).toHaveLength(2);
+    expect(new Set(ports).size).toBe(2);
+    expect(eventLines(project).filter((line) => line.startsWith('app start')).toSorted()).toEqual(ports.map((port) => `app start ${port} shared`).toSorted());
+  }, 60_000);
+
+  it('runs a server() as a plain service when its start is called directly', async () => {
+    const project = createProject({ 'server.cjs': SERVER });
+
+    projects.push(project);
+
+    const port = await freePort();
+    const url = `http://127.0.0.1:${port}`;
+    const notices: string[] = [];
+    const failures: unknown[] = [];
+    const app = server({ executable: process.execPath, args: ['server.cjs'], port, env: { PORT: String(port) } });
+    const running = app.start({
+      signal: new AbortController().signal,
+      services: {},
+      projectRoot: project.dir,
+      env: { ...process.env, CI: '' },
+      notice: (message) => notices.push(message),
+      fail: (cause) => failures.push(cause),
     });
 
-    const outcome = await runExisting(project, { config: { targets: ports.map((port, index) => target(`t${index}`, port)) } });
+    expect(await running.next()).toEqual({ done: false, value: { url, port } });
+    expect(await (await fetch(url)).text()).toBe('ready');
+    expect(notices).toEqual([`listening at ${url}/`]);
 
-    expect(eventLines(project).toSorted()).toEqual([`app start ${ports[0]} t0`, `app start ${ports[1]} t1`, 'app stop', 'app stop'].toSorted());
-    expect(outcome.results.map((result) => result.status)).toEqual(['passed', 'passed']);
+    await running.return();
+
+    await expect(fetch(url)).rejects.toThrow();
+    expect(eventLines(project)).toEqual([`app start ${port} undefined`, 'app stop']);
+    expect(failures).toEqual([]);
   });
 
   it('calls an env function when reuseExisting uses a process that is already running', async () => {
     const port = await freePort();
-    const server = createServer((_request, response) => response.end('ready')).listen(port, '127.0.0.1');
+    const listening = createServer((_request, response) => response.end('ready')).listen(port, '127.0.0.1');
 
-    await once(server, 'listening');
+    await once(listening, 'listening');
 
     const project = createProject({ 'server.cjs': SERVER, 'tests/a.e2e.ts': PASSING_TEST });
 
     projects.push(project);
 
     let calls = 0;
-    const notices: string[] = [];
+    const notices: RunEventOf<'notice'>[] = [];
+    const setups: string[] = [];
 
     try {
       const outcome = await runExisting(project, {
         runOptions: {
           onEvent: (event: RunEvent) => {
             if (event.type === 'notice') {
-              notices.push(event.message);
+              notices.push(event);
+            }
+            if (event.type === 'setup' && event.step.kind === 'service' && event.state === 'finished') {
+              setups.push(`${event.step.name} ${event.step.label}`);
             }
           },
         },
         config: {
-          targets: [
-            {
-              name: 'fake',
-              engine: createFakeEngine().engine,
-              app: {
-                url: `http://127.0.0.1:${port}`,
-                command: {
-                  executable: process.execPath,
-                  args: ['server.cjs'],
-                  reuseExisting: true,
-                  env: () => {
-                    calls += 1;
-                    return { PORT: String(port) };
-                  },
-                },
-              },
-            },
-          ],
+          services: {
+            app: appServer(() => {
+              calls += 1;
+              return { PORT: String(port) };
+            }, { reuseExisting: true }, port),
+          },
+          targets: [appTarget()],
         },
       });
 
       expect(outcome.results.map((result) => result.status)).toEqual(['passed']);
       expect(calls).toBe(1);
       expect(existsSync(path.join(project.dir, 'events.log'))).toBe(false);
-      expect(notices.filter((notice) => notice.includes("didn't get the variables from the target's env function"))).toHaveLength(1);
+      expect(setups).toEqual(['app service "app"']);
+      expect(notices).toEqual([
+        expect.objectContaining({ target: 'service', source: { kind: 'service', name: 'app' }, level: 'info', message: `reusing the process already serving http://127.0.0.1:${port}/` }),
+        expect.objectContaining({ target: 'service', source: { kind: 'service', name: 'app' }, level: 'warning', message: expect.stringMatching(/^the process at \S+ didn't get the variables from its env function/u) }),
+      ]);
     } finally {
-      server.close();
+      listening.close();
     }
   });
 
   it('drops an undefined value an env function returns, so the app keeps the variable it inherits', async () => {
+    const port = await freePort();
     const project = createProject({ 'server.cjs': SERVER, 'tests/a.e2e.ts': PASSING_TEST });
 
     projects.push(project);
 
     const outcome = await runExisting(project, {
       config: {
-        targets: [
-          // @ts-expect-error -- the type takes strings only on purpose, so a TypeScript config handles an unset variable itself. The runner still drops an undefined value, so a JavaScript config that reads process.env keeps working.
-          commandTarget(() => ({ PORT: '{port}', ALPHA_URL: undefined }), { inheritEnv: ['ALPHA_URL'] }),
-        ],
+        services: { app: appServer(() => ({ PORT: String(port), ALPHA_URL: undefined }), { inheritEnv: ['ALPHA_URL'] }, port) },
+        targets: [appTarget()],
       },
       runOptions: { env: { ...process.env, CI: '', ALPHA_URL: 'inherited' } },
     });
 
     expect(runErrors(outcome)).toEqual([]);
-    expect(eventLines(project)).toEqual([`app start ${outcome.config?.ports['fake']} inherited`, 'app stop']);
+    expect(eventLines(project)).toEqual([`app start ${port} inherited`, 'app stop']);
+  });
+
+  it.skipIf(process.platform === 'win32')('keeps the readiness error and output while killing a server that ignores SIGTERM', async () => {
+    const outcome = await runInProcess({ 'tests/a.e2e.ts': PASSING_TEST }, {
+      services: {
+        app: server({
+          executable: process.execPath,
+          args: () => ['-e', "process.on('SIGTERM', () => {}); console.error('waiting for database'); setInterval(() => {}, 1000)"],
+          log: 'app.log',
+          startupTimeout: 500,
+          shutdownTimeout: 6_000,
+        }),
+      },
+    });
+    expect(runErrors(outcome)).toEqual([{ code: 'APP_UNREACHABLE', message: expect.stringContaining('waiting for database') }]);
+  });
+
+  it('waits for an async args function that calls a service it needs', async () => {
+    const port = await freePort();
+    const project = createProject({ 'server.cjs': SERVER, 'tests/a.e2e.ts': PASSING_TEST });
+
+    projects.push(project);
+
+    const alpha = defineService({
+      async *start() {
+        yield { script: async () => 'server.cjs' };
+      },
+    });
+    const outcome = await runExisting(project, {
+      config: {
+        services: {
+          alpha,
+          app: server({
+            executable: process.execPath,
+            port,
+            shutdownTimeout: 2000,
+            needs: { alpha },
+            args: async ({ services }) => [await services.alpha.script()],
+            env: { PORT: String(port) },
+          }),
+        },
+        targets: [appTarget()],
+      },
+    });
+
+    expect(runErrors(outcome)).toEqual([]);
+    expect(eventLines(project)).toEqual([`app start ${port} undefined`, 'app stop']);
+  });
+
+  it.each([
+    {
+      args: async (): Promise<readonly string[]> => {
+        throw new Error('no flags today');
+      },
+      error: { code: 'INVALID_CONFIG', message: 'service "app": server() args threw: no flags today' },
+    },
+    {
+      args: () => new Promise<readonly string[]>(() => undefined),
+      error: { code: 'APP_UNREACHABLE', message: 'service "app": server() args didn\'t return within 200 ms' },
+    },
+  ])('fails the run before spawning when an async args function fails: $error.message', async ({ args, error }) => {
+    const project = createProject({ 'server.cjs': SERVER, 'tests/a.e2e.ts': PASSING_TEST });
+
+    projects.push(project);
+
+    const outcome = await runExisting(project, {
+      config: {
+        services: { app: server({ executable: process.execPath, port: UNSERVED_PORT, startupTimeout: 200, shutdownTimeout: 2000, args }) },
+        targets: [appTarget()],
+      },
+    });
+
+    expect(runErrors(outcome)).toEqual([error]);
+    expect(existsSync(path.join(project.dir, 'events.log'))).toBe(false);
   });
 
   it('fails with APP_UNREACHABLE when an env function does not return within startupTimeout, and stops the services', async () => {
@@ -959,12 +1021,13 @@ test('reads each type', async ({ services }) => {
               events.push('stop alpha');
             },
           }),
+          app: appServer(() => new Promise(() => undefined), { startupTimeout: 200 }),
         },
-        targets: [commandTarget(() => new Promise(() => undefined), { startupTimeout: 200 })],
+        targets: [appTarget()],
       },
     );
 
-    expect(runErrors(outcome)).toEqual([{ code: 'APP_UNREACHABLE', message: 'target "fake" app.command.env didn\'t return within 200 ms' }]);
+    expect(runErrors(outcome)).toEqual([{ code: 'APP_UNREACHABLE', message: 'service "app": server() env didn\'t return within 200 ms' }]);
     expect(events).toEqual(['stop alpha']);
     expect(outcome.results.some((result) => result.status === 'passed')).toBe(false);
   });
@@ -983,13 +1046,12 @@ test('reads each type', async ({ services }) => {
               events.push('stop alpha');
             },
           }),
-        },
-        targets: [
-          commandTarget(() => {
+          app: appServer(() => {
             interrupt.abort();
             return new Promise(() => undefined);
           }),
-        ],
+        },
+        targets: [appTarget()],
       },
       { interruptSignal: interrupt.signal },
     );
@@ -999,7 +1061,104 @@ test('reads each type', async ({ services }) => {
     expect(events).toEqual(['stop alpha']);
   });
 
-  it('stops the services that started when a later one fails to start, and starts no app command', async () => {
+  it.each(['service', 'engine'])('releases concurrent startup resources when the %s fails', async (failure) => {
+    const provisioning = gate();
+    const serving = gate();
+    let released = false;
+    const outcome = await runInProcess({ 'tests/a.e2e.ts': PASSING_TEST }, {
+      services: {
+        app: defineService({
+          startupTimeout: 2_000,
+          async *start() {
+            serving.open();
+            await provisioning.promise;
+            if (failure === 'service') throw new Error('server failed');
+            yield {};
+            released = true;
+          },
+        }),
+      },
+      targets: [{
+        engine: {
+          ...createFakeEngine().engine,
+          async provision({ signal }) {
+            provisioning.open();
+            await serving.promise;
+            if (failure === 'engine') throw new Error('lease failed');
+            await once(signal, 'abort');
+            return { async dispose() { released = true; } };
+          },
+        },
+      }],
+    });
+    expect(runErrors(outcome).map(({ code }) => code)).toEqual([failure === 'service' ? 'SERVICE_START_FAILED' : 'ENGINE_FAILURE']);
+    expect(released).toBe(true);
+  });
+
+  it('reports a failed release of what an interrupted engine prepares after the cleanup budget', async () => {
+    expect(leftWorkBehind()).toBe(false);
+    const interrupt = new AbortController();
+    const stopping = gate();
+    const reported = gate();
+    const outcome = await runInProcess({ 'tests/a.e2e.ts': PASSING_TEST }, {
+      cleanupTimeout: 50,
+      services: {
+        queue: defineService({
+          shutdownTimeout: 5_000,
+          async *start() {
+            yield {};
+            stopping.open();
+            await reported.promise;
+          },
+        }),
+      },
+      targets: [{
+        engine: {
+          ...createFakeEngine().engine,
+          async provision() {
+            await stopping.promise;
+            return { async dispose() { throw new Error('the lease is still held'); } };
+          },
+        },
+      }],
+    }, {
+      interruptSignal: interrupt.signal,
+      onEvent: (event: RunEvent) => {
+        if (event.type === 'setup' && event.step.kind === 'service' && event.state === 'finished') interrupt.abort();
+        if (event.type === 'run-error' && event.error.message.includes('the lease is still held')) reported.open();
+      },
+    });
+    expect(runErrors(outcome).map(({ code }) => code)).toEqual(['CLEANUP_TIMEOUT', 'ENGINE_FAILURE']);
+    expect(leftWorkBehind()).toBe(true);
+  });
+
+  it('waits for what an earlier run is still releasing before it prepares an engine', async () => {
+    const release = gate();
+    const events: string[] = [];
+    trackStop(release.promise.then(() => void events.push('released')));
+    await runInProcess({ 'tests/a.e2e.ts': PASSING_TEST }, {
+      services: {
+        app: defineService({
+          async *start() {
+            release.open();
+            yield {};
+          },
+        }),
+      },
+      targets: [{
+        engine: {
+          ...createFakeEngine().engine,
+          async provision() {
+            events.push('prepared');
+            return {};
+          },
+        },
+      }],
+    });
+    expect(events).toEqual(['released', 'prepared']);
+  });
+
+  it('stops the services that started when a later one fails to start, and starts no server after it', async () => {
     const project = createProject({ 'server.cjs': SERVER, 'tests/a.e2e.ts': PASSING_TEST });
 
     projects.push(project);
@@ -1029,8 +1188,9 @@ test('reads each type', async ({ services }) => {
               yield {};
             },
           }),
+          app: appServer({ PORT: String(UNSERVED_PORT) }),
         },
-        targets: [commandTarget({ PORT: '{port}' })],
+        targets: [appTarget()],
       },
     });
 
@@ -1344,13 +1504,12 @@ test('reads each type', async ({ services }) => {
               events.push('stop second');
             },
           }),
-        },
-        targets: [
-          commandTarget(() => {
+          app: appServer(() => {
             interrupt.abort();
             return {};
           }),
-        ],
+        },
+        targets: [appTarget()],
       },
       { interruptSignal: interrupt.signal, forceSignal: force.signal },
     );
@@ -1373,13 +1532,12 @@ test('reads each type', async ({ services }) => {
               aborted.push(signal.aborted);
             },
           }),
-        },
-        targets: [
-          commandTarget(() => {
+          app: appServer(() => {
             interrupt.abort();
             return {};
           }),
-        ],
+        },
+        targets: [appTarget()],
       },
       { interruptSignal: interrupt.signal },
     );
@@ -1413,13 +1571,12 @@ test('reads each type', async ({ services }) => {
               events.push('stop second');
             },
           }),
-        },
-        targets: [
-          commandTarget(() => {
+          app: appServer(() => {
             interrupt.abort();
             return {};
           }),
-        ],
+        },
+        targets: [appTarget()],
       },
       { interruptSignal: interrupt.signal, forceSignal: force.signal },
     );
@@ -1615,13 +1772,12 @@ test('reads each type', async ({ services }) => {
               yield {};
             },
           }),
-        },
-        targets: [
-          commandTarget(() => {
+          app: appServer(() => {
             called = true;
             return {};
           }),
-        ],
+        },
+        targets: [appTarget()],
       },
     });
 
@@ -1632,7 +1788,7 @@ test('reads each type', async ({ services }) => {
     expect(called).toBe(false);
   });
 
-  it('keeps the config digest, and with it the replay cache, when services or an env function are added', () => {
+  it('digests services by name and autoStart', () => {
     const service = defineService({
       async *start() {
         yield {};
@@ -1640,12 +1796,11 @@ test('reads each type', async ({ services }) => {
     });
 
     const engine = createFakeEngine().engine;
-    const app = { url: 'http://127.0.0.1:4000', command: { executable: 'node', args: ['server.cjs'] } };
     const digest = (config: E2EConfig): string => resolveConfig(config, { projectRoot: '/repo', env: {} }).configDigest;
-    const plain = digest({ targets: [{ name: 'fake', engine, app }] });
+    const plain = digest({ targets: [{ name: 'fake', engine }] });
 
-    expect(digest({ services: { service }, targets: [{ name: 'fake', engine, app }] })).toBe(plain);
-    expect(digest({ targets: [{ name: 'fake', engine, app: { ...app, command: { ...app.command, env: () => ({}) } } }] })).toBe(plain);
+    expect(digest({ services: { service }, targets: [{ name: 'fake', engine }] })).not.toBe(plain);
+    expect(digest({ services: { service: { ...service, autoStart: false } }, targets: [{ name: 'fake', engine }] })).not.toBe(digest({ services: { service }, targets: [{ name: 'fake', engine }] }));
   });
 
   it("gives an agent tool built from the services the services' data and functions in a worker process", async () => {
@@ -1719,7 +1874,7 @@ test('reads each type', async ({ services }) => {
               },
             }),
           },
-          targets: [commandTarget({ PORT: '{port}' })],
+          targets: [{ name: 'fake', engine: createFakeEngine().engine }],
           agents,
         },
       });
@@ -1765,7 +1920,7 @@ test('reads each type', async ({ services }) => {
 `;
     const outcome = await runInProcess(
       { 'tests/builds.e2e.ts': `import { test } from 'e2e';\n${test('reads the build first')}${test('reads the build again')}` },
-      { workers: 1, targets: [{ name: 'fake', engine: createFakeEngine().engine, app: FAKE_APP }], agents: { default: { model, tools: { read_build: readBuild } } } },
+      { workers: 1, targets: [{ name: 'fake', engine: createFakeEngine().engine }], agents: { default: { model, tools: { read_build: readBuild } } } },
     );
     const explanation = (title: string) => resultByTitle(outcome, title).attempts.at(-1)?.steps.find((step) => step.api === 'agent.act')?.explanation;
 
@@ -1834,7 +1989,7 @@ test('reads the inbox the call passes', async ({ agent, screen }) => {
     const config: Partial<E2EConfig> = {
       cache: 'read-write',
       services: { inbox },
-      targets: [{ name: 'fake', engine: createFakeEngine({ scene }).engine, app: FAKE_APP }],
+      targets: [{ name: 'fake', engine: createFakeEngine({ scene }).engine }],
       agents: { default: { model, tools: { read_inbox: factory } } },
     };
     const actStep = (outcome: RunOutcome) => resultByTitle(outcome, 'reads the inbox the call passes').attempts.at(-1)?.steps.find((step) => step.api === 'agent.act');
@@ -1865,7 +2020,7 @@ test('passes a factory', async ({ agent }) => {
     projects.push(project);
 
     const outcome = await runExisting(project, {
-      config: { targets: [{ name: 'fake', engine: createFakeEngine().engine, app: FAKE_APP }], agents: { default: { model: installFakeLoopModel(() => []) } } },
+      config: { targets: [{ name: 'fake', engine: createFakeEngine().engine }], agents: { default: { model: installFakeLoopModel(() => []) } } },
     });
     const error = resultByTitle(outcome, 'passes a factory').attempts.at(-1)?.error;
 
@@ -1941,7 +2096,7 @@ for (const source of ['inbox', 'profile', 'note']) {
     const config: Partial<E2EConfig> = {
       cache: 'read-write',
       services: { backend },
-      targets: [{ name: 'fake', engine: createFakeEngine({ scene }).engine, app: FAKE_APP }],
+      targets: [{ name: 'fake', engine: createFakeEngine({ scene }).engine }],
       agents: { default: { model, tools: { read_inbox: readInbox, read_profile: readProfile, read_note: readNote } } },
     };
     const actStep = (outcome: RunOutcome, source: string) => resultByTitle(outcome, `uses what it reads from the ${source}`).attempts.at(-1)?.steps.find((step) => step.api === 'agent.act');
@@ -1960,10 +2115,8 @@ for (const source of ['inbox', 'profile', 'note']) {
     for (const source of ['profile', 'note']) {
       expect(actStep(replayed, source)?.cache, source).toMatchObject({ mode: 'self-finalized', replayedActions: 3, totalActions: 3 });
       expect(actStep(replayed, source)?.metrics?.modelCalls, source).toBe(0);
-      // The recorded verdict quoted what the tool returned, which a later run can differ from.
       expect(actStep(replayed, source)?.explanation, source).toMatch(/recorded verdict: step passed$/);
     }
-    // The replay runs every tool again; the model runs the inbox once more after the hand-off.
     expect(reads).toEqual({ inbox: 3, profile: 2, note: 2 });
   });
 
@@ -1993,7 +2146,6 @@ for (const source of ['inbox', 'profile', 'note']) {
     });
     const scene = (): ScriptedNode[] => {
       const status: ScriptedNode = { id: 'status', role: 'status', name: 'Progress', text: 'Waiting' };
-      // The second run renames the button, so the replayed tap misses and the step is handed off.
       return [
         { id: 'note', role: 'textbox', name: 'Note', value: '' },
         { id: 'pin', role: 'textbox', name: 'PIN', value: '' },
@@ -2015,9 +2167,8 @@ test('enters the PIN', async ({ agent, screen }) => {
 
     const config: Partial<E2EConfig> = {
       cache: 'read-write',
-      // Resolved only when the step fills it, after the tool returned it.
       secrets: { pin: async () => pin },
-      targets: [{ name: 'fake', engine: createFakeEngine({ scene }).engine, app: FAKE_APP }],
+      targets: [{ name: 'fake', engine: createFakeEngine({ scene }).engine }],
       agents: { default: { model, tools: { read_pin: readPin } } },
     };
     const actStep = (outcome: RunOutcome) => resultByTitle(outcome, 'enters the PIN').attempts.at(-1)?.steps.find((step) => step.api === 'agent.act');
@@ -2048,11 +2199,9 @@ test('enters the PIN', async ({ agent, screen }) => {
       }, { mutates: false });
     const model = installFakeLoopModel((call) => {
       const screen = [call.prompt, ...call.toolResults].join('\n');
-      // After the hand-off the replay has tapped "Send code" and run read_code already.
       const turn = call.prompt.includes('Cached replay already performed') ? call.toolResults.length + 2 : call.toolResults.length;
       if (turn === 0) return [{ toolName: 'tap', input: { target: nodeIdFor(screen, /button "Send code"/) } }];
       if (turn === 1) return [{ toolName: 'read_code', input: { address: 'ada@test' } }];
-      // The code comes from the tool's result, or from the hand-off notice when the replay ran the tool.
       const read = /"code":\s*"(\d+)"/u.exec(screen)?.[1] ?? 'no code';
       if (turn === 2) return [{ toolName: 'type', input: { target: nodeIdFor(screen, /textbox "Code"/), value: read } }];
       if (turn === 3) return [{ toolName: 'tap', input: { target: nodeIdFor(screen, /button "Verify"/) } }];
@@ -2093,7 +2242,7 @@ test('signs in with the emailed code', async ({ agent, screen }) => {
     const config: Partial<E2EConfig> = {
       cache: 'read-write',
       services: { mail },
-      targets: [{ name: 'fake', engine: createFakeEngine({ scene }).engine, app: FAKE_APP }],
+      targets: [{ name: 'fake', engine: createFakeEngine({ scene }).engine }],
       agents: { default: { model, tools: { read_code: readCode } } },
     };
     const actStep = (outcome: RunOutcome) => resultByTitle(outcome, 'signs in with the emailed code').attempts.at(-1)?.steps.find((step) => step.api === 'agent.act');
@@ -2122,11 +2271,6 @@ test('signs in with the emailed code', async ({ agent, screen }) => {
   });
 
   describe('e2e mcp', () => {
-    /**
-     * A project with `SERVER` and `files`, and a session host whose sessions
-     * load `loggingConfig` fresh from it, as a config file loads. The nth
-     * session's config has `agents(n)`, as a config edited between sessions.
-     */
     function mcpProject(port: number, files: Readonly<Record<string, string>> = {}, failing?: string, agents?: (load: number) => E2EConfig['agents']) {
       const project = createProject({ 'server.cjs': SERVER, ...files });
 
@@ -2153,11 +2297,9 @@ test('signs in with the emailed code', async ({ agent, screen }) => {
       return { project, host };
     }
 
-    /** The id an opening text names. */
     const sessionId = (opening: string | { readonly id: string }): string =>
       typeof opening === 'string' ? /^Session (\S+) open/.exec(opening)?.[1] ?? '' : opening.id;
 
-    /** Calls the `record` tool of session `id` with `what`. */
     const record = async (host: InstanceType<typeof SessionHost>, id: string, what: string) =>
       (await host.call(id, 'record', { what }, { signal: new AbortController().signal })).result;
 
@@ -2184,7 +2326,7 @@ test('signs in with the emailed code', async ({ agent, screen }) => {
       const { project, host } = mcpProject(port, {}, undefined, () => ({ default: { tools: { record: () => { throw new Error('alpha is not ready'); } } } }));
 
       await expect(host.open({})).rejects.toMatchObject({ code: 'INVALID_CONFIG', cause: expect.objectContaining({ message: 'alpha is not ready' }) });
-      expect(eventLines(project)).toEqual(['start alpha', 'start beta', 'stop beta', 'stop alpha']);
+      expect(eventLines(project)).toEqual(['start alpha', 'start beta', 'env', `app start ${port} http://alpha.test`, 'app stop', 'stop beta', 'stop alpha']);
     });
 
     it("keeps the services and the tools of an open session when a later session's tool factory throws", async () => {
@@ -2214,19 +2356,19 @@ test('signs in with the emailed code', async ({ agent, screen }) => {
       const appStart = `app start ${port} http://alpha.test`;
 
       expect(eventLines(project)).toEqual(['start alpha', 'start beta', 'env', appStart]);
-      expect(first.text).toContain('Services: alpha, beta.');
+      expect(first.text).toContain('Services: alpha; beta; app.');
 
       const second = await host.open({});
 
-      expect(eventLines(project)).toEqual(['start alpha', 'start beta', 'env', appStart, 'env']);
+      expect(eventLines(project)).toEqual(['start alpha', 'start beta', 'env', appStart]);
 
       await host.close('done', sessionId(first));
 
-      expect(eventLines(project)).toEqual(['start alpha', 'start beta', 'env', appStart, 'env']);
+      expect(eventLines(project)).toEqual(['start alpha', 'start beta', 'env', appStart]);
 
       await host.close('done', sessionId(second));
 
-      expect(eventLines(project)).toEqual(['start alpha', 'start beta', 'env', appStart, 'env', 'app stop', 'stop beta', 'stop alpha']);
+      expect(eventLines(project)).toEqual(['start alpha', 'start beta', 'env', appStart, 'app stop', 'stop beta', 'stop alpha']);
     });
 
     it('hands the services to an env function and to a test that open_session runs', async () => {
@@ -2301,7 +2443,7 @@ test('reads a service', async ({ services }) => {
             },
           }),
         },
-        targets: [{ name: 'fake', engine: createFakeEngine().engine, app: FAKE_APP }],
+        targets: [{ name: 'fake', engine: createFakeEngine().engine }],
       };
 
       const host = new SessionHost({
@@ -2354,21 +2496,20 @@ test('reads a service', async ({ services }) => {
       ]);
     });
 
-    /** `e2e mcp` running in `dir` over stdio, with a client that sends requests and tool calls to it. */
     async function mcpServer(dir: string) {
-      const server = spawn(process.execPath, [CLI, 'mcp', '--max-sessions', '2'], { cwd: dir, env: { ...process.env, CI: '', E2E_TELEMETRY_DISABLED: '1' }, stdio: ['pipe', 'pipe', 'pipe'] });
+      const child = spawn(process.execPath, [CLI, 'mcp', '--max-sessions', '2'], { cwd: dir, env: { ...process.env, CI: '', E2E_TELEMETRY_DISABLED: '1' }, stdio: ['pipe', 'pipe', 'pipe'] });
       const output = { stderr: '' };
 
-      server.stderr.on('data', (chunk: Buffer) => {
+      child.stderr.on('data', (chunk: Buffer) => {
         output.stderr += chunk.toString();
       });
 
-      const exited = new Promise<number | null>((resolve) => server.once('exit', resolve));
+      const exited = new Promise<number | null>((resolve) => child.once('exit', resolve));
       const replies = new Map<number, (message: McpMessage) => void>();
 
       let buffered = '';
 
-      server.stdout.on('data', (chunk: Buffer) => {
+      child.stdout.on('data', (chunk: Buffer) => {
         buffered += chunk.toString();
 
         const lines = buffered.split('\n');
@@ -2391,7 +2532,7 @@ test('reads a service', async ({ services }) => {
 
         const reply = new Promise<McpMessage>((resolve) => replies.set(nextId, resolve));
 
-        server.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: nextId, method, params })}\n`);
+        child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: nextId, method, params })}\n`);
 
         return reply;
       };
@@ -2402,13 +2543,13 @@ test('reads a service', async ({ services }) => {
         const id = nextId;
         const reply = new Promise<McpMessage>((resolve) => replies.set(id, resolve));
 
-        server.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+        child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
 
         return { id, reply };
       };
 
       const notify = (method: string, params: object) => {
-        server.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method, params })}\n`);
+        child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method, params })}\n`);
       };
 
       const callTool = async (name: string, args: object): Promise<string> => {
@@ -2422,12 +2563,11 @@ test('reads a service', async ({ services }) => {
 
       await request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'services', version: '0.0.0' } });
 
-      server.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
+      child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
 
-      return { server, output, exited, request, sendRequest, notify, callTool };
+      return { child, output, exited, request, sendRequest, notify, callTool };
     }
 
-    /** Holds the app's shutdown until the test releases it. */
     function heldAppProject(port: number, ready: boolean): FixtureProject {
       const project = createProject({
         'services.ts': SERVICES,
@@ -2439,11 +2579,10 @@ test('reads a service', async ({ services }) => {
     appendFileSync('events.log', 'app stop\\n');
     process.exit(0);
   }, 10);`),
-        'e2e.config.ts': CONFIG
-          .replace("url: 'http://127.0.0.1:0',", `url: 'http://127.0.0.1:${port}',${ready ? '' : " readyUrl: 'http://127.0.0.1:1/',"}`)
-          .replace("PORT: '{port}'", `PORT: '${port}'`)
+        'e2e.config.ts': configFile(port)
+          .replace(`port: ${port},`, `port: ${port},${ready ? '' : " readyPath: '/never-ready',"}`)
           .replace('shutdownTimeout: 2000', 'startupTimeout: 60_000, shutdownTimeout: 15_000')
-          .replace('  ],', "    { name: 'independent', engine: createFakeEngine().engine },\n  ],"),
+          .replace('needs: { app } }],', "needs: { app } },\n    { name: 'independent', engine: createFakeEngine().engine },\n  ],"),
       });
       projects.push(project);
       return project;
@@ -2451,7 +2590,7 @@ test('reads a service', async ({ services }) => {
 
     it.skipIf(process.platform === 'win32')('frees an unrelated session slot while another app is still stopping', async () => {
       const project = heldAppProject(await freePort(), true);
-      const { server, exited, callTool } = await mcpServer(project.dir);
+      const { child, exited, callTool } = await mcpServer(project.dir);
 
       try {
         const slow = sessionId(await callTool('open_session', { target: 'fake' }));
@@ -2472,7 +2611,7 @@ test('reads a service', async ({ services }) => {
           await closing;
         }
       } finally {
-        server.stdin.end();
+        child.stdin.end();
         expect(await exited).toBe(0);
       }
     });
@@ -2480,16 +2619,16 @@ test('reads a service', async ({ services }) => {
     it.skipIf(process.platform === 'win32')('stops a cancelled app start before releasing its services on server shutdown', async () => {
       const port = await freePort();
       const project = heldAppProject(port, false);
-      const { server, exited, request } = await mcpServer(project.dir);
+      const { child, exited, request } = await mcpServer(project.dir);
 
       try {
         void request('tools/call', { name: 'open_session', arguments: { target: 'fake' } });
         await expect.poll(() => fetch(`http://127.0.0.1:${port}`).then((response) => response.ok, () => false), { timeout: 5_000 }).toBe(true);
-        server.stdin.end();
+        child.stdin.end();
         await expect.poll(() => eventLines(project), { timeout: 5_000 }).toContain('app stopping');
       } finally {
         writeFileSync(path.join(project.dir, 'release-stop'), '');
-        server.stdin.end();
+        child.stdin.end();
         expect(await exited).toBe(0);
       }
 
@@ -2499,7 +2638,7 @@ test('reads a service', async ({ services }) => {
     it.skipIf(process.platform === 'win32')('frees the slot when a queued reopen of a stopping target is cancelled', async () => {
       const port = await freePort();
       const project = heldAppProject(port, true);
-      const { server, exited, sendRequest, notify, callTool } = await mcpServer(project.dir);
+      const { child, exited, sendRequest, notify, callTool } = await mcpServer(project.dir);
 
       try {
         const slow = sessionId(await callTool('open_session', { target: 'fake' }));
@@ -2507,8 +2646,7 @@ test('reads a service', async ({ services }) => {
         try {
           await expect.poll(() => eventLines(project), { timeout: 5_000 }).toContain('app stopping');
           const queued = sendRequest('tools/call', { name: 'open_session', arguments: { target: 'fake' } });
-          await expect.poll(() => eventLines(project).filter((line) => line === 'env').length, { timeout: 5_000 }).toBe(2);
-          await sleep(100);
+          await sleep(300);
           notify('notifications/cancelled', { requestId: queued.id, reason: 'give up waiting on slow stop' });
           let other = '';
           await expect.poll(async () => {
@@ -2526,11 +2664,11 @@ test('reads a service', async ({ services }) => {
           await closing;
         }
       } finally {
-        server.stdin.end();
+        child.stdin.end();
         expect(await exited).toBe(0);
       }
 
-      expect(eventLines(project)).toEqual(['start alpha', 'start beta', 'env', `app start ${port} http://alpha.test`, 'app stopping', 'env', 'app stop', 'stop beta', 'stop alpha']);
+      expect(eventLines(project)).toEqual(['start alpha', 'start beta', 'env', `app start ${port} http://alpha.test`, 'app stopping', 'app stop', 'stop beta', 'stop alpha']);
     });
 
     it('stops the app and then the services when the client closes stdin with sessions open, and leaves no process behind', async () => {
@@ -2539,12 +2677,12 @@ test('reads a service', async ({ services }) => {
       const project = createProject({
         'services.ts': SERVICES,
         'server.cjs': SERVER,
-        'e2e.config.ts': CONFIG.replace("url: 'http://127.0.0.1:0'", `url: 'http://127.0.0.1:${port}'`),
+        'e2e.config.ts': configFile(port),
       });
 
       projects.push(project);
 
-      const { server, output, exited, callTool } = await mcpServer(project.dir);
+      const { child, output, exited, callTool } = await mcpServer(project.dir);
 
       try {
         const first = sessionId(await callTool('open_session', {}));
@@ -2553,18 +2691,18 @@ test('reads a service', async ({ services }) => {
 
         expect(await callTool('call', { session: first, tool: 'run_code', args: { code: "return await services.alpha.record('over stdio');" } })).toContain('10');
 
-        server.stdin.end();
+        child.stdin.end();
 
         expect(await Promise.race([exited, sleep(20_000).then(() => 'running')]), output.stderr).toBe(0);
       } finally {
-        if (server.exitCode === null) {
-          server.kill('SIGKILL');
+        if (child.exitCode === null) {
+          child.kill('SIGKILL');
         }
       }
 
       const appStart = `app start ${port} http://alpha.test`;
 
-      expect(eventLines(project)).toEqual(['start alpha', 'start beta', 'env', appStart, 'env', 'alpha record over stdio', 'app stop', 'stop beta', 'stop alpha']);
+      expect(eventLines(project)).toEqual(['start alpha', 'start beta', 'env', appStart, 'alpha record over stdio', 'app stop', 'stop beta', 'stop alpha']);
       await expect(fetch(`http://127.0.0.1:${port}`)).rejects.toThrow();
     });
 
@@ -2595,24 +2733,24 @@ export const beta = defineService({
 });
 `,
         'server.cjs': SERVER,
-        'e2e.config.ts': CONFIG.replace("import { logged } from './services.ts';", "import { alpha, beta } from './services.ts';").replace("services: { alpha: logged('alpha'), beta: logged('beta') },", 'services: { alpha, beta },'),
+        'e2e.config.ts': configFile(UNSERVED_PORT).replace("import { logged } from './services.ts';", "import { alpha, beta } from './services.ts';").replace("const alpha = logged('alpha');\nconst beta = logged('beta');\n", ''),
       });
 
       projects.push(project);
 
-      const { server, output, exited, request } = await mcpServer(project.dir);
+      const { child, output, exited, request } = await mcpServer(project.dir);
 
       try {
         void request('tools/call', { name: 'open_session', arguments: {} });
 
         await expect.poll(() => (existsSync(path.join(project.dir, 'events.log')) ? eventLines(project) : []), { timeout: 20_000 }).toEqual(['start alpha', 'start beta']);
 
-        server.stdin.end();
+        child.stdin.end();
 
         expect(await Promise.race([exited, sleep(20_000).then(() => 'running')]), output.stderr).toBe(0);
       } finally {
-        if (server.exitCode === null) {
-          server.kill('SIGKILL');
+        if (child.exitCode === null) {
+          child.kill('SIGKILL');
         }
       }
 
@@ -2631,7 +2769,6 @@ export const beta = defineService({
   });
 });
 
-
 describe('services with autoStart: false and the targets that need them', { timeout: 60_000 }, () => {
   const projects: FixtureProject[] = [];
 
@@ -2641,11 +2778,6 @@ describe('services with autoStart: false and the targets that need them', { time
     }
   });
 
-  /**
-   * A service that logs its start, each `record` call, and its stop to
-   * `events.log` in `dir`, and yields its URL and `record`. With `failing`,
-   * it throws as it starts.
-   */
   const loggedService = (dir: string, name: string, autoStart?: boolean, failing = false): Service<object, boolean> =>
     defineService({
       ...(autoStart === undefined ? {} : { autoStart }),
@@ -2667,14 +2799,12 @@ describe('services with autoStart: false and the targets that need them', { time
       },
     });
 
-  /** `alpha` starts on its own, `beta` and `gamma` only for a target that needs them. */
   const loggedServices = (dir: string) => ({
     alpha: loggedService(dir, 'alpha'),
     beta: loggedService(dir, 'beta', false),
     gamma: loggedService(dir, 'gamma', false),
   });
 
-  /** A test file with one test on each of `targets` that logs the services the test sees. */
   const seeingTests = (targets: readonly string[]): string => `import { appendFileSync } from 'node:fs';
 import { test } from 'e2e';
 
@@ -2703,7 +2833,6 @@ for (const name of ${JSON.stringify(targets)}) {
     });
 
     expect(runErrors(outcome)).toEqual([]);
-    // Each test runs on its own target and is skipped on the other.
     expect(outcome.results.map((result) => result.status).toSorted()).toEqual(['passed', 'passed', 'skipped', 'skipped']);
 
     const lines = eventLines(project);
@@ -2796,7 +2925,6 @@ test('records through alpha on ios', { targets: ['ios'] }, async ({ services }) 
     const outcome = await runExistingWithConfigFile(project, {});
 
     expect(runErrors(outcome)).toEqual([]);
-    // Each test runs on its own target and is skipped on the other.
     expect(outcome.results.map((result) => result.status).toSorted()).toEqual(['passed', 'passed', 'skipped', 'skipped']);
 
     const lines = eventLines(project);
@@ -2872,8 +3000,8 @@ test('runs on ios', { targets: ['ios'] }, async () => {});
     expect(eventLines(project)).toEqual(['start alpha', 'start gamma', 'ios sees alpha,gamma', 'stop gamma', 'stop alpha']);
   });
 
-  it('starts no service with autoStart: false for a target with no test to run, and still starts its app command without it', async () => {
-    const project = createProject({ 'server.cjs': SERVER, 'tests/a.e2e.ts': seeingTests(['ios']) });
+  it('starts no service with autoStart: false for a target with no test to run', async () => {
+    const project = createProject({ 'tests/a.e2e.ts': seeingTests(['ios']) });
 
     projects.push(project);
 
@@ -2883,14 +3011,14 @@ test('runs on ios', { targets: ['ios'] }, async () => {});
       config: {
         services: logged,
         targets: [
-          { ...commandTarget(({ services }) => ({ PORT: '{port}', ALPHA_URL: Object.keys(services).join(',') })), name: 'web', needs: { beta: logged.beta } },
+          { name: 'web', engine: createFakeEngine().engine, needs: { beta: logged.beta } },
           { name: 'ios', engine: createFakeEngine().engine },
         ],
       },
     });
 
     expect(runErrors(outcome)).toEqual([]);
-    expect(eventLines(project).map((line) => line.replace(/^app start \d+/, 'app start'))).toEqual(['start alpha', 'app start alpha', 'ios sees alpha', 'app stop', 'stop alpha']);
+    expect(eventLines(project)).toEqual(['start alpha', 'ios sees alpha', 'stop alpha']);
   });
 
   it('starts each service once, in key order, when several targets need it, and stops them in reverse', async () => {
@@ -2919,39 +3047,40 @@ test('runs on ios', { targets: ['ios'] }, async () => {});
     expect(lines.slice(5)).toEqual(['stop gamma', 'stop beta', 'stop alpha']);
   });
 
-  it("calls an env function that two targets share once for each target's services", async () => {
+  it('starts a server() once across targets and gives its env function only the services it needs', async () => {
     const port = await freePort();
     const project = createProject({ 'server.cjs': SERVER, 'tests/a.e2e.ts': seeingTests(['web', 'ios']) });
 
     projects.push(project);
 
     const seen: string[][] = [];
-
-    const command = {
+    const logged = loggedServices(project.dir);
+    const app = server({
       executable: process.execPath,
       args: ['server.cjs'],
+      port,
       shutdownTimeout: 2000,
-      env: ({ services }: { readonly services: Readonly<Record<string, unknown>> }) => {
+      autoStart: false,
+      needs: { beta: logged.beta },
+      env: ({ port: listening, services }) => {
         seen.push(Object.keys(services));
 
-        return { PORT: String(port), ALPHA_URL: 'shared' };
+        return { PORT: String(listening), ALPHA_URL: 'shared' };
       },
-    };
-
-    const logged = loggedServices(project.dir);
+    });
 
     const outcome = await runExisting(project, {
       config: {
-        services: logged,
+        services: { ...logged, app },
         targets: [
-          { name: 'web', engine: createFakeEngine().engine, needs: { beta: logged.beta }, app: { url: `http://127.0.0.1:${port}`, command } },
-          { name: 'ios', engine: createFakeEngine().engine, app: { url: `http://127.0.0.1:${port}`, command } },
+          { name: 'web', engine: createFakeEngine().engine, needs: { app } },
+          { name: 'ios', engine: createFakeEngine().engine, needs: { app } },
         ],
       },
     });
 
     expect(runErrors(outcome)).toEqual([]);
-    expect(seen).toEqual([['alpha', 'beta'], ['alpha']]);
+    expect(seen).toEqual([['beta']]);
     expect(eventLines(project).filter((line) => line.startsWith('app'))).toEqual([`app start ${port} shared`, 'app stop']);
   });
 
@@ -2988,12 +3117,10 @@ test('runs on ios', { targets: ['ios'] }, async () => {});
     });
 
     expect(runErrors(outcome)).toEqual([]);
-    // ios and android see the same services, so the factory is checked once for both.
     expect(seen).toEqual([['alpha', 'beta'], ['alpha']]);
   });
 
   describe('e2e mcp', () => {
-    /** A config whose `web` target needs `beta` and whose `ios` target needs `gamma`. */
     const neededConfig = (dir: string): E2EConfig => {
       const logged = loggedServices(dir);
 
@@ -3006,11 +3133,6 @@ test('runs on ios', { targets: ['ios'] }, async () => {});
       };
     };
 
-    /**
-     * A session host on `SERVER` whose sessions load `configFor` fresh, as a
-     * config file loads: `load` counts the loads before, so a later session
-     * can get an edited config.
-     */
     function mcpProject(configFor: (dir: string, load: number) => E2EConfig = neededConfig, log: (level: string, message: string) => void = () => undefined) {
       const project = createProject({ 'events.log': '', 'server.cjs': SERVER });
 
@@ -3038,11 +3160,9 @@ test('runs on ios', { targets: ['ios'] }, async () => {});
       return { project, host };
     }
 
-    /** The id an opening text names. */
     const sessionId = (opening: string | { readonly id: string }): string =>
       typeof opening === 'string' ? /^Session (\S+) open/.exec(opening)?.[1] ?? '' : opening.id;
 
-    /** The names of the services session `id` sees, from `run_code`. */
     const visible = async (host: InstanceType<typeof SessionHost>, id: string): Promise<string> => {
       const { result } = await host.call(id, 'run_code', { code: "return Object.keys(services).join(',');" }, { signal: new AbortController().signal });
 
@@ -3085,7 +3205,7 @@ test('runs on ios', { targets: ['ios'] }, async () => {});
       const { host } = mcpProject();
 
       try {
-        expect((await host.open({ target: 'web' })).text).toContain('Services: alpha, beta.');
+        expect((await host.open({ target: 'web' })).text).toContain('Services: alpha; beta.');
       } finally {
         await host.closeAll('done');
       }
@@ -3139,10 +3259,8 @@ test('runs on ios', { targets: ['ios'] }, async () => {});
           async *start({ signal }) {
             appendFileSync(path.join(dir, 'events.log'), 'start beta\n');
             await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
-            // A slow stop, so alpha stopping before beta is done would show.
             await sleep(100);
             appendFileSync(path.join(dir, 'events.log'), 'stop beta\n');
-            // The open gave up before this, so nothing reads the value.
             yield {};
           },
         });
@@ -3166,21 +3284,24 @@ test('runs on ios', { targets: ['ios'] }, async () => {});
     it.each([
       ['a static env', (port: number) => ({ PORT: String(port), ALPHA_URL: 'none' })],
       ['an env function that reads no service', (port: number) => () => ({ PORT: String(port), ALPHA_URL: 'none' })],
-    ])('stops a service when the last session that needs it closes, while an app command with %s runs for another session', async (_label, env) => {
+    ])('shares a server() across targets that need different optional services and stops the optional service when its session closes (%s)', async (_label, env) => {
       const port = await freePort();
       const { project, host } = mcpProject((dir) => {
-        const app = {
-          url: `http://127.0.0.1:${port}`,
-          command: { executable: process.execPath, args: ['server.cjs'], shutdownTimeout: 2000, env: env(port) },
-        };
-
         const payments = loggedService(dir, 'payments', false);
+        const app = server({
+          executable: process.execPath,
+          args: ['server.cjs'],
+          port,
+          shutdownTimeout: 2000,
+          autoStart: false,
+          env: env(port),
+        });
 
         return {
-          services: { payments },
+          services: { payments, app },
           targets: [
-            { name: 'shop', engine: createFakeEngine().engine, needs: { payments }, app },
-            { name: 'blog', engine: createFakeEngine().engine, app },
+            { name: 'shop', engine: createFakeEngine().engine, needs: { payments, app } },
+            { name: 'blog', engine: createFakeEngine().engine, needs: { app } },
           ],
         };
       });
@@ -3200,30 +3321,22 @@ test('runs on ios', { targets: ['ios'] }, async () => {});
       expect(eventLines(project)).toEqual(['start payments', appStart, 'stop payments', 'app stop']);
     });
 
-    it('keeps a service an edited config drops while an app command that read it runs for another session, and not one it never read', async () => {
+    it('keeps a service an edited config drops while a server() that needs it runs for another session, and stops one it never needed', async () => {
       const port = await freePort();
-      const { project, host } = mcpProject((dir, load) => ({
-        services: load === 0
-          ? { alpha: loggedService(dir, 'alpha'), beta: loggedService(dir, 'beta'), payments: loggedService(dir, 'payments') }
-          : { alpha: loggedService(dir, 'alpha') },
-        targets: [{
-          name: 'web',
-          engine: createFakeEngine().engine,
-          app: {
-            url: `http://127.0.0.1:${port}`,
-            command: {
-              executable: process.execPath,
-              args: ['server.cjs'],
-              shutdownTimeout: 2000,
-              // The edited config returns the same variables without beta, so
-              // its session shares the command the first config started.
-              env: load === 0
-                ? ({ services: { beta } }) => ({ PORT: String(port), ALPHA_URL: typeof beta === 'object' && beta !== null && 'url' in beta ? String(beta.url) : 'no beta' })
-                : () => ({ PORT: String(port), ALPHA_URL: 'http://beta.test' }),
-            },
-          },
-        }],
-      }));
+      const { project, host } = mcpProject((dir, load) => {
+        const alpha = loggedService(dir, 'alpha');
+        const beta = loggedService(dir, 'beta');
+        const payments = loggedService(dir, 'payments');
+        const env = ({ port: listening }: { readonly port: number }) => ({ PORT: String(listening), ALPHA_URL: 'http://beta.test' });
+        const app = load === 0
+          ? server({ executable: process.execPath, args: ['server.cjs'], port, shutdownTimeout: 2000, needs: { beta }, env })
+          : server({ executable: process.execPath, args: ['server.cjs'], port, shutdownTimeout: 2000, env });
+
+        return {
+          services: load === 0 ? { alpha, beta, payments, app } : { alpha, app },
+          targets: [{ name: 'web', engine: createFakeEngine().engine }],
+        };
+      });
 
       const appStart = `app start ${port} http://beta.test`;
       const first = sessionId(await host.open({ target: 'web' }));
@@ -3240,24 +3353,50 @@ test('runs on ios', { targets: ['ios'] }, async () => {});
       expect(eventLines(project)).toEqual(['start alpha', 'start beta', 'start payments', appStart, 'stop payments', 'app stop', 'stop beta', 'stop alpha']);
     });
 
-    it("keeps a service another session needs after the app command that read it exits on its own and its session closes", async () => {
+    it('reuses the running server() for a session opened after its args were edited, until the last session closes', async () => {
+      const { project, host } = mcpProject((_dir, load) => {
+        const app = server({
+          executable: process.execPath,
+          args: ['server.cjs', `edit-${load}`],
+          shutdownTimeout: 2000,
+          env: ({ port }) => ({ PORT: String(port), ALPHA_URL: 'none' }),
+        });
+        return { services: { app }, targets: [{ name: 'web', engine: createFakeEngine().engine }] };
+      });
+
+      const first = sessionId(await host.open({ target: 'web' }));
+      const second = sessionId(await host.open({ target: 'web' }));
+
+      expect(eventLines(project)).toEqual([expect.stringMatching(/^app start \d+ none$/)]);
+
+      await host.close('done', first);
+
+      expect(eventLines(project).filter((line) => line === 'app stop')).toHaveLength(0);
+
+      await host.close('done', second);
+
+      expect(eventLines(project).filter((line) => line === 'app stop')).toHaveLength(1);
+    });
+
+    it('keeps a service another session needs after a server() that needed it exits on its own and its session closes', async () => {
       const port = await freePort();
       const warnings: string[] = [];
       const { project, host } = mcpProject((dir) => {
         const beta = loggedService(dir, 'beta', false);
+        const app = server({
+          executable: process.execPath,
+          args: ['exiting.cjs'],
+          port,
+          shutdownTimeout: 2000,
+          autoStart: false,
+          needs: { beta },
+          env: () => ({ PORT: String(port) }),
+        });
 
         return {
-          services: { beta },
+          services: { beta, app },
           targets: [
-            {
-              name: 'shop',
-              engine: createFakeEngine().engine,
-              needs: { beta },
-              app: {
-                url: `http://127.0.0.1:${port}`,
-                command: { executable: process.execPath, args: ['exiting.cjs'], shutdownTimeout: 2000, env: () => ({ PORT: String(port) }) },
-              },
-            },
+            { name: 'shop', engine: createFakeEngine().engine, needs: { beta, app } },
             { name: 'blog', engine: createFakeEngine().engine, needs: { beta } },
           ],
         };
@@ -3283,8 +3422,7 @@ require('node:http').createServer((request, response) => {
         const blog = sessionId(await host.open({ target: 'blog' }));
 
         await fetch(`http://127.0.0.1:${port}/exit`).catch(() => undefined);
-        // The session logs the exit after the pool hears of it.
-        await vi.waitFor(() => expect(warnings.some((warning) => warning.startsWith('app: '))).toBe(true));
+        await vi.waitFor(() => expect(warnings.some((warning) => warning.startsWith('service: '))).toBe(true));
         await host.close('done', shop);
 
         expect(eventLines(project)).toEqual(['start beta', 'app start', 'app exit']);
@@ -3297,40 +3435,29 @@ require('node:http').createServer((request, response) => {
       }
     });
 
-    it('waits for a service the app command held to stop when the command exits on its own and its last session closes', async () => {
+    it('waits for a service a server() held to stop when the server exits on its own and its last session closes', async () => {
       const port = await freePort();
       const warnings: string[] = [];
-      const { project, host } = mcpProject((dir, load) => ({
-        services: {
-          alpha: loggedService(dir, 'alpha'),
-          ...(load === 0 && {
-            beta: defineService({
-              async *start() {
-                appendFileSync(path.join(dir, 'events.log'), 'start beta\n');
-                yield {};
-                // A slow stop, so a close that returns before it ends would show.
-                await sleep(300);
-                appendFileSync(path.join(dir, 'events.log'), 'stop beta\n');
-              },
-            }),
-          }),
-        },
-        targets: [{
-          name: 'web',
-          engine: createFakeEngine().engine,
-          app: {
-            url: `http://127.0.0.1:${port}`,
-            command: {
-              executable: process.execPath,
-              args: ['exiting.cjs'],
-              shutdownTimeout: 2000,
-              // The edited config returns the same variables without beta, so
-              // its session shares the command, which holds beta as it read it.
-              env: load === 0 ? ({ services }) => ({ PORT: String(port), BETA: 'beta' in services ? 'on' : 'off' }) : () => ({ PORT: String(port), BETA: 'on' }),
-            },
+      const { project, host } = mcpProject((dir, load) => {
+        const alpha = loggedService(dir, 'alpha');
+        const beta = defineService({
+          async *start() {
+            appendFileSync(path.join(dir, 'events.log'), 'start beta\n');
+            yield {};
+            await sleep(300);
+            appendFileSync(path.join(dir, 'events.log'), 'stop beta\n');
           },
-        }],
-      }), (level, message) => {
+        });
+        const env = () => ({ PORT: String(port), BETA: 'on' });
+        const app = load === 0
+          ? server({ executable: process.execPath, args: ['exiting.cjs'], port, shutdownTimeout: 2000, needs: { beta }, env })
+          : server({ executable: process.execPath, args: ['exiting.cjs'], port, shutdownTimeout: 2000, env });
+
+        return {
+          services: load === 0 ? { alpha, beta, app } : { alpha, app },
+          targets: [{ name: 'web', engine: createFakeEngine().engine }],
+        };
+      }, (level, message) => {
         if (level === 'warning') {
           warnings.push(message);
         }
@@ -3349,12 +3476,11 @@ require('node:http').createServer((request, response) => {
 
       try {
         const first = sessionId(await host.open({ target: 'web' }));
-        // The edited config drops beta, so only the app command holds it once the first session closes.
         const second = sessionId(await host.open({ target: 'web' }));
 
         await host.close('done', first);
         await fetch(`http://127.0.0.1:${port}/exit`).catch(() => undefined);
-        await vi.waitFor(() => expect(warnings.some((warning) => warning.startsWith('app: '))).toBe(true));
+        await vi.waitFor(() => expect(warnings.some((warning) => warning.startsWith('service: '))).toBe(true));
         await host.close('done', second);
 
         expect(eventLines(project)).toEqual(['start alpha', 'start beta', 'app start', 'app exit', 'stop beta', 'stop alpha']);
@@ -3374,7 +3500,6 @@ describe('services that need other services', { timeout: 60_000 }, () => {
     }
   });
 
-  /** A test file with one test on each of `targets` that logs the services the test sees. */
   const seeingTests = (targets: readonly string[]): string => `import { appendFileSync } from 'node:fs';
 import { test } from 'e2e';
 
@@ -3385,7 +3510,6 @@ for (const name of ${JSON.stringify(targets)}) {
 }
 `;
 
-  /** A project with an empty `events.log` and a test on each of `targets` that logs the services it sees. */
   function seeingProject(targets: readonly string[] = ['web']): FixtureProject {
     const project = createProject({ 'events.log': '', 'tests/a.e2e.ts': seeingTests(targets) });
 
@@ -3394,10 +3518,8 @@ for (const name of ${JSON.stringify(targets)}) {
     return project;
   }
 
-  /** Appends `line` to `events.log` in `dir`. */
   const log = (dir: string, line: string) => appendFileSync(path.join(dir, 'events.log'), `${line}\n`);
 
-  /** A service that logs its start and stop to `events.log` in `dir` and yields `value`. */
   const yielding = (dir: string, name: string, value: object, autoStart?: boolean) =>
     defineService({
       ...(autoStart === undefined ? {} : { autoStart }),
@@ -3410,13 +3532,6 @@ for (const name of ${JSON.stringify(targets)}) {
       },
     });
 
-  /**
-   * Three services with `autoStart: false` in `dir`, each needing the one
-   * before it: `backend` yields a URL, `users` and functions, `seed` adds a
-   * user to the `users` it received and creates one with `backend`, and
-   * `report` reads `seed`. Each logs its start, what it received, and its
-   * stop, and `seed` calls `backend` in its stop code.
-   */
   function chain(dir: string) {
     const users = ['ada'];
 
@@ -3474,7 +3589,6 @@ for (const name of ${JSON.stringify(targets)}) {
 
     const outcome = await runExisting(project, {
       config: {
-        // Listed after the services that need them, to show they still start first.
         services: { report, seed, backend, mailbox: yielding(project.dir, 'mailbox', {}) },
         targets: [
           { name: 'web', engine: createFakeEngine().engine, needs: { report } },
@@ -3493,7 +3607,6 @@ for (const name of ${JSON.stringify(targets)}) {
       'start report with {"seed":{"user":{"name":"ada","id":3}}}',
       'start mailbox',
     ]);
-    // A target sees the services it lists and the ones that start on their own, not the ones they need.
     expect(lines.slice(4, 6).toSorted()).toEqual(['ios sees backend,mailbox', 'web sees report,mailbox']);
     expect(lines.slice(6)).toEqual(['stop mailbox', 'stop report', 'backend record from seed cleanup', 'stop seed', 'stop backend']);
     expect(users).toEqual(['ada']);
@@ -3671,12 +3784,6 @@ for (const name of ${JSON.stringify(targets)}) {
   });
 
   describe('e2e mcp', () => {
-    /**
-     * A session host on a fresh project whose sessions load `configFor`
-     * fresh, as a config file loads: `load` counts the loads before, so a
-     * later session can get an edited config. The host calls `onSessionEnd`
-     * as each session ends.
-     */
     function mcpHost(configFor: (dir: string, load: number) => E2EConfig, onSessionEnd?: () => void) {
       const project = createProject({ 'events.log': '', 'server.cjs': SERVER, 'slow.cjs': SLOW_SERVER });
       let loads = 0;
@@ -3705,19 +3812,12 @@ for (const name of ${JSON.stringify(targets)}) {
       return { project, host };
     }
 
-    /** The id an opening text names. */
     const sessionId = (opening: string | { readonly id: string }): string =>
       typeof opening === 'string' ? /^Session (\S+) open/.exec(opening)?.[1] ?? '' : opening.id;
 
-    /** What `code` returns in session `id`. */
     const runCode = async (host: InstanceType<typeof SessionHost>, id: string, code: string): Promise<string> =>
       JSON.stringify((await host.call(id, 'run_code', { code }, { signal: new AbortController().signal })).result.content);
 
-    /**
-     * A service that logs its start and stop to `events.log` in `dir`, needs
-     * `needs`, and starts on its own when `autoStart` is set. With `fails`,
-     * it waits for `fails` to resolve and then fails to start.
-     */
     const logged = (dir: string, name: string, options: { readonly needs?: ServiceNeeds; readonly autoStart?: boolean; readonly fails?: Promise<unknown> } = {}) =>
       defineService({
         needs: options.needs ?? {},
@@ -3737,24 +3837,22 @@ for (const name of ${JSON.stringify(targets)}) {
         },
       });
 
-    /** The names of the services session `id` sees, from `run_code`. */
     const visible = (host: InstanceType<typeof SessionHost>, id: string): Promise<string> => runCode(host, id, "return 'sees ' + Object.keys(services).join(',');");
 
-    /** The chain of services, with a `shop` target that needs `backend` and a `phone` target that needs `seed`. */
-    const chainConfig = (dir: string): E2EConfig => {
+    const chainConfig = (dir: string, shop = createFakeEngine()): E2EConfig => {
       const { backend, seed, report } = chain(dir);
 
       return {
         services: { backend, seed, report },
         targets: [
-          { name: 'shop', engine: createFakeEngine().engine, needs: { backend } },
+          { name: 'shop', engine: shop.engine, needs: { backend } },
           { name: 'phone', engine: createFakeEngine().engine, needs: { seed } },
         ],
       };
     };
 
     it('starts the services a session needs before the services that need them, and hides the ones the target does not list', async () => {
-      const { project, host } = mcpHost(chainConfig);
+      const { project, host } = mcpHost((dir) => chainConfig(dir));
 
       try {
         const phone = sessionId(await host.open({ target: 'phone' }));
@@ -3770,8 +3868,22 @@ for (const name of ${JSON.stringify(targets)}) {
       }
     });
 
+    it("gives a cross-target launch the destination's services when a session runs a test", async () => {
+      const shop = createFakeEngine();
+      const { project, host } = mcpHost((dir) => ({ ...chainConfig(dir, shop), tests: 'guest.e2e.ts' }));
+      writeFileSync(path.join(project.dir, 'guest.e2e.ts'), `import { test } from 'e2e';
+test('opens shop', async ({ launch }) => { await launch({ name: 'buyer', target: 'shop' }); });`);
+      try {
+        const { text } = await host.open({ target: 'phone', test: 'guest.e2e.ts' });
+        expect(text, text).toContain('passed');
+        expect(shop.starts[0]?.services).toEqual({ backend: expect.objectContaining({ url: 'http://backend.test' }) });
+      } finally {
+        await host.closeAll('done');
+      }
+    });
+
     it('keeps a service running until the last service that needs it has stopped, after the session that started it closes', async () => {
-      const { project, host } = mcpHost(chainConfig);
+      const { project, host } = mcpHost((dir) => chainConfig(dir));
 
       try {
         const shop = sessionId(await host.open({ target: 'shop' }));
@@ -4060,7 +4172,6 @@ for (const name of ${JSON.stringify(targets)}) {
 
         await host.close('done', second);
 
-        // c frees a as it stops, and a stops then, before b, the next service the session holds.
         expect(eventLines(project).slice(3)).toEqual(['stop c', 'stop a', 'stop b']);
       } finally {
         await host.closeAll('done');
@@ -4080,26 +4191,21 @@ for (const name of ${JSON.stringify(targets)}) {
       expect(eventLines(project).slice(2).toSorted()).toEqual(['stop a', 'stop b']);
     });
 
-    it('stops the services an app command read after the command, when the last session using it closes', async () => {
+    it('stops the services a server() needs after the server, when the last session using it closes', async () => {
       const port = await freePort();
-      const { project, host } = mcpHost((dir, load) => ({
-        services: load === 0 ? { x: logged(dir, 'x', { autoStart: true }) } : { y: logged(dir, 'y', { autoStart: true }) },
-        targets: [{
-          name: 'web',
-          engine: createFakeEngine().engine,
-          app: {
-            url: `http://127.0.0.1:${port}`,
-            command: {
-              executable: process.execPath,
-              args: ['server.cjs'],
-              shutdownTimeout: 2000,
-              // The edited config returns the same variables without reading
-              // x, so its session shares the command the first one started.
-              env: load === 0 ? ({ services }) => ({ PORT: String(port), ALPHA_URL: services['x'] === undefined ? 'none' : 'x' }) : () => ({ PORT: String(port), ALPHA_URL: 'x' }),
-            },
-          },
-        }],
-      }));
+      const { project, host } = mcpHost((dir, load) => {
+        const x = logged(dir, 'x', { autoStart: true });
+        const y = logged(dir, 'y', { autoStart: true });
+        const env = () => ({ PORT: String(port), ALPHA_URL: 'x' });
+        const app = load === 0
+          ? server({ executable: process.execPath, args: ['server.cjs'], port, shutdownTimeout: 2000, needs: { x }, env })
+          : server({ executable: process.execPath, args: ['server.cjs'], port, shutdownTimeout: 2000, env });
+
+        return {
+          services: load === 0 ? { x, app } : { y, app },
+          targets: [{ name: 'web', engine: createFakeEngine().engine }],
+        };
+      });
 
       try {
         const first = sessionId(await host.open({ target: 'web' }));
@@ -4111,34 +4217,25 @@ for (const name of ${JSON.stringify(targets)}) {
 
         await host.close('done', second);
 
-        expect(eventLines(project).slice(3)).toEqual(['app stop', 'stop x', 'stop y']);
+        expect(eventLines(project).slice(3)).toEqual(['stop y', 'app stop', 'stop x']);
       } finally {
         await host.closeAll('done');
       }
     });
 
-    it('keeps an app command and the services it read, with the ones they need, until the command stops, after an edited config drops them', async () => {
+    it('keeps a server() and the services it needs, with the ones they need, until the server stops, after an edited config drops them', async () => {
       const port = await freePort();
       const { project, host } = mcpHost((dir, load) => {
         const backend = logged(dir, 'backend');
         const seed = logged(dir, 'seed', { needs: { backend } });
+        const env = () => ({ PORT: String(port), ALPHA_URL: 'seeded' });
+        const app = load === 0
+          ? server({ executable: process.execPath, args: ['server.cjs'], port, shutdownTimeout: 2000, needs: { seed }, env })
+          : server({ executable: process.execPath, args: ['server.cjs'], port, shutdownTimeout: 2000, env });
 
         return {
-          services: load === 0 ? { backend, seed } : {},
-          targets: [{
-            name: 'web',
-            engine: createFakeEngine().engine,
-            ...(load === 0 ? { needs: { seed } } : {}),
-            app: {
-              url: `http://127.0.0.1:${port}`,
-              command: {
-                executable: process.execPath,
-                args: ['server.cjs'],
-                shutdownTimeout: 2000,
-                env: load === 0 ? ({ services }) => ({ PORT: String(port), ALPHA_URL: services['seed'] === undefined ? 'none' : 'seeded' }) : () => ({ PORT: String(port), ALPHA_URL: 'seeded' }),
-              },
-            },
-          }],
+          services: load === 0 ? { backend, seed, app } : { app },
+          targets: [{ name: 'web', engine: createFakeEngine().engine }],
         };
       });
 
@@ -4232,7 +4329,6 @@ for (const name of ${JSON.stringify(targets)}) {
       }
     });
 
-    /** A service with `autoStart` that fails to stop with `<name> failed to stop`. */
     const failingStop = (name: string, autoStart = false) =>
       defineService({
         autoStart,
@@ -4288,7 +4384,6 @@ for (const name of ${JSON.stringify(targets)}) {
       const { project, host } = mcpHost(
         (dir, load) => ({
           services: load === 0 ? { a: logged(dir, 'a', { autoStart: true }) } : { b: logged(dir, 'b', { autoStart: true }) },
-          // The second session's engine closes only once finishClose runs, before the session releases b.
           targets: [{ name: 'web', engine: createFakeEngine(load === 0 ? {} : { onClose: () => engineClosing }).engine }],
         }),
         () => {
@@ -4312,7 +4407,6 @@ for (const name of ${JSON.stringify(targets)}) {
         await vi.waitFor(() => expect(ends).toBe(1));
         await new Promise((resolve) => setImmediate(resolve));
 
-        // The first session's close has failed, and the shutdown waits for the second session to stop b.
         expect(eventLines(project).slice(2)).toEqual(['stop a']);
         expect(settled).toBe(false);
 
@@ -4407,7 +4501,6 @@ for (const name of ${JSON.stringify(targets)}) {
       const stopping = new Promise<void>((resolve) => {
         finishStop = resolve;
       });
-      // Each open loads the config, so a load says the open that follows it has begun.
       const loaded: (() => void)[] = [];
       const loads = [0, 1, 2].map((load) => new Promise<void>((resolve) => {
         loaded[load] = resolve;
@@ -4466,19 +4559,16 @@ for (const name of ${JSON.stringify(targets)}) {
       }
     });
 
-    it('stops and starts again the services of one session while an app command of another session stops slowly', async () => {
+    it('stops and starts again the services of one session while a server() of another session stops slowly', async () => {
       const port = await freePort();
       const { project, host } = mcpHost((dir) => {
         const y = logged(dir, 'y');
+        const app = server({ executable: process.execPath, args: ['slow.cjs'], port, env: { PORT: String(port) }, shutdownTimeout: 10_000, autoStart: false });
 
         return {
-          services: { y },
+          services: { y, app },
           targets: [
-            {
-              name: 'shop',
-              engine: createFakeEngine().engine,
-              app: { url: `http://127.0.0.1:${port}`, command: { executable: process.execPath, args: ['slow.cjs'], env: { PORT: String(port) }, shutdownTimeout: 10_000 } },
-            },
+            { name: 'shop', engine: createFakeEngine().engine, needs: { app } },
             { name: 'web', engine: createFakeEngine().engine, needs: { y } },
           ],
         };
@@ -4506,5 +4596,202 @@ for (const name of ${JSON.stringify(targets)}) {
         await host.closeAll('done');
       }
     });
+
+    it('evicts dependent services transitively when a backend server() exits unexpectedly so the next session starts a fresh pair', async () => {
+      const warnings: string[] = [];
+      const project = createProject({
+        'events.log': '',
+        'backend.cjs': `const { appendFileSync } = require('node:fs');
+const server = require('node:http').createServer((request, response) => {
+  response.end('ok');
+  if (request.url === '/crash') {
+    appendFileSync('events.log', 'backend crash ' + process.env.PORT + '\\n');
+    process.exit(1);
+  }
+});
+server.listen(Number(process.env.PORT), '127.0.0.1', () => {
+  appendFileSync('events.log', 'backend start ' + process.env.PORT + '\\n');
+});`,
+        'frontend.cjs': `const { appendFileSync } = require('node:fs');
+const server = require('node:http').createServer((_request, response) => response.end('ok'));
+server.listen(Number(process.env.PORT), '127.0.0.1', () => {
+  appendFileSync('events.log', 'frontend start ' + process.env.BACKEND_URL + '\\n');
+});`,
+      });
+      projects.push(project);
+      const host = new SessionHost({
+        locateConfig: () => path.join(project.dir, 'e2e.config.ts'),
+        loadConfig: async (configPath) => {
+          const backend = server({
+            executable: process.execPath,
+            args: ['backend.cjs'],
+            env: ({ port }) => ({ PORT: String(port) }),
+            shutdownTimeout: 2000,
+            autoStart: false,
+          });
+          const frontend = server({
+            executable: process.execPath,
+            args: ['frontend.cjs'],
+            needs: { backend },
+            env: ({ port, services }) => ({ PORT: String(port), BACKEND_URL: services.backend.url }),
+            shutdownTimeout: 2000,
+            autoStart: false,
+          });
+          return {
+            ...resolveConfig(
+              { services: { backend, frontend }, targets: [{ name: 'web', engine: createFakeEngine().engine, needs: { backend, frontend } }] },
+              { projectRoot: project.dir, env: {}, configPath },
+            ),
+            configPath,
+          };
+        },
+        loadEngineConfig: async () => { throw new Error('no engine sessions here'); },
+        env: {},
+        headed: false,
+        log: (level, message) => { if (level === 'warning') warnings.push(message); },
+        maxSessions: 3,
+      });
+
+      try {
+        const first = sessionId(await host.open({ target: 'web' }));
+        const firstBackendUrl = JSON.parse(await runCode(host, first, 'return services.backend.url'))[0]?.text ?? '';
+        const match = /http:\/\/127\.0\.0\.1:\d+/.exec(firstBackendUrl);
+        expect(match).not.toBeNull();
+        await fetch(`${match![0]}/crash`).catch(() => undefined);
+        await vi.waitFor(() => expect(warnings.some((warning) => warning.startsWith('service: '))).toBe(true));
+
+        const second = sessionId(await host.open({ target: 'web' }));
+        const lines = eventLines(project);
+        const frontendStarts = lines.filter((line) => line.startsWith('frontend start '));
+        expect(frontendStarts).toHaveLength(2);
+        expect(frontendStarts[1]).not.toBe(frontendStarts[0]);
+        await host.close('done', first);
+        await host.close('done', second);
+      } finally {
+        await host.closeAll('done');
+      }
+    });
+
+    it('scrubs query parameters from readyPath in APP_ALREADY_RUNNING and reuseExisting notices', async () => {
+      const port = await freePort();
+      const project = createProject({ 'server.cjs': SERVER, 'tests/a.e2e.ts': PASSING_TEST });
+      projects.push(project);
+      const running = await new Promise<import('node:http').Server>((resolve) => {
+        const s = createServer((_req, res) => res.end('ok')).listen(port, '127.0.0.1', () => resolve(s));
+      });
+      try {
+        const alreadyRunning = await runExisting(project, {
+          config: {
+            services: { app: server({ executable: process.execPath, args: ['server.cjs'], port, readyPath: '/health?token=secret-query-token' }) },
+            targets: [appTarget()],
+          },
+        });
+        expect(runErrors(alreadyRunning)).toEqual([{ code: 'APP_ALREADY_RUNNING', message: expect.not.stringContaining('secret-query-token') }]);
+
+        const notices: string[] = [];
+        const reused = await runExisting(project, {
+          config: {
+            services: {
+              app: server({
+                executable: process.execPath,
+                args: ['server.cjs'],
+                port,
+                reuseExisting: true,
+                readyPath: '/health?token=secret-query-token',
+                env: () => ({ PORT: String(port) }),
+              }),
+            },
+            targets: [appTarget()],
+          },
+          runOptions: { onEvent: (event) => { if (event.type === 'notice') notices.push(event.message); } },
+        });
+        expect(runErrors(reused)).toEqual([]);
+        expect(notices.some((notice) => notice.includes(`http://127.0.0.1:${port}/health`))).toBe(true);
+        expect(notices.join('\n')).not.toContain('secret-query-token');
+      } finally {
+        await new Promise<void>((resolve) => running.close(() => resolve()));
+      }
+    });
+  });
+});
+
+describe('the start context of a service', { timeout: 60_000 }, () => {
+  const projects: FixtureProject[] = [];
+
+  afterEach(() => {
+    for (const project of projects.splice(0)) {
+      project.cleanup();
+    }
+  });
+
+  it('gives a service the project root and the runner environment, and redacts the secrets in its notices', async () => {
+    const project = createProject({
+      'e2e.config.ts': `import { defineConfig, defineService } from 'e2e';
+import { web } from '@e2e-dev/web';
+import { createFakeEngine } from '../../helpers/fake-engine.ts';
+
+const seed = defineService({
+  async *start({ projectRoot, env, notice }) {
+    notice(\`seeded \${projectRoot} for \${env.SEED_USER} with token tok-svc-7731 behind pw-basic-4821\`);
+    yield {};
+  },
+});
+
+export default defineConfig({
+  services: { seed },
+  secrets: { apiToken: 'tok-svc-7731' },
+  targets: [
+    { name: 'local', engine: createFakeEngine().engine },
+    { name: 'staging', engine: web({ app: { url: 'https://staging.example.com', basicAuth: { username: 'qa', password: 'pw-basic-4821' } } }) },
+  ],
+});
+`,
+      'tests/seeded.e2e.ts': "import { test } from 'e2e';\ntest('runs after the seed', async () => {});\n",
+    });
+    projects.push(project);
+    const env = { ...process.env, CI: '', NO_COLOR: '1', E2E_TELEMETRY_DISABLED: '1', SEED_USER: 'ada' };
+    const expected = `seeded ${project.dir} for ada with token <secret:apiToken> behind <secret:basicAuth.password>`;
+
+    const notices: RunEvent[] = [];
+    const outcome = await runExistingWithConfigFile(project, {
+      runOptions: {
+        targetIds: ['local'],
+        env,
+        onEvent: (event) => {
+          if (event.type === 'notice') notices.push(event);
+        },
+      },
+    });
+    expect(runErrors(outcome)).toEqual([]);
+    expect(notices).toContainEqual(expect.objectContaining({ type: 'notice', target: 'service', source: { kind: 'service', name: 'seed' }, level: 'info', message: expected }));
+
+    const cli = spawnSync(process.execPath, [CLI, 'run', '--target', 'local'], { cwd: project.dir, env, encoding: 'utf8', timeout: 60_000 });
+    expect(cli.status).toBe(0);
+    expect(cli.stdout).toContain(` service seed  ${expected}\n`);
+    expect(cli.stdout + cli.stderr).not.toContain('tok-svc-7731');
+    expect(cli.stdout + cli.stderr).not.toContain('pw-basic-4821');
+  });
+
+  it.each([
+    ['an error', new Error('the queue disconnected'), { code: 'APP_UNREACHABLE', message: 'service "queue" failed: the queue disconnected' }],
+    ['a test error', new TestError('ASSERTION_FAILED', 'the queue disconnected'), { code: 'APP_UNREACHABLE', message: 'service "queue" failed: the queue disconnected' }],
+    ['a config error', new ConfigurationError('INVALID_CONFIG', 'the queue has no topic'), { code: 'INVALID_CONFIG', message: 'service "queue": the queue has no topic' }],
+  ])('fails the run once when a service reports %s after it starts, and ignores a report before it starts', async (_kind, cause, error) => {
+    const queue = defineService({
+      async *start({ fail }) {
+        fail(new Error('reported before the queue started'));
+        yield {
+          crash: () => {
+            fail(cause);
+            fail(new Error('reported again'));
+          },
+        };
+      },
+    });
+    const { outcome, project } = await runProject({
+      'tests/crash.e2e.ts': "import { test } from 'e2e';\ntest('crashes the queue', async ({ services }) => {\n  await (services['queue'] as { crash(): Promise<void> }).crash();\n});\n",
+    }, { config: { services: { queue }, targets: [{ name: 'fake', engine: createFakeEngine().engine, needs: { queue } }] } });
+    projects.push(project);
+    expect(runErrors(outcome)).toEqual([error]);
   });
 });

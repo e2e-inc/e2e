@@ -1,22 +1,3 @@
-/**
- * The step-executor socket.
- *
- * The harness owns each `agent.act()` step — observation, action dispatch,
- * budgets, recording, and verdict mapping — and delegates only the thinking to
- * a pluggable executor. Swapping executors changes the thinking, never safety,
- * budgets, or the report.
- *
- * This module never imports the AI SDK: a hand-rolled executor with no AI SDK
- * is a valid implementation. The AI-SDK golden path lives in
- * `default-agent.ts` behind the same interface.
- *
- * Trust model: an executor is trusted project code, in the same trust domain
- * as the config module that constructed it — it may hold its own model and
- * credentials. What the harness enforces against it is not secrecy but
- * accounting: budgets, deadlines, recording, and the verdict grammar hold no
- * matter whose brain runs the step.
- */
-
 import type { ScreenPixels, SemanticNode, ViewportPoint, ViewportSize } from '../engine/surface.ts';
 import type { VisionDegradation, StepTurn } from '../run/steps.ts';
 import type {
@@ -48,6 +29,8 @@ export interface ExecutorStep {
    * reaches the executor; it fills fields only through `actions.typeSecret`.
    */
   readonly params: Readonly<Record<string, JsonValue>> | undefined;
+  /** JSON Pointers to fresh public strings for `actions.typeParam(target, path)`. */
+  readonly inputParams?: readonly string[];
   /** Secrets declared in the params, fillable via `actions.typeSecret`. */
   readonly secrets: readonly { readonly name: string; readonly purpose: Secret['purpose'] }[];
   /**
@@ -205,7 +188,14 @@ export interface ExecutorActions {
   secondaryTap(target: ExecutorTarget, options?: Pick<ClickOptions, 'modifiers'>): Promise<void>;
   /** Moves the pointer over one node without pressing (`hover` in `target.verbs`). */
   hover(target: ExecutorTarget): Promise<void>;
+  /** Fill a literal string. */
   type(target: ExecutorTarget, value: string): Promise<void>;
+  /**
+   * Fill a fresh input by its JSON Pointer from `step.inputParams`.
+   * Requires the `type` verb. A live keyboard fallback returns `keyboard`
+   * and leaves the step uncached.
+   */
+  typeParam(target: ExecutorTarget, path: string): Promise<'filled' | 'keyboard'>;
   /**
    * Fills one secret declared in the step's params into an input. The
    * harness authorizes the fill (configured secret, an enabled editable
@@ -314,10 +304,12 @@ export interface ExecutorActions {
   /**
    * Types into whatever holds focus, with no node resolved: the path for a
    * field the tree does not list (drawn on a canvas, flattened out of a
-   * platform's accessibility tree) after a `tapAt` gave it focus. Inserts at
-   * the caret; `replace` clears the field first. Fails with `ACTION_FAILED`
-   * when nothing that accepts text has focus, never typing into the void.
-   * Needs the engine's `keyboard` capability (`typeText` in `target.verbs`).
+   * platform's accessibility tree) after a `tapAt` gave it focus, or for a
+   * desktop window with no focused control. Inserts at the caret; `replace`
+   * clears the field first. Fails with `ACTION_FAILED` when nothing that
+   * accepts the keys has focus (`replace: true` always requires an editable
+   * field). Needs the engine's `keyboard` capability (`typeText` in
+   * `target.verbs`).
    */
   typeText(value: string, options?: { readonly replace?: boolean }): Promise<void>;
   /** Sends one key to whatever holds focus (`pressKey` in `target.verbs`). */
@@ -433,7 +425,6 @@ export type ReplayHandOffReason =
   | 'gap'
   | 'target-not-found'
   | 'target-ambiguous'
-  /** A recorded bare-point tap met a viewport of another size; the point would land elsewhere. */
   | 'viewport-changed'
   | 'action-failed'
   | 'action-uncertain'
@@ -466,7 +457,7 @@ export interface ReplayedPrefix {
 }
 
 /** One verb of the action grammar. */
-export type ExecutorVerb = keyof ExecutorActions;
+export type ExecutorVerb = Exclude<keyof ExecutorActions, 'typeParam'>;
 
 export interface StepExecutorContext {
   readonly step: ExecutorStep;
@@ -551,7 +542,7 @@ export interface StepExecutorContext {
 /** The part of an executor context required by grammar and project tools. */
 export type ActionContext = Pick<StepExecutorContext, 'target' | 'actions' | 'observe' | 'attachScreenshot'> & {
   readonly budgets: Pick<ExecutorBudgets, 'runTool'>;
-  readonly step: Pick<ExecutorStep, 'kind' | 'vision' | 'secrets'>;
+  readonly step: Pick<ExecutorStep, 'kind' | 'vision' | 'secrets' | 'inputParams'>;
 };
 
 export type StepVerdictStatus = 'passed' | 'failed' | 'blocked';
@@ -668,11 +659,6 @@ export interface StepExecutor {
   extend?(extension: ExecutorExtension): StepExecutor;
 }
 
-/**
- * Codes only the runtime may assign. An executor can carry them (they reach
- * it through hard-stop errors raised by the context) but can never invent
- * them: the harness rejects a runtime code it did not itself record.
- */
 export const RUNTIME_CODES: ReadonlySet<AgentErrorCode> = new Set<AgentErrorCode>([
   'STEP_BUDGET_EXHAUSTED',
   'STEP_TIMEOUT',
@@ -689,19 +675,12 @@ export function isRuntimeHardStop(cause: unknown): cause is AgentError {
   return isAgentError(cause) && RUNTIME_CODES.has(cause.code);
 }
 
-/**
- * Codes a `blocked` verdict may carry — every code the table assigns a
- * blocked category: credentials, environment, seed data, or test setup have
- * external owners; `automation` means the executor ran out of room.
- * Everything else describes product behavior and belongs to `failed`.
- */
 export const BLOCKABLE_CODES: ReadonlySet<AgentErrorCode> = new Set(
   (Object.keys(AGENT_CODE_TABLE) as AgentErrorCode[]).filter(
     (code) => AGENT_CODE_TABLE[code].blockedCategory !== undefined,
   ),
 );
 
-/** Structural executor check, mirroring how model instances are detected. */
 export function isStepExecutor(value: unknown): value is StepExecutor {
   if (typeof value !== 'object' || value === null) return false;
   const candidate = value as Record<string, unknown>;

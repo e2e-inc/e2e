@@ -54,8 +54,7 @@ export default {
   targets: [
     {
       name: 'electron',
-      engine: electron(),
-      app: { appPath: '.', launchArguments: ['--no-update-check'] },
+      engine: electron({ app: { appPath: '.', launchArguments: ['--no-update-check'] } }),
     },
   ],
   credentials: {
@@ -243,6 +242,10 @@ await screen.mouse.move(0, 0);
 - A shortcut the page handles works. A menu accelerator needs a native
   press, on macOS: see [Use the menu bar](#use-the-menu-bar).
 - `type` never takes a secret. Fill one with `locator.fill()`.
+
+To test touch handlers, enable
+[`electron({ touchscreen: true })`](/reference/electron#touchscreen). See the
+reference for which actions send touch input and which stay on the mouse.
 
 ## Use the menu bar
 

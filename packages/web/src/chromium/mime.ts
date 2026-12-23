@@ -1,9 +1,9 @@
-/**
- * Maps file paths to standard IANA MIME types by extension, shared between
- * remote file uploads (`setInputFiles`) and routed file responses (`route.fulfill({ path })`).
- */
-
+import { createRequire } from 'node:module';
 import path from 'node:path';
+
+type MimeLookup = { readonly getType: (filePath: string) => string | null };
+
+let uploadMime: MimeLookup | undefined;
 
 const MIME_BY_EXTENSION: Readonly<Record<string, string>> = {
   '3g2': 'video/3gpp2',
@@ -274,8 +274,12 @@ const MIME_BY_EXTENSION: Readonly<Record<string, string>> = {
   zip: 'application/zip',
 };
 
-/** Returns the standard MIME type for `filePath`'s extension, or undefined when unrecognized. */
 export function mimeTypeForPath(filePath: string): string | undefined {
   const ext = path.extname(filePath).slice(1).toLowerCase();
   return ext === '' ? undefined : MIME_BY_EXTENSION[ext];
+}
+
+export function uploadMimeTypeForName(name: string): string | undefined {
+  uploadMime ??= (createRequire(import.meta.url)('playwright-core/lib/utilsBundle') as { readonly mime: MimeLookup }).mime;
+  return uploadMime.getType(name) ?? undefined;
 }

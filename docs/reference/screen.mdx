@@ -96,12 +96,20 @@ neither `expanded: true` nor `expanded: false`, though
 passes on it. A missing `checked`, `disabled`, `selected`, or `pressed`
 state counts as `false` (on the web engine, Playwright rejects `checked`,
 `selected`, or `pressed` on roles that do not support them).
+On the web and in Electron, role filters use the matched element's state.
+For example, an icon inside a disabled button matches
+`getByRole('img', { disabled: false })`. Calling `isDisabled()` on that
+locator reads the button and returns `true`.
+
 For visible content inside an unlabelled list item or status, filter by
 text, for example `screen.getByRole('listitem').filter({ hasText: 'Invoice 42' })`.
 
 <Note>
 A role query never matches a node hidden from the accessibility tree: one
-that does not render, or one under `aria-hidden`. On the other query kinds,
+that does not render, or one under `aria-hidden`. On the web, inert content,
+such as the page behind a modal `<dialog>`, still matches, as in Playwright,
+though `screen.tree()` leaves it out (see
+[Inert content](/reference/web#inert-content)). On the other query kinds,
 `visible: true` keeps only nodes that render, the same check `toBeVisible()`
 makes, so an `aria-hidden` node that still paints counts as visible. See
 [Hidden duplicates](#hidden-duplicates). On a device or a desktop app a role
@@ -127,7 +135,9 @@ The web engine derives the roles from HTML the way HTML-AAM does:
 - `<fieldset>` and `<details>` are `group`.
 - `<input type="number">` is `spinbutton`. `<input type="file">` is `button`.
 - `<select size="3">` is a `listbox`, like a `multiple` one. An
-  `<input list>` naming a `<datalist>` is a `combobox`.
+  `<input list>` naming a `<datalist>` is a `combobox`, and the `<datalist>`
+  is a `listbox`.
+- An image-map `<area href>` is a `link`.
 - A `<td>` of a `role="grid"` table is a `gridcell`.
 - `<thead>` and `<tbody>` are `rowgroup`.
 - `<th scope="row">` is `rowheader`. A scope-less `<th>` beside a data cell
@@ -179,11 +189,12 @@ Slate editor renders into, is a `textbox`.
 - An empty editor reads as `''`: one holding only the `<p><br></p>` or the
   zero-width no-break space its editor pads an empty line with. That padding
   is never part of a value.
-- In observations, it is named by its `aria-label`, `aria-placeholder`, or the
-  `data-placeholder` its editor paints. Strict `getByRole()` queries ignore
-  `aria-placeholder` and `data-placeholder` (matching Playwright), so they read
-  only `aria-label`, `aria-labelledby`, or `title`. The blocks inside it are
-  content, not textboxes.
+- In observations, it is named by its `aria-label`, `placeholder`,
+  `aria-placeholder`, or the `data-placeholder` its editor paints. Strict
+  `getByRole()` queries and `toHaveAccessibleName()` ignore `placeholder`,
+  `aria-placeholder`, and `data-placeholder` (matching Playwright), so they
+  read only `aria-label`, `aria-labelledby`, or `title`. The blocks inside it
+  are content, not textboxes.
 - The tag does not matter: an `<article contenteditable>` is the editor, not
   an article. A native control or a drawn surface made editable keeps its own
   role.
@@ -206,8 +217,10 @@ getByLabel(text: TextMatch, options?: TextMatchOptions): Locator;
 await screen.getByLabel('Email').fill('ada@example.test');
 ```
 
-In a browser, `getByLabel` matches elements labelled by `aria-label`,
-`aria-labelledby`, or a `<label>`. It doesn't match an element by its own text,
+In a browser, `getByLabel` matches elements labelled by `aria-labelledby`,
+`aria-label`, or a `<label>`, and reads only the first of these that an element
+has, as Playwright does. A field with both an `aria-label` and a `<label>`
+matches only its `aria-label`. It doesn't match an element by its own text,
 placeholder, `title`, or `alt`. On a device or desktop app, it matches the
 element's accessibility label.
 
@@ -464,7 +477,7 @@ screen read or action before that, and after `app.close()`, fails with
 
 #### `screen.navigate`
 
-Opens a URL on this screen: a path relative to the target's `app.url`, or
+Opens a URL on this screen: a path relative to the engine's `app.url`, or
 any absolute `http(s)` URL.
 
 ```ts
@@ -652,7 +665,8 @@ await screen.tapAt({ x: '50%', y: '50%' });
   the layout. For a point inside a node, `tap({ position })` reads the node's
   box for you.
 
-With [touchscreen emulation](/reference/web#touchscreen) on in the web engine, this sends a touch tap.
+With touchscreen emulation on in the [web](/reference/web#touchscreen) or
+[Electron](/reference/electron#touchscreen) engine, this sends a touch tap.
 
 | Throws | When |
 | --- | --- |
@@ -678,7 +692,7 @@ await screen.doubleTapAt({ x: 120, y: 240 }, { timeout: 1_000 });
 
 - Takes a `ScreenPoint` of numbers or percentages, in the same unit as
   [`tapAt`](#screen-tapat).
-- The page or device decides what receives the gesture. In a browser, this sends two touch taps with [touchscreen emulation](/reference/web#touchscreen) on and a primary-button double-click otherwise.
+- The page or device decides what receives the gesture. In a browser or Electron, this sends two touch taps with touchscreen emulation on ([web](/reference/web#touchscreen), [Electron](/reference/electron#touchscreen)) and a primary-button double-click otherwise.
 - On a device, this sends two presses at the point, as `doubleTap()` does on a node. See [Known device limitations](/mobile#known-device-limitations) for their timing on iOS.
 - Defaults to `config.actionTimeout`.
 
@@ -729,15 +743,18 @@ On the web, the swipe moves the pointer to the screen's center, sends one wheel
 event for `distance` of the container, and ignores `duration`. Moving the
 pointer can trigger hover states. Inside an iframe, `distance` uses the
 viewport size, so call [`locator.swipe()`](#swipe) on the pane to scroll by its
-own size. With [touchscreen emulation](/reference/web#touchscreen) on, it sends touch drags instead of
-a wheel event without moving the pointer, following the device rules above
-(inside an iframe on the web, `distance` still uses the viewport size).
+own size. With touchscreen emulation on
+([web](/reference/web#touchscreen), [Electron](/reference/electron#touchscreen)),
+it sends touch drags instead of a wheel event without moving the pointer,
+following the device rules above (inside an iframe on the web, `distance` still
+uses the viewport size).
 
 Pass `{ from, to, duration? }` to swipe between two viewport points, for
 example to reveal row actions or dismiss a sheet. It runs as a touch swipe on a
-device and a pointer drag elsewhere. With [touchscreen emulation](/reference/web#touchscreen) on, it
-sends a touch swipe in a browser, and a path too short to pan fails with
-`ACTION_FAILED`.
+device and a pointer drag elsewhere. With touchscreen emulation on
+([web](/reference/web#touchscreen), [Electron](/reference/electron#touchscreen)),
+it sends a touch swipe pacing over `duration` (300 ms by default), and a path
+too short to pan fails with `ACTION_FAILED`.
 
 - `from` and `to` take numbers or percentages in the same unit as
   [`tapAt`](#screen-tapat).
@@ -777,8 +794,9 @@ await feed.scrollUntilVisible(feed.getByText('Design review'));
   [`screen.swipe`](#screen-swipe). Keep steps small enough that a virtualized
   list doesn't scroll the target past the screen unseen.
 - `duration` sets how long each touch drag takes on a device, or in a browser
-  with [touchscreen emulation](/reference/web#touchscreen) on. A slower drag
-  limits coasting so short rows aren't skipped.
+  or Electron with touchscreen emulation on ([web](/reference/web#touchscreen),
+  [Electron](/reference/electron#touchscreen)). A slower drag limits coasting so
+  short rows aren't skipped.
 - `timeout` ignores `config.actionTimeout` and covers the whole search,
   including every swipe.
 - On `screen`, each step swipes the container under the screen's center, or the
@@ -1121,10 +1139,11 @@ await row.click({ modifiers: ['Shift'] });
 await screen.getByText('Shipping address').tap({ count: 3 });
 ```
 
-With touchscreen emulation on in Chromium via
-[`web({ touchscreen: true })`](/reference/web#touchscreen), `tap` sends touch
-input and `click` sends a mouse click. Otherwise both send a mouse click in a
-browser and a tap on a device. The options are `TapOptions`:
+With touchscreen emulation on via
+[`web({ touchscreen: true })`](/reference/web#touchscreen) or
+[`electron({ touchscreen: true })`](/reference/electron#touchscreen), `tap`
+sends touch input and `click` sends a mouse click. Otherwise both send a mouse
+click in a browser and a tap on a device. The options are `TapOptions`:
 
 - `count`: how many taps in a row, a positive safe integer, default 1. In a
   browser the clicks arrive as one multi-click, so a triple click selects a
@@ -1164,10 +1183,11 @@ dblclick(options?: ClickOptions): Promise<void>;
 await screen.getByRole('cell', 'Q3 budget').doubleTap();
 ```
 
-With [touchscreen emulation](/reference/web#touchscreen) on, `doubleTap` sends two touch taps and
-`dblclick` sends a mouse double-click. Otherwise both send a mouse double-click
-in a browser and two taps on a device. Takes `timeout` and `modifiers`, with
-the same rules and errors as [`tap`](#tap).
+With touchscreen emulation on ([web](/reference/web#touchscreen),
+[Electron](/reference/electron#touchscreen)), `doubleTap` sends two touch taps
+and `dblclick` sends a mouse double-click. Otherwise both send a mouse
+double-click in a browser and two taps on a device. Takes `timeout` and
+`modifiers`, with the same rules and errors as [`tap`](#tap).
 
 #### `secondaryTap`
 
@@ -1420,8 +1440,9 @@ dragTo(target: Locator, options?: ActionOptions): Promise<void>;
 await screen.getByText('Design review').dragTo(screen.getByRole('region', 'Done'));
 ```
 
-With [touchscreen emulation](/reference/web#touchscreen) on, `dragTo` sends touch events and doesn't
-start HTML drag and drop (`draggable="true"`).
+With touchscreen emulation on ([web](/reference/web#touchscreen),
+[Electron](/reference/electron#touchscreen)), `dragTo` sends touch events and
+doesn't start HTML drag and drop (`draggable="true"`).
 
 | Throws | When |
 | --- | --- |
@@ -1454,8 +1475,9 @@ await screen.getByTestId('feed').swipe({ direction: 'down', distance: 0.25 });
 Takes the directional options from [`screen.swipe`](#screen-swipe) plus
 `timeout`, without the `{ from, to }` form. `distance` is a fraction of the
 element's size along the swipe axis. On a device, the drag runs across the
-element. On the web, it sends a wheel event over the element, or touch drags
-across it with [touchscreen emulation](/reference/web#touchscreen) on.
+element. On the web and Electron, it sends a wheel event over the element, or
+touch drags across it with touchscreen emulation on
+([web](/reference/web#touchscreen), [Electron](/reference/electron#touchscreen)).
 
 #### `scrollTo`
 
@@ -1487,6 +1509,12 @@ On a secure field, `textContent`, `inputValue`, `getAttribute`, and
 [`expect` matchers](/reference/expect#secure-fields) do. `isEnabled`,
 `isDisabled`, `isChecked`, and `boundingBox` are allowed there, and
 `screenshot` masks the field.
+
+On the web, `inputValue`, `isEnabled`, `isDisabled`, and `isChecked`, and the
+matching `expect` matchers, read a `<label>` as the control it labels and an
+element inside a button as that button. A widget with its own value, such
+as a meter inside a radio, keeps that value. The label of a secure field has
+no value to read.
 
 <Fold>
 
@@ -1542,7 +1570,8 @@ On a checkbox or radio, `inputValue()` and `toHaveValue` read its value
 attribute, `on` when it has none, whatever its checked state. `isChecked()`
 reads the state.
 
-`inputValue()` reads a range widget as
+`inputValue()` reads a range widget, or a `combobox`, `textbox`, or
+`searchbox` that is not a native form control, as
 [`toHaveValue`](/reference/expect#tohavevalue) does. Playwright's
 `inputValue()` throws on an ARIA widget.
 
@@ -1692,7 +1721,9 @@ dp because Android reports whole physical pixels (for example, 100.19 for a
 100 dp height at density 2.625). Compare Android sizes with a tolerance such as
 `toBeCloseTo(value, 0)`. It is `null` for a node that lays out no box
 (`display: none` on it or an ancestor). A `visibility: hidden` node keeps its
-box.
+box. On the web, the box of a stroked SVG shape includes its stroke, as
+Playwright's does, so a horizontal `<line>` with `stroke-width="12"` is 12
+pixels high.
 
 #### `screenshot`
 
@@ -1766,15 +1797,23 @@ allTextContents(): Promise<string[]>;
 ```
 
 ```ts
-expect(await screen.getByRole('listitem').allTextContents()).toEqual(['Alpha', 'Beta']);
+const rows = screen.getByRole('list', 'Items').getByRole('listitem');
+await screen.getByText('Items loaded').waitFor();
+const actual = await rows.allTextContents();
 ```
 
 - Text reads as in [`textContent`](#textcontent).
 - It neither waits nor enforces exactly-one: zero matches is an empty array,
   as for [`all`](#all).
-- To check the texts, use
-  [`toHaveText([...])`](/reference/expect#locator-matchers) instead of a
-  loop.
+- Scope the read to the list or table you are checking. A single read covers
+  the whole list only if all rows are present at once.
+- Wait for the page to confirm that loading finished. In the example above,
+  `Items loaded` appears only after the final batch.
+- Use [`toHaveText([...])`](/reference/expect#tohavetext-and-tocontaintext)
+  when order matters. For a complete list of exact, normalized strings in
+  any order,
+  [compare sorted copies](/reference/expect#tohavetext-and-tocontaintext)
+  so every occurrence counts.
 
 #### `waitFor`
 

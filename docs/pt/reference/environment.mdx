@@ -94,8 +94,8 @@ Liga o modo CI:
 
 - O padrão de `retries` é 1, e o de `workers` também é 1.
 - O padrão de `cache` é `read-only`.
-- Um teste focado resulta em `ONLY_IN_CI`.
-- `reuseExisting` em um comando de app é ignorado.
+- Um teste focado que roda em um alvo selecionado resulta em `ONLY_IN_CI`.
+- `reuseExisting` em um serviço `server()` é ignorado.
 
 ### Cache de replay
 
@@ -113,6 +113,13 @@ Substitui [`cache.dir`](/reference/config#cache) em `e2e run` e
 - Um `cache.store` personalizado a ignora.
 - O modo do cache continua como configurado, e `--no-cache` desliga o cache
   mesmo assim.
+
+### Sessões
+
+| Variável | Exemplo | Leitura | Efeito |
+| --- | --- | --- | --- |
+| `E2E_SESSION_DIR` | `E2E_SESSION_DIR=/tmp/my-e2e-sessions` | value | Diretório onde o `e2e session` guarda sockets, metadados de tokens bearer e logs de crash ocultados; o padrão é `$TMPDIR/e2e-session-<uid>` em POSIX ou `%LOCALAPPDATA%\e2e\sessions` no Windows. Em POSIX, precisa ser um diretório real que pertence a você, com modo `0700`, ou os comandos falham com `POLICY_DENIED` |
+| `LOCALAPPDATA` | `LOCALAPPDATA=C:\Users\ada\AppData\Local` | value | Diretório pai padrão do `e2e session` no Windows (`%LOCALAPPDATA%\e2e\sessions`) quando `E2E_SESSION_DIR` não está definida |
 
 ### Diagnósticos
 
@@ -186,6 +193,7 @@ execução termina:
 | Variável | Exemplo | Leitura | Efeito |
 | --- | --- | --- | --- |
 | `E2E_DEVICE` | `E2E_DEVICE=emulator-5554` | value | O único simulador, emulador ou aparelho local em que todo alvo `mobile()` roda, por nome ou id, no lugar da opção `device` do alvo. Um alvo cujos dispositivos um provedor reserva a ignora. `e2e run --device` a define |
+| `AGENT_DEVICE_SESSION` | `AGENT_DEVICE_SESSION=qa` | value | A variável do próprio agent-device. O `@e2e-dev/mobile` também a lê: todo alvo `mobile()` local roda dentro dessa sessão do agent-device já aberta, por nome ou endereço, em um só worker, e a deixa aberta. Ela prevalece sobre a opção [`session`](/reference/mobile#session) do alvo. Um valor vazio é ignorado, e um alvo cujos dispositivos um provedor reserva também a ignora |
 | `PLAYWRIGHT_BROWSERS_PATH` | `PLAYWRIGHT_BROWSERS_PATH=~/.cache/ms-playwright` | value | O cache de navegadores do Playwright, respeitado pelo hook `provision` da engine |
 | `PLAYWRIGHT_SKIP_BROWSER_GC` | `PLAYWRIGHT_SKIP_BROWSER_GC=0` | value | O padrão é `1` na instalação de navegadores da engine, o que mantém outros navegadores no cache. `0` deixa a instalação removê-los |
 | `E2E_FFMPEG_PATH` | `E2E_FFMPEG_PATH=/usr/local/bin/ffmpeg` | value | O executável `ffmpeg` com suporte a VP9 que `@e2e-dev/web` (Chromium) e `@e2e-dev/electron` usam para codificar as gravações de vídeo `.webm`. Se não estiver definida, a engine procura o build fixado que ela guardou em cache, depois o `PATH`, depois o ffmpeg instalado pelo Playwright (`@e2e-dev/web`), e então baixa um build fixado do GitHub Releases na primeira gravação |
@@ -225,11 +233,11 @@ e encerra sessões de simulador. Veja [Expo Simulators](/integrations/eas).
 
 ## O que os processos do app herdam
 
-Um `command` de app recebe `PATH`, `HOME`, `TMPDIR`, `TMP`, `TEMP`,
-`SystemRoot` e `COMSPEC`, mais as variáveis que correspondem a
-`command.inheritEnv` e o que `command.env` definir.
+Um processo de [`server()`](/reference/config#server) recebe `PATH`, `HOME`,
+`TMPDIR`, `TMP`, `TEMP`, `SystemRoot` e `COMSPEC`, mais as variáveis que
+correspondem ao `inheritEnv` dele e o que o `env` dele definir.
 
 Quem lê `APP_URL` é a estrutura web genérica que o e2e cria, não o runner.
 Quando o `e2e init` consegue iniciar um app Next.js ou Vite detectado, ele
-escreve um `app.url` literal em vez disso. Se o servidor de desenvolvimento
-precisar de `APP_URL`, passe-a por `command.env`.
+escreve, em vez disso, um serviço `app` do tipo `server()`. Se o servidor de
+desenvolvimento precisar de `APP_URL`, passe-a pelo `env` do serviço.

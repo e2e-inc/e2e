@@ -1,20 +1,9 @@
-import type { E2EConfig, StepExecutor } from 'e2e';
+import { server, type E2EConfig, type StepExecutor } from 'e2e';
 import { web } from '@e2e-dev/web';
 
-/**
- * Scripted `scroll_to({ text })` over the playground's windowed `/scroll`
- * page: the instruction names the row, the executor pages to it and taps it.
- * No model, so the step costs the runner's and the engine's time alone and
- * the suite stays deterministic. Its own config, because the `agent` fixture
- * needs the default agent to have a model or an executor, and the default
- * suite's default agent has neither on purpose: any `agent.act` added there
- * is `MODEL_UNAVAILABLE`, not a scripted step. It runs as `test:scroll`, a CI
- * step of its own.
- */
 const scrollToRow: StepExecutor = {
   name: 'scroll-to-row',
   version: '1',
-  // A replay would skip the paging this executor exists to run.
   cache: 'off',
   async runStep(context) {
     const row = /Row \d+/u.exec(context.step.instruction)?.[0];
@@ -33,14 +22,13 @@ const scrollToRow: StepExecutor = {
 export default {
   projectId: 'dev.e2e.testbed-scroll',
   tests: 'tests-scroll/**/*.e2e.ts',
+  services: {
+    app: server({ executable: 'node', args: ['app/server.mjs'], env: { PORT: '4279' }, port: 4279 }),
+  },
   targets: [
     {
       name: 'web',
-      engine: web(),
-      app: {
-        url: 'http://127.0.0.1:4279',
-        command: { executable: 'node', args: ['app/server.mjs'], env: { PORT: '4279' } },
-      },
+      engine: web({ app: { service: 'app' } }),
     },
   ],
   agents: { default: { executor: scrollToRow } },

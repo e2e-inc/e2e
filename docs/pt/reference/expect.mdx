@@ -69,6 +69,8 @@ await expect(screen.getByTestId('cart-empty'), 'the cart is empty').toBeVisible(
 // locator: getByTestId("cart-empty")
 ```
 
+<Fold>
+
 | Matcher | Descrição |
 | --- | --- |
 | [`toBeVisible`](#tobevisible-and-tobehidden) | Espera a visibilidade |
@@ -128,6 +130,7 @@ dentro depende da engine:
 | Engine | Medição | `ratio` |
 | --- | --- | --- |
 | `@e2e-dev/web` | O viewport, os ancestrais com rolagem ou `overflow` e os frames recortam a caixa, como no Playwright | Suportado |
+| `@e2e-dev/electron` | O viewport e os ancestrais com rolagem ou `overflow` recortam a caixa, mas contêineres de rolagem dentro de shadow roots fechados não recortam elementos inseridos em slots | Suportado |
 | `@e2e-dev/mobile` | Contêineres de rolagem recortam os limites informados pelo dispositivo, e nós fora da tela saem da árvore | `ratio > 0` falha com `UNSUPPORTED_CAPABILITY` assim que o nó está na tela |
 
 O matcher falha na hora com `UNSUPPORTED_CAPABILITY`, `.not` incluído, se a
@@ -165,6 +168,9 @@ estado que o navegador aplica, não apenas o atributo, como no Playwright:
   que esteja no primeiro `<legend>` desse fieldset.
 - `aria-disabled="true"` em um ancestral desabilita os widgets abaixo desse
   ancestral até que um `aria-disabled="false"` interrompa a cadeia.
+- `aria-disabled` só conta em um papel que dá suporte a ele, como `button`,
+  `link`, `textbox` ou `option`. Um `<div>`, um `<li>` ou um `<a>` sem `href`
+  continua habilitado.
 
 #### `toBeEditable`
 
@@ -269,6 +275,26 @@ existe, então `not.toContainText(['Deleted'])` falha enquanto alguma
 correspondência contiver `Deleted`.
 </Note>
 
+Ambas as formas de lista verificam a ordem. Para verificar uma lista completa de
+strings exatas normalizadas em qualquer ordem, leia cada linha da lista
+desejada com [`allTextContents()`](/reference/screen#alltextcontents) e compare
+cópias ordenadas com [`toEqual`](#toequal). Cada string precisa aparecer o
+número esperado de vezes. Essa comparação rejeita linhas extras e não
+corresponde a substrings nem a expressões regulares.
+
+`allTextContents()` não espera. Espere a página confirmar que a lista atual
+terminou de carregar. Fazer polling só nas linhas pode passar antes de o lote
+final chegar. No exemplo abaixo, `Items loaded` aparece apenas depois desse
+lote. Uma única leitura pode perder linhas em uma lista paginada ou
+virtualizada.
+
+```ts
+const rows = screen.getByRole('list', 'Items').getByRole('listitem');
+await screen.getByText('Items loaded').waitFor();
+const actual = await rows.allTextContents();
+expect([...actual].sort()).toEqual(['Beta', 'Alpha'].sort());
+```
+
 #### `toHaveValue`
 
 Espera pelo valor de um controle, comparado como está.
@@ -292,6 +318,10 @@ await expect(screen.getByLabel('Search')).toHaveValue('');
   `slider` ou `spinbutton` sem nenhum dos dois é lido como `''`, e qualquer
   outro widget sem nenhum dos dois, como um `<progress>` indeterminado, não
   tem valor e é recusado.
+- Na web, um `textbox` ou `searchbox` que não é um controle de formulário
+  nativo nem um editor lê o texto renderizado dele. Um `combobox` assim lê o
+  texto do conteúdo dele, então um combobox somente de seleção lê a opção que
+  exibe.
 - Em um dispositivo, um nó lê o valor de acessibilidade que a plataforma
   informa. O Android descarta o valor de um nó não editável quando esse valor
   repete o rótulo do nó.
@@ -371,11 +401,15 @@ await expect(screen.getByTestId('wifi')).not.toHaveRole('checkbox');
 - Um nó que a árvore mostra sem papel, como um `<div>` de texto, faz o matcher
   falhar, e a mensagem de falha diz `no role`.
 
+</Fold>
+
 ### Matchers de captura de tela
 
 `expect(screen)` e `expect(locator)` comparam com um PNG armazenado, por padrão
 ao lado do arquivo de teste, em toda engine que captura pixels. O guia
 [Comparação visual](/visual-testing) mostra o fluxo de trabalho.
+
+<Fold>
 
 | Matcher | Descrição |
 | --- | --- |
@@ -400,7 +434,11 @@ await expect(screen).toHaveScreenshot('landing.png', { fullPage: true });
 
 As duas formas aceitam as [Opções de captura de tela](#screenshot-options).
 `fullPage` e `clip` valem só para `expect(screen)`: um localizador compara a
-caixa da correspondência dele.
+caixa da correspondência dele. Uma correspondência maior que o viewport é
+comparada inteira em uma engine que captura `fullPage`, e só a parte dentro do
+viewport nas outras engines ou quando a página passa do tamanho que o navegador
+captura em uma única captura de tela (32.767 pixels de lado no Firefox, 16.384
+no Electron).
 
 | Propriedade | Valor |
 | --- | --- |
@@ -441,28 +479,37 @@ caixa da correspondência dele.
 - `maxDiffPixelRatio` é a fração dos pixels que pode diferir, de 0 a 1.
 - `scale` escolhe a densidade de pixels da captura. `'css'` (o padrão) captura
   um pixel de imagem por pixel CSS ou ponto lógico e reduz a escala das
-  capturas de alta densidade (pontos 1x no iOS; o Android captura em pixels do
-  dispositivo enquanto usa coordenadas em pixels). `'device'` mantém os pixels
-  nativos do dispositivo, sem reduzir a escala, em toda plataforma cujas
+  capturas de alta densidade (pontos 1x no iOS e dp 1x no Android por padrão,
+  ou pixels do dispositivo no Android com
+  [`coordinates: 'px'`](/reference/mobile#coordinates)). `'device'` mantém os
+  pixels nativos do dispositivo, sem reduzir a escala, em toda plataforma cujas
   observações capturam na escala do dispositivo.
 - [`config.expect.toHaveScreenshot`](/reference/config#expect-tohavescreenshot) define o
   `threshold` e a `scale` padrão, e os valores padrão de `maxDiffPixels` e de
   `maxDiffPixelRatio` de uma chamada que não define nenhum dos dois.
 - `mask` lista localizadores pintados por cima antes da comparação, para
-  conteúdo que muda de uma execução para outra.
+  conteúdo que muda de uma execução para outra. Na web e no Electron, uma
+  correspondência oculta que mantém a caixa, como uma sob `visibility: hidden`,
+  também é pintada por cima, a menos que esteja dentro de um frame: ali um
+  frame oculto a esconde, e nada é pintado.
 - `maskColor` é a cor das caixas de `mask`, como `#rrggbb`.
 - `timeout` é o orçamento da asserção em milissegundos.
 
-O tipo é `ScreenshotOptions`.
+O tipo das opções é `ScreenshotOptions`.
 
 - `fullPage` compara a página rolável inteira. As engines web e Electron
   declaram essa capability; as engines mobile e desktop não. As máscaras
   ficam onde os localizadores delas estão na página, seja qual for a rolagem.
-- `clip` compara um retângulo em pixels CSS, medido a partir do canto
-  superior esquerdo do viewport, ou da página com `fullPage`. A parte fora da
-  captura de tela fica de fora. Um clip sem nenhuma parte do viewport dentro
-  dele é `INVALID_ARGUMENT` na hora; um que passa do fim da página é tentado
-  novamente até o tempo limite, já que a página ainda pode crescer.
+- `clip` compara um retângulo na unidade lógica do viewport (pixels CSS na
+  web, pontos no iOS e no macOS, dp no Android a menos que
+  [`coordinates: 'px'`](/reference/mobile#coordinates) esteja definido),
+  medido a partir do canto superior esquerdo do viewport, ou da página com
+  `fullPage`. A parte fora da captura de tela fica de fora. Um clip sem nenhuma
+  parte do viewport dentro dele é `INVALID_ARGUMENT` na hora; um que passa do
+  fim da página é tentado novamente até o tempo limite, já que a página ainda
+  pode crescer.
+
+</Fold>
 
 ### Matchers de navegador
 
@@ -472,13 +519,15 @@ ou janela selecionada. `toHaveTitle` está disponível em toda tela com janela, 
 registra um único passo de asserção, que inclui todos os ciclos de polling
 dele.
 
+Qualquer outra chave de opção é `INVALID_ARGUMENT`, como `ignoreCase` em
+`toHaveTitle`, que o Playwright também não aceita.
+
+<Fold>
+
 | Matcher | Descrição |
 | --- | --- |
 | [`toHaveURL`](#tohaveurl) | Espera pela URL atual |
 | [`toHaveTitle`](#tohavetitle) | Espera pelo título atual |
-
-Qualquer outra chave de opção é `INVALID_ARGUMENT`, como `ignoreCase` em
-`toHaveTitle`, que o Playwright também não aceita.
 
 #### `toHaveURL`
 
@@ -507,10 +556,19 @@ Electron e janelas de desktop.
 await expect(screen).toHaveTitle(/Dashboard/);
 ```
 
+</Fold>
+
 ### Matchers de valor
 
 `expect(value)` roda de forma síncrona, sem tentar novamente. Para um valor que
 ainda pode mudar, use [Fazer polling de um valor](#polling-a-value).
+
+Um matcher que não consegue avaliar o valor falha com `ASSERTION_FAILED`, como
+uma divergência. Exemplos são `toContain` em um número, ou `toHaveLength` em um
+valor sem `length` numérico. Assim, sob `expect.poll`, um valor que ainda não
+tomou a forma final é mais uma amostra que falha.
+
+<Fold>
 
 | Matcher | Descrição |
 | --- | --- |
@@ -533,11 +591,6 @@ ainda pode mudar, use [Fazer polling de um valor](#polling-a-value).
 | [`toMatchSchema`](#matching-a-schema) | Validação com Standard Schema |
 | [`toBeOK`](#tobeok) | Status da resposta é 2xx |
 
-Um matcher que não consegue avaliar o valor falha com `ASSERTION_FAILED`, como
-uma divergência. Exemplos são `toContain` em um número, ou `toHaveLength` em um
-valor sem `length` numérico. Assim, sob `expect.poll`, um valor que ainda não
-tomou a forma final é mais uma amostra que falha.
-
 #### `toBe`
 
 Compara com `Object.is`.
@@ -548,7 +601,7 @@ expect(status).toBe('paid');
 
 #### `toEqual`
 
-Faz uma comparação de igualdade estrutural recursiva, como a do Jest.
+Compara valores de forma recursiva.
 
 ```ts
 expect(payload).toEqual({ ok: true, items: [{ sku: 'a' }] });
@@ -557,7 +610,9 @@ expect(payload).toEqual({ ok: true, items: [{ sku: 'a' }] });
 - Primitivos são comparados com `Object.is`, então `NaN` é igual a `NaN` e `0`
   não é igual a `-0`.
 - Arrays e objetos simples são comparados pelo conteúdo, `Date` pelo instante,
-  `RegExp` pelo padrão e pelas flags, `Map` e `Set` pelas entradas.
+  `RegExp` pelo padrão e pelas flags, `Map` e `Set` pelas entradas. Cada
+  entrada precisa corresponder a uma entrada distinta da outra coleção, em
+  qualquer ordem.
 - Uma propriedade cujo valor é `undefined` é tratada como ausente, e um array
   esparso é igual a um array que contém `undefined`.
 - Tipos de classe não são comparados: uma instância de classe é igual a um
@@ -815,9 +870,10 @@ expect(users.map((user) => user.name)).toContain('Ada');
 
 #### `toBeOK`
 
-Exige uma [`WebResponse`](/reference/request#webresponse) cujo status seja
-2xx, de 200 a 299. O matcher aceita o que `request`,
-`context.waitForResponse` e `route.fetch()` retornam.
+Exige um status de 200 a 299 em uma
+[`Response`](/reference/request#response) do Fetch vinda de `request` ou em uma
+[`WebResponse`](/reference/request#webresponse) vinda de
+`context.waitForResponse` ou de `route.fetch()`.
 
 ```ts
 const created = await request.post('/api/orders', { json: { sku: 'A1' } });
@@ -828,15 +884,25 @@ expect(created).toBeOK();
 - A falha informa o status, além da origem e do caminho de `response.url`,
   sem as credenciais, a query ou o fragmento dessa URL. Uma URL que não seja
   absoluta com `http` ou `https` fica de fora. O corpo nunca é lido.
-- Um número de status e outros tipos que não são `WebResponse` não compilam, e
-  `WebResponse | undefined` sob `strictNullChecks` também não. Um valor tipado
-  como `any` compila. Em um helper genérico, tipe o parâmetro como
-  `WebResponse`: `R extends WebResponse` não compila.
+- Passe a própria resposta. Um número de status não compila, e `Response |
+  undefined` sob `strictNullChecks` também não. Um valor tipado como `any`
+  compila. Em uma função auxiliar genérica, tipe o parâmetro como
+  `Response | WebResponse`.
 - Em tempo de execução, um objeto com um `status` numérico e uma `url` do tipo string
   é verificado como resposta. Um valor com um desses campos ausente ou de outro
   tipo falha como `ASSERTION_FAILED`, inclusive negado.
-- Para esperar por um status 2xx, faça polling da chamada:
-  `await expect.poll(() => request.get('/api/jobs/7')).toBeOK()`.
+- Para fazer polling de um status 2xx em um endpoint que suporta `HEAD`, use
+  `await expect.poll(() => request.head('/api/jobs/7')).toBeOK()`.
+  Se você precisa de `GET` mas só verifica o status, cancele cada corpo antes
+  de retornar a resposta para que novas tentativas não deixem streams abertos.
+
+  ```ts
+  await expect.poll(async () => {
+    const response = await request.get('/api/jobs/7');
+    await response.body?.cancel();
+    return response;
+  }).toBeOK();
+  ```
 
 #### Mensagens de falha
 
@@ -855,6 +921,8 @@ mensagem da mesma forma, inclusive com os matchers de navegador.
 `toBeNaN` e `expect.extend` não fazem parte de `expect`. `toBe(NaN)` passa em
 `NaN`, e uma função auxiliar que chama `expect` substitui um matcher
 personalizado.
+
+</Fold>
 
 ### Matchers assimétricos
 
@@ -895,6 +963,8 @@ expect(response).toHaveProperty('body.total', expect.any(Number));
 - A forma de string de `toContain` recusa esses matchers; veja
   [`toContain`](#tocontain).
 
+<Fold>
+
 ### Asserções suaves
 
 `expect.soft(actual, message?)` aceita o que `expect(actual, message?)` aceita
@@ -924,6 +994,10 @@ ASSERTION_FAILED: 2 soft assertions failed
 - Depois que o corpo termina, e antes de `afterEach`, a tentativa falha com
   um único `ASSERTION_FAILED` que lista todas as falhas guardadas, em ordem. A
   linha de origem do erro é a do primeiro matcher suave que falhou.
+- Um matcher suave de localizador também guarda como falha o erro
+  `LOCATOR_AMBIGUOUS` de um localizador que corresponde a mais de um nó.
+  Outros erros, como uma opção inválida ou uma leitura negada, são lançados
+  mesmo assim.
 - Um matcher suave de localizador ou de navegador continua sendo um passo
   `expect.<matcher>` registrado, marcado como falho, então o relatório mostra
   em que ponto do fluxo ele aconteceu.
@@ -1118,6 +1192,8 @@ limite.
 | `CANCELLED` | A tentativa foi cancelada ou excedeu o tempo limite |
 | `STEP_NOT_AWAITED` | A fase que iniciou a chamada retornou enquanto a chamada ainda rodava |
 | `HOOK_FAILED` | Um hook `beforeAll` ou `afterAll` retornou enquanto a chamada dele ainda rodava |
+
+</Fold>
 
 ## Comportamento
 

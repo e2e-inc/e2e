@@ -29,7 +29,7 @@ import type { E2EConfig } from 'e2e';
 import { desktop } from '@e2e-dev/desktop';
 
 export default {
-  targets: [{ name: 'mac', engine: desktop(), app: { appPath: 'build/MyApp.app' } }],
+  targets: [{ name: 'mac', engine: desktop({ app: { appPath: 'build/MyApp.app' } }) }],
 } satisfies E2EConfig;
 ```
 
@@ -53,11 +53,11 @@ test('opens settings in its own window', async ({ app, context, screen }) => {
 
 ### Options
 
-`desktop(options)` sets how the engine drives the app. The app itself is the
-target's `app`; see [The app under test](#the-app-under-test).
+`desktop(options)` takes the app under test in `app` and sets how the engine
+drives it; see [The app under test](#the-app-under-test).
 
 ```ts
-desktop({ physicalInput: true, maxDepth: 32 });
+desktop({ app: { bundleId: 'com.example.app' }, physicalInput: true, maxDepth: 32 });
 ```
 
 Every optional value also accepts `undefined`, so an unset `process.env`
@@ -78,6 +78,7 @@ boolean or a number is `INVALID_CONFIG`.
 
 | Option | Type | Default |
 | --- | --- | --- |
+| [`app`](#the-app-under-test) | `{ bundleId?, appPath?, launchArguments? }` | required |
 | [`snapshot`](#snapshot) | `'full' \| 'interactive'` | `'full'` |
 | [`physicalInput`](#physicalinput) | `boolean` | `false` |
 | [`settle`](#settle) | `number \| false` | `150` |
@@ -149,8 +150,7 @@ readonly attach?: boolean | undefined;
 
 ```json title="open_session"
 {
-  "engine": { "package": "@e2e-dev/desktop", "options": { "attach": true } },
-  "app": { "bundleId": "com.apple.Notes" }
+  "engine": { "package": "@e2e-dev/desktop", "options": { "attach": true, "app": { "bundleId": "com.apple.Notes" } } }
 }
 ```
 
@@ -193,16 +193,16 @@ documents, as on any screen the agent observes. See
 
 #### The app under test
 
-The app is the target's `app`, documented under
-[the app under test](/reference/config#the-app-under-test).
+`desktop({ app })` takes the app, with the fields documented under
+[the app under test](/reference/config#the-app-under-test). It needs
+`app.bundleId` or `app.appPath`.
 
 ```ts title="e2e.config.ts"
 export default {
   targets: [
     {
       name: 'mac',
-      engine: desktop(),
-      app: { appPath: 'build/MyApp.app', launchArguments: { AppleLanguages: ['fr'] } },
+      engine: desktop({ app: { appPath: 'build/MyApp.app', launchArguments: { AppleLanguages: ['fr'] } } }),
     },
   ],
 } satisfies E2EConfig;
@@ -301,7 +301,6 @@ flag also get `-E2EDesktopLaunch=<token>` as their last launch argument.
 | `keyboard` | `type` and `press` into whatever has focus. [`screen.keyboard`](/reference/screen#keyboard) makes that screen's window the app's key window first. See [Keys](#keys). |
 | `screens` | Each window is a [screen of the test's `context`](/reference/context): `context.screens()` and `context.waitForScreen()`, and on each screen `title`, `isClosed`, `isActive`, `activate`, and `close`. Desktop has no `newScreen` and runs one app per test. To [launch another client](/reference/context#launch), specify a different target. |
 | `locate` | Every `screen` query except `getByPlaceholder`. |
-| `validate` | See [The app under test](#the-app-under-test). |
 | `openApp`, `closeApp` | `app.open()` launches or foregrounds the app. `app.open({ restart: true })` relaunches it. `app.close()` quits it. `screen.navigate()` and `screen.back()` reject with `UNSUPPORTED_CAPABILITY`. |
 | `artifacts` | Screenshots, with password fields painted black. No video: a `video` mode set on the target or a test fails the attempt with `UNSUPPORTED_CAPABILITY`. |
 | `storage` | Not declared. A `test.setup` session is refused when tests are collected, since the engine saves no state. |
@@ -373,18 +372,22 @@ await screen.keyboard.type('hello');
 ```
 
 - A locator's `press` needs a control that takes keyboard focus. For an app
-  with none, such as Calculator, use `screen.keyboard.press()`.
+  with none, such as Calculator, use `screen.keyboard.press()` or
+  `screen.keyboard.type()`.
 - It makes that screen's window the app's key window first.
-- `type` adds to what the focused field holds; it does not clear it first.
+- `type` sends keystrokes to the focused control (including read-only text
+  areas such as Terminal.app) or directly to the window when no control reports
+  focus; it does not clear first. The agent's untargeted `type` tool with
+  `replace: true` still requires a focused editable text field.
 - [Keys](#keys) lists the keys `press` takes and where a key lands.
 
 | Throws | When |
 | --- | --- |
 | `UNSUPPORTED_CAPABILITY` | `press`: the key is not in the press grammar, has no key on this OS (`Insert` on macOS, `+`, or a character such as `!` or `é`), needs the real keyboard on Windows while the app is in the background, or is a shortcut the engine refuses. |
-| `APP_NOT_OPEN` | `press` or `type`: the app is not running, as after `app.close()`. Launch it with `app.open()`. Also a `press` whose context closed before the key went to the driver; nothing was sent. |
+| `APP_NOT_OPEN` | `press` or `type`: the app is not running, as after `app.close()`. Launch it with `app.open()`. Also a `press` or `type` whose context closed before the keys went to the driver; nothing was sent. |
 | `ACTION_FAILED` | `press`: the app runs but has no window, or, without `physicalInput`, the active window is not the app's key window or (on macOS) the shortcut's menu item is disabled while the app is in the background, or (on Windows) a dialog keeps the window disabled past the timeout. On macOS, also a [Copy, Cut, or Paste in the background](#keys) with no text selected, nothing copied, or a password field, or a background edit whose focused field moved to another window of the app. Nothing was sent. |
 | `INVALID_ARGUMENT` | `type`: `text` is not a string. |
-| `ACTION_FAILED` | `type`: no field has keyboard focus, the focused control takes no text, or the text holds a NUL character. Nothing was sent. |
+| `ACTION_FAILED` | `type`: the app runs with no window, the window is not the app's key window (without `physicalInput`), the focused control is disabled or belongs to a status item, the text holds a NUL character, or (for the agent's untargeted `type` with `replace: true`) no editable text field has keyboard focus. Nothing was sent when refused before the first key; if focus or the key window changes mid-typing, earlier characters may already have reached the app. |
 
 <a id="closeapp" />
 
@@ -517,8 +520,9 @@ real pointer. Keys and typing then use the real keyboard.
 ### Keys
 
 `press` and typing send keys only to the focused control in the app's key
-window. Without `physicalInput`, a window made active with `activate()` that
-is not the key window gets none.
+window, or directly to the key window when no control reports focus. Without
+`physicalInput`, a window made active with `activate()` that is not the key
+window gets none.
 
 - `press` supports named keys, letters, digits, and
   ``, . / ; ' [ ] \ - = ` ``. `Insert` has no key on a Mac keyboard, so
@@ -783,6 +787,15 @@ is read.
 A row's node id comes from its text, so two rows with the same text and no
 test id can pass one id between them as they scroll in and out of view.
 After a scroll, locate a row again rather than act on an id read before it.
+
+Unnamed or look-alike sibling containers (such as icon-view tiles, sibling
+scroll panes, and cards with distinct text or controls) keep their node ids
+across unchanged reads, reorders, sibling insertions or removals, and edits to
+input values or states when their text or structure tells them apart. Changing
+a container's own identifying text, or growing a standalone unnamed item into
+multiple look-alike siblings for the first time, gives it a new id. Identical
+interactive controls with no distinct label or test id still receive fresh ids
+on every read so an action on a removed control never hits a sibling.
 
 ### Not supported
 

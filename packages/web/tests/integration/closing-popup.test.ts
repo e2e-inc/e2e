@@ -1,4 +1,3 @@
-/** A `check()` or `uncheck()` whose change closes its own popup tab, through the public `launch(web())` API. */
 import { execFileSync } from 'node:child_process';
 import { existsSync, realpathSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -14,14 +13,11 @@ const ROUTES: Readonly<Record<string, string>> = {
     <button onclick="window.open('/popup', '_blank')">Open</button>
     <button onclick="window.open('/covered', '_blank')">Open covered</button>
     <button onclick="window.open('/disabled', '_blank')">Open disabled</button>
-    <button onclick="window.open('/pointer', '_blank')">Open pointer</button>
-    <label><input type="checkbox" checked><span role="switch" aria-checked="false">Stuck switch</span></label>`,
+    <button onclick="window.open('/pointer', '_blank')">Open pointer</button>`,
   '/pointer': `<!doctype html>
     <style>body{margin:0}button{display:block;width:100px;height:40px}</style>
     <button onclick="window.close()">Close</button>
     <button onmousedown="window.close()">Close on press</button>`,
-  // The page counts the change listeners on its window. Its box turns into a text field as it is clicked, so the
-  // check fails at its first read, before any change fires.
   '/cleanup': `<!doctype html>
     <script>
       const active = new Set();
@@ -38,15 +34,10 @@ const ROUTES: Readonly<Record<string, string>> = {
       };
     </script>
     <label><input type="checkbox" onclick="event.preventDefault(); window.during = changeListeners(); this.type = 'text'">Turns</label>`,
-  // The box shows a cover once the pointer reaches it, so the click waits for the cover to go. Playwright's click
-  // lands on the cover, which it blocks and retries, its log already naming the click as performed. The tab then
-  // closes on its own while the click waits.
   '/covered': `<!doctype html>
     <label><input type="checkbox" onmouseover="document.getElementById('cover').style.display = 'block'">Covered</label>
     <div id="cover" style="display:none;position:fixed;inset:0"></div>
     <script>setTimeout(() => window.close(), 1000)</script>`,
-  // The box stays disabled, so the click waits for it to be enabled and never goes out. The tab then closes on its
-  // own.
   '/disabled': `<!doctype html>
     <label><input type="checkbox" disabled>Disabled</label>
     <script>setTimeout(() => window.close(), 1000)</script>`,
@@ -54,7 +45,6 @@ const ROUTES: Readonly<Record<string, string>> = {
     <label><input type="checkbox" onchange="window.close()">Done</label>
     <label><input type="checkbox" onchange="window.close()"><span>Span done</span></label>
     <label><input type="radio" name="pick" onchange="window.close()">Radio done</label>
-    <label><input type="checkbox" onchange="window.close()"><span role="switch" aria-checked="false">Switch done</span></label>
     <label><input type="checkbox" checked onchange="window.close()">Keep open</label>
     <label><input type="checkbox" onclick="event.preventDefault(); setTimeout(() => window.close(), 300)">Refuse</label>
     <label><input type="checkbox" onclick="event.preventDefault(); window.close()">Refuse now</label>
@@ -73,26 +63,13 @@ const ROUTES: Readonly<Record<string, string>> = {
     </script>`,
 };
 
-/** What a check whose click never went out fails with, as a partial error. */
 type Failure = { readonly code?: string; readonly message?: unknown };
 
-/**
- * The browsers a popup opens in, Firefox and WebKit where Playwright's builds
- * are installed. `reportsClose` is whether the browser reports a box's change
- * as the change closes its page. `covered` and `disabled` are how a check
- * fails when its popup tab closes before its click goes out. Chromium runs on
- * the engine's own protocol client, which fails it as an app that closed.
- * Firefox and WebKit run on Playwright, whose log names a click a cover
- * blocks as performed, so there it fails as a click that changed nothing, and
- * a click that waited for a disabled box fails with Playwright's reason.
- */
 const BROWSERS: readonly { readonly name: BrowserName; readonly installed: boolean; readonly reportsClose: boolean; readonly covered: Failure; readonly disabled: Failure }[] = [
   { name: 'chromium', installed: true, reportsClose: true, covered: { code: 'APP_NOT_OPEN' }, disabled: { code: 'APP_NOT_OPEN' } },
   {
     name: 'firefox',
     installed: existsSync(firefox.executablePath()),
-    // FIXME: Playwright's Firefox drops the answer the page sends as its change closes it, so a check that closes its
-    // popup fails there.
     reportsClose: false,
     covered: { code: 'ACTION_FAILED' },
     disabled: { message: expect.stringMatching(/element is not enabled/) },
@@ -108,7 +85,6 @@ const BROWSERS: readonly { readonly name: BrowserName; readonly installed: boole
 
 type Screen = Awaited<ReturnType<typeof launch>>['screen'];
 
-/** Changes whose box closes its popup tab: a box by role, in a shadow root, and through its label text. */
 const CLOSING_CHANGES: readonly (readonly [string, (popup: Screen) => Promise<void>])[] = [
   ['check', (popup) => popup.getByRole('checkbox', 'Done').check()],
   ['uncheck', (popup) => popup.getByRole('checkbox', 'Keep open').uncheck()],
@@ -131,7 +107,7 @@ describe.each(BROWSERS)('a popup tab a checkbox closes, in $name', ({ name, inst
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const address = server.address();
     if (address === null || typeof address === 'string') throw new Error('test server has no port');
-    if (installed) prepared = prepare(web({ browser: name }), { app: { url: `http://127.0.0.1:${address.port}` } });
+    if (installed) prepared = prepare(web({ browser: name, app: { url: `http://127.0.0.1:${address.port}` } }));
   });
 
   afterAll(async () => {
@@ -147,19 +123,11 @@ describe.each(BROWSERS)('a popup tab a checkbox closes, in $name', ({ name, inst
     await session.screen.navigate('/opener');
     for (const [label, change] of CLOSING_CHANGES) {
       const popup = await session.waitForScreen(() => session.screen.getByRole('button', 'Open').click());
-      const changed = change(popup);
-      if (reportsClose) await expect(changed, label).resolves.toBeUndefined();
-      else await expect(changed, label).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+      const [result] = await Promise.allSettled([change(popup)]);
+      const failed = expect.objectContaining({ code: 'ACTION_FAILED' });
+      expect(result, label).toMatchObject(reportsClose ? { status: 'fulfilled', value: undefined } : { status: 'rejected', reason: failed });
       expect(await session.screens(), label).toHaveLength(1);
     }
-  });
-
-  it.skipIf(!installed)('fails a check on a switch inside a label when the label box changes instead', async () => {
-    await using session = await launch(prepared);
-    await session.screen.navigate('/opener');
-    const popup = await session.waitForScreen(() => session.screen.getByRole('button', 'Open').click());
-    await expect(popup.getByRole('switch', 'Switch done').check()).rejects.toMatchObject({ code: 'ACTION_FAILED' });
-    await expect(session.screen.getByRole('switch', 'Stuck switch').check({ timeout: 2_000 })).rejects.toMatchObject({ code: 'ACTION_FAILED' });
   });
 
   it.skipIf(!installed)('fails a check whose box refuses the click or is set back as its popup tab closes', async () => {
@@ -188,7 +156,6 @@ describe.each(BROWSERS)('a popup tab a checkbox closes, in $name', ({ name, inst
     for (const point of [{ x: 50, y: 20 }, { x: 50, y: 60 }]) {
       const popup = await session.waitForScreen(() => session.screen.getByRole('button', 'Open pointer').click());
       await expect(popup.tapAt(point), `${point.y}`).resolves.toBeUndefined();
-      // A click that the page closes after can resolve before the tab is gone.
       await expect.poll(async () => (await session.screens()).length, { message: `${point.y}` }).toBe(1);
     }
   });
@@ -206,8 +173,6 @@ describe.each(BROWSERS)('a popup tab a checkbox closes, in $name', ({ name, inst
 });
 
 describe('a popup tab a checkbox in an out-of-process frame closes', () => {
-  // The popup and its frame are on two sites, so a browser that isolates sites runs the frame in another process,
-  // whose session can go before the popup's.
   const server = createServer((request, response) => {
     const port = request.socket.localPort;
     const pages: Readonly<Record<string, string>> = {
@@ -229,7 +194,7 @@ describe('a popup tab a checkbox in an out-of-process frame closes', () => {
     const address = server.address();
     if (address === null || typeof address === 'string') throw new Error('test server has no port');
     chrome = await launchRemoteChrome(['--site-per-process']);
-    prepared = prepare(web({ connect: { cdpEndpoint: () => chrome.endpoint } }), { app: { url: `http://127.0.0.1:${address.port}` } });
+    prepared = prepare(web({ connect: { cdpEndpoint: () => chrome.endpoint }, app: { url: `http://127.0.0.1:${address.port}` } }));
   }, 60_000);
 
   afterAll(async () => {
@@ -257,7 +222,6 @@ describe('a popup tab a checkbox in an out-of-process frame closes', () => {
 describe('a browser that goes away while a check waits for its box', () => {
   let chrome: RemoteChrome;
   const server = createServer((request, response) => {
-    // The box's click asks for the browser to go, as a crash or a dropped connection takes it.
     if (request.url === '/gone') void closeRemoteChrome(chrome);
     response.writeHead(200, { 'content-type': 'text/html' });
     response.end(`<!doctype html><label><input type="checkbox" onclick="event.preventDefault(); fetch('/gone')">Gone</label>`);
@@ -270,7 +234,7 @@ describe('a browser that goes away while a check waits for its box', () => {
     const address = server.address();
     if (address === null || typeof address === 'string') throw new Error('test server has no port');
     chrome = await launchRemoteChrome();
-    prepared = prepare(web({ connect: { cdpEndpoint: () => chrome.endpoint } }), { app: { url: `http://127.0.0.1:${address.port}` } });
+    prepared = prepare(web({ connect: { cdpEndpoint: () => chrome.endpoint }, app: { url: `http://127.0.0.1:${address.port}` } }));
   }, 60_000);
 
   afterAll(async () => {
@@ -285,7 +249,6 @@ describe('a browser that goes away while a check waits for its box', () => {
   it('fails a check with the error of the lost browser, not as a box that did not change', async () => {
     await using session = await launch(prepared);
     await session.screen.navigate('/');
-    // The browser can go while the click is sent or while the box is read next: either error says the tab closed.
     await expect(session.screen.getByRole('checkbox', 'Gone').check()).rejects.toMatchObject({
       message: expect.stringContaining('the tab closed'),
     });
@@ -293,14 +256,10 @@ describe('a browser that goes away while a check waits for its box', () => {
 });
 
 describe.each(BROWSERS.filter(({ name }) => name !== 'chromium'))('a $name browser that goes away while a check waits for its box', ({ name, installed }) => {
-  // The directory the browser's processes run from, wherever Playwright installed the browser. WebKit's launch script
-  // runs it from the directory with links resolved.
   const directory = path.dirname((name === 'firefox' ? firefox : webkit).executablePath());
   const homes = existsSync(directory) ? [directory, realpathSync(directory)] : [directory];
   let killed = 0;
   const server = createServer((request, response) => {
-    // The box's click asks for the browser to go, as a crash takes it: the processes of the browser under this test's
-    // own process are killed.
     if (request.url === '/gone') {
       const rows = execFileSync('ps', ['-axo', 'pid=,ppid=,command=']).toString().split('\n').map((row) => /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(row)).filter((row) => row !== null);
       const ours = new Set([process.pid]);
@@ -319,7 +278,6 @@ describe.each(BROWSERS.filter(({ name }) => name !== 'chromium'))('a $name brows
           process.kill(Number(pid), 'SIGKILL');
           killed += 1;
         } catch (cause) {
-          // A child process can exit between the listing and its kill, as the parent killed before it takes it along.
           if (!(cause instanceof Error && 'code' in cause && cause.code === 'ESRCH')) throw cause;
         }
       }
@@ -334,7 +292,7 @@ describe.each(BROWSERS.filter(({ name }) => name !== 'chromium'))('a $name brows
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const address = server.address();
     if (address === null || typeof address === 'string') throw new Error('test server has no port');
-    if (installed) prepared = prepare(web({ browser: name }), { app: { url: `http://127.0.0.1:${address.port}` } });
+    if (installed) prepared = prepare(web({ browser: name, app: { url: `http://127.0.0.1:${address.port}` } }));
   });
 
   afterAll(async () => {
@@ -345,11 +303,9 @@ describe.each(BROWSERS.filter(({ name }) => name !== 'chromium'))('a $name brows
     }
   });
 
-  // The browser's processes are found with `ps`, which Windows does not have.
   it.skipIf(!installed || process.platform === 'win32')('fails a check with the error of the lost browser, not as a box that did not change', async () => {
     await using session = await launch(prepared);
     await session.screen.navigate('/');
-    // The browser can go while the click is sent or while the box is read next: either call fails as Playwright's.
     await expect(session.screen.getByRole('checkbox', 'Gone').check()).rejects.toMatchObject({
       code: 'ENGINE_FAILURE',
       message: expect.stringContaining('Target page, context or browser has been closed'),

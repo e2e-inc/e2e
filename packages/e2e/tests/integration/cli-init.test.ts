@@ -12,7 +12,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dependencyRange } from '../../src/cli/init/versions.ts';
 import { linkPackageModules, linkWorkspacePackages } from '../helpers/link-workspace.ts';
 
-// Use the built modules, just as config and test imports use the installed packages.
 const loaderModule = '../../dist/config/load.js';
 const { loadConfigModule } = await import(loaderModule) as typeof import('../../src/config/load.ts');
 const resolveModule = '../../dist/config/resolve-run.js';
@@ -27,21 +26,18 @@ const { GATEWAYS } = await import(gatewaysModule) as typeof import('../../src/cl
 const execFileAsync = promisify(execFile);
 const PACKAGE_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const CLI = path.join(PACKAGE_ROOT, 'dist', 'cli', 'bin.js');
-const CONFIG = "import { defineEngine } from 'e2e/engine';\nexport default { targets: [{ name: 'local', engine: defineEngine({ name: 'local', version: '1.0.0', platform: 'test', start: async () => ({ launch: async () => ({ dispose: async () => {} }), dispose: async () => {} }) }) }] };\n";
+const CONFIG = "import { defineEngine } from 'e2e/engine';\nexport default { targets: [{ name: 'local', engine: defineEngine({ name: 'local', version: '1.0.0', platform: 'test', appIdentity: () => 'local', start: async () => ({ launch: async () => ({ dispose: async () => {} }), dispose: async () => {} }) }) }] };\n";
 let dir: string;
 
-/** Links workspace packages into the fixture's node_modules, standing in for an install: the runner as `e2e`, everything else under `@e2e-dev`. */
 function linkPackages(...names: readonly string[]): void {
   linkWorkspacePackages(dir, ...names);
 }
 
-/** Links provider packages the generated config imports (`ai`, a gateway's provider) from this package's own install. */
 function linkModules(...names: readonly string[]): void {
   linkPackageModules(dir, ...names);
 }
 
 beforeEach(() => {
-  // Fixtures under the repository inherit its ESM package and hide this failure.
   dir = mkdtempSync(path.join(os.tmpdir(), 'e2e-init-integration-'));
 });
 
@@ -51,7 +47,6 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-// A project with no lockfile takes the manager that ran init, which is pnpm for this suite; these projects are npm's.
 const NPM_ENV = { ...process.env, npm_config_user_agent: 'npm/11.0.0 node/v24.0.0' };
 
 describe('initializing standalone projects', () => {
@@ -84,7 +79,6 @@ describe('initializing standalone projects', () => {
     expect(readFileSync(path.join(dir, 'CLAUDE.md'), 'utf8')).toContain('.claude/skills/e2e/SKILL.md');
   });
 
-  // A pin on pnpm makes npx exit with EBADDEVENGINES before the handshake, so the pnpm project must not be registered through it.
   it.each([
     ['npm', NPM_ENV, {}, { command: 'npx', args: ['e2e', 'mcp'] }],
     ['pnpm', process.env, { devEngines: { packageManager: { name: 'pnpm', onFail: 'error' } } }, { command: 'pnpm', args: ['exec', 'e2e', 'mcp'] }],
@@ -93,7 +87,6 @@ describe('initializing standalone projects', () => {
     if (manager === 'pnpm') writeFileSync(path.join(dir, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
     await execFileAsync(process.execPath, [CLI, 'init', '--yes', '--mcp', '.codex/config.toml', '--no-install'], { cwd: dir, env });
     linkPackages('e2e');
-    // Linking the package alone does not create the executable shim an install provides.
     const bin = path.join(dir, 'node_modules', '.bin');
     mkdirSync(bin);
     writeFileSync(
@@ -153,21 +146,16 @@ describe('initializing standalone projects', () => {
       const collection = await collect(config);
 
       expect(config.targets).toMatchObject([{ name: 'web', platform: 'web', engine: { name: 'web' } }]);
-      // --yes writes the default gateway as its provider's constructor; the runner implies none, and no key is needed to load it.
       expect(readFileSync(path.join(dir, 'e2e.config.ts'), 'utf8')).toContain("model: gateway('openai/gpt-6-luna-fast'),");
       expect(config.agent.model).toMatchObject({ provider: 'gateway', id: 'openai/gpt-6-luna-fast' });
-      expect(config.targets[0]!.app.base).toMatchObject({ origin: appUrl ?? 'http://localhost:3000' });
+      expect(readFileSync(path.join(dir, 'e2e.config.ts'), 'utf8')).toContain("engine: web({ app: { url: process.env.APP_URL ?? 'http://localhost:3000' } })");
       expect(collection.tests.map((test) => ({ title: test.title, file: test.file }))).toEqual([
         { title: 'app opens', file: 'tests/example.e2e.ts' },
       ]);
     },
   );
 
-  it.each([
-    { ci: '', script: 'dev', reuseExisting: true },
-    { ci: '1', script: 'start', reuseExisting: undefined },
-  ])('loads the Next.js scaffold with CI=$ci and starts the $script script', async ({ ci, script, reuseExisting }) => {
-    vi.stubEnv('CI', ci);
+  it('loads the Next.js scaffold with its app server() service', async () => {
     const app = { kind: 'app', framework: 'Next.js', docs: '/frameworks/nextjs', url: 'http://localhost:3100', dev: 'dev', production: { build: 'build', start: 'start' } } as const;
     const scaffold = createScaffold(['web'], undefined, { app, manager: 'pnpm' });
     writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ type: 'module', devDependencies: scaffold.dependencies }));
@@ -178,9 +166,10 @@ describe('initializing standalone projects', () => {
     const config = resolveConfig(raw, { projectRoot: dir, env: {} });
 
     expect(scaffold.needsAppUrl).toBe(false);
-    expect(config.targets[0]!.app.base).toMatchObject({ origin: 'http://localhost:3100' });
-    expect(config.targets[0]!.app.command).toMatchObject({ executable: 'pnpm', args: ['run', script] });
-    expect(config.targets[0]!.app.command?.reuseExisting).toBe(reuseExisting);
+    expect(scaffold.config).toContain("engine: web({ app: { service: 'app' } })");
+    expect(config.targets[0]!.engine.service).toBe('app');
+    const service = config.services.find((entry) => entry.name === 'app');
+    expect(service?.service.autoStart).toBe(false);
   });
 
   it.each([
@@ -201,14 +190,11 @@ describe('initializing standalone projects', () => {
     const config = resolveConfig(raw, { projectRoot: dir, env: {} });
     const collection = await collect(config);
 
-    expect(config.targets[0]!.app).toMatchObject({
-      base: undefined,
-      identity: platform === 'ios' ? 'Settings' : 'com.android.settings',
-    });
+    expect(scaffold.config).toContain(`app: { bundleId: '${platform === 'ios' ? 'Settings' : 'com.android.settings'}' }`);
+    expect(config.targets[0]).not.toHaveProperty('app');
     expect(config.workers).toBe(1);
     expect(config.targets).toMatchObject([{ name: platform, platform, engine: { name: 'mobile' } }]);
     expect(collection.tests.map((test) => test.title)).toEqual(['Settings opens']);
-    // The engine installs agent-device itself; init writes the engine, never the driver.
     expect(scaffold.dependencies).toHaveProperty('@e2e-dev/mobile');
     expect(scaffold.dependencies).not.toHaveProperty('agent-device');
   });
@@ -258,7 +244,6 @@ describe('initializing standalone projects', () => {
     try {
       const address = server.address();
       if (address === null || typeof address === 'string') throw new Error('expected TCP listener');
-      // The gateway model in the config constructs without a key; only an agent step would need one.
       const env: NodeJS.ProcessEnv = { ...process.env, APP_URL: `http://127.0.0.1:${address.port}` };
       delete env.AI_GATEWAY_API_KEY;
       const { stdout } = await execFileAsync(process.execPath, [CLI, 'run', '--workers', '1', '--no-cache'], { cwd: dir, env });
@@ -266,7 +251,6 @@ describe('initializing standalone projects', () => {
       const manifest = JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8'));
       const webVersion = (JSON.parse(readFileSync(path.resolve(PACKAGE_ROOT, '..', 'web', 'package.json'), 'utf8')) as { version: string }).version;
       expect(manifest.devDependencies['@e2e-dev/web']).toBe(dependencyRange(webVersion));
-      // The engine peers on core, and Yarn installs no peer the project does not list.
       const coreVersion = (JSON.parse(readFileSync(path.resolve(PACKAGE_ROOT, '..', 'core', 'package.json'), 'utf8')) as { version: string }).version;
       expect(manifest.devDependencies['@e2e-dev/core']).toBe(dependencyRange(coreVersion));
       const recorded = JSON.parse(readFileSync(path.join(PACKAGE_ROOT, 'dist', 'cli', 'init', 'sibling-versions.json'), 'utf8')) as Record<string, string>;
@@ -355,7 +339,6 @@ describe('initializing standalone projects', () => {
         /Cannot find package 'e2e' imported from [\s\S]*?e2e is declared in \S+package\.json but is not installed: run pnpm install/,
       ),
     });
-    // Once e2e itself is present, the missing engine package still gets the install hint.
     linkPackages('e2e', 'core');
     await expect(execFileAsync(process.execPath, [CLI, 'run'], { cwd: dir })).rejects.toMatchObject({
       code: 2,
@@ -385,7 +368,7 @@ describe('initializing standalone projects', () => {
     writeFileSync(path.join(dir, 'package.json'), '{}');
     writeFileSync(
       path.join(dir, config),
-      "import { defineEngine } from 'e2e/engine';\n/** @type {import('e2e').E2EConfig} */\nexport default { tests: 'tests/**/*.e2e.js', targets: [{ name: 'local', engine: defineEngine({ name: 'local', version: '1.0.0', platform: 'test', start: async () => ({ launch: async () => ({ dispose: async () => {} }), dispose: async () => {} }) }) }] };\n",
+      "import { defineEngine } from 'e2e/engine';\n/** @type {import('e2e').E2EConfig} */\nexport default { tests: 'tests/**/*.e2e.js', targets: [{ name: 'local', engine: defineEngine({ name: 'local', version: '1.0.0', platform: 'test', appIdentity: () => 'local', start: async () => ({ launch: async () => ({ dispose: async () => {} }), dispose: async () => {} }) }) }] };\n",
     );
     mkdirSync(path.join(dir, 'tests'));
     writeFileSync(path.join(dir, 'tests', 'example.e2e.js'), "import { expect, test } from 'e2e';\n\ntest('plain JavaScript', () => {\n  expect(1 + 1).toBe(2);\n});\n");
@@ -417,7 +400,6 @@ describe('initializing standalone projects', () => {
     mkdirSync(subDir, { recursive: true });
     writeFileSync(path.join(pkgDir, 'package.json'), parentManifest);
 
-    // Install a local e2e bin shim at the workspace root so real npx/npm exec runs the built CLI offline.
     linkPackages('e2e');
     const binDir = path.join(dir, 'node_modules', '.bin');
     mkdirSync(binDir, { recursive: true });
@@ -437,7 +419,6 @@ describe('initializing standalone projects', () => {
     };
     const execOptions = { cwd: subDir, env: execEnv, shell: process.platform === 'win32' };
 
-    // Explicit relative directory argument resolves against INIT_CWD while e2e/ is still empty.
     await execFileAsync(
       'npm',
       ['exec', '--no', '--', 'e2e', 'init', 'nested', '--yes', '--gateway', 'none', '--skills', 'none', '--mcp', 'none', '--no-install'],
@@ -447,7 +428,6 @@ describe('initializing standalone projects', () => {
     expect(existsSync(path.join(pkgDir, 'nested'))).toBe(false);
     expect(readFileSync(path.join(pkgDir, 'package.json'), 'utf8')).toBe(parentManifest);
 
-    // Bare `npx e2e init` inside the subdirectory scaffolds into subDir, not the parent workspace package.
     rmSync(path.join(subDir, 'nested'), { recursive: true, force: true });
     await execFileAsync(
       'npx',

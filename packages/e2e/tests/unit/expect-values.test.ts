@@ -1,11 +1,10 @@
-import { describe, expect as vexpect, it } from 'vitest';
+import { assert, describe, expect as vexpect, it } from 'vitest';
 import { runInNewContext } from 'node:vm';
 import { z } from 'zod';
 import { expect as e2eExpect } from '../../src/expect/index.ts';
 import { TestError } from '@e2e-dev/core/lib/internal/errors';
 import type { WebResponse } from '@e2e-dev/core/lib/types';
 
-/** A response as the web engine returns it; only `url` and `status` matter to toBeOK. */
 function response(status: number, url = 'https://api.test/orders'): WebResponse {
   return {
     url,
@@ -20,15 +19,15 @@ function response(status: number, url = 'https://api.test/orders'): WebResponse 
 }
 
 function failsWith(fn: () => void, pattern: RegExp): void {
+  let error: unknown;
   try {
     fn();
-  } catch (error) {
-    vexpect(error).toBeInstanceOf(TestError);
-    vexpect((error as TestError).code).toBe('ASSERTION_FAILED');
-    vexpect((error as TestError).message).toMatch(pattern);
-    return;
+  } catch (cause) {
+    error = cause;
   }
-  vexpect.fail('expected assertion to fail');
+  assert(error instanceof TestError, 'expected a TestError');
+  vexpect(error.code).toBe('ASSERTION_FAILED');
+  vexpect(error.message).toMatch(pattern);
 }
 
 function refuses(fn: () => void, message: string): void {
@@ -47,8 +46,8 @@ describe('value matchers', () => {
   it('toEqual compares Map and Set entries, not only own keys', () => {
     e2eExpect({ a: [1, { b: 2 }] }).toEqual({ a: [1, { b: 2 }] });
     failsWith(() => e2eExpect({ a: 1 }).toEqual({ a: 2 }), /to equal/);
-    failsWith(() => e2eExpect(new Map([['k', 1]])).toEqual(new Map([['k', 2]])), /to equal/);
-    failsWith(() => e2eExpect(new Set([1])).toEqual(new Set([2])), /to equal/);
+    failsWith(() => e2eExpect(new Map([['k', 1]])).toEqual(new Map([['k', 2]])), /'k' => 1.*to equal.*'k' => 2/);
+    failsWith(() => e2eExpect(new Set([1])).toEqual(new Set([2])), /Set\(1\) \{ 1 \}.*to equal.*Set\(1\) \{ 2 \}/);
   });
 
   it('truthy, falsy, null, undefined, and defined', () => {
@@ -187,6 +186,14 @@ describe('value matchers', () => {
     failsWith(() => e2eExpect(order).not.toMatchObject({ id: 7 }), /not to match object/);
     failsWith(() => e2eExpect(7 as unknown as object).toMatchObject({}), /requires an object/);
     failsWith(() => e2eExpect({}).toMatchObject(null as unknown as object), /takes an object/);
+  });
+
+  it('toMatchObject prints differing Map and Set entries', () => {
+    failsWith(() => e2eExpect(new Map([['sku', 1]])).toMatchObject(new Map([['sku', 2]])), /'sku' => 1.*to match object.*'sku' => 2/);
+    failsWith(
+      () => e2eExpect({ tags: new Set(['paid']) }).toMatchObject({ tags: new Set(['shipped']) }),
+      /Set\(1\) \{ 'paid' \}.*to match object.*Set\(1\) \{ 'shipped' \}/,
+    );
   });
 
   it('toMatchObject compares a RegExp by source and flags, and a URL by its href', () => {

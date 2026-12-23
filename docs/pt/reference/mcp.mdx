@@ -40,6 +40,8 @@ bunx e2e mcp [--config <path>] [--target <name>] [--headed] [--max-sessions <n>]
 ```
 </CodeGroup>
 
+<Fold>
+
 | Flag | Padrão |
 | --- | --- |
 | [`--config <path>`](#config) | descoberta como no `e2e run` |
@@ -78,7 +80,14 @@ Quantas sessões podem ficar abertas ao mesmo tempo, de 1 a 16. No
 e2e mcp --max-sessions 8 # default: 4
 ```
 
+</Fold>
+
 ### Ferramentas
+
+`session` pode ser omitido enquanto exatamente uma sessão está aberta. Veja
+[Várias sessões](#several-sessions).
+
+<Fold>
 
 | Ferramenta | Descrição |
 | --- | --- |
@@ -87,13 +96,10 @@ e2e mcp --max-sessions 8 # default: 4
 | [`call`](#call) | Roda uma ferramenta do catálogo |
 | [`close_session`](#close_session) | Encerra a sessão e a engine dela |
 
-`session` pode ser omitido enquanto exatamente uma sessão está aberta. Veja
-[Várias sessões](#several-sessions).
-
 #### `open_session`
 
-Sem `attach`, inicia uma nova tentativa usando a configuração, a engine e o
-comando do app do alvo. O app abre na URL dele ou inicia do zero em um
+Sem `attach`, inicia uma nova tentativa usando a configuração, a engine e os
+serviços configurados do alvo. O app abre na URL dele ou inicia do zero em um
 dispositivo a partir do [app fixado](/mobile#point-at-your-app). Nenhum build
 é instalado, então um alvo de dispositivo local precisa de `app.bundleId`.
 Retorna o id da sessão, o catálogo e uma linha que identifica a primeira tela:
@@ -104,15 +110,12 @@ resposta traz as ações individuais só pelo nome e pelos argumentos;
 do e2e (`e2e://guide` ou `.agents/skills/e2e/SKILL.md`) antes de escrever ou
 editar um teste.
 
-O resumo indica a URL do app, com a porta atribuída a uma `url` de porta
-livre, e o comando do app: o executável, a URL de prontidão, os nomes em `env`
-e `inheritEnv` e o arquivo de log. Ele não imprime `args`, nem valores de
-`env`, nem o userinfo ou a query da URL. O e2e não inicia nenhum outro
-processo do app, então um banco de dados que o app usa roda fora do e2e.
+O resumo indica a URL do app (sem userinfo nem query) e os serviços em
+execução disponíveis para a sessão.
 
 ```text wrap
-App: http://127.0.0.1:57162/ (port 57162, assigned for the declared port 0).
-Process: app.command "node" (ready at http://127.0.0.1:57162/; env PORT, DATABASE_URL; log .e2e/app.log). e2e starts no other app process for this session; a database or other service the app uses runs outside e2e.
+App: http://127.0.0.1:53187/ (served by service "app").
+Services: app. Every session open on this config file that uses one of them shares it.
 ```
 
 ```txt
@@ -126,8 +129,7 @@ open_session {target: "web", headed: true}
 | `headed` | boolean | não | `true` mostra o navegador ou o simulador desta sessão, `false` os esconde. Sem essa entrada, a sessão segue `--headed`. |
 | `path` | string | não | Onde abrir em vez da raiz do app, como `/settings/members`: na URL do app, ou em um dispositivo sob [`app.linkBase`](/reference/config#linkbase). A sessão abre nessa página. Incompatível com `test`. |
 | `test` | string | não | Um teste para rodar primeiro, indicado como um argumento posicional do `e2e run`. A sessão fica onde o teste parou. Veja [Rodar um teste](#running-a-test). |
-| `engine` | string ou objeto | não | A engine da sessão em um diretório sem arquivo de configuração, como nome de pacote ou `{package, export, options}`. Veja [Sem uma configuração](#without-a-config). |
-| `app` | objeto | não | O app em teste de uma sessão com `engine`, escrito como o [`app`](/reference/config#the-app-under-test) de um alvo. |
+| `engine` | string ou objeto | não | A engine da sessão em um diretório sem arquivo de configuração, como nome de pacote ou `{package, export, options}`, com o app em teste em `options.app`. Veja [Sem uma configuração](#without-a-config). |
 | `attach` | string | não | ID do cabeçalho da pausa de um [teste pausado](#attaching-to-a-held-test). Passe só este campo. |
 
 #### `tools`
@@ -173,9 +175,8 @@ call {tool: "tap", args: {target: "n42"}, session: "<id>"}
 #### `close_session`
 
 Salva uma gravação ainda em andamento, encerra a tentativa e descarta a
-engine. Encerra processos de app e serviços quando a sessão é a última que os
-usa. Use essa ferramenta em uma sessão conectada para se desconectar e deixar
-o teste pausado.
+engine. Encerra os serviços quando a sessão é a última que os usa. Use essa
+ferramenta em uma sessão conectada para se desconectar e deixar o teste pausado.
 
 ```txt
 close_session {session: "<id>"}
@@ -185,9 +186,13 @@ close_session {session: "<id>"}
 | --- | --- | --- | --- |
 | `session` | string | quando várias estão abertas | O id da sessão. |
 
+</Fold>
+
 ### O catálogo
 
 O que `call` pode rodar depende do alvo da sessão.
+
+<Fold>
 
 | Ferramenta do catálogo | Descrição |
 | --- | --- |
@@ -287,7 +292,7 @@ call {tool: "run_code", args: {code: "const rows = screen.getByRole('listitem');
 
 | Entrada | Faz |
 | --- | --- |
-| `code` | O corpo de uma função assíncrona. `screen`, `app`, `expect`, `credentials`, `secrets`, `services`, `console` e `context`, com os membros da engine direto nele (`context.cookies()`, `context.setLocale()`), estão no escopo, inclusive em uma sessão conectada a um teste pausado. |
+| `code` | O corpo de uma função assíncrona. `screen`, `app`, `request`, `expect`, `credentials`, `secrets`, `services`, `console` e `context`, com os membros da engine direto nele (`context.cookies()`, `context.setLocale()`), estão no escopo, inclusive em uma sessão conectada a um teste pausado. |
 | `timeout` | Opcional. Quanto tempo cada ação, matcher, `screen.navigate()` e `screen.back()` espera por padrão, em ms, de 1 a 120000. |
 
 ```txt
@@ -317,7 +322,10 @@ Test lines: 2, 1 failed.
   `console.log` também voltam.
 - Uma linha que falha lança o erro que um teste recebe, com o `code` dele. Sem
   captura, o erro interrompe o código, e o resultado é um resultado de erro. O
-  app fica onde as linhas que passaram o deixaram.
+  app fica onde as linhas que rodaram o deixaram. Uma linha que falhou pode
+  ter agido antes de falhar: uma chamada de `request` que atingiu o tempo
+  limite pode ter chegado ao servidor, então verifique o app antes de enviar
+  uma escrita de novo.
 - Use `await` em cada linha. Linhas sem `await` não rodam em ordem, então uma
   leitura pode terminar antes do toque acima dela. Uma falha não aguardada,
   uma promise que o código deixou rejeitar ou um erro que um callback de
@@ -325,25 +333,50 @@ Test lines: 2, 1 failed.
   que a chamada dele terminou vira um aviso no log do servidor.
 - O código que ainda está rodando depois que a chamada retorna, como uma função
   assíncrona que o código iniciou e não aguardou, continua agindo no app. Essas
-  ações não aparecem no resultado nem no rascunho.
+  ações não aparecem no resultado nem no rascunho. Aguarde a cadeia inteira,
+  por exemplo
+  `await request.get('/first').then(() => request.post('/second'))`.
+  Sem `await`, o POST pode chegar ao servidor sem aparecer em `test_lines`.
 - `expect.soft` guarda as falhas para o fim da chamada, que então falha com
   elas.
 - O resultado lista as linhas que rodaram. Uma leitura mostra o valor dela ali
-  quando o código não retorna nada e não registra nada no log. Caso contrário,
-  use `return` com o valor.
+  quando o código não retorna nada e não registra nada no log. Para
+  `reader.read()` e `iterator.next()` no corpo de uma resposta, o resultado
+  mostra a contagem de chunks e de bytes do stream. Para ver valores
+  específicos, use `return` com eles.
 - As linhas que passam, exceto as leituras, entram no rascunho de
   [`test_lines`](#test_lines) na ordem em que rodaram. Uma leitura é uma
   chamada em `screen` ou em um localizador que resolve com um valor, ou
   `snapshot()` em `app.logs`, em `app.errors`, em `logs` ou `errors` de uma
-  tela, ou em um fluxo de `watch()`. Qualquer outra chamada em `app` ou em um
-  membro da engine em `context` entra no rascunho seja qual for o retorno. Uma
-  chamada que retorna sem uma promise, como `app.logs.subscribe()`, não deixa
-  linha, então adicione essa chamada ao teste você mesmo. Uma inscrição
-  que o código faz termina quando a chamada da ferramenta retorna. Um objeto
-  com que uma chamada resolve, como uma nova aba, ganha uma linha `const` que o nomeia. Uma linha
-  que passa uma função que o servidor chama, como um handler de rota, entra no
-  rascunho com o texto da função e um comentário: declare no teste as variáveis
-  que a função usa. Um `expect(value)` que passa não deixa linha.
+  tela, ou em um stream de `watch()`. Qualquer outra chamada em `app` ou em um
+  membro da engine em `context` entra no rascunho seja qual for o retorno.
+  Chamadas que retornam sem uma promise, como `app.logs.subscribe()`,
+  geralmente não deixam linha. Adicione essas chamadas ao teste você mesmo.
+  Qualquer inscrição que o código cria termina quando a chamada da ferramenta
+  retorna. Um objeto com que uma chamada resolve, como uma nova aba ou uma
+  resposta de `request`, ganha uma linha `const` que o nomeia.
+- O passo da requisição termina nos cabeçalhos, a menos que você defina
+  `integrity`. O rascunho mantém chamadas como `json()` e `text()` para que o
+  teste falhe se a transferência for interrompida antes do fim. Se você ler
+  chunks com `getReader()` ou `for await`, restaure o loop onde o rascunho
+  deixa um comentário. Antes da primeira chamada em `response.body`, o
+  rascunho verifica que o corpo existe, como o TypeScript estrito exige.
+- Para ler um corpo duas vezes, chame `response.clone()` antes da leitura. O
+  rascunho dá nome ao clone ou ao par de streams de `body.tee()` para poder
+  reutilizá-los. Quando você cancela os dois ramos, diretamente ou por meio de
+  leitores, o rascunho aguarda os dois com `Promise.all`. Se outras linhas
+  rodam entre as chamadas, o rascunho inicia o primeiro cancelamento no lugar
+  e aguarda os dois na segunda chamada. Leia ou cancele os corpos não
+  terminados para liberar conexões antes de a sessão fechar. Você pode
+  repassar o corpo de uma resposta, um clone ou um ramo de `tee()` como um
+  upload com `duplex: 'half'`.
+- Um argumento que uma linha não consegue escrever, como um `FormData`,
+  bytes, um stream de upload personalizado, um `Map` ou um iterador de
+  cabeçalhos de uso único, entra no rascunho como uma expressão que lança um
+  erro quando o teste roda e diz o que construir. Uma linha que passa uma
+  função que o servidor chama, como um handler de rota, entra no rascunho com
+  o texto da função e um comentário: declare no teste as variáveis que a
+  função usa. Um `expect(value)` que passa não deixa linha.
 - Cada ação ou matcher em `screen`, `screen.navigate()` e `screen.back()`
   espera `timeout` por padrão. Um `timeout` nas opções da própria linha o
   substitui. Sem `timeout`, cada um espera 5000 ms, ou o
@@ -354,7 +387,8 @@ Test lines: 2, 1 failed.
   `assertion` ou `navigation` seguem a mesma regra. Os membros com orçamento
   `lifecycle` mantêm os tempos limite de teste, assim como `app.open()`,
   `app.close()` e `context.storage`. Os membros com orçamento `test`
-  compartilham o limite de 5 minutos da chamada.
+  compartilham o limite de 5 minutos da chamada. Uma chamada de `request`
+  espera `actionTimeout` ou o próprio `timeout`.
 - `await import()` aceita um módulo nativo do Node ou o caminho absoluto de um
   arquivo. Um caminho relativo é resolvido a partir da instalação do próprio
   e2e, não do projeto.
@@ -419,6 +453,11 @@ Test line: await screen.getByRole("button", "Sign in").tap();
   Uma linha que falharia nunca é impressa.
 - Uma ação que falhou não imprime nem registra linha. O rascunho mostra uma
   ação sem linha como um comentário `//`.
+- O `screen` de um teste continua na
+  [primeira aba](/reference/context#which-screen-a-call-goes-to). Para uma
+  ação em outra aba, o rascunho indica `context.screens()`, mesmo que essa aba
+  seja a única que sobrou. Na web, `screen.navigate()` ou `app.open()` pode
+  reabrir a primeira aba, e as ações dela voltam a ganhar linhas.
 
 | Ação | Linha |
 | --- | --- |
@@ -432,10 +471,10 @@ Test line: await screen.getByRole("button", "Sign in").tap();
 | `upload` | `setInputFiles(files)` fora de frames |
 | `scroll_to` até um nó | `scrollIntoView()` |
 | `navigate`, `back` | `screen.navigate(url)`, com uma URL na origem do app escrita como caminho. O rascunho inclui `screen.back()` quando a engine aceita essa chamada em testes. |
-| `tap_at` onde a engine aceita um ponto solto | `screen.tapAt({ x, y })` em pixels CSS do viewport, com um comentário dizendo que um ponto só vale enquanto o layout não muda |
+| `tap_at` onde a engine aceita um ponto solto | `screen.tapAt({ x, y })` na unidade lógica do viewport (pixels CSS na web, pontos no iOS e no macOS, [dp](/reference/mobile#coordinates) por padrão no Android), com um comentário dizendo que um ponto só vale enquanto o layout não muda |
 | `tap_at`, `hover_at`, `type_at`, `press_at`, `select_at` no controle listado sob o ponto | A linha do controle, como em `tap`, `hover`, `type`, `press` e `select` por id |
 | `drag_at` entre dois controles listados | `dragTo(locator)` |
-| `swipe_at` | `screen.swipe({ from, to })` em pixels do viewport, com o mesmo comentário |
+| `swipe_at` | `screen.swipe({ from, to })` na mesma unidade lógica, com o mesmo comentário |
 
 Sem linha: `type` ou `press` sem alvo, `press` com `times` acima de 1, `scroll`,
 `scroll_to` até um texto, `dismiss_keyboard`, `resize_viewport` (defina o
@@ -536,6 +575,8 @@ que passa `foldTools(...)` recebe `fold` para um dispositivo dobrável.
 | `INVALID_CONFIG` | Uma ferramenta do projeto com o nome de uma embutida, ao carregar a configuração. |
 | `UNKNOWN_TOOL` | Um nome que não está no catálogo. A mensagem lista os nomes. |
 
+</Fold>
+
 ## Configuração
 
 O servidor vem com o `e2e`. O `e2e init` se oferece para registrá-lo em
@@ -612,10 +653,15 @@ Yarn 1) ou `bunx e2e mcp`. Manualmente:
   falha em um terminal com `EBADDEVENGINES`, o `devEngines` do projeto fixa
   outro gerenciador de pacotes. Registre o comando desse gerenciador, como
   `pnpm exec e2e mcp`.
-- **Serviços.** A primeira sessão em um arquivo de configuração que vê um
-  [serviço](/services) inicia esse serviço, e o serviço é encerrado quando a
-  última dessas sessões fecha. Um comando de app que leu um serviço o mantém
-  rodando até o comando ser encerrado.
+- **Serviços.** Um [serviço](/services) inicia quando abre a primeira sessão
+  em um arquivo de configuração que o usa, e é encerrado quando todas as
+  sessões que o usam fecham. Uma sessão usa os serviços que o alvo dela vê e
+  todos os serviços de que eles [precisam](/reference/config#services). Um
+  serviço continua rodando enquanto outro serviço em execução precisa dele,
+  então todo serviço é encerrado antes dos serviços de que ele precisa. Um
+  serviço em execução mantém a configuração com que iniciou, então feche todas
+  as sessões que o usam para aplicar a esse serviço uma edição na
+  configuração.
 
 O servidor também está listado no
 [MCP Registry](https://registry.modelcontextprotocol.io) como
@@ -638,27 +684,29 @@ Em um diretório sem arquivo de configuração, `open_session` precisa de
 padrão, então a sessão não tem credenciais, segredos nem ferramentas do projeto.
 
 ```txt
-open_session {engine: "@e2e-dev/web", app: {url: "http://localhost:3000"}}
-open_session {engine: {package: "@e2e-dev/mobile", options: {platform: "ios"}}, app: {bundleId: "com.example.app"}}
-open_session {engine: "@e2e-dev/desktop", app: {bundleId: "com.apple.calculator"}}
+open_session {engine: {package: "@e2e-dev/web", options: {app: {url: "http://localhost:3000"}}}}
+open_session {engine: {package: "@e2e-dev/mobile", options: {platform: "ios", app: {bundleId: "com.example.app"}}}}
+open_session {engine: {package: "@e2e-dev/desktop", options: {app: {bundleId: "com.apple.calculator"}}}}
 ```
 
 As instruções do servidor dizem ao agente que ele pode abrir um app desktop
 dessa forma, então um pedido como “abra a calculadora” chega ao `e2e mcp`
 diretamente (veja [Use um app desktop](/coding-agents#use-a-desktop-app)).
 
-Para passar opções, ou para indicar um export, escreva `engine` como um
-objeto:
+Escreva `engine` como um objeto para passar à factory as opções dela, entre
+elas o app, ou para indicar um export:
 
 | Campo | Tipo | Faz |
 | --- | --- | --- |
 | `package` | string | O pacote a carregar. Pode trazer um subcaminho, como `@e2e-dev/testmu/web`. |
 | `export` | string | O export a chamar. Padrão: o export default. |
-| `options` | objeto | As opções que a factory recebe, como em um `e2e.config.ts`. |
+| `options` | objeto | As opções que a factory recebe, como em um `e2e.config.ts`, com o app em teste em `app`. |
 
-- **Só um nome de pacote** chama o export default do pacote sem opções.
-  `@e2e-dev/web`, `@e2e-dev/mobile`, `@e2e-dev/desktop` e
-  `@e2e-dev/electron` exportam a própria factory dessa forma. [Sua própria engine](/writing-an-engine#open-it-by-name) pode fazer o mesmo.
+- **Só um nome de pacote** chama o export default do pacote sem opções. As
+  engines embutidas precisam de um app, então passe `options` para elas.
+  `@e2e-dev/web`, `@e2e-dev/mobile`, `@e2e-dev/desktop` e `@e2e-dev/electron`
+  exportam a própria factory dessa forma. [Sua própria
+  engine](/writing-an-engine#open-it-by-name) pode fazer o mesmo.
 - **Uma opção pode ser outra chamada de factory.** O servidor lê o valor de
   uma opção como uma chamada quando o valor tem `package` e nenhuma chave além
   de `export` e `options`. O servidor faz essa chamada primeiro e passa o
@@ -669,14 +717,14 @@ objeto:
   open_session {
     engine: {package: "@e2e-dev/mobile", options: {
       platform: "ios",
+      app: {bundleId: "com.example.app"},
       device: {package: "@e2e-dev/limrun", export: "limrun", options: {region: "eu"}}
-    }},
-    app: {bundleId: "com.example.app"}
+    }}
   }
   ```
 
   A chamada acima monta
-  `mobile({ platform: 'ios', device: limrun({ region: 'eu' }) })`. O
+  `mobile({ platform: 'ios', app: { bundleId: 'com.example.app' }, device: limrun({ region: 'eu' }) })`. O
   provedor lê a chave de API dele do ambiente do servidor.
 - **Busca.** O servidor procura cada pacote no projeto, depois ao lado do `e2e`
   em execução, depois em `~/.e2e/engines`. Se o pacote não estiver instalado, o
@@ -685,15 +733,15 @@ objeto:
   `npm install --prefix ~/.e2e/engines @e2e-dev/web e2e@<version> @e2e-dev/core@<version>`.
   Um import de `~/.e2e/engines` que falha dá o mesmo comando para
   atualizar a instalação. Reinicie o servidor depois de rodar o comando.
-- **`app`** aceita todas as chaves que o
-  [`app`](/reference/config#the-app-under-test) de um alvo aceita, como
-  [`launchArguments`](/reference/config#launcharguments),
-  [`permissions`](/reference/config#permissions) e
-  [`command`](/reference/config#command), e é verificado da mesma forma.
-  `@e2e-dev/web` precisa de `url`. `@e2e-dev/mobile` e `@e2e-dev/desktop`
-  precisam de `bundleId` ou `appPath`. `@e2e-dev/electron` precisa de
-  `appPath`, ou de nenhuma chave para um app empacotado indicado por
-  `options: {executablePath}`.
+- **`options.app`** aceita as chaves que o
+  [`app`](/reference/config#the-app-under-test) da factory da engine aceita,
+  como [`launchArguments`](/reference/config#launcharguments) e
+  [`permissions`](/reference/config#permissions), e é verificado da mesma
+  forma. `@e2e-dev/web` precisa de `url`. `@e2e-dev/mobile` e
+  `@e2e-dev/desktop` precisam de `bundleId` ou `appPath`. `@e2e-dev/electron`
+  precisa de `appPath`, ou de nenhuma chave para um app empacotado indicado por
+  `executablePath`. Uma sessão sem configuração não inicia nenhum serviço:
+  inicie o app você mesmo.
 - **Arquivos.** A raiz do projeto é o diretório de trabalho do servidor, e a
   sessão escreve `.e2e/` ali.
 - **Testes.** `e2e run` e `open_session {test}` precisam de uma configuração.
@@ -707,8 +755,8 @@ objeto:
 | --- | --- |
 | `CONFIG_NOT_FOUND` | `open_session` sem `engine`, e o diretório não tem configuração. |
 | `ENGINE_NOT_INSTALLED` | Um pacote que `engine` indica não está em nenhum dos três lugares da busca. |
-| `INVALID_ARGUMENT` | `package` não é um nome de pacote, `export` não é um nome de export, `engine` vem com `target`, `config` ou `test`, ou o diretório tem uma configuração. Também `app` sem `engine`. |
-| `INVALID_CONFIG` | O export indicado não é uma função, uma factory recusou as `options` dela, a factory da engine não retornou nenhuma engine, ou a engine recusou `app`. Para um export que não é uma função, a mensagem lista as funções do pacote. |
+| `INVALID_ARGUMENT` | `package` não é um nome de pacote, `export` não é um nome de export, `engine` vem com `target`, `config` ou `test`, ou o diretório tem uma configuração. |
+| `INVALID_CONFIG` | O export indicado não é uma função, uma factory recusou as `options` dela, a factory da engine não retornou nenhuma engine, ou a factory recusou `options.app`. Para um export que não é uma função, a mensagem lista as funções do pacote. |
 
 ## Saída
 
@@ -750,8 +798,8 @@ Os limites de inatividade e de duração valem para sessões que abrem a própri
 tentativa.
 
 O cliente se desconecta quando fecha o stdin do servidor ou cai. Então todas
-as sessões fecham, os comandos do app que as sessões iniciaram são encerrados
-e o servidor termina.
+as sessões fecham, os serviços que as sessões iniciaram são encerrados e o
+servidor termina.
 
 As sessões impõem as mesmas regras que os testes:
 
@@ -802,7 +850,9 @@ pausado, como o código de uma sessão normal, então o `activate()` de uma jane
 do desktop ali muda a janela que o teste lê depois de ser retomado. Essa
 ferramenta compartilha `app.logs` e `app.errors` com o teste pausado, então o seu código
 vê as entradas registradas antes da pausa, e o teste, depois de ser retomado,
-vê as entradas registradas durante a sua chamada.
+vê as entradas registradas durante a sua chamada. O `request` dessa ferramenta é
+o embutido, mesmo quando o teste pausado sobrescreve `request` com
+`test.extend()`: as chamadas do código são da sessão, não do teste.
 
 O relatório e o trace registram os passos do próprio teste. Logs do app e
 atualizações de tela de uma chamada da sessão conectada podem aparecer no trace se
@@ -862,10 +912,18 @@ On screen, closest to what the locator asked for:
   nenhuma verificação confirmou. O cache se consolida quando o corpo termina,
   então uma verificação em `afterEach` não confirma nada.
   [`cache.strict`](/reference/config#cache) vale como em uma execução.
-- **O que fica de fora.** Nenhum resultado de teste, relatório ou página de
-  trace. As novas tentativas e os modos `trace` e `video` do teste não se
-  aplicam. A captura de tela da falha e `screen-at-failure.txt` vão para o
-  diretório de artefatos da sessão.
+- **Erros do app.** Com [`failOnAppError`](/reference/config#failonapperror)
+  ativado para o teste, um erro que o app lançou e que nada capturou faz o
+  teste falhar quando o corpo termina. Depois que o teste passou,
+  `close_session` informa o que o app lançou a partir dali, enquanto as
+  ferramentas da sessão o controlavam ou durante a desmontagem, como uma
+  linha `Cleanup (afterEach): APP_ERROR`. Os clientes que o teste deixou
+  abertos continuam abertos até então, e fecham antes dessa verificação.
+- **O que fica de fora.** Nenhum resultado de teste, relatório, página de trace
+  ou [arquivo de log do app](/reference/config#app-log-files). As novas
+  tentativas e os modos `trace` e `video` do teste não se aplicam. A captura de
+  tela da falha e `screen-at-failure.txt` vão para o diretório de artefatos da
+  sessão.
 - **Capturas de tela.** Cada sessão conta como uma execução própria para
   `toHaveScreenshot`: uma captura de tela armazenada que uma sessão escreve
   serve de comparação na próxima.
@@ -879,20 +937,22 @@ On screen, closest to what the locator asked for:
 | `NO_TESTS` | `test` não seleciona nenhum teste que possa rodar. A mensagem indica a causa, como no `e2e run`. |
 | `TEST_AMBIGUOUS` | `test` seleciona vários testes. A mensagem os lista como `file:line`. |
 | `SESSION_TEST_UNSUPPORTED` | O teste está em um grupo serial, precisa de um teste de preparação por `session` ou `sessions`, ou roda como vários agentes. |
+| `UNSUPPORTED_CAPABILITY` | `failOnAppError` está ativado para o teste e a sessão não informa erros. A sessão fecha antes de o teste rodar. |
 | `COLLECTION_ERROR` | Um arquivo de teste falha na coleta, como no `e2e run`. |
 
 ## Rodar testes ao lado de uma sessão
 
 Uma sessão pode ficar aberta enquanto o `e2e run` roda a suíte, para que o
-agente possa ir depois à tela de uma falha. Na web, o `app` do alvo decide se
-os dois podem rodar ao mesmo tempo:
+agente possa ir depois à tela de uma falha. Na web, o serviço
+[`server()`](/reference/config#server) do app decide se os dois podem rodar ao
+mesmo tempo:
 
-| `app` do alvo | `e2e run` enquanto uma sessão está aberta |
+| App | `e2e run` enquanto uma sessão está aberta |
 | --- | --- |
-| Sem `command` | Os dois compartilham o servidor que você mesmo iniciou. |
-| `url` na porta [`0`](/web#let-the-runner-pick-the-port) | Cada um inicia o próprio servidor. Servidores como o `next dev` não permitem duas instâncias no mesmo diretório. |
-| `command` com [`reuseExisting: true`](/web#starting-your-app) | A execução reutiliza o servidor da sessão. Fechar a sessão encerra esse servidor. |
-| `command` em uma porta fixa sem `reuseExisting` | Falha porque a porta já está em uso. |
+| Sem `server()` | Os dois compartilham o servidor que você mesmo iniciou. |
+| `server()` sem `port` | Cada um inicia o próprio servidor, na própria porta. |
+| `server()` em uma `port` fixa com [`reuseExisting: true`](/web#starting-your-app) | A execução reutiliza o servidor da sessão. Fechar a sessão encerra esse servidor. |
+| `server()` em uma `port` fixa sem `reuseExisting` | Falha com `APP_ALREADY_RUNNING`. |
 
 - Na CI, o e2e ignora `reuseExisting`, então uma porta fixa se comporta como
   na última linha.
@@ -925,24 +985,23 @@ assim: cada um abre uma sessão e passa o id dela em todo `tools`, `call` e
   cada sessão recebe as próprias instâncias de engine. Uma sessão que roda um
   teste carrega os arquivos de teste da mesma forma. Uma engine criada dentro de
   um pacote é uma instância só, que todas as sessões compartilham.
-- Sessões no mesmo comando do app compartilham o processo dele: a primeira
-  sessão o inicia, e ele é encerrado quando a última delas fecha. Uma URL
-  declarada com a porta `0` recebe uma porta própria em cada sessão e,
-  portanto, um processo próprio.
-- Quando um comando de app compartilhado se encerra sozinho (inclusive com
-  código de saída `0`, como no `e2e run`), o servidor encerra o que sobrou do
-  grupo de processos dele (no macOS e no Linux), registra o encerramento como
-  um aviso (com a saída recente do comando quando o comando define
-  [`log`](/web#let-the-runner-start-it)) e inicia o comando de novo para a
-  próxima sessão. As sessões que já estavam abertas não são reiniciadas; em uma
-  porta fixa, o próximo carregamento de página delas só chega ao app reiniciado
-  enquanto uma sessão aberta depois do encerramento continuar aberta, porque
-  fechar a última sessão mais nova encerra o comando reiniciado. Feche e abra
-  de novo as sessões mais antigas para que elas segurem o comando reiniciado e
-  comecem do zero.
+- Sessões no mesmo arquivo de configuração compartilham cada serviço de que
+  precisam: a primeira sessão que precisa de um serviço o inicia, e ele é
+  encerrado quando a última delas fecha. Uma sessão só inicia os serviços de
+  que o alvo dela precisa.
+- Quando um `server()` compartilhado se encerra sozinho (inclusive com código
+  de saída `0`, como no `e2e run`), o servidor encerra o que sobrou do grupo
+  de processos dele (no macOS e no Linux), registra o encerramento como um
+  aviso (com a saída recente do processo quando o serviço define
+  [`log`](/web#let-the-runner-start-it)) e inicia o processo de novo para a
+  próxima sessão que precisar dele. As sessões que já estavam abertas não são
+  reiniciadas. Sem uma `port` fixa, o servidor reiniciado escuta em uma nova
+  porta, então feche e abra de novo as sessões mais antigas para chegar a ele.
 - No mobile, cada sessão precisa do próprio simulador ou emulador: declare um
   alvo por dispositivo, cada um indicando o seu `device`, e abra cada sessão
-  no próprio alvo.
+  no próprio alvo. Para controlar um dispositivo que uma sessão do
+  agent-device já detém, defina `AGENT_DEVICE_SESSION` ou o
+  [`session`](/reference/mobile#session) da engine como essa sessão.
 
 ## Recursos
 
@@ -957,7 +1016,7 @@ assim: cada um abre uma sessão e passa o id dela em todo `tools`, `call` e
 | `0` | O cliente se desconecta, com ou sem uma sessão aberta, ou um primeiro sinal encerra o servidor de forma limpa. |
 | `1` | Um erro não capturado encerra o servidor. |
 | `2` | A linha de comando é inválida. |
-| `130` | Um segundo `SIGINT` ou `SIGTERM` interrompe o encerramento depois de matar os grupos de processos dos apps gerenciados. |
+| `130` | Um segundo `SIGINT` ou `SIGTERM` interrompe o encerramento depois de matar os grupos de processos dos servidores gerenciados. |
 | O [código de categoria](/reference/cli#exit-codes) do erro | Uma falha na inicialização. |
 
 Falhas de configuração e de engine voltam como erros de ferramenta com os

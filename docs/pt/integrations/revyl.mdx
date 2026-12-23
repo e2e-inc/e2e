@@ -41,8 +41,8 @@ URL `https` que o Revyl consiga baixar.
 
 Defina `device: revyl({ app, device })` na engine mobile. O `app` é a URL
 `https` do build, e o `device` é um modelo do catálogo do Revyl. Para testar
-um build local em vez disso, deixe `app` de fora e defina o `app.appPath` do
-alvo.
+um build local em vez disso, deixe `app` de fora e defina o `app.appPath` da
+engine.
 
 ```ts title="e2e.config.ts"
 import type { E2EConfig } from 'e2e';
@@ -56,16 +56,17 @@ export default {
       engine: mobile({
         platform: 'ios',
         device: revyl({ app: 'https://builds.example.com/MyApp-simulator.zip', device: 'iPhone 17 Pro Max', osVersion: 'iOS 27.0' }),
+        app: { bundleId: 'com.example.app' },
       }),
-      app: { bundleId: 'com.example.app' },
     },
     {
       name: 'android',
       engine: mobile({
         platform: 'android',
+        coordinates: 'px',
         device: revyl({ app: 'https://builds.example.com/app.apk', device: 'Pixel 7' }),
+        app: { bundleId: 'com.example.app' },
       }),
-      app: { bundleId: 'com.example.app' },
     },
   ],
   workers: 2,
@@ -77,15 +78,14 @@ O Revyl instala o `app` ao iniciar cada dispositivo, então não defina
 `app.appPath` no alvo. Para Android, `bundleId` é o nome do pacote do app.
 
 Sem `app`, cada dispositivo começa sem nenhum app, e o provedor de dispositivos
-faz upload do `app.appPath` do alvo para o dispositivo e instala esse build
+faz upload do `app.appPath` da engine para o dispositivo e instala esse build
 nele: um `.app` de simulador iOS em zip ou um `.apk` Android. Não chame também
 `app.install()` para esse build, porque isso faz um segundo upload dele.
 
 ```ts title="e2e.config.ts"
 {
   name: 'android-local',
-  engine: mobile({ platform: 'android', device: revyl({ device: 'Pixel 7' }) }),
-  app: { appPath: './build/app-debug.apk', bundleId: 'com.example.app' },
+  engine: mobile({ platform: 'android', coordinates: 'px', device: revyl({ device: 'Pixel 7' }), app: { appPath: './build/app-debug.apk', bundleId: 'com.example.app' } }),
 }
 ```
 
@@ -114,7 +114,7 @@ test('opens the cart', async ({ app, screen }) => {
 
 | Opção | Padrão | Finalidade |
 | --- | --- | --- |
-| `app` | nenhum; nesse caso, o `app.appPath` do alvo é instalado | URL `https` do build. Um caminho local é recusado, já que o Revyl não consegue ler o caminho; use `app.appPath` para um build local. |
+| `app` | nenhum; nesse caso, o `app.appPath` da engine é instalado | URL `https` do build. Um caminho local é recusado, já que o Revyl não consegue ler o caminho; use `app.appPath` para um build local. |
 | `device` | obrigatório | Modelo do dispositivo como aparece na lista do Revyl, por exemplo `iPhone 17 Pro Max` ou `Pixel 7`. |
 | `osVersion` | o padrão do Revyl para o modelo | Versão do sistema operacional como aparece na lista do Revyl, por exemplo `iOS 27.0` ou `Android 14`. |
 
@@ -157,6 +157,10 @@ com `INVALID_CONFIG`.
   digitada no campo em foco. No Android, o erro vem antes de qualquer envio.
   No iOS, `locator.press('Backspace')` primeiro toca em um campo sem foco, o
   que só dá foco a ele. Use `clear()` ou `fill()`.
+- O Revyl Android não informa a densidade de tela, então leituras de tela e
+  ações em um ponto falham com `UNSUPPORTED_CAPABILITY` no modo dp padrão.
+  Defina [`coordinates: 'px'`](/reference/mobile#coordinates) em
+  `mobile({ platform: 'android', ... })` para alvos Revyl Android.
 - `setAppearance` e `setPermission` funcionam nas duas plataformas, mas os
   simuladores iOS do Revyl recusam as permissões `camera` e `notifications`.
   `setOrientation` gira um dispositivo Android para os quatro lados, e um
@@ -210,8 +214,8 @@ export default {
       engine: web({
         browser: revylBrowsers({ app: '<Revyl Web app id>', url: 'https://staging.example.com', viewport: { width: 1280, height: 800 } }),
         viewport: null,
+        app: { url: 'https://staging.example.com' },
       }),
-      app: { url: 'https://staging.example.com' },
     },
   ],
 } satisfies E2EConfig;
@@ -259,6 +263,35 @@ com `INVALID_CONFIG`.
   sessão de qualquer worker que tenha caído antes de conseguir fazer isso.
   Se a própria execução cair, o Revyl encerra cada sessão depois de
   `idleTimeoutSeconds` sem atividade.
+
+## Cache de replay no Revyl
+
+O [cache de replay](/cache) funciona nos navegadores, simuladores iOS e
+emuladores Android do Revyl da mesma forma que localmente. As entradas ficam no
+runner, em `.e2e/cache` a menos que você defina outro diretório ou um
+`cache.store` personalizado, e têm como chave o alvo e a engine dele, não a
+sessão ou o dispositivo do Revyl. Uma execução em um dispositivo limpo reproduz
+os passos de `agent.act` que uma execução anterior gravou, sem chamadas ao
+modelo, quando cada passo começa onde foi gravado; um passo que não começa lá
+passa o controle para o modelo. `agent.assert`, `agent.waitFor` e
+`agent.extract` sempre chamam o modelo.
+
+```ts
+await app.open();
+await agent.act('Open the General settings screen');
+await expect(screen.getByText('About').first()).toBeVisible();
+```
+
+- Termine cada teste com uma asserção. No modo `read-write`, o e2e salva um
+  passo somente depois que uma verificação passa.
+- Para um site publicado em URLs de preview, defina
+  a [`identity`](/reference/config#appidentity) do alvo para que as gravações
+  sejam reproduzidas entre deploys.
+- Em um dispositivo, um passo só é reproduzido na tela em que foi gravado,
+  nomeada pelo app e pelo
+  [título da tela](/reference/mobile#replay-cache-on-a-device). Telas de um
+  mesmo app que não têm título compartilham o mesmo nome, então a verificação
+  inicial não as diferencia.
 
 ## Próximos passos
 

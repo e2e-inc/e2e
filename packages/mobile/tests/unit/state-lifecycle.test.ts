@@ -1,5 +1,3 @@
-/** Unit tests for session state lifecycle, dirty-state scrubbing, core launch() round-trip, and DeviceProvider.storage. */
-
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
@@ -101,7 +99,6 @@ describe('mobile session state lifecycle', () => {
     await startAttempt(h);
     expect(existsSync(sim.keychainPath)).toBe(false);
 
-    // Failed capture still scrubs on handle dispose, and failed handle dispose retries on worker dispose.
     writeFileSync(path.join(sim.dataDir, 'Documents', 'token.txt'), 'bob-secret');
     writeFileSync(sim.keychainPath, makeFakeSqlite('kc-bob'));
     const failCap = createIosRunner(new Map([['UDID-RETRY', { dataDir: sim.dataDir, keychainPath: sim.keychainPath }]]), { backupReturnsUndefined: true });
@@ -206,19 +203,17 @@ describe('mobile session state lifecycle', () => {
     h.fake.respond('devices.list', () => [{ platform: 'ios', target: 'mobile', kind: 'simulator', id: 'UDID-CORE', name: 'iPhone', booted: true, identifiers: {} }]);
     h.fake.respond('command.prepare', () => ({ action: 'ios-runner', platform: 'ios', deviceId: 'UDID-CORE', deviceName: 'iPhone', kind: 'simulator', durationMs: 1, runner: {}, connectMs: 1, healthCheckMs: 1, timing: { totalMs: 1, additiveParts: { connectAfterBuildMs: 1, healthCheckMs: 1 }, containment: { healthCheckMs: [] }, note: '' }, message: 'ok' }));
 
-    const app = { bundleId: 'com.example.core' };
-    await using first = await launch(h.engine, { app });
+    await using first = await launch(h.engine);
     const storage = await first.storage.get();
     await first.dispose();
     expect(existsSync(path.join(sim.dataDir, 'Documents', 'auth.txt'))).toBe(false);
 
-    await using second = await launch(h.engine, { app, storage });
+    await using second = await launch(h.engine, { storage });
     expect(readFileSync(path.join(sim.dataDir, 'Documents', 'auth.txt'), 'utf8')).toBe('signed-in-user');
     expect(defaults.get('com.example.core.plist')).toContain('alice');
     await second.dispose();
     expect(existsSync(path.join(sim.dataDir, 'Documents', 'auth.txt'))).toBe(false);
 
-    // Cancellation and timeout.
     const hangingRunner: StateCommandRunner = {
       hostPlatform: 'darwin',
       execText: (_f, _a, { signal }) => new Promise((_res, rej) => signal.addEventListener('abort', () => rej(new Error('aborted')), { once: true })),
@@ -337,8 +332,6 @@ describe('DeviceProvider.storage seam', () => {
     });
     releaseRestore?.();
 
-    // Failed handle dispose retries clear during worker dispose; if worker scrub still fails, session reuse is revoked
-    // and a replacement worker on the same prepared slot refuses to start until clear() succeeds.
     failClearsRemaining = 3;
     let closedSessions = 0;
     h.fake.respond('sessions.close', () => {
@@ -354,11 +347,9 @@ describe('DeviceProvider.storage seam', () => {
     expect(clearCalls).toBe(5);
     expect(closedSessions).toBe(1);
 
-    // Replacement worker on the original prepared binding cannot start while clear() keeps failing.
     await expect(h.start({ resource: prepared.resources![0]! })).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
     expect(clearCalls).toBe(6);
 
-    // Once clear() recovers, a replacement worker clears the dirty app on start before serving any handle.
     await h.start({ resource: prepared.resources![0]! });
     expect(clearCalls).toBe(7);
   });
@@ -438,7 +429,6 @@ describe('DeviceProvider.storage seam', () => {
             });
             return;
           }
-          // Second restore never settles within dispose cleanup budget.
           await new Promise<void>(() => undefined);
         },
         clear: async () => {
@@ -457,8 +447,6 @@ describe('DeviceProvider.storage seam', () => {
     });
     await h.start({ resource: prepared.resources![0]! });
 
-    // 1. Restore times out BEFORE calling onMutate; handle dispose waits for it to settle,
-    // observes the late onMutate, and runs clear() strictly after restore finishes.
     const hLate = await h.open();
     await expect(hLate.storage!.set(blobState({}), stateCall(20))).rejects.toMatchObject({
       code: 'OPERATION_TIMEOUT',
@@ -470,8 +458,6 @@ describe('DeviceProvider.storage seam', () => {
     await ending;
     expect(events).toEqual(['restore-late-mutate', 'clear']);
 
-    // 2. Restore times out and never settles; worker dispose fails to drain, revokes session reuse,
-    // and blocks any replacement worker on the same prepared binding from starting.
     const hStuck = await h.open();
     await expect(hStuck.storage!.set(blobState({}), stateCall(20))).rejects.toMatchObject({
       code: 'OPERATION_TIMEOUT',
@@ -526,20 +512,17 @@ describe('DeviceProvider.storage seam', () => {
     await h.start({ resource: prepared.resources![0]! });
     const handle = await h.open();
 
-    // Touch app A (restore), then install a different build from appPath (app B) and capture app B.
     await h.surface.installApp('/builds/app.app', {}, new AbortController().signal);
     await handle.storage!.set(blobState({}), stateCall());
     await h.surface.installApp('/builds/app.app', {}, new AbortController().signal);
     await handle.storage!.get(stateCall());
 
-    // Leave a timed-out device command in `inflight`.
     const openAbort = new AbortController();
     const pendingOpen = h.surface.openApp('com.example.b', {}, openAbort.signal);
     await vi.waitFor(() => expect(h.fake.methods()).toContain('apps.open'));
     openAbort.abort();
     await expect(pendingOpen).rejects.toMatchObject({ code: 'CANCELLED' });
 
-    // handle dispose waits for the in-flight device command before clearing BOTH com.example.a and com.example.b.
     const ending = handle.dispose({ timeoutMs: 10_000, signal: new AbortController().signal });
     await new Promise((resolve) => setTimeout(resolve, 25));
     expect(events).toEqual([]);

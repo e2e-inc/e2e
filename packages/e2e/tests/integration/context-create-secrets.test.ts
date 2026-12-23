@@ -1,9 +1,7 @@
-/** A named client's secrets stay redacted through teardown. Standalone launches have their own lifetime. */
-
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { createFakeEngine, FAKE_APP } from '../helpers/fake-engine.ts';
+import { createFakeEngine } from '../helpers/fake-engine.ts';
 import { engineConfig } from '../helpers/fixture-config.ts';
 import { gate } from '../helpers/gate.ts';
 import { contentsUnder, resultByTitle, runProject } from '../helpers/run-project.ts';
@@ -54,7 +52,7 @@ test('invalid launches', async ({ launch }) => {
       { 'tests/made.e2e.ts': made(target) },
       {
         config: {
-          targets: ['fake', 'other'].map((name) => ({ name, engine: fake.engine, app: FAKE_APP })),
+          targets: ['fake', 'other'].map((name) => ({ name, engine: fake.engine })),
           secrets: { CODE: () => CODE_VALUE }, trace: 'on', actionTimeout: 300, assertionTimeout: 200,
         },
         runOptions: { targetIds: ['fake'] },
@@ -79,13 +77,13 @@ describe('launch() and a running e2e test', { timeout: 60_000 }, () => {
       {
         'tests/launch.e2e.ts': `import { test } from 'e2e';
 import { launch, type Context } from '@e2e-dev/core';
-import { createFakeEngine, FAKE_APP } from '../../../helpers/fake-engine.ts';
+import { createFakeEngine } from '../../../helpers/fake-engine.ts';
 
 let standalone: Context;
 
 test('launch inside a test', async ({ screen }) => {
   await screen.navigate('/reported');
-  standalone = await launch(createFakeEngine({ video: true }).engine, { app: FAKE_APP });
+  standalone = await launch(createFakeEngine({ video: true }).engine);
   await standalone.screen.navigate('/standalone');
 });
 
@@ -115,11 +113,11 @@ test.afterAll(async () => {
       {
         'tests/allowed.e2e.ts': `import { test as base, expect } from 'e2e';
 import { launch as standalone } from '@e2e-dev/core';
-import { createFakeEngine, FAKE_APP } from '../../../helpers/fake-engine.ts';
+import { createFakeEngine } from '../../../helpers/fake-engine.ts';
 
 const test = base.extend<{}, { openStandalone: (path: string) => Promise<void> }>({
   openStandalone: [async ({}, use) => {
-    const launched = await standalone(createFakeEngine().engine, { app: FAKE_APP });
+    const launched = await standalone(createFakeEngine().engine);
     try {
       await use(async (target) => { await launched.screen.navigate(target); });
     } finally {
@@ -186,16 +184,15 @@ it.each(['normal', 'timed out'])('protects secrets in queued downloads when tear
   try {
     const attempt = resultByTitle(outcome, 'download').attempts[0]!;
     expect(attempt.status).toBe('passed');
+    expect(attempt.secondaryErrors.some((error) => error.code === 'CLEANUP_TIMEOUT')).toBe(slow);
     if (slow) {
-      expect(attempt.secondaryErrors.map((error) => error.code)).toContain('CLEANUP_TIMEOUT');
       resume.open();
       await closed.promise;
-      const files = contentsUnder(path.join(project.dir, '.e2e', 'results'));
-      expect(files.filter(([file]) => file.includes(`${path.sep}downloads${path.sep}`))).toEqual([]);
-      return;
     }
+    const files = contentsUnder(path.join(project.dir, '.e2e', 'results'));
+    expect(files.filter(([file]) => file.includes(`${path.sep}downloads${path.sep}`))).toHaveLength(slow ? 0 : 2);
     const downloads = attempt.artifacts.filter(({ kind }) => kind === 'download');
-    expect(downloads).toHaveLength(2);
+    expect(downloads).toHaveLength(slow ? 0 : 2);
     for (const download of downloads) {
       expect(download.actor).toBe('guest');
       expect(readFileSync(path.join(project.dir, '.e2e', 'results', download.path!), 'utf8')).toBe('<secret:CODE>');

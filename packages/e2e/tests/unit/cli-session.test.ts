@@ -15,6 +15,7 @@ import {
   parseAppOptions,
   parseCallArgs,
   parseEngineOption,
+  withEngineApp,
   saveImagePart,
 } from '../../src/cli/session-args.ts';
 import { openOnDaemon, sendDaemonRequest } from '../../src/session/daemon/client.ts';
@@ -47,7 +48,6 @@ function makeTemp(prefix: string): string {
   return dir;
 }
 
-/** Exercises the authenticated socket and waits for the daemon to finish shutdown. */
 async function withDaemon(request: (meta: DaemonMeta) => Promise<void>, telemetry?: Telemetry, config?: string): Promise<void> {
   const cwd = makeTemp('e2e-ipc-');
   if (config !== undefined) fs.writeFileSync(path.join(cwd, 'e2e.config.mjs'), config);
@@ -85,19 +85,26 @@ describe('session CLI argument parsing', () => {
       options: { platform: 'ios' },
     });
     expect(() => parseEngineOption('')).toThrow(ConfigurationError);
-    expect(() => parseEngineOption('{bad-secret-excerpt')).toThrow(/must be a valid JSON object/);
+    let invalid: unknown;
     try {
       parseEngineOption('{bad-secret-excerpt');
     } catch (cause) {
-      expect(String(cause)).not.toContain('bad-secret-excerpt');
+      invalid = cause;
     }
+    expect(String(invalid)).toContain('must be a valid JSON object');
+    expect(String(invalid)).not.toContain('bad-secret-excerpt');
   });
 
-  it('merges --app and --url, resolves relative appPath, and refuses duplicates', () => {
+  it('merges --app and --url into the engine options, resolves relative appPath, and refuses duplicates', () => {
     const cwd = makeTemp('e2e-app-');
     expect(parseAppOptions({ url: 'http://localhost:3000' }, cwd)).toEqual({ url: 'http://localhost:3000' });
     expect(parseAppOptions({ app: '{"appPath":"build/App.app"}' }, cwd)).toEqual({ appPath: path.resolve(cwd, 'build/App.app') });
     expect(() => parseAppOptions({ app: '{"url":"http://a"}', url: 'http://b' })).toThrow(/both --app and --url/);
+    expect(withEngineApp({ package: '@e2e-dev/web', options: { browser: 'firefox' } }, { url: 'http://a' })).toEqual({
+      package: '@e2e-dev/web',
+      options: { browser: 'firefox', app: { url: 'http://a' } },
+    });
+    expect(() => withEngineApp({ package: '@e2e-dev/web', options: { app: { url: 'http://a' } } }, { url: 'http://b' })).toThrow(/both --engine options and --app/);
   });
 
   it('validates mutually exclusive open option combinations locally', () => {
@@ -106,7 +113,6 @@ describe('session CLI argument parsing', () => {
     expect(() => validateOpenSessionOptions({ attach: 'k3f9', headed: true }, hints)).toThrow(/--attach cannot be combined with --headed/);
     expect(() => validateOpenSessionOptions({ engine: '@e2e-dev/web', config: 'e2e.config.ts' }, hints)).toThrow(/--config names part of a config file/);
     expect(() => validateOpenSessionOptions({ engine: '@e2e-dev/web', test: 'a.e2e.ts' }, hints)).toThrow(/--test names part of a config file/);
-    expect(() => validateOpenSessionOptions({ app: { url: 'http://localhost:3000' } }, hints)).toThrow(/--app describes the session --engine opens/);
     expect(() => validateOpenSessionOptions({ path: '/x', test: 'a.e2e.ts' }, hints)).toThrow(/--test leaves the session/);
   });
 
@@ -121,7 +127,6 @@ describe('session CLI argument parsing', () => {
     expect(await parseCallArgs('-', [], { readFile, readStdin })).toEqual({ a: 1 });
     await expect(parseCallArgs('{"code":"x"}', ['code=a.js'], { readFile, readStdin })).rejects.toThrow(/both JSON args and --file/);
     await expect(parseCallArgs('-', ['code=-'], { readFile, readStdin })).rejects.toThrow(/stdin.*once/i);
-    // Rejects invalid --file before consuming stdin.
     readStdin.mockClear();
     await expect(parseCallArgs('-', ['badentry'], { readFile, readStdin })).rejects.toThrow(/--file must have the form/);
     expect(readStdin).not.toHaveBeenCalled();
@@ -135,7 +140,8 @@ describe('session CLI argument parsing', () => {
       { out: outPath, index: 0, total: 1, sessionId: 's1', fallbackDir: dir, cwd: dir },
     );
     expect(saved).toEqual({ path: outPath, mimeType: 'image/png', bytes: 8 });
-    if (process.platform !== 'win32') expect(fs.statSync(outPath).mode & 0o777).toBe(0o600);
+    const modeMask = process.platform === 'win32' ? 0o600 : 0o777;
+    expect(fs.statSync(outPath).mode & modeMask).toBe(0o600);
     expect(formatSavedImageLine(saved)).toContain(outPath);
 
     const now = Date.parse('2026-01-01T00:05:00.000Z');
@@ -201,8 +207,8 @@ describe('daemon IPC, security, and redaction', () => {
       }, telemetry);
       await telemetry.flush();
       vi.restoreAllMocks();
-      if (policy === 'enabled') expect(debug.join('')).toContain('e2e_session');
-      else expect(debug).toEqual([]);
+      const trace = expect.stringContaining('e2e_session');
+      expect(policy === 'enabled' ? debug.join('') : debug).toEqual(policy === 'enabled' ? trace : []);
     }
   });
 
@@ -240,13 +246,12 @@ describe('daemon IPC, security, and redaction', () => {
     pruneStaleMeta(address.meta, address.lock, second);
     expect(readDaemonMeta(address.meta)).toBeUndefined();
     expect(fs.existsSync(second.log)).toBe(false);
+  });
 
-    if (process.platform !== 'win32') {
-      const insecure = path.join(base, 'insecure');
-      fs.mkdirSync(insecure, { mode: 0o755 });
-      fs.chmodSync(insecure, 0o755);
-      expect(() => ensureSessionDir({ E2E_SESSION_DIR: insecure })).toThrow(/mode 0700/);
-    }
+  it.skipIf(process.platform === 'win32')('rejects a session directory with public permissions', () => {
+    const insecure = makeTemp('e2e-insecure-');
+    fs.chmodSync(insecure, 0o755);
+    expect(() => ensureSessionDir({ E2E_SESSION_DIR: insecure })).toThrow(/mode 0700/);
   });
 
   it('refuses a session directory path a file stands in, as a policy error', () => {

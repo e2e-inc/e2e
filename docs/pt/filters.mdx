@@ -10,8 +10,9 @@ import { Video } from '../snippets/video.jsx';
 Com `--changed-since <ref>`, um filtro de testes deixa de fora os testes que a
 mudança desde essa ref não pode afetar e começa pelos arquivos dos testes com
 mais chance de falhar. O filtro de decisão pergunta a um
-[modelo de decisão](/decision-models), como o Jev, sobre cada teste. Sem a
-flag, como na `main` e localmente, todos os testes rodam.
+[modelo de decisão](/decision-models), como o Jev, sobre cada teste. Se a sua
+CI já escolhe os arquivos de teste a partir do diff de um pull request, você
+pode [passar essa seleção como JSON](#use-a-selection-from-ci).
 
 <Video>
   <video src="/images/filters.mp4" aria-label="Duas execuções lado a lado. Com --changed-since, o filtro de decisão deixa de fora 25 de 27 testes e a execução passa em 12 segundos. A execução completa ainda está rodando depois de 30 segundos." muted loop playsInline controls />
@@ -42,7 +43,7 @@ import { gateway } from 'ai';
 import { decisionFilter } from '@e2e-dev/decision';
 
 export default {
-  targets: [{ engine: web(), app: { url: 'http://localhost:3000' } }],
+  targets: [{ engine: web({ app: { url: 'http://localhost:3000' } }) }],
   filters: [decisionFilter({ model: gateway.decisionModel('typesafe-ai/jev') })],
 } satisfies E2EConfig;
 ```
@@ -83,6 +84,18 @@ direto pelo `@ai-sdk/typesafe-ai` com `TYPESAFE_AI_API_KEY`). Passe
 `providerOptions` para configurações do gateway, como
 `{ gateway: { zeroDataRetention: true } }`.
 
+Por padrão, diffs acima de 60 kB rodam todos os testes. Ativar o contexto longo
+do Jev aumenta o limite do diff para 450 kB e o limite combinado do diff com os
+arquivos de teste por chamada de 80 kB para 600 kB. A TypeSafe informa que esse
+modo é mais lento e menos preciso.
+
+```ts
+decisionFilter({
+  model: typeSafeAi.decisionModel('jev-latest'),
+  providerOptions: { typesafe: { longContext: true } },
+});
+```
+
 ## Visualize localmente
 
 <CodeGroup>
@@ -105,16 +118,16 @@ commit das suas mudanças antes, para que o filtro consiga ler o diff.
 
 ## O que sempre roda
 
-- A suíte completa sempre que `--changed-since` não é passada (ou nada mudou
-  desde a base de merge).
+- Todos os testes selecionados sempre que `--changed-since` não é passada (ou
+  nada mudou desde a base de merge).
 - As reexecuções com `--last-failed` e as reexecuções seguintes com `--watch`.
 
 O filtro de decisão também sempre roda:
 
 - Todo teste cujo arquivo de teste, arquivo de preparação ou capturas de tela
   armazenadas mudaram.
-- A suíte completa sempre que o seu `e2e.config.*` ou um lockfile de
-  dependências muda (como `pnpm-lock.yaml`, `Podfile.lock`, `gradle.lockfile`,
+- Todos os testes selecionados sempre que o seu `e2e.config.*` ou um lockfile
+  de dependências muda (como `pnpm-lock.yaml`, `Podfile.lock`, `gradle.lockfile`,
   `Gemfile.lock`, `go.sum`, `Cargo.lock` ou `libs.versions.toml`).
 
 Se um filtro lançar um erro, retornar um resultado inválido ou estourar o
@@ -141,7 +154,7 @@ Filtros personalizados podem dar a mesma ordem retornando pontuações
 ## O que você vê
 
 - **Terminal**: uma linha por filtro, como
-  `decision kept 7 of 77 tests, left out 70 (1 call, 17.6k tokens, $0.0007)`. A
+  `filter  decision  kept 7 of 77 tests, left out 70 (1 call, 17.6k tokens, $0.0007)`. A
   nota do filtro de decisão termina com o gasto dele: chamadas ao modelo, tokens
   e o custo quando o provedor o informa, como faz o AI Gateway. Uma linha como
   `ranked 7 of 7 tests by relevance, likeliest first` vem em seguida quando as
@@ -192,6 +205,42 @@ on:
 # ...
       - run: npx e2e run ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'all-tests') && format('--changed-since origin/{0}', github.base_ref) || '' }}
 ```
+
+## Use uma seleção vinda da CI
+
+Faça o seu job de CI escrever os arquivos de teste que o pull request afeta em
+`selection.json`, na raiz do projeto. Copie os caminhos `file` exatos de
+`e2e list --reporter json`.
+
+```json title="selection.json"
+{ "include": ["tests/login.e2e.ts", "tests/checkout.e2e.ts"] }
+```
+
+Veja uma prévia da seleção e rode-a sem histórico do git nem modelo de
+decisão. A CI pula a verificação de `.only` nos arquivos excluídos. Para
+verificar a suíte inteira antes, rode `e2e list` sem argumentos de arquivo nem
+`--selection`.
+
+<CodeGroup>
+```bash npm
+npx e2e list --selection selection.json
+npx e2e run --selection selection.json
+```
+
+```bash pnpm
+pnpm exec e2e list --selection selection.json
+pnpm exec e2e run --selection selection.json
+```
+
+```bash bun
+bunx e2e list --selection selection.json
+bunx e2e run --selection selection.json
+```
+</CodeGroup>
+
+Uma lista vazia não seleciona nenhum teste. Se você espera uma lista vazia,
+passe [`--pass-with-no-tests`](/reference/cli#flags). No código, passe o mesmo
+objeto para [`list` e `run`](/reference/runner#list) como `selection`.
 
 ## Escreva o seu
 
@@ -247,7 +296,7 @@ import { decisionFilter } from '@e2e-dev/decision';
 import { areas } from './areas-filter.ts';
 
 export default {
-  targets: [{ engine: web(), app: { url: 'http://localhost:3000' } }],
+  targets: [{ engine: web({ app: { url: 'http://localhost:3000' } }) }],
   filters: [areas, decisionFilter({ model: gateway.decisionModel('typesafe-ai/jev') })],
 } satisfies E2EConfig;
 ```
@@ -269,7 +318,7 @@ export default {
   superior do módulo, já que os processos dos workers também importam o seu
   arquivo de configuração.
 
-Veja os tipos em [`TestFilter`](/reference/config#filters).
+Veja [`filters`](/reference/config#filters) para todos os campos.
 
 ## Próximos passos
 

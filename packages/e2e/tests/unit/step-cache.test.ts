@@ -1,5 +1,3 @@
-/** StepTraceSession: store resilience, staging anchors, replay postconditions, the write-side decision. */
-
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -17,7 +15,6 @@ import type { SettleMode } from '@e2e-dev/core/lib/agent/settle-policy';
 import type { RedactedNode } from '@e2e-dev/core/lib/agent/observation';
 import type { SemanticNode } from '@e2e-dev/core/lib/engine/surface';
 import { redacted, redactedNodes } from '../helpers/redacted.ts';
-import type { JsonValue } from '@e2e-dev/core/lib/types';
 import { canonicalDigest } from '@e2e-dev/core/lib/internal/ids';
 import { SecretLedger } from '@e2e-dev/core/lib/internal/redact';
 
@@ -33,7 +30,6 @@ function nodeMap(list: readonly SemanticNode[]): ReadonlyMap<string, RedactedNod
   return redactedNodes(list);
 }
 
-/** The step every session here runs, as an entry records it. */
 const exampleStep = {
   testId: 'tests/example.e2e.ts::step',
   targetId: 'web',
@@ -43,7 +39,6 @@ const exampleStep = {
   agent: 'default',
 } as const;
 
-/** The key context the example step's claims carry. */
 const exampleContext = {
   cacheSchema: 'trace-1',
   policyVersion: 'conservative/6',
@@ -55,7 +50,6 @@ const exampleContext = {
   agentContextDigest: 'c'.repeat(64),
 } as const;
 
-/** A claim of `keyHash` for the example step. */
 function claimedKey(keyHash: string): ClaimedKey {
   return { keyHash, context: exampleContext, step: exampleStep };
 }
@@ -75,11 +69,6 @@ function fakeContext(read: AgentCacheContext['store']['read']): AgentCacheContex
   };
 }
 
-/**
- * A host whose location reads come from `paths` in order (undefined once
- * exhausted) and whose screens come from `screens` in order, the last one
- * repeating.
- */
 function makeHost(
   paths: (string | undefined)[],
   screens: (readonly SemanticNode[])[] = [[]],
@@ -98,7 +87,6 @@ function makeHost(
     actions: { navigate: async () => undefined } as unknown as ExecutorActions,
     callTool: async () => ({ status: 'failed', why: 'no project tools' }),
     signal: new AbortController().signal,
-    // Short enough that a missing anchor is not waited for across the backoff.
     remainingMs: () => 50,
     traceEligible: true,
     replaying: () => undefined,
@@ -121,7 +109,6 @@ function makeSession(cache: AgentCacheContext, host: StepCacheHost, overrides: P
   });
 }
 
-/** A session whose host's grammar records into it, as the real dispatch's does. */
 function recordingSession(
   cache: AgentCacheContext,
   paths: (string | undefined)[],
@@ -142,16 +129,12 @@ const noEntry = fakeContext(async () => {
   throw new Error('no entry');
 });
 
-/** What the executor costs between the hand-off and its verdict: a model call and its looks. */
 const EXECUTOR_TURN_MS = 4_000;
 
-/** Margin added to a measured end wait in `step-cache.ts`. */
 const END_WAIT_MARGIN_MS = 10_000;
 
-/** Room for staging's own read and timer rounding. */
 const SETTLED_READ_MS = 2_000;
 
-/** The recording a staged entry would write; an entry staged to keep fails the test. */
 function stagedTrace(context: AgentCacheContext, index = 0): ActionTrace {
   const staged = context.staged[index];
   if (staged?.kind !== 'write') throw new Error(`expected a staged write at ${String(index)}, got ${staged?.kind ?? 'nothing'}`);
@@ -352,46 +335,18 @@ describe('StepTraceSession', () => {
     expect(stagedTrace(removed).endAnchors).toBeUndefined();
   });
 
-  it('keys on the params with each unique() value as a placeholder, stages the recording with the slot, and fills it from the next call', async () => {
-    const keyed: JsonValue[] = [];
-    const recording: AgentCacheContext = {
-      ...fakeContext(noEntry.store.read),
-      claimKey: (_kind, _instruction, params) => {
-        keyed.push(params ?? null);
-        return claimedKey('a'.repeat(64));
-      },
-    };
-    const first = makeSession(recording, makeHost(['/companies', '/companies/E2E-abc']), {
-      params: { name: 'E2E-abc', plan: 'pro' },
-      templates: [{ pointer: '/name', value: 'E2E-abc' }],
-    });
-    await first.begin();
-    first.record({ name: 'navigate', url: '/companies/new?name=E2E-abc' });
-    await first.conclude('passed', 'created E2E-abc on the pro plan');
-    expect(keyed).toEqual([{ name: '{{param:/name}}', plan: 'pro' }]);
-    const staged = stagedTrace(recording);
-    expect(staged.actions[0]).toMatchObject({ url: '/companies/new?name={{param:/name}}' });
-    expect(staged.summary).toBe('created E2E-abc on the pro plan');
-
-    const replayed: AgentCacheContext = {
-      ...entryContext(staged),
-      claimKey: (_kind, _instruction, params) => {
-        keyed.push(params ?? null);
-        return claimedKey('a'.repeat(64));
-      },
-    };
-    const second = makeSession(replayed, makeHost(['/companies', '/companies/E2E-xyz']), {
-      params: { name: 'E2E-xyz', plan: 'pro' },
-      templates: [{ pointer: '/name', value: 'E2E-xyz' }],
-    });
-    const verdict = await second.begin();
-    expect(verdict?.summary).toContain('recorded verdict: created E2E-abc on the pro plan');
-    expect(keyed[1]).toEqual(keyed[0]);
-
-    // A call that did not mark the param cannot fill the slot: a miss, never a literal placeholder on screen.
-    const unmarked = makeSession(entryContext(staged), makeHost(['/companies']), { params: { name: 'E2E-xyz', plan: 'pro' } });
-    expect(await unmarked.begin()).toBeUndefined();
-    expect(unmarked.cacheInfo).toMatchObject({ mode: 'missed' });
+  it('misses before any action on an old recording with an implicit or unused dynamic input', async () => {
+    const navigate = vi.fn();
+    const host = { ...makeHost(['/companies']), actions: { navigate } as unknown as ExecutorActions };
+    for (const url of ['/companies/{{param:/name}}', '/companies/old']) {
+      const session = makeSession(entryContext({
+        startPath: '/companies',
+        actions: [{ name: 'navigate', url, summary: 'open company' }],
+      }), host, { params: { name: 'new' }, templates: [{ pointer: '/name', value: 'new' }] });
+      expect(await session.begin()).toBeUndefined();
+      expect(session.cacheInfo).toMatchObject({ mode: 'missed', reason: 'invalid-entry', detail: expect.stringContaining('simple forms') });
+    }
+    expect(navigate).not.toHaveBeenCalled();
   });
 
   it('records nothing when a unique() value is spelled by another param, and says so in the step detail', async () => {
@@ -401,21 +356,10 @@ describe('StepTraceSession', () => {
       templates: [{ pointer: '/title', value: 'Daily' }],
     });
     await session.begin();
-    session.record({ name: 'navigate', url: '/reminders/new?title=Daily&frequency=Daily' });
+    session.record({ name: 'type', node: redacted({ ref: { id: '1', revision: 'r' }, role: 'textbox', name: 'Title' }), source: { kind: 'param', pointer: '/title', value: 'Daily' } });
     await session.conclude('passed', 'created the Daily reminder');
     expect(context.staged).toEqual([]);
-    expect(session.cacheInfo).toMatchObject({ mode: 'missed', notRecorded: 'param-collision' });
-
-    const clean = fakeContext(noEntry.store.read);
-    const other = makeSession(clean, makeHost(['/reminders', '/reminders/8']), {
-      params: { title: 'Water plants', frequency: 'Daily' },
-      templates: [{ pointer: '/title', value: 'Water plants' }],
-    });
-    await other.begin();
-    other.record({ name: 'navigate', url: '/reminders/new?title=Water+plants&frequency=Daily' });
-    await other.conclude('passed', 'created the reminder');
-    expect(stagedTrace(clean).actions[0]).toMatchObject({ url: '/reminders/new?title={{param:/title|form}}&frequency=Daily' });
-    expect(other.cacheInfo).not.toHaveProperty('notRecorded');
+    expect(session.cacheInfo).toMatchObject({ mode: 'missed', notRecorded: 'param-collision', detail: expect.stringContaining('overlaps') });
   });
 
   it('self-finalizes on a minted-id route match, and refuses non-matching end routes even when anchors match', async () => {
@@ -630,7 +574,6 @@ describe('StepTraceSession', () => {
     expect(context.staged.filter((entry) => entry.kind !== 'decided')).toHaveLength(0);
     expect(deleted).toEqual(['a'.repeat(64)]);
 
-    // A scroll folded into the replayed scroll leaves recordedCount flat, but still counts as a repair.
     const scrollDeleted: string[] = [];
     const scrollCtx = entryContext({
       actions: [{ name: 'scroll', summary: 'scroll down', direction: 'down' }],
@@ -741,13 +684,12 @@ describe('StepTraceSession', () => {
         },
       };
       const session = makeSession(fakeContext(async () => ({ status: 'miss' })), host);
-      if (when === 'baseline') {
-        await expect(session.begin()).rejects.toMatchObject({ code: 'CANCELLED' });
-      } else {
+      if (when !== 'baseline') {
         await session.begin();
         session.record({ name: 'navigate', url: '/billing' });
-        await expect(session.conclude('passed', 'done')).rejects.toMatchObject({ code: 'CANCELLED' });
       }
+      const pending = when === 'baseline' ? session.begin() : session.conclude('passed', 'done');
+      await expect(pending).rejects.toMatchObject({ code: 'CANCELLED' });
     }
   });
 
@@ -925,7 +867,6 @@ describe('StepTraceSession', () => {
   });
 });
 
-/** A context whose store always hits with one navigate-opening trace. */
 function entryContext(overrides: Partial<ActionTrace>): AgentCacheContext {
   const payload: ActionTrace = {
     actions: [{ name: 'navigate', summary: 'navigate to "/customers"', url: '/customers' }],
@@ -1028,7 +969,6 @@ describe('settleStagedTraces and a re-recorded flow', () => {
     expect(replaced.bytes).not.toBe(written.bytes);
     expect(JSON.parse(replaced.bytes).payload.actions).toHaveLength(2);
 
-    // Changing only `derived` on a tool gap keeps the existing entry untouched.
     const gapFile = join(directory, `${'d'.repeat(64)}.json`);
     const gapTrace = (derived?: DerivedReason): ActionTrace => ({
       actions: [
@@ -1183,7 +1123,6 @@ describe('cache.strict and a step whose key changed under its recording', () => 
     const sessionFor = (context: AgentCacheContext, step: ClaimedKey['step']) =>
       makeSession({ ...context, claimKey: () => ({ keyHash: OWN_KEY, context: exampleContext, step }) }, makeHost(['/']));
 
-    // Prefix collision -> REPLAY_MISSING; own long recording -> REPLAY_STALE (across all 3 bounded fields).
     for (const field of ['testId', 'targetId', 'agent'] as const) {
       const stepWith = (value: string) => ({ ...exampleStep, [field]: value });
       const first = stepWith(`${long} first`);
@@ -1197,13 +1136,11 @@ describe('cache.strict and a step whose key changed under its recording', () => 
       await expect(sessionFor(await rekeyedContext(recordedPayload(stored)), first).begin(), `${field} own`).rejects.toMatchObject({ code: 'REPLAY_STALE' });
     }
 
-    // Legacy cut entries without identityDigest never match (either the full step or a step equal to the cut string).
     const full = { ...exampleStep, testId: `${long} first` };
     const { identityDigest: _digest, ...legacy } = recordedProvenance(full, (text) => text);
     await expect(sessionFor(await rekeyedContext(recordedPayload(legacy)), full).begin()).rejects.toMatchObject({ code: 'REPLAY_MISSING' });
     await expect(sessionFor(await rekeyedContext(recordedPayload(legacy)), { ...exampleStep, testId: legacy.testId }).begin()).rejects.toMatchObject({ code: 'REPLAY_MISSING' });
 
-    // Names ending with an ellipsis at N-1 / N keep an identityDigest; exact N-char names stay whole and still match REPLAY_STALE.
     for (const length of [MAX_TRACE_DESCRIPTOR_CHARS - 1, MAX_TRACE_DESCRIPTOR_CHARS]) {
       const step = { ...exampleStep, testId: `${'x'.repeat(length - 1)}…` };
       const stored = recordedProvenance(step, (text) => text);

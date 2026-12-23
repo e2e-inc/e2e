@@ -14,9 +14,11 @@
 runner: &runner
   - '.github/actions/workspace-install/**'
   - '.github/actions/node/**'
+  - '.github/actions/turbo-cache/**'
   - '.github/scripts/agent-device.cjs'
   - 'packages/e2e/**'
   - 'packages/core/**'
+  - 'packages/otel/**'
   - 'packages/dom/package.json'
   - 'packages/dom/src/testing.ts'
   - '!packages/*/tests/**'

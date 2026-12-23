@@ -1,8 +1,3 @@
-/**
- * `e2e session` end to end: drives the built CLI (`dist/cli/bin.js`) against a
- * real fixture project and a configless engine session.
- */
-
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -36,7 +31,7 @@ import { web } from '@e2e-dev/web';
 console.log('config-boot-secret: ${SECRET_VALUE}');
 
 export default {
-  targets: [{ name: 'web', engine: web(), app: { url: process.env.APP_URL! } }],
+  targets: [{ name: 'web', engine: web({ app: { url: process.env.APP_URL! } }) }],
   credentials: { admin: { username: 'admin', password: 'admin-pass' } },
   secrets: { apiKey: '${SECRET_VALUE}' },
 } satisfies E2EConfig;
@@ -46,7 +41,7 @@ const SECRET_TARGET_CONFIG = `import type { E2EConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
 export default {
-  targets: [{ name: 'target-${SECRET_VALUE}', engine: web(), app: { url: process.env.APP_URL! } }],
+  targets: [{ name: 'target-${SECRET_VALUE}', engine: web({ app: { url: process.env.APP_URL! } }) }],
   secrets: { apiKey: '${SECRET_VALUE}', protocolWord: 'opened' },
   output: '.e2e-out-${SECRET_VALUE}',
 } satisfies E2EConfig;
@@ -54,14 +49,13 @@ export default {
 
 const TOOL_SECRET = 'zq9toolsecretvalue';
 
-// A project tool whose name and argument name hold a secret.
 const SECRET_TOOL_CONFIG = `import type { E2EConfig } from 'e2e';
 import { defineTool } from 'e2e/agent';
 import { web } from '@e2e-dev/web';
 import { z } from 'zod';
 
 export default {
-  targets: [{ name: 'web', engine: web(), app: { url: process.env.APP_URL! } }],
+  targets: [{ name: 'web', engine: web({ app: { url: process.env.APP_URL! } }) }],
   secrets: { toolKey: '${TOOL_SECRET}' },
   agents: { default: { tools: {
     lookup_${TOOL_SECRET}: defineTool(
@@ -114,14 +108,12 @@ interface TestDaemonMeta {
   readonly maxSessions: number;
 }
 
-/** The live daemon's metadata in `sessionDir`; the public JSON output never carries the daemon PID. */
 function daemonMeta(sessionDir: string): TestDaemonMeta {
   const files = fs.readdirSync(sessionDir).filter((file) => file.endsWith('.meta.json'));
   expect(files).toHaveLength(1);
   return JSON.parse(fs.readFileSync(path.join(sessionDir, files[0]!), 'utf8')) as TestDaemonMeta;
 }
 
-/** Connects straight to the daemon socket, writes `lines`, and collects what comes back until the daemon closes the socket. */
 function rawExchange(socketPath: string, lines: readonly string[]): Promise<{ readonly received: string; readonly closedByDaemon: boolean }> {
   return new Promise((resolve, reject) => {
     let received = '';
@@ -147,7 +139,6 @@ function rawExchange(socketPath: string, lines: readonly string[]): Promise<{ re
   });
 }
 
-/** Waits until `sessionDir` holds no daemon metadata, or fails after `timeoutMs`. */
 async function waitForDaemonExit(sessionDir: string, timeoutMs = 4_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (fs.readdirSync(sessionDir).some((file) => file.endsWith('.meta.json'))) {
@@ -196,7 +187,6 @@ afterEach(() => {
         const meta = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8')) as { pid?: number };
         if (typeof meta.pid === 'number') process.kill(meta.pid, 'SIGTERM');
       } catch {
-        // Already exited.
       }
     }
   }
@@ -276,7 +266,6 @@ describe('e2e session CLI gateway', { timeout: 60_000 }, () => {
     expect(code.stdout).toContain('<secret:apiKey>');
     expect(code.stdout).not.toContain(SECRET_VALUE);
 
-    // Live daemon log must hold the redacted config boot line, never the raw secret.
     const liveLog = fs.readFileSync(daemonMeta(sessionDir).log, 'utf8');
     expect(liveLog).toContain('config-boot-secret: <secret:apiKey>');
     expect(liveLog).not.toContain(SECRET_VALUE);
@@ -314,7 +303,6 @@ describe('e2e session CLI gateway', { timeout: 60_000 }, () => {
     const firstData = JSON.parse(first.stdout) as { sessionId: string };
     const { pid } = daemonMeta(sessionDir);
 
-    // Reusing the daemon from a subdirectory with a relative --config path resolves against the client cwd.
     const second = await runCli(['session', 'open', '--config', '../../e2e.config.ts', '--json'], { cwd: nestedDir, env });
     expect(second.status, second.stderr).toBe(0);
     const secondData = JSON.parse(second.stdout) as { sessionId: string };
@@ -370,7 +358,6 @@ describe('e2e session CLI gateway', { timeout: 60_000 }, () => {
       expect(badNode.status).toBe(1);
       expect(badNode.stderr).toContain('LOCATOR_NOT_FOUND');
 
-      // One --json failure envelope for a failed tool call and a failed command alike.
       const badNodeJson = await runCli(['session', 'call', 'tap', '{"target":"n99999"}', '--json'], { cwd: project.dir, env });
       expect(badNodeJson.status).toBe(1);
       const toolFailure = JSON.parse(badNodeJson.stdout) as Record<string, unknown>;
@@ -379,7 +366,6 @@ describe('e2e session CLI gateway', { timeout: 60_000 }, () => {
       expect(toolFailure).toHaveProperty('content');
       expect(toolFailure).not.toHaveProperty('errorCode');
 
-      // A tool the session lacks reached the session too, so it reports like a tool that failed there.
       const unknownJson = await runCli(['session', 'call', 'not_a_real_tool', '--json'], { cwd: project.dir, env });
       expect(unknownJson.status).toBe(2);
       expect(JSON.parse(unknownJson.stdout)).toEqual({
@@ -399,8 +385,6 @@ describe('e2e session CLI gateway', { timeout: 60_000 }, () => {
     const sessionDir = makeSessionDir();
     const env = baseEnv(sessionDir);
 
-    // secret-target.config.ts also declares secret "opened" (matching the reply type discriminator):
-    // open --json must still parse cleanly while redacting the target name secret.
     const opened = await runCli(['session', 'open', '--config', 'secret-target.config.ts', '--json'], { cwd: project.dir, env });
     expect(opened.status, opened.stderr).toBe(0);
     expect(opened.stdout).not.toContain(SECRET_VALUE);
@@ -412,7 +396,6 @@ describe('e2e session CLI gateway', { timeout: 60_000 }, () => {
     expect(listed.stdout).not.toContain(SECRET_VALUE);
     expect(listed.stdout).toContain('<secret:apiKey>');
 
-    // A screenshot is never saved under, or printed with, a path that holds the secret.
     const shot = await runCli(['session', 'call', 'screenshot', '--config', 'secret-target.config.ts', '--json'], { cwd: project.dir, env });
     expect(shot.status, shot.stderr).toBe(0);
     expect(shot.stdout).not.toContain(SECRET_VALUE);
@@ -471,7 +454,6 @@ describe('e2e session CLI gateway', { timeout: 60_000 }, () => {
 
     const dataA = JSON.parse(a.stdout) as { sessionId: string };
     const dataB = JSON.parse(b.stdout) as { sessionId: string };
-    // One metadata file: both opens landed on the same daemon.
     daemonMeta(sessionDir);
     expect(dataA.sessionId).not.toBe(dataB.sessionId);
 
@@ -488,7 +470,6 @@ describe('e2e session CLI gateway', { timeout: 60_000 }, () => {
     const sessionDir = makeSessionDir();
     const env = baseEnv(sessionDir);
 
-    // The failed open can empty the only daemon and stop it while the valid open is still reaching it.
     for (let round = 0; round < 5; round += 1) {
       const [valid, invalid] = await Promise.all([
         runCli(['session', 'open', '--target', 'web', '--json'], { cwd: project.dir, env }),
@@ -534,7 +515,6 @@ describe('e2e session CLI gateway', { timeout: 60_000 }, () => {
     expect(opened.status, opened.stderr).toBe(0);
     const { sessionId } = JSON.parse(opened.stdout) as { sessionId: string };
 
-    // Attempt to start a duplicate daemon for the exact same scope; it must exit 2 without touching the live daemon's files.
     const dup = await runCli(
       ['session', '__serve', '--scope', path.join(project.dir, 'e2e.config.ts')],
       { cwd: project.dir, env },
@@ -591,11 +571,10 @@ describe('e2e session CLI gateway', { timeout: 60_000 }, () => {
     expect(closed.status, closed.stderr).toBe(0);
   });
 
-  it('refuses invalid CLI usage, conflicting flags, empty args, and unwritable session dir before starting a daemon', async () => {
+  it('refuses invalid CLI usage, conflicting flags, and empty args before starting a daemon', async () => {
     const sessionDir = makeSessionDir();
     const env = baseEnv(sessionDir);
 
-    // Representative pre-boot rejections & Commander --json usage envelopes.
     const refused: readonly (readonly [args: readonly string[], message: string])[] = [
       [['open', '--url', 'http://localhost:3000'], 'e2e session open: --url requires --engine'],
       [['open', '--engine', '@e2e-dev/web', '--url', 'http://localhost:3000'], 'e2e session open: --engine opens a session where there is no config file'],
@@ -622,7 +601,6 @@ describe('e2e session CLI gateway', { timeout: 60_000 }, () => {
     expect(help.status, help.stderr).toBe(0);
     expect(help.stdout).toContain('Usage: e2e session call');
 
-    // Commander usage errors redact known API keys from diagnostics.
     const fakeKey = 'sk-proj-usage-secret-9876543210';
     const leaked = await runCli(['session', 'call', `--${fakeKey}`, 'observe', '--json'], {
       cwd: project.dir,
@@ -632,24 +610,22 @@ describe('e2e session CLI gateway', { timeout: 60_000 }, () => {
     expect(leaked.stdout).not.toContain(fakeKey);
     expect(JSON.parse(leaked.stdout)).toMatchObject({ ok: false, code: 'INVALID_ARGUMENT' });
 
-    // An unwritable E2E_SESSION_DIR (mode 0500) fails as infrastructure SESSION_DAEMON_FAILED (exit 3).
-    if (process.platform !== 'win32' && process.getuid?.() !== 0) {
-      const roDir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-cli-ro-'));
-      fs.chmodSync(roDir, 0o500);
-      try {
-        const ro = await runCli(['session', 'open', '--json'], { cwd: project.dir, env: { ...env, E2E_SESSION_DIR: roDir } });
-        expect(ro.status).toBe(3);
-        expect(JSON.parse(ro.stdout)).toMatchObject({ ok: false, code: 'SESSION_DAEMON_FAILED', category: 'infrastructure' });
-      } finally {
-        fs.chmodSync(roDir, 0o700);
-        fs.rmSync(roDir, { recursive: true, force: true });
-      }
-    }
-
     expect(fs.readdirSync(sessionDir)).toEqual([]);
   });
 
-  // On Windows child.kill('SIGINT') terminates the process without running its signal handlers.
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('reports an unwritable session directory as an infrastructure error', async () => {
+    const roDir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-cli-ro-'));
+    try {
+      fs.chmodSync(roDir, 0o500);
+      const ro = await runCli(['session', 'open', '--json'], { cwd: project.dir, env: baseEnv(roDir) });
+      expect(ro.status).toBe(3);
+      expect(JSON.parse(ro.stdout)).toMatchObject({ ok: false, code: 'SESSION_DAEMON_FAILED', category: 'infrastructure' });
+    } finally {
+      fs.chmodSync(roDir, 0o700);
+      fs.rmSync(roDir, { recursive: true, force: true });
+    }
+  });
+
   it.skipIf(process.platform === 'win32')('cancels an in-flight call on SIGINT with exit 130 while keeping the session alive', async () => {
     const sessionDir = makeSessionDir();
     const env = baseEnv(sessionDir);
@@ -683,7 +659,6 @@ describe('e2e session CLI gateway', { timeout: 60_000 }, () => {
       expect(await exited).toBe(130);
       expect(JSON.parse(stdout)).toEqual({ ok: false, code: 'INTERRUPTED', category: 'interrupted', message: 'interrupted' });
 
-      // A prompt follow-up observe proves the daemon actually aborted the 30 s wait rather than leaving it blocking the queue.
       const obsStarted = Date.now();
       const obs = await runCli(['session', 'call', 'observe'], { cwd: project.dir, env });
       expect(obs.status, obs.stderr).toBe(0);
@@ -695,7 +670,6 @@ describe('e2e session CLI gateway', { timeout: 60_000 }, () => {
     }
   });
 
-  // On Windows child.kill('SIGINT') terminates the process without running its signal handlers.
   it.skipIf(process.platform === 'win32')('cancels a wait run_code started before its first await, so close finds no call left running', async () => {
     const sessionDir = makeSessionDir();
     const env = baseEnv(sessionDir);
@@ -705,7 +679,6 @@ describe('e2e session CLI gateway', { timeout: 60_000 }, () => {
 
     try {
       const marker = path.join(sessionDir, 'wait-started');
-      // The marker is written without an await, so the wait is the code's first await.
       const code = `process.getBuiltinModule('node:fs').writeFileSync(${JSON.stringify(marker)}, '1'); await screen.getByText("absent nowhere").waitFor({ timeout: 30000 });`;
       const child = spawn(process.execPath, [CLI, 'session', 'call', 'run_code', '--file', 'code=-', '--json'], { cwd: project.dir, env, stdio: ['pipe', 'pipe', 'pipe'] });
       child.stdin.end(code);
@@ -765,14 +738,14 @@ describe('e2e session CLI gateway', { timeout: 60_000 }, () => {
     const marker = path.join(sessionDir, 'retiring');
     fs.writeFileSync(path.join(cwd, 'slow.config.ts'), `
       import { existsSync, writeFileSync } from 'node:fs';
-      import { createFakeEngine, FAKE_APP } from ${JSON.stringify(FAKE_ENGINE_URL)};
+      import { createFakeEngine } from ${JSON.stringify(FAKE_ENGINE_URL)};
       const { engine } = createFakeEngine({ async onDispose() {
         if (!existsSync(${JSON.stringify(marker)})) {
           writeFileSync(${JSON.stringify(marker)}, '');
           await new Promise(resolve => setTimeout(resolve, 2000));
         }
       } });
-      export default { targets: [{ name: 'fake', engine, app: FAKE_APP }] };
+      export default { targets: [{ name: 'fake', engine }] };
     `);
     const open = ['session', 'open', '--config', 'slow.config.ts', '--json'];
     const first = await runCli(open, { cwd, env });
@@ -818,7 +791,6 @@ describe('e2e session CLI gateway', { timeout: 60_000 }, () => {
     expect(closed.status, closed.stderr).toBe(0);
     expect(JSON.parse(closed.stdout)).toMatchObject({ ok: true, closed: false });
 
-    // Far sooner than the 30 s startup grace.
     await waitForDaemonExit(sessionDir);
     expect((await serving).status).toBe(0);
   });
@@ -832,10 +804,10 @@ describe('e2e session CLI gateway', { timeout: 60_000 }, () => {
       crashConfig,
       `import { defineTool } from 'e2e/agent';
 import { z } from 'zod';
-import { createFakeEngine, FAKE_APP } from ${JSON.stringify(FAKE_ENGINE_URL)};
+import { createFakeEngine } from ${JSON.stringify(FAKE_ENGINE_URL)};
 const { engine } = createFakeEngine();
 export default {
-  targets: [{ name: 'fake', engine, app: FAKE_APP }],
+  targets: [{ name: 'fake', engine }],
   secrets: { crashKey: ${JSON.stringify(crashSecret)} },
   agents: { default: { tools: {
     trigger_crash: defineTool({
@@ -874,8 +846,8 @@ export default {
     const failedConfig = path.join(project.dir, 'failed-secret.config.ts');
     fs.writeFileSync(
       failedConfig,
-      `import { createFakeEngine, FAKE_APP } from ${JSON.stringify(FAKE_ENGINE_URL)};
-export default { targets: [{ name: 'fake', engine: createFakeEngine().engine, app: FAKE_APP }], secrets: { word: 'failed' } };
+      `import { createFakeEngine } from ${JSON.stringify(FAKE_ENGINE_URL)};
+export default { targets: [{ name: 'fake', engine: createFakeEngine().engine }], secrets: { word: 'failed' } };
 `,
     );
     try {
@@ -924,7 +896,6 @@ export default { targets: [{ name: 'fake', engine: createFakeEngine().engine, ap
         try {
           process.kill(pid, 'SIGKILL');
         } catch {
-          // Already exited.
         }
         const killDeadline = Date.now() + 2_000;
         while (isPidAlive(pid) && Date.now() < killDeadline) await sleep(25);

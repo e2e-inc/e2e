@@ -62,6 +62,10 @@ $ npx e2e --version
 
 ### Comandos
 
+Uma opção sem padrão listado fica desligada, a menos que seja passada.
+
+<Fold>
+
 | Comando | Descrição |
 | --- | --- |
 | [`e2e init`](#e2e-init) | Cria a estrutura de um projeto |
@@ -69,6 +73,7 @@ $ npx e2e --version
 | [`e2e logout`](#e2e-logout) | Remove um login salvo |
 | [`e2e models`](#e2e-models) | Lista os modelos de um login salvo |
 | [`e2e mcp`](#e2e-mcp) | Serve sessões ao vivo por MCP |
+| [`e2e session`](#e2e-session) | Controla sessões ao vivo pela CLI |
 | [`e2e run`](#e2e-run) | Roda os testes |
 | [`e2e explore`](#e2e-explore) | Explora o app rumo a um objetivo |
 | [`e2e list`](#e2e-list) | Imprime os testes que uma execução seleciona |
@@ -79,8 +84,6 @@ $ npx e2e --version
 | [`e2e upgrade`](#e2e-upgrade) | Atualiza o e2e e os pacotes dele |
 | [`e2e feedback`](#e2e-feedback) | Envia feedback para a equipe do e2e |
 | [`e2e telemetry`](#e2e-telemetry) | Mostra ou alterna a telemetria de uso |
-
-Uma opção sem padrão listado fica desligada, a menos que seja passada.
 
 #### `e2e init`
 
@@ -195,7 +198,7 @@ comando, depois o npm. A instalação pode mudar o lockfile, também na CI.
 | Cria | Conteúdo |
 | --- | --- |
 | `package.json` | Criado como um pacote ESM privado quando não existe; caso contrário, recebe só as dependências e os scripts que faltam. Os pacotes irmãos (`@e2e-dev/core`, `@e2e-dev/web`, `@e2e-dev/mobile`, `@e2e-dev/electron`, `@e2e-dev/desktop`) recebem o intervalo com circunflexo da versão lançada com a CLI, ou essa versão exata quando a CLI é uma versão de pré-lançamento. Adiciona um script `test:e2e` que roda `e2e run`, a menos que já exista um |
-| `e2e.config.ts` | Escrito com `defineConfig` e um alvo por engine selecionada, com o app na chave `app` do alvo. O Playwright lê `APP_URL` (padrão `http://localhost:3000`) e o usa em `app.url` e mostra `app.command` em um comentário. Em um app Next.js ou Vite, define `app.url` e `app.command` em vez disso; veja [Apps Next.js](#nextjs-apps) e [Apps Vite](#vite-apps). O mobile define `app: { bundleId: 'Settings' }` no iOS e `com.android.settings` no Android, e `workers: 1`. O desktop define `app: { bundleId: 'com.apple.calculator' }`. Com um gateway, `agents.default` é `{ model, system }` |
+| `e2e.config.ts` | Escrito com `defineConfig` e um alvo por engine selecionada, cada engine recebendo o app dela. O Playwright lê `APP_URL` (padrão `http://localhost:3000`) e o usa em `web({ app: { url } })` e mostra um serviço `server()` em um comentário. Em um app Next.js ou Vite, em vez disso, declara o app como um serviço `app` de [`server()`](/reference/config#server) e o abre com `web({ app: { service: 'app' } })`; veja [Apps Next.js](#nextjs-apps) e [Apps Vite](#vite-apps). O mobile define `app: { bundleId: 'Settings' }` no iOS e `com.android.settings` no Android, e `workers: 1`. O desktop define `desktop({ app: { bundleId: 'com.apple.calculator' } })`. Com um gateway, `agents.default` é `{ model, system }` |
 | `tests/e2e-fixtures.ts` | Só com uma configuração nova. Chama [`createTest(config)`](/reference/test#createtest) em `../e2e.config.js` e exporta `test`, `describe`, `beforeEach`, `afterEach`, `beforeAll` e `afterAll` tipados a partir dos alvos e serviços da configuração |
 | `tests/example.e2e.ts` | Só com uma configuração nova. Importa `test` de `./e2e-fixtures.js` e `expect` de `e2e`. Um teste que abre o app e passa em qualquer página, mais um teste de agente comentado. Uma configuração de dispositivo recebe uma verificação do Settings em vez disso, e o desktop, uma verificação da Calculadora. Com várias engines, um arquivo por engine no lugar deste, como `tests/web.e2e.ts` e `tests/electron.e2e.ts`, cada teste com `platforms` definido como a plataforma do próprio alvo, para que o outro alvo pule esse teste |
 | `.gitignore` | Acrescenta `node_modules/`, `.e2e/results/`, `.e2e/cache/`, `.e2e/sessions/`, `.e2e/report.json`, `.e2e/ai-trace.json`, `.e2e/timings.json`, `.e2e/junit.xml`, `.e2e/summary.md`, `.e2e/ctrf.json`, `.e2e/logs/` e `.e2e/videos/`. Fazer commit do cache é opcional; veja [faça commit do cache de replay](/cache#commit-the-replay-cache) |
@@ -212,13 +215,13 @@ O `init` detecta um app Next.js quando o `package.json` tem `next` em
 próprio app com o gerenciador de pacotes do projeto, e o `init` imprime os
 comandos e a URL que escreveu:
 
-- `app.url` é `http://localhost:<port>`, com a porta tirada da flag `--port`
-  ou `-p` ou da variável `PORT=` do comando `next` no script `dev`, ou 3000
-  por padrão. Nunca é `127.0.0.1`, que
+- O serviço escuta em `localhost`, na porta tirada da flag `--port` ou `-p`
+  ou da variável `PORT=` do comando `next` no script `dev`, ou 3000 por
+  padrão. O host nunca é `127.0.0.1`, que
   [não hidrata](/frameworks/nextjs#fix-next-js-problems) no `next dev`.
-- Localmente, `app.command` roda o script `dev` com `reuseExisting: true`.
+- Localmente, o serviço roda o script `dev` com `reuseExisting: true`.
 - Quando o app também tem os scripts `build` e `start` na mesma porta,
-  `app.command` roda `start` na CI, sobre o build de produção. Um
+  o serviço roda `start` na CI, sobre o build de produção. Um
   [pipeline de CI](#ci-pipeline) do `init` roda `build` antes dos testes.
   Caso contrário, a CI também roda `dev`.
 
@@ -242,7 +245,7 @@ Caso contrário, o alvo lê `APP_URL` como em qualquer outro projeto, e o
 
 - O `vite.config.*` da raiz define outra porta.
 - Um backend serve o app e o Vite só serve os assets dele (Laravel,
-  Symfony, Rails, Django). Aponte `app.url` para o servidor do backend.
+  Symfony, Rails, Django). Aponte o `app.url` da engine para o servidor do backend.
 - O servidor de desenvolvimento usa HTTPS.
 
 <a id="ci-pipeline" />
@@ -317,11 +320,11 @@ bunx e2e init --yes --ci gitlab
   `AI_GATEWAY_API_KEY`, com o comando `gh` ou `glab` que faz isso.
 - Para um projeto em uma subpasta, o arquivo vai para a raiz do repositório e
   os jobs rodam na subpasta.
-- Quando a configuração serve um build de produção do Next.js (o
-  `app.command` dela roda o script `start`), o job web roda o script `build`
+- Quando a configuração serve um build de produção do Next.js (um serviço
+  `server()` roda o script `start`), o job web roda o script `build`
   antes do `e2e run`.
-- O `init` avisa quando a configuração não tem `app.command`, já que nada
-  mais inicia o app no runner. Ele também avisa sobre um gateway de
+- O `init` avisa quando a configuração não tem um serviço `server()`, já que
+  nada mais inicia o app no runner. Ele também avisa sobre um gateway de
   assinatura, cujo login fica na sua máquina, e sobre um `baseURL` compatível
   com a OpenAI na sua máquina: com qualquer um dos dois, os passos do agente
   falham na CI.
@@ -689,6 +692,55 @@ bunx e2e mcp [--config <path>] [--target <name>] [--headed] [--max-sessions <n>]
 A página do [servidor MCP](/reference/mcp) cobre essas opções em detalhes,
 além das ferramentas e das regras de sessão.
 
+#### `e2e session`
+
+Controla uma sessão ao vivo do app pela CLI sem iniciar um servidor MCP.
+
+O primeiro `open` inicia um daemon desacoplado em segundo plano para a configuração do projeto (ou para o diretório atual, quando não há configuração), escutando em um socket Unix ou em um named pipe do Windows, ambos privados do usuário. Os comandos `list`, `tools`, `call` e `close` seguintes falam com esse daemon, autenticados com um token bearer que o daemon escreve nos metadados dele, no diretório de sessões privado do usuário. O daemon se encerra sozinho quando não resta nenhuma sessão, requisição em andamento ou conexão de cliente, e fecha uma sessão avulsa que ninguém usou por 30 minutos.
+
+<CodeGroup>
+```bash npm
+npx e2e session open [--target <name>] [--headed]
+npx e2e session open --engine @e2e-dev/web --url http://localhost:3000
+npx e2e session list [--all] [--json]
+npx e2e session tools [tool] [--session <id>] [--json]
+npx e2e session call <tool> [args-json] [--session <id>] [--file <field=path>] [--out <path>] [--json]
+npx e2e session close [--session <id>] [--all]
+```
+
+```bash pnpm
+pnpm exec e2e session open [--target <name>] [--headed]
+pnpm exec e2e session open --engine @e2e-dev/web --url http://localhost:3000
+pnpm exec e2e session list [--all] [--json]
+pnpm exec e2e session tools [tool] [--session <id>] [--json]
+pnpm exec e2e session call <tool> [args-json] [--session <id>] [--file <field=path>] [--out <path>] [--json]
+pnpm exec e2e session close [--session <id>] [--all]
+```
+
+```bash bun
+bunx e2e session open [--target <name>] [--headed]
+bunx e2e session open --engine @e2e-dev/web --url http://localhost:3000
+bunx e2e session list [--all] [--json]
+bunx e2e session tools [tool] [--session <id>] [--json]
+bunx e2e session call <tool> [args-json] [--session <id>] [--file <field=path>] [--out <path>] [--json]
+bunx e2e session close [--session <id>] [--all]
+```
+</CodeGroup>
+
+| Subcomando | Descrição |
+| --- | --- |
+| `open` | Abre uma sessão em um alvo do `e2e.config.ts`, em um teste pausado (`--attach <id>`) ou em um pacote de engine sem configuração (`--engine` com `--url` ou `--app <json>`). Também aceita `--config`, `--target`, `--headed`, `--path`, `--test` e `--json`. |
+| `list` | Lista as sessões abertas no escopo atual. `list --json` inclui `scope` em cada sessão. `--all` consulta todo daemon ativo, adiciona uma coluna `SCOPE` no texto e inclui `skipped` no JSON se não foi possível consultar um daemon. `--all` exclui `--config`. |
+| `tools [tool]` | Lista todas as ferramentas disponíveis para a configuração e a engine da sessão aberta, ou imprime a descrição completa e o JSON Schema de uma ferramenta. Passe `--json` para uma saída legível por máquina. |
+| `call <tool> [args]` | Valida os argumentos contra o schema da ferramenta, roda a ferramenta e imprime o resultado dela já ocultado. Passe um objeto JSON ou `-` para ler o JSON do stdin; passe `--file <field=path>` (ou `field=-` para o stdin) para valores de várias linhas, como em `run_code` (que roda sem restrições no daemon ou no worker do teste pausado, como no `e2e mcp`). Imagens inline de `screenshot` são salvas com modo `0600` em `--out <path>` (um caminho do lado do cliente, diferente de `screenshot`, cujo argumento `path` é relativo ao projeto) ou no diretório de artefatos da sessão, e impressas como caminhos de arquivo. |
+| `close` | Fecha uma sessão (ou todas as sessões abertas com `--all`, que exclui `--session` e encerra o daemon), salvando qualquer gravação em andamento. Uma sessão avulsa encerra a engine e os serviços dela. Uma sessão conectada se desconecta e deixa o teste pausado. |
+
+O daemon mantém o ambiente do `open` que o iniciou, então variáveis que você exporta depois só chegam a ele depois que `e2e session close --all` (com o mesmo `--config`, se você abriu com um) o encerra. Um serviço em execução também mantém a configuração com que iniciou, então feche todas as sessões que o usam para aplicar a esse serviço uma edição na configuração. Até 4 sessões podem ficar abertas ao mesmo tempo por daemon (1 no Bun). `open` recusa flags que não podem ser usadas juntas antes de iniciar um daemon: `--attach` com qualquer outra flag de alvo, `--engine` com `--config`, `--target` ou `--test`, `--app` ou `--url` sem `--engine`, e `--path` com `--test`. `E2E_SESSION_DIR` move os sockets, os metadados e os logs de crash já ocultados do daemon para fora do diretório temporário padrão, privado do usuário (os logs são apagados quando o daemon sai normalmente e mantidos em um crash).
+
+Com `--json`, todo subcomando imprime um objeto JSON com `ok` no stdout. Uma falha, do comando, das flags dele ou da ferramenta que um `call` rodou, é `{ "ok": false, "code", "category", "message" }`; uma flag ou um argumento que o comando rejeita é `INVALID_ARGUMENT`. Um `call` que falhou depois de chegar a uma sessão aberta adiciona `sessionId` e `content`. `tools --json` imprime `{ ok, sessionId, target, tools }`, ou `{ ok, sessionId, target, tool }` para uma ferramenta só, em que cada ferramenta tem `name`, `description`, `signature`, `readOnly`, `project` e `inputSchema`. `close --json` imprime `closed: false` quando nenhuma sessão estava aberta.
+
+Um `SIGINT` durante um `call` em andamento fecha o socket do cliente, aborta a chamada ativa no daemon e sai com código `130`, deixando a sessão aberta. O código de saída `130` confirma que a CLI foi interrompida, não que um `run_code` que não cede o controle tenha parado; se os comandos seguintes atingirem o tempo limite, o erro nomeia o pid do daemon para você encerrar manualmente. Falhas de ação de ferramentas e erros de sintaxe JavaScript em `run_code` (`INVALID_ARGUMENT`, categoria `test`) saem com código `1`. Erros de configuração, de validação de argumentos ou de sessão ausente saem com código `2`. Falhas de infraestrutura do daemon ou da engine saem com código `3`.
+
 #### `e2e run`
 
 Roda os testes que a configuração descobre e escreve `report.json` no
@@ -798,7 +850,8 @@ Arquivos de teste, diretórios ou globs relativos à raiz do projeto:
 | Opção | Descrição |
 | --- | --- |
 | `--config <path>` | Caminho explícito da configuração. Padrão: o `e2e.config.ts`, `.mts`, `.js` ou `.mjs` mais próximo (veja [Carregamento](/reference/config#loading)). Um arquivo ausente é `CONFIG_NOT_FOUND`. |
-| `--target <ids>` | Alvos por nome, separados por vírgula ou repetidos. Padrão: todo alvo configurado. Só os comandos de app dos alvos selecionados iniciam. Um ID desconhecido é `UNKNOWN_TARGET`. |
+| `--target <ids>` | Alvos por nome, separados por vírgula ou repetidos. Padrão: todo alvo configurado. Serviços com `autoStart: false` só iniciam para os alvos selecionados que os nomeiam. Um ID desconhecido é `UNKNOWN_TARGET`. |
+| `--selection <file>` | Restringe a execução a uma [seleção JSON em UTF-8](/filters#use-a-selection-from-ci) descrita por `schema/selection-v1.schema.json` no pacote. O caminho do documento e as entradas `include` dele são resolvidos a partir da raiz do projeto. Cada entrada precisa corresponder exatamente a um `file` descoberto, incluindo maiúsculas, minúsculas e barras normais. Um documento ausente ou inválido, uma chave extra ou um arquivo desconhecido é `INVALID_CONFIG`. Um array vazio não seleciona nenhum teste. Argumentos de arquivo e outros filtros restringem ainda mais a seleção. Os testes de preparação necessários rodam mesmo assim. |
 | `--tag <tags>` | Só os testes com as tags, separadas por vírgula ou repetidas: qualquer uma delas, ou todas com `--tag-mode all`. |
 | `--tag-mode <mode>` | Como várias tags se combinam: `any` ou `all`. Padrão: `any`. |
 | `--exclude-tag <tags>` | Deixa de fora os testes com qualquer uma das tags, separadas por vírgula ou repetidas, seja o que for que `--tag` ou um posicional tenha selecionado. Um grupo serial ainda roda inteiro quando algum membro é selecionado; coloque a tag no `describe` serial para excluir o fluxo. |
@@ -808,7 +861,7 @@ Arquivos de teste, diretórios ou globs relativos à raiz do projeto:
 | `--since-last-run` | Deixa de fora todo teste que já passou com a árvore de trabalho como ela está: só rodam os testes que não passaram desde a última mudança de arquivo. Nenhum filtro de testes é chamado; [a lista depois destas tabelas](#since-last-run) diz como. Não combina com `--changed-since`. |
 | `--last-failed` | Só os testes que não passaram na execução anterior; a lista depois destas tabelas diz quais. |
 | `--shard <index/total>` | Roda uma fatia contínua dos testes selecionados, como `2/3`, cortada depois de aplicadas todas as outras flags. As fatias diferem em no máximo um teste. Um grupo serial conta como um e nunca é dividido. Cada shard traz só os testes de preparação de que os próprios testes precisam. Cada teste pulado é informado por um único shard. Todo shard roda o mesmo comando com um índice diferente, e uma suíte é dividida em shards do mesmo jeito em toda máquina. Um shard sem nenhum teste é `NO_TESTS`, a menos que haja `--pass-with-no-tests`. O relatório registra o shard como `run.shard` e marca cada teste que o corte dá a outro shard com `skip.otherShard`. Com `--last-failed`, o corte fatia os testes que não passaram na última execução. Veja [Sharding](/ci#sharding). |
-| `--pass-with-no-tests` | Sai com código 0 em vez de `NO_TESTS` quando nada é selecionado. Uma execução sem nada para rodar não prepara nenhuma engine e não inicia nenhum comando de app ou de serviço. |
+| `--pass-with-no-tests` | Sai com código 0 em vez de `NO_TESTS` quando nada é selecionado. Uma execução sem nada para rodar não prepara nenhuma engine e não inicia nenhum serviço. |
 
 **Execução**
 
@@ -836,7 +889,7 @@ Arquivos de teste, diretórios ou globs relativos à raiz do projeto:
 
 | Opção | Descrição |
 | --- | --- |
-| `--reporter <ids>` | Substitui os reporters embutidos em `config.reporters`, separados por vírgula: `list`, `dot`, `line`, `json`, `junit`, `markdown`, `ctrf`. Padrão: a configuração. Um reporter embutido definido na configuração, como `junit({ outputFile })`, mantém as opções dele. Junto com `json`, os reporters `list`, `dot` e `line` imprimem no stderr. Dois de `list`, `dot` e `line` juntos são `INVALID_CONFIG`. [Outros reporters](/reference/reporters) na configuração continuam rodando. |
+| `--reporter <ids>` | Substitui os reporters embutidos em `config.reporters`, separados por vírgula ou com a flag repetida: `list`, `dot`, `line`, `json`, `junit`, `markdown`, `ctrf`. Padrão: a configuração. Um reporter embutido definido na configuração, como `junit({ outputFile })`, mantém as opções dele. Junto com `json`, os reporters `list`, `dot` e `line` imprimem no stderr. Dois de `list`, `dot` e `line` juntos, em uma flag ou em duas, são `INVALID_CONFIG`. [Outros reporters](/reference/reporters) na configuração continuam rodando. |
 | `--output <dir>` | O diretório de resultados desta execução, prevalecendo sobre a opção [`output`](/reference/config#output) da configuração: o relatório, os arquivos dos reporters, o trace de IA, `results/` e `sessions/`. Padrão: a configuração, ou `.e2e`. É resolvido a partir da raiz do projeto e precisa ser um diretório dentro dela, não a própria raiz; a raiz e os outros diretórios que a execução não pode ocupar (listados lá) são `INVALID_CONFIG`. `results/` é limpo assim que os testes começam; uma reexecução com `--last-failed` mantém o que o relatório anterior nomeia. |
 | `--cache-dir <dir>` | O diretório do cache de replay desta execução, prevalecendo sobre [`E2E_CACHE_DIR`](/reference/environment#replay-cache) e [`cache.dir`](/reference/config#cache). Padrão: `E2E_CACHE_DIR`, depois `cache.dir`, depois `.e2e/cache`. É resolvido a partir da raiz do projeto; `~` ou um `~/` no início é o diretório home. O modo do cache continua como configurado. Com um `cache.store` personalizado, é `INVALID_CONFIG`. |
 | `--timings <file>` | O [histórico de tempos](/ci#cache-the-timings-history) a atualizar quando a execução termina, no lugar de `<output>/timings.json`. Com mais de um worker, os arquivos sem tempo registrado começam primeiro, depois os demais, dos mais longos para os mais curtos. É resolvido a partir da raiz do projeto. Um arquivo ausente ou inválido conta como sem histórico, nunca como erro. |
@@ -895,7 +948,10 @@ testes rodam.
   que viu falhar ou não alcançou. Uma execução com
   [`ignoreSnapshots`](/reference/config#ignoresnapshots) ligado mantém um
   registro próprio, então os sucessos dela não deixam de fora nenhum teste de
-  uma execução que compara.
+  uma execução que compara. Uma execução mantém um registro próprio para cada
+  conjunto de alvos com [`failOnAppError`](/reference/config#failonapperror)
+  ligado, então ligar ou desligar essa opção em um alvo roda todos os testes
+  de novo.
 - Um teste que a execução não seleciona, como com `--grep`, um argumento
   posicional, `--target` ou `--last-failed`, mantém a árvore dele, então uma
   execução posterior ainda o roda quando um arquivo tiver mudado desde então.
@@ -939,28 +995,37 @@ Ela os lê do `report.json` que esta execução sobrescreve,
   primeira execução e todas as reexecuções desde então como um único documento
   report-1, com o mesmo id de execução de `report.json`. Ele mantém os testes
   que passaram na primeira execução e as tentativas de cada teste ao longo das
-  execuções, então um teste que falhou e depois passou é `flaky`. O
-  histórico descarta os testes que a coleta confirma terem sido removidos.
-  Uma execução sem `--last-failed` remove o arquivo de histórico.
+  execuções, então um teste que falhou e depois passou é `flaky`. Se um
+  filtro deixa de fora um teste que `--max-failures` pulou, o relatório
+  combinado mostra `failed` mesmo quando a reexecução esgota o orçamento de
+  passos. O histórico descarta os testes que a coleta confirma terem sido
+  removidos. Ele também descarta os resultados de um teste em um alvo que não
+  o roda mais, porque o `tests`, o `grep` ou o `grepInvert` do alvo, ou o
+  `platforms` ou o `targets` do teste, mudou, porque o teste agora está
+  marcado como `skip`, `fixme` ou `todo`, ou porque a configuração removeu o
+  alvo. Desfazer a mudança não restaura esses resultados. Filtrar com
+  `--target` mantém o histórico dos outros alvos. Uma execução sem
+  `--last-failed` remove o arquivo de histórico.
 - Um teste é identificado por alvo e agente.
 - Sem relatório, é `NO_LAST_RUN`. Quando nada falhou na execução anterior, a
   flag não seleciona nada: `NO_TESTS`, a menos que haja `--pass-with-no-tests`.
 
 `--retries` e `--workers` fora do intervalo falham com `INVALID_CONFIG` antes
 de qualquer coisa iniciar, como falharia o valor da configuração. `--target`,
-`--tag`, `--exclude-tag` e `--agent` consideram cada nome uma só vez. Um
-valor vazio (`--tag ''`, ou `--tag "$TAGS"` com a variável não definida) é um
-erro de uso, código de saída 2, nunca uma seleção mais ampla. Um `--reporter`
-vazio é o mesmo erro de uso, nunca uma execução sem reporters. Uma flag
-numérica (`--retries`, `--workers`, `--max-failures`, um tempo limite) aceita
-só dígitos decimais: um valor vazio (`--retries "$RETRIES"` com a variável
-não definida), `0x1` ou `1e3` é o mesmo erro de uso, nunca lido como outro
-número.
+`--tag`, `--exclude-tag`, `--agent` e `--reporter` consideram cada nome uma
+só vez. Um valor vazio (`--tag ''`, ou `--tag "$TAGS"` com a variável não
+definida) é um erro de uso, código de saída 2, nunca uma seleção mais ampla.
+Um `--reporter` vazio é o mesmo erro de uso, nunca uma execução sem
+reporters. Uma flag numérica (`--retries`, `--workers`, `--max-failures`, um
+tempo limite) aceita só dígitos decimais: um valor vazio
+(`--retries "$RETRIES"` com a variável não definida), `0x1` ou `1e3` é o
+mesmo erro de uso, nunca lido como outro número.
 
-Os filtros só restringem, e cada um se aplica depois do anterior:
-posicionais, depois `.only`, `--tag`, `--exclude-tag`, `--grep`,
-`--grep-invert`, `--last-failed`, depois as regras de plataforma e de
-capacidade, depois `--shard`. Quando eles não deixam nada para rodar,
+Os argumentos de arquivo e `--selection` restringem os arquivos e as linhas
+antes de o e2e verificar `.only`. A CI rejeita testes focados só dentro desse
+conjunto. Em seguida, o e2e aplica `--tag`, `--exclude-tag`, `--grep`,
+`--grep-invert`, `--last-failed`, as regras de plataforma e de capacidade,
+depois `--shard`. Quando eles não deixam nada para rodar,
 `NO_TESTS` conta os testes que cada filtro removeu e nomeia as tags e os
 padrões. Ele marca cada tag que nenhum teste declara e nomeia a tag declarada
 mais próxima. Com `--changed-since`, os [filtros de testes](/filters)
@@ -1034,7 +1099,7 @@ Toda execução que chega aos testes escreve, no
 
 Uma execução encerrada antes dos testes não escreve nenhum deles e deixa os
 arquivos da execução anterior no lugar. Isso inclui um erro de configuração
-ou de coleta, `NO_TESTS`, `NO_LAST_RUN`, um comando de app que falha ao
+ou de coleta, `NO_TESTS`, `NO_LAST_RUN`, um serviço que falha ao
 iniciar e uma interrupção. Os erros dela ficam no
 terminal e no código de saída. Um `junit.xml`, `summary.md` ou `ctrf.json`
 que não pôde ser escrito é uma linha no stderr, nunca um erro da execução.
@@ -1062,31 +1127,66 @@ impresso no stderr como `CODE: message`, também com `json`.
   inicialização. Um membro que um hook com falha, um predecessor com falha ou
   a interrupção da execução impediu de começar não rodou.
 
-Com `--ai-trace`, a execução também escreve `<output>/ai-trace.json`, um
-banco de dados do devtools do AI SDK. Ele tem uma execução por passo do
-agente e uma entrada por ida e volta ao modelo: o prompt exato, as definições
-de ferramentas, a resposta, o uso e os metadados do provedor. As observações
-nele já vêm com os dados sensíveis ocultados, e os bytes de imagens e
-arquivos inline viram contagens de bytes. Leia o arquivo com
-[unbox-ai](https://github.com/e2e-inc/unbox-ai) para ver os prompts, as
-chamadas de ferramenta e o uso de tokens:
+Com `--ai-trace`, a execução escreve traces do
+[OpenTelemetry](https://opentelemetry.io) em `<output>/ai-trace.json` como uma
+linha de JSON OTLP. As chamadas ao modelo usam as
+[convenções semânticas de GenAI](https://github.com/open-telemetry/semantic-conventions-genai).
+
+Instale `@e2e-dev/otel` e `ai@^7.1.4` para usar `--ai-trace`. O runner carrega
+o registrador apenas quando você ativa o tracing de IA. Se o pacote estiver
+ausente, o comando sai com código 2 antes de os testes começarem. Execuções no
+mesmo processo excluem chamadas sem relação feitas pelo host.
 
 <CodeGroup>
 ```bash npm
-npx unbox-ai runs .e2e/ai-trace.json
-npx unbox-ai summary .e2e/ai-trace.json --run 0
+npm install -D @e2e-dev/otel ai@^7.1.4
 ```
 
 ```bash pnpm
-pnpm dlx unbox-ai runs .e2e/ai-trace.json
-pnpm dlx unbox-ai summary .e2e/ai-trace.json --run 0
+pnpm add -D @e2e-dev/otel ai@^7.1.4
 ```
 
 ```bash bun
-bunx unbox-ai runs .e2e/ai-trace.json
-bunx unbox-ai summary .e2e/ai-trace.json --run 0
+bun add -d @e2e-dev/otel ai@^7.1.4
 ```
 </CodeGroup>
+
+Cada tentativa de teste que chama o modelo recebe um trace.
+
+| Span | Contém |
+| --- | --- |
+| `<test title>` | A tentativa. Agentes nomeados acrescentam ` · as <agent>`. Novas tentativas acrescentam ` · attempt <n>`, começando em 2. |
+| `agent.act "<label>"` e outros passos do agente | Um passo. |
+| `invoke_agent <functionId>` ou `invoke_agent <model>` | Uma geração, com o primeiro prompt, a saída final e o uso total de tokens. O nome usa `telemetry.functionId` quando definido e o ID do modelo caso contrário. |
+| `step <n>` | Uma rodada de uma geração: uma chamada ao modelo e as ferramentas que ele pediu. |
+| `chat <model>` | Uma chamada ao modelo com instruções de sistema, mensagens de entrada e saída, definições de ferramentas, uso de tokens, motivo de término e metadados do provedor. Citações aparecem em `ai.response.sources`. |
+| `execute_tool <tool>` | Uma ferramenta que o agente rodou, com os argumentos e o resultado dela. |
+
+Para listar os spans em ordem e ler uma resposta do modelo, defina `SPAN_ID` como o ID de um span `chat` do primeiro comando.
+
+```bash
+jq -r '[.resourceSpans[].scopeSpans[].spans[]] | sort_by(.startTimeUnixNano | tonumber)[] | [.spanId, .name, (.status.code // 0)] | @tsv' .e2e/ai-trace.json
+jq -r --arg id "$SPAN_ID" '.resourceSpans[].scopeSpans[].spans[] | select(.spanId == $id) | .attributes[] | select(.key == "gen_ai.output.messages") | .value.stringValue' .e2e/ai-trace.json
+```
+
+Todo span de um teste carrega `e2e.test.title`, `e2e.test.id`,
+`e2e.test.attempt` (baseado em zero) e `e2e.target`. Os spans de um passo
+acrescentam `e2e.step.api` e `e2e.step.label`. Os bytes de imagens e arquivos
+inline viram contagens de bytes.
+
+O e2e oculta segredos em nomes de atributos, chaves JSON e texto. Se dois nomes
+ficarem idênticos, o e2e acrescenta ` (2)` ao segundo para que ambos os valores
+sobrevivam. Ele ignora atributos numéricos que o exportador OTLP não consegue
+codificar com segurança e substitui valores estruturados ilegíveis por
+`[content omitted]`. Se o trace não puder ser escrito, a execução relata
+`REPORT_WRITE_FAILED` e mesmo assim escreve o relatório de testes.
+
+Para carregar o trace em um visualizador, envie o arquivo por POST para o receptor JSON OTLP/HTTP dele.
+
+```bash
+curl -X POST -H 'Content-Type: application/json' \
+  --data-binary @.e2e/ai-trace.json http://localhost:4318/v1/traces
+```
 
 - Um passo reproduzido não faz chamada ao modelo e não deixa trace de IA.
   Adicione `--no-cache` para capturar o fluxo inteiro no trace ou descartar a
@@ -1118,7 +1218,7 @@ bunx e2e run --watch tests/checkout.e2e.ts --headed
 </CodeGroup>
 
 - Um arquivo de teste salvo (um que os globs
-  [`tests`](/reference/config#top-level) da configuração selecionam) roda de
+  [`tests`](/reference/config#targets) de qualquer alvo selecionam) roda de
   novo sozinho e inteiro, no lugar dos posicionais.
 - Um arquivo de código-fonte salvo perto dos testes (um helper ou uma
   fixture: `.ts`, `.js` ou `.json` nos diretórios que os globs nomeiam, ou ao
@@ -1139,7 +1239,7 @@ Em um terminal, as teclas controlam o modo como no vitest:
 | --- | --- |
 | `a`, `enter` | todos os testes que a linha de comando selecionou, com os filtros `p` e `t` limpos |
 | `r` | a seleção de novo, sob os filtros `p` e `t` |
-| `f` | os testes que não passaram na última execução, lidos do relatório dela como `--last-failed` faz, onde quer que estejam; os posicionais e o filtro `p` não os restringem |
+| `f` | roda de novo as falhas do último relatório, como `--last-failed` faz. Ignora os argumentos de arquivo e o filtro `p`. Se a `--selection` atual exclui todas as falhas, a reexecução não roda nenhum teste |
 | `u` | a seleção atual com `--update-snapshots` |
 | `p` | pede um posicional (um arquivo, um nome simples, um glob) que as próximas execuções usam para selecionar; vazio o limpa |
 | `t` | pede um padrão de título, lido como `--grep` lê um padrão (`/refund/i` adiciona flags); vazio o limpa |
@@ -1154,10 +1254,10 @@ Em um terminal, as teclas controlam o modo como no vitest:
   dentro de um, só fecha o prompt. Ctrl-Z suspende o processo como de
   costume.
 - Toda reexecução é uma execução completa: assim que a configuração carrega,
-  ela escreve `report.json` e os arquivos dos reporters, e inicia e encerra o
-  comando do app, a menos que não tenha nada para rodar. Para manter um
+  ela escreve `report.json` e os arquivos dos reporters, e inicia e encerra os
+  serviços dela, a menos que não tenha nada para rodar. Para manter um
   servidor de desenvolvimento no ar entre reexecuções, inicie-o você mesmo e
-  defina [`reuseExisting`](/reference/config#command) no comando.
+  defina [`reuseExisting`](/reference/config#server) no `server()` dele.
 - `--last-failed`, `--since-last-run` e os filtros de testes valem só para a
   primeira execução, então uma reexecução nunca chama o modelo de um filtro;
   uma reexecução que não seleciona nada passa vazia.
@@ -1324,14 +1424,15 @@ Os sinais escalam.
    coleta, o `start` de uma engine ou a inicialização do app) não escreve
    relatório e deixa o anterior no lugar.
 2. Um segundo sinal força. Os workers descartam as engines na hora e são
-   encerrados à força quando o orçamento de limpeza se esgota. O relatório
-   ainda é escrito, assim como `junit.xml`, `summary.md` e `ctrf.json` quando
+   encerrados à força quando o orçamento de limpeza se esgota. Os processos de
+   `server()` são encerrados à força sem esperar o `shutdownTimeout` deles. O
+   relatório é escrito mesmo assim, assim como `junit.xml`, `summary.md` e `ctrf.json` quando
    os reporters `junit`, `markdown` e `ctrf` estão ligados. Os arquivos dos
    reporters e o `onRunFinished` dividem mais 5 segundos; depois disso, uma
    chamada de reporter ainda em andamento é abandonada, e os arquivos que ela
    não tinha retornado não são escritos.
 3. Um terceiro sinal sai na hora, depois de matar os grupos de processos de
-   todos os comandos de app que a execução iniciou. Um processo conectado
+   todo `server()` que a execução iniciou. Um processo conectado
    por `reuseExisting` não é tocado.
 
 #### `e2e explore`
@@ -1370,7 +1471,7 @@ bunx e2e explore 'Hunt for broken forms and dead links' --agent thorough --video
 | `--config <path>` | Caminho explícito da configuração, com os erros de `run`. Padrão: a configuração descoberta. Quando nenhuma configuração é encontrada e tanto o stdin quanto o stdout são um terminal, o assistente do [`e2e init`](#e2e-init) roda primeiro no diretório de trabalho. A exploração vem em seguida quando não resta nada a fazer à mão: dependências instaladas, um modelo com a chave definida ou o login feito, e um alvo web (ele nomeia a URL que explora). Caso contrário, o init termina com os passos que faltam e depois o comando `e2e explore` como foi digitado. Sem um terminal, a falta de configuração é `CONFIG_NOT_FOUND`. |
 | `--target <id>` | O único alvo a explorar. Padrão: o primeiro alvo configurado; com vários alvos e sem a flag, ele explora o primeiro e avisa no stderr. Um nome desconhecido é `UNKNOWN_TARGET`. |
 | `--agent <name>` | O agente configurado com o qual explorar. Padrão: `default`. O modelo, o `system`, as ferramentas e o contexto do agente embutido são reutilizados. Um `StepExecutor` com `extend`, como o do `@e2e-dev/acp`, continua rodando e recebe as regras da exploração e o `report_finding`; o agente embutido substitui um executor que não tem esse método, com um aviso. É `MODEL_UNAVAILABLE`, antes de qualquer coisa iniciar, quando o agente embutido não tem modelo, ou quando um executor mantido não tem `answer` e nem ele nem a entrada dele têm um `judge` ou `model` para planejar os passos. Um nome desconhecido é `INVALID_CONFIG`. |
-| `--session <name>` | Começa com o login feito. O teste de preparação, nos arquivos de teste da configuração, que declara essa sessão roda primeiro. A exploração restaura o que ele salvou, como faz um teste com `{ session }`. Nenhum outro teste roda. Um nome que nenhum teste de preparação declara é `COLLECTION_ERROR`, que nomeia os declarados, antes de qualquer processo do app iniciar. Veja [Comece com o login feito](/explore#start-signed-in). |
+| `--session <name>` | Começa com o login feito. O teste de preparação, nos arquivos de teste da configuração, que declara essa sessão roda primeiro. A exploração restaura o que ele salvou, como faz um teste com `{ session }`. Nenhum outro teste roda. Um nome que nenhum teste de preparação declara é `COLLECTION_ERROR`, que nomeia os declarados, antes de qualquer serviço iniciar. Veja [Comece com o login feito](/explore#start-signed-in). |
 | `--changed-since <ref>` | Explora a mudança desde a base de merge entre a ref e HEAD. O planejador lê as mensagens de commit e o diff commitado e, em um job `pull_request` do GitHub Actions ou em um pipeline de merge request do GitLab, o título e a descrição do pull request. Sem objetivo, o objetivo é `Explore what this change affects and find bugs in it`, e o planejador pode pular uma mudança que nenhum usuário consegue ver; a execução termina `skipped` e passa. Uma ref vazia, uma que começa com `-` ou uma a partir da qual o git não consegue calcular a mudança é `INVALID_CHANGED_SINCE`. O relatório registra a mudança como `run.explore.change`. Veja [Explore a mudança de um pull request](/explore#explore-a-pull-requests-change) e, para o que o modelo lê, [Segurança](/reference/security#mcp-and-explore). |
 | `--max-steps <n>` | No máximo esse número de passos de exploração, um inteiro de 1 a 100. Padrão: `8`. Fora do intervalo, sai com código 2. |
 | `--timeout <ms>` | O tempo total da execução, um inteiro de 180000 a 7200000. Padrão: `600000`. O último minuto fica reservado para a avaliação final. Fora do intervalo, sai com código 2. |
@@ -1393,7 +1494,7 @@ ou `--video=<mode>`.
 
 - A execução tem um único resultado, no arquivo virtual `explore`, com o
   objetivo como título.
-- A exploração abre o app primeiro: a `app.url` do alvo ou, em um
+- A exploração abre o app primeiro: a `app.url` da engine ou, em um
   dispositivo, o [app fixado](/mobile#point-at-your-app), iniciado do zero.
   Ela não instala nenhum build, então um alvo de dispositivo local precisa de
   `app.bundleId`.
@@ -1449,7 +1550,7 @@ encerram a execução (`stuck`).
 
 Uma execução simulada: `list` seleciona os testes exatamente como `run` faz,
 imprime uma linha por par teste-alvo e sai. O comando não inicia nenhum
-processo de app, engine ou worker, e não escreve nada, exceto os objetos do
+serviço, engine ou worker, e não escreve nada, exceto os objetos do
 git que `--since-last-run` registra.
 
 <CodeGroup>
@@ -1487,7 +1588,7 @@ bunx e2e list --since-last-run
 | Opção | Descrição |
 | --- | --- |
 | `[files...]` | Como em [`run`](#positional-arguments). |
-| `--config`, `--target`, `--tag`, `--tag-mode`, `--exclude-tag`, `--grep`, `--grep-invert`, `--changed-since`, `--since-last-run`, `--last-failed`, `--shard`, `--pass-with-no-tests` | Como em [`run`](#flags). `--last-failed` lê o `report.json` no diretório [`output`](/reference/config#output) da configuração. Com `--changed-since`, os [filtros de testes](/filters) rodam como em `run`, e as linhas deles vão para o stderr. [`--since-last-run`](#since-last-run) não chama nenhum filtro configurado. |
+| `--config`, `--target`, `--selection`, `--tag`, `--tag-mode`, `--exclude-tag`, `--grep`, `--grep-invert`, `--changed-since`, `--since-last-run`, `--last-failed`, `--shard`, `--pass-with-no-tests` | Como em [`run`](#flags). `--last-failed` lê o `report.json` no diretório [`output`](/reference/config#output) da configuração. Com `--changed-since`, os [filtros de testes](/filters) rodam como em `run`, e as linhas deles vão para o stderr. [`--since-last-run`](#since-last-run) não chama nenhum filtro configurado. |
 | `--reporter <id>` | `list` ou `json`. Padrão: `list`. |
 
 | Reporter | Escreve |
@@ -1866,21 +1967,39 @@ saída mais recente de cada shard da mesma execução de CI. Com um provedor de
 CI que o e2e conhece, cada relatório nomeia essa execução em `run.ci.runId`,
 mas o comando não compara esses ids. Um
 `report-with-reruns.json` correspondente prevalece sobre o `report.json`. O comando verifica os índices e os totais dos
-shards, o projeto, a versão do runner, os commits registrados, os alvos e os
-ambientes deles, e a seleção de testes e de agentes. Shards sem reexecução que
+shards, o projeto, a versão do runner, os commits registrados, os alvos com
+os ambientes deles e os apps contra os quais rodaram, e a seleção de testes e
+de agentes. Shards sem reexecução que
 têm testes para rodar precisam ter o mesmo número de repetições. Um shard sem
 commit registrado pode ser mesclado com shards que concordam em um commit.
-Digests de configuração ou metadados de engine diferentes geram um aviso. Shards
-com a mesma configuração podem usar portas atribuídas diferentes no mesmo
-endereço de loopback. Um shard ausente faz a mesclagem falhar. Um shard que
-ainda deve resultados depois de uma reexecução exige o relatório combinado
-correspondente.
+Digests de configuração ou metadados de engine diferentes geram um aviso. Um
+shard ausente faz a mesclagem falhar. Um shard que ainda deve resultados
+depois de uma reexecução exige o relatório combinado correspondente.
+
+Os shards rodaram o mesmo app quando cada alvo tem a mesma identidade
+(`appIdentity`) e a mesma impressão digital do app (`appFingerprint`) em
+todos os shards que o rodaram. A impressão digital cobre o que a engine
+controlou:
+
+- Um [app web servido](/reference/config#a-served-app) em um host de loopback
+  é comparado sem a porta, então shards cujo `server()` escolheu portas livres
+  diferentes são mesclados. Em outro host, a comparação usa a URL inteira,
+  então shards que rodaram contra deploys de preview diferentes fazem a
+  mesclagem falhar. Dê a cada deploy a própria `identity` de alvo para manter
+  as gravações deles separadas também.
+- Um app `file:`, um `app.appPath` nativo ou um `executablePath` de um
+  Electron empacotado (quando `app.appPath` é omitido) dentro do projeto é
+  comparado pelo caminho a partir da raiz do projeto, então checkouts em
+  diretórios diferentes são mesclados. Caminhos fora do projeto são
+  comparados como foram dados.
+- Os outros apps comparam as configurações de app da engine, como a URL ou o
+  `bundleId`.
 
 | Flag | Significado |
 | --- | --- |
 | `--output <dir>` | Obrigatório. Um diretório novo para o `report.json`, os artefatos locais copiados, as páginas de trace e a saída dos reporters. Relativo à raiz do projeto. Com `--config`, a raiz do projeto é o diretório que contém essa configuração. |
 | `--config <path>` | A configuração a carregar para os reporters de execução concluída. Padrão: a configuração mais próxima, se houver. Com uma configuração em um subdiretório, os reporters usam como raiz dos caminhos de código-fonte e de trace a configuração padrão mais próxima nesse diretório ou acima dele. |
-| `--reporter <ids>` | Reporters de execução concluída, separados por vírgula (`json`, `junit`, `markdown` ou `ctrf`). Substitui os reporters embutidos escolhidos na configuração e mantém os reporters de terceiros configurados. `list`, `dot` e `line` imprimem a partir dos eventos ao vivo de uma execução, então a flag os recusa. Um deles citado na configuração carrega mesmo assim, e imprime só onde os outros reporters escreveram os arquivos deles. |
+| `--reporter <ids>` | Reporters de execução concluída, separados por vírgula ou com a flag repetida (`json`, `junit`, `markdown` ou `ctrf`). Substitui os reporters embutidos escolhidos na configuração e mantém os reporters de terceiros configurados. `list`, `dot` e `line` imprimem a partir dos eventos ao vivo de uma execução, então a flag os recusa. Um deles citado na configuração carrega mesmo assim, e imprime só onde os outros reporters escreveram os arquivos deles. |
 
 Os reporters precisam implementar um hook de execução concluída. O comando lê
 relatórios concluídos e não reproduz eventos ao vivo. O veredito final do
@@ -1941,6 +2060,8 @@ bunx e2e report --output out
 
 - Se [`htmlReporter({ outputFile })`](/reference/reporters#htmlreporter) escreve a página em outro lugar, passe esse caminho como `[path]`: `e2e report` verifica só `<output>/report.html`.
 
+</Fold>
+
 ## Códigos de saída
 
 | Código | Significado |
@@ -1948,7 +2069,7 @@ bunx e2e report --output out
 | 0 | Todos os testes selecionados passaram, foram instáveis ou foram pulados explicitamente |
 | 1 | Falha final de teste ou de preparação, ou tempo limite de teste excedido |
 | 2 | Erro de CLI, de configuração, de coleta, de dependência, de credencial, de configuração do modelo ou de política |
-| 3 | Falha de infraestrutura da engine, do processo do app, do provedor de modelo, de artefatos ou da limpeza; `e2e feedback` que não pôde ser entregue; `e2e upgrade` que não conseguiu alcançar o registry |
+| 3 | Falha de infraestrutura da engine, do processo de servidor, do provedor de modelo, de artefatos ou da limpeza; `e2e feedback` que não pôde ser entregue; `e2e upgrade` que não conseguiu alcançar o registry |
 | 4 | Violação de uma invariante interna do runner ou erro não tratado do runner |
 | 130 | Interrompido por um sinal do usuário ou da CI, por `q` em um prompt de `--step` ou `screen.pause()`, ou por `e2e run --step stop` |
 
@@ -1991,7 +2112,7 @@ TypeScript. Onde isso difere do Node.js:
   dois, ou depois de adicionar um arquivo que um import não encontrou.
 - `e2e mcp` abre uma sessão por vez e ignora `--max-sessions`.
 - [`e2e/runner`](/reference/runner) precisa do Node.js.
-- Um `command` de app com `executable: 'node'` precisa do Node.js, a menos
+- Um `server()` com `executable: 'node'` precisa do Node.js, a menos
   que `bun run` ou `bunx` tenha iniciado a CLI. Eles colocam um `node` que
   roda o Bun no `PATH`.
 - Um teste que um helper declara depois de um `await` informa a linha no

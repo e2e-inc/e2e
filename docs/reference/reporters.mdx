@@ -15,7 +15,7 @@ import { web } from '@e2e-dev/web';
 import { github } from '@e2e-dev/github';
 
 export default {
-  targets: [{ engine: web(), app: { url: 'http://localhost:3000' } }],
+  targets: [{ engine: web({ app: { url: 'http://localhost:3000' } }) }],
   reporters: ['list', 'junit', github()],
 } satisfies E2EConfig;
 ```
@@ -367,7 +367,7 @@ const upload: Reporter = {
 };
 
 export default {
-  targets: [{ engine: web(), app: { url: 'localhost:3000' } }],
+  targets: [{ engine: web({ app: { url: 'localhost:3000' } }) }],
   reporters: ['list', upload],
 } satisfies E2EConfig;
 ```
@@ -583,7 +583,7 @@ does not carry them.
   no `run.shard`. Its `run.merge` holds `shardDurationMs`, the sum of the
   source shards' durations, and `shards`, in ascending index order. Each
   entry is one source shard's `index`, `id`, `status`, `exitCode`, and
-  `configDigest`, plus its `ci`, `changes`, `filters`, and
+  `projectDigest`, plus its `ci`, `changes`, `filters`, and
   [`systemLoad`](#system-load) when that shard had them. The merged report's own `run.ci` is the CI run of the job that
   ran `e2e merge-reports`, absent when that job ran outside CI.
 - Attempts carry their source `shard` index. Test results carry `shard`
@@ -647,10 +647,10 @@ type RunEventFact =
   | { type: 'run-started'; runId; projectId; projectRoot; artifactsRoot; runner; environment; git?; ci?; shard?; targets; agents?; model?; judge?; stepping? }
   | { type: 'plan'; total; files: { file; target; tests }[] } // deprecated
   | { type: 'collected'; total; files: { file; target; tests }[]; repeatEach; tests: CollectedTestInfo[] }
-  | { type: 'notice'; target; message }
+  | { type: 'notice'; target; level: NoticeLevel; source: NoticeSource; message }
   | { type: 'output'; target?; pair?; stream: 'stdout' | 'stderr'; text }
   | { type: 'setup'; step: SetupStep; state: 'started' }
-  | { type: 'setup'; step: SetupStep; state: 'finished'; durationMs; outcome?: 'reused' | 'failed' | 'timed-out' }
+  | { type: 'setup'; step: SetupStep; state: 'finished'; durationMs; outcome?: 'failed' | 'timed-out' }
   | { type: 'run-hold'; heldMs: number; heldSince: number | null }
   | { type: 'test-started'; testId; agent; repeat; title; file; serialId; target }
   | { type: 'step'; testId; agent; repeat; target; progress: StepProgress }
@@ -703,14 +703,12 @@ type RunEventFact =
   default branch, so it has none.
 - `setup` brackets the work before the tests start. Its `step.kind` is
   `collect`, `filter` (one [test filter](/filters), by its `name`),
-  `prepare`, `service`, or `app`. An `app` step's `url` is the URL its
-  readiness probe polls, with a free port filled in and no userinfo or query. `outcome` is `reused`
-  when a service or app command attached to a process already serving its
-  URL, `failed` when
-  a filter threw or returned an invalid result, and `timed-out` when a
-  filter ran past 5 minutes.
-- A `notice` names what its line is about in `target`: a target, `app`,
-  `collect`, `filter` for a test filter's progress and summary, or `run`.
+  `prepare`, or `service`. A `service` step carries `name` and a `label` of
+  `service "<name>"`. The runner no longer emits the older `app` kind.
+  `outcome` is `failed` when a filter threw or returned an invalid result,
+  and `timed-out` when a filter ran past 5 minutes.
+- A `notice` is one line of progress or a warning from outside the tests.
+  [Notices](#notices) describes it.
 - `collected` comes once the tests are collected and selected, before any
   runs. [Collected tests](#collected-tests) describes it.
 - `plan` is deprecated: read `collected`, which follows it with the same
@@ -734,6 +732,32 @@ type RunEventFact =
   and the records it carries are shared: copy what you want to change.
 - New event types are added over time. Handle the types you know and ignore
   the rest; leave the `default` branch of a `switch` empty.
+
+### Notices
+
+`level` on a `notice` is `info` or `warning`, `source` says where the line
+came from, and `message` is the text alone. Add the name or a `warning:`
+label yourself if you print one:
+
+```ts
+onEvent(event) {
+  if (event.type !== 'notice') return;
+  const { source, level, message } = event;
+  const from = source.kind === 'service' ? `${source.name}: ` : '';
+  console.log(`${level === 'warning' ? 'warning: ' : ''}${from}${message}`);
+},
+```
+
+| `source` | Where the line came from | `target` |
+| --- | --- | --- |
+| `{ kind: 'service', name }` | A [service](/services), by its name. | `service` |
+| `{ kind: 'filter', name? }` | A [test filter](/filters). `name` is absent when the line is about the filters as a whole, such as the count of changed files. | `filter` |
+| `{ kind: 'prepare', target }` | An engine getting a target ready before the tests, such as a browser download. | the target |
+| `{ kind: 'collect' }` | A test file the run skipped because it failed to load. | `collect` |
+| `{ kind: 'worker', target }` | A worker while tests run. `message` usually starts with the worker's slot, as in `worker 1: booted`. | the target |
+| `{ kind: 'run' }` | The run itself, such as a recording it won't make. | `run` |
+
+`NoticeLevel` and `NoticeSource` are exported from `e2e`.
 
 ### Collected tests
 
@@ -962,7 +986,7 @@ result holds:
 | --- | --- |
 | `error` | The code, message, source line, and assertion details |
 | `failure` | The screen and screenshot artifacts, and any locator candidates |
-| `steps` | The calls that led to the failure. Each step's `events` hold what it did (`engine`), what it polled (`poll`), and where the app went (`navigation`). Agent steps add `cache` and recent model turns. `observationTruncated: true` means at least one semantic observation was incomplete. |
+| `steps` | The calls that led to the failure. Each step's `events` hold what it did (`engine`), what it polled (`poll`), where the app went (`navigation`), and on traced runs the network requests observed while it ran (`network`). Agent steps add `cache` and recent model turns. `observationTruncated: true` means at least one semantic observation was incomplete. |
 | `appLog` | Captured app events. Each line's `step` is the `index` of its step, absent before the first step. |
 | `artifacts` | The captured files |
 

@@ -8,6 +8,7 @@ import {
   processSecrets,
   redactProviderKeys,
   redactsDownloads,
+  registerEngineRedactions,
   registerStaticSecrets,
   releaseSessionLedger,
   sessionLedger,
@@ -18,7 +19,6 @@ import {
 const NO_SECRETS = new Map();
 const opened: TargetSession[] = [];
 
-/** A fake key no earlier test registered, so what one test shares cannot answer for another. */
 function fakeKey(): string {
   return `sk-test-${randomBytes(12).toString('hex')}`;
 }
@@ -30,13 +30,34 @@ function newSession(): TargetSession {
 }
 
 beforeEach(() => {
-  // The developer's own keys must not decide a test.
   for (const name of PROVIDER_KEY_VARIABLES) vi.stubEnv(name, undefined);
 });
 
 afterEach(() => {
   for (const session of opened.splice(0)) releaseSessionLedger(session);
   vi.unstubAllEnvs();
+});
+
+describe('engine redactions', () => {
+  it('redacts process, collection, report and session output without adding a secret', () => {
+    const secrets = new Map();
+    const key = fakeKey();
+    const report = staticOutputLedger(secrets);
+    const collection = staticSecretLedger(secrets);
+    registerEngineRedactions([{ redactions: () => [{ name: 'transport', values: [key] }] }], secrets);
+    const session = sessionLedger(newSession(), secrets);
+    for (const ledger of [processSecrets, report, collection, session]) {
+      expect(ledger.redact(key)).toBe('<secret:transport>');
+    }
+    expect(secrets.size).toBe(0);
+    expect(carriedSecrets(session, secrets)).toEqual([]);
+  });
+
+  it.each(['short', '😀😀😀😀😀', 123456])('refuses invalid values such as %s', (value) => {
+    expect(() => registerEngineRedactions([{ redactions: () => [{ name: 'transport', values: [value as string] }] }])).toThrow(
+      expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringContaining('at least 6') }),
+    );
+  });
 });
 
 describe('provider credentials in the environment', () => {
@@ -72,7 +93,6 @@ describe('provider credentials in the environment', () => {
   });
 
   it('redacts a key cut short at a length limit once half of it, and at least 16 characters, is there', () => {
-    // 32 characters: half is 16. 20 characters: half is 10, so the 16-character floor decides.
     for (const [name, key] of [['OPENAI_API_KEY', fakeKey()], ['ANTHROPIC_API_KEY', 'q7z9w3k1m5p8r2t6v0xy']] as const) {
       vi.stubEnv(name, key);
       const ledger = sessionLedger(newSession(), NO_SECRETS);
@@ -250,7 +270,6 @@ describe('a verdict summary that is cut to its limit', () => {
     const { validateVerdict } = await import('../../src/agent/act-validation.ts');
     const key = fakeKey();
     registerProviderKey('agent.key', key);
-    // The key starts 10 characters before the 2000-character limit.
     const summary = `  ${'x'.repeat(1990)}${key} and more  `;
     const verdict = validateVerdict({ status: 'failed', summary }, 'probe', redactSecrets);
     expect(verdict.summary).toBe(`${'x'.repeat(1990)}<secret:ag`);
@@ -333,7 +352,6 @@ describe('a process that has loaded no config yet', () => {
 });
 
 describe('a value too long to be a key', () => {
-  /** A token in the shape of a JWT, `length` characters long. */
   const tokenOf = (length: number) => `eyJhbGciOiJSUzI1NiJ9.${randomBytes(length).toString('base64url')}`.slice(0, length);
 
   it('redacts a token of exactly the most characters it takes, leaves a longer value alone, and goes on redacting the others', () => {
@@ -390,7 +408,6 @@ describe('an error reported before any session', () => {
     const errors = await import('../../src/internal/errors.ts');
     registerStaticSecrets(NO_SECRETS);
     const key = fakeKey();
-    // What `process.loadEnvFile()` in a config does, after every earlier look at the environment.
     vi.stubEnv('GROQ_API_KEY', key);
     const serialized = errors.serializeError(new errors.ConfigurationError('INVALID_CONFIG', `config threw: ${key}`));
     expect(serialized.message).toBe('config threw: <secret:GROQ_API_KEY>');
@@ -413,7 +430,6 @@ describe('large patterns in the secret ledger', () => {
     vi.stubEnv('OPENAI_API_KEY', key);
     const ledger = sessionLedger(newSession(), NO_SECRETS);
     expect(ledger.redact(`${key} plain`)).toBe('<secret:OPENAI_API_KEY> plain');
-    // Asked again, as every later look at the environment does.
     expect(sessionLedger(newSession(), NO_SECRETS).redact(`${key} plain`)).toBe('<secret:OPENAI_API_KEY> plain');
   });
 });

@@ -16,7 +16,7 @@ import type { E2EConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
 export default {
-  targets: [{ engine: web(), app: { url: 'http://localhost:3000' } }],
+  targets: [{ engine: web({ app: { url: 'http://localhost:3000' } }) }],
 } satisfies E2EConfig;
 ```
 
@@ -38,30 +38,33 @@ test('orders in dark mode', async ({ screen, context }) => {
 
 ### Options
 
-`web(options)` sets how the engine drives the app. The app itself (its
-`url`, `environment`, `identity`, and the command that starts it) is the
-target's `app`, documented under
-[the app under test](/reference/config#the-app-under-test).
+`web(options)` takes the app under test in `app` and sets how the engine
+drives it. The `app` fields are documented under
+[the app under test](/reference/config#the-app-under-test). A
+[`server()`](/reference/config#server) service starts the app, and its
+`appIdentity` and `environment` stay on the target.
 
 ```ts
-web({ viewport: { width: 390, height: 844 }, locale: 'de-DE' });
+web({ app: { url: 'http://localhost:3000' }, viewport: { width: 390, height: 844 }, locale: 'de-DE' });
 ```
 
-- A `web()` target needs `app.url` and refuses the device keys (`bundleId`,
-  `appPath`, `launchArguments`). Its `app.permissions` takes `'grant'` only,
-  for names its browser grants, or `'all'` for every one; see
-  [`permissions`](/reference/config#permissions).
+- `web()` needs `app.url`, or `app.service` to open the URL a
+  [service](/reference/config#a-served-app) yields, and takes `app.basicAuth`,
+  `app.headers`, `app.credentialOrigins`, and `app.permissions` beside it. Its
+  `app.permissions` takes `'grant'` only, for names its browser grants, or
+  `'all'` for every one. See [`permissions`](/reference/config#permissions).
 
 | Throws | When |
 | --- | --- |
-| `INVALID_CONFIG` | An option `web()` does not take (`url`, `basicAuth`, or any other app key included), or an unknown key inside `connect`. The message names the nearest known key for a likely typo (`viewprt` is `viewport`), or lists every key. |
-| `INVALID_CONFIG` | A browser provider, `connect`, `headers`, or `app.basicAuth` on a target whose [`app.url` is a file](/reference/config#a-file-as-the-app). |
-| `INVALID_CONFIG` | `headers`, `app.basicAuth`, `touchscreen: true`, `userAgent`, `locale`, `timezoneId`, or `deviceScaleFactor` on a [persistent context](#recovering-a-cdp-transport) (`connect.reconnectEndpoint`, or a provider with `scope: 'attempt'`). |
+| `INVALID_CONFIG` | Neither or both of `app.url` and `app.service`, an unknown key in `app` (a device key such as `bundleId` included), an option `web()` does not take (`url`, `basicAuth`, `headers`, and `credentialOrigins` outside `app` included), or an unknown key inside `connect`. The message names the nearest known key for a likely typo (`viewprt` is `viewport`), or lists every key. |
+| `INVALID_CONFIG` | A browser provider, `connect`, `app.headers`, or `app.basicAuth` with an [`app.url` that is a file](/reference/config#a-file-as-the-app). |
+| `INVALID_CONFIG` | `app.headers`, `app.basicAuth`, `touchscreen: true`, `userAgent`, `locale`, `timezoneId`, or `deviceScaleFactor` on a [persistent context](#recovering-a-cdp-transport) (`connect.reconnectEndpoint`, or a provider with `scope: 'attempt'`). |
 
 <Fold>
 
 | Option | Type | Default |
 | --- | --- | --- |
+| [`app`](/reference/config#the-app-under-test) | `WebAppOptions` | required |
 | [`browser`](#browser) | `BrowserName \| BrowserProvider` | `'chromium'` |
 | [`chromiumSandbox`](#chromiumsandbox) | `boolean` | `true`, `false` on Linux |
 | [`dedicatedProcess`](#dedicatedprocess) | `boolean` | `false` |
@@ -69,8 +72,6 @@ web({ viewport: { width: 390, height: 844 }, locale: 'de-DE' });
 | [`deviceScaleFactor`](#devicescalefactor) | `number` | `1` |
 | [`screencast`](#screencast) | `WebScreencastOptions` | the viewport's size |
 | [`connect`](#connect) | `WebConnectOptions` | launches locally |
-| [`headers`](#headers) | `Record<string, string>` | - |
-| [`credentialOrigins`](#credentialorigins) | `string[]` | - |
 | [`testIdAttribute`](#testidattribute) | `string` | `'data-testid'` |
 | [`touchscreen`](#touchscreen) | `boolean` | `false` |
 | [`userAgent`](#useragent) | `string` | the browser's own |
@@ -95,7 +96,7 @@ import { launch, prepare } from '@e2e-dev/core';
 import { web } from '@e2e-dev/web/engine';
 
 const app = { url: 'https://example.com' };
-await using browser = prepare(web({ locale: 'en-US' }), { app });
+await using browser = prepare(web({ locale: 'en-US', app }));
 await using alice = await launch(browser, { name: 'alice' });
 await using bob = await launch(browser, {
   name: 'bob',
@@ -129,7 +130,7 @@ web({ browser: 'firefox' }); // default: 'chromium'
   browser by name with the [install command](#installing-browsers).
 
 ```ts title="Target fragment"
-{ name: 'webkit', engine: web({ browser: 'webkit' }), app },
+{ name: 'webkit', engine: web({ app, browser: 'webkit' }) },
 ```
 
 | Throws | When |
@@ -259,7 +260,7 @@ web({ connect: { cdpEndpoint: async () => 'ws://127.0.0.1:9222' } });
 `reconnectEndpoint` opts into a persistent context; see
 [Recovering a CDP transport](#recovering-a-cdp-transport).
 
-Either resolver can return `{ endpoint, headers }` as a `CdpTarget` to authenticate the CDP handshake. These headers are separate from `web({ headers })`, which sends headers to the app.
+Either resolver can return `{ endpoint, headers }` as a `CdpTarget` to authenticate the CDP handshake. These headers are separate from `web({ app: { headers } })`, which sends headers to the app.
 
 ```ts
 interface WebConnectOptions {
@@ -343,65 +344,79 @@ context instead. `app.open({ restart: true })` remains available.
 
 #### `headers`
 
-Headers added to every request that starts at the app's origin: the scheme,
-host, and port of `app.url`. A request that starts at another port, a
-subdomain, or any other host gets none. A redirect keeps the headers its
-request started with, to any origin.
+Headers declared on `app.headers` and added to every request that starts at
+the app's origin: the scheme, host, and port of `app.url`. A request that
+starts at another port, a subdomain, or any other host gets none, and so does
+a WebSocket handshake, even to the app's origin. A redirect keeps the headers
+its request started with, to any origin.
 
 ```ts
-web({ headers: { 'x-preview-token': process.env.PREVIEW_TOKEN ?? '' } });
+web({
+  app: {
+    url: 'https://preview.example.com',
+    headers: { 'x-preview-token': process.env.PREVIEW_TOKEN ?? '' },
+  },
+});
 ```
 
 - A [continued](#route) request bound for an allowed origin still carries
   them.
 - Names are case-insensitive. A configured header replaces a request's own
   header of the same name.
-- `headers` and [`app.basicAuth`](#basicauth) are how a test reaches a
+- `app.headers` and [`app.basicAuth`](#basicauth) are how a test reaches a
   [protected preview](/web#protected-previews).
 - See [request credentials](/reference/security#request-credentials).
 
 | Throws | When |
 | --- | --- |
-| `INVALID_CONFIG` | A `user-agent` entry beside [`userAgent`](#useragent), or an `accept-language` entry beside [`locale`](#locale). |
+| `INVALID_CONFIG` | `headers` passed to `web()` outside `app`, a `user-agent` entry beside [`userAgent`](#useragent), or an `accept-language` entry beside [`locale`](#locale). |
 
 <Note>
-`headers` disables the browser's HTTP cache and blocks service workers.
+`app.headers` disables the browser's HTTP cache and blocks service workers.
 </Note>
 
 #### `basicAuth`
 
-HTTP basic authentication, declared as the target's
+HTTP basic authentication, declared as
 [`app.basicAuth`](/reference/config#basicauth). The browser answers a `401`
 challenge from the app's origin with these credentials. A challenge from any
 other origin goes unanswered unless
-[`credentialOrigins`](#credentialorigins) lists it.
+[`app.credentialOrigins`](#credentialorigins) lists it.
 
 ```ts
-import { secrets } from 'e2e';
-
-{
-  engine: web(),
-  app: {
-    url: 'https://staging.example.com',
-    basicAuth: { username: 'staging', password: secrets.get('staging-password') },
-  },
-}
+export default defineConfig({
+  targets: [{
+    engine: web({
+      app: {
+        url: 'https://staging.example.com',
+        basicAuth: { username: 'staging', password: process.env.STAGING_PASSWORD },
+      },
+    }),
+  }],
+});
 ```
 
-The password and the base64 credential of the `Authorization` header it
-becomes are redacted like any configured secret. Type the credentials with
-`EngineBasicAuth` from `e2e/engine`, `{ username: string; password: string
-| Secret }`; `@e2e-dev/web` no longer exports `WebBasicAuth`.
+`password` is `string | undefined` and must be a plain string of at least 6
+characters when the target runs. An `undefined` or empty password loads
+cleanly so unselected targets don't break a run, and fails with
+`INVALID_CONFIG` when that target starts. `web()` redacts the password, and
+the base64 `Authorization` token it makes, from output, reports, traces, and
+model input. A non-empty string shorter than 6 characters or a `secrets.get()`
+reference fails with `INVALID_CONFIG` at config load.
 
 | Throws | When |
 | --- | --- |
-| `INVALID_CONFIG` | `basicAuth` passed to `web()`. |
+| `INVALID_CONFIG` | `basicAuth` passed to `web()` outside `app`, an empty `username` or one with `:`, a non-empty `password` shorter than 6 characters, a `secrets.get()` reference, an unset or empty `password` when the target starts, or a persistent context. |
+
+<Note>
+In Chromium, `basicAuth` disables the browser's HTTP cache.
+</Note>
 
 <Note>
 WebKit can't scope a credential to an origin on its scheme's default port
 (`https://staging.example.com`) or with an IPv6 host. When the app's origin
-or one in `credentialOrigins` is such an origin, WebKit answers a `401` from
-any origin, as Playwright does by default.
+or one in `app.credentialOrigins` is such an origin, WebKit answers a `401`
+from any origin, as Playwright does by default.
 </Note>
 
 <Warning>
@@ -412,14 +427,17 @@ screen is not masked in screenshots or model pixels
 
 #### `credentialOrigins`
 
-More origins that receive [`headers`](#headers) and
-[`basicAuth`](#basicauth), beyond the app's own, such as an API on another
-host behind the same gate.
+More origins, declared on `app.credentialOrigins`, that receive
+[`app.headers`](#headers) and [`app.basicAuth`](#basicauth) beyond the app's
+own, such as an API on another host behind the same gate.
 
 ```ts
 web({
-  headers: { 'x-preview-token': process.env.PREVIEW_TOKEN ?? '' },
-  credentialOrigins: ['https://api.staging.example.com'],
+  app: {
+    url: 'https://staging.example.com',
+    headers: { 'x-preview-token': process.env.PREVIEW_TOKEN ?? '' },
+    credentialOrigins: ['https://api.staging.example.com'],
+  },
 });
 ```
 
@@ -427,7 +445,7 @@ List each origin exactly. A `*` in the host and port `0` match no request.
 
 | Throws | When |
 | --- | --- |
-| `INVALID_CONFIG` | No `headers` or `basicAuth`, an entry that is not an `http:` or `https:` origin with no path, query, or fragment, a `*` in the host, or port `0`. |
+| `INVALID_CONFIG` | `credentialOrigins` passed to `web()` outside `app`, no `app.headers` or `app.basicAuth`, an entry that is not an `http:` or `https:` origin with no path, query, or fragment, a `*` in the host, or port `0`. |
 
 #### `testIdAttribute`
 
@@ -496,7 +514,10 @@ web({ touchscreen: true }); // default: false
 
 The `User-Agent` every attempt's context sends and `navigator.userAgent`
 reports, for an app that switches into a test mode on a marker in the agent
-string.
+string. On Chromium, a phone agent string does not make the page a mobile
+device: where the page has client hints (a secure context),
+`navigator.userAgentData.mobile` stays `false` and `Sec-CH-UA-Mobile` stays
+`?0`, as on Playwright without `isMobile`.
 
 ```ts
 web({ userAgent: 'Mozilla/5.0 e2e' }); // default: the browser's own
@@ -572,6 +593,9 @@ await screen.navigate('/raffle');
 - A script is JavaScript source, `{ path }` to a file relative to the
   project root, or a function.
 - A function cannot close over test variables. Pass a JSON `arg` instead.
+- Each script runs inside its own function, as in Playwright. A top-level
+  `const` stays local to the script, and `return` ends it. Set a `window`
+  property to share a value with the page.
 - A script added after the page opened runs from the next navigation or
   reload.
 - `context.addInitScript` takes the same three forms, or a function with its
@@ -585,13 +609,16 @@ export type WebInitScript = string | { readonly path: string } | (() => unknown)
 
 ### App
 
-A web target's `app` is the browser's tabs at `app.url`. `app.open()` opens
+A web target's `app` fixture is the browser's tabs at `app.url`. `app.open()` opens
 the first tab there. If it's open, the call activates it without navigating.
 Use `screen.navigate('/')` to go home. `app.open({ restart: true })`
 replaces all tabs with one at `app.url` in the same browser context.
 `app.close()` closes every tab and keeps the context: cookies, storage,
 routes, dialog handlers, and init scripts. `screen.navigate()` or
 `app.open()` then reopens the same `screen`. See [`app`](/reference/app).
+
+After a local Chromium crash, `app.open()` or `screen.navigate()` launches a
+fresh browser with empty cookies and browser storage.
 
 ```ts
 await app.open();
@@ -604,8 +631,8 @@ await screen.navigate('/orders'); // the same screen, open again
 
 #### `baseUrl`
 
-`app.baseUrl` returns the target's required `app.url` with the run's port
-and no trailing slash. To access it on `WebApp`, import `test` from
+`app.baseUrl` returns the resolved app URL (from `app.url` or `app.service`)
+with no trailing slash. To access it on `WebApp`, import `test` from
 `@e2e-dev/web` or use `createTest(config)`.
 
 ```ts
@@ -665,7 +692,8 @@ candidate elements (or an unfiltered scoped `:scope`/relative-XPath read on a
 document with more than 50,000 elements) fails without retrying as
 `ENGINE_FAILURE` instead of returning partial matches. Main-frame
 selector chains narrowed with `.first()`, `.last()`, `.nth()`, or
-`.filter({ hasText / hasNotText })` narrow in-page before the limit applies. On
+`.filter({ hasText / hasNotText })` narrow in-page before the limit applies,
+also when the selector runs `within` a `locator()` of selectors only. On
 large pages, narrow other queries to at most 50,000 candidate elements.
 
 Pass `within` to run the selector inside another locator, as Playwright's
@@ -757,8 +785,9 @@ The errors are the same at the page and inside a frame:
 | --- | --- |
 | `INVALID_LOCATOR` | An empty selector, here or in the frame's `locator`. |
 | `INVALID_LOCATOR` | The frame's `locator` gets a second argument. |
+| `INVALID_LOCATOR` | On Chromium, the selector matches one element and it isn't an `<iframe>` or a frameset's `<frame>`, such as a placeholder `<div>` that took the iframe's id. It fails at once, even for `toHaveCount(0)`. |
 | `LOCATOR_NOT_FOUND` | No frame matches. |
-| `LOCATOR_AMBIGUOUS` | Several frames match. |
+| `LOCATOR_AMBIGUOUS` | Several elements match, even if only one is an iframe. |
 
 <a id="goto" />
 
@@ -776,7 +805,7 @@ that completes the navigation.
 | --- | --- |
 | `'domcontentloaded'` (default) | The document fires `DOMContentLoaded`. |
 | `'load'` | The page fires `load`. Use this to keep the default wait of the removed `browser.goto()`. |
-| `'networkidle'` | The page has no network connections for at least 500 ms. Background requests can keep this wait open until the timeout. |
+| `'networkidle'` | The page has no network connections for at least 500 ms. Background requests can keep this wait open until the timeout, except when only the URL hash changes on a page that already reached network idle. |
 
 ```ts
 await screen.navigate('/dashboard', { waitUntil: 'load', timeout: 10_000 });
@@ -856,7 +885,7 @@ const title = await screen.evaluate<string>('document.title');
 
 | Throws | When |
 | --- | --- |
-| `INVALID_ARGUMENT` | `arg` or the return value is not JSON: a string, number, boolean, `null`, or an array or plain object of those. A class instance, such as a `DOMRect` or an element, is not: return `rect.toJSON()` or the fields you need. |
+| `INVALID_ARGUMENT` | `arg` or the return value is not JSON: a string, number, boolean, `null`, or an array or plain object of those. A plain object from an iframe or `Object.create(null)` works. For a class instance or an object with a custom prototype, copy the fields you need into a plain object, or use `rect.toJSON()` for a `DOMRect`. Also when the return value holds more than 268,435,456 values, counting an object the result reaches more than once at each place it appears. |
 | `EVALUATE_FAILED` | The evaluated code threw, or the page replaced a JavaScript built-in such as `Map` that the engine needs. The error carries the message. |
 | `ACTION_FAILED` | The evaluation timed out. |
 | `ENGINE_FAILURE` | The page closed or the context was lost. |
@@ -889,6 +918,9 @@ In Chromium, when a tab's renderer crashes, calls on the tab fail at once
 with `ENGINE_FAILURE` until `screen.reload()` or `screen.navigate()` loads a
 new page in it. An action whose input already went out fails with
 `ACTION_FAILED`, since the input may have reached the app.
+Calls through `frameLocator()` into a cross-site iframe whose renderer
+crashed also fail at once with `ENGINE_FAILURE`, until the frame or the page
+loads a new document.
 
 | Throws | When |
 | --- | --- |
@@ -909,8 +941,10 @@ await screen.keyboard.insertText('héllo');
 
 - `press` and `type` replace the [core keyboard's](/reference/screen#keyboard)
   with Playwright's. `type` takes a `delay` between keys.
-- `down(key)` holds a key until `up(key)` releases it, and a repeated `down`
-  sends a repeat event.
+- `down(key)` holds a key, and repeating `down` sends a repeat event.
+  Calling `up(key)` or any `press` that includes the key releases that key.
+  For example, `press('KeyA+KeyB')` releases `KeyA` and `KeyB` even when
+  `KeyA` is already held.
 - `insertText(text)` inserts text as an input method would: an `input`
   event and no key events.
 - Prefer `locator.press` and `locator.fill` when a target exists.
@@ -932,7 +966,9 @@ await screen.mouse.up();
 ```
 
 `move(x, y)` moves the pointer, `wheel(deltaX, deltaY)` scrolls, and `down`
-and `up` press and release the primary button.
+and `up` press and release the primary button. On Chromium, pressing `Escape`
+during an HTML drag cancels the drag, as it does for a user: the page gets
+`dragend` and no `keydown`, and `up` drops nothing.
 
 #### WebMCP
 
@@ -948,7 +984,7 @@ import type { E2EConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
 export default {
-  targets: [{ engine: web({ webMcp: true }), app: { url: 'http://localhost:3000' } }],
+  targets: [{ engine: web({ webMcp: true, app: { url: 'http://localhost:3000' } }) }],
 } satisfies E2EConfig;
 ```
 
@@ -1039,7 +1075,7 @@ A web target's `context` holds the operations shared by its tabs. Use
   of the browser.
 - `screen` stays on the first tab, and every other tab is a [screen of its own](#tabs).
 - What belongs to the browser covers every tab: `cookies`, `setCookies`,
-  `clearCookies`, `route`, `unroute`, `unrouteAll`, `onDialog`,
+  `clearCookies`, `route`, `unroute`, `unrouteAll`, `trackRequests`, `onDialog`,
   `addInitScript`, and [`clock`](#clock).
 - `setViewport` sizes the active tab and every tab opened after it.
 - [`emulateMedia`](#media-emulation) changes media on all open and future tabs.
@@ -1047,7 +1083,7 @@ A web target's `context` holds the operations shared by its tabs. Use
 - A tab the app opens stays in the background until `activate` on its
   screen makes it active. See [Tabs](#tabs).
 - Every call is a recorded `context.<method>` step, such as `context.route`.
-- A relative URL resolves against the target's `app.url`, else
+- A relative URL resolves against the engine's `app.url`, else
   `APP_URL_REQUIRED`.
 - In a suite with device targets, add `{ platforms: ['web'] }` to a test
   that uses these members, so the runner skips it on devices, or check
@@ -1072,6 +1108,7 @@ No other member takes an override.
 | [`unrouteAll`](#unrouteall) | `Promise<void>` |
 | [`waitForResponse`](#waitforresponse) | `Promise<PageResponse>` |
 | [`waitForRequest`](#waitforrequest) | `Promise<WebRequest>` |
+| [`trackRequests`](#trackrequests) | `Promise<RequestTracker>` |
 | [`cookies`](#cookies) | `Promise<Cookie[]>` |
 | [`setCookies`](#setcookies) | `Promise<void>` |
 | [`clearCookies`](#clearcookies) | `Promise<void>` |
@@ -1131,13 +1168,18 @@ await context.route({ method: 'POST', url: '**/api/orders' }, async (route) => {
 `route.fetch()` returns the upstream `{ url, status, headers, body(), text(), json() }`
 with the configured headers when its origin gets them, under the action
 timeout, without deciding the route.
-It does not follow redirects.
+It does not follow redirects. It sends `accept-encoding: gzip,deflate,br`
+unless the configured headers set one. Its `body()` is decoded, while
+`headers` keep the upstream `content-encoding` and `content-length`.
 
 - The pattern is a string or a `RegExp`, read as [`waitForURL`](#waitforurl)
   reads one, so a string with no wildcard is an exact URL.
 - `{ method, url }` narrows the pattern to one HTTP method too. `method` is
   case-insensitive.
-- `unroute`, `waitForResponse`, and `waitForRequest` take the same patterns.
+- `unroute`, `waitForResponse`, `waitForRequest`, and `trackRequests` take the same patterns.
+- Pass `{ times: n }` as the third argument to answer only the first `n`
+  matching requests. Later ones go to the routes registered before it, or
+  the network, and the route removes itself once its handlers finish.
 - A route whose method does not match steps aside for the routes registered
   before it, then the network, as if its URL had not matched.
 - A method pattern matches that method exactly: a `GET` route does not answer
@@ -1151,12 +1193,16 @@ It does not follow redirects.
 - The handler must decide exactly once, with `fulfill`, `continue`,
   `fallback`, or `abort`.
 - `fulfill` answers the request. `continue` sends it to the network and
-  skips every other route. `fallback` hands it to the route registered
-  before this one, or to the network when none matches. `abort` aborts it.
+  skips every other route. `fallback` returns at once and, after the
+  handler returns, hands the request to the route registered before this
+  one, or to the network when none matches. `abort` aborts it.
 - A `continue` URL goes through the same rule as `screen.navigate` and must keep the
   request's scheme. `continue` headers replace every request header, with
   the configured `headers` added on top. A `continue` header set to
-  `undefined` is dropped, also on redirects.
+  `undefined` is dropped, also on redirects. When the `continue` URL leaves
+  the allowed origins, a header equal to a configured `headers` value is
+  dropped too; list the origin in [`credentialOrigins`](#credentialorigins)
+  to send it.
 - A `fulfill` takes one of `json`, `body`, or `path`, or none for an empty
   body. A `body` is a string or bytes (`Buffer`, `Uint8Array`), sent as is.
   A `path` names a file relative to the project root, and its `Content-Type`
@@ -1174,7 +1220,7 @@ It does not follow redirects.
 
 | Throws | When |
 | --- | --- |
-| `INVALID_ARGUMENT` | A pattern that is not a string, `RegExp`, or `{ method, url }`; a glob that nests a `{` or leaves a `{` or `}` unmatched; a `{ method, url }` pattern with a missing or extra key, a method that is not an HTTP method, or a `url` that is not a string or `RegExp`. Separately, an option a decision does not take (Playwright's `abort(errorCode)`, a misspelled key such as `bodyy`) aborts the request and fails the next step. |
+| `INVALID_ARGUMENT` | A pattern that is not a string, `RegExp`, or `{ method, url }`; a glob that nests a `{` or leaves a `{` or `}` unmatched; a `{ method, url }` pattern with a missing or extra key, a method that is not an HTTP method, or a `url` that is not a string or `RegExp`; an option other than `times`, or a `times` that is not a positive integer. Separately, an option a decision does not take (Playwright's `abort(errorCode)`, a misspelled key such as `bodyy`) aborts the request and fails the next step. |
 | `APP_URL_REQUIRED` | A relative pattern on a target with no `app.url`. |
 | `ACTION_FAILED` | The handler decided twice or not at all. |
 | `POLICY_DENIED` | A `continue` URL with a forbidden scheme. |
@@ -1197,6 +1243,10 @@ export interface RouteContinueOverrides {
   method?: string;
   headers?: Record<string, string | undefined>;
   postData?: string;
+}
+
+export interface RouteOptions {
+  readonly times?: number;
 }
 
 export interface RouteMatcher {
@@ -1358,6 +1408,9 @@ expect(search.method).toBe('GET');
 - Returns a [`WebRequest`](#route), the same type as `route.request`. The
   cookie headers the browser adds on its own are there only when a
   [`route`](#route) intercepts the request.
+- When a route calls `route.continue` with overrides, the returned
+  `WebRequest` changes to the request that was sent, like the `request` of a
+  `waitForResponse` result. A predicate sees the request as the page sent it.
 - A predicate runs once per request with a `WebRequest`. Truthy matching,
   concurrent async predicates, thrown errors, and the `predicate` trace label
   work the same way as in [`waitForResponse`](#waitforresponse).
@@ -1367,6 +1420,100 @@ expect(search.method).toBe('GET');
 | `INVALID_ARGUMENT` | Any pattern shape or option [`waitForResponse`](#waitforresponse) refuses, including any option other than `timeout`. |
 | `APP_URL_REQUIRED` | A relative pattern on a target with no `app.url`. |
 | `ACTION_FAILED` | No request matches before the timeout. |
+
+#### `trackRequests`
+
+Records the page requests from every tab that match a [`route`](#route)
+pattern, without intercepting them. Start it before the action, then wait for
+the request afterwards, read the history, or count calls.
+
+```ts
+const orders = await context.trackRequests({ method: 'POST', url: '**/api/orders' });
+await screen.getByRole('button', 'Place order').tap();
+
+const created = await orders.waitFor();
+expect(created.response?.ok).toBe(true);
+expect(JSON.parse(created.postData ?? '{}')).toEqual({ sku: 'A-1', qty: 2 });
+expect(await created.response!.json()).toMatchObject({ status: 'created' });
+await expect.poll(() => orders.count).toBe(1);
+
+const analytics = await context.trackRequests('**/api/analytics');
+await screen.getByRole('button', 'Opt out').tap();
+await expect(screen.getByText('Preferences saved')).toBeVisible();
+expect(analytics.count).toBe(0);
+```
+
+- Takes the same patterns as [`waitForRequest`](#waitforrequest), or none to
+  record every page request. A predicate here must be synchronous; use an
+  async predicate on `tracker.waitFor()` to read a body while matching.
+- A recorded request has the same headers and body as the
+  [`waitForRequest`](#waitforrequest) result: the browser's cookie headers
+  when a [`route`](#route) intercepts it, and, once it settles, the
+  `route.continue` overrides that were sent.
+- Records page, frame, and worker requests, cancelled requests, and static
+  assets, but not a service worker's own fetches. A request whose tab closes
+  before its response arrives is recorded as failed.
+- Works before the first `screen.navigate`, covers every tab, and keeps
+  recording through `app.close()`, `app.open({ restart: true })`,
+  `context.storage.clear()`, and session restore.
+- `tracker.waitFor(predicate?, options?)` returns the next request it hasn't
+  returned yet, including one that finished before the call. By default it
+  waits until the response arrives or the request fails; pass
+  `{ stage: 'request' }` to return as soon as the page sends it. With an async
+  predicate, candidates are checked concurrently and the first match wins.
+- Response bodies up to 512 KiB each, and 16 MiB per tracker, are kept as
+  they arrive, so `response.body()`, `text()`, and `json()` still work after
+  the page navigates. Streams, `attachment` downloads, and redirects are not
+  kept. Pass `{ captureBodies: false }` to read bodies only on demand, while
+  the page still has them.
+- `requests()` keeps the first 2,000 matching requests, and `count` keeps
+  counting past them, so `last()` stays on the 2,000th. `clear()` empties the history and resets `count`, the `waitFor`
+  position, and the body budget. `stop()`, or leaving an `await using`
+  block, stops recording new requests and keeps the recorded ones readable.
+- A failed `waitFor` lists what the tracker saw by method, path, and status,
+  never headers, query values, or bodies.
+
+| Throws | When |
+| --- | --- |
+| `INVALID_ARGUMENT` | An invalid pattern or option; an async `trackRequests` predicate (fails the next step); a `waitFor` `stage` other than `'request'` or `'settled'`. |
+| `APP_URL_REQUIRED` | A relative pattern on a target with no `app.url`. |
+| `ACTION_FAILED` | `tracker.waitFor()` timed out, the tracker stopped or the context closed with no matching request left, or more than 2,000 requests matched without a match left in `requests()`; a body could not be read. A `trackRequests` predicate that throws fails the next step. |
+
+```ts
+export interface TrackRequestsOptions {
+  readonly captureBodies?: boolean;
+}
+
+export interface TrackedRequestWaitOptions {
+  readonly timeout?: number;
+  readonly stage?: 'request' | 'settled';
+}
+
+export interface TrackedRequest extends WebRequest {
+  readonly resourceType: string;
+  readonly startedAt: string;
+  readonly durationMs?: number;
+  readonly state: 'pending' | 'responded' | 'failed';
+  readonly response?: WebResponse;
+  readonly error?: string;
+}
+
+export interface RequestTracker {
+  requests(): readonly TrackedRequest[];
+  readonly count: number;
+  first(): TrackedRequest | undefined;
+  last(): TrackedRequest | undefined;
+  at(index: number): TrackedRequest | undefined;
+  waitFor(options?: TrackedRequestWaitOptions): Promise<TrackedRequest>;
+  waitFor(
+    predicate: (entry: TrackedRequest) => boolean | Promise<boolean>,
+    options?: TrackedRequestWaitOptions,
+  ): Promise<TrackedRequest>;
+  clear(): void;
+  stop(): Promise<void>;
+  [Symbol.asyncDispose](): Promise<void>;
+}
+```
 
 #### `cookies`
 
@@ -1515,10 +1662,14 @@ await off();
 
 - An unhandled `alert`, `confirm`, or `prompt` fails the next step, so
   register the handler before the action that opens the dialog.
+- An unhandled `beforeunload` dialog is accepted, so the page leaves. Use
+  `'dismiss'` to stay on the page.
 - The handler is `'accept'`, `'dismiss'`, or a function that receives the
   `Dialog`.
 - A function handler must call `accept(text?)` or `dismiss()`. One that does neither
-  has the dialog dismissed, as an unhandled dialog does.
+  has the dialog dismissed, as an unhandled `alert`, `confirm`, or `prompt`
+  is. A `beforeunload` it leaves unanswered is dismissed too, so the page
+  stays.
 - A handler that throws fails the next step with its error, or the attempt
   at its end when no step follows. One that throws before answering has its
   dialog dismissed.
@@ -1527,7 +1678,7 @@ The errors surface on the next step, not on `onDialog`:
 
 | Throws | When |
 | --- | --- |
-| `APP_NOT_OPEN` | A function handler answered neither way, or no handler took the dialog. |
+| `APP_NOT_OPEN` | A function handler answered neither way, or no handler took an `alert`, `confirm`, or `prompt`. |
 | `ASSERTION_FAILED` | The handler's `expect` failed. |
 | `ENGINE_FAILURE` | The handler threw an unclassified error. |
 
@@ -1888,8 +2039,8 @@ export default {
       name: 'hosted',
       engine: web({
         browser: hostedBrowsers({ serviceUrl: 'https://browsers.example.com' }),
+        app: { url: 'https://staging.example.com' },
       }),
-      app: { url: 'https://staging.example.com' },
     },
   ],
   workers: 2,
@@ -2042,9 +2193,11 @@ only in `app.logs`. Its uncaught errors aren't collected.
   `console.error('Failed to load resource: ...')` call.
 - It keeps other browser-generated messages, such as Chrome deprecation and
   Content Security Policy notices.
-- When code throws a value that isn't an `Error`, such as a string,
-  `message` holds its whole text. In Chromium, `name` and `stack` are
-  empty.
+- When code throws a value that isn't an `Error`, such as a string or a
+  plain object, `message` holds its whole text. In Chromium, `name` and
+  `stack` are empty. An object that a constructor built and that has its
+  own `name`, such as an `AxiosError` from older axios versions, keeps that
+  `name`.
 - When an unhandled promise rejection happens in WebKit, WebKit sets `name`
   to `Unhandled Promise Rejection`, puts the rejected value as text in
   `message` (such as `Error: rejected`), and leaves `stack` empty.

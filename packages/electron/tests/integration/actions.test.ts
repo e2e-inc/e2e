@@ -1,9 +1,3 @@
-/**
- * What a test does on a window's page and what the page shows after it:
- * taps, checks, fills, and file uploads, and how each says why when the
- * page undoes or refuses it.
- */
-
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'vitest';
@@ -13,6 +7,21 @@ import { dataUrl, launchApp, oneWindow, REFUSAL_WAIT, tempFolder } from './app.t
 const NOTE = { name: 'note.txt', mimeType: 'text/plain', buffer: Buffer.from('note') };
 
 describe('a tap', () => {
+  it('taps buttons inside forms with fields named after DOM members', async () => {
+    const names = ['getRootNode', 'hasAttribute', 'matches', 'parentElement', 'assignedSlot'];
+    const forms = names.map((name) => `<form>
+      <input type="hidden" name="${name}">
+      <button type="button" onclick="document.querySelector('output').textContent = this.textContent">${name}</button>
+    </form>`);
+    await using context = await launchApp(oneWindow(`${forms.join('')}<output></output>`));
+    await context.app.open();
+
+    for (const name of names) {
+      await context.screen.getByRole('button', name).tap();
+      await expect(context.screen.getByRole('status')).toHaveText(name);
+    }
+  });
+
   it('taps a button far down a page in a zoomed window', async () => {
     const page = '<body style="margin:0"><div style="height:30000px"></div><button style="height:12px" onclick="document.querySelector(\'output\').textContent = \'Tapped\'">Far</button><output></output></body>';
     await using context = await launchApp(`app.whenReady().then(() => new BrowserWindow({ show: false, width: 800, height: 600, webPreferences: { zoomFactor: 1.5 } }).loadURL(${JSON.stringify(dataUrl(page))}));`);
@@ -65,7 +74,6 @@ describe('check()', () => {
     await using context = await launchApp(oneWindow(page));
     await context.app.open();
 
-    // A role an element gives itself through its internals is Chromium's alone, so the element is found by its text.
     await context.screen.getByText('Internal').check();
     await context.screen.getByRole('switch', 'Listed').check();
     await context.screen.getByRole('checkbox', 'Upper').check();
@@ -78,6 +86,7 @@ describe('check()', () => {
     const page = `<body>
       <label><input type="checkbox">Plain</label>
       <label><input type="checkbox" aria-disabled="true">Locked</label>
+      <label role="switch" aria-checked="false"><input type="checkbox" disabled hidden>SMS reminders</label>
       <input type="checkbox" id="kept"><label for="kept" onclick="event.preventDefault(); this.replaceWith(this.cloneNode(true))">Kept</label>
       <label onclick="event.preventDefault(); this.replaceWith(this.cloneNode(true))"><input type="checkbox">Wrapped</label>
       <ul><li><label><input type="checkbox" onchange="document.querySelector('output').textContent = 'done ' + this.checked; this.closest('li').remove()">Buy milk</label></li>
@@ -95,35 +104,31 @@ describe('check()', () => {
     await screen.getByText('Plain').check();
     await expect(screen.getByRole('checkbox', 'Plain')).toBeChecked();
 
-    // The label is enabled. The checkbox it names is not, and a click on the label would toggle it.
     await expect(screen.getByText('Locked').check(REFUSAL_WAIT)).rejects.toThrow(/the control its label names is disabled/);
     await expect(screen.getByRole('checkbox', 'Locked')).not.toBeChecked();
 
-    // The label cancels the click and puts a copy of itself in its place: the checkbox it names is still unchecked.
+    await expect(screen.getByRole('switch', 'SMS reminders')).toBeDisabled();
+    await expect(screen.getByRole('switch', 'SMS reminders').check(REFUSAL_WAIT)).rejects.toThrow(/the control its label names is disabled/);
+
     await expect(screen.getByText('Kept').check(REFUSAL_WAIT)).rejects.toThrow(/did not check it/);
     await expect(screen.getByRole('checkbox', 'Kept')).not.toBeChecked();
 
-    // The same with a label that wraps its checkbox: the checkbox leaves the page with the label, unchecked once the click is cancelled.
     await expect(screen.getByText('Wrapped').check()).rejects.toThrow(/did not check it/);
 
-    // A todo list removes the row, label and box, once the box is checked: the click took.
     await screen.getByText('Buy milk').check();
     await expect(screen.getByRole('status')).toHaveText('done true');
     await screen.getByText('Buy eggs').check();
     await expect(screen.getByText('Buy eggs')).toHaveCount(0);
 
-    // The label stays and names a new box: that box is read, as the page shows it, whatever the one that left was.
     await expect(screen.getByText('Swap').check()).rejects.toThrow(/the control its label names now is unchecked/);
     await expect(screen.getByText('Taken').check()).rejects.toThrow(/the control its label names now is unchecked/);
 
     await screen.getByText('Clone').check();
     await expect(screen.getByRole('checkbox', 'Clone')).toBeChecked();
 
-    // The label stays and its box, checked, gives way to a "Saved": the click took.
     await screen.getByText('Save', { exact: true }).check();
     await expect(screen.getByText('Saved')).toHaveCount(1);
 
-    // The box itself, clicked and replaced by an unchecked one.
     await expect(screen.getByRole('checkbox', 'Reset').check()).rejects.toThrow(/did not check it: it left the page unchecked/);
   });
 });
@@ -138,7 +143,6 @@ describe('fill()', () => {
 
     expect(await editorText()).toBe('Before  after');
 
-    // A comment inside the element leaves the same caret.
     await context.screen.evaluate(() => document.querySelector('[data-testid="part"]')?.append(document.createComment('note')));
     await context.screen.getByTestId('part').clear();
 
@@ -206,10 +210,8 @@ describe('setInputFiles', () => {
     await expect(screen.getByTestId('plain').setInputFiles(folder)).rejects.toThrow(/takes no directory/);
     await expect(screen.getByRole('button', 'Pick files').setInputFiles(folder)).rejects.toThrow(/takes no directory/);
 
-    // A directory beside another path is no folder upload.
     await expect(screen.getByTestId('folder').setInputFiles([folder, path.join(folder, 'a.txt')])).rejects.toThrow(/one directory alone/);
 
-    // An input with webkitdirectory lets the user pick a folder only: a file, from disk or from memory, is refused.
     await expect(screen.getByTestId('folder').setInputFiles(path.join(folder, 'a.txt'))).rejects.toThrow(/takes a directory/);
     await expect(screen.getByTestId('folder').setInputFiles(NOTE)).rejects.toThrow(/takes a directory/);
     await expect(screen.getByRole('button', 'Pick folder').setInputFiles(path.join(folder, 'a.txt'))).rejects.toThrow(/takes a directory/);

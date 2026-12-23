@@ -1,16 +1,3 @@
-/**
- * Route decisions against a server that counts what reaches it: `continue`
- * goes to the network past every other route and carries the configured
- * headers itself (to the app's origin and the one `credentialOrigins` lists,
- * not another port on the same host), `fallback` hands the request to the
- * route before it, the overrides each decision implements reach the wire,
- * and an option it does not implement goes out as the handle's error event,
- * which fails the next step, instead of being dropped. Method-narrowed patterns (`{ method, url }`) match one method and
- * step aside for older routes otherwise, on `route` and `waitForResponse`.
- * Also the one call beside routing that takes a URL the same way: a relative
- * cookie URL.
- */
-
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -20,7 +7,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { EngineError, TestError, type EngineStepFactory } from '@e2e-dev/core/engine';
 import type { WebRoute } from '../../src/browser.ts';
 import { urlResolver } from '../../src/page-members.ts';
-import { drive, appAt, driverOf, call, openHandle, chromiumOf, startWorker, testPage, testStep, type OpenedHandle, type RecordedStep, type Driver, type AnySurface, type AnyWorker, type TestPage } from '../helpers/harness.ts';
+import { drive, driverOf, call, openHandle, chromiumOf, startWorker, testPage, testStep, type OpenedHandle, type RecordedStep, type Driver, type AnySurface, type AnyWorker, type TestPage } from '../helpers/harness.ts';
 
 interface Echo {
   readonly path: string;
@@ -29,19 +16,14 @@ interface Echo {
   readonly body: string;
 }
 
-/** Every byte value once, which no text decoding keeps intact. */
 const ALL_BYTES = Uint8Array.from({ length: 256 }, (_, index) => index);
 
-/**
- * `/echo` answers with what it received; `/api/*` answers `network:<path>`;
- * `/binary` answers `ALL_BYTES`. Every request is counted by path.
- */
 function startCountingServer(hits: Map<string, number>): Promise<{ server: Server; port: number }> {
   const server = createServer((request, response) => {
     const pathname = new URL(request.url ?? '/', 'http://host').pathname;
     hits.set(pathname, (hits.get(pathname) ?? 0) + 1);
-    if (pathname === '/redirect') {
-      response.writeHead(302, { location: '/echo' });
+    if (pathname === '/redirect' || pathname === '/redirect-307') {
+      response.writeHead(pathname === '/redirect' ? 302 : 307, { location: '/echo', 'set-cookie': 'hop=redirect' });
       response.end();
       return;
     }
@@ -91,16 +73,12 @@ describe('browser route and waitForResponse decisions', () => {
   let opened: OpenedHandle;
   const projectRoot = mkdtempSync(path.join(tmpdir(), 'e2e-routes-'));
   const hits = new Map<string, number>();
-  /** The steps the browser ran, for step-label checks. */
   const steps: RecordedStep[] = [];
-  /** The app's server, then the unlisted and listed ports. */
   let server: Server;
   let servers: Server[];
   let origin: string;
   let otherOrigin: string;
-  /** Another port on the app's host: the same site, another origin, not listed. */
   let unlistedOrigin: string;
-  /** A third port on the app's host, in `credentialOrigins`. */
   let listedOrigin: string;
   let page: TestPage;
   const root = () => chromiumOf(surface).cookieJar().root;
@@ -111,12 +89,11 @@ describe('browser route and waitForResponse decisions', () => {
     server = started.server;
     servers = [server, unlisted.server, listed.server];
     origin = `http://127.0.0.1:${started.port}`;
-    // The same server under another host name: another origin.
     otherOrigin = `http://localhost:${started.port}`;
     unlistedOrigin = `http://127.0.0.1:${unlisted.port}`;
     listedOrigin = `http://127.0.0.1:${listed.port}`;
     writeFileSync(path.join(projectRoot, 'quote.json'), '{"cents":4200}\n');
-    ({ worker } = await startWorker({ headers: { 'X-Gate': 'open-sesame' }, credentialOrigins: [listedOrigin] }, { projectRoot, app: appAt(`${origin}/`) }));
+    ({ worker } = await startWorker({ app: { url: `${origin}/`, headers: { 'X-Gate': 'open-sesame' }, credentialOrigins: [listedOrigin] } }, { projectRoot }));
   });
 
   beforeEach(async () => {
@@ -139,33 +116,26 @@ describe('browser route and waitForResponse decisions', () => {
     rmSync(projectRoot, { recursive: true, force: true });
   });
 
-  /** Fetches `url` from the page; a failed fetch reads as `failed`. */
   const fetchText = (url: string): Promise<string> =>
     page.evaluate((target) => fetch(target).then((reply) => reply.text(), () => 'failed'), url);
 
-  /** Fetches `url` from the page and returns its response headers and body. */
   const fetchReply = (url: string): Promise<{ contentType: string | null; body: string }> =>
     page.evaluate(async (target) => {
       const reply = await fetch(target);
       return { contentType: reply.headers.get('content-type'), body: await reply.text() };
     }, url);
 
-  /** Fetches `url` from the page and returns its body bytes. */
   const fetchBytes = async (url: string): Promise<number[]> =>
     page.evaluate((target) => fetch(target).then(async (reply) => [...new Uint8Array(await reply.arrayBuffer())]), url);
 
-  /** Fetches `url` from the page and parses what `/echo` received. */
   const fetchEcho = async (url: string, init?: { method: string; body: string }): Promise<Echo> =>
     JSON.parse(
       await page.evaluate(([target, options]) => fetch(target!, options).then((reply) => reply.text()), [url, init] as const),
     ) as Echo;
 
-  /** Calls a decision the way a JavaScript caller can: any argument, typed or not. */
   const untyped = <T,>(decide: (...args: never[]) => Promise<T>, ...args: unknown[]): Promise<T> =>
     (decide as (...rest: unknown[]) => Promise<T>)(...args);
 
-  /** Waits for the latched route failure the next step reports. */
-  /** The failure the route handler reported as the handle's error event, once the handlers ran. */
   const reportedFailure = async (): Promise<unknown> => {
     await surface.flush(call());
     expect(opened.errors).toHaveLength(1);
@@ -180,7 +150,7 @@ describe('browser route and waitForResponse decisions', () => {
       expect(upstream.url).toBe(`${origin}/echo`);
       expect(upstream.headers['content-type']).toContain('application/json');
       const echo = await upstream.json<Echo>();
-      expect(echo.headers['x-gate']).toBe('open-sesame');
+      expect([echo.headers['x-gate'], echo.headers['accept-encoding']]).toEqual(['open-sesame', 'gzip,deflate,br']);
       expect(JSON.parse(await upstream.text())).toEqual(echo);
       await route.fulfill({ json: { ...echo, amended: true } });
     });
@@ -255,7 +225,6 @@ describe('browser route and waitForResponse decisions', () => {
   });
 
   it('reports the downloads it waited for when the call budget runs out before the wait does', async () => {
-    // The call's own timer fires first, as it can under load; the wait still names the downloads, not a bare cancellation.
     const budget = new AbortController();
     const step: EngineStepFactory = (_options, run) => (...args) =>
       run({ signal: budget.signal, timeoutMs: 5_000, origin: 'test' }, ...args);
@@ -409,7 +378,6 @@ describe('browser route and waitForResponse decisions', () => {
         document.body.append(link);
       }
     }, hostile.length);
-    // Browsers clean a name up themselves; this stands in for one that reports the server's as it was sent.
     const reportRaw = root().on('Browser.downloadWillBegin', (download) => {
       download.suggestedFilename = hostile[Number(/\d+/.exec(download.suggestedFilename)![0])]!;
     });
@@ -417,20 +385,20 @@ describe('browser route and waitForResponse decisions', () => {
       const files = await browser.waitForDownloads(async () => {
         for (const index of hostile.keys()) await page.evaluate((id) => document.getElementById(id)!.click(), `download-${index}`);
       }, { count: hostile.length });
-      expect(files.map((file) => file.suggestedFilename)).toEqual(hostile);
+      const bodyOf = (name: string | undefined) => `body ${hostile.findIndex((each) => each === name)}`;
+      expect(files.map((file) => file.suggestedFilename).toSorted()).toEqual(hostile.toSorted());
       const folder = path.dirname(files[0]!.path);
       expect(path.dirname(folder)).toBe(surface.dir);
       for (const [index, file] of files.entries()) {
         expect(path.dirname(file.path), file.suggestedFilename).toBe(folder);
         expect(path.basename(file.path), file.suggestedFilename).toMatch(new RegExp(`^${index + 1}-[A-Za-z0-9._-]{1,64}$`));
-        expect(readFileSync(file.path, 'utf8')).toBe(`body ${index}`);
+        expect(readFileSync(file.path, 'utf8')).toBe(bodyOf(file.suggestedFilename));
       }
-      // The report reads copies of its own: a test that deletes its files right away leaves them readable.
       for (const file of files) rmSync(file.path);
       const reported = opened.events.flatMap((event) => event.type === 'download' ? [event] : []);
-      expect(reported.map((event) => event.suggestedFilename)).toEqual(hostile);
-      for (const [index, event] of reported.entries()) {
-        expect(await event.data.text(), event.suggestedFilename).toBe(`body ${index}`);
+      expect(reported.map((event) => event.suggestedFilename)).toEqual(files.map((file) => file.suggestedFilename));
+      for (const event of reported) {
+        expect(await event.data.text(), event.suggestedFilename).toBe(bodyOf(event.suggestedFilename));
       }
     } finally {
       reportRaw();
@@ -508,6 +476,23 @@ describe('browser route and waitForResponse decisions', () => {
     }
   });
 
+  it('reads the loading title while a route handler holds a link navigation', async () => {
+    await browser.route('/checkout', (route) => route.fulfill({
+      contentType: 'text/html',
+      body: `<!doctype html><title>Order checkout</title><a href="${origin}/report">Open sales report</a>`,
+    }));
+    await browser.shown.navigate('/checkout');
+    let pending: string | undefined;
+    await browser.route('**/report', async (route) => {
+      pending = await browser.shown.title();
+      await route.fulfill({ contentType: 'text/html', body: '<title>Sales report</title>' });
+    });
+    const [link] = await surface.locate({ kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'link', exact: true } } }, call({ timeoutMs: 5_000 }));
+    await surface.perform(link!.ref, { kind: 'tap' }, call({ timeoutMs: 5_000 }));
+    expect(pending).toBe(`Loading ${origin}/report`);
+    expect(await browser.shown.title()).toBe('Sales report');
+  });
+
   it('finishes an action when the page opens a dialog right after it and the handler answers later', async () => {
     let answer = (): void => undefined;
     const answered = new Promise<void>((resolve) => {
@@ -525,9 +510,6 @@ describe('browser route and waitForResponse decisions', () => {
       gateReached = resolve;
     });
     using send = vi.spyOn(tab.session, 'send');
-    // The page blocks in a synchronous request until the engine has sent its check for a navigation,
-    // then opens the alert in the same task, so the page cannot answer the check before the alert opens.
-    // A real tap cannot hold the page in the request until the check is sent, so the test drives `afterAction` directly.
     await browser.route('**/gate', async (route) => {
       const sentBefore = send.mock.calls.length;
       gateReached();
@@ -563,7 +545,6 @@ describe('browser route and waitForResponse decisions', () => {
       gateReached = resolve;
     });
     using send = vi.spyOn(tab.session, 'send');
-    // The page opens the confirm right after the engine sent its check for a navigation, as in the test above.
     await browser.route('**/gate', async (route) => {
       const sentBefore = send.mock.calls.length;
       gateReached();
@@ -620,12 +601,33 @@ describe('browser route and waitForResponse decisions', () => {
         code: 'ACTION_FAILED',
         message: expect.stringContaining('net::ERR_ABORTED'),
       });
-      // Chromium can abort a back-to-back reload directly without re-showing beforeunload; every shown dialog must still be beforeunload.
       expect(seen.every((type) => type === 'beforeunload')).toBe(true);
       expect(await browser.shown.url()).toBe(`${origin}/draft-nav`);
     } finally {
       await off();
     }
+  });
+
+  it('accepts a beforeunload dialog no handler takes, so navigate leaves the page without failing the step', async () => {
+    await browser.route('/draft-unhandled', (route) => route.fulfill({
+      contentType: 'text/html',
+      body: `<!doctype html>
+        <title>Draft Unhandled</title>
+        <input id="note" type="text">
+        <script>
+          window.addEventListener('beforeunload', (event) => {
+            event.preventDefault();
+            event.returnValue = '';
+          });
+        </script>`,
+    }));
+    await browser.shown.navigate('/draft-unhandled');
+    const [input] = await surface.locate({ kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'textbox', exact: true } } }, call({ timeoutMs: 5_000 }));
+    await surface.perform(input!.ref, { kind: 'fill', value: 'unsaved', sensitive: false }, call({ timeoutMs: 5_000 }));
+    await browser.shown.navigate('/other');
+    expect(await browser.shown.url()).toBe(`${origin}/other`);
+    await surface.flush(call());
+    expect(opened.errors).toEqual([]);
   });
 
   it('reports ACTION_FAILED when back() is cancelled by a dismissed beforeunload dialog even if beforeunload calls replaceState', async () => {
@@ -688,17 +690,16 @@ describe('browser route and waitForResponse decisions', () => {
     await browser.shown.navigate('/reload-commit-then-beforeunload');
     const seen: string[] = [];
     const off = await browser.onDialog(async (dialog) => {
-      seen.push(dialog.type);
+      seen.push(`${dialog.type}:${await browser.shown.title()}`);
       await dialog.dismiss();
     });
     try {
       const reloading = browser.shown.reload();
       await vi.waitFor(() => expect(slowCount).toBe(2));
-      // Trigger a user gesture and a second navigation while the committed reload is still waiting for load.
       const [input] = await surface.locate({ kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'textbox', exact: true } } }, call({ timeoutMs: 5_000 }));
       await surface.perform(input!.ref, { kind: 'fill', value: 'dirty', sensitive: false }, call({ timeoutMs: 5_000 }));
       await page.evaluate(() => { setTimeout(() => { location.href = '/other'; }, 0); });
-      await vi.waitFor(() => expect(seen).toEqual(['beforeunload']));
+      await vi.waitFor(() => expect(seen).toEqual(['beforeunload:']));
       releaseImage();
       await reloading;
       expect(await browser.shown.title()).toBe('Reload Committed');
@@ -726,12 +727,16 @@ describe('browser route and waitForResponse decisions', () => {
     expect(hits.get('/api/quote')).toBeUndefined();
   });
 
-  /**
-   * One grammar: each row answers the same through `route` (a fetch from the
-   * page reaches the handler), `unroute` (the next fetch reaches the
-   * network), and `waitForURL`, `waitForRequest`, and `waitForResponse`,
-   * relative patterns resolved against the app's URL.
-   */
+  it('fallback skips an older route the handler unrouted first', async () => {
+    await browser.route('**/api/**', (route) => route.fulfill({ body: 'regular' }));
+    await browser.route(/quote$/, (route) => route.fulfill({ body: 'sale' }));
+    await browser.route('**/api/quote', async (route) => {
+      await browser.unroute(/quote$/);
+      await route.fallback();
+    });
+    expect(await fetchText(`${origin}/api/quote`)).toBe('regular');
+  });
+
   const SHARED_PATTERNS: readonly (readonly [pattern: string, pathname: string, matches: boolean])[] = [
     ['**/api/quote', '/api/quote', true],
     ['/api/quote', '/api/quote', true],
@@ -741,6 +746,7 @@ describe('browser route and waitForResponse decisions', () => {
     ['**/api/{quote,flags}', '/api/flags', true],
     ['**/api/{quote,flags}', '/api/other', false],
     ['**/api/quote?id=*', '/api/quote?id=7', true],
+    ['/api/archive/..?page=*', '/api/?page=2', true],
     ['**/api/quote?id=?', '/api/quote?id=7', false],
     ['**/api/q?ote', '/api/quote', false],
     ['**/api/my file*', '/api/my%20file.txt', true],
@@ -749,7 +755,6 @@ describe('browser route and waitForResponse decisions', () => {
     ['/api/quote#a*/../flags', '/api/flags', false],
   ];
 
-  /** A miss is that call's timeout; any other rejection fails the row instead of reading as `false`. */
   const missed = (timeoutCode: string) => (error: { readonly code?: string }): false => {
     if (error.code !== timeoutCode) throw error;
     return false;
@@ -772,8 +777,7 @@ describe('browser route and waitForResponse decisions', () => {
     expect(body, 'unroute').toBe(`network:${new URL(pathname, origin).pathname}`);
   });
 
-  /** The context on a target with no `app.url`, whose base URL throws as the harness's does. */
-  const noAppUrlBrowser = () => drive(surface, testStep(), urlResolver(appAt(undefined, { site: '127.0.0.1' })));
+  const noAppUrlBrowser = () => drive(surface, testStep(), urlResolver({}));
 
   it.each([
     ['an absolute URL', (): string | RegExp => `${origin}/api/quote`],
@@ -964,10 +968,14 @@ describe('browser route and waitForResponse decisions', () => {
     expect(hits.get('/api/quote')).toBe(1);
   });
 
-  it('fallback hands the request to the route before it', async () => {
-    await browser.route('**/api/**', (route) => route.fulfill({ body: 'earlier' }));
-    await browser.route('**/api/quote', (route) => route.fallback());
-    expect(await fetchText(`${origin}/api/quote`)).toBe('earlier');
+  it('fallback hands the request to the route before it once the handler ends', async () => {
+    let attempts = 0;
+    await browser.route('**/api/**', (route) => route.fulfill({ body: `earlier after ${attempts}` }));
+    await browser.route('**/api/quote', async (route) => {
+      await route.fallback();
+      attempts += 1;
+    });
+    expect(await fetchText(`${origin}/api/quote`)).toBe('earlier after 1');
     expect(hits.get('/api/quote')).toBeUndefined();
   });
 
@@ -978,6 +986,16 @@ describe('browser route and waitForResponse decisions', () => {
     await browser.route('**/echo', decide);
     const echo = await fetchEcho(`${origin}/echo`);
     expect(echo.headers['x-gate']).toBe('open-sesame');
+  });
+
+  it('shows the configured header the request carries in route.request and waitForRequest', async () => {
+    let routed: string | undefined;
+    await browser.route('**/echo', async (route) => {
+      routed = route.request.headers['x-gate'];
+      await route.continue();
+    });
+    const [requested, echo] = await Promise.all([browser.waitForRequest('**/echo'), fetchEcho(`${origin}/echo`)]);
+    expect([echo.headers['x-gate'], routed, requested.headers['x-gate']]).toEqual(['open-sesame', 'open-sesame', 'open-sesame']);
   });
 
   it('continue replaces the request headers and adds the configured header on top', async () => {
@@ -1004,6 +1022,33 @@ describe('browser route and waitForResponse decisions', () => {
     expect(echo.headers['x-gate']).toBe('open-sesame');
   });
 
+  it('continue with headers keeps the page Authorization on a same-origin redirect', async () => {
+    await browser.route('**/redirect', (route) => route.continue({ headers: { ...route.request.headers, 'x-test': 'yes' } }));
+    const echo = JSON.parse(await page.evaluate(
+      (url) => fetch(url, { headers: { Authorization: 'Bearer demo' } }).then((reply) => reply.text()),
+      `${origin}/redirect`,
+    )) as Echo;
+    expect([echo.path, echo.headers['authorization'], echo.headers['x-test']]).toEqual(['/echo', 'Bearer demo', 'yes']);
+  });
+
+  it.each([
+    ['the request is not redirected', '/echo', 'POST', '17A', 'hop=page'],
+    ['a 307 replays the body', '/redirect-307', 'POST', '17A', 'hop=redirect'],
+    ['a 302 drops the body', '/redirect', 'GET', '', 'hop=redirect'],
+  ])('reports the continue overrides the request carries when %s', async (_name, target, method, body, cookie) => {
+    await browser.route(`**${target}`, (route) => route.continue({ postData: '17A', headers: { ...route.request.headers, 'x-tier': 'flex' } }));
+    await page.evaluate(() => { document.cookie = 'hop=page'; });
+    const [request, response, echo] = await Promise.all([
+      browser.waitForRequest('**/echo'),
+      browser.waitForResponse('**/echo'),
+      page.evaluate((url) => fetch(url, { method: 'POST', headers: { 'x-tier': 'basic' }, body: '3C' }).then((reply) => reply.json()), `${origin}${target}`) as Promise<Echo>,
+    ]);
+    expect([echo.method, echo.body, echo.headers['x-tier'], echo.headers['cookie']]).toEqual([method, body, 'flex', cookie]);
+    for (const view of [request, response.request]) {
+      expect([view.method, view.postData ?? '', view.headers['x-tier'], view.headers['cookie']]).toEqual([method, body, 'flex', cookie]);
+    }
+  });
+
   it('continue sends a rewritten url, method, and body without touching the original', async () => {
     await browser.route('**/api/quote', (route) =>
       route.continue({ url: '/echo', method: 'PUT', postData: 'payload' }));
@@ -1017,7 +1062,10 @@ describe('browser route and waitForResponse decisions', () => {
   it('continue to another port on the same host leaves the configured header behind, and to a listed origin keeps it', async () => {
     await browser.route('**/api/unlisted', (route) => route.continue({ url: `${unlistedOrigin}/echo` }));
     await browser.route('**/api/listed', (route) => route.continue({ url: `${listedOrigin}/echo` }));
-    expect((await fetchEcho(`${origin}/api/unlisted`)).headers['x-gate']).toBeUndefined();
+    await browser.route('**/api/copied', (route) => route.continue({ url: `${unlistedOrigin}/echo`, headers: route.request.headers }));
+    const [response, echo] = await Promise.all([browser.waitForResponse('**/echo'), fetchEcho(`${origin}/api/unlisted`)]);
+    expect([echo.headers['x-gate'], response.request.headers['x-gate']]).toEqual([undefined, undefined]);
+    expect((await fetchEcho(`${origin}/api/copied`)).headers['x-gate']).toBeUndefined();
     expect((await fetchEcho(`${origin}/api/listed`)).headers['x-gate']).toBe('open-sesame');
   });
 
@@ -1028,7 +1076,6 @@ describe('browser route and waitForResponse decisions', () => {
       sent.set(new URL(route.request.url).origin, echo.headers['x-gate']);
       await route.fulfill({ body: '' });
     });
-    // Cross-origin from the page, so the fulfilled reply fails CORS; the route has already read the echo.
     for (const target of [unlistedOrigin, listedOrigin]) {
       await page.evaluate((url) => fetch(url).then(() => undefined, () => undefined), `${target}/echo`);
     }
@@ -1077,6 +1124,14 @@ describe('browser route and waitForResponse decisions', () => {
     expect(await fetchBytes(`${origin}/binary`)).toEqual([...ALL_BYTES]);
   });
 
+  it('fulfills a cross-origin request readable by the page, with Origin added to Vary', async () => {
+    const vary = (url: string) => page.evaluate((target) => fetch(target, { credentials: 'include' }).then((reply) => reply.headers.get('vary')), url);
+    await browser.route('**/api/quote', (route) => route.fulfill({ json: {}, headers: { 'Access-Control-Expose-Headers': 'Vary' } }));
+    expect(await vary(`${otherOrigin}/api/quote`)).toBe('Origin');
+    await browser.route('**/api/quote', (route) => route.fulfill({ json: {}, headers: { 'Access-Control-Expose-Headers': 'Vary', Vary: 'Accept' } }));
+    expect(await vary(`${otherOrigin}/api/quote`)).toBe('Accept, Origin');
+  });
+
   it('fulfills a newline-joined set-cookie as one cookie per line', async () => {
     await browser.route('**/api/quote', (route) =>
       route.fulfill({ headers: { 'Set-Cookie': 'a=b\nc=d; Path=/' }, body: '' }));
@@ -1084,11 +1139,16 @@ describe('browser route and waitForResponse decisions', () => {
     expect((await browser.cookies()).map(({ name, value }) => `${name}=${value}`).toSorted()).toEqual(['a=b', 'c=d']);
   });
 
-  it('fulfills under the given contentType or a content-type header', async () => {
+  it('fulfills under the given contentType or the last content-type header', async () => {
     await browser.route('**/api/quote', (route) => route.fulfill({ json: { cents: 1 }, contentType: 'application/vnd.quote+json' }));
     expect(await fetchReply(`${origin}/api/quote`)).toEqual({ contentType: 'application/vnd.quote+json', body: '{"cents":1}' });
     await browser.route('**/api/quote', (route) => route.fulfill({ path: 'quote.json', headers: { 'Content-Type': 'text/plain' } }));
     expect(await fetchReply(`${origin}/api/quote`)).toEqual({ contentType: 'text/plain', body: '{"cents":4200}\n' });
+    await browser.route('**/api/quote', (route) => route.fulfill({
+      json: { cents: 2 },
+      headers: { 'content-type': 'application/json', 'Content-Type': 'application/problem+json' },
+    }));
+    expect(await fetchReply(`${origin}/api/quote`)).toEqual({ contentType: 'application/problem+json', body: '{"cents":2}' });
   });
 
   it.each([
@@ -1169,6 +1229,35 @@ describe('browser route and waitForResponse decisions', () => {
     await browser.route('**/api/quote', (route) => { void route.fulfill({ path: 'quote.json' }); });
     expect(await fetchText(`${origin}/api/quote`)).toBe('{"cents":4200}\n');
     await expect(browser.shown.url()).resolves.toBe(`${origin}/`);
+  });
+
+  it('reports nothing when the tab that sent a routed request closes before the handler decides', async () => {
+    let requested!: () => void;
+    const reached = new Promise<void>((resolve) => { requested = resolve; });
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    let decided!: (outcome: string) => void;
+    const outcome = new Promise<string>((resolve) => { decided = resolve; });
+    await browser.route('**/popup', (route) => route.fulfill({ contentType: 'text/html', body: '<script>fetch("/api/held")</script>' }));
+    await browser.route('**/api/held', async (route) => {
+      requested();
+      await released;
+      await route.fulfill({ body: 'late' }).then(() => decided('fulfilled'), (cause: unknown) => decided(String(cause)));
+    });
+    await page.evaluate(() => { window.open('/popup', '_blank'); });
+    await reached;
+
+    try {
+      await expect.poll(async () => (await surface.screens.list(call())).screens.length, { timeout: 5_000 }).toBe(2);
+      const popup = (await surface.screens.list(call())).screens[1];
+      await surface.screens.close({ id: popup!.id }, call());
+    } finally {
+      release();
+    }
+
+    expect(await outcome).toBe('fulfilled');
+    await surface.flush(call());
+    expect(opened.errors).toEqual([]);
   });
 
   it('sets a cookie with a relative url on the base URL', async () => {

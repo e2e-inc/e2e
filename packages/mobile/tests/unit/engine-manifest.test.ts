@@ -1,13 +1,21 @@
-/** The agent-device engine's manifest and app validation, through the public contract. */
-
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import type { EngineAppDeclaration } from '@e2e-dev/core/engine';
 import { mobile } from '../../src/engine.ts';
+import type { MobileAppOptions } from '../../src/options.ts';
 import { harness } from '../helpers/harness.ts';
 import { bootStateHarness, createIosRunner } from '../helpers/state-fixtures.ts';
 
 describe('manifest', () => {
+  it('identifies an app by its bundle id, else by its build path relative to the project', () => {
+    const identity = (app: MobileAppOptions, projectRoot: string) => mobile({ platform: 'ios', app }).appIdentity({ projectRoot });
+    const first = path.resolve('/runner-a/repo');
+    const second = path.resolve('/runner-b/checkout');
+    for (const appPath of ['./build/../Example.app/', path.join(first, 'Example.app')]) expect(identity({ appPath }, first)).toBe('Example.app');
+    expect(identity({ appPath: path.join(second, 'Example.app') }, second)).toBe('Example.app');
+    expect(identity({ appPath: '/build/Example.app/' }, first)).toBe('/build/Example.app');
+    expect(identity({ appPath: '/build/Example.app', bundleId: 'com.example.app' }, first)).toBe('com.example.app');
+  });
+
   it('keeps the engine static and declares every operation on the handle it opens', async () => {
     const h = harness({ platform: 'android' });
     expect(h.engine.name).toBe('mobile');
@@ -24,7 +32,6 @@ describe('manifest', () => {
     expect(Object.keys(handle.keyboard!).toSorted()).toEqual(['dismiss', 'press', 'type']);
     expect(Object.keys(handle.artifacts!).toSorted()).toEqual(['screenshot', 'startVideo', 'stopVideo']);
     expect(Object.keys(handle.storage!).toSorted()).toEqual(['get', 'set']);
-    // No select verb: the touch surface has no option lists to pick from.
     expect(handle.actions!.kinds).toEqual(['tap', 'doubleTap', 'multiTap', 'longPress', 'fill', 'clear', 'press', 'check', 'uncheck', 'focus', 'hover', 'dragTo', 'swipe', 'scrollTo', 'scrollIntoView']);
     expect(handle.pointerActions).toEqual({ kinds: ['tap', 'doubleTap', 'longPress', 'swipeTo'] });
   });
@@ -73,42 +80,42 @@ describe('manifest', () => {
     expect(() => harness({ sesion: 'e2e-ios' } as never)).toThrow(
       expect.objectContaining({ code: 'INVALID_CONFIG', message: 'mobile() has unknown key "sesion"; did you mean "session"?' }),
     );
-    // What `e2e mcp` passes when an agent names the package alone, or leaves the platform out.
     for (const options of [undefined, {}, { platform: 'tvos' }, { platform: 'iOS' }, { platform: 'Android' }]) {
       expect(() => mobile(options as never)).toThrowError(expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringContaining("mobile() needs platform: 'ios' or 'android'") }));
     }
     expect(() => mobile({ platform: 'ios', app: 'x' } as never)).toThrowError(
-      expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringMatching(/^mobile\(\) has unknown key "app"/) }),
+      expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringContaining('app object') }),
     );
   });
 
-  it('requires a bundle id or a build on the target, returns its identity, and refuses a URL or a local file', () => {
-    const validate = (declared: EngineAppDeclaration, fileApp = false) => harness().engine.validate!(declared, fileApp ? { fileApp } : {});
-    expect(validate({ bundleId: 'com.example.app' })).toEqual({ appIdentity: 'com.example.app' });
-    expect(validate({ appPath: './build/App.app' })).toEqual({ appIdentity: 'build/App.app' });
-    // `/`-separated on every OS, so the cache key and saved sessions travel between machines.
-    expect(validate({ appPath: `build${path.sep}ios${path.sep}..${path.sep}App.app` })).toEqual({ appIdentity: 'build/App.app' });
-    expect(validate({ bundleId: 'com.example.app', appPath: './build/App.app' })).toEqual({ appIdentity: 'com.example.app' });
+  it('requires a bundle id or a build and refuses a URL or a local file', () => {
+    const validate = (app: object) => mobile({ platform: 'ios', app: app as never });
+    expect(validate({ bundleId: 'com.example.app' }).platform).toBe('ios');
+    expect(validate({ appPath: './build/App.app' }).platform).toBe('ios');
+    expect(validate({ bundleId: 'com.example.app', appPath: './build/App.app' }).platform).toBe('ios');
     expect(() => validate({})).toThrowError(
       expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringContaining('mobile() needs app.bundleId or app.appPath') }),
     );
     expect(() => validate({ bundleId: 'myapp://orders' })).toThrowError(expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringContaining('screen.navigate') }));
-    expect(() => validate({ url: 'file:///tmp/index.html' }, true)).toThrowError(
+    expect(() => validate({ url: 'file:///tmp/index.html' })).toThrowError(
       expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringContaining('names a file on this machine') }),
     );
     expect(() => validate({ url: 'http://127.0.0.1:3000', bundleId: 'com.example.app' })).toThrowError(
       expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringMatching(/cannot open a website in the device's browser yet.*a simulator shares this machine's loopback/) }),
     );
-    expect(() => harness({ platform: 'android' }).engine.validate!({ url: 'http://127.0.0.1:3000' }, {})).toThrowError(
+    expect(() => mobile({ platform: 'android', app: { url: 'http://127.0.0.1:3000' } as never })).toThrowError(
       expect.objectContaining({ message: expect.stringContaining('127.0.0.1 on an Android emulator is the emulator itself (this machine is 10.0.2.2)') }),
     );
     expect(() => validate({ url: 'http://127.0.0.1:3000' })).toThrowError(expect.objectContaining({ message: expect.not.stringContaining('10.0.2.2') }));
   });
 
   it('owns every app field core does not read: unknown keys and blank or mistyped values are refused', () => {
-    const validate = (declared: EngineAppDeclaration) => harness().engine.validate!(declared, {});
+    const validate = (app: object) => mobile({ platform: 'ios', app: app as never });
     expect(() => validate({ bundleId: 'com.example.app', bundelId: 'x' })).toThrowError(
       expect.objectContaining({ code: 'INVALID_CONFIG', message: 'app has unknown key "bundelId"; did you mean "bundleId"?' }),
+    );
+    expect(() => validate({ bundleId: 'com.example.app', environment: 'staging' })).toThrowError(
+      expect.objectContaining({ code: 'INVALID_CONFIG', message: 'app.environment belongs on the target: { engine: mobile({ platform, app }), environment }' }),
     );
     for (const field of ['bundleId', 'appPath']) {
       for (const value of ['', '  ', 42]) {
@@ -117,13 +124,12 @@ describe('manifest', () => {
     }
     expect(() => validate({ bundleId: 'com.example.app', permissions: 'none' })).toThrowError(expect.objectContaining({ code: 'INVALID_CONFIG' }));
     expect(() => validate({ bundleId: 'com.example.app', launchArguments: 'x' })).toThrowError(expect.objectContaining({ code: 'INVALID_CONFIG' }));
-    // Core's own fields pass through: it checked them before `validate`.
-    expect(validate({ bundleId: 'com.example.app', linkBase: 'shop://', identity: 'shop', environment: 'test' })).toEqual({ appIdentity: 'com.example.app' });
+    expect(() => validate({ bundleId: 'com.example.app', identity: 'shop' })).toThrow('app.identity belongs on the target: { engine: mobile({ platform, app }), appIdentity }');
   });
 
   it('checks app.linkBase: an absolute URL or a bare scheme, no refused scheme, query, fragment, or padding, never echoed', () => {
-    const validate = (linkBase: unknown) => harness().engine.validate!({ bundleId: 'com.example.app', linkBase }, {});
-    for (const good of ['shopapp://', 'shopapp://shop', 'https://shop.example.com/app']) expect(validate(good), good).toEqual({ appIdentity: 'com.example.app' });
+    const validate = (linkBase: unknown) => mobile({ platform: 'ios', app: { bundleId: 'com.example.app', linkBase } as never });
+    for (const good of ['shopapp://', 'shopapp://shop', 'https://shop.example.com/app']) expect(() => validate(good), good).not.toThrow();
     for (const bad of ['', ' ', 42, 'not a url', 'file:///etc/', 'javascript:x', 'https://shop.example.com/?', 'shopapp://#', ' https://shop.example.com']) {
       expect(() => validate(bad), String(bad)).toThrowError(expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringContaining('app.linkBase') }));
     }
@@ -131,7 +137,7 @@ describe('manifest', () => {
   });
 
   it('rejects a permission name or state it does not know on the target, naming the nearest name', () => {
-    const validate = (permissions: unknown) => harness().engine.validate!({ bundleId: 'com.example.app', permissions }, {});
+    const validate = (permissions: unknown) => mobile({ platform: 'ios', app: { bundleId: 'com.example.app', permissions } as never });
     expect(() => validate({ camerra: 'grant' })).toThrowError(
       expect.objectContaining({ code: 'INVALID_CONFIG', message: 'app.permissions has unknown key "camerra"; did you mean "camera"?' }),
     );

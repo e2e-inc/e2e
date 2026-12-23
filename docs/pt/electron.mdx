@@ -54,8 +54,7 @@ export default {
   targets: [
     {
       name: 'electron',
-      engine: electron(),
-      app: { appPath: '.', launchArguments: ['--no-update-check'] },
+      engine: electron({ app: { appPath: '.', launchArguments: ['--no-update-check'] } }),
     },
   ],
   credentials: {
@@ -248,6 +247,10 @@ await screen.mouse.move(0, 0);
   pressionamento nativo, no macOS: veja
   [Use a barra de menus](#use-the-menu-bar).
 - `type` nunca aceita um segredo. Preencha um segredo com `locator.fill()`.
+
+Para testar handlers de toque, ative
+[`electron({ touchscreen: true })`](/reference/electron#touchscreen). Veja na
+referência quais ações enviam entrada de toque e quais continuam no mouse.
 
 ## Use a barra de menus
 

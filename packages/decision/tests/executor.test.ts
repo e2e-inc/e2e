@@ -5,7 +5,6 @@ import type { ExecutorNode } from 'e2e';
 import { decisionExecutor } from '../src/index.ts';
 import { BUTTONS, FIELD, context, inTurn, invalidConfig, scriptedDecision, scriptedOutputs, scriptedText } from './helpers.ts';
 
-/** Choose the requested operation, then answer the check and pick targets by their position. */
 function choose(operation: string | ((call: number) => string), verdict = 'holds', targetIndex = 0) {
   return (id: string, keys: string[], call: number) => {
     if (id === 'operation') return { choice: typeof operation === 'string' ? operation : operation(call) };
@@ -14,12 +13,10 @@ function choose(operation: string | ((call: number) => string), verdict = 'holds
   };
 }
 
-/** A single action followed by a successful completion check. */
 function actOnce(operation: string, targetIndex = 0) {
   return choose((call) => call === 0 ? operation : 'done', 'holds', targetIndex);
 }
 
-/** Construction-time validation: gates and model support. */
 describe('construction', () => {
   it('rejects gates outside [0, 1]', () => {
     const { model } = scriptedDecision(() => ({ choice: 'done' }));
@@ -57,7 +54,6 @@ describe('construction', () => {
   });
 });
 
-
 describe('act loop', () => {
   it('taps a button and passes on a held completion check', async () => {
     const { model, requests } = scriptedDecision(actOnce('tap'));
@@ -85,7 +81,6 @@ describe('act loop', () => {
     for (const request of withOptions.requests) expect(request.providerOptions).toEqual(providerOptions);
     const without = scriptedDecision(script);
     expect(await decisionExecutor({ model: without.model }).runStep(context({ tree: BUTTONS }).ctx)).toMatchObject({ status: 'passed' });
-    // The SDK sends an empty object when the caller passes none.
     for (const request of without.requests) expect(request.providerOptions ?? {}).toEqual({});
   });
   it('runs a deprecated evaluation model through the same loop', async () => {
@@ -168,6 +163,17 @@ describe('field text', () => {
     expect(fixture.actions.type).toHaveBeenCalledWith({ id: 'name' }, 'Buy milk');
     expect(text.prompts).toHaveLength(1);
     expect(fixture.turns[0]?.calls?.[0]).toContain('Buy milk');
+  });
+  it('passes an explicit fresh field reference through to the runner', async () => {
+    const scripted = scriptedDecision(actOnce('type'));
+    const text = scriptedOutputs([{ param: '/reminder/name', text: null }]);
+    const fixture = context({ tree: FIELD, model: text.model, params: { reminder: { name: 'Daily' } } });
+    const step = { ...fixture.ctx.step, inputParams: ['/reminder/name'] };
+    const verdict = await decisionExecutor({ model: scripted.model }).runStep({ ...fixture.ctx, step });
+    expect(verdict.status).toBe('passed');
+    expect(JSON.stringify(text.prompts)).toContain('/reminder/name');
+    expect(fixture.actions.typeParam).toHaveBeenCalledWith({ id: 'name' }, '/reminder/name');
+    expect(fixture.actions.type).not.toHaveBeenCalled();
   });
   it('keeps secret values out of the text prompt', async () => {
     const scripted = scriptedDecision(actOnce('type'));
@@ -274,8 +280,6 @@ describe('terminal checks', () => {
       .mockResolvedValue(good);
     const verdict = await decisionExecutor({ model }).runStep(fixture.ctx);
     expect(verdict).toMatchObject({ status: 'passed' });
-    // No verdict request goes out for the incomplete screen: the claim is
-    // retried on the next loop instead of passing or failing the step.
     expect(requests.filter((request) => 'verdict' in request.questions)).toHaveLength(1);
   });
   it('names select options in the target criteria', async () => {
@@ -433,7 +437,7 @@ describe('assert', () => {
       const fixture = context({ kind: 'assert', tree: BUTTONS });
       const verdict = await decisionExecutor({ model }).runStep(fixture.ctx);
       expect(verdict.status).toBe(status);
-      if (code !== undefined) expect(verdict).toMatchObject({ errorCode: code });
+      expect('errorCode' in verdict ? verdict.errorCode : undefined).toBe(code);
       expect(Object.keys(requests[0]?.questions ?? {})).toEqual(['verdict']);
     }
   });
@@ -566,6 +570,7 @@ describe('context', () => {
     if (history === undefined) throw new Error('expected recent actions in the first request');
     expect(history[0]).toMatchObject({ action: 'tap button Save', replayed: true });
     expect(history[1]).toMatchObject({ action: 'type Name', uncertain: true });
+    expect(history[1]).not.toHaveProperty('pageChanged');
   });
   it('keeps secret handles out of replayed summaries', async () => {
     const { model, requests } = scriptedDecision(choose('done'));
@@ -630,7 +635,6 @@ describe('context', () => {
     const checks = requests.filter((request) => 'verdict' in request.questions);
     expect(checks).toHaveLength(2);
     expect(checks[1]?.state).toMatchObject({ params: { nickname: 'Ada' } });
-    // The actions reach the verdict in its question only; the same list in the state was measured to hurt.
     expect(checks[1]?.state).not.toHaveProperty('actions');
     expect(checks[1]?.questions['verdict']?.instructions).toContain('1. type into textbox "Name" = "Ada"');
     expect(JSON.stringify(checks[1]?.state)).not.toContain('admin.password');
@@ -653,7 +657,6 @@ describe('context', () => {
       { id: 'save', role: 'button', name: 'Save' },
     ] };
     const { model, requests } = scriptedDecision(choose('done'));
-    // No text model and no press verb: in the act loop the field takes a tap only.
     const fixture = context({ tree, verbs: ['tap', 'type'] });
     const verdict = await decisionExecutor({ model }).runStep(fixture.ctx);
     expect(verdict).toMatchObject({ status: 'passed' });
@@ -841,12 +844,10 @@ describe('grammar', () => {
     const { model } = scriptedDecision((id, keys) => {
       if (id === 'operation') return { choice: (current = operation()) };
       if (id === 'verdict') return { choice: 'holds' };
-      // Hold me is row 1 and Footnote row 2: scroll_to aims at the footnote, everything else at the button.
       const wanted = current === 'scroll_to' ? '2' : '1';
       return { choice: keys.includes(wanted) ? wanted : (keys[0] ?? '') };
     });
     const fixture = context({ tree });
-    // Every action changes nothing on this scripted screen; the stall guard must not fire before the fifth.
     let revision = 0;
     fixture.observe.mockImplementation(async () => ({ revision: String(revision += 1), text: 'x', truncated: false, viewport: { width: 800, height: 600 }, tree: { ...tree, children: [...(tree.children ?? []), { id: `t${revision}`, text: `tick ${revision}` }] } }));
     const verdict = await decisionExecutor({ model }).runStep(fixture.ctx);

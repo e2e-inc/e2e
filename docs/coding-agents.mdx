@@ -113,8 +113,8 @@ install your dependencies and start the client in the project directory:
 </Tabs>
 
 Trust the project in Codex, and start a new session in any client. If your
-target defines an `app.command`, the session starts your app and prints its
-URL and port. The config reads the MCP server's environment, not your
+app is a [`server()`](/reference/config#server) service, the session starts
+it and prints its URL. The config reads the MCP server's environment, not your
 agent's shell.
 
 See [Setup](/reference/mcp#setup) for `claude mcp add`, other package
@@ -202,10 +202,11 @@ last turns, and the screen at failure.
 - **The failing screen itself.** `open_session {test: "tests/checkout.e2e.ts:12"}`
   [runs the test in a session](/reference/mcp#running-a-test) and stops
   where it failed. The agent fixes the line there.
-- **Individual model calls.** The agent reruns with `--ai-trace --no-cache`
-  and reads the output with [unbox-ai](/debugging#agent-steps), never the
-  raw `ai-trace.json`: it repeats prompts across turns and can grow to
-  several megabytes.
+- **Individual model calls.** With `@e2e-dev/otel` installed, the agent
+  reruns with `--ai-trace --no-cache`
+  and queries the [OpenTelemetry spans](/reference/cli#output) in
+  `ai-trace.json` with `jq`. It never reads the raw file, which repeats
+  prompts across turns and can grow to several megabytes.
 
 ## Generate a verification skill for your app
 
@@ -239,7 +240,7 @@ beside e2e while you port one slice at a time. See
 With `e2e mcp` registered (through the plugin or your client config), an agent
 can operate a native app on your computer with no e2e project or config, such
 as "open the calculator and compute 12 x 34". The MCP server instructions tell
-the agent to call `open_session {engine: "@e2e-dev/desktop", app: {bundleId: "<app>"}}`,
+the agent to call `open_session {engine: {package: "@e2e-dev/desktop", options: {app: {bundleId: "<app>"}}}}`,
 read controls as text from the accessibility tree, and act on them while your
 pointer and keyboard stay free in most apps. It runs where the
 [desktop engine](/desktop) does, and the first session tells the agent to

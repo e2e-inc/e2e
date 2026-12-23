@@ -1,9 +1,3 @@
-/**
- * Agent policy, credential, and error-classification coverage on the judgment
- * tier. Secret-fill authorization for planned flows is covered by
- * agent-act-stress.test.ts.
- */
-
 import { z } from 'zod';
 import { defineTool } from '@e2e-dev/core/lib/agent/tool';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -18,7 +12,8 @@ import { createProject, resultByTitle, runExisting, runProject, type FixtureProj
 import type { RunOutcome } from '../helpers/run-project.ts';
 import type { SdkLanguageModel } from '@e2e-dev/core/lib/agent/ai-sdk';
 import type { StepExecutor } from '@e2e-dev/core/lib/agent/executor';
-import { createFakeEngine, FAKE_APP, FAKE_APP_URL } from '../helpers/fake-engine.ts';
+import { createFakeEngine, FAKE_APP_URL } from '../helpers/fake-engine.ts';
+import { assertValidReport } from '../helpers/report-schema.ts';
 
 const SUITE = `import { test, credentials } from 'e2e';
 
@@ -92,13 +87,11 @@ test('the agent increments the counter once', async ({ app, agent, screen }) => 
 });
 `;
 
-/** Scripted responder whose behavior is selected by the schema. */
 function respond(call: FakeCall): unknown {
   if (call.schemaName === 'agent-judgment-2') return judgment(true, 'the field has a value');
   if (call.schemaName === 'agent-extract-2') {
     const status = call.lines.find((line) => line.includes('status'));
     const counter = /text="([^"]*)"/.exec(status ?? '')?.[1] ?? '';
-    // The first attempt returns a bare value; the repair round wraps it.
     return extracted(call.prompt.includes('<previous-attempt-rejected>') ? { counter } : counter);
   }
   throw new Error(`unexpected schema ${call.schemaName}`);
@@ -263,20 +256,17 @@ describe('tool calls outside the vocabulary', () => {
       const result = resultByTitle(outcome, 'the agent increments the counter once');
       expect(result.attempts.at(-1)!.error?.message ?? '').toBe('');
       expect(result.status).toBe('passed');
-      // The refusal is the call's result: it names the tool and the keys, and it is not a policy denial.
       const refusal = loopCalls[1]!.lastToolResult;
       expect(refusal).toContain('Invalid input for tool tap');
       expect(refusal).toContain('unrecognized_keys');
       expect(refusal).toContain('"force"');
       expect(refusal).toContain('"selector"');
       expect(refusal).not.toContain('POLICY_DENIED');
-      // Only the repaired call reached the app: one action, and its result shows the change.
       expect(loopCalls).toHaveLength(3);
       expect(loopCalls[2]!.lastToolResult).toMatch(/changed #\S+ status "Counter" text="1"/);
       const step = agentStep(outcome);
       expect(step.metrics!.actionSteps).toBe(1);
       expect(step.metrics!.modelCalls).toBe(3);
-      // The step's turns show the refusal as the model read it.
       expect(step.turns![0]!.outcome).toContain(`[tap] error: ${refusal.split('\n')[0]}`);
     } finally {
       project.cleanup();
@@ -302,7 +292,6 @@ describe('tool calls outside the vocabulary', () => {
       const result = resultByTitle(outcome, 'the agent increments the counter once');
       expect(result.attempts.at(-1)!.error?.message ?? '').toBe('');
       expect(result.status).toBe('passed');
-      // One turn, two results: the plain tap ran and reported the change; the decorated one never did.
       expect(loopCalls).toHaveLength(2);
       const results = loopCalls[1]!.toolResults;
       expect(results).toHaveLength(2);
@@ -335,7 +324,6 @@ describe('tool calls outside the vocabulary', () => {
       const result = resultByTitle(outcome, 'the agent increments the counter once');
       expect(result.attempts.at(-1)!.error?.message ?? '').toBe('');
       expect(result.status).toBe('passed');
-      // One model sends a pass beside ACTION_FAILED about half the time; refusing it produced a 12 to 19 call loop. The code is dropped, never refused.
       expect(loopCalls).toHaveLength(2);
       const step = agentStep(outcome);
       expect(step.status).toBe('passed');
@@ -384,7 +372,6 @@ describe('tool calls outside the vocabulary', () => {
       if (call.toolNames.length === 1 && call.toolNames[0] === 'complete_step') {
         return [{ toolName: 'complete_step', input: { status: 'failed', summary: 'could not get a call past the schema' } }];
       }
-      // A different undeclared value every turn, so only the failure streak can stop this, never the repeat guard.
       return [{ toolName: 'tap', input: { target: nodeIdFor(call.prompt, /button "Increment"/), attempt: call.turn } }];
     });
     const { outcome, project } = await runProject(
@@ -397,7 +384,6 @@ describe('tool calls outside the vocabulary', () => {
       expect(result.attempts.at(-1)!.error?.message).toContain('could not get a call past the schema');
       const step = agentStep(outcome);
       expect(step.metrics!.actionSteps).toBe(0);
-      // Three refusals warn, five force the verdict; a model this stuck never reaches the turn budget.
       expect(step.metrics!.modelCalls).toBeLessThanOrEqual(8);
       expect(loopCalls.some((call) => call.lastPrompt.includes('failed in a row'))).toBe(true);
       expect(loopCalls.at(-1)!.toolNames).toEqual(['complete_step']);
@@ -459,7 +445,7 @@ test('reveals the output', async ({ app, agent, screen }) => {
     const options = {
       appUrl: FAKE_APP_URL,
       config: {
-        targets: [{ name: 'fake', engine: fake.engine, app: FAKE_APP }],
+        targets: [{ name: 'fake', engine: fake.engine }],
         agents: { default: { executor } },
         secrets: { probe, multiline },
         cache: 'read-write' as const,
@@ -469,7 +455,6 @@ test('reveals the output', async ({ app, agent, screen }) => {
       const recorded = await runExisting(project, options);
       const replayed = await runExisting(project, options);
       expect(resultByTitle(recorded, 'reveals the output').status).toBe('passed');
-      // The redacted anchors still match the redacted screen, so the replay finalizes on its own.
       const replay = resultByTitle(replayed, 'reveals the output').attempts[0]?.steps.find((step) => step.api === 'agent.act');
       expect(replay?.cache).toMatchObject({ mode: 'self-finalized', replayedActions: 1 });
       const cacheDir = path.join(project.dir, '.e2e', 'cache');
@@ -623,4 +608,168 @@ describe('tool output sent to the model', () => {
       expect(rendered).toBe('2000 rows');
     } finally { project.cleanup(); }
   });
+});
+
+describe('network trace redaction policy', () => {
+  it('redacts registered secrets in hostnames, paths, path-into-query URLs, statusText, and clipped 5xx bodies, strips queries, and drops 2xx bodies at the core seam', async () => {
+    const tenant = 'tenantSecretXyZ9876';
+    const apiKey = 'netKeyQpZmWxNvLkJhGfDsAyTrEwUiOpMnBvCx';
+    const webhookUrl = 'https://hooks.shop.test/T0/B1?token=x9secretWebhook';
+    const cutBody = `${'x'.repeat(980)}${apiKey}`;
+    const fake = createFakeEngine({
+      platform: 'web',
+      tree: {
+        ref: { id: 'root', revision: '' },
+        role: 'document',
+        children: [{ ref: { id: 'go', revision: '' }, role: 'button', name: 'Submit' }],
+      },
+      perform: (_ref, _action, _call, index) => {
+        fake.emit(index, {
+          type: 'network',
+          method: 'GET',
+          url: `https://${tenant}.example.test/api/session?token=unregistered-query`,
+          status: 200,
+          resourceType: 'fetch',
+          contentType: 'application/json',
+          durationMs: 12,
+          responseBody: '{"accessToken":"unregistered-2xx-body"}',
+        });
+        fake.emit(index, {
+          type: 'network',
+          method: 'POST',
+          url: webhookUrl,
+          status: 200,
+          resourceType: 'fetch',
+          durationMs: 8,
+        });
+        fake.emit(index, {
+          type: 'network',
+          method: 'GET',
+          url: `//protoUser:rawProtoPass@${tenant}.example.test/api/proto?token=unregistered-query#private-frag`,
+          status: 200,
+          resourceType: 'fetch',
+          durationMs: 5,
+        });
+        fake.emit(index, {
+          type: 'network',
+          method: 'GET',
+          url: `//cbUser:rawCbPass@${tenant}.example.test/cb/https://other/api?token=unregistered-query#private-frag`,
+          status: 200,
+          resourceType: 'fetch',
+          durationMs: 6,
+        });
+        fake.emit(index, {
+          type: 'network',
+          method: 'POST',
+          url: `https://${tenant}.example.test/api/orders/${apiKey}?token=unregistered-query#private-frag`,
+          status: 500,
+          statusText: `Upstream failed for ${apiKey}`,
+          resourceType: 'fetch',
+          contentType: 'application/json',
+          durationMs: 30,
+          responseBody: `{"unregistered":"app-note","detail":"${cutBody}"}`,
+        });
+      },
+    });
+    const { outcome, project } = await runProject(
+      {
+        'tests/network-secret.e2e.ts': `import { test, expect } from 'e2e';
+test('redacts network failure secrets', async ({ app, screen }) => {
+  await app.open();
+  await screen.getByRole('button', { name: 'Submit' }).tap();
+  await expect(screen.getByRole('button', { name: 'Submit' })).toHaveCount(2, { timeout: 100 });
+});
+`,
+      },
+      {
+        appUrl: FAKE_APP_URL,
+        config: {
+          targets: [{ name: 'fake', engine: fake.engine }],
+          secrets: { tenant, apiKey, webhook: webhookUrl },
+          actionTimeout: 300,
+        },
+      },
+    );
+    try {
+      assertValidReport(outcome.report);
+      const result = resultByTitle(outcome, 'redacts network failure secrets');
+      expect(result.status).toBe('failed');
+      const netEvents = result.attempts[0]!.steps.flatMap((step) => step.events).filter((event) => event.kind === 'network');
+      expect(netEvents.map((event) => event.network?.url)).toEqual([
+        'https://<secret:tenant>.example.test/api/session',
+        '<secret:webhook>',
+        '//<secret:tenant>.example.test/api/proto',
+        '//<secret:tenant>.example.test/cb/https://other/api',
+        'https://<secret:tenant>.example.test/api/orders/<secret:apiKey>',
+      ]);
+      expect(netEvents[0]!.network?.responseBody).toBeUndefined();
+      const reportJson = readFileSync(path.join(project.dir, '.e2e', 'report.json'), 'utf8');
+      const resultsDir = path.join(project.dir, '.e2e', 'results');
+      const traceDir = readdirSync(resultsDir).find((entry) => entry.endsWith(`-${outcome.report.run.results[0]!.id.slice(0, 16)}`));
+      expect(traceDir).toBeDefined();
+      const traceMd = readFileSync(path.join(resultsDir, traceDir!, 'trace.md'), 'utf8');
+      for (const output of [reportJson, traceMd]) {
+        expect(output).toContain('<secret:tenant>');
+        expect(output).toContain('<secret:apiKey>');
+        expect(output).toContain('<secret:webhook>');
+        expect(output).not.toContain(tenant);
+        expect(output).not.toContain(apiKey);
+        expect(output).not.toContain(apiKey.slice(0, 10));
+        expect(output).not.toContain('hooks.shop.test');
+        expect(output).not.toContain('/T0/B1');
+        expect(output).not.toContain('x9secretWebhook');
+        expect(output).not.toContain('protoUser');
+        expect(output).not.toContain('rawProtoPass');
+        expect(output).not.toContain('cbUser');
+        expect(output).not.toContain('rawCbPass');
+        expect(output).not.toContain('unregistered-query');
+        expect(output).not.toContain('private-frag');
+        expect(output).not.toContain('unregistered-2xx-body');
+        expect(output).toContain('app-note');
+      }
+    } finally {
+      project.cleanup();
+    }
+  }, 30_000);
+
+  it('drops 4xx/5xx bodies from a passing attempt whose trace retain-on-failure discards, keeping the request metadata', async () => {
+    const fake = createFakeEngine({
+      platform: 'web',
+      perform: (_ref, _action, _call, index) => {
+        fake.emit(index, {
+          type: 'network',
+          method: 'POST',
+          url: `${FAKE_APP_URL}/api/signup`,
+          status: 422,
+          resourceType: 'fetch',
+          contentType: 'application/json',
+          durationMs: 20,
+          responseBody: '{"error":"taken","email":"unregistered-user@example.test"}',
+        });
+      },
+    });
+    const { outcome, project } = await runProject(
+      {
+        'tests/signup.e2e.ts': `import { test } from 'e2e';
+test('expects a taken email to be refused', async ({ app, screen }) => {
+  await app.open();
+  await screen.getByRole('button', { name: 'Submit' }).tap();
+});
+`,
+      },
+      { appUrl: FAKE_APP_URL, config: { targets: [{ name: 'fake', engine: fake.engine }] } },
+    );
+    try {
+      assertValidReport(outcome.report);
+      const result = resultByTitle(outcome, 'expects a taken email to be refused');
+      expect(result.status).toBe('passed');
+      const network = result.attempts[0]!.steps.flatMap((step) => step.events).filter((event) => event.kind === 'network');
+      expect(network.map((event) => event.network)).toEqual([
+        { method: 'POST', url: `${FAKE_APP_URL}/api/signup`, status: 422, resourceType: 'fetch', contentType: 'application/json' },
+      ]);
+      expect(readFileSync(path.join(project.dir, '.e2e', 'report.json'), 'utf8')).not.toContain('unregistered-user@example.test');
+    } finally {
+      project.cleanup();
+    }
+  }, 30_000);
 });

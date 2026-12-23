@@ -7,13 +7,11 @@ import { loadEngine } from '../../src/session/default-engine.ts';
 
 const { version } = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string };
 
-/** A module whose default export returns an Engine, carrying the options it was called with. */
-const FACTORY = `export default (options) => ({ name: 'fake', version: '1.0.0', platform: 'test', options });\n`;
+const FACTORY = `export default (options) => ({ name: 'fake', version: '1.0.0', platform: 'test', appIdentity: () => 'fake', options });\n`;
 
 let root: string;
 let lookup: { cwd: string; enginesDir: string };
 
-/** Installs `name` under `dir/node_modules` with `source` as its entry, and `subpaths` as further entries, each exported under `condition`. */
 function install(dir: string, name: string, source: string, subpaths: Readonly<Record<string, string>> = {}, condition = 'default'): void {
   const packageDir = path.join(dir, 'node_modules', name);
   mkdirSync(packageDir, { recursive: true });
@@ -95,10 +93,15 @@ describe('loadEngine', () => {
     expect(engine.options.device.region).toBe('eu');
     expect(engine.options.device.acquire()).toBe('leased');
     expect(engine.options.pool[0]?.name).toBe('cloud');
-    // An object with any other key is an option value, not a factory call.
     expect(engine.options.app).toEqual({ package: 'left alone', bundleId: 'x' });
-    // Nor is the options object itself, whatever its keys.
     expect(await loadEngine({ package: 'engine', options: { package: 'com.example.app' } }, lookup)).toMatchObject({ options: { package: 'com.example.app' } });
+  });
+
+  it('passes the app as data, so a launch argument named package is not read as a factory call', async () => {
+    install(lookup.cwd, 'engine', FACTORY);
+    const app = { bundleId: 'com.example.product', launchArguments: { package: 'com.example.product' }, extras: [{ package: 'com.example.other' }] };
+    const engine = (await loadEngine({ package: 'engine', options: { platform: 'android', app } }, lookup)) as unknown as { options: { app: unknown } };
+    expect(engine.options.app).toEqual(app);
   });
 
   it('keeps a __proto__ key from JSON an own property, so it cannot give the options inherited values', async () => {
@@ -157,12 +160,36 @@ describe('loadEngine', () => {
   it('refuses an export that is no factory and one that returns no engine', async () => {
     install(lookup.cwd, 'named-only', `export const engine = () => ({});\nexport const limit = 3;\n`);
     install(lookup.cwd, 'not-an-engine', `export default () => ({ name: 'plain object' });\n`);
+    install(lookup.cwd, 'unnamed-app', `export default () => ({ name: 'fake', version: '1.0.0', platform: 'web' });\n`);
     await expect(loadEngine({ package: 'named-only' }, lookup)).rejects.toMatchObject({
       code: 'INVALID_CONFIG',
       message: expect.stringContaining('is not a function, so there is nothing to call; its functions: engine. Name one with export'),
     });
     await expect(loadEngine({ package: 'named-only', export: 'constructor.prototype' }, lookup)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     await expect(loadEngine({ package: 'not-an-engine' }, lookup)).rejects.toMatchObject({ code: 'INVALID_CONFIG', message: expect.stringContaining('did not return an engine') });
+    await expect(loadEngine({ package: 'unnamed-app' }, lookup)).rejects.toMatchObject({ code: 'INVALID_CONFIG', message: expect.stringContaining('appIdentity must be a function') });
+  });
+
+  it('answers a factory that refuses to run without an app with the open request\'s app flags, not its config keys', async () => {
+    install(lookup.cwd, 'needs-app', `export default (options) => {
+  if (options?.bad === true) throw new Error('needs a valid platform');
+  if (options?.app === undefined) throw new Error('web() needs app.url or app.service');
+  return { name: 'fake', version: '1.0.0', platform: 'web', appIdentity: () => 'fake', options };
+};\n`);
+    const refusal = { code: 'INVALID_ARGUMENT', message: expect.not.stringContaining('app.service') };
+    await expect(loadEngine({ package: 'needs-app' }, { ...lookup, gateway: 'cli' })).rejects.toMatchObject({
+      ...refusal,
+      message: expect.stringMatching(/^e2e session open: the default export of needs-app needs the app under test\. Pass --url <app URL> for a web app/),
+    });
+    await expect(loadEngine({ package: 'needs-app', options: { platform: 'web' } }, lookup)).rejects.toMatchObject({
+      ...refusal,
+      message: expect.stringContaining('options: {app: {url: "<app URL>"}}'),
+    });
+    await expect(loadEngine({ package: 'needs-app', options: { bad: true } }, { ...lookup, gateway: 'cli' })).rejects.toMatchObject({
+      code: 'INVALID_CONFIG',
+      message: expect.stringContaining('needs a valid platform'),
+    });
+    expect(await loadEngine({ package: 'needs-app', options: { app: { url: 'http://localhost:3000' } } }, lookup)).toMatchObject({ name: 'fake' });
   });
 });
 
@@ -226,13 +253,10 @@ describe('loadEngine nested export conditions', () => {
     const child = spawnSync(process.execPath, ['--input-type=module', '-e', PROGRAM, '--', loader, spec], { cwd: lookup.cwd, encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '' } });
     expect(child.status, child.stderr).toBe(0);
     const { native, loaded } = JSON.parse(child.stdout.trim()) as { native: unknown; loaded: unknown };
-    if (expected !== null) {
-      expect(native).toBe(expected);
-      expect(loaded).toBe(expected);
-      return;
-    }
-    expect(native).toMatchObject({ code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' });
-    expect(loaded).toMatchObject({ code: 'INVALID_CONFIG', message: expect.stringContaining('package ' + spec + ' is installed at ' + dir + ' but its entry cannot be resolved') });
+    const nativeError = expect.objectContaining({ code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' });
+    const loadError = expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringContaining('package ' + spec + ' is installed at ' + dir + ' but its entry cannot be resolved') });
+    expect(native).toEqual(expected ?? nativeError);
+    expect(loaded).toEqual(expected ?? loadError);
   });
 
   it('reports the first installed copy whose conditions block the entry, and looks no further for it', async () => {

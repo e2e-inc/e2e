@@ -1,5 +1,3 @@
-/** Runner-owned polling assertions on windowed and web-backed screens: `toHaveTitle` and `toHaveURL`. */
-
 import { SampleHistory } from '@e2e-dev/core/lib/expect/samples';
 import { asEngineError, TestError, translateEngineError } from '@e2e-dev/core/lib/internal/errors';
 import { rejectUnknownOptions } from '@e2e-dev/core/lib/internal/options';
@@ -13,13 +11,11 @@ import type { BrowserScreenExpectation, ScreenshotAssertionOptions, WindowScreen
 import { withMessage } from './heading.ts';
 import { expectScreenshot } from './screenshot.ts';
 
-/** One read of a screen assertion poll: whether the positive condition holds (`undefined` while unevaluable), and what was seen. */
 interface ScreenSample {
   readonly matches: boolean | undefined;
   readonly observed: string;
 }
 
-/** Shared `toHaveScreenshot` and `toHaveTitle` for windowed screens (desktop, Electron, and browsers). */
 function windowScreenMatchers(
   context: ScreenContext,
   message: string | undefined,
@@ -47,7 +43,6 @@ function windowScreenMatchers(
   };
 }
 
-/** Window screen assertions (`toHaveScreenshot` and `toHaveTitle`); each matcher runs as one assertion step on one deadline. */
 export function createWindowScreenExpectation(
   context: ScreenContext,
   message: string | undefined,
@@ -61,7 +56,6 @@ export function createWindowScreenExpectation(
   };
 }
 
-/** Browser screen assertions (`toHaveScreenshot`, `toHaveTitle`, and `toHaveURL`); each matcher runs as one assertion step on one deadline. */
 export function createBrowserScreenExpectation(
   context: ScreenContext,
   message: string | undefined,
@@ -88,18 +82,21 @@ export function createBrowserScreenExpectation(
         const deadline = engine.deadline(options?.timeout ?? engine.assertionTimeout);
         await pollScreen(engine, api, negated, message, matcher.expected, deadline, async (reads, signal) => {
           const url = await reads.read((timeoutMs) => engine.session.windows.url({ ...engine.readOperation(timeoutMs), signal }));
-          return matcher.evaluate(url);
+          return matcher.evaluate(withoutFragmentDirective(url));
         });
       }, { verifies: true });
     },
   };
 }
 
-/**
- * Polls one screen read on a single assertion deadline, forwarding background
- * engine errors through `session.verify` and retrying retryable engine errors
- * (such as reads racing a navigation or transient window close).
- */
+function withoutFragmentDirective(url: string): string {
+  const hash = url.indexOf('#');
+  if (hash === -1) return url;
+  const directive = url.indexOf(':~:', hash);
+  if (directive === -1) return url;
+  return url.slice(0, directive === hash + 1 ? hash : directive);
+}
+
 async function pollScreen(
   engine: LocatorEngine,
   api: string,

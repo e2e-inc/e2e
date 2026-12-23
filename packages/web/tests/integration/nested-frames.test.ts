@@ -1,22 +1,12 @@
-/**
- * A `frameLocator` chain resolves each frame inside the one before it: the
- * inner selector is looked up in the outer frame's document, never in the
- * page, so validation and Playwright's own `frameLocator` chain agree. A
- * located node's box is in the top-level viewport, as the contract asks,
- * clipped by every frame around it the way the observed tree's boxes are.
- */
-
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { LocatorExpression, SemanticNode } from '@e2e-dev/core/engine';
 import { web } from '../../src/index.ts';
-import { testPage, type TestPage, appAt, call, chromiumOf, openHandle, startWorker, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
+import { testPage, type TestPage, call, chromiumOf, openHandle, startWorker, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
-/** Escapes HTML for a double-quoted attribute value, so a document can carry a nested `srcdoc`. */
 function attribute(html: string): string {
   return html.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
 }
 
-/** Wraps `source` in `frame` scopes, outermost first, as a `browser.frameLocator` chain does. */
 function withinFrames(selectors: readonly string[], source: LocatorExpression): LocatorExpression {
   return selectors.reduceRight<LocatorExpression>(
     (inner, selector) => ({ kind: 'custom', type: 'frame', value: selector, source: inner }),
@@ -24,7 +14,6 @@ function withinFrames(selectors: readonly string[], source: LocatorExpression): 
   );
 }
 
-/** Probe a query for the observed node, including every competing match. */
 function forObservedTarget(node: SemanticNode, source: LocatorExpression, path = node.framePath!): LocatorExpression {
   return { kind: 'custom', type: 'observedTarget', value: [node.ref.id, ...path], source };
 }
@@ -43,7 +32,6 @@ const HOST_DOCUMENT =
   TWIN_FRAME +
   `<iframe id="outer" title="outer" srcdoc="${attribute(OUTER_DOCUMENT)}"></iframe>`;
 
-/** A role query for the one button named `name`. */
 function buttonNamed(name: string): LocatorExpression {
   return {
     kind: 'query',
@@ -55,7 +43,6 @@ function buttonNamed(name: string): LocatorExpression {
   };
 }
 
-/** The first node named `name` in the tree under `node`. */
 function nodeNamed(node: SemanticNode, name: string): SemanticNode | undefined {
   if (node.name === name) return node;
   for (const child of node.children ?? []) {
@@ -65,8 +52,6 @@ function nodeNamed(node: SemanticNode, name: string): SemanticNode | undefined {
   return undefined;
 }
 
-// The inner frame starts 190px into an outer frame 200px wide, so the outer
-// frame shows its first 10px: a strip of "Cut" and nothing of "Gone".
 const CLIPPED_INNER_DOCUMENT =
   '<body style="margin:0">' +
   '<button style="position:absolute;left:0;top:0;width:40px;height:20px">Cut</button>' +
@@ -82,7 +67,7 @@ const INNER_BUTTON = buttonNamed('Inner button');
 const DEEP_BUTTON = buttonNamed('Deep button');
 
 describe('nested frame locators', () => {
-  const engine = web({});
+  const engine = web({ app: { url: 'http://127.0.0.1/' } });
   let worker: AnyWorker;
   let opened: OpenedHandle;
   let handle: AnySurface;
@@ -91,7 +76,7 @@ describe('nested frame locators', () => {
   let page: TestPage;
 
   beforeAll(async () => {
-    ({ worker } = await startWorker(engine, { app: appAt(undefined) }));
+    ({ worker } = await startWorker(engine));
     opened = await openHandle(worker);
     handle = opened.handle;
     await handle.navigate({ url: 'about:blank' }, operation);
@@ -113,7 +98,6 @@ describe('nested frame locators', () => {
   });
 
   it('reports a located node\'s box in the top-level viewport, past each frame\'s border and padding', async () => {
-    // The inner document's one button, whatever an earlier test renamed it to.
     const button: LocatorExpression = { kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'button', exact: true } } };
     const [node] = await handle.locate(withinFrames(['#outer', '#inner'], button), operation);
     const expected = await page.evaluate(() => {
@@ -151,6 +135,39 @@ describe('nested frame locators', () => {
       message: '2 frames match ".twin"',
       retryable: false,
     });
+  });
+
+  it('rejects a frame selector that matches an element other than an iframe, alone or beside an iframe, rather than reading it as a missing frame', async () => {
+    await expect(handle.locate(withinFrames(['#outer', 'h2'], INNER_BUTTON), operation)).rejects.toMatchObject({ code: 'INVALID_LOCATOR' });
+    await expect(handle.locate(withinFrames([':is(h1, #aside)'], INNER_BUTTON), operation)).rejects.toMatchObject({ code: 'FRAME_AMBIGUOUS' });
+  });
+
+  it('enters an iframe whose role attribute is document', async () => {
+    await page.setContent('<iframe role="document" srcdoc="<button>Save</button>"></iframe>');
+    const matches = await handle.locate(withinFrames(['iframe'], buttonNamed('Save')), operation);
+    expect(matches.map((node) => node.name)).toEqual(['Save']);
+  });
+
+  it('enters each frame of a frameset page and taps inside one', async () => {
+    const frame = (name: string, html: string) => `<frame name="${name}" src="data:text/html,${encodeURIComponent(html)}">`;
+    await page.setContent(`<frameset cols="200,*">${frame('menu', '<button onclick="this.textContent = \'Opened\'">Orders</button>')}${frame('main', '<h1>Dashboard</h1>')}</frameset>`);
+    const [orders] = await handle.locate(withinFrames(['frame[name=menu]'], buttonNamed('Orders')), operation);
+    await handle.perform(orders!.ref, { kind: 'tap' }, operation);
+    expect(await handle.locate(withinFrames(['frame[name=menu]'], buttonNamed('Opened')), operation)).toHaveLength(1);
+    const heading: LocatorExpression = { kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'heading', exact: true } } };
+    expect((await handle.locate(withinFrames(['frame[name=main]'], heading), operation)).map((node) => node.name)).toEqual(['Dashboard']);
+  });
+
+  it('reads a has or hasNot locator from the same frame chain inside each match, and refuses one through other frames', async () => {
+    const notes = '<ul><li><strong>Call recap</strong></li><li>Draft</li></ul>';
+    await page.setContent(`<iframe id="outer" srcdoc="${attribute(`<iframe id="notes" srcdoc="${attribute(notes)}"></iframe>`)}"></iframe>`);
+    const listitem: LocatorExpression = { kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'listitem', exact: true } } };
+    const recap: LocatorExpression = { kind: 'query', query: { kind: 'text', value: { kind: 'string', value: 'Call recap', exact: true } } };
+    const items = withinFrames(['#outer', '#notes'], listitem);
+    const names = async (expression: LocatorExpression) => (await handle.locate(expression, operation)).map((node) => node.text);
+    expect(await names({ kind: 'filter', source: items, has: withinFrames(['#outer', '#notes'], recap) })).toEqual(['Call recap']);
+    expect(await names({ kind: 'filter', source: items, hasNot: withinFrames(['#outer', '#notes'], recap) })).toEqual(['Draft']);
+    await expect(handle.locate({ kind: 'filter', source: items, has: withinFrames(['#outer'], recap) }, operation)).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
   });
 
   it('rejects a positional path taken by an inserted sibling and an ambiguous path', async () => {
@@ -289,7 +306,8 @@ describe('nested frame locators', () => {
     await page.setContent('<iframe srcdoc="<button>Save</button>"></iframe>');
     const save = nodeNamed((await handle.observe({}, operation)).root, 'Save')!;
     const probe = forObservedTarget(save, buttonNamed('Save'));
-    if (cached) expect(await handle.locate(probe, operation)).toHaveLength(1);
+    const previous = cached ? await handle.locate(probe, operation) : [];
+    expect(previous).toHaveLength(cached ? 1 : 0);
     await page.evaluate((kind) => new Promise<void>((resolve) => {
       const frame = document.querySelector('iframe')!;
       const html = `<button>Save</button><script>
@@ -362,32 +380,73 @@ describe('nested frame locators', () => {
   });
 
   describe('ancestor iframe stability and scrolling', () => {
-    it('waits for a transitioning ancestor iframe to settle before tapping inside it', async () => {
+    it('taps and fills controls in a sandboxed iframe that runs no script, even one a periodic animation holds still, and refuses one that keeps moving', async () => {
+      const sliding = attribute('<style>@keyframes slide{to{transform:translateX(200px)}}</style><input id=sliding type=checkbox style="animation:slide 400ms linear infinite alternate">');
+      const held = attribute('<style>@keyframes nudge{0%,99%,100%{transform:none}99.5%{transform:translateX(12px)}}</style><input id=held type=checkbox style="animation:nudge 600s ease-in-out infinite">');
+      await page.setContent(`<iframe id="static" sandbox srcdoc="<label><input type=checkbox>Paid</label><input id=note>${held}${sliding}"></iframe>`);
+      const box = withinFrames(['#static'], { kind: 'custom', type: 'selector', value: 'label input' });
+      const nudged = withinFrames(['#static'], { kind: 'custom', type: 'selector', value: '#held' });
+      const note = withinFrames(['#static'], { kind: 'custom', type: 'selector', value: '#note' });
+      const moving = withinFrames(['#static'], { kind: 'custom', type: 'selector', value: '#sliding' });
+      await expect.poll(() => handle.locate(box, operation).catch(() => [])).toHaveLength(1);
+      const [unchecked] = await handle.locate(box, operation);
+      await handle.perform(unchecked!.ref, { kind: 'tap' }, operation);
+      const [checked] = await handle.locate(box, operation);
+      expect(checked!.states?.checked).toBe(true);
+      const [empty] = await handle.locate(note, operation);
+      await handle.perform(empty!.ref, { kind: 'fill', value: 'Net 30', sensitive: false }, operation);
+      const [filled] = await handle.locate(note, operation);
+      expect(filled!.value).toBe('Net 30');
+      const [still] = await handle.locate(nudged, operation);
+      await handle.perform(still!.ref, { kind: 'tap' }, operation);
+      const [tapped] = await handle.locate(nudged, operation);
+      expect(tapped!.states?.checked).toBe(true);
+      const [slider] = await handle.locate(moving, operation);
+      await expect(handle.perform(slider!.ref, { kind: 'tap' }, call({ signal, timeoutMs: 1_000 }))).rejects.toThrow('still moving');
+      const [untouched] = await handle.locate(moving, operation);
+      expect(untouched!.states?.checked).toBe(false);
+    });
+
+    it.each([
+      ['clicks', 'tap', 'onclick'],
+      ['hovers', 'hover', 'onmousemove'],
+    ] as const)('%s inside an ancestor iframe that never stops moving, as Playwright does', async (_, kind, handler) => {
+      await page.setContent(`
+        <style>@keyframes float { to { transform: translateX(72px) } }</style>
+        <iframe
+          id="moving"
+          title="moving"
+          style="width:320px;height:180px;border:0;animation:float 800ms linear infinite alternate"
+          srcdoc="${attribute(`<body style="margin:0"><button id="go" style="width:240px;height:45px" ${handler}="this.textContent = 'Done'">Go</button></body>`)}"
+        ></iframe>
+      `);
+      await expect.poll(() => handle.locate(withinFrames(['#moving'], buttonNamed('Go')), operation).catch(() => [])).toHaveLength(1);
+      const [btn] = await handle.locate(withinFrames(['#moving'], buttonNamed('Go')), operation);
+      await handle.perform(btn!.ref, { kind }, call({ signal, timeoutMs: 3_000 }));
+      expect(await page.evaluate(() => document.querySelector<HTMLIFrameElement>('#moving')!.contentDocument!.querySelector('#go')!.textContent)).toBe('Done');
+    });
+
+    it.each([
+      ['an upright', '', 'left:100px;width:70px'],
+      ['a scaled', 'transform:scale(2);transform-origin:0 0;', 'left:250px;width:20px'],
+      ['a zoomed', 'zoom:2;', 'left:270px;width:20px'],
+    ])('does not press a host overlay that covers the click point after %s iframe moves away from it', async (_, sized, cover) => {
+      const inner = '<body style="margin:0"><button id="go" style="width:240px;height:45px" onclick="this.textContent = \'Clicked\'">Go</button>'
+        + '<script>document.getElementById("go").addEventListener("mousemove", () => { const cover = parent.document.getElementById("cover"); if (!cover.hidden) return; '
+        + 'cover.hidden = false; parent.document.getElementById("moving").style.left = "80px"; })</script></body>';
       await page.setContent(`
         <body style="margin:0">
-          <iframe
-            id="moving"
-            title="moving"
-            style="position:absolute;left:20px;top:20px;width:240px;height:120px;border:0;transition:top 250ms linear,height 250ms linear"
-            srcdoc="${attribute('<body style="margin:0"><button id="go" style="width:120px;height:40px" onclick="window.top.clickedAt = window.top.document.querySelector(\'#moving\').getBoundingClientRect().top; this.textContent = \'Settled\'">Go</button></body>')}"
-          ></iframe>
+          <iframe id="moving" title="moving" style="position:absolute;left:20px;top:20px;width:320px;height:100px;border:0;${sized}" srcdoc="${attribute(inner)}"></iframe>
+          <div id="cover" hidden onclick="this.textContent = 'Covered'" style="position:absolute;top:0;height:260px;background:red;${cover}"></div>
         </body>
       `);
       await expect.poll(() => handle.locate(withinFrames(['#moving'], buttonNamed('Go')), operation).catch(() => [])).toHaveLength(1);
       const [btn] = await handle.locate(withinFrames(['#moving'], buttonNamed('Go')), operation);
-      await page.evaluate(() => {
-        const frame = document.querySelector<HTMLIFrameElement>('#moving')!;
-        frame.getBoundingClientRect();
-        frame.style.top = '260px';
-        frame.style.height = '80px';
-      });
       await handle.perform(btn!.ref, { kind: 'tap' }, operation);
-      const clickedAt = await page.evaluate(() => (window as unknown as { clickedAt?: number }).clickedAt);
-      expect(clickedAt).toBe(260);
-      expect(await page.evaluate(() => document.querySelector<HTMLIFrameElement>('#moving')!.contentDocument!.querySelector('#go')!.textContent)).toBe('Settled');
+      expect(await page.evaluate(() => [document.querySelector('#cover')!.textContent, document.querySelector<HTMLIFrameElement>('#moving')!.contentDocument!.querySelector('#go')!.textContent])).toEqual(['', 'Clicked']);
     });
 
-    it('scrolls an offscreen ancestor iframe into view before tapping inside it', async () => {
+    it('scrolls an offscreen ancestor iframe into view before it waits for the target inside to turn enabled', async () => {
       await page.setContent(`
         <body style="margin:0">
           <div style="height:2000px">spacer</div>
@@ -395,7 +454,7 @@ describe('nested frame locators', () => {
             id="below"
             title="below"
             style="width:240px;height:100px;border:0"
-            srcdoc="${attribute('<body style="margin:0"><button id="far" style="width:120px;height:40px" onclick="this.textContent = \'Reached\'">Far</button></body>')}"
+            srcdoc="${attribute('<body style="margin:0"><button id="far" disabled style="width:120px;height:40px" onclick="this.textContent = \'Reached\'">Far</button><script>new IntersectionObserver(([entry]) => { if (entry.isIntersecting) entry.target.disabled = false; }).observe(document.querySelector(\'#far\'))</script></body>')}"
           ></iframe>
         </body>
       `);
@@ -403,6 +462,90 @@ describe('nested frame locators', () => {
       const [btn] = await handle.locate(withinFrames(['#below'], buttonNamed('Far')), operation);
       await handle.perform(btn!.ref, { kind: 'tap' }, operation);
       expect(await page.evaluate(() => document.querySelector<HTMLIFrameElement>('#below')!.contentDocument!.querySelector('#far')!.textContent)).toBe('Reached');
+    });
+
+    it('taps the shown part of a button in a fixed iframe that sticks out past the viewport edge', async () => {
+      const launcher = attribute('<body style="margin:0"><button style="height:80px;width:100%" onclick="this.textContent = \'Chat open\'">Chat</button></body>');
+      await page.setContent(`
+        <iframe id="below" title="below" style="position:fixed;right:20px;bottom:-90px;width:300px;height:120px;border:0" srcdoc="${launcher}"></iframe>
+        <iframe id="left" title="left" style="position:fixed;left:-250px;top:20px;width:300px;height:120px;border:0" srcdoc="${launcher}"></iframe>
+      `);
+      for (const frame of ['#below', '#left']) {
+        await expect.poll(() => handle.locate(withinFrames([frame], buttonNamed('Chat')), operation).catch(() => [])).toHaveLength(1);
+        const [btn] = await handle.locate(withinFrames([frame], buttonNamed('Chat')), operation);
+        await handle.perform(btn!.ref, { kind: 'tap' }, operation);
+        expect(await page.evaluate((selector) => document.querySelector<HTMLIFrameElement>(selector)!.contentDocument!.querySelector('button')!.textContent, frame)).toBe('Chat open');
+      }
+    });
+
+    it('taps the centre of the part of an element larger than its iframe that the page viewport shows, as Playwright does', async () => {
+      const report = '<script>document.addEventListener("click", (e) => { parent.document.querySelector("output").textContent = e.target.textContent })</script>';
+      const lines = Array.from({ length: 50 }, (_, i) => `<div>Line ${i + 1}</div>`).join('');
+      const rows = Array.from({ length: 40 }, (_, i) => `<li>Track ${i + 1}</li>`).join('');
+      const queue = '<style>body{margin:0;font:16px/40px sans-serif}ul{width:300px;height:360px;overflow:auto;margin:0;padding:0}li{width:900px;height:40px;list-style:none}'
+        + 'header,footer{position:fixed;left:0;right:0;height:60px;background:#ddd}header{top:0}footer{bottom:0}</style>';
+      const cases = [
+        [`<h1 style="height:200px;margin:0">Edit lyrics</h1><iframe style="border:0;width:400px;height:352px" srcdoc="${attribute(`<body style="margin:0;font:16px/40px sans-serif">${lines}${report}</body>`)}"></iframe>`, { kind: 'custom', type: 'selector', value: 'body' }, 'Line 7'],
+        [`<iframe style="border:0;width:640px;height:360px;margin-left:200px" srcdoc="${attribute(`${queue}<header>Queue</header><ul>${rows}</ul><footer>Now playing</footer>${report}`)}"></iframe>`, { kind: 'query', query: { kind: 'text', value: { kind: 'string', value: 'Track 20', exact: true } } }, 'Track 20'],
+      ] as const;
+      for (const [frame, inner, clicked] of cases) {
+        await page.setContent(`<body style="margin:0">${frame}<output></output></body>`);
+        const target = withinFrames(['iframe'], inner);
+        await expect.poll(() => handle.locate(target, operation).catch(() => [])).toHaveLength(1);
+        const [node] = await handle.locate(target, operation);
+        await handle.perform(node!.ref, { kind: 'tap' }, operation);
+        expect(await page.evaluate(() => document.querySelector('output')!.textContent)).toBe(clicked);
+      }
+    });
+
+    it('keeps the in-frame point when the page-viewport aim is not a clean hit: a checkbox its label draws, a scaled frame, a centre past the frame, or an outer frame that clips it', async () => {
+      const report = '<script>document.addEventListener("click", (e) => { top.document.querySelector("output").textContent += e.target.id + "@" + parent.scrollY + ";" })</script>';
+      const checkbox = '<p style="margin:40px 0 0"><input type="checkbox" id="c" style="position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0 0 0 0)">'
+        + `<span style="display:inline-block;width:200px;height:30px">Terms</span></p><label id="l" for="c">Send me updates</label>${report}`;
+      const fixed = (size: string): string => attribute(`<body style="margin:0"><div id="target" style="position:fixed;left:0;top:0;${size}"></div>${report}</body>`);
+      const lines = attribute(`<body style="margin:0;font:16px/48px sans-serif">${Array.from({ length: 50 }, (_, i) => `<div id="line${i + 1}">Line ${i + 1}</div>`).join('')}${report}</body>`);
+      const clipping = attribute(`<body style="margin:0"><iframe style="display:block;width:400px;height:500px;border:0" srcdoc="${fixed('width:400px;height:2000px')}"></iframe><div style="height:400px"></div></body>`);
+      const cases = [
+        [`<iframe style="border:0;width:400px;height:200px" srcdoc="${attribute(checkbox)}"></iframe>`, ['iframe'], '#c', 'l@0;c@0;'],
+        [`<iframe style="border:0;width:800px;height:1200px;transform:scale(0.5);transform-origin:0 0" srcdoc="${lines}"></iframe>`, ['iframe'], 'body', 'line13@0;'],
+        [`<iframe style="position:fixed;left:-400px;top:20px;width:400px;height:200px;transform:scale(2);transform-origin:0 0;border:0" srcdoc="${fixed('width:300px;height:80px')}"></iframe>`, ['iframe'], '#target', 'target@0;'],
+        [`<iframe style="position:fixed;left:0;top:-200px;width:400px;height:300px;border:0" srcdoc="${fixed('width:400px;height:2000px')}"></iframe>`, ['iframe'], '#target', 'target@0;'],
+        [`<iframe style="border:0;width:400px;height:300px" srcdoc="${clipping}"></iframe>`, ['iframe', 'iframe'], '#target', 'target@0;'],
+      ] as const;
+      for (const [frame, frames, selector, clicked] of cases) {
+        await page.setContent(`<body style="margin:0">${frame}<output></output></body>`);
+        const target = withinFrames(frames, { kind: 'custom', type: 'selector', value: selector });
+        await expect.poll(() => handle.locate(target, operation).catch(() => [])).toHaveLength(1);
+        const [node] = await handle.locate(target, operation);
+        await handle.perform(node!.ref, { kind: 'tap' }, operation);
+        expect(await page.evaluate(() => document.querySelector('output')!.textContent)).toBe(clicked);
+      }
+    });
+
+    it('scrolls inside an iframe to move the target out from under a fixed header of the host page before tapping it', async () => {
+      await page.setContent(`
+        <body style="margin:0">
+          <header style="position:fixed;inset:0 0 auto;height:80px;background:silver">Shop</header>
+          <iframe id="shop" title="shop" style="margin-top:20px;height:400px" srcdoc="${attribute('<body style="height:1200px"><button style="margin-top:500px" onclick="this.textContent = \'Ordered\'">Buy</button><script>scrollTo(0, 500)</script></body>')}"></iframe>
+        </body>
+      `);
+      await expect.poll(() => handle.locate(withinFrames(['#shop'], buttonNamed('Buy')), operation).catch(() => [])).toHaveLength(1);
+      await expect.poll(() => page.evaluate(() => document.querySelector<HTMLIFrameElement>('#shop')!.contentWindow!.scrollY)).toBe(500);
+      const [btn] = await handle.locate(withinFrames(['#shop'], buttonNamed('Buy')), operation);
+      await handle.perform(btn!.ref, { kind: 'tap' }, operation);
+      expect(await page.evaluate(() => document.querySelector<HTMLIFrameElement>('#shop')!.contentDocument!.querySelector('button')!.textContent)).toBe('Ordered');
+    });
+
+    it('scrolls the panel that clips a tall iframe to the target before tapping inside it', async () => {
+      await page.setContent(`
+        <div id="panel" style="overflow:auto;height:230px;width:420px">
+          <iframe id="tall" title="tall" style="height:2100px;width:400px" srcdoc="${attribute('<button style="margin-top:1350px" onclick="this.textContent = \'Reached\'">Deep</button>')}"></iframe>
+        </div>
+      `);
+      await expect.poll(() => handle.locate(withinFrames(['#tall'], buttonNamed('Deep')), operation).catch(() => [])).toHaveLength(1);
+      const [btn] = await handle.locate(withinFrames(['#tall'], buttonNamed('Deep')), operation);
+      await handle.perform(btn!.ref, { kind: 'tap' }, operation);
+      expect(await page.evaluate(() => document.querySelector<HTMLIFrameElement>('#tall')!.contentDocument!.querySelector('button')!.textContent)).toBe('Reached');
     });
   });
 });

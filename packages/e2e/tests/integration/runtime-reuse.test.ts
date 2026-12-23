@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { createFakeEngine, FAKE_APP, type FakeEngineBehavior } from '../helpers/fake-engine.ts';
+import { createFakeEngine, type FakeEngineBehavior } from '../helpers/fake-engine.ts';
 import { engineConfig } from '../helpers/fixture-config.ts';
 import { resultByTitle, runProject } from '../helpers/run-project.ts';
 
@@ -41,7 +41,6 @@ it('replaces the runtime when a guest is still flushing at the cleanup deadline'
   }
 });
 
-/** The next test must reuse the healthy site runtime even if the phone never responds. */
 async function crossTargetAttempt(behavior: FakeEngineBehavior, body: string, next = '') {
   const site = createFakeEngine();
   const phone = createFakeEngine({ preparedWorkers: 1, ...behavior });
@@ -56,8 +55,8 @@ async function crossTargetAttempt(behavior: FakeEngineBehavior, body: string, ne
   }, {
     runOptions: { targetIds: ['site'] },
     config: { cleanupTimeout: 200, targets: [
-      { name: 'site', engine: site.engine, app: FAKE_APP },
-      { name: 'phone', engine: singlePhone, app: FAKE_APP },
+      { name: 'site', engine: site.engine },
+      { name: 'phone', engine: singlePhone },
     ] },
   });
   try {
@@ -78,11 +77,12 @@ it.each(['slow', 'stuck'])('gives each %s cross-target cleanup phase its own tim
     mode === 'stuck' ? "await expect(launch({ name: 'another', target: 'phone' })).rejects.toMatchObject({ code: 'ENGINE_FAILURE', retryable: true });" : '');
   expect(first.error).toBeUndefined();
   expect(first.cleanup).toBe(mode === 'slow' ? 'complete' : 'failed');
-  expect(first.secondaryErrors).toMatchObject(mode === 'slow' ? [] : [
+  const timeouts = [
     { code: 'CLEANUP_TIMEOUT', message: expect.stringContaining('context "buyer": disposing the handle') },
     { code: 'CLEANUP_TIMEOUT', message: expect.stringContaining('context "buyer": disposing the engine runtime') },
     { code: 'CLEANUP_TIMEOUT', message: expect.stringContaining('context "buyer": releasing what engine fake prepared') },
-  ]);
+  ];
+  expect(first.secondaryErrors).toMatchObject(mode === 'slow' ? [] : timeouts);
 });
 
 it('keeps the primary runtime when provisioning a guest ignores cancellation', async () => {

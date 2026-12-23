@@ -1,19 +1,10 @@
-/**
- * `failOnAppError` through the runner: a test whose app threw an error
- * nothing caught fails with `APP_ERROR` when the config, its target, or the
- * test turns it on, and an attempt that asks it of a handle that reports no
- * errors fails with UNSUPPORTED_CAPABILITY once the handle opens, in a run
- * and in an `e2e mcp` session that runs a test. How the layers resolve is
- * `select.test.ts`'s, and how the failure reads `app-logs.test.ts`'s.
- */
-
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Engine, EngineEvent } from '@e2e-dev/core/lib/engine/index';
 import type { StepExecutor } from '@e2e-dev/core/lib/agent/executor';
 import type { E2EConfig } from '../../src/index.ts';
 import type { RunOutcome } from '../../src/run/runner.ts';
-import { createFakeEngine, FAKE_APP, type FakeEngineHandle } from '../helpers/fake-engine.ts';
+import { createFakeEngine, type FakeEngineHandle } from '../helpers/fake-engine.ts';
 import { nodeIdFor } from '../helpers/fake-loop-model.ts';
 import type { ScriptedNode } from '../helpers/scripted-scene.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
@@ -118,12 +109,6 @@ test.describe('members', { serial: true }, () => {
 });
 `;
 
-/**
- * An engine whose app throws on every page under `/boom`, and once as a
- * handle closes after `/throws-on-close`; a client the test launches opens
- * a handle of its own. Its screen reports the page it is on, and a tap on
- * More shows one more node, so an agent step records a change.
- */
 function throwingEngine(options: { readonly errors?: boolean } = {}): Engine {
   const throwsOnClose = new Set<number>();
   const thrown = (onEvent: ((event: EngineEvent) => void) | undefined, message: string): void => {
@@ -172,7 +157,6 @@ function throwingEngine(options: { readonly errors?: boolean } = {}): Engine {
   return fake.engine;
 }
 
-/** Runs `files` on `config` with the cache off, hands the outcome to `check`, and removes the project. */
 async function runOn(files: Readonly<Record<string, string>>, config: Partial<E2EConfig>, check: (outcome: RunOutcome) => void): Promise<void> {
   const { outcome, project } = await runProject(files, { config: { cache: 'off', ...config } });
   try {
@@ -182,7 +166,6 @@ async function runOn(files: Readonly<Record<string, string>>, config: Partial<E2
   }
 }
 
-/** Each result as `<target> <title> <error code or status>`, sorted. */
 const summary = (outcome: RunOutcome): readonly string[] =>
   outcome.results.map((result) => `${result.target.name} ${result.test.title} ${result.attempts[0]?.error?.code ?? result.status}`).toSorted();
 
@@ -195,7 +178,7 @@ describe('failOnAppError in a run', { timeout: 120_000 }, () => {
     delete (globalThis as { appErrorTries?: number }).appErrorTries;
     project = createProject({ 'tests/errors.e2e.ts': SUITE });
     outcome = await runExisting(project, {
-      config: { targets: [{ name: 'throwing', engine: throwingEngine(), app: FAKE_APP }], failOnAppError: true, secrets: { token: SECRET }, cache: 'off' },
+      config: { targets: [{ name: 'throwing', engine: throwingEngine() }], failOnAppError: true, secrets: { token: SECRET }, cache: 'off' },
     });
   }, 120_000);
 
@@ -260,7 +243,6 @@ describe('failOnAppError in a run', { timeout: 120_000 }, () => {
 });
 
 describe('failOnAppError and the cache', { timeout: 120_000 }, () => {
-  /** Taps More once, so the step records a change. No model. */
   const tapExecutor: StepExecutor = {
     name: 'tap-executor',
     version: 'test',
@@ -288,7 +270,7 @@ test('acts, then the app throws', async ({ screen, agent }) => {
 `,
       },
       {
-        targets: [{ name: 'throwing', engine: throwingEngine(), app: FAKE_APP }],
+        targets: [{ name: 'throwing', engine: throwingEngine() }],
         agents: { default: { executor: tapExecutor } },
         failOnAppError: true,
         cache: 'read-write',
@@ -317,10 +299,9 @@ test('opts out', { failOnAppError: false }, async ({ screen }) => {
   await screen.navigate('/boom');
 });
 `;
-  /** A target that leaves it to the config and one that turns it on, on engines that report errors or not. */
   const targets = (errors: boolean) => [
-    { name: 'plain', engine: throwingEngine({ errors }), app: FAKE_APP },
-    { name: 'strict', engine: throwingEngine({ errors }), app: FAKE_APP, failOnAppError: true },
+    { name: 'plain', engine: throwingEngine({ errors }) },
+    { name: 'strict', engine: throwingEngine({ errors }), failOnAppError: true },
   ];
 
   it("is off unless asked, a target's own wins over the config, and a test's over both", () =>
@@ -373,8 +354,8 @@ test('launches it with the option off', { targets: ['reporting'], failOnAppError
       },
       {
         targets: [
-          { name: 'reporting', engine: throwingEngine(), app: FAKE_APP, failOnAppError: true },
-          { name: 'silent', engine: throwingEngine({ errors: false }), app: FAKE_APP },
+          { name: 'reporting', engine: throwingEngine(), failOnAppError: true },
+          { name: 'silent', engine: throwingEngine({ errors: false }) },
         ],
       },
       (outcome) => {
@@ -389,7 +370,6 @@ test('launches it with the option off', { targets: ['reporting'], failOnAppError
 });
 
 describe('failOnAppError in e2e mcp open_session {test}', { timeout: 120_000 }, () => {
-  /** One test a file, so a session names each by its file alone. */
   const SESSION_TESTS = {
     'tests/throws.e2e.ts': `import { test } from 'e2e';\n\ntest('throws', async ({ screen }) => {\n  await screen.navigate('/boom');\n});\n`,
     'tests/quiet.e2e.ts': `import { test } from 'e2e';\n\ntest('stays quiet', async ({ screen }) => {\n  await screen.navigate('/quiet');\n});\n`,
@@ -398,12 +378,11 @@ describe('failOnAppError in e2e mcp open_session {test}', { timeout: 120_000 }, 
     'tests/teardown.e2e.ts': `import { test } from 'e2e';\n\ntest.afterEach(async ({ screen }) => {\n  await screen.navigate('/boom-teardown');\n});\n\ntest('throws in afterEach', async ({ screen }) => {\n  await screen.navigate('/quiet');\n});\n`,
   };
 
-  /** A session host on `engine` for the session suite, with failOnAppError on in its config. */
   function host(project: FixtureProject, engine: Engine) {
     return new SessionHost({
       locateConfig: () => path.join(project.dir, 'e2e.config.ts'),
       loadConfig: async (configPath) => ({
-        ...resolveConfig({ targets: [{ name: 'throwing', engine, app: FAKE_APP }], failOnAppError: true, cache: 'off' } as E2EConfig as never, { projectRoot: project.dir, env: {}, configPath }),
+        ...resolveConfig({ targets: [{ name: 'throwing', engine }], failOnAppError: true, cache: 'off' } as E2EConfig as never, { projectRoot: project.dir, env: {}, configPath }),
         configPath,
       }),
       loadEngineConfig: () => Promise.reject(new Error('these sessions open on the config')),

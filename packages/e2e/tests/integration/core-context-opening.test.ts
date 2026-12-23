@@ -1,17 +1,17 @@
-/** `@e2e-dev/core` contexts as they open: secrets a storage Blob carries, opening failures, and a dispose that races an opening. */
 import { existsSync, mkdirSync, mkdtempSync } from 'node:fs';
+import fs from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { launch, prepare, type Context, type Engine } from '@e2e-dev/core';
 import { AgentError } from '@e2e-dev/core/lib/agent/error';
-import { createFakeEngine, FAKE_APP } from '../helpers/fake-engine.ts';
+import { createFakeEngine } from '../helpers/fake-engine.ts';
 import { gate } from '../helpers/gate.ts';
 import type { ScriptedNode } from '../helpers/scripted-scene.ts';
 
 const PROJECTS = path.join(import.meta.dirname, '..', 'tmp-projects');
 
 const TOKEN = 'carried-token-7741';
-/** A screen that shows the token, as an app echoes a value its stored session holds. */
 const echoing = (): ScriptedNode[] => [{ id: 'echo', role: 'paragraph', name: '', text: `signed in as ${TOKEN}` }];
 
 describe('@e2e-dev/core context opening', { timeout: 30_000 }, () => {
@@ -28,15 +28,14 @@ describe('@e2e-dev/core context opening', { timeout: 30_000 }, () => {
     for (const opened of launched) await opened.dispose().catch(() => undefined);
   });
 
-  async function host<E extends Engine>(engine: E, options: Parameters<typeof launch>[1] = {}): Promise<Context<E>> {
+  async function host(engine: Engine, options: Parameters<typeof launch>[1] = {}): Promise<Context> {
     const opened = await launch(engine, { cwd: dir, ...options });
     launched.push(opened);
     return opened;
   }
 
-  /** Storage read on a context configured with `TOKEN`, which is disposed of before the Blob is restored anywhere. */
   async function savedStorage(): Promise<Blob> {
-    const saving = await launch(createFakeEngine({ scene: echoing, storage: true }).engine, { cwd: dir, app: FAKE_APP, secrets: { TOKEN } });
+    const saving = await launch(createFakeEngine({ scene: echoing, storage: true }).engine, { cwd: dir, secrets: { TOKEN } });
     const storage = await saving.storage.get();
     await saving.dispose();
     return storage;
@@ -44,7 +43,7 @@ describe('@e2e-dev/core context opening', { timeout: 30_000 }, () => {
 
   it('redacts the secrets a storage Blob carries in a context restored with it through launch({ storage })', async () => {
     const storage = await savedStorage();
-    const restored = await host(createFakeEngine({ scene: echoing, storage: true }).engine, { app: FAKE_APP, storage });
+    const restored = await host(createFakeEngine({ scene: echoing, storage: true }).engine, { storage });
     await restored.screen.navigate('/');
     const tree = await restored.screen.tree();
     expect(tree).toContain('signed in as <secret:TOKEN>');
@@ -53,10 +52,9 @@ describe('@e2e-dev/core context opening', { timeout: 30_000 }, () => {
 
   it('redacts them after storage.set() and on another launch with the same storage', async () => {
     const storage = await savedStorage();
-    await using runtime = prepare(createFakeEngine({ scene: echoing, storage: true }).engine, { cwd: dir, app: FAKE_APP });
+    await using runtime = prepare(createFakeEngine({ scene: echoing, storage: true }).engine, { cwd: dir });
     const plain = await launch(runtime);
     await plain.screen.navigate('/');
-    // Nothing configured or shared names the value yet.
     expect(await plain.screen.tree()).toContain(TOKEN);
 
     const sibling = await launch(runtime, { storage });
@@ -67,7 +65,7 @@ describe('@e2e-dev/core context opening', { timeout: 30_000 }, () => {
     await plain.dispose();
     await runtime.dispose();
 
-    const other = await host(createFakeEngine({ scene: echoing, storage: true }).engine, { app: FAKE_APP });
+    const other = await host(createFakeEngine({ scene: echoing, storage: true }).engine);
     await other.storage.set(storage);
     await other.screen.navigate('/');
     expect(await other.screen.tree()).toContain('signed in as <secret:TOKEN>');
@@ -75,7 +73,7 @@ describe('@e2e-dev/core context opening', { timeout: 30_000 }, () => {
 
   it.each(['launch', 'extend'])('redacts %s errors on direct and shared launches', async (stage) => {
     const SECRET = 'proxy-password-90210';
-    const options = { cwd: dir, app: FAKE_APP, secrets: { SECRET } };
+    const options = { cwd: dir, secrets: { SECRET } };
     const fail = () => { throw Object.assign(new Error(`proxy refused user:${SECRET}`, { cause: new Error(SECRET) }), { cookie: SECRET }); };
     const fake = createFakeEngine(stage === 'launch' ? { onOpen: fail } : { extend: () => fail });
     await using runtime = prepare(fake.engine, options);
@@ -91,7 +89,7 @@ describe('@e2e-dev/core context opening', { timeout: 30_000 }, () => {
   it('redacts the screenshot path of an agent error an opening throws', async () => {
     const SECRET = 'opening-secret-5521';
     const fake = createFakeEngine({ onOpen: () => { throw new AgentError('ACTION_FAILED', 'opening failed', { screenshot: `/artifacts/${SECRET}.png` }); } });
-    const error = await launch(fake.engine, { cwd: dir, app: FAKE_APP, secrets: { SECRET } }).then(() => undefined, (cause: unknown) => cause);
+    const error = await launch(fake.engine, { cwd: dir, secrets: { SECRET } }).then(() => undefined, (cause: unknown) => cause);
     expect(error).toMatchObject({ code: 'ACTION_FAILED', screenshot: '/artifacts/<secret:SECRET>.png' });
   });
 
@@ -102,19 +100,18 @@ describe('@e2e-dev/core context opening', { timeout: 30_000 }, () => {
         if (index === 1) throw new Error('open refused');
       },
     });
-    await using runtime = prepare(fake.engine, { cwd: dir, app: FAKE_APP });
+    await using runtime = prepare(fake.engine, { cwd: dir });
     const first = await launch(runtime);
     await first.app.open();
     const screenshot = await first.screen.screenshot('first');
     const results = await Promise.allSettled([launch(runtime), launch(runtime)]);
     await first.dispose();
     expect(results.map((result) => result.status).toSorted()).toEqual(['fulfilled', 'rejected']);
-    for (const result of results) {
-      if (result.status === 'rejected') {
-        expect(result.reason).toMatchObject({ message: expect.stringContaining('open refused') });
-        continue;
-      }
-      await using sibling = result.value;
+    const refused = results.find((result) => result.status === 'rejected');
+    expect(refused?.reason).toMatchObject({ message: expect.stringContaining('open refused') });
+    {
+      const opened = results.find((result) => result.status === 'fulfilled');
+      await using sibling = opened!.value;
       expect(fake.stats()).toMatchObject({ opens: 3, closes: 2, disposes: 0 });
       expect(existsSync(screenshot)).toBe(true);
       await sibling.app.open();
@@ -135,7 +132,7 @@ describe('@e2e-dev/core context opening', { timeout: 30_000 }, () => {
         await release.promise;
       },
     });
-    await using runtime = prepare(fake.engine, { cwd: dir, app: FAKE_APP });
+    await using runtime = prepare(fake.engine, { cwd: dir });
     const context = await launch(runtime);
     const sibling = await launch(runtime);
     const pending = sibling.dispose();
@@ -150,9 +147,47 @@ describe('@e2e-dev/core context opening', { timeout: 30_000 }, () => {
     expect(fake.stats()).toMatchObject({ closes: 2, disposes: 1 });
   });
 
+  it.each([
+    { channel: 'onEvent', engineFails: false },
+    { channel: 'process', engineFails: false },
+    { channel: 'onEvent', engineFails: true },
+  ])('warns via $channel when removal fails and preserves the disposal result (engineFails=$engineFails)', async ({ channel, engineFails }) => {
+    const onEvent = vi.fn();
+    const fake = createFakeEngine({
+      onDispose: () => { if (engineFails) throw new Error('runtime cleanup failed'); },
+    });
+    const context = await host(fake.engine, { onEvent: channel === 'onEvent' ? onEvent : undefined });
+    const warning = vi.spyOn(process, 'emitWarning').mockImplementation(() => {});
+    const remove = vi.spyOn(fs, 'rm').mockRejectedValueOnce(new Error('EPERM'));
+    syncBuiltinESMExports();
+    try {
+      const [disposed] = await Promise.allSettled([context.dispose()]);
+      expect(disposed.status).toBe(engineFails ? 'rejected' : 'fulfilled');
+      const failures = disposed.status === 'rejected' ? [disposed.reason] : [];
+      for (const failure of failures) {
+        expect(failure).toMatchObject({
+          name: 'AggregateError',
+          errors: [{ message: expect.stringContaining('runtime cleanup failed') }],
+        });
+      }
+      const directory = String(remove.mock.calls[0]![0]);
+      const warnings = channel === 'onEvent' ? onEvent.mock.calls.filter(([event]) => event.type === 'notice').map(([event]) => event.message)
+        : warning.mock.calls.map(([message]) => message);
+      expect(warnings).toContainEqual(expect.stringContaining(directory));
+      expect(warnings).toContainEqual(expect.stringContaining('EPERM'));
+      expect(channel === 'onEvent' ? warning.mock.calls : onEvent.mock.calls).toEqual([]);
+    } finally {
+      const directory = remove.mock.calls[0]?.[0];
+      remove.mockRestore();
+      warning.mockRestore();
+      syncBuiltinESMExports();
+      if (directory !== undefined) await fs.rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it('keeps temporary artifacts until the prepared runtime closes', async () => {
     const fake = createFakeEngine({ artifacts: true });
-    await using runtime = prepare(fake.engine, { cwd: dir, app: FAKE_APP });
+    await using runtime = prepare(fake.engine, { cwd: dir });
     const first = await launch(runtime);
     await first.app.open();
     const screenshot = await first.screen.screenshot('first');
@@ -168,23 +203,23 @@ describe('@e2e-dev/core context opening', { timeout: 30_000 }, () => {
     expect(fake.stats()).toMatchObject({ closes: 2, disposes: 1 });
   });
 
-  it('refuses an expired or mismatched storage Blob before the engine prepares or starts', async () => {
+  it('refuses an expired Blob or one from another engine version before the engine prepares or starts', async () => {
     const expiring = createFakeEngine({ storage: true, storageExpiresAt: '2000-01-01T00:00:00Z' });
-    const expired = await (await host(expiring.engine, { app: FAKE_APP })).storage.get();
-    const other = createFakeEngine({ storage: true });
-    const mismatched = await (await host(other.engine, { app: { url: 'http://127.0.0.1:9/other' } })).storage.get();
-    for (const [storage, code] of [[expired, 'SESSION_EXPIRED'], [mismatched, 'SESSION_MISMATCH']] as const) {
+    const expired = await (await host(expiring.engine)).storage.get();
+    const newer = createFakeEngine({ storage: true, version: '2.0.0' });
+    const versioned = await (await host(newer.engine)).storage.get();
+    for (const [storage, code] of [[expired, 'SESSION_EXPIRED'], [versioned, 'SESSION_MISMATCH']] as const) {
       const fresh = createFakeEngine({ storage: true, preparedWorkers: 1 });
-      await expect(launch(fresh.engine, { cwd: dir, app: FAKE_APP, storage })).rejects.toMatchObject({ code });
+      await expect(launch(fresh.engine, { cwd: dir, storage })).rejects.toMatchObject({ code });
       expect(fresh.events).toEqual([]);
     }
   });
 
   it('allows a fresh launch after the first launch rejects storage from another app', async () => {
-    const source = await host(createFakeEngine({ storage: true }).engine, { app: { url: 'http://127.0.0.1:9/other' } });
+    const source = await host(createFakeEngine({ storage: true, app: { url: 'http://127.0.0.1:9/other' } }).engine);
     const storage = await source.storage.get();
     const fake = createFakeEngine({ storage: true, preparedWorkers: 1 });
-    await using runtime = prepare(fake.engine, { cwd: dir, app: FAKE_APP });
+    await using runtime = prepare(fake.engine, { cwd: dir });
     await expect(launch(runtime, { storage })).rejects.toMatchObject({ code: 'SESSION_MISMATCH' });
     expect(fake.events).toEqual([]);
     await using context = await launch(runtime);
@@ -204,19 +239,20 @@ describe('@e2e-dev/core context opening', { timeout: 30_000 }, () => {
         if (fail) throw new Error('open refused');
       },
     });
-    await using runtime = prepare(fake.engine, { cwd: dir, app: FAKE_APP });
+    await using runtime = prepare(fake.engine, { cwd: dir });
     const context = await launch(runtime);
     const opening = launch(runtime);
     await started.promise;
     await context.dispose();
     expect(fake.stats()).toMatchObject({ closes: 1, disposes: 0 });
     release.open();
-    if (fail) {
-      await expect(opening).rejects.toThrow('open refused');
-    } else {
-      const sibling = await opening;
+    const [opened] = await Promise.allSettled([opening]);
+    expect(opened.status).toBe(fail ? 'rejected' : 'fulfilled');
+    const refusal = expect.objectContaining({ message: expect.stringContaining('open refused') });
+    expect(opened.status === 'rejected' ? opened.reason : undefined).toEqual(fail ? refusal : undefined);
+    if (opened.status === 'fulfilled') {
+      await using sibling = opened.value;
       await sibling.app.open();
-      await sibling.dispose();
     }
     expect(fake.stats().disposes).toBe(0);
     await runtime.dispose();

@@ -2,9 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import type { SemanticNode } from '@e2e-dev/core/engine';
 import { web } from '../../src/index.ts';
 import { decodePng } from '../helpers/png.ts';
-import { chromiumOf, testPage, appAt, call, openHandle, startWorker, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
+import { chromiumOf, testPage, call, openHandle, startWorker, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
-/** Delay only the semantic reader's response, leaving the screenshot and mask commands live. */
 function interceptDocumentReads(handle: AnySurface, wait: () => Promise<void> | undefined): void {
   const { connection } = chromiumOf(handle).target(undefined).page;
   const send = connection.send.bind(connection);
@@ -15,20 +14,19 @@ function interceptDocumentReads(handle: AnySurface, wait: () => Promise<void> | 
   });
 }
 
-/** Every semantic ref, including nested documents. */
 function nodes(node: SemanticNode): SemanticNode[] {
   return [node, ...(node.children ?? []).flatMap(nodes)];
 }
 
 describe('masked fallback after a stalled semantic reader', () => {
   it('reserves capture time and takes fresh masked pixels', async () => {
-    const engine = web();
+    const engine = web({ app: { url: 'http://127.0.0.1/' } });
     let worker: AnyWorker | undefined;
     let opened: OpenedHandle | undefined;
     let handle: AnySurface;
     const operation = call({ timeoutMs: 2_000, origin: 'agent' });
     try {
-      ({ worker } = await startWorker(engine, { app: appAt(undefined) }));
+      ({ worker } = await startWorker(engine));
       opened = await openHandle(worker);
       handle = opened.handle;
       await handle.navigate({ url: 'about:blank' }, operation);
@@ -63,13 +61,13 @@ describe('masked fallback after a stalled semantic reader', () => {
   });
 
   it('keeps abandoned reader IDs distinct from new nodes, frames, and located refs', async () => {
-    const engine = web();
+    const engine = web({ app: { url: 'http://127.0.0.1/' } });
     let worker: AnyWorker | undefined;
     let opened: OpenedHandle | undefined;
     let handle: AnySurface;
     const operation = call({ timeoutMs: 5_000, origin: 'agent' });
     try {
-      ({ worker } = await startWorker(engine, { app: appAt(undefined) }));
+      ({ worker } = await startWorker(engine));
       opened = await openHandle(worker);
       handle = opened.handle;
       await handle.navigate({ url: 'about:blank' }, operation);

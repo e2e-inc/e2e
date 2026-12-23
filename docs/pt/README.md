@@ -316,6 +316,8 @@ translation moves or goes with it in the same change.
 | port (a config or a test), migration guide | portar (porte, portado), guia de migração |
 | spec (a test file) | spec (keep in English, a spec) |
 | flow (a Maestro or Selenium test) | fluxo |
+| stream (a request, response, or upload body) | stream (keep in English, o stream; never "fluxo") |
+| step budget | orçamento de passos |
 | page object | page object (keep in English, o page object) |
 | capabilities (Appium) | capabilities (keep in English, as capabilities) |
 | command chain (Cypress) | cadeia de comandos |
@@ -450,3 +452,11 @@ translation moves or goes with it in the same change.
 | client (opened by the `launch` fixture) | cliente |
 | standalone (`launch`, an `@e2e-dev/core` program) | avulso |
 | uncaught error | erro não capturado |
+| touchscreen (`web({ touchscreen: true })`) | tela sensível ao toque |
+| density-independent pixels (dp) | pixels independentes de densidade (dp) |
+| logical unit (of the viewport) | unidade lógica |
+| coast (content moving on after a swipe) | seguir por inércia, rolagem por inércia |
+| session daemon (`e2e session`) | daemon de sessão |
+| `identity` (target config key) | a `identity` (feminino) |
+| app fingerprint (`appFingerprint`) | impressão digital do app |
+| served app (a `server()` service) | app servido |

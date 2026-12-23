@@ -45,7 +45,7 @@ names, and the `appPath` build. Without `appPath`, it checks that the
 
 ## Point at your app
 
-Set the target's `app.bundleId` to your app's bundle id or package name.
+Pass your app's bundle id or package name to `mobile()` in `app.bundleId`.
 A test launches it with `app.open()`, and `app.open({ restart: true })`
 relaunches it.
 
@@ -55,15 +55,17 @@ Android:
 ```ts
 {
   name: 'ios',
-  engine: mobile({ platform: 'ios' }),
-  app: {
-    bundleId: 'com.example.app',
-    appPath: './build/MyApp.app', // the iOS .app bundle
-  },
+  engine: mobile({
+    platform: 'ios',
+    app: {
+      bundleId: 'com.example.app',
+      appPath: './build/MyApp.app', // the iOS .app bundle
+    },
+  }),
 }
 ```
 
-A device target needs `bundleId`, `appPath`, or both. The engine installs
+`mobile()` needs `app.bundleId`, `app.appPath`, or both. The engine installs
 nothing on its own. Call `app.install()` once per device, in a
 fixture with [`auto: true`](/fixtures#run-a-fixture-for-every-test) that
 remembers the devices it installed on (`context.metadata.deviceId`).
@@ -77,11 +79,14 @@ To run the suite in CI, see [Mobile jobs](/ci#mobile-jobs).
 `app.launchArguments` and `app.permissions` apply to every fresh launch.
 
 ```ts
-app: {
-  bundleId: 'com.example.app',
-  launchArguments: ['-e2e', 'YES'],
-  permissions: { camera: 'grant', notifications: 'deny', location: 'reset' },
-},
+engine: mobile({
+  platform: 'ios',
+  app: {
+    bundleId: 'com.example.app',
+    launchArguments: ['-e2e', 'YES'],
+    permissions: { camera: 'grant', notifications: 'deny', location: 'reset' },
+  },
+}),
 ```
 
 - Launch arguments are the process arguments on iOS and `am start`
@@ -101,7 +106,7 @@ app: {
   `context.alert('accept')`.
 - Start each test with `app.open()`, which carries both.
 - Arguments that select a build mode change what the app is. Give each mode
-  its own `app.identity` so its recordings stay apart.
+  its own target `appIdentity` so its recordings stay apart.
 
 To launch one test with its own, pass them to `app.open()`. Each option it
 passes replaces the target's whole value: `permissions: { camera: 'deny' }`
@@ -144,27 +149,33 @@ test('opens Settings in French', async ({ app, screen, context }) => {
 A development build (`expo-dev-client`) opens on the dev launcher and loads
 its JavaScript from a dev server. On an iOS simulator, these launch
 arguments open the server directly and turn off the dev menu, its
-onboarding sheet, and its floating button. `app.command` starts the server:
+onboarding sheet, and its floating button. A [`server()`](/reference/config#server)
+service starts the server. With `autoStart: false`, only a run that tests a
+target whose `needs` names it starts it:
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { server, type E2EConfig } from 'e2e';
 import { mobile } from '@e2e-dev/mobile';
 
+const metro = server({ executable: 'npx', args: ['expo', 'start', '--port', '8081'], port: 8081, host: 'localhost', readyPath: '/status', autoStart: false });
+
 export default {
+  services: { metro },
   targets: [
     {
-      engine: mobile({ platform: 'ios' }),
-      app: {
-        bundleId: 'com.example.app',
-        launchArguments: [
-          '--initialUrl', 'http://localhost:8081',
-          '-EXDevMenuShowsAtLaunch', 'NO',
-          '-EXDevMenuIsOnboardingFinished', 'YES',
-          '-EXDevMenuShowFloatingActionButton', 'NO',
-        ],
-        command: { executable: 'npx', args: ['expo', 'start', '--port', '8081'] },
-        readyUrl: 'http://localhost:8081/status',
-      },
+      engine: mobile({
+        platform: 'ios',
+        app: {
+          bundleId: 'com.example.app',
+          launchArguments: [
+            '--initialUrl', 'http://localhost:8081',
+            '-EXDevMenuShowsAtLaunch', 'NO',
+            '-EXDevMenuIsOnboardingFinished', 'YES',
+            '-EXDevMenuShowFloatingActionButton', 'NO',
+          ],
+        },
+      }),
+      needs: { metro },
     },
   ],
 } satisfies E2EConfig;
@@ -486,8 +497,8 @@ const app = { bundleId: 'com.example.app' };
 
 export default {
   targets: [
-    { name: 'iphone', engine: mobile({ platform: 'ios' }), app },
-    { name: 'pixel', engine: mobile({ platform: 'android' }), app },
+    { name: 'iphone', engine: mobile({ app, platform: 'ios' }) },
+    { name: 'pixel', engine: mobile({ app, platform: 'android' }) },
   ],
   workers: 1,
 } satisfies E2EConfig;
@@ -508,8 +519,11 @@ import { mobile } from '@e2e-dev/mobile';
 export default {
   targets: [{
     name: 'iphone',
-    engine: mobile({ platform: 'ios', device: ['iPhone 17', 'iPhone 17 Pro'] }),
-    app: { bundleId: 'com.example.app' },
+    engine: mobile({
+      platform: 'ios',
+      device: ['iPhone 17', 'iPhone 17 Pro'],
+      app: { bundleId: 'com.example.app' },
+    }),
   }],
   workers: 2,
 } satisfies E2EConfig;
@@ -560,7 +574,7 @@ The target runs on one worker, on the session's device, and leaves the
 session open when the run ends. `app.close()` isn't available there,
 because it would end the session: use `app.open({ restart: true })` for a
 fresh process. You can also name an open session in
-`mobile({ platform: 'ios', session: 'qa' })`; see
+`mobile({ platform: 'ios', session: 'qa', app: { bundleId: 'com.example.app' } })`; see
 [`session`](/reference/mobile#session).
 
 ## Agent tools
@@ -576,13 +590,13 @@ import { mobileTools } from '@e2e-dev/mobile/tools';
 import { gateway } from 'ai';
 
 const app = { bundleId: 'com.example.app' };
-const iphone = mobile({ platform: 'ios' });
-const pixel = mobile({ platform: 'android' });
+const iphone = mobile({ platform: 'ios', app });
+const pixel = mobile({ platform: 'android', app });
 
 export default {
   targets: [
-    { name: 'iphone', engine: iphone, app },
-    { name: 'pixel', engine: pixel, app },
+    { name: 'iphone', engine: iphone },
+    { name: 'pixel', engine: pixel },
   ],
   agents: { default: { model: gateway('openai/gpt-6-luna-fast'), tools: mobileTools(iphone, pixel) } },
 } satisfies E2EConfig;
@@ -616,8 +630,8 @@ bunx agent-device devices --platform ios
 Then name the phone in `device` by its name or its id:
 
 ```ts
-mobile({ platform: 'ios', device: 'QA iPhone' })
-mobile({ platform: 'ios', device: '00008030-001A2B3C0E12802E' })
+mobile({ platform: 'ios', device: 'QA iPhone', app: { bundleId: 'com.example.app' } })
+mobile({ platform: 'ios', device: '00008030-001A2B3C0E12802E', app: { bundleId: 'com.example.app' } })
 ```
 
 The id is the one that list shows: on iOS the phone's hardware UDID (not the
@@ -693,7 +707,7 @@ For [Expo Simulators](/integrations/eas), use `expoSimulators()` from
 `@e2e-dev/testmu`. For [BrowserStack](/integrations/browserstack), use
 `browserstack()` from `@e2e-dev/browserstack`. For Android on [E2B](/integrations/e2b), use `e2b()` from
 `@e2e-dev/e2b`. For [Revyl](/integrations/revyl), use `revyl()` from
-`@e2e-dev/revyl`. For iOS on [Argent Cloud](/integrations/argent), use
+`@e2e-dev/revyl`. For [Argent Cloud](/integrations/argent), use
 `argent()` from `@e2e-dev/argent-cloud`. For another service, write a provider of a few dozen lines,
 such as `hostedDevices` in the example below:
 
@@ -706,8 +720,8 @@ mobile({
 
 - Each worker leases its own session, and a service bills a session while
   it runs. Keep `workers` at what the suite can fill.
-- The replay cache keys on `app.bundleId`, so recordings made locally
-  replay on hosted devices.
+- The replay cache doesn't key on the device, so recordings made locally
+  replay on hosted devices under the same target name and `appIdentity`.
 - Leased devices warm up in parallel before test timing starts.
 
 <Accordion title="The DeviceProvider contract">
@@ -732,16 +746,16 @@ export interface DeviceLease {
   readonly device?: string;
   /** Device to select inside that daemon by the id agent-device lists it under: a simulator UDID or an Android serial. */
   readonly deviceId?: string;
-  /** Bundle id or package the provider installed itself; skips the target's `app.appPath`. */
+  /** Bundle id or package the provider installed itself; skips the engine's `app.appPath`. */
   readonly installedApp?: string;
 }
 ```
 
 **`acquire`** runs for every worker slot at once, in the runner process.
 The request carries `platform`, `runId`, `targetName`, `slot`, `slots`, `app` (the
-target's `app.bundleId`), the resolved `appPath`, `agentDeviceVersion` (for
+engine's `app.bundleId`), the resolved `appPath`, `agentDeviceVersion` (for
 a service that starts a daemon of a chosen version), `projectRoot`, `env`,
-an interrupt `signal`, and a `log` that reaches the reporter.
+a cancellation `signal`, and a `log` that reaches the reporter.
 
 - Read tokens from `request.env`, not `process.env`. Read project files
   under `request.projectRoot`, not `process.cwd()`.
@@ -757,8 +771,9 @@ including when `provision()` throws. It gets
 the object `acquire` returned, so a provider can keep its own fields on it,
 and `context` carrying `timeoutMs`, the remaining cleanup budget, in
 milliseconds, when `release` starts. Only the `DeviceLease` fields reach the
-workers. When one slot fails to lease, the run ends before any test, and the
-engine still releases every lease it got. A `ConfigurationError` from
+workers. When one slot fails to lease, the run ends before any test: the
+engine aborts the `signal` of the slots still leasing and releases every
+lease it got, including one granted after that abort. A `ConfigurationError` from
 `e2e/engine` thrown by `acquire` or `release`, such as a missing API key,
 fails the run as a configuration error with the provider's code, such as
 `INVALID_CONFIG` (exit code 2); any other error is
@@ -821,6 +836,7 @@ A typical session API needs three requests: create a session, poll it until
 the daemon is reachable, and stop it.
 
 ```ts title="device-provider.ts" expandable
+import { setTimeout as delay } from 'node:timers/promises';
 import type { DeviceProvider } from '@e2e-dev/mobile';
 
 /**
@@ -828,13 +844,23 @@ import type { DeviceProvider } from '@e2e-dev/mobile';
  * session. Replace the three requests with your service's API.
  */
 export function hostedDevices(options: { serviceUrl: string; image: string }): DeviceProvider {
+  async function stop(id: string, token: string, signal: AbortSignal) {
+    const response = await fetch(`${options.serviceUrl}/sessions/${id}/stop`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      signal,
+    });
+    if (!response.ok) throw new Error(`could not stop session ${id}: HTTP ${response.status}`);
+  }
+
   return {
     name: 'hosted-devices',
     async acquire(request) {
       const token = request.env['DEVICE_SERVICE_TOKEN'];
       if (token === undefined || token === '') throw new Error('DEVICE_SERVICE_TOKEN is not set');
       const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
-      // 1. Ask for a device; name the session after the run so it can be found later.
+      // If the run is cancelled during creation, we still need the session ID to stop it.
+      request.signal.throwIfAborted();
       const created = await fetch(`${options.serviceUrl}/sessions`, {
         method: 'POST',
         headers,
@@ -843,30 +869,34 @@ export function hostedDevices(options: { serviceUrl: string; image: string }): D
           image: options.image,
           name: `e2e ${request.runId} ${request.targetName} ${request.slot + 1}/${request.slots}`,
         }),
-        signal: request.signal,
+        signal: AbortSignal.timeout(60_000),
       });
       if (!created.ok) throw new Error(`device service: HTTP ${created.status}`);
       const { id } = (await created.json()) as { id: string };
-      // 2. Wait until the session exposes its agent-device daemon.
-      for (;;) {
-        const response = await fetch(`${options.serviceUrl}/sessions/${id}`, { headers, signal: request.signal });
-        const session = (await response.json()) as { status: string; daemonUrl?: string; daemonToken?: string; viewerUrl?: string };
-        if (session.status === 'ready' && session.daemonUrl !== undefined) {
-          if (session.viewerUrl !== undefined) request.log(`watch at ${session.viewerUrl}`);
-          return { id, daemon: { baseUrl: session.daemonUrl, authToken: session.daemonToken } };
+      try {
+        for (;;) {
+          request.signal.throwIfAborted();
+          const response = await fetch(`${options.serviceUrl}/sessions/${id}`, { headers, signal: request.signal });
+          if (!response.ok) throw new Error(`device service: HTTP ${response.status}`);
+          const session = (await response.json()) as { status: string; daemonUrl?: string; daemonToken?: string; viewerUrl?: string };
+          if (session.status === 'ready' && session.daemonUrl !== undefined) {
+            if (session.viewerUrl !== undefined) request.log(`watch at ${session.viewerUrl}`);
+            const auth = session.daemonToken === undefined ? {} : { authToken: session.daemonToken };
+            return { id, daemon: { baseUrl: session.daemonUrl, ...auth } };
+          }
+          if (session.status !== 'starting') throw new Error(`device service: session ${id} is ${session.status}`);
+          await delay(5_000, undefined, { signal: request.signal });
         }
-        if (session.status !== 'starting') throw new Error(`device service: session ${id} is ${session.status}`);
-        await new Promise((resolve) => setTimeout(resolve, 5_000));
+      } catch (cause) {
+        // Until acquire returns a lease, the engine cannot call release for this session.
+        await stop(id, token, AbortSignal.timeout(30_000)).catch((cleanup: unknown) => {
+          throw new AggregateError([cause, cleanup], `${String(cause)}\n${String(cleanup)}`, { cause });
+        });
+        throw cause;
       }
     },
     async release(lease, context) {
-      // 3. Stop the session; the run waits for this within cleanupTimeout.
-      const token = context.env['DEVICE_SERVICE_TOKEN'] ?? '';
-      await fetch(`${options.serviceUrl}/sessions/${lease.id}/stop`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-        signal: context.signal,
-      });
+      await stop(lease.id, context.env['DEVICE_SERVICE_TOKEN'] ?? '', context.signal);
     },
   };
 }
@@ -932,7 +962,7 @@ export function cloudDevices(options: { provider: string; plugin: string; device
 | `test.setup` saves a session, `session:` restores it | Local iOS simulators (app container, App Groups, preferences, simulator-wide keychain) and local Android emulators or devices (`/data/data/<package>` via `run-as` for debuggable builds, or root on Google APIs emulators), plus any `DeviceProvider` that implements `storage`. Requires a reverse-DNS `app.bundleId` installed beforehand. The built-in local backend does not support physical iOS devices (a `DeviceProvider` with `storage` determines its own device support); hosted providers without `storage` cannot save sessions. |
 | Secret input | `type_secret` and `screen.getByLabel(...).fill(secret)` fill declared secrets into secure fields |
 | `--video` writes a WebM screencast | `--video` writes an MP4 of the device screen (`videoTouches: true` shows taps), or keeps a device provider's own recording |
-| The cache anchors on the page path | The cache anchors on `<bundle id> / <screen title>`. iOS uses the navigation bar title or, when the bar is absent, the [top heading](/reference/mobile#replay-cache-on-a-device). Android uses the toolbar title |
+| The cache anchors on the page path | The cache anchors on the app and screen title, such as `app / Settings`. iOS uses the navigation bar or [top heading](/reference/mobile#capabilities), and Android uses the toolbar |
 
 ### Known device limitations
 

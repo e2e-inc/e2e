@@ -1,15 +1,3 @@
-/**
- * `screen.webMcp` in a real browser: the tools a tab's page registers through
- * `document.modelContext` (Chromium) or `navigator.modelContext` (Firefox)
- * are listed and called from test code, on the addressed tab even when it is
- * in the background, when the engine launched the browser with
- * `web({ webMcp: true })`. Without the option the same calls say how to turn
- * WebMCP on, and the option is refused where the engine launches no browser.
- * Driven through the engine hooks and `screen.webMcp`, as core drives them.
- * The Firefox half runs where Playwright's Firefox is installed and is skipped
- * elsewhere.
- */
-
 import { existsSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -19,9 +7,8 @@ import { FIRST_SCREEN } from '@e2e-dev/core/engine';
 import { web, type BrowserName, type BrowserProvider, type WebEngine, type WebOptions } from '../../src/index.ts';
 import { webmcpLaunch } from '../../src/webmcp.ts';
 import { closeRemoteChrome, launchRemoteChrome, type RemoteChrome } from '../helpers/cdp-host.ts';
-import { appAt, drive, driverOf, call, openHandle, startWorker, testStep, type OpenedHandle, type Driver, type AnyWorker } from '../helpers/harness.ts';
+import { drive, driverOf, call, openHandle, startWorker, testStep, type OpenedHandle, type Driver, type AnyWorker } from '../helpers/harness.ts';
 
-/** A page that registers four tools, and one more when `registerLate()` is called. */
 const TOOLS_PAGE = `<!doctype html>
 <title>tools</title>
 <script>
@@ -57,17 +44,12 @@ const TOOLS_PAGE = `<!doctype html>
   });
 </script>`;
 
-/** What the throwing tools of the odd page throw: text an engine would otherwise read as the browser's own report. */
 const BROWSER_LIKE_MESSAGES = {
   closed: 'Target closed',
   destroyed: 'Execution context was destroyed, most likely because of a navigation',
   disabled: 'WebMCP is not enabled',
 } as const;
 
-/**
- * A page whose tools resolve with values that are not plain JSON, some of
- * which JSON cannot hold at all, and tools that throw what a browser would say.
- */
 const ODD_PAGE = `<!doctype html>
 <title>odd</title>
 <script>
@@ -90,9 +72,28 @@ const ODD_PAGE = `<!doctype html>
   }
 </script>`;
 
+const ACTIVATION_PAGE = `<!doctype html>
+<title>activation</title>
+<script>
+  const context = document.modelContext ?? navigator.modelContext;
+  context?.registerTool({
+    name: 'activation', description: 'Says whether the page has user activation', inputSchema: { type: 'object' },
+    execute: async () => ({ content: [{ type: 'text', text: String(navigator.userActivation.isActive) }] }),
+  });
+</script>`;
+
+const FRAMED_PAGE = `<!doctype html>
+<title>framed</title>
+<script>
+  (document.modelContext ?? navigator.modelContext)?.registerTool({
+    name: top === self ? 'cart' : 'gift', description: 'Shows the total', inputSchema: { type: 'object' },
+    execute: async () => ({ content: [{ type: 'text', text: '20' }] }),
+  });
+  if (top === self) document.write('<iframe src="/framed"></iframe>');
+</script>`;
+
 const PLAIN_PAGE = '<!doctype html><title>plain</title><p>no tools here</p>';
 
-/** A second tab's page with its own distinct tool, for verifying background-tab routing. */
 const SECOND_TAB_PAGE = `<!doctype html>
 <title>second</title>
 <script>
@@ -105,7 +106,6 @@ const SECOND_TAB_PAGE = `<!doctype html>
   });
 </script>`;
 
-/** A page whose tools act and then never answer: one navigates away, one changes the title and hangs. */
 const ACTING_PAGE = `<!doctype html>
 <title>acting</title>
 <script>
@@ -120,20 +120,11 @@ const ACTING_PAGE = `<!doctype html>
   });
 </script>`;
 
-/**
- * A page whose tool answers first and then sends the page to a copy of
- * itself, which the server is slow to send, as a checkout does when a tool
- * starts a session and sets its cookie. Each copy registers its tools from a
- * script the server is slow to send too, as a page's bundle does, so a copy
- * lists its tools only once it has loaded. Its frame, like a checkout's
- * payment frame, detaches before the main frame commits the copy.
- */
 const RELOADING_PAGE = `<!doctype html>
 <title>reloading</title>
 <script src="/reloading.js"></script>
 <iframe srcdoc="<p>frame</p>"></iframe>`;
 
-/** Only the replacement document registers ping, so the original cannot satisfy either assertion. */
 const RELOADING_SCRIPT = `
   const context = document.modelContext ?? navigator.modelContext;
   context?.registerTool({
@@ -153,21 +144,18 @@ const RELOADING_SCRIPT = `
   }
 `;
 
-/** How long the server takes to send the reloading page's copy, and the script that registers its tools. */
 const SLOW_RELOAD_MS = 300;
 
 function operation() {
   return call({ timeoutMs: 30_000 });
 }
 
-/** One engine with a worker and an open context, as core holds them while a test runs. */
 interface Booted {
   readonly engine: WebEngine;
   readonly worker: AnyWorker;
   readonly opened: OpenedHandle;
 }
 
-/** Navigates the context the way `app.open()` does. */
 async function open(booted: Booted, url: string): Promise<void> {
   await booted.opened.handle.navigate({ url }, operation());
 }
@@ -182,6 +170,8 @@ describe('screen.webMcp', () => {
       ['/second', SECOND_TAB_PAGE],
       ['/acting', ACTING_PAGE],
       ['/odd', ODD_PAGE],
+      ['/activation', ACTIVATION_PAGE],
+      ['/framed', FRAMED_PAGE],
     ]);
     server = createServer((request, response) => {
       if (request.url === '/reloading.js') {
@@ -196,7 +186,6 @@ describe('screen.webMcp', () => {
       response.end(pages.get(request.url ?? '') ?? TOOLS_PAGE);
     });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-    // `localhost`, not the address: WebMCP needs a secure context, which localhost is.
     origin = `http://localhost:${(server.address() as AddressInfo).port}`;
   });
 
@@ -204,9 +193,8 @@ describe('screen.webMcp', () => {
     await new Promise((resolve) => server.close(resolve));
   });
 
-  /** Boots one engine into an open context, with no page open yet. */
-  async function boot(options: WebOptions): Promise<Booted> {
-    const { engine, worker } = await startWorker(options, { app: appAt(`${origin}/`) });
+  async function boot(options: Omit<WebOptions, 'app'>): Promise<Booted> {
+    const { engine, worker } = await startWorker({ app: { url: `${origin}/` }, ...options });
     return { engine, worker, opened: await openHandle(worker) };
   }
 
@@ -215,7 +203,6 @@ describe('screen.webMcp', () => {
     await booted.worker.dispose({ signal: AbortSignal.timeout(30_000) });
   }
 
-  /** The members the engine adds to `context` and `screen`; `timeoutMs` is each step's budget. */
   function fixtureOf(booted: Booted, timeoutMs = 30_000, screenId?: string): Driver {
     return screenId === undefined
       ? driverOf(booted.opened.handle, [], { action: timeoutMs, test: 30_000 })
@@ -244,7 +231,6 @@ describe('screen.webMcp', () => {
 
     it.skipIf(!installed)('lists the tools the page registered, as the page describes them', async () => {
       const tools = await browser.shown.webMcp.listTools();
-      // The browsers list them in different orders.
       expect(tools.map((tool) => tool.name).toSorted()).toEqual(['add', 'echo', 'refuse', 'rename']);
       expect(tools.find((tool) => tool.name === 'add')).toMatchObject({
         name: 'add',
@@ -254,8 +240,10 @@ describe('screen.webMcp', () => {
       });
     });
 
-    it.skipIf(!installed)('calls a tool and resolves with its result', async () => {
+    it.skipIf(!installed)('calls a tool and resolves with its result, reading the input once', async () => {
       expect(await browser.shown.webMcp.callTool('add', { a: 2, b: 40 })).toEqual({ content: [{ type: 'text', text: '42' }] });
+      let serial = 39;
+      expect(await browser.shown.webMcp.callTool('add', { a: 2, get b() { serial += 1; return serial; } })).toEqual({ content: [{ type: 'text', text: '42' }] });
     });
 
     it.skipIf(!installed)('calls a tool with an empty object when no input is given, and the tool acts on the page', async () => {
@@ -267,7 +255,6 @@ describe('screen.webMcp', () => {
 
     it.skipIf(!installed)('gives the tool an object when the input is left out or null, and resolves with null when the tool resolves with nothing', async () => {
       expect(await browser.shown.webMcp.callTool('echo')).toEqual({ content: [{ type: 'text', text: 'object' }] });
-      // A null input is sent as an empty object too, so a tool never sees null.
       expect(await browser.shown.webMcp.callTool('echo', null)).toEqual({ content: [{ type: 'text', text: 'object' }] });
       expect(await browser.shown.webMcp.callTool('echo', { silent: true })).toBeNull();
     });
@@ -278,6 +265,24 @@ describe('screen.webMcp', () => {
       expect(await browser.shown.webMcp.callTool('late')).toEqual({ content: [{ type: 'text', text: 'late' }] });
     });
 
+    it.skipIf(!installed || name !== 'chromium')('runs a tool with user activation, as a person\'s input would', async () => {
+      await open(engine, `${origin}/activation`);
+      expect(await browser.shown.webMcp.callTool('activation')).toEqual({ content: [{ type: 'text', text: 'true' }] });
+      await open(engine, `${origin}/`);
+    });
+
+    it.skipIf(!installed || name !== 'chromium')('leaves out a tool that only a frame inside the page registered, as Playwright does', async () => {
+      await open(engine, `${origin}/framed`);
+      await expect.poll(() => browser.shown.evaluate('document.modelContext.getTools().then((tools) => tools.length)')).toBe(2);
+      expect((await browser.shown.webMcp.listTools()).map((tool) => tool.name)).toEqual(['cart']);
+      await expect(browser.shown.webMcp.callTool('gift')).rejects.toMatchObject({
+        code: 'ACTION_FAILED',
+        message: 'screen.webMcp.callTool: No WebMCP tool named "gift". Available tools: cart.',
+      });
+      expect(await browser.shown.webMcp.callTool('cart')).toEqual({ content: [{ type: 'text', text: '20' }] });
+      await open(engine, `${origin}/`);
+    });
+
     it.skipIf(!installed)('fails a call to a tool the page does not register, naming the ones it does', async () => {
       await expect(browser.shown.webMcp.callTool('subtract', { a: 1, b: 1 })).rejects.toMatchObject({
         code: 'ACTION_FAILED',
@@ -286,7 +291,6 @@ describe('screen.webMcp', () => {
     });
 
     it.skipIf(!installed)('reads a missing tool as missing, whatever its name says', async () => {
-      // The message repeats the requested name, which must not be read as the browser's own report.
       for (const missing of ['WebMCP is not enabled', 'execution context was destroyed', 'target closed']) {
         await expect(browser.shown.webMcp.callTool(missing)).rejects.toMatchObject({
           code: 'ACTION_FAILED',
@@ -298,7 +302,6 @@ describe('screen.webMcp', () => {
     it.skipIf(!installed)('fails a call whose tool throws', async () => {
       await expect(browser.shown.webMcp.callTool('refuse')).rejects.toMatchObject({
         code: 'ACTION_FAILED',
-        // Chromium reports a fixed message, Firefox the tool's own.
         message: `screen.webMcp.callTool: the tool "refuse" failed: ${name === 'firefox' ? 'not today' : 'Tool execution failed.'}`,
       });
     });
@@ -328,7 +331,6 @@ describe('screen.webMcp', () => {
 
     it.skipIf(!installed)('resolves with the result as JSON carries it: an undefined property is left out, and null stays', async () => {
       await open(engine, `${origin}/odd`);
-      // `toStrictEqual`, because `toEqual` takes an undefined property for a missing one.
       expect(await browser.shown.webMcp.callTool('sparse')).toStrictEqual({ ok: true, none: null, list: [1, null, {}] });
       await open(engine, `${origin}/`);
     });
@@ -354,7 +356,6 @@ describe('screen.webMcp', () => {
       for (const tool of ['bigintInside', 'cycle']) {
         await expect(browser.shown.webMcp.callTool(tool)).rejects.toMatchObject({
           code: 'ACTION_FAILED',
-          // Chromium reports it as it reports a tool that throws; Firefox hands over the value, so the engine can say more.
           message: expect.stringContaining(
             name === 'firefox' ? `screen.webMcp.callTool: the tool "${tool}" ran, and its result has no JSON form: ` : `screen.webMcp.callTool: the tool "${tool}" failed: Tool execution failed.`,
           ),
@@ -369,44 +370,39 @@ describe('screen.webMcp', () => {
       const firstScreen = fixtureOf(engine, 30_000, FIRST_SCREEN).shown;
       const secondScreen = fixtureOf(engine, 30_000, tab.id).shown;
 
-      // Navigate the second tab in the background while the first tab stays active.
       await secondScreen.navigate(`${origin}/second`);
       const before = await screens.list(operation());
       expect(before.activeId).toBe(before.primaryId);
       expect((await secondScreen.webMcp.listTools()).map((tool) => tool.name)).toEqual(['multiply']);
       expect(await secondScreen.webMcp.callTool('multiply', { a: 6, b: 7 })).toEqual({ content: [{ type: 'text', text: '42' }] });
-      // Calling on the background tab never activates it.
       const afterBackground = await screens.list(operation());
       expect(afterBackground.activeId).toBe(afterBackground.primaryId);
       expect(afterBackground.activeId).not.toBe(tab.id);
 
-      // Focus the second tab; calls on the first screen now hit the background first tab.
       await screens.focus({ id: tab.id }, operation());
       expect((await firstScreen.webMcp.listTools()).map((tool) => tool.name)).toContain('add');
       expect(await firstScreen.webMcp.callTool('add', { a: 2, b: 40 })).toEqual({ content: [{ type: 'text', text: '42' }] });
       expect((await screens.list(operation())).activeId).toBe(tab.id);
 
-      // A page with no tools lists none on its own tab while the background first tab keeps its tools.
       await secondScreen.navigate(`${origin}/plain`);
       expect(await secondScreen.webMcp.listTools()).toEqual([]);
       await expect(secondScreen.webMcp.callTool('add', { a: 1, b: 1 })).rejects.toMatchObject({ code: 'ACTION_FAILED' });
       expect((await firstScreen.webMcp.listTools()).length).toBeGreaterThan(0);
 
-      // Closing the second tab rejects calls on it rather than falling back to the active tab.
       await screens.close({ id: tab.id }, operation());
       await expect(secondScreen.webMcp.listTools()).rejects.toMatchObject({ code: 'ACTION_FAILED' });
       expect((await firstScreen.webMcp.listTools()).length).toBeGreaterThan(0);
+    });
 
-      if (name === 'chromium') {
-        // Closing a tab while a WebMCP call is in flight reports ACTION_FAILED, not INVALID_STATE/APP_NOT_OPEN.
-        const third = await screens.open!(operation());
-        const thirdScreen = fixtureOf(engine, 30_000, third.id).shown;
-        await thirdScreen.navigate(`${origin}/acting`);
-        const pending = thirdScreen.webMcp.callTool('stall', {}).catch((cause: unknown) => cause);
-        await expect.poll(() => thirdScreen.title()).toBe('stalled');
-        await screens.close({ id: third.id }, operation());
-        expect(await pending).toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('the tab closed') });
-      }
+    it.skipIf(!installed || name !== 'chromium')('rejects an in-flight tool call when its tab closes', async () => {
+      const { screens } = engine.opened.handle;
+      const tab = await screens.open!(operation());
+      const screen = fixtureOf(engine, 30_000, tab.id).shown;
+      await screen.navigate(`${origin}/acting`);
+      const pending = screen.webMcp.callTool('stall', {}).catch((cause: unknown) => cause);
+      await expect.poll(() => screen.title()).toBe('stalled');
+      await screens.close({ id: tab.id }, operation());
+      expect(await pending).toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('the tab closed') });
     });
 
     it.skipIf(!installed)('says the page is not a secure context when it is served over plain http', async () => {
@@ -454,11 +450,9 @@ describe('screen.webMcp', () => {
 
     it.skipIf(!installed)('reports a deadline that ran out before the tool was called as a plain timeout', async () => {
       await open(engine, `${origin}/`);
-      // The page is busy for longer than the call's budget, so the call never reaches the tool.
       const busy = browser.shown.evaluate('(() => { const end = Date.now() + 3000; while (Date.now() < end); return 0; })()');
       await expect(fixtureOf(engine, 1_000).shown.webMcp.callTool('rename', { title: 'never' })).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
       await busy;
-      // The abandoned call must not reach the tool once the page is free again; give a late dispatch time to land.
       await new Promise((resolve) => setTimeout(resolve, 1_500));
       expect(await browser.shown.title()).toBe('tools');
     });
@@ -471,7 +465,6 @@ describe('screen.webMcp', () => {
       await Promise.all(remotes.map((remote) => closeRemoteChrome(remote)));
     });
 
-    /** Attaches an engine to a Chromium started with `args`, and opens the tools page in it. */
     async function attach(args: readonly string[]): Promise<{ engine: Booted; browser: Driver }> {
       const remote = await launchRemoteChrome(args);
       remotes.push(remote);
@@ -523,8 +516,6 @@ describe('screen.webMcp', () => {
   });
 
   it('launches Chromium with the features Playwright itself turns on, next to WebMCP', async () => {
-    // The engine repeats Playwright's list, which Playwright does not export; this fails when a Playwright bump changes it.
-    // Chromium reports its command line only when started with `--enable-automation`.
     const plain = await chromium.launch({ args: ['--enable-automation'] });
     try {
       const session = await plain.newBrowserCDPSession();
@@ -538,12 +529,12 @@ describe('screen.webMcp', () => {
 
   it('refuses the option where the engine launches no browser, on WebKit, when misspelled, and when it is not a boolean', () => {
     const provider: BrowserProvider = { name: 'hosted', acquire: async () => ({ id: 'b1', cdpEndpoint: 'ws://127.0.0.1:1' }), release: async () => undefined };
-    expect(() => web({ webMcp: true, browser: provider })).toThrow(/web\(\{ webMcp \}\) is a launch setting, and with browser provider "hosted" the engine does not launch the browser/);
-    expect(() => web({ webMcp: true, connect: { cdpEndpoint: async () => 'ws://127.0.0.1:1' } })).toThrow(/with connect the engine does not launch the browser/);
-    expect(() => web({ webMcp: true, browser: 'webkit' })).toThrow(/web\(\{ webMcp \}\) requires the chromium or firefox browser; WebKit does not implement WebMCP/);
-    expect(() => web({ webMcp: true, browser: 'firefox' })).not.toThrow();
-    expect(() => web({ webMcp: 'yes' as unknown as boolean })).toThrow(/web\(\{ webMcp \}\) must be true or false/);
-    expect(() => web({ webMcp: false, browser: provider })).not.toThrow();
+    expect(() => web({ app: { url: 'https://app.example' }, webMcp: true, browser: provider })).toThrow(/web\(\{ webMcp \}\) is a launch setting, and with browser provider "hosted" the engine does not launch the browser/);
+    expect(() => web({ app: { url: 'https://app.example' }, webMcp: true, connect: { cdpEndpoint: async () => 'ws://127.0.0.1:1' } })).toThrow(/with connect the engine does not launch the browser/);
+    expect(() => web({ app: { url: 'https://app.example' }, webMcp: true, browser: 'webkit' })).toThrow(/web\(\{ webMcp \}\) requires the chromium or firefox browser; WebKit does not implement WebMCP/);
+    expect(() => web({ app: { url: 'https://app.example' }, webMcp: true, browser: 'firefox' })).not.toThrow();
+    expect(() => web({ app: { url: 'https://app.example' }, webMcp: 'yes' as unknown as boolean })).toThrow(/web\(\{ webMcp \}\) must be true or false/);
+    expect(() => web({ app: { url: 'https://app.example' }, webMcp: false, browser: provider })).not.toThrow();
     expect(() => web({ webmcp: true } as unknown as WebOptions)).toThrow(/webMcp/);
   });
 });

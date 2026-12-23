@@ -1,16 +1,14 @@
-/** Collection realm: imports test modules and derives stable identities. */
-
 import { realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { compileGlob, compileGlobList, discoverFiles, GLOB_SYNTAX, literalPrefix, matchesGlob } from '@e2e-dev/core/lib/internal/globs';
+import { compareCodePoints, compileGlob, compileGlobList, discoverFiles, GLOB_SYNTAX, literalPrefix, matchesGlob } from '@e2e-dev/core/lib/internal/globs';
 import { CollectionError, ConfigurationError, isE2EError } from '@e2e-dev/core/lib/internal/errors';
 import { isVersionSkewError } from '@e2e-dev/core/lib/internal/realm-slot';
-import { setupTestId, testId } from '@e2e-dev/core/lib/internal/ids';
+import { canonicalDigest, setupTestId, testId } from '@e2e-dev/core/lib/internal/ids';
 import { explainModuleError } from '../config/diagnose.ts';
 import { collectFile } from './collect-file.ts';
 import { includedFiles, type FileSelection } from './selection.ts';
 import { realPath } from './real-path.ts';
-import type { ResolvedConfig } from '../config/project.ts';
+import type { ResolvedConfig, ResolvedTarget } from '../config/project.ts';
 import { staticSecretLedger } from '@e2e-dev/core/lib/run/secrecy';
 import { declarationSite } from './fixture-errors.ts';
 import {
@@ -24,25 +22,14 @@ import {
 import { parallelPlacements, type ParallelPlacement } from './parallel.ts';
 import type { SourceLocation } from '@e2e-dev/core/lib/internal/source';
 import type { TestIdentity } from '../run/records.ts';
+import type { TestOptions } from '../types/test.ts';
 
 export interface CollectedTest extends RegisteredTest, TestIdentity {
-  /** Outermost serial group, when the test is a serial-group member. */
   readonly serialRoot: GroupNode | undefined;
-  /** Where the test sits among its file's parallel scopes; the planner reads it and no record carries it. */
   readonly parallel: ParallelPlacement;
-  /**
-   * Whether the file selection and positionals selected this test, including
-   * its declaration line when the file was named as `file:line`.
-   * An unselected ordinary test is reported as unselected; an unselected
-   * setup test still runs when a selected test consumes its session, which
-   * is why the file was collected at all.
-   */
   readonly selected: boolean;
-  /** Whether `.only` focuses this test (`focusedTests`); a focused test in the run filters every unfocused one. */
-  readonly focused: boolean;
 }
 
-/** Narrows a collected test to its reportable, serializable identity. */
 export function testIdentity(test: CollectedTest): TestIdentity {
   return {
     kind: test.kind,
@@ -63,60 +50,55 @@ export interface CollectedFile {
   readonly absolutePath: string;
   readonly registration: ModuleRegistration;
   readonly tests: readonly CollectedTest[];
-  /** Whether this file was selected. A test in it is selected too unless `lines` leaves it out. */
   readonly selected: boolean;
-  /**
-   * The declaration lines `file:line` positionals named, when every
-   * positional that selected the file named one: only the tests declared at
-   * those lines are selected. Absent when the file was selected whole.
-   */
   readonly lines?: readonly number[];
-  /**
-   * With `lines`, the lines at which this file itself declares tests, for the
-   * `NO_TESTS` message. A test the file registers from a module it imports
-   * is declared there, not here, and no line of this file names it.
-   */
   readonly declaredLines?: readonly number[];
+  readonly targets?: ReadonlySet<string>;
+}
+
+interface TargetGlobList {
+  readonly tests: readonly string[];
+  readonly targets: readonly string[];
+}
+
+export function targetGlobLists(targets: readonly ResolvedTarget[]): TargetGlobList[] {
+  const lists = new Map<string, { tests: readonly string[]; targets: string[] }>();
+  for (const target of targets) {
+    const key = JSON.stringify(target.tests);
+    const entry = lists.get(key) ?? { tests: target.tests, targets: [] };
+    entry.targets.push(target.name);
+    lists.set(key, entry);
+  }
+  return [...lists.values()];
+}
+
+function discoverForTargets(projectRoot: string, targets: readonly ResolvedTarget[]): { files: string[]; targetsOf: ReadonlyMap<string, ReadonlySet<string>> } {
+  const targetsOf = new Map<string, Set<string>>();
+  for (const list of targetGlobLists(targets)) {
+    for (const file of discoverFiles(projectRoot, list.tests)) {
+      const found = targetsOf.get(file) ?? new Set<string>();
+      for (const name of list.targets) found.add(name);
+      targetsOf.set(file, found);
+    }
+  }
+  return { files: [...targetsOf.keys()].toSorted(compareCodePoints), targetsOf };
 }
 
 export interface Collection {
-  /**
-   * Every file the config globs discovered, collected. File filters mark
-   * files `selected` rather than dropping the rest: a setup test that
-   * produces a session a selected test consumes runs wherever it lives, so
-   * `e2e run login.e2e.ts` works without also naming `auth.setup.e2e.ts`.
-   */
   readonly files: readonly CollectedFile[];
-  /** Exact paths from the selection document, before positional arguments narrow them. */
   readonly includedFiles?: ReadonlySet<string>;
   readonly tests: readonly CollectedTest[];
-  /**
-   * Files that look like tests but match no config glob, gathered only when
-   * the globs matched nothing: a `login.test.ts` beside an empty `tests/**`
-   * is almost always the file the author meant.
-   */
   readonly nearMisses: readonly string[];
-  /**
-   * Positional arguments, as written, that selected no discovered file. They
-   * are not an error on their own: a positional narrows the selection, and
-   * the `NO_TESTS` message names them when nothing is left to run.
-   */
   readonly unmatchedPositionals: readonly string[];
-  /**
-   * Unselected files that failed to collect. Only a narrowed
-   * run keeps going past one. A selected test whose session has no setup test
-   * gets these files named in its error, since the setup may be in one.
-   */
   readonly uncollected: readonly UncollectedFile[];
 }
 
-/** A discovered file a narrowed run could not collect, and why. */
 export interface UncollectedFile {
   readonly file: string;
   readonly reason: string;
+  readonly targets?: ReadonlySet<string>;
 }
 
-/** Suffixes other runners use, and ours with the wrong extension. */
 const NEAR_MISS_SUFFIXES = [
   '*.test.ts',
   '*.spec.ts',
@@ -132,19 +114,11 @@ const NEAR_MISS_SUFFIXES = [
   '*.e2e.spec.ts',
 ];
 
-/**
- * Test-looking files under the directories the config globs name that no
- * glob matches. The scan stays inside each including glob's literal prefix
- * (`tests/` for `tests/**\/*.e2e.ts`), so a repository's unit tests elsewhere
- * are not offered as candidates, and a file a `!` exclusion names is left out
- * on purpose, so it is never offered either.
- */
 function findNearMissTestFiles(projectRoot: string, patterns: readonly string[]): string[] {
   const { include, exclude } = compileGlobList(patterns);
   const prefixes = new Set(
     include.map((glob) => {
       const literal = literalPrefix(glob);
-      // A glob with no wildcard names one file; look beside it.
       if (literal.length === glob.segments.length) literal.pop();
       return literal.join('/');
     }),
@@ -157,16 +131,154 @@ function findNearMissTestFiles(projectRoot: string, patterns: readonly string[])
   );
 }
 
-/** Derives the serial unit source ID. */
+interface TargetScope {
+  readonly platforms: readonly string[] | undefined;
+  readonly targets: readonly string[] | undefined;
+}
+
+function resolveTargetScope(layers: readonly Pick<TestOptions, 'platforms' | 'targets'>[]): TargetScope {
+  let platforms: readonly string[] | undefined;
+  let targets: readonly string[] | undefined;
+  for (const layer of layers) {
+    if (layer.platforms !== undefined) platforms = layer.platforms;
+    if (layer.targets !== undefined) targets = layer.targets;
+  }
+  return { platforms, targets };
+}
+
+function disjointLists(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
+  if (a === undefined || b === undefined || a.length === 0 || b.length === 0) return false;
+  return !a.some((entry) => b.includes(entry));
+}
+
+function scopesDisjoint(a: TargetScope, b: TargetScope): boolean {
+  return disjointLists(a.platforms, b.platforms) || disjointLists(a.targets, b.targets);
+}
+
+function canonicalScope(scope: TargetScope): {
+  readonly platforms?: readonly string[];
+  readonly targets?: readonly string[];
+} {
+  return {
+    ...(scope.platforms === undefined ? {} : { platforms: [...new Set(scope.platforms)].toSorted(compareCodePoints) }),
+    ...(scope.targets === undefined ? {} : { targets: [...new Set(scope.targets)].toSorted(compareCodePoints) }),
+  };
+}
+
+function scopeDisambiguator(scopes: readonly TargetScope[]): string {
+  const unique = [...new Set(scopes.map((scope) => canonicalDigest(canonicalScope(scope))))].toSorted(compareCodePoints);
+  const digest = unique.length === 1 ? unique[0]! : canonicalDigest(unique);
+  return digest.slice(0, 12);
+}
+
 function serialSourceId(file: string, group: GroupNode): string {
   return `serial::${testId(file, groupTitles(group))}`;
 }
 
-/**
- * Whether a test's recorded declaration is in the collected module itself,
- * rather than in a module it imports. `captureSource` records the module's
- * own frame when there is one, so the paths agree except for symlinks.
- */
+export function deriveTestIds(file: string, tests: readonly RegisteredTest[]): string[] {
+  const entries = tests.map((registered) => {
+    const layers = [...groupChain(registered.group).map((group) => group.options), registered.options];
+    return {
+      registered,
+      baseId: testId(file, registered.titlePath),
+      scope: resolveTargetScope(layers),
+    };
+  });
+
+  const groups = new Map<string, (typeof entries)[number][]>();
+  for (const entry of entries) {
+    const bucket = groups.get(entry.baseId);
+    if (bucket === undefined) {
+      groups.set(entry.baseId, [entry]);
+      continue;
+    }
+    for (const existing of bucket) {
+      if (!scopesDisjoint(existing.scope, entry.scope)) {
+        throw new CollectionError(
+          `duplicate title path ${entry.registered.titlePath.join(' > ')} in ${file}; tests sharing a title path must declare disjoint platforms or disjoint targets`,
+        );
+      }
+    }
+    bucket.push(entry);
+  }
+
+  return entries.map((entry) => {
+    const rawId = entry.registered.kind === 'setup'
+      ? setupTestId(file, entry.registered.titlePath)
+      : entry.baseId;
+    return groups.get(entry.baseId)!.length === 1 ? rawId : `${rawId}::#${scopeDisambiguator([entry.scope])}`;
+  });
+}
+
+function deriveSerialIds(
+  file: string,
+  tests: readonly RegisteredTest[],
+  serialRoots: readonly (GroupNode | undefined)[],
+): ReadonlyMap<GroupNode, string> {
+  const scopesByRoot = new Map<GroupNode, TargetScope[]>();
+  for (let index = 0; index < serialRoots.length; index += 1) {
+    const root = serialRoots[index];
+    if (root === undefined) continue;
+    const registered = tests[index]!;
+    const scope = resolveTargetScope([
+      ...groupChain(registered.group).map((group) => group.options),
+      registered.options,
+    ]);
+    const list = scopesByRoot.get(root);
+    if (list === undefined) scopesByRoot.set(root, [scope]);
+    else list.push(scope);
+  }
+
+  const byBaseId = new Map<string, { readonly group: GroupNode; readonly scopes: readonly TargetScope[] }[]>();
+  for (const [root, scopes] of scopesByRoot) {
+    const baseId = serialSourceId(file, root);
+    const bucket = byBaseId.get(baseId);
+    if (bucket === undefined) byBaseId.set(baseId, [{ group: root, scopes }]);
+    else bucket.push({ group: root, scopes });
+  }
+
+  const rootScopesDisjoint = (a: readonly TargetScope[], b: readonly TargetScope[]): boolean =>
+    a.every((scopeA) => b.every((scopeB) => scopesDisjoint(scopeA, scopeB)));
+
+  const resolved = new Map<GroupNode, string>();
+  for (const [baseId, bucket] of byBaseId) {
+    if (bucket.length === 1) {
+      resolved.set(bucket[0]!.group, baseId);
+      continue;
+    }
+    const visited = new Set<number>();
+    const components: (typeof bucket)[] = [];
+    for (let start = 0; start < bucket.length; start += 1) {
+      if (visited.has(start)) continue;
+      const component: typeof bucket = [];
+      const queue = [start];
+      visited.add(start);
+      while (queue.length > 0) {
+        const current = queue.shift()!;
+        const entry = bucket[current]!;
+        component.push(entry);
+        for (let other = 0; other < bucket.length; other += 1) {
+          if (visited.has(other)) continue;
+          if (!rootScopesDisjoint(entry.scopes, bucket[other]!.scopes)) {
+            visited.add(other);
+            queue.push(other);
+          }
+        }
+      }
+      components.push(component);
+    }
+    if (components.length === 1) {
+      for (const entry of bucket) resolved.set(entry.group, baseId);
+      continue;
+    }
+    for (const component of components) {
+      const id = `${baseId}::#${scopeDisambiguator(component.flatMap((entry) => entry.scopes))}`;
+      for (const entry of component) resolved.set(entry.group, id);
+    }
+  }
+  return resolved;
+}
+
 function declaredIn(absolutePath: string, source: SourceLocation | undefined): boolean {
   if (source === undefined) return false;
   return source.file === absolutePath || realPath(source.file) === realPath(absolutePath);
@@ -179,64 +291,29 @@ function toCollectedTests(
   selected: boolean,
   lines: readonly number[] | undefined,
 ): CollectedTest[] {
-  const seenTitlePaths = new Set<string>();
-  const placementOf = parallelPlacements(registration);
+  const ids = deriveTestIds(file, registration.tests);
+  const serialRoots = registration.tests.map((registered) => outermostSerialGroup(registered.group));
+  const serialIds = deriveSerialIds(file, registration.tests, serialRoots);
+  const placementOf = parallelPlacements(registration, (group) => serialIds.get(group)!);
   const isSelected = registration.tests.map(
     (registered) =>
       selected &&
       (lines === undefined || (declaredIn(absolutePath, registered.source) && lines.includes(registered.source!.line))),
   );
-  const focused = focusedTests(registration.tests, isSelected);
   return registration.tests.map((registered, index) => {
-    const encoded = testId(file, registered.titlePath);
-    if (seenTitlePaths.has(encoded)) {
-      throw new CollectionError(
-        `duplicate title path ${registered.titlePath.join(' > ')} in ${file}`,
-      );
-    }
-    seenTitlePaths.add(encoded);
-    const serialRoot = outermostSerialGroup(registered.group);
+    const serialRoot = serialRoots[index];
     return {
       ...registered,
       file,
-      id: registered.kind === 'setup' ? setupTestId(file, registered.titlePath) : encoded,
+      id: ids[index]!,
       serialRoot,
       parallel: placementOf(groupChain(registered.group)),
-      serialId: serialRoot === undefined ? undefined : serialSourceId(file, serialRoot),
+      serialId: serialRoot === undefined ? undefined : serialIds.get(serialRoot),
       selected: isSelected[index]!,
-      focused: focused[index]!,
     };
   });
 }
 
-/**
- * Which of a file's tests `.only` focuses, by Playwright's rule: a test
- * marked `only` is focused, and so is a test inside a focused group unless
- * something inside that group (its innermost focused one) is marked `only`
- * too, which narrows the focus to it. A skipped test stays focused, so it
- * reports its own skip and CI still rejects the `.only`. Like Playwright,
- * focus is decided after line selection: a test the lines left out neither
- * is focused nor narrows a group around it.
- */
-function focusedTests(tests: readonly RegisteredTest[], isSelected: readonly boolean[]): boolean[] {
-  const markers = tests.map((test, index) => isSelected[index] ? [
-    ...groupChain(test.group).filter((group) => group.options.only === true),
-    ...(test.options.only === true ? [test] : []),
-  ] : []);
-  // A focused group with a marker below it on some test's path keeps only that marker's tests.
-  const narrowed = new Set(markers.flatMap((onPath) => onPath.slice(0, -1)));
-  return tests.map((test, index) => {
-    const innermost = markers[index]!.at(-1);
-    return innermost === test || (innermost !== undefined && !narrowed.has(innermost));
-  });
-}
-
-/**
- * Normalizes an absolute or relative path to the project-root-relative wire
- * form: `/` separators, no `./` prefix or trailing `/`. The project root
- * itself normalizes to `.`. `platformPath` is the host's `path` module; tests
- * pass `path.win32` to exercise drive and UNC semantics on any host.
- */
 export function relativeToRoot(
   projectRoot: string,
   filePath: string,
@@ -245,8 +322,6 @@ export function relativeToRoot(
   const relative = platformPath.isAbsolute(filePath)
     ? platformPath.relative(projectRoot, filePath)
     : filePath;
-  // On Windows `path.relative` returns the target unchanged when it sits on
-  // another drive or UNC share; a result that is still absolute is outside.
   if (platformPath.isAbsolute(relative)) {
     throw new CollectionError(`test file is outside the project root: ${filePath}`);
   }
@@ -257,14 +332,6 @@ export function relativeToRoot(
   return normalized.length > 1 && normalized.endsWith('/') ? normalized.slice(0, -1) : normalized;
 }
 
-/**
- * The root-relative path of an existing entry as the filesystem spells it.
- * Discovery reports directory-listing casing, so on a case-insensitive
- * filesystem (Windows, default macOS) a positional typed in another case
- * must be compared in on-disk casing or it silently matches nothing.
- * Returns undefined when the real path leaves the root (a symlink out of the
- * project), which discovery does not follow either.
- */
 function onDiskRelativePath(projectRoot: string, absolutePath: string): string | undefined {
   try {
     const real = realpathSync.native(absolutePath);
@@ -275,26 +342,14 @@ function onDiskRelativePath(projectRoot: string, absolutePath: string): string |
   }
 }
 
-/** Discovered files narrowed by positional arguments, plus the positionals that selected none. */
 export interface PositionalSelection {
   readonly files: readonly string[];
   readonly unmatched: readonly string[];
-  /**
-   * For each selected file that only `file:line` positionals named, the
-   * lines they named, in the order given. A file one positional named whole
-   * is not here: its tests are all selected.
-   */
   readonly lines: ReadonlyMap<string, readonly number[]>;
 }
 
-/** `path:line`, the line a positive integer; the path is any positional form. */
 const LINE_SUFFIX = /^(.+):([1-9]\d*)$/u;
 
-/**
- * Splits a `file:line` positional. A positional that exists on disk as
- * written is a path even when it ends like one, so a file named `a:1` is
- * still selectable by name.
- */
 function splitLine(projectRoot: string, positional: string): { readonly path: string; readonly line: number | undefined } {
   const match = LINE_SUFFIX.exec(positional);
   if (match === null || statSync(path.resolve(projectRoot, positional), { throwIfNoEntry: false }) !== undefined) {
@@ -303,22 +358,6 @@ function splitLine(projectRoot: string, positional: string): { readonly path: st
   return { path: match[1]!, line: Number(match[2]) };
 }
 
-/**
- * Narrows the files the config globs discovered by positional arguments. Each
- * positional resolves from the project root and is one of: an existing
- * directory selecting every discovered file beneath it, an existing file
- * matched exactly (whatever its name is spelled with), a glob (any wildcard
- * of the test glob grammar, or a form it rejects with a hint) matched against
- * the discovered files, or a name: a positional that exists nowhere selects
- * the discovered files whose root-relative path equals it or ends with it at a
- * segment boundary (`saved-tests.e2e.ts`, `regression/saved-tests.e2e.ts`),
- * and one with no `/` and no `.` selects the files whose base name up to the
- * first `.` equals it (`saved-tests`). Names are exact and case-sensitive,
- * like globs. Any form may end in `:line` (`tests/signup.e2e.ts:12`) to
- * select only the test declared at that line of each file it names.
- * Positionals only narrow: a file the config globs did not discover is never
- * selected. Discovery order is preserved.
- */
 export function selectPositionals(
   projectRoot: string,
   discovered: readonly string[],
@@ -346,16 +385,6 @@ export function selectPositionals(
   return { files: discovered.filter((file) => selected.has(file)), unmatched, lines };
 }
 
-/**
- * The `!` entry of `tests` that takes out a file the positional names: an
- * including glob matches the file and this exclusion does too. An existing
- * path is the file, in its on-disk casing as `positionalMatcher` compares
- * it; any other name is the path as written or a file it names the way
- * `nameMatcher` matches it, among those the including globs find with the
- * exclusions left out, a walk only a `NO_TESTS` message pays for. Undefined for a glob and for a
- * positional no exclusion explains, so the message says why the file is not
- * selected instead of offering a look-alike.
- */
 export function excludingEntry(projectRoot: string, tests: readonly string[], positional: string): string | undefined {
   const typed = relativeToRoot(projectRoot, splitLine(projectRoot, positional).path);
   if (GLOB_SYNTAX.test(typed)) return undefined;
@@ -377,8 +406,6 @@ export function excludingEntry(projectRoot: string, tests: readonly string[], po
 function positionalMatcher(projectRoot: string, positional: string): (file: string) => boolean {
   const normalized = relativeToRoot(projectRoot, positional);
   if (normalized === '.') return () => true;
-  // An existing entry is a path, whatever its name is spelled with, and
-  // follows the filesystem's own case rules.
   const absolutePath = path.resolve(projectRoot, normalized);
   const stats = statSync(absolutePath, { throwIfNoEntry: false });
   if (stats !== undefined) {
@@ -390,19 +417,12 @@ function positionalMatcher(projectRoot: string, positional: string): (file: stri
     return (file) => file === onDisk;
   }
   if (GLOB_SYNTAX.test(normalized)) {
-    // Globs keep the test glob grammar: case-sensitive on every OS.
     const glob = compileGlob(normalized);
     return (file) => matchesGlob(glob, file);
   }
   return nameMatcher(normalized);
 }
 
-/**
- * Matches a positional that names no existing entry the way people type file
- * names: the whole root-relative path, a trailing run of its segments, or the
- * base name with every extension dropped when the positional could be one.
- * Mid-segment substrings never match, so `ests/a.e2e.ts` selects nothing.
- */
 function nameMatcher(name: string): (file: string) => boolean {
   const suffix = `/${name}`;
   const bareName = !name.includes('/') && !name.includes('.');
@@ -415,7 +435,6 @@ function nameMatcher(name: string): (file: string) => boolean {
   };
 }
 
-/** Builds one CollectedFile from an already-produced registration. */
 export function collectFromRegistration(
   projectRoot: string,
   filePath: string,
@@ -439,15 +458,6 @@ export function collectFromRegistration(
   };
 }
 
-/**
- * A collection made of one registration supplied in memory instead of
- * discovered files: what `e2e explore` runs, whose one test has no file. The
- * virtual file name is what the report and the reporters show for it. With
- * `setups` (from `collectSetups`), the project's files come first, none of
- * them selected, so the setup test producing a session the registration
- * consumes runs as it would for `e2e run`. No positional is involved, so no
- * near miss or unmatched positional can exist.
- */
 export function collectInMemory(
   projectRoot: string,
   file: string,
@@ -465,87 +475,74 @@ export function collectInMemory(
   };
 }
 
-/**
- * Collects every file the config globs discover for its setup tests alone:
- * no file is selected, so none of its ordinary tests runs, and a file that
- * fails to collect is kept in `uncollected` rather than failing the run, as
- * a file positionals left out is.
- */
-export async function collectSetups(config: ResolvedConfig): Promise<Collection> {
-  const discovered = discoverFiles(config.projectRoot, config.tests);
-  const { files, uncollected } = await collectFiles(config, discovered, () => false, true, new Map(), undefined);
+export async function collectSetups(config: ResolvedConfig, signal?: AbortSignal): Promise<Collection> {
+  const { files: discovered, targetsOf } = discoverForTargets(config.projectRoot, config.targets);
+  const { files, uncollected } = await collectFiles(config, discovered, targetsOf, () => false, () => true, new Map(), undefined, signal);
   return { files, tests: files.flatMap((entry) => entry.tests), nearMisses: [], unmatchedPositionals: [], uncollected };
 }
 
-/**
- * Runs collection: resolves globs, sorts matched files by code point, imports
- * each module once in the collection realm, and intersects any selection
- * document with positional arguments. An unselected file can still hold a
- * setup test a selected test needs. Its collection errors go in `uncollected`
- * so a half-written file elsewhere does not stop a narrowed run.
- */
 export async function collect(
   config: ResolvedConfig,
   positionals: readonly string[] = [],
   graph?: string,
   selection?: FileSelection,
+  signal?: AbortSignal,
 ): Promise<Collection> {
-  const discovered = discoverFiles(config.projectRoot, config.tests);
+  const { files: discovered, targetsOf } = discoverForTargets(config.projectRoot, config.targets);
   const included = selection === undefined ? undefined : await includedFiles(selection, config.projectRoot, discovered);
   const { files: selectedFiles, unmatched, lines } = selectPositionals(config.projectRoot, discovered, positionals);
   const selected = new Set(selectedFiles);
   const isSelected = (file: string): boolean => selected.has(file) && (included === undefined || included.has(file));
-  const { files, uncollected } = await collectFiles(config, discovered, isSelected, positionals.length > 0 || included !== undefined, lines, graph);
+  const narrowed = positionals.length > 0 || included !== undefined;
+  const skippable = (file: string): boolean => narrowed && !isSelected(file);
+  const { files, uncollected } = await collectFiles(config, discovered, targetsOf, isSelected, skippable, lines, graph, signal);
   return {
     files,
     ...(included === undefined ? {} : { includedFiles: included }),
     tests: files.flatMap((file) => file.tests),
-    nearMisses: discovered.length === 0 ? findNearMissTestFiles(config.projectRoot, config.tests) : [],
+    nearMisses:
+      discovered.length === 0
+        ? [...new Set(targetGlobLists(config.targets).flatMap((list) => findNearMissTestFiles(config.projectRoot, list.tests)))].toSorted(compareCodePoints)
+        : [],
     unmatchedPositionals: unmatched,
     uncollected,
   };
 }
 
-/** A `CollectionError` from this module copy or the one a test file's imports loaded. */
 function isCollectionError(cause: unknown): cause is Error {
   return isE2EError(cause) && cause.code === 'COLLECTION_ERROR';
 }
 
-/**
- * Imports each discovered file once in the collection realm, with the
- * project files it imports evaluated afresh in `graph` when one is named,
- * shared by every file of the run. A collection error in a selected file,
- * or in any file of a run nothing narrowed, throws; one in a file a
- * narrowed run left unselected is kept in `uncollected`.
- */
 async function collectFiles(
   config: ResolvedConfig,
   discovered: readonly string[],
+  targetsOf: ReadonlyMap<string, ReadonlySet<string>>,
   isSelected: (file: string) => boolean,
-  narrowed: boolean,
+  isSkippable: (file: string) => boolean,
   lines: ReadonlyMap<string, readonly number[]>,
   graph: string | undefined,
+  signal: AbortSignal | undefined,
 ): Promise<{ files: CollectedFile[]; uncollected: UncollectedFile[] }> {
   const files: CollectedFile[] = [];
   const uncollected: UncollectedFile[] = [];
   const { redact } = staticSecretLedger(config.allSecrets);
   for (const file of discovered) {
     const absolutePath = path.join(config.projectRoot, file);
-    const skippable = narrowed && !isSelected(file);
+    const skippable = isSkippable(file);
+    const targets = targetsOf.get(file)!;
     let registration: ModuleRegistration;
     try {
-      registration = await collectFile(absolutePath, 'collect', redact, graph, config);
+      registration = await collectFile(absolutePath, 'collect', redact, graph, config, signal);
     } catch (cause) {
+      if (signal?.aborted === true) throw cause;
       if (isVersionSkewError(cause)) {
         throw cause instanceof ConfigurationError ? cause : new ConfigurationError(cause.code, cause.message, { cause });
       }
       if (skippable) {
-        uncollected.push({ file, reason: isCollectionError(cause) ? cause.message : explainModuleError(cause, absolutePath) });
+        uncollected.push({ file, reason: isCollectionError(cause) ? cause.message : explainModuleError(cause, absolutePath), targets });
         continue;
       }
-      // A test can be the first file to need the native parser, even after a TypeScript config loaded.
       if (isE2EError(cause) && cause.code === 'TYPESCRIPT_COMPILER_UNAVAILABLE') throw cause;
-      // A registration error names the option but not the module it came from.
       if (isCollectionError(cause)) throw new CollectionError(`${declarationSite(cause, config.projectRoot, file)}: ${cause.message}`, { cause });
       throw new CollectionError(
         `failed to collect ${file}: ${explainModuleError(cause, absolutePath)}`,
@@ -553,10 +550,10 @@ async function collectFiles(
       );
     }
     try {
-      files.push(collectFromRegistration(config.projectRoot, absolutePath, registration, isSelected(file), lines.get(file)));
+      files.push({ ...collectFromRegistration(config.projectRoot, absolutePath, registration, isSelected(file), lines.get(file)), targets });
     } catch (cause) {
       if (!skippable || !isCollectionError(cause)) throw cause;
-      uncollected.push({ file, reason: cause.message });
+      uncollected.push({ file, reason: cause.message, targets });
     }
   }
   return { files, uncollected };

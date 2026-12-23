@@ -1,16 +1,8 @@
-/**
- * What engine-level tests drive the web engine through, as core drives it:
- * a worker started from `web()`, a handle it opens with the events and
- * background errors it reports, a call like the one core makes, and a step
- * builder for context and screen members that records each step.
- */
-
 import {
   EngineError,
   guardKeyboard,
   navigationLabel,
   TestError,
-  type EngineApp,
   type EngineCall,
   type EngineEvent,
   type EngineLaunchOptions,
@@ -33,41 +25,17 @@ import { chromiumScreenHooks } from '../../src/chromium/page-members.ts';
 import { ChromiumSurface } from '../../src/chromium/surface.ts';
 import { ChromiumWorker } from '../../src/chromium/worker.ts';
 
-/** A worker `web()` starts: Chromium's over CDP, or Playwright's for Firefox and WebKit. */
 export type AnyWorker = WebWorker | ChromiumWorker;
 
-/** A handle either worker opens. */
 export type AnySurface = PlaywrightSurface | ChromiumSurface;
 
-/** A step's own numeric `timeout`, as core reads it: 0 is no limit, and a negative or non-finite one is refused. */
 function stepTimeout(timeout: number, api: string): number {
   if (!Number.isFinite(timeout) || timeout < 0) throw new TestError('INVALID_ARGUMENT', `${api} timeout must be a finite number of milliseconds, 0 or more; got ${String(timeout)}`);
   return timeout === 0 ? Number.POSITIVE_INFINITY : timeout;
 }
 
-/** A call with `timeoutMs` and no deadline of its own, as an engine method receives it. */
 export function call(overrides: Partial<EngineCall> = {}): EngineCall {
   return { signal: new AbortController().signal, timeoutMs: 10_000, origin: 'test', ...overrides };
-}
-
-/**
- * The app core hands an engine: `url` as declared, parsed as core's base
- * URL, at its `origin`. Without core's policy: a test may serve a host core
- * would refuse plain HTTP for.
- */
-export function appAt(url: string | undefined, extra: Partial<EngineApp> & { readonly declared?: Record<string, unknown> } = {}): EngineApp {
-  const parsed = url !== undefined && URL.canParse(url) ? new URL(url) : undefined;
-  const file = parsed?.protocol === 'file:';
-  const base = parsed === undefined ? undefined : { href: parsed.href, origin: file ? 'file://' : parsed.origin, basePath: parsed.pathname };
-  const origin = parsed === undefined || file ? undefined : parsed.origin;
-  const site = parsed === undefined || file ? undefined : parsed.hostname;
-  return {
-    ...(base === undefined ? {} : { base }),
-    ...(origin === undefined ? {} : { origin }),
-    ...(site === undefined ? {} : { site }),
-    ...extra,
-    declared: { ...(url === undefined ? {} : { url }), ...extra.declared },
-  };
 }
 
 export interface StartedWorker {
@@ -76,15 +44,13 @@ export interface StartedWorker {
   readonly notices: string[];
 }
 
-/** Starts one worker of `web(options)`, or of `engine`, for `app`. */
 export async function startWorker(
-  options: WebOptions | WebEngine = {},
+  options: Partial<WebOptions> | WebEngine = {},
   start: Partial<EngineStartOptions<WebResource>> = {},
 ): Promise<StartedWorker> {
-  const engine = 'name' in options ? options : web(options);
+  const engine = 'name' in options ? options : web({ app: { url: 'http://127.0.0.1/' }, ...options });
   const notices: string[] = [];
   const worker = await engine.start!({
-    app: appAt(undefined),
     projectRoot: process.cwd(),
     headed: false,
     signal: new AbortController().signal,
@@ -97,15 +63,11 @@ export async function startWorker(
 
 export interface OpenedHandle {
   readonly handle: AnySurface;
-  /** Every event the handle reported but `error`, in order. */
   readonly events: EngineEvent[];
-  /** Every background error the handle reported as an `error` event. */
   readonly errors: unknown[];
-  /** Disposes the handle. */
   close(): Promise<void>;
 }
 
-/** Opens one handle on `worker`, recording what it reports. */
 export async function openHandle(worker: AnyWorker, options: Partial<EngineLaunchOptions> = {}): Promise<OpenedHandle> {
   const events: EngineEvent[] = [];
   const errors: unknown[] = [];
@@ -117,40 +79,27 @@ export async function openHandle(worker: AnyWorker, options: Partial<EngineLaunc
   return { handle, events, errors, close: () => handle.dispose({ signal: AbortSignal.timeout(10_000) }) };
 }
 
-/**
- * The Playwright handle behind `handle`, for a test that drives Playwright's
- * own objects. A Chromium handle has none: such a test has to be ported to
- * `testPage` or the handle's own members before it runs against Chromium.
- */
 export function playwrightOf(handle: AnySurface): PlaywrightSurface {
   if (handle instanceof PlaywrightSurface) return handle;
   throw new Error('this test drives Playwright objects, which a Chromium (CDP) handle does not have; port it to testPage() or the handle members');
 }
 
-/** The Chromium handle for tests that exercise the protocol directly. */
 export function chromiumOf(handle: AnySurface): ChromiumSurface {
   if (handle instanceof ChromiumSurface) return handle;
   throw new Error('expected a Chromium handle');
 }
 
-/** The page of a handle's shown tab, as setup code drives it on either engine. */
 export interface TestPage {
-  /** Navigates the shown tab, opening the handle's first one when it has none, and waits for `load`. */
   goto(url: string): Promise<void>;
-  /** Replaces the shown tab's document with `html`. */
   setContent(html: string): Promise<void>;
-  /** Runs `fn` in the page's own world and resolves with its JSON result. */
   evaluate<R, A = undefined>(fn: string | ((arg: A) => R | Promise<R>), arg?: A): Promise<R>;
-  /** The shown tab's URL. */
   url(): string;
 }
 
-/** Wraps a function or expression so the page calls it with the argument. */
 function pageSource(fn: string | ((arg: never) => unknown)): string {
   return typeof fn === 'string' ? `(arg) => (${fn})` : String(fn);
 }
 
-/** The shown tab of `handle` for setup code, opening the first tab when there is none. */
 export async function testPage(handle: AnySurface): Promise<TestPage> {
   if (handle instanceof PlaywrightSurface) {
     const page = await handle.ensurePage();
@@ -181,7 +130,6 @@ export async function testPage(handle: AnySurface): Promise<TestPage> {
   };
 }
 
-/** One step a `testStep` factory ran. */
 export interface RecordedStep {
   readonly name: string;
   readonly label: string;
@@ -196,13 +144,6 @@ export interface StepTimeouts {
   readonly test?: number;
 }
 
-/**
- * A step builder as core's: each step resolves its budget the way core does
- * (`action` by default, `assertion`, `test` or `lifecycle`, a number, 0 for none, `false`
- * for the test's), capped by the test's, aborts its call with a timeout
- * reason at that budget, and records itself in `steps`, with the budget it
- * declared.
- */
 export function testStep(steps: RecordedStep[] = [], timeouts: StepTimeouts = {}, screenId?: string): EngineStepFactory {
   const action = timeouts.action ?? 5_000;
   const assertion = timeouts.assertion ?? 5_000;
@@ -220,7 +161,6 @@ export function testStep(steps: RecordedStep[] = [], timeouts: StepTimeouts = {}
     } catch (cause) {
       return Promise.reject(cause);
     }
-    // As core's: no step outlives the test, so a budget of none is the test's.
     const timeoutMs = Math.min(budget, test);
     steps.push({ name: options.name, label, kind, timeoutMs: budget, verifies: options.verifies ?? kind === 'assertion' });
     const controller = new AbortController();
@@ -232,11 +172,6 @@ export function testStep(steps: RecordedStep[] = [], timeouts: StepTimeouts = {}
   };
 }
 
-/**
- * Runs `trigger`, waits for the tab it opens, and focuses it, as a test
- * does with `context.waitForScreen()` and `activate()`. Resolves with its
- * screen id.
- */
 export async function focusOpened(handle: AnySurface, trigger: () => Promise<void>): Promise<string> {
   const before = new Set((await handle.screens.list(call())).screens.map(({ id }) => id));
   await trigger();
@@ -252,10 +187,10 @@ export async function focusOpened(handle: AnySurface, trigger: () => Promise<voi
   }
 }
 
-/** Bind the engine's step hooks with no screen id, as for calls on the focused tab. */
 export function drive(handle: AnySurface, step: EngineStepFactory, resolveUrl = urlResolver(handle.worker.app)) {
   const { members, metadata } = handle instanceof ChromiumSurface ? createChromiumBrowser(handle, step, resolveUrl) : createBrowser(handle, step, resolveUrl);
   const hooks = handle instanceof ChromiumSurface ? chromiumScreenHooks(handle, resolveUrl) : screenHooks(handle, resolveUrl);
+  // oxlint-disable-next-line typescript/no-unsafe-class-instance-assignment -- this harness tests the web extensions without a core locator engine
   const core = createScreen({ engine: {} } as ScreenContext);
   const extension = hooks.screen(core, step);
   const shown = Object.assign(extension, {
@@ -274,23 +209,19 @@ export function drive(handle: AnySurface, step: EngineStepFactory, resolveUrl = 
 
 export type Driver = ReturnType<typeof drive>;
 
-/** Drive the handle with the given test step budgets and record the steps. */
 export function driverOf(handle: AnySurface, steps: RecordedStep[] = [], timeouts: StepTimeouts = {}): Driver {
   return drive(handle, testStep(steps, timeouts));
 }
 
-/** A CDP browser that attaches blank pages and acknowledges context setup without a process. */
 export function fakeChromium(defaultBrowserContextId: string): LaunchedChromium {
   let sequence = 0;
-  let receive!: (message: string) => void;
+  let receive!: (message: unknown) => void;
   const connection = new Connection({
     onMessage(handler) { receive = handler; },
     onClose() {},
     close() {},
-    send(raw) {
-      const { id, method, params, sessionId } = JSON.parse(raw) as {
-        id: number; method: string; params: { browserContextId?: string; targetId?: string }; sessionId?: string;
-      };
+    send({ id, method, params, sessionId }) {
+      const payload = (params ?? {}) as { browserContextId?: string; targetId?: string };
       let result: object = {};
       if (method === 'Browser.getVersion') result = { product: 'Chrome/123', userAgent: 'Chrome/123' };
       if (method === 'Target.getBrowserContexts') result = { browserContextIds: [], defaultBrowserContextId };
@@ -298,13 +229,13 @@ export function fakeChromium(defaultBrowserContextId: string): LaunchedChromium 
       if (method === 'Target.createBrowserContext') result = { browserContextId: `context-${++sequence}` };
       if (method === 'Target.createTarget') {
         const targetId = `page-${++sequence}`;
-        const targetInfo = { type: 'page', targetId, browserContextId: params.browserContextId ?? defaultBrowserContextId, url: 'about:blank' };
-        receive(JSON.stringify({ method: 'Target.attachedToTarget', params: { sessionId: targetId, targetInfo } }));
+        const targetInfo = { type: 'page', targetId, browserContextId: payload.browserContextId ?? defaultBrowserContextId, url: 'about:blank' };
+        receive({ method: 'Target.attachedToTarget', params: { sessionId: targetId, targetInfo } });
         result = { targetId };
       }
-      if (method === 'Target.closeTarget') receive(JSON.stringify({ method: 'Target.detachedFromTarget', params: { sessionId: params.targetId } }));
+      if (method === 'Target.closeTarget') receive({ method: 'Target.detachedFromTarget', params: { sessionId: payload.targetId } });
       if (method === 'Page.getFrameTree') result = { frameTree: { frame: { id: sessionId, url: 'about:blank' } } };
-      receive(JSON.stringify({ id, result }));
+      receive({ id, result });
     },
   });
   return {

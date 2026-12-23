@@ -1,72 +1,28 @@
-/**
- * Slots for `unique()` values in recorded traces.
- *
- * A goal like `act('create a company named {name}', { params: { name } })`
- * usually carries a run-unique value — a timestamped name, a fresh email —
- * so that the record it makes never collides with the last run's. Recorded
- * verbatim, such a value would defeat the cache twice over: the key would
- * change with the value, and the recorded inputs and target descriptors
- * ("tap option 'E2E 4f3 Company'") would never re-find their nodes.
- *
- * So a value the test marked with `unique()` is a slot. The key digests the
- * params with a placeholder naming the parameter where the value was, the
- * recording carries the same placeholder wherever the value appeared in its
- * text, and at replay the placeholders are filled from the current call, so
- * the same flow replays with this run's values and the end anchors check
- * this run's outcome. Everything not marked is literal, in the key and in
- * the recording alike.
- *
- * Templating is fail-closed like the rest of replay: a placeholder that names
- * a parameter the current call did not mark, or recorded text that already
- * spelled a placeholder, makes the entry unusable, which the caller reports
- * as a miss.
- */
-
-import { canonicalDigest } from '../internal/ids.ts';
-import { normalizeText } from '../internal/text.ts';
+import { withinKey } from '../agent/actions.ts';
+import { hasWord } from '../agent/derived.ts';
+import type { RedactedNode } from '../agent/observation.ts';
+import { isReadonlyArray } from '../internal/objects.ts';
+import { collapseText, normalizeText } from '../internal/text.ts';
 import type { JsonValue } from '../types.ts';
-import { mapJsonText, mapTraceText, type ActionTrace } from './trace.ts';
+import { each, MAX_BOUND_GONE_ANCHORS, MAX_TRACE_DESCRIPTOR_CHARS, MAX_TRACE_INPUT_CHARS, type ActionTrace, type TraceTargetDescriptor } from './trace.ts';
 
-/** One `unique()` param: its JSON Pointer in the params and this call's value. */
 export interface ParamTemplate {
   readonly pointer: string;
   readonly value: string;
 }
 
-/** Extends a JSON Pointer (RFC 6901) by one key; `~` and `/` in a key become `~0` and `~1`. */
 export function paramPointer(parent: string, key: string | number): string {
   return `${parent}/${typeof key === 'number' ? key : key.replaceAll('~', '~0').replaceAll('/', '~1')}`;
 }
 
-/**
- * Placeholder grammar: `{{param:<pointer>}}` for the value as given and
- * `{{param:<pointer>|<encoding>}}` for one of its other spellings, closed
- * by the first `}}`. Inside a pointer, `~2` spells a pipe and `~3` spells
- * a brace that would otherwise begin the closing delimiter.
- *
- * A value typed into a search box comes back in the address bar as
- * `?search=E2E+abc` or `/companies/E2E%20abc`; a recorded path that kept
- * either form literal would never match the next run's path. So each value
- * is looked for in its encoded forms too, and the placeholder says which
- * encoding to apply when it is filled.
- */
 const PLACEHOLDER_PREFIX = '{{param:';
 const PLACEHOLDER = /\{\{param:(.*?)\}\}/gsu;
 
-/**
- * How a value may be spelled in recorded text: as given, percent-encoded,
- * form-encoded with `+` for spaces, as the slug an app derives for a
- * record's path (`/companies/e2e-abc-company`), or on one line, the way the
- * screen and the end anchors show a multi-line value.
- */
 type Encoding = 'uri' | 'form' | 'slug' | 'flat';
 
 const ENCODERS: Readonly<Record<Encoding, (value: string) => string>> = {
   uri: (value) => encodeURIComponent(value),
-  // What a form submission or `URLSearchParams` writes: `+` for a space, and
-  // `!'()~` percent-encoded too, which `encodeURIComponent` leaves alone.
   form: (value) => new URLSearchParams([['v', value]]).toString().slice(2),
-  // Lowercase, letters and digits kept, every other run as one dash.
   slug: (value) =>
     value
       .toLowerCase()
@@ -75,7 +31,6 @@ const ENCODERS: Readonly<Record<Encoding, (value: string) => string>> = {
   flat: normalizeText,
 };
 
-/** A value's encoded spelling, or undefined when it has none (an unpaired surrogate cannot be encoded). */
 function encode(encoding: Encoding, value: string): string | undefined {
   try {
     return ENCODERS[encoding](value);
@@ -88,20 +43,14 @@ function placeholder(pointer: string, encoding?: Encoding): string {
   return `${PLACEHOLDER_PREFIX}${spellPointer(pointer)}${encoding === undefined ? '' : `|${encoding}`}}}`;
 }
 
-/**
- * JSON Pointer already escapes literal tildes, leaving ~2 and ~3 available.
- * Preserve a single internal brace so existing unambiguous recordings still match.
- */
 function spellPointer(pointer: string): string {
   return pointer.replaceAll('|', '~2').replaceAll(/\}(?=\}|$)/gu, '~3');
 }
 
-/** Decodes `spellPointer` back to the JSON Pointer. */
 function readPointer(spelled: string): string {
   return spelled.replaceAll('~2', '|').replaceAll('~3', '}');
 }
 
-/** The pointer and encoding a placeholder names; undefined for an encoding this codec does not know. */
 function parsePlaceholder(inner: string): { readonly pointer: string; readonly encoding: Encoding | undefined } | undefined {
   const bar = inner.lastIndexOf('|');
   if (bar === -1) return { pointer: readPointer(inner), encoding: undefined };
@@ -109,14 +58,12 @@ function parsePlaceholder(inner: string): { readonly pointer: string; readonly e
   return Object.hasOwn(ENCODERS, encoding) ? { pointer: readPointer(inner.slice(0, bar)), encoding: encoding as Encoding } : undefined;
 }
 
-/** One spelling of a template's value and the placeholder that stands for it. */
 interface Spelling {
   readonly text: string;
   readonly placeholder: string;
   readonly pointer: string;
 }
 
-/** Every distinct spelling of every template, longest text first so a longer value, or a longer encoding of one, is claimed whole. */
 function spellings(templates: readonly ParamTemplate[]): readonly Spelling[] {
   const out: Spelling[] = [];
   for (const template of templates) {
@@ -132,26 +79,15 @@ function spellings(templates: readonly ParamTemplate[]): readonly Spelling[] {
   return out.toSorted((a, b) => b.text.length - a.text.length || a.pointer.localeCompare(b.pointer) || a.placeholder.localeCompare(b.placeholder));
 }
 
-/** `Array.isArray` does not narrow a readonly array away; this does. */
-function isJsonArray(value: JsonValue): value is readonly JsonValue[] {
-  return Array.isArray(value);
-}
-
-/**
- * The params as the key digests them: each template's leaf replaced by its
- * placeholder. Two calls whose params differ only in `unique()` values share
- * a key, and therefore a recording. A missing params object is the empty
- * object, so `act(x)` and `act(x, {})` share one entry.
- */
 export function templateParams(
   params: Readonly<Record<string, JsonValue>> | undefined,
   templates: readonly ParamTemplate[],
 ): Readonly<Record<string, JsonValue>> {
   const pointers = new Set(templates.map((template) => template.pointer));
   const walk = (value: JsonValue, pointer: string): JsonValue => {
-    if (pointers.has(pointer)) return placeholder(pointer);
+    if (pointers.has(pointer)) return placeholder(`fill:${pointer}`);
     if (value === null || typeof value !== 'object') return value;
-    if (isJsonArray(value)) return value.map((item, index) => walk(item, paramPointer(pointer, index)));
+    if (isReadonlyArray(value)) return value.map((item, index) => walk(item, paramPointer(pointer, index)));
     return walkObject(value, pointer);
   };
   const walkObject = (value: Readonly<Record<string, JsonValue>>, pointer: string): Readonly<Record<string, JsonValue>> =>
@@ -159,11 +95,6 @@ export function templateParams(
   return walkObject(params ?? {}, '');
 }
 
-/**
- * Whether no two templates share a spelling: two marked params with one
- * value, or one whose value is another's encoded form (`a b` and `a%20b`),
- * would leave the text unable to say which param it spelled.
- */
 function spellingsDistinct(templates: readonly ParamTemplate[]): boolean {
   const owners = new Map<string, string>();
   for (const spelling of spellings(templates)) {
@@ -174,7 +105,6 @@ function spellingsDistinct(templates: readonly ParamTemplate[]): boolean {
   return true;
 }
 
-/** The scalar leaves of the params that no template marked, as the text a recording would spell them in. */
 function literalLeaves(params: Readonly<Record<string, JsonValue>> | undefined, templates: readonly ParamTemplate[]): ParamTemplate[] {
   const pointers = new Set(templates.map((template) => template.pointer));
   const out: ParamTemplate[] = [];
@@ -183,7 +113,7 @@ function literalLeaves(params: Readonly<Record<string, JsonValue>> | undefined, 
     if (value === null) return;
     if (typeof value !== 'object') {
       out.push({ pointer, value: String(value) });
-    } else if (isJsonArray(value)) {
+    } else if (isReadonlyArray(value)) {
       value.forEach((item, index) => walk(item, paramPointer(pointer, index)));
     } else {
       for (const [key, item] of Object.entries(value)) walk(item, paramPointer(pointer, key));
@@ -193,16 +123,6 @@ function literalLeaves(params: Readonly<Record<string, JsonValue>> | undefined, 
   return out;
 }
 
-/**
- * Whether a `unique()` value cannot be told apart from the rest of the
- * params: two marked params share a spelling, or a marked value is spelled
- * inside an unmarked one. The recording is text with no provenance, so a
- * `select` of the unmarked choice `Daily` that ran while the marked title
- * happened to be `Daily` would be stored as the title's slot and replay the
- * next run's title as the choice. Such a step is not recorded. Unmarked
- * values are compared in every spelling a recording can give them too: a
- * URL spells the choice `a b` as `a%20b`, which a marked `a%20b` would claim.
- */
 export function templatesCollide(params: Readonly<Record<string, JsonValue>> | undefined, templates: readonly ParamTemplate[]): boolean {
   if (templates.length === 0) return false;
   if (!spellingsDistinct(templates)) return true;
@@ -211,18 +131,11 @@ export function templatesCollide(params: Readonly<Record<string, JsonValue>> | u
   return literal.some((plain) => marked.some((slot) => plain.text.includes(slot.text)));
 }
 
-/**
- * Replaces every occurrence of each template's value in `text`, in any of
- * its spellings, with the matching placeholder. Longer texts are claimed
- * first, so a value that contains another (`"Ada Lovelace"` and `"Ada"`) is
- * replaced whole; equal lengths order by pointer, so the result is stable.
- * Literal segments are tracked so a value never matches inside a placeholder
- * written a moment earlier (a parameter named `name` whose value is `name`).
- */
-export function templateText(text: string, templates: readonly ParamTemplate[]): string {
-  type Segment = { readonly literal: boolean; readonly text: string };
+type Segment = { readonly literal: boolean; readonly text: string };
+
+function templateSegments(text: string, forms: readonly Spelling[]): Segment[] {
   let segments: Segment[] = [{ literal: true, text }];
-  for (const spelling of spellings(templates)) {
+  for (const spelling of forms) {
     const next: Segment[] = [];
     for (const segment of segments) {
       if (!segment.literal || !segment.text.includes(spelling.text)) {
@@ -237,14 +150,18 @@ export function templateText(text: string, templates: readonly ParamTemplate[]):
     }
     segments = next;
   }
-  return segments.map((segment) => segment.text).join('');
+  return segments;
 }
 
-/**
- * Fills every placeholder in `text` from `values` (pointer to value), in the
- * encoding the placeholder names, or returns undefined when one names a
- * parameter the call did not mark or an encoding this codec does not know.
- */
+export function maskOutsideInputs(templates: readonly ParamTemplate[], mask: (text: string) => string): (text: string) => string {
+  const forms = spellings(templates);
+  return (text) => JSON.stringify(templateSegments(text, forms).map((part) => part.literal ? mask(part.text) : [part.text]));
+}
+
+export function templateText(text: string, templates: readonly ParamTemplate[]): string {
+  return templateSegments(text, spellings(templates)).map((segment) => segment.text).join('');
+}
+
 export function expandText(text: string, values: ReadonlyMap<string, string>): string | undefined {
   let missing = false;
   const expanded = text.replace(PLACEHOLDER, (_match, inner: string) => {
@@ -264,51 +181,175 @@ export function expandText(text: string, values: ReadonlyMap<string, string>): s
   return missing ? undefined : expanded;
 }
 
-/**
- * The recording as stored: each template's value replaced by its placeholder
- * wherever the recorded text spelled it, or undefined when the recording
- * cannot be templated safely: the text already spelled a placeholder, which
- * could not be told from a written one at replay, or two marked params
- * share a spelling, so the text cannot say which one it came from.
- *
- * The verdict summary is kept as recorded. It is the model's prose about
- * the recording run, not a replay input or an anchor, and a value spelled
- * inside a word of it (`Daily` in "kept the Daily plan") would come back
- * rewritten as this run's value, which the run never said.
- */
-export function templateTrace(trace: ActionTrace, templates: readonly ParamTemplate[]): ActionTrace | undefined {
-  if (!spellingsDistinct(templates)) return undefined;
-  let literalPlaceholder = false;
-  const templated = mapTraceText(trace, (text) => {
-    if (text.includes(PLACEHOLDER_PREFIX)) literalPlaceholder = true;
-    return templateText(text, templates);
+interface StepInputs {
+  readonly templates: readonly ParamTemplate[];
+  readonly instruction: string;
+  readonly params: Readonly<Record<string, JsonValue>> | undefined;
+}
+
+type BindingResult = { trace: ActionTrace; detail?: never } | { trace?: never; detail: string };
+
+function bindingFailure(trace: ActionTrace, { templates, params, instruction }: StepInputs): string | undefined {
+  const missing = 'Fill each unique() input by reference with type_param.';
+  if (templates.length === 0) {
+    return trace.actions.some((action) => action.name === 'type' && typeof action.value !== 'string') ? missing : undefined;
+  }
+  if (templatesCollide(params, templates)) return 'A unique() input overlaps another parameter. Use distinct values.';
+
+  const inputs = new Set(templates.map(({ pointer }) => pointer));
+  const used = new Set<string>();
+  const literals = new Set(literalLeaves(params, templates).map(({ value }) => value));
+  const prose = instruction.replaceAll(/\{[^{}]*\}/gu, ' ').toLowerCase();
+  const namedInStep = (text: string) => text !== '' && (literals.has(text) || hasWord(prose, text.toLowerCase()));
+  const marked = spellings(templates).map(({ text }) => text.toLowerCase());
+  for (const action of trace.actions) {
+    if (action.name !== 'type' && action.name !== 'typeSecret' && action.name !== 'select' && action.name !== 'tap') return 'Split this step into simple forms. Only fills, fixed selections and a final button tap can replay with unique().';
+    const { target } = action;
+    if (target.position !== undefined || target.twinsWithoutTestId) return 'The field needs a distinct label or test ID.';
+    if (target.within !== undefined && (target.within.endsWith('…') || !namedInStep(target.within))) return 'Name the form or group in the instruction or a plain parameter.';
+    const { role: _role, ...identity } = target;
+    if (Object.values(identity).some((field) => typeof field === 'string' && marked.some((text) => field.toLowerCase().includes(text)))) return 'A unique() input appears in a target. Use a plain parameter for targets.';
+    if (action.name === 'type') {
+      if (typeof action.value === 'string') {
+        if (!literals.has(action.value)) return 'A literal fill needs a plain parameter. Use type_param for unique() inputs.';
+      } else {
+        if (!inputs.has(action.value.param)) return missing;
+        used.add(action.value.param);
+      }
+    }
+    if (action.name === 'select' && !namedInStep(action.value)) return 'Name the fixed option in the instruction or a plain parameter.';
+    if (action.name === 'tap' && (action !== trace.actions.at(-1) || target.role !== 'button' || !namedInStep(target.name ?? ''))) return 'Use one final submit button and name it in the instruction or a plain parameter.';
+  }
+  return inputs.size === used.size ? undefined : missing;
+}
+
+export function inputMatcher(templates: readonly ParamTemplate[]): (text: string | undefined) => boolean {
+  const fold = (text: string) => text.normalize('NFC').toLowerCase();
+  const variants = spellings(templates).map(({ text }) => fold(text));
+  return (text) => {
+    if (text === undefined) return false;
+    const literal = fold(text);
+    return variants.some((form) => literal.includes(form));
+  };
+}
+
+function sameField(target: TraceTargetDescriptor, anchor: TraceTargetDescriptor): boolean {
+  return target.within === anchor.within && target.role === anchor.role && target.name === anchor.name &&
+    target.testId === anchor.testId && target.placeholder === anchor.placeholder;
+}
+
+function fieldAction(trace: ActionTrace, anchor: TraceTargetDescriptor, opposite: readonly TraceTargetDescriptor[] | undefined) {
+  if (anchor.role === 'option') {
+    const selected = (option: TraceTargetDescriptor) => option.states?.includes('selected') === true;
+    const changed = opposite?.some((other) => sameField(other, anchor) && selected(other) !== selected(anchor));
+    return trace.actions.findLast((action) => action.name === 'select' && (changed || action.value === (anchor.name ?? anchor.text)));
+  }
+  return trace.actions.findLast((action) => (action.name === 'type' || action.name === 'select') && sameField(action.target, anchor));
+}
+
+type MapEvidence = (text: string, kind: 'path' | 'anchor' | 'within') => string | undefined;
+
+function mapDescriptor(
+  anchor: TraceTargetDescriptor,
+  map: MapEvidence,
+  fill?: (value: string) => string | undefined,
+): TraceTargetDescriptor | undefined {
+  const result = { ...anchor };
+  let changed = false;
+  for (const field of ['name', 'text', 'value', 'within', 'testId', 'placeholder'] as const) {
+    const text = anchor[field];
+    if (text === undefined) continue;
+    const mapped = field === 'value' && fill !== undefined ? fill(text) : map(text, field === 'within' ? 'within' : 'anchor');
+    if (mapped === undefined || mapped.length > MAX_TRACE_DESCRIPTOR_CHARS) return undefined;
+    if (text === mapped) continue;
+    result[field] = mapped;
+    changed = true;
+  }
+  return changed ? result : anchor;
+}
+
+function mapResult(
+  trace: ActionTrace,
+  map: MapEvidence,
+  mapFill: (text: string, pointer: string) => string | undefined,
+  recordingInputs?: readonly ParamTemplate[],
+): ActionTrace | undefined {
+  const endPath = trace.endPath === undefined ? undefined : map(trace.endPath, 'path');
+  if (trace.endPath !== undefined && (endPath === undefined || endPath.length > MAX_TRACE_INPUT_CHARS)) return undefined;
+  const endAnchors = each(trace.endAnchors ?? [], (anchor) => {
+    const action = fieldAction(trace, anchor, trace.goneAnchors);
+    if (action?.name === 'select') {
+      return mapDescriptor(anchor, (text, kind) => kind === 'within' ? map(text, kind) : text);
+    }
+    const pointer = action?.name === 'type' && typeof action.value !== 'string' ? action.value.param : undefined;
+    return mapDescriptor(anchor, map, pointer === undefined ? undefined : (value) => mapFill(value, pointer));
   });
-  return literalPlaceholder || templated === undefined ? undefined : { ...templated, summary: trace.summary };
+  if (endAnchors === undefined) return undefined;
+
+  const goneAnchors: TraceTargetDescriptor[] = [];
+  const mapPrior: MapEvidence = recordingInputs === undefined ? map : (text) => templateText(text, recordingInputs);
+  for (const anchor of trace.goneAnchors ?? []) {
+    const prior = fieldAction(trace, anchor, trace.endAnchors)?.name === 'select' ? anchor : mapDescriptor(anchor, mapPrior);
+    if (prior === undefined) return undefined;
+    if (recordingInputs !== undefined && prior !== anchor) {
+      const original = anchor.testId !== undefined && prior.testId !== anchor.testId ? { testId: anchor.testId } : anchor;
+      goneAnchors.push(original);
+    }
+    goneAnchors.push(prior);
+  }
+  if (goneAnchors.length > MAX_BOUND_GONE_ANCHORS) return undefined;
+  return {
+    ...trace,
+    ...(trace.goneAnchors === undefined ? {} : { goneAnchors }),
+    ...(endPath === undefined ? {} : { endPath }),
+    ...(trace.endAnchors === undefined ? {} : { endAnchors }),
+  };
 }
 
-/**
- * The digest a recorded `callTool` keeps of what the tool returned: of the
- * output with each text that is a whole spelling of a template's value
- * replaced by its placeholder, so a tool that echoes this run's `unique()`
- * value returns the recorded output again. A value inside a longer text
- * (`order-1234`) stays literal, so that output differs on the next run and
- * replay hands over at the call: a value the agent made of part of it, such
- * as the last four digits, has no slot and would replay stale. Undefined
- * when the output already spells a placeholder, which could not be told
- * from a templated value, or two templates share a spelling.
- */
-export function toolOutputDigest(output: JsonValue, templates: readonly ParamTemplate[]): string | undefined {
-  if (!spellingsDistinct(templates)) return undefined;
-  const slots = new Map(spellings(templates).map((spelling) => [spelling.text, spelling.placeholder]));
-  const templated = mapJsonText(output, (text) => (text.includes(PLACEHOLDER_PREFIX) ? undefined : (slots.get(text) ?? text)));
-  return templated === undefined ? undefined : canonicalDigest(templated);
+export function templateTrace(trace: ActionTrace, inputs: StepInputs, start: ReadonlyMap<string, RedactedNode>): BindingResult {
+  const detail = bindingFailure(trace, inputs);
+  if (detail !== undefined) return { detail };
+  if (JSON.stringify(trace).includes(PLACEHOLDER_PREFIX)) return { detail: 'The recording contains a reserved placeholder.' };
+  const { templates, instruction } = inputs;
+  if (templates.length === 0) return { trace };
+  const echoes = templates.filter((template) => {
+    const matches = inputMatcher([template]);
+    if (matches(instruction) || matches(trace.startPath)) return false;
+    for (const node of start.values()) {
+      if ([node.name, node.text, node.value, node.testId, node.attributes?.['placeholder']].some(matches)) return false;
+    }
+    return true;
+  });
+  const allowed = spellings(echoes);
+  const mentionsInput = inputMatcher(templates);
+  const evidence: MapEvidence = (text, kind) => {
+    if (kind === 'path' && text === trace.startPath) return text;
+    const segments = templateSegments(text, allowed);
+    if (segments.some((segment) => segment.literal && mentionsInput(segment.text))) return undefined;
+    return segments.map((segment) => segment.text).join('');
+  };
+  const result = mapResult(trace, evidence, (text, pointer) =>
+    templates.some((input) => input.pointer === pointer && collapseText(input.value) === text) ? placeholder(pointer) : undefined,
+    templates,
+  );
+  return result === undefined ? { detail: 'The confirmation is ambiguous or exceeds the recording limits.' } : { trace: result };
 }
 
-/**
- * The recording as replayed: placeholders filled from this call's templates,
- * or undefined when the entry names a parameter this call did not mark.
- */
-export function expandTrace(trace: ActionTrace, templates: readonly ParamTemplate[]): ActionTrace | undefined {
-  const values = new Map(templates.map((template) => [template.pointer, template.value]));
-  return mapTraceText(trace, (text) => expandText(text, values));
+export function expandTrace(trace: ActionTrace, inputs: StepInputs): BindingResult {
+  const detail = bindingFailure(trace, inputs);
+  if (detail !== undefined) return { detail };
+  const invalid = { detail: 'The recorded confirmation cannot be bound to the current inputs.' };
+  if (inputs.templates.length === 0) return JSON.stringify(trace).includes(PLACEHOLDER_PREFIX) ? invalid : { trace };
+  const values = new Map(inputs.templates.map(({ pointer, value }) => [pointer, value]));
+  const result = mapResult(trace, (text, kind) => {
+    const expanded = expandText(text, values);
+    if (expanded === undefined || kind === 'path') return expanded;
+    const label = collapseText(expanded);
+    return kind === 'within' ? withinKey(label) : label;
+  }, (text, pointer) => {
+    if (text !== placeholder(pointer)) return undefined;
+    const value = values.get(pointer);
+    return value === undefined ? undefined : collapseText(value);
+  });
+  return result === undefined || JSON.stringify(result).includes(PLACEHOLDER_PREFIX) ? invalid : { trace: result };
 }

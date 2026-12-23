@@ -1,5 +1,3 @@
-/** Expo Simulators' hosted iOS simulators and Android emulators as a `DeviceProvider` for the mobile engine. */
-
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { DeviceLease, DeviceProvider, DeviceReleaseContext, DeviceRequest } from '@e2e-dev/mobile';
 import { installLeasedApp } from '@e2e-dev/mobile/lease';
@@ -8,45 +6,24 @@ import { easSessions, type EasSessionState, type EasSessions } from './client.ts
 import { EXPO_TOKEN, expoCredentials } from './credentials.ts';
 import { appConfigProjectId } from './project.ts';
 
-/**
- * Expo stops a session no agent-device command reached for this long: the
- * backstop for a run that died before the engine could release its lease.
- */
 const DEFAULT_MAX_IDLE_TIME_MINUTES = 10;
 
-/** A provider may reject with an Error or a plain message. */
 function messageOf(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
 
-/** How often a starting session is polled; a simulator takes about three minutes to queue, boot, and install a build. */
 const POLL_INTERVAL_MS = 5_000;
 
-/** A session queued this long waits for capacity, not for a machine; every session queues briefly. */
 const QUEUE_NOTICE_MS = 2 * 60_000;
 
-/** A session that left the queue and is still not ready after this long is stuck booting or installing; eas-cli gives up at the same point. */
 const STARTUP_TIMEOUT_MS = 15 * 60_000;
 
-/** State polls that may fail in a row, a blip at api.expo.dev, before the session is given up. */
 const POLL_FAILURES_TOLERATED = 3;
 
-/**
- * When Expo stops each ready session a run holds for idling, by run and
- * session id, across every `expoSimulators()` of the run: targets prepare one
- * after another in the runner process, so a target's ready sessions sit idle
- * while the next target's queue.
- */
 const idleDeadlines = new Map<string, Map<string, number>>();
 
-/**
- * The project id each run reads from an app config, by run and project root,
- * across every `expoSimulators()` of the run, so two targets of one app read it
- * once. A failed read is not kept.
- */
 const projectIds = new Map<string, Promise<string>>();
 
-/** Every option `expoSimulators()` takes, kept equal to `ExpoSimulatorsOptions` by the compiler. */
 const OPTION_KEYS: readonly string[] = Object.keys({
   projectId: true,
   buildId: true,
@@ -71,9 +48,9 @@ export interface ExpoSimulatorsOptions {
   /**
    * A build from Expo Build that Expo installs and launches on every
    * simulator before the session is ready: a simulator build
-   * (`ios.simulator: true`) or an APK. Pair it with the target's
+   * (`ios.simulator: true`) or an APK. Pair it with the engine's
    * `app.bundleId` and leave `app.appPath` out. With neither this nor
-   * `applicationArchiveUrl`, the target's `app.appPath` is uploaded to each
+   * `applicationArchiveUrl`, the engine's `app.appPath` is uploaded to each
    * simulator and installed there.
    */
   readonly buildId?: string | undefined;
@@ -137,7 +114,6 @@ export function expoSimulators(options: ExpoSimulatorsOptions = {}): DeviceProvi
     throw new ConfigurationError('INVALID_CONFIG', 'expoSimulators: `maxIdleTimeMinutes` must be below `maxDurationMinutes`, as Expo requires');
   }
   const idleMinutes = options.maxIdleTimeMinutes ?? (maxDurationMinutes === undefined ? DEFAULT_MAX_IDLE_TIME_MINUTES : Math.min(DEFAULT_MAX_IDLE_TIME_MINUTES, maxDurationMinutes - 1));
-  // Expo takes no idle limit of zero; a session that short runs to its duration.
   const maxIdleTimeMinutes = idleMinutes >= 1 ? idleMinutes : undefined;
   const projectIdFor = (request: DeviceRequest): Promise<string> => {
     if (projectId !== undefined) return Promise.resolve(projectId);
@@ -150,7 +126,6 @@ export function expoSimulators(options: ExpoSimulatorsOptions = {}): DeviceProvi
     }
     return resolved;
   };
-  /** The client each lease was created with, so `release` stops it as the same account even if the eas-cli login changed during the run. */
   const leaseClients = new Map<string, EasSessions>();
   const clientFor = async (env: DeviceRequest['env']): Promise<EasSessions> => {
     const credentials = await expoCredentials(env);
@@ -165,12 +140,11 @@ export function expoSimulators(options: ExpoSimulatorsOptions = {}): DeviceProvi
         throw new ConfigurationError('INVALID_CONFIG', `expoSimulators: \`systemImage\` applies to Android only; target "${request.targetName}" asks for ${request.platform}`);
       }
       if (request.appPath !== undefined && (buildId !== undefined || applicationArchiveUrl !== undefined)) {
-        throw new Error("Expo installs the app from `buildId` or `applicationArchiveUrl`; leave the target's `app.appPath` out");
+        throw new Error("Expo installs the app from `buildId` or `applicationArchiveUrl`; leave the engine's `app.appPath` out");
       }
       const appId = await projectIdFor(request);
       const client = await clientFor(request.env);
       request.signal.throwIfAborted();
-      // Not the request's signal: an interrupt that lands after Expo created the session would leave it unknown, and billed.
       const created = await client.create(
         {
           appId,
@@ -188,18 +162,24 @@ export function expoSimulators(options: ExpoSimulatorsOptions = {}): DeviceProvi
         AbortSignal.timeout(60_000),
       );
       request.log(`simulator session ${created.id}, ${created.url}`);
-      // Expo bills a session from the moment it starts, and the engine holds only leases `acquire` returned.
       const abandon = async (what: string, cause: unknown): Promise<never> => {
         const held = idleDeadlines.get(request.runId);
         held?.delete(created.id);
         if (held?.size === 0) idleDeadlines.delete(request.runId);
         leaseClients.delete(created.id);
-        const outcome = await client.stop(created.id, AbortSignal.timeout(10_000)).then(
-          () => 'stopped it',
+        const stopTimeout = request.signal.aborted ? 30_000 : 10_000;
+        const cancelled = request.signal.aborted && (cause === request.signal.reason || (cause instanceof Error && cause.name === 'AbortError'));
+        const stopFailure = await client.stop(created.id, AbortSignal.timeout(stopTimeout)).then(
+          () => undefined,
           (stopCause: unknown) => `stopping it failed, so Expo stops it at its idle or duration limit (${messageOf(stopCause)})`,
         );
-        const reason = request.signal.aborted ? 'cancelled' : messageOf(cause);
-        throw new Error(`simulator session ${created.id} ${what}: ${reason}; ${outcome}, ${created.url}`, { cause });
+        const reason = cancelled ? 'cancelled' : messageOf(cause);
+        const error = new Error(`simulator session ${created.id} ${what}: ${reason}; ${stopFailure ?? 'stopped it'}, ${created.url}`, { cause });
+        if (cancelled && stopFailure === undefined) {
+          error.name = 'AbortError';
+          error.cause = request.signal.reason;
+        }
+        throw error;
       };
       const session = await ready(client, created.id, request).catch((cause: unknown) => abandon('did not become ready', cause));
       if (session.openPreviewUrl !== undefined) request.log(`watch at ${session.openPreviewUrl}`);
@@ -213,7 +193,7 @@ export function expoSimulators(options: ExpoSimulatorsOptions = {}): DeviceProvi
       }
       leaseClients.set(created.id, client);
       const lease: DeviceLease = { id: created.id, daemon: { baseUrl: session.daemonUrl, authToken: session.daemonToken } };
-      return installLeasedApp(request, lease).catch((cause: unknown) => abandon("did not install the target's `app.appPath`", cause));
+      return installLeasedApp(request, lease).catch((cause: unknown) => abandon("did not install the engine's `app.appPath`", cause));
     },
     async release(lease: DeviceLease, context: DeviceReleaseContext): Promise<void> {
       for (const key of projectIds.keys()) if (key.startsWith(`${context.runId}\0`)) projectIds.delete(key);
@@ -233,14 +213,6 @@ export type EasSimulatorsOptions = ExpoSimulatorsOptions;
 /** @deprecated Use `expoSimulators()` instead. */
 export const easSimulators: (options?: ExpoSimulatorsOptions) => DeviceProvider = expoSimulators;
 
-/**
- * Polls a session until its agent-device daemon is reachable. Says once when
- * it has queued for two minutes, and gives up when it is still queued once
- * another session of the run has idled to its limit, boots for longer than
- * eas-cli waits, ends, or the API fails several polls in a row. The idle
- * clock counts from ready: warm-up commands may reset it at Expo, so the give
- * up can come that much early, never late.
- */
 async function ready(client: EasSessions, id: string, request: DeviceRequest): Promise<Extract<EasSessionState, { phase: 'ready' }>> {
   const queuedSince = Date.now();
   let startedAt: number | undefined;

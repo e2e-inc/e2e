@@ -1,23 +1,3 @@
-/**
- * Structured run events: the run's single event spine.
- *
- * Every event is plain JSON data — the same records the report persists and
- * the worker IPC already carries, so a sink can forward them over any wire
- * without touching live handles. The list reporter consumes exactly this
- * stream (`ListReporter.handle`, report/list.ts), so no two consumers can
- * drift: there is one dispatch, not two. The report stays the canonical
- * record; the stream exists so consumers can render progress while the run
- * is still going.
- *
- * The emitter is the single writer: it stamps `seq` and `at`, so ordering
- * survives any transport that preserves per-connection order. A sink that
- * throws is quarantined for the rest of the run; a sink whose returned
- * promise rejects is quarantined once the rejection settles, so events
- * emitted before then may still reach it. Either way the quarantine is one
- * stderr line naming the sink and the event, and a broken consumer can never
- * fail the run.
- */
-
 import type { ExploreProgress } from '../explore/progress.ts';
 import { errorMessage, type SerializedError } from '@e2e-dev/core/lib/internal/errors';
 import { timestamp } from '@e2e-dev/core/lib/internal/ids';
@@ -53,26 +33,22 @@ export interface RunEventResult extends WireResultRecord {
  * What one setup step is about. `collect` loads the test files; `filter` is
  * one test filter deciding what runs, by its name;
  * `prepare` is one target's engine provisioning (a first-run browser
- * download); `service` and `app` are the processes the run owns, labelled the
- * way the runner names them (`service "postgres"`, `target "web" command`).
- * An `app` step's `url` is the one its readiness probe polls, with a free
- * port already assigned and without userinfo or query.
+ * download); `service` is one configured service starting, by its name,
+ * labelled `service "postgres"`.
  */
 export type SetupStep =
   | { readonly kind: 'collect' }
   | { readonly kind: 'filter'; readonly name: string }
   | { readonly kind: 'prepare'; readonly target: string; readonly engine: string }
-  | { readonly kind: 'service'; readonly label: string }
-  | { readonly kind: 'app'; readonly label: string; readonly url?: string };
+  | { readonly kind: 'service'; readonly name: string; readonly label: string };
 
 /**
- * How a setup step ended other than plainly done: `reused` when a service
- * or app command attached to a process already serving its URL instead of
- * spawning; `failed` when a test filter threw or answered with something
- * other than `{ exclude, relevance?, note? }`, and `timed-out` when one ran past 5
- * minutes and the run stopped waiting for it. Either way it left nothing out.
+ * How a setup step ended other than plainly done: `failed` when a test filter
+ * threw or answered with something other than `{ exclude, relevance?, note? }`,
+ * and `timed-out` when one ran past 5 minutes and the run stopped waiting for
+ * it. Either way it left nothing out.
  */
-export type SetupOutcome = 'reused' | FilterOutcome;
+export type SetupOutcome = FilterOutcome;
 
 /** One test, target, and agent of the run, as `collected` lists it. */
 export interface CollectedTestInfo {
@@ -114,6 +90,18 @@ export interface PausedStep {
   /** Where the test called it; absent when the call site is not in the project. */
   readonly source?: SourceLocation;
 }
+
+/** Severity of a `notice` run event. */
+export type NoticeLevel = 'info' | 'warning';
+
+/** Structured origin of a `notice` run event. */
+export type NoticeSource =
+  | { readonly kind: 'service'; readonly name: string }
+  | { readonly kind: 'filter'; readonly name?: string }
+  | { readonly kind: 'prepare'; readonly target: string }
+  | { readonly kind: 'collect' }
+  | { readonly kind: 'worker'; readonly target: string }
+  | { readonly kind: 'run' };
 
 /** One fact about the run; the emitter wraps it in the envelope. */
 export type RunEventFact =
@@ -196,17 +184,21 @@ export type RunEventFact =
   | {
       /**
        * One line of run-level progress outside any test: a first-run
-       * download narrating under a `prepare` step, a reused app process
-       * under an `app` step, or what a worker's engine `init` reported
-       * (`<target> worker <slot>: <line>`) once the run is executing.
-       * `target` is the target the line is about, `app` for the app
-       * process and its services, `collect` for a test file a narrowed
+       * download narrating under a `prepare` step, a service's own
+       * `notice` under a `service` step, or what a worker's engine `init`
+       * reported (`worker <slot>: <line>`) once the run is executing.
+       * `target` is the target the line is about, `service` for a
+       * service, `collect` for a test file a narrowed
        * run skipped, `filter` for a test filter's progress and summary, or
        * `run` for a recording the run asked for and will not make.
+       * `source` says which service, filter, or target the line came from,
+       * and `message` is the line without that name or its `level` in front.
        */
       readonly type: 'notice';
       readonly target: string;
       readonly message: string;
+      readonly level: NoticeLevel;
+      readonly source: NoticeSource;
     }
   | {
       /**
@@ -235,9 +227,9 @@ export type RunEventFact =
   | {
       /**
        * One step of the run's setup, before any test: `started` as it begins,
-       * `finished` once it is done, with how long it took. Collection and each
-       * target's engine `provision` come before `collected`; the services and app
-       * commands start after it. A step that fails ends as a `run-error`
+       * `finished` once it is done, with how long it took. After collection,
+       * service startup and engine provisioning overlap before `collected`.
+       * A step that fails ends as a `run-error`
        * instead, and a step the interrupt cuts short reports nothing more.
        */
       readonly type: 'setup';
@@ -416,6 +408,8 @@ export type RunEvent = RunEventHeader & RunEventFact;
 /** The fact of one event type, for a consumer that handles types one at a time. */
 export type RunEventOf<Type extends RunEventFact['type']> = Extract<RunEventFact, { type: Type }>;
 
+export type RunNotice = Pick<RunEventOf<'notice'>, 'source' | 'level' | 'message'>;
+
 /**
  * An event consumer. Must not block; a throw — or, when it returns a
  * promise, a rejection — quarantines the sink. An async sink observes events
@@ -424,25 +418,20 @@ export type RunEventOf<Type extends RunEventFact['type']> = Extract<RunEventFact
  */
 export type RunEventSink = (event: RunEvent) => void | Promise<void>;
 
-/** A sink with the label the stderr line names should it be quarantined. */
 export interface RunEventSubscriber {
   readonly name: string;
   readonly onEvent: RunEventSink;
-  /** Set for a sink that shows the run: it also gets the events emitted for `'viewers'` alone. */
   readonly viewer?: true;
-  /** Called once when the sink is quarantined, before the stderr line. */
   readonly onQuarantine?: () => void;
 }
 
 /** What `attempt-finished` carries of the attempt: its outcome, not its steps or artifacts. */
 export type RunEventAttempt = Pick<AttemptRecord, 'id' | 'index' | 'status' | 'startedAt' | 'durationMs' | 'error'>;
 
-/** The outcome of a finished attempt, as `attempt-finished` carries it. */
 export function toEventAttempt({ id, index, status, startedAt, durationMs, error }: AttemptRecord): RunEventAttempt {
   return { id, index, status, startedAt, durationMs, ...(error === undefined ? {} : { error }) };
 }
 
-/** Strips the live target from a result, keeping its stable identity. */
 export function toEventResult(record: ResultRecord): RunEventResult {
   return {
     ...encodeResult(record),
@@ -450,35 +439,17 @@ export function toEventResult(record: ResultRecord): RunEventResult {
   };
 }
 
-/**
- * Builds the run's single event writer over every configured sink. Sinks are
- * quarantined independently, so one broken sink cannot silence the
- * list reporter or vice versa, and each quarantine is one stderr line naming
- * the sink, the event, and the error.
- *
- * Each event is frozen before any sink sees it: every sink is handed the
- * same object, and none may rewrite it for the next. The freeze is one
- * level deep; the records an event carries are shared, read-only by contract.
- *
- * An event emitted for `'viewers'` reaches only the sinks that show the run:
- * what a sink prints while it is handed output, which must not come back to
- * it or to another sink that would print it again.
- */
 export function createRunEventEmitter(
   subscribers: readonly RunEventSubscriber[],
   warn: (line: string) => void,
 ): (fact: RunEventFact, audience?: 'viewers') => void {
   let seq = 0;
-  // A sink that emits while it is handed an event, as one that prints does,
-  // waits its turn: every sink sees the events in `seq` order.
   const pending: { readonly event: RunEvent; readonly viewers: boolean }[] = [];
   let delivering = false;
   const quarantined = new Set<RunEventSubscriber>();
   const quarantine = (subscriber: RunEventSubscriber, event: RunEvent, cause: unknown): void => {
-    // Several pending promises of one sink may reject; the first names it, the rest are already quarantined.
     if (quarantined.has(subscriber)) return;
     quarantined.add(subscriber);
-    // Told first: the line below is output the sink no longer shows.
     subscriber.onQuarantine?.();
     warn(`e2e: reporter "${subscriber.name}" threw on ${event.type}: ${errorMessage(cause)}; ignoring it for the rest of the run\n`);
   };
@@ -487,8 +458,6 @@ export function createRunEventEmitter(
       if (quarantined.has(subscriber) || (viewers && subscriber.viewer !== true)) continue;
       try {
         const result = subscriber.onEvent(event);
-        // An async sink's rejection must neither surface as an unhandled
-        // rejection nor keep the sink subscribed.
         if (result instanceof Promise) result.catch((cause: unknown) => quarantine(subscriber, event, cause));
       } catch (cause) {
         quarantine(subscriber, event, cause);
