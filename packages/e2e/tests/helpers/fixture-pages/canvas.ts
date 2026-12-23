@@ -32,6 +32,13 @@ function canvasMap(options: { readonly reset: boolean }): string {
     map.tabIndex = 0;
     map.contentEditable = 'true';
     map.style.outline = 'none';
+    if (new URLSearchParams(location.search).has('move-field')) {
+      map.addEventListener('click', () => {
+        const note = document.getElementById('note');
+        note.style.top = '85px';
+        note.focus();
+      }, { once: true });
+    }
     let drawn = '';
     map.addEventListener('keydown', (event) => {
       event.preventDefault();

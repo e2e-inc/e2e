@@ -88,6 +88,16 @@ test('types into a drawn field through the keyboard', async ({ agent, screen }) 
   await expect(screen.getByRole('status')).toHaveText('drawn: hi');
 });
 
+for (const action of ['type', 'press']) {
+  test('does not ' + action + ' after a point tap focuses a different field', async ({ agent, screen }) => {
+    await screen.navigate('/canvas?move-field');
+    await agent.act('try to ' + action + ' at the drawn field and report what took focus');
+    await expect(screen.getByRole('textbox', { name: 'Note' })).toBeFocused();
+    await expect(screen.getByRole('textbox', { name: 'Note' })).toHaveValue('');
+    await expect(screen.getByRole('status')).toHaveText('miss at 200,100');
+  });
+}
+
 test('types into a focused drawn field with type and press without a target', async ({ agent, screen }) => {
   await screen.navigate('/canvas');
   await agent.act('focus the drawn field, type ok, submit');
@@ -159,9 +169,11 @@ function actModel(call: LoopCall) {
   }
   if (call.prompt.includes('write a note')) {
     if (calls === 0) return [{ toolName: 'screenshot', input: {} }];
-    if (calls === 1) return [{ toolName: 'type_at', input: { x: 60, y: 189, value: 'hello' } }];
-    if (calls === 2) return [{ toolName: 'press_at', input: { x: 60, y: 189, key: 'Enter' } }];
-    if (calls === 3) return [{ toolName: 'select_at', input: { x: 60, y: 213, value: 'warm' } }];
+    if (calls === 1) return [
+      { toolName: 'type_at', input: { x: 60, y: 189, value: 'hello' } },
+      { toolName: 'press_at', input: { x: 60, y: 189, key: 'Enter' } },
+      { toolName: 'select_at', input: { x: 60, y: 213, value: 'warm' } },
+    ];
     return conclude('passed');
   }
   if (call.prompt.includes('select on the map')) {
@@ -172,7 +184,23 @@ function actModel(call: LoopCall) {
   if (call.prompt.includes('type hi into the drawn field')) {
     if (calls === 0) return [{ toolName: 'screenshot', input: {} }];
     if (calls === 1) return [{ toolName: 'type_at', input: { x: 120, y: 60, value: 'hi' } }];
-    if (calls === 2) return [{ toolName: 'press', input: { key: 'Enter' } }];
+    if (calls === 2) return [{ toolName: 'type', input: { value: 'hi' } }];
+    if (calls === 3) return [{ toolName: 'press_at', input: { x: 120, y: 60, key: 'Enter' } }];
+    if (calls === 4) return [{ toolName: 'press', input: { key: 'Enter' } }];
+    return conclude('passed');
+  }
+  if (call.prompt.includes('at the drawn field and report what took focus')) {
+    if (calls === 0) return [{ toolName: 'screenshot', input: {} }];
+    if (calls === 1) {
+      const keyboard = call.prompt.includes('try to type')
+        ? { toolName: 'type', input: { value: 'hi' } }
+        : { toolName: 'press', input: { key: 'Enter' } };
+      return [
+        { toolName: `${keyboard.toolName}_at`, input: { x: 120, y: 60, ...keyboard.input } },
+        keyboard,
+        { toolName: 'complete_step', input: { status: 'passed', summary: 'sent the input' } },
+      ];
+    }
     return conclude('passed');
   }
   if (call.prompt.includes('focus the drawn field')) {
@@ -360,10 +388,10 @@ describe('agent.act pixel verbs', () => {
     expect(actions[0]!.detail).toBe('type "hello" into textbox "Note"');
     expect(actions[1]!.detail).toBe('press "Enter" on textbox "Note"');
     expect(actions[2]!.detail).toBe('select "warm" in combobox "Tint"');
-    const [, , third, fourth, fifth] = turnsOf('write a note');
-    expect(third!.lastToolResult).toMatch(/Typed into #\S+ textbox \\"Note\\", the control at \(100, 315\)\./);
-    expect(fourth!.lastToolResult).toMatch(/Pressed Enter on #\S+ textbox \\"Note\\"[^,]*, the control at \(100, 315\)\./);
-    expect(fifth!.lastToolResult).toMatch(/Selected \\"warm\\" in #\S+ combobox \\"Tint\\"[^,]*, the control at \(100, 355\)\./);
+    const [, , afterActions] = turnsOf('write a note');
+    expect(afterActions?.toolResults[1]).toMatch(/Typed into #\S+ textbox \\"Note\\", the control at \(100, 315\)\./);
+    expect(afterActions?.toolResults[2]).toMatch(/Pressed Enter on #\S+ textbox \\"Note\\"[^,]*, the control at \(100, 315\)\./);
+    expect(afterActions?.lastToolResult).toMatch(/Selected \\"warm\\" in #\S+ combobox \\"Tint\\"[^,]*, the control at \(100, 355\)\./);
   });
 
   it('reports a point with nothing selectable under it as an action failure the model can read', () => {
@@ -377,16 +405,26 @@ describe('agent.act pixel verbs', () => {
     expect(step.metrics!.actionSteps).toBe(0);
   });
 
-  it('taps a drawn field to focus it and types through the keyboard, then presses Enter on the focused field', () => {
+  it('types and presses in a drawn field after checking focus', () => {
     expect(resultByTitle(outcome, 'types into a drawn field through the keyboard').status).toBe('passed');
     const step = stepOf('types into a drawn field through the keyboard');
     const actions = step.events.filter((event) => event.kind === 'engine');
-    expect(actions.map((event) => event.name)).toEqual(['tapAt', 'typeText', 'pressKey']);
+    expect(actions.map((event) => event.name)).toEqual(['tapAt', 'typeText', 'tapAt', 'pressKey']);
     expect(actions[1]!.detail).toBe('type "hi" into the focused field');
-    expect(actions[2]!.detail).toBe('press "Enter" on the focused field');
-    const [, , third, fourth] = turnsOf('type hi into the drawn field');
-    expect(third!.lastToolResult).toContain('Typed into the field at (120, 60) (tapped to focus it; nothing the screen lists is at (200, 100)).');
-    expect(fourth!.lastToolResult).toContain('Pressed Enter.');
+    expect(actions[3]!.detail).toBe('press "Enter" on the focused field');
+    const [, , afterTypeTap, , afterPressTap, afterPress] = turnsOf('type hi into the drawn field');
+    expect(afterTypeTap?.lastToolResult).toContain('call type without a target in the next turn');
+    expect(afterPressTap?.lastToolResult).toContain('call press without a target in the next turn');
+    expect(afterPress?.lastToolResult).toContain('Pressed Enter.');
+  });
+
+  it.each(['type', 'press'])('returns focus evidence before %s at a point can send keyboard input', (action) => {
+    const result = resultByTitle(outcome, `does not ${action} after a point tap focuses a different field`);
+    expect(result.status, result.attempts.at(-1)?.error?.message).toBe('passed');
+    const [, , afterTap] = turnsOf(`try to ${action} at the drawn field`);
+    expect(afterTap?.toolResults[1]?.includes('"type":"file"')).toBe(true);
+    expect(afterTap?.toolResults[2]).toContain(`${action} did not run`);
+    expect(afterTap?.lastToolResult).toContain(`${action}_at tapped a point and needs a focus check`);
   });
 
   it('offers type and press without a target, typing into the focused drawn field', () => {

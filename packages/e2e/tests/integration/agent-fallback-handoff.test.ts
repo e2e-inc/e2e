@@ -9,8 +9,9 @@ import { resultByTitle, runProject, type FixtureProject, type RunOutcome } from 
 import { assertValidReport } from '../helpers/report-schema.ts';
 import { startWith } from '../helpers/fake-engine.ts';
 
-const SUITE = `import { test } from 'e2e';
-test('fallback', async ({ agent }) => { await agent.act('inspect the current result', { timeout: 1500 }); });`;
+const fallbackSuite = (timeout: number) => `import { test } from 'e2e';
+test('fallback', async ({ agent }) => { await agent.act('inspect the current result', { timeout: ${String(timeout)} }); });`;
+const SUITE = fallbackSuite(1500);
 const VIEWPORT = { width: 2, height: 2 };
 
 function markedPng(value: number): Uint8Array {
@@ -106,7 +107,7 @@ describe('semantic fallback handoff', () => {
     }
   });
 
-  it('types at a point from the opening fallback screenshot', async () => {
+  it('types into a drawn field after checking focus in the fallback screenshot', async () => {
     let captures = 0;
     const dispatched: unknown[] = [];
     const engine = defineEngine({
@@ -115,10 +116,12 @@ describe('semantic fallback handoff', () => {
         press: async () => undefined,
       } }),
     });
-    const model = installFakeLoopModel((call) => call.turn === 1
-      ? [{ toolName: 'type_at', input: { x: 1, y: 1, value: 'hello', replace: true } }]
-      : [{ toolName: 'complete_step', input: { status: 'passed', summary: 'typed into the drawn field' } }]);
-    const { project, outcome } = await runProject({ 'tests/fallback.e2e.ts': SUITE }, {
+    const model = installFakeLoopModel((call) => {
+      if (call.turn === 1) return [{ toolName: 'type_at', input: { x: 1, y: 1, value: 'hello', replace: true } }];
+      if (call.turn === 2) return [{ toolName: 'type', input: { value: 'hello', replace: true } }];
+      return [{ toolName: 'complete_step', input: { status: 'passed', summary: 'typed into the drawn field' } }];
+    });
+    const { project, outcome } = await runProject({ 'tests/fallback.e2e.ts': fallbackSuite(5000) }, {
       appUrl: 'https://fixture.test',
       config: { tests: 'tests/**/*.e2e.ts', cache: 'read-write', targets: [{ name: 'fixture', engine }], agents: { default: { model } } },
     });
@@ -127,11 +130,12 @@ describe('semantic fallback handoff', () => {
       expect(outcome.report.run.results[0]?.attempts[0]?.error).toBeUndefined();
       expect(outcome.report.run.results[0]?.status).toBe('passed');
       expect(dispatched).toEqual([['tap', { x: 1, y: 1 }], ['type', 'hello', { replace: true }]]);
-      expect(captures).toBe(2);
-      expect(loopCalls).toHaveLength(2);
+      expect(captures).toBe(3);
+      expect(loopCalls).toHaveLength(3);
       expect(loopCalls[0]?.imageParts).toBe(1);
       expect(loopCalls[0]?.toolNames).toContain('type_at');
       expect(loopCalls[0]?.prompt).toContain('semantic capture unavailable');
+      expect(loopCalls[1]?.lastToolResult).toContain('call type without a target in the next turn');
       expect(loopCalls[1]?.lastToolResult).toContain('semantic capture unavailable');
       assertValidReport(outcome.report);
     } finally {

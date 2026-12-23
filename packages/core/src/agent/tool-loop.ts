@@ -24,7 +24,7 @@ import {
 import { missingCredentialError, withMissingCredentialNamed } from './model/missing-credential.ts';
 import { withStallGuard } from './model/stall.ts';
 import { providerHints, type ProviderHints } from './model/provider-hints.ts';
-import { isScreenOutput, reportsNoEffect, toolResultTexts } from './screen-update.ts';
+import { isScreenOutput, POINT_FOCUS_REVIEW, reportsNoEffect, toolResultTexts } from './screen-update.ts';
 import { shapeOf } from './message-shape.ts';
 import { compactScreenHistory } from './transcript-compaction.ts';
 import { AgentError, isAgentError } from './error.ts';
@@ -88,7 +88,7 @@ const SAME_TURN_VERDICT_RULE =
   'A step that names an outcome to reach or to see (sign in, find, confirm, check that) is not such a step: read the result and conclude on the next turn.';
 
 const SAME_TURN_VERDICT_HINT =
-  ' On a step that only lists actions, send it in the same turn as the final action, after it; the runner checks those actions before it takes the verdict.';
+  ' On a step that only lists actions, send it in the same turn as the final action, after it; the runner checks those actions before it takes the verdict. Wait if a tool asks you to check focus before sending keyboard input.';
 
 interface SentCall {
   readonly toolCallId: string;
@@ -389,13 +389,25 @@ class LoopRun {
       recorded[name] = {
         ...tool,
         execute: (input: never, options: ToolExecutionOptions<unknown>) => {
-          if (this.callsBefore(options.toolCallId).some((call) => call.toolName === 'complete_step')) {
+          const earlier = this.callsBefore(options.toolCallId);
+          if (earlier.some((call) => call.toolName === 'complete_step')) {
             return Promise.resolve(`${name} did not run: complete_step came before it in this turn, and nothing after a verdict runs.`);
           }
           if ((tool as { readonly [RECORDED_BY_HARNESS]?: unknown })[RECORDED_BY_HARNESS] !== tool.execute) toolGaps.get(this.context.budgets)?.(name);
           let result: unknown;
           try {
-            result = tool.execute!(input, options);
+            const run = (): unknown => tool.execute!(input, options);
+            const pointCalls = earlier.filter((call) => POINT_KEYBOARD_TOOLS.has(call.toolName));
+            const previous = pointCalls.length === 0 ? undefined : this.ranCalls.get(earlier.at(-1)!.toolCallId);
+            result = previous === undefined ? run() : previous.then(async () => {
+              if (KEYBOARD_TOOLS.has(name)) {
+                const attempts = pointCalls.map((call) => this.ranCalls.get(call.toolCallId)).filter((attempt) => attempt !== undefined);
+                if ((await Promise.all(attempts)).includes(NEEDS_FOCUS_REVIEW)) {
+                  return `${name} did not run: ${POINT_FOCUS_REVIEW}`;
+                }
+              }
+              return run();
+            });
           } catch (error) {
             this.ranCalls.set(options.toolCallId, Promise.resolve('failed'));
             throw error;
@@ -794,6 +806,9 @@ function reportedOutcome(turn: LoopTurn): string {
 }
 
 const NO_EFFECT = 'had no visible effect';
+const NEEDS_FOCUS_REVIEW = 'tapped a point and needs a focus check';
+const KEYBOARD_TOOLS = new Set(['type', 'press', 'type_at', 'press_at']);
+const POINT_KEYBOARD_TOOLS = new Set(['type_at', 'press_at']);
 
 function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
   return typeof value === 'object' && value !== null && typeof (value as { then?: unknown }).then === 'function';
@@ -841,6 +856,7 @@ async function* relayOutputs(
 function callProblem(name: string, output: unknown): string | undefined {
   const text = isScreenOutput(output) ? output.text : output;
   if (typeof text !== 'string') return undefined;
+  if (POINT_KEYBOARD_TOOLS.has(name) && text.startsWith(POINT_FOCUS_REVIEW)) return NEEDS_FOCUS_REVIEW;
   if (isFailedResult(name, text)) return 'failed';
   if (reportsNoEffect(text)) return NO_EFFECT;
   return undefined;

@@ -16,7 +16,7 @@ import { markWaitingTool } from './loop-guards.ts';
 import { OperationQueue } from '../internal/operation-queue.ts';
 import { imagePointToViewport, POINT_VERBS } from './point-tap.ts';
 import { SAMPLE_NAMES, SAMPLE_PREFIX } from './sample-files.ts';
-import { ScreenPresenter, type ScreenOutput, type ScreenUpdateOptions } from './screen-update.ts';
+import { POINT_FOCUS_REVIEW, ScreenPresenter, type ScreenOutput, type ScreenUpdateOptions } from './screen-update.ts';
 
 const MODEL_ERROR_CODES = [
   'ACTION_FAILED',
@@ -186,6 +186,7 @@ interface GrammarToolSetup extends GrammarToolOptions {
   readonly screen?: ScreenPresenter;
   readonly saveScreenshot?: ((file: string) => Promise<string>) | undefined;
   readonly secretsListedByCaller?: boolean | undefined;
+  readonly reviewPointFocus?: boolean | undefined;
 }
 
 const NODE_VERBS: readonly {
@@ -595,7 +596,7 @@ export function grammarTools(
               }),
             ),
         });
-  Object.assign(tools, createPointTools(context, { screen, inOrder, perform }));
+  Object.assign(tools, createPointTools(context, { screen, inOrder, perform }, options.reviewPointFocus === true));
   const secrets = context.step.secrets;
   const listedByCaller = options.secretsListedByCaller === true;
   if (verbs.has('typeSecret') && (listedByCaller || secrets.length > 0)) {
@@ -650,6 +651,7 @@ export function typedThroughKeyboard(result: string): boolean {
 function createPointTools(
   context: ActionContext,
   kit: Pick<ReturnType<typeof verbKit>, 'screen' | 'inOrder' | 'perform'>,
+  reviewPointFocus: boolean,
 ): ToolSet {
   const { screen, inOrder, perform } = kit;
   const verbs = context.target.verbs;
@@ -686,13 +688,21 @@ function createPointTools(
     return { control: hit.control, summary: hit.summary };
   };
 
-  const focusAt = async (point: ViewportPoint, px: number, py: number, verb: string) => {
+  const focusAt = async (point: ViewportPoint, px: number, py: number, verb: 'type_at' | 'press_at') => {
     const hit = await context.actions.hitTest(point);
     if (hit.control !== undefined) return { kind: 'control' as const, control: hit.control, summary: hit.summary };
     if (!keyboard) {
       throw new Error(`${hit.summary}; ${verb} needs a control the screen lists. Tap the target first, or aim at the control itself.`);
     }
     await context.actions.tapAt(point);
+    if (reviewPointFocus) {
+      const next = verb === 'type_at' ? 'type' : 'press';
+      return {
+        kind: 'review' as const,
+        lead: `${POINT_FOCUS_REVIEW} Tapped ${at(px, py)} to focus the field. If the intended field has focus, call ${next} without a target in the next turn.`,
+        expectChange: false,
+      };
+    }
     return { kind: 'focused' as const, summary: `the field at ${at(px, py)} (tapped to focus it; ${hit.summary})` };
   };
 
@@ -748,10 +758,13 @@ function createPointTools(
       execute: (input) => between('swipe_at', input, (from, to) => context.actions.swipeAt(from, to)),
     });
   }
+  const unlistedType = reviewPointFocus
+    ? 'For an unlisted field, this taps and returns the updated screen. Check focus, then pass the value and replace option to type without a target in the next turn.'
+    : 'For an unlisted field, this taps and types through the keyboard, inserting at the caret unless replace is set.';
   if (verbs.has('type') || keyboard) {
     tools['type_at'] = screenTool({
       description: keyboard
-        ? 'Type a plain-text value into the field at a point in the latest screenshot, for a field the screen does not list. A listed input under the point is filled by id, replacing its value; anything else is tapped to focus it and typed into through the keyboard, inserting at the caret unless replace is set. Last resort: when the screen lists the field, type by id.'
+        ? `Type a plain-text value into the field at a point in the latest screenshot. A listed input under the point is filled by id, replacing its value. ${unlistedType} Last resort: when the screen lists the field, type by id.`
         : 'Type a plain-text value into the input at a point in the latest screenshot, replacing its value. Aim at the field itself; a point on nothing listed fails. Last resort: when the screen lists the field, type by id.',
       inputSchema: z.object({
         x,
@@ -762,6 +775,7 @@ function createPointTools(
       execute: ({ x: px, y: py, value, ...rest }) =>
         atPoint('type_at', px, py, async (point) => {
           const found = await focusAt(point, px, py, 'type_at');
+          if (found.kind === 'review') return found;
           if (found.kind === 'control') {
             const note = await typeIntoNode(context, found.control, value, found.summary);
             if (note !== undefined) return note;
@@ -772,16 +786,20 @@ function createPointTools(
         }),
     });
   }
+  const unlistedPress = reviewPointFocus
+    ? 'For an unlisted control, this taps and returns the updated screen. Check focus, then call press without a target in the next turn.'
+    : 'For an unlisted control, this taps and sends the key through the keyboard.';
   if (verbs.has('press') || verbs.has('pressKey')) {
     tools['press_at'] = screenTool({
       description:
-        'Send one key (e.g. "Enter", "Escape", "Tab") to the control at a point in the latest screenshot, for a control the screen does not list.' +
-        (keyboard ? ' A listed control under the point gets the key by id; anything else is tapped to focus it and the key goes through the keyboard.' : '') +
+        'Send one key (e.g. "Enter", "Escape", "Tab") to the control at a point in the latest screenshot.' +
+        (keyboard ? ` A listed control under the point gets the key by id. ${unlistedPress}` : '') +
         ' Last resort: when the screen lists the control, press by id.',
       inputSchema: z.object({ x, y, key: z.string().min(1).max(64) }),
       execute: ({ x: px, y: py, key }) =>
         atPoint('press_at', px, py, async (point) => {
           const found = await focusAt(point, px, py, 'press_at');
+          if (found.kind === 'review') return found;
           if (found.kind === 'control') await context.actions.press(found.control, key);
           else await context.actions.pressKey(key);
           return `Pressed ${key} on ${found.summary}.`;
