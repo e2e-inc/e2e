@@ -7,6 +7,7 @@ import type { TraceEntry } from '@e2e-dev/core/lib/cache/trace';
 import { main } from '../../src/cli/index.ts';
 import type { E2EConfig } from '../../src/index.ts';
 import { withAcceleratedClock } from '../helpers/accelerated-clock.ts';
+import { ConfigurationError } from '../helpers/engine-runtime.ts';
 import { createFakeEngine } from '../helpers/fake-engine.ts';
 import { installFakeLoopModel, loopCalls, nodeIdFor } from '../helpers/fake-loop-model.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
@@ -362,8 +363,8 @@ test('chat', async ({ app, agent, screen }) => {
     const aborted = vi.fn();
     let withheld: string | undefined;
     const { engine } = createFakeEngine({
-      withheld: () => withheld,
       async observe(call) {
+        if (withheld !== undefined) throw new ConfigurationError('POLICY_DENIED', withheld);
         let readMs = typeof read === 'number' ? read : 0;
         if (read === 'stall' && Date.now() >= stallAt) {
           stallAt = Number.POSITIVE_INFINITY;
