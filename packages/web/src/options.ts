@@ -40,12 +40,14 @@ export interface WebConnectOptions {
   readonly reconnectEndpoint?: CdpEndpointResolver;
 }
 
-/** The engine's screencast of the page: the frame size and the JPEG quality of the frames it encodes. */
+/** Options for the engine's page recording. */
 export interface WebScreencastOptions {
   /** Frame size in pixels; default the viewport's, or the window's under `viewport: null`. A smaller size makes a smaller file. */
   readonly size?: ViewportSize;
   /** JPEG quality of each captured frame, 0 through 100; 90 on Chromium, Playwright's default on Firefox and WebKit. */
   readonly quality?: number;
+  /** Hide input, textarea and select controls during local Chromium recording. Withhold recordings if masking cannot be verified. */
+  readonly maskFields?: boolean;
 }
 
 /** Credentials, headers, and permissions for either kind of browser destination. */
@@ -128,9 +130,9 @@ export interface WebOptions<ServiceName extends string = string> {
   readonly deviceScaleFactor?: number | undefined;
   /**
    * How the engine's own screencast records an attempt that records video.
-   * A browser provider that records (`BrowserProvider.record`) records in
-   * its place, and ignores these. Which attempts record is the config's
-   * `video`, not an engine option.
+   * A browser provider that records (`BrowserProvider.record`) replaces
+   * the screencast and ignores `size` and `quality`. Providers reject
+   * `maskFields: true`. The config's `video` setting selects which attempts record.
    */
   readonly screencast?: WebScreencastOptions | undefined;
   /**

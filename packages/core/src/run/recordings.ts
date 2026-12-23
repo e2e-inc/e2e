@@ -2,7 +2,7 @@ import { mkdirSync, renameSync } from 'node:fs';
 import path from 'node:path';
 import { hostedVideoUrl } from '../internal/urls.ts';
 import { diagnosticCall, EngineError, type EngineCall, type SessionVideoSegment, type TargetSession } from '../engine/surface.ts';
-import { ConfigurationError, TestError } from '../internal/errors.ts';
+import { ConfigurationError, isE2EError, TestError, videoWasDiscarded } from '../internal/errors.ts';
 import type { RecordedVideo } from '../types.ts';
 import { artifactFile } from './artifacts.ts';
 import type { ArtifactSink } from './client.ts';
@@ -32,7 +32,12 @@ class SessionRecordings {
 
   async stopAttemptVideo(operation: EngineCall, options?: { readonly discard?: boolean }): Promise<readonly SessionVideoSegment[]> {
     if (this.holder === 'attempt') this.holder = undefined;
-    return this.session.artifacts.stopVideo!(operation, options);
+    try {
+      return await this.session.artifacts.stopVideo!(operation, options);
+    } catch (cause) {
+      if (options?.discard && videoWasDiscarded(cause) && isE2EError(cause) && cause.code === 'POLICY_DENIED') return [];
+      throw cause;
+    }
   }
 
   async startSpan(name: string | undefined, operation: EngineCall): Promise<void> {
@@ -71,6 +76,9 @@ class SessionRecordings {
     let segments: readonly SessionVideoSegment[];
     try {
       segments = await this.session.artifacts.stopVideo!(operation);
+    } catch (cause) {
+      if (this.holder === 'stopping' && videoWasDiscarded(cause) === false) this.holder = span;
+      throw cause;
     } finally {
       if (this.holder === 'stopping') this.holder = undefined;
     }

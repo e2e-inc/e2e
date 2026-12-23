@@ -524,6 +524,12 @@ call {tool: "stop_recording"}
   `stop_recording`, as many times as needed. The configured
   [`video`](/reference/config#video) mode applies to runs, not sessions, and
   a session writes no [trace](/reference/config#trace).
+- Chromium discards a [field-masked recording](/reference/web#screencast)
+  if a mask check fails or gets no answer within 2 seconds (`POLICY_DENIED`),
+  encoding a frame times out (`ACTION_FAILED`), or the encoder fails
+  (`ENGINE_FAILURE`). After Chromium confirms cleanup,
+  you can start another recording. If cleanup fails or `stop_recording`
+  times out during cleanup, retry `stop_recording`.
 - Each recording is saved to `<output>/videos/<session>/<n>[-<name>].webm`
   (`.mp4` on mobile, and [`output`](/reference/config#output) is `.e2e` by
   default), where `n` counts the session's recordings.
@@ -537,9 +543,9 @@ call {tool: "stop_recording"}
   still running, and the close result lists its files.
 
 <Warning>
-Recordings are not masked: they are files for a person to watch, and no
-tool returns their pixels. A secret typed into a plain input while
-recording is readable in the video.
+Recordings are unmasked by default. Even with [Chromium field masking](/reference/web#screencast),
+secrets outside form controls can appear. Review recordings before sharing
+them. The recording tools never return video pixels.
 </Warning>
 
 #### Project tools

@@ -91,7 +91,7 @@ web({ app: { url: 'https://app.example', basicAuth: { username: 'qa', password: 
 ({ app: { url: 'https://app.example' }, initScripts: [(arg: { a: number }) => arg.a] }) satisfies WebOptions;
 // @ts-expect-error Playwright's { content } is a plain string here.
 ({ app: { url: 'https://app.example' }, initScripts: [{ content: 'window.x = 1' }] }) satisfies WebOptions;
-({ app: { url: 'https://app.example' }, screencast: { size: { width: 1280, height: 720 }, quality: 80 } }) satisfies WebOptions;
+({ app: { url: 'https://app.example' }, screencast: { size: { width: 1280, height: 720 }, quality: 80, maskFields: true } }) satisfies WebOptions;
 // @ts-expect-error web({ video }) was renamed web({ screencast }).
 ({ app: { url: 'https://app.example' }, video: { quality: 80 } }) satisfies WebOptions;
 

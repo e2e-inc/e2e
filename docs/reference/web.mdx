@@ -234,8 +234,24 @@ web({ screencast: { size: { width: 800, height: 450 }, quality: 60 } });
 - `quality` is the JPEG quality of each frame, an integer from 0 through
   100. Unset, it is 90 on Chromium and Playwright's default on Firefox and
   WebKit.
-- A provider that [records](#recording-on-the-provider) records in the
-  screencast's place and ignores these options.
+- Set `maskFields: true` on **local Chromium** to hide every `input`,
+  `textarea` and `select` while recording. The controls keep their space and
+  stay transparent as they move, scroll or switch from password to plain text.
+  The mask covers customizable select menus and newly added controls.
+  This includes checkboxes, radio buttons and submit inputs. The mask hides
+  the controls on the live page and in screenshots, including those an agent
+  sees. Use the same recording settings when you compare screenshots.
+  With `on-first-retry`, a recorded retry can differ from a screenshot
+  baseline that shows the controls. Making fields transparent can change
+  which element receives a click. When recording starts, Chromium checks
+  the click target at the center of each visible overlap between a field
+  and another control. Keeping that target while the mask is active is
+  best effort. Bring password reveal controls into view before calling
+  `screen.startRecording()`. For attempt videos, this check runs after
+  the first successful navigation. Fields that scroll into view or are
+  inserted later stay hidden, but overlapping controls can miss clicks.
+- A [provider recording](#recording-on-the-provider) replaces the screencast
+  and ignores `size` and `quality`. Providers reject `maskFields: true`.
 - Which attempts record is the config's [`video`](/reference/config#video)
   mode.
 - On Chromium, encoding `.webm` needs ffmpeg with VP9 (`libvpx-vp9`): the binary
@@ -246,16 +262,48 @@ web({ screencast: { size: { width: 800, height: 450 }, quality: 60 } });
   offline machines without Playwright's ffmpeg or on platforms without a pinned
   build, set `E2E_FFMPEG_PATH` or put a VP9-capable `ffmpeg` on `PATH`.
 
+For a masked recording, open the page before
+[`screen.startRecording()`](/reference/screen#screen-startrecording) and
+stop recording before navigating. Masked attempt videos start after the
+first successful navigation. If the first page appears and navigation times
+out, a successful navigation retry starts recording. Calling `app.open()`
+again only activates the existing tab. Stopping before you retry navigation
+saves only the final masked view.
+
+Use a single document without embedded pages, objects, plugins or author
+shadow trees. The recorder withholds the recording for any author shadow
+tree, even one with no form controls. Next.js App Router adds an author
+shadow tree for its route announcer. As a result, the recorder withholds
+masked recordings of App Router apps. Wait for view transitions to finish
+before recording. They can show a snapshot taken before masking.
+
+The recorder checks each capture and withholds the whole recording if the
+active tab closes, the document changes, a view transition is active, a
+style overrides the mask or a check fails. A check fails when the page does
+not answer within 2 seconds. A long main-thread task or a dialog that stays
+open can block the page for that long. `app.close()` and
+`app.open({ restart: true })` are the exception. The recorder finishes the
+current clip before the tab closes and keeps it. A later failed check still
+withholds the whole recording. If capture fails, Chromium
+removes the mask and reports the error when recording stops. If cleanup fails,
+retry the operation that failed, either starting or stopping the recording.
+The checks can result in fewer distinct frames on large pages.
+
+Field masking is off by default. It doesn't hide custom editors, text
+outside controls, canvas content or system popups. Use synthetic data
+and inspect the video before sharing it.
+
 ```ts
 export interface WebScreencastOptions {
   readonly size?: ViewportSize;
   readonly quality?: number;
+  readonly maskFields?: boolean;
 }
 ```
 
 | Throws | When |
 | --- | --- |
-| `INVALID_CONFIG` | Any other `size` or `quality` value, or another key, at config load. The old `web({ video })` spelling is also refused, naming `screencast`. |
+| `INVALID_CONFIG` | Invalid `size`, `quality` or `maskFields`, an unknown key, or `maskFields: true` with another browser, a provider or a remote connection. The old `web({ video })` spelling is also refused, naming `screencast`. |
 
 #### `connect`
 

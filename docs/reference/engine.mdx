@@ -2344,8 +2344,18 @@ returns before the next start.
 - When the video mode is set explicitly, a `startVideo` that fails fails the
   launch and a `stopVideo` that fails fails cleanup. With the default mode, a
   failure of either drops the video quietly.
-- The runner decides which recordings are kept and deletes a file an attempt
-  does not keep.
+- On a `stopVideo` error, set `videoDiscarded: true` only after you complete
+  cleanup and discard the video. Set `videoDiscarded: false` when the caller
+  should retry stopping the same recording. If you omit `videoDiscarded`,
+  `screen.stopRecording()` releases the recording and MCP keeps it active
+  for retry.
+- During attempt cleanup, the runner retries a pending stop once when it
+  needs to keep the recording. Report `videoDiscarded: false` as soon as
+  the stop is interrupted. The runner does not wait for a stalled engine
+  to acknowledge cancellation. Recovery gets a separate `cleanupTimeout` budget.
+- The runner decides which recordings to keep and deletes any file an attempt
+  does not keep. When discarding, the runner ignores `POLICY_DENIED` only if
+  the engine already discarded the recording.
 - A surface that has nothing to show yet, such as one with no page open, may
   defer the capture until it does. Each segment says when it began.
 - `stopVideo` returns every segment written, in order. One segment is the
@@ -2362,7 +2372,7 @@ returns before the next start.
 
 #### Redaction
 
-- Videos are unmasked and carry `redaction: 'incomplete'`.
+- Videos are unmasked by default and always carry `redaction: 'incomplete'`.
 - A file a `download` event reports is the app's bytes. When the session
   knows a secret value, the runner rewrites a text one (`.txt`, `.csv`,
   `.json`, `.html`) and labels it `complete`.

@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { ToolSet } from 'ai';
 import { z } from 'zod';
 import type { EngineCall, SessionVideoSegment } from '@e2e-dev/core/lib/engine/surface';
+import { videoWasDiscarded } from '@e2e-dev/core/lib/internal/errors';
 import { artifactFile } from '@e2e-dev/core/lib/run/artifacts';
 
 export interface SessionRecorderOptions {
@@ -70,7 +71,12 @@ export class SessionRecorder {
       if (active === undefined) return undefined;
       if (active.stopped === undefined) {
         const at = Date.now();
-        active.stopped = { segments: await this.options.stopVideo(this.options.operation(this.options.timeoutMs)), at };
+        try {
+          active.stopped = { segments: await this.options.stopVideo(this.options.operation(this.options.timeoutMs)), at };
+        } catch (cause) {
+          if (videoWasDiscarded(cause)) this.active = undefined;
+          throw cause;
+        }
       }
       const { segments, at } = active.stopped;
       try {
@@ -147,7 +153,7 @@ export function recordingTools(recorder: RecordingControls): ToolSet {
   return {
     start_recording: {
       description:
-        'Start recording a video of the app, for a person to watch: a demo for a pull request, or evidence of a bug. Everything on screen until stop_recording is in it, unmasked. One recording at a time; start and stop as many as you need.',
+        'Start recording a video of the app, for a person to watch: a demo for a pull request, or evidence of a bug. Video is unmasked by default and may contain secrets. Call stop_recording before starting another recording.',
       inputSchema: z.object({
         name: z
           .string()

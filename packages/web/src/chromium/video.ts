@@ -5,6 +5,7 @@ import { EngineError, withTimeout, type VideoSegment, type ViewportSize } from '
 import type { WebScreencastOptions } from '../options.ts';
 import type { Session } from './cdp/connection.ts';
 import type { Ffmpeg } from './ffmpeg.ts';
+import { answered, maskStartupError, recordMaskedFields } from './video-fields.ts';
 
 const FPS = 25;
 const FRAME_GRACE_MS = 1000;
@@ -17,35 +18,58 @@ interface Segment {
   readonly encoder: FrameEncoder;
   readonly absolute: string;
   readonly startedAt: string;
-  readonly off: () => void;
+  readonly capture: { off: () => void } | { stopMasked: Awaited<ReturnType<typeof recordMaskedFields>> };
 }
 
 function bounded<T>(answer: Promise<T>): Promise<T> {
   return withTimeout(answer, CDP_TIMEOUT_MS, () => new Error('Chromium did not answer a screencast command'));
 }
 
+function incompleteCleanup(cause: unknown): EngineError {
+  const reason = cause instanceof Error ? cause.message : String(cause);
+  return new EngineError('ENGINE_FAILURE', `Video cleanup is incomplete. Retry stopping the recording. ${reason}`, { retryable: false, cause });
+}
+
 export class VideoRecorder {
   private ffmpeg: string | undefined;
   private current: Segment | undefined;
   private switching: Promise<void> = Promise.resolve();
+  private readonly deferred = new Set<() => Promise<void>>();
   private readonly finished: { absolute: string; startedAt: string }[] = [];
   private count = 0;
-  private failure: EngineError | undefined;
+  private failure: Error | undefined;
 
   constructor(private readonly dir: string, private readonly binaries: Ffmpeg, private readonly options: WebScreencastOptions = {}) {}
 
-  private enqueue(work: () => Promise<void>): Promise<void> {
+  private enqueue<T>(work: () => Promise<T>): Promise<T> {
     const pending = this.switching.then(work);
-    this.switching = pending.catch(() => undefined);
+    this.switching = pending.then(() => undefined, () => undefined);
     return pending;
+  }
+
+  private async retryCleanup(): Promise<void> {
+    for (const retry of this.deferred) {
+      await retry().catch((cause: unknown) => { throw incompleteCleanup(cause); });
+      this.deferred.delete(retry);
+    }
   }
 
   arm(session: Session | null, signal: AbortSignal = new AbortController().signal): Promise<void> {
     return this.enqueue(async () => {
       signal.throwIfAborted();
-      this.ffmpeg ??= await this.binaries.ensure(process.env, signal);
-      signal.throwIfAborted();
-      if (session !== null) await this.begin(session);
+      if (this.options.maskFields) {
+        await this.retryCleanup();
+        if (this.ffmpeg === undefined && (this.failure || this.finished.length)) await this.discard();
+      }
+      try {
+        this.ffmpeg ??= await this.binaries.ensure(process.env, signal);
+        signal.throwIfAborted();
+        if (session !== null) await this.begin(session, true);
+        if (this.options.maskFields) signal.throwIfAborted();
+      } catch (cause) {
+        if (this.options.maskFields) await this.discard();
+        throw cause;
+      }
     });
   }
 
@@ -69,25 +93,49 @@ export class VideoRecorder {
     if (screen !== undefined) void segment.encoder.frame(Buffer.from(screen.data, 'base64'));
   }
 
-  private async begin(session: Session): Promise<void> {
+  private async begin(session: Session, starting = false): Promise<void> {
     if (this.ffmpeg === undefined || this.current?.session === session) return;
     await this.end(false);
+    if (this.options.maskFields && this.failure) return;
+    try {
+      await this.startSegment(session, this.ffmpeg);
+    } catch (cause) {
+      if (!this.options.maskFields) throw cause;
+      const failure = maskStartupError(session, cause);
+      if (starting) throw failure;
+      this.failure = failure;
+    }
+  }
+
+  private async startSegment(session: Session, ffmpeg: string): Promise<void> {
     let size = this.options.size;
     if (size === undefined) {
-      const { cssVisualViewport } = await bounded(session.send('Page.getLayoutMetrics'));
+      const { cssVisualViewport } = await (this.options.maskFields ? answered : bounded)(session.send('Page.getLayoutMetrics'));
       size = { width: cssVisualViewport.clientWidth, height: cssVisualViewport.clientHeight };
     }
     const width = Math.max(2, Math.floor(size.width / 2) * 2);
     const height = Math.max(2, Math.floor(size.height / 2) * 2);
     mkdirSync(this.dir, { recursive: true });
     const absolute = path.join(this.dir, this.count === 0 ? 'video.webm' : `video-part${this.count + 1}.webm`);
-    const encoder = new FrameEncoder(this.ffmpeg, { width, height }, absolute);
+    const encoder = new FrameEncoder(ffmpeg, { width, height }, absolute);
+    if (this.options.maskFields) {
+      const startedAt = new Date().toISOString();
+      try {
+        const masked = await recordMaskedFields(session, this.options.quality ?? 90, FPS, jpeg => encoder.frame(jpeg), this.deferred);
+        this.count += 1;
+        this.current = { session, encoder, absolute, startedAt, capture: { stopMasked: masked } };
+      } catch (cause) {
+        await this.abortEncoder(encoder);
+        throw cause;
+      }
+      return;
+    }
     const off = session.on('Page.screencastFrame', (frame) => {
       void encoder.frame(Buffer.from(frame.data, 'base64'))
         .then(() => session.send('Page.screencastFrameAck', { sessionId: frame.sessionId }))
         .catch(() => undefined);
     });
-    const segment = { session, encoder, absolute, startedAt: new Date().toISOString(), off };
+    const segment = { session, encoder, absolute, startedAt: new Date().toISOString(), capture: { off } };
     try {
       await bounded(session.send('Page.startScreencast', { format: 'jpeg', quality: this.options.quality ?? 90, maxWidth: width, maxHeight: height }));
     } catch (cause) {
@@ -101,40 +149,101 @@ export class VideoRecorder {
     await this.snap(segment);
   }
 
+  private async abortEncoder(encoder: FrameEncoder): Promise<void> {
+    try {
+      await encoder.abort();
+    } catch (cause) {
+      this.deferred.add(() => encoder.abort());
+      throw cause;
+    }
+  }
+
   private async end(closed: boolean, discard = false): Promise<void> {
     const segment = this.current;
     this.current = undefined;
     if (segment === undefined) return;
     const { session, encoder, absolute, startedAt } = segment;
-    if (!closed && !discard) await this.snap(segment);
-    segment.off();
-    if (!closed) await bounded(session.send('Page.stopScreencast')).catch(() => undefined);
+    if ('stopMasked' in segment.capture) {
+      const failure = await segment.capture.stopMasked({ closed, discard });
+      if (failure) this.failure ??= failure;
+      if (failure || discard) return this.abortEncoder(encoder);
+    } else {
+      if (!closed && !discard) await this.snap(segment);
+      segment.capture.off();
+      if (!closed) await bounded(session.send('Page.stopScreencast')).catch(() => undefined);
+    }
     if (discard) return encoder.abort();
     try {
       await encoder.close();
+      if ((statSync(absolute, { throwIfNoEntry: false })?.size ?? 0) > 0) this.finished.push({ absolute, startedAt });
     } catch (cause) {
       this.failure ??= new EngineError('ENGINE_FAILURE', `video segment ${path.basename(absolute)} could not be finalized: ${cause instanceof Error ? cause.message : String(cause)}`, { retryable: false, cause });
+      if (this.options.maskFields) return this.abortEncoder(encoder);
       rmSync(absolute, { force: true });
-      return;
     }
-    if ((statSync(absolute, { throwIfNoEntry: false })?.size ?? 0) > 0) this.finished.push({ absolute, startedAt });
   }
 
-  async stop(signal?: AbortSignal): Promise<VideoSegment[]> {
-    await this.enqueue(async () => {
+  private async readFinished(): Promise<VideoSegment[]> {
+    const segments = this.options.maskFields ? this.finished : this.finished.splice(0);
+    try {
+      return await Promise.all(segments.map(async ({ absolute, startedAt }) => ({ data: await openAsBlob(absolute, { type: 'video/webm' }), startedAt })));
+    } catch (cause) {
+      if (!this.options.maskFields) throw cause;
+      this.failure = new EngineError('ENGINE_FAILURE', 'Could not open a video segment.', { retryable: false, cause });
+      return [];
+    }
+  }
+
+  stop(signal?: AbortSignal, finalSession?: Session): Promise<VideoSegment[]> {
+    return this.enqueue(async () => {
+      if (this.options.maskFields && !this.current) {
+        await this.retryCleanup();
+        signal?.throwIfAborted();
+      }
+      if (finalSession && !signal?.aborted) await this.begin(finalSession);
       this.ffmpeg = undefined;
-      await this.end(false);
+      let files: VideoSegment[];
+      try {
+        await this.end(false);
+        files = this.failure || signal?.aborted ? [] : await this.readFinished();
+        if (this.options.maskFields && this.failure) this.discardFinished();
+      } catch (cause) {
+        if (this.options.maskFields) this.failure ??= new EngineError('ENGINE_FAILURE', 'Video cleanup failed.', { retryable: false, cause });
+        throw cause;
+      }
+      signal?.throwIfAborted();
+      const failure = this.failure;
+      if (failure) {
+        if (!this.options.maskFields) throw failure;
+        if (this.deferred.size) {
+          throw incompleteCleanup(failure);
+        }
+        this.failure = undefined;
+        throw Object.assign(failure, { videoDiscarded: true });
+      }
+      this.finished.length = 0;
+      return files;
     });
-    signal?.throwIfAborted();
-    if (this.failure !== undefined) throw this.failure;
-    return Promise.all(this.finished.splice(0).map(async ({ absolute, startedAt }) => ({ data: await openAsBlob(absolute, { type: 'video/webm' }), startedAt })));
+  }
+
+  private discardFinished(): void {
+    while (this.finished.length) {
+      rmSync(this.finished.at(-1)!.absolute, { force: true });
+      this.finished.pop();
+    }
+  }
+
+  private async discard(): Promise<void> {
+    this.ffmpeg = undefined;
+    await this.end(false, true);
+    this.discardFinished();
+    this.failure = undefined;
   }
 
   abandon(_signal?: AbortSignal): Promise<void> {
     return this.enqueue(async () => {
-      this.ffmpeg = undefined;
-      await this.end(false, true);
-      for (const { absolute } of this.finished.splice(0)) rmSync(absolute, { force: true });
+      await this.discard();
+      await this.retryCleanup();
     });
   }
 }

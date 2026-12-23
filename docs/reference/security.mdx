@@ -95,6 +95,7 @@ These calls fail with `POLICY_DENIED`.
 | `vision: 'only'` when pixels are withheld | There is nothing to fall back to. |
 | A tool's input schema, or an `agent.extract` schema, nested too deep to mask its descriptions | A secret value in it can't be shown to be masked, so nothing is sent. |
 | `context.setCookies` with a cookie URL that isn't `http:` or `https:` | Only a web origin holds cookies. |
+| A Chromium recording when the recorder can't verify [field masking](/reference/web#screencast) | The entire recording is withheld. |
 | `toHaveScreenshot()` when the engine can't prove every secure field is masked | The screenshot isn't kept. |
 | An agent, executor, or MCP `upload` of a file outside the project root, a hidden file, or a file under a hidden directory | Only project files, and the sample files e2e ships (`sample:photo.png` and the rest), can leave the computer through a form. |
 | An MCP `screenshot` `path` outside the project root, hidden, or under a hidden directory | A session writes only project files, and never over `.git` or `.e2e`. |
@@ -362,7 +363,10 @@ Redaction matches strings. These pass through:
   mask from an isolated world, which these replacements do not reach,
 - a screenshot, including one sent to the model: it masks secure fields
   only, so a value the app shows elsewhere is in the image,
-- video: it masks nothing and is labeled `redaction: "incomplete"`. A
+- video: recordings are unmasked by default and always labeled
+  `redaction: "incomplete"`. Local Chromium can [hide moving form
+  controls](/reference/web#screencast) during capture. Values repeated in
+  ordinary text or drawn on a canvas can still appear. A
   recording a hosted browser or device service keeps stays with that
   service, and the report holds only its URL,
 - in an `e2e explore --changed-since` brief, a run of fewer than 8

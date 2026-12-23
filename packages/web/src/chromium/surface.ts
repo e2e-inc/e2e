@@ -177,7 +177,7 @@ interface AttemptRecording {
   pageOpened(session: Session): Promise<void>;
   pageClosing(): Promise<void>;
   pageClosed(next?: Session): Promise<void>;
-  stop(signal: AbortSignal): Promise<readonly VideoSegment[]>;
+  stop(signal: AbortSignal, finalSession?: Session): Promise<readonly VideoSegment[]>;
   abandon(signal: AbortSignal): Promise<void>;
 }
 
@@ -290,7 +290,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
   readonly storage?: EngineStorage;
   readonly artifacts: EngineArtifacts = {
     screenshot: (options, call) => this.screenshot(options, call),
-    startVideo: (call) => this.guard(call, 'video', (current) => this.video.arm(this.shown?.page.session ?? null, current.signal)),
+    startVideo: (call) => this.guard(call, 'video', (current) => this.video.arm(this.videoSession() ?? null, current.signal)),
     stopVideo: (call) => this.collectVideo(call),
   };
   readonly handlers: BackgroundHandlers;
@@ -948,7 +948,8 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     }
     this.binding = binding;
     this.invalidate();
-    if (this.shown !== undefined) await this.video.pageOpened(this.shown.page.session);
+    const session = this.videoSession();
+    if (session) await this.video.pageOpened(session);
   }
 
   openTabs(): readonly ChromiumTab[] {
@@ -1023,7 +1024,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     try {
       this.check(token);
       signal.throwIfAborted();
-      await this.video.pageOpened(page.session);
+      if (!this.settings.screencast.maskFields) await this.video.pageOpened(page.session);
       this.check(token);
       signal.throwIfAborted();
       const tab = this.adopt(page, undefined, 'attempt');
@@ -1116,7 +1117,9 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     signal?.throwIfAborted();
     if (!this.isOpen(tab)) return;
     this.publish(tab);
-    await this.video.pageOpened(tab.page.session);
+    const session = this.videoSession();
+    if (session) await this.video.pageOpened(session);
+    else await this.video.pageClosing();
   }
 
   private publish(tab: ChromiumTab): void {
@@ -1156,7 +1159,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     } else {
       this.publish(next);
     }
-    return this.video.pageClosed(next?.page.session);
+    return this.video.pageClosed(this.videoSession());
   }
 
   private returnTo(closed: ChromiumTab): ChromiumTab | undefined {
@@ -1484,6 +1487,9 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
         uncommitted.needsNavigation = false;
         uncommitted = undefined;
       }
+      if (options.openPage === true && this.settings.screencast.maskFields && this.shown === tab && !operation.signal.aborted) {
+        await this.video.pageOpened(page.session);
+      }
     };
     this.navigations.add(watch);
     try {
@@ -1762,14 +1768,22 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     return open.length >= 2 && active >= 0 ? { ...snapshot, screens: { count: open.length, active } } : snapshot;
   }
 
+  private videoSession(): Session | undefined {
+    if (this.settings.screencast.maskFields && this.shown?.needsNavigation) return undefined;
+    return this.shown?.page.session;
+  }
+
   private async collectVideo(operation: EngineCall): Promise<readonly VideoSegment[]> {
     try {
       return await withConnectionBudget(operation, 'video', async (remaining) => {
         await this.tabWork;
-        return this.video.stop(remaining().signal);
+        const { signal } = remaining();
+        return this.video.stop(signal, this.settings.screencast.maskFields ? this.videoSession() : undefined);
       });
     } catch (cause) {
-      throw translateCdpError(cause, 'video');
+      const error = translateCdpError(cause, 'video');
+      if (this.settings.screencast.maskFields && !('videoDiscarded' in error)) Object.assign(error, { videoDiscarded: false });
+      throw error;
     }
   }
 }

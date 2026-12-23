@@ -2,11 +2,12 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { defineEngine, type EngineEvent } from '@e2e-dev/core/lib/engine/index';
+import { ConfigurationError, defineEngine, EngineError, type EngineEvent } from '@e2e-dev/core/lib/engine/index';
 import type { EngineCall, SessionVideoSegment, TargetSession } from '@e2e-dev/core/lib/engine/surface';
 import { sessionRecordings } from '@e2e-dev/core/lib/run/recordings';
 import type { ArtifactSink } from '@e2e-dev/core/lib/run/client';
 import { attemptFixtures } from '../helpers/attempt-fixtures.ts';
+import { startWith } from '../helpers/fake-engine.ts';
 
 const operation: EngineCall = { signal: new AbortController().signal, timeoutMs: 1_000, origin: 'test' };
 
@@ -18,7 +19,7 @@ describe('screen recordings', () => {
   let registered: { kind: string; path: string; startedAt: string | undefined }[];
   let linked: string[];
 
-  const session = (video = true) =>
+  const session = (video = true, stopFailure?: Error) =>
     ({
       artifacts: {
         screenshot: async () => 'screenshots/001.png',
@@ -30,6 +31,7 @@ describe('screen recordings', () => {
               },
               stopVideo: async (): Promise<readonly SessionVideoSegment[]> => {
                 calls.push('stop');
+                if (stopFailure) throw stopFailure;
                 return written.map((relative) => {
                   if (relative.startsWith('https://')) return { url: relative, mediaType: 'video/mp4', startedAt: '2026-10-27T10:00:00.000Z' };
                   mkdirSync(path.dirname(path.join(dir, relative)), { recursive: true });
@@ -121,6 +123,79 @@ describe('screen recordings', () => {
     expect(await recordings.stopAttemptVideo(operation)).toEqual([{ path: 'video/video.webm', startedAt: '2026-10-27T10:00:00.000Z' }]);
     await recordings.startSpan('after', operation);
     expect(calls).toEqual(['start', 'stop', 'start']);
+  });
+
+  it('ignores a withheld video only when the attempt would discard it', async () => {
+    const denied = Object.assign(new ConfigurationError('POLICY_DENIED', 'Recording withheld'), { videoDiscarded: true });
+    const recordings = sessionRecordings(session(true, denied), 'web');
+    await recordings.startAttemptVideo(operation);
+    await expect(recordings.stopAttemptVideo(operation, { discard: true })).resolves.toEqual([]);
+    await recordings.startAttemptVideo(operation);
+    await expect(recordings.stopAttemptVideo(operation, { discard: false })).rejects.toBe(denied);
+
+    const invalid = Object.assign(new ConfigurationError('INVALID_CONFIG', 'Invalid recording settings'), { videoDiscarded: true });
+    const misconfigured = sessionRecordings(session(true, invalid), 'web');
+    await misconfigured.startAttemptVideo(operation);
+    await expect(misconfigured.stopAttemptVideo(operation, { discard: true })).rejects.toBe(invalid);
+
+    const other = new ConfigurationError('POLICY_DENIED', 'Provider blocked the stop');
+    const refused = sessionRecordings(session(true, other), 'web');
+    await refused.startAttemptVideo(operation);
+    await expect(refused.stopAttemptVideo(operation, { discard: true })).rejects.toBe(other);
+
+    const timeout = Object.assign(new EngineError('OPERATION_TIMEOUT', 'Mask check timed out', { retryable: false }), { videoDiscarded: true });
+    const stalled = sessionRecordings(session(true, timeout), 'web');
+    await stalled.startAttemptVideo(operation);
+    await expect(stalled.stopAttemptVideo(operation, { discard: true })).rejects.toBe(timeout);
+
+    const broken = sessionRecordings(session(true, new Error('disk full')), 'web');
+    await broken.startAttemptVideo(operation);
+    await expect(broken.stopAttemptVideo(operation, { discard: true })).rejects.toThrow('disk full');
+  });
+
+  async function interruptedRecording(videoDiscarded: boolean | undefined) {
+    let first = true;
+    const engine = defineEngine({
+      name: 'toy',
+      version: '1.0.0',
+      platform: 'toy',
+      appIdentity: () => 'toy',
+      start: startWith({ artifacts: {
+        screenshot: async () => new Blob(),
+        startVideo: async () => undefined,
+        stopVideo: async () => {
+          if (first) {
+            first = false;
+            const error = new Error('stop interrupted');
+            throw videoDiscarded === undefined ? error : Object.assign(error, { videoDiscarded });
+          }
+          return [{ data: new Blob(['saved'], { type: 'video/webm' }), startedAt: '2026-10-27T10:00:00.000Z' }];
+        },
+      } }),
+    });
+    const { fixtures: { screen } } = await attemptFixtures(engine, { artifacts: sink() });
+    await screen.startRecording({ name: 'original' });
+    return screen;
+  }
+
+  it('recovers the original recording once when the engine reports a pending stop', async () => {
+    const screen = await interruptedRecording(false);
+    await expect(screen.stopRecording()).rejects.toThrow('stop interrupted');
+    await expect(screen.startRecording()).rejects.toThrow('already running');
+    const [video] = await screen.stopRecording();
+    expect(video).toMatchObject({ path: path.join(dir, 'recordings', '001-original.webm') });
+    await expect(screen.stopRecording()).rejects.toThrow('no recording is running');
+    expect(registered).toHaveLength(1);
+  });
+
+  it.each([true, undefined])('releases the recording after a stop error with videoDiscarded set to %s', async (videoDiscarded) => {
+    const screen = await interruptedRecording(videoDiscarded);
+    await expect(screen.stopRecording()).rejects.toThrow('stop interrupted');
+    await expect(screen.stopRecording()).rejects.toThrow('no recording is running');
+    await screen.startRecording({ name: 'next' });
+    const [video] = await screen.stopRecording();
+    expect(video).toMatchObject({ path: path.join(dir, 'recordings', '002-next.webm') });
+    expect(registered).toHaveLength(1);
   });
 
   it('refuses a second span, also while the first one stops, and a stop with nothing running', async () => {
