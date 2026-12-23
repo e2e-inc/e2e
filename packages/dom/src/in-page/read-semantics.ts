@@ -703,6 +703,10 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       for (let child = firstChildOf(shadow ?? node); child !== null; child = nextSiblingOf(child)) kids.push(child);
       return kids;
     };
+    const outOfFlow = (child: Element): boolean => {
+      const childStyle = styleOf(child);
+      return childStyle !== undefined && childStyle.display !== 'contents' && /^(absolute|fixed)$/.test(childStyle.position);
+    };
     const firstGlyph = (node: Node): number | null => {
       for (const child of flatChildrenOf(node)) {
         if (child.nodeType === 3) {
@@ -712,7 +716,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
           range.setEnd(child, at + 1);
           const rect = range.getBoundingClientRect();
           if (rect.height > 0) return rect.top + rect.height / 2;
-        } else if (child.nodeType === 1 && UNPAINTED_TEXT_TAGS.indexOf(localOf(child as Element)) === -1 && !/^(absolute|fixed)$/.test(styleOf(child as Element)?.position ?? '')) {
+        } else if (child.nodeType === 1 && UNPAINTED_TEXT_TAGS.indexOf(localOf(child as Element)) === -1 && !outOfFlow(child as Element)) {
           const middle = firstGlyph(child);
           if (middle !== null) return middle;
         }

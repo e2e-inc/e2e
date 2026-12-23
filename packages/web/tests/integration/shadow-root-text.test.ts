@@ -31,6 +31,8 @@ data</intro-slot></div>
   <p data-testid="intro-host" class="intro"><plain-host></plain-host><br>data <x-icon></x-icon></p>
   <p data-testid="intro-abs" class="intro" style="position: relative; white-space: pre-line; margin: 0 0 60px"><span style="position: absolute; top: 40px">zz</span>How to export
 data <x-icon></x-icon></p>
+  <p data-testid="intro-contents" class="intro" style="white-space: pre-line"><span style="display: contents; position: absolute">How to export</span>
+data <x-icon></x-icon></p>
   <drop-down data-testid="menu"><div>Delete item</div></drop-down>
   <details data-testid="folded"><summary>More</summary><p data-testid="inside">Folded <x-icon></x-icon></p></details>
   <div contenteditable data-testid="editor"><div>A   B</div><x-icon></x-icon></div>
@@ -119,6 +121,7 @@ describe('text an open shadow root renders', () => {
     expect(await texts(byTestId('intro-slot'))).toEqual(['HOW TO EXPORT data *']);
     expect(await texts(byTestId('intro-host'))).toEqual(['ONLY SHADOW data *']);
     expect(await texts(byTestId('intro-abs'))).toEqual(['zz HOW TO EXPORT data *']);
+    expect(await texts(byTestId('intro-contents'))).toEqual(['HOW TO EXPORT data *']);
     expect(await texts(byTestId('menu'))).toEqual(['Menu']);
   });
 
