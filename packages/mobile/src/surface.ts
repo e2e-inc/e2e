@@ -1920,14 +1920,21 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     if (operation.origin === 'test') this.skippedStabilizationAt = Date.now();
   }
 
-  private async settled(entry: NodeBinding, operation: EngineCall, budget: InputBudget, input: boolean, read: boolean): Promise<NodeBinding> {
+  private async settled(
+    entry: NodeBinding,
+    operation: EngineCall,
+    budget: InputBudget,
+    input: boolean,
+    read: boolean,
+    pick?: (index: readonly ProjectedNode[]) => ProjectedNode | undefined,
+  ): Promise<NodeBinding> {
     let current = entry;
     let fresh = !read;
     for (;;) {
       const wait = this.transitionWait(current);
       if (wait === 0 && fresh) return current;
       await this.waitOutTransition(operation, budget, wait);
-      current = await this.relocated(current, operation, budget, input);
+      current = await this.relocated(current, operation, budget, input, pick);
       fresh = true;
     }
   }
@@ -2121,16 +2128,14 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         const { locatedBy } = covered;
         const pick = (index: readonly ProjectedNode[]): ProjectedNode => this.onlyMatch(locatedBy, entry, index, action.kind === 'press');
         target = await this.relocated(entry, operation, input, filling, pick);
-        if (steadyUntil > Date.now()) {
-          const steadyingFrom = Date.now();
-          target = await this.steadied(target, operation, input, filling, steadyUntil, pick);
-          tryStartedAt += Date.now() - steadyingFrom;
-        }
-        const wait = this.transitionWait(target);
-        if (wait > 0) {
-          await this.waitOutTransition(operation, input, wait);
-          tryStartedAt = Date.now();
-          target = await this.relocated(entry, operation, input, filling, pick);
+        const waitingFrom = Date.now();
+        try {
+          target = await this.settled(target, operation, input, filling, false, pick);
+          if (steadyUntil > Date.now()) {
+            target = await this.settled(await this.steadied(target, operation, input, filling, steadyUntil, pick), operation, input, filling, false, pick);
+          }
+        } finally {
+          tryStartedAt += Date.now() - waitingFrom;
         }
         if (filling && !target.takesText) throw refuseFill(target);
       }
