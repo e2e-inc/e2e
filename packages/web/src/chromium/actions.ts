@@ -1061,7 +1061,8 @@ async function hoverOnce(step: Step): Promise<string | undefined> {
     }
     const before = target.ownBox;
     const now = after.box;
-    if (before !== null && now !== null && sameBox(before, now) && !(await frameMoved(step, target))) return undefined;
+    const settled = after.hit || (before !== null && now !== null && sameBox(before, now));
+    if (settled && !(await frameMoved(step, target))) return undefined;
     if (after.reached && now !== null && !(await op(step, 'hitTest', now.x + now.width / 2, now.y + now.height / 2)).ok) return undefined;
   } finally {
     const release = (): void => step.page.releaseGroup(step.frameId, group);

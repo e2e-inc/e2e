@@ -2465,7 +2465,7 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
-  it('hover follows a target that parent hover shifts out from under the pointer, allows disabled targets, and succeeds when its own move covers, moves, or remounts the target', async () => {
+  it('hover follows a target that parent hover shifts out from under the pointer, allows disabled targets, and succeeds when its own move covers, moves, or remounts the target without moving the pointer again', async () => {
     const own = await tab('/plain');
     try {
       await own.evaluateMainWorld(
@@ -2506,6 +2506,11 @@ describe('CdpPage regressions on real Chromium', () => {
       await performOnNode(own, reg, launcherRef, { kind: 'hover' }, call(3_000));
       expect(await own.evaluateMainWorld(own.mainFrame, `document.querySelector('#drawer').hidden`)).toBe(false);
       await own.evaluateMainWorld(own.mainFrame, `document.querySelector('#drawer').remove()`);
+
+      await own.evaluateMainWorld(own.mainFrame, `document.body.insertAdjacentHTML('beforeend', '<button id="marker" onmousemove="this.dataset.x = event.clientX; this.style.left = \\'400px\\'" style="position:absolute;left:20px;top:500px;width:80px;height:40px">Station</button>')`);
+      const markerRef = (await locate(own, selectorNode('#marker'), { registry: reg, settings: { testIdAttribute: 'data-testid', site: undefined, base64Transfer: true }, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes[0]!.ref;
+      await performOnNode(own, reg, markerRef, { kind: 'hover' }, call(3_000));
+      expect(await own.evaluateMainWorld(own.mainFrame, `document.querySelector('#marker').dataset.x`)).toBe('60');
 
       await own.evaluateMainWorld(own.mainFrame, `(() => {
         document.body.insertAdjacentHTML('beforeend', '<button id="remounts" style="position:absolute;left:300px;top:300px;width:140px;height:44px">Task actions</button><div id="remount-tip" hidden style="position:absolute;left:294px;top:290px;width:160px;height:64px;background:#9e9">Reassign</div>');
