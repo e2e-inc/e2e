@@ -79,7 +79,7 @@ export async function waitReady<K extends ReadinessCheck>(target: NodeTarget, ch
   });
 }
 
-export async function waitFrameShown(target: NodeTarget): Promise<void> {
+export async function waitFrameShown(target: NodeTarget, stillMatches: () => Promise<void>): Promise<void> {
   if (target.frameId === target.page.mainFrame) return;
   let reason = '';
   await pollCondition({
@@ -87,6 +87,8 @@ export async function waitFrameShown(target: NodeTarget): Promise<void> {
     signal: target.call.signal,
     negated: false,
     evaluate: async () => {
+      await op(target, 'box');
+      await stillMatches();
       const shown = await target.page.checkFrameAncestors(target.frameId, false);
       if (!shown.ok) reason = shown.reason;
       return shown.ok;
