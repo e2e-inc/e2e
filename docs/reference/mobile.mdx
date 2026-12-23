@@ -912,8 +912,8 @@ await expect(screen.aboveKeyboard(reply)).toBeVisible();
 ```
 
 The locator reads the control and keyboard in one capture on every lookup. A
-tap, swipe, or `scrollTo()` checks again when it resolves the target. The usual
-visibility and tap rules still apply.
+tap, swipe, `scrollTo()`, or `scrollIntoView()` checks again when it resolves
+the target. The usual visibility and tap rules still apply.
 
 The keyboard must be open. A lookup that finds the keyboard hidden, off
 screen, or still moving reads again for at least 1.75 seconds, the time a

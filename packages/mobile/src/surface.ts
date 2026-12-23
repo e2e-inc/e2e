@@ -2245,6 +2245,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
           const { raw, projected } = await this.fullCapture(operation, input);
           const found = this.refind(target, projected.index);
           if (found === undefined) throw new EngineError('NODE_STALE', `node ${target.id} is gone from the screen; re-resolve`, { retryable: true });
+          this.rebind(target, found, projected);
           const container = scrollBoxOf(found.parent);
           const rect = found.node.rect;
           if (container === undefined || rect === undefined || projected.originUnknown) return undefined;

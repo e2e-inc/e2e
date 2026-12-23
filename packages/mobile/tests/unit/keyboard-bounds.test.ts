@@ -394,6 +394,39 @@ describe('screen.aboveKeyboard', () => {
     expect(swipes()).toBeGreaterThan(0);
   });
 
+  const cutRow = (y: number) => [
+    ...SETTINGS_NODES.slice(0, 1),
+    { ref: '@e30', index: 1, parentIndex: 0, depth: 1, type: 'ScrollView', rect: { x: 0, y: 100, width: 390, height: 600 } },
+    { ref: '@e31', index: 2, parentIndex: 1, depth: 2, type: 'button', label: 'Row', enabled: true, hittable: true, rect: { x: 0, y, width: 390, height: 44 } },
+  ];
+
+  it.each([
+    ['scrollIntoView', 'the keyboard closes', 80, { kind: 'absent' }],
+    ['scrollIntoView', 'the control slides behind the keyboard', 480, undefined],
+    ['tap', 'the keyboard closes', 80, { kind: 'absent' }],
+    ['tap', 'the control slides behind the keyboard', 480, undefined],
+    ['screenshot', 'the keyboard closes', 80, { kind: 'absent' }],
+    ['screenshot', 'the control slides behind the keyboard', 480, undefined],
+  ] as const)('sends no input for %s when %s before the control is scrolled into view', async (action, _change, movedTo, changed) => {
+    autoAdvanceTimers();
+    const h = harness({ transition: 0, snapshot: 'interactive' });
+    await using context = await launch(h.engine);
+    await context.app.open();
+    const open = { kind: 'visible', frame: { x: 0, y: 500, width: 390, height: 344 } };
+    const row = context.screen.aboveKeyboard(context.screen.getByRole('button', { name: 'Row' }));
+    const inputs = () => h.fake.methods().filter((name) => name === 'interactions.pan' || name === 'interactions.press');
+    const act = { scrollIntoView: () => row.scrollIntoView({ timeout: 1_000 }), tap: () => row.tap({ position: { x: 5, y: 30 }, timeout: 1_000 }), screenshot: () => row.screenshot() }[action];
+    let reads = 0;
+    h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, viewport, nodes: cutRow(++reads === 1 ? 80 : movedTo), keyboard: reads === 1 ? open : changed ?? open }));
+    await expect(act()).rejects.toMatchObject({ code: expect.stringMatching(/^(LOCATOR_NOT_FOUND|ACTION_FAILED)$/) });
+    expect(reads).toBeGreaterThan(1);
+    expect(inputs()).toEqual([]);
+
+    h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, viewport, nodes: cutRow(80), keyboard: open }));
+    await row.scrollIntoView();
+    expect(inputs()).toEqual(['interactions.pan']);
+  });
+
   it('keeps a drop target from the newest unnumbered capture as it was located', async () => {
     autoAdvanceTimers();
     const h = harness({ transition: 0 });
