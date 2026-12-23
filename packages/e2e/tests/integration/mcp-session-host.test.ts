@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { ConfigurationError } from '@e2e-dev/core/engine';
 import { createFakeEngine, FAKE_APP_URL, type FakeEngineBehavior, type FakeEngineHandle } from '../helpers/fake-engine.ts';
 import { freePort } from '../helpers/free-port.ts';
 import { gate } from '../helpers/gate.ts';
@@ -51,7 +52,7 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     readonly maxSessions?: number;
     readonly maxSteps?: number;
     readonly video?: RecordingMode;
-    readonly target?: Pick<Target, 'needs' | 'identity'>;
+    readonly target?: Pick<Target, 'needs' | 'appIdentity'>;
     readonly loaded?: Promise<void>;
     readonly evaluate?: (configPath: string) => void;
     readonly onSessionEnd?: (summary: McpSessionSummary) => void;
@@ -163,6 +164,15 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     const methods = fake.operations.map((operation) => operation.method);
     expect(methods.indexOf('restart')).toBeGreaterThan(-1);
     expect(methods.indexOf('restart')).toBeLessThan(methods.indexOf('observe'));
+    await device.close('done');
+  });
+
+  it("redacts a configured secret in the target's appIdentity from the opening text", async () => {
+    const fake = createFakeEngine({ device: true, app: { bundleId: 'com.example.greeter' } });
+    const device = host(() => fake, { secrets: { tenant: 'identity-tenant-1' }, target: { appIdentity: 'greeter-identity-tenant-1' } });
+    const { text } = await device.open({});
+    expect(text).toContain('App: greeter-<secret:tenant>, launched fresh.');
+    expect(text).not.toContain('identity-tenant-1');
     await device.close('done');
   });
 
@@ -875,6 +885,29 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     await coded.close('done');
   });
 
+  it('refuses locate where the engine blocks only the agent, while run_code still reads the screen', async () => {
+    const node = { ref: { id: 'n1', revision: '' }, role: 'heading', name: 'Private', states: { hidden: false } };
+    const fake = createFakeEngine({
+      locate: (_expression, { origin }) => {
+        if (origin === 'agent') throw new ConfigurationError('POLICY_DENIED', 'the app hides this screen from the agent');
+        return [node];
+      },
+    });
+    const blocked = host(() => fake);
+    const id = sessionId(await blocked.open({}));
+    const signal = new AbortController().signal;
+    try {
+      const located = await blocked.call(id, 'locate', { role: 'heading' }, { signal });
+      expect(located.errorCode).toBe('POLICY_DENIED');
+      expect(JSON.stringify(located.result)).not.toContain('Private');
+
+      const { result } = await blocked.call(id, 'run_code', { code: "return await screen.getByRole('heading').count();" }, { signal });
+      expect(result.content).toEqual([expect.objectContaining({ text: expect.stringContaining('Returned: 1') })]);
+    } finally {
+      await blocked.close('done', id);
+    }
+  });
+
   it('fails run_code at its time limit even when the code catches the failure the limit causes', async () => {
     const coded = host(() => createFakeEngine({ gadget: true }));
     const id = sessionId(await coded.open({}));
@@ -1051,6 +1084,7 @@ require('./server.cjs');
     });
     const first = sessionId(await shared.open({}));
     try {
+      expect(logs).toContain(`info: service: service "app": listening at http://127.0.0.1:${port}/`);
       writeFileSync(path.join(dir, 'crash'), '');
       await expect.poll(
         () => logs.find((entry) => entry.startsWith('warning: service: service "app": the server exited with code 1 after becoming ready')),

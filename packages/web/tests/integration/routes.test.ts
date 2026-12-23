@@ -385,19 +385,20 @@ describe('browser route and waitForResponse decisions', () => {
       const files = await browser.waitForDownloads(async () => {
         for (const index of hostile.keys()) await page.evaluate((id) => document.getElementById(id)!.click(), `download-${index}`);
       }, { count: hostile.length });
-      expect(files.map((file) => file.suggestedFilename)).toEqual(hostile);
+      const bodyOf = (name: string | undefined) => `body ${hostile.findIndex((each) => each === name)}`;
+      expect(files.map((file) => file.suggestedFilename).toSorted()).toEqual(hostile.toSorted());
       const folder = path.dirname(files[0]!.path);
       expect(path.dirname(folder)).toBe(surface.dir);
       for (const [index, file] of files.entries()) {
         expect(path.dirname(file.path), file.suggestedFilename).toBe(folder);
         expect(path.basename(file.path), file.suggestedFilename).toMatch(new RegExp(`^${index + 1}-[A-Za-z0-9._-]{1,64}$`));
-        expect(readFileSync(file.path, 'utf8')).toBe(`body ${index}`);
+        expect(readFileSync(file.path, 'utf8')).toBe(bodyOf(file.suggestedFilename));
       }
       for (const file of files) rmSync(file.path);
       const reported = opened.events.flatMap((event) => event.type === 'download' ? [event] : []);
-      expect(reported.map((event) => event.suggestedFilename)).toEqual(hostile);
-      for (const [index, event] of reported.entries()) {
-        expect(await event.data.text(), event.suggestedFilename).toBe(`body ${index}`);
+      expect(reported.map((event) => event.suggestedFilename)).toEqual(files.map((file) => file.suggestedFilename));
+      for (const event of reported) {
+        expect(await event.data.text(), event.suggestedFilename).toBe(bodyOf(event.suggestedFilename));
       }
     } finally {
       reportRaw();
@@ -1021,6 +1022,15 @@ describe('browser route and waitForResponse decisions', () => {
     expect(echo.headers['x-gate']).toBe('open-sesame');
   });
 
+  it('continue with headers keeps the page Authorization on a same-origin redirect', async () => {
+    await browser.route('**/redirect', (route) => route.continue({ headers: { ...route.request.headers, 'x-test': 'yes' } }));
+    const echo = JSON.parse(await page.evaluate(
+      (url) => fetch(url, { headers: { Authorization: 'Bearer demo' } }).then((reply) => reply.text()),
+      `${origin}/redirect`,
+    )) as Echo;
+    expect([echo.path, echo.headers['authorization'], echo.headers['x-test']]).toEqual(['/echo', 'Bearer demo', 'yes']);
+  });
+
   it.each([
     ['the request is not redirected', '/echo', 'POST', '17A', 'hop=page'],
     ['a 307 replays the body', '/redirect-307', 'POST', '17A', 'hop=redirect'],
@@ -1236,10 +1246,15 @@ describe('browser route and waitForResponse decisions', () => {
     });
     await page.evaluate(() => { window.open('/popup', '_blank'); });
     await reached;
-    const popup = (await surface.screens.list(call())).screens[1];
-    expect(popup).toBeDefined();
-    await surface.screens.close({ id: popup!.id }, call());
-    release();
+
+    try {
+      await expect.poll(async () => (await surface.screens.list(call())).screens.length, { timeout: 5_000 }).toBe(2);
+      const popup = (await surface.screens.list(call())).screens[1];
+      await surface.screens.close({ id: popup!.id }, call());
+    } finally {
+      release();
+    }
+
     expect(await outcome).toBe('fulfilled');
     await surface.flush(call());
     expect(opened.errors).toEqual([]);

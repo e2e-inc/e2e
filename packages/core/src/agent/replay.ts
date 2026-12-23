@@ -1,6 +1,6 @@
-import { isRelocatableDescriptor, MAIN_LIST_SHARE, matchedTierRank, relocateDescriptor, relocationGroupCounter, type RelocationFailure, type RelocationResult } from '../cache/relocate.ts';
+import { fieldsEqual, hasTwinsWithoutTestId, isRelocatableDescriptor, MAIN_LIST_SHARE, matchedTierRank, relocateDescriptor, relocationGroupCounter, type RelocationFailure, type RelocationResult } from '../cache/relocate.ts';
 import type { CompletedToolCall } from '../cache/recorder.ts';
-import { toolOutputDigest, type ParamTemplate } from '../cache/template.ts';
+import { canonicalDigest } from '../internal/ids.ts';
 import {
   isNodeAction,
   isTapActionName,
@@ -17,6 +17,7 @@ import { hasCause } from '../internal/errors.ts';
 import { clampToViewport, containsPoint, type Box } from '../internal/geometry.ts';
 import { sleep } from '../internal/time.ts';
 import type { JsonValue, ScrollDirection } from '../types.ts';
+import { describeTarget } from './actions.ts';
 import {
   isRuntimeHardStop,
   type ExecutorActions,
@@ -150,7 +151,10 @@ function planCall(action: Exclude<RecordedAction, { readonly name: 'callTool' }>
       return {
         kind: 'targeted',
         descriptor: action.target,
-        invoke: (t) => actions.type(t, action.value),
+        invoke: async (t) => {
+          if (typeof action.value === 'string') await actions.type(t, action.value);
+          else await actions.typeParam(t, action.value.param);
+        },
       };
     case 'typeSecret':
       return {
@@ -219,7 +223,6 @@ function planCall(action: Exclude<RecordedAction, { readonly name: 'callTool' }>
 export interface ReplayOptions {
   readonly initial?: SemanticScreen;
   readonly looksBeforeFree?: () => boolean;
-  readonly templates?: readonly ParamTemplate[];
 }
 
 export async function replayTrace(
@@ -266,8 +269,7 @@ export async function replayTrace(
           ? { ...stop('gap', undefined, result.why), toolStop: { tool: action.tool, kind: 'uncacheable' } }
           : stop('action-failed', undefined, result.why);
       }
-      const outputDigest = toolOutputDigest(result.output, options.templates ?? []);
-      if (outputDigest === undefined) return { ...stop('gap', undefined, 'tool output cannot be cached'), toolStop: { tool: action.tool, kind: 'uncacheable' } };
+      const outputDigest = canonicalDigest(result.output);
       host.commitReplayedTool({ tool: action.tool, input: action.input, output: result.output });
       toolOutputs.set(position, result.output);
       if (outputDigest !== action.outputDigest) return { ...stop('gap', action.summary, 'tool output changed'), toolStop: { tool: action.tool, kind: 'changed' } };
@@ -287,7 +289,7 @@ export async function replayTrace(
         case 'targeted': {
           const relocated = await relocate(host, planned.descriptor, look);
           if (relocated.kind === 'failed') return stop(relocated.failure);
-          await planned.invoke({ id: relocated.id });
+          await planned.invoke(new ReplayTarget(planned.descriptor, relocated));
           break;
         }
         case 'free':
@@ -320,7 +322,7 @@ export async function replayTrace(
           const ends = await relocateEnds(host, planned.source, planned.destination, look);
           const [from, to] = ends?.ends ?? [];
           if (from?.kind !== 'found' || to?.kind !== 'found') return stop(endsFailure(ends));
-          await host.actions.drag({ id: from.id }, { id: to.id });
+          await host.actions.drag(new ReplayTarget(planned.source, from), new ReplayTarget(planned.destination, to));
           break;
         }
         case 'point': {
@@ -411,7 +413,7 @@ async function relocate(
       return retryable(failed, descriptor) ? undefined : last;
     }
     const node = screen.nodes.get(result.id);
-    const found = node === undefined ? undefined : { ...result, node, screen };
+    const found = node === undefined ? undefined : { ...result, node, screen, rank };
     if (found !== undefined && usable(found)) return found;
     waitingForBox ||= found !== undefined;
     if (!refused) last = { kind: 'failed', failure: 'target-not-found' };
@@ -447,7 +449,7 @@ async function relocateEnds(
     if (result.kind === 'found') {
       const node = screen.nodes.get(result.id);
       if (node === undefined) return { relocated: { kind: 'failed', failure: 'target-not-found' }, wait: true };
-      return { relocated: { ...result, node, screen }, wait: false };
+      return { relocated: { ...result, node, screen, rank }, wait: false };
     }
     if (result.failure === 'target-ambiguous' && result.twinLeft === true) refused.add(descriptor);
     if (result.failure === 'target-ambiguous' && !refused.has(descriptor) && waitingForBox.has(descriptor)) {
@@ -539,7 +541,49 @@ function retryable(result: Extract<RelocationResult, { kind: 'failed' }>, descri
   return result.twinLeft === true || descriptor.position !== undefined;
 }
 
-type Found = Extract<RelocationResult, { kind: 'found' }> & { readonly node: RedactedNode; readonly screen: SemanticScreen };
+type Found = Extract<RelocationResult, { kind: 'found' }> & {
+  readonly node: RedactedNode;
+  readonly screen: SemanticScreen;
+  readonly rank: number | undefined;
+};
+
+export class ReplayTarget implements ExecutorTarget {
+  readonly id: string;
+  readonly #descriptor: TraceTargetDescriptor;
+  readonly #original: ObservedNodes;
+  #held: number | undefined;
+  #observed: TraceTargetDescriptor | undefined;
+  #twinned: boolean;
+
+  constructor(descriptor: TraceTargetDescriptor, found: Found) {
+    this.id = found.id;
+    this.#descriptor = descriptor;
+    this.#original = found.screen.nodes;
+    this.#held = found.rank;
+    this.#observed = describeTarget(found.node);
+    this.#twinned = hasTwinsWithoutTestId(found.node, undefined, found.screen.nodes);
+  }
+
+  matches(node: RedactedNode, nodes: ObservedNodes): boolean {
+    if (nodes === this.#original) return node.ref.id === this.id;
+    const rank = matchedTierRank(this.#descriptor, nodes);
+    const result = heldToTier(relocateDescriptor(this.#descriptor, nodes), this.#held, rank);
+    this.#held = strongerTier(this.#held, rank);
+    if (result.kind !== 'found' || result.id !== node.ref.id) return false;
+    const observed = this.#observed;
+    const candidate = describeTarget(node);
+    if (observed === undefined || candidate === undefined) return false;
+    if (!fieldsEqual(observed, candidate, ['role', 'name', 'placeholder', 'inputPurpose'])) return false;
+    if (observed.name === undefined && observed.testId === undefined && !fieldsEqual(observed, candidate, ['text'])) return false;
+    if (observed.testId !== undefined && candidate.testId !== observed.testId) {
+      const same = relocateDescriptor({ ...observed, ...(this.#twinned ? { twinsWithoutTestId: true } : {}) }, nodes);
+      if (same.kind !== 'found' || same.id !== node.ref.id) return false;
+    }
+    this.#observed = candidate;
+    this.#twinned ||= hasTwinsWithoutTestId(node, undefined, nodes);
+    return true;
+  }
+}
 
 type Relocated =
   | Found
@@ -673,7 +717,7 @@ async function scrollOnce(
   if (list !== undefined) {
     const relocated = await relocate(host, list.descriptor, look);
     if (relocated.kind === 'found') {
-      await host.actions.scroll(direction, { id: relocated.id });
+      await host.actions.scroll(direction, new ReplayTarget(list.descriptor, relocated));
       return { kind: 'list' };
     }
     const twinLeft = relocated.failure === 'target-ambiguous' && relocated.twinLeft === true;

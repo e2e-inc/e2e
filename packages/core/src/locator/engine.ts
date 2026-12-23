@@ -92,10 +92,11 @@ export class LocatorEngine {
   private constructor(
     private readonly shared: SharedOptions,
     readonly screen: string | undefined,
+    private readonly origin: EngineCall['origin'],
   ) {}
 
   static create(options: LocatorEngineOptions): LocatorEngine {
-    return new LocatorEngine({ current: options }, undefined);
+    return new LocatorEngine({ current: options }, undefined, 'test');
   }
 
   private get options(): LocatorEngineOptions {
@@ -107,7 +108,11 @@ export class LocatorEngine {
   }
 
   onScreen(screen: string): LocatorEngine {
-    return new LocatorEngine(this.shared, screen);
+    return new LocatorEngine(this.shared, screen, this.origin);
+  }
+
+  forAgent(): LocatorEngine {
+    return new LocatorEngine(this.shared, this.screen, 'agent');
   }
 
   setDefaultTimeouts(timeouts: { readonly action: number; readonly assertion: number; readonly lifecycle?: number; readonly navigation?: number }): () => void {
@@ -185,7 +190,7 @@ export class LocatorEngine {
     return {
       signal: this.signal,
       timeoutMs: Math.min(MAX_TIMER_MS, Math.max(1, timeoutMs)),
-      origin: 'test',
+      origin: this.origin,
       ...(this.screen === undefined ? {} : { screenId: this.screen }),
     };
   }
@@ -245,7 +250,7 @@ export class LocatorEngine {
           return this.session.locateNodes(expression, diagnostic ? diagnosticCall(operation) : operation);
         });
       } catch (cause) {
-        if (retried !== undefined && reads.cutOff(cause)) throw translateLocatorError(retried, expression);
+        if (retried !== undefined && reads.cutOff(cause)) throw translateLocatorError(retried, expression, true);
         const engineError = asEngineError(cause);
         if (engineError?.retryable === true) {
           if (missingFrame === 'empty' && engineError.code === 'FRAME_NOT_FOUND') return [];
@@ -255,6 +260,7 @@ export class LocatorEngine {
             await sleep(Math.min(pollDelay(now - startedMs), reads.deadline.remaining(now)), signal);
             continue;
           }
+          throw translateLocatorError(cause, expression, true);
         }
         throw translateLocatorError(cause, expression);
       }
@@ -753,7 +759,7 @@ function lateAction(kind: string, target: string): TestError {
   return new TestError('ACTION_FAILED', `operation timed out before the ${kind} was sent: ${target}`);
 }
 
-export function translateLocatorError(cause: unknown, expression?: LocatorExpression): E2EError {
+export function translateLocatorError(cause: unknown, expression?: LocatorExpression, waited = false): E2EError {
   const suffix = expression === undefined ? '' : `: ${describeExpression(expression)}`;
-  return translateEngineError(cause, suffix);
+  return translateEngineError(cause, suffix, waited);
 }

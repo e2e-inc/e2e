@@ -159,6 +159,7 @@ describe('screen recordings', () => {
       name: 'toy',
       version: '1.0.0',
       platform: 'toy',
+      appIdentity: () => 'toy',
       start: startWith({ artifacts: {
         screenshot: async () => new Blob(),
         startVideo: async () => undefined,
@@ -254,6 +255,7 @@ describe('screen.stopRecording with a failure the engine reported', () => {
       name: 'toy',
       version: '1.0.0',
       platform: 'toy',
+      appIdentity: () => 'toy',
       start: async () => ({
         launch: async (options) => {
           report = options.onEvent;

@@ -261,6 +261,26 @@ describe('an ARIA text widget\'s value', () => {
 });
 
 describe('a label or a button around a control', () => {
+  it('reads a nested value widget before its enclosing radio', async () => {
+    await page.setContent(`
+      <div role="radio" aria-checked="true" tabindex="0">
+        Plan A <meter data-testid="usage" max="10" value="3"></meter>
+        <span role="slider" aria-valuenow="5" data-testid="limit"></span>
+        <span role="combobox" data-testid="country">Japan</span>
+      </div>
+      <button disabled><meter data-testid="capacity" max="10" value="6"></meter></button>
+    `);
+    const options = { testIdAttribute: 'data-testid', secureFieldSelector: SECURE_FIELD_SELECTOR, mode: { kind: 'node' as const } };
+    for (const [id, value] of [['usage', '3'], ['limit', '5'], ['country', 'Japan']] as const) {
+      const node = await page.getByTestId(id).evaluate(readSemanticsFunction<typeof options.mode>, options);
+      expect(node.states.checked, id).toBe(true);
+      expect(node.value, id).toBe(value);
+    }
+    const meter = await page.getByTestId('capacity').evaluate(readSemanticsFunction<typeof options.mode>, options);
+    expect(meter.states.disabled).toBe(true);
+    expect(meter.value).toBe('6');
+  });
+
   it('reads the value and states of the control it stands for, as Playwright\'s state reads retarget', async () => {
     await page.setContent(`
       <label data-testid="quantity">Quantity <input type="number" value="4" readonly></label>
@@ -270,6 +290,8 @@ describe('a label or a button around a control', () => {
       <button role="checkbox"><span data-testid="flag">Flag question</span></button>
       <label>Plan <select><option>Any</option><option data-testid="sold-out" disabled>Sold out</option></select></label>
       <label><input type="checkbox" checked><span role="switch checkbox" aria-checked="false"><span data-testid="switch">Dark</span></span></label>
+      <div role="switch" aria-checked="false" aria-disabled="true" tabindex="0"><span data-testid="bluetooth">Bluetooth</span></div>
+      <label role="switch" aria-checked="true" data-testid="sms"><input type="checkbox" disabled hidden>SMS reminders</label>
       <label>Country <div role="combobox" tabindex="0" data-testid="country">Japan</div><input value="Other"></label>
     `);
     const options = { testIdAttribute: 'data-testid', secureFieldSelector: SECURE_FIELD_SELECTOR, mode: { kind: 'node' as const } };
@@ -283,7 +305,9 @@ describe('a label or a button around a control', () => {
     expect(await read('save')).toEqual({ value: null, checked: null, disabled: true, readonly: null });
     expect((await read('flag')).checked).toBe(false);
     expect(await read('sold-out')).toEqual({ value: null, checked: null, disabled: true, readonly: null });
-    expect((await read('switch')).checked).toBe(false);
+    expect(await read('bluetooth')).toMatchObject({ checked: null, disabled: false });
+    expect(await read('sms')).toMatchObject({ checked: false, disabled: true });
+    expect((await read('switch')).checked).toBe(true);
     expect((await read('country')).value).toBe('Japan');
     expect(await page.getByTestId('quantity').inputValue()).toBe('4');
     expect(await page.getByTestId('quantity').isEditable()).toBe(false);
@@ -292,6 +316,8 @@ describe('a label or a button around a control', () => {
     expect(await page.getByTestId('save').isDisabled()).toBe(true);
     expect(await page.getByTestId('flag').isChecked()).toBe(false);
     expect(await page.getByTestId('sold-out').isDisabled()).toBe(true);
+    expect(await page.getByTestId('sms').isChecked()).toBe(false);
+    expect(await page.getByTestId('sms').isDisabled()).toBe(true);
   });
 });
 
@@ -303,10 +329,11 @@ describe('a control adopted from another frame', () => {
         const source = document.querySelector('iframe').contentDocument;
         source.body.innerHTML = '<input data-testid="driver" value="Sam"><input type="checkbox" data-testid="agree" checked>'
           + '<select data-testid="plan"><option>Solo</option><option data-testid="team" selected>Team</option></select>';
+        window.adoptedControls = [...source.body.querySelectorAll('*')];
         document.querySelector('form').append(...source.body.children);
       </script>
     `);
-    expect(await page.getByTestId('driver').evaluate((el) => el instanceof HTMLInputElement)).toBe(false);
+    expect(await page.locator('form [data-testid]').evaluateAll((els) => els.filter((el) => el instanceof HTMLElement).map((el) => el.dataset.testid))).toEqual([]);
     const options = { testIdAttribute: 'data-testid', secureFieldSelector: SECURE_FIELD_SELECTOR, mode: { kind: 'node' as const } };
     const read = (testId: string) => page.getByTestId(testId).evaluate(readSemanticsFunction<typeof options.mode>, options);
     expect((await read('driver')).value).toBe('Sam');
