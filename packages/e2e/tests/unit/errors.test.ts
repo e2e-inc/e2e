@@ -119,6 +119,24 @@ describe('classifyError', () => {
     expect(messageWithCauses(deep)).toBe('a: b: c: d');
   });
 
+  it('keeps member causes and distinct connection details in aggregates', () => {
+    const refused = new Error('connect ECONNREFUSED 127.0.0.1:80');
+    const fetch = new TypeError('fetch failed', { cause: refused });
+    expect(classifyError(new AggregateError([fetch], 'All promises were rejected')).message).toBe(
+      'All promises were rejected: fetch failed: connect ECONNREFUSED 127.0.0.1:80',
+    );
+    expect(classifyError(new AggregateError([refused], 'connect ECONNREFUSED 127.0.0.1:8000')).message).toBe(
+      'connect ECONNREFUSED 127.0.0.1:8000: connect ECONNREFUSED 127.0.0.1:80',
+    );
+  });
+
+  it('still classifies aggregates with cyclic or unprintable members', () => {
+    const failure = new AggregateError([Object.create(null), new Error('offline')], 'All promises were rejected');
+    failure.errors.push(failure);
+    expect(classifyError(failure).message).toContain('offline');
+    expect(classifyError(failure).message).toContain('All promises were rejected');
+  });
+
   it('applies the canonical driver mapping to EngineErrors from any surface', () => {
     const failure = classifyError(
       new EngineError('ENGINE_FAILURE', 'engine died', { retryable: false }),
