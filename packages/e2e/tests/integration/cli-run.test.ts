@@ -361,12 +361,15 @@ describe('outer', { serial: ${!inner} }, () => {
 
   it('keeps the failed repeat linked across a failure limit and a change of group id', () => {
     const file = 'tests/flow.e2e.ts';
-    const flow = `import { describe, test } from 'e2e';
+    const first = "test('first', async () => {});";
+    const flow = (split: boolean) => `import { describe, test } from 'e2e';
 import { existsSync, writeFileSync } from 'node:fs';
 describe('gate', { targets: ['a'] }, () => {
   test('gate', async () => { if (!existsSync('ready')) throw new Error('stop'); });
 });
+${split ? `describe('flow', { targets: ['a'] }, () => { ${first} });` : ''}
 describe('flow', { serial: true, targets: ['a'] }, () => {
+  ${split ? '' : first}
   test('x', async () => {
     if (existsSync('ran')) return;
     writeFileSync('ran', '');
@@ -377,20 +380,26 @@ describe('flow', { serial: true, targets: ['a'] }, () => {
     const project = fixture({
       'e2e.config.ts': `import { createFakeEngine } from '../../helpers/fake-engine.ts';
 export default { workers: 1, targets: ['a', 'b'].map(name => ({ name, engine: createFakeEngine().engine })) };`,
-      [file]: flow + other,
+      [file]: flow(false) + other,
     });
-    const linked = () => {
+    const linked = (title: string) => {
       const { run } = historyOf(project);
-      const row = run.results.find((result) => result.selected && result.titlePath.at(-1) === 'x');
-      return run.serialGroups.find((group) => group.id === row?.serialGroupId)?.attempts.map((attempt) => attempt.error?.message ?? attempt.status);
+      return run.results
+        .filter((row) => row.selected && row.titlePath.at(-1) === title)
+        .map((row) => {
+          const group = run.serialGroups.find((candidate) => candidate.id === row.serialGroupId);
+          return group?.attempts.map((attempt) => attempt.members.find((member) => member.testId === row.testId)?.status);
+        });
     };
     expect(rerun(project, ['run', '--repeat-each', '2']).exitCode).toBe(1);
-    writeFileSync(path.join(project.dir, file), flow);
+    writeFileSync(path.join(project.dir, file), flow(true));
     expect(rerun(project, ['run', '--last-failed', '--max-failures', '1']).exitCode).toBe(1);
-    expect.soft(linked()).toEqual(['first repeat', 'passed']);
+    expect.soft(linked('x')).toEqual([['failed'], ['passed']]);
+    expect.soft(renderMarkdownReport(historyOf(project))).toContain('first repeat');
     writeFileSync(path.join(project.dir, 'ready'), '');
     expect(rerun(project, ['run', '--last-failed']).exitCode).toBe(0);
-    expect(linked()).toEqual(['first repeat', 'passed', 'passed']);
+    expect(linked('x')).toEqual([['failed', 'passed', 'passed']]);
+    expect(linked('first')).toEqual([['passed'], ['passed']]);
   });
 
   it.each([false, true])('keeps serial attempts linked when a namesake disappears and returns (first member leaves the group: %s)', (split) => {

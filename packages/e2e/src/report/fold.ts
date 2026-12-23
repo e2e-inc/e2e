@@ -57,19 +57,18 @@ function foldRerun(current: ReportResult, history: readonly ReportResult[]): Rep
   };
 }
 
-function foldGroup(destination: ReportSerialGroup, before: ReportSerialGroup[], rerun: ReportSerialGroup | undefined): ReportSerialGroup {
-  if (before.length === 0 || (before.length === 1 && rerun === undefined)) return destination;
-  before.sort((a, b) => a.repeat - b.repeat);
+function foldGroup(current: ReportSerialGroup, before: readonly ReportSerialGroup[]): ReportSerialGroup {
+  if (before.length === 0) return current;
   const prior = before.flatMap((group) => group.attempts);
   const unique = before.length === 1 ? prior : [...new Map(prior.map((attempt) => [attempt.id, attempt])).values()];
   const mayInterleave = unique.length < prior.length || new Set(before.map((group) => group.repeat)).size < before.length;
   const ordered = mayInterleave ? unique.toSorted((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt)) : prior;
-  const attempts = [...ordered, ...(rerun?.attempts ?? [])].map((attempt, index) => ({
+  const attempts = [...ordered, ...current.attempts].map((attempt, index) => ({
     ...attempt,
     cutRetry: attempt.cutRetry ?? isCutSerialRetry(attempt.status, attempt.index, true),
     index,
   }));
-  return { ...destination, attempts };
+  return { ...current, attempts };
 }
 
 export function combineReportUsage(a: ReportRun['usage'], b: ReportRun['usage'], discoveredResults: number): ReportRun['usage'] {
@@ -189,20 +188,24 @@ export function foldLastRun(current: Report, lastRun: Report): Report {
     }
     const key = testKey(result);
     const extra = firstOfKey.get(key) === result.id ? (leftovers.get(key) ?? []) : [];
+    // Without a new group to hold the attempts, keep each repeat linked to its own group.
+    if (result.serialGroupId === undefined && isUnreached(result) && extra.some((row) => row.serialGroupId !== undefined)) {
+      results.push(foldRerun(result, previous === undefined ? [] : [previous]));
+      continue;
+    }
     if (extra.length > 0) leftovers.delete(key);
     const history = previous === undefined ? extra : [previous, ...extra];
-    const folded = foldRerun(result, history);
-    results.push(folded);
-    const groupId = folded.serialGroupId;
-    if (groupId === undefined) continue;
-    for (const prior of history) {
-      if (prior.serialGroupId === undefined || prior.serialGroupId === groupId) continue;
-      const old = beforeGroups.get(prior.serialGroupId);
-      if (old === undefined) continue;
-      const groups = absorbed.get(groupId) ?? new Set<ReportSerialGroup>();
-      groups.add(old);
-      absorbed.set(groupId, groups);
+    const group = result.serialGroupId === undefined ? undefined : currentGroups.get(result.serialGroupId);
+    if (group !== undefined) {
+      const groups = absorbed.get(group.id) ?? new Set<ReportSerialGroup>();
+      for (const prior of history) {
+        if (prior.serialGroupId === undefined || prior.serialGroupId === group.id) continue;
+        const old = beforeGroups.get(prior.serialGroupId);
+        if (old !== undefined) groups.add(old);
+      }
+      if (groups.size > 0) absorbed.set(group.id, groups);
     }
+    results.push(foldRerun(result, history));
   }
   for (const extra of leftovers.values()) results.push(...extra);
 
@@ -212,15 +215,13 @@ export function foldLastRun(current: Report, lastRun: Report): Report {
   const serialGroups = [
     ...[...beforeGroups.values()].filter((group) => !currentGroups.has(group.id) && (!absorbedGroups.has(group) || referencedGroups.has(group.id))),
     ...carriedGroups,
-    ...current.run.serialGroups,
-  ]
-    .filter((group) => !otherShardGroupIds.has(group.id) || referencedGroups.has(group.id))
-    .map((group) => {
-      const previous = beforeGroups.get(group.id);
-      const history = previous === undefined ? [] : [previous];
-      history.push(...(absorbed.get(group.id) ?? []));
-      return foldGroup(group, history, currentGroups.get(group.id));
-    });
+    ...current.run.serialGroups.map((group) =>
+      foldGroup(group, [
+        ...(beforeGroups.has(group.id) ? [beforeGroups.get(group.id)!] : []),
+        ...[...(absorbed.get(group.id) ?? [])].toSorted((a, b) => a.repeat - b.repeat),
+      ]),
+    ),
+  ].filter((group) => !otherShardGroupIds.has(group.id) || referencedGroups.has(group.id));
 
   const carriedGroupMap = new Map((carried?.serialGroups ?? []).map((group) => [group.id, group]));
   for (const row of carriedById.values()) {
