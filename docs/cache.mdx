@@ -20,7 +20,7 @@ state no longer matches, the agent takes over from the current screen. See
   subtitle="In this video, Kacper shows how e2e replays an agent's actions without a model call, and what happens when the app changes."
 />
 
-`agent.assert`, `agent.waitFor`, and `agent.extract` need a live model.
+`agent.assert`, `agent.waitFor`, and `agent.extract` always run live.
 The run summary breaks down what happened to your `agent.act` steps:
 
 ```text
@@ -402,8 +402,9 @@ effects with locator assertions. A missing or stale recording fails as it
 does with `--strict-cache`. The runner never writes the cache.
 
 `--strict-cache` still lets `agent.assert`, `agent.waitFor`, and
-`agent.extract` call a model. With `--no-model`, these steps fail with
-`MODEL_DISALLOWED` before dispatch. Under `--no-model`, catching this
+`agent.extract` run live. With `--no-model`, these steps fail with
+`MODEL_DISALLOWED` before dispatch, even when a
+[custom executor](/executors) would answer them. Under `--no-model`, catching this
 error or a missing or stale replay still fails the test. Put tests that need live judgments
 in a separate run, for example with `--tag live` after running
 `e2e run --no-model --exclude-tag live`.
