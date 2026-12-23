@@ -107,15 +107,19 @@ describe.each(KINDS)('through the %s target', (kind) => {
     expect(await clicks(page)).toBe(2);
   });
 
-  test('reads the native checked state, not a checked getter the page defines on the box', async ({ page }) => {
-    await page.setContent(`<label><input type="checkbox" id="all">Select all</label><script>
+  test('reads the native checked state and type, not getters the page defines on the box', async ({ page }) => {
+    await page.setContent(`<label><input type="checkbox" id="all">Select all</label>
+    <label><input is="digest-switch" type="checkbox" id="digest">Daily digest</label><script>
       const all = document.getElementById('all');
       all.indeterminate = true;
       const { get, set } = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'checked');
       Object.defineProperty(all, 'checked', { set, get() { return this.indeterminate || get.call(this); } });
+      customElements.define('digest-switch', class extends HTMLInputElement { get type() { return 'switch'; } }, { extends: 'input' });
     </script>`);
     expect(await perform(await targetOf(page, kind, '#all'), { kind: 'check' })).toBeUndefined();
     expect(await page.isChecked('#all')).toBe(true);
+    expect(await perform(await targetOf(page, kind, '#digest'), { kind: 'check' })).toBeUndefined();
+    expect(await page.isChecked('#digest')).toBe(true);
   });
 
   test('checks an ARIA checkbox', async ({ page }) => {
@@ -191,9 +195,13 @@ describe.each(KINDS)('through the %s target', (kind) => {
     });
   });
 
-  test('refuses a control that cannot be checked', async ({ page }) => {
-    await page.setContent('<button id="go">Go</button>');
+  test('refuses a control that cannot be checked, and the text inside a non-button switch', async ({ page }) => {
+    await page.setContent(`
+      <button id="go">Go</button>
+      <div role="switch" aria-checked="false" tabindex="0" onclick="this.setAttribute('aria-checked', 'true')"><span id="wifi">Wi-Fi</span></div>`);
     expect(await perform(await targetOf(page, kind, '#go'), { kind: 'check' })).toMatchObject({ code: 'NOT_ACTIONABLE' });
+    expect(await perform(await targetOf(page, kind, '#wifi'), { kind: 'check' }, REFUSAL_TIMEOUT_MS)).toMatchObject({ code: 'NOT_ACTIONABLE' });
+    expect(await page.getAttribute('[role=switch]', 'aria-checked')).toBe('false');
   });
 });
 
@@ -231,6 +239,35 @@ describe('a locator that matches another control after the state read', () => {
     expect(await perform({ kind: 'locator', locator: moved }, { kind: 'check' })).toBeUndefined();
     expect(await page.isChecked('#first')).toBe(true);
     expect(await page.isChecked('#second')).toBe(false);
+  });
+
+  test('checks the control the locator matches once its hidden frame shows', async ({ page }) => {
+    await page.setContent('<iframe hidden srcdoc="<input type=checkbox id=old checked data-pick><input type=checkbox id=new>"></iframe>');
+    const locator = page.frameLocator('iframe').locator('[data-pick]');
+    let shown = false;
+    const revealed = new Proxy(locator, {
+      get(real, property) {
+        if (property === 'elementHandle') {
+          return async (options?: { timeout?: number }) => {
+            const element = await real.elementHandle(options);
+            if (!shown) {
+              shown = true;
+              await page.evaluate(() => {
+                const frame = document.querySelector('iframe')!;
+                frame.contentDocument!.getElementById('old')!.removeAttribute('data-pick');
+                frame.contentDocument!.getElementById('new')!.setAttribute('data-pick', '');
+                frame.hidden = false;
+              });
+            }
+            return element;
+          };
+        }
+        const value: unknown = Reflect.get(real, property);
+        return typeof value === 'function' ? value.bind(real) : value;
+      },
+    });
+    expect(await perform({ kind: 'locator', locator: revealed }, { kind: 'check' })).toBeUndefined();
+    expect(await page.frameLocator('iframe').locator('#new').isChecked()).toBe(true);
   });
 });
 

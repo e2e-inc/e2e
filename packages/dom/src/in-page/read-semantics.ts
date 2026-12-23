@@ -261,9 +261,8 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   const SECTIONING_ROLES = ['article', 'complementary', 'main', 'navigation', 'region'];
 
   const isSectioning = (el: Element): boolean => {
-    if (SECTIONING_TAGS.indexOf(tagOf(el).toLowerCase()) !== -1) return true;
     const role = explicitRole(el);
-    return role !== null && SECTIONING_ROLES.indexOf(role) !== -1;
+    return role !== null ? SECTIONING_ROLES.indexOf(role) !== -1 : SECTIONING_TAGS.indexOf(tagOf(el).toLowerCase()) !== -1;
   };
 
   const isPageLevel = (el: Element): boolean => {
@@ -1152,7 +1151,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     if (walk.visited.has(el)) return '';
     walk.visited.add(el);
     const contentsRoot = style?.display === 'contents' && (getAttr(el, 'aria-hidden') ?? '').toLowerCase() !== 'true';
-    if (!walk.hiddenAllowed && !contentsRoot && isNameHidden(el, style)) return '';
+    if (!walk.hiddenAllowed && (isFoldedAway(el) || (!contentsRoot && isNameHidden(el, style)))) return '';
     const referenced = referencedNamesOf(el, walk);
     if (referenced !== null) return referenced.join(' ');
     const embedded = walk.accessible ? embeddedControlNameOf(el, walk) : null;
@@ -1248,7 +1247,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     let out = walk.accessible ? beforeContentOf(el) : '';
     for (const child of contentChildrenOf(el, walk)) {
       if (child.nodeType === 3) {
-        out += child.nodeValue ?? '';
+        if (walk.hiddenAllowed || !foldsChild(el, child)) out += child.nodeValue ?? '';
         continue;
       }
       if (!(child instanceof Element) || child instanceof SVGTitleElement || child instanceof SVGDescElement) continue;
@@ -1638,12 +1637,19 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     return skip === '' ? !details.hasAttribute('open') : skipsContents(details, style);
   });
 
+  const foldsChild = (parent: Element, child: Node): boolean =>
+    localOf(parent) === 'details' && isHtml(parent) && foldsBody(parent) && firstSummaryOf(parent) !== child;
+
   const isInClosedDetails = memoizedUp((el) => flatParentOf(el), (el: Element): boolean => {
     const parent = flatParentOf(el);
     if (parent === null) return false;
-    if (localOf(parent) === 'details' && isHtml(parent) && foldsBody(parent) && firstSummaryOf(parent) !== el) return true;
-    return isInClosedDetails(parent);
+    return foldsChild(parent, el) || isInClosedDetails(parent);
   });
+
+  const isFoldedAway = (el: Element): boolean => {
+    const parent = flatParentOf(el);
+    return parent !== null && (skipsContents(parent, styleOf(parent)) || foldsChild(parent, el));
+  };
 
   const isSkippedContent = memoizedUp((el) => flatParentOf(el), (el: Element): boolean => {
     const parent = flatParentOf(el);
@@ -1690,7 +1696,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     if (isOutOfAriaTree(el)) return true;
     if (isSlot || (tag === 'option' && elClosest(el, 'select') !== null)) return false;
     if (style.visibility !== 'visible') return true;
-    return typeof el.checkVisibility === 'function' ? !el.checkVisibility() : isSkippedContent(el) || isInClosedDetails(el);
+    return rawCheckVisibility !== undefined ? !rawCheckVisibility.call(el) : isSkippedContent(el) || isInClosedDetails(el);
   });
 
   const isOutOfAriaTree = memoizedUp((el) => parentOrHostOf(el), (el: Element): boolean => {
@@ -2213,11 +2219,12 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
 
   const readTargetOf = (el: Element): Element => {
     const editable = (at: Element): boolean => isHtml(at) && at.isContentEditable;
-    const widget = (at: Element): boolean => localOf(at) === 'button' || ['button', 'checkbox', 'switch', 'radio'].indexOf(explicitRole(at) ?? '') !== -1;
+    const climbable = (at: Element): boolean => localOf(at) === 'button' || ['button', 'checkbox', 'radio'].indexOf(explicitRole(at) ?? '') !== -1;
+    const widget = (at: Element): boolean => climbable(at) || explicitRole(at) === 'switch';
     let target = el;
     if (!elMatches(el, 'input, textarea, select') && !editable(el)) {
       for (let at: Element | null = el; at !== null; at = parentElOf(at)) {
-        if (widget(at)) {
+        if (climbable(at)) {
           target = at;
           break;
         }
@@ -2505,24 +2512,21 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
           }
           const walkText = (root: Element): boolean => {
             let anyChild = false;
-            let shadowMatches = false;
             for (let child = firstElChild(root); child !== null; child = nextElSibling(child)) {
               if (walkText(child)) anyChild = true;
             }
             const open = openShadowOf(root);
             if (open !== null) {
-              for (let child = open.firstElementChild; child !== null; child = nextElSibling(child)) {
-                if (walkText(child)) anyChild = true;
-              }
-              shadowMatches = !anyChild && test(domTextOf(open));
+              for (let child = open.firstElementChild; child !== null; child = nextElSibling(child)) walkText(child);
             }
             const closed = closedShadowRoots?.get(root);
             if (closed !== undefined) {
               for (let child = closed.firstElementChild; child !== null; child = nextElSibling(child)) walkText(child);
             }
-            const selfMatches = !skipTextEl(root) && test(domTextOf(root));
-            if (selfMatches && !anyChild && !shadowMatches) textKeep.add(root);
-            return selfMatches || anyChild;
+            const matches = test(domTextOf(root));
+            const shadowMatches = open !== null && test(domTextOf(open));
+            if (matches && !anyChild && !shadowMatches && !skipTextEl(root)) textKeep.add(root);
+            return matches;
           };
           walkText(element);
         }

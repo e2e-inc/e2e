@@ -71,8 +71,12 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
     return first;
   };
   const fire = (timer: Timer): void => {
-    if (timer.interval === undefined) timers.delete(timer.id);
-    else timer.due = ticks + timer.interval;
+    if (timer.interval === undefined) {
+      timers.delete(timer.id);
+    } else {
+      const due = Math.max(ticks, timer.due) + timer.interval;
+      timer.due = due > ticks ? due : ticks + 1;
+    }
     timer.fire();
   };
   const arm = (): void => {
@@ -107,7 +111,7 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
     let ms = Number.isFinite(delay) ? Math.max(0, delay) : 0;
     if (ms > 2_147_483_647) ms = 1;
     const due = elapsed() + (ms || (advancing || draining ? 1 : 0));
-    timers.set(id, { id, due, interval: recurring ? Math.max(1, ms) : undefined, fire: callback });
+    timers.set(id, { id, due, interval: recurring ? ms || 1 : undefined, fire: callback });
     arm();
     return id;
   };
@@ -151,6 +155,10 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
     if (failures.length !== 0) throw failures[0];
   };
 
+  const shiftTimers = (ms: number): void => {
+    for (const timer of timers.values()) timer.due += ms;
+  };
+
   const controller: Controller = {
     now,
     running: () => !paused,
@@ -158,7 +166,7 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
     install(ms) {
       if (timeOrigin === undefined) {
         pin();
-        for (const timer of timers.values()) timer.due -= ticks;
+        shiftTimers(-ticks);
         ticks = 0;
         fixed = undefined;
         origin = ms;
@@ -197,7 +205,7 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
     },
     shift(ms) {
       ticks += ms;
-      for (const timer of timers.values()) timer.due += ms;
+      shiftTimers(ms);
       arm();
     },
   };
@@ -227,6 +235,9 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
       },
       configurable: true,
     });
+  }
+  for (const key of ['getEntries', 'getEntriesByName', 'getEntriesByType']) {
+    Object.defineProperty(performance, key, { value: () => [], writable: true, configurable: true });
   }
   if (typeof Intl !== 'undefined' && typeof Intl.DateTimeFormat === 'function') {
     const proto = Intl.DateTimeFormat.prototype as Intl.DateTimeFormat;

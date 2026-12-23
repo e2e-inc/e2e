@@ -88,6 +88,7 @@ export interface NodeOps {
     readonly view: { readonly intersects: boolean; readonly ratio: number };
   };
   box(): { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null;
+  startsHtmlDrag(x: number, y: number): boolean;
   watchPointer(): Element;
   pointerReached(): { readonly reached: boolean; readonly connected: boolean; readonly box: { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null };
   watchTouch(): Element;
@@ -105,7 +106,7 @@ export interface NodeOps {
   swipeBox(vertical: boolean, align?: ScrollAlign): ActionableProbe;
   swipeArea(align?: ScrollAlign): Promise<SwipeArea>;
   aimWithin(left: number, top: number, right: number, bottom: number): ActionableProbe;
-  checkFrameOwner(): Readiness;
+  checkFrameOwner(inert: boolean): Readiness;
   fillValue(value: string): Promise<FillOutcome>;
   commitSetValue(value: string): Readiness;
   checkState(want: boolean): CheckState;
@@ -204,7 +205,12 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   const rawAssignedSlot: ((this: Element) => HTMLSlotElement | null) | undefined = Object.getOwnPropertyDescriptor(Element.prototype, 'assignedSlot')?.get;
   const rawFirstElementChild: ((this: Element) => Element | null) | undefined = Object.getOwnPropertyDescriptor(Element.prototype, 'firstElementChild')?.get;
   const rawChecked: ((this: HTMLInputElement) => boolean) | undefined = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'checked')?.get;
+  const rawInputType: ((this: HTMLInputElement) => string) | undefined = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'type')?.get;
+  const rawInputReadOnly: ((this: HTMLInputElement) => boolean) | undefined = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'readOnly')?.get;
+  const rawTextAreaReadOnly: ((this: HTMLTextAreaElement) => boolean) | undefined = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'readOnly')?.get;
   const rawOptionValue: ((this: HTMLOptionElement) => string) | undefined = Object.getOwnPropertyDescriptor(HTMLOptionElement.prototype, 'value')?.get;
+  const rawOptionLabel: ((this: HTMLOptionElement) => string) | undefined = Object.getOwnPropertyDescriptor(HTMLOptionElement.prototype, 'label')?.get;
+  const rawSetFiles: ((this: HTMLInputElement, files: FileList) => void) | undefined = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'files')?.set;
   const rawSetSelectedIndex: ((this: HTMLSelectElement, index: number) => void) | undefined = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'selectedIndex')?.set;
   const rawExecCommand = typeof Document.prototype.execCommand === 'function' ? Document.prototype.execCommand : undefined;
   const rawParentElement: ((this: Node) => HTMLElement | null) | undefined = nodeProto !== null && typeof nodeProto === 'object' ? Object.getOwnPropertyDescriptor(nodeProto, 'parentElement')?.get : undefined;
@@ -232,6 +238,11 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   const assignedSlotOf = (el: Element): HTMLSlotElement | null => (rawAssignedSlot !== undefined ? rawAssignedSlot.call(el) : el.assignedSlot);
   const checkedOf = (input: HTMLInputElement): boolean => (rawChecked !== undefined ? rawChecked.call(input) : input.checked);
   const optionValueOf = (option: HTMLOptionElement): string => (rawOptionValue !== undefined ? rawOptionValue.call(option) : option.value);
+  const optionLabelOf = (option: HTMLOptionElement): string => (rawOptionLabel !== undefined ? rawOptionLabel.call(option) : option.label);
+  const setFilesOf = (input: HTMLInputElement, files: FileList): void => {
+    if (rawSetFiles !== undefined) rawSetFiles.call(input, files);
+    else input.files = files;
+  };
   const execDocCommand = (doc: Document, command: string, value?: string): boolean => {
     if (rawExecCommand !== undefined) {
       return value === undefined ? rawExecCommand.call(doc, command, false) : rawExecCommand.call(doc, command, false, value);
@@ -247,7 +258,14 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   const isSelect = (el: Element): el is HTMLSelectElement => isHtmlEl(el) && tagOf(el).toLowerCase() === 'select';
   const isLabel = (el: Element): el is HTMLLabelElement => isHtmlEl(el) && tagOf(el).toLowerCase() === 'label';
   const isEditableEl = (el: Element): el is HTMLElement => isHtmlEl(el) && el.isContentEditable;
-  const typeOf = (target: Element): string => (isInput(target) ? target.type : (elGetAttr(target, 'type') ?? '').toLowerCase());
+  const typeOf = (target: Element): string => {
+    if (!isInput(target)) return (elGetAttr(target, 'type') ?? '').toLowerCase();
+    return rawInputType !== undefined ? rawInputType.call(target) : target.type;
+  };
+  const readOnlyOf = (field: HTMLInputElement | HTMLTextAreaElement): boolean => {
+    if (isInput(field)) return rawInputReadOnly !== undefined ? rawInputReadOnly.call(field) : field.readOnly;
+    return rawTextAreaReadOnly !== undefined ? rawTextAreaReadOnly.call(field) : field.readOnly;
+  };
   const above = (target: Element, selector: string): Element | null => {
     for (let at: Element | null = target; at !== null; at = flatParent(at)) {
       if (elMatches(at, selector)) return at;
@@ -257,7 +275,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   const widgetOf = (target: Element): Element => {
     if (elMatches(target, 'input, textarea, select') || isEditableEl(target)) return target;
     for (let at: Element | null = target; at !== null; at = parentElOf(at)) {
-      if (elMatches(at, 'button') || ['button', 'checkbox', 'switch', 'radio'].includes(explicitRole(at))) return at;
+      if (elMatches(at, 'button') || ['button', 'checkbox', 'radio'].includes(explicitRole(at))) return at;
     }
     return target;
   };
@@ -299,6 +317,39 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   const firstArea = (rects: readonly DOMRect[]): { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null => {
     for (const rect of rects) if (rect.width > 0 && rect.height > 0) return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
     return null;
+  };
+  const replacedTags = new Set(['img', 'video', 'audio', 'canvas', 'iframe', 'embed', 'object', 'input', 'textarea', 'select', 'button', 'meter', 'progress']);
+  const contentArea = (element: Element, keep: (rect: DOMRect) => boolean): ReturnType<typeof firstArea> => {
+    const own = (): ReturnType<typeof firstArea> => firstArea(Array.from(clientRectsOf(element)).filter(keep));
+    if (!isHtmlEl(element) || replacedTags.has(tagOf(element).toLowerCase()) || getComputedStyle(element).display !== 'inline') return own();
+    const doc = ownerDocOf(element);
+    const visit = (container: Element | ShadowRoot): ReturnType<typeof firstArea> => {
+      const assigned = container instanceof HTMLSlotElement ? container.assignedNodes() : [];
+      const nodes: readonly Node[] = assigned.length > 0 ? assigned : Array.from(childNodesOf(container));
+      for (const child of nodes) {
+        if (child.nodeType === 3) {
+          const parent = (child as Text).assignedSlot ?? child.parentElement;
+          if (parent !== null && getComputedStyle(parent).visibility !== 'visible') continue;
+          const range = doc.createRange();
+          range.selectNode(child);
+          const box = firstArea(Array.from(range.getClientRects()).filter(keep));
+          if (box !== null) return box;
+          continue;
+        }
+        if (!(child instanceof Element)) continue;
+        const { display, position, float, visibility } = getComputedStyle(child);
+        if (display === 'none' || float !== 'none' || position === 'absolute' || position === 'fixed') continue;
+        const box = display === 'contents' || visibility !== 'visible' ? visit(shadowOf(child) ?? child) : contentArea(child, keep);
+        if (box !== null) return box;
+      }
+      return null;
+    };
+    return visit(shadowOf(element) ?? element) ?? own();
+  };
+  const firstContentArea = (element: Element): ReturnType<typeof firstArea> => {
+    const width = viewWidth();
+    const height = viewHeight();
+    return contentArea(element, (rect) => rect.x < width && rect.y < height && rect.x + rect.width > 0 && rect.y + rect.height > 0) ?? contentArea(element, () => true);
   };
   const contentsBox = (element: Element): { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null => {
     const style = getComputedStyle(element);
@@ -354,6 +405,22 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     const shadow = shadowOf(root);
     return shadow !== null ? visit(shadow, rootVisibility) : visit(root, rootVisibility);
   };
+  const cssZoomOf = (element: Element): number => {
+    const zoom = (element as Element & { readonly currentCSSZoom?: number }).currentCSSZoom;
+    return typeof zoom === 'number' && Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+  };
+  const transformOf = (element: Element): 'none' | 'scaled' | 'turned' => {
+    let kind: 'none' | 'scaled' = 'none';
+    for (let at: Element | null = element; at !== null; at = flatParent(at)) {
+      const style = getComputedStyle(at);
+      if (style.rotate !== 'none' || style.transform.startsWith('matrix3d')) return 'turned';
+      const matrix = /^matrix\(([^,]+), ([^,]+), ([^,]+), ([^,]+),/.exec(style.transform);
+      if (matrix !== null && (Number(matrix[2]) !== 0 || Number(matrix[3]) !== 0)) return 'turned';
+      const resized = matrix !== null && (Number(matrix[1]) !== 1 || Number(matrix[4]) !== 1);
+      if (resized || (style.scale !== 'none' && style.scale !== '1')) kind = 'scaled';
+    }
+    return kind;
+  };
   const scrollBoxIntoView = (
     anchor: Element,
     initial: { readonly x: number; readonly y: number; readonly width: number; readonly height: number },
@@ -385,8 +452,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const needY = canY && (force || current.y < bounds.top || current.y + current.height > bounds.bottom);
       const needX = canX && (force || current.x < bounds.left || current.x + current.width > bounds.right);
       if (needX || needY) {
-        const rawZoom = (at as Element & { readonly currentCSSZoom?: number }).currentCSSZoom;
-        const zoom = typeof rawZoom === 'number' && Number.isFinite(rawZoom) && rawZoom > 0 ? rawZoom : 1;
+        const zoom = cssZoomOf(at);
         const scaleX = !isRoot && at instanceof HTMLElement && at.offsetWidth > 0 ? (bounds.right - bounds.left) / at.offsetWidth : zoom;
         const scaleY = !isRoot && at instanceof HTMLElement && at.offsetHeight > 0 ? (bounds.bottom - bounds.top) / at.offsetHeight : zoom;
         const divX = scaleX > 0 ? scaleX : 1;
@@ -570,7 +636,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     if (label === undefined) return -1;
     const normalize = (text: string): string => text.replace(/[\u200b\u00ad]/g, '').trim().replace(/\s+/g, ' ');
     const needle = normalize(label);
-    return options.findIndex((option) => normalize(option.label) === needle);
+    return options.findIndex((option) => normalize(optionLabelOf(option)) === needle);
   };
 
   const findOption = (select: HTMLSelectElement, wanted: WantedOption): { readonly index: number } | Readiness => {
@@ -579,9 +645,9 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     const option = options[index];
     if (option === undefined) {
       const byValue = wanted.label !== undefined && options.some((each) => optionValueOf(each) === wanted.label) ? `; an option has the value ${JSON.stringify(wanted.label)}: pass { value: ${JSON.stringify(wanted.label)} }` : '';
-      return { ok: false, reason: `no option matches ${JSON.stringify(wanted)}; the options are ${options.map((each) => JSON.stringify(each.label)).join(', ')}${byValue}` };
+      return { ok: false, reason: `no option matches ${JSON.stringify(wanted)}; the options are ${options.map((each) => JSON.stringify(optionLabelOf(each))).join(', ')}${byValue}` };
     }
-    if (elMatches(option, ':disabled') || isAriaDisabled(option)) return { ok: false, reason: `option being selected is not enabled: ${JSON.stringify(option.label)} is disabled` };
+    if (elMatches(option, ':disabled') || isAriaDisabled(option)) return { ok: false, reason: `option being selected is not enabled: ${JSON.stringify(optionLabelOf(option))} is disabled` };
     return { index };
   };
   const labelled = (target: Element = live()): Element => {
@@ -612,7 +678,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     }
     for (let at: Element | null = hit; at !== null; at = flatParent(at)) {
       if (isLabel(at)) {
-        if (at.control === element && isInput(element) && (element.type === 'checkbox' || element.type === 'radio')) return { ok: true };
+        if (at.control === element && isInput(element) && (typeOf(element) === 'checkbox' || typeOf(element) === 'radio')) return { ok: true };
         break;
       }
       if (elMatches(at, INTERACTIVE)) break;
@@ -621,7 +687,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     return { ok: false, reason: `another element (${tagOf(hit).toLowerCase()}${hitId === '' ? '' : `#${hitId}`}) would receive the click` };
   };
   const isClippedHiddenCheckbox = (element: Element): element is HTMLInputElement => {
-    if (!isInput(element) || (element.type !== 'checkbox' && element.type !== 'radio')) return false;
+    if (!isInput(element) || (typeOf(element) !== 'checkbox' && typeOf(element) !== 'radio')) return false;
     const own = elRect(element);
     if (own.width <= 0 || own.height <= 0) return true;
     const style = getComputedStyle(element);
@@ -713,21 +779,43 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     let right = Math.min(viewWidth(), box.right);
     let bottom = Math.min(viewHeight(), box.bottom);
     const clip = (parent: Element, style: CSSStyleDeclaration): void => {
-      if (parent === document.documentElement || parent === document.body || style.overflow === 'visible') return;
+      if (parent === document.documentElement || parent === document.body || style.overflow === 'visible' || style.display === 'inline') return;
       if (isSvgEl(parent) && parent.ownerSVGElement !== null && tagOf(parent) !== 'foreignObject') return;
       const inner = elRect(parent);
+      const zoom = cssZoomOf(parent);
+      const transform = transformOf(parent);
+      const margin = style.getPropertyValue('overflow-clip-margin');
+      const visualBox = /content-box|border-box/.exec(margin)?.[0];
+      const outset = (Number(/(-?[\d.]+)px/.exec(margin)?.[1]) || 0) * zoom;
+      const px = (value: string): number => Math.round((Number.parseFloat(value) || 0) * zoom * 64) / 64;
+      const visualOutset = (border: number, padding: number): number => {
+        if (visualBox === 'border-box') return border + outset;
+        if (visualBox === 'content-box') return outset - padding;
+        return outset;
+      };
       const { offsetWidth, offsetHeight } = parent instanceof HTMLElement ? parent : { offsetWidth: 0, offsetHeight: 0 };
+      const span = (low: number, size: number, offset: number, client: number, clientLow: number, overflow: string, edges: readonly string[]): readonly [number, number] => {
+        const [borderLow = 0, borderHigh = 0, paddingLow = 0, paddingHigh = 0] = edges.map(px);
+        const scale = transform === 'scaled' && offset > 0 ? size / (offset * zoom) : 1;
+        const rotated = transform === 'turned';
+        const gutter = (offset - client) * zoom - borderLow - borderHigh;
+        const lowGutter = clientLow * zoom - borderLow > zoom ? Math.min(gutter, clientLow * zoom - borderLow) : 0;
+        const farGutter = gutter - lowGutter;
+        const farInset = farGutter > zoom ? borderHigh + farGutter : borderHigh;
+        const start = rotated ? low : low + (borderLow + lowGutter) * scale;
+        const end = rotated ? low + size : low + size - farInset * scale;
+        if (overflow !== 'clip') return [start, end];
+        return [start - visualOutset(borderLow, paddingLow) * scale, end + visualOutset(borderHigh, paddingHigh) * scale];
+      };
       if (style.overflowX !== 'visible') {
-        const scale = offsetWidth > 0 ? inner.width / offsetWidth : 1;
-        const start = inner.left + parent.clientLeft * scale;
+        const [start, end] = span(inner.left, inner.width, offsetWidth, parent.clientWidth, parent.clientLeft, style.overflowX, [style.borderLeftWidth, style.borderRightWidth, style.paddingLeft, style.paddingRight]);
         left = Math.max(left, start);
-        right = Math.min(right, start + parent.clientWidth * scale);
+        right = Math.min(right, end);
       }
       if (style.overflowY !== 'visible') {
-        const scale = offsetHeight > 0 ? inner.height / offsetHeight : 1;
-        const start = inner.top + parent.clientTop * scale;
+        const [start, end] = span(inner.top, inner.height, offsetHeight, parent.clientHeight, parent.clientTop, style.overflowY, [style.borderTopWidth, style.borderBottomWidth, style.paddingTop, style.paddingBottom]);
         top = Math.max(top, start);
-        bottom = Math.min(bottom, start + parent.clientHeight * scale);
+        bottom = Math.min(bottom, end);
       }
     };
     let position = getComputedStyle(target).position;
@@ -846,15 +934,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     if (!hit.ok) return { ok: false, reason: hit.reason, covered: true, ...(isSvgEl(live()) || turned(live()) ? { turned: { width: viewWidth(), height: viewHeight() } } : {}) };
     return { ok: true, point: centre, ownBox: ops.box() };
   };
-  const turned = (element: Element): boolean => {
-    for (let at: Element | null = element; at !== null; at = flatParent(at)) {
-      const style = getComputedStyle(at);
-      if (style.rotate !== 'none' || style.transform.startsWith('matrix3d')) return true;
-      const matrix = /^matrix\(([^,]+), ([^,]+), ([^,]+),/.exec(style.transform);
-      if (matrix !== null && (Number(matrix[2]) !== 0 || Number(matrix[3]) !== 0)) return true;
-    }
-    return false;
-  };
+  const turned = (element: Element): boolean => transformOf(element) === 'turned';
   const wheelAim = (aimed: ActionableProbe & { readonly ok: true }, box: NonNullable<ReturnType<NodeOps['box']>>, vertical: boolean): ActionableProbe => {
     const element = live();
     const scrollsAlong = (at: Element): boolean => {
@@ -923,10 +1003,10 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       return control === owner ? null : control;
     },
     checkControlEnabled() {
-      return isDisabled(live()) ? { ok: false, reason: 'the control its label names is disabled' } : { ok: true };
+      return isDisabled(labelled()) ? { ok: false, reason: 'the control its label names is disabled' } : { ok: true };
     },
     readCheckedAsLeft() {
-      return owner !== null && isInput(owner) && (owner.type === 'checkbox' || owner.type === 'radio') ? checkedOf(owner) : null;
+      return owner !== null && isInput(owner) && (typeOf(owner) === 'checkbox' || typeOf(owner) === 'radio') ? checkedOf(owner) : null;
     },
 
     checkVisible() {
@@ -939,9 +1019,9 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       live();
       return { ok: true };
     },
-    checkFrameOwner() {
+    checkFrameOwner(inert) {
       const element = live();
-      if (isInert(element)) return { ok: false, reason: 'the frame it is in is inert (a modal or the app blocks it)' };
+      if (inert && isInert(element)) return { ok: false, reason: 'the frame it is in is inert (a modal or the app blocks it)' };
       if (!visible(element)) return { ok: false, reason: 'the frame it is in is not visible' };
       const style = getComputedStyle(element);
       const padX = (Number.parseFloat(style.paddingLeft) || 0) + (Number.parseFloat(style.paddingRight) || 0);
@@ -1014,7 +1094,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       else if (isMathEl(target)) MathMLElement.prototype.blur.call(target);
     },
     checkEditable() {
-      const element = live();
+      const element = labelled();
       const type = typeOf(element);
       const field = isTextArea(element) || (isInput(element) && (TEXT_INPUT_TYPES.has(type) || SET_VALUE_TYPES.has(type))) ? element : undefined;
       if (isDisabled(element)) return { ok: false, reason: 'it is disabled' };
@@ -1022,7 +1102,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const readOnly = (at: Element): boolean =>
         elGetAttr(at, 'aria-readonly')?.toLowerCase() === 'true' &&
         readSemanticsFunction(at, { testIdAttribute: '', secureFieldSelector: SECURE_FIELD_SELECTOR, mode: { kind: 'node' } }).states.readonly === true;
-      if (field?.readOnly === true || (field === undefined && readOnly(element))) return { ok: false, reason: 'it is read-only' };
+      if (field !== undefined ? readOnlyOf(field) : readOnly(element)) return { ok: false, reason: 'it is read-only' };
       if (!visible(element)) return { ok: false, reason: 'it is not visible' };
       if (isInput(element) && field === undefined) return { ok: false, reason: `Input of type ${JSON.stringify(type)} cannot be filled`, final: true };
       if (field === undefined && !isEditableEl(element)) return { ok: false, reason: 'Element is not an <input>, <textarea> or [contenteditable] element', final: true };
@@ -1071,14 +1151,14 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     },
     readChecked() {
       const target = live();
-      if (isInput(target) && (target.type === 'checkbox' || target.type === 'radio')) return checkedOf(target);
+      if (isInput(target) && (typeOf(target) === 'checkbox' || typeOf(target) === 'radio')) return checkedOf(target);
       const role = explicitRole(target) || (isHtmlEl(target) && tagOf(target).toLowerCase() === 'option' ? 'option' : '');
       if (!CHECKED_ROLES.has(role)) return null;
       const aria = elGetAttr(target, 'aria-checked')?.toLowerCase();
       return aria === 'true';
     },
     checkSelect(wanted) {
-      const element = live();
+      const element = labelled();
       if (isDisabled(element)) return { ok: false, reason: 'it is disabled' };
       if (isInert(element)) return { ok: false, reason: 'it is inert (a modal or the app blocks it)' };
       if (!visible(element)) return { ok: false, reason: 'it is not visible' };
@@ -1104,7 +1184,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     },
     clearFiles(inDocument = true) {
       const input = fileInput(inDocument);
-      input.files = new globalThis.DataTransfer().files;
+      setFilesOf(input, new globalThis.DataTransfer().files);
       fire(input);
     },
     setFiles(files, inDocument = true) {
@@ -1122,18 +1202,18 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
         }
         transfer.items.add(entry);
       }
-      input.files = transfer.files;
+      setFilesOf(input, transfer.files);
       fire(input);
     },
     isNativeRadio() {
       const target = live();
-      return isInput(target) && target.type === 'radio';
+      return isInput(target) && typeOf(target) === 'radio';
     },
     viewportIntersection() {
       return intersection(live());
     },
     box() {
-      return firstArea(Array.from(clientRectsOf(live())));
+      return firstContentArea(live());
     },
     watchPointer() {
       const element = live();
@@ -1273,6 +1353,17 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       guard?.stop();
       if (owner !== null) guards.delete(owner);
       return { ...(guard?.verdict ?? { ok: true }), blocked: guard?.blocked ?? 0 };
+    },
+    startsHtmlDrag(x, y) {
+      const element = live();
+      const doc = ownerDocOf(element);
+      const hit = deepAt(doc, x, y) ?? element;
+      for (let at: Element | null = hit; at !== null; at = flatParent(at)) {
+        const drag = getComputedStyle(at).getPropertyValue('-webkit-user-drag');
+        if (drag === 'element' || (drag !== 'none' && (at as HTMLElement).draggable === true)) return true;
+      }
+      const selection = doc.getSelection();
+      return selection !== null && !selection.isCollapsed && selection.containsNode(hit, true);
     },
     dragTargetPreview() {
       const element = live();
@@ -1502,8 +1593,8 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const activeTag = tagOf(active);
       if (activeTag === 'IFRAME' || activeTag === 'WEBVIEW') return true;
       if (isEditableEl(active)) return true;
-      if (isTextArea(active)) return !active.readOnly && !active.disabled;
-      if (isInput(active) && (active.readOnly || active.disabled)) return false;
+      if (isTextArea(active)) return !readOnlyOf(active) && !active.disabled;
+      if (isInput(active) && (readOnlyOf(active) || active.disabled)) return false;
       const activeDoc = ownerDocOf(active);
       if (active === activeDoc.body || active === activeDoc.documentElement) return false;
       if (!replacing) return true;
@@ -1585,9 +1676,6 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (!checked.ok) return checked;
       element.focus();
       live(false);
-      modalState = undefined;
-      const stillEditable = ops.checkEditable();
-      if (!stillEditable.ok) return stillEditable;
       const nativeSet = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
       if (nativeSet !== undefined) nativeSet.call(element, checked.value);
       else element.value = checked.value;
@@ -2360,6 +2448,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     }
     return { css: cssText.trim() === '' ? '*' : cssText, pseudos };
   };
+  const widenForScope = (root: QueryRoot): QueryRoot => (nodeTypeOf(root) === 1 ? (parentOf(root as Element) ?? root) : root);
   const matchesSelectorList = (
     element: Element,
     listText: string,
@@ -2377,38 +2466,96 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       for (const parsed of compounds) {
         document.createDocumentFragment().querySelector(replaceScopePseudo(parsed.css));
       }
-      return { compounds, combinators: raw.combinators, scoped: hasScopePseudo(trimmedItem) };
+      return { compounds, combinators: raw.combinators, scoped: hasScopePseudo(trimmedItem), widensRoot: compounds.some((parsed) => hasScopePseudo(parsed.css)) };
     });
-    return items.some(({ compounds, combinators, scoped }) =>
-      matchesFrom(element, compounds, combinators, compounds.length - 1, scope, limit, allowLimit || scoped, queryRoot, light));
+    return items.some(({ compounds, combinators, scoped, widensRoot }) =>
+      matchesFrom(element, compounds, combinators, compounds.length - 1, scope, limit, allowLimit || scoped, widensRoot ? widenForScope(queryRoot) : queryRoot, light));
   };
-  const anchorCache = new WeakMap<QueryRoot, Map<string, Element[]>>();
-  const layoutAnchors = (queryRoot: QueryRoot, innerSelector: string, light: boolean): Element[] => {
-    let byKey = anchorCache.get(queryRoot);
+  const hasLeadingCombinator = (source: string): boolean => {
+    let quote = '';
+    let bracketDepth = 0;
+    let atStart = true;
+    for (let index = 0; index < source.length; index += 1) {
+      const char = source[index]!;
+      if (char === '\\') {
+        index = cssEscapeEnd(source, index) - 1;
+        atStart = false;
+        continue;
+      }
+      if (quote !== '') {
+        if (char === quote) quote = '';
+        continue;
+      }
+      if (char === '/' && source[index + 1] === '*') {
+        const end = source.indexOf('*/', index + 2);
+        index = end === -1 ? source.length : end + 1;
+        continue;
+      }
+      if (/[ \t\n\f\r]/.test(char)) continue;
+      if (char === '"' || char === "'") {
+        quote = char;
+        atStart = false;
+        continue;
+      }
+      if (char === '[') bracketDepth += 1;
+      else if (char === ']' && bracketDepth > 0) bracketDepth -= 1;
+      const combinator = char === '>' || char === '+' || char === '~';
+      if (bracketDepth === 0 && atStart && combinator) return true;
+      atStart = bracketDepth === 0 && (char === '(' || char === ',');
+    }
+    return false;
+  };
+  const bindsScopeCache = new Map<string, boolean>();
+  const bindsScope = (innerSelector: string): boolean => {
+    let binds = bindsScopeCache.get(innerSelector);
+    if (binds === undefined) {
+      binds = hasScopePseudo(innerSelector) || hasLeadingCombinator(innerSelector);
+      bindsScopeCache.set(innerSelector, binds);
+    }
+    return binds;
+  };
+  const cacheFor = <T>(cache: WeakMap<QueryRoot, WeakMap<object, Map<string, T>>>, queryRoot: QueryRoot, bound: Element | null, innerSelector: string): Map<string, T> => {
+    let byBound = cache.get(queryRoot);
+    if (byBound === undefined) {
+      byBound = new WeakMap();
+      cache.set(queryRoot, byBound);
+    }
+    const boundKey = bound !== null && bindsScope(innerSelector) ? bound : queryRoot;
+    let byKey = byBound.get(boundKey);
     if (byKey === undefined) {
       byKey = new Map();
-      anchorCache.set(queryRoot, byKey);
+      byBound.set(boundKey, byKey);
     }
+    return byKey;
+  };
+  const anchorCache = new WeakMap<QueryRoot, WeakMap<object, Map<string, Element[]>>>();
+  const layoutAnchors = (queryRoot: QueryRoot, bound: Element | null, innerSelector: string, light: boolean): Element[] => {
+    const byKey = cacheFor(anchorCache, queryRoot, bound, innerSelector);
     const cacheKey = `${light ? 'L:' : 'D:'}${innerSelector}`;
     let cached = byKey.get(cacheKey);
     if (cached === undefined) {
-      cached = css(queryRoot, innerSelector, light);
+      cached = css(queryRoot, innerSelector, light, bound);
       byKey.set(cacheKey, cached);
     }
     return cached;
   };
-  const nthMatchCache = new WeakMap<QueryRoot, Map<string, Element | null>>();
-  const nthMatchPick = (queryRoot: QueryRoot, innerSelector: string, index: number, light: boolean): Element | null => {
-    let byKey = nthMatchCache.get(queryRoot);
-    if (byKey === undefined) {
-      byKey = new Map();
-      nthMatchCache.set(queryRoot, byKey);
-    }
+  const nthMatchCache = new WeakMap<QueryRoot, WeakMap<object, Map<string, Element | null>>>();
+  const nthMatchPick = (queryRoot: QueryRoot, bound: Element | null, innerSelector: string, index: number, light: boolean): Element | null => {
+    const byKey = cacheFor(nthMatchCache, queryRoot, bound, innerSelector);
     const key = `${light ? 'L' : 'D'}:${index}:${innerSelector}`;
     if (byKey.has(key)) return byKey.get(key)!;
-    const picked = css(queryRoot, innerSelector, light)[index - 1] ?? null;
+    const picked = css(queryRoot, innerSelector, light, bound)[index - 1] ?? null;
     byKey.set(key, picked);
     return picked;
+  };
+  let layoutScores: Map<Element, number> | undefined;
+  let leadIs: { readonly pseudo: PwPseudo; readonly scores: Map<Element, number> | undefined } | undefined;
+  const withLayoutScores = <T,>(scores: Map<Element, number> | undefined, run: () => T): T => {
+    const outer = layoutScores;
+    layoutScores = scores;
+    const result = run();
+    layoutScores = outer;
+    return result;
   };
   const matchesCompound = (
     element: Element,
@@ -2438,13 +2585,16 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       } else if (pseudo.kind === 'not') {
         if (matchesSelectorList(element, pseudo.arg, scope, limit, allowLimit, queryRoot, light)) return false;
       } else if (pseudo.kind === 'is') {
-        if (!matchesSelectorList(element, pseudo.arg, scope, limit, allowLimit, queryRoot, light)) return false;
+        const matchesList = (): boolean => matchesSelectorList(element, pseudo.arg, scope, limit, allowLimit, queryRoot, light);
+        if (!(pseudo === leadIs?.pseudo ? withLayoutScores(leadIs.scores, matchesList) : matchesList())) return false;
       } else if (pseudo.kind === 'light') {
         if (!matchesSelectorList(element, pseudo.arg, scope, limit, allowLimit, queryRoot, true)) return false;
       } else if (pseudo.kind === 'nth-match') {
-        if (element !== nthMatchPick(queryRoot, pseudo.arg, pseudo.index, light)) return false;
+        if (element !== nthMatchPick(queryRoot, scope, pseudo.arg, pseudo.index, light)) return false;
       } else if (isLayoutPseudo(pseudo)) {
-        if (layoutScore(pseudo.kind, element, layoutAnchors(queryRoot, pseudo.arg, light), pseudo.maxDistance) === undefined) return false;
+        const score = layoutScore(pseudo.kind, element, layoutAnchors(queryRoot, scope, pseudo.arg, light), pseudo.maxDistance);
+        if (score === undefined) return false;
+        layoutScores?.set(element, score);
       }
     }
     return true;
@@ -2551,12 +2701,25 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     });
     validateItems(parsed);
   };
-  const css = (scope: QueryRoot, text: string, light = false): Element[] => {
+  const leadIsOf = (compound: { readonly css: string; readonly pseudos: readonly PwPseudo[] }): (PwPseudo & { readonly arg: string }) | undefined => {
+    if (compound.css !== '*') return undefined;
+    const lead = compound.pseudos.find((p) => p.kind === 'is' || p.kind === 'light' || p.kind === 'nth-match');
+    return lead?.kind === 'is' ? lead : undefined;
+  };
+  const sortsInDocOrder = (compound: { readonly css: string; readonly pseudos: readonly PwPseudo[] }): boolean => {
+    const lead = leadIsOf(compound);
+    if (lead === undefined) return false;
+    const args = split(lead.arg, (idx) => (lead.arg[idx] === ',' ? 1 : 0));
+    if (args.length > 1) return true;
+    const inner = complex(stripLeadingComments(args[0] ?? '').trim()).compounds.at(-1);
+    return inner !== undefined && sortsInDocOrder(parseCompound(inner));
+  };
+  const css = (scope: QueryRoot, text: string, light = false, bound?: Element | null): Element[] => {
     const trimmed = text.trim();
     const topNth = parseTopLevelNthMatch(trimmed);
     if (topNth !== null) {
       if (!/^[1-9]\d*$/.test(topNth.indexText)) throw new Error(`Invalid :nth-match index ${JSON.stringify(topNth.indexText)}`);
-      const picked = css(scope, topNth.inner, light)[Number(topNth.indexText) - 1];
+      const picked = css(scope, topNth.inner, light, bound)[Number(topNth.indexText) - 1];
       return picked === undefined ? [] : [picked];
     }
     const items = split(text, (index) => (text[index] === ',' ? 1 : 0)).map((item) => {
@@ -2599,25 +2762,25 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       const terminal = compounds.at(-1)!;
       const terminalLight = !light && terminal.css === '*'
         && terminal.pseudos.find((p) => p.kind === 'is' || p.kind === 'light' || p.kind === 'nth-match')?.kind === 'light';
-      return { compounds, combinators: raw.combinators, scoped: hasOuterScope(compounds), leadingSibling, terminalLight };
+      const widensRoot = compounds.some((parsed) => hasScopePseudo(parsed.css));
+      return { compounds, combinators: raw.combinators, scoped: hasOuterScope(compounds), leadingSibling, terminalLight, widensRoot };
     });
     const scoped = items.some((item) => item.scoped);
     const isElementScope = nodeTypeOf(scope) === 1;
+    const widenedRoot = widenForScope(scope);
     const scopeRootNode = isElementScope ? rootNodeOf(scope) : scope;
-    const from = isElementScope ? (scope as Element) : ((scope as Partial<Document>).documentElement ?? null);
+    const ownScope = isElementScope && (bound === undefined || bound === scope);
+    const from = bound ?? (isElementScope ? (scope as Element) : ((scope as Partial<Document>).documentElement ?? null));
     if (scoped && from !== null && nodeTypeOf(rootNodeOf(from)) === 11 && (rootNodeOf(from) as ShadowRoot).mode === 'closed') return [];
     const limit = isElementScope ? (scope as Element) : null;
-    const useDocOrder = !light && (items.length > 1 || items.some((item) => {
-      const terminal = item.compounds.at(-1)!;
-      return terminal.css === '*' && terminal.pseudos.some((p) => p.kind === 'is');
-    }));
+    const useDocOrder = !light && (items.length > 1 || items.some((item) => sortsInDocOrder(item.compounds.at(-1)!)));
     const candidates: Element[] = [];
-    if (scoped && isElementScope) candidates.push(scope as Element);
+    if (scoped && ownScope) candidates.push(scope as Element);
     const deepTraversal = useDocOrder ? deepDocOrder : deep;
     const traverse = light ? shallow : deepTraversal;
     for (const el of traverse(scope)) candidates.push(el);
     const siblingCandidates = new Set<Element>();
-    if (isElementScope && items.some((item) => item.leadingSibling)) {
+    if (ownScope && items.some((item) => item.leadingSibling)) {
       for (let sibling = nextElSibling(scope as Element); sibling !== null; sibling = nextElSibling(sibling)) {
         candidates.push(sibling);
         siblingCandidates.add(sibling);
@@ -2633,29 +2796,27 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       if (candidates.length === 0) return [];
     }
     if (!scoped && !hasPseudo && items.every((item) => item.combinators.length === 0)) return candidates.filter((element) => elMatches(element, text));
-    const matched = candidates.filter((element) => {
+    const scores = new Map<Element, number>();
+    const leadScores = new Map<Element, number>();
+    const soleTerminal = items.length === 1 ? items[0]!.compounds.at(-1) : undefined;
+    const lead = soleTerminal === undefined ? undefined : leadIsOf(soleTerminal);
+    const outerLead = leadIs;
+    leadIs = soleTerminal === undefined || lead === undefined ? undefined : { pseudo: lead, scores: sortsInDocOrder(soleTerminal) ? undefined : leadScores };
+    const matched = withLayoutScores(items.length === 1 ? scores : undefined, () => candidates.filter((element) => {
       const fromSibling = siblingCandidates.has(element);
       return items.some((item) => {
         if (fromSibling && !item.leadingSibling) return false;
         if (item.terminalLight && rootNodeOf(element) !== scopeRootNode) return false;
-        return matchesFrom(element, item.compounds, item.combinators, item.compounds.length - 1, from, limit, item.scoped, scope, light);
+        return matchesFrom(element, item.compounds, item.combinators, item.compounds.length - 1, from, limit, item.scoped, item.widensRoot ? widenedRoot : scope, light);
       });
-    });
-    const layoutPseudos = items.length === 1
-      ? items[0]!.compounds.at(-1)!.pseudos.filter(isLayoutPseudo)
-      : [];
-    let ordered = matched;
-    if (layoutPseudos.length > 0) {
-      const scoreOf = (el: Element): number => {
-        let total = 0;
-        for (const p of layoutPseudos) {
-          total += layoutScore(p.kind, el, layoutAnchors(scope, p.arg, light), p.maxDistance) ?? Number.MAX_SAFE_INTEGER;
-        }
-        return total;
-      };
-      ordered = matched.map((el, at) => ({ el, score: scoreOf(el), at })).toSorted((a, b) => a.score - b.score || a.at - b.at).map(({ el }) => el);
-    }
-    return ordered;
+    }));
+    leadIs = outerLead;
+    if (scores.size === 0 && leadScores.size === 0) return matched;
+    const rank = (byElement: ReadonlyMap<Element, number>, el: Element): number => byElement.get(el) ?? Number.MAX_SAFE_INTEGER;
+    return matched
+      .map((el, at) => ({ el, at }))
+      .toSorted((a, b) => rank(scores, a.el) - rank(scores, b.el) || rank(leadScores, a.el) - rank(leadScores, b.el) || a.at - b.at)
+      .map(({ el }) => el);
   };
   const queryText = (scope: QueryRoot, body: string, light = false): Element[] => {
     const trimmed = body.trim();
@@ -2949,9 +3110,8 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         case 'header':
         case 'footer': {
           for (let at = parentOf(el); at !== null; at = parentOf(at)) {
-            if (SECTIONING_TAGS.has(tagOf(at).toLowerCase())) return null;
             const atRole = explicitRoleOf(at);
-            if (atRole !== null && SECTIONING_ROLES.has(atRole)) return null;
+            if (atRole !== null ? SECTIONING_ROLES.has(atRole) : SECTIONING_TAGS.has(tagOf(at).toLowerCase())) return null;
           }
           return tag === 'header' ? 'banner' : 'contentinfo';
         }

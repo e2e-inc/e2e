@@ -52,12 +52,16 @@ describe('context.clock', () => {
 
   const iso = (ms: number) => new Date(ms).toISOString();
 
-  it('pauses at a time, and fires a timer only as runFor reaches it, through a navigation', async () => {
+  it('pauses at a time, and fires a timer only as runFor reaches it, through a navigation, hiding native performance entries', async () => {
     await inAttempt(async (engine, handle, clock) => {
       await clock.install({ time: T0 });
       await clock.pauseAt(T0 + HOUR);
       await open(engine, handle);
       expect(await read(handle)).toEqual({ loaded: iso(T0 + HOUR), now: T0 + HOUR, timer: 'waiting' });
+      expect(await (await testPage(handle)).evaluate(() => {
+        performance.mark('opened');
+        return [performance.getEntries(), performance.getEntriesByName('opened'), performance.getEntriesByType('mark')].map((entries) => entries.length);
+      })).toEqual([0, 0, 0]);
       await clock.runFor(999);
       expect(await read(handle)).toMatchObject({ now: T0 + HOUR + 999, timer: 'waiting' });
       await clock.runFor('00:01');
@@ -96,6 +100,30 @@ describe('context.clock', () => {
       });
       await clock.runFor(384);
       expect(await page.evaluate(() => Reflect.get(window, 'shown') as number)).toBe(23);
+    });
+  });
+
+  it('fires every fractional interval tick and advances past non-positive intervals', async () => {
+    await inAttempt(async (engine, handle, clock) => {
+      await open(engine, handle);
+      await clock.install({ time: 0 });
+      await clock.pauseAt(60_000);
+      const page = await testPage(handle);
+      await page.evaluate(() => {
+        const start = performance.now();
+        const ticks = [0.25, 0, -1].map((delay) => {
+          const times: number[] = [];
+          setInterval(() => times.push(performance.now() - start), delay);
+          return times;
+        });
+        Reflect.set(window, 'intervalTicks', ticks);
+      });
+      await clock.runFor(1);
+      expect(await page.evaluate(() => Reflect.get(window, 'intervalTicks'))).toEqual([
+        [0.25, 0.5, 0.75, 1],
+        [0, 1],
+        [0, 1],
+      ]);
     });
   });
 

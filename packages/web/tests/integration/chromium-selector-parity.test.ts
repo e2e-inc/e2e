@@ -421,6 +421,20 @@ describe('Chromium CDP selector and role-query parity', () => {
     }
   });
 
+  it('leaves text that content-visibility: hidden or a closed <details> does not render out of a role name, as Playwright does', async () => {
+    await setBoth(`
+      <button data-testid="appointments">Appointments <span style="content-visibility: hidden; display: inline-block"><span>Loading</span></span></button>
+      <details id="copay"><summary>Copay</summary><p>Due on arrival</p></details>
+      <button aria-labelledby="edit-copay copay" data-testid="edit"><span id="edit-copay">Edit</span></button>
+      <details id="fee"><summary>Fee</summary>Due on arrival</details>
+      <button aria-labelledby="edit-fee fee" data-testid="edit-fee"><span id="edit-fee">Edit</span></button>
+    `);
+    for (const [name, ids] of [['Appointments', ['appointments']], ['Edit Copay', ['edit']], ['Edit Fee', ['edit-fee']]] as const) {
+      expect(await pwPage.getByRole('button', { name, exact: true }).evaluateAll((els) => els.map((el) => el.getAttribute('data-testid')))).toEqual(ids);
+      expect((await handle.locate(byRole('button', name), op)).map((node) => node.testId)).toEqual(ids);
+    }
+  });
+
   it('aligns anchored regex text matching and shadow-root text suppression', async () => {
     await setBoth(
       '<button data-testid="outer">Save <span>or <b data-testid="deep">Save</b> as</span></button><div id="shadow-text" data-testid="shadow-text-host"></div>',
@@ -455,6 +469,20 @@ describe('Chromium CDP selector and role-query parity', () => {
     expect(located.map((node) => node.testId)).toEqual(['outer']);
   });
 
+  it('keeps a regex getByText match whose direct children do not match, even when a deeper descendant does, as Playwright does', async () => {
+    await setBoth(
+      '<div data-testid="banner">Error: <span>the request failed with <code data-testid="code">Error 500</code></span></div><x-settings data-testid="host">Notifications overview</x-settings>',
+      () => {
+        document.querySelector('x-settings')!.attachShadow({ mode: 'open' }).innerHTML = '<slot></slot><button>Manage <strong data-testid="strong">Notifications</strong></button>';
+      },
+    );
+    for (const [regex, expected] of [[/^Error/, ['banner', 'code']], [/^Notifications\b/, ['host', 'strong']]] as const) {
+      expect(await pwPage.getByText(regex).evaluateAll((els) => els.map((el) => el.getAttribute('data-testid')))).toEqual(expected);
+      const located = await handle.locate({ kind: 'query', query: { kind: 'text', value: { kind: 'regexp', source: regex.source, flags: regex.flags } } }, op);
+      expect(located.map((node) => node.testId)).toEqual(expected);
+    }
+  });
+
   it('keeps an or() inside a has filter in document order across an open shadow root, as outside the filter', async () => {
     await setBoth('<article data-testid="account"><div id="profile"></div><div data-testid="fallback">No priority</div></article>', () => {
       document.getElementById('profile')!.attachShadow({ mode: 'open' }).innerHTML = '<div data-testid="profile"><span data-testid="vip">Priority</span></div>';
@@ -481,13 +509,57 @@ describe('Chromium CDP selector and role-query parity', () => {
     await expectSameAsPlaywright('x-drawer >> button', ['light', 'expand', 'close']);
   });
 
-  it('finds a banner inside an element whose fallback role list resolves to a non-sectioning role, as Playwright does', async () => {
+  it('finds a banner and contentinfo inside an element whose explicit role is not sectioning, as Playwright does', async () => {
     await setBoth(`
       <div role="feed region"><header data-testid="feed-header">Course updates</header><article>Quiz due</article></div>
       <div role="region" aria-label="Plain"><header data-testid="region-header">Inside region</header></div>
+      <section role="tabpanel" aria-label="Dashboard"><header data-testid="tabpanel-header">Account home</header></section>
+      <article role="tabpanel" aria-label="Activity"><footer data-testid="tabpanel-footer">Last sign-in: today</footer></article>
     `);
-    expect(await pwPage.getByRole('banner').evaluateAll((els) => els.map((el) => el.getAttribute('data-testid')))).toEqual(['feed-header']);
-    expect((await handle.locate(byRole('banner'), op)).map((node) => node.testId)).toEqual(['feed-header']);
+    expect(await pwPage.getByRole('banner').evaluateAll((els) => els.map((el) => el.getAttribute('data-testid')))).toEqual(['feed-header', 'tabpanel-header']);
+    expect((await handle.locate(byRole('banner'), op)).map((node) => node.testId)).toEqual(['feed-header', 'tabpanel-header']);
+    expect(await pwPage.getByRole('contentinfo').evaluateAll((els) => els.map((el) => el.getAttribute('data-testid')))).toEqual(['tabpanel-footer']);
+    expect((await handle.locate(byRole('contentinfo'), op)).map((node) => node.testId)).toEqual(['tabpanel-footer']);
+  });
+
+  it('orders a single-selector :is() like its inner selector across an open shadow root, and a selector list in document order', async () => {
+    await setBoth('<seat-map></seat-map><button class="seat" data-testid="9a">9A</button>', () => {
+      document.querySelector('seat-map')!.attachShadow({ mode: 'open' }).innerHTML = '<button class="seat" data-testid="3a">3A</button>';
+    });
+    await expectSameAsPlaywright(':is(.seat)', ['9a', '3a']);
+    await expectSameAsPlaywright(':where(.seat):visible', ['9a', '3a']);
+    await expectSameAsPlaywright(':is(.seat, .berth)', ['3a', '9a']);
+    await expectSameAsPlaywright(':is(:is(.seat, .berth))', ['3a', '9a']);
+  });
+
+  it('orders layout matches by the last layout pseudo-class, including one inside :is(), as Playwright does', async () => {
+    await setBoth(`
+      <style>button, div { display: block; width: 100px; height: 40px }</style>
+      <div id="front">Front</div><button data-testid="1a">1A</button><button data-testid="2a">2A</button><div id="exit">Exit</div>
+    `);
+    await expectSameAsPlaywright('button:below(#front):above(#exit)', ['2a', '1a']);
+    await expectSameAsPlaywright('button:above(#exit):below(#front)', ['1a', '2a']);
+    await expectSameAsPlaywright(':is(button:above(#exit))', ['2a', '1a']);
+    await expectSameAsPlaywright('button:is(:above(#exit))', ['2a', '1a']);
+    await expectSameAsPlaywright(':is(button:above(#exit), span)', ['1a', '2a']);
+    await expectSameAsPlaywright(':is(:is(button:above(#exit), span))', ['1a', '2a']);
+  });
+
+  it("evaluates :nth-match and layout anchors in a :scope selector after >> from the scope's parent, not once per scope", async () => {
+    await setBoth(`
+      <table>
+        <tr><td data-testid="rent">Rent</td><td data-testid="rent-amount">$20</td></tr>
+        <tr><td data-testid="fee">Fee</td><td data-testid="fee-amount">$2</td></tr>
+      </table>
+    `);
+    await expectSameAsPlaywright('tr >> :scope > :nth-match(td, 2)', ['rent-amount']);
+    await expectSameAsPlaywright('tr >> :is(:scope > :nth-match(td, 2))', ['rent-amount']);
+    await expectSameAsPlaywright('tr >> :scope > td:below(td:text-is("$20"))', ['fee-amount', 'fee']);
+    await expectSameAsPlaywright('tr >> :scope > :nth-match(:scope > td, 2)', ['rent-amount', 'fee-amount']);
+    await expectSameAsPlaywright('tr >> > td:right-of(> td:text-is("Rent"))', ['rent-amount']);
+    await expectSameAsPlaywright('tr >> > td:right-of(:nth-match(> td:text-is("Rent"), 1))', ['rent-amount']);
+    await expectSameAsPlaywright('tr >> > :nth-match(td:right-of(> td:text-is("Fee")), 1)', ['fee-amount']);
+    await expectSameAsPlaywright('tr >> :nth-match(td, 1)', ['rent', 'fee']);
   });
 
   it('validates CSS syntax up front while matching Playwright on empty-prefix non-CSS chains, shorthand quotes, and uppercase pseudo-classes', async () => {
