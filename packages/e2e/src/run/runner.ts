@@ -739,7 +739,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     pauses.end();
     emit({
       type: 'run-finished',
-      usage: report.run.usage,
+      usage: { ...report.run.usage },
       status,
       exitCode,
       durationMs: report.run.durationMs,

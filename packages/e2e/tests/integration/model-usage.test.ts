@@ -97,4 +97,35 @@ describe('reported model usage', () => {
       project.cleanup();
     }
   });
+
+  it('keeps the returned report apart from the usage a run-finished handler changes', async () => {
+    const project = createProject({ 'tests/usage.e2e.ts': `import { test } from 'e2e';
+      test('judge', async ({ agent }) => { await agent.assert('ready'); });` });
+    const model = createScriptedInstance('test', 'usage', async () => ({
+      ...scriptedResult([{ type: 'text', text: JSON.stringify(judgment(true, 'ready')) }], 'stop'),
+      usage: { inputTokens: { total: 100 }, outputTokens: { total: 20 } },
+      providerMetadata: { gateway: { cost: '0.25' } },
+    }));
+    const seen: unknown[] = [];
+    try {
+      const outcome = await runExisting(project, {
+        appUrl: 'http://127.0.0.1:4599',
+        config: {
+          targets: [{ name: 'fake', engine: defineEngine({ platform: 'custom',
+            name: 'fake', version: '1', appIdentity: () => 'fake', start: startWith({ observe: async () => snapshot([]) }),
+          }) }], agents: { default: { model } }, cache: 'off',
+        },
+        runOptions: { onEvent: (event) => {
+          if (event.type !== 'run-finished' || event.usage === undefined) return;
+          seen.push(event.usage.estimatedCostUsd);
+          event.usage.estimatedCostUsd = 25;
+        } },
+      });
+      expect(seen).toEqual([0.25]);
+      expect(outcome.report.run.usage.estimatedCostUsd).toBe(0.25);
+      expect(JSON.parse(readFileSync(path.join(project.dir, '.e2e/report.json'), 'utf8')).run.usage.estimatedCostUsd).toBe(0.25);
+    } finally {
+      project.cleanup();
+    }
+  });
 });
