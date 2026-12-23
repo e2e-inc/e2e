@@ -1,10 +1,3 @@
-/**
- * `e2e run --step` without a terminal, through the built CLI on the fake
- * engine: the run goes on in a background process, and later commands from
- * the same directory drive it, each answering with how the steps since the
- * last one ended, then the held step and the screen it waits on.
- */
-
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -19,6 +12,16 @@ import { createProject, workerFakeConfigSource, type FixtureProject } from '../h
 
 const CLI = fileURLToPath(new URL('../../dist/cli/bin.js', import.meta.url));
 const projects: FixtureProject[] = [];
+const POLL = { timeout: 30_000, interval: 20 };
+
+const WAIT_FOR_RELEASE = `import { existsSync } from 'node:fs';
+import { setTimeout as sleep } from 'node:timers/promises';
+
+async function waitForRelease() {
+  const release = new URL('../release', import.meta.url);
+  while (!existsSync(release)) await sleep(20);
+}
+`;
 
 const SUITE = `import { test } from 'e2e';
 
@@ -29,14 +32,12 @@ test('opens three pages', async ({ screen }) => {
 });
 `;
 
-/** A project whose one test has three steps, or the given suite and config; stopped and removed after the test. */
 function project(suite = SUITE, config = workerFakeConfigSource(1)): FixtureProject {
   const created = createProject({ 'e2e.config.ts': config, 'tests/pages.e2e.ts': suite });
   projects.push(created);
   return created;
 }
 
-/** One CLI command in `dir`, with no terminal on any end. */
 function e2e(dir: string, args: readonly string[]) {
   const result = spawnSync(process.execPath, [CLI, ...args], {
     cwd: dir,
@@ -49,32 +50,34 @@ function e2e(dir: string, args: readonly string[]) {
   return { exitCode: result.status, stdout: result.stdout, stderr: result.stderr };
 }
 
-/** Waits until the log of the stepped run going in `dir` shows `text`: a command acted, whatever the machine's load. */
 async function logShows(dir: string, text: string): Promise<void> {
-  // The log is `<id>-<pid>.log`, one per starting command.
   const { log } = stepAddress(dir);
   const folder = path.dirname(log);
   const id = path.basename(log).replace(/-\d+\.log$/, '');
-  for (let tries = 0; tries < 600; tries += 1) {
+  await expect.poll(() => {
     const logs = fs.readdirSync(folder).filter((name) => name.startsWith(`${id}-`) && name.endsWith('.log'));
-    if (logs.some((name) => fs.readFileSync(path.join(folder, name), 'utf8').includes(text))) return;
-    await sleep(50);
-  }
-  throw new Error(`the stepped run's log never showed ${text}`);
+    return logs.some((name) => fs.readFileSync(path.join(folder, name), 'utf8').includes(text));
+  }, POLL).toBe(true);
 }
 
-/** Starts `e2e run --step next` in `dir` and kills it once step `/two` has run, while it waits. */
 async function nextKilledAfterTwo(dir: string): Promise<void> {
   const killed = spawn(process.execPath, [CLI, 'run', '--step', 'next'], { cwd: dir, env: { ...process.env, CI: '', NO_COLOR: '1' }, stdio: 'ignore' });
-  await logShows(dir, '✓ screen.navigate "/two"');
-  killed.kill('SIGKILL');
+  const exited = new Promise<void>((resolve) => killed.once('close', () => resolve()));
+  try {
+    await logShows(dir, '✓ screen.navigate "/two"');
+  } finally {
+    killed.kill('SIGKILL');
+    await exited;
+  }
+  fs.writeFileSync(path.join(dir, 'release'), '');
 }
 
 afterEach(() => {
   for (const created of projects.splice(0)) {
-    e2e(created.dir, ['run', '--step', 'stop']);
+    const { socket } = stepAddress(created.dir);
+    if (process.platform === 'win32' || fs.existsSync(socket)) e2e(created.dir, ['run', '--step', 'stop']);
     created.cleanup();
-    expect(fs.existsSync(stepAddress(created.dir).socket), `the socket file of ${created.dir}`).toBe(false);
+    expect(fs.existsSync(socket), `the socket file of ${created.dir}`).toBe(false);
   }
 });
 
@@ -180,7 +183,6 @@ test('holds before a slow teardown', async ({ screen }) => {
       workerFakeConfigSource(1, '\n  cleanupTimeout: 30_000,'),
     );
 
-    // The background run a starting command spawns, started here so this test can interrupt it.
     const log = path.join(dir, 'step.log');
     const output = fs.openSync(log, 'w');
 
@@ -194,50 +196,40 @@ test('holds before a slow teardown', async ({ screen }) => {
 
     const exited = new Promise<number | null>((resolve) => run.once('exit', resolve));
 
-    for (let tries = 0; tries < 600; tries += 1) {
-      if (fs.readFileSync(log, 'utf8').includes('✓ screen.navigate "/one"')) {
-        break;
-      }
-
-      await sleep(50);
-    }
-
+    const contents = () => fs.readFileSync(log, 'utf8');
+    await expect.poll(contents, POLL).toContain('✓ screen.navigate "/one"');
     expect(fs.existsSync(stepAddress(dir).socket)).toBe(true);
 
-    // One at a time: signals sent together reach the run as one.
     run.kill('SIGINT');
-
-    for (let tries = 0; tries < 600; tries += 1) {
-      if (fs.readFileSync(log, 'utf8').includes('interrupt again to force')) {
-        break;
-      }
-
-      await sleep(50);
-    }
-
+    await expect.poll(contents, POLL).toContain('interrupt again to force');
     run.kill('SIGINT');
-    await sleep(1_000);
-    run.kill('SIGINT');
+    await expect.poll(contents, POLL).toContain('interrupted again: tearing every worker down now');
+    expect(run.kill('SIGINT')).toBe(true);
     expect(await exited).toBe(130);
     expect(fs.existsSync(stepAddress(dir).socket)).toBe(false);
   }, 60_000);
 
   it('prints the step a killed command missed, without running it, and says the action was not applied', async () => {
-    const { dir } = project(`import { test } from 'e2e';
+    const config = workerFakeConfigSource(1, `
+  reporters: ['list', { name: 'record held step', onEvent(event) {
+    if (event.type === 'paused' && event.steps.some((step) => step.number === 3)) {
+      console.log('The third step is held.');
+    }
+  } }],`);
+    const { dir } = project(`${WAIT_FOR_RELEASE}
+import { test } from 'e2e';
 
 test('waits between pages', async ({ screen }) => {
   await screen.navigate('/one');
   await screen.navigate('/two');
-  await new Promise((resolve) => setTimeout(resolve, 1_000));
+  await waitForRelease();
   await screen.navigate('/three');
 });
-`);
+`, config);
     expect(e2e(dir, ['run', '--step']).exitCode).toBe(0);
 
-    // Runs step 2, then dies while the test waits before step 3.
     await nextKilledAfterTwo(dir);
-    // Past the test's wait, so step 3 is held with no command waiting.
-    await sleep(4_000);
+    await logShows(dir, 'The third step is held.');
 
     const missed = e2e(dir, ['run', '--step', 'next']);
     expect(missed.exitCode).toBe(0);
@@ -251,19 +243,24 @@ test('waits between pages', async ({ screen }) => {
   });
 
   it('delivers a long answer before a stopped run exits', async () => {
-    const { dir } = project(`import { test } from 'e2e';
+    const { dir } = project(`${WAIT_FOR_RELEASE}
+import { test } from 'e2e';
+
+async function printWhileHeld() {
+  await waitForRelease();
+  for (let line = 0; line < 500; line += 1) console.log(line, 'x'.repeat(1_000));
+}
 
 test('prints a lot while held', async ({ screen }) => {
   await screen.navigate('/one');
-  setTimeout(() => {
-    for (let line = 0; line < 500; line += 1) console.log(\`\${line} \${'x'.repeat(1_000)}\`);
-  }, 1_000);
+  const printed = printWhileHeld();
   await screen.navigate('/two');
+  await printed;
 });
 `);
     expect(e2e(dir, ['run', '--step']).exitCode).toBe(0);
-    // The output lands while step 2 is held, after the start's answer.
-    await sleep(3_000);
+    fs.writeFileSync(path.join(dir, 'release'), '');
+    await logShows(dir, `499 ${'x'.repeat(1_000)}`);
     const stopped = e2e(dir, ['run', '--step', 'stop']);
     expect(stopped.exitCode).toBe(130);
     expect(stopped.stdout).toContain(`499 ${'x'.repeat(1_000)}`);
@@ -288,19 +285,22 @@ test('acts', async ({ screen, agent }) => {
   });
 
   it('keeps the end of a run that ended with no command waiting for the next command', async () => {
-    const { dir } = project(`import { test } from 'e2e';
+    const config = workerFakeConfigSource(1, `
+  reporters: ['list', { name: 'record end', onSummary() {
+    console.log('The reporters have finished.');
+  } }],`);
+    const { dir } = project(`${WAIT_FOR_RELEASE}
+import { test } from 'e2e';
 
 test('waits after the last page', async ({ screen }) => {
   await screen.navigate('/one');
   await screen.navigate('/two');
-  await new Promise((resolve) => setTimeout(resolve, 1_000));
+  await waitForRelease();
 });
-`);
+`, config);
     expect(e2e(dir, ['run', '--step']).exitCode).toBe(0);
-    // Runs the last step, then dies while the test finishes.
     await nextKilledAfterTwo(dir);
-    // Past the test's wait, so the run has ended with no command waiting.
-    await sleep(4_000);
+    await logShows(dir, 'The reporters have finished.');
 
     const end = e2e(dir, ['run', '--step', 'next']);
     expect(end.exitCode).toBe(0);
@@ -319,12 +319,12 @@ test('taps', async ({ screen }) => {
 });
 `,
       `import type { E2EConfig } from 'e2e';
-import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
+import { createFakeEngine } from '../../helpers/fake-engine.ts';
 
 const engine = createFakeEngine({ perform: () => { throw new Error('line one\\r\\nline two'); } }).engine;
 
 export default {
-  targets: [{ name: 'fake', engine, app: FAKE_APP }],
+  targets: [{ name: 'fake', engine }],
   workers: 1,
 } satisfies E2EConfig;
 `,
@@ -339,12 +339,12 @@ export default {
     const { dir } = project(
       SUITE,
       `import type { E2EConfig } from 'e2e';
-import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
+import { createFakeEngine } from '../../helpers/fake-engine.ts';
 
 const tree = { ref: { id: 'root', revision: '' }, role: 'root', name: '', children: [{ ref: { id: 'label', revision: '' }, role: 'text', name: 'Token held-token-42' }] };
 
 export default {
-  targets: [{ name: 'fake', engine: createFakeEngine({ tree }).engine, app: FAKE_APP }],
+  targets: [{ name: 'fake', engine: createFakeEngine({ tree }).engine }],
   workers: 1,
   secrets: { apiToken: 'held-token-42' },
 } satisfies E2EConfig;

@@ -1,12 +1,11 @@
-/** Session envelope wire format. */
-
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { uuidv7 } from '@e2e-dev/core/lib/internal/ids';
 import type { SavedSecrets } from '@e2e-dev/core/lib/run/secrecy';
-import { SessionStore, type SavedSession, type SessionIdentity } from '@e2e-dev/core/lib/run/sessions';
+import type { SessionIdentity } from '@e2e-dev/core/lib/run/sessions';
+import { SessionStore, type SavedSession } from '../../src/run/sessions.ts';
 import { assertValidSessionEnvelope } from '../helpers/session-schema.ts';
 
 const identity: SessionIdentity = {
@@ -19,19 +18,15 @@ const identity: SessionIdentity = {
 
 const SECRET_VALUE = 'provider-minted-token-7391';
 
-/** Engine storage holding `value` as JSON, the way an engine's `storage.get` might encode it. */
 const encoded = (value: unknown): Blob => new Blob([JSON.stringify(value)]);
-/** The JSON value storage holds. */
 const decoded = async (data: Blob): Promise<unknown> => JSON.parse(await data.text()) as unknown;
 
-/** Temp dirs the cases in this file create, removed after each so a run leaves nothing behind. */
 const tempDirs: string[] = [];
 
 afterEach(async () => {
   await Promise.all(tempDirs.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
 });
 
-/** Saves one state and returns the parsed envelope, its raw text, its file, and its store. */
 async function saveEnvelope(
   secrets: SavedSecrets = [],
 ): Promise<{ store: SessionStore; raw: string; file: string; envelope: Record<string, unknown> }> {
@@ -91,7 +86,6 @@ describe('session load', () => {
 
   type Editable = { state: { ciphertext: string }; secrecy: { names: string[] }; expiresAt: string };
 
-  /** Rewrites a saved envelope file through `edit`, as a tamperer with write access to it would. */
   async function tamper(file: string, edit: (envelope: Editable) => void): Promise<void> {
     const envelope = JSON.parse(await readFile(file, 'utf8')) as Editable;
     edit(envelope);
@@ -112,6 +106,11 @@ describe('session load', () => {
       const loaded = await store.load('member', identity);
       expect(await decoded(loaded.state.data)).toEqual({ cookies: [{ name: 'sid', value: 'abc' }] });
       expect(loaded.secrets).toEqual([]);
+      const otherApp = { ...identity, appIdentity: 'b'.repeat(64) };
+      await expect(store.load('member', otherApp)).rejects.toMatchObject({ code: 'SESSION_MISMATCH' });
+      const [ok, rejected] = await Promise.allSettled([store.load('member', identity), store.load('member', otherApp)]);
+      expect(ok.status).toBe('fulfilled');
+      expect(rejected).toMatchObject({ status: 'rejected', reason: { code: 'SESSION_MISMATCH' } });
     } finally {
       store.cleanup();
     }
@@ -178,11 +177,9 @@ describe('session load', () => {
   it('refuses a truncated tag, a tag that is not a string, or a missing IV', async () => {
     type Sealed = { state: { iv?: string; tag: string | number[] } };
     const edits: ((envelope: Sealed) => void)[] = [
-      // A prefix of the real tag: GCM checks only as many bytes as it is given unless the length is pinned.
       (envelope) => {
         envelope.state.tag = Buffer.from(envelope.state.tag as string, 'base64').subarray(0, 4).toString('base64');
       },
-      // The same tag bytes as a JSON array: not what `save` writes.
       (envelope) => {
         envelope.state.tag = [...Buffer.from(envelope.state.tag as string, 'base64')];
       },
@@ -206,7 +203,6 @@ describe('session load', () => {
 });
 
 describe('session file names', () => {
-  /** Opens a store on a fresh temporary root. */
   async function openStore(): Promise<{ store: SessionStore; root: string; runId: string }> {
     const root = await mkdtemp(path.join(tmpdir(), 'e2e-sessions-'));
     tempDirs.push(root);
@@ -214,7 +210,6 @@ describe('session file names', () => {
     return { store: SessionStore.create(runId, root), root, runId };
   }
 
-  /** A session whose payload names the pair that produced it. */
   function stateFor(targetId: string, name: string): SavedSession {
     return {
       state: { data: encoded({ pair: `${targetId}/${name}` }) },

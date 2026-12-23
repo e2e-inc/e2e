@@ -1,50 +1,23 @@
-/**
- * The Playwright engine for e2e: a browser body built with the public
- * `defineEngine`, validated by the same rules and graded by the same
- * capabilities as any other engine. Core imports nothing from here; this
- * package imports the contract from `@e2e-dev/core/engine` and adds
- * the browser's members flat on `context`, and `locator` and `frameLocator` on each screen.
- */
-
 import type { BrowserContext, Page } from 'playwright-core';
-import {
-  ConfigurationError,
-  defineEngine,
-  rejectUnknownKeys,
-  type Engine,
-  type EngineAppDeclaration,
-  type EngineValidateOptions,
-} from '@e2e-dev/core/engine';
-import { createRequire } from 'node:module';
+import { ConfigurationError, rejectUnknownKeys, type Engine, type EngineService } from '@e2e-dev/core/engine';
+import { defineWebEngine, MISSING_APP_MESSAGE } from './definition.ts';
 import type { WebExtension } from './fixtures.ts';
-import { persistentMode, type WebOptions } from './options.ts';
-import { asBrowserProvider, type BrowserProvider, type WebWorkerData } from './provider.ts';
-import { PlaywrightSurface } from './surface.ts';
+import { isPlainObject, validateContextOptions, validatePixelSize, type WebAppBaseOptions, type WebAppOptions, type WebLaunchOptions, type WebOptions } from './options.ts';
+import { asBrowserProvider, type BrowserProvider, type WebResource } from './provider.ts';
+import { PLAYWRIGHT_SURFACE, PlaywrightSurface } from './surface.ts';
 import { validateInitScripts } from './init-scripts.ts';
 import { MEDIA_KEYS, mediaProblem } from './media.ts';
 import { FIELD_VALUE_CONTROL, headerProblem, originProblem } from './protected-app.ts';
-import { validatePermissions } from './permissions.ts';
 import { BROWSER_NAMES, isBrowserName } from './browser-connection.ts';
-import { invalidState } from './support.ts';
-import { doctorWeb, openHandles, prepareWeb, WebWorker, webSettings, type WebSettings } from './worker.ts';
-
-/** App fields only a device target reads. */
-const NATIVE_APP_KEYS = ['bundleId', 'appPath', 'launchArguments', 'linkBase'] as const;
-
-/** Every app field a web() target reads: core's own, and the permissions its contexts are granted. */
-const WEB_APP_KEYS = ['url', 'basicAuth', 'identity', 'environment', 'permissions'] as const;
-
-/** The settings behind each handle `web()` made, so `surfaceOf(engine)` finds the contexts it opened. */
-const settingsOf = new WeakMap<object, WebSettings>();
+import { webSettings, type WebSettings } from './worker.ts';
 
 /**
- * The live browser objects behind a `web()` context, for agent-side code
- * that replaces the toolset wholesale and drives the page with its own
- * Playwright tooling. Both accessors read the context when they are called:
- * the page exists from the first navigation (`screen.navigate()`,
- * `browser.goto()`, or `app.open()`), and either
- * throws `INVALID_STATE` when the context has closed. The harness remains the
- * notary for what it witnesses; a caller here acts out of band.
+ * The live browser objects behind a `web()` context, for code that drives
+ * the page with its own Playwright tooling. Both accessors read the context
+ * when they are called: the page exists from the first `screen.navigate()` or
+ * `app.open()`. Either throws `INVALID_STATE` when the context has closed.
+ * The harness remains the notary for what it witnesses; a caller here acts
+ * out of band.
  */
 export interface PlaywrightLiveSurface {
   readonly page: () => Page;
@@ -52,20 +25,25 @@ export interface PlaywrightLiveSurface {
 }
 
 /**
- * The live surface of `web()`'s engine handle, the first context it has
- * open in this process (the test's own), or of one opened handle; undefined
- * for any other engine or value.
+ * The live Playwright surface bound to a `web()` context or an open web
+ * handle. Passing the engine itself is an error. Other unbound values
+ * return `undefined`.
  */
-export function surfaceOf(engine: unknown): PlaywrightLiveSurface | undefined {
-  if (engine instanceof PlaywrightSurface) return { page: () => engine.requirePage(), context: () => engine.requireContext() };
-  const settings = typeof engine === 'object' && engine !== null ? settingsOf.get(engine) : undefined;
-  if (settings === undefined) return undefined;
-  const current = (): PlaywrightSurface => {
-    const [first] = openHandles(settings);
-    if (first === undefined) throw invalidState('no context of this web() engine is open in this process: read it while a test runs on the target');
-    return first;
-  };
-  return { page: () => current().requirePage(), context: () => current().requireContext() };
+export function surfaceOf(context: unknown): PlaywrightLiveSurface | undefined {
+  const surface = boundSurface(context);
+  if (surface) return { page: () => surface.requirePage(), context: () => surface.requireContext() };
+  if (!isPlainObject(context) || !('name' in context) || context.name !== 'web') return undefined;
+  if ('platform' in context && context.platform === 'web' && 'start' in context && typeof context.start === 'function') {
+    throw new ConfigurationError('INVALID_CONFIG', 'Use surfaceOf(context) instead of surfaceOf(engine). One web() engine can serve multiple contexts.');
+  }
+  return undefined;
+}
+
+function boundSurface(value: unknown): PlaywrightSurface | undefined {
+  if (value instanceof PlaywrightSurface) return value;
+  if (typeof value !== 'object' || value === null || !Object.hasOwn(value, PLAYWRIGHT_SURFACE)) return undefined;
+  const surface = (value as { readonly [PLAYWRIGHT_SURFACE]?: unknown })[PLAYWRIGHT_SURFACE];
+  return surface instanceof PlaywrightSurface ? surface : undefined;
 }
 
 /**
@@ -73,10 +51,44 @@ export function surfaceOf(engine: unknown): PlaywrightLiveSurface | undefined {
  * names this package: a project sees `@e2e-dev/core` only through its
  * dependencies, and TypeScript cannot write that path in a declaration.
  */
-export interface WebEngine extends Engine<WebWorkerData, 'web', WebExtension> {}
+export interface WebEngine extends Engine<WebResource, 'web', WebExtension, WebLaunchOptions> {}
+/** A `web()` engine configured with `app: { service }`: `service` is required so `defineConfig` distinguishes it from a broadly-typed `WebEngine`. */
+export interface WebServedEngine<ServiceName extends string = string> extends WebEngine, EngineService<ServiceName, { readonly url: string }> {
+  readonly service: ServiceName;
+}
 
-/** Creates one Playwright engine: one browser per worker, one browser context per open handle. */
-export function web(options: WebOptions = {}): WebEngine {
+/** Each `app` and `app.basicAuth` key `WebAppOptions` doesn't declare, refused as in a plain object literal. */
+type ExactApp<App> = App extends unknown
+  ? { readonly [Key in Exclude<keyof App, keyof WebAppBaseOptions | 'url' | 'service'>]: never } & ExactBasicAuth<App>
+  : never;
+
+type ExactBasicAuth<App> = App extends { readonly basicAuth?: infer Auth }
+  ? { readonly basicAuth?: { readonly [Key in Exclude<keyof NonNullable<Auth>, 'username' | 'password'>]: never } | undefined }
+  : unknown;
+
+/**
+ * The engine `web()` returns for each `app` a condition can give: one with
+ * `service` names it, so `defineConfig` checks it, and one with `url` has none.
+ * An `app` typed as broadly as `WebAppOptions` gives a broadly typed `WebEngine`.
+ */
+type WebEngineFor<App> = WebAppOptions extends App ? WebEngine : WebEngineOfApp<App>;
+
+type WebEngineOfApp<App> = App extends { readonly service: infer Name extends string }
+  ? WebServedEngine<Name>
+  : WebEngine & { readonly service?: undefined };
+
+/**
+ * Creates a browser engine with a fresh browser context per launch:
+ * Chromium driven over the DevTools protocol, Firefox and WebKit through
+ * Playwright.
+ */
+export function web<const App extends WebAppOptions>(options: Omit<WebOptions, 'app'> & { readonly app: App & ExactApp<App> }): WebEngineFor<App>;
+export function web(options: WebOptions): WebEngine {
+  return defineWebEngine(resolveWebSettings(options), options);
+}
+
+function resolveWebSettings(options: WebOptions): WebSettings {
+  if (!isRecord(options)) throw new ConfigurationError('INVALID_CONFIG', MISSING_APP_MESSAGE);
   if ('allowedOrigins' in options) {
     throw new ConfigurationError(
       'INVALID_CONFIG',
@@ -92,8 +104,12 @@ export function web(options: WebOptions = {}): WebEngine {
   if ('basicAuth' in options) {
     throw new ConfigurationError(
       'INVALID_CONFIG',
-      "web({ basicAuth }) moved to the target's app: app: { url, basicAuth: { username, password } }",
+      "use web({ app: { url, basicAuth: { username, password } } })",
     );
+  }
+  const appKey = ['headers', 'credentialOrigins'].find((key) => key in options);
+  if (appKey !== undefined) {
+    throw new ConfigurationError('INVALID_CONFIG', `web({ ${appKey} }) belongs on the app: web({ app: { url, ${appKey} } })`);
   }
   rejectUnknownKeys('web()', options, WEB_OPTION_KEYS);
   const provider = resolveBrowser(options.browser);
@@ -110,71 +126,56 @@ export function web(options: WebOptions = {}): WebEngine {
       `web({ connect }) requires the chromium browser; CDP attach is chromium-only, got "${options.browser}"`,
     );
   }
-  if (options.headers !== undefined) validateHeaders(options.headers);
-  if (options.credentialOrigins !== undefined) validateCredentialOrigins(options.credentialOrigins);
-  if (options.testIdAttribute !== undefined) validateTestIdAttribute(options.testIdAttribute);
-  if (options.chromiumSandbox !== undefined) validateChromiumSandbox(options.chromiumSandbox);
-  if (options.userAgent !== undefined) validateUserAgent(options.userAgent, options.headers);
-  if (options.locale !== undefined) validateLocale(options.locale, options.headers);
-  if (options.timezoneId !== undefined) validateTimezoneId(options.timezoneId);
-  validateMedia(options);
-  if (options.initScripts !== undefined) validateInitScripts(options.initScripts);
-  if (options.viewport !== undefined && options.viewport !== null) validatePixelSize('web({ viewport })', options.viewport);
-  if (options.deviceScaleFactor !== undefined) validateDeviceScaleFactor(options);
-  if (options.screencast !== undefined) validateScreencast(options.screencast);
-  if (options.webmcp !== undefined) validateWebmcp(options, provider);
-  const settings = webSettings(options, provider);
-  // A per-attempt lease rides the same persistent context as `reconnectEndpoint`, with the same limits.
-  const mode = persistentMode(settings);
-  const creationOptions = CREATION_OPTION_KEYS.filter((key) => options[key] !== undefined);
-  if (mode !== undefined && creationOptions.length > 0) {
+  if (options.touchscreen === true && typeof options.browser === 'string' && options.browser !== 'chromium') {
     throw new ConfigurationError(
-      'INVALID_CONFIG',
-      `${mode} uses a persistent context; ${creationOptions.join(', ')} ${creationOptions.length === 1 ? 'requires' : 'require'} a newly created context`,
+      'UNSUPPORTED_CAPABILITY',
+      `web({ touchscreen: true }) is only supported on Chromium, got "${options.browser}". Use browser: 'chromium'`,
     );
   }
-  const handle = defineEngine<WebWorkerData, 'web', WebExtension>({
-    name: 'web',
-    version: ownVersion(),
-    platform: 'web',
-    validate: (app, validateOptions) => validateApp(app, validateOptions, options, mode),
-    prepare: (prepareOptions) => prepareWeb(settings, prepareOptions),
-    doctor: (doctorOptions) => doctorWeb(settings, doctorOptions),
-    start: (startOptions) => WebWorker.start(settings, startOptions),
-  });
-  settingsOf.set(handle, settings);
-  return handle;
+  if (options.testIdAttribute !== undefined) validateTestIdAttribute(options.testIdAttribute);
+  if (options.chromiumSandbox !== undefined) validateChromiumSandbox(options.chromiumSandbox);
+  if (options.touchscreen !== undefined && typeof options.touchscreen !== 'boolean') {
+    throw new ConfigurationError('INVALID_CONFIG', `web({ touchscreen }) must be a boolean, got ${kindOf(options.touchscreen)}`);
+  }
+  validateMedia(options);
+  if (options.initScripts !== undefined) validateInitScripts(options.initScripts);
+  if (options.deviceScaleFactor !== undefined) validateDeviceScaleFactor(options);
+  if (options.screencast !== undefined) validateScreencast(options.screencast);
+  if (options.webMcp !== undefined) validateWebMcp(options, provider);
+  const app: WebAppBaseOptions = isPlainObject(options.app) ? options.app : {};
+  const { headers, credentialOrigins } = app;
+  if (headers !== undefined) validateHeaders(headers);
+  if (credentialOrigins !== undefined) validateCredentialOrigins(credentialOrigins);
+  if (options.userAgent !== undefined) validateUserAgent(options.userAgent, headers);
+  const settings = webSettings(options, app, provider);
+  validateContextOptions(settings);
+  return settings;
 }
 
-/** Every option `web()` takes, kept equal to `WebOptions` by the compiler. */
 const WEB_OPTION_KEYS: readonly string[] = Object.keys({
+  app: true,
   browser: true,
+  dedicatedProcess: true,
   chromiumSandbox: true,
   viewport: true,
   deviceScaleFactor: true,
   screencast: true,
   connect: true,
-  headers: true,
-  credentialOrigins: true,
   testIdAttribute: true,
+  touchscreen: true,
   userAgent: true,
   locale: true,
   timezoneId: true,
   colorScheme: true,
   reducedMotion: true,
   initScripts: true,
-  webmcp: true,
+  webMcp: true,
 } satisfies Record<keyof WebOptions, true>);
 
-/** The options applied when the engine creates a browser context, which a persistent context never is. */
-const CREATION_OPTION_KEYS = ['headers', 'userAgent', 'locale', 'timezoneId', 'deviceScaleFactor'] as const satisfies readonly (keyof WebOptions)[];
-
-/** True for a plain object; the shape both options take. Config runs as JavaScript, so the types alone are no guard. */
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/** Names a value's kind for a config error without echoing it: a CDP URL can carry a session token. */
 function kindOf(value: unknown): string {
   if (value === null) return 'null';
   if (Array.isArray(value)) return 'an array';
@@ -182,13 +183,6 @@ function kindOf(value: unknown): string {
   return type === 'object' ? 'an object' : `a ${type}`;
 }
 
-/**
- * `cdpEndpoint` is the one resolver every connect mode needs: the shared
- * browser's source at init, and the fresh browser each persistent attempt
- * provisions. Without it the attach would call an undefined resolver, so a
- * config missing it fails here, at load, instead of at worker init or on
- * every attempt with `ENGINE_FAILURE: ... resolve is not a function`.
- */
 function validateConnect(connect: unknown): void {
   if (!isRecord(connect)) {
     throw new ConfigurationError('INVALID_CONFIG', `web({ connect }) must be a plain object: { cdpEndpoint, reconnectEndpoint? }, got ${kindOf(connect)}`);
@@ -211,42 +205,26 @@ function validateConnect(connect: unknown): void {
   }
 }
 
-/**
- * Refuses a header the browser could not send, at config load rather than at
- * the first request: a name outside the token grammar, a value carrying a
- * control character (a line break is a header-injection vector), or a value
- * that is not a string at all.
- */
 function validateHeaders(headers: unknown): void {
   if (!isRecord(headers)) {
-    throw new ConfigurationError('INVALID_CONFIG', 'web({ headers }) must be an object of header name to value');
+    throw new ConfigurationError('INVALID_CONFIG', 'app.headers must be an object of header name to value');
   }
   for (const [name, value] of Object.entries(headers)) {
     const problem = headerProblem(name, value);
-    if (problem !== undefined) throw new ConfigurationError('INVALID_CONFIG', `web({ headers }) ${problem}`);
+    if (problem !== undefined) throw new ConfigurationError('INVALID_CONFIG', `app.headers ${problem}`);
   }
 }
 
-/**
- * Refuses a list of credential origins that is not an array, and any entry
- * that is not an exact `http:` or `https:` origin, naming the entry. Whether
- * there is anything to send them is the app's to say (`validateApp`).
- */
 function validateCredentialOrigins(credentialOrigins: unknown): void {
   if (!Array.isArray(credentialOrigins)) {
-    throw new ConfigurationError('INVALID_CONFIG', 'web({ credentialOrigins }) must be an array of origins such as "https://preview.example.com"');
+    throw new ConfigurationError('INVALID_CONFIG', 'app.credentialOrigins must be an array of origins such as "https://preview.example.com"');
   }
   for (const [index, origin] of credentialOrigins.entries()) {
     const problem = originProblem(origin);
-    if (problem !== undefined) throw new ConfigurationError('INVALID_CONFIG', `web({ credentialOrigins })[${index}] ${problem}`);
+    if (problem !== undefined) throw new ConfigurationError('INVALID_CONFIG', `app.credentialOrigins[${index}] ${problem}`);
   }
 }
 
-/**
- * Refuses a user agent the browser could not send (not a string, empty, or
- * carrying a control character) and one a `user-agent` header would override
- * on the app's origin while `navigator.userAgent` kept reporting it.
- */
 function validateUserAgent(userAgent: unknown, headers: Readonly<Record<string, string>> | undefined): void {
   if (typeof userAgent !== 'string' || userAgent === '') {
     throw new ConfigurationError('INVALID_CONFIG', 'web({ userAgent }) must be a non-empty string');
@@ -255,76 +233,27 @@ function validateUserAgent(userAgent: unknown, headers: Readonly<Record<string, 
     throw new ConfigurationError('INVALID_CONFIG', 'web({ userAgent }) must not contain a control character');
   }
   if (headers !== undefined && Object.keys(headers).some((name) => name.toLowerCase() === 'user-agent')) {
-    throw new ConfigurationError('INVALID_CONFIG', 'web({ userAgent }) and a user-agent header in web({ headers }) conflict; set userAgent only');
+    throw new ConfigurationError('INVALID_CONFIG', 'web({ userAgent }) and a user-agent header in app.headers conflict; set userAgent only');
   }
 }
 
-/**
- * Refuses a locale that is not a BCP 47 tag, and one an `accept-language`
- * header would override on the app's origin while `navigator.language` kept
- * reporting it.
- */
-function validateLocale(locale: unknown, headers: Readonly<Record<string, string>> | undefined): void {
-  if (typeof locale !== 'string' || locale === '' || !isLanguageTag(locale)) {
-    throw new ConfigurationError('INVALID_CONFIG', `web({ locale }) must be a BCP 47 language tag such as "de-DE", got ${JSON.stringify(locale)}`);
+function validateWebMcp(options: WebOptions, provider: BrowserProvider | undefined): void {
+  if (typeof options.webMcp !== 'boolean') {
+    throw new ConfigurationError('INVALID_CONFIG', `web({ webMcp }) must be true or false, got ${JSON.stringify(options.webMcp)}`);
   }
-  if (headers !== undefined && Object.keys(headers).some((name) => name.toLowerCase() === 'accept-language')) {
-    throw new ConfigurationError('INVALID_CONFIG', 'web({ locale }) and an accept-language header in web({ headers }) conflict; set locale only');
-  }
-}
-
-/**
- * True when `tag` names a language the browser can run in: a Unicode locale
- * `Intl.Locale` parses, other than the undetermined `und`, which Chromium
- * refuses at context creation as it does a private-use-only tag.
- */
-function isLanguageTag(tag: string): boolean {
-  try {
-    const { language } = new Intl.Locale(tag);
-    return language !== undefined && language !== 'und';
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Refuses, at config load, a time zone the browser would otherwise refuse at
- * the first context. Best effort: Node cannot tell a miscased alias
- * (`us/eastern`) from the real one, so the browser's own `Invalid timezone ID`
- * stays the final word.
- */
-function validateTimezoneId(timezoneId: unknown): void {
-  if (typeof timezoneId !== 'string' || timezoneId === '' || !isTimeZone(timezoneId)) {
-    throw new ConfigurationError('INVALID_CONFIG', `web({ timezoneId }) must be an IANA time zone such as "Europe/Berlin", got ${JSON.stringify(timezoneId)}`);
-  }
-}
-
-/**
- * `webmcp` changes how the browser is launched, so it needs a browser the
- * engine launches, and one that has WebMCP: WebKit does not.
- */
-function validateWebmcp(options: WebOptions, provider: BrowserProvider | undefined): void {
-  if (typeof options.webmcp !== 'boolean') {
-    throw new ConfigurationError('INVALID_CONFIG', `web({ webmcp }) must be true or false, got ${JSON.stringify(options.webmcp)}`);
-  }
-  if (!options.webmcp) return;
-  const elsewhere = provider !== undefined ? `browser provider "${provider.name}"` : options.connect !== undefined ? 'connect' : undefined;
-  if (elsewhere !== undefined) {
+  if (!options.webMcp) return;
+  if (provider !== undefined || options.connect !== undefined) {
+    const elsewhere = provider !== undefined ? `browser provider "${provider.name}"` : 'connect';
     throw new ConfigurationError(
       'INVALID_CONFIG',
-      `web({ webmcp }) is a launch setting, and with ${elsewhere} the engine does not launch the browser; start that browser with --enable-features=WebMCP and remove webmcp`,
+      `web({ webMcp }) is a launch setting, and with ${elsewhere} the engine does not launch the browser; start that browser with --enable-features=WebMCP and remove webMcp`,
     );
   }
   if (options.browser === 'webkit') {
-    throw new ConfigurationError('INVALID_CONFIG', 'web({ webmcp }) requires the chromium or firefox browser; WebKit does not implement WebMCP');
+    throw new ConfigurationError('INVALID_CONFIG', 'web({ webMcp }) requires the chromium or firefox browser; WebKit does not implement WebMCP');
   }
 }
 
-/**
- * Refuses a media feature value the browser does not emulate, at config load
- * rather than at the first page. A persistent context takes these too: they
- * are set on each page, not only on a context the engine creates.
- */
 function validateMedia(options: WebOptions): void {
   for (const key of MEDIA_KEYS) {
     const problem = mediaProblem((name) => `web({ ${name} })`, key, options[key]);
@@ -332,30 +261,8 @@ function validateMedia(options: WebOptions): void {
   }
 }
 
-/**
- * True when `timeZone` is an IANA name `Intl` resolves, spelled with its own
- * case. Node also takes an offset (`+01:00`) and any casing (`europe/berlin`),
- * both of which Chromium refuses; an alias resolving to another name
- * (`US/Eastern`) is fine.
- */
-function isTimeZone(timeZone: string): boolean {
-  if (/^[+-]/.test(timeZone)) return false;
-  try {
-    const resolved = new Intl.DateTimeFormat('en-US', { timeZone }).resolvedOptions().timeZone;
-    return resolved === timeZone || resolved.toLowerCase() !== timeZone.toLowerCase();
-  } catch {
-    return false;
-  }
-}
-
-/**
- * An attribute name the document grammar accepts (XML `Name`, ASCII): a value
- * outside it could never be on an element, so `getByTestId` would match nothing
- * and every `testId` query would fail silently.
- */
 const ATTRIBUTE_NAME = /^[A-Za-z_:][A-Za-z0-9_:.-]*$/;
 
-/** `web({ browser })`: undefined for a name the engine launches or no browser, the checked provider for an object, and a refusal for anything else. `browserType` reads any other string as Chromium. */
 function resolveBrowser(browser: unknown): BrowserProvider | undefined {
   if (browser === undefined || (typeof browser === 'string' && isBrowserName(browser))) return undefined;
   if (isRecord(browser)) return asBrowserProvider(browser);
@@ -365,36 +272,18 @@ function resolveBrowser(browser: unknown): BrowserProvider | undefined {
   );
 }
 
-/** A `{ width, height }` size in whole pixels, each at least 1, with no other key; `option` names it in the message. */
-function validatePixelSize(option: string, size: unknown): void {
-  const fields = isPlainObject(size) ? size : {};
-  const { width, height } = fields as { width?: unknown; height?: unknown };
-  const unknownKey = Object.keys(fields).find((key) => key !== 'width' && key !== 'height');
-  if (unknownKey !== undefined) {
-    throw new ConfigurationError('INVALID_CONFIG', `${option} has unknown key "${unknownKey}"; it is { width, height }`);
-  }
-  if (!Number.isInteger(width) || !Number.isInteger(height) || (width as number) < 1 || (height as number) < 1) {
-    throw new ConfigurationError('INVALID_CONFIG', `${option} must be { width, height } in whole pixels, each at least 1`);
-  }
-}
-
-/** `web({ deviceScaleFactor })`: a number above 0, beside a viewport size the browser can scale. */
 function validateDeviceScaleFactor(options: WebOptions): void {
   const factor: unknown = options.deviceScaleFactor;
   if (typeof factor !== 'number' || !Number.isFinite(factor) || factor <= 0) {
     throw new ConfigurationError('INVALID_CONFIG', 'web({ deviceScaleFactor }) must be a number above 0');
   }
-  if (options.viewport === null) {
-    throw new ConfigurationError('INVALID_CONFIG', 'web({ deviceScaleFactor }) needs a viewport size; viewport: null leaves the window at its own scale');
-  }
 }
 
-/** `web({ screencast })`: a whole-pixel frame size and a 0-100 JPEG quality, each optional. */
 function validateScreencast(screencast: unknown): void {
   if (!isPlainObject(screencast)) {
     throw new ConfigurationError('INVALID_CONFIG', 'web({ screencast }) must be a plain object: { size?, quality? }');
   }
-  for (const key of Object.keys(screencast as object)) {
+  for (const key of Object.keys(screencast)) {
     if (key !== 'size' && key !== 'quality') {
       throw new ConfigurationError('INVALID_CONFIG', `web({ screencast }) has unknown key "${key}"; it is { size?, quality? }, and which attempts record is the config's video`);
     }
@@ -406,14 +295,6 @@ function validateScreencast(screencast: unknown): void {
   }
 }
 
-/** An object literal (or `Object.create(null)`): not an array, a class instance, or a primitive. */
-function isPlainObject(value: unknown): value is object {
-  if (typeof value !== 'object' || value === null) return false;
-  const prototype: unknown = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
-}
-
-/** Refuses a test-id attribute no element could carry, at config load. */
 function validateTestIdAttribute(attribute: unknown): void {
   if (typeof attribute !== 'string' || !ATTRIBUTE_NAME.test(attribute)) {
     throw new ConfigurationError(
@@ -423,77 +304,11 @@ function validateTestIdAttribute(attribute: unknown): void {
   }
 }
 
-/** Refuses a sandbox opt-out that is not a boolean, at config load. */
 function validateChromiumSandbox(chromiumSandbox: unknown): void {
   if (typeof chromiumSandbox !== 'boolean') {
     throw new ConfigurationError(
       'INVALID_CONFIG',
       `web({ chromiumSandbox }) must be a boolean, got ${JSON.stringify(chromiumSandbox)}`,
     );
-  }
-}
-
-/**
- * A browser target opens a URL: without `app.url` there is nothing for
- * `app.open()` to open, and the fields that describe an installed device app
- * have nothing to act on here. `permissions` must be ones `browser` grants.
- * `persistent` names the persistent context the options ride, which takes
- * no credentials: they are set when a context is created.
- */
-function validateApp(app: EngineAppDeclaration, { fileApp }: EngineValidateOptions, options: WebOptions, persistent: string | undefined): void {
-  for (const key of NATIVE_APP_KEYS) {
-    if (app[key] !== undefined) {
-      throw new ConfigurationError('INVALID_CONFIG', `declares app.${key}, which describes an installed device app; a web() target opens app.url`);
-    }
-  }
-  rejectUnknownKeys('app', app, WEB_APP_KEYS);
-  if (app.url === undefined) {
-    throw new ConfigurationError('INVALID_CONFIG', "needs app.url: web() opens the app at a URL, such as app: { url: 'http://localhost:3000' }");
-  }
-  if (fileApp === true) validateFileApp(options);
-  if (options.credentialOrigins !== undefined && options.headers === undefined && app.basicAuth === undefined) {
-    throw new ConfigurationError('INVALID_CONFIG', "web({ credentialOrigins }) requires web({ headers }) or the app's basicAuth: it lists more origins that receive them");
-  }
-  if (persistent !== undefined && app.basicAuth !== undefined) {
-    throw new ConfigurationError('INVALID_CONFIG', `${persistent} uses a persistent context; app.basicAuth requires a newly created context`);
-  }
-  validatePermissions(typeof options.browser === 'string' ? options.browser : 'chromium', app['permissions']);
-}
-
-/**
- * A file app is read by the browser, off the disk of the machine it runs on,
- * and the harness checks every file navigation against its own disk. So the
- * browser has to be one this engine launches here: a provider's runs
- * elsewhere, and `connect` attaches to one that may. A file has no origin
- * either, and `headers` always go to the app's.
- */
-function validateFileApp(options: WebOptions): void {
-  const where = 'opens a file app.url';
-  if (typeof options.browser === 'object') {
-    throw new ConfigurationError(
-      'INVALID_CONFIG',
-      `${where}, which browser provider "${options.browser.name}" cannot read: its browsers run on another machine; serve the app over http(s), or launch the browser locally`,
-    );
-  }
-  if (options.connect !== undefined) {
-    throw new ConfigurationError(
-      'INVALID_CONFIG',
-      `${where}, and web({ connect }) attaches to a browser that may run on another machine, with another disk; serve the app over http(s), or let the engine launch the browser`,
-    );
-  }
-  if (options.headers !== undefined) {
-    throw new ConfigurationError(
-      'INVALID_CONFIG',
-      `${where}, and web({ headers }) always goes to the app's origin, which a file does not have; remove the option, or serve the app over http(s)`,
-    );
-  }
-}
-
-/** This package's published version, read through require resolution. */
-function ownVersion(): string {
-  try {
-    return (createRequire(import.meta.url)('../package.json') as { version: string }).version;
-  } catch {
-    return 'unknown';
   }
 }

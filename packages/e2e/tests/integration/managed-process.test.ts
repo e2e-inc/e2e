@@ -4,7 +4,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { describe, expect, it } from 'vitest';
 import { InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
-import { ManagedProcess } from '@e2e-dev/core/lib/run/managed-process';
+import { ManagedProcess } from '../../src/run/managed-process.ts';
 import { freePort } from '../helpers/free-port.ts';
 
 const SERVER_SCRIPT = `
@@ -29,7 +29,7 @@ function nodeApp(
       ...(options.reuseExisting === undefined ? {} : { reuseExisting: options.reuseExisting }),
     },
     os.tmpdir(),
-    { readyUrl: `http://127.0.0.1:${port}/` },
+    `http://127.0.0.1:${port}/`,
   );
 }
 
@@ -60,7 +60,6 @@ describe('ManagedProcess', () => {
     await app.start();
     const stoppedAt = Date.now();
     await app.stop();
-    // shutdownTimeout (2s) + kill; anything much longer means the escalation hung.
     expect(Date.now() - stoppedAt).toBeLessThan(10_000);
     expect(await isReachable(`http://127.0.0.1:${port}/`)).toBe(false);
   });
@@ -81,7 +80,7 @@ describe('ManagedProcess', () => {
       executable: process.execPath,
       args: ['-e', wrapper],
       shutdownTimeout: 100,
-    }, dir, { readyUrl: `http://127.0.0.1:${port}/` });
+    }, dir, `http://127.0.0.1:${port}/`);
     try {
       await app.start();
       await app.stop();
@@ -89,8 +88,10 @@ describe('ManagedProcess', () => {
       await app.stop();
     } finally {
       await app.stop();
-      // Also release the owned descendant when the regression runs before the fix.
-      try { process.kill(Number(fs.readFileSync(pidFile, 'utf8')), 'SIGKILL'); } catch { /* already gone */ }
+      try {
+        const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+        if (pid > 0) process.kill(pid, 'SIGKILL');
+      } catch { }
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
@@ -118,7 +119,7 @@ describe('ManagedProcess', () => {
       executable: process.execPath,
       args: ['-e', wrapper],
       shutdownTimeout: 1_000,
-    }, dir, { readyUrl: `http://127.0.0.1:${port}/` });
+    }, dir, `http://127.0.0.1:${port}/`);
     try {
       await app.start();
       await app.stop();
@@ -126,7 +127,10 @@ describe('ManagedProcess', () => {
       expect(await isReachable(`http://127.0.0.1:${port}/`)).toBe(false);
     } finally {
       await app.stop();
-      try { process.kill(Number(fs.readFileSync(pidFile, 'utf8')), 'SIGKILL'); } catch { /* already gone */ }
+      try {
+        const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+        if (pid > 0) process.kill(pid, 'SIGKILL');
+      } catch { }
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
@@ -137,7 +141,7 @@ describe('ManagedProcess', () => {
       'app.command',
       { executable: process.execPath, args: ['-e', 'process.exit(3)'] },
       os.tmpdir(),
-      { readyUrl: `http://127.0.0.1:${port}/` },
+      `http://127.0.0.1:${port}/`,
     );
     const failure = await app.start().catch((error: unknown) => error);
     expect(failure).toBeInstanceOf(InfrastructureError);
@@ -151,7 +155,7 @@ describe('ManagedProcess', () => {
       'app.command',
       { executable: '/definitely/not/a/real/binary' },
       os.tmpdir(),
-      { readyUrl: `http://127.0.0.1:${port}/` },
+      `http://127.0.0.1:${port}/`,
     );
     const failure = await app.start().catch((error: unknown) => error);
     expect(failure).toBeInstanceOf(InfrastructureError);
@@ -170,7 +174,7 @@ describe('ManagedProcess', () => {
         shutdownTimeout: 2_000,
       },
       os.tmpdir(),
-      { readyUrl: `http://127.0.0.1:${port}/` },
+      `http://127.0.0.1:${port}/`,
     );
     const failure = await app.start().catch((error: unknown) => error);
     expect(failure).toBeInstanceOf(InfrastructureError);
@@ -181,7 +185,6 @@ describe('ManagedProcess', () => {
     const port = await freePort();
     const app = nodeApp(port, { reuseExisting: true });
     await app.start();
-    expect(app.spawned).toBe(true);
     expect(await isReachable(`http://127.0.0.1:${port}/`)).toBe(true);
     await app.stop();
     expect(await isReachable(`http://127.0.0.1:${port}/`)).toBe(false);

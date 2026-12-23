@@ -1,11 +1,3 @@
-/**
- * `screen.frameLocator` returns a frame-scoped screen that keeps the web-only
- * escape hatches: `locator` for an unnamed control inside the frame and
- * `frameLocator` for a frame nested in it. Both compose the same `frame`
- * node every query in that scope compiles through. `screen.locator` with
- * `within` scopes its selector under another locator's expression.
- */
-
 import { describe, expect, it } from 'vitest';
 import type { LocatorExpression } from '@e2e-dev/core/engine';
 import type { Locator } from 'e2e';
@@ -14,9 +6,9 @@ import { screenMembers } from '../../src/page-members.ts';
 import type { PlaywrightSurface } from '../../src/surface.ts';
 import { testStep } from '../helpers/harness.ts';
 
-/** A core screen with the web members on it, over its own engine session; building a locator reaches neither the engine nor the page. */
 function webScreen() {
   const screen = createScreen({ engine: { session: {}, screen: undefined } } as unknown as ScreenContext);
+  // oxlint-disable-next-line typescript/no-unsafe-class-instance-assignment -- building the locator expressions never calls the surface
   const members = screenMembers({} as PlaywrightSurface, screen, testStep());
   return { screen, members };
 }
@@ -30,6 +22,18 @@ const expressionOf = (locator: Locator): LocatorExpression => {
 const role = (value: string): LocatorExpression => ({ kind: 'query', query: { kind: 'role', value: { kind: 'string', value, exact: true } } });
 
 describe('frame screen', () => {
+  it('carries the queries and both selector scopes, and nothing that acts on the screen around it', () => {
+    const { screen, members } = webScreen();
+    const queries = ['getByDisplayValue', 'getByLabel', 'getByPlaceholder', 'getByRole', 'getByTestId', 'getByText'];
+    for (const frame of [members.frameLocator('#pay'), members.frameLocator('#pay').frameLocator('#inner')]) {
+      expect(Object.keys(frame).toSorted()).toEqual(['frameLocator', ...queries, 'locator'].toSorted());
+      for (const member of ['tapAt', 'doubleTapAt', 'swipe', 'scrollTo', 'scrollUntilVisible', 'tree', 'debug', 'pause', 'keyboard', 'mouse']) {
+        expect(member in frame, member).toBe(false);
+      }
+    }
+    for (const member of ['tapAt', 'doubleTapAt', 'pause', 'tree', 'keyboard']) expect(member in screen, member).toBe(true);
+  });
+
   it('rejects an empty selector at every level', () => {
     const { members } = webScreen();
     const frame = members.frameLocator('#result');
@@ -53,7 +57,6 @@ describe('frame screen', () => {
     const { members } = webScreen();
     const row = members.locator('tr');
     expect(() => members.locator('td', { scope: row } as never)).toThrowError(expect.objectContaining({ code: 'INVALID_LOCATOR' }));
-    // A real locator is a class instance, not a plain options object.
     expect(() => members.locator('td', row as never)).toThrowError(
       expect.objectContaining({ code: 'INVALID_LOCATOR', message: 'screen.locator options must be a plain object' }),
     );
@@ -62,7 +65,6 @@ describe('frame screen', () => {
   it('refuses a within that is no locator e2e made', () => {
     const { members } = webScreen();
     expect(() => members.locator('td', { within: { tap: () => undefined } as never })).toThrowError(expect.objectContaining({ code: 'INVALID_LOCATOR' }));
-    // A locator of another session would act through that session's engine.
     const foreign = webScreen().members.locator('tr');
     expect(() => members.locator('td', { within: foreign })).toThrowError(
       expect.objectContaining({ code: 'INVALID_LOCATOR', message: expect.stringContaining('screen.locator({ within }) requires a locator made by this screen') }),

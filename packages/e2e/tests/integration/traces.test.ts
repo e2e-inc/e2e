@@ -1,17 +1,9 @@
-/**
- * What a run traces: each step's events in the report (the node a
- * deterministic action landed on, the readings an assertion polled, what the
- * app logged, the hook a step ran in) and the trace page the runner writes
- * for each test its `trace` mode keeps, which the run's last event names.
- * Driven through the real runner over the fake engine.
- */
-
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { E2EConfig } from '../../src/index.ts';
 import type { RunEvent } from '../../src/run/events.ts';
-import { createFakeEngine, FAKE_APP, FAKE_APP_URL } from '../helpers/fake-engine.ts';
+import { createFakeEngine, FAKE_APP_URL } from '../helpers/fake-engine.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
 import { runProject } from '../helpers/run-project.ts';
 
@@ -24,6 +16,14 @@ test.beforeEach(async ({ screen }) => {
 test('saves, then expects two buttons', async ({ screen }) => {
   await screen.getByRole('button', { name: 'Submit' }).tap();
   await expect(screen.getByRole('button')).toHaveCount(2, { timeout: 300 });
+});
+`;
+
+const PASSING_ORDER = `import { test } from 'e2e';
+
+test('submits an order the app rejects as expected', async ({ app, screen }) => {
+  await app.open();
+  await screen.getByRole('button', { name: 'Submit' }).tap();
 });
 `;
 
@@ -45,7 +45,7 @@ describe('traces', () => {
         { 'tests/save.e2e.ts': SUITE },
         {
           appUrl: FAKE_APP_URL,
-          config: { targets: [{ name: 'fake', engine: fake.engine, app: FAKE_APP }], actionTimeout: 300 } as E2EConfig,
+          config: { targets: [{ name: 'fake', engine: fake.engine }], actionTimeout: 300 } as E2EConfig,
           runOptions: { onEvent: (event) => void events.push(event) },
         },
       );
@@ -56,8 +56,15 @@ describe('traces', () => {
         expect(open).toMatchObject({ api: 'screen.navigate', phase: 'beforeEach' });
         expect(open!.events).toEqual([]);
         expect(tap!.phase).toBeUndefined();
-        expect(tap!.events).toEqual([expect.objectContaining({ kind: 'engine', name: 'tap', status: 'passed', detail: 'tap button "Submit"' })]);
-        // Launched before any step, the warning belongs to none; the failed request to the tap that sent it.
+        expect(tap!.events).toEqual([
+          expect.objectContaining({
+            kind: 'network',
+            status: 'failed',
+            count: 1,
+            network: { method: 'POST', url: `${FAKE_APP_URL}/api/save`, status: 500 },
+          }),
+          expect.objectContaining({ kind: 'engine', name: 'tap', status: 'passed', detail: 'tap button "Submit"' }),
+        ]);
         expect(attempt.appLog).toEqual([
           { source: 'console', level: 'warning', text: 'booting', at: expect.any(String) },
           { source: 'network', level: 'error', text: `POST ${FAKE_APP_URL}/api/save 500`, at: expect.any(String), step: tap!.index },
@@ -71,10 +78,119 @@ describe('traces', () => {
         const page = readFileSync(path.join(project.dir, pages[0]!), 'utf8');
         expect(page).toContain('1. ✓ `screen.navigate` `/` (');
         expect(page).toContain('in beforeEach)');
-        expect(page).toContain('   - ✗ network error: `POST /api/save 500`');
+        expect(page).toContain('   - ✗ `POST /api/save` 500 (0ms)');
+        expect(page).toContain('- step 2 · ✗ network error: `POST /api/save 500`');
         expect(page).toContain('- before step 1 · ⚠ console warning: `booting`');
         expect(page).toContain('   - tap button "Submit" (');
         expect(page).toMatch(/ {3}- expect gave up after \d+ reads in [\d.]+m?s: count 1 \(1 match\) x\d+/);
+      } finally {
+        project.cleanup();
+      }
+    },
+    30_000,
+  );
+
+  it(
+    'renders per-step network logs with 2xx metadata, folded polls, failure bodies, and secret redaction',
+    async () => {
+      const fake = createFakeEngine({
+        platform: 'web',
+        perform: (_ref, _action, _call, index) => {
+          fake.emit(index, {
+            type: 'network',
+            method: 'GET',
+            url: `${FAKE_APP_URL}/api/cart/super-secret-value?token=unregistered-query`,
+            status: 200,
+            durationMs: 14,
+            resourceType: 'fetch',
+            contentType: 'application/json',
+            responseBody: '{"items":[],"secret":"super-secret-value"}',
+          });
+          for (let i = 0; i < 3; i += 1) {
+            fake.emit(index, {
+              type: 'network',
+              method: 'GET',
+              url: `${FAKE_APP_URL}/api/poll`,
+              status: 200,
+              durationMs: 9,
+              resourceType: 'fetch',
+            });
+          }
+          fake.emit(index, {
+            type: 'network',
+            method: 'POST',
+            url: `${FAKE_APP_URL}/api/orders`,
+            status: 422,
+            statusText: 'Unprocessable Entity',
+            durationMs: 63,
+            resourceType: 'fetch',
+            contentType: 'application/json',
+            responseBody: '{"error":"coupon expired","secret":"super-secret-value"}',
+          });
+        },
+      });
+      const { outcome, project } = await runProject(
+        { 'tests/save.e2e.ts': SUITE },
+        {
+          appUrl: FAKE_APP_URL,
+          config: {
+            targets: [{ name: 'fake', engine: fake.engine }],
+            actionTimeout: 300,
+            secrets: { apiKey: 'super-secret-value' },
+          } as E2EConfig,
+        },
+      );
+      try {
+        assertValidReport(outcome.report);
+        const page = readTrace(project.dir, outcome.report.run.results[0]!.id)!;
+        expect(page).not.toContain('super-secret-value');
+        expect(page).not.toContain('unregistered-query');
+        expect(page).not.toContain('"items":[]');
+        expect(page).toContain('   - ⇄ `GET /api/cart/<secret:apiKey>` 200 (14ms)');
+        expect(page).toContain('   - ⇄ `GET /api/poll` 200 ×3 (9ms)');
+        expect(page).toContain('   - ⚠ `POST /api/orders` 422 (63ms)');
+        expect(page).toContain('     - body: `{"error":"coupon expired","secret":"<secret:apiKey>"}`');
+        expect(page).not.toContain('   - ⚠ network warning:');
+        const attempt = outcome.report.run.results[0]!.attempts[0]!;
+        expect(attempt.appLog?.some((line) => line.source === 'network' && line.text === `POST ${FAKE_APP_URL}/api/orders 422 Unprocessable Entity`)).toBe(true);
+        const orders = attempt.steps.flatMap((step) => step.events).find((event) => event.network?.url === `${FAKE_APP_URL}/api/orders`);
+        expect(orders?.network?.responseBody).toBe('{"error":"coupon expired","secret":"<secret:apiKey>"}');
+      } finally {
+        project.cleanup();
+      }
+    },
+    30_000,
+  );
+
+  it(
+    "keeps a 4xx body in a passing attempt's report under trace: 'on'",
+    async () => {
+      const fake = createFakeEngine({
+        platform: 'web',
+        perform: (_ref, _action, _call, index) => {
+          fake.emit(index, {
+            type: 'network',
+            method: 'POST',
+            url: `${FAKE_APP_URL}/api/orders`,
+            status: 422,
+            resourceType: 'fetch',
+            contentType: 'application/json',
+            durationMs: 20,
+            responseBody: '{"error":"coupon expired"}',
+          });
+        },
+      });
+      const { outcome, project } = await runProject(
+        { 'tests/orders.e2e.ts': PASSING_ORDER },
+        { appUrl: FAKE_APP_URL, config: { targets: [{ name: 'fake', engine: fake.engine }], trace: 'on' } as E2EConfig },
+      );
+      try {
+        assertValidReport(outcome.report);
+        const result = outcome.report.run.results[0]!;
+        expect(result.status).toBe('passed');
+        const orders = result.attempts[0]!.steps.flatMap((step) => step.events).find((event) => event.kind === 'network');
+        expect(orders?.network).toEqual({ method: 'POST', url: `${FAKE_APP_URL}/api/orders`, status: 422, resourceType: 'fetch', contentType: 'application/json', responseBody: '{"error":"coupon expired"}' });
+        expect(readTrace(project.dir, result.id)).toContain('     - body: `{"error":"coupon expired"}`');
       } finally {
         project.cleanup();
       }
@@ -107,7 +223,7 @@ describe('traces', () => {
       const suite = SUITE.replace("await screen.getByRole('button', { name: 'Submit' }).tap();", "await screen.getByRole('button', { name: 'Submit' }).tap();\n  await screen.getByRole('button', { name: 'Submit' }).tap();");
       const { outcome, project } = await runProject(
         { 'tests/save.e2e.ts': suite },
-        { appUrl: FAKE_APP_URL, config: { targets: [{ name: 'fake', engine, app: FAKE_APP }], actionTimeout: 300 } as E2EConfig },
+        { appUrl: FAKE_APP_URL, config: { targets: [{ name: 'fake', engine }], actionTimeout: 300 } as E2EConfig },
       );
       try {
         assertValidReport(outcome.report);
@@ -122,20 +238,27 @@ describe('traces', () => {
       } finally {
         project.cleanup();
       }
-      // An attempt that keeps no trace asks the engine for no screens, and takes none from what the test observes.
       let asked: boolean | undefined;
-      const untraced = createFakeEngine({ onOpen: (options) => {
-        asked = options.traced === true;
-      } });
+      const untraced = createFakeEngine({
+        onOpen: (options) => {
+          asked = options.traced === true;
+        },
+        perform: () => {
+          untraced.emit(0, { type: 'network', method: 'POST', url: 'https://app.test/api/save', status: 500 });
+        },
+      });
       const off = await runProject(
         { 'tests/save.e2e.ts': suite },
-        { appUrl: FAKE_APP_URL, config: { targets: [{ name: 'fake', engine: untraced.engine, app: FAKE_APP }], actionTimeout: 300, trace: 'off' } as E2EConfig },
+        { appUrl: FAKE_APP_URL, config: { targets: [{ name: 'fake', engine: untraced.engine }], actionTimeout: 300, trace: 'off' } as E2EConfig },
       );
       off.project.cleanup();
       expect(asked).toBe(false);
-      const offSteps = off.outcome.report.run.results.flatMap((result) => result.attempts.flatMap((attempt) => attempt.steps));
+      const offAttempt = off.outcome.report.run.results[0]!.attempts[0]!;
+      const offSteps = offAttempt.steps;
       expect(offSteps.length).toBeGreaterThan(0);
       expect(offSteps.filter((step) => step.screen !== undefined)).toEqual([]);
+      expect(offSteps.flatMap((step) => step.events).filter((event) => event.kind === 'network')).toEqual([]);
+      expect(offAttempt.appLog?.some((line) => line.source === 'network' && line.text === 'POST https://app.test/api/save 500')).toBe(true);
     },
     30_000,
   );
@@ -143,7 +266,6 @@ describe('traces', () => {
   it(
     'names the step whose error ended the test on the page and in the summary, not an earlier failure the test caught',
     async () => {
-      // Every locator resolves but the banner, whose waitFor the test catches.
       const fake = createFakeEngine({
         platform: 'web',
         locate: (expression) => (JSON.stringify(expression).includes('Banner') ? [] : [{ ref: { id: 'node-1', revision: '' }, role: 'button', name: 'Submit', states: { hidden: false } }]),
@@ -168,7 +290,7 @@ test('tolerates a missing banner, then expects two buttons', async ({ screen }) 
         { 'tests/banner.e2e.ts': suite },
         {
           appUrl: FAKE_APP_URL,
-          config: { targets: [{ name: 'fake', engine: fake.engine, app: FAKE_APP }], reporters: ['markdown'], actionTimeout: 300 } as E2EConfig,
+          config: { targets: [{ name: 'fake', engine: fake.engine }], reporters: ['markdown'], actionTimeout: 300 } as E2EConfig,
         },
       );
       try {
@@ -182,7 +304,6 @@ test('tolerates a missing banner, then expects two buttons', async ({ screen }) 
           ['locator.tap', 'passed', undefined],
           ['expect.toHaveCount', 'failed', 'ASSERTION_FAILED'],
         ]);
-        // The line and the lead are the assertion's; the caught step is listed, not named.
         const [, waitFor, , count] = attempt.steps;
         expect(count!.source.line).not.toBe(waitFor!.source.line);
         const page = readTrace(project.dir, result.id)!;
@@ -211,12 +332,11 @@ test('split call', async ({ screen }) => {
     .toHaveCount(2, { timeout: 300 });
 });
 `;
-      // A JavaScript file: the harness loads a TypeScript fixture without its source map, which folds the two lines into one.
       const { outcome, project } = await runProject(
         { 'tests/split.e2e.mjs': suite },
         {
           appUrl: FAKE_APP_URL,
-          config: { tests: 'tests/**/*.e2e.mjs', targets: [{ name: 'fake', engine: fake.engine, app: FAKE_APP }], reporters: ['markdown'], actionTimeout: 300 } as E2EConfig,
+          config: { tests: 'tests/**/*.e2e.mjs', targets: [{ name: 'fake', engine: fake.engine }], reporters: ['markdown'], actionTimeout: 300 } as E2EConfig,
         },
       );
       try {
@@ -240,7 +360,7 @@ test('split call', async ({ screen }) => {
       const passing = SUITE.replace('toHaveCount(2', 'toHaveCount(1');
       const { outcome, project } = await runProject(
         { 'tests/save.e2e.ts': passing },
-        { appUrl: FAKE_APP_URL, config: { targets: [{ name: 'fake', engine: fake.engine, app: FAKE_APP }] } as E2EConfig },
+        { appUrl: FAKE_APP_URL, config: { targets: [{ name: 'fake', engine: fake.engine }] } as E2EConfig },
       );
       try {
         expect(outcome.status).toBe('passed');
@@ -266,12 +386,11 @@ test('fails', async ({ screen }) => {
   throw new Error('nope');
 });
 `;
-      /** The titles of the results a run with `config` and `runOptions` kept a trace page for. */
       const traced = async (config: Partial<E2EConfig>, runOptions: { trace?: 'on-first-retry' } = {}): Promise<string[]> => {
         const fake = createFakeEngine({ platform: 'web' });
         const { outcome, project } = await runProject(
           { 'tests/modes.e2e.ts': suite },
-          { appUrl: FAKE_APP_URL, config: { targets: [{ name: 'fake', engine: fake.engine, app: FAKE_APP }], ...config } as E2EConfig, runOptions },
+          { appUrl: FAKE_APP_URL, config: { targets: [{ name: 'fake', engine: fake.engine }], ...config } as E2EConfig, runOptions },
         );
         try {
           const finished = outcome.report.run.results.filter((result) => readTrace(project.dir, result.id) !== undefined);
@@ -289,7 +408,6 @@ test('fails', async ({ screen }) => {
   );
 });
 
-/** The trace page of result `id`, `trace.md` in its directory under the project's `.e2e/results/`, if one was written. */
 function readTrace(dir: string, id: string): string | undefined {
   const results = path.join(dir, '.e2e', 'results');
   if (!existsSync(results)) return undefined;

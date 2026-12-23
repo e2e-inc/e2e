@@ -17,17 +17,22 @@ import { web } from '@e2e-dev/web';
 import { htmlReporter } from '@e2e-dev/html-reporter';
 
 export default {
-  targets: [{ engine: web(), app: { url: 'http://localhost:3000' } }],
+  targets: [{ engine: web({ app: { url: 'http://localhost:3000' } }) }],
   reporters: ['list', htmlReporter()],
 } satisfies E2EConfig;
 ```
 
 By default the page links screenshots and videos from `.e2e/results/`, so
 keep the output directory together when you upload it from CI. `media`
-changes that: `htmlReporter({ media: 'embed' })` puts them in the page, so
-the one file is the whole report, and `media: 'none'` leaves them out for a
+changes that: `htmlReporter({ media: 'screenshots' })` embeds screenshots
+only, `htmlReporter({ media: 'embed' })` puts every eligible file in the page
+so the one file is the whole report, and `media: 'none'` leaves them out for a
 small, text-only page. `outputFile` writes the page somewhere else, as a path
 from the project root.
+
+`htmlReport()` renders the same self-contained page in memory (defaulting to
+`media: 'screenshots'`) so you can pass it directly to
+`github({ artifact: htmlReport() })` from `@e2e-dev/github`.
 
 ## Development
 

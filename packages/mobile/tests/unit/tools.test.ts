@@ -1,10 +1,9 @@
 import { AppError } from 'agent-device';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { defineEngine } from '@e2e-dev/core/engine';
 import { foldTools, unstable_deviceSession, mobileTools, tvTools } from '../../src/tools.ts';
 import { cleanup, harness, type Harness, type HarnessOptions, IOS_TARGET, OWNER } from '../helpers/harness.ts';
 
-/** A worker started on a harness, its target's app `app` (none by default), and no handle open yet. */
 async function started(options: HarnessOptions, app: { readonly bundleId?: string } = {}): Promise<Harness> {
   const h = harness({ ...options, bundleId: app.bundleId }, false);
   await h.start();
@@ -15,7 +14,8 @@ const foreign = defineEngine({
   name: 'other',
   version: '1',
   platform: 'other',
-  start: async () => ({ open: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }),
+  appIdentity: () => 'other',
+  start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }),
 });
 
 describe('agent tool pack', () => {
@@ -53,10 +53,10 @@ describe('agent tool pack', () => {
     expect(await run('alert', { action: 'dismiss' })).toBe('Alert dismissed.');
     expect(androidFake.methods().slice(1)).toEqual([
       'apps.open',
+      'capture.snapshot',
       'command.alert',
     ]);
     expect(androidFake.lastArgs('apps.open')).toEqual({ snapshot: false, app: 'Clock', platform: 'android', serial: 'emulator-5554', relaunch: true });
-    // The alert carries the worker's device, as it can run with no app open.
     expect(androidFake.lastArgs('command.alert')).toEqual({ platform: 'android', serial: 'emulator-5554', action: 'dismiss' });
     expect(iosFake.methods()).toEqual(['devices.boot']);
     await androidH.handle.dispose(cleanup());
@@ -181,7 +181,6 @@ describe('agent tool pack', () => {
     expect(fake.lastArgs('apps.open')).toEqual({ snapshot: false, app: 'com.apple.Preferences', platform: 'ios' });
   });
 
-  /** An iOS tool pack with a handle open, on a target whose `app` is `app`, its device scripted by `script`. */
   async function openTools(script: (h: Harness) => void, app: { readonly bundleId?: string }) {
     const h = await started({ platform: 'ios' }, app);
     script(h);
@@ -238,5 +237,25 @@ describe('agent tool pack', () => {
     expect(failure?.code).toBe('TEST_SETUP_FAILED');
     expect(failure?.message).toContain('dev.e2e.benchmark is not installed on the device');
     expect(failure?.message).not.toContain('Omit app');
+  });
+
+  it('bounds readiness retries in open_app when the caller passes no abort deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      const { open } = await openTools((h) => {
+        h.fake.respond('apps.open', () => ({ appBundleId: 'dev.e2e.benchmark' }));
+        h.fake.respond('capture.snapshot', () => {
+          throw new AppError('COMMAND_FAILED', "app 'dev.e2e.benchmark' is not running", { runnerErrorCode: 'APP_NOT_RUNNING' });
+        });
+      }, { bundleId: 'dev.e2e.benchmark' });
+      const rejected = expect(open({})).rejects.toMatchObject({
+        code: 'ENGINE_FAILURE',
+        message: expect.stringContaining('launched the app, but its screen stayed unreadable'),
+      });
+      await vi.advanceTimersByTimeAsync(11_000);
+      await rejected;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

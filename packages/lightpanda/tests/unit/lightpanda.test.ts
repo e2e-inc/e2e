@@ -1,24 +1,19 @@
-/**
- * `lightpanda()` against a fake binary: a node script that parses the serve
- * flags, listens on the port, and answers `/json/version`. Covers the lease
- * endpoint and log line, the flags passed, stop on release, where the binary
- * is found, a binary that exits before listening or never answers, and a
- * cancelled request.
- */
-
 import { execFileSync } from 'node:child_process';
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { BrowserLease, BrowserReleaseContext, BrowserRequest } from '@e2e-dev/web';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { lightpanda } from '../../src/index.ts';
 
 const FAKE_SERVER = `
 const args = process.argv.slice(2);
 const flag = (name) => { const i = args.indexOf(name); return i === -1 ? undefined : args[i + 1]; };
 if (args[0] !== 'serve') { process.stderr.write('usage: lightpanda serve'); process.exit(2); }
-if (args.includes('--crash')) { process.stderr.write('boom: bad flag'); process.exit(1); }
+if (args.includes('--crash')) {
+  require('node:child_process').spawn('/bin/sh', ['-c', 'while kill -0 ' + process.pid + ' 2>/dev/null; do sleep 0.01; done; printf "boom: bad flag" >&2'], { stdio: ['ignore', 'ignore', 'inherit'] });
+  process.exit(1);
+}
 const delay = Number(flag('--delay') ?? 0);
 const http = require('node:http');
 setTimeout(() => {
@@ -33,6 +28,8 @@ setTimeout(() => {
   }).listen(Number(flag('--port')), flag('--host'));
 }, delay);
 process.on('SIGTERM', () => process.exit(0));
+const started = flag('--started');
+if (started) require('node:fs').writeFileSync(started, '');
 `;
 
 let dir: string;
@@ -75,7 +72,6 @@ const releaseContext: BrowserReleaseContext = {
   log: () => undefined,
 };
 
-/** The flags the fake server behind `lease` was started with, read back through `/json/version`; undefined once it is gone. */
 async function serverArgs(lease: BrowserLease): Promise<string[] | undefined> {
   try {
     const response = await fetch(lease.cdpEndpoint.replace('ws://', 'http://') + 'json/version');
@@ -85,7 +81,6 @@ async function serverArgs(lease: BrowserLease): Promise<string[] | undefined> {
   }
 }
 
-/** How many fake servers are running right now, whatever port they took. Matched by the script's unique path: the bare name shows up in other command lines (a CI step, a shell wrapper). */
 function runningFakes(): number {
   try {
     return execFileSync('pgrep', ['-f', script], { encoding: 'utf8' }).trim().split('\n').length;
@@ -175,8 +170,21 @@ describe('lightpanda()', () => {
   });
 
   it('stops a server that never answers once the startup timeout passes', async () => {
-    const provider = lightpanda({ binary, args: ['--delay', '60000'] });
-    await expect(provider.acquire(request())).rejects.toThrow(/did not answer on http:\/\/127\.0\.0\.1:\d+\/json\/version within 10000ms/);
-    expect(runningFakes()).toBe(0);
+    const started = path.join(dir, 'starting');
+    const controller = new AbortController();
+    const provider = lightpanda({ binary, args: ['--delay', '60000', '--started', started] });
+    const pending = provider.acquire(request({ signal: controller.signal }));
+    try {
+      // oxlint-disable-next-line vitest/require-awaited-expect-poll -- the awaited race also watches for startup to fail before the marker appears
+      await Promise.race([expect.poll(() => existsSync(started), { timeout: 5_000 }).toBe(true), pending]);
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(Date.now() + 10_001);
+      await expect(pending).rejects.toThrow(/did not answer on http:\/\/127\.0\.0\.1:\d+\/json\/version within 10000ms/);
+      expect(runningFakes()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      controller.abort();
+      await pending.catch(() => undefined);
+    }
   }, 20_000);
 });

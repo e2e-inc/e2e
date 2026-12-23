@@ -1,13 +1,6 @@
-/**
- * The handle `worker.open()` returns: every operation of the contract on one
- * app on one device, each run against the surface the handle drives until
- * its first dispose revokes it. The worker's own surface outlives the handle
- * and carries the next one, so a stale handle must never reach it again.
- */
-
-import { customLocator, type EngineCall, type EngineSessionHandle, type RevocableHandle } from '@e2e-dev/core/engine';
+import { customLocator, type EngineCall, type EngineSessionHandle, type EngineStorageData, type RevocableHandle } from '@e2e-dev/core/engine';
 import { DEVICE_ACTIONS, DEVICE_POINTER_ACTIONS } from './actions.ts';
-import { createDevice, deviceMetadata } from './device.ts';
+import { contextMembers, deviceMetadata } from './device.ts';
 import type { MobileExtension } from './engine.ts';
 import { appLabel, navigationLink, screenLink } from './links.ts';
 import type { MobileNavigateOptions } from './fixtures.ts';
@@ -15,23 +8,15 @@ import { navigateOptions, openOptions } from './launch-options.ts';
 import type { AgentDeviceSurface, InstallAppOptions } from './surface.ts';
 import type { InputBudget } from './support.ts';
 
-/** One open handle on a mobile target: an app on one device, as `worker.open()` returns it. */
+/** One open handle on a mobile target: an app on one device, as `runtime.launch()` returns it. */
 export type MobileHandle = EngineSessionHandle<MobileExtension>;
 
-/** The surface behind each handle this package opened, for the unit tests that inspect it. */
 const surfaces = new WeakMap<MobileHandle, RevocableHandle<AgentDeviceSurface>>();
 
-/** The surface `handle` drives while it is open, else undefined. */
 export function surfaceOf(handle: MobileHandle): AgentDeviceSurface | undefined {
   return surfaces.get(handle)?.current;
 }
 
-/**
- * Runs one operation under its call: its input budget, and the failure a
- * timed-out call ends with (`InputBudget.settle`). `mutates` marks an
- * operation whose commands may change the app without going through the
- * budget's `send`, such as a relaunch.
- */
 async function operate<T>(
   held: RevocableHandle<AgentDeviceSurface>,
   label: string,
@@ -39,7 +24,6 @@ async function operate<T>(
   run: (surface: AgentDeviceSurface, budget: InputBudget) => Promise<T>,
   mutates = false,
 ): Promise<T> {
-  // Read inside the promise: a disposed handle's surface throws, and the call rejects with it.
   const surface = held.value;
   const budget = surface.inputBudget(label, call);
   try {
@@ -49,7 +33,6 @@ async function operate<T>(
   }
 }
 
-/** The handle on `held`'s surface; disposing it revokes the surface and runs the worker's close once. */
 export function sessionHandle(held: RevocableHandle<AgentDeviceSurface>): MobileHandle {
   const handle: MobileHandle = {
     observe: (options, call) => operate(held, 'observe', call, (surface, budget) => surface.observe(call, options, budget)),
@@ -60,7 +43,6 @@ export function sessionHandle(held: RevocableHandle<AgentDeviceSurface>): Mobile
     performAt: (point, action, call) => operate(held, action.kind, call, (surface, budget) => surface.performAt(point, action, call, budget)),
     pointerActions: { kinds: DEVICE_POINTER_ACTIONS },
     info: async () => held.value.info(),
-    // Agent navigation stays locked to http(s) and app.linkBase's scheme; test screen.navigate accepts custom deep links and { app }.
     navigate: async ({ url, options }, call) => {
       const checked = navigateOptions(options as MobileNavigateOptions | undefined);
       if (call.origin === 'agent') {
@@ -70,7 +52,7 @@ export function sessionHandle(held: RevocableHandle<AgentDeviceSurface>): Mobile
       await operate(held, 'screen.navigate', call, (surface, budget) => surface.navigate(screenLink(url, surface.linkBase), checked.app, call.signal, budget));
     },
     back: (call) => operate(held, 'back', call, (surface, budget) => surface.back(call, budget)),
-    openApp: (options, call) => operate(held, 'app.open', call, (surface) => surface.openRequestedApp(openOptions(options), call.signal), true),
+    openApp: (options, call) => operate(held, 'app.open', call, (surface, budget) => surface.openRequestedApp(openOptions(options), call.signal, budget), true),
     reset: (call) => operate(held, 'reset', call, (surface) => surface.reset(call), true),
     closeApp: (call) => operate(held, 'close', call, (surface) => surface.closeApp(call.signal), true),
     keyboard: {
@@ -84,26 +66,20 @@ export function sessionHandle(held: RevocableHandle<AgentDeviceSurface>): Mobile
       startVideo: (call) => operate(held, 'start video', call, (surface) => surface.startVideo(call)),
       stopVideo: (call) => operate(held, 'stop video', call, (surface) => surface.stopVideo(call)),
     },
-    extend: (step, screen) => {
-      const device = createDevice(held, step, screen);
-      const {
-        locator: _locator,
-        keyboard: _keyboard,
-        dismissKeyboard: _dismissKeyboard,
-        isKeyboardShown: _isKeyboardShown,
-        back: _back,
-        openApp: _openApp,
-        closeApp: _closeApp,
-        installApp: _installApp,
-        uninstallApp: _uninstallApp,
-        isAppInstalled: _isAppInstalled,
-        ...context
-      } = device;
+    ...(held.value.supportsStorage
+      ? {
+          storage: {
+            get: (call: EngineCall) => operate(held, 'storage read', call, (surface) => surface.captureState(call)),
+            set: (storage: EngineStorageData, call: EngineCall) =>
+              operate(held, 'storage write', call, (surface) => surface.restoreState(storage, call), true),
+          },
+        }
+      : {}),
+    extend: (step) => {
       const appId = (app?: string): string => appLabel(app ?? held.current?.pinnedApp ?? 'app');
       return {
-        context,
+        context: contextMembers(held, step),
         metadata: deviceMetadata(held),
-        aliases: { device },
         app: {
           install: step(
             { name: 'app.install', label: (appPath?: string) => appPath ?? held.current?.appPath ?? 'appPath' },
@@ -112,13 +88,19 @@ export function sessionHandle(held: RevocableHandle<AgentDeviceSurface>): Mobile
           uninstall: step({ name: 'app.uninstall', label: appId }, (call, app?: string) => held.value.uninstallApp(app, call.signal)),
           isInstalled: step({ name: 'app.isInstalled', label: appId }, (call, app?: string) => held.value.isAppInstalled(app, call.signal)),
         },
-        screen: (own) => ({
+        screen: (own, screenStep) => ({
+          viewport: screenStep({ name: 'screen.viewport' }, (call) => held.value.viewport(call, held.value.inputBudget('screen.viewport', call))),
           locator: (selector: string) => customLocator(own, { kind: 'custom', type: 'selector', value: selector }),
         }),
-        keyboard: (core, _info, screenStep) => ({
-          ...core,
-          isShown: screenStep({ name: 'screen.keyboard.isShown' }, (call) => held.value.keyboardShown(call.signal, held.value.inputBudget('screen.keyboard.isShown', call))),
-        }),
+        keyboard: (core, screenStep) => {
+          if (core.dismiss === undefined) throw new Error('Mobile handles require keyboard.dismiss');
+          return {
+            ...core,
+            // oxlint-disable-next-line typescript/unbound-method -- core's own dismiss, passed through unchanged like the spread passes type and press
+            dismiss: core.dismiss,
+            isShown: screenStep({ name: 'screen.keyboard.isShown' }, (call) => held.value.keyboardShown(call.signal, held.value.inputBudget('screen.keyboard.isShown', call))),
+          };
+        },
       };
     },
     dispose: (options) => held.dispose(options),

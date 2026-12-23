@@ -1,5 +1,6 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
+import { decodeSync } from '@swc/anyfiles-image';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
@@ -57,7 +58,7 @@ test('deterministic queries and reads', async ({ app, screen }) => {
 test('class assertions report the observed class on failure', async ({ app, screen }) => {
   await app.open();
   try {
-    await expect(screen).toHaveClass(screen.locator('#class-card'), 'card inactive', { timeout: 300 });
+    await expect(screen.locator('#class-card')).toHaveClass('card inactive', { timeout: 300 });
     throw new Error('toHaveClass unexpectedly passed');
   } catch (error) {
     if (!(error instanceof Error) || !error.message.includes('class "card active"')) throw error;
@@ -233,7 +234,10 @@ test('reads under an absent frame answer with no match', async ({ screen }) => {
 
 test('a nested absent frame counts as zero matches at once', async ({ screen }) => {
   await screen.navigate('/frame-nested');
-  expect(await screen.frameLocator('#outer').frameLocator('#absent').getByRole('button').count()).toBe(0);
+  const outer = screen.frameLocator('#outer');
+  expect(outer).toBeDefined();
+  expect(expect(outer)).not.toHaveProperty('toHaveScreenshot');
+  expect(await outer.frameLocator('#absent').getByRole('button').count()).toBe(0);
 });
 
 test('absence matchers and waits under an absent frame pass at once', async ({ screen }) => {
@@ -369,8 +373,6 @@ test('a route handler assertion that no step follows, then a teardown that navig
 });
 `;
 
-// A local file the wrapped schemes would load. Each test navigates once and
-// fails with POLICY_DENIED; a navigation that went through fails differently.
 const WRAPPED_SCHEMES = `import { test } from '@e2e-dev/web';
 const marker = new URL('../marker.txt', import.meta.url).href;
 const leakCheck = async (screen) => {
@@ -384,32 +386,38 @@ for (const url of ['view-source:' + marker, 'VIEW-SOURCE:' + marker, '  view-sou
     await leakCheck(screen);
   });
 }
-test('screen.navigate and browser.goto admit about:blank', async ({ app, browser, screen }) => {
+test('screen.navigate admits about:blank', async ({ app, screen }) => {
   await app.open();
   await screen.navigate('about:blank');
-  await browser.goto('about:blank');
   if ((await screen.url()) !== 'about:blank') throw new Error('not blank: ' + (await screen.url()));
 });
 test('setCookies refuses about:blank', async ({ app, context }) => {
   await app.open();
   await context.setCookies([{ name: 'flavor', value: 'oatmeal', url: 'about:blank' }]);
 });
-test('browser.goto refuses view-source', async ({ app, browser, screen }) => {
+test('screen.navigate refuses view-source', async ({ app, screen }) => {
   await app.open();
-  await browser.goto('view-source:' + marker);
+  await screen.navigate('view-source:' + marker);
   await leakCheck(screen);
 });
 `;
 
-// Loaded from a config file, as a project loads it: the engine's `e2e/engine`
-// and the runner's core are two module copies, so `instanceof` cannot tell a
-// runner error apart and a missing node must still keep the matcher polling.
 const CLASSES = `import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
 
 test('class assertions poll for a node that arrives late', async ({ context, screen }) => {
-  await screen.navigate('/classes');
-  await expect(screen).toHaveClass(screen.locator('#late-card'), 'card late', { timeout: 1800 });
+  await screen.navigate('/about');
+  await Promise.all([
+    expect(screen.locator('#late-card')).toHaveClass('card late', { timeout: 5_000 }),
+    screen.evaluate(() => {
+      setTimeout(() => {
+        const card = document.createElement('div');
+        card.id = 'late-card';
+        card.className = 'card late';
+        document.body.append(card);
+      }, 600);
+    }),
+  ]);
 });
 
 test('reads wait for a node that arrives late', async ({ screen }) => {
@@ -425,22 +433,22 @@ test('a read of a node that never arrives fails with LOCATOR_NOT_FOUND', async (
 
 test('class assertions on an ambiguous locator fail at once', async ({ screen }) => {
   await screen.navigate('/classes');
-  await expect(screen).toHaveClass(screen.locator('.dup'), 'dup', { timeout: 1800 });
+  await expect(screen.locator('.dup')).toHaveClass('dup', { timeout: 1800 });
 });
 
 test('an empty class attribute is an empty class list', async ({ screen }) => {
   await screen.navigate('/classes');
-  await expect(screen).toHaveClass(screen.locator('#blank-card'), '');
+  await expect(screen.locator('#blank-card')).toHaveClass('');
 });
 
 test('class assertions on a node that never arrives fail as assertions', async ({ screen }) => {
   await screen.navigate('/classes');
-  await expect(screen).toHaveClass(screen.locator('#never-card'), 'card', { timeout: 300 });
+  await expect(screen.locator('#never-card')).toHaveClass('card', { timeout: 300 });
 });
 
 test('a missing class attribute is not an empty class list', async ({ screen }) => {
   await screen.navigate('/classes');
-  await expect(screen).toHaveClass(screen.getByTestId('items'), '', { timeout: 300 });
+  await expect(screen.getByTestId('items')).toHaveClass('', { timeout: 300 });
 });
 
 test('toHaveURL ignoreCase folds the comparison', async ({ screen }) => {
@@ -471,16 +479,19 @@ test('waitForURL reads URL globs, and toHaveURL compares exactly, as in Playwrig
   await expect(screen).toHaveURL('/classes?filter={"a":1}');
 });
 
+test('toHaveURL reads the URL without its text fragment directive, as in Playwright', async ({ screen }) => {
+  await screen.navigate('/classes#cards:~:text=card');
+  await expect(screen).toHaveURL('/classes#cards');
+  await screen.navigate('/classes?tab=a#:~:text=card');
+  await expect(screen).toHaveURL('/classes?tab=a');
+});
+
 test('a URL glob prints as written', async ({ context, screen }) => {
   await screen.navigate('/classes');
   await screen.waitForURL('**/checkout', { timeout: 300 });
 });
 `;
 
-// A route predicate, which Playwright accepts and a migrated test may still
-// pass, is refused instead of reading as a pattern that matches everything;
-// the two waits take one, as Playwright's do. An option the call does not
-// take is refused instead of leaving it on its default.
 const URL_PATTERNS = `import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
 
@@ -583,7 +594,7 @@ describe('web platform integration', () => {
       },
       {
         appUrl: app.url,
-        configSource: workerConfigSource(1, "\n  cache: 'off',\n  actionTimeout: 5_000,\n  assertionTimeout: 4_000,\n  timeout: 30_000,"),
+        configSource: workerConfigSource(3, "\n  cache: 'off',\n  actionTimeout: 2_000,\n  assertionTimeout: 4_000,\n  timeout: 30_000,"),
       },
     ));
   }, 240_000);
@@ -610,6 +621,7 @@ describe('web platform integration', () => {
     'reads wait for a node that arrives late',
     'toHaveURL ignoreCase folds the comparison',
     'waitForURL reads URL globs, and toHaveURL compares exactly, as in Playwright',
+    'toHaveURL reads the URL without its text fragment directive, as in Playwright',
     'string and RegExp URL patterns match what they name',
     'toHaveRole compares the role the tree reads',
     'toBeEmpty reads an input or textarea by value and anything else by text content',
@@ -642,12 +654,10 @@ describe('web platform integration', () => {
     expect(error?.code).toBe('ACTION_FAILED');
     const timing = /^no download started within (\d+)ms; the trigger resolved after (\d+)ms$/.exec(error?.message ?? '');
     expect(timing).not.toBeNull();
-    // The operation reports its remaining budget after setup, capped by the requested 500ms.
     const waitMs = Number(timing?.[1]);
     expect(waitMs).toBeGreaterThan(0);
     expect(waitMs).toBeLessThanOrEqual(500);
     const triggerMs = Number(timing?.[2]);
-    // The trigger sleeps 200ms; a timer can fire a millisecond or two early.
     expect(triggerMs).toBeGreaterThanOrEqual(190);
   });
 
@@ -674,12 +684,16 @@ test('resize', async ({ app, context, screen }) => {
   size.width = 800;
   await resize;
   expect(await screen.evaluate(() => [innerWidth, innerHeight, devicePixelRatio])).toEqual([640, 480, 2]);
+  await expect(screen).toHaveScreenshot('css-1x.png');
+  await expect(screen).toHaveScreenshot('device-2x.png', { scale: 'device' });
+  await expect(screen).toHaveScreenshot('full-device-2x.png', { fullPage: true, scale: 'device' });
   await expect(context.setViewport(null as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
 });`,
     }, {
       appUrl: app.url,
       configSource: `import { web } from '@e2e-dev/web';
-export default { targets: [{ name: 'scaled', engine: web({ deviceScaleFactor: 2 }), app: { url: process.env.APP_URL } }] };`,
+export default { targets: [{ name: 'scaled', engine: web({ deviceScaleFactor: 2, app: { url: process.env.APP_URL } }) }] };`,
+      runOptions: { updateSnapshots: true },
     });
     try {
       const result = resultByTitle(scaled.outcome, 'resize');
@@ -689,8 +703,111 @@ export default { targets: [{ name: 'scaled', engine: web({ deviceScaleFactor: 2 
         ['passed', { width: 640, height: 480, scale: 2 }],
         ['failed', undefined],
       ]);
+      const snapshotsDir = path.join(scaled.project.dir, 'tests', 'resize.e2e.ts-snapshots');
+      const snapshotFiles = readdirSync(snapshotsDir);
+      const pngSize = (prefix: string): [number, number] => {
+        const file = snapshotFiles.find((entry) => entry.startsWith(`${prefix}-`) && entry.endsWith('.png'));
+        expect(file, `missing snapshot ${prefix} in ${snapshotFiles.join(', ')}`).toBeDefined();
+        const bytes = readFileSync(path.join(snapshotsDir, file!));
+        return [bytes.readUInt32BE(16), bytes.readUInt32BE(20)];
+      };
+      expect(pngSize('css-1x')).toEqual([640, 480]);
+      expect(pngSize('device-2x')).toEqual([1280, 960]);
+      const [fullWidth, fullHeight] = pngSize('full-device-2x');
+      expect(fullWidth).toBe(1280);
+      expect(fullHeight).toBeGreaterThanOrEqual(960);
     } finally {
       scaled.project.cleanup();
+    }
+  });
+
+  it('masks a canvas area that repaints every frame with maskRegions at CSS and device scale', async () => {
+    const masked = await runProjectWithConfigFile({
+      'tests/regions.e2e.ts': `import { test } from '@e2e-dev/web';
+import { expect } from 'e2e';
+
+test('regions', async ({ app, screen }) => {
+  await app.open();
+  await screen.evaluate(() => {
+    document.documentElement.style.background = 'rgb(255, 255, 255)';
+    document.body.style.margin = '0';
+    document.body.innerHTML = '<canvas width="600" height="400" style="display: block; width: 300px; height: 200px"></canvas><div style="height: 1000px"></div><section data-testid="tall" style="width: 200px; height: 1500px; background: rgb(0, 0, 255)"></section>';
+    const canvas = document.querySelector('canvas')!.getContext('2d')!;
+    canvas.fillStyle = 'rgb(0, 0, 255)';
+    canvas.fillRect(0, 0, 600, 400);
+    let frame = 0;
+    const paint = () => {
+      frame += 1;
+      canvas.fillStyle = frame % 2 === 0 ? 'rgb(255, 0, 0)' : 'rgb(255, 255, 0)';
+      canvas.fillRect(44, 64, 90, 30);
+      requestAnimationFrame(paint);
+    };
+    paint();
+  });
+  const options = { maskRegions: [{ x: 20.5, y: 30.5, width: 50, height: 20 }], maskColor: '#00ff00' };
+  await expect(screen).toHaveScreenshot('css', options);
+  await expect(screen).toHaveScreenshot('device', { ...options, scale: 'device' });
+  await expect(screen).toHaveScreenshot('clip', { ...options, scale: 'device', clip: { x: 10, y: 10, width: 100, height: 100 } });
+  await expect(screen).toHaveScreenshot('page', { ...options, scale: 'device', fullPage: true });
+  await expect(screen.getByTestId('tall')).toHaveScreenshot('tall', { ...options, scale: 'device' });
+});`,
+    }, {
+      appUrl: app.url,
+      configSource: `import { web } from '@e2e-dev/web';
+export default { targets: [{ name: 'scaled', engine: web({ browser: 'chromium', deviceScaleFactor: 2, viewport: { width: 640, height: 480 }, app: { url: process.env.APP_URL } }) }] };`,
+      runOptions: { updateSnapshots: true },
+    });
+    try {
+      const result = resultByTitle(masked.outcome, 'regions');
+      expect(result.status, JSON.stringify(result.attempts[0]?.error)).toBe('passed');
+      const painted = (name: string) => {
+        const file = path.join(masked.project.dir, 'tests', 'regions.e2e.ts-snapshots', `${name}-scaled-${process.platform}.png`);
+        const { width, height, data } = decodeSync(readFileSync(file), { formats: ['png'] });
+        const at: number[] = [];
+        for (let index = 0; index < width * height; index += 1) {
+          if (data[index * 4] === 0 && data[index * 4 + 1] === 255 && data[index * 4 + 2] === 0) at.push(index);
+        }
+        return { size: [width, height], corner: [at[0]! % width, Math.floor(at[0]! / width)], count: at.length };
+      };
+      expect(painted('css')).toEqual({ size: [640, 480], corner: [21, 31], count: 50 * 20 });
+      expect(painted('device')).toEqual({ size: [1280, 960], corner: [41, 61], count: 100 * 40 });
+      expect(painted('clip')).toEqual({ size: [200, 200], corner: [21, 41], count: 100 * 40 });
+      expect(painted('page')).toEqual({ size: [1280, 5400], corner: [41, 61], count: 100 * 40 });
+      expect(painted('tall')).toMatchObject({ size: [400, 3000], count: 100 * 40 });
+    } finally {
+      masked.project.cleanup();
+    }
+  }, 60_000);
+
+  it('scrolls a locator screenshot into view again once later content pushes it out of the viewport', async () => {
+    const pushed = await runProjectWithConfigFile({
+      'tests/pushed.e2e.ts': `import { test } from '@e2e-dev/web';
+import { expect } from 'e2e';
+
+test('pushed', async ({ app, screen }) => {
+  await app.open();
+  await screen.evaluate(() => {
+    document.documentElement.style.overflowAnchor = 'none';
+    document.body.innerHTML = '<div id="spacer" style="height: 2000px"></div><section data-testid="card" style="width: 200px; height: 100px; background: rgb(0, 0, 255)"></section>';
+    addEventListener('scroll', () => { document.getElementById('spacer')!.style.height = '4000px'; }, { once: true });
+  });
+  await expect(screen.getByTestId('card')).toHaveScreenshot('card.png');
+});`,
+    }, {
+      appUrl: app.url,
+      configSource: `import { web } from '@e2e-dev/web';
+export default { assertionTimeout: 4_000, targets: [{ name: 'chromium', engine: web({ browser: 'chromium', app: { url: process.env.APP_URL } }) }] };`,
+      runOptions: { updateSnapshots: true },
+    });
+    try {
+      const result = resultByTitle(pushed.outcome, 'pushed');
+      expect(result.status, JSON.stringify(result.attempts[0]?.error)).toBe('passed');
+      const snapshotsDir = path.join(pushed.project.dir, 'tests', 'pushed.e2e.ts-snapshots');
+      const file = readdirSync(snapshotsDir).find((entry) => entry.startsWith('card-'));
+      const bytes = readFileSync(path.join(snapshotsDir, file!));
+      expect([bytes.readUInt32BE(16), bytes.readUInt32BE(20)]).toEqual([200, 100]);
+    } finally {
+      pushed.project.cleanup();
     }
   });
 
@@ -704,8 +821,6 @@ export default { targets: [{ name: 'scaled', engine: web({ deviceScaleFactor: 2 
   });
 
   it('fails toHaveValue on a textarea against the raw value, and prints what it compared', () => {
-    // The web engine reports the value raw, and the matcher neither collapses
-    // the newlines to match nor prints a string it never compared.
     const result = resultByTitle(outcome, 'a textarea value is never normalized to match');
     expect(result.status).toBe('failed');
     expect(result.attempts[0]!.error?.code).toBe('ASSERTION_FAILED');
@@ -713,8 +828,6 @@ export default { targets: [{ name: 'scaled', engine: web({ deviceScaleFactor: 2 
   });
 
   it('denies toHaveAttribute on a password field that has a value attribute with POLICY_DENIED, negated too', () => {
-    // The engine withholds a secure field's value attribute, so the matcher
-    // must not read the gap as absent and pass the negated form.
     for (const title of ['toHaveAttribute never judges a secure field', 'a negated toHaveAttribute never judges a secure field']) {
       const result = resultByTitle(outcome, title);
       expect(result.status, title).toBe('failed');
@@ -773,8 +886,6 @@ export default { targets: [{ name: 'scaled', engine: web({ deviceScaleFactor: 2 
   });
 
   it('denies toHaveValue on a filled password field with POLICY_DENIED, never judging it empty', () => {
-    // The engine withholds a secure field's value, so the matcher must not
-    // read the gap as '' and pass a filled password field as cleared.
     const result = resultByTitle(outcome, 'toHaveValue never judges a secure field');
     expect(result.status).toBe('failed');
     expect(result.attempts[0]!.error?.code).toBe('POLICY_DENIED');
@@ -818,14 +929,14 @@ export default { targets: [{ name: 'scaled', engine: web({ deviceScaleFactor: 2 
     expect(result.attempts[0]!.error?.code).toBe('POLICY_DENIED');
   });
 
-  it('denies a wrapped or non-http(s) scheme on screen.navigate and browser.goto before it loads', () => {
+  it('denies a wrapped or non-http(s) scheme on screen.navigate before it loads', () => {
     const titles = [
       'screen.navigate refuses "view-source:file://',
       'screen.navigate refuses "VIEW-SOURCE:file://',
       'screen.navigate refuses "  view-source:file://',
       'screen.navigate refuses "blob:http://127.0.0.1/x"',
       'screen.navigate refuses "about:srcdoc"',
-      'browser.goto refuses view-source',
+      'screen.navigate refuses view-source',
     ];
     for (const title of titles) {
       const result = outcome.results.find((candidate) => candidate.test.title.startsWith(title));
@@ -834,15 +945,13 @@ export default { targets: [{ name: 'scaled', engine: web({ deviceScaleFactor: 2 
       expect(result!.attempts[0]!.error?.code, title).toBe('POLICY_DENIED');
       expect(result!.attempts[0]!.error?.message, title).toMatch(/^forbidden URL scheme: (view-source|blob|about):$/);
     }
-    expect(resultByTitle(outcome, 'screen.navigate and browser.goto admit about:blank').status).toBe('passed');
+    expect(resultByTitle(outcome, 'screen.navigate admits about:blank').status).toBe('passed');
     const cookie = resultByTitle(outcome, 'setCookies refuses about:blank');
     expect(cookie.status).toBe('failed');
     expect(cookie.attempts[0]!.error).toMatchObject({ code: 'POLICY_DENIED', message: 'cookie URL must be http(s): about:blank' });
   });
 
   it('exits with configuration precedence and writes report.json', () => {
-    // POLICY_DENIED failures classify as configuration errors, and exit-code
-    // precedence is 130 > 4 > 3 > 2 > 1 > 0.
     expect(outcome.exitCode).toBe(2);
     expect(outcome.status).toBe('error');
     expect(outcome.reportPath).toBeDefined();
@@ -887,7 +996,7 @@ export default { targets: [{ name: 'scaled', engine: web({ deviceScaleFactor: 2 
     expect(result.status).toBe('failed');
     expect(result.attempts[0]!.error?.code).toBe('LOCATOR_NOT_FOUND');
     expect(result.attempts[0]!.error?.message).toContain('Never card');
-    expect(result.attempts[0]!.durationMs).toBeGreaterThanOrEqual(5_000);
+    expect(result.attempts[0]!.durationMs).toBeGreaterThanOrEqual(2_000);
   });
 
   it('fails a class assertion on an ambiguous locator with LOCATOR_AMBIGUOUS before the deadline', () => {
@@ -904,7 +1013,7 @@ export default { targets: [{ name: 'scaled', engine: web({ deviceScaleFactor: 2 
     expect(result.attempts[0]!.error?.code).toBe('ASSERTION_FAILED');
     expect(result.attempts[0]!.error?.message).toContain('observed: no node');
     const step = result.attempts[0]!.steps.find((candidate) => candidate.api === 'expect.toHaveClass');
-    expect(step?.durationMs).toBeLessThan(3000);
+    expect(step?.durationMs).toBeLessThan(1_500);
   });
 
   it('matches an empty class string against no class attribute only when one is present', () => {

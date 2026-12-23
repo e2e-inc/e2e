@@ -26,6 +26,7 @@ pub use pointer::{PointTarget, Sheet, pointer_at};
 pub use scroll::scroll_bar;
 use scroll::*;
 use select::*;
+pub use typing::type_window;
 use typing::*;
 use values::*;
 
@@ -448,13 +449,17 @@ fn click_shown(entry: &Entry, deadline: Instant) -> Outcome<()> {
         // Only a press that opens a menu waits for it, so only it counts the open menus, a read of every window there is.
         let before = (ax_role == "AXPopUpButton" || ax_role == "AXMenuButton").then(|| windows::open_menus(entry.pid));
         // A press on an item of a status menu changes what is open: it closes the menu, or shows the item's submenu.
-        let picked_from = (in_status_items && ax_role == "AXMenuItem").then(|| windows::open_menus(entry.pid)).filter(|open| *open > 0);
+        // Hosted status items (MenuBarAgent) draw their menu window under the host's PID, not the target app's.
+        let picked_from = (in_status_items && ax_role == "AXMenuItem").then(|| element.pid().unwrap_or(entry.pid)).and_then(|pid| {
+            let open = windows::open_menus(pid);
+            (open > 0).then_some((pid, open))
+        });
         perform(element, action, "click")?;
         if let Some(before) = before {
             menu_clicks::shown(entry.pid, before, deadline);
         }
-        if let Some(open) = picked_from {
-            menu_clicks::settled(entry.pid, open, deadline);
+        if let Some((pid, open)) = picked_from {
+            menu_clicks::settled(pid, open, deadline);
         }
         return Ok(());
     }
@@ -549,9 +554,10 @@ fn run(reference: &str, action: Action, deadline: Instant) -> Outcome<()> {
                 return Err(Failure::refused(codes::ACTION_NOT_SUPPORTED, "this element has no context menu"));
             }
             let scrolled = reveal(element, deadline, "right click")?;
-            let before = windows::open_menus(entry.pid);
+            let menu_pid = element.pid().unwrap_or(entry.pid);
+            let before = windows::open_menus(menu_pid);
             after_scroll(scrolled, perform(element, "AXShowMenu", "right click"))?;
-            menu_clicks::shown(entry.pid, before, deadline);
+            menu_clicks::shown(menu_pid, before, deadline);
             Ok(())
         }
         Action::Focus => focus(element, deadline),
@@ -1424,6 +1430,83 @@ mod tests {
         for text in ["NaN", "inf", "-infinity", "three"] {
             assert!(super::finite(text).is_err(), "{text}");
         }
+    }
+
+    #[test]
+    fn matches_a_numeric_value_read_back_with_f32_rounding() {
+        use super::numeric_matches;
+        use crate::ax::Value;
+
+        // Exact matches, including integers and signed zero.
+        for expected in [0.0, 0.5, 1.0, -1.0, 42.0, 1_000_000.0] {
+            assert!(numeric_matches(&Value::Number(expected), expected), "{expected}");
+        }
+        assert!(numeric_matches(&Value::Number(-0.0), 0.0));
+
+        // 32-bit float round-trips (such as AppKit's NSSlider storing 0.6 as 0.6000000238418579).
+        for expected in [0.1, 0.3, 0.6, 0.7, -0.6, 100.3, 0.0001, -12_345.678, 1_000_000.3, 1e-6, 1e-40] {
+            let round_trip = f64::from(expected as f32);
+            assert!(numeric_matches(&Value::Number(round_trip), expected), "{expected} -> {round_trip}");
+            assert!(numeric_matches(&Value::Text(format!("{round_trip}")), expected), "text {expected} -> {round_trip}");
+        }
+        assert!(numeric_matches(&Value::Text(" 0.60 ".into()), 0.6));
+        assert!(numeric_matches(&Value::Number(1e40), 1e40));
+
+        // Clamped, unchanged, or wrong numeric values still fail.
+        for (actual, expected, why) in [
+            (1.0, 1.5, "clamped to max of [0, 1]"),
+            (0.0, -0.1, "clamped to min of [0, 1]"),
+            (0.5, 0.6, "unchanged slider"),
+            (100.0, 100.00001, "clamped near max of [0, 100]"),
+            (100.0, 100.00004, "clamped slightly above max of [0, 100]"),
+            (1_000_000.0, 1_000_000.25, "clamped distinct exact f32 near 1e6"),
+            (1_000_000.0, 1_000_000.3, "integer-snapped slider near 1e6"),
+            (1.0, 1.0000003, "unchanged slider off by a few f32 ULPs"),
+            (1.00000001, 1.0, "f64 read-back off from exact f32 target"),
+            (0.6, 0.6000002, "unchanged slider near target"),
+            (0.599, 0.6, "off by 0.001"),
+            (0.59999, 0.6, "off by 1e-5"),
+            (0.0, 0.0001, "unchanged from zero for small target"),
+            (0.0, 0.00001, "unchanged from zero for 1e-5 target"),
+            (0.0, 1e-7, "unchanged from zero for 1e-7 target"),
+            (0.0, -1e-7, "clamped to zero from -1e-7"),
+            (0.0, 1e-9, "unchanged from zero for 1e-9 target"),
+            (1e-9, 0.0, "nonzero slider still shows a representable value"),
+            (-1e-8, 1e-8, "opposite sign near zero"),
+            (0.0, 1e-40, "unchanged from zero for subnormal f32 target"),
+            (0.0, 1e-50, "underflow to f32 zero does not match unchanged zero"),
+            (0.0, -1e-50, "negative underflow to f32 zero does not match clamped zero"),
+            (0.6, -0.6, "wrong sign"),
+            (100.0, 100.3, "integer-snapped slider"),
+            (1_000_000.0, 1_000_001.0, "distinct exact f32 integers"),
+            (16_777_215.0, 16_777_216.0, "distinct integers at 2^24"),
+            (16_777_216.0, 16_777_218.0, "distinct exact f32 integers above 2^24"),
+            (20_000_000.0, 20_000_005.0, "clamped large integer above 2^24"),
+            (1e40, 2e40, "distinct large values beyond f32::MAX"),
+        ] {
+            assert!(!numeric_matches(&Value::Number(actual), expected), "{why}: actual={actual}, expected={expected}");
+        }
+
+        // Non-numeric and non-finite read-backs or targets fail.
+        for bad in [
+            Value::Text("abc".into()),
+            Value::Text(String::new()),
+            Value::Text("NaN".into()),
+            Value::Text("inf".into()),
+            Value::Number(f64::NAN),
+            Value::Number(f64::INFINITY),
+            Value::Number(f64::NEG_INFINITY),
+            Value::Bool(true),
+            Value::Bool(false),
+            Value::Point(0.6, 0.0),
+            Value::Other,
+        ] {
+            assert!(!numeric_matches(&bad, 0.6));
+            assert!(!numeric_matches(&bad, 1.0));
+            assert!(!numeric_matches(&bad, 0.0));
+        }
+        assert!(!numeric_matches(&Value::Number(0.0), f64::NAN));
+        assert!(!numeric_matches(&Value::Number(f64::INFINITY), f64::INFINITY));
     }
 
     #[test]

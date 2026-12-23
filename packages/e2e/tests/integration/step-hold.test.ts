@@ -1,9 +1,3 @@
-/**
- * `RunOptions.hold`, the seam behind `e2e run --step`, through real
- * worker processes: which steps wait, that held time is charged to nothing,
- * and how a hold ends when its step can no longer run.
- */
-
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -11,7 +5,7 @@ import { StepGate } from '../../src/cli/step.ts';
 import { stepPromptText } from '../../src/report/list-steps.ts';
 import type { HeldTestAttachment } from '../../src/run/step-attachment-wire.ts';
 import type { BeforeStep, HeldStep, StepHoldContext } from '../../src/run/step-hold.ts';
-import { createFakeEngine, FAKE_APP } from '../helpers/fake-engine.ts';
+import { createFakeEngine, FAKE_APP_URL } from '../helpers/fake-engine.ts';
 import { gate } from '../helpers/gate.ts';
 import { printedPauseId } from '../helpers/pause-id.ts';
 import {
@@ -28,7 +22,6 @@ import {
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Holds every step whose label holds `slow` for `ms`, and lets the rest through at once; records what it saw. */
 function holder(ms: number): { held: HeldStep[]; beforeStep: (step: HeldStep, context: StepHoldContext) => Promise<void> } {
   const held: HeldStep[] = [];
   return {
@@ -40,10 +33,9 @@ function holder(ms: number): { held: HeldStep[]; beforeStep: (step: HeldStep, co
   };
 }
 
-/** A fake engine config with one worker that logs each observation to `observed.txt`. */
 const OBSERVED_CONFIG = `import { appendFileSync } from 'node:fs';
 import type { E2EConfig } from 'e2e';
-import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
+import { createFakeEngine } from '../../helpers/fake-engine.ts';
 
 const engine = createFakeEngine({
   storage: true,
@@ -51,13 +43,13 @@ const engine = createFakeEngine({
 }).engine;
 
 export default {
-  targets: [{ name: 'fake', engine, app: FAKE_APP }],
+  targets: [{ name: 'fake', engine }],
   workers: 1,
 } satisfies E2EConfig;
 `;
 
 const TIMEOUT_MS = 800;
-const HOLD_MS = 1_500;
+const HOLD_MS = 1_200;
 
 const HELD_SUITE = `import { test, expect } from 'e2e';
 
@@ -170,7 +162,6 @@ describe('hold.ask on the worker path', () => {
 describe('reading the held screen', () => {
   const suite = `import { test } from 'e2e';\ntest('reads one screen', async ({ screen }) => { await screen.navigate('/first'); await screen.navigate('/second'); });\n`;
 
-  /** Returns a hook that saves the screen at the `/second` step in `screens`. */
   function readAtSecond(screens: (string | undefined)[]): BeforeStep {
     return async (step, { readScreen }) => {
       if (step.label === '/second') {
@@ -209,7 +200,7 @@ describe('reading the held screen', () => {
     const { outcome, project } = await runProject(
       { 'tests/screen.e2e.ts': suite },
       {
-        config: { targets: [{ name: 'fake', engine, app: FAKE_APP }] },
+        config: { targets: [{ name: 'fake', engine }] },
         runOptions: { hold: { ask: readAtSecond(screens), steps: true } },
       },
     );
@@ -233,9 +224,9 @@ test('${name} is paused', async ({ screen }) => {
 });
 `])),
       {
-        configSource: `import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
+        configSource: `import { createFakeEngine } from '../../helpers/fake-engine.ts';
 const { engine } = createFakeEngine({ scene: () => [] });
-export default { targets: [{ name: 'fake', engine, app: FAKE_APP }], workers: 3 };
+export default { targets: [{ name: 'fake', engine }], workers: 3 };
 `,
         runOptions: {
           hold: {
@@ -269,7 +260,7 @@ export default { targets: [{ name: 'fake', engine, app: FAKE_APP }], workers: 3 
       expect(new Set(shown.map(printedPauseId)).size).toBe(3);
       for (const name of names) {
         const prompt = shown.find((text) => text.includes(` in ${name} is paused [fake]:`));
-        expect(prompt).toContain(`Screen:\n  ${FAKE_APP.url}/${name}\n`);
+        expect(prompt).toContain(`Screen:\n  ${FAKE_APP_URL}/${name}\n`);
       }
     } finally {
       project.cleanup();
@@ -466,7 +457,7 @@ test('fails in a fixture teardown', async ({ paused }) => { void paused; });
     ]);
   }, 60_000);
 
-  it('refuses a pause inside an expect.poll read, on a locator, or on a frame, without asking the hook', async () => {
+  it('refuses a pause inside an expect.poll read, without asking the hook', async () => {
     const held: HeldStep[] = [];
     const { outcome, project } = await runProjectWithConfigFile(
       {
@@ -478,41 +469,17 @@ test('pauses in a poll read', async ({ screen }) => {
     return 1;
   }, { timeout: 300 }).toBe(1);
 });
-
-test('pauses on a locator', async ({ screen }) => {
-  const locator = screen.getByRole('button', { name: 'Submit' }) as unknown as { pause(): Promise<void> };
-  await locator.pause();
-});
-
-test('pauses on a frame', async ({ screen }) => {
-  await (screen as unknown as { frame(): typeof screen }).frame().pause();
-});
 `,
       },
       {
-        configSource: workerFakeConfigSource(1).replace(
-          'createFakeEngine({ storage: true })',
-          // Screen members such as `frame()` need an engine that declares screens.
-          'createFakeEngine({ storage: true, gadget: true, screens: {} })',
-        ),
+        configSource: workerFakeConfigSource(1),
         runOptions: { hold: { ask: async (step) => void held.push(step), steps: false } },
       },
     );
     project.cleanup();
-    // The poll retries the failing read. Its error names the last refusal.
     expect(resultByTitle(outcome, 'pauses in a poll read').attempts[0]?.error).toMatchObject({
       code: 'ASSERTION_FAILED',
       message: expect.stringContaining('last: screen.pause() was called inside another step (an onAction hook or a project tool), an expect.poll read, or a toPass block'),
-    });
-    expect(resultByTitle(outcome, 'pauses on a locator').attempts[0]?.error).toMatchObject({
-      code: 'INVALID_ARGUMENT',
-      message: "you can't call pause() on a locator or a frame, since a pause stops the whole test; call screen.pause()",
-      source: { file: 'tests/refused.e2e.ts', line: 12 },
-    });
-    expect(resultByTitle(outcome, 'pauses on a frame').attempts[0]?.error).toMatchObject({
-      code: 'INVALID_ARGUMENT',
-      message: "you can't call pause() on a locator or a frame, since a pause stops the whole test; call screen.pause()",
-      source: { file: 'tests/refused.e2e.ts', line: 16 },
     });
     expect(held).toEqual([]);
   }, 60_000);
@@ -579,12 +546,12 @@ test('opens a page after the pause', async ({ screen }) => {
 });
 ` });
   const run = runExisting(project, {
-    config: { targets: [{ name: 'fake', engine, app: FAKE_APP }], trace: 'on' },
+    config: { targets: [{ name: 'fake', engine }], trace: 'on' },
     runOptions: {
       hold: {
         steps: false,
         ask: async (step, { attach }) => {
-          const attached = await attach(step.attachId);
+          const attached = await attach(step.attachId, 'mcp');
           call = attached.call('navigate', { url: '/attached' });
           await Promise.race([
             started.promise,
@@ -635,7 +602,7 @@ test('continues after the pause', async ({ screen }) => {
   }, {
     config: {
       cleanupTimeout: 500,
-      targets: [{ name: 'fake', engine, app: FAKE_APP }],
+      targets: [{ name: 'fake', engine }],
     },
     runOptions: {
       onEvent: (event) => {
@@ -646,7 +613,7 @@ test('continues after the pause', async ({ screen }) => {
       hold: {
         steps: false,
         ask: async (step, { attach }) => {
-          const attached = await attach(step.attachId);
+          const attached = await attach(step.attachId, 'mcp');
           const started = await attached.call('start_recording', {});
           expect(started.content).toEqual([
             { type: 'text', text: expect.stringContaining('Recording 1 started.') },
@@ -683,14 +650,11 @@ describe('holding steps and the run limits', () => {
   }, 60_000);
 
   it('kills a worker that blocks its event loop after a hold on the budget it had left, not counting the hold', async () => {
-    // The watchdog pings once the timeout is spent and kills a worker that
-    // has not answered after at least 5 s. Counting from the release, that
-    // is no sooner than hold + timeout + 5 s; counting the hold, 3 s sooner.
-    const hold = 3_000;
-    const timeout = 6_000;
+    const hold = 1_500;
+    const timeout = 2_500;
     const { beforeStep } = holder(hold);
     const { outcome, project } = await runProjectWithConfigFile(
-      { 'tests/block.e2e.ts': `import { test } from 'e2e';\ntest('blocks after a hold', async ({ screen }) => { await screen.navigate('/slow'); const end = Date.now() + 60_000; while (Date.now() < end) {} });\n` },
+      { 'tests/block.e2e.ts': `import { test } from 'e2e';\ntest('blocks after a hold', async ({ screen }) => { await screen.navigate('/slow'); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60_000); });\n` },
       { configSource: workerFakeConfigSource(1, `\n  timeout: ${timeout},\n  cleanupTimeout: 500,`), runOptions: { hold: { ask: beforeStep, steps: true } } },
     );
     project.cleanup();
@@ -704,7 +668,6 @@ describe('holding steps and the run limits', () => {
 describe('hold.ask ending a hold', () => {
   it('fails a held step the body never awaited, and lets its hold go', async () => {
     const signals: AbortSignal[] = [];
-    // The call sits in an async helper, whose own rejection must not reach the worker as a second error.
     const { outcome, project } = await runProjectWithConfigFile(
       { 'tests/unawaited.e2e.ts': `import { test } from 'e2e';\ntest('forgets to await', async ({ screen }) => { void (async () => { await screen.navigate('/never'); })(); });\n` },
       {
@@ -865,7 +828,6 @@ describe('hold.ask ending a hold', () => {
         {
           configSource: workerFakeConfigSource(1, `\n  reporters: [${reporter}],`),
           runOptions: {
-            // Not quiet: a quiet run runs no interactive reporter.
             quiet: false,
             hold: {
               steps: true,

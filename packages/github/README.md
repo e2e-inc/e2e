@@ -14,7 +14,7 @@ import { web } from '@e2e-dev/web';
 import { github } from '@e2e-dev/github';
 
 export default {
-  targets: [{ engine: web(), app: { url: 'http://localhost:3000' } }],
+  targets: [{ engine: web({ app: { url: 'http://localhost:3000' } }) }],
   reporters: ['list', github()],
 } satisfies E2EConfig;
 ```
@@ -22,7 +22,10 @@ export default {
 The job needs `permissions: pull-requests: write` and the step that runs
 `e2e` needs `GITHUB_TOKEN: ${{ github.token }}` in its `env`. Matrix replicas
 of one job pass a `key` so their comments stay apart, and an `e2e explore` run
-keeps a comment of its own. When the reporter cannot
+keeps a comment of its own. Pass `artifact: htmlReport()` (from
+`@e2e-dev/html-reporter`), `artifact: 'markdown'`, or a custom renderer
+function to also publish a report to the pull request's Artifacts tab (and
+optionally set `comment: false` to skip the comment). When the reporter cannot
 post (another CI, a push, a fork's read-only token) it says why in one summary
 row and never changes the run's exit code.
 

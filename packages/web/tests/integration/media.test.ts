@@ -1,29 +1,17 @@
-/**
- * Media emulation in a real browser: `web({ colorScheme, reducedMotion })`
- * and `context.emulateMedia` reach the page's own `@media` rules, not only
- * `matchMedia`, from the first paint of every page the attempt opens, through
- * `app.open({ restart: true })` and `context.storage.clear()`. Driven through the engine and
- * the `browser` fixture, as the attempt executor drives them.
- */
-
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { surfaceOf, type Browser, type WebEngine, type WebMedia, type WebOptions } from '../../src/index.ts';
-import type { PlaywrightSurface } from '../../src/surface.ts';
+import { type WebEngine, type WebMedia, type WebOptions } from '../../src/index.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
-import { appAt, browserOf, call, openHandle, startWorker, type OpenedHandle } from '../helpers/harness.ts';
-import type { WebWorker } from '../../src/worker.ts';
+import { focusOpened, testPage, driverOf, call, openHandle, startWorker, type OpenedHandle, type Driver, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
 const operation = () => call({ timeoutMs: 30_000 });
 
-/** One worker of a configured engine and the handle it opened. */
 interface Booted {
   readonly engine: WebEngine;
-  readonly worker: WebWorker;
+  readonly worker: AnyWorker;
   readonly opened: OpenedHandle;
-  readonly handle: PlaywrightSurface;
+  readonly handle: AnySurface;
 }
 
-/** What the media page shows: its paragraph's computed style, what `matchMedia` reports now, and what its head script read before first paint. */
 interface MediaReading {
   readonly color: string;
   readonly transition: string;
@@ -46,9 +34,8 @@ describe('media emulation', () => {
     await app.close();
   });
 
-  /** Starts one worker of `web(options)` and opens a handle, with no page open yet. */
-  async function boot(options: WebOptions): Promise<Booted> {
-    const { engine, worker } = await startWorker(options, { app: appAt(`${app.url}/`) });
+  async function boot(options: Omit<WebOptions, 'app'>): Promise<Booted> {
+    const { engine, worker } = await startWorker({ app: { url: `${app.url}/` }, ...options });
     const opened = await openHandle(worker);
     return { engine, worker, opened, handle: opened.handle };
   }
@@ -58,8 +45,8 @@ describe('media emulation', () => {
     await booted.worker.dispose({ signal: AbortSignal.timeout(30_000) });
   }
 
-  function fixtureOf(booted: Booted): Browser {
-    return browserOf(booted.handle, [], { action: 30_000, test: 30_000 });
+  function fixtureOf(booted: Booted): Driver {
+    return driverOf(booted.handle, [], { action: 30_000, test: 30_000 });
   }
 
   async function openMedia(booted: Booted): Promise<MediaReading> {
@@ -67,8 +54,8 @@ describe('media emulation', () => {
     return read(booted);
   }
 
-  function read(booted: Booted): Promise<MediaReading> {
-    return surfaceOf(booted.handle)!.page().evaluate(() => {
+  async function read(booted: Booted): Promise<MediaReading> {
+    return (await testPage(booted.handle)).evaluate(() => {
       const style = getComputedStyle(document.querySelector('p')!);
       return {
         color: style.color,
@@ -80,7 +67,6 @@ describe('media emulation', () => {
     });
   }
 
-  /** The reading of a page that loaded with `media` in force. */
   function loadedWith(media: { dark: boolean; reduce: boolean }): MediaReading {
     return { color: media.dark ? DARK : LIGHT, transition: media.reduce ? '0s' : '0.3s', ...media, atLoad: media };
   }
@@ -114,7 +100,6 @@ describe('media emulation', () => {
     try {
       await browser.emulateMedia({ reducedMotion: 'reduce' });
       expect(await openMedia(booted)).toEqual(loadedWith({ dark: true, reduce: true }));
-      // A change applies to the open page at once; a feature left out keeps its value.
       await browser.emulateMedia({ colorScheme: 'light' });
       expect(await read(booted)).toEqual({ ...loadedWith({ dark: false, reduce: true }), atLoad: { dark: true, reduce: true } });
       const expected = loadedWith({ dark: false, reduce: true });
@@ -134,12 +119,10 @@ describe('media emulation', () => {
     try {
       await fixtureOf(booted).emulateMedia({ colorScheme: 'light' });
       expect(await openMedia(booted)).toEqual(loadedWith({ dark: false, reduce: false }));
-      const live = surfaceOf(booted.handle)!;
-      const [popup] = await Promise.all([
-        live.context().waitForEvent('page'),
-        live.page().evaluate(() => { window.open('/media'); }),
-      ]);
-      await popup.waitForLoadState('load');
+      const { activeId } = await booted.handle.screens.list(operation());
+      const opener = await testPage(booted.handle);
+      await focusOpened(booted.handle, () => opener.evaluate(() => { window.open('/media'); }));
+      const popup = await testPage(booted.handle);
       const now = () => popup.evaluate(() => ({
         dark: matchMedia('(prefers-color-scheme: dark)').matches,
         reduce: matchMedia('(prefers-reduced-motion: reduce)').matches,
@@ -147,6 +130,7 @@ describe('media emulation', () => {
       expect(await now()).toEqual({ dark: false, reduce: false });
       await fixtureOf(booted).emulateMedia({ reducedMotion: 'reduce' });
       expect(await now()).toEqual({ dark: false, reduce: true });
+      await booted.handle.screens.focus({ id: activeId! }, operation());
       expect(await read(booted)).toMatchObject({ dark: false, reduce: true });
     } finally {
       await shutdown(booted);

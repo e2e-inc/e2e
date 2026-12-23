@@ -61,8 +61,7 @@ export default {
   targets: [
     {
       name: 'lightpanda',
-      engine: web({ browser: lightpanda() }),
-      app: { url: 'http://localhost:3000' },
+      engine: web({ browser: lightpanda(), app: { url: 'http://localhost:3000' } }),
     },
   ],
 } satisfies E2EConfig;
@@ -78,7 +77,7 @@ Cada worker recebe o próprio servidor, então `workers` define quantos rodam
 ao mesmo tempo, e o log da execução nomeia cada um:
 
 ```text
-ℹ lightpanda (1 of 2): lightpanda 1.1.0-nightly at ws://127.0.0.1:51165/
+ prepare lightpanda (1 of 2): lightpanda 1.1.0-nightly at ws://127.0.0.1:51165/
 ```
 
 ## Conecte-se a um servidor que já está rodando
@@ -88,7 +87,10 @@ Um Lightpanda que já está rodando, como a imagem Docker na CI, é um alvo de
 ao endpoint CDP do Lightpanda e deixa o servidor rodando.
 
 ```ts title="e2e.config.ts"
-web({ connect: { cdpEndpoint: () => process.env.LIGHTPANDA_URL ?? 'ws://127.0.0.1:9222/' } })
+web({
+  connect: { cdpEndpoint: () => process.env.LIGHTPANDA_URL ?? 'ws://127.0.0.1:9222/' },
+  app: { url: 'http://localhost:3000' },
+})
 ```
 
 ```bash
@@ -123,7 +125,10 @@ no servidor. Uma lista substitui esse padrão, então mantenha `stylesheet`
 nela, e `[]` não busca nenhum:
 
 ```ts
-web({ browser: lightpanda({ loadResources: ['stylesheet', 'iframe'] }) })
+web({
+  browser: lightpanda({ loadResources: ['stylesheet', 'iframe'] }),
+  app: { url: 'http://localhost:3000' },
+})
 ```
 
 Estilos inline, blocos `<style>` e o atributo `hidden` já decidem a
@@ -137,7 +142,7 @@ para uma consulta. `image` busca os cabeçalhos das imagens para que `load` e
 Na suíte local do testbed do e2e, no Lightpanda 1.0.4, estes itens passam
 sem mudanças:
 
-- `app.open`, `app.back`, e também `expect(context).toHaveURL` e `toHaveTitle`.
+- `screen.navigate`, `screen.back`, `expect(screen).toHaveURL` e `toHaveTitle`.
 - Todas as consultas de `screen` (`getByRole`, `getByLabel`, `getByText`,
   `getByTestId`, filtros, `nth`) e as ações sobre elas: `tap`, `fill`,
   `check`, `select`, `press` e entrada de teclado.
@@ -147,7 +152,7 @@ sem mudanças:
 - `context.setCookies` a partir de um teste.
 - [Sessões](/authentication): `test.setup` com `session.save`, e `session:`
   em um teste.
-- `app.screenshot` e a captura de tela de uma falha. O Lightpanda pinta uma
+- `screen.screenshot` e a captura de tela de uma falha. O Lightpanda pinta uma
   renderização simples do DOM, não a página como o Chrome a mostraria.
 - Passos do agente: `agent.act`, `agent.assert`, `agent.extract` e
   `agent.waitFor` leem a árvore da tela, que o Lightpanda fornece por

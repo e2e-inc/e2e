@@ -18,16 +18,14 @@ const tools: readonly ServedTool[] = [{
   run: async () => ({ text: 'Current screen' }),
 }];
 
-/** Devin's identifiers for a call and its input. */
 function meta(name: string, args?: unknown): Record<string, unknown> {
   return { 'cognition.ai/toolName': name, ...(args === undefined ? {} : { 'cognition.ai/toolArgs': args }) };
 }
 
-/** One turn of structured ACP updates through the same session the executor uses. */
 async function turn(moves: unknown[], served = tools, launch?: AgentLaunch) {
   const { env, log } = scriptedAgent([moves]);
   const ownTool = vi.fn();
-  const session = await startSession({ ...launch, command: process.execPath, args: [AGENT], env }, served, new AbortController().signal, ownTool);
+  const session = await startSession({ ...launch, command: process.execPath, args: [AGENT], env: { ...launch?.env, ...env } }, served, new AbortController().signal, ownTool);
   cleanups.push(() => session.close());
   return { report: await session.prompt('Read the screen.'), log: log(), ownTool, server: session.serverName };
 }
@@ -48,11 +46,71 @@ describe('ACP session errors', () => {
     await expect(session.prompt('Read the screen.')).rejects.toMatchObject({ message });
   });
 
+  it('fails a start with stderr that arrives after the agent exits', async () => {
+    const launch = { command: process.execPath, args: [AGENT], env: { ACP_STARTUP_STDERR: 'fatal: bad flag\n', ACP_STDERR_AFTER_EXIT: '1' } };
+    await expect(startSession(launch, tools, new AbortController().signal, vi.fn())).rejects.toMatchObject({ message: 'the agent exited (code 3): fatal: bad flag' });
+  });
+
+  it('fails a turn with the stderr of an agent that exits during it', async () => {
+    const { env } = scriptedAgent([[{ crash: 'fatal: out of memory\n' }]]);
+    const session = await startSession({ command: process.execPath, args: [AGENT], env }, tools, new AbortController().signal, vi.fn());
+    cleanups.push(() => session.close());
+    await expect(session.prompt('Read the screen.')).rejects.toMatchObject({ message: 'the agent exited (code 4): fatal: out of memory' });
+  });
+
+  it.each([
+    ['a thrown multi-line error', 'throw new Error("invalid settings:\\n  model is required")', /^the agent exited \(code 1\): Error: invalid settings:\n {2}model is required$/],
+    ['a message that quotes a caret and an indented "at" line', 'throw new Error("invalid settings:\\n  ^\\n\\n    at least one model is required\\nset model")', /^the agent exited \(code 1\): Error: invalid settings:\n {2}\^\n\n {4}at least one model is required\nset model$/],
+    ['a worker syntax error', 'import { Worker } from "node:worker_threads"; new Worker("import vm from \\"node:vm\\"; vm.runInThisContext(\\"const a = ;\\")", { eval: true })', /^the agent exited \(code 1\): SyntaxError: Unexpected token ';'$/],
+    ['an unhandled rejection after a logged error', 'try { JSON.parse("{bad") } catch (error) { console.error(error) } Promise.reject(new TypeError("no session"))', /^the agent exited \(code 1\): TypeError: no session$/],
+    ['a missing module', 'import "missing-adapter"', /^the agent exited \(code 1\): Error \[ERR_MODULE_NOT_FOUND\]: Cannot find package 'missing-adapter' imported from [^\n]+$/],
+    ['a thrown value without a stack', 'throw "no login"', /^the agent exited \(code 1\): no login\n\(Use `node --trace-uncaught [^\n]+$/],
+  ])('reports the error when Node crashes on %s', async (_, code, message) => {
+    const launch = { command: process.execPath, args: ['--input-type=module', '-e', code] };
+    await expect(startSession(launch, tools, new AbortController().signal, vi.fn())).rejects.toMatchObject({ message: expect.stringMatching(message) as string });
+  });
+
   it('treats an empty session model as unset', async () => {
     const launch = { command: process.execPath, args: [AGENT], env: { ACP_CURRENT_MODEL: '' } };
     const session = await startSession(launch, tools, new AbortController().signal, vi.fn());
     cleanups.push(() => session.close());
     expect(session.modelId).toBeUndefined();
+  });
+
+  it('sets thought_level after model and selects mode from updated configOptions', async () => {
+    const { env, log } = scriptedAgent([]);
+    const launch: AgentLaunch = {
+      command: process.execPath,
+      args: [AGENT],
+      model: 'slow',
+      effort: 'xhigh',
+      mode: 'effort-mode',
+      env: { ...env, ACP_SLOW_EFFORTS: '1', ACP_EFFORT_MODE: '1' },
+    };
+    const session = await startSession(launch, tools, new AbortController().signal, vi.fn());
+    cleanups.push(() => session.close());
+    const configs = log().flatMap((entry) => ('config' in entry ? [entry['config']] : []));
+    expect(configs).toEqual([{ model: 'slow' }, { reasoning_effort: 'xhigh' }, { mode: 'effort-mode' }]);
+  });
+
+  it('rejects an unknown reasoning effort with offered values', async () => {
+    const launch = { command: process.execPath, args: [AGENT], effort: 'ultra' };
+    await expect(startSession(launch, tools, new AbortController().signal, vi.fn())).rejects.toMatchObject({
+      code: 'INVALID_CONFIG',
+      message: 'the agent does not offer reasoning effort ultra; it offers low, medium, high',
+    });
+  });
+
+  it.each([
+    { name: 'initially', launch: { effort: 'high', env: { ACP_NO_EFFORT: '1' } } },
+    { name: 'after model selection returns empty configOptions', launch: { model: 'slow', effort: 'high', env: { ACP_SLOW_EFFORTS: 'none' } } },
+  ])('rejects reasoning effort when no thought_level option is offered $name', async ({ launch }) => {
+    await expect(
+      startSession({ command: process.execPath, args: [AGENT], ...launch }, tools, new AbortController().signal, vi.fn()),
+    ).rejects.toMatchObject({
+      code: 'INVALID_CONFIG',
+      message: 'the agent does not offer reasoning effort high',
+    });
   });
 });
 
@@ -150,6 +208,7 @@ describe('ACP session tools with structured addresses', () => {
       { call: 'observe' },
     ]);
     expect(server).toMatch(/^[a-zA-Z0-9-]+$/);
+    expect(log).toContainEqual(expect.objectContaining({ session: expect.objectContaining({ toolMeta: {} }) }));
     expect(log).toContainEqual({ permission: 'Observe the screen', outcome: { outcome: 'selected', optionId: 'yes' } });
     expect(log).toContainEqual(expect.objectContaining({ call: 'observe', result: expect.objectContaining({ content: [{ type: 'text', text: 'Current screen' }] }) }));
     expect(report.ran).toEqual([]);
@@ -177,7 +236,7 @@ describe('ACP session tools with structured addresses', () => {
 });
 
 describe('Antigravity preset tool names', () => {
-  it('accepts only exact names for this session and rejects conflicting routing fields', async () => {
+  it.each(['http', 'stdio'] as const)('advertises eager step tools and keeps permission checks over %s', async (transport) => {
     const { report, log, ownTool } = await turn([
       { own: 'Observe', kind: 'other', name: 'mcp_{server}_observe', rawInput: { toolSummary: 'Read the screen' }, startsBeforePermission: true, status: 'completed' },
       { own: 'Different server', kind: 'other', name: 'mcp_foreign_observe', status: 'failed' },
@@ -185,7 +244,10 @@ describe('Antigravity preset tool names', () => {
       { own: 'Contradicting address', kind: 'other', name: 'mcp_{server}_observe', rawInput: { server: 'foreign', tool: 'observe', toolSummary: 'Read' }, status: 'failed' },
       { own: 'Conflicting aliases', kind: 'other', name: 'mcp_{server}_observe', rawInput: { server: '{server}', serverName: 'foreign', tool: 'observe' }, status: 'failed' },
       { own: 'Built-in read', kind: 'read', name: 'mcp_{server}_observe', status: 'failed' },
-    ], tools, antigravityLaunch({}));
+    ], tools, antigravityLaunch(transport === 'stdio' ? { env: { ACP_STDIO_ONLY: '1' } } : {}));
+    expect(log).toContainEqual(expect.objectContaining({
+      session: expect.objectContaining({ toolMeta: { observe: { 'antigravity/alwaysLoad': true } } }),
+    }));
     expect(log).toContainEqual({ permission: 'Observe', outcome: { outcome: 'selected', optionId: 'yes' } });
     expect(report.rejected).toEqual(['Different server', 'Unknown tool', 'Contradicting address', 'Conflicting aliases', 'Built-in read']);
     expect(ownTool).not.toHaveBeenCalled();

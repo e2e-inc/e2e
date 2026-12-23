@@ -22,8 +22,8 @@ Androida.
 ```ts title="tests/checkout.e2e.ts"
 import { test, expect } from 'e2e';
 
-test('checkout looks right', async ({ app, screen }) => {
-  await app.open('/checkout');
+test('checkout looks right', async ({ screen }) => {
+  await screen.navigate('/checkout');
   await expect(screen).toHaveScreenshot('checkout.png');
   await expect(screen.getByRole('button', 'Pay')).toHaveScreenshot('pay-button.png');
 });
@@ -32,8 +32,7 @@ test('checkout looks right', async ({ app, screen }) => {
 `expect(screen)` porównuje cały ekran. `expect(locator)` przewija swój
 jedyny pasujący element do widoku i porównuje jego obszar. `clip` porównuje
 jeden prostokąt ekranu, a w przeglądarce i w Electronie `{ fullPage: true }`
-porównuje całą przewijaną stronę. Obie opcje są dostępne od `e2e` 0.27.0,
-a `fullPage` wymaga też `@e2e-dev/web` 0.18.0 albo `@e2e-dev/electron` 0.2.0:
+porównuje całą przewijaną stronę:
 
 ```ts
 await expect(screen).toHaveScreenshot('landing.png', { fullPage: true });
@@ -59,8 +58,7 @@ się różnią. Bez nazwy plik dostaje nazwę testu:
 
 Żeby trzymać je w innym miejscu albo współdzielić jeden plik między
 systemami operacyjnymi, ustaw
-[`snapshotPathTemplate`](/reference/config#snapshotpathtemplate), dostępne
-od `e2e` 0.27.0:
+[`snapshotPathTemplate`](/reference/config#snapshotpathtemplate):
 
 ```ts title="e2e.config.ts"
 snapshotPathTemplate: '__screenshots__/{testFilePath}/{arg}-{target}{ext}',
@@ -118,7 +116,7 @@ Pobierz artefakt do projektu, sprawdź obrazy i zacommituj je.
 Maszyna bez własnych zrzutów referencyjnych, na przykład Mac, gdy CI
 przechowuje zrzuty z Linuksa, może pominąć porównania. Każde `toHaveScreenshot` wtedy
 przechodzi. Dodaj flagę `--ignore-snapshots` dla jednego przebiegu albo ustaw
-tę opcję w konfiguracji. Obie możliwości są dostępne od `e2e` 0.27.0:
+tę opcję w konfiguracji:
 
 ```ts title="e2e.config.ts"
 ignoreSnapshots: process.platform !== 'linux',
@@ -130,7 +128,7 @@ Taka maszyna nie zapisuje też żadnych zrzutów ekranu, nawet z
 ## Gdy porównanie się nie powiedzie
 
 Matcher robi zrzuty ekranu, dopóki któryś nie będzie pasował albo dopóki nie
-minie limit czasu asercji (`assertionTimeout`, 5 s). Przy niezgodności błąd
+minie limit czasu asercji ([`expect.timeout`](/reference/config#expect-timeout), 5 s). Przy niezgodności błąd
 podaje liczbę różniących się pikseli i trzy obrazy w wynikach testu:
 `-diff` ze zmienionymi pikselami na czerwono, `-actual` i `-expected`.
 
@@ -159,12 +157,13 @@ await expect(screen).toHaveScreenshot('dashboard.png', {
 | `threshold` | `0.2` | Jak bardzo może się zmienić kolor jednego piksela, żeby nadal liczył się jako ten sam, od 0 do 1 |
 | `maxDiffPixels` | `0` | Ile pikseli może się różnić |
 | `maxDiffPixelRatio` | `0` | Jaka część pikseli może się różnić, od 0 do 1 |
+| `scale` | `'css'` | `'css'` zapisuje jeden piksel obrazu na jeden piksel CSS albo punkt logiczny; `'device'` zachowuje natywne piksele urządzenia bez skalowania w dół |
 | `mask` | brak | Locatory zamalowywane przed porównaniem, dla treści, które zmieniają się między przebiegami |
 | `maskColor` | `#ff00ff` | Kolor prostokątów maski |
-| `timeout` | `assertionTimeout` | Limit czasu asercji w milisekundach |
+| `timeout` | `expect.timeout` | Limit czasu asercji w milisekundach |
 
-Żeby ustawić tolerancję dla każdego wywołania, dodaj ją do konfiguracji
-(dostępne od `e2e` 0.27.0). Opcja ustawiona w wywołaniu ma pierwszeństwo:
+Żeby ustawić wartości domyślne dla każdego wywołania, dodaj je do
+konfiguracji. Opcja ustawiona w wywołaniu ma pierwszeństwo:
 
 ```ts title="e2e.config.ts"
 import type { E2EConfig } from 'e2e';

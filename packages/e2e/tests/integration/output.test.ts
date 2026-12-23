@@ -1,21 +1,12 @@
-/**
- * `output` and `--output`: every result a run writes lands under one
- * directory, the artifact tree is cleared once a run's tests start (a run
- * that stops before leaves the last run's evidence, and a `--last-failed`
- * rerun keeps what the report it reruns names), `--last-failed` reads the
- * report there, and a store's `putLink` receives the recordings a hosted
- * service keeps.
- */
-
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createFakeEngine, FAKE_APP_URL } from '../helpers/fake-engine.ts';
 import { engineConfig } from '../helpers/fixture-config.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
-import { createProject, resultByTitle, runExisting, runProject, type RunOptions, type RunOutcome } from '../helpers/run-project.ts';
-import type { FinishedRun, StoredArtifact, StoredArtifactLink } from '../../src/index.ts';
+import { createProject, listProject, resultByTitle, runExisting, runExistingWithConfigFile, runProject, workerFakeConfigSource, type RunOptions, type RunOutcome } from '../helpers/run-project.ts';
+import { server, type FinishedRun, type StoredArtifact, type StoredArtifactLink } from '../../src/index.ts';
 
 const PASSING_TEST = `import { test } from 'e2e';
 
@@ -35,7 +26,6 @@ test('fails on purpose', async ({ screen }) => {
 
 const HOSTED = 'https://recordings.example/r.mp4';
 
-/** A store that records what it is handed; `putLink` throws when `failLinks` is set. */
 function capturingStore(options: { failLinks?: boolean } = {}) {
   const puts: StoredArtifact[] = [];
   const links: StoredArtifactLink[] = [];
@@ -97,7 +87,6 @@ describe('output', () => {
         expect(rerun.results.filter((result) => result.selected).map((result) => result.test.title)).toEqual(['fails on purpose']);
         expect(existsSync(stale)).toBe(false);
 
-        // --output over the config: no report there yet, so nothing to rerun from.
         const elsewhere = await runExisting(project, { appUrl: FAKE_APP_URL, config, runOptions: { lastFailed: true, output: 'other' } });
         expect(elsewhere.report.run.errors.map((error) => error.code)).toEqual(['NO_LAST_RUN']);
         expect(rerun.reportPath).toBe(path.join(project.dir, 'out', 'report.json'));
@@ -136,13 +125,11 @@ describe('output', () => {
         expect(existsSync(planted)).toBe(false);
         assertValidReport(rerun.report);
 
-        // The next rerun keeps what the whole run names, which still holds the first run's attempt.
         const again = await runExisting(project, { appUrl: FAKE_APP_URL, config, runOptions: { lastFailed: true } });
         expect(screenshotOf(again).path).toBe(inRerun(2));
         expect(onDisk(rerunShot)).toBe(true);
         expect(onDisk(firstShot)).toBe(true);
 
-        // A full run starts from an empty tree, with no rerun directory left.
         const full = await runExisting(project, { appUrl: FAKE_APP_URL, config });
         expect(screenshotOf(full).path).toBe(firstShot.path);
         expect(readdirSync(path.join(artifacts, firstShot.path!.split('/')[0]!)).filter((entry) => entry.startsWith('rerun-'))).toEqual([]);
@@ -158,7 +145,6 @@ describe('output', () => {
     async () => {
       const project = createProject({
         'tests/cart.e2e.ts': PASSING_TEST.replace('taps a node', 'cart'),
-        // Fails on the first run and the first rerun, then passes.
         'tests/checkout.e2e.ts': `import { readFileSync, writeFileSync } from 'node:fs';
 import { test } from 'e2e';
 
@@ -194,17 +180,14 @@ test('checkout', async ({ screen }) => {
         await runExisting(project, { appUrl: FAKE_APP_URL, config, runOptions: { lastFailed: true } });
         const last = await runExisting(project, { appUrl: FAKE_APP_URL, config, runOptions: { lastFailed: true } });
         expect(last.status).toBe('passed');
-        // The rerun's own report is unchanged: cart was not run in it.
         expect(rows(last.report)).toEqual([
           ['cart', false, 'skipped', 0],
           ['checkout', true, 'passed', 1],
         ]);
-        // What the reporters fold the rerun into is every run before it, not only the last one.
         expect(rows(handed[2]!.lastRun!)).toEqual([
           ['cart', true, 'passed', 1],
           ['checkout', true, 'failed', 2],
         ]);
-        // Beside the report, the whole run: cart's first pass, and checkout flaky with all three attempts.
         const whole = readFolded();
         assertValidReport(whole);
         expect(whole.run.id).toBe(last.report.run.id);
@@ -214,10 +197,8 @@ test('checkout', async ({ screen }) => {
           ['checkout', true, 'flaky', 3],
         ]);
         expect(whole.run.summary).toMatchObject({ discovered: 2, selected: 2, executed: 2, passed: 1, flaky: 1, failed: 0 });
-        // Every attempt it names still has its evidence, the first run's included.
         for (const artifactPath of firstShots) expect(existsSync(path.join(output, 'results', artifactPath)), artifactPath).toBe(true);
 
-        // A run that is not a rerun has no reruns to fold, and leaves no stale file behind.
         await runExisting(project, { appUrl: FAKE_APP_URL, config });
         expect(existsSync(folded)).toBe(false);
       } finally {
@@ -230,7 +211,6 @@ test('checkout', async ({ screen }) => {
   it(
     'keeps every attempt of a test one rerun left out, the shard, and the usage of every run',
     async () => {
-      /** A test that fails until it has run `passesOn` times before. */
       const flaky = (title: string, passesOn: number) => `import { readFileSync, writeFileSync } from 'node:fs';
 import { test } from 'e2e';
 
@@ -252,7 +232,6 @@ test('${title}', async ({ screen }) => {
         const couponShots = resultByTitle(first, 'coupon').attempts.flatMap((attempt) => attempt.artifacts.flatMap((artifact) => (artifact.path === undefined ? [] : [artifact.path])));
         expect(couponShots.length).toBeGreaterThan(0);
         const second = await run({ lastFailed: true });
-        // This rerun leaves coupon out, so it carries coupon's last result alone.
         const third = await run({ lastFailed: true, grep: [/delivery/] });
         expect(third.report.run.carried?.results.map((result) => result.titlePath.at(-1))).toEqual(['coupon']);
         const last = await run({ lastFailed: true });
@@ -286,7 +265,6 @@ test('${title}', async ({ screen }) => {
       try {
         const config = engineConfig(createFakeEngine().engine, { workers: 1 });
         await runExisting(project, { appUrl: FAKE_APP_URL, config });
-        // The first failure stops the rerun, so it never reaches the second test.
         const stopped = await runExisting(project, { appUrl: FAKE_APP_URL, config, runOptions: { lastFailed: true, maxFailures: 1 } });
         expect(resultByTitle(stopped, 'failed before').skip?.cause).toBe('failure-limit');
         const whole = JSON.parse(readFileSync(path.join(project.dir, '.e2e', 'report-with-reruns.json'), 'utf8')) as RunOutcome['report'];
@@ -337,16 +315,13 @@ test('${title}', async ({ screen }) => {
           expect(existsSync(planted)).toBe(true);
           expect(readFileSync(reportFile, 'utf8')).toBe(report);
         }
-        const withCommand = (args: readonly string[]) =>
-          ({
-            targets: [
-              {
-                name: 'fake',
-                engine: createFakeEngine({ artifacts: true }).engine,
-                app: { url: FAKE_APP_URL, readyUrl: 'http://127.0.0.1:1/', command: { executable: process.execPath, args, startupTimeout: 60_000 } },
-              },
-            ],
-          });
+        const withCommand = (args: readonly string[]) => {
+          const app = server({ executable: process.execPath, args: () => [...args], startupTimeout: 60_000 });
+          return {
+            services: { app },
+            targets: [{ name: 'fake', engine: createFakeEngine({ artifacts: true }).engine, needs: { app } }],
+          };
+        };
         const crashed = await runExisting(project, { appUrl: FAKE_APP_URL, config: withCommand(['-e', 'process.exit(3)']), runOptions: { files } });
         expect(crashed.report.run.errors).toHaveLength(1);
         expect(crashed.exitCode).not.toBe(0);
@@ -362,7 +337,7 @@ test('${title}', async ({ screen }) => {
             files,
             interruptSignal: interrupt.signal,
             onEvent: (event) => {
-              if (event.type === 'setup' && event.step.kind === 'app' && event.state === 'started') interrupt.abort();
+              if (event.type === 'setup' && event.step.kind === 'service' && event.state === 'started') interrupt.abort();
             },
           },
         });
@@ -380,6 +355,79 @@ test('${title}', async ({ screen }) => {
     },
     60_000,
   );
+
+  it('protects a test under results even when the run selects another file', async () => {
+    const source = 'tests/results/source.e2e.ts';
+    const config = { tests: '**/*.e2e.ts', output: 'tests' };
+    const { pairs, project } = await listProject({ 'tests/pass.e2e.ts': PASSING_TEST, [source]: PASSING_TEST }, { config });
+    try {
+      expect(pairs.map((pair) => pair.file).toSorted()).toEqual(['tests/pass.e2e.ts', source]);
+
+      const blocked = await runExisting(project, { config, runOptions: { files: ['tests/pass.e2e.ts'] } });
+      expect(blocked.exitCode).toBe(2);
+      expect(blocked.report.run.errors[0]).toMatchObject({ code: 'INVALID_CONFIG', message: expect.stringContaining(source) });
+      expect(readFileSync(path.join(project.dir, source), 'utf8')).toBe(PASSING_TEST);
+
+      const safe = await runExisting(project, { config, runOptions: { output: 'test-results' } });
+      expect(safe.exitCode).toBe(0);
+      expect(safe.report.run.summary).toMatchObject({ passed: 2 });
+    } finally {
+      project.cleanup();
+    }
+  });
+
+  it.each(['runner', 'worker'])('preserves the previous report and artifacts if %s startup redirects output outside the project', async (phase) => {
+    const redirect = `import { lstatSync, symlinkSync } from 'node:fs';
+const videos = new URL('./out/videos', import.meta.url);
+if (process.pid !== ${process.pid} && !lstatSync(videos, { throwIfNoEntry: false })) symlinkSync('../../recordings', videos, 'dir');
+`;
+    const project = createProject({
+      'e2e.config.ts': (phase === 'worker' ? redirect : '') + workerFakeConfigSource(1, "output: 'out',"),
+      'tests/pass.e2e.ts': PASSING_TEST,
+      'out/results/previous.txt': 'artifact',
+      'out/report.json': 'previous report',
+    });
+    try {
+      const outcome = await runExistingWithConfigFile(project, {
+        runOptions: {
+          onEvent(event) {
+            if (event.type === 'collected' && phase === 'runner') symlinkSync('../../recordings', path.join(project.dir, 'out', 'videos'), 'dir');
+          },
+        },
+      });
+      expect(outcome.reportPath).toBeUndefined();
+      expect(outcome.report.run.errors[0]).toMatchObject({ code: 'INVALID_CONFIG', message: expect.stringContaining('videos/ pointing to the project root or outside it') });
+      expect(readFileSync(path.join(project.dir, 'out/results/previous.txt'), 'utf8')).toBe('artifact');
+      expect(readFileSync(path.join(project.dir, 'out/report.json'), 'utf8')).toBe('previous report');
+    } finally {
+      project.cleanup();
+    }
+  });
+
+  it('checks new test files on the next run without failing workers mid-run', async () => {
+    const project = createProject({
+      'e2e.config.ts': workerFakeConfigSource(1, "tests: '**/*.e2e.ts', output: 'out',"),
+      'tests/pass.e2e.ts': PASSING_TEST,
+    });
+    try {
+      const source = path.join(project.dir, 'out', 'videos', 'new.e2e.ts');
+      const first = await runExistingWithConfigFile(project, {
+        runOptions: {
+          onEvent(event) {
+            if (event.type !== 'collected') return;
+            mkdirSync(path.dirname(source), { recursive: true });
+            writeFileSync(source, PASSING_TEST);
+          },
+        },
+      });
+      expect(first.exitCode, JSON.stringify(first.report.run.errors)).toBe(0);
+      const next = await runExistingWithConfigFile(project, {});
+      expect(next.report.run.errors[0]).toMatchObject({ code: 'INVALID_CONFIG', message: expect.stringContaining('out/videos/new.e2e.ts') });
+      expect(readFileSync(source, 'utf8')).toBe(PASSING_TEST);
+    } finally {
+      project.cleanup();
+    }
+  });
 
   it(
     'refuses an output the run cannot own before anything runs',
@@ -428,7 +476,6 @@ describe('ArtifactStore.putLink', () => {
             startedAt: hosted.startedAt,
           },
         ]);
-        // The file segment still goes to put, and the link never does.
         expect(puts.filter((artifact) => artifact.kind === 'video').map((artifact) => artifact.path)).toEqual([expect.stringMatching(/video\/001\.webm$/)]);
       } finally {
         project.cleanup();

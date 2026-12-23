@@ -219,9 +219,9 @@ key serves, the same key `opencodeConsole()` uses in place of the login.
 Run `npx e2e login` with no arguments to see which accounts are connected,
 and `npx e2e logout` to remove one. Expired tokens refresh automatically
 (including across parallel workers). If a saved login stops working, e2e
-tells you which `npx e2e login <provider>` command to rerun. From `e2e`
-0.27.0, a refreshed login the credentials file can't save (on a full disk,
-say) fails the call with the reason, and that process keeps using the login.
+tells you which `npx e2e login <provider>` command to rerun. A refreshed login
+the credentials file can't save (on a full disk, say) fails the call with the
+reason, and that process keeps using the login.
 See the
 [CLI reference](/reference/cli#e2e-login) for all flags.
 
@@ -331,8 +331,6 @@ out of the Codex process, pass `env: { CODEX_API_KEY: '', OPENAI_API_KEY: '' }`.
 </Accordion>
   </Tab>
   <Tab title="Devin">
-Available from `@e2e-dev/acp` 0.1.6.
-
 Install the latest Devin CLI and put `devin` on your `PATH`. On macOS or
 Linux, run `curl -fsSL https://cli.devin.ai/install.sh | bash`. With
 Homebrew, run `brew install --cask devin-cli`. Run `devin auth login` or
@@ -360,8 +358,6 @@ The config file controls permissions, subagents, and settings imports.
 [Devin CLI configuration](https://docs.devin.ai/cli/reference/configuration/config-file.md)
   </Tab>
   <Tab title="Antigravity">
-Available from `@e2e-dev/acp` 0.1.6.
-
 Install Antigravity CLI and put `agy` on your `PATH`.
 [Antigravity CLI installation](https://antigravity.google/docs/install/?tab=cli)
 
@@ -395,8 +391,8 @@ argument in a separate `args` entry. If the agent needs environment overrides,
 pass them in `env`. e2e adds them to the environment it gives the agent.
 
 The agent must accept the MCP server e2e supplies when it opens the session.
-e2e uses loopback HTTP if the agent advertises MCP over HTTP. Starting with
-`@e2e-dev/acp` 0.1.6, e2e uses stdio otherwise. The agent must report tool
+e2e uses loopback HTTP if the agent advertises MCP over HTTP, and stdio
+otherwise. The agent must report tool
 calls with structured server and tool identities that e2e can recognize.
 e2e gives the MCP server a unique name for each session.
 [ACP session setup](https://agentclientprotocol.com/protocol/v1/session-setup#mcp-servers)
@@ -417,6 +413,7 @@ variable in `env` to select a CLI model alias.
 | Option | What it does |
 | --- | --- |
 | `model` | Select an exact ID from the agent's ACP session options. `devin()` accepts CLI model names and aliases. Omit it to let the agent choose. |
+| `effort` | Select a reasoning effort value offered by the agent's `thought_level` option, applied after `model`. Omit it to let the agent choose. |
 | `args` | Pass arguments to the command in `acp()`. With `devin()` and `antigravity()`, pass global CLI arguments before `acp`. |
 | `env` | Add or override environment variables for the agent process. |
 | `system` | Append instructions to the agent's rules for its first step. |
@@ -454,7 +451,7 @@ Add `--debug` to save the ACP transcript as a `log` artifact of the step, and
 | --- | --- |
 | e2e cannot start the agent | Install the CLI or adapter for your preset. For `acp()`, check `command` and `args` against the agent's ACP launch instructions. Try an absolute executable path if the runner uses a different `PATH`. |
 | The agent is signed out | Sign in with the agent's CLI as the account running e2e, or set the agent's API key variable in the runner environment. |
-| The agent does not offer the model | Use an ID listed in the error, or omit `model` and select it with the agent's own CLI options. |
+| `INVALID_CONFIG`: the agent does not offer the model or reasoning effort | Use a value listed in the error, or omit `model` or `effort` and select it with the agent's own CLI options. |
 | The agent cannot find the step tools | Check that the CLI version accepts MCP servers supplied by an ACP client. |
 | `POLICY_DENIED` | Check the reported tool. If it belongs to the agent, disable it in the agent's settings. If it belongs to e2e, the agent may report its identity in a form this version of e2e cannot recognize. |
 </Accordion>
@@ -484,6 +481,10 @@ e2e fails the step and closes the session.
 </Accordion>
 
 ### Secrets
+
+Each step lists its own [fresh inputs](/reference/agent#unique). When the
+agent fills a field by reference, replay uses that run's value, even if
+the first step in the session had no fresh inputs.
 
 A secret param reaches the agent by name only. When the target's engine can
 fill secrets, the agent calls `type_secret` and the runner types the value,
@@ -530,8 +531,8 @@ does.
     per test attempt that has no tools. There, `vision` needs an agent that takes
     images in a prompt.
   - An agents entry with an `executor` takes no `tools`, so the agent gets no
-    project tools from `defineTool`. From `@e2e-dev/acp` 0.1.6 with `e2e`
-    0.27.0, pass them to [`agent.act`](/tools#pass-a-tool-to-one-call)
+    project tools from `defineTool`. Pass them to
+    [`agent.act`](/tools#pass-a-tool-to-one-call)
     instead, each with a `z.object()` `inputSchema`.
   </Accordion>
 </AccordionGroup>

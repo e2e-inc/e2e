@@ -62,13 +62,14 @@ export default {
       name: 'android',
       engine: mobile({
         platform: 'android',
+        coordinates: 'px',
         device: revyl({ app: 'https://builds.example.com/app.apk', device: 'Pixel 7' }),
       }),
       app: { bundleId: 'com.example.app' },
     },
   ],
   workers: 2,
-  assertionTimeout: 15_000,
+  expect: { timeout: 15_000 },
 } satisfies E2EConfig;
 ```
 
@@ -78,19 +79,19 @@ Revyl menginstal `app` saat menyalakan setiap perangkat, jadi jangan cantumkan
 Tanpa `app`, setiap perangkat menyala tanpa aplikasi, dan provider perangkat
 mengunggah `app.appPath` milik target ke perangkat itu dan menginstalnya di
 sana: `.app` simulator iOS yang di-zip atau `.apk` Android. Jangan juga
-memanggil `device.installApp()` untuk build itu, karena akan mengunggahnya
+memanggil `app.install()` untuk build itu, karena akan mengunggahnya
 untuk kedua kalinya.
 
 ```ts title="e2e.config.ts"
 {
   name: 'android-local',
-  engine: mobile({ platform: 'android', device: revyl({ device: 'Pixel 7' }) }),
+  engine: mobile({ platform: 'android', coordinates: 'px', device: revyl({ device: 'Pixel 7' }) }),
   app: { appPath: './build/app-debug.apk', bundleId: 'com.example.app' },
 }
 ```
 
 Pembacaan layar di perangkat Revyl memakan waktu sekitar 2,5 detik (kadang
-lebih dari 5 detik), jadi atur `assertionTimeout` ke `15_000`. Dengan bawaan 5
+lebih dari 5 detik), jadi atur `expect.timeout` ke `15_000`. Dengan bawaan 5
 detik, `expect` dapat melewati batas waktu sebelum sempat membaca layar satu
 kali pun.
 
@@ -107,7 +108,7 @@ test('opens the cart', async ({ app, screen }) => {
   await app.open();
   await screen.getByText('Cart').click();
   await expect(screen.getByText('Your cart is empty')).toBeVisible();
-  await app.screenshot('cart');
+  await screen.screenshot('cart');
 });
 ```
 
@@ -148,10 +149,19 @@ dengan `INVALID_CONFIG`.
   jaringan Anda. Arahkan ke server yang dapat dijangkaunya melalui `https`.
 - Perangkat Revyl tidak merekam video: percobaan yang merekam video, seperti
   dengan `--video`, gagal dengan `UNSUPPORTED_CAPABILITY`. Gunakan
-  `app.screenshot()` sebagai bukti.
+  `screen.screenshot()` sebagai bukti.
 - Revyl memasukkan teks pada sebuah titik. Gunakan `fill`.
   `pressSequentially` dan mengetik ke field yang difokuskan gagal dengan
   `UNSUPPORTED_CAPABILITY`.
+- `press('Backspace')` dan `screen.keyboard.press('Backspace')` gagal dengan
+  `UNSUPPORTED_CAPABILITY` di kedua platform, karena tombol hapus diketik ke
+  field yang difokuskan. Di Android, error muncul sebelum apa pun dikirim. Di
+  iOS, `locator.press('Backspace')` lebih dulu mengetuk field yang belum
+  difokuskan, yang hanya memfokuskannya. Gunakan `clear()` atau `fill()`.
+- Revyl Android tidak melaporkan kepadatan layar, sehingga pembacaan layar dan
+  tindakan berbasis titik gagal dengan `UNSUPPORTED_CAPABILITY` pada mode dp
+  bawaan. Atur [`coordinates: 'px'`](/reference/mobile#coordinates) pada
+  `mobile({ platform: 'android', ... })` untuk target Revyl Android.
 - `setAppearance` dan `setPermission` berfungsi di kedua platform, tetapi
   simulator iOS milik Revyl menolak izin `camera` dan `notifications`.
   `setOrientation` memutar perangkat Android ke keempat sisi, dan perangkat iOS
@@ -234,7 +244,7 @@ dengan `INVALID_CONFIG`.
   sesi, dan [batasan lease per percobaan](/reference/web#pick-a-lease-scope)
   berlaku.
 - `viewport` milik engine web harus `null`. Revyl menolak mengubah ukuran
-  browser: `browser.setViewport` langsung gagal, dan `viewport` engine yang
+  browser: `context.setViewport` langsung gagal, dan `viewport` engine yang
   diatur membuat percobaan menunggu sampai tes melewati batas waktu.
 - URL CDP hanya berfungsi sekali. Koneksi yang terputus tidak dihubungkan
   ulang, dan percobaan gagal; percobaan ulang memulai sesi baru.
@@ -242,7 +252,7 @@ dengan `INVALID_CONFIG`.
   sesi dari Revyl sendiri sebagai `video/recording.mp4`. Revyl
   menerbitkannya hanya setelah sesi berakhir, sehingga menghentikan rekaman
   mengakhiri sesi. Pada tes dengan `video: 'off'` yang memanggil
-  `app.startRecording()`, pemanggilan `app.stopRecording()` mengakhiri sesi,
+  `screen.startRecording()`, pemanggilan `screen.stopRecording()` mengakhiri sesi,
   dan sisa tes tidak memiliki browser.
 - Unduhan tidak tersedia: browser Revyl menolaknya.
 - Situs berjalan di jaringan Revyl, jadi arahkan `url` dan `app.url` ke URL
@@ -252,6 +262,34 @@ dengan `INVALID_CONFIG`.
   mana pun yang mati sebelum sempat melakukannya. Jika eksekusinya sendiri
   mati, Revyl mengakhiri setiap sesi setelah `idleTimeoutSeconds` tanpa
   aktivitas.
+
+## Cache replay di Revyl
+
+[Cache replay](/cache) bekerja di browser, simulator iOS, dan emulator Android
+Revyl sama seperti secara lokal. Entri tetap berada di runner, di `.e2e/cache`
+kecuali Anda menetapkan direktori lain atau `cache.store` kustom, dan dikunci
+oleh target serta engine-nya, bukan oleh sesi atau perangkat Revyl. Eksekusi
+pada perangkat baru memutar ulang langkah `agent.act` yang direkam eksekusi
+sebelumnya, tanpa panggilan model, ketika setiap langkah dimulai di tempat
+rekamannya; langkah yang tidak cocok dialihkan ke model. `agent.assert`,
+`agent.waitFor`, dan `agent.extract` selalu memanggil model.
+
+```ts
+await app.open();
+await agent.act('Open the General settings screen');
+await expect(screen.getByText('About').first()).toBeVisible();
+```
+
+- Akhiri setiap tes dengan sebuah assertion. Dalam mode `read-write`, e2e
+  menyimpan langkah hanya setelah pemeriksaan lolos.
+- Untuk situs web yang di-deploy ke URL preview, atur
+  [`app.identity`](/reference/config#the-app-under-test) agar rekaman dapat
+  diputar ulang lintas deploy.
+- Pada perangkat, sebuah langkah hanya diputar ulang di layar tempat langkah
+  itu direkam, yang dinamai menurut aplikasi dan
+  [judul layarnya](/reference/mobile#replay-cache-on-a-device). Layar dalam
+  satu aplikasi yang tidak memiliki judul berbagi nama yang sama, sehingga
+  pemeriksaan awal tidak dapat membedakannya.
 
 ## Selanjutnya
 

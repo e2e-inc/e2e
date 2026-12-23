@@ -316,6 +316,8 @@ translation moves or goes with it in the same change.
 | port (a config or a test), migration guide | portar (porte, portado), guia de migração |
 | spec (a test file) | spec (keep in English, a spec) |
 | flow (a Maestro or Selenium test) | fluxo |
+| stream (a request, response, or upload body) | stream (keep in English, o stream; never "fluxo") |
+| step budget | orçamento de passos |
 | page object | page object (keep in English, o page object) |
 | capabilities (Appium) | capabilities (keep in English, as capabilities) |
 | command chain (Cypress) | cadeia de comandos |
@@ -419,6 +421,9 @@ translation moves or goes with it in the same change.
 | JSON-safe | seguro para JSON |
 | mutating (a tool or call) | que altera o estado |
 | file store (replay cache) | armazenamento em arquivos |
+| storage (`context.storage`) | armazenamento |
+| clipboard | área de transferência |
+| status item (macOS menu bar) | item de status |
 | failure recap | resumo da falha |
 | best-effort | com o melhor esforço |
 | tool pack | pacote de ferramentas |
@@ -440,3 +445,18 @@ translation moves or goes with it in the same change.
 | outline (macOS list control) | lista hierárquica (outline) |
 | cached run (a step replayed with its read-only tool calls) | execução em cache |
 | read-only (a tool) | somente leitura |
+| UI testing target (Xcode) | target de testes de UI (o alvo do e2e continua “alvo”) |
+| menu bar | barra de menus |
+| provision (an engine's `provision()`) | provisionar, provisionamento |
+| runtime (`EngineRuntime`) | runtime (o runtime) |
+| client (opened by the `launch` fixture) | cliente |
+| standalone (`launch`, an `@e2e-dev/core` program) | avulso |
+| uncaught error | erro não capturado |
+| touchscreen (`web({ touchscreen: true })`) | tela sensível ao toque |
+| density-independent pixels (dp) | pixels independentes de densidade (dp) |
+| logical unit (of the viewport) | unidade lógica |
+| coast (content moving on after a swipe) | seguir por inércia, rolagem por inércia |
+| session daemon (`e2e session`) | daemon de sessão |
+| `appIdentity` (target key; engine method) | a `appIdentity` do alvo (feminino); o método `appIdentity` da engine |
+| served app (a `server()` service) | app servido |
+| fresh input (a `unique()` param) | valor de entrada novo (`entrada` alone is a cache entry) |

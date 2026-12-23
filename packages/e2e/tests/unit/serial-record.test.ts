@@ -1,20 +1,16 @@
-/**
- * What a serial group attempt records about its retry: the decision to cut it
- * is on the record before it streams, and the report reads it back.
- */
-
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { CollectedTest } from '../../src/collect/collect.ts';
 import type { ResolvedTestOptions, TestTargetPair } from '../../src/collect/select.ts';
-import type { ResolvedTarget } from '@e2e-dev/core/lib/config/resolve';
+import type { ResolvedTarget } from '../../src/config/project.ts';
 import { classifyError, serializeError } from '@e2e-dev/core/lib/internal/errors';
+import { testId } from '@e2e-dev/core/lib/internal/ids';
 import { buildReport } from '../../src/report/build.ts';
 import { outcome } from '../../src/report/outcome.ts';
 import { RealmManager } from '../../src/run/realm.ts';
-import type { AttemptRecord, ResultRecord, SerialAttemptRecord, SerialGroupRecord } from '@e2e-dev/core/lib/run/records';
+import type { AttemptRecord, ResultRecord, SerialAttemptRecord, SerialGroupRecord } from '../../src/run/records.ts';
 import { runSerialUnit, type SerialHost } from '../../src/run/serial.ts';
 import { plainSuiteHooks } from '../helpers/suite-hooks.ts';
 import { openEngineSession } from '../helpers/engine-session.ts';
@@ -33,6 +29,7 @@ const OPTIONS: ResolvedTestOptions = {
   serial: false,
   trace: undefined,
   video: undefined,
+  failOnAppError: undefined,
 };
 
 const FAILED_ATTEMPT: AttemptRecord = {
@@ -54,35 +51,19 @@ function makeTarget(name: string, index: number): ResolvedTarget {
     index,
     platform: 'web',
     engine: stubEngine('web'),
-    app: {
-      base: undefined,
-      portRequest: undefined,
-      site: undefined,
-      environment: 'test',
-      identity: undefined,
-      basicAuth: undefined,
-      appIdentity: undefined,
-      declared: {},
-      command: undefined,
-      readyUrl: undefined,
-    },
-    declaredApp: {
-      url: undefined,
-      basicAuth: undefined,
-      identity: undefined,
-      environment: undefined,
-      command: undefined,
-      readyUrl: undefined,
-      appIdentity: undefined,
-      declared: {},
-    },
+    appIdentity: 'stub',
+    environment: 'test',
+    needs: [],
     trace: { mode: 'off', source: 'default' },
     video: { mode: 'off', source: 'default' },
     fullyParallel: false,
+    failOnAppError: false,
+    tests: ['tests/**/*.e2e.ts'],
+    grep: undefined,
+    grepInvert: undefined,
   };
 }
 
-/** Two members of one serial group in `tests/a.e2e.ts`. */
 function serialPairs(target: ResolvedTarget): TestTargetPair[] {
   return ['step 1', 'step 2'].map((title, declarationIndex) => {
     const file = 'tests/a.e2e.ts';
@@ -101,12 +82,11 @@ function serialPairs(target: ResolvedTarget): TestTargetPair[] {
       mode: 'normal',
       source: undefined,
       file,
-      id: `${file}::${title}`,
+      id: testId(file, [title]),
       serialRoot: undefined,
       parallel: { declared: false, ordered: undefined, suiteHooks: false },
       serialId: `${file}::wizard`,
       selected: true,
-      focused: false,
     };
     return { test, target, agent: 'default', repeat: 0, options: OPTIONS, disposition: 'run', skip: undefined };
   });
@@ -136,13 +116,12 @@ describe('serial attempt record provenance', () => {
       runId: '018f0f5c-7b2a-7abc-8abc-0123456789ab',
       artifactStore: undefined,
       interruptSignal: controller.signal,
-      canRetry: true,
+      engine: { startupFailed: false, closeSession: async () => {} },
       realms,
       launchSession: async (_plan, artifactsDir) => {
         if (created === 2 && mode === 'launch') throw new Error('retry launch failed');
         return openEngineSession(stubEngine('web'), { targetName: target.name, artifactsDir });
       },
-      closeSession: async () => {},
       runAttempt: async (_pair, _registered, _realm, index) => {
         if (index === 1 && mode === 'interrupted') controller.abort();
         return { ...structuredClone(FAILED_ATTEMPT), index, durationMs: index === 0 ? 1250 : 0 };

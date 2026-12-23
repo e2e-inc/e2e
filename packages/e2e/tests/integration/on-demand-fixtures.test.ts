@@ -1,5 +1,3 @@
-/** Fixtures set up on demand: what a test, its hooks, and their fixtures name, the `auto` ones, and the rules that fail at collection. */
-
 import { describe, expect, it } from 'vitest';
 import { createFakeEngine } from '../helpers/fake-engine.ts';
 import { engineConfig } from '../helpers/fixture-config.ts';
@@ -7,7 +5,6 @@ import { hookLog, LOG_MODULE } from '../helpers/hook-log.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
 import { resultByTitle, runProject } from '../helpers/run-project.ts';
 
-/** A fixture that logs its setup and teardown and hands its own name over. */
 const LOGGED = `const logged = (name: string) => async ({}: object, use: (value: string) => Promise<void>) => {
   log('setup:' + name);
   await use(name);
@@ -69,7 +66,6 @@ test('names a built-in', async ({ app, platform: p }) => log('body:' + p + ':' +
         expect(outcome.report.run.errors).toEqual([]);
         for (const title of ['names page', 'names the database', 'names nothing', 'names a built-in']) expect(resultByTitle(outcome, title).status).toBe('passed');
         expect(log.lines()).toEqual([
-          // `cleanup`, which only the afterEach names, is set up before the body, not on the cleanup budget.
           'setup:watch',
           'setup:cleanup',
           'setup:database:fake:1',
@@ -82,7 +78,6 @@ test('names a built-in', async ({ app, platform: p }) => log('body:' + p + ':' +
           'teardown:account',
           'teardown:cleanup',
           'teardown:watch',
-          // The worker's database and install stay; the test fixtures nobody names here do not come back.
           'setup:watch',
           'setup:cleanup',
           'body:database:1',
@@ -193,8 +188,6 @@ test.describe('drives the device', () => {
           'afterAll:db',
           'teardown:database',
         ]);
-        // A handle per test; the hooks that read `platform` or the database,
-        // and the database's teardown, open none.
         expect(fake.events).toEqual(['start', 'open:0', 'close:0', 'open:1', 'close:1', 'dispose']);
       } finally {
         project.cleanup();
@@ -232,7 +225,6 @@ test.for([['x', 'y']])('pairs %s and %s', ([a, b]) => log('body:' + a + b));
           ['adds 1 and 2', 'passed'],
           ['pairs x and y', 'passed'],
         ]);
-        // `page` once per row that names it; `idle`, which no body names, never.
         expect(log.lines()).toEqual([
           'setup:page',
           'body:Ada:page',
@@ -261,7 +253,6 @@ export const test = base.extend<{ gadget: unknown; workspace: string }, { databa
 });
 `;
 
-  /** Runs one test file that breaks a rule and returns the run's errors and whether the engine was ever started. */
   async function collect(files: Readonly<Record<string, string>>) {
     const fake = createFakeEngine({ gadget: true });
     const { outcome, project } = await runProject({ 'tests/support.ts': SUPPORT, ...files }, { config: engineConfig(fake.engine) });
@@ -270,11 +261,6 @@ export const test = base.extend<{ gadget: unknown; workspace: string }, { databa
     return { errors: outcome.report.run.errors.map(({ code, phase, message }) => ({ code, phase, message })), events: fake.events, exitCode: outcome.exitCode, results: outcome.results };
   }
 
-  /**
-   * One collection error that opens with the file and line of the code. The
-   * line is checked through the CLI (`cli-run.test.ts`): in this process
-   * vitest formats stacks itself, without the loader's source maps.
-   */
   const collectionError = (message: string, file = 'tests/a.e2e.ts') => [
     { code: 'COLLECTION_ERROR', phase: 'collection', message: expect.stringMatching(new RegExp(`^${file.replaceAll('.', '\\.')}:\\d+: ${message.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`)) },
   ];
@@ -304,22 +290,22 @@ export const test = base.extend<{ gadget: unknown; workspace: string }, { databa
     [
       'a suite hook that names a fixture no target has',
       `${IMPORT}test.beforeAll(async ({ databse }: { databse: unknown }) => void databse);\ntest('one', () => {});\n`,
-      'beforeAll hook names "databse": target "fake" has no "databse" fixture; available: agent, app, browser, context, database, device, platform, request, screen, services, session, workspace; did you mean "database"?',
+      'beforeAll hook names "databse": target "fake" has no "databse" fixture; available: agent, app, context, database, launch, platform, request, screen, services, session, workspace; did you mean "database"?',
     ],
     [
       'a test.for body that names a fixture the target does not have',
       `${IMPORT}test.for([[1, 2]])('pair %#', async ([a, b], { workspace, workspce }: { workspace: string; workspce: unknown }) => void [a, b, workspace, workspce]);\n`,
-      'test "pair 0" names "workspce": target "fake" has no "workspce" fixture; available: agent, app, browser, context, database, device, platform, request, screen, services, session, workspace; did you mean "workspace"?',
+      'test "pair 0" names "workspce": target "fake" has no "workspce" fixture; available: agent, app, context, database, launch, platform, request, screen, services, session, workspace; did you mean "workspace"?',
     ],
     [
       'an unknown fixture name',
       `${IMPORT}test('typo', async ({ workspace, workspce }: { workspace: string; workspce: unknown }) => void [workspace, workspce]);\n`,
-      'test "typo" names "workspce": target "fake" has no "workspce" fixture; available: agent, app, browser, context, database, device, platform, request, screen, services, session, workspace; did you mean "workspace"?',
+      'test "typo" names "workspce": target "fake" has no "workspce" fixture; available: agent, app, context, database, launch, platform, request, screen, services, session, workspace; did you mean "workspace"?',
     ],
     [
       "another runner's fixture",
       `${IMPORT}test.afterEach(async ({ workspace, page }: { workspace: string; page: unknown }) => void [workspace, page]);\ntest('ported', () => {});\n`,
-      'afterEach hook names "page": target "fake" has no "page" fixture; available: agent, app, browser, context, database, device, platform, request, screen, services, session, workspace; there is no Playwright page: open the app with app.open() and find elements through screen; what only a browser does is on context, as the engine adds it',
+      'afterEach hook names "page": target "fake" has no "page" fixture; available: agent, app, context, database, launch, platform, request, screen, services, session, workspace; there is no Playwright page: open the app with app.open() and find elements through screen; what only a browser does is on context, as the engine adds it',
     ],
     [
       'a suite hook that names a test fixture',
@@ -329,13 +315,11 @@ export const test = base.extend<{ gadget: unknown; workspace: string }, { databa
     [
       'a worker fixture that names a test built-in',
       `${IMPORT}const extended = test.extend<{}, { keeper: string }>({\n  keeper: [async ({ app }, use) => { await use(String(app)); }, { scope: 'worker' }],\n});\nextended('one', ({ keeper }) => void keeper);\n`,
-      // `app` is a core test fixture on every target, so the extend() call itself is refused.
       'worker fixture "keeper" names "app", a test fixture: beforeAll, afterAll, and worker fixtures see worker fixtures only, since a test fixture is set up for one test. Use it in beforeEach, or save the state it builds with test.setup()',
     ],
   ])('%s', async (_, source, message) => {
     const { errors, events, exitCode, results } = await collect({ 'tests/a.e2e.ts': source });
     expect(errors).toEqual(collectionError(message));
-    // Nothing started: no engine start, no handle, no result.
     expect(events).toEqual([]);
     expect(results).toEqual([]);
     expect(exitCode).toBe(2);

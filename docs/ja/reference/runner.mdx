@@ -36,6 +36,8 @@ console.log(result.status, result.report.run.summary);
 
 ### 関数
 
+<Fold>
+
 | 関数 | 戻り値 |
 | --- | --- |
 | [`run`](#run) | `Promise<RunResult>` |
@@ -59,14 +61,15 @@ process.exitCode = result.exitCode;
 | `cwd` | `'apps/web'` | `string` | 現在の作業ディレクトリ |
 | `config` | `'e2e.ci.config.ts'` | `string \| E2EConfig` | 検出した `e2e.config.ts` |
 | `files` | `['tests/signup.e2e.ts:12']` | `readonly string[]` | 設定済みのスイート |
-| `changedSince` | `'origin/main'` | `string` | - |
-| `sinceLastRun` | `true` | `boolean` | - |
+| `selection` | `{ include: ['tests/signup.e2e.ts'] }` | `{ include: readonly string[] } \| string` | - |
+| `targets`、`tags`、`grep` およびその他の [`list` オプション](#list) | `{ grep: [/checkout/] }` | `list` と同じ | - |
 | `interruptSignal` | `controller.signal` | `AbortSignal` | - |
 | `onEvent` | `(event) => {}` | `RunEventSink` | - |
 
+- `run` はすべての [`list` オプション](#list)を同じ名前・同じ意味で使ってテストを選択します。
 - `files` はパス、glob、ファイル名だけの指定、`file:line` を受け取ります。
 - `changedSince` は [`--changed-since`](/filters) と同じように動きます。
-- `sinceLastRun` は [`--since-last-run`](/reference/cli#since-last-run) と同じように動きます。`e2e` 0.27.0 から利用できます。
+- `sinceLastRun` は [`--since-last-run`](/reference/cli#since-last-run) と同じように動きます。
 - `interruptSignal` を中止すると、テストを中断して後処理を実行します。
 - `onEvent` は型付きの進捗イベントを受け取ります。ターミナルへの進捗表示は無効です。コールバックで処理をブロックしないでください。例外を投げるか reject するコールバックは無効化しますが、実行は失敗にしません。
 - リトライやワーカー数など、実行に関する設定は config に指定してください。
@@ -156,7 +159,7 @@ console.log(result.status, result.explore.ended, result.explore.findings.length)
 | `explore.steps` | エージェントが計画して実行した各ステップと、その状態です。状態は `passed`、`failed`、`blocked`、`exhausted` のいずれかです。 |
 | `explore.findings` | 各発見事項です。`kind`、1〜5 の `severity`、`title`、`expected`、`actual`、`reproduction` を持ちます。`issue` は実行を失敗にし、`warning` は失敗にしません。 |
 
-探索が始まった後は、発見事項、失敗、中断も、それぞれの状態をレポートに含めて resolve します。オプションや設定に問題があって探索を開始できない場合は、対応する `e2e explore` フラグと同じように、開始前に reject します。[`isE2EError`](#ise2eerror) で判別できます。
+探索が始まった後は、発見事項、失敗、中断も、それぞれの状態をレポートに含めて resolve します。オプションや設定に問題があって探索を開始できない場合は、対応する `e2e explore` フラグと同じように、開始前に reject します。[`isE2EError`](#ise2eerror) で判別できます。これらは秘匿されており、生の `cause` は含みません。
 
 | 投げるエラー | 発生条件 |
 | --- | --- |
@@ -196,6 +199,7 @@ for (const pair of pairs) {
 | `targets` | `['web']` | `readonly string[]` | - |
 | `cwd` | `'apps/web'` | `string` | 現在の作業ディレクトリ |
 | `files` | `['tests/', 'signup.e2e.ts:12']` | `readonly string[]` | 設定済みのスイート |
+| `selection` | `'selection.json'` | `{ include: readonly string[] } \| string` | - |
 | `tags`, `tagMode`, `excludeTags` | `{ tags: ['smoke'], tagMode: 'all' }` | `readonly string[]`, `'any' \| 'all'` | - |
 | `grep`, `grepInvert` | `[/checkout/]` | `readonly RegExp[]` | - |
 | `lastFailed` | `true` | `boolean` | - |
@@ -208,9 +212,10 @@ for (const pair of pairs) {
 
 - `targets`、`tags`、`tagMode`、`excludeTags`、`shard` は、`--target`、`--tag`、`--tag-mode`、`--exclude-tag`、`--shard index/total` フラグに相当します。
 - `files` は位置引数に相当するファイル選択です。パス、glob、ファイル名だけの指定、`file:line` を使えます。
+- `selection` は [JSON 選択リスト](/filters#use-a-selection-from-ci)またはプロジェクトルートからの相対パスを受け取ります。`list({ selection })` も `run({ selection })` も、厳密な `include` パスと `files` の積集合を取ります。未知のファイルがあると、`passWithNoTests` を指定していても `INVALID_CONFIG` になります。
 - `grep` と `grepInvert` では、テストの describe タイトルとタイトルをスペースで結合した文字列が、少なくとも 1 つの `grep` パターンに一致し、どの `grepInvert` パターンにも一致しないことが必要です。
 - `lastFailed` は、`output` 内の `report.json` を読み、前回の実行で成功しなかったテストだけを残します。
-- `sinceLastRun` は `--since-last-run` と同じように動きます。作業ツリーを git に記録しますが、`since-last-run.json` は書き込みません。`e2e` 0.27.0 から利用できます。
+- `sinceLastRun` は `--since-last-run` と同じように動きます。作業ツリーを git に記録しますが、`since-last-run.json` は書き込みません。
 - `changedSince` は `--changed-since` と同じように動きます。[テストフィルター](/filters)は呼び出し元のプロセスで実行します。`list` はフィルターの出力を表示せず、`e2e list` は表示します。
 - `passWithNoTests` は、実行可能なテストがなくても `NO_TESTS` を投げずに resolve します。
 - `output` は結果のディレクトリです。
@@ -261,16 +266,4 @@ if (isE2EError(error) && error.code === 'NO_TESTS') process.exitCode = 0;
 
 パッケージのコピーをまたぐと、`instanceof` では e2e エラーを判別できないことがあるため、`isE2EError` を使ってください。`ConfigurationError` と `isE2EError` はどちらも `e2e/runner` からエクスポートされます。
 
-## 型
-
-`e2e/runner` は関数に加え、次の型をエクスポートします。
-
-| 型 | 内容 |
-| --- | --- |
-| `RunOptions`, `RunResult` | [`run`](#run) のオプションと結果 |
-| `ExploreOptions`, `ExploreResult` | [`explore`](#explore) のオプションと結果 |
-| `RunEventSink` | `onEvent` コールバック |
-| `ListOptions`, `ListResult`, `ListedPair` | [`list`](#list) のオプション、結果、1 つの組 |
-| `StepProgress`, `StepRecord` | 1 つの `onStep` 進捗イベントと、`steps()` が返す 1 ステップ |
-| `SerializedError` | `close()` が返す 1 つの失敗 |
-
+</Fold>

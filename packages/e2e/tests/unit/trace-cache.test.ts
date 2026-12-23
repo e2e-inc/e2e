@@ -1,5 +1,3 @@
-/** trace-1 entry format and the replay decision. */
-
 import { describe, expect, it } from 'vitest';
 import { decideTraceReplay } from '@e2e-dev/core/lib/cache/decide';
 import {
@@ -37,7 +35,6 @@ function trace(overrides: Partial<ActionTrace> = {}): ActionTrace {
   };
 }
 
-/** Serializes through JSON like the store does, so hidden state cannot pass. */
 function roundTrip(payload: ActionTrace): unknown {
   return JSON.parse(JSON.stringify(buildTraceEntry(payload)));
 }
@@ -105,7 +102,6 @@ describe('trace-1 entry', () => {
     const entry = entryOf(trace({ endPath: '/settings', endAnchors }));
     expect(entry.payload.endPath).toBe('/settings');
     expect(entry.payload.endAnchors).toEqual(endAnchors);
-    // An empty list is the same as no anchors; the shape stays canonical.
     expect(entryOf(trace({ endAnchors: [] })).payload.endAnchors).toBeUndefined();
   });
 
@@ -140,6 +136,8 @@ describe('trace-1 entry', () => {
     ['unknown action name', withPayload({ actions: [{ ...tap, name: 'click' }] })],
     ['tap without a target', withPayload({ actions: [{ name: 'tap', summary: 'tap' }] })],
     ['type without a value', withPayload({ actions: [{ ...tap, name: 'type' }] })],
+    ['type with a literal and a param', withPayload({ actions: [{ ...tap, name: 'type', value: 'Daily', param: '/name' }] })],
+    ['type with an invalid reference', withPayload({ actions: [{ ...tap, name: 'type', value: { param: 'name' } }] })],
     ['select with an empty value', withPayload({ actions: [{ name: 'select', summary: 's', target: { role: 'x' }, value: '' }] })],
     [
       'oversized input value',
@@ -199,7 +197,6 @@ describe('trace-1 callTool entry', () => {
   });
 });
 
-/** A serialized entry with raw payload overrides applied after the round-trip. */
 function withPayload(overrides: Record<string, unknown>): unknown {
   const raw = roundTrip(trace()) as Record<string, unknown>;
   Object.assign(raw['payload'] as Record<string, unknown>, overrides);
@@ -242,8 +239,7 @@ describe('decideTraceReplay', () => {
   });
 
   it('requires a recorded start path for a non-navigating trace', () => {
-    const { startPath, ...rest } = trace();
-    void startPath;
+    const { startPath: _startPath, ...rest } = trace();
     expect(decideTraceReplay(entryOf(rest), '/settings')).toEqual({
       action: 'miss',
       reason: 'wrong-context',

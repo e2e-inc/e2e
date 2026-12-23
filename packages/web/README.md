@@ -1,6 +1,7 @@
 # @e2e-dev/web
 
-The browser engine for [`e2e`](https://www.npmjs.com/package/e2e), built on
+The browser engine for [`e2e`](https://www.npmjs.com/package/e2e): Chromium
+directly over CDP, and Firefox and WebKit through
 [Playwright](https://playwright.dev).
 
 `e2e` ships no engine of its own: every target names the engine that drives
@@ -32,17 +33,18 @@ import type { E2EConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
 export default {
-  targets: [{ name: 'web', engine: web(), app: { url: 'http://localhost:3000' } }],
+  targets: [{ name: 'web', engine: web({ app: { url: 'http://localhost:3000' } }) }],
 } satisfies E2EConfig;
 ```
 
-The target declares the app; the engine only drives it. The target's `app`
-takes `url` (the base URL `screen.navigate()` resolves against; required on a `web()` target),
-`command` (a process the runner starts before the run and stops after it,
-with `readyUrl` to poll, default `url`), `environment` (`test`, `staging`,
-`production`; inferred from the host), and `identity` (a stable cache and
-session key when the origin is ephemeral). `web({ url })` and the other old
-app options are `INVALID_CONFIG`. Browser options:
+`web({ app })` takes the app under test: `url` (the base URL
+`screen.navigate()` resolves against) or `service` (the name of a config
+service, such as a `server()` from `e2e`, whose yielded `url` it opens), one
+of the two required; `basicAuth` (`{ username, password }` sent to that
+origin and redacted from output); and `permissions`. The target takes
+`environment` (`test`, `staging`, `production`; default `test`), `appIdentity`
+(names the app, so recordings and sessions survive a changing origin), and `needs`
+(other services a run on it starts). Browser options:
 `browser` (`chromium`, `firefox`, `webkit`; default `chromium`; or a
 `BrowserProvider` that leases hosted browsers, see below), `viewport`
 (`{ width, height }`; default 1280x720), `testIdAttribute` (the attribute
@@ -52,10 +54,16 @@ app options are `INVALID_CONFIG`. Browser options:
 such as `de-DE` and `Europe/Berlin`), `colorScheme` and `reducedMotion` (the
 `prefers-color-scheme` and `prefers-reduced-motion` every page reports, from
 first paint; `context.emulateMedia` changes them in a test), `initScripts` (scripts every document
-runs before the page's own), `webmcp` (`true` launches Chromium or Firefox with
-WebMCP on, for `context.webmcp`), and
+runs before the page's own), `webMcp` (`true` launches Chromium or Firefox with
+WebMCP on, for `screen.webMcp`), and
 `connect` — attach to a remote browser over CDP instead of launching a local
 one.
+
+Local contexts share one browser process by default. Set
+`web({ dedicatedProcess: true })` to give each context its own process, or
+pass `launch({ name: 'alice', overrides: { dedicatedProcess: true } })`
+to the test's `launch` fixture for one context. Closing that context closes
+its browser. The option requires a local browser.
 
 ### Attaching to a remote browser (`connect`)
 
@@ -83,7 +91,7 @@ engine verifies the default context ID and active page target ID, clears stale
 references, and never repeats a dispatched operation. A missing target fails
 the attempt. The host owns deleting the remote browser after cleanup.
 
-This mode does not support `headers`, `basicAuth`, `userAgent`, `locale`, `timezoneId`, `deviceScaleFactor`, context reset, or session
+This mode does not support `app.headers`, `app.basicAuth`, `userAgent`, `locale`, `timezoneId`, `deviceScaleFactor`, context reset, or session
 state capture and restore. Recording resumes after reconnect, but a segment
 lost during the disconnect remains unavailable. See the
 [Playwright reference](../../docs/reference/web.mdx#recovering-a-cdp-transport)
@@ -118,13 +126,14 @@ engine: web({
 
 The engine adds browser members to `context`, flat: routes, cookies, dialogs,
 downloads, the page clock (`context.clock`), plus
-`expect(screen).toHaveURL()` and `toHaveTitle()` and `toHaveClass()`.
+`expect(screen).toHaveURL()`, `expect(screen).toHaveTitle()`, and
+`expect(locator).toHaveClass()`.
 Navigation (`navigate`, `reload`, `back`, `forward`), the keyboard and mouse,
 CSS and XPath selectors, and frames are on the screen: `screen.keyboard`,
 `screen.mouse`, `screen.locator()`, and `screen.frameLocator()`. Import `test` from this package to have it typed; it is
 the same runtime `test` as `e2e`'s. `context.metadata` names the browser and
-its version. The `browser` fixture still works, deprecated, with the same
-members.
+its version. `screen.navigate(url)` waits for `DOMContentLoaded`. Pass
+`{ waitUntil: 'load' }` or `{ waitUntil: 'networkidle' }` to wait longer.
 
 ```ts
 import { test } from '@e2e-dev/web';

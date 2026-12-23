@@ -108,7 +108,9 @@ a few lines per section, the PR is probably too big.
 
 Maintainers review PRs that carry the `Ready for Human Review` label. It says
 that everything a machine can check is done, so a person only spends time on
-judgment. Whether you or a coding agent drives the PR, the steps are the same.
+judgment. Same-repo team `risk:low` PRs targeting `main` with no `public-api`
+change and `e2e bot approved` skip the label because they do not need human
+review. Whether you or a coding agent drives the PR, the steps are the same.
 
 Contributors cannot add labels. When the PR is ready, its author comments
 exactly `/ready`, alone in the comment. A workflow adds the label, or replies
@@ -124,11 +126,12 @@ with what is missing, when all of these hold:
   or reply with why it does not apply, then resolve it. A thread someone else
   opened does not count if you resolved it without replying.
 
-The label vouches for one commit. A push, a merge conflict, a maintainer's
-review that requests changes, a move back to draft, or the
-`needs:maintainer-decision` label removes it; comment `/ready` again
-once the PR is back in shape. Do not ask for the label while review feedback
-is still open.
+A merge conflict, a failing CI check, a maintainer's review that requests
+changes, a move back to draft, the `needs:compliance` or
+`needs:maintainer-decision` label, or qualifying for low-risk self-merge
+removes it; plain comments and pushes do not remove it unless CI fails or a
+conflict appears. Comment `/ready` again once the PR is back in shape. Do not
+ask for the label while review feedback is still open.
 
 ## The contract
 
@@ -189,7 +192,7 @@ pnpm build
 Before sending a pull request, make sure the full gate passes:
 
 ```sh
-pnpm check   # lint -> check:dead-code -> typecheck -> docs:check
+pnpm check   # typecheck -> lint -> check:dead-code -> docs:check
 pnpm test    # unit + integration
 ```
 
@@ -205,13 +208,40 @@ Integration tests need Chromium:
 pnpm --filter @e2e-dev/web exec playwright-core install chromium
 ```
 
-Docs are part of the change, not a follow-up. A behavior change updates its
-page under `docs/` in the same review, and `skills/e2e/` when the
-skill describes that surface.
+Docs are part of the change, not a follow-up. A user-facing behavior change
+updates its page under `docs/` in the same review (user-relevant edge cases
+go in `docs/reference/`; skip docs for implementation details or unimportant
+bugfix caveats). Update `skills/e2e/` only when an existing rule, workflow,
+or doc route in the skill would otherwise be wrong.
 
 ```sh
 pnpm docs:check   # check the links, anchors, examples, package manager tabs, and logos
 ```
+
+### Documentation and `docs-live`
+
+`e2e.com` deploys from the `docs-live` branch so live docs match the latest
+npm release instead of exposing unreleased APIs from `main`.
+
+- **Always open PRs against `main`**, including docs-only fixes, guides, and
+  translations. Do not open PRs directly against `docs-live`.
+- **Keep docs-only fixes separate** from unreleased feature or refactor PRs so
+  they can go live right away.
+- **How changes reach `e2e.com`**:
+  - On every push to `main`, `docs-cherry-pick.yml` inspects new commits that
+    touch `docs/`, `examples/examples.json`, or `examples/icons/`. Changes
+    that apply to already-released packages (typos, links, guides,
+    translations) are cherry-picked onto `docs-live` and deployed right away.
+    Docs for unreleased APIs stay on `main` until the next release.
+  - On every npm release, `release.yml` force-syncs `docs-live` to the
+    released `main` commit and redeploys `e2e.com`.
+  - If an automatic cherry-pick hits a conflict or fails `pnpm docs:check` on
+    `docs-live`, the workflow opens a draft PR targeting `docs-live` for a
+    maintainer to resolve (or close if the change should wait for the next
+    release). Those bot-opened PRs are the only PRs that target `docs-live`.
+- **No version markers for unreleased APIs**: because unreleased docs stay off
+  `docs-live` until publish, do not add `Available from <pkg> <version>` notes
+  for pending features.
 
 A change that claims to be faster, or that touches the runner, the agent
 loop, or an engine, gets measured against `main` on the benchmark suites:
@@ -239,7 +269,8 @@ squash-merged, so the PR title is the commit; the
 [`writing-pr`](./.dev/skills/writing-pr/SKILL.md) skill describes the body,
 including the `## Verified` section every PR carries. Coding agents open PRs
 through the [`ship-pr`](./.dev/skills/ship-pr/SKILL.md) skill and babysit
-them until the [`Ready for Human Review`](#ready-for-human-review) label is
+them until either merged (for eligible team `risk:low` PRs with no public API
+change) or the [`Ready for Human Review`](#ready-for-human-review) label is
 on.
 
 ### Changesets
@@ -263,6 +294,12 @@ calls (a big launch, `1.0`) opens with `**Release:**` and may be a `minor` or
 `major`. `pnpm check` fails on any other `0.x` minor or major. `e2e init` writes
 `^0.x.y`, which on `0.x` takes patches only, so features as patches reach
 users without a `package.json` edit.
+
+A sibling peer minimum must name a published version or one in the pending
+Changesets release. If raising the minimum drops a supported `0.x` minor,
+give the dependent a `minor` changeset starting with `**Breaking:**`.
+Run `pnpm check:peer-ranges` with release tags available. In a shallow
+checkout, run `git fetch --unshallow --tags` first.
 
 Changes limited to the apps (testbed, web benchmark, mobile benchmark), docs,
 or CI don't need one. Everything under `apps/` is private and skipped entirely
@@ -301,9 +338,12 @@ tokens from self-hosted runners, third-party runner services included.
 
 When adding a new public package:
 
-1. Publish the first version by hand from a maintainer machine. Trusted
+1. Publish the first version by hand from a clean commit on `main`. Trusted
    publishers live in package settings on npmjs, so the package has to exist
-   before one can be added.
+   before one can be added. Once npm confirms the release, tag the exact
+   commit you published with `git tag <package>@<version> <commit>` and run
+   `git push origin refs/tags/<package>@<version>`. The offline peer check
+   needs this tag before a sibling can require that version.
 2. On npmjs.com open the package, then Settings, then Trusted Publisher:
    - Publisher: GitHub Actions
    - Organization: `e2e-inc`, Repository: `e2e`
@@ -316,6 +356,11 @@ When adding a new public package:
    `NPM_TOKEN` fallback: a package without this connection fails the publish
    step.
 
+If an automated publish stops before pushing a tag, a maintainer should
+verify the version on npm and the commit in the publishing run or npm
+provenance. Run the two Git commands in step 1 to tag that commit, then
+rerun `pnpm check:peer-ranges` before retrying the release.
+
 ### Release channels
 
 - `latest`: the current stable release. Install with no tag.
@@ -324,9 +369,11 @@ When adding a new public package:
   `@next`.
 - `nightly`: a snapshot of `main` published by the release workflow every
   night at 03:00 UTC, and on demand by running the workflow by hand from the
-  Actions tab. A night with nothing new on `main` publishes nothing, and a
-  commit whose `spec gate` is not green fails the run instead of shipping.
-  Install with `@nightly`.
+  Actions tab. It ships the newest commit on `main` whose `spec.yml` push run
+  passed (waiting briefly if `HEAD` is still running, and falling back to an
+  earlier passing commit when `HEAD` failed). A night with nothing new on
+  `main` publishes nothing, and a night where no commit since the last nightly
+  passed fails the run instead of shipping. Install with `@nightly`.
 - `canary`: a build of `main` cut by hand ahead of the next versioned release.
   Install with `@canary`. The quickstart installs `latest`.
 

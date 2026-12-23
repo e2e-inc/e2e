@@ -1,28 +1,29 @@
-/** What a `web()` target adds to a test's `context` and each `screen`, as types only. */
-
 import type { ActionOptions, App, JsonValue, Keyboard, Locator, WindowScreen } from '@e2e-dev/core';
-import type { EngineExtension, ScreenScope, Expectable, TestWindowContext } from '@e2e-dev/core/engine';
-import type { Browser, BrowserExpectation, BrowserMembers, WebMetadata } from './browser.ts';
+import type { EngineExtensionOf, ScreenQueries, ContextBase, WindowScreens } from '@e2e-dev/core/engine';
+import type { NavigationEvent } from './page-members.ts';
+import type { BrowserMembers, WebMetadata } from './browser.ts';
+import type { WebMcp } from './webmcp.ts';
 
 /**
  * `app` on a web target: `open()` activates the first tab or opens it
- * at `app.url`. `close()` closes every tab and keeps the
- * browser context, its cookies, storage, and routes. A `web()` target always
- * declares `app.url`, so `baseUrl` is always set.
+ * at the configured URL or the URL returned by the app's service.
+ * `close()` closes every tab and keeps the browser context, its cookies,
+ * storage, and routes.
  */
 export interface WebApp extends App {
-  /** The target's `app.url` with the run's port and no trailing slash: `${app.baseUrl}/api/users`. */
+  /** The resolved app URL without a trailing slash, as in `${app.baseUrl}/api/users`. */
   readonly baseUrl: string;
 }
 
 /**
- * The screen scope `screen.frameLocator` returns. Every `Screen` query
- * answers from inside the frame, and because the frame's document is the
+ * The query scope `screen.frameLocator` returns, and nothing that acts on
+ * the screen around the frame: tap, scroll, or read through a locator made
+ * here. Every `Screen` query answers from inside the frame, and because the frame's document is the
  * browser's, the web-only escape hatches follow it in: `locator` for a CSS
  * or XPath selector on a control with no accessible name, `frameLocator`
  * for a frame nested inside this one.
  */
-export interface FrameScreen extends ScreenScope {
+export interface FrameScreen extends ScreenQueries {
   /** Creates a web-only CSS or XPath locator inside this frame. */
   locator(selector: string): Locator;
   /** Creates a screen query scope inside an iframe nested in this frame. */
@@ -31,13 +32,12 @@ export interface FrameScreen extends ScreenScope {
 
 /**
  * What a web target adds to each screen: the tab's page calls, its history,
- * keys, and mouse, its selector queries, and `expect(screen)`'s
- * `toHaveURL`, `toHaveTitle`, and `toHaveClass`, on this tab.
+ * keys, and mouse, and its selector queries, on this tab.
  */
-export interface WebScreenMembers extends Expectable<BrowserExpectation> {
+export interface WebScreenMembers {
   /** Returns the tab's current URL. */
   url(): Promise<string>;
-  /** Waits for this tab's URL to match: a glob against `app.url`, or a RegExp. */
+  /** Waits for this tab's URL to match: a glob against the resolved app URL, or a RegExp. */
   waitForURL(url: string | RegExp, options?: { timeout?: number }): Promise<void>;
   /** Reloads the tab's document. */
   reload(options?: ActionOptions): Promise<void>;
@@ -63,6 +63,18 @@ export interface WebScreenMembers extends Expectable<BrowserExpectation> {
   evaluate<T extends JsonValue>(fn: string | (() => T | Promise<T>)): Promise<T>;
   /** Evaluates trusted test code with one required JSON-safe argument. */
   evaluate<T extends JsonValue, Arg extends JsonValue>(fn: string | ((arg: Arg) => T | Promise<T>), arg: Arg): Promise<T>;
+  /**
+   * The tools this tab's page registers through WebMCP
+   * (`document.modelContext`, `navigator.modelContext` on Firefox), read and
+   * called from test code with no model involved, even when the tab is in the
+   * background. It covers the page's main frame. Needs a browser with WebMCP:
+   * `web({ webMcp: true })`, or `--enable-features=WebMCP` on a browser the
+   * engine attaches to, and a page in a secure context; on a page without
+   * WebMCP both calls reject with `UNSUPPORTED_CAPABILITY`. Names,
+   * descriptions, schemas, and results come from the page, so treat them as
+   * untrusted input.
+   */
+  readonly webMcp: WebMcp;
 }
 
 /** What `screen.keyboard.type` takes beside the text. */
@@ -81,7 +93,7 @@ export interface WebKeyboard extends Keyboard {
   press(key: string, options?: ActionOptions): Promise<void>;
   /** Types plain text key by key, `delay` milliseconds apart. */
   type(text: string, options?: WebTypeOptions): Promise<void>;
-  /** Holds one key until `up`; repeated `down` calls send a repeat event. */
+  /** Holds a key until `up` or a `press` that includes it. Repeated `down` calls send a repeat event. */
   down(key: string): Promise<void>;
   /** Releases a held key. */
   up(key: string): Promise<void>;
@@ -107,7 +119,7 @@ export interface WebMouse {
  */
 export interface WebScreen extends WindowScreen, WebScreenMembers {
   readonly keyboard: WebKeyboard;
-  navigate(url: string, options?: ActionOptions): Promise<void>;
+  navigate(url: string, options?: ActionOptions & { waitUntil?: NavigationEvent }): Promise<void>;
 }
 
 /**
@@ -118,43 +130,16 @@ export interface WebScreen extends WindowScreen, WebScreenMembers {
 export type WebContextMembers = BrowserMembers;
 
 /** What a web handle's `extend` returns, as the `web()` engine's type carries it. */
-export type WebExtension = EngineExtension<
-  WebContextMembers,
-  WebMetadata,
-  {
-    /** @deprecated Use `screen` and `context` instead, such as `screen.navigate()` and `expect(screen).toHaveURL()`. */
-    readonly browser: Browser;
-  },
-  WebScreenMembers,
-  'opens',
-  WebApp
->;
+export type WebExtension = EngineExtensionOf<WebContext>;
 
 /**
  * The context of a web target: one browser context, its tabs as screens,
  * and what the browser does, flat on it: `context.cookies()`,
  * `context.route()`. `metadata` names the browser and its version.
  */
-export interface WebContext extends TestWindowContext<WebScreen, 'web', WebMetadata>, WebContextMembers {
-  readonly metadata: WebMetadata;
+export interface WebContext extends ContextBase<'web', WebMetadata>, WindowScreens<WebScreen>, WebContextMembers {
+  readonly screen: WebScreen;
   readonly app: WebApp;
   /** Opens a tab, blank or at `url`, which becomes neither the active one nor `screen`. */
   newScreen(url?: string): Promise<WebScreen>;
-}
-
-/**
- * What a session on a `web()` target holds beside the core fixtures: `app`
- * with its `baseUrl` always set, `context` with what the browser does, and
- * `screen` with what a tab adds.
- */
-export interface WebFixtures {
-  readonly app: WebApp;
-  readonly context: WebContext;
-  readonly screen: WebScreen;
-  /**
-   * The browser this context drives. `browser.name` and `browser.version`
-   * are `context.metadata.browser` and `context.metadata.version`.
-   * @deprecated Use `screen` and `context` directly, such as `screen.navigate()` and `expect(screen).toHaveURL()`.
-   */
-  readonly browser: Browser;
 }

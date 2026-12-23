@@ -2,7 +2,8 @@ import { existsSync } from 'node:fs';
 import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { argentCloud, pickSimulator, reverseFailure, type Simulator } from '../../src/cloud.ts';
 
 const ios = (version: string) => `com.apple.CoreSimulator.SimRuntime.iOS-${version}`;
@@ -53,22 +54,27 @@ describe('argentCloud', () => {
     await expect(argentCloud({ bin: '/nonexistent/argent-cloud', env: {} }, ['login'])).rejects.toThrow(/argent-cloud login failed: .*ENOENT/);
   });
 
-  /** A client that takes 500 ms to exit on SIGTERM, and notes when it has. */
-  async function slowClient(): Promise<{ bin: string; done: string }> {
+  async function slowClient(): Promise<{ bin: string; ready: string; done: string }> {
     const root = await mkdtemp(path.join(tmpdir(), 'argent-cloud-'));
     onTestFinished(() => rm(root, { recursive: true, force: true }));
     const bin = path.join(root, 'argent-cloud');
+    const ready = path.join(root, 'ready');
     const done = path.join(root, 'done');
-    await writeFile(bin, `#!/bin/sh\ntrap 'sleep 0.5; touch ${JSON.stringify(done)}; exit 1' TERM\nwhile :; do sleep 0.1; done\n`);
+    await writeFile(bin, `#!/bin/sh\ntrap 'sleep 0.5; touch ${JSON.stringify(done)}; exit 1' TERM\ntouch ${JSON.stringify(ready)}\nwhile :; do sleep 0.1; done\n`);
     await chmod(bin, 0o755);
-    return { bin, done };
+    return { bin, ready, done };
   }
 
   it('settles a stopped call only once argent-cloud has exited', async () => {
-    const { bin, done } = await slowClient();
+    const { bin, ready, done } = await slowClient();
     const controller = new AbortController();
     const call = argentCloud({ bin, env: { PATH: process.env['PATH'] } }, ['keepalive'], controller.signal);
-    setTimeout(() => controller.abort(new Error('released')), 300);
+    try {
+      await expect.poll(() => existsSync(ready), { timeout: 5_000 }).toBe(true);
+    } finally {
+      controller.abort(new Error('released'));
+      await Promise.allSettled([call]);
+    }
     await expect(call).rejects.toThrow('released');
     expect(existsSync(done)).toBe(true);
   });
@@ -85,8 +91,32 @@ describe('argentCloud', () => {
   }, 30_000);
 
   it('names a timeout, and settles only once argent-cloud has exited', async () => {
-    const { bin, done } = await slowClient();
-    await expect(argentCloud({ bin, env: { PATH: process.env['PATH'] } }, ['login'], undefined, 300)).rejects.toThrow(/argent-cloud login failed: timed out after 0.3 s/);
+    const { bin, ready, done } = await slowClient();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const call = argentCloud({ bin, env: { PATH: process.env['PATH'] } }, ['login'], undefined, 300);
+    let settled = false;
+    void call.then(() => { settled = true; }, () => { settled = true; });
+    try {
+      const deadline = Date.now() + 5_000;
+      while (!existsSync(ready)) {
+        if (settled) {
+          throw new Error('argent-cloud exited before it trapped TERM');
+        }
+
+        if (Date.now() > deadline) {
+          throw new Error('argent-cloud did not trap TERM within 5 s');
+        }
+
+        await sleep(10);
+      }
+    } finally {
+      vi.advanceTimersByTime(300);
+      await Promise.race([Promise.allSettled([call]), sleep(5_000)]);
+      vi.advanceTimersByTime(5_000);
+      vi.useRealTimers();
+      await Promise.allSettled([call]);
+    }
+    await expect(call).rejects.toThrow(/argent-cloud login failed: timed out after 0.3 s/);
     expect(existsSync(done)).toBe(true);
   });
 });

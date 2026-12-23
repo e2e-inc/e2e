@@ -22,7 +22,7 @@ lists the rules behind it, as the code enforces them.
 | [Screenshots after a secret fill](#screenshots-after-a-secret-fill) | What masking covers |
 | [Secrets in `app.basicAuth`](#secrets-in-app-basicauth) | The app's HTTP Basic password |
 | [Redaction](#redaction) | Model input, reports, downloads, output |
-| [Where redaction stops](#where-redaction-stops) | Transformed values, video, `command.log` |
+| [Where redaction stops](#where-redaction-stops) | Transformed values, video, a `server()` `log` |
 | [Downloads](#downloads) | Files the app served |
 | [Sessions](#sessions) | Saved authentication state |
 | [Cache trust](#cache-trust) | Replay cache files and `cache.store` |
@@ -57,9 +57,9 @@ larger budget. [How agent steps work](/agent-steps) explains a step in full.
   on a built-in tool that declares fields, never runs. The model reads the refusal
   as the call's result and tries again.
 - The runner never evaluates model text as code, selectors, shell commands,
-  or config. The one exception is the MCP server's
-  [`run_code`](/reference/mcp#run_code): it runs a coding agent's JavaScript
-  in the server's Node process, unconfined, with the authority of a test
+  or config. The one exception is
+  [`run_code`](/reference/mcp#run_code) in `e2e mcp` and `e2e session`: it runs a coding agent's JavaScript
+  in the MCP server, detached session daemon, or held test worker process, unconfined, with the authority of a test
   file. What `run_code` returns has the exact value of each configured
   secret redacted. That is not a boundary: the code can read every
   configured secret and credential, from the config file, the environment, or
@@ -83,7 +83,7 @@ These calls fail with `POLICY_DENIED`.
 | --- | --- |
 | Navigation to any scheme but `http:` and `https:`, other than `about:blank` | `file:`, `data:`, `javascript:`, and wrappers such as `view-source:file:` would load local or inline content. |
 | A `request` call to any scheme but `http:` and `https:`, `about:blank` included | It sends an HTTP request; nothing else has an answer to read. |
-| On a target whose `app.url` is a file: navigation to a file outside that file's directory, or to a directory | The agent could open any file you can read, and carry it to an http(s) address. |
+| On an engine whose `app.url` is a file: navigation to a file outside that file's directory, or to a directory | The agent could open any file you can read, and carry it to an http(s) address. |
 | On such a target: an agent step's observation once the page itself has gone to a file outside the directory, or to a directory | The screen is withheld from the model, the trace, and the failure evidence. |
 | A malformed URL | Nothing is repaired. |
 | A `Secret` reaching a JSON sink | Handles carry no value, and no value may be serialized. |
@@ -108,7 +108,7 @@ These calls fail with `POLICY_DENIED`.
 | The agent's `navigate` verb on a device target with `app.linkBase` | The joined link, or an absolute link on `http:`, `https:`, or the link base's own scheme, with no credentials in it | Every other scheme (`tel:`, `sms:`, another app's scheme) |
 | The agent's `navigate` verb on a device target without `app.linkBase` | `http:` and `https:`, with no credentials in the URL | Every other scheme and a relative path |
 | `screen.navigate` on a device target | A path joined to `app.linkBase`, or any absolute URL: an app's custom scheme, or `http:` and `https:` | `file:`, `data:`, `javascript:`, `view-source:`, `blob:`, `filesystem:`, `intent:`, `content:` |
-| `device.openApp`, the `open_app` tool | An app id | A link |
+| `app.open({ app })` on a device, the `open_app` tool | An app id | A link |
 | The browser `e2e login` opens | `http:` and `https:` | Every other scheme; the link is printed instead, for you to open yourself |
 
 - The runner doesn't re-check redirects or attach to popup pages. Register
@@ -134,12 +134,12 @@ and use the step's secrets there.
 ### Request credentials
 
 The browser engine scopes configured request credentials to exact origins:
-the scheme, host, and port of `app.url`, plus the extras `credentialOrigins`
-lists.
+the scheme, host, and port of `app.url`, plus the extras
+`app.credentialOrigins` lists.
 
 | Option | Goes to |
 | --- | --- |
-| `headers` | Every request that starts at an allowed origin |
+| `app.headers` | Every request that starts at an allowed origin |
 | `app.basicAuth` | The answer to a `401` challenge from an allowed origin |
 
 - Another port on the same host, a subdomain, and a sibling host under a
@@ -210,36 +210,36 @@ test credentials, and treat screenshots like [videos](#where-redaction-stops).
 
 ### Secrets in `app.basicAuth`
 
-The password in `app.basicAuth`, a `secrets.get(name)` handle or a plain
-string, isn't a fill. Before `e2e` 0.27.0 it was a `web()` option.
+The password in `app.basicAuth` is a plain string the engine sends, not a
+fill and not a `secrets.get()` handle. `web()` hands it to the runner as an
+engine [redaction](/reference/engine#engine), so it needs no `secrets`
+entry:
 
 ```ts title="e2e.config.ts"
 import type { E2EConfig } from 'e2e';
-import { secrets } from 'e2e';
 import { web } from '@e2e-dev/web';
 
 export default {
   targets: [
     {
-      engine: web(),
-      app: {
-        url: 'https://staging.example.com',
-        basicAuth: { username: 'preview', password: secrets.get('previewPassword') },
-      },
+      engine: web({
+        app: {
+          url: 'https://staging.example.com',
+          basicAuth: { username: 'preview', password: process.env.PREVIEW_PASSWORD },
+        },
+      }),
     },
   ],
-  secrets: { previewPassword: () => process.env.PREVIEW_PASSWORD ?? '' },
 } satisfies E2EConfig;
 ```
 
-- The runner resolves it on the host when each test's context opens and
-  hands the engine the value.
-- It registers the value for redaction, together with what the engine
-  derives from it. A plain string is registered at config load as
-  `<target>.basicAuth.password`. For basic auth, that is the base64 `user:password` in the
-  `Authorization` header.
-- It's redacted from reports, `screen-at-failure.txt`, trace pages, what the
-  model and an `e2e mcp` session read, and text downloads.
+- The password is registered at config load like a static `secrets` entry,
+  so it is redacted from reports, `screen-at-failure.txt`, trace pages, what
+  the model and an `e2e mcp` session read, and text downloads. It must be at
+  least 6 characters.
+- The base64 `user:password` of the `Authorization` header is registered
+  too, with and without padding, so a page that echoes its request headers
+  shows `<secret:basicAuth.password>`.
 - Screenshots and the model's pixels stay on. A page that shows the password
   on screen isn't masked in pixels.
 
@@ -249,9 +249,7 @@ The runner replaces every registered secret value with `<secret:name>` in:
 
 - model input, including project tool results, structured text fields, tool
   or engine error messages, and a tool's description with the `description`,
-  `title` and `$comment` texts of its input schema (in the
-  [ACP executor](/subscriptions#use-your-coding-agent)'s tool list before
-  `@e2e-dev/acp` 0.1.6, the tool's own description only), and the same
+  `title` and `$comment` texts of its input schema, and the same
   three texts in an
   `agent.extract` schema, as the model and a custom executor's `answer`
   read it,
@@ -277,6 +275,7 @@ agent's `system`, and an `e2e explore` goal.
 | Minimum length | A static value shorter than 6 characters is `INVALID_CONFIG`. A provider that returns one fails the fill. |
 | Assertions | Unaffected. Redaction rewrites only what the runner reports. |
 | Cache entries | e2e redacts secrets known when a step is recorded, so those values and their cut parts aren't written to the cache. If a value becomes a secret later in the run, such as when a secret provider returns it in a later step or later in the same step after a tool call recorded its input or output digest, it can remain in the cache entry. |
+| Network traces | Traced web runs record request URLs (with userinfo, query strings, and fragments stripped), timing, and bounded uncompressed 4xx/5xx response bodies; 2xx/3xx response bodies are never captured. An attempt that keeps no trace, such as a passing one under the default `trace: 'retain-on-failure'`, keeps the request metadata in `report.json` but drops the 4xx/5xx bodies. Redaction matches registered `Secret` values and provider keys only, so register any sensitive value that can appear in a URL path or 4xx/5xx error body as a `Secret`. Setting `trace: 'off'` stops response body capture and 2xx/3xx step network events; failed requests and 4xx/5xx responses still record their stripped URL path in `appLog` (`report.json`). |
 
 ### Provider keys
 
@@ -293,10 +292,8 @@ earlier replies, and the config's `system` text.
 | The API key in an explicit `DEFAULT_AUTH_REQUEST` that `codex()` sends to its adapter | `codex.api-key` |
 | A key you register with [`registerProviderKey`](/executors#provider-keys) | The name you give |
 
-Redaction of `WINDSURF_API_KEY` and `GEMINI_API_KEY` is available from
-`e2e` 0.27.0. Starting with `@e2e-dev/acp` 0.1.6, configuring `acp()`
-registers both keys on older `e2e` installations in the supported peer range
-(`>=0.26.0 <1`).
+Configuring `acp()` also registers `WINDSURF_API_KEY` and `GEMINI_API_KEY` on
+older `e2e` installations in the supported peer range (`>=0.26.0 <1`).
 
 | Rule | Detail |
 | --- | --- |
@@ -304,7 +301,7 @@ registers both keys on older `e2e` installations in the supported peer range
 | Length | A value shorter than 20 characters, such as the placeholder `ollama` for a local model server, is left alone. Name a shorter real key under [`secrets`](/reference/config#secrets). A value longer than 8,192 characters is left alone too. |
 | Output | The run holds back the end of an unfinished line that could still become a key, as it does for a secret. A prompt printed without a newline shows with the next output, and is lost if the test then blocks the process until it is stopped. |
 | Keys loaded during a test | The named provider variables are read again before each step is recorded. A key loaded in `beforeEach` is covered by the following steps. |
-| Downloads | An app can serve a runner key passed through `inheritEnv`. To cover a key supplied only through `command.env`, also declare its value under `secrets`. See [Downloads](#downloads) for scan limits. |
+| Downloads | An app can serve a runner key passed through `inheritEnv`. To cover a key supplied only through a `server()`'s `env`, also declare its value under `secrets`. See [Downloads](#downloads) for scan limits. |
 | Errors | When a step throws `MODEL_PROVIDER_FAILED`, `CONTEXT_OVERFLOW`, or `MODEL_OUTPUT_INVALID`, the caught error has redacted text and omits the provider SDK's raw cause. Match by `error.code`. |
 | Sessions | A provider key is never added to a [session](#sessions)'s saved secrets. What the app keeps in its own state, such as browser storage, is saved as the app wrote it, encrypted. |
 | A key that is also a secret | Stays your secret: its name, and its parts are matched too, as for any secret. |
@@ -316,7 +313,7 @@ These keys are not redacted:
 - a key in another variable, such as a custom provider's,
 - a key spelled into a test or `describe` title, a skip reason, or an
   `e2e explore` goal. Name it under `secrets`,
-- `command.log`, as for every secret,
+- a `server()` `log`, as for every secret,
 - a login a coding agent keeps in the OS keyring, and Claude Code's own
   login file,
 - the model's reasoning and the arguments of its own tool calls when
@@ -351,15 +348,18 @@ Redaction matches strings. These pass through:
   are redacted before any provider runs,
 - console output of tests that run in the runner's own process, when an
   embedding host passes the config or tests in memory,
-- on the web and Electron engines, a password field that a page script hides from e2e, for
-  example by replacing `Element.prototype.matches`. e2e reads it as a plain
+- on Firefox, WebKit, [Moli](/integrations/moli), and Electron, a password field
+  that a page script hides from e2e, for example by replacing
+  `Element.prototype.matches`. e2e reads the page there in the same JavaScript
+  world as the page's own scripts, so it reads the field as a plain
   field: the observed screen and `inputValue` show its value, and a failed
   `toHaveValue` prints it. `getAttribute` and `toHaveAttribute` do the same
   when the HTML `value` attribute holds it. A configured secret's value is
-  still `<secret:name>`. Screenshots still mask the field. On the web engine
-  they miss one in a closed shadow root when the page also replaces
+  still `<secret:name>`. Screenshots still mask the field. On Firefox, WebKit,
+  and Moli they miss one in a closed shadow root when the page also replaces
   `querySelectorAll`; on Electron a field in a closed shadow root withholds
-  the screenshot,
+  the screenshot. Chromium and [Lightpanda](/integrations/lightpanda) read and
+  mask from an isolated world, which these replacements do not reach,
 - a screenshot, including one sent to the model: it masks secure fields
   only, so a value the app shows elsewhere is in the image,
 - video: it masks nothing and is labeled `redaction: "incomplete"`. A
@@ -368,7 +368,7 @@ Redaction matches strings. These pass through:
 - in an `e2e explore --changed-since` brief, a run of fewer than 8
   characters of a value, such as a short last line of a multiline key that
   git prints on a line of its own,
-- `command.log`: the runner captures your app's output as written,
+- a `server()` `log`: the runner captures your app's output as written,
 - a [project tool](/tools)'s definition outside its descriptions: its name,
   its input schema's field names, allowed and default values, limits,
   patterns, examples and keys JSON Schema does not define, its input
@@ -432,14 +432,23 @@ the [session errors](/reference/errors).
 
 A `Blob` from [`context.storage.get()`](/core#keep-a-signed-in-state) holds
 the storage in plaintext. Inside one process, the context that restores it,
-through `storage.set()`, `create({ storage })`, or `launch({ storage })`,
+through `storage.set()` or `launch` with `storage`,
 redacts the secret values the reading context knew, and refuses a blob another
 engine, engine version, or app read (`SESSION_MISMATCH`) or one past its expiry
 (`SESSION_EXPIRED`). Only the same `Blob` object carries the secrets, the
 identity, and the expiry: the blob holds none of them in its bytes, so a copy
 (`blob.slice()`, `new Blob([blob])`) or a blob written to disk and loaded
 again restores without them, unchecked. If the app shows a stored value, give
-the restoring context that secret too. Available from `@e2e-dev/core` 0.27.0.
+the restoring context that secret too.
+
+On local iOS simulators, a mobile snapshot includes the keychain database
+(`keychain-2-debug.db`) shared by all apps. Use dedicated test simulators
+without personal accounts. Android Keystore keys stay on the device.
+When a test or context that saved or restored mobile storage closes, the
+engine clears the covered app data and resets the iOS simulator keychain.
+If cleanup fails, the engine reports the error and retries before reuse.
+If retries fail too, credentials can remain on the device. Clear it before
+using it again.
 
 ### Cache trust
 
@@ -451,11 +460,11 @@ Cache entries replay actions without a model and aren't signed.
 | File name | A hash of the expected key. A file larger than 1 MiB is refused. |
 | Key | Holds the agent's context only as a hash of its redacted text. |
 | Contents | Actions and a redacted summary. Replay runs only the recorded actions and read-only tool calls. Non-secret typed values are stored verbatim, including values the agent types from a read-only tool's output. A read-only [project tool](/tools#cached-runs) call stores the tool's name, its input, and an unsalted SHA-256 hash of its output (not the output itself). Because the hash is unsalted, a short output such as a six-digit code can be recovered from a committed entry by trying every possible value. A step with a replayable project tool call omits the agent's summary (which could quote tool output) and reports a generic summary on replay. A read-only tool call ends the recording as a gap, keeping only the actions before it, if e2e finds a known secret in its input before the tool runs or in its output when the call ends. |
-| Project tools | Replay runs only a read-only tool the step still defines, with no `needsApproval` and no `toModelOutput`. It checks the input against the tool's schema before calling it. If a call's input or output holds a configured secret, e2e doesn't store it and hands the step off to the agent there. See [Cached runs](/tools#cached-runs) for the rest. Available from `e2e` 0.27.0. |
+| Project tools | Replay runs only a read-only tool the step still defines, with no `needsApproval` and no `toModelOutput`. It checks the input against the tool's schema before calling it. If a call's input or output holds a configured secret, e2e doesn't store it and hands the step off to the agent there. See [Cached runs](/tools#cached-runs) for the rest. |
 | Tool inputs | Before calling `execute`, e2e checks the stored input against the tool's `inputSchema` and passes that input unchanged. Anyone who edits a cache entry can choose any input the schema accepts, and on hand-off the tool's output reaches the agent. Review changes to committed cache entries like test code. |
 | Secret fills | Store a name and authorize the fill again on replay. |
 | Agent | An entry recorded by one agent never replays for another. |
-| Start screen | An entry that doesn't start with a navigation replays only on the route where it was recorded: the same path and query, with generated ids ignored. A route on the app's own origin matches on any deployment that shares `app.identity`. A route on another origin keeps that origin. See [Caching](/cache). |
+| Start screen | An entry that doesn't start with a navigation replays only on the route where it was recorded: the same path and query, with generated ids ignored. A route on the app's own origin matches on any deployment that shares the target's `appIdentity`. A route on another origin keeps that origin. See [Caching](/cache). |
 | CI | A cache mode you didn't set becomes `read-only`, unless you configure a `cache.store`. |
 | Git | `e2e init` ignores `.e2e/cache/`. If you [commit recordings](/cache#commit-the-replay-cache), review their actions and typed values. |
 | `cache.store` | Receives every recorded entry and supplies every replayed one. What comes back is validated again. |
@@ -464,22 +473,23 @@ Cache entries replay actions without a model and aren't signed.
 
 A run writes under `.e2e/` by default. The
 [`output`](/reference/config#output) option or `--output` moves it. The
-replay cache stays at `cache.dir`, and `command.log` goes to the
+replay cache stays at `cache.dir`, and a `server()` `log` goes to the
 project-relative path you configure.
 
 | Path | Contents | Redaction |
 | --- | --- | --- |
-| `report.json` | The run record. Errors, reasoning excerpts, and action summaries pass the redactor. | complete |
+| `report.json` | The run record. Errors, reasoning excerpts, action summaries, and 4xx/5xx response body excerpts of attempts that keep their trace (registered secrets only; 2xx/3xx bodies are never captured) pass the redactor. | complete |
 | `results/<test>/trace.md` | Trace pages, written from the redacted report. | complete |
 | `results/.../*.png` | Screenshots, with secure fields masked. | complete |
 | `results/.../*.webm`, `*.mp4` | Video, opt-in through `video` or `--video`. | incomplete |
 | `results/.../downloads/*` | Files the app served. See [Downloads](#downloads). | complete or incomplete |
 | `results/.../screen-at-failure.txt` | The redacted tree at the moment of failure. | complete |
+| `results/.../logs/*.jsonl` | What [`app.logs`](/reference/app#logs) and [`app.errors`](/reference/app#errors) kept, for an attempt that keeps its trace. Redacted when the attempt ends. | complete |
 | `ai-trace.json` | Every model call except a test filter's, opt-in through `--ai-trace`. Prompts are the redacted ones the model saw. Inline image bytes, and binary values such as a `Buffer` or `Uint8Array` in a call's output or a tool result, are replaced by their size. | as the prompt |
 | `sessions/<runId>/` | Encrypted sessions, deleted at cleanup. | encrypted |
 | `videos/<session>/*.webm`, `*.mp4` | Videos an `e2e mcp` session recorded with `start_recording`, kept until you delete them. Never handed to `artifacts.store`. | none |
 | `cache.dir` (default `.e2e/cache/`) | Replay cache entries. | secrets known when recorded |
-| The path in `command.log` | Your app's stdout and stderr, verbatim. Must be inside the project root. | none |
+| The path in a `server()` `log` | Your app's stdout and stderr, verbatim. Must be inside the project root. | none |
 
 An `artifacts.store` receives each artifact's bytes as they're produced,
 after download redaction, with the `redaction` label the report records.
@@ -488,17 +498,18 @@ after download redaction, with the `redaction` label the report records.
 
 | Destination | When |
 | --- | --- |
-| `eu.i.posthog.com` | One telemetry request per CLI invocation or per `run()` or `explore()` from `e2e/runner` that returns a report, plus at most one per session `e2e mcp` serves, unless you opt out ([Telemetry](/telemetry)). One request per `e2e feedback` report sent: none under `--dry-run` or `E2E_TELEMETRY_DEBUG`, for a bug without `--repro`, or under `E2E_TELEMETRY_DISABLED` or `DO_NOT_TRACK`. |
+| `eu.i.posthog.com` | One telemetry request per CLI invocation or per `run()` or `explore()` from `e2e/runner` that returns a report, plus at most one per session served by `e2e mcp` or the `e2e session` daemon, unless you opt out ([Telemetry](/telemetry)). One request per `e2e feedback` report sent: none under `--dry-run` or `E2E_TELEMETRY_DEBUG`, for a bug without `--repro`, or under `E2E_TELEMETRY_DISABLED` or `DO_NOT_TRACK`. |
 | Your model provider | Agent steps that call a model. Deterministic tests and fully replayed steps make no model call. |
-| A subscription provider's sign-in and model-list endpoints | `e2e login` and `e2e models` ([Subscriptions](/subscriptions)). From `e2e` 0.27.0, a token request answered with a redirect fails instead of following it, and `opencodeConsole()` sends its login only over `https:` to `opencode.ai` and hosts under it. |
-| The app's `readyUrl` | Readiness probes for an app the runner starts. |
+| A subscription provider's sign-in and model-list endpoints | `e2e login` and `e2e models` ([Subscriptions](/subscriptions)). A token request answered with a redirect fails instead of following it, and `opencodeConsole()` sends its login only over `https:` to `opencode.ai` and hosts under it. |
+| A `server()` service's readiness URL | Readiness probes for a server the runner starts. |
 | Playwright's browser download | One time, when the browser is missing. |
+| `github.com` (`eugeneware/ffmpeg-static` releases) | One time, on the first Chromium (`@e2e-dev/web`) or Electron (`@e2e-dev/electron`) video recording when `E2E_FFMPEG_PATH` is unset and no VP9-capable `ffmpeg` is cached, on `PATH`, or installed with Playwright (`@e2e-dev/web`). Verified against a pinned SHA-256 before running. |
 | The DevTools endpoint in `web({ connect })` | Every run of that target. |
-| The GitHub API | Only from the `@e2e-dev/github` reporter. |
+| The GitHub API | Only from the `@e2e-dev/github` reporter (pull request comments, and pull request artifacts when `artifact` is set, which can include the HTML report, redacted source frames, and embedded screenshots or videos). |
 | The provider of the `model` you pass | Only from [`decisionFilter()`](/filters): the diff of what the commits change (a file only the working tree changes, by name alone), the test files, and the setup files that save their sessions, redacted as a [text download](#downloads) is, except a value a secret provider returns. |
 | `registry.npmjs.org` | At most one request a day from a CLI command run on a terminal, to check for a newer e2e release. Skipped in CI, when stderr is piped, for `e2e mcp` and `e2e upgrade`, and under `E2E_UPDATE_CHECK_DISABLED`, `NO_UPDATE_NOTIFIER`, `E2E_TELEMETRY_DISABLED`, or `DO_NOT_TRACK`. One request per `e2e feedback` you run, skipped with `--allow-outdated` and under `E2E_TELEMETRY_DISABLED` or `DO_NOT_TRACK`. One request per `e2e` or `@e2e-dev/*` package the project lists with a registry version, each time you run `e2e upgrade`, to `npm_config_registry` instead when the package manager sets it; then the package manager installs from its own registry. |
 | `api.limrun.com` (or `LIMRUN_BASE_URL`) and its devices | Only from [`limrun()`](/integrations/limrun). It signs in with `LIMRUN_API_KEY`. |
-| The Argent Cloud router (or `ARGENT_CLOUD_URL`) and its machines, through `argent-cloud` | Only from [`argent()`](/integrations/argent). `argent-cloud`, from the npm package of that name, signs in with `ARGENT_CLOUD_API_KEY` and names the caller `e2e-argent/<version>` through `ARGENT_CLOUD_CLIENT`. On first use, `argent()` downloads agent-device's iOS runner from `github.com` and checks it against the sha256 `@e2e-dev/argent-cloud` pins for that agent-device version. A failed lease's logs stay in the `logs` directory of its cache, readable only by you: they hold the commands the lease ran, with their arguments, and agent-device's state. `ARGENT_CLOUD_API_KEY` reaches `argent-cloud` through its environment, not its arguments, and the shims remove it from what they log. |
+| The Argent Cloud router (or `ARGENT_CLOUD_URL`) and its machines, through `argent-cloud` | Only from [`argent()`](/integrations/argent). `argent-cloud`, from the npm package of that name, signs in with `ARGENT_CLOUD_API_KEY` and names the caller `e2e-argent/<version>` through `ARGENT_CLOUD_CLIENT`. On the first iOS run, `argent()` downloads agent-device's iOS runner from `github.com` and checks it against the sha256 `@e2e-dev/argent-cloud` pins for that agent-device version. A failed lease's logs stay in the `logs` directory of its cache, readable only by you: they hold the commands the lease ran, with their arguments, and agent-device's state. `ARGENT_CLOUD_API_KEY` reaches `argent-cloud` through its environment, not its arguments, and the shims remove it from what they log. On Android, `argent-cloud` sends your public adb key, `~/.android/adbkey.pub`, to authorize the local `adb`. |
 | The Kernel API and its hosted browsers | Only from [`kernel()`](/integrations/kernel). |
 | `api.notte.cc` (or `NOTTE_API_URL`) and its hosted browsers | Only from [`notte()`](/integrations/notte). It signs in with `NOTTE_API_KEY`. The session's console link goes to the log; its token-bearing viewer URL never does. |
 | TestMu AI's CDP hub and its hosted browsers | Only from [`testmuBrowsers()`](/integrations/testmu#run-web-targets-in-browsers). The username and access key travel only in the CDP URL, never in a log line. |
@@ -522,16 +533,13 @@ plugins, and app can make more connections.
 | Command | Rule |
 | --- | --- |
 | `e2e mcp` | Uses stdio and the same action authorization as a test run. Four open sessions by default ([`--max-sessions`](/reference/mcp), 1 through 16). Closes idle sessions. `open_session {engine}` loads the installed packages the agent names and calls the exports it names. That code runs with the server's full authority, like a config's imports. `engine` names packages only, never a path or a URL, and the server installs nothing. |
-| `e2e explore` | Offers every configured credential to every step. The explorer sees account names and usernames. Passwords stay handles and need an engine that supports sensitive fills; without one, the explorer skips them. With no credentials, it may sign in with made-up test credentials, typed as plain text. |
+| `e2e explore` | Offers every configured credential to every step. The explorer sees account names and usernames. Passwords stay handles and need an engine that supports sensitive fills; without one, the explorer skips them. With no credentials, it may sign in with made-up test credentials, typed as plain text. Its `read_app_log` tool sends the model the attempt's non-`traceOnly` console errors and warnings, uncaught exceptions, and failed or 4xx/5xx network status lines (URLs stripped of userinfo, query strings, and fragments; no response bodies; passed through fragment- and cut-aware secret redaction). Unregistered tokens or PII in console or error text can still reach the model provider. `read_app_log` is refused for `file:` apps. |
 | `e2e explore --changed-since` | Sends the commit messages, the changed files' names, and the committed patches since the base to the model, cut to fit its context. In a GitHub Actions `pull_request` or `pull_request_target` job, or a GitLab merge request pipeline, it also sends the pull request's title and description. A file no commit changed, such as one CI wrote, and a committed file's later local edits go by name only, never read. Secret values the config gives as strings, and runs of 8 or more of their characters, are redacted from all of it. A secret provider's value, and a secret committed to the repository that the config doesn't name, reach the model. |
 
 ### Attached desktop apps
 
-Available from `@e2e-dev/desktop` 0.2.0 with `e2e` 0.27.0.
-
 [`desktop({ attach: true })`](/reference/desktop#attach) lets a session or
-a test drive a copy of a macOS app that you started. Before `@e2e-dev/desktop`
-0.2.0, only an `e2e mcp` session that ran no test could.
+a test drive a copy of a macOS app that you started.
 
 | Rule | Detail |
 | --- | --- |

@@ -1,30 +1,18 @@
-/**
- * Instrumented in-memory engine for runner<->engine tests. It records the
- * lifecycle (start, each handle's open and dispose, the worker's dispose),
- * storage, artifacts, video, and extension calls the contract suite reads.
- * Over a `scene` it is the scripted screen the deterministic-tier suites
- * drive through the real runner. Runtime classes come from the built
- * package (engine-runtime.ts) so `instanceof` checks inside the built runner
- * see the same identities.
- */
-
 import type {
-  AnyEngineExtension,
+  ContextBase,
+  EngineExtensionOf,
   Engine,
-  EngineAppDeclaration,
   EngineCall,
   EngineDisposeOptions,
   EngineEvent,
   EngineExtension,
   EngineObserveOptions,
-  EngineOpenOptions,
-  EngineScreen,
+  EngineLaunchOptions,
   EngineSessionHandle,
   EngineStartOptions,
   EngineStepFactory,
   EngineStorageData,
-  EngineWindowing,
-  EngineWorker,
+  EngineRuntime,
   LocatorAction,
   LocatorActionKind,
   LocatorExpression,
@@ -36,60 +24,43 @@ import type {
   ViewportPoint,
 } from '@e2e-dev/core/lib/engine/index';
 import type { Locator, Screen } from '@e2e-dev/core/lib/types';
-import { ConfigurationError, customLocator, defineEngine, engineFailure, expectable, LOCATOR_ACTION_KINDS, resolveNavigationUrl, scopeScreen, TestError } from './engine-runtime.ts';
+import { ConfigurationError, customLocator, defineEngine, engineFailure, LOCATOR_ACTION_KINDS, normalizeBaseUrl, resolveNavigationUrl, scopeScreen, TestError } from './engine-runtime.ts';
 import { createFakeScreens, type FakeScreens } from './fake-screens.ts';
 import { createScene, type Scene, type ScriptedNode, type Stage } from './scripted-scene.ts';
 
-/** A handle a fake engine opened, as its `extend` hooks see it: its index among every handle the engine opened, in order. */
 export interface FakeHandle {
   readonly index: number;
 }
 
-/** What a fake's `prepare` hands each worker: the slot it was handed for. */
-export interface FakeWorkerData {
+export interface FakeResource {
   readonly slot: number;
 }
 
-/** The `start` of an engine whose handles hold nothing and declare nothing: the worker and each handle it opens dispose of nothing. */
-export async function idleStart(): Promise<EngineWorker> {
-  return { open: async () => ({ dispose: async () => undefined }), dispose: async () => undefined };
+export async function idleStart(): Promise<EngineRuntime> {
+  return { launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined };
 }
 
-/**
- * The `start` of an engine whose every handle declares `members`, and
- * disposes of nothing: an engine whose handles all look alike.
- */
-export function startWith(members: Omit<EngineSessionHandle, 'dispose'> | (() => Omit<EngineSessionHandle, 'dispose'>)): () => Promise<EngineWorker> {
+export function startWith(members: Omit<EngineSessionHandle, 'dispose'> | (() => Omit<EngineSessionHandle, 'dispose'>)): () => Promise<EngineRuntime> {
   return async () => ({
-    open: async () => ({ ...(typeof members === 'function' ? members() : members), dispose: async () => undefined }),
+    launch: async () => ({ ...(typeof members === 'function' ? members() : members), dispose: async () => undefined }),
     dispose: async () => undefined,
   });
 }
 
-/**
- * An engine that declares `platform` and nothing else beyond the worker
- * scope every engine has: the engine a target needs in a test that never
- * opens an attempt on it, such as one of config resolution or test selection.
- */
 export function stubEngine<Platform extends string>(platform: Platform, name = 'stub'): Engine<undefined, Platform> {
-  return defineEngine<undefined, Platform>({ name, version: '1.0.0', platform, start: idleStart });
+  return defineEngine<undefined, Platform>({ name, version: '1.0.0', platform, appIdentity: () => name, start: idleStart });
 }
 
-/** The EBML magic every WebM file starts with, followed by nothing worth decoding. */
 const FAKE_WEBM = new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x00, 0x00, 0x00, 0x00]);
-/** The PNG signature, followed by nothing worth decoding. */
 const FAKE_PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const FAKE_VIEWPORT = { width: 1280, height: 720 } as const;
 
-/** One engine call with the `EngineCall` it arrived with. */
 export interface RecordedOperation {
   readonly method: string;
-  /** The index of the handle the call ran on. */
   readonly handle: number;
   readonly timeoutMs: number;
   readonly abortedAtCall: boolean;
   readonly origin: EngineCall['origin'];
-  /** The screen the call named (`EngineCall.screenId`); absent when it named none. */
   readonly screen?: string;
 }
 
@@ -111,7 +82,6 @@ export interface RecordedKey {
   readonly kind: 'keyboard';
   readonly handle: number;
   readonly method: 'type' | 'press';
-  /** The text typed, or the key pressed. */
   readonly text: string;
   readonly replace?: boolean;
 }
@@ -123,153 +93,88 @@ export interface RecordedSessionCall {
   readonly url?: string;
 }
 
-/** What the test's actions asked the engine to do, with their payloads. */
 export type RecordedCall = RecordedPerform | RecordedPointerAction | RecordedKey | RecordedSessionCall;
 
+export interface FakeApp {
+  readonly url?: string;
+  readonly bundleId?: string;
+  readonly linkBase?: string;
+  readonly service?: string;
+}
+
 export interface FakeEngineBehavior {
-  /** Declares `prepare`, handing over this many worker entries (`FakeWorkerData`); without it the engine has no `prepare`. */
+  app?: FakeApp;
   preparedWorkers?: number;
-  /** Throw to fail the run's `prepare`; only with `preparedWorkers`. */
   onPrepare?(): void | Promise<void>;
-  /** Throw to fail releasing what `prepare` provisioned; only with `preparedWorkers`. */
   onPrepareDispose?(options: EngineDisposeOptions): void | Promise<void>;
-  /** Throw to fail the worker's start. Called before any handle opens. */
-  onStart?(options: EngineStartOptions<FakeWorkerData>): void | Promise<void>;
-  /** Throw or hang to fail opening a handle; `index` counts every handle the engine opened. */
-  onOpen?(options: EngineOpenOptions, index: number): void | Promise<void>;
-  /** Throw to fail disposing a handle. */
+  onStart?(options: EngineStartOptions<FakeResource>): void | Promise<void>;
+  onOpen?(options: EngineLaunchOptions, index: number): void | Promise<void>;
   onClose?(index: number): void | Promise<void>;
-  /** Declares `flush`, called with the handle's index; report an `error` event through the handle's `onEvent` to hand the attempt a late failure. */
-  onFlush?(index: number, open: EngineOpenOptions): void | Promise<void>;
-  /** Throw to fail the worker's disposal. */
+  onFlush?(index: number, open: EngineLaunchOptions): void | Promise<void>;
   onDispose?(options: EngineDisposeOptions): void | Promise<void>;
-  /** Throw to fail navigation (`app.open()`); backs `navigate`. `screen` is the screen the call named, if any. */
   onNavigate?(url: string, index: number, screen: string | undefined): void | Promise<void>;
-  /** Overrides locate; default resolves one stable node, or the scene. */
   locate?(expression: LocatorExpression, call: EngineCall, index: number): readonly SemanticNode[] | Promise<readonly SemanticNode[]>;
-  /** Runs on every perform, after the scene's own semantics; throw to fail it. */
   perform?(ref: NodeRef, action: LocatorAction, call: EngineCall, index: number): void | Promise<void>;
-  /** Throw to fail observe; default returns one stable observation, or the scene. */
   observe?(call: EngineCall, index: number): void | Promise<void>;
-  /** Overrides the observed tree; default is one Submit button. A scene replaces it. */
   tree?: SemanticNode;
-  /**
-   * Pixels an observation that asks for them returns, with the regions masked
-   * in them; none when it returns undefined or neither field. A count without
-   * pixels is a screenshot the engine withheld.
-   */
   pixels?(options: EngineObserveOptions, index: number): { readonly pixels?: ObservationPixels; readonly maskedRegionCount?: number } | undefined;
-  /**
-   * A scripted screen, built once per handle with a stage for timed
-   * mutations: `observe` reports it, `locate` resolves over it with the
-   * contract's `resolveExpression`, `perform` applies each action's in-memory
-   * semantics and the node's own hooks, the keyboard edits the focused
-   * field, and `perform(root, swipe)` reveals what `appearsAfterSwipes` hides.
-   */
+  unaskedPixels?: boolean;
   scene?(stage: Stage): ScriptedNode[];
-  /** Action kinds `perform` honors; default every kind but `swipe`, so the scroll verb and `screen.swipe()` stay absent unless declared. */
   actions?: readonly LocatorActionKind[];
-  /** Declares `actions.modifiers`, so modifiers on the tap actions reach `perform`. */
   modifiers?: boolean;
-  /** Declares `performAt` for these pointer kinds; every call is a `performAt` record. */
   pointerActions?: readonly PointerActionKind[];
-  /** Declares a keyboard; every call is a `keyboard` record. `'dismissible'` declares `keyboard.dismiss` too. */
   keyboard?: boolean | 'dismissible';
-  /**
-   * Declares `screens`, tabs or windows each addressable on its own, shared
-   * by every handle: one titled `Main` to start with. `open` declares
-   * `screens.open` too.
-   */
   screens?: { readonly open?: boolean };
-  /** What the engine adds to `context` and to each `screen` (`EngineSessionHandle.extend`), given the list its members record calls into. */
-  extend?(calls: string[]): (handle: FakeHandle, step: EngineStepFactory) => AnyEngineExtension;
-  /** Captures the whole page on `fullPage` observations and screenshots; without it such a capture is `UNSUPPORTED_CAPABILITY`, as an engine that captures the viewport only throws. */
+  extend?(calls: string[]): (handle: FakeHandle, step: EngineStepFactory) => EngineExtension;
   fullPage?: boolean;
-  /** Declares `back`, `restart`, and `reset` beside `navigate`; with a scene, the last two close the app. */
+  logs?: boolean;
+  domClasses?: boolean;
+  errors?: boolean;
   navigation?: boolean;
-  /** A URL handle that accepts navigate but has no app lifecycle hook. */
   navigateOnly?: boolean;
-  /** The platform the engine declares it drives; default `fake`. */
   platform?: string;
-  /** The engine's version. Default: `1.0.0`. */
   version?: string;
-  /**
-   * A device with a pinned app: no `navigate`, and `restart` relaunches the
-   * app, opening the scene at the fake's location. Its `validate` pins the
-   * app `app.bundleId` or `app.appPath` names, as a device engine's does.
-   * Overrides `navigation`.
-   */
   device?: boolean;
-  /** With `device`, declares `navigate` for links: every call is a `session` record, and the app opens at the link; a path needs `app.linkBase`. */
   links?: boolean;
-  /** With `device`, a line `restart` reports as a notice through `start`'s `onEvent`, as an engine says how it opened the app. */
   restartLog?: string;
-  /** Declares the storage capability. */
   storage?: boolean;
-  /** The `expiresAt` the storage capability's reads give. */
   storageExpiresAt?: string;
-  /** Declares the artifacts capability (screenshot only). */
   artifacts?: boolean;
-  /**
-   * Declares video recording on top of screenshots: `stopVideo` hands over
-   * one small WebM, which core writes into the attempt directory, and reports
-   * when the segment began.
-   */
   video?: boolean;
-  /** Links `stopVideo` reports before its file, as `video/mp4` segments starting with it. */
   videoLinks?: readonly string[];
-  /** Throw to fail video finalization (`stopVideo`). */
   onStopVideo?(index: number): void | Promise<void>;
-  /** Throw to fail storage restore after the handle opened. */
   onRestore?(storage: EngineStorageData): void | Promise<void>;
-  /** Throw to fail storage capture. */
   onCapture?(): void | Promise<void>;
-  /** What each handle says it runs on (`EngineSessionHandle.info`); without it the handle declares no `info`. */
   info?: Readonly<Record<string, string>>;
-  /** Adds a `gadget` member to `context` and a `frame()` member to each screen, exercising the `extend` facilities. */
   gadget?: boolean;
-  /** How many handles may be open at once; one more is `UNSUPPORTED_CAPABILITY`. Unbounded without it. */
   maxHandles?: number;
 }
 
-/** The app URL the fake serves: every observation reports it as its location. */
 export const FAKE_APP_URL = 'http://127.0.0.1:4599';
 
-/** The target app a fake engine's target declares, so `app.open()` has somewhere to go. */
-export const FAKE_APP = { url: FAKE_APP_URL } as const;
+export const FAKE_APP: FakeApp = { url: FAKE_APP_URL };
 
-/** The storage bytes the fake captures: `{"ok":true}`. */
 export const FAKE_STORAGE: Uint8Array<ArrayBuffer> = new TextEncoder().encode('{"ok":true}');
 
-/** What a fake handle that navigates adds to each screen, as a browser engine's `extend().screen` does. */
 export interface FakeScreenMembers {
   navigate(url: string, options?: { readonly timeout?: number }): Promise<void>;
   back(options?: { readonly timeout?: number }): Promise<void>;
 }
 
-/** The fake's extension as its tests read it: screen navigation, and windows it may open. */
-export type FakeExtension = EngineExtension<{}, {}, {}, FakeScreenMembers, EngineWindowing>;
+export type FakeExtension = EngineExtensionOf<ContextBase & { screen: Screen & FakeScreenMembers }>;
 
 export interface FakeEngineHandle {
-  readonly engine: Engine<FakeWorkerData, string, FakeExtension>;
-  /** Ordered event names: `prepare`, `start`, `open:0`, `flush:0`, `close:0`, `dispose`, `prepare.dispose`. */
+  readonly engine: Engine<FakeResource, string, FakeExtension>;
   readonly events: string[];
-  /** What each `start` received, in order. */
-  readonly starts: EngineStartOptions<FakeWorkerData>[];
-  /** What each handle's `open` received, by handle index. */
-  readonly opens: EngineOpenOptions[];
-  /** Every engine call in order, with the `EngineCall` it carried. */
+  readonly starts: EngineStartOptions<FakeResource>[];
+  readonly opens: EngineLaunchOptions[];
   readonly operations: RecordedOperation[];
   readonly capturedStates: EngineStorageData[];
   readonly restoredStates: EngineStorageData[];
-  /** Calls the `gadget` member and the engine's `extend` members received, in order. */
   readonly extensionCalls: string[];
-  /** The engine's tabs or windows, to open one as the app would; only with `screens`. */
   readonly screens: FakeScreens | undefined;
-  /** Every recorded call of one handle in order, or only those of one kind. */
   callsOf(handle: number): RecordedCall[];
   callsOf<K extends RecordedCall['kind']>(handle: number, kind: K): Extract<RecordedCall, { kind: K }>[];
-  /** Reports an event on one handle, as the app would cause it (`EngineOpenOptions.onEvent`). */
   emit(handle: number, event: EngineEvent): void;
   stats(): {
     starts: number;
@@ -287,11 +192,10 @@ const FAKE_NODE: SemanticNode = {
   states: { hidden: false },
 };
 
-/** Creates a branded, instrumented fake engine. */
 export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineHandle {
   const events: string[] = [];
-  const starts: EngineStartOptions<FakeWorkerData>[] = [];
-  const opens: EngineOpenOptions[] = [];
+  const starts: EngineStartOptions<FakeResource>[] = [];
+  const opens: EngineLaunchOptions[] = [];
   const operations: RecordedOperation[] = [];
   const calls: RecordedCall[] = [];
   const capturedStates: EngineStorageData[] = [];
@@ -321,15 +225,8 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
     return calls.filter((call) => call.handle === handle && (kind === undefined || call.kind === kind));
   }
 
-  /** The screen a call goes to, on a fake that declares `screens`; throws for one that has closed. */
-  const screenOf = (call: EngineCall): EngineScreen | undefined => screens?.resolve(call.screenId);
+  const screenOf = (call: EngineCall) => screens?.resolve(call.screenId);
 
-  /**
-   * The scene a call reads and acts on; absent without a `scene`, and never
-   * absent with one. Each screen has a scene of its own: the first screen's
-   * is the handle's, which `app.open()` opens, and another screen's is built
-   * when a call first names it, already showing the app.
-   */
   const sceneOf = (handle: { readonly index: number }, call: EngineCall): Scene | undefined => {
     const screen = screenOf(call);
     if (behavior.scene === undefined) return undefined;
@@ -346,13 +243,15 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
     return scene;
   };
 
-  /** `node` as the screen a call goes to shows it, without a scene: its text is that screen's title, so a read says which screen it came from. */
   const shownOn = (call: EngineCall, node: SemanticNode): SemanticNode => {
     const screen = screenOf(call);
     return screen === undefined ? node : { ...node, text: screen.title };
   };
 
   const tree = behavior.tree ?? FAKE_NODE;
+  const app = behavior.app ?? (behavior.device === true ? {} : FAKE_APP);
+  let appUrl = app.url;
+  let base = appUrl === undefined ? undefined : normalizeBaseUrl(appUrl);
   const location = `${FAKE_APP_URL}/`;
   const { preparedWorkers } = behavior;
   const screens = behavior.screens === undefined ? undefined : createFakeScreens({ opens: behavior.screens.open === true, record });
@@ -360,41 +259,47 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
 
   const gadget = (handle: FakeHandle, step: EngineStepFactory, focused: Screen): EngineExtension => ({
     context: {
-      gadget: expectable(
-        {
-          poke: step({ name: 'gadget.poke', label: (what: string) => what }, async (_call, what: string) => {
-            extensionCalls.push(`poke:${what}`);
-            return `poked ${what}`;
-          }),
-          slow: step({ name: 'gadget.slow', timeout: (options?: { timeout?: number }) => options?.timeout }, async (_call, options?: { timeout?: number }) => {
-            extensionCalls.push('slow');
-            await new Promise((resolve) => setTimeout(resolve, options?.timeout ?? 50));
-            return 'done';
-          }),
-          hang: step({ name: 'gadget.hang', timeout: (options?: { timeout?: number }) => options?.timeout }, async (_call, _options?: { timeout?: number }) => {
-            await new Promise(() => undefined);
-          }),
-          describe(): string {
-            return `gadget on handle ${handle.index}`;
-          },
-          frame: () => scopeScreen(focused, (expression) => ({ kind: 'custom', type: 'frame', value: '#pay', source: expression })),
-          within: (selector: string, scope: Locator) => customLocator(focused, { kind: 'custom', type: 'selector', value: selector }, { within: scope, api: 'gadget.within' }),
-          broken(): never {
-            throw new Error('accessor broke');
-          },
-          knobs: {
-            turn: step({ name: 'gadget.knobs.turn', label: (name: string) => name }, async (_call, name: string) => {
-              extensionCalls.push(`turn:${name}`);
-            }),
-          },
-        },
-        () => ({
-          toBePoked: step({ name: 'expect.toBePoked', kind: 'assertion' }, async (_call, times: number) => {
-            const poked = extensionCalls.filter((call) => call.startsWith('poke:')).length;
-            if (poked !== times) throw new Error(`poked ${poked} times, expected ${times}`);
-          }),
+      gadget: {
+        poke: step({ name: 'gadget.poke', label: (what: string) => what }, async (_call, what: string) => {
+          extensionCalls.push(`poke:${what}`);
+          return `poked ${what}`;
         }),
-      ),
+        slow: step({ name: 'gadget.slow', timeout: (options?: { timeout?: number }) => options?.timeout }, async (_call, options?: { timeout?: number }) => {
+          extensionCalls.push('slow');
+          await new Promise((resolve) => setTimeout(resolve, options?.timeout ?? 50));
+          return 'done';
+        }),
+        hang: step({ name: 'gadget.hang', timeout: (options?: { timeout?: number }) => options?.timeout }, async (_call, _options?: { timeout?: number }) => {
+          await new Promise(() => undefined);
+        }),
+        pace: step({ name: 'gadget.pace', timeout: 'test' }, async (call, ms: number) => {
+          await new Promise<void>((resolve, reject) => {
+            const timer = setTimeout(resolve, ms);
+            call.signal.addEventListener('abort', () => {
+              clearTimeout(timer);
+              reject(call.signal.reason);
+            }, { once: true });
+          });
+          return 'paced';
+        }),
+        checkPoked: step({ name: 'gadget.checkPoked', kind: 'assertion' }, async (_call, times: number) => {
+          const poked = extensionCalls.filter((call) => call.startsWith('poke:')).length;
+          if (poked !== times) throw new Error(`poked ${poked} times, expected ${times}`);
+        }),
+        describe(): string {
+          return `gadget on handle ${handle.index}`;
+        },
+        frame: () => scopeScreen(focused, (expression) => ({ kind: 'custom', type: 'frame', value: '#pay', source: expression })),
+        within: (selector: string, scope: Locator) => customLocator(focused, { kind: 'custom', type: 'selector', value: selector }, { within: scope, api: 'gadget.within' }),
+        broken(): never {
+          throw new Error('accessor broke');
+        },
+        knobs: {
+          turn: step({ name: 'gadget.knobs.turn', label: (name: string) => name }, async (_call, name: string) => {
+            extensionCalls.push(`turn:${name}`);
+          }),
+        },
+      },
     },
     screen: (screen) => ({
       frame: () => scopeScreen(screen, (expression) => ({ kind: 'custom', type: 'frame', value: '#pay', source: expression })),
@@ -403,8 +308,7 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
 
   const extend = behavior.extend?.(extensionCalls);
 
-  /** Every operation of the handle `index`, as the behavior declares them. */
-  const operationsOf = (index: number, open: EngineOpenOptions): Omit<EngineSessionHandle, 'dispose'> => {
+  const operationsOf = (index: number, open: EngineLaunchOptions): Omit<EngineSessionHandle, 'dispose'> => {
     const handle = { index };
     const { info } = behavior;
     return {
@@ -424,7 +328,7 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
         }
         await behavior.observe?.(call, index);
         const scene = sceneOf(handle, call);
-        const captured = options.pixels === true ? behavior.pixels?.(options, index) : undefined;
+        const captured = options.pixels === true || behavior.unaskedPixels === true ? behavior.pixels?.(options, index) : undefined;
         const listed = screens?.list() ?? [];
         const active = listed.findIndex((screen) => screen.id === screenOf(call)?.id);
         return {
@@ -452,12 +356,12 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
               ? {
                   async navigate({ url }: { readonly url: string }, call: EngineCall) {
                     record('navigate', handle, call);
-                    // As a device engine refuses it: a path with no link base to join is the target's mistake.
-                    if (!/^[A-Za-z][A-Za-z0-9+.-]*:/.test(url) && starts.at(-1)?.app.declared.linkBase === undefined) {
+                    if (!/^[A-Za-z][A-Za-z0-9+.-]*:/.test(url) && app.linkBase === undefined) {
                       throw new ConfigurationError('APP_URL_REQUIRED', `navigation to a path needs app.linkBase; the target declares none`);
                     }
                     calls.push({ kind: 'session', handle: index, method: 'navigate', url });
                     sceneOf(handle, call)?.open(url);
+                    await behavior.onNavigate?.(url, index, call.screenId);
                   },
                 }
               : {}),
@@ -469,16 +373,14 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
                 calls.push({ kind: 'session', handle: index, method: 'restart' });
                 sceneOf(handle, call)?.close();
               }
-              const base = starts.at(-1)?.app.base;
               await this.navigate!({ url: base?.href ?? '' }, call);
             },
             async navigate({ url, options }: { readonly url: string; readonly options?: unknown }, call: EngineCall) {
               if (options !== undefined && Object.keys(options as Record<string, unknown>).length > 0) {
                 throw new TestError('INVALID_ARGUMENT', `screen.navigate() has unknown option "${Object.keys(options as Record<string, unknown>)[0]}"`);
               }
-              const resolved = resolveNavigationUrl(url, starts.at(-1)?.app.base).url;
+              const resolved = resolveNavigationUrl(url, base).url;
               record(`navigate(${resolved})`, handle, call);
-              // With every screen closed, opening the app opens one, which is the first from then on.
               if (screens !== undefined && screens.list().length === 0) screens.add('Main');
               calls.push({ kind: 'session', handle: index, method: 'navigate', url: resolved });
               sceneOf(handle, call)?.open(resolved);
@@ -509,6 +411,9 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
         sceneOf(handle, call)?.perform(ref.id, action);
         await behavior.perform?.(ref, action, call, index);
       },
+      domClasses: behavior.domClasses === true,
+      ...(behavior.logs === undefined ? {} : { logs: behavior.logs }),
+      ...(behavior.errors === undefined ? {} : { errors: behavior.errors }),
       ...(behavior.pointerActions === undefined
         ? {}
         : {
@@ -569,7 +474,6 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
                 if (options.fullPage === true && behavior.fullPage !== true) {
                   throw engineFailure('UNSUPPORTED_CAPABILITY', 'the fake engine captures the viewport only');
                 }
-                // Its bytes differ per handle, as a screen's would.
                 return new Blob([FAKE_PNG, `handle-${index}`], { type: 'image/png' });
               },
               ...(behavior.video === true
@@ -595,7 +499,7 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
     };
   };
 
-  const open = async (options: EngineOpenOptions): Promise<EngineSessionHandle> => {
+  const open = async (options: EngineLaunchOptions): Promise<EngineSessionHandle> => {
     if (behavior.maxHandles !== undefined && openHandles >= behavior.maxHandles) {
       throw engineFailure('UNSUPPORTED_CAPABILITY', `the fake engine holds at most ${behavior.maxHandles} handles at once`);
     }
@@ -609,17 +513,18 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
     const handleOperations = operationsOf(index, options);
     const handle: EngineSessionHandle = {
       ...handleOperations,
+      ...(appUrl === undefined ? {} : { baseUrl: appUrl }),
       ...(extend === undefined && behavior.gadget !== true
         ? {}
         : {
-            extend: (step: EngineStepFactory, focused: Screen): AnyEngineExtension => {
+            extend: (step: EngineStepFactory, focused: Screen): EngineExtension => {
               const own = extend?.(self, step) ?? {};
               const added = behavior.gadget === true ? gadget(self, step, focused) : {};
               const screenHooks = [own.screen, added.screen].filter((each) => each !== undefined);
               return {
                 ...own,
                 ...(added.context === undefined ? {} : { context: { ...own.context, ...added.context } }),
-                ...(screenHooks.length === 0 ? {} : { screen: (screen: Screen, info: EngineScreen, screenStep: EngineStepFactory) => Object.assign({}, ...screenHooks.map((each) => each(screen, info, screenStep))) as Record<string, unknown> }),
+                ...(screenHooks.length === 0 ? {} : { screen: (screen: Screen, screenStep: EngineStepFactory) => Object.assign({}, ...screenHooks.map((each) => each(screen, screenStep))) as Record<string, unknown> }),
               };
             },
           }),
@@ -645,26 +550,20 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
     return handle;
   };
 
-  const engine = defineEngine<FakeWorkerData, string, FakeExtension>({
+  const engine = defineEngine<FakeResource, string, FakeExtension, object, EngineRuntime<FakeExtension>>({
     name: 'fake',
     version: behavior.version ?? '1.0.0',
     platform: behavior.platform ?? 'fake',
-    ...(behavior.device === true
-      ? {
-          validate: (declared: EngineAppDeclaration) => {
-            const pinned = declared.bundleId ?? declared.appPath;
-            return typeof pinned === 'string' ? { appIdentity: pinned } : {};
-          },
-        }
-      : {}),
+    ...(app.service === undefined ? {} : { service: app.service }),
+    appIdentity: () => app.service === undefined ? app.bundleId ?? app.url ?? 'fake' : `service:${app.service}`,
     ...(preparedWorkers === undefined
       ? {}
       : {
-          async prepare() {
+          async provision() {
             events.push('prepare');
             await behavior.onPrepare?.();
             return {
-              workers: Array.from({ length: preparedWorkers }, (_, slot) => ({ slot })),
+              resources: Array.from({ length: preparedWorkers }, (_, slot) => ({ slot })),
               async dispose(options: EngineDisposeOptions) {
                 events.push('prepare.dispose');
                 await behavior.onPrepareDispose?.(options);
@@ -675,11 +574,17 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
     async start(options) {
       events.push('start');
       starts.push(options);
+      if (app.service !== undefined) {
+        const value = options.services?.[app.service];
+        const url = typeof value === 'object' && value !== null ? Reflect.get(value, 'url') : undefined;
+        if (typeof url !== 'string') throw new Error(`the fake engine needs service "${app.service}" to yield a url`);
+        appUrl = url;
+        base = normalizeBaseUrl(url);
+      }
       notice = (message) => options.onEvent({ type: 'notice', message });
       await behavior.onStart?.(options);
       return {
-        // Its screens get `navigate` and `back` only when the handle navigates: typed as the tests that read them expect.
-        open: open as (options: EngineOpenOptions) => Promise<EngineSessionHandle<FakeExtension>>,
+        launch: open as (options: EngineLaunchOptions) => Promise<EngineSessionHandle<FakeExtension>>,
         async dispose(disposeOptions) {
           disposes += 1;
           events.push('dispose');

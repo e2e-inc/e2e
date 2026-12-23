@@ -1,16 +1,7 @@
-/**
- * `viewportIntersection` measures what Playwright's `toBeInViewport` does:
- * the share of an element's box inside the viewport once the viewport and
- * every clipping ancestor, a scroll container or a frame included, cut it.
- */
-
-import type { Page } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { LocatorExpression, NodeRef } from '@e2e-dev/core/engine';
-import { surfaceOf, web } from '../../src/index.ts';
-import type { PlaywrightSurface } from '../../src/surface.ts';
-import { appAt, call, openHandle, startWorker, type OpenedHandle } from '../helpers/harness.ts';
-import type { WebWorker } from '../../src/worker.ts';
+import { web } from '../../src/index.ts';
+import { testPage, type TestPage, call, openHandle, startWorker, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
 const BOX = 'position: absolute; width: 100px; height: 100px';
 
@@ -33,18 +24,19 @@ const DOCUMENT = `
   <input id="secret" type="password" value="hunter2" style="position: absolute; left: 10px; top: 500px">
   <iframe id="frame" style="${BOX}; left: 700px; top: 10px; border: 0"
     srcdoc="<div id='framed' style='${BOX}; left: 50px; top: 0'></div>"></iframe>
+  <iframe id="scriptless" sandbox="allow-same-origin" style="${BOX}; left: 850px; top: -50px; border: 0"
+    srcdoc="<div id='framed' style='${BOX}; left: 0; top: 0'></div>"></iframe>
 `;
 
 describe('viewport intersection on the web engine', () => {
-  const engine = web({});
-  let worker: WebWorker;
+  const engine = web({ app: { url: 'http://127.0.0.1/' } });
+  let worker: AnyWorker;
   let opened: OpenedHandle;
-  let handle: PlaywrightSurface;
+  let handle: AnySurface;
   const signal = new AbortController().signal;
   const operation = call({ signal, timeoutMs: 5_000 });
-  let page: Page;
+  let page: TestPage;
 
-  /** The one element `selector` names, inside `frame` when given. */
   async function locate(selector: string, frame?: string): Promise<NodeRef> {
     const source: LocatorExpression = { kind: 'custom', type: 'selector', value: selector };
     const [node, ...rest] = await handle.locate(frame === undefined ? source : { kind: 'custom', type: 'frame', value: frame, source }, operation);
@@ -56,13 +48,12 @@ describe('viewport intersection on the web engine', () => {
     handle.measureViewportIntersection(await locate(selector, frame), operation);
 
   beforeAll(async () => {
-    ({ worker } = await startWorker(engine, { app: appAt(undefined) }));
+    ({ worker } = await startWorker(engine));
     opened = await openHandle(worker);
     handle = opened.handle;
     await handle.navigate({ url: 'about:blank' }, operation);
-    page = surfaceOf(engine)!.page();
+    page = await testPage(handle);
     await page.setContent(DOCUMENT);
-    await page.frameLocator('#frame').locator('#framed').waitFor({ state: 'attached' });
   });
 
   afterAll(async () => {
@@ -78,6 +69,7 @@ describe('viewport intersection on the web engine', () => {
     expect(await measure('#clipped-out')).toEqual({ intersects: false, ratio: 0 });
     expect(await measure('#scrolled-away')).toEqual({ intersects: false, ratio: 0 });
     expect(await measure('#framed', '#frame')).toEqual({ intersects: true, ratio: 0.5 });
+    expect(await measure('#framed', '#scriptless')).toEqual({ intersects: true, ratio: 0.5 });
   });
 
   it('reads an element with no box or an empty one as outside', async () => {
@@ -96,7 +88,7 @@ describe('viewport intersection on the web engine', () => {
     expect(await handle.measureViewportIntersection(below, operation)).toEqual({ intersects: true, ratio: 1 });
     await page.evaluate(() => window.scrollTo(0, 0));
 
-    await page.locator('#below').evaluate((element) => element.remove());
+    await page.evaluate(() => document.getElementById('below')!.remove());
     await expect(handle.measureViewportIntersection(below, operation)).rejects.toMatchObject({ code: 'NODE_STALE' });
   });
 

@@ -1,24 +1,13 @@
-/**
- * A string placeholder query compares after whitespace normalization, as core
- * resolves it for every other engine: runs of whitespace are one space and the
- * ends are trimmed, on the attribute and on the query. Exact stays whole and
- * case-sensitive, substring stays case-insensitive, and a RegExp is passed
- * through as before. The fixture is `/placeholders`.
- */
-
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { EngineCall, LocatorExpression, TextPattern } from '@e2e-dev/core/engine';
 import type { WebEngine } from '../../src/index.ts';
-import type { PlaywrightSurface } from '../../src/surface.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
-import { appAt, call, openHandle, startWorker, type OpenedHandle } from '../helpers/harness.ts';
-import type { WebWorker } from '../../src/worker.ts';
+import { call, openHandle, startWorker, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
 function operation(): EngineCall {
   return call({ timeoutMs: 30_000 });
 }
 
-/** A placeholder query for `value`. */
 function byPlaceholder(value: TextPattern): LocatorExpression {
   return { kind: 'query', query: { kind: 'placeholder', value } };
 }
@@ -28,12 +17,12 @@ const substring = (value: string): TextPattern => ({ kind: 'string', value, exac
 
 interface Booted {
   readonly engine: WebEngine;
-  readonly worker: WebWorker;
+  readonly worker: AnyWorker;
   readonly opened: OpenedHandle;
 }
 
 async function boot(app: FixtureApp): Promise<Booted> {
-  const { engine, worker } = await startWorker({}, { app: appAt(undefined, { site: new URL(app.url).hostname }) });
+  const { engine, worker } = await startWorker({ app: { url: app.url } });
   return { engine, worker, opened: await openHandle(worker) };
 }
 
@@ -45,7 +34,7 @@ async function shutdown(booted: Booted | undefined): Promise<void> {
 describe('a string placeholder query', () => {
   let app: FixtureApp;
   let booted: Booted | undefined;
-  let handle: PlaywrightSurface;
+  let handle: AnySurface;
   const op = operation();
   const testIds = (value: TextPattern) => handle.locate(byPlaceholder(value), op).then((nodes) => nodes.map((node) => node.testId));
 

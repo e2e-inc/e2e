@@ -25,8 +25,8 @@ Um teste determinístico, sem chamada ao modelo:
 ```ts title="tests/add-todo.e2e.ts"
 import { test, expect } from 'e2e';
 
-test('adds a todo', async ({ app, screen }) => {
-  await app.open('/todos');
+test('adds a todo', async ({ screen }) => {
+  await screen.navigate('/todos');
   await screen.getByLabel('New todo').fill('Buy milk');
   await screen.getByRole('button', 'Add').tap();
 
@@ -41,8 +41,8 @@ O mesmo app, com passos do agente intercalados:
 import { describe, test, expect } from 'e2e';
 
 describe('todos', () => {
-  test('the Done filter shows only completed todos', async ({ app, agent, screen }) => {
-    await app.open('/todos');
+  test('the Done filter shows only completed todos', async ({ agent, screen }) => {
+    await screen.navigate('/todos');
     await agent.act('add todos "Buy milk" and "Walk the dog"');
     await agent.act('complete "Buy milk"');
     await agent.waitFor('"Buy milk" is completed and "Walk the dog" is open');
@@ -68,7 +68,7 @@ descreve o que o usuário quer, como aplicar um código de desconto, e o agente
 descobre quais controles usar:
 
 ```ts
-await app.open('/checkout');
+await screen.navigate('/checkout');
 await agent.act('apply the discount code SUMMER');
 ```
 
@@ -89,9 +89,9 @@ muda e uma gravação não corresponde mais, o agente
 Comece com uma chamada para o comportamento em teste e use os nomes mostrados
 na tela. Quando o próximo passo precisar de um estado conhecido,
 [divida o fluxo](/agent-steps#split-a-long-flow-into-goals).
-Passe os dados de teste em `params`: um [`Secret`](/authentication) mantém
-uma senha longe do modelo, e [`unique()`](/cache#what-must-match) permite que
-um valor que muda a cada execução ainda seja reproduzido.
+Passe os dados de teste em `params`: um [`Secret`](/authentication) mantém uma
+senha longe do modelo, e [`unique()`](/cache#what-must-match) permite que um
+campo use um valor novo no replay.
 
 ## Asserções
 
@@ -142,8 +142,20 @@ ação ou asserção em um único elemento falha quando o localizador correspond
 vários, então restrinja-o com `.filter()`, `.first()` ou `.nth()`. `expect`
 tenta novamente até passar ou atingir o tempo limite. Veja a [referência de
 screen](/reference/screen) e a [referência de
-expect](/reference/expect#locator-matchers), e a [referência da engine
-web](/reference/web) para rotas, cookies, diálogos e downloads.
+expect](/reference/expect#locator-matchers), e a [referência da engine web](/reference/web) para rotas, cookies, diálogos e
+downloads.
+
+Um botão de envio pode continuar habilitado enquanto o formulário carrega. Se
+escolher um contato desbloquear o horário do agendamento, espere por esse campo
+antes de enviar.
+
+```ts
+await screen.getByRole('option', 'Ada Lovelace').tap();
+const time = screen.getByLabel('Appointment time');
+await expect(time).toBeEnabled();
+await expect(time).not.toHaveAttribute('readonly');
+await screen.getByRole('button', 'Submit').tap();
+```
 
 ## Combine-os
 
@@ -178,6 +190,11 @@ opções.
   própria tentativa, então crie dados em uma [fixture](/fixtures), restaure
   uma [sessão salva](/authentication), abra uma URL direta ou use um
   [deep link](/mobile#control-the-device) no mobile.
+- **Um teste abre o app.** `app.open()` inicia o app e
+  `screen.navigate(url)` abre uma página ou um deep link. Um passo de `screen`
+  ou de `agent` antes de qualquer um dos dois falha com `APP_NOT_OPEN`.
+  `app.open({ restart: true })` reinicia o app, e `context.storage.clear()`
+  fecha o app e deixa os dados vazios.
 - **Compartilhe o que se repete.** Use uma `const` para um localizador
   repetido, um hook ou uma fixture para a preparação e um
   [page object](/page-object-model) para uma tela que vários testes controlam.

@@ -1,0 +1,477 @@
+---
+title: Electron
+description: "@e2e-dev/electron से Electron ऐप की एंड-टू-एंड टेस्टिंग करें।"
+keywords: [desktop app, Chromium]
+---
+
+`@e2e-dev/electron` आपके Electron ऐप को लॉन्च करता है और उसकी विंडो को चलाता
+है। टेस्ट में वही `agent`, `screen`, और `expect` API इस्तेमाल होते हैं जो हर
+दूसरे प्लेटफ़ॉर्म पर होते हैं।
+
+<Warning>
+  **Electron सपोर्ट एक्सपेरिमेंटल है।** इसका API और व्यवहार किसी भी रिलीज़ में बदल
+  सकता है, पैच रिलीज़ में भी। `@e2e-dev/electron` को सटीक वर्ज़न पर पिन करें, और
+  अपग्रेड करने से पहले [रिलीज़ नोट्स](https://github.com/e2e-inc/e2e/releases)
+  पढ़ें।
+</Warning>
+
+## सेट अप
+
+रनर, इंजन, और Electron इंस्टॉल करें:
+
+<CodeGroup>
+```bash npm
+npm install --save-dev e2e @e2e-dev/electron electron
+```
+
+```bash pnpm
+pnpm add --save-dev e2e @e2e-dev/electron electron
+```
+
+```bash bun
+bun add --dev e2e @e2e-dev/electron electron
+```
+</CodeGroup>
+
+अगर प्रोजेक्ट में अभी कोई e2e कॉन्फ़िग नहीं है, तो
+`npx e2e init --yes --engine electron` आपके लिए कॉन्फ़िग और एक उदाहरण टेस्ट लिख
+देता है। इसकी जगह `npx e2e init my-app --example with-electron`
+[Electron उदाहरण](https://github.com/e2e-inc/e2e/tree/main/examples/with-electron)
+से एक नया प्रोजेक्ट शुरू करता है।
+
+इंजन आपके प्रोजेक्ट में इंस्टॉल किया गया `electron` पैकेज लॉन्च करता है। अपना
+सेटअप चेक करने के लिए `npx e2e doctor` चलाएँ।
+
+## अपने ऐप को टारगेट करें
+
+`app.appPath` को अपने ऐप की डायरेक्टरी या मेन स्क्रिप्ट पर सेट करें। हर लॉन्च को
+`app.launchArguments` में दिए गए स्विच मिलते हैं।
+
+```ts title="e2e.config.ts"
+import type { E2EConfig } from 'e2e';
+import { electron } from '@e2e-dev/electron';
+
+export default {
+  targets: [
+    {
+      name: 'electron',
+      engine: electron(),
+      app: { appPath: '.', launchArguments: ['--no-update-check'] },
+    },
+  ],
+  credentials: {
+    ada: { username: 'ada', password: process.env.ADA_PASSWORD ?? '' },
+  },
+} satisfies E2EConfig;
+```
+
+`credentials` ब्लॉक नीचे दिए गए साइन-इन टेस्ट के लिए टेस्ट यूज़र है।
+[क्रेडेंशियल](/authentication#credentials) देखें।
+
+ऐप रनर के एनवायरनमेंट को इनहेरिट नहीं करता, ताकि मॉडल की API key और CI टोकन
+उससे बाहर रहें। आपके ऐप को जो कुछ भी चाहिए, उसे `electron({ env })` से पास
+करें। रेफ़रेंस में हर [ऑप्शन](/reference/electron#options),
+[वे वेरिएबल जिनके साथ ऐप शुरू होता है](/reference/electron#environment), और
+[वे स्विच जो इंजन जोड़ता है](/reference/electron#launch-arguments) की लिस्ट है।
+
+## टेस्ट लिखें
+
+`@e2e-dev/electron` से `test` इम्पोर्ट करें। `app.open()` ऐप लॉन्च करता है और
+किसी विंडो के लोड होने का इंतज़ार करता है। हर टेस्ट खाली यूज़र-डेटा डायरेक्टरी से
+शुरू होता है और टेस्ट ख़त्म होने पर ऐप बंद कर देता है। उसी डेटा पर दोबारा लॉन्च
+करने के लिए `app.open({ restart: true })` कॉल करें।
+
+```ts title="tests/sign-in.e2e.ts"
+import { test } from '@e2e-dev/electron';
+import { credentials, expect } from 'e2e';
+
+test('signs in and opens settings', async ({ app, screen, context }) => {
+  await app.open();
+  const ada = credentials.user('ada');
+  await screen.getByRole('textbox', 'Username').fill(ada.username);
+  await screen.getByRole('textbox', 'Password').fill(ada.password);
+  await screen.getByRole('button', 'Sign in').tap();
+  await expect(screen.getByTestId('status')).toContainText('Signed in as ada');
+
+  const settings = await context.waitForScreen(() => screen.getByRole('button', 'Open settings').tap());
+  await expect(settings.getByRole('heading', 'Settings')).toBeVisible();
+
+  const userData = await app.evaluate(({ app: main }) => main.getPath('userData'));
+  expect(userData).toContain('e2e-electron-');
+});
+```
+
+## ऐप को कंट्रोल करें
+
+Electron टारगेट पर `app` खुद ऐप को कंट्रोल करता है: उसका लॉन्च, मेन प्रोसेस, और
+मेन्यू बार। `context` उसकी विंडो, डायलॉग और डाउनलोड संभालता है। नीचे के सेक्शन
+हर एक को दिखाते हैं। [Electron इंजन रेफ़रेंस](/reference/electron#app) में हर
+मेंबर, उसके पैरामीटर, डिफ़ॉल्ट और एरर की लिस्ट है।
+
+## हर टेस्ट के लिए अलग आर्गुमेंट से लॉन्च करें
+
+`app.open(options)` एक लॉन्च के लिए आर्गुमेंट और एनवायरनमेंट वेरिएबल जोड़ता है।
+`cwd` उस लॉन्च के लिए प्रोसेस की वर्किंग डायरेक्टरी सेट करता है। अगला लॉन्च
+टारगेट के डिफ़ॉल्ट इस्तेमाल करता है, जब तक आप ऑप्शन दोबारा पास न करें। अगर ऐप चल
+रहा है, तो `restart: true` साथ में दें।
+
+`app.userDataDir` ऐप लॉन्च होने से पहले से मौजूद होता है, इसलिए टेस्ट पहले उसमें
+डेटा रख सकता है:
+
+```ts
+import { writeFileSync } from 'node:fs';
+import path from 'node:path';
+
+test('opens on saved settings', async ({ app, screen }) => {
+  writeFileSync(path.join(app.userDataDir, 'settings.json'), '{"theme":"dark"}');
+  await app.open({
+    launchArguments: ['--skip-onboarding'],
+    env: { APP_DATA_PATH: app.userDataDir },
+  });
+  await expect(screen.getByRole('heading', 'Projects')).toBeVisible();
+});
+```
+
+हर टेस्ट में इस तरह लॉन्च करने के लिए [फ़िक्स्चर](/fixtures) से
+`app.open(options)` कॉल करें।
+
+## एक से ज़्यादा विंडो के साथ काम करें
+
+हर विंडो टेस्ट के [`context`](/reference/context) की एक स्क्रीन होती है। पूरे
+टेस्ट में `screen` पहली विंडो रहती है। `context.waitForScreen()` दूसरी विंडो
+खोलने वाला स्टेप चलाता है और उसे अपनी अलग स्क्रीन के रूप में लौटाता है:
+
+```ts
+const settings = await context.waitForScreen(() =>
+  screen.getByRole('button', 'Open settings').tap(),
+);
+await expect(settings.getByRole('heading', 'Settings')).toBeVisible();
+await settings.close();
+await expect(screen.getByRole('button', 'Open settings')).toBeVisible();
+```
+
+स्क्रीन में वह सब होता है जो `screen` में है, साथ ही `title()`, `url()`,
+`locator()`, `evaluate()`, `reload()`, `isClosed()`, `isActive()`, `activate()`,
+और `close()`। यह बैकग्राउंड में चलती है, चाहे कोई भी विंडो एक्टिव हो। जो विंडो
+ऐप खुद खोलता है, उसके लिए टाइटल या URL से इंतज़ार करें:
+
+```ts
+const updates = await context.waitForScreen({ title: 'Updates' });
+```
+
+एजेंट पहली विंडो में शुरू होता है। उसे Updates विंडो पर लाने के लिए
+`updates.activate()` कॉल करें। आप इसे एक्टिव किए बिना भी
+`expect(updates).toHaveTitle('Updates')` इस्तेमाल कर सकते हैं।
+[विंडो और एक्टिव विंडो](/reference/electron#windows-and-the-active-window) देखें।
+
+## मेन प्रोसेस में कोड चलाएँ
+
+ऐसे मेन-प्रोसेस API के लिए `app.evaluate()` इस्तेमाल करें जिन तक विंडो से नहीं
+पहुँचा जा सकता, जैसे नेटिव डायलॉग को स्टब करना:
+
+```ts
+await app.evaluate(({ dialog }, filePath) => {
+  dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [filePath] });
+}, '/tmp/report.csv');
+```
+
+`fn` टेक्स्ट के रूप में भेजा जाता है, इसलिए वह टेस्ट के वेरिएबल को क्लोज़ ओवर नहीं
+कर सकता: वैल्यू `arg` के रूप में पास करें (सिर्फ़ सादा JSON; सीक्रेट रिजेक्ट होते
+हैं) और सादा डेटा लौटाएँ। `fn` के अंदर `require` स्कोप में नहीं होता; `electron`
+आर्गुमेंट या `process.getBuiltinModule('node:fs')` इस्तेमाल करें।
+
+## विंडो में कोड चलाएँ
+
+स्क्रीन का `evaluate()` उसकी विंडो के पेज में एक फ़ंक्शन चलाता है, जहाँ ऐप के
+अपने ग्लोबल्स होते हैं। इस पर भी `app.evaluate()` वाले ही नियम लागू होते हैं:
+`fn` टेक्स्ट के रूप में भेजा जाता है, और `arg` व नतीजा सादा JSON होते हैं।
+
+```ts
+const theme = await screen.evaluate((key) => localStorage.getItem(key), 'theme');
+await screen.reload();
+```
+
+## विंडो पर इंतज़ार और असर्शन
+
+`expect(screen)` उस स्क्रीन की विंडो पर असर्ट करता है और असर्शन टाइमआउट तक
+रीट्राई करता है, ठीक वैसे ही जैसे वेब पर
+[`expect(screen)`](/reference/expect#browser-matchers) करता है:
+
+```ts
+await expect(screen).toHaveURL(/\/settings$/);
+await expect(screen).toHaveTitle('Settings');
+await expect(screen.getByRole('row', 'Draft')).toHaveClass(/selected/);
+await expect(screen).not.toHaveTitle('Sign in');
+```
+
+- `toHaveURL` और `waitForURL` पूरा URL या `RegExp` लेते हैं। Electron ऐप का कोई
+  बेस URL नहीं होता, इसलिए बिना स्कीम की स्ट्रिंग, जैसे `'settings.html'` या
+  `'**/settings'`, `INVALID_ARGUMENT` देती है। स्ट्रिंग कभी ग्लॉब नहीं होती:
+  पैटर्न के लिए `RegExp` इस्तेमाल करें।
+- `expect(locator).toHaveClass(expected)` स्ट्रिंग को पूरी नॉर्मलाइज़्ड क्लास लिस्ट
+  से मिलाता है, या उस पर `RegExp` चलाता है। जिस एलिमेंट पर `class` ऐट्रिब्यूट न
+  हो, वह किसी स्ट्रिंग से मैच नहीं होता, `''` से भी नहीं।
+- हर मैचर `{ timeout }` लेता है, और `toHaveURL` `{ ignoreCase }` भी लेता है।
+
+`screen.waitForURL()` यही इंतज़ार एक अलग स्टेप के रूप में चलाता है:
+
+```ts
+await screen.waitForURL(/\/workspace\/[^/]+\/debug$/);
+```
+
+पेज की किसी दूसरी शर्त, जैसे कंप्यूटेड स्टाइल, के लिए
+[`expect.poll`](/reference/expect#polling-a-value) के साथ
+[`screen.evaluate()`](#run-code-in-a-window) को पोल करें।
+
+## कीबोर्ड और माउस
+
+`screen.keyboard` और `screen.mouse` उस स्क्रीन की विंडो पर इनपुट भेजते हैं, चाहे
+कोई दूसरी विंडो एक्टिव हो। जब किसी एलिमेंट का नाम दिया जा सके, तो
+`locator.press()` और `locator.fill()` को प्राथमिकता दें।
+
+```ts
+await screen.keyboard.press('Escape');
+await screen.keyboard.press('ControlOrMeta+P');
+await screen.keyboard.type('hello', { delay: 20 });
+await screen.mouse.move(0, 0);
+```
+
+- `keyboard` में `press`, `down`, `up`, `type`, और `insertText` हैं। `mouse` में
+  `move`, `down`, `up`, और `wheel` हैं। [`keyboard`](/reference/electron#keyboard)
+  और [`mouse`](/reference/electron#mouse) देखें।
+- जो शॉर्टकट पेज खुद हैंडल करता है, वह काम करता है। macOS पर मेन्यू एक्सेलरेटर
+  के लिए नेटिव प्रेस चाहिए: [मेन्यू बार इस्तेमाल करें](#use-the-menu-bar) देखें।
+- `type` कभी कोई सीक्रेट नहीं लेता। सीक्रेट को `locator.fill()` से भरें।
+
+टच हैंडलर टेस्ट करने के लिए
+[`electron({ touchscreen: true })`](/reference/electron#touchscreen) चालू करें।
+कौन से एक्शन टच इनपुट भेजते हैं और कौन से माउस पर रहते हैं, इसके लिए रेफ़रेंस
+देखें।
+
+## मेन्यू बार इस्तेमाल करें
+
+macOS पर `app.menu` मेन्यू बंद रखे हुए ही ऐप का मेन्यू बार पढ़ता और क्लिक करता
+है, इसलिए स्क्रीन पर कुछ खुलता नहीं और ऐप बैकग्राउंड में रह सकता है।
+
+```ts
+await app.menu.click(['File', 'Save']);
+await app.menu.click(['View', /^Zoom In/]);
+
+const items = await app.menu.items();
+const save = items.find((item) => item.label === 'File')?.submenu?.find((item) => item.label === 'Save');
+expect(save).toMatchObject({ enabled: true, shortcut: 'Meta+S' });
+```
+
+खुद एक्सेलरेटर को टेस्ट करने के लिए इसे `{ native: true }` के साथ प्रेस करें।
+कीबोर्ड का बटन macOS से होकर स्क्रीन की विंडो तक वैसे ही जाता है जैसे असली कीबोर्ड
+भेजता है, इसलिए मेन्यू और `before-input-event` दोनों को वह मिलता है:
+
+```ts
+await screen.keyboard.press('ControlOrMeta+S', { native: true });
+```
+
+<Note>
+दोनों के लिए e2e शुरू करने वाले ऐप, जैसे आपके टर्मिनल, को Accessibility परमिशन
+चाहिए। इसे System Settings > Privacy & Security > Accessibility में ग्रांट करें।
+</Note>
+
+- `click` आइटम के मौजूद और इनेबल होने का इंतज़ार करता है। स्ट्रिंग लेबल से सटीक
+  मैच करती है, और `RegExp` उस पर टेस्ट होता है।
+- नेटिव प्रेस के लिए विंडो का स्क्रीन पर होना ज़रूरी है, इसलिए जब आपका ऐप अपनी
+  विंडो छिपा दे तब यह काम नहीं करता। ऐप बैकग्राउंड में हो, तो कीबोर्ड का बटन सिर्फ़
+  मेन्यू को मिलता है।
+- Electron किसी चेकबॉक्स आइटम का `checked` क्लिक के एक सेकंड बाद तक अपडेट करता है:
+  उसे `expect.poll` से चेक करें।
+- Windows और Linux पर [`app.evaluate()`](#run-code-in-the-main-process) से मेन्यू
+  आइटम ट्रिगर करें: `Menu.getApplicationMenu()?.getMenuItemById('save')?.click()`,
+  उस `id` के साथ जो आपके ऐप ने मेन्यू टेम्पलेट में उस आइटम को दी है।
+
+## alert और confirm डायलॉग हैंडल करें
+
+`context.onDialog()` कॉल होने के बाद ऐप जो भी डायलॉग खोलता है, यह उनका जवाब देता
+है, ठीक उसी तरह जैसे [वेब पर देता है](/reference/web#ondialog)। `'accept'`,
+`'dismiss'`, या कोई फ़ंक्शन पास करें, और रोकने के लिए इसके लौटाए गए फ़ंक्शन को कॉल
+करें:
+
+```ts
+const off = await context.onDialog('accept');
+await screen.getByRole('button', 'Delete').tap();
+await off();
+
+await context.onDialog(async (dialog) => {
+  expect(dialog.message).toBe('Discard changes?');
+  await dialog.dismiss();
+});
+```
+
+फ़ंक्शन हैंडलर को `accept()` या `dismiss()` कॉल करना ज़रूरी है। जिस डायलॉग को कोई
+हैंडलर नहीं लेता, वह डिसमिस कर दिया जाता है (`confirm()` `false` लौटाता है) और
+टेस्ट के अगले स्टेप को फ़ेल कर देता है, या अगर टेस्ट के आखिरी स्टेप ने उसे खोला हो
+तो पूरे टेस्ट को।
+
+## फ़ाइलें अपलोड करें
+
+`setInputFiles` प्रोजेक्ट रूट से रिज़ॉल्व किए गए पाथ से, या मेमोरी से फ़ाइलें
+अटैच करता है। इसे किसी फ़ाइल `<input>` पर या फ़ाइल चूज़र खोलने वाले बटन पर कॉल
+करें, और इनपुट साफ़ करने के लिए `[]` पास करें। `webkitdirectory` वाला इनपुट सिर्फ़
+एक डायरेक्टरी लेता है, फ़ाइलें कभी नहीं, और उसके अंदर की फ़ाइलें पा लेता है:
+
+```ts
+await screen.getByTestId('attachment').setInputFiles('fixtures/report.csv');
+await screen.getByRole('button', 'Choose file').setInputFiles('fixtures/report.csv');
+await screen.getByTestId('attachment').setInputFiles({
+  name: 'note.txt',
+  mimeType: 'text/plain',
+  buffer: Buffer.from('written in the test'),
+});
+await screen.getByTestId('attachment').setInputFiles([]);
+await screen.getByTestId('folder').setInputFiles('fixtures/photos');
+```
+
+## डाउनलोड
+
+`context.waitForDownload()` डाउनलोड शुरू करने वाला स्टेप चलाता है और फ़ाइल का
+इंतज़ार करता है। वह टेस्ट के आर्टिफ़ैक्ट में कॉपी हो जाती है:
+
+```ts
+const file = await context.waitForDownload(() => screen.getByRole('link', 'Export').tap());
+expect(file.suggestedFilename).toBe('report.csv');
+// file.path is the saved file's absolute path
+```
+
+डाउनलोड आपके अपने Downloads फ़ोल्डर में नहीं, बल्कि टेस्ट की यूज़र-डेटा डायरेक्टरी
+में जाते हैं, जब तक ऐप खुद पाथ न चुने या पहली विंडो लोड होने से पहले डाउनलोड शुरू
+न हो जाए। वहाँ पहले से मौजूद नाम पर नंबर लग जाता है, जैसे `note (1).txt`
+([विवरण](/reference/electron#waitfordownload))।
+
+## वीडियो रिकॉर्ड करें
+
+हर टेस्ट रिकॉर्ड करने के लिए `--video on` के साथ चलाएँ, या कॉन्फ़िग में `video`
+सेट करें। वीडियो उसी विंडो को फ़ॉलो करता है जिसे `screen` पढ़ता है,
+`app.open({ restart: true })` के दौरान भी, और टेस्ट के नतीजों के साथ एक `.webm`
+फ़ाइल में सेव होता है। टेस्ट का सिर्फ़ कुछ हिस्सा रिकॉर्ड करने के लिए
+`screen.startRecording()` और `screen.stopRecording()` कॉल करें।
+
+एन्कोडिंग के लिए ffmpeg चाहिए: इंजन उसे खुद ढूँढता है, या पहली रिकॉर्डिंग पर
+डाउनलोड कर लेता है। अपना ffmpeg इस्तेमाल करने के लिए `E2E_FFMPEG_PATH` सेट करें।
+
+## पैकेज किया हुआ ऐप टेस्ट करें
+
+पैकेज किया हुआ बिल्ड टेस्ट करने के लिए `executablePath` को बाइनरी पर पॉइंट करें
+(macOS पर `.app` डायरेक्टरी पर नहीं) और `app.appPath` छोड़ दें:
+
+```ts title="e2e.config.ts"
+{
+  name: 'electron-packaged',
+  engine: electron({
+    executablePath: 'dist/mac/MyApp.app/Contents/MacOS/MyApp',
+  }),
+}
+```
+
+Windows पर ऐप की `.exe` का नाम दें, उसके फ़ोल्डर या शॉर्टकट का नहीं:
+
+```ts title="e2e.config.ts"
+{
+  name: 'electron-packaged',
+  engine: electron({
+    executablePath: 'dist/win-unpacked/MyApp.exe',
+  }),
+}
+```
+
+Squirrel इंस्टॉलर (`electron-winstaller`, जो Electron Forge का डिफ़ॉल्ट है) से
+इंस्टॉल हुआ ऐप अपने `app-<version>` फ़ोल्डर के बगल में उसी नाम का एक लॉन्चर रखता
+है। वर्ज़न फ़ोल्डर के अंदर वाली `.exe` का नाम दें।
+
+- अगर बिल्ड `EnableNodeCliInspectArguments` फ़्यूज़ को बंद कर दे, तो `screen`,
+  `expect` और एजेंट फिर भी काम करते हैं, लेकिन `app.evaluate()` और
+  `context.waitForDownload()` फ़ेल होते हैं और स्क्रीन का `title()` सिर्फ़
+  डॉक्यूमेंट का टाइटल होता है। Windows और Linux पर जिस विंडो को ऐप ने `hide()`
+  से छिपाया हो, उसका स्क्रीनशॉट भी टाइमआउट हो जाता है और उसकी रिकॉर्डिंग में कोई
+  फ़्रेम नहीं होता।
+- macOS पर कोई अनसाइंड बिल्ड जो कीचेन (`safeStorage`) पढ़ता है, सिस्टम प्रॉम्प्ट
+  पर अटक सकता है। `app.launchArguments` में `--use-mock-keychain` जोड़ें।
+
+## Linux पर CI में चलाएँ
+
+विंडो खोलने के लिए Electron को डिस्प्ले सर्वर चाहिए। Linux CI पर e2e को
+`xvfb-run` के अंदर चलाएँ:
+
+<CodeGroup>
+```bash npm
+xvfb-run --auto-servernum npx e2e run
+```
+
+```bash pnpm
+xvfb-run --auto-servernum pnpm exec e2e run
+```
+
+```bash bun
+xvfb-run --auto-servernum bunx e2e run
+```
+</CodeGroup>
+
+इंजन Linux पर अपने-आप `--no-sandbox` जोड़ देता है।
+
+## वेब से क्या अलग है
+
+| हिस्सा | Electron पर |
+| --- | --- |
+| एलिमेंट ढूँढना | हर क्वेरी `inert` सबट्री के अंदर का एलिमेंट भी ढूँढ लेती है, जैसे मोडल के पीछे वाला पेज। उस पर इनपुट, जैसे `tap()` या `fill()`, `it is inert` के साथ फ़ेल होता है |
+| लॉन्च आर्गुमेंट | इंजन [अपने स्विच](/reference/electron#launch-arguments) जोड़ता है, जैसे `--inspect=0` और `--user-data-dir=...`। सख़्त आर्गुमेंट पार्सर को इन्हें अनुमति देनी होगी |
+| पैरेलल वर्कर | हर टेस्ट को अपनी यूज़र-डेटा डायरेक्टरी मिलती है, इसलिए टेस्ट पैरेलल में चलते हैं। अगर आपका ऐप `app.setPath('userData', ...)` ओवरराइड करता है, तो `workers: 1` सेट करें |
+| क्लिपबोर्ड | ऐप आपका OS क्लिपबोर्ड इस्तेमाल करता है, इसलिए टेस्ट का कॉपी आपका क्लिपबोर्ड ओवरराइट कर देता है। क्लिपबोर्ड टेस्ट के लिए `workers: 1` सेट करें |
+| थीम और लोकैल | `prefers-color-scheme` `nativeTheme` और OS को फ़ॉलो करता है। Chromium की UI स्ट्रिंग OS लोकैल को फ़ॉलो करती हैं; अंग्रेज़ी पिन करने के लिए `app.launchArguments` में `--lang=en-US` जोड़ें |
+| लॉन्ग प्रेस | वेब के 500 ms की तुलना में यहाँ डिफ़ॉल्ट रूप से 800 ms होल्ड करता है |
+| CSS सेलेक्टर | `screen.locator()` एक बार में एक रूट के हिसाब से विंडो डॉक्यूमेंट और उसके शैडो रूट्स में खोजता है, और कभी फ़्रेम के अंदर नहीं जाता। स्क्रिप्ट से अटैच किया गया क्लोज़्ड रूट खोजा जाता है; डिक्लेरेटिव (`shadowrootmode="closed"`) नहीं, और ऐप शुरू होते समय अटैच हुआ रूट छूट सकता है |
+| बड़ी विंडो | 50,000 से ज़्यादा एलिमेंट वाली विंडो में लोकेटर फ़ेल होता है |
+| क्रैश हुए रेंडरर | क्रैश हुई विंडो पर रीड तब तक फ़ेल होते हैं जब तक आप उसे `screen.reload()` से रीलोड न करें या ऐप रीस्टार्ट न करें |
+| कंसोल और एरर | [`app.logs`](/reference/app#logs) हर विंडो और मेन प्रोसेस से कंसोल मैसेज कैप्चर करता है, जिसमें मेन-प्रोसेस की लाइनों के आगे `[main] ` लगा होता है। [`app.errors`](/reference/app#errors) हर विंडो से अनकॉट एरर और रेंडरर क्रैश कैप्चर करता है |
+
+पूरी लिस्ट [Electron पर व्यवहार](/reference/electron#behavior-on-electron) में है।
+
+## सुरक्षा
+
+ऐप एक आइसोलेटेड एनवायरनमेंट में चलता है, पासवर्ड फ़ील्ड कभी पढ़े नहीं जाते और
+स्क्रीनशॉट में काले रंग से ढके होते हैं, और जो विंडो आपके ऐप की डायरेक्टरी छोड़कर
+किसी दूसरी लोकल फ़ाइल पर जाती है, उसे ऑब्ज़र्व या कैप्चर नहीं किया जाता। हर टेस्ट
+के दौरान मेन प्रोसेस `app.evaluate()` के लिए एक अनऑथेंटिकेटेड लूपबैक पोर्ट पर
+लिसन करता है। विवरण के लिए [सुरक्षा](/reference/electron#security) देखें।
+
+## सीमाएँ
+
+### Electron पर नहीं है
+
+- **`prompt()`:** Electron `window.prompt()` को लागू नहीं करता और पेज में थ्रो
+  करता है।
+- **हेडलेस मोड:** जब तक आपका ऐप विंडो न छिपाए, Electron हमेशा विंडो खोलता है, और
+  `--headed` का कोई असर नहीं होता। Linux CI पर `xvfb-run` इस्तेमाल करें।
+- **मेन्यू एक्सेलरेटर:** कीबोर्ड इवेंट सीधे पेज पर जाते हैं, इसलिए मेन्यू शॉर्टकट
+  और `before-input-event` को वे नहीं मिलते। macOS पर नेटिव प्रेस के लिए
+  [मेन्यू बार इस्तेमाल करें](#use-the-menu-bar) देखें।
+- **बहुत लंबे पेज:** किसी भी तरफ़ 16384 इमेज पिक्सल से बड़ा `fullPage` स्क्रीनशॉट
+  रिजेक्ट हो जाता है, क्योंकि Chromium उस साइज़ के बाद पेज के ऊपर वाले हिस्से को
+  दोहराता है। इसकी जगह पेज का `clip` कैप्चर करें।
+
+### अभी सपोर्ट नहीं है
+
+- `iframe` या `webview` के अंदर का कंटेंट (`webview` गेस्ट एक विंडो के रूप में
+  लिस्ट होता है, इसलिए `context.screens()` उस तक पहुँचता है)
+- रूट और कुकीज़ (इसकी जगह `app.evaluate()` में `session.defaultSession` इस्तेमाल
+  करें)
+- सेशन सेव और रीस्टोर
+
+## आगे
+
+<CardGroup cols={2}>
+  <Card title="Electron इंजन रेफ़रेंस" icon="book" href="/reference/electron">
+    `context` का हर ऑप्शन और ऐप मेंबर, डिफ़ॉल्ट और एरर के साथ।
+  </Card>
+  <Card title="एजेंट स्टेप" icon="robot" href="/agent-steps">
+    एजेंट से फ़ॉर्म भरवाएँ या स्क्रीन चेक करवाएँ।
+  </Card>
+  <Card title="इंजन" icon="gears" href="/engines">
+    अपना खुद का इंजन लिखें।
+  </Card>
+</CardGroup>

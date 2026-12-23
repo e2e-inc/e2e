@@ -117,7 +117,6 @@ describe('validateParams', () => {
       expect(() => validateParams({ ref: missingRef, password }, 'agent.act', store)).toThrow(expectedError);
       expect(() => validateParams({ password, ref: missingRef }, 'agent.act', store)).toThrow(expectedError);
 
-      // Repeated references to a configured generic secret still pass and deduplicate cleanly.
       const valid = validateParams({ a: secrets.get('apiKey'), b: secrets.get('apiKey') }, 'agent.act', store);
       expect([...valid.secrets.keys()]).toEqual(['apiKey']);
     } finally {
@@ -144,7 +143,7 @@ describe('redactParams', () => {
     expect(redacted.templates).toEqual([{ pointer: '/account <secret:probe>/name', value: 'E2E <secret:probe> 42' }]);
     expect(templateParams(redacted.params, redacted.templates)).toEqual({
       note: '<secret:probe>',
-      'account <secret:probe>': { name: '{{param:/account <secret:probe>/name}}', tags: ['<secret:probe>', 7] },
+      'account <secret:probe>': { name: '{{param:fill:/account <secret:probe>/name}}', tags: ['<secret:probe>', 7] },
     });
   });
 
@@ -167,7 +166,6 @@ describe('redactParams', () => {
 });
 
 describe('agent error codes', () => {
-  // Names every object inherits: an `in` check on the code table would take them as codes.
   const inherited = ['constructor', 'toString', '__proto__'];
 
   it.each(inherited)('refuses %s as a verdict errorCode', (errorCode) => {
@@ -177,7 +175,6 @@ describe('agent error codes', () => {
   });
 
   it.each(inherited)('does not take an error coded %s for an agent error', (code) => {
-    // A marked agent error from another realm whose code is not in the table.
     expect(isAgentError(Object.assign(new AgentError('ACTION_FAILED', 'x'), { code }))).toBe(false);
   });
 

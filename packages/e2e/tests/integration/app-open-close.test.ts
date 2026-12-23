@@ -1,11 +1,10 @@
-/** `app.open()` and `app.close()` on the web engine: close ends every tab and keeps the browser context, open opens the app again. */
 import { statSync } from 'node:fs';
 import path from 'node:path';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { expect as expectScreen } from 'e2e';
-import { launch } from '@e2e-dev/core';
+import { launch, prepare } from '@e2e-dev/core';
 import { web } from '@e2e-dev/web';
 import { resultByTitle, runProject } from '../helpers/run-project.ts';
 
@@ -15,7 +14,7 @@ describe('app.open() and app.close() on web', { timeout: 60_000 }, () => {
   beforeAll(async () => {
     server = createServer((request, response) => {
       response.setHeader('content-type', 'text/html');
-      response.end(request.url === '/' ? '<title>Page /</title><h1>Hello</h1>' : '<title>Page other</title><h1>Hello</h1>');
+      response.end(request.url === '/' ? '<title>Page /</title><h1 class="home">Hello</h1>' : '<title>Page other</title><h1 class="popup">Hello</h1>');
     });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     url = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`;
@@ -51,7 +50,7 @@ test('closed while recording', { video: 'on' }, async ({ app, screen, context })
   });
 
   it('serializes overlapping opens and first-screen navigations', async () => {
-    await using context = await launch(web(), { app: { url } });
+    await using context = await launch(web({ app: { url } }));
     const { app, screen } = context;
     await Promise.all([app.open(), app.open()]);
     expect(await context.screens()).toHaveLength(1);
@@ -67,7 +66,7 @@ test('closed while recording', { video: 'on' }, async ({ app, screen, context })
   });
 
   it('opens the app at its URL, closes every tab keeping cookies, and opens it again on the same screen', async () => {
-    const context = await launch(web(), { app: { url } });
+    const context = await launch(web({ app: { url } }));
     try {
       await expect(context.screen.title()).rejects.toMatchObject({ code: 'APP_NOT_OPEN' });
       await expect(context.screen.url()).rejects.toMatchObject({ code: 'APP_NOT_OPEN' });
@@ -77,7 +76,6 @@ test('closed while recording', { video: 'on' }, async ({ app, screen, context })
       await context.newScreen('/other');
       expect(await context.screens()).toHaveLength(2);
 
-      // A running app keeps the page and brings the first tab forward.
       await context.screen.navigate('/elsewhere');
       await (await context.screens())[1]!.activate();
       await context.app.open();
@@ -99,17 +97,16 @@ test('closed while recording', { video: 'on' }, async ({ app, screen, context })
       expect(await screen.isClosed()).toBe(false);
       expect(await context.screen.title()).toBe('Page /');
 
-      // A restart opens the app again, keeping the cookies.
       await context.app.open({ restart: true });
       expect(await context.screen.title()).toBe('Page /');
       expect((await context.cookies()).map((cookie) => cookie.name)).toEqual(['kept']);
     } finally {
-      await context.close();
+      await context.dispose();
     }
   });
 
   it('requires an open app before adding a tab and revives the first tab beside a popup', async () => {
-    await using context = await launch(web(), { app: { url } });
+    await using context = await launch(web({ app: { url } }));
     const { screen, app } = context;
     await expect(context.newScreen('/n')).rejects.toMatchObject({ code: 'APP_NOT_OPEN' });
     expect(await context.screens()).toHaveLength(0);
@@ -132,19 +129,20 @@ test('closed while recording', { video: 'on' }, async ({ app, screen, context })
     expect(await screen.url()).toBe(`${url}/`);
   });
 
-  it('rejects class assertions with a locator from another tab or context', async () => {
-    await using context = await launch(web(), { app: { url } });
+  it('evaluates locator class assertions in the tab or context that created the locator', async () => {
+    await using browser = prepare(web({ app: { url } }));
+    await using context = await launch(browser);
     await context.app.open();
     const popup = await context.newScreen('/popup');
-    const other = await context.create();
+    await using other = await launch(browser);
     await other.app.open();
-    for (const foreign of [popup, other.screen]) {
-      await expect(expectScreen(foreign).toHaveClass(context.screen.locator('h1'), 'paid')).rejects.toMatchObject({ code: 'INVALID_LOCATOR' });
-    }
+    await expectScreen(context.screen.locator('h1')).toHaveClass('home');
+    await expectScreen(popup.locator('h1')).toHaveClass('popup');
+    await expectScreen(other.screen.locator('h1')).toHaveClass('home');
   });
 
   it('opens a fresh tab on screen.navigate() after app.close()', async () => {
-    const context = await launch(web(), { app: { url } });
+    const context = await launch(web({ app: { url } }));
     try {
       await context.screen.navigate('/a');
       await context.app.close();
@@ -152,7 +150,7 @@ test('closed while recording', { video: 'on' }, async ({ app, screen, context })
       expect(await context.screen.url()).toBe(`${url}/b`);
       await context.screen.waitForURL('/b');
     } finally {
-      await context.close();
+      await context.dispose();
     }
   });
 });

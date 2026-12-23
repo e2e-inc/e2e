@@ -1,13 +1,12 @@
-/** Against the installed agent-device: the daemon stop a lease's release relies on, and the report it checks. */
-
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { createAgentDeviceClient, isAgentDeviceError } from 'agent-device';
+import { createAgentDeviceClient, ensureDaemon, isAgentDeviceError, stopDaemon, type DaemonStopReport } from 'agent-device';
 import { afterAll, expect, it, vi } from 'vitest';
-import { assertSessionsEnded, ProviderReleaseWarningError, releaseLease, stopDriver } from '../../src/lease/daemon.ts';
+import { localHost } from '../../src/local-host.ts';
+import { assertSessionsEnded, ProviderReleaseWarningError, releaseLease, stopAfterFailedStart, stopLeaseDaemon } from '../../src/lease/daemon.ts';
 import { agentDeviceLeases, agentDevicePlugin } from '../../src/lease/index.ts';
 
 vi.mock('agent-device', async (original) => {
@@ -17,20 +16,36 @@ vi.mock('agent-device', async (original) => {
 
 const dir = mkdtempSync(path.join(tmpdir(), 'lease-daemon-'));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
+const host = localHost({ ...process.env, HOME: dir, AGENT_DEVICE_HOME: dir });
+const gone = { stateDir: path.join(dir, 'state'), daemon: { pid: 2 ** 22 + 1, processStartTime: 'gone' }, started: true };
 
-it('stops a daemon that is not running without error before a lease was granted', async () => {
-  await expect(stopDriver(path.join(dir, 'state'), { PATH: process.env['PATH'], HOME: dir }, undefined, 'BrowserStack', AbortSignal.timeout(30_000))).resolves.toBeUndefined();
+it('stops a registered daemon using only the state directory when startup returned no handle', async () => {
+  const stateDir = path.join(dir, 'partial-start');
+  const connection = await ensureDaemon({ stateDir, host });
+  try {
+    await stopAfterFailedStart(stateDir, host, AbortSignal.timeout(30_000));
+    expect(await waitForDaemonExit(connection.daemon.pid)).toBe(true);
+  } finally {
+    await stopDaemon(connection, { host, clean: true });
+  }
+}, 40_000);
+
+it('stops a daemon that is no longer running without error before a lease was granted', async () => {
+  await expect(stopLeaseDaemon(gone, host, undefined, 'BrowserStack', AbortSignal.timeout(30_000))).resolves.toBeUndefined();
 });
 
 it('refuses to confirm a granted lease ended when no daemon is running to release it', async () => {
-  await expect(stopDriver(path.join(dir, 'state'), { PATH: process.env['PATH'], HOME: dir }, 'lease-1', 'BrowserStack', AbortSignal.timeout(30_000))).rejects.toThrow(
+  await expect(stopLeaseDaemon(gone, host, 'lease-1', 'BrowserStack', AbortSignal.timeout(30_000))).rejects.toThrow(
     'agent-device found no daemon running for lease lease-1, so nothing confirms its BrowserStack session ended',
   );
 });
 
-const report = (data: unknown) => JSON.stringify({ success: true, data });
-const graceful = (released: unknown[], pending: unknown[] = []) => report({ stopped: true, mode: 'graceful', providerReleases: { status: 'completed', released, pending }, warnings: [] });
-const notRunning = report({ stopped: false, mode: 'not-running', providerReleases: { status: 'completed', released: [], pending: [] }, warnings: [] });
+const report = (fields: Partial<DaemonStopReport>): DaemonStopReport => ({
+  stopped: true, mode: 'graceful', cleanupConfidence: 'known', claimsReleased: [], claimsOrphaned: [], claimsSuperseded: [], claimsUnattributable: [],
+  providerReleases: { status: 'completed', released: [], pending: [] }, warnings: [], clean: true, ...fields,
+});
+const graceful = (released: { leaseId: string; provider?: string }[], pending: { leaseId: string }[] = []) => report({ providerReleases: { status: 'completed', released, pending } });
+const notRunning = report({ stopped: false, mode: 'not-running', cleanupConfidence: 'unknown', providerReleases: { status: 'unknown', released: [], pending: null }, warnings: [], clean: false });
 
 it('accepts a graceful stop that released the lease, and any graceful stop before a grant', () => {
   expect(() => assertSessionsEnded(graceful([{ leaseId: 'l1', provider: 'browserstack' }]), 'l1', 'BrowserStack')).not.toThrow();
@@ -42,7 +57,7 @@ it('accepts no running daemon only before a lease was granted', () => {
   expect(() => assertSessionsEnded(notRunning, 'l1', 'BrowserStack')).toThrow('agent-device found no daemon running for lease l1, so nothing confirms its BrowserStack session ended');
 });
 
-it('refuses a graceful stop that did not release the granted lease, as from a daemon started after the granting one died', () => {
+it('refuses a graceful stop that did not release the granted lease', () => {
   expect(() => assertSessionsEnded(graceful([{ leaseId: 'l2', provider: 'browserstack' }]), 'l1', 'BrowserStack')).toThrow(
     'agent-device stopped without listing lease l1 as released, so nothing confirms its BrowserStack session ended',
   );
@@ -53,30 +68,24 @@ it('refuses a report with sessions still pending', () => {
 });
 
 it('refuses a forced stop whose cleanup is unknown, with the daemon\'s warning', () => {
-  const forced = report({ stopped: true, mode: 'forced', providerReleases: { status: 'unknown', released: [], pending: null }, warnings: ['The daemon was force-killed before provider lease state could be finalized. Provider allocations may remain active.'] });
+  const forced = report({ mode: 'forced', cleanupConfidence: 'unknown', providerReleases: { status: 'unknown', released: [], pending: null }, warnings: ['The daemon was force-killed before provider lease state could be finalized. Provider allocations may remain active.'] });
   expect(() => assertSessionsEnded(forced, 'l1', 'BrowserStack')).toThrow('agent-device could not confirm its BrowserStack sessions ended: The daemon was force-killed before provider lease state could be finalized. Provider allocations may remain active.');
+  expect(() => assertSessionsEnded(report({ providerReleases: { status: 'unknown', released: [], pending: null } }), undefined, 'BrowserStack')).toThrow(/^agent-device could not confirm its BrowserStack sessions ended$/);
 });
 
-it('refuses a report without provider releases, and one that is not JSON', () => {
-  expect(() => assertSessionsEnded(report({ stopped: true }), undefined, 'BrowserStack')).toThrow('agent-device could not confirm its BrowserStack sessions ended');
-  expect(() => assertSessionsEnded('killed', undefined, 'BrowserStack')).toThrow('agent-device stopped without a readable shutdown report; BrowserStack sessions may still be running');
-});
-
-it('accepts an unconfirmed or missing-lease stop report when leases.release already ended the session, while still rejecting pending or unreadable reports', () => {
-  const unknown = report({ stopped: true, mode: 'graceful', providerReleases: { status: 'unknown', released: [], pending: null }, warnings: ['The graceful shutdown report is unavailable.'] });
+it('accepts an unconfirmed or missing-lease stop report when leases.release already ended the session, while still rejecting pending reports', () => {
+  const unknown = report({ providerReleases: { status: 'unknown', released: [], pending: null }, warnings: ['The graceful shutdown report is unavailable.'] });
   expect(() => assertSessionsEnded(graceful([]), 'l1', 'BrowserStack', { sessionEnded: true })).not.toThrow();
   expect(() => assertSessionsEnded(notRunning, 'l1', 'BrowserStack', { sessionEnded: true })).not.toThrow();
   expect(() => assertSessionsEnded(unknown, 'l1', 'BrowserStack', { sessionEnded: true })).not.toThrow();
   expect(() => assertSessionsEnded(graceful([], [{ leaseId: 'l1' }]), 'l1', 'BrowserStack', { sessionEnded: true })).toThrow('agent-device stopped without ending 1 BrowserStack session(s)');
-  expect(() => assertSessionsEnded(report({ stopped: true }), 'l1', 'BrowserStack', { sessionEnded: true })).toThrow('agent-device could not confirm its BrowserStack sessions ended');
-  expect(() => assertSessionsEnded('killed', 'l1', 'BrowserStack', { sessionEnded: true })).toThrow('agent-device stopped without a readable shutdown report; BrowserStack sessions may still be running');
 });
 
 it('attaches to release a lease without spawning a daemon when none is running', async () => {
   const emptyState = path.join(dir, 'empty-state');
   let caught: unknown;
   try {
-    await releaseLease(emptyState, { leaseId: 'lease-1', tenant: 'browserstack', runId: 'run-1', leaseBackend: 'ios-instance', leaseProvider: 'browserstack' }, AbortSignal.timeout(10_000));
+    await releaseLease(emptyState, host, { leaseId: 'lease-1', tenant: 'browserstack', runId: 'run-1', leaseBackend: 'ios-instance', leaseProvider: 'browserstack' }, AbortSignal.timeout(10_000));
   } catch (error) {
     caught = error;
   }
@@ -86,7 +95,7 @@ it('attaches to release a lease without spawning a daemon when none is running',
 
 it('rejects when leases.release reports provider cleanup warnings even if released is true', async () => {
   const mockedClient = vi.mocked(createAgentDeviceClient);
-  const realClient = createAgentDeviceClient({ stateDir: path.join(dir, 'warn-state'), daemonLifecycle: 'attach' });
+  const realClient = createAgentDeviceClient({ stateDir: path.join(dir, 'warn-state') });
   mockedClient.mockReturnValueOnce({
     ...realClient,
     leases: {
@@ -103,7 +112,7 @@ it('rejects when leases.release reports provider cleanup warnings even if releas
   });
   let warningError: unknown;
   try {
-    await releaseLease(path.join(dir, 'warn-state'), { leaseId: 'lease-1', tenant: 'browserstack', runId: 'run-1', leaseBackend: 'ios-instance', leaseProvider: 'browserstack' }, AbortSignal.timeout(10_000));
+    await releaseLease(path.join(dir, 'warn-state'), host, { leaseId: 'lease-1', tenant: 'browserstack', runId: 'run-1', leaseBackend: 'ios-instance', leaseProvider: 'browserstack' }, AbortSignal.timeout(10_000));
   } catch (error) {
     warningError = error;
   }
@@ -221,12 +230,9 @@ it('stops the real daemon process within a 5 s budget when DELETE takes 1.5 s (p
       },
       async ({ leases, lease, env, pid }) => {
         const releasePromise = leases.release(lease, { runId: 'short-ok', targetName: 'android', env, signal: AbortSignal.timeout(5_000), timeoutMs: 5_000, log: () => undefined });
-        if (process.platform === 'win32') {
-          // Budgets below STOP_RESERVE_MS + MIN_RELEASE_RPC_MS (20 s) skip the RPC and fall back to daemon stop, whose Win32 SIGTERM leaves no shutdown report in agent-device@0.21.38.
-          await expect(releasePromise).rejects.toThrow('could not confirm its BrowserStack sessions ended');
-        } else {
-          await expect(releasePromise).resolves.toBeUndefined();
-        }
+        const [result] = await Promise.allSettled([releasePromise]);
+        const unconfirmed = expect.objectContaining({ message: expect.stringContaining('could not confirm its BrowserStack sessions ended') });
+        expect(result).toMatchObject(process.platform === 'win32' ? { status: 'rejected', reason: unconfirmed } : { status: 'fulfilled', value: undefined });
         expect(await waitForDaemonExit(pid)).toBe(true);
       },
     );
@@ -259,7 +265,6 @@ it('caps the RPC after 12 s and stops the real daemon process under a 30 s budge
   await withRealMockLease(
     'hung-30s',
     () => {
-      // Intentionally never respond so the 12 s RPC cap fires and daemon stop still has STOP_RESERVE_MS to shut down cleanly.
     },
     async ({ leases, lease, env, pid }) => {
       await expect(leases.release(lease, { runId: 'hung-30s', targetName: 'android', env, signal: AbortSignal.timeout(30_000), timeoutMs: 30_000, log: () => undefined })).rejects.toThrow('Timed out after 12000 ms waiting for lease RPC release');

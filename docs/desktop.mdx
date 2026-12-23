@@ -93,7 +93,7 @@ which runs on macOS and iOS.
 
 ## Point at your app
 
-Set the target's `app.appPath` to a built `.app` bundle on macOS, or to an
+Set the engine's `app.appPath` to a built `.app` bundle on macOS, or to an
 `.exe` on Windows. Or set `app.bundleId` to an installed app: a bundle id or
 name on macOS, such as `com.apple.calculator`, or an executable's name on
 Windows, such as `mspaint`, found through the registry's App Paths and then
@@ -115,8 +115,7 @@ export default {
   targets: [
     {
       name: 'mac',
-      engine: desktop(),
-      app: { appPath: 'build/MyApp.app' },
+      engine: desktop({ app: { appPath: 'build/MyApp.app' } }),
     },
   ],
   credentials: {
@@ -183,9 +182,6 @@ every member with its parameters, defaults, and errors.
 
 ## Work with several windows
 
-Available from `e2e` 0.27.0 with `@e2e-dev/desktop` 0.2.0: earlier releases
-read the active window through `screen`.
-
 Each window is a screen of the test's [`context`](/reference/context).
 `screen` is the app's first window for the whole test, with its sheets and
 open menus. `context.waitForScreen()` runs the step that opens another
@@ -213,8 +209,6 @@ The agent acts on one active window: the one a test made active with
 [Windows and the active window](/reference/desktop#windows-and-the-active-window).
 
 ## Test a menu bar app
-
-Available from `@e2e-dev/desktop` 0.2.0.
 
 On macOS, `screen` reads the app's status items, the ones it puts at the
 right of the menu bar, along with the active window. Each one is a `menuitem` under a
@@ -249,8 +243,8 @@ and what doesn't work without a window.
 | Not supported | `getByPlaceholder`, `toBeInViewport`, `toBeEmpty`, `blur`, `longPress`, `dragTo`, `setInputFiles`, tap `modifiers`, and `selectOption({ index })` fail with a message that says so. |
 | Secrets | Password fields never expose their value and are painted black in screenshots. A screenshot that can't cover one fails instead of saving. |
 
-`desktop()` takes four options: `snapshot`, `physicalInput`, `settle`, and
-`maxDepth`. See [Options](/reference/desktop#options).
+`desktop()` takes the app in `app`, and the options `snapshot`,
+`physicalInput`, `settle`, `maxDepth`, and `attach`. See [Options](/reference/desktop#options).
 
 ## Next
 

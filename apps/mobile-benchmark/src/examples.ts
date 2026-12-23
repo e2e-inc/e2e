@@ -20,8 +20,10 @@ import PermissionPrompt from "./Examples/PermissionPrompt";
 import PhotoPicker from "./Examples/PhotoPicker";
 import ProductCatalog from "./Examples/ProductCatalog";
 import SequentialOnboarding from "./Examples/SequentialOnboarding";
+import StackTransitions from "./Examples/StackTransitions";
 import StickyChrome from "./Examples/StickyChrome";
 import StripePaymentSheet from "./Examples/StripePaymentSheet";
+import TapAfterScroll from "./Examples/TapAfterScroll";
 import TextInputs from "./Examples/TextInputs";
 import VisionOnly from "./Examples/VisionOnly";
 import WebViewAccessibility from "./Examples/WebViewAccessibility";
@@ -34,13 +36,6 @@ export type Example = {
   screenOptions?: { headerShown?: boolean };
 };
 
-/**
- * Registry of benchmark examples. Each entry is a self-contained scenario the
- * QA agent must complete; every scenario ends in a deterministic success state
- * (testID "success-message" where the a11y tree is intact, on-screen success
- * text where it is deliberately broken). Add a new entry here whenever a hard
- * real-world case needs permanent gate coverage.
- */
 export const examples: Example[] = [
   {
     component: LoginForm,
@@ -182,9 +177,21 @@ export const examples: Example[] = [
     platform: "ios",
   },
   {
+    component: StackTransitions,
+    name: "Stack Transitions",
+    description:
+      "Push a step and act at once: tap a Continue button that sits where the previous step had one, with or without a header.",
+  },
+  {
     component: ControlInventory,
     name: "Control Inventory",
     description:
       "The deterministic contract surface: plain controls with every state exposed, one exercise per runner verb. Not a hard surface.",
+  },
+  {
+    component: TapAfterScroll,
+    name: "Tap After Scroll",
+    description:
+      "A long list for the deterministic suite: a fixed header shows the last pressed row and the press count. Not a hard surface.",
   },
 ];

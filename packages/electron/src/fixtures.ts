@@ -1,13 +1,6 @@
-/**
- * What an `electron()` target adds to a test's `context` and to each of its
- * screens, as types only: what the package's public entries declare, apart
- * from the engine's own modules.
- */
-
-import type { EngineExtension, Expectable, TestWindowContext, Locator, TextMatch } from '@e2e-dev/core/engine';
+import type { EngineExtensionOf, ContextBase, WindowScreens, Locator } from '@e2e-dev/core/engine';
 import type { ActionOptions, App, AppOpenOptions, Keyboard, WindowScreen } from '@e2e-dev/core';
 import type { DialogHandler } from './dialogs.ts';
-import type { ElectronScreenMembers } from './screen-members.ts';
 
 /**
  * The main process's `electron` module, as a function passed to `evaluate`
@@ -22,7 +15,7 @@ export type ElectronMainModule = typeof import('electron');
  * them without `restart`. The next launch uses the target's defaults.
  */
 export interface ElectronAppOpenOptions extends AppOpenOptions {
-  /** Arguments after the target's `app.launchArguments`: the app's own switches and Chromium's. */
+  /** Arguments after the engine's `app.launchArguments`: the app's own switches and Chromium's. */
   readonly launchArguments?: readonly string[] | undefined;
   /** Variables over the engine's `env`. Never `ELECTRON_RUN_AS_NODE` or `NODE_OPTIONS`. */
   readonly env?: Readonly<Record<string, string>> | undefined;
@@ -148,18 +141,6 @@ export interface ElectronMouse {
   wheel(deltaX: number, deltaY: number): Promise<void>;
 }
 
-/** Window assertions for `expect(screen)`, polled until the assertion timeout or `timeout`. */
-export interface ElectronExpectation {
-  /** The same matchers, negated. */
-  readonly not: ElectronExpectation;
-  /** The window's URL: a string is an absolute URL, compared as one; a `RegExp` is tested against it. */
-  toHaveURL(expected: string | RegExp, options?: { readonly ignoreCase?: boolean; readonly timeout?: number }): Promise<void>;
-  /** The window's title, the document's or else the OS window's. */
-  toHaveTitle(expected: TextMatch, options?: { readonly timeout?: number }): Promise<void>;
-  /** The `class` attribute of the one node `target` matches: a string is the whole class list, a `RegExp` is tested against it. */
-  toHaveClass(target: Locator, expected: TextMatch, options?: { readonly timeout?: number }): Promise<void>;
-}
-
 /** Dialog and download handlers shared by the windows in one context. */
 export interface ElectronContextMembers {
   /**
@@ -183,7 +164,7 @@ export interface ElectronContextMembers {
  * One window of the app as a screen of the test's `context`: everything
  * `screen` has, on that window, whichever one is active.
  */
-export interface ElectronScreen extends WindowScreen, Expectable<ElectronExpectation> {
+export interface ElectronScreen extends WindowScreen {
   /**
    * The window's page's current URL. Rejects with `ACTION_FAILED` once the
    * window has closed, and on `screen` while the app runs no open window or
@@ -230,21 +211,14 @@ export interface ElectronMetadata {
 }
 
 /** What an Electron handle's `extend` returns, as the `electron()` engine's type carries it. */
-export type ElectronExtension = EngineExtension<ElectronContextMembers, ElectronMetadata, {}, ElectronScreenMembers, true, ElectronApp>;
+export type ElectronExtension = EngineExtensionOf<ElectronContext>;
 
 /**
  * The test's `context` on an `electron()` target: the app, each of its
  * windows as a screen, and its dialogs and downloads, flat on it:
  * `context.onDialog()`, `context.waitForDownload()`.
  */
-export interface ElectronContext extends TestWindowContext<ElectronScreen, 'electron', ElectronMetadata>, ElectronContextMembers {
-  readonly metadata: ElectronMetadata;
-  readonly app: ElectronApp;
-}
-
-/** What a session on an `electron()` target holds beside `app`: `context` and `screen` with each window's own members. */
-export interface ElectronFixtures {
-  readonly app: ElectronApp;
-  readonly context: ElectronContext;
+export interface ElectronContext extends ContextBase<'electron', ElectronMetadata>, WindowScreens<ElectronScreen>, ElectronContextMembers {
   readonly screen: ElectronScreen;
+  readonly app: ElectronApp;
 }

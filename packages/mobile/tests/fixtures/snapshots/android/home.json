@@ -3,8 +3,8 @@
     {
       "index": 0,
       "type": "android.widget.TextView",
-      "label": "1:47",
-      "contentDescription": "1:47 PM",
+      "label": "5:40",
+      "contentDescription": "5:40 PM",
       "enabled": true,
       "selected": false,
       "editable": false,
@@ -13,10 +13,10 @@
       "identifier": "com.android.systemui:id/clock",
       "bundleId": "com.android.systemui",
       "rect": {
-        "x": 47,
-        "y": 47,
-        "width": 104,
-        "height": 43
+        "x": 4.190476190476191,
+        "y": 3.8095238095238093,
+        "width": 39.61904761904762,
+        "height": 16.38095238095238
       },
       "visibleToUser": true,
       "depth": 0,
@@ -26,52 +26,6 @@
     },
     {
       "index": 1,
-      "type": "android.widget.ImageView",
-      "label": "Clock notification: ",
-      "text": "",
-      "enabled": true,
-      "selected": false,
-      "editable": false,
-      "password": false,
-      "hintShowing": false,
-      "bundleId": "com.android.systemui",
-      "rect": {
-        "x": 151,
-        "y": 1,
-        "width": 58,
-        "height": 135
-      },
-      "visibleToUser": true,
-      "depth": 0,
-      "systemBar": "status",
-      "ref": "e2",
-      "kind": "image"
-    },
-    {
-      "index": 2,
-      "type": "android.widget.ImageView",
-      "label": "Android System notification: ",
-      "text": "",
-      "enabled": true,
-      "selected": false,
-      "editable": false,
-      "password": false,
-      "hintShowing": false,
-      "bundleId": "com.android.systemui",
-      "rect": {
-        "x": 209,
-        "y": 1,
-        "width": 58,
-        "height": 135
-      },
-      "visibleToUser": true,
-      "depth": 0,
-      "systemBar": "status",
-      "ref": "e3",
-      "kind": "image"
-    },
-    {
-      "index": 3,
       "type": "android.widget.ImageView",
       "label": "Wifi signal full.",
       "text": "",
@@ -83,19 +37,19 @@
       "identifier": "com.android.systemui:id/wifi_signal",
       "bundleId": "com.android.systemui",
       "rect": {
-        "x": 891,
-        "y": 48,
-        "width": 39,
-        "height": 39
+        "x": 339.42857142857144,
+        "y": 4.190476190476191,
+        "width": 14.857142857142858,
+        "height": 14.857142857142858
       },
       "visibleToUser": true,
       "depth": 0,
       "systemBar": "status",
-      "ref": "e4",
+      "ref": "e2",
       "kind": "image"
     },
     {
-      "index": 4,
+      "index": 2,
       "type": "android.widget.FrameLayout",
       "label": "T-Mobile, one bar.",
       "text": "",
@@ -107,10 +61,57 @@
       "identifier": "com.android.systemui:id/mobile_combo",
       "bundleId": "com.android.systemui",
       "rect": {
-        "x": 930,
-        "y": 39,
-        "width": 39,
-        "height": 58
+        "x": 354.2857142857143,
+        "y": 0.7619047619047619,
+        "width": 14.857142857142858,
+        "height": 22.095238095238095
+      },
+      "visibleToUser": true,
+      "depth": 0,
+      "systemBar": "status",
+      "ref": "e3",
+      "kind": "group"
+    },
+    {
+      "index": 3,
+      "type": "android.widget.ImageView",
+      "enabled": true,
+      "selected": false,
+      "editable": false,
+      "password": false,
+      "hintShowing": false,
+      "identifier": "com.android.systemui:id/mobile_signal",
+      "bundleId": "com.android.systemui",
+      "rect": {
+        "x": 354.2857142857143,
+        "y": 4.190476190476191,
+        "width": 14.857142857142858,
+        "height": 14.857142857142858
+      },
+      "visibleToUser": true,
+      "depth": 1,
+      "parentIndex": 2,
+      "systemBar": "status",
+      "ref": "e4",
+      "kind": "image"
+    },
+    {
+      "index": 4,
+      "type": "android.widget.LinearLayout",
+      "label": "Battery charging, 100 percent.",
+      "text": "",
+      "enabled": true,
+      "selected": false,
+      "editable": false,
+      "password": false,
+      "hintShowing": false,
+      "identifier": "com.android.systemui:id/battery",
+      "bundleId": "com.android.systemui",
+      "rect": {
+        "x": 375.23809523809524,
+        "y": 5.333333333333333,
+        "width": 7.619047619047619,
+        "height": 12.952380952380953
       },
       "visibleToUser": true,
       "depth": 0,
@@ -126,13 +127,12 @@
       "editable": false,
       "password": false,
       "hintShowing": false,
-      "identifier": "com.android.systemui:id/mobile_signal",
       "bundleId": "com.android.systemui",
       "rect": {
-        "x": 930,
-        "y": 48,
-        "width": 39,
-        "height": 39
+        "x": 375.23809523809524,
+        "y": 5.333333333333333,
+        "width": 7.619047619047619,
+        "height": 12.952380952380953
       },
       "visibleToUser": true,
       "depth": 1,
@@ -143,49 +143,44 @@
     },
     {
       "index": 6,
-      "type": "android.widget.LinearLayout",
-      "label": "Battery charging, 100 percent.",
-      "text": "",
+      "type": "android.widget.FrameLayout",
       "enabled": true,
       "selected": false,
       "editable": false,
       "password": false,
       "hintShowing": false,
-      "identifier": "com.android.systemui:id/battery",
-      "bundleId": "com.android.systemui",
+      "bundleId": "dev.e2e.benchmark",
       "rect": {
-        "x": 985,
-        "y": 51,
-        "width": 20,
-        "height": 34
+        "x": 0,
+        "y": 24,
+        "width": 411.42857142857144,
+        "height": 890.2857142857143
       },
       "visibleToUser": true,
       "depth": 0,
-      "systemBar": "status",
       "ref": "e7",
       "kind": "group"
     },
     {
       "index": 7,
-      "type": "android.widget.ImageView",
+      "type": "android.widget.LinearLayout",
       "enabled": true,
       "selected": false,
       "editable": false,
       "password": false,
       "hintShowing": false,
-      "bundleId": "com.android.systemui",
+      "bundleId": "dev.e2e.benchmark",
       "rect": {
-        "x": 985,
-        "y": 51,
-        "width": 20,
-        "height": 34
+        "x": 0,
+        "y": 24,
+        "width": 411.42857142857144,
+        "height": 890.2857142857143
       },
       "visibleToUser": true,
       "depth": 1,
       "parentIndex": 6,
-      "systemBar": "status",
       "ref": "e8",
-      "kind": "image"
+      "kind": "group"
     },
     {
       "index": 8,
@@ -198,12 +193,13 @@
       "bundleId": "dev.e2e.benchmark",
       "rect": {
         "x": 0,
-        "y": 136,
-        "width": 1080,
-        "height": 2264
+        "y": 24,
+        "width": 411.42857142857144,
+        "height": 890.2857142857143
       },
       "visibleToUser": true,
-      "depth": 0,
+      "depth": 2,
+      "parentIndex": 7,
       "ref": "e9",
       "kind": "group"
     },
@@ -215,15 +211,16 @@
       "editable": false,
       "password": false,
       "hintShowing": false,
+      "identifier": "dev.e2e.benchmark:id/action_bar_root",
       "bundleId": "dev.e2e.benchmark",
       "rect": {
         "x": 0,
-        "y": 136,
-        "width": 1080,
-        "height": 2264
+        "y": 24,
+        "width": 411.42857142857144,
+        "height": 890.2857142857143
       },
       "visibleToUser": true,
-      "depth": 1,
+      "depth": 3,
       "parentIndex": 8,
       "ref": "e10",
       "kind": "group"
@@ -236,66 +233,65 @@
       "editable": false,
       "password": false,
       "hintShowing": false,
+      "identifier": "android:id/content",
       "bundleId": "dev.e2e.benchmark",
       "rect": {
         "x": 0,
-        "y": 136,
-        "width": 1080,
-        "height": 2264
+        "y": 24,
+        "width": 411.42857142857144,
+        "height": 890.2857142857143
       },
       "visibleToUser": true,
-      "depth": 2,
+      "depth": 4,
       "parentIndex": 9,
       "ref": "e11",
       "kind": "group"
     },
     {
       "index": 11,
-      "type": "android.widget.LinearLayout",
+      "type": "android.widget.FrameLayout",
       "enabled": true,
       "selected": false,
       "editable": false,
       "password": false,
       "hintShowing": false,
-      "identifier": "dev.e2e.benchmark:id/action_bar_root",
       "bundleId": "dev.e2e.benchmark",
       "rect": {
         "x": 0,
-        "y": 136,
-        "width": 1080,
-        "height": 2264
+        "y": 24,
+        "width": 411.42857142857144,
+        "height": 890.2857142857143
       },
       "visibleToUser": true,
-      "depth": 3,
+      "depth": 5,
       "parentIndex": 10,
       "ref": "e12",
       "kind": "group"
     },
     {
       "index": 12,
-      "type": "android.widget.FrameLayout",
+      "type": "android.view.ViewGroup",
       "enabled": true,
       "selected": false,
       "editable": false,
       "password": false,
       "hintShowing": false,
-      "identifier": "android:id/content",
       "bundleId": "dev.e2e.benchmark",
       "rect": {
         "x": 0,
-        "y": 136,
-        "width": 1080,
-        "height": 2264
+        "y": 24,
+        "width": 411.42857142857144,
+        "height": 890.2857142857143
       },
       "visibleToUser": true,
-      "depth": 4,
+      "depth": 6,
       "parentIndex": 11,
       "ref": "e13",
       "kind": "group"
     },
     {
       "index": 13,
-      "type": "android.widget.FrameLayout",
+      "type": "android.view.ViewGroup",
       "enabled": true,
       "selected": false,
       "editable": false,
@@ -304,60 +300,18 @@
       "bundleId": "dev.e2e.benchmark",
       "rect": {
         "x": 0,
-        "y": 136,
-        "width": 1080,
-        "height": 2264
+        "y": 24,
+        "width": 411.42857142857144,
+        "height": 890.2857142857143
       },
       "visibleToUser": true,
-      "depth": 5,
+      "depth": 7,
       "parentIndex": 12,
       "ref": "e14",
       "kind": "group"
     },
     {
       "index": 14,
-      "type": "android.view.ViewGroup",
-      "enabled": true,
-      "selected": false,
-      "editable": false,
-      "password": false,
-      "hintShowing": false,
-      "bundleId": "dev.e2e.benchmark",
-      "rect": {
-        "x": 0,
-        "y": 136,
-        "width": 1080,
-        "height": 2264
-      },
-      "visibleToUser": true,
-      "depth": 6,
-      "parentIndex": 13,
-      "ref": "e15",
-      "kind": "group"
-    },
-    {
-      "index": 15,
-      "type": "android.view.ViewGroup",
-      "enabled": true,
-      "selected": false,
-      "editable": false,
-      "password": false,
-      "hintShowing": false,
-      "bundleId": "dev.e2e.benchmark",
-      "rect": {
-        "x": 0,
-        "y": 136,
-        "width": 1080,
-        "height": 2264
-      },
-      "visibleToUser": true,
-      "depth": 7,
-      "parentIndex": 14,
-      "ref": "e16",
-      "kind": "group"
-    },
-    {
-      "index": 16,
       "type": "android.widget.ScrollView",
       "enabled": true,
       "selected": false,
@@ -367,18 +321,18 @@
       "bundleId": "dev.e2e.benchmark",
       "rect": {
         "x": 0,
-        "y": 136,
-        "width": 1080,
-        "height": 2264
+        "y": 24,
+        "width": 411.42857142857144,
+        "height": 890.2857142857143
       },
       "visibleToUser": true,
       "depth": 8,
-      "parentIndex": 15,
-      "ref": "e17",
+      "parentIndex": 13,
+      "ref": "e15",
       "kind": "scroll-area"
     },
     {
-      "index": 17,
+      "index": 15,
       "type": "android.widget.TextView",
       "label": "Benchmark Examples",
       "enabled": true,
@@ -388,19 +342,19 @@
       "hintShowing": false,
       "bundleId": "dev.e2e.benchmark",
       "rect": {
-        "x": 42,
-        "y": 174,
-        "width": 514,
-        "height": 71
+        "x": 16,
+        "y": 38.476190476190474,
+        "width": 195.8095238095238,
+        "height": 27.047619047619047
       },
       "visibleToUser": true,
       "depth": 9,
-      "parentIndex": 16,
-      "ref": "e18",
+      "parentIndex": 14,
+      "ref": "e16",
       "kind": "text"
     },
     {
-      "index": 18,
+      "index": 16,
       "type": "android.view.ViewGroup",
       "enabled": true,
       "selected": false,
@@ -410,15 +364,58 @@
       "bundleId": "dev.e2e.benchmark",
       "rect": {
         "x": 0,
-        "y": 283,
-        "width": 1080,
-        "height": 2117
+        "y": 80,
+        "width": 411.42857142857144,
+        "height": 834.2857142857143
       },
       "visibleToUser": true,
       "depth": 9,
-      "parentIndex": 16,
-      "ref": "e19",
+      "parentIndex": 14,
+      "ref": "e17",
       "kind": "group"
+    },
+    {
+      "index": 17,
+      "type": "android.view.ViewGroup",
+      "enabled": true,
+      "selected": false,
+      "editable": false,
+      "password": false,
+      "hintShowing": false,
+      "bundleId": "dev.e2e.benchmark",
+      "rect": {
+        "x": 0,
+        "y": 80,
+        "width": 411.42857142857144,
+        "height": 834.2857142857143
+      },
+      "visibleToUser": true,
+      "depth": 10,
+      "parentIndex": 16,
+      "ref": "e18",
+      "kind": "group"
+    },
+    {
+      "index": 18,
+      "type": "android.widget.ScrollView",
+      "enabled": true,
+      "selected": false,
+      "editable": false,
+      "password": false,
+      "hintShowing": false,
+      "bundleId": "dev.e2e.benchmark",
+      "rect": {
+        "x": 0,
+        "y": 80,
+        "width": 411.42857142857144,
+        "height": 834.2857142857143
+      },
+      "visibleToUser": true,
+      "hittable": true,
+      "depth": 11,
+      "parentIndex": 17,
+      "ref": "e19",
+      "kind": "scroll-area"
     },
     {
       "index": 19,
@@ -431,61 +428,18 @@
       "bundleId": "dev.e2e.benchmark",
       "rect": {
         "x": 0,
-        "y": 283,
-        "width": 1080,
-        "height": 2117
+        "y": 80,
+        "width": 411.42857142857144,
+        "height": 572.1904761904761
       },
       "visibleToUser": true,
-      "depth": 10,
+      "depth": 12,
       "parentIndex": 18,
       "ref": "e20",
       "kind": "group"
     },
     {
       "index": 20,
-      "type": "android.widget.ScrollView",
-      "enabled": true,
-      "selected": false,
-      "editable": false,
-      "password": false,
-      "hintShowing": false,
-      "bundleId": "dev.e2e.benchmark",
-      "rect": {
-        "x": 0,
-        "y": 283,
-        "width": 1080,
-        "height": 2117
-      },
-      "visibleToUser": true,
-      "hittable": true,
-      "depth": 11,
-      "parentIndex": 19,
-      "ref": "e21",
-      "kind": "scroll-area"
-    },
-    {
-      "index": 21,
-      "type": "android.view.ViewGroup",
-      "enabled": true,
-      "selected": false,
-      "editable": false,
-      "password": false,
-      "hintShowing": false,
-      "bundleId": "dev.e2e.benchmark",
-      "rect": {
-        "x": 0,
-        "y": 283,
-        "width": 1080,
-        "height": 1386
-      },
-      "visibleToUser": true,
-      "depth": 12,
-      "parentIndex": 20,
-      "ref": "e22",
-      "kind": "group"
-    },
-    {
-      "index": 22,
       "type": "android.view.ViewGroup",
       "label": "Login Form. Fill credentials, handle validation errors, reach the logged-in state.",
       "text": "",
@@ -498,19 +452,19 @@
       "bundleId": "dev.e2e.benchmark",
       "rect": {
         "x": 0,
-        "y": 283,
-        "width": 540,
-        "height": 116
+        "y": 80,
+        "width": 205.71428571428572,
+        "height": 44.19047619047619
       },
       "visibleToUser": true,
       "hittable": true,
       "depth": 13,
-      "parentIndex": 21,
-      "ref": "e23",
+      "parentIndex": 19,
+      "ref": "e21",
       "kind": "group"
     },
     {
-      "index": 23,
+      "index": 21,
       "type": "android.widget.TextView",
       "label": "Login Form",
       "enabled": true,
@@ -520,19 +474,19 @@
       "hintShowing": false,
       "bundleId": "dev.e2e.benchmark",
       "rect": {
-        "x": 31,
-        "y": 316,
-        "width": 477,
-        "height": 47
+        "x": 11.80952380952381,
+        "y": 92.57142857142857,
+        "width": 181.71428571428572,
+        "height": 17.904761904761905
       },
       "visibleToUser": true,
       "depth": 14,
-      "parentIndex": 22,
-      "ref": "e24",
+      "parentIndex": 20,
+      "ref": "e22",
       "kind": "text"
     },
     {
-      "index": 24,
+      "index": 22,
       "type": "android.view.ViewGroup",
       "label": "Infinite Scroll List. Scroll a paginated list until a target item deep in the list is found.",
       "text": "",
@@ -544,20 +498,20 @@
       "identifier": "Infinite Scroll List",
       "bundleId": "dev.e2e.benchmark",
       "rect": {
-        "x": 540,
-        "y": 283,
-        "width": 540,
-        "height": 116
+        "x": 205.71428571428572,
+        "y": 80,
+        "width": 205.71428571428572,
+        "height": 44.19047619047619
       },
       "visibleToUser": true,
       "hittable": true,
       "depth": 13,
-      "parentIndex": 21,
-      "ref": "e25",
+      "parentIndex": 19,
+      "ref": "e23",
       "kind": "group"
     },
     {
-      "index": 25,
+      "index": 23,
       "type": "android.widget.TextView",
       "label": "Infinite Scroll List",
       "enabled": true,
@@ -567,19 +521,19 @@
       "hintShowing": false,
       "bundleId": "dev.e2e.benchmark",
       "rect": {
-        "x": 571,
-        "y": 316,
-        "width": 477,
-        "height": 47
+        "x": 217.52380952380952,
+        "y": 92.57142857142857,
+        "width": 181.71428571428572,
+        "height": 17.904761904761905
       },
       "visibleToUser": true,
       "depth": 14,
-      "parentIndex": 24,
-      "ref": "e26",
+      "parentIndex": 22,
+      "ref": "e24",
       "kind": "text"
     },
     {
-      "index": 26,
+      "index": 24,
       "type": "android.view.ViewGroup",
       "label": "Modal Flow. Open a modal, confirm a native alert, and land on the success state.",
       "text": "",
@@ -592,19 +546,19 @@
       "bundleId": "dev.e2e.benchmark",
       "rect": {
         "x": 0,
-        "y": 399,
-        "width": 540,
-        "height": 115
+        "y": 124.19047619047619,
+        "width": 205.71428571428572,
+        "height": 43.80952380952381
       },
       "visibleToUser": true,
       "hittable": true,
       "depth": 13,
-      "parentIndex": 21,
-      "ref": "e27",
+      "parentIndex": 19,
+      "ref": "e25",
       "kind": "group"
     },
     {
-      "index": 27,
+      "index": 25,
       "type": "android.widget.TextView",
       "label": "Modal Flow",
       "enabled": true,
@@ -614,19 +568,19 @@
       "hintShowing": false,
       "bundleId": "dev.e2e.benchmark",
       "rect": {
-        "x": 31,
-        "y": 432,
-        "width": 477,
-        "height": 47
+        "x": 11.80952380952381,
+        "y": 136.76190476190476,
+        "width": 181.71428571428572,
+        "height": 17.904761904761905
       },
       "visibleToUser": true,
       "depth": 14,
-      "parentIndex": 26,
-      "ref": "e28",
+      "parentIndex": 24,
+      "ref": "e26",
       "kind": "text"
     },
     {
-      "index": 28,
+      "index": 26,
       "type": "android.view.ViewGroup",
       "label": "Bottom Tabs. Navigate between tabs and complete an action on the last tab.",
       "text": "",
@@ -638,20 +592,20 @@
       "identifier": "Bottom Tabs",
       "bundleId": "dev.e2e.benchmark",
       "rect": {
-        "x": 540,
-        "y": 399,
-        "width": 540,
-        "height": 115
+        "x": 205.71428571428572,
+        "y": 124.19047619047619,
+        "width": 205.71428571428572,
+        "height": 43.80952380952381
       },
       "visibleToUser": true,
       "hittable": true,
       "depth": 13,
-      "parentIndex": 21,
-      "ref": "e29",
+      "parentIndex": 19,
+      "ref": "e27",
       "kind": "group"
     },
     {
-      "index": 29,
+      "index": 27,
       "type": "android.widget.TextView",
       "label": "Bottom Tabs",
       "enabled": true,
@@ -661,19 +615,19 @@
       "hintShowing": false,
       "bundleId": "dev.e2e.benchmark",
       "rect": {
-        "x": 571,
-        "y": 432,
-        "width": 477,
-        "height": 47
+        "x": 217.52380952380952,
+        "y": 136.76190476190476,
+        "width": 181.71428571428572,
+        "height": 17.904761904761905
       },
       "visibleToUser": true,
       "depth": 14,
-      "parentIndex": 28,
-      "ref": "e30",
+      "parentIndex": 26,
+      "ref": "e28",
       "kind": "text"
     },
     {
-      "index": 30,
+      "index": 28,
       "type": "android.view.ViewGroup",
       "label": "Text Input Variations. Fill secure, multiline, and numeric inputs to unlock the submit button.",
       "text": "",
@@ -686,19 +640,19 @@
       "bundleId": "dev.e2e.benchmark",
       "rect": {
         "x": 0,
-        "y": 514,
-        "width": 540,
-        "height": 116
+        "y": 168,
+        "width": 205.71428571428572,
+        "height": 44.19047619047619
       },
       "visibleToUser": true,
       "hittable": true,
       "depth": 13,
-      "parentIndex": 21,
-      "ref": "e31",
+      "parentIndex": 19,
+      "ref": "e29",
       "kind": "group"
     },
     {
-      "index": 31,
+      "index": 29,
       "type": "android.widget.TextView",
       "label": "Text Input Variations",
       "enabled": true,
@@ -708,19 +662,19 @@
       "hintShowing": false,
       "bundleId": "dev.e2e.benchmark",
       "rect": {
-        "x": 31,
-        "y": 547,
-        "width": 477,
-        "height": 47
+        "x": 11.80952380952381,
+        "y": 180.57142857142858,
+        "width": 181.71428571428572,
+        "height": 17.904761904761905
       },
       "visibleToUser": true,
       "depth": 14,
-      "parentIndex": 30,
-      "ref": "e32",
+      "parentIndex": 28,
+      "ref": "e30",
       "kind": "text"
     },
     {
-      "index": 32,
+      "index": 30,
       "type": "android.view.ViewGroup",
       "label": "Broken Accessibility. Whole screen merged into one a11y node (accessible=true) — snapshot is useless, vision required.",
       "text": "",
@@ -732,20 +686,20 @@
       "identifier": "Broken Accessibility",
       "bundleId": "dev.e2e.benchmark",
       "rect": {
-        "x": 540,
-        "y": 514,
-        "width": 540,
-        "height": 116
+        "x": 205.71428571428572,
+        "y": 168,
+        "width": 205.71428571428572,
+        "height": 44.19047619047619
       },
       "visibleToUser": true,
       "hittable": true,
       "depth": 13,
-      "parentIndex": 21,
-      "ref": "e33",
+      "parentIndex": 19,
+      "ref": "e31",
       "kind": "group"
     },
     {
-      "index": 33,
+      "index": 31,
       "type": "android.widget.TextView",
       "label": "Broken Accessibility",
       "enabled": true,
@@ -755,19 +709,19 @@
       "hintShowing": false,
       "bundleId": "dev.e2e.benchmark",
       "rect": {
-        "x": 571,
-        "y": 547,
-        "width": 477,
-        "height": 47
+        "x": 217.52380952380952,
+        "y": 180.57142857142858,
+        "width": 181.71428571428572,
+        "height": 17.904761904761905
       },
       "visibleToUser": true,
       "depth": 14,
-      "parentIndex": 32,
-      "ref": "e34",
+      "parentIndex": 30,
+      "ref": "e32",
       "kind": "text"
     },
     {
-      "index": 34,
+      "index": 32,
       "type": "android.view.ViewGroup",
       "label": "Vision Only. A11y tree fully hidden like a canvas-rendered (Flutter-style) app — pure pixel-driven flow.",
       "text": "",
@@ -780,19 +734,19 @@
       "bundleId": "dev.e2e.benchmark",
       "rect": {
         "x": 0,
-        "y": 630,
-        "width": 540,
-        "height": 115
+        "y": 212.1904761904762,
+        "width": 205.71428571428572,
+        "height": 43.80952380952381
       },
       "visibleToUser": true,
       "hittable": true,
       "depth": 13,
-      "parentIndex": 21,
-      "ref": "e35",
+      "parentIndex": 19,
+      "ref": "e33",
       "kind": "group"
     },
     {
-      "index": 35,
+      "index": 33,
       "type": "android.widget.TextView",
       "label": "Vision Only",
       "enabled": true,
@@ -802,19 +756,19 @@
       "hintShowing": false,
       "bundleId": "dev.e2e.benchmark",
       "rect": {
-        "x": 31,
-        "y": 663,
-        "width": 477,
-        "height": 47
+        "x": 11.80952380952381,
+        "y": 224.76190476190476,
+        "width": 181.71428571428572,
+        "height": 17.904761904761905
       },
       "visibleToUser": true,
       "depth": 14,
-      "parentIndex": 34,
-      "ref": "e36",
+      "parentIndex": 32,
+      "ref": "e34",
       "kind": "text"
     },
     {
-      "index": 36,
+      "index": 34,
       "type": "android.view.ViewGroup",
       "label": "Gestures. Long-press, swipe left, and double-tap targets in sequence.",
       "text": "",
@@ -826,20 +780,20 @@
       "identifier": "Gestures",
       "bundleId": "dev.e2e.benchmark",
       "rect": {
-        "x": 540,
-        "y": 630,
-        "width": 540,
-        "height": 115
+        "x": 205.71428571428572,
+        "y": 212.1904761904762,
+        "width": 205.71428571428572,
+        "height": 43.80952380952381
       },
       "visibleToUser": true,
       "hittable": true,
       "depth": 13,
-      "parentIndex": 21,
-      "ref": "e37",
+      "parentIndex": 19,
+      "ref": "e35",
       "kind": "group"
     },
     {
-      "index": 37,
+      "index": 35,
       "type": "android.widget.TextView",
       "label": "Gestures",
       "enabled": true,
@@ -849,19 +803,19 @@
       "hintShowing": false,
       "bundleId": "dev.e2e.benchmark",
       "rect": {
-        "x": 571,
-        "y": 663,
-        "width": 477,
-        "height": 47
+        "x": 217.52380952380952,
+        "y": 224.76190476190476,
+        "width": 181.71428571428572,
+        "height": 17.904761904761905
       },
       "visibleToUser": true,
       "depth": 14,
-      "parentIndex": 36,
-      "ref": "e38",
+      "parentIndex": 34,
+      "ref": "e36",
       "kind": "text"
     },
     {
-      "index": 38,
+      "index": 36,
       "type": "android.view.ViewGroup",
       "label": "Async States. Wait out a loading screen, pull to refresh, and catch a transient toast.",
       "text": "",
@@ -874,19 +828,19 @@
       "bundleId": "dev.e2e.benchmark",
       "rect": {
         "x": 0,
-        "y": 745,
-        "width": 540,
-        "height": 116
+        "y": 256,
+        "width": 205.71428571428572,
+        "height": 44.19047619047619
       },
       "visibleToUser": true,
       "hittable": true,
       "depth": 13,
-      "parentIndex": 21,
-      "ref": "e39",
+      "parentIndex": 19,
+      "ref": "e37",
       "kind": "group"
     },
     {
-      "index": 39,
+      "index": 37,
       "type": "android.widget.TextView",
       "label": "Async States",
       "enabled": true,
@@ -896,19 +850,19 @@
       "hintShowing": false,
       "bundleId": "dev.e2e.benchmark",
       "rect": {
-        "x": 31,
-        "y": 778,
-        "width": 477,
-        "height": 47
+        "x": 11.80952380952381,
+        "y": 268.57142857142856,
+        "width": 181.71428571428572,
+        "height": 17.904761904761905
       },
       "visibleToUser": true,
       "depth": 14,
-      "parentIndex": 38,
-      "ref": "e40",
+      "parentIndex": 36,
+      "ref": "e38",
       "kind": "text"
     },
     {
-      "index": 40,
+      "index": 38,
       "type": "android.view.ViewGroup",
       "label": "Debounced Search. Type into a debounced search field, wait for async results, select the target.",
       "text": "",
@@ -920,20 +874,20 @@
       "identifier": "Debounced Search",
       "bundleId": "dev.e2e.benchmark",
       "rect": {
-        "x": 540,
-        "y": 745,
-        "width": 540,
-        "height": 116
+        "x": 205.71428571428572,
+        "y": 256,
+        "width": 205.71428571428572,
+        "height": 44.19047619047619
       },
       "visibleToUser": true,
       "hittable": true,
       "depth": 13,
-      "parentIndex": 21,
-      "ref": "e41",
+      "parentIndex": 19,
+      "ref": "e39",
       "kind": "group"
     },
     {
-      "index": 41,
+      "index": 39,
       "type": "android.widget.TextView",
       "label": "Debounced Search",
       "enabled": true,
@@ -943,19 +897,19 @@
       "hintShowing": false,
       "bundleId": "dev.e2e.benchmark",
       "rect": {
-        "x": 571,
-        "y": 778,
-        "width": 477,
-        "height": 47
+        "x": 217.52380952380952,
+        "y": 268.57142857142856,
+        "width": 181.71428571428572,
+        "height": 17.904761904761905
       },
       "visibleToUser": true,
       "depth": 14,
-      "parentIndex": 40,
-      "ref": "e42",
+      "parentIndex": 38,
+      "ref": "e40",
       "kind": "text"
     },
     {
-      "index": 42,
+      "index": 40,
       "type": "android.view.ViewGroup",
       "label": "Huge Virtualized List. 600 preloaded virtualized rows — the target sits ~28,000px down and off-screen rows never enter the a11y tree, so the agent must size long scroll jumps from the scroll extent.",
       "text": "",
@@ -968,19 +922,19 @@
       "bundleId": "dev.e2e.benchmark",
       "rect": {
         "x": 0,
-        "y": 861,
-        "width": 540,
-        "height": 115
+        "y": 300.1904761904762,
+        "width": 205.71428571428572,
+        "height": 43.80952380952381
       },
       "visibleToUser": true,
       "hittable": true,
       "depth": 13,
-      "parentIndex": 21,
-      "ref": "e43",
+      "parentIndex": 19,
+      "ref": "e41",
       "kind": "group"
     },
     {
-      "index": 43,
+      "index": 41,
       "type": "android.widget.TextView",
       "label": "Huge Virtualized List",
       "enabled": true,
@@ -990,19 +944,19 @@
       "hintShowing": false,
       "bundleId": "dev.e2e.benchmark",
       "rect": {
-        "x": 31,
-        "y": 894,
-        "width": 477,
-        "height": 47
+        "x": 11.80952380952381,
+        "y": 312.76190476190476,
+        "width": 181.71428571428572,
+        "height": 17.904761904761905
       },
       "visibleToUser": true,
       "depth": 14,
-      "parentIndex": 42,
-      "ref": "e44",
+      "parentIndex": 40,
+      "ref": "e42",
       "kind": "text"
     },
     {
-      "index": 44,
+      "index": 42,
       "type": "android.view.ViewGroup",
       "label": "Flattened Registration Form. Multi-field registration form merged into one a11y node (accessible=true) — fields must be focused from vision and typed into via focused typing.",
       "text": "",
@@ -1014,20 +968,20 @@
       "identifier": "Flattened Registration Form",
       "bundleId": "dev.e2e.benchmark",
       "rect": {
-        "x": 540,
-        "y": 861,
-        "width": 540,
-        "height": 115
+        "x": 205.71428571428572,
+        "y": 300.1904761904762,
+        "width": 205.71428571428572,
+        "height": 43.80952380952381
       },
       "visibleToUser": true,
       "hittable": true,
       "depth": 13,
-      "parentIndex": 21,
-      "ref": "e45",
+      "parentIndex": 19,
+      "ref": "e43",
       "kind": "group"
     },
     {
-      "index": 45,
+      "index": 43,
       "type": "android.widget.TextView",
       "label": "Flattened Registration Form",
       "enabled": true,
@@ -1037,19 +991,19 @@
       "hintShowing": false,
       "bundleId": "dev.e2e.benchmark",
       "rect": {
-        "x": 571,
-        "y": 894,
-        "width": 477,
-        "height": 47
+        "x": 217.52380952380952,
+        "y": 312.76190476190476,
+        "width": 181.71428571428572,
+        "height": 17.904761904761905
       },
       "visibleToUser": true,
       "depth": 14,
-      "parentIndex": 44,
-      "ref": "e46",
+      "parentIndex": 42,
+      "ref": "e44",
       "kind": "text"
     },
     {
-      "index": 46,
+      "index": 44,
       "type": "android.view.ViewGroup",
       "label": "Flattened Login. Login form merged into one a11y node (accessible=true) - credentials must be filled from vision via focused fill, success visible only in pixels.",
       "text": "",
@@ -1062,19 +1016,19 @@
       "bundleId": "dev.e2e.benchmark",
       "rect": {
         "x": 0,
-        "y": 976,
-        "width": 540,
-        "height": 116
+        "y": 344,
+        "width": 205.71428571428572,
+        "height": 44.19047619047619
       },
       "visibleToUser": true,
       "hittable": true,
       "depth": 13,
-      "parentIndex": 21,
-      "ref": "e47",
+      "parentIndex": 19,
+      "ref": "e45",
       "kind": "group"
     },
     {
-      "index": 47,
+      "index": 45,
       "type": "android.widget.TextView",
       "label": "Flattened Login",
       "enabled": true,
@@ -1084,19 +1038,19 @@
       "hintShowing": false,
       "bundleId": "dev.e2e.benchmark",
       "rect": {
-        "x": 31,
-        "y": 1009,
-        "width": 477,
-        "height": 47
+        "x": 11.80952380952381,
+        "y": 356.57142857142856,
+        "width": 181.71428571428572,
+        "height": 17.904761904761905
       },
       "visibleToUser": true,
       "depth": 14,
-      "parentIndex": 46,
-      "ref": "e48",
+      "parentIndex": 44,
+      "ref": "e46",
       "kind": "text"
     },
     {
-      "index": 48,
+      "index": 46,
       "type": "android.view.ViewGroup",
       "label": "Sticky Chrome Target. Accept button ~3 screens down in a non-virtualized scroll (present as an off-screen ref) under a sticky footer — tapping it must scroll it clear of the footer.",
       "text": "",
@@ -1108,20 +1062,20 @@
       "identifier": "Sticky Chrome Target",
       "bundleId": "dev.e2e.benchmark",
       "rect": {
-        "x": 540,
-        "y": 976,
-        "width": 540,
-        "height": 116
+        "x": 205.71428571428572,
+        "y": 344,
+        "width": 205.71428571428572,
+        "height": 44.19047619047619
       },
       "visibleToUser": true,
       "hittable": true,
       "depth": 13,
-      "parentIndex": 21,
-      "ref": "e49",
+      "parentIndex": 19,
+      "ref": "e47",
       "kind": "group"
     },
     {
-      "index": 49,
+      "index": 47,
       "type": "android.widget.TextView",
       "label": "Sticky Chrome Target",
       "enabled": true,
@@ -1131,19 +1085,19 @@
       "hintShowing": false,
       "bundleId": "dev.e2e.benchmark",
       "rect": {
-        "x": 571,
-        "y": 1009,
-        "width": 477,
-        "height": 47
+        "x": 217.52380952380952,
+        "y": 356.57142857142856,
+        "width": 181.71428571428572,
+        "height": 17.904761904761905
       },
       "visibleToUser": true,
       "depth": 14,
-      "parentIndex": 48,
-      "ref": "e50",
+      "parentIndex": 46,
+      "ref": "e48",
       "kind": "text"
     },
     {
-      "index": 50,
+      "index": 48,
       "type": "android.view.ViewGroup",
       "label": "WebView Accessibility. Read a coupon code inside a WebView, fill the web form, accept the terms, and apply it.",
       "text": "",
@@ -1156,19 +1110,19 @@
       "bundleId": "dev.e2e.benchmark",
       "rect": {
         "x": 0,
-        "y": 1092,
-        "width": 540,
-        "height": 115
+        "y": 388.1904761904762,
+        "width": 205.71428571428572,
+        "height": 43.80952380952381
       },
       "visibleToUser": true,
       "hittable": true,
       "depth": 13,
-      "parentIndex": 21,
-      "ref": "e51",
+      "parentIndex": 19,
+      "ref": "e49",
       "kind": "group"
     },
     {
-      "index": 51,
+      "index": 49,
       "type": "android.widget.TextView",
       "label": "WebView Accessibility",
       "enabled": true,
@@ -1178,19 +1132,19 @@
       "hintShowing": false,
       "bundleId": "dev.e2e.benchmark",
       "rect": {
-        "x": 31,
-        "y": 1125,
-        "width": 477,
-        "height": 47
+        "x": 11.80952380952381,
+        "y": 400.76190476190476,
+        "width": 181.71428571428572,
+        "height": 17.904761904761905
       },
       "visibleToUser": true,
       "depth": 14,
-      "parentIndex": 50,
-      "ref": "e52",
+      "parentIndex": 48,
+      "ref": "e50",
       "kind": "text"
     },
     {
-      "index": 52,
+      "index": 50,
       "type": "android.view.ViewGroup",
       "label": "Permission Prompt. Trigger the microphone permission request and handle the OS dialog to reach the granted state.",
       "text": "",
@@ -1202,20 +1156,20 @@
       "identifier": "Permission Prompt",
       "bundleId": "dev.e2e.benchmark",
       "rect": {
-        "x": 540,
-        "y": 1092,
-        "width": 540,
-        "height": 115
+        "x": 205.71428571428572,
+        "y": 388.1904761904762,
+        "width": 205.71428571428572,
+        "height": 43.80952380952381
       },
       "visibleToUser": true,
       "hittable": true,
       "depth": 13,
-      "parentIndex": 21,
-      "ref": "e53",
+      "parentIndex": 19,
+      "ref": "e51",
       "kind": "group"
     },
     {
-      "index": 53,
+      "index": 51,
       "type": "android.widget.TextView",
       "label": "Permission Prompt",
       "enabled": true,
@@ -1225,19 +1179,19 @@
       "hintShowing": false,
       "bundleId": "dev.e2e.benchmark",
       "rect": {
-        "x": 571,
-        "y": 1125,
-        "width": 477,
-        "height": 47
+        "x": 217.52380952380952,
+        "y": 400.76190476190476,
+        "width": 181.71428571428572,
+        "height": 17.904761904761905
       },
       "visibleToUser": true,
       "depth": 14,
-      "parentIndex": 52,
-      "ref": "e54",
+      "parentIndex": 50,
+      "ref": "e52",
       "kind": "text"
     },
     {
-      "index": 54,
+      "index": 52,
       "type": "android.view.ViewGroup",
       "label": "Photo Picker. Open the system photo picker (outside the app a11y tree), select the seeded receipt photo, land back with it attached.",
       "text": "",
@@ -1250,19 +1204,19 @@
       "bundleId": "dev.e2e.benchmark",
       "rect": {
         "x": 0,
-        "y": 1207,
-        "width": 540,
-        "height": 116
+        "y": 432,
+        "width": 205.71428571428572,
+        "height": 44.19047619047619
       },
       "visibleToUser": true,
       "hittable": true,
       "depth": 13,
-      "parentIndex": 21,
-      "ref": "e55",
+      "parentIndex": 19,
+      "ref": "e53",
       "kind": "group"
     },
     {
-      "index": 55,
+      "index": 53,
       "type": "android.widget.TextView",
       "label": "Photo Picker",
       "enabled": true,
@@ -1272,19 +1226,19 @@
       "hintShowing": false,
       "bundleId": "dev.e2e.benchmark",
       "rect": {
-        "x": 31,
-        "y": 1240,
-        "width": 477,
-        "height": 47
+        "x": 11.80952380952381,
+        "y": 444.57142857142856,
+        "width": 181.71428571428572,
+        "height": 17.904761904761905
       },
       "visibleToUser": true,
       "depth": 14,
-      "parentIndex": 54,
-      "ref": "e56",
+      "parentIndex": 52,
+      "ref": "e54",
       "kind": "text"
     },
     {
-      "index": 56,
+      "index": 54,
       "type": "android.view.ViewGroup",
       "label": "Product Catalog. Disambiguate near-identical cards, drill into Trail Mix 500 g, set quantity 2, add to cart, review it.",
       "text": "",
@@ -1296,20 +1250,20 @@
       "identifier": "Product Catalog",
       "bundleId": "dev.e2e.benchmark",
       "rect": {
-        "x": 540,
-        "y": 1207,
-        "width": 540,
-        "height": 116
+        "x": 205.71428571428572,
+        "y": 432,
+        "width": 205.71428571428572,
+        "height": 44.19047619047619
       },
       "visibleToUser": true,
       "hittable": true,
       "depth": 13,
-      "parentIndex": 21,
-      "ref": "e57",
+      "parentIndex": 19,
+      "ref": "e55",
       "kind": "group"
     },
     {
-      "index": 57,
+      "index": 55,
       "type": "android.widget.TextView",
       "label": "Product Catalog",
       "enabled": true,
@@ -1319,19 +1273,19 @@
       "hintShowing": false,
       "bundleId": "dev.e2e.benchmark",
       "rect": {
-        "x": 571,
-        "y": 1240,
-        "width": 477,
-        "height": 47
+        "x": 217.52380952380952,
+        "y": 444.57142857142856,
+        "width": 181.71428571428572,
+        "height": 17.904761904761905
       },
       "visibleToUser": true,
       "depth": 14,
-      "parentIndex": 56,
-      "ref": "e58",
+      "parentIndex": 54,
+      "ref": "e56",
       "kind": "text"
     },
     {
-      "index": 58,
+      "index": 56,
       "type": "android.view.ViewGroup",
       "label": "Error Recovery. Recover from a failed load via retry, then delete a draft through a destructive-confirm modal.",
       "text": "",
@@ -1344,19 +1298,19 @@
       "bundleId": "dev.e2e.benchmark",
       "rect": {
         "x": 0,
-        "y": 1323,
-        "width": 540,
-        "height": 115
+        "y": 476.1904761904762,
+        "width": 205.71428571428572,
+        "height": 43.80952380952381
       },
       "visibleToUser": true,
       "hittable": true,
       "depth": 13,
-      "parentIndex": 21,
-      "ref": "e59",
+      "parentIndex": 19,
+      "ref": "e57",
       "kind": "group"
     },
     {
-      "index": 59,
+      "index": 57,
       "type": "android.widget.TextView",
       "label": "Error Recovery",
       "enabled": true,
@@ -1366,19 +1320,19 @@
       "hintShowing": false,
       "bundleId": "dev.e2e.benchmark",
       "rect": {
-        "x": 31,
-        "y": 1356,
-        "width": 477,
-        "height": 47
+        "x": 11.80952380952381,
+        "y": 488.76190476190476,
+        "width": 181.71428571428572,
+        "height": 17.904761904761905
       },
       "visibleToUser": true,
       "depth": 14,
-      "parentIndex": 58,
-      "ref": "e60",
+      "parentIndex": 56,
+      "ref": "e58",
       "kind": "text"
     },
     {
-      "index": 60,
+      "index": 58,
       "type": "android.view.ViewGroup",
       "label": "Choice Controls. Select the exact size, toppings, and switch combination, dismiss the keyboard, place the order.",
       "text": "",
@@ -1390,20 +1344,20 @@
       "identifier": "Choice Controls",
       "bundleId": "dev.e2e.benchmark",
       "rect": {
-        "x": 540,
-        "y": 1323,
-        "width": 540,
-        "height": 115
+        "x": 205.71428571428572,
+        "y": 476.1904761904762,
+        "width": 205.71428571428572,
+        "height": 43.80952380952381
       },
       "visibleToUser": true,
       "hittable": true,
       "depth": 13,
-      "parentIndex": 21,
-      "ref": "e61",
+      "parentIndex": 19,
+      "ref": "e59",
       "kind": "group"
     },
     {
-      "index": 61,
+      "index": 59,
       "type": "android.widget.TextView",
       "label": "Choice Controls",
       "enabled": true,
@@ -1413,19 +1367,19 @@
       "hintShowing": false,
       "bundleId": "dev.e2e.benchmark",
       "rect": {
-        "x": 571,
-        "y": 1356,
-        "width": 477,
-        "height": 47
+        "x": 217.52380952380952,
+        "y": 488.76190476190476,
+        "width": 181.71428571428572,
+        "height": 17.904761904761905
       },
       "visibleToUser": true,
       "depth": 14,
-      "parentIndex": 60,
-      "ref": "e62",
+      "parentIndex": 58,
+      "ref": "e60",
       "kind": "text"
     },
     {
-      "index": 62,
+      "index": 60,
       "type": "android.view.ViewGroup",
       "label": "Stripe PaymentSheet. Complete Stripe's SDK-provided test-mode PaymentSheet while native focus, keyboard, and field refs shift.",
       "text": "",
@@ -1438,19 +1392,19 @@
       "bundleId": "dev.e2e.benchmark",
       "rect": {
         "x": 0,
-        "y": 1438,
-        "width": 540,
-        "height": 116
+        "y": 520,
+        "width": 205.71428571428572,
+        "height": 44.19047619047619
       },
       "visibleToUser": true,
       "hittable": true,
       "depth": 13,
-      "parentIndex": 21,
-      "ref": "e63",
+      "parentIndex": 19,
+      "ref": "e61",
       "kind": "group"
     },
     {
-      "index": 63,
+      "index": 61,
       "type": "android.widget.TextView",
       "label": "Stripe PaymentSheet",
       "enabled": true,
@@ -1460,19 +1414,19 @@
       "hintShowing": false,
       "bundleId": "dev.e2e.benchmark",
       "rect": {
-        "x": 31,
-        "y": 1471,
-        "width": 477,
-        "height": 47
+        "x": 11.80952380952381,
+        "y": 532.5714285714286,
+        "width": 181.71428571428572,
+        "height": 17.904761904761905
       },
       "visibleToUser": true,
       "depth": 14,
-      "parentIndex": 62,
-      "ref": "e64",
+      "parentIndex": 60,
+      "ref": "e62",
       "kind": "text"
     },
     {
-      "index": 64,
+      "index": 62,
       "type": "android.view.ViewGroup",
       "label": "Sequential Onboarding. Multi-step signup wizard where each step auto-focuses a field, so the keyboard covers the Continue button (and the second name field) from the moment the screen opens — occluded taps land on keyboard keys and corrupt the values, and the success screen echoes them exactly.",
       "text": "",
@@ -1484,20 +1438,20 @@
       "identifier": "Sequential Onboarding",
       "bundleId": "dev.e2e.benchmark",
       "rect": {
-        "x": 540,
-        "y": 1438,
-        "width": 540,
-        "height": 116
+        "x": 205.71428571428572,
+        "y": 520,
+        "width": 205.71428571428572,
+        "height": 44.19047619047619
       },
       "visibleToUser": true,
       "hittable": true,
       "depth": 13,
-      "parentIndex": 21,
-      "ref": "e65",
+      "parentIndex": 19,
+      "ref": "e63",
       "kind": "group"
     },
     {
-      "index": 65,
+      "index": 63,
       "type": "android.widget.TextView",
       "label": "Sequential Onboarding",
       "enabled": true,
@@ -1507,10 +1461,57 @@
       "hintShowing": false,
       "bundleId": "dev.e2e.benchmark",
       "rect": {
-        "x": 571,
-        "y": 1471,
-        "width": 477,
-        "height": 47
+        "x": 217.52380952380952,
+        "y": 532.5714285714286,
+        "width": 181.71428571428572,
+        "height": 17.904761904761905
+      },
+      "visibleToUser": true,
+      "depth": 14,
+      "parentIndex": 62,
+      "ref": "e64",
+      "kind": "text"
+    },
+    {
+      "index": 64,
+      "type": "android.view.ViewGroup",
+      "label": "Stack Transitions. Push a step and act at once: tap a Continue button that sits where the previous step had one, with or without a header.",
+      "text": "",
+      "enabled": true,
+      "selected": false,
+      "editable": false,
+      "password": false,
+      "hintShowing": false,
+      "identifier": "Stack Transitions",
+      "bundleId": "dev.e2e.benchmark",
+      "rect": {
+        "x": 0,
+        "y": 564.1904761904761,
+        "width": 205.71428571428572,
+        "height": 43.80952380952381
+      },
+      "visibleToUser": true,
+      "hittable": true,
+      "depth": 13,
+      "parentIndex": 19,
+      "ref": "e65",
+      "kind": "group"
+    },
+    {
+      "index": 65,
+      "type": "android.widget.TextView",
+      "label": "Stack Transitions",
+      "enabled": true,
+      "selected": false,
+      "editable": false,
+      "password": false,
+      "hintShowing": false,
+      "bundleId": "dev.e2e.benchmark",
+      "rect": {
+        "x": 11.80952380952381,
+        "y": 576.7619047619048,
+        "width": 181.71428571428572,
+        "height": 17.904761904761905
       },
       "visibleToUser": true,
       "depth": 14,
@@ -1531,15 +1532,15 @@
       "identifier": "Control Inventory",
       "bundleId": "dev.e2e.benchmark",
       "rect": {
-        "x": 0,
-        "y": 1554,
-        "width": 540,
-        "height": 115
+        "x": 205.71428571428572,
+        "y": 564.1904761904761,
+        "width": 205.71428571428572,
+        "height": 43.80952380952381
       },
       "visibleToUser": true,
       "hittable": true,
       "depth": 13,
-      "parentIndex": 21,
+      "parentIndex": 19,
       "ref": "e67",
       "kind": "group"
     },
@@ -1554,21 +1555,72 @@
       "hintShowing": false,
       "bundleId": "dev.e2e.benchmark",
       "rect": {
-        "x": 31,
-        "y": 1587,
-        "width": 477,
-        "height": 47
+        "x": 217.52380952380952,
+        "y": 576.7619047619048,
+        "width": 181.71428571428572,
+        "height": 17.904761904761905
       },
       "visibleToUser": true,
       "depth": 14,
       "parentIndex": 66,
       "ref": "e68",
       "kind": "text"
+    },
+    {
+      "index": 68,
+      "type": "android.view.ViewGroup",
+      "label": "Tap After Scroll. A long list for the deterministic suite: a fixed header shows the last pressed row and the press count. Not a hard surface.",
+      "text": "",
+      "enabled": true,
+      "selected": false,
+      "editable": false,
+      "password": false,
+      "hintShowing": false,
+      "identifier": "Tap After Scroll",
+      "bundleId": "dev.e2e.benchmark",
+      "rect": {
+        "x": 0,
+        "y": 608,
+        "width": 205.71428571428572,
+        "height": 44.19047619047619
+      },
+      "visibleToUser": true,
+      "hittable": true,
+      "depth": 13,
+      "parentIndex": 19,
+      "ref": "e69",
+      "kind": "group"
+    },
+    {
+      "index": 69,
+      "type": "android.widget.TextView",
+      "label": "Tap After Scroll",
+      "enabled": true,
+      "selected": false,
+      "editable": false,
+      "password": false,
+      "hintShowing": false,
+      "bundleId": "dev.e2e.benchmark",
+      "rect": {
+        "x": 11.80952380952381,
+        "y": 620.5714285714286,
+        "width": 181.71428571428572,
+        "height": 17.904761904761905
+      },
+      "visibleToUser": true,
+      "depth": 14,
+      "parentIndex": 68,
+      "ref": "e70",
+      "kind": "text"
     }
   ],
   "viewport": {
-    "width": 1080,
-    "height": 2400
+    "width": 411.42857142857144,
+    "height": 914.2857142857143
+  },
+  "coordinates": {
+    "unit": "dp",
+    "pixelDensity": 2.625
   },
   "truncated": false,
   "appName": "dev.e2e.benchmark",

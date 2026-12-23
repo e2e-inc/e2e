@@ -87,8 +87,8 @@ Start with one call for the behavior under test, and use the names shown on
 screen. When the next step needs a known state,
 [split the flow](/agent-steps#split-a-long-flow-into-goals).
 Pass test data in `params`: a [`Secret`](/authentication) keeps a password
-away from the model, and [`unique()`](/cache#what-must-match) lets a value
-that changes on every run still replay.
+away from the model, and [`unique()`](/cache#what-must-match) lets a field
+use a fresh value on replay.
 
 ## Assertions
 
@@ -138,6 +138,17 @@ element fails when the locator matches several, so narrow it with
 times out. See the [screen reference](/reference/screen) and the
 [expect reference](/reference/expect#locator-matchers), and the
 [web reference](/reference/web) for routes, cookies, dialogs, and downloads.
+
+A submit button can stay enabled while the form loads. If choosing a contact
+unlocks the appointment time, wait for that field before submitting.
+
+```ts
+await screen.getByRole('option', 'Ada Lovelace').tap();
+const time = screen.getByLabel('Appointment time');
+await expect(time).toBeEnabled();
+await expect(time).not.toHaveAttribute('readonly');
+await screen.getByRole('button', 'Submit').tap();
+```
 
 ## Combine them
 

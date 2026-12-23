@@ -1,18 +1,9 @@
-/**
- * `context.clock` in a real browser: Playwright's page clock on the attempt's
- * context, through navigation, `app.open({ restart: true })`, `context.storage.clear()`, and tabs
- * the app opens, and the engine's own page-side waits under a paused clock.
- * Driven through the engine hooks and the `browser` fixture, as the attempt
- * executor drives them.
- */
-
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { EngineCall } from '@e2e-dev/core/engine';
-import { surfaceOf, type Browser, type BrowserClock, type WebEngine } from '../../src/index.ts';
+import { type BrowserClock, type WebEngine } from '../../src/index.ts';
 import { selectorNode } from '../../src/locators.ts';
-import type { PlaywrightSurface } from '../../src/surface.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
-import { appAt, browserOf, call, openHandle, startWorker } from '../helpers/harness.ts';
+import { focusOpened, testPage, driverOf, call, openHandle, startWorker, type Driver, type AnySurface } from '../helpers/harness.ts';
 
 const T0 = Date.parse('2024-02-02T08:00:00Z');
 const HOUR = 3_600_000;
@@ -32,14 +23,13 @@ describe('context.clock', () => {
     await app.close();
   });
 
-  /** Runs `body` on one handle of a fresh worker, with no page open yet. */
   async function inAttempt(
-    body: (engine: WebEngine, handle: PlaywrightSurface, clock: BrowserClock, browser: Browser) => Promise<void>,
+    body: (engine: WebEngine, handle: AnySurface, clock: BrowserClock, browser: Driver) => Promise<void>,
     timeoutMs = 30_000,
   ): Promise<void> {
-    const { engine, worker } = await startWorker({}, { app: appAt(`${app.url}/`) });
+    const { engine, worker } = await startWorker({ app: { url: `${app.url}/` } });
     const opened = await openHandle(worker);
-    const browser = browserOf(opened.handle, [], { action: timeoutMs, test: timeoutMs });
+    const browser = driverOf(opened.handle, [], { action: timeoutMs, test: timeoutMs });
     try {
       await body(engine, opened.handle, browser.clock, browser);
     } finally {
@@ -48,13 +38,12 @@ describe('context.clock', () => {
     }
   }
 
-  async function open(engine: WebEngine, handle: PlaywrightSurface): Promise<void> {
+  async function open(engine: WebEngine, handle: AnySurface): Promise<void> {
     await handle.navigate({ url: `${app.url}/clock` }, operation());
   }
 
-  /** What the clock page shows: the instant it loaded, the page's time now, and whether its one-second timer fired. */
-  function read(handle: PlaywrightSurface): Promise<{ loaded: string; now: number; timer: string }> {
-    return surfaceOf(handle)!.page().evaluate(() => ({
+  async function read(handle: AnySurface): Promise<{ loaded: string; now: number; timer: string }> {
+    return (await testPage(handle)).evaluate(() => ({
       loaded: document.getElementById('loaded')!.textContent!,
       now: Date.now(),
       timer: document.getElementById('timer')!.textContent!,
@@ -63,14 +52,25 @@ describe('context.clock', () => {
 
   const iso = (ms: number) => new Date(ms).toISOString();
 
-  it('pauses at a time, and fires a timer only as runFor reaches it, through a navigation', async () => {
+  it('pauses at a time, and fires a timer only as runFor reaches it, through a navigation, timing performance marks on the clock and hiding native entries', async () => {
     await inAttempt(async (engine, handle, clock) => {
       await clock.install({ time: T0 });
       await clock.pauseAt(T0 + HOUR);
       await open(engine, handle);
       expect(await read(handle)).toEqual({ loaded: iso(T0 + HOUR), now: T0 + HOUR, timer: 'waiting' });
+      const page = await testPage(handle);
+      expect(await page.evaluate(() => {
+        const opened = performance.mark('opened');
+        const entries = [performance.getEntries(), performance.getEntriesByName('opened'), performance.getEntriesByType('mark')].map((list) => list.length);
+        return { since: performance.now() - opened.startTime, entries };
+      })).toEqual({ since: 0, entries: [0, 0, 0] });
       await clock.runFor(999);
       expect(await read(handle)).toMatchObject({ now: T0 + HOUR + 999, timer: 'waiting' });
+      expect(await page.evaluate(() => performance.measure('waited', 'opened').duration)).toBe(999);
+      expect(await page.evaluate(() => {
+        const measure = performance.measure.bind(performance) as (name: string, start: string | null, end: string) => PerformanceMeasure;
+        return performance.now() - measure('lead', null, 'opened').duration;
+      })).toBe(999);
       await clock.runFor('00:01');
       expect(await read(handle)).toMatchObject({ now: T0 + HOUR + 1999, timer: 'fired' });
       await open(engine, handle);
@@ -78,37 +78,112 @@ describe('context.clock', () => {
     });
   });
 
-  it('moves the wall time without firing a timer on setSystemTime, and fires it once on fastForward', async () => {
+  it('moves the wall time without firing a timer on setSystemTime, and fires it once on fastForward, which truncates a fractional span', async () => {
     await inAttempt(async (engine, handle, clock) => {
       await clock.install({ time: new Date(T0) });
       await clock.pauseAt(iso(T0 + HOUR));
       await open(engine, handle);
       await clock.setSystemTime(T0 + 2 * HOUR);
       expect(await read(handle)).toMatchObject({ now: T0 + 2 * HOUR, timer: 'waiting' });
-      await clock.fastForward(5000);
+      await clock.fastForward(999.9);
+      expect(await read(handle)).toMatchObject({ now: T0 + 2 * HOUR + 999, timer: 'waiting' });
+      await clock.fastForward(4001);
       expect(await read(handle)).toMatchObject({ now: T0 + 2 * HOUR + 5000, timer: 'fired' });
     });
   });
 
-  it('holds Date at a fixed time while timers keep running, and lets a paused clock resume', async () => {
+  it('paints the frame a 60 Hz interval requests less than 1 ms before runFor ends', async () => {
+    await inAttempt(async (engine, handle, clock) => {
+      await open(engine, handle);
+      await clock.install({ time: 0 });
+      await clock.pauseAt(60_000);
+      const page = await testPage(handle);
+      await page.evaluate(() => {
+        let frame = 0;
+        setInterval(() => {
+          const shown = ++frame;
+          requestAnimationFrame(() => { Reflect.set(window, 'shown', shown); });
+        }, 1000 / 60);
+      });
+      await clock.runFor(384);
+      expect(await page.evaluate(() => Reflect.get(window, 'shown') as number)).toBe(23);
+    });
+  });
+
+  it('fires every fractional interval tick and advances past non-positive intervals', async () => {
+    await inAttempt(async (engine, handle, clock) => {
+      await open(engine, handle);
+      await clock.install({ time: 0 });
+      await clock.pauseAt(60_000);
+      const page = await testPage(handle);
+      await page.evaluate(() => {
+        const start = performance.now();
+        const ticks = [0.25, 0, -1].map((delay) => {
+          const times: number[] = [];
+          setInterval(() => times.push(performance.now() - start), delay);
+          return times;
+        });
+        Reflect.set(window, 'intervalTicks', ticks);
+      });
+      await clock.runFor(1);
+      expect(await page.evaluate(() => Reflect.get(window, 'intervalTicks'))).toEqual([
+        [0.25, 0.5, 0.75, 1],
+        [0, 1],
+        [0, 1],
+      ]);
+    });
+  });
+
+  it('keeps a running clock\'s interval on its original schedule, so its last tick fires with a timeout due at the same time', async () => {
+    await inAttempt(async (engine, handle, clock) => {
+      await clock.install({ time: T0 });
+      await open(engine, handle);
+      const page = await testPage(handle);
+      await page.evaluate(() => {
+        let count = 0;
+        const tick = setInterval(() => { count += 1; }, 20);
+        setTimeout(() => {
+          clearInterval(tick);
+          Reflect.set(window, 'intervalTicks', count);
+        }, 1000);
+      });
+      await expect.poll(() => page.evaluate(() => Reflect.get(window, 'intervalTicks') as number | undefined), { timeout: 5_000 }).toBe(50);
+    });
+  });
+
+  it('holds Date at a fixed time while timers keep running, through pauseAt and runFor on an open page, and lets a paused clock resume', async () => {
     await inAttempt(async (engine, handle, clock) => {
       await clock.setFixedTime(T0);
       await open(engine, handle);
-      const page = surfaceOf(handle)!.page();
-      await page.waitForFunction(() => document.getElementById('timer')!.textContent === 'fired');
+      const page = await testPage(handle);
+      await expect.poll(() => page.evaluate(() => document.getElementById('timer')!.textContent), { timeout: 5_000 }).toBe('fired');
       expect(await read(handle)).toEqual({ loaded: iso(T0), now: T0, timer: 'fired' });
 
       await clock.pauseAt(T0 + HOUR);
+      await clock.runFor(2000);
+      expect((await read(handle)).now).toBe(T0);
       await open(engine, handle);
       await clock.resume();
-      await page.waitForFunction(() => document.getElementById('timer')!.textContent === 'fired');
+      await expect.poll(() => page.evaluate(() => document.getElementById('timer')!.textContent), { timeout: 5_000 }).toBe('fired');
       expect((await read(handle)).now).toBeGreaterThan(T0 + HOUR);
+    });
+  });
+
+  it('lets the page replace Date.now and performance.now on the fake clock', async () => {
+    await inAttempt(async (engine, handle, clock) => {
+      await clock.setFixedTime(T0);
+      await open(engine, handle);
+      expect(await (await testPage(handle)).evaluate(() => {
+        const localNow = Date.now;
+        Date.now = () => localNow() + 120_000;
+        const assigned = Reflect.set(performance, 'now', () => -1);
+        return { date: Date.now(), assigned, perf: performance.now() };
+      })).toEqual({ date: T0 + 120_000, assigned: true, perf: -1 });
     });
   });
 
   it('keeps the clock through app.open({ restart: true }), context.storage.clear(), and in a tab the app opens', async () => {
     await inAttempt(async (engine, handle, clock) => {
-      // No time: the clock starts at the runner's now, which the replay keeps.
       const paused = Date.now() + 24 * HOUR;
       await clock.install();
       await clock.pauseAt(paused);
@@ -123,22 +198,18 @@ describe('context.clock', () => {
       await open(engine, handle);
       expect(await read(handle)).toEqual(expected);
 
-      const live = surfaceOf(handle)!;
-      const [popup] = await Promise.all([
-        live.context().waitForEvent('page'),
-        live.page().evaluate(() => { window.open('/clock'); }),
-      ]);
-      await popup.waitForLoadState('load');
+      const opener = await testPage(handle);
+      await focusOpened(handle, () => opener.evaluate(() => { window.open('/clock'); }));
+      const popup = await testPage(handle);
       expect(await popup.evaluate(() => Date.now())).toBe(paused + 500);
     });
   });
 
   it('reaches a page already open and its frames, and keeps its place among init scripts through context.storage.clear()', async () => {
     await inAttempt(async (engine, handle, clock, browser) => {
-      // Before the clock: this script reads the native Date. After it: the clock's.
       await browser.addInitScript(() => { Reflect.set(window, 'before', Date.now()); });
       await open(engine, handle);
-      const page = surfaceOf(handle)!.page();
+      const page = await testPage(handle);
       await page.evaluate(() => {
         const frame = document.createElement('iframe');
         frame.srcdoc = '<p>framed</p>';
@@ -149,10 +220,9 @@ describe('context.clock', () => {
       await clock.pauseAt(T0 + HOUR);
       await browser.addInitScript(() => { Reflect.set(window, 'after', Date.now()); });
       expect((await read(handle)).now).toBe(T0 + HOUR);
-      expect(await page.frames()[1]!.evaluate(() => Date.now())).toBe(T0 + HOUR);
+      expect(await page.evaluate(() => (window.frames[0] as Window & typeof globalThis).Date.now())).toBe(T0 + HOUR);
 
-      // A reset closes the page, so each read takes the current one.
-      const scripts = () => surfaceOf(handle)!.page().evaluate(() => ({ before: Reflect.get(window, 'before') as number, after: Reflect.get(window, 'after') as number }));
+      const scripts = async () => (await testPage(handle)).evaluate(() => ({ before: Reflect.get(window, 'before') as number, after: Reflect.get(window, 'after') as number }));
       for (const replace of [false, true]) {
         if (replace) await handle.reset(operation());
         await open(engine, handle);
@@ -163,19 +233,42 @@ describe('context.clock', () => {
     });
   });
 
+  it('runs a call at once past a lazy iframe below the fold, and advances a still-loading iframe once when it loads', async () => {
+    await inAttempt(async (engine, handle, clock) => {
+      await clock.install({ time: T0 });
+      await clock.pauseAt(T0 + HOUR);
+      await open(engine, handle);
+      const page = await testPage(handle);
+      await page.evaluate(() => {
+        const spacer = document.createElement('div');
+        spacer.style.height = '6000px';
+        const lazy = document.createElement('iframe');
+        lazy.loading = 'lazy';
+        lazy.src = '/clock';
+        const slow = document.createElement('iframe');
+        slow.src = '/slow';
+        document.body.append(slow, spacer, lazy);
+      });
+      await clock.runFor(60_000);
+      const slowFrame = () => page.evaluate(() => {
+        const frame = window.frames[0] as Window & typeof globalThis;
+        return frame.location.pathname === '/slow' && frame.document.readyState === 'complete' ? frame.Date.now() : undefined;
+      });
+      await expect.poll(slowFrame, { timeout: 10_000 }).toBe(T0 + HOUR + 60_000);
+    }, 3_000);
+  });
+
   it('scrolls, observes, and reads the viewport while the page clock is paused', async () => {
-    // A wait on the page's own timers would hold a step until this budget ends.
     await inAttempt(async (engine, handle, clock) => {
       await clock.install({ time: T0 });
       await clock.pauseAt(T0 + HOUR);
       await open(engine, handle);
       const op = operation(5_000);
       const snapshot = await handle.observe({}, op);
-      await handle.perform(snapshot.root.ref, { kind: 'swipe', direction: 'down' }, op);
-      expect(await surfaceOf(handle)!.page().evaluate(() => window.scrollY)).toBeGreaterThan(0);
+      await handle.perform(snapshot.root.ref, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400 }, op);
+      expect(await (await testPage(handle)).evaluate(() => window.scrollY)).toBeGreaterThan(0);
       const [footer] = await handle.locate(selectorNode('#footer'), op);
-      // The engine's own reads queue nothing in the page's clock: a pending timer would change its requestIdleCallback.
-      const timers = () => surfaceOf(handle)!.page().evaluate(() => (Reflect.get(window, '__pwClock') as { controller: { countTimers(): number } }).controller.countTimers());
+      const timers = async () => (await testPage(handle)).evaluate(() => (Reflect.get(window, '__pwClock') as { controller: { countTimers(): number } }).controller.countTimers());
       const before = await timers();
       expect(await handle.measureViewportIntersection(footer!.ref, op)).toEqual({ intersects: false, ratio: 0 });
       expect(await timers()).toBe(before);
@@ -198,7 +291,6 @@ describe('context.clock', () => {
       expect((await read(handle)).timer).toBe('waiting');
       expect(Math.abs((await read(handle)).now - Date.now())).toBeLessThan(HOUR);
 
-      // Back in time is the test's argument too, though only the page knows its clock.
       await clock.install({ time: T0 });
       await clock.pauseAt(T0 + HOUR);
       await expect(clock.pauseAt(T0)).rejects.toThrow(refused("context.clock.pauseAt: the time is before the clock's current time"));
@@ -210,10 +302,8 @@ describe('context.clock', () => {
       await clock.install({ time: T0 });
       await clock.pauseAt(T0 + HOUR);
       await open(engine, handle);
-      await surfaceOf(handle)!.page().evaluate(() => { setTimeout(() => { throw new Error('boom'); }, 10); });
-      // Playwright logs a call for the next document before it runs it, so a failed one counts there too.
+      await (await testPage(handle)).evaluate(() => { setTimeout(() => { throw new Error('boom'); }, 10); });
       await expect(clock.runFor(100)).rejects.toMatchObject({ code: 'EVALUATE_FAILED' });
-      // A refused one must not reach that log.
       await expect(clock.pauseAt(T0)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
       expect((await read(handle)).now).toBe(T0 + HOUR + 100);
       await open(engine, handle);
@@ -229,9 +319,11 @@ describe('context.clock', () => {
       await clock.install({ time: T0 });
       await clock.pauseAt(T0 + HOUR);
       await open(engine, handle);
-      const page = surfaceOf(handle)!.page();
+      const page = await testPage(handle);
       await page.evaluate(() => { setTimeout(() => { throw new Error('boom'); }, 10); });
       await expect(clock.runFor(100)).rejects.toThrow(expect.objectContaining({ code: 'EVALUATE_FAILED', message: 'context.clock.runFor: a page timer threw: Error: boom' }));
+      await page.evaluate(() => { setTimeout(() => { throw new Error('Calendar frame was detached'); }, 10); });
+      await expect(clock.runFor(100)).rejects.toThrow(expect.objectContaining({ code: 'EVALUATE_FAILED', message: 'context.clock.runFor: a page timer threw: Error: Calendar frame was detached' }));
 
       await page.evaluate(() => { setInterval(() => undefined, 1); });
       await expect(clock.runFor(10 * HOUR)).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });

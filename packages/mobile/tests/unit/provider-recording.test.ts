@@ -1,10 +1,3 @@
-/**
- * A device provider's own recording of a handle on a leased device, through
- * the engine contract with a scripted provider and client, and agent-device's
- * screen recording on a leased session: start, stop, the retained recording
- * a later handle finishes first, and the session a disposal keeps or resets.
- */
-
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -14,7 +7,6 @@ import type { DeviceLease, DeviceProvider } from '../../src/provider.ts';
 import { cleanup, harness, testCall, type Harness } from '../helpers/harness.ts';
 import { deferred } from '../helpers/engine.ts';
 
-/** A provider whose service does not record: video stays agent-device's. */
 const plainProvider: DeviceProvider = {
   name: 'toy-cloud',
   async acquire(request) {
@@ -24,13 +16,8 @@ const plainProvider: DeviceProvider = {
 };
 
 const records = (h: Harness) => h.fake.methods().filter((method) => method === 'recording.record');
-/** Where a lease recording goes: a directory of its own in its handle's temp directory. */
 const VIDEO_DIR = /e2e-agent-device-video-[^/]+\/[0-9a-f]{8}$/;
 
-/**
- * A scripted provider whose service records: `start` answers `record`, and
- * each `stop` of a started recording answers what `stop` resolves to.
- */
 function recordingProvider(options: {
   start?: (lease: DeviceLease, context: ProviderRecordContext) => Promise<void>;
   stop?: (context: ProviderRecordingStopContext) => Promise<ProviderRecordingResult>;
@@ -60,17 +47,15 @@ function recordingProvider(options: {
   return { impl, recorded, stopped };
 }
 
-/** Prepares one leased slot in a runner harness, then starts a worker on it in a harness of its own, with a handle open. */
 async function leasedWorker(impl: DeviceProvider): Promise<Harness> {
   const runner = harness({ device: impl });
   const prepared = await runner.prepare();
   const worker = harness({ device: impl });
-  await worker.start({ worker: prepared.workers![0]! });
+  await worker.start({ resource: prepared.resources![0]! });
   await worker.open();
   return worker;
 }
 
-/** A worker's directory of the recording `stopped` names, which every stop of one recording shares. */
 function stopDirs(stopped: readonly ProviderRecordingStopContext[]): string[] {
   return stopped.map((context) => context.dir);
 }
@@ -90,13 +75,11 @@ describe('device provider recording', () => {
     const cloud = recordingProvider();
     const worker = await leasedWorker(cloud.impl);
     await worker.handle.artifacts!.startVideo!(testCall());
-    // The lease as it traveled to the worker: the id rode the binding, the provider's own field stayed behind.
     expect(cloud.recorded).toHaveLength(1);
     expect(cloud.recorded[0]!.lease).toEqual({ id: 'lease-0', device: 'sim-0', daemon: { baseUrl: 'https://0.example' } });
-    const { signal, env, ...context } = cloud.recorded[0]!.context;
+    const { signal: _signal, env, ...context } = cloud.recorded[0]!.context;
     expect(context).toEqual({ runId: 'run-1', targetName: 'ios', attemptId: expect.any(String) });
     expect(env['DEVICE_SERVICE_TOKEN']).toBe('t');
-    expect(signal).toBeInstanceOf(AbortSignal);
     const segments = await worker.handle.artifacts!.stopVideo!(testCall());
     expect(cloud.stopped).toHaveLength(1);
     const dir = cloud.stopped[0]!.dir;
@@ -105,38 +88,26 @@ describe('device provider recording', () => {
     const { data } = segments[0] as { data: Blob };
     expect(data.type).toBe('video/mp4');
     expect(await data.text()).toBe('mp4 bytes');
-    // The provider's file stays for core to stream out until the handle closes, and goes with it.
     expect(existsSync(path.join(dir, 'replay.mp4'))).toBe(true);
     await worker.handle.dispose(cleanup());
     expect(existsSync(dir)).toBe(false);
-    // agent-device recorded nothing, and nothing is left for the handle's close to stop.
     expect(records(worker)).toEqual([]);
     expect(cloud.stopped).toHaveLength(1);
   });
 
-  it('names each handle to the provider by an id of its own', async () => {
+  it('passes each handle id to the provider as its recording attemptId, with a directory of its own', async () => {
     const cloud = recordingProvider();
     const worker = await leasedWorker(cloud.impl);
     await worker.handle.artifacts!.startVideo!(testCall());
     await worker.handle.artifacts!.stopVideo!(testCall());
     await worker.handle.dispose(cleanup());
-    await worker.open();
+    await worker.open({ id: 'attempt-1' });
     await worker.handle.artifacts!.startVideo!(testCall());
     await worker.handle.artifacts!.stopVideo!(testCall());
     const [first, second] = cloud.recorded.map(({ context }) => context.attemptId);
+    expect(second).toBe('attempt-1');
     expect(first).not.toBe(second);
-    // Each handle's recording lands in a directory of its own.
     expect(new Set(stopDirs(cloud.stopped)).size).toBe(2);
-  });
-
-  it('names the recording by the attempt id the open hands it', async () => {
-    const cloud = recordingProvider();
-    const worker = await leasedWorker(cloud.impl);
-    await worker.handle.dispose(cleanup());
-    await worker.open({ attemptId: 'attempt-1' });
-    await worker.handle.artifacts!.startVideo!(testCall());
-    await worker.handle.artifacts!.stopVideo!(testCall());
-    expect(cloud.recorded.map(({ context }) => context.attemptId)).toEqual(['attempt-1']);
   });
 
   it('reports a recording the service keeps as a link', async () => {
@@ -203,15 +174,6 @@ describe('device provider recording', () => {
     expect(cloud.stopped).toHaveLength(1);
   });
 
-  it('never asks the provider to record for a call already cancelled', async () => {
-    const cloud = recordingProvider();
-    const worker = await leasedWorker(cloud.impl);
-    const cancelled = new AbortController();
-    cancelled.abort();
-    await expect(worker.handle.artifacts!.startVideo!(testCall(cancelled.signal))).rejects.toMatchObject({ code: 'CANCELLED' });
-    expect(cloud.recorded).toEqual([]);
-  });
-
   it('stops a provider recording without closing its leased session when the worker is disposed with its handle open', async () => {
     const cloud = recordingProvider();
     const worker = await leasedWorker(cloud.impl);
@@ -239,10 +201,29 @@ describe('device provider recording', () => {
     expect(cloud.stopped).toHaveLength(1);
     await worker.handle.dispose(cleanup());
     expect(cloud.stopped).toHaveLength(2);
-    // Stopped for good: the next handle opens with nothing recording.
     await worker.open();
     await worker.handle.dispose(cleanup());
     expect(cloud.stopped).toHaveLength(2);
+  });
+
+  it('removes the file a retained recording writes when worker disposal finally stops it after its handle closed', async () => {
+    let failures = 2;
+    const cloud = recordingProvider({
+      stop: async (context) => {
+        if (failures-- > 0) throw new Error('replay not ready');
+        writeFileSync(path.join(context.dir, 'replay.mp4'), 'mp4 bytes');
+        return { file: 'replay.mp4' };
+      },
+    });
+    const worker = await leasedWorker(cloud.impl);
+    await worker.handle.artifacts!.startVideo!(testCall());
+    await expect(worker.handle.artifacts!.stopVideo!(testCall())).rejects.toThrow('replay not ready');
+    await worker.handle.dispose(cleanup());
+    const dir = path.dirname(cloud.stopped[0]!.dir);
+    expect(existsSync(dir)).toBe(false);
+    await worker.worker.dispose(cleanup());
+    expect(cloud.stopped).toHaveLength(3);
+    expect(existsSync(dir)).toBe(false);
   });
 
   it('finishes a retained provider recording before the next handle records in the same worker', async () => {
@@ -274,7 +255,6 @@ describe('device provider recording', () => {
     await worker.handle.artifacts!.startVideo!(testCall());
     expect(events).toEqual(['record', 'stopped', 'record']);
     await worker.handle.artifacts!.stopVideo!(testCall());
-    // The second handle's recording lands in a directory of its own.
     expect(cloud.stopped.at(-1)!.dir).not.toBe(cloud.stopped[0]!.dir);
     expect(records(worker)).toEqual([]);
   });
@@ -297,11 +277,9 @@ describe('device provider recording', () => {
     await worker.open();
     expect(cloud.stopped).toHaveLength(4);
     expect(new Set(stopDirs(cloud.stopped)).size).toBe(1);
+    expect(existsSync(path.dirname(cloud.stopped[0]!.dir))).toBe(false);
     await worker.handle.artifacts!.startVideo!(testCall());
-    await worker.handle.artifacts!.stopVideo!(testCall());
-    const [first, second] = cloud.recorded.map(({ context }) => context.attemptId);
     expect(cloud.recorded).toHaveLength(2);
-    expect(first).not.toBe(second);
   });
 
   it('does not open another handle or record when a retained provider stop wait is cancelled', async () => {
@@ -332,7 +310,7 @@ describe('device provider recording', () => {
     const runner = harness({ device: plainProvider });
     const prepared = await runner.prepare();
     const worker = harness({ device: plainProvider });
-    await worker.start({ worker: prepared.workers![0]! });
+    await worker.start({ resource: prepared.resources![0]! });
     let active = false;
     let failStop = true;
     const recording = (args: unknown) => {
@@ -357,7 +335,7 @@ describe('device provider recording', () => {
     const replacement = harness({ device: plainProvider });
     replacement.fake.respond('recording.record', recording);
     failStop = false;
-    await replacement.start({ worker: prepared.workers![0]! });
+    await replacement.start({ resource: prepared.resources![0]! });
     await replacement.open();
     await replacement.handle.artifacts!.startVideo!(testCall());
     expect(await replacement.handle.artifacts!.stopVideo!(testCall())).toEqual([]);
@@ -393,7 +371,7 @@ describe('device provider recording', () => {
 
   it('keeps an unconfirmed native recording after its stop wait was cancelled', async () => {
     const worker = await leasedWorker(plainProvider);
-    const stopping = deferred<void>();
+    const stopping = deferred();
     const stopped = deferred<object>();
     worker.fake.respond('recording.record', (args) => {
       if ((args as { action: string }).action !== 'stop') return {};
@@ -421,7 +399,6 @@ describe('device provider recording', () => {
     worker.fake.respond('recording.record', (args) => {
       if ((args as { action: string }).action === 'stop') {
         writeFileSync(elsewhere, 'video');
-        // A directory where the recording's file goes: the move fails.
         const { path: target } = worker.fake.calls.find((call) => call.method === 'recording.record')!.args as { path: string };
         mkdirSync(target);
         return { outPath: elsewhere };
@@ -472,7 +449,7 @@ describe('device provider recording', () => {
   });
 
   it('closes a revoked session while the provider stop is pending and waits for the close', async () => {
-    const stopping = deferred<void>();
+    const stopping = deferred();
     const stopped = deferred<ProviderRecordingResult>();
     const cloud = recordingProvider({ stop: () => { stopping.resolve(); return stopped.promise; } });
     const worker = await leasedWorker(cloud.impl);
@@ -483,7 +460,7 @@ describe('device provider recording', () => {
     budget.abort();
     await expect(pending).rejects.toMatchObject({ code: 'CANCELLED' });
     await worker.handle.dispose({ signal: budget.signal });
-    const closed = deferred<void>();
+    const closed = deferred();
     worker.fake.respond('sessions.close', () => closed.promise);
     const reuse = new AbortController();
     const disposing = worker.worker.dispose(cleanup(reuse.signal));

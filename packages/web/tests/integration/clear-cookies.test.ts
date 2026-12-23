@@ -1,21 +1,12 @@
-/**
- * `context.clearCookies` against a real browser context: filters combine, a
- * string matches a field exactly and a RegExp matches its text, no options
- * clears every cookie, HttpOnly ones included, and page storage stays.
- */
-
 import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import type { Page } from 'playwright-core';
-import type { Browser, CookieFilter } from '../../src/browser.ts';
-import { appAt, browserOf, openHandle, startWorker, type OpenedHandle } from '../helpers/harness.ts';
-import type { WebWorker } from '../../src/worker.ts';
+import type { CookieFilter } from '../../src/browser.ts';
+import { testPage, type TestPage, driverOf, openHandle, startWorker, type OpenedHandle, type Driver, type AnyWorker } from '../helpers/harness.ts';
 
-/** Answers every path with an empty page. */
 function startServer(): Promise<{ server: Server; port: number }> {
   const server = createServer((_request, response) => {
     response.writeHead(200, { 'content-type': 'text/html' });
@@ -28,25 +19,25 @@ function startServer(): Promise<{ server: Server; port: number }> {
 
 describe('context.clearCookies', () => {
   const projectRoot = mkdtempSync(path.join(tmpdir(), 'e2e-clear-cookies-'));
-  let worker: WebWorker;
+  let worker: AnyWorker;
   let opened: OpenedHandle;
   let server: Server;
   let origin: string;
-  let page: Page;
-  let browser: Browser;
+  let page: TestPage;
+  let browser: Driver;
 
   beforeAll(async () => {
     const started = await startServer();
     server = started.server;
     origin = `http://127.0.0.1:${started.port}`;
-    ({ worker } = await startWorker({}, { projectRoot, app: appAt(`${origin}/`) }));
+    ({ worker } = await startWorker({ app: { url: `${origin}/` } }, { projectRoot }));
   });
 
   beforeEach(async () => {
     opened = await openHandle(worker);
-    page = await opened.handle.ensurePage();
+    page = await testPage(opened.handle);
     await page.goto(`${origin}/`);
-    browser = browserOf(opened.handle);
+    browser = driverOf(opened.handle);
     await browser.setCookies([
       { name: 'session', value: 'root', domain: '127.0.0.1', path: '/', httpOnly: true },
       { name: 'session', value: 'admin', domain: '127.0.0.1', path: '/admin', httpOnly: true },
@@ -65,7 +56,6 @@ describe('context.clearCookies', () => {
     rmSync(projectRoot, { recursive: true, force: true });
   });
 
-  /** The remaining cookies as sorted `name=value` pairs. */
   const remaining = async (): Promise<string[]> =>
     (await browser.cookies()).map((cookie) => `${cookie.name}=${cookie.value}`).toSorted();
 
@@ -77,6 +67,13 @@ describe('context.clearCookies', () => {
   ])('%s', async (_name, filter, expected) => {
     await browser.clearCookies(filter);
     expect(await remaining()).toEqual(expected);
+  });
+
+  it('clears a nameless cookie a filter matches along with the named ones', async () => {
+    await browser.setCookies([{ name: '', value: 'legacy-session', domain: '127.0.0.1', path: '/', httpOnly: true }]);
+    expect(await remaining()).toContain('=legacy-session');
+    await browser.clearCookies({ name: /^(?:|session)$/ });
+    expect(await remaining()).toEqual(['language=en', 'session-id=x']);
   });
 
   it('clears every cookie without options and keeps page storage', async () => {

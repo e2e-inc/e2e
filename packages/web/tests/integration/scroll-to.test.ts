@@ -1,10 +1,3 @@
-/**
- * `scrollTo` against a real page: which container a screen and a node
- * scroll, the edges of both axes in either writing direction, smooth-scroll
- * CSS, shadow roots, content that grows at the end, and the cases where
- * nothing scrolls.
- */
-
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { chromium, type Browser, type Page } from 'playwright-core';
@@ -12,9 +5,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { EngineError, type NodeRef, type ScrollEdge } from '@e2e-dev/core/engine';
 import { CLOSED_SHADOW_ROOTS_INIT_SCRIPT } from '../../src/closed-shadow.ts';
 import { scrollToEdge } from '../../src/scroll-to.ts';
-import type { PlaywrightSurface } from '../../src/surface.ts';
-import { appAt, call, openHandle, startWorker, type OpenedHandle } from '../helpers/harness.ts';
-import type { WebWorker } from '../../src/worker.ts';
+import { selectorNode } from '../../src/locators.ts';
+import { call, openHandle, startWorker, testPage, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
 let browser: Browser;
 let page: Page;
@@ -35,13 +27,11 @@ beforeEach(async () => {
 
 const ROWS = Array.from({ length: 60 }, (_, index) => `<p style="height: 40px; margin: 0">Row ${index + 1}</p>`).join('');
 
-/** Scrolls the screen, or the node `selector` names, to `edge` within `timeoutMs`. */
 function scroll(edge: ScrollEdge, selector?: string, timeoutMs = 2_000): Promise<void> {
   const operation = { timeoutMs, signal: new AbortController().signal };
   return scrollToEdge(page, selector === undefined ? undefined : { kind: 'locator', locator: page.locator(selector) }, edge, operation);
 }
 
-/** The offsets of the page and of the element `selector` names. */
 function offsets(selector?: string): Promise<{ top: number; left: number; maxTop: number; maxLeft: number }> {
   return page.evaluate((query) => {
     const element = query === undefined ? document.scrollingElement! : document.querySelector(query)!;
@@ -93,7 +83,6 @@ describe('scrollTo on the screen', () => {
   });
 
   it.each(['open', 'closed'] as const)('reaches a pane inside a %s shadow root at the center', async (mode) => {
-    // A navigation, not setContent: init scripts, the closed-root registry among them, run on a new document only.
     await page.goto(`data:text/html,${encodeURIComponent('<body style="margin: 0; overflow: hidden"><div id="host"></div></body>')}`);
     await page.evaluate(([rows, shadowMode]) => {
       const root = document.getElementById('host')!.attachShadow({ mode: shadowMode });
@@ -149,8 +138,6 @@ describe('scrollTo on the screen', () => {
   });
 
   it('reports the budget, not a Playwright timeout, when the page is busy as the budget ends', async () => {
-    // Each scroll adds content, then blocks the page for 300 ms right after the jump reads (a frame
-    // callback queued after the jump's own), so the next jump waits on the main thread as the budget ends.
     await page.setContent(`${ROWS}
       <script>
         addEventListener('scroll', () => {
@@ -173,7 +160,6 @@ describe('scrollTo on the screen', () => {
   });
 
   it('follows a feed that loads from an IntersectionObserver on a sentinel row', async () => {
-    // The observer runs after the frame a jump waits for, so only a jump that moves nothing may end the scroll.
     await page.setContent(`<!doctype html><body style="margin: 0"><div id="feed">${ROWS}</div><div id="sentinel" style="height: 1px"></div>
       <script>
         let batches = 0;
@@ -205,7 +191,6 @@ describe('scrollTo out of budget', () => {
   });
 
   it('jumps nowhere when the step is cancelled while the page is busy', async () => {
-    // The page blocks its main thread, so the container lookup answers only after the cancel.
     await page.setContent(ROWS);
     await page.evaluate(() => void setTimeout(() => { const end = Date.now() + 400; while (Date.now() < end); }, 0));
     const controller = new AbortController();
@@ -216,7 +201,6 @@ describe('scrollTo out of budget', () => {
   });
 
   it('fails a node that leaves the page as stale, and leaves the page where it was', async () => {
-    // The pane replaces itself on its first scroll, so the next jump finds it gone.
     await page.setContent(`<div id="pane" style="height: 300px; overflow-y: auto">${ROWS}</div>${ROWS}
       <script>
         document.getElementById('pane').addEventListener('scroll', (event) => event.target.replaceWith(event.target.cloneNode(true)), { once: true });
@@ -229,8 +213,6 @@ describe('scrollTo out of budget', () => {
   });
 
   it('says the budget ran out, not stale, when the located pane left and the page stayed busy past the budget', async () => {
-    // The pane removes itself, and the located row with it, on its first scroll; then the page blocks past the
-    // budget right after that jump reads, so the next jump finds the pane gone with no budget left to find it again.
     await page.setContent(`<!doctype html><body style="margin: 0"><div id="pane" style="height: 100vh; overflow-y: auto"><p id="first">Row 0</p>${ROWS}</div>
       <script>
         document.getElementById('pane').addEventListener('scroll', (event) => {
@@ -252,12 +234,12 @@ describe('scrollTo out of budget', () => {
   });
 });
 
-describe('scrollTo through the engine', () => {
+describe('scrolling through the engine', () => {
   let server: Server;
   let origin: string;
-  let worker: WebWorker | undefined;
+  let worker: AnyWorker | undefined;
   let opened: OpenedHandle | undefined;
-  let handle: PlaywrightSurface;
+  let handle: AnySurface;
   const ENDLESS = `<!doctype html><div data-testid="feed">${ROWS}</div>
     <script>addEventListener('scroll', () => document.body.insertAdjacentHTML('beforeend', '<p style="height: 400px">More</p>'));</script>`;
   const operation = (timeoutMs = 1_000) => call({ timeoutMs });
@@ -269,7 +251,7 @@ describe('scrollTo through the engine', () => {
     });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-    ({ worker } = await startWorker({}, { app: appAt(undefined, { site: '127.0.0.1' }) }));
+    ({ worker } = await startWorker());
     opened = await openHandle(worker);
     handle = opened.handle;
   });
@@ -279,6 +261,86 @@ describe('scrollTo through the engine', () => {
     await worker?.dispose({ signal: AbortSignal.timeout(30_000) });
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
+  });
+
+  it('pages without measuring non-clipping wrappers on every swipe', async () => {
+    const shown = await testPage(handle);
+    await shown.setContent(`<!doctype html><main><div id="list" style="height:320px;overflow:auto">${ROWS}</div></main>
+      <script>
+        const list = document.getElementById('list');
+        list.onscroll = () => requestAnimationFrame(() => {
+          list.dataset.first = list.children[Math.floor(list.scrollTop / 40)].textContent;
+        });
+      </script>`);
+    const [list] = await handle.locate(selectorNode('#list'), operation());
+    await shown.evaluate(() => {
+      const wrapper = document.querySelector('main')!;
+      const read = wrapper.getBoundingClientRect.bind(wrapper);
+      wrapper.getBoundingClientRect = () => {
+        wrapper.dataset.measured = 'yes';
+        return read();
+      };
+    });
+    for (const row of ['Row 7', 'Row 13', 'Row 19']) {
+      await handle.perform(list!.ref, { kind: 'swipe', direction: 'down', distance: 0.75, durationMs: 400 }, operation());
+      expect(await shown.evaluate(() => document.getElementById('list')!.dataset.first)).toBe(row);
+    }
+    expect(await shown.evaluate(() => document.querySelector('main')!.dataset.measured ?? 'no')).toBe('no');
+  });
+
+  it('still scrolls an absolute list into view through a scaled clipping ancestor', async () => {
+    const shown = await testPage(handle);
+    await shown.setContent(`<!doctype html><div id="outer" style="height:280px;overflow:hidden;transform:scale(.8);transform-origin:top left">
+      <main style="position:relative;height:540px">
+        <div id="list" style="position:absolute;top:300px;left:0;right:0;height:240px;overflow:auto">${ROWS}</div>
+      </main>
+      </div>`);
+    const [list] = await handle.locate(selectorNode('#list'), operation());
+    expect((await handle.measureViewportIntersection(list!.ref, operation())).ratio).toBe(0);
+    await handle.perform(list!.ref, { kind: 'swipe', direction: 'down', distance: 0.75, durationMs: 400 }, operation());
+    expect(await shown.evaluate(() => document.getElementById('outer')!.scrollTop)).toBe(260);
+    expect(await shown.evaluate(() => document.getElementById('list')!.scrollTop)).toBe(144);
+  });
+
+  it('swipes a list through its gutter, not a pane inside it that covers its centre and keeps its own scroll', async () => {
+    const shown = await testPage(handle);
+    await shown.setContent(`<!doctype html><div id="list" style="position:relative;width:400px;height:200px;overflow:auto">
+      <aside id="pane" style="position:absolute;top:8px;left:8px;right:8px;height:184px;overflow:auto;overscroll-behavior:contain"><div style="height:500px">Notes</div></aside>
+      <div style="height:950px"></div>
+    </div>`);
+    const [list] = await handle.locate(selectorNode('#list'), operation());
+    await handle.perform(list!.ref, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400 }, operation());
+    await expect.poll(() => shown.evaluate(() => [document.getElementById('list')!.scrollTop, document.getElementById('pane')!.scrollTop])).toEqual([100, 0]);
+  });
+
+  it.each(['visible clip', 'clip'])('keeps the pane above still for a list clipped only across (%s)', async (overflow) => {
+    const shown = await testPage(handle);
+    await shown.setContent(`<!doctype html><div id="outer" style="height:480px;overflow:auto">
+      <div style="height:170px"></div>
+      <div style="width:200px;height:240px;border:12px solid;overflow:${overflow}">
+        <div id="list" style="width:260px;height:240px;overflow:auto">${ROWS}</div>
+      </div>
+      <div style="height:400px"></div>
+    </div>`);
+    const [list] = await handle.locate(selectorNode('#list'), operation());
+    await handle.perform(list!.ref, { kind: 'swipe', direction: 'down', distance: 0.75, durationMs: 400 }, operation());
+    expect(await shown.evaluate(() => document.getElementById('outer')!.scrollTop)).toBe(0);
+    expect(await shown.evaluate(() => document.getElementById('list')!.scrollTop)).toBe(180);
+  });
+
+  it.each(['clip visible', 'clip'])('keeps the pane above still for a list the wrapper clips down (%s)', async (overflow) => {
+    const shown = await testPage(handle);
+    await shown.setContent(`<!doctype html><div id="outer" style="height:480px;overflow:auto">
+      <div style="height:170px"></div>
+      <div style="width:240px;height:200px;border:12px solid;overflow:${overflow}">
+        <div id="list" style="width:240px;height:260px;overflow:auto">${ROWS}</div>
+      </div>
+      <div style="height:400px"></div>
+    </div>`);
+    const [list] = await handle.locate(selectorNode('#list'), operation());
+    await handle.perform(list!.ref, { kind: 'swipe', direction: 'down', distance: 0.75, durationMs: 400 }, operation());
+    expect(await shown.evaluate(() => document.getElementById('outer')!.scrollTop)).toBe(0);
+    expect(await shown.evaluate(() => document.getElementById('list')!.scrollTop)).toBe(195);
   });
 
   it.each(['screen', 'locator'] as const)('keeps the reason an endless feed ran out of budget on the %s form', async (form) => {
@@ -311,7 +373,6 @@ describe('scrollTo on a node', () => {
   });
 
   it('scrolls the page from a node when the body\'s overflow belongs to the viewport, not the body itself', async () => {
-    // Standards mode, where the root is the scrolling element: the body reports overflow-y auto and room to scroll, yet does not scroll.
     await page.setContent(`<!doctype html><style>html, body { height: 100% } body { overflow-x: hidden }</style><p id="first">Row 0</p>${ROWS}`);
     await scroll('bottom', '#first');
     const root = await offsets();
@@ -327,14 +388,14 @@ describe('scrollTo on a node', () => {
   ] as const)('reaches the %s carousel\'s %s edge', async (dir, edge) => {
     const cards = Array.from({ length: 20 }, (_, index) => `<span style="display: inline-block; width: 200px">Card ${index + 1}</span>`).join('');
     await page.setContent(`<div id="carousel" dir="${dir}" style="width: 400px; overflow-x: auto; white-space: nowrap">${cards}</div>`);
-    // Start in the middle so either edge is a move.
     await page.locator('#carousel').evaluate((element) => {
       element.scrollLeft = (element.scrollWidth - element.clientWidth) / 2 * (getComputedStyle(element).direction === 'rtl' ? -1 : 1);
     });
     await scroll(edge, '#carousel');
     const carousel = await offsets('#carousel');
-    // In right-to-left, the start is offset 0 at the right and the offsets run negative to the left.
-    const expected = dir === 'ltr' ? (edge === 'left' ? 0 : carousel.maxLeft) : edge === 'right' ? 0 : -carousel.maxLeft;
+    const start = dir === 'ltr' ? 'left' : 'right';
+    const endOffset = dir === 'ltr' ? carousel.maxLeft : -carousel.maxLeft;
+    const expected = edge === start ? 0 : endOffset;
     expect(Math.abs(carousel.left - expected)).toBeLessThanOrEqual(1);
   });
 
@@ -350,7 +411,6 @@ describe('scrollTo on a node', () => {
   });
 
   it.each(['open', 'closed'] as const)('walks from a slotted node up through its slot to the pane in a %s shadow root', async (mode) => {
-    // A navigation, not setContent: init scripts, the closed-root registry among them, run on a new document only.
     await page.goto(`data:text/html,${encodeURIComponent(`<div id="host">${ROWS}</div>`)}`);
     await page.evaluate((shadowMode) => {
       const root = document.getElementById('host')!.attachShadow({ mode: shadowMode });

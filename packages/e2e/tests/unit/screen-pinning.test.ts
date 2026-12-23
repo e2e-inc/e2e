@@ -1,18 +1,17 @@
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { FIRST_SCREEN } from '@e2e-dev/core/lib/engine/index';
 import { credentials, setSecretRegistry } from '@e2e-dev/core/lib/secrets';
-import type { Keyboard, Locator, TestWindowContext as WindowContext } from '@e2e-dev/core/lib/types';
+import type { TestWindowContext as WindowContext } from '../../src/types/context.ts';
+import type { Keyboard, Locator } from '@e2e-dev/core/lib/types';
 import { attemptFixtures } from '../helpers/attempt-fixtures.ts';
-import { createFakeEngine, FAKE_APP, type FakeEngineBehavior, type RecordedOperation } from '../helpers/fake-engine.ts';
+import { createFakeEngine, type FakeEngineBehavior, type RecordedOperation } from '../helpers/fake-engine.ts';
 import { installFakeModel, judgment } from '../helpers/fake-model.ts';
 
-/** Every engine call a test body can reach from `screen` and `app`. */
 const BEHAVIOR: FakeEngineBehavior = { artifacts: true, keyboard: true, navigation: true, pointerActions: ['tap'] };
 
-/** Drives `screen` and `app` through a locate, an action, an observation, a point action, a navigation, and a screenshot. */
 async function driveScreenAndApp(behavior: FakeEngineBehavior): Promise<readonly RecordedOperation[]> {
   const fake = createFakeEngine({ ...BEHAVIOR, ...behavior });
-  const { fixtures } = await attemptFixtures(fake.engine, { app: FAKE_APP });
+  const { fixtures } = await attemptFixtures(fake.engine);
   await fixtures.app.open();
   await fixtures.screen.getByRole('button').tap();
   await fixtures.screen.tree();
@@ -22,7 +21,6 @@ async function driveScreenAndApp(behavior: FakeEngineBehavior): Promise<readonly
   return fake.operations;
 }
 
-/** What `act` threw or rejected with: some refusals are thrown before a promise exists. */
 async function failure(act: () => unknown): Promise<unknown> {
   try {
     await act();
@@ -34,7 +32,7 @@ async function failure(act: () => unknown): Promise<unknown> {
 
 describe('the screen an operation names', () => {
   it('preserves a navigation policy refusal even when the malformed URL names a transport error', async () => {
-    const { fixtures } = await attemptFixtures(createFakeEngine(BEHAVIOR).engine, { app: FAKE_APP });
+    const { fixtures } = await attemptFixtures(createFakeEngine(BEHAVIOR).engine);
     await expect(fixtures.screen.navigate('https://[ENOTFOUND')).rejects.toMatchObject({ code: 'POLICY_DENIED' });
     await expect(fixtures.app.open({ restart: 'yes' } as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
   });
@@ -106,9 +104,8 @@ describe('screen.keyboard', () => {
 
   it('is not on a locator, whose keys would go to whatever holds focus and not to its element', async () => {
     const { fixtures } = await attemptFixtures(createFakeEngine({ keyboard: true }).engine);
-    const refused = expect.objectContaining({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('a locator has no keyboard') });
-    expect(() => (fixtures.screen.getByRole('button') as unknown as { keyboard: Keyboard }).keyboard).toThrow(refused);
-    expect(() => (fixtures.screen.getByRole('group').getByRole('button') as unknown as { keyboard: Keyboard }).keyboard).toThrow(refused);
+    expect('keyboard' in fixtures.screen.getByRole('button')).toBe(false);
+    expect('keyboard' in fixtures.screen.getByRole('group').getByRole('button')).toBe(false);
   });
 
   it('names no screen on an engine that declares none', async () => {
@@ -126,7 +123,6 @@ describe('screen.keyboard', () => {
     const { keyboard } = fixtures.screen;
     setSecretRegistry(config);
     onTestFinished(() => setSecretRegistry(undefined));
-    // A rejection, as a refused call is everywhere else, never a synchronous throw.
     const refused = keyboard.type(credentials.user('ada').password as never);
     expect(refused).toBeInstanceOf(Promise);
     await expect(refused).rejects.toMatchObject({ code: 'POLICY_DENIED', message: expect.stringContaining('fill it into a field with locator.fill') });
