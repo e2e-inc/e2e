@@ -1459,7 +1459,7 @@ export class CdpPage {
       await this.waitFor(() => (this.withinDocument !== beforeWithin ? true : undefined), Math.max(1, deadline - Date.now()), 'navigation', options.signal);
       const waitUntil = options.waitUntil ?? 'load';
       const reachedIdle = waitUntil === 'networkidle' && this.networkIdleLoader !== undefined && this.frameStates.get(this.mainFrameId)?.loaderId === this.networkIdleLoader;
-      await this.settle(undefined, reachedIdle ? 'load' : waitUntil, Math.max(1, deadline - Date.now()), options.signal, 'navigation');
+      await this.settle(undefined, reachedIdle ? 'commit' : waitUntil, Math.max(1, deadline - Date.now()), options.signal, 'navigation');
       return;
     }
     await this.settle(before, options.waitUntil ?? 'load', Math.max(1, deadline - Date.now()), options.signal, 'navigation', answer.loaderId, beforeCommit, crashesBefore);
@@ -2061,7 +2061,7 @@ export class CdpPage {
     if (event.type === 'EventSource' || event.type === 'WebSocket') return;
     if (this.inflight.size === 0) {
       const main = this.frameStates.get(this.mainFrameId);
-      if (main?.lifecycle.has('load') === true && Date.now() - this.networkQuietSince >= NETWORK_IDLE_MS) this.networkIdleLoader = main.loaderId;
+      if (main !== undefined && Date.now() - this.networkQuietSince >= NETWORK_IDLE_MS) this.networkIdleLoader = main.loaderId;
     }
     if (this.inflight.size === 0 || this.pendingDocument?.key === key) this.changed();
     this.inflight.set(event.requestId, { sessionId: session.sessionId, frameId: event.frameId, loaderId: event.loaderId });
