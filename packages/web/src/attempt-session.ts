@@ -1,5 +1,5 @@
 import type { Browser, BrowserContext, BrowserContextOptions, Page } from 'playwright-core';
-import { callAborted, EngineError, FIRST_SCREEN, raceAbort, TestError, withinCleanupBudget, type EngineCall, type VideoSegment, type ViewportSize } from '@e2e-dev/core/engine';
+import { callAborted, EngineError, FIRST_SCREEN, raceAbort, TestError, withinCleanupBudget, type EngineCall, type EngineFramesOptions, type VideoSegment, type ViewportSize } from '@e2e-dev/core/engine';
 import { PageLogTracker } from './app-log.ts';
 import { attachPersistent, recoveryFailed, targetIdentity, type CdpEndpointResolver, type SessionBinding, type TargetIdentity } from './cdp-recovery.ts';
 import { withConnectionBudget, withOperationDeadline, type ConnectionBudget, type OperationBound } from './operation-budget.ts';
@@ -12,7 +12,8 @@ import { restoreStorage } from './storage-state.ts';
 import { closedScreen, TabSet, type TabOrigin } from './tab-set.ts';
 import { NO_PAGE_OPEN, TabTarget, type OpenPage } from './tab-target.ts';
 import type { WebScreencastOptions } from './options.ts';
-import { VideoRecorder, type AttemptVideo } from './video.ts';
+import { VideoRecorder } from './video.ts';
+import { withLiveFrames, type FramedVideo } from './screencast.ts';
 
 const CLOSE_FALLBACK_MS = 60_000;
 
@@ -56,7 +57,7 @@ type SessionState =
 export class AttemptSession {
   private readonly ids = new RefIds();
   private readonly lifetime = new AbortController();
-  private readonly video: AttemptVideo;
+  private readonly video: FramedVideo;
   private state: SessionState = { kind: 'empty' };
   private generation = {};
   private firstPage = true;
@@ -72,13 +73,14 @@ export class AttemptSession {
   private readonly creating = new Set<Promise<Page>>();
   private readonly ownPages = new WeakSet<Page>();
   private readonly claimed = new WeakSet<Page>();
+  private disconnectHook: { readonly browser: Browser; readonly off: () => void } | undefined;
   private readonly pageLogs = new PageLogTracker((page) => this.options.persistent !== undefined && !this.ownPages.has(page) && !this.claimed.has(page));
 
   constructor(private readonly options: SessionOptions) {
     this.media = options.media;
-    this.video = options.record === undefined
+    this.video = withLiveFrames(options.record === undefined
       ? new VideoRecorder(options.videoDir, options.screencast)
-      : new ProviderVideo(options.record, options.videoDir);
+      : new ProviderVideo(options.record, options.videoDir));
   }
 
   token(): object { return this.generation; }
@@ -212,6 +214,7 @@ export class AttemptSession {
           this.tabs.dropAll();
         }
         this.state = { kind: 'ready', binding: candidate };
+        this.watchDisconnect(candidate.browser);
       } catch (cause) {
         await this.release(candidate).catch(() => undefined);
         throw cause;
@@ -630,6 +633,7 @@ export class AttemptSession {
     const page = this.current().page;
     if (page !== null && !page.isClosed()) await page.setViewportSize({ width, height });
     this.requestedViewport = { width, height };
+    if (page !== null && !page.isClosed()) await this.video.viewportChanged(page);
   }
 
   async emulateMedia(media: WebMedia): Promise<void> {
@@ -701,7 +705,10 @@ export class AttemptSession {
     const budget = { signal, timeoutMs: CLOSE_FALLBACK_MS };
     const state = this.state;
     this.state = { kind: 'closed' };
+    this.disconnectHook?.off();
+    this.disconnectHook = undefined;
     this.lifetime.abort();
+    this.video.closeFrames();
     this.generation = {};
     this.tabs.dropAll();
     if (state.kind === 'pending') await withinCleanupBudget(state.work, budget);
@@ -711,12 +718,52 @@ export class AttemptSession {
     await withinCleanupBudget(this.release(binding), budget);
   }
 
+  private watchDisconnect(browser: Browser): void {
+    this.disconnectHook?.off();
+    this.disconnectHook = undefined;
+    const notify = (): void => {
+      const bound = this.state.kind === 'ready' || this.state.kind === 'pending' ? this.state.binding : undefined;
+      if (bound?.browser !== browser) return;
+      if (this.options.persistent !== undefined) {
+        this.video.suspendFrames();
+        return;
+      }
+      this.video.disconnectFrames(new EngineError('ENGINE_FAILURE', 'browser disconnected while streaming live frames', { retryable: false }));
+    };
+    if (typeof browser.isConnected === 'function' && !browser.isConnected()) {
+      notify();
+      return;
+    }
+    if (typeof browser.once !== 'function') return;
+    browser.once('disconnected', notify);
+    this.disconnectHook = {
+      browser,
+      off: () => {
+        if (typeof browser.off === 'function') browser.off('disconnected', notify);
+      },
+    };
+  }
+
   private release(binding: SessionBinding): Promise<void> {
     return this.options.persistent === undefined ? binding.context.close() : binding.browser.close();
   }
 
   startVideo(signal: AbortSignal): Promise<void> {
     return this.video.arm(this.current().page, signal);
+  }
+
+  startFrames(options: EngineFramesOptions, signal: AbortSignal): Promise<void> {
+    if (this.options.persistent === undefined) {
+      const bound = this.state.kind === 'ready' || this.state.kind === 'pending' ? this.state.binding : undefined;
+      if (bound !== undefined && typeof bound.browser.isConnected === 'function' && !bound.browser.isConnected()) {
+        return Promise.reject(new EngineError('ENGINE_FAILURE', 'browser disconnected while streaming live frames', { retryable: false }));
+      }
+    }
+    return this.video.startFrames(options, signal);
+  }
+
+  stopFrames(): Promise<void> {
+    return this.video.stopFrames();
   }
 
   collectVideo(operation: EngineCall): Promise<readonly VideoSegment[]> {

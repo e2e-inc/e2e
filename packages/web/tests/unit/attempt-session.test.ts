@@ -23,6 +23,7 @@ function remote(identity?: string, response?: Promise<Contexts>) {
   let connected = true;
   const pages: Page[] = [];
   const appeared: Array<(page: Page) => void> = [];
+  const disconnected = new Set<() => void>();
   const send = vi.fn(async () => response ?? { browserContextIds: [], ...(identity === undefined ? {} : { defaultBrowserContextId: identity }) });
   const close = vi.fn(async () => { connected = false; });
   const browser = {
@@ -34,10 +35,28 @@ function remote(identity?: string, response?: Promise<Contexts>) {
       _channel: { registerSelectorEngine: async () => undefined },
     }],
     isConnected: () => connected,
+    once: (event: string, listener: () => void) => {
+      if (event === 'disconnected') disconnected.add(listener);
+    },
+    off: (event: string, listener: () => void) => {
+      if (event === 'disconnected') disconnected.delete(listener);
+    },
     close,
   } as unknown as Browser;
   const popup = (page: Page) => { pages.push(page); for (const listener of appeared) listener(page); };
-  return { browser, send, close, pages, popup, disconnect: () => { connected = false; } };
+  return {
+    browser,
+    send,
+    close,
+    pages,
+    popup,
+    disconnect: () => {
+      connected = false;
+      const listeners = Array.from(disconnected);
+      disconnected.clear();
+      for (const listener of listeners) listener();
+    },
+  };
 }
 
 function target(id: string, response?: Promise<{ targetId: string }>) {
@@ -287,6 +306,29 @@ describe('AttemptSession', () => {
     expect(setViewportSize).not.toHaveBeenCalled();
     await owner.setViewport({ width: 800, height: 600 });
     expect(setViewportSize).toHaveBeenLastCalledWith({ width: 800, height: 600 });
+    await owner.close(cleanup());
+  });
+
+  it('restarts a live stream at the size an open page is resized to', async () => {
+    const current = remote('current');
+    vi.mocked(connectCdp).mockResolvedValue(current.browser);
+    const active = target('page');
+    let viewport = { width: 320, height: 200 };
+    const sizes: unknown[] = [];
+    const context = active.page.context();
+    Object.assign(active.page, {
+      context: () => ({ ...context, browser: () => ({ browserType: () => ({ name: () => 'chromium' }) }) }),
+      viewportSize: () => viewport,
+      setViewportSize: async (size: typeof viewport) => { viewport = size; },
+      screencast: { start: async ({ size }: { size: unknown }) => { sizes.push(size); }, stop: async () => undefined },
+    });
+    current.pages.push(active.page);
+    const owner = session();
+    await owner.start(cleanup());
+    await owner.ensurePage();
+    await owner.startFrames({ onFrame: () => undefined }, cleanup());
+    await owner.setViewport({ width: 800, height: 600 });
+    expect(sizes).toEqual([{ width: 320, height: 200 }, { width: 800, height: 600 }]);
     await owner.close(cleanup());
   });
 
@@ -591,6 +633,81 @@ describe('AttemptSession', () => {
       await first.close(cleanup());
       await next.close(cleanup());
       rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('suspends live frame streams on persistent disconnect and fails them on non-persistent disconnect', async () => {
+    const persistentHost = remote('ctx');
+    const { page: persistentPage } = target('p1');
+    Object.assign(persistentPage, { screencast: { start: async () => undefined, stop: async () => undefined } });
+    persistentHost.pages.push(persistentPage);
+    vi.mocked(connectCdp).mockResolvedValue(persistentHost.browser);
+    const persistentSession = session();
+    let persistentCleared = 0;
+    const persistentErrors: unknown[] = [];
+    try {
+      await persistentSession.start(new AbortController().signal);
+      await persistentSession.ensurePage();
+      await persistentSession.startFrames(
+        {
+          onFrame: () => undefined,
+          onClear: () => {
+            persistentCleared += 1;
+          },
+          onError: (cause) => persistentErrors.push(cause),
+        },
+        new AbortController().signal,
+      );
+      persistentHost.disconnect();
+      expect(persistentCleared).toBe(1);
+      expect(persistentErrors).toEqual([]);
+    } finally {
+      await persistentSession.close(cleanup());
+    }
+
+    const ephemeralHost = remote();
+    const { page: ephemeralPage } = target('p2');
+    Object.assign(ephemeralPage, { screencast: { start: async () => undefined, stop: async () => undefined } });
+    ephemeralHost.pages.push(ephemeralPage);
+    const context = {
+      pages: () => ephemeralHost.pages,
+      newPage: async () => ephemeralPage,
+      on: () => undefined,
+      close: async () => undefined,
+      _channel: { registerSelectorEngine: async () => undefined },
+    };
+    Object.assign(ephemeralHost.browser, { newContext: async () => context });
+    const ephemeral = new AttemptSession({
+      videoDir: tmpdir(),
+      viewport: { width: 320, height: 200 },
+      contextOptions: {},
+      screencast: {},
+      media: {},
+      acquire: async () => ephemeralHost.browser,
+      configure: async () => undefined,
+      clockUsed: () => false,
+    });
+    let cleared = 0;
+    const errors: unknown[] = [];
+    try {
+      await ephemeral.start(new AbortController().signal);
+      await ephemeral.ensurePage();
+      await ephemeral.startFrames(
+        {
+          onFrame: () => undefined,
+          onClear: () => {
+            cleared += 1;
+          },
+          onError: (cause) => errors.push(cause),
+        },
+        new AbortController().signal,
+      );
+      ephemeralHost.disconnect();
+      expect(cleared).toBe(1);
+      expect(errors).toEqual([expect.objectContaining({ code: 'ENGINE_FAILURE', message: expect.stringContaining('disconnected') })]);
+      await expect(ephemeral.startFrames({ onFrame: () => undefined }, new AbortController().signal)).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    } finally {
+      await ephemeral.close(cleanup());
     }
   });
 });

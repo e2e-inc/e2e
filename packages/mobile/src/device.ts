@@ -325,7 +325,7 @@ export function contextMembers(held: RevocableHandle<AgentDeviceSurface>, step: 
       await held.value.setLocale(locale, call.signal);
     }, (locale) => (typeof locale === 'string' ? locale : typeof locale)),
     setOrientation: resource('setOrientation', async (call, orientation: DeviceOrientation) => {
-      await held.value.deviceScreenCommand('context.setOrientation', (client) => client.command.orientation({ ...held.value.selection(), orientation }), call.signal);
+      await held.value.setOrientation(orientation, call.signal);
     }, (orientation) => orientation),
     fold: resource('fold', async (call, pose: FoldPose) => {
       await held.value.fold(pose, call.signal);

@@ -19,6 +19,7 @@ function fakePage(options: { writes?: boolean; stopError?: Error; startError?: E
   const events: ('frame' | 'stop')[] = [];
   const page = {
     viewportSize: () => options.viewport ?? VIEWPORT,
+    context: () => ({ browser: () => null }),
     screencast: {
       start: async (start: { path: string; size: { width: number; height: number }; onFrame?: () => void }) => {
         const { path: file, size, onFrame: _onFrame, ...rest } = start;
