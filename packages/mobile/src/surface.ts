@@ -1362,14 +1362,24 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     if (app !== this.pinnedApp || handle.permissionMayHaveStoppedApp !== true) return true;
     const reads = budget ?? this.inputBudget(label, { signal, timeoutMs: 30_000 });
     try {
-      await this.snapshot(signal, true, reads);
-      if (this.handle === handle) handle.permissionMayHaveStoppedApp = false;
+      const raw = await this.snapshot(signal, true, reads);
+      if (this.handle !== handle || !this.snapshotShowsPinnedApp(raw)) return false;
+      handle.permissionMayHaveStoppedApp = false;
       return true;
     } catch (cause) {
-      if (!isAppNotRunning(cause)) throw cause;
-      if (this.handle === handle) handle.permissionMayHaveStoppedApp = false;
-      return false;
+      if (isAppNotRunning(cause) || (this.options.platform === 'android' && isUnreadableCapture(cause))) return false;
+      throw cause;
     }
+  }
+
+  private snapshotShowsPinnedApp(raw: RawSnapshot): boolean {
+    const pinned = this.pinnedApp;
+    if (pinned === undefined) return false;
+    const launched = this.handle?.launched;
+    const canonical = (name: string): string => launched?.get(name) ?? name;
+    const pinnedId = this.handle?.pinnedId ?? canonical(pinned);
+    if (raw.appBundleId !== undefined) return raw.appBundleId === pinnedId;
+    return raw.appName !== undefined && canonical(raw.appName) === pinnedId;
   }
 
   private launched(identity: string | undefined): void {
@@ -1422,8 +1432,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     return this.lifecycle(signal, async () => {
       const app = options.app ?? this.pinnedApp;
       if (app === undefined) throw unsupported(`app.open() needs the target's \`app.bundleId\`, or ${UNINSTALLED_BUILD}`);
-      const running = await this.appIsRunning(app, signal, budget, 'app.open');
-      if (running && options.restart !== true && (options.launchArguments !== undefined || options.permissions !== undefined)) {
+      const running = options.restart !== true && (await this.appIsRunning(app, signal, budget, 'app.open'));
+      if (running && (options.launchArguments !== undefined || options.permissions !== undefined)) {
         const hint = app === this.pinnedApp && this.device?.attached !== true ? ' or call app.close() first' : '';
         throw new TestError('INVALID_ARGUMENT', `the app is already running; pass { restart: true }${hint}`);
       }

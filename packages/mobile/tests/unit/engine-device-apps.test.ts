@@ -687,15 +687,16 @@ describe('context apps and settings', () => {
       return {};
     });
     h.fake.respond('capture.snapshot', () => {
-      if (!running) throw new AppError('COMMAND_FAILED', "app 'com.example.app' is not running", { runnerErrorCode: 'APP_NOT_RUNNING' });
-      return { ...SETTINGS_SNAPSHOT, appName: 'Example', appBundleId: 'com.example.app' };
+      if (running) return { ...SETTINGS_SNAPSHOT, appName: 'Example', appBundleId: 'com.example.app' };
+      if (platform === 'ios') throw new AppError('COMMAND_FAILED', "app 'com.example.app' is not running", { runnerErrorCode: 'APP_NOT_RUNNING' });
+      return { ...SETTINGS_SNAPSHOT, appName: 'Launcher', appBundleId: 'com.google.android.apps.nexuslauncher' };
     });
     const handle = await openHandle(h);
     const configured = h.fake.lastArgs('apps.open');
     expect(configured).toMatchObject({ app: 'com.example.app', relaunch: true, launchArgs: ['--e2e'] });
 
     await contextFor(h).setPermission('camera', 'grant');
-    await expect(handle.observe!({}, operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    if (platform === 'ios') await expect(handle.observe!({}, operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
     await handle.openApp!(undefined, operation());
     expect(h.fake.lastArgs('apps.open')).toEqual(configured);
 
@@ -709,10 +710,64 @@ describe('context apps and settings', () => {
     expect(h.fake.lastArgs('apps.open')).not.toHaveProperty('launchArgs');
   });
 
-  it('starts the pinned app fresh before a link that follows a setPermission that ended it', async () => {
-    const h = harness({ bundleId: 'com.example.app', launchArguments: ['--e2e'] });
+  it('starts the pinned Android app fresh when the snapshot after a revoke is only system windows', async () => {
+    const h = harness({ platform: 'android', bundleId: 'com.example.app', launchArguments: ['--e2e'] });
     let running = false;
     h.fake.respond('apps.open', () => {
+      running = true;
+      return { appName: 'Example', appBundleId: 'com.example.app' };
+    });
+    h.fake.respond('settings.update', () => {
+      running = false;
+      return {};
+    });
+    h.fake.respond('capture.snapshot', () => {
+      if (!running) {
+        throw new AppError('COMMAND_FAILED', 'Android snapshot helper returned only non-application windows', {
+          androidSnapshotHelperFailureReason: 'system-window-only',
+        });
+      }
+      return { ...SETTINGS_SNAPSHOT, appName: 'Example', appBundleId: 'com.example.app' };
+    });
+    const handle = await openHandle(h);
+    await contextFor(h).setPermission('camera', 'deny');
+    await handle.openApp!(undefined, operation());
+    expect(h.fake.lastArgs('apps.open')).toMatchObject({ app: 'com.example.app', relaunch: true, launchArgs: ['--e2e'] });
+  });
+
+  it.each(['ios', 'android'] as const)('starts the pinned app fresh before a link that follows a setPermission that ended it on %s', async (platform) => {
+    const h = harness({ platform, bundleId: 'com.example.app', launchArguments: ['--e2e'] });
+    let running = false;
+    h.fake.respond('apps.open', () => {
+      running = true;
+      return { appName: 'Example', appBundleId: 'com.example.app' };
+    });
+    h.fake.respond('settings.update', () => {
+      running = false;
+      return {};
+    });
+    h.fake.respond('capture.snapshot', () => {
+      if (running) return { ...SETTINGS_SNAPSHOT, appName: 'Example', appBundleId: 'com.example.app' };
+      if (platform === 'ios') throw new AppError('COMMAND_FAILED', "app 'com.example.app' is not running", { runnerErrorCode: 'APP_NOT_RUNNING' });
+      return { ...SETTINGS_SNAPSHOT, appName: 'Launcher', appBundleId: 'com.google.android.apps.nexuslauncher' };
+    });
+    await openHandle(h);
+    await contextFor(h).setPermission('camera', 'grant');
+    const before = h.fake.calls.length;
+    await navigatorFor(h)('https://example.test/home');
+    expect(h.fake.calls.slice(before).filter((call) => call.method === 'apps.open').map((call) => call.args)).toEqual([
+      expect.objectContaining({ app: 'com.example.app', relaunch: true, launchArgs: ['--e2e'] }),
+      expect.objectContaining({ app: 'com.example.app', url: 'https://example.test/home' }),
+    ]);
+  });
+
+  it('retries the fresh launch after setPermission when the first relaunch fails', async () => {
+    const h = harness({ bundleId: 'com.example.app', launchArguments: ['--e2e'] });
+    let running = false;
+    let launches = 0;
+    h.fake.respond('apps.open', () => {
+      launches += 1;
+      if (launches === 2) throw new AppError('COMMAND_FAILED', 'launch failed');
       running = true;
       return { appName: 'Example', appBundleId: 'com.example.app' };
     });
@@ -724,14 +779,69 @@ describe('context apps and settings', () => {
       if (!running) throw new AppError('COMMAND_FAILED', "app 'com.example.app' is not running", { runnerErrorCode: 'APP_NOT_RUNNING' });
       return { ...SETTINGS_SNAPSHOT, appName: 'Example', appBundleId: 'com.example.app' };
     });
-    await openHandle(h);
+    const handle = await openHandle(h);
     await contextFor(h).setPermission('camera', 'grant');
+    await expect(handle.openApp!({ launchArguments: ['--fresh'] }, operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    await handle.openApp!({ launchArguments: ['--fresh'] }, operation());
+    expect(h.fake.lastArgs('apps.open')).toMatchObject({ relaunch: true, launchArgs: ['--fresh'] });
+
+    running = false;
+    launches = 1;
+    await contextFor(h).setPermission('camera', 'deny');
+    await expect(navigatorFor(h)('https://example.test/retry')).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
     const before = h.fake.calls.length;
-    await navigatorFor(h)('https://example.test/home');
+    await navigatorFor(h)('https://example.test/retry');
     expect(h.fake.calls.slice(before).filter((call) => call.method === 'apps.open').map((call) => call.args)).toEqual([
       expect.objectContaining({ app: 'com.example.app', relaunch: true, launchArgs: ['--e2e'] }),
-      expect.objectContaining({ app: 'com.example.app', url: 'https://example.test/home' }),
+      expect.objectContaining({ app: 'com.example.app', url: 'https://example.test/retry' }),
     ]);
+  });
+
+  it('restarts after setPermission even when the current screen cannot be read', async () => {
+    const h = harness({ bundleId: 'com.example.app', launchArguments: ['--e2e'] });
+    let running = false;
+    h.fake.respond('apps.open', () => {
+      running = true;
+      return { appName: 'Example', appBundleId: 'com.example.app' };
+    });
+    h.fake.respond('settings.update', () => {
+      running = false;
+      return {};
+    });
+    h.fake.respond('capture.snapshot', () => {
+      if (!running) throw new AppError('COMMAND_FAILED', 'snapshot engine failed', { reason: 'invalid-viewport' });
+      return { ...SETTINGS_SNAPSHOT, appName: 'Example', appBundleId: 'com.example.app' };
+    });
+    const handle = await openHandle(h);
+    await contextFor(h).setPermission('camera', 'grant');
+    await handle.openApp!({ restart: true }, operation());
+    expect(h.fake.lastArgs('apps.open')).toMatchObject({ app: 'com.example.app', relaunch: true, launchArgs: ['--e2e'] });
+  });
+
+  it('starts the pinned app fresh when another app is in front after setPermission ended it', async () => {
+    const h = harness({ bundleId: 'com.example.app', launchArguments: ['--e2e'] });
+    let pinnedRunning = false;
+    let foreground = 'com.example.app';
+    h.fake.respond('apps.open', (args) => {
+      const app = (args as { app?: string }).app ?? 'com.example.app';
+      foreground = app;
+      if (app === 'com.example.app') pinnedRunning = true;
+      return { appName: app === 'com.example.app' ? 'Example' : 'Other', appBundleId: app };
+    });
+    h.fake.respond('settings.update', () => {
+      pinnedRunning = false;
+      return {};
+    });
+    h.fake.respond('capture.snapshot', () => {
+      if (foreground !== 'com.example.app') return { ...SETTINGS_SNAPSHOT, appName: 'Other', appBundleId: foreground };
+      if (!pinnedRunning) throw new AppError('COMMAND_FAILED', "app 'com.example.app' is not running", { runnerErrorCode: 'APP_NOT_RUNNING' });
+      return { ...SETTINGS_SNAPSHOT, appName: 'Example', appBundleId: 'com.example.app' };
+    });
+    const handle = await openHandle(h);
+    await handle.openApp!({ app: 'com.other' }, operation());
+    await contextFor(h).setPermission('camera', 'grant');
+    await handle.openApp!(undefined, operation());
+    expect(h.fake.lastArgs('apps.open')).toMatchObject({ app: 'com.example.app', relaunch: true, launchArgs: ['--e2e'] });
   });
 
   it('switches Wi-Fi and airplane mode on Android; on iOS, where simctl only repaints the status bar, refuses going offline and restores with no device command', async () => {
