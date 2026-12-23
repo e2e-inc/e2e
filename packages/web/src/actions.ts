@@ -275,7 +275,8 @@ function watchChange(control: Element, ms: number): ChangeWatch | null {
 const UNRENDERED = 'the control and its labels are not visible';
 
 function pickStandIn(node: Element, unrendered: string): HTMLLabelElement | null {
-  if (!(node instanceof HTMLInputElement) || (node.type !== 'checkbox' && node.type !== 'radio') || node.matches(':disabled')) {
+  const type: unknown = node instanceof HTMLInputElement ? Reflect.get(HTMLInputElement.prototype, 'type', node) : undefined;
+  if (!(node instanceof HTMLInputElement) || (type !== 'checkbox' && type !== 'radio') || node.matches(':disabled')) {
     return null;
   }
   const labels = [...(node.labels ?? [])];
