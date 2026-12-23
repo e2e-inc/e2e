@@ -3440,7 +3440,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         const btnTitle = getAttr(el, 'title');
         return btnTitle === null ? '' : btnTitle.trim();
       }
-      const figcaption = figcaptionTextOf(el, presentational, visited, inReference, hiddenAllowed);
+      const figcaption = figcaptionTextOf(el, presentational, visited, inReference, hiddenAllowed, inDescription);
       if (figcaption !== null) return figcaption;
       const controlText = controlTextOf(el, presentational, visited, embedded, inDescription === true);
       if (controlText !== null) return controlText;
@@ -3605,9 +3605,9 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       if (labels.length === 0) return getAttr(el, 'title') ?? '';
       return labels.map((label) => normalizeText(rawAccTextOf(label, visited, false, includeHidden || isAriaHidden(label), false))).filter(Boolean).join(' ');
     };
-    const figcaptionTextOf = (el: Element, presentational: boolean, visited: Set<Element>, inReference: boolean, hiddenAllowed: boolean): string | null => {
+    const figcaptionTextOf = (el: Element, presentational: boolean, visited: Set<Element>, inReference: boolean, hiddenAllowed: boolean, inDescription: boolean | undefined): string | null => {
       const caption = !presentational && tagOf(el) === 'FIGURE' && labelledByTargetsOf(el).length === 0 ? namingChild(el, 'figure') : undefined;
-      return caption === undefined ? null : rawAccTextOf(caption, visited, inReference, hiddenAllowed || isAriaHidden(caption), false, false);
+      return caption === undefined ? null : rawAccTextOf(caption, visited, inReference, hiddenAllowed || isAriaHidden(caption), false, false, inDescription);
     };
     const nativeControlTextOf = (el: Element, visited: Set<Element>): string | null => {
       if (isPresentationalRole(implicitRoleOf(el))) return null;

@@ -516,11 +516,13 @@ describe('Chromium CDP selector and role-query parity', () => {
     await setBoth(`
       <label><input type="radio" name="pay" data-testid="visa"><figure><img alt="Visa logo" width="20" height="10"><figcaption>Visa card</figcaption></figure></label>
       <div role="dialog" aria-labelledby="preview-title" data-testid="preview"><div id="preview-title">Preview <figure>photo.png<figcaption>Screenshot</figcaption></figure></div></div>
+      <input aria-label="Password" aria-describedby="strength" data-testid="password"><figure id="strength"><figcaption>Strength <span role="progressbar" aria-valuenow="20">Weak</span></figcaption></figure>
     `);
     expect(await pwPage.getByRole('radio', { name: 'Visa card', exact: true }).count()).toBe(1);
     expect(await pwPage.getByRole('dialog', { name: 'Preview Screenshot', exact: true }).count()).toBe(1);
     await expectSameAsPlaywright('role=radio[name="Visa card"]', ['visa']);
     await expectSameAsPlaywright('role=dialog[name="Preview Screenshot"]', ['preview']);
+    await expectSameAsPlaywright('role=textbox[name="Password"s][description="Strength Weak"s]', ['password']);
     expect((await handle.locate(byRole('radio', 'Visa card'), op)).map((node) => [node.testId, node.name])).toEqual([['visa', 'Visa card']]);
     expect((await handle.locate(byRole('dialog', 'Preview Screenshot'), op)).map((node) => node.testId)).toEqual(['preview']);
   });
