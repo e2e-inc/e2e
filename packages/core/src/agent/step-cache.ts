@@ -95,7 +95,7 @@ const TOOL_STOPS: Readonly<Record<NonNullable<ReplayOutcome['toolStop']>['kind']
   },
 };
 
-const STRICT_HANDS_OFF_NOTHING = 'cache.strict hands no step to the agent';
+const STRICT_HANDS_OFF_NOTHING = 'strict replay hands no step to the agent';
 
 const END_WAIT_MARGIN_MS = 10_000;
 const END_PATH_TIMEOUT_MS = 15_000;

@@ -423,11 +423,13 @@ test('needs setup', { session: 'user' }, async () => {});
     project.cleanup();
   }, 120_000);
 
-  it('fails a --no-model run on a stale recording, then replays it once refreshed', async () => {
+  it('fails a --no-model run on a stale recording without naming cache.strict, then replays it once refreshed', async () => {
     const previous = await stageStaleRecording();
     const blocked = await runExisting(project, { ...options(), runOptions: { noModel: true } });
     expect(blocked.exitCode).toBe(2);
     expect(stepErrorCode(blocked, 'agent.act')).toBe('REPLAY_STALE');
+    expect(actStep(blocked).error?.message).toContain('without --no-model');
+    expect(actStep(blocked).error?.message).not.toContain('cache.strict');
     expect(records.at(-1)!.calls).toBe(0);
     expect(entryFileState(project)).toEqual(previous);
 
@@ -914,7 +916,7 @@ describe('trace cache: --strict-cache never writes the cache', () => {
       expect(attempts).toHaveLength(1);
       const step = attempts[0]!.steps.find((s) => s.api === 'agent.act')!;
       expect(step.error?.code).toBe('REPLAY_MISSING');
-      expect(step.error?.message).toContain('this step has no recording, and cache.strict hands no step to the agent; record it with a read-write run without --strict-cache and commit the new entry under .e2e/cache');
+      expect(step.error?.message).toContain('this step has no recording, and strict replay hands no step to the agent; record it with a read-write run without --strict-cache and commit the new entry under .e2e/cache');
       expect(step.cache).toMatchObject({ mode: 'missed', reason: 'no-entry', replayedActions: 0 });
       expect(existsSync(cacheDir(project))).toBe(false);
     } finally {
