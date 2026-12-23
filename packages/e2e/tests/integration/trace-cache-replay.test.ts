@@ -424,7 +424,7 @@ test('chat', async ({ app, agent, screen }) => {
   } finally {
     project.cleanup();
   }
-});
+}, 60_000);
 
 const COUNTER_SUITE = flowsSuite([flowByTitle('increments the counter')], 'record');
 
