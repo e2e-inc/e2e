@@ -312,6 +312,12 @@ describe('names from content and precedence', () => {
       <label for="destination" aria-labelledby="delivery">Delivery method</label><input id="destination" data-testid="label-referenced">
       <fieldset data-testid="legend-labelled"><legend aria-label="Account recovery">Backup settings</legend></fieldset>
       <label for="email" title="Email"></label><input id="email" data-testid="label-titled">
+      <fieldset id="address"><legend>Home address</legend><label>Street <input value="12 Ocean Dr"></label></fieldset>
+      <button aria-labelledby="edit-label address" data-testid="fieldset-referenced"><span id="edit-label">Edit</span></button>
+      <fieldset id="billing"><legend hidden>Billing address</legend><label>Street <input value="1 Bay Rd"></label></fieldset>
+      <button aria-labelledby="billing" data-testid="hidden-legend-referenced">Edit</button>
+      <span id="contact-note">Note</span><fieldset id="contact" aria-labelledby="contact-note"><legend>Contact</legend>Details</fieldset>
+      <button aria-labelledby="contact" data-testid="labelled-fieldset-referenced">Edit</button>
     `);
     const { tree } = await capture();
     const byTestId = new Map(flatten(tree).map((node) => [node.testId, node]));
@@ -321,12 +327,18 @@ describe('names from content and precedence', () => {
     expect(byTestId.get('label-referenced')).toMatchObject({ role: 'textbox', name: 'Recovery code delivery' });
     expect(byTestId.get('legend-labelled')).toMatchObject({ role: 'group', name: 'Account recovery' });
     expect(byTestId.get('label-titled')).toMatchObject({ role: 'textbox', name: 'Email' });
+    expect(byTestId.get('fieldset-referenced')).toMatchObject({ role: 'button', name: 'Edit Home address' });
+    expect(byTestId.get('hidden-legend-referenced')).toMatchObject({ role: 'button', name: 'Billing address' });
+    expect(byTestId.get('labelled-fieldset-referenced')).toMatchObject({ role: 'button', name: 'Contact Details' });
     expect(await locatedTestId('textbox', 'Shipping address')).toBe('referenced');
     expect(await locatedTestId('textbox', 'Aria text')).toBe('labelled');
     expect(await locatedTestId('button', 'First Pic')).toBe('two-references');
     expect(await locatedTestId('textbox', 'Recovery code delivery')).toBe('label-referenced');
     expect(await locatedTestId('group', 'Account recovery')).toBe('legend-labelled');
     expect(await locatedTestId('textbox', 'Email')).toBe('label-titled');
+    expect(await locatedTestId('button', 'Edit Home address')).toBe('fieldset-referenced');
+    expect(await locatedTestId('button', 'Billing address')).toBe('hidden-legend-referenced');
+    expect(await locatedTestId('button', 'Contact Details')).toBe('labelled-fieldset-referenced');
     expect(await page.getByRole('textbox', { name: 'Address', exact: true }).count()).toBe(0);
   });
 
@@ -350,6 +362,10 @@ describe('names from content and precedence', () => {
       <x-tip id="l7" hidden>Copy link</x-tip>
       <button aria-labelledby="l8" data-testid="shown-unslotted-reference">x</button>
       <x-tip id="l8">Unslotted</x-tip>
+      <button aria-labelledby="l11" data-testid="hidden-svg-reference">Details</button>
+      <svg id="l11" style="display:none"><desc>Sales</desc><text>Up 20%</text></svg>
+      <button aria-labelledby="l12" data-testid="shown-svg-reference">Details</button>
+      <svg id="l12" width="10" height="10"><desc>Costs</desc><text>Down 5%</text></svg>
       <script>
         document.getElementById('l7').attachShadow({ mode: 'open' });
         document.getElementById('l8').attachShadow({ mode: 'open' }).innerHTML = 'Drawn';
@@ -368,6 +384,8 @@ describe('names from content and precedence', () => {
       ['aria-hidden-ancestor-reference', 'Label gone'],
       ['unslotted-reference', 'Copy link'],
       ['shown-unslotted-reference', 'Drawn'],
+      ['hidden-svg-reference', 'Sales Up 20%'],
+      ['shown-svg-reference', 'Down 5%'],
     ];
     for (const [testId, name] of cases) {
       expect(byTestId.get(testId), testId).toMatchObject({ role: 'button', name });
@@ -443,6 +461,7 @@ describe('names from content and precedence', () => {
       <a href="#" data-testid="structure"><p>Read <strong>more</strong></p><ul><li>about it</li></ul></a>
       <button aria-labelledby="reference" data-testid="reference">x</button><span id="reference">Sent <span role="status">4</span></span>
       <table><tr><td data-testid="nested-table"><table><caption>Tracking events</caption><tr><td>Delivered</td></tr></table></td></tr></table>
+      <table><tr><td data-testid="hidden-figcaption">ACME<figure><figcaption hidden>Rising</figcaption><canvas></canvas></figure></td></tr></table>
     `);
     const { tree } = await capture();
     const byTestId = new Map(flatten(tree).map((node) => [node.testId, node]));
@@ -459,6 +478,7 @@ describe('names from content and precedence', () => {
       ['structure', 'link', 'Read more about it'],
       ['reference', 'button', 'Sent 4'],
       ['nested-table', 'cell', 'Tracking events'],
+      ['hidden-figcaption', 'cell', 'ACME Rising'],
     ];
     for (const [testId, role, name] of cases) {
       expect(byTestId.get(testId), testId).toMatchObject({ role, name });

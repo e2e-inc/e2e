@@ -7,6 +7,21 @@ import { dataUrl, launchApp, oneWindow, REFUSAL_WAIT, tempFolder } from './app.t
 const NOTE = { name: 'note.txt', mimeType: 'text/plain', buffer: Buffer.from('note') };
 
 describe('a tap', () => {
+  it('taps buttons inside forms with fields named after DOM members', async () => {
+    const names = ['getRootNode', 'hasAttribute', 'matches', 'parentElement', 'assignedSlot'];
+    const forms = names.map((name) => `<form>
+      <input type="hidden" name="${name}">
+      <button type="button" onclick="document.querySelector('output').textContent = this.textContent">${name}</button>
+    </form>`);
+    await using context = await launchApp(oneWindow(`${forms.join('')}<output></output>`));
+    await context.app.open();
+
+    for (const name of names) {
+      await context.screen.getByRole('button', name).tap();
+      await expect(context.screen.getByRole('status')).toHaveText(name);
+    }
+  });
+
   it('taps a button far down a page in a zoomed window', async () => {
     const page = '<body style="margin:0"><div style="height:30000px"></div><button style="height:12px" onclick="document.querySelector(\'output\').textContent = \'Tapped\'">Far</button><output></output></body>';
     await using context = await launchApp(`app.whenReady().then(() => new BrowserWindow({ show: false, width: 800, height: 600, webPreferences: { zoomFactor: 1.5 } }).loadURL(${JSON.stringify(dataUrl(page))}));`);
@@ -71,6 +86,7 @@ describe('check()', () => {
     const page = `<body>
       <label><input type="checkbox">Plain</label>
       <label><input type="checkbox" aria-disabled="true">Locked</label>
+      <label role="switch" aria-checked="false"><input type="checkbox" disabled hidden>SMS reminders</label>
       <input type="checkbox" id="kept"><label for="kept" onclick="event.preventDefault(); this.replaceWith(this.cloneNode(true))">Kept</label>
       <label onclick="event.preventDefault(); this.replaceWith(this.cloneNode(true))"><input type="checkbox">Wrapped</label>
       <ul><li><label><input type="checkbox" onchange="document.querySelector('output').textContent = 'done ' + this.checked; this.closest('li').remove()">Buy milk</label></li>
@@ -90,6 +106,9 @@ describe('check()', () => {
 
     await expect(screen.getByText('Locked').check(REFUSAL_WAIT)).rejects.toThrow(/the control its label names is disabled/);
     await expect(screen.getByRole('checkbox', 'Locked')).not.toBeChecked();
+
+    await expect(screen.getByRole('switch', 'SMS reminders')).toBeDisabled();
+    await expect(screen.getByRole('switch', 'SMS reminders').check(REFUSAL_WAIT)).rejects.toThrow(/the control its label names is disabled/);
 
     await expect(screen.getByText('Kept').check(REFUSAL_WAIT)).rejects.toThrow(/did not check it/);
     await expect(screen.getByRole('checkbox', 'Kept')).not.toBeChecked();
@@ -111,6 +130,24 @@ describe('check()', () => {
     await expect(screen.getByText('Saved')).toHaveCount(1);
 
     await expect(screen.getByRole('checkbox', 'Reset').check()).rejects.toThrow(/did not check it: it left the page unchecked/);
+  });
+
+  it('clicks nothing when the app sets the wanted state while the check waits for the box', async () => {
+    await using context = await launchApp(oneWindow('<body><label><input type="checkbox" disabled onchange="window.saved = this.checked">Notify</label></body>'));
+    await context.app.open();
+    const { screen } = context;
+    await screen.evaluate(() => {
+      setTimeout(() => {
+        const loaded = document.querySelector('input')!;
+        loaded.checked = true;
+        loaded.disabled = false;
+      }, 300);
+    });
+
+    await screen.getByRole('checkbox', 'Notify').check();
+
+    await expect(screen.getByRole('checkbox', 'Notify')).toBeChecked();
+    expect(await screen.evaluate(() => Reflect.get(window, 'saved') ?? null)).toBeNull();
   });
 });
 

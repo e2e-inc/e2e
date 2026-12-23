@@ -10,7 +10,7 @@ import { z } from 'zod';
 import { defineTool } from '@e2e-dev/core/lib/agent/tool';
 import { ConfigurationError, InfrastructureError, TestError } from '@e2e-dev/core/lib/internal/errors';
 import { credentials, defineService, secrets, server } from '../../src/index.ts';
-import type { AgentToolEntry, E2EConfig, RunEvent, ServerOptions, Service, ServiceNeeds } from '../../src/index.ts';
+import type { AgentToolEntry, E2EConfig, RunEvent, RunEventOf, ServerOptions, Service, ServiceNeeds } from '../../src/index.ts';
 import { createFakeEngine } from '../helpers/fake-engine.ts';
 import { installFakeLoopModel, nodeIdFor } from '../helpers/fake-loop-model.ts';
 import { freePort } from '../helpers/free-port.ts';
@@ -22,6 +22,10 @@ const resolveModule = new URL('../../dist/config/resolve-run.js', import.meta.ur
 const { resolveConfig } = (await import(resolveModule)) as typeof import('../../src/config/resolve-run.ts');
 const sessionModule = new URL('../../dist/session/host.js', import.meta.url).href;
 const { SessionHost } = (await import(sessionModule)) as typeof import('../../src/session/host.ts');
+const abandonedModule = '@e2e-dev/core/lib/internal/abandoned';
+const { leftWorkBehind } = (await import(abandonedModule)) as typeof import('@e2e-dev/core/lib/internal/abandoned');
+const managedProcessModule = new URL('../../dist/run/managed-process.js', import.meta.url).href;
+const { trackStop } = (await import(managedProcessModule)) as typeof import('../../src/run/managed-process.ts');
 const CLI = fileURLToPath(new URL('../../dist/cli/bin.js', import.meta.url));
 
 const SERVER = `const { appendFileSync } = require('node:fs');
@@ -873,7 +877,7 @@ export default defineConfig({
     projects.push(project);
 
     let calls = 0;
-    const notices: string[] = [];
+    const notices: RunEventOf<'notice'>[] = [];
     const setups: string[] = [];
 
     try {
@@ -881,7 +885,7 @@ export default defineConfig({
         runOptions: {
           onEvent: (event: RunEvent) => {
             if (event.type === 'notice') {
-              notices.push(`${event.target}: ${event.message}`);
+              notices.push(event);
             }
             if (event.type === 'setup' && event.step.kind === 'service' && event.state === 'finished') {
               setups.push(`${event.step.name} ${event.step.label}`);
@@ -902,9 +906,11 @@ export default defineConfig({
       expect(outcome.results.map((result) => result.status)).toEqual(['passed']);
       expect(calls).toBe(1);
       expect(existsSync(path.join(project.dir, 'events.log'))).toBe(false);
-      expect(notices.filter((notice) => notice.includes("didn't get the variables from its env function"))).toHaveLength(1);
       expect(setups).toEqual(['app service "app"']);
-      expect(notices).toContain(`service: service "app": reusing the process already serving http://127.0.0.1:${port}/`);
+      expect(notices).toEqual([
+        expect.objectContaining({ target: 'service', source: { kind: 'service', name: 'app' }, level: 'info', message: `reusing the process already serving http://127.0.0.1:${port}/` }),
+        expect.objectContaining({ target: 'service', source: { kind: 'service', name: 'app' }, level: 'warning', message: expect.stringMatching(/^the process at \S+ didn't get the variables from its env function/u) }),
+      ]);
     } finally {
       listening.close();
     }
@@ -1087,6 +1093,69 @@ export default defineConfig({
     });
     expect(runErrors(outcome).map(({ code }) => code)).toEqual([failure === 'service' ? 'SERVICE_START_FAILED' : 'ENGINE_FAILURE']);
     expect(released).toBe(true);
+  });
+
+  it('reports a failed release of what an interrupted engine prepares after the cleanup budget', async () => {
+    expect(leftWorkBehind()).toBe(false);
+    const interrupt = new AbortController();
+    const stopping = gate();
+    const reported = gate();
+    const outcome = await runInProcess({ 'tests/a.e2e.ts': PASSING_TEST }, {
+      cleanupTimeout: 50,
+      services: {
+        queue: defineService({
+          shutdownTimeout: 5_000,
+          async *start() {
+            yield {};
+            stopping.open();
+            await reported.promise;
+          },
+        }),
+      },
+      targets: [{
+        engine: {
+          ...createFakeEngine().engine,
+          async provision() {
+            await stopping.promise;
+            return { async dispose() { throw new Error('the lease is still held'); } };
+          },
+        },
+      }],
+    }, {
+      interruptSignal: interrupt.signal,
+      onEvent: (event: RunEvent) => {
+        if (event.type === 'setup' && event.step.kind === 'service' && event.state === 'finished') interrupt.abort();
+        if (event.type === 'run-error' && event.error.message.includes('the lease is still held')) reported.open();
+      },
+    });
+    expect(runErrors(outcome).map(({ code }) => code)).toEqual(['CLEANUP_TIMEOUT', 'ENGINE_FAILURE']);
+    expect(leftWorkBehind()).toBe(true);
+  });
+
+  it('waits for what an earlier run is still releasing before it prepares an engine', async () => {
+    const release = gate();
+    const events: string[] = [];
+    trackStop(release.promise.then(() => void events.push('released')));
+    await runInProcess({ 'tests/a.e2e.ts': PASSING_TEST }, {
+      services: {
+        app: defineService({
+          async *start() {
+            release.open();
+            yield {};
+          },
+        }),
+      },
+      targets: [{
+        engine: {
+          ...createFakeEngine().engine,
+          async provision() {
+            events.push('prepared');
+            return {};
+          },
+        },
+      }],
+    });
+    expect(events).toEqual(['released', 'prepared']);
   });
 
   it('stops the services that started when a later one fails to start, and starts no server after it', async () => {
@@ -4681,7 +4750,7 @@ export default defineConfig({
     });
     projects.push(project);
     const env = { ...process.env, CI: '', NO_COLOR: '1', E2E_TELEMETRY_DISABLED: '1', SEED_USER: 'ada' };
-    const expected = `service "seed": seeded ${project.dir} for ada with token <secret:apiToken> behind <secret:basicAuth.password>`;
+    const expected = `seeded ${project.dir} for ada with token <secret:apiToken> behind <secret:basicAuth.password>`;
 
     const notices: RunEvent[] = [];
     const outcome = await runExistingWithConfigFile(project, {
@@ -4694,11 +4763,11 @@ export default defineConfig({
       },
     });
     expect(runErrors(outcome)).toEqual([]);
-    expect(notices).toContainEqual(expect.objectContaining({ type: 'notice', target: 'service', message: expected }));
+    expect(notices).toContainEqual(expect.objectContaining({ type: 'notice', target: 'service', source: { kind: 'service', name: 'seed' }, level: 'info', message: expected }));
 
     const cli = spawnSync(process.execPath, [CLI, 'run', '--target', 'local'], { cwd: project.dir, env, encoding: 'utf8', timeout: 60_000 });
     expect(cli.status).toBe(0);
-    expect(cli.stdout).toContain(expected);
+    expect(cli.stdout).toContain(` service seed  ${expected}\n`);
     expect(cli.stdout + cli.stderr).not.toContain('tok-svc-7731');
     expect(cli.stdout + cli.stderr).not.toContain('pw-basic-4821');
   });

@@ -890,11 +890,14 @@ a fresh checkout, as in CI, there is no record and every test runs.
   are among them.
 - Without a record, with a file that is not one, or with the record of
   another config, every test runs. Another config is another config file,
-  or one whose config digest (`run.configDigest` in the report) differs,
+  or one whose config digest (`run.project.digest` in the report) differs,
   which not every option changes.
 - A test whose tree is the working tree as it is, is left out. The report
   and the summary name `since-last-run` as the filter that left it out. A
   run left with no test passes.
+- `--since-last-run` compares apps by
+  [`appIdentity`](/reference/config#appidentity) alone. It leaves out a test
+  that passed under the same `appIdentity`, even if the URL changed.
 - Every other selected test runs: one that passed against other files, did
   not pass, was not reached, or is new. So after any edit, every test that
   passed before it runs again.
@@ -959,9 +962,14 @@ or the config's [`output`](/reference/config#output)):
   attempts across the runs, so a test that failed and then passed is
   `flaky`. If a filter leaves out a test that `--max-failures` skipped,
   the combined report shows `failed` even when the rerun exhausts its step
-  budget. The history drops tests that collection confirms were removed and
-  targets removed from the config. Filtering with `--target` keeps the other
-  targets' history. A run without `--last-failed` removes the history file.
+  budget. The history drops tests that collection confirms were removed.
+  It also drops a test's results on a target that no longer runs it, because
+  the target's `tests`, `grep`, or `grepInvert`, or the test's `platforms`
+  or `targets`, changed, because the test is now marked `skip`, `fixme`, or
+  `todo`, or because the config dropped the target. Changing
+  them back doesn't restore those results. Filtering with `--target` keeps
+  the other targets' history. A run without `--last-failed` removes the
+  history file.
 - A test is named per target and agent.
 - No report is `NO_LAST_RUN`. When nothing failed in the previous run, it
   selects nothing: `NO_TESTS` unless `--pass-with-no-tests`.
@@ -1037,7 +1045,7 @@ cache, `-` when it reports no split. The report records the same per step
 | `list` | Terminal progress, failures with code frames, and a run summary. On a TTY, live progress shows the current agent step, model turns, tool calls, and reasoning excerpts; when stdout is not a terminal (piped, redirected, most CI), each test prints as it finishes. The output ends with each failed test's file and line, first error line, and trace page when one was written. |
 | `dot` | One mark per selected test result, followed by failure details and a run summary. See [`dot`](/reference/reporters#dot) for marks, colors, and wrapping. With `dot,json`, all terminal output goes to stderr. |
 | `line` | One row of progress, replaced in place on a TTY and printed per finished test elsewhere. A failure prints when it happens, and the run summary follows. See [`line`](/reference/reporters#line). With `line,json`, all terminal output goes to stderr. |
-| `json` | The report document to stdout, and nothing else there, so `e2e run --reporter json \| jq` works. It is the `<output>/report.json` document, described by `schema/report-v1.schema.json` in the package. The shape changes only with the `schemaVersion` field (`report-1` today). |
+| `json` | The report document to stdout, and nothing else there, so `e2e run --reporter json \| jq` works. It is the `<output>/report.json` document, described by `schema/report-v1.schema.json` in the package. Its `schemaVersion` is `report-1`. The changelog lists every breaking change to its shape. |
 | `junit` | `junit.xml` beside the report. One `<testsuite>` per file, one `<testcase>` per test-target pair named `title > path [target]`. A test-class error is a `<failure>`, any other an `<error>`, a skip a `<skipped>` with its reason. An interrupted test reached no verdict, so it is a `<skipped>` whose message starts `interrupted:`. A test a [test filter](/filters) left out is a `<skipped>` whose message starts `left out by filter <name>:`; other tests the run did not select are not listed. Run-level errors form a `run` suite. |
 | `markdown` | `summary.md` beside the report: counts, cost, errors, and failure details, each naming its trace page when one was kept. Exploration runs show findings. [`@e2e-dev/github`](/github) uses this summary for pull request comments. |
 | `ctrf` | `ctrf.json` beside the report, in the [Common Test Report Format](https://ctrf.io) 0.3.0: one test per `junit` test case outside the `run` suite, with its earlier attempts, steps, and attachments. Run-level errors are in `results.errors`, never counted as tests. See [`ctrf`](/reference/reporters#ctrf). |
@@ -1166,7 +1174,7 @@ bunx e2e run --watch tests/checkout.e2e.ts --headed
 ```
 </CodeGroup>
 
-- A saved test file (one the config's [`tests`](/reference/config#top-level)
+- A saved test file (one any target's [`tests`](/reference/config#targets)
   globs match) runs again alone and whole, in place of the positionals.
 - A saved source file near the tests (a helper or a fixture: `.ts`, `.js`, or
   `.json` under the directories the globs name, or beside the config) or a
@@ -1347,7 +1355,7 @@ Next: e2e run --step next to run it, e2e run --step rest to run the rest, or e2e
 
 Signals escalate.
 
-1. The first `SIGINT` or `SIGTERM` interrupts. The running test ends
+1. The first `SIGINT`, `SIGTERM`, or `SIGHUP` (a closed terminal) interrupts. The running test ends
    `interrupted`; its `afterEach` hooks and session close run within the
    cleanup budget. Tests not started
    are skipped with cause `infrastructure-unavailable` and the reason
@@ -1356,14 +1364,15 @@ Signals escalate.
    The runner writes the report and exits 130. An interrupt before any test
    starts (during collection, an engine's `start`, or app startup) writes
    no report and leaves the previous one in place.
-2. A second signal forces. Workers dispose their engines at once and are
+2. A second `SIGINT` or `SIGTERM` forces. A repeated `SIGHUP` is ignored,
+   because shells send it twice when a terminal closes. Workers dispose their engines at once and are
    killed when the cleanup budget is spent. `server()` processes are killed
    without waiting out their `shutdownTimeout`. The report is still written,
    and so are `junit.xml`, `summary.md`, and `ctrf.json` when the `junit`,
    `markdown`, and `ctrf` reporters are on. Reporter files and
    `onRunFinished` share 5 more seconds, then a reporter call still running
    is abandoned and the files it had not returned are not written.
-3. A third signal exits on the spot, after killing the process groups of
+3. A third `SIGINT` or `SIGTERM` exits on the spot, after killing the process groups of
    every `server()` the run started. A process attached through
    `reuseExisting` is left alone.
 
@@ -1401,7 +1410,7 @@ bunx e2e explore 'Hunt for broken forms and dead links' --agent thorough --video
 | `[goal]` | What to explore, in a sentence. Default: `Explore the app and find bugs`. |
 | `--config <path>` | Explicit config path, with the errors of `run`. Default: discovered. When no config is found and both stdin and stdout are a terminal, the [`e2e init`](#e2e-init) wizard runs in the working directory first. The exploration follows when nothing is left to do by hand: dependencies installed, a model with its key set or its sign-in done, and a web target (it names the URL it explores). Otherwise init ends with the steps left, then the `e2e explore` command as typed. Without a terminal, no config is `CONFIG_NOT_FOUND`. |
 | `--target <id>` | The one target to explore. Default: the first configured target; with several targets and no flag, it explores the first and says so on stderr. An unknown name is `UNKNOWN_TARGET`. |
-| `--agent <name>` | The configured agent to explore as. Default: `default`. The built-in agent's model, `system`, tools, and context are reused. A `StepExecutor` with `extend`, such as `@e2e-dev/acp`'s, keeps running and gets the exploration rules and `report_finding`; the built-in agent replaces one without it, with a notice. `MODEL_UNAVAILABLE` before anything starts when the built-in agent has no model, or when a kept executor has no `answer` and neither it nor its entry a `judge` or `model` to plan the steps with. An unknown name is `INVALID_CONFIG`. |
+| `--agent <name>` | The configured agent to explore as. Default: `default`. The built-in agent's model, `system`, tools, and context are reused. A `StepExecutor` with `extend`, such as `@e2e-dev/acp`'s, keeps running and gets the exploration rules, `report_finding`, and `read_app_log`; the built-in agent replaces one without it, with a notice. `MODEL_UNAVAILABLE` before anything starts when the built-in agent has no model, or when a kept executor has no `answer` and neither it nor its entry a `judge` or `model` to plan the steps with. An unknown name is `INVALID_CONFIG`. |
 | `--session <name>` | Starts signed in. The setup test in the config's test files that declares this session runs first. The exploration restores what it saved, as a test with `{ session }` does. No other test runs. A name no setup test declares is `COLLECTION_ERROR`, naming the declared ones, before any service starts. See [Start signed in](/explore#start-signed-in). |
 | `--changed-since <ref>` | Explores the change since the merge base of the ref and HEAD. The planner reads its commit messages and committed diff, and in a GitHub Actions `pull_request` job or a GitLab merge request pipeline, the pull request's title and description. With no goal, the goal is `Explore what this change affects and find bugs in it`, and the planner can skip a change no user can see; the run ends `skipped` and passes. An empty ref, one starting with `-`, or one git can't measure from is `INVALID_CHANGED_SINCE`. The report records the change as `run.explore.change`. See [Explore a pull request's change](/explore#explore-a-pull-requests-change), and [Security](/reference/security#mcp-and-explore) for what the model reads. |
 | `--max-steps <n>` | Exploration steps at most, an integer 1-100. Default: `8`. Out of range exits 2. |
@@ -1886,24 +1895,15 @@ A matching `report-with-reruns.json` takes precedence over
 recorded commits, targets with their environments and the apps they ran
 against, and test and agent selection. Fresh shards with runnable tests must have the same repeat
 count. A shard with no recorded commit can merge with shards that agree on
-a commit. Different config digests or engine metadata produce a warning.
-A missing shard fails the merge. A shard that
+a commit. Different `run.project.digest` values or engine metadata produce a
+warning. What goes into `run.project.digest` can change in any release, so
+don't rely on it in scripts. A missing shard fails the merge. A shard that
 still owes results after a rerun requires its matching folded report.
 
-Shards ran the same app when each target has the same identity
-(`appIdentity`) and app fingerprint (`appFingerprint`) in every shard that
-ran it. The fingerprint covers what the engine drove:
-
-- A [served web app](/reference/config#a-served-app) on a loopback host
-  compares without its port, so shards whose `server()` picked different
-  free ports merge. On another host it compares the whole URL, so shards
-  that ran against different preview deployments fail the merge. Give each
-  deployment its own target `identity` to keep their recordings apart too.
-- A `file:` app, a native `app.appPath`, or a packaged Electron
-  `executablePath` (when `app.appPath` is omitted) inside the project compares
-  by its path from the project root, so checkouts in different directories
-  merge. Paths outside the project compare as given.
-- Other apps compare the engine's app settings, such as the URL or `bundleId`.
+Each target needs the same [`appIdentity`](/reference/config#appidentity) in
+every shard that ran it, or the merge fails. Shards with the same
+`appIdentity` merge even when they ran against different URLs, so give each
+deployment its own `appIdentity` to keep their results apart.
 
 | Flag | Meaning |
 | --- | --- |
