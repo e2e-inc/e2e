@@ -1,5 +1,5 @@
 import { AppError } from 'agent-device';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildEngine, mobileRuntime } from '../../src/engine.ts';
 import { createFakeClient } from '../helpers/fake-client.ts';
 import { PROJECT_ROOT } from '../helpers/harness.ts';
@@ -9,6 +9,13 @@ const common = { projectRoot: PROJECT_ROOT, headed: false, onEvent: () => undefi
 function engine(startDaemon: () => Promise<void>) {
   return buildEngine(mobileRuntime({ app: { bundleId: 'Settings' }, platform: 'ios' }, () => createFakeClient().client, startDaemon));
 }
+
+beforeEach(() => {
+  vi.stubEnv('AGENT_DEVICE_SESSION', '');
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 describe('agent-device daemon start', () => {
   it('starts no local daemon when starting a provider-backed worker without prepared data', async () => {
