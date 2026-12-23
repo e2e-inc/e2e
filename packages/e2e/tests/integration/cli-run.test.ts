@@ -381,6 +381,8 @@ export default { targets: ['a', 'b'].map(name => ({ name, engine: createFakeEngi
       expect(group.targetId).toBe('a');
       expect(history.results.some((row) => row.serialGroupId === group.id)).toBe(true);
     }
+    const groupIds = new Set(history.serialGroups.map((group) => group.id));
+    expect(history.results.flatMap((row) => row.serialGroupId ?? []).filter((id) => !groupIds.has(id))).toEqual([]);
 
     writeFileSync(path.join(project.dir, file), flow('', split) + other);
     expect(rerun(project, ['run', '--last-failed']).exitCode).toBe(0);
