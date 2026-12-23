@@ -1895,7 +1895,7 @@ describe('CdpPage regressions on real Chromium', () => {
       await expect.poll(() => own.frames().filter((each) => each.mainWorldId !== undefined).length).toBe(3);
       const [button] = await nodesOn(own, frameNode(frame, role('button', 'Release')));
       await performOnNode(own, registry, button!.ref, { kind: 'tap' }, call());
-      expect(await nodesOn(own, frameNode(frame, role('button', 'Clicked')))).toHaveLength(1);
+      await expect.poll(async () => (await nodesOn(own, frameNode(frame, role('button', 'Clicked')))).length).toBe(1);
     } finally {
       await own.close();
     }
