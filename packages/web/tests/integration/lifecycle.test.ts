@@ -1240,9 +1240,13 @@ describe('web engine lifecycle', () => {
       expect((await handle.observe({ pixels: true }, operation())).pixels).toBeDefined();
       expect(await fontsStatus()).toBe('loaded');
 
-      expect(await loadFont('/late-font?ms=2000')).toBe('loading');
-      await handle.artifacts.screenshot({}, call({ signal: new AbortController().signal, timeoutMs: 3_000 }));
+      expect(await loadFont('/late-font?ms=6000')).toBe('loading');
+      await handle.artifacts.screenshot({}, call({ signal: new AbortController().signal, timeoutMs: 15_000 }));
       expect(await fontsStatus()).toBe('loaded');
+
+      expect(await loadFont('/late-font?ms=600000')).toBe('loading');
+      await expect(handle.artifacts.screenshot({}, call({ signal: new AbortController().signal, timeoutMs: 1_000 }))).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+      expect(await fontsStatus()).toBe('loading');
     });
   });
 
