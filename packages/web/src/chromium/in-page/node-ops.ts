@@ -88,6 +88,7 @@ export interface NodeOps {
     readonly view: { readonly intersects: boolean; readonly ratio: number };
   };
   box(): { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null;
+  startsHtmlDrag(x: number, y: number): boolean;
   watchPointer(): Element;
   pointerReached(): { readonly reached: boolean; readonly connected: boolean; readonly box: { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null };
   watchTouch(): Element;
@@ -267,7 +268,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   const widgetOf = (target: Element): Element => {
     if (elMatches(target, 'input, textarea, select') || isEditableEl(target)) return target;
     for (let at: Element | null = target; at !== null; at = parentElOf(at)) {
-      if (elMatches(at, 'button') || ['button', 'checkbox', 'switch', 'radio'].includes(explicitRole(at))) return at;
+      if (elMatches(at, 'button') || ['button', 'checkbox', 'radio'].includes(explicitRole(at))) return at;
     }
     return target;
   };
@@ -309,6 +310,39 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   const firstArea = (rects: readonly DOMRect[]): { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null => {
     for (const rect of rects) if (rect.width > 0 && rect.height > 0) return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
     return null;
+  };
+  const replacedTags = new Set(['img', 'video', 'audio', 'canvas', 'iframe', 'embed', 'object', 'input', 'textarea', 'select', 'button', 'meter', 'progress']);
+  const contentArea = (element: Element, keep: (rect: DOMRect) => boolean): ReturnType<typeof firstArea> => {
+    const own = (): ReturnType<typeof firstArea> => firstArea(Array.from(clientRectsOf(element)).filter(keep));
+    if (!isHtmlEl(element) || replacedTags.has(tagOf(element).toLowerCase()) || getComputedStyle(element).display !== 'inline') return own();
+    const doc = ownerDocOf(element);
+    const visit = (container: Element | ShadowRoot): ReturnType<typeof firstArea> => {
+      const assigned = container instanceof HTMLSlotElement ? container.assignedNodes() : [];
+      const nodes: readonly Node[] = assigned.length > 0 ? assigned : Array.from(childNodesOf(container));
+      for (const child of nodes) {
+        if (child.nodeType === 3) {
+          const parent = (child as Text).assignedSlot ?? child.parentElement;
+          if (parent !== null && getComputedStyle(parent).visibility !== 'visible') continue;
+          const range = doc.createRange();
+          range.selectNode(child);
+          const box = firstArea(Array.from(range.getClientRects()).filter(keep));
+          if (box !== null) return box;
+          continue;
+        }
+        if (!(child instanceof Element)) continue;
+        const { display, position, float, visibility } = getComputedStyle(child);
+        if (display === 'none' || float !== 'none' || position === 'absolute' || position === 'fixed') continue;
+        const box = display === 'contents' || visibility !== 'visible' ? visit(shadowOf(child) ?? child) : contentArea(child, keep);
+        if (box !== null) return box;
+      }
+      return null;
+    };
+    return visit(shadowOf(element) ?? element) ?? own();
+  };
+  const firstContentArea = (element: Element): ReturnType<typeof firstArea> => {
+    const width = viewWidth();
+    const height = viewHeight();
+    return contentArea(element, (rect) => rect.x < width && rect.y < height && rect.x + rect.width > 0 && rect.y + rect.height > 0) ?? contentArea(element, () => true);
   };
   const contentsBox = (element: Element): { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null => {
     const style = getComputedStyle(element);
@@ -364,6 +398,22 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     const shadow = shadowOf(root);
     return shadow !== null ? visit(shadow, rootVisibility) : visit(root, rootVisibility);
   };
+  const cssZoomOf = (element: Element): number => {
+    const zoom = (element as Element & { readonly currentCSSZoom?: number }).currentCSSZoom;
+    return typeof zoom === 'number' && Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+  };
+  const transformOf = (element: Element): 'none' | 'scaled' | 'turned' => {
+    let kind: 'none' | 'scaled' = 'none';
+    for (let at: Element | null = element; at !== null; at = flatParent(at)) {
+      const style = getComputedStyle(at);
+      if (style.rotate !== 'none' || style.transform.startsWith('matrix3d')) return 'turned';
+      const matrix = /^matrix\(([^,]+), ([^,]+), ([^,]+), ([^,]+),/.exec(style.transform);
+      if (matrix !== null && (Number(matrix[2]) !== 0 || Number(matrix[3]) !== 0)) return 'turned';
+      const resized = matrix !== null && (Number(matrix[1]) !== 1 || Number(matrix[4]) !== 1);
+      if (resized || (style.scale !== 'none' && style.scale !== '1')) kind = 'scaled';
+    }
+    return kind;
+  };
   const scrollBoxIntoView = (
     anchor: Element,
     initial: { readonly x: number; readonly y: number; readonly width: number; readonly height: number },
@@ -395,8 +445,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const needY = canY && (force || current.y < bounds.top || current.y + current.height > bounds.bottom);
       const needX = canX && (force || current.x < bounds.left || current.x + current.width > bounds.right);
       if (needX || needY) {
-        const rawZoom = (at as Element & { readonly currentCSSZoom?: number }).currentCSSZoom;
-        const zoom = typeof rawZoom === 'number' && Number.isFinite(rawZoom) && rawZoom > 0 ? rawZoom : 1;
+        const zoom = cssZoomOf(at);
         const scaleX = !isRoot && at instanceof HTMLElement && at.offsetWidth > 0 ? (bounds.right - bounds.left) / at.offsetWidth : zoom;
         const scaleY = !isRoot && at instanceof HTMLElement && at.offsetHeight > 0 ? (bounds.bottom - bounds.top) / at.offsetHeight : zoom;
         const divX = scaleX > 0 ? scaleX : 1;
@@ -723,21 +772,43 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     let right = Math.min(viewWidth(), box.right);
     let bottom = Math.min(viewHeight(), box.bottom);
     const clip = (parent: Element, style: CSSStyleDeclaration): void => {
-      if (parent === document.documentElement || parent === document.body || style.overflow === 'visible') return;
+      if (parent === document.documentElement || parent === document.body || style.overflow === 'visible' || style.display === 'inline') return;
       if (isSvgEl(parent) && parent.ownerSVGElement !== null && tagOf(parent) !== 'foreignObject') return;
       const inner = elRect(parent);
+      const zoom = cssZoomOf(parent);
+      const transform = transformOf(parent);
+      const margin = style.getPropertyValue('overflow-clip-margin');
+      const visualBox = /content-box|border-box/.exec(margin)?.[0];
+      const outset = (Number(/(-?[\d.]+)px/.exec(margin)?.[1]) || 0) * zoom;
+      const px = (value: string): number => Math.round((Number.parseFloat(value) || 0) * zoom * 64) / 64;
+      const visualOutset = (border: number, padding: number): number => {
+        if (visualBox === 'border-box') return border + outset;
+        if (visualBox === 'content-box') return outset - padding;
+        return outset;
+      };
       const { offsetWidth, offsetHeight } = parent instanceof HTMLElement ? parent : { offsetWidth: 0, offsetHeight: 0 };
+      const span = (low: number, size: number, offset: number, client: number, clientLow: number, overflow: string, edges: readonly string[]): readonly [number, number] => {
+        const [borderLow = 0, borderHigh = 0, paddingLow = 0, paddingHigh = 0] = edges.map(px);
+        const scale = transform === 'scaled' && offset > 0 ? size / (offset * zoom) : 1;
+        const rotated = transform === 'turned';
+        const gutter = (offset - client) * zoom - borderLow - borderHigh;
+        const lowGutter = clientLow * zoom - borderLow > zoom ? Math.min(gutter, clientLow * zoom - borderLow) : 0;
+        const farGutter = gutter - lowGutter;
+        const farInset = farGutter > zoom ? borderHigh + farGutter : borderHigh;
+        const start = rotated ? low : low + (borderLow + lowGutter) * scale;
+        const end = rotated ? low + size : low + size - farInset * scale;
+        if (overflow !== 'clip') return [start, end];
+        return [start - visualOutset(borderLow, paddingLow) * scale, end + visualOutset(borderHigh, paddingHigh) * scale];
+      };
       if (style.overflowX !== 'visible') {
-        const scale = offsetWidth > 0 ? inner.width / offsetWidth : 1;
-        const start = inner.left + parent.clientLeft * scale;
+        const [start, end] = span(inner.left, inner.width, offsetWidth, parent.clientWidth, parent.clientLeft, style.overflowX, [style.borderLeftWidth, style.borderRightWidth, style.paddingLeft, style.paddingRight]);
         left = Math.max(left, start);
-        right = Math.min(right, start + parent.clientWidth * scale);
+        right = Math.min(right, end);
       }
       if (style.overflowY !== 'visible') {
-        const scale = offsetHeight > 0 ? inner.height / offsetHeight : 1;
-        const start = inner.top + parent.clientTop * scale;
+        const [start, end] = span(inner.top, inner.height, offsetHeight, parent.clientHeight, parent.clientTop, style.overflowY, [style.borderTopWidth, style.borderBottomWidth, style.paddingTop, style.paddingBottom]);
         top = Math.max(top, start);
-        bottom = Math.min(bottom, start + parent.clientHeight * scale);
+        bottom = Math.min(bottom, end);
       }
     };
     let position = getComputedStyle(target).position;
@@ -856,15 +927,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     if (!hit.ok) return { ok: false, reason: hit.reason, covered: true, ...(isSvgEl(live()) || turned(live()) ? { turned: { width: viewWidth(), height: viewHeight() } } : {}) };
     return { ok: true, point: centre, ownBox: ops.box() };
   };
-  const turned = (element: Element): boolean => {
-    for (let at: Element | null = element; at !== null; at = flatParent(at)) {
-      const style = getComputedStyle(at);
-      if (style.rotate !== 'none' || style.transform.startsWith('matrix3d')) return true;
-      const matrix = /^matrix\(([^,]+), ([^,]+), ([^,]+),/.exec(style.transform);
-      if (matrix !== null && (Number(matrix[2]) !== 0 || Number(matrix[3]) !== 0)) return true;
-    }
-    return false;
-  };
+  const turned = (element: Element): boolean => transformOf(element) === 'turned';
   const wheelAim = (aimed: ActionableProbe & { readonly ok: true }, box: NonNullable<ReturnType<NodeOps['box']>>, vertical: boolean): ActionableProbe => {
     const element = live();
     const scrollsAlong = (at: Element): boolean => {
@@ -933,7 +996,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       return control === owner ? null : control;
     },
     checkControlEnabled() {
-      return isDisabled(live()) ? { ok: false, reason: 'the control its label names is disabled' } : { ok: true };
+      return isDisabled(labelled()) ? { ok: false, reason: 'the control its label names is disabled' } : { ok: true };
     },
     readCheckedAsLeft() {
       return owner !== null && isInput(owner) && (owner.type === 'checkbox' || owner.type === 'radio') ? checkedOf(owner) : null;
@@ -1024,7 +1087,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       else if (isMathEl(target)) MathMLElement.prototype.blur.call(target);
     },
     checkEditable() {
-      const element = live();
+      const element = labelled();
       const type = typeOf(element);
       const field = isTextArea(element) || (isInput(element) && (TEXT_INPUT_TYPES.has(type) || SET_VALUE_TYPES.has(type))) ? element : undefined;
       if (isDisabled(element)) return { ok: false, reason: 'it is disabled' };
@@ -1088,7 +1151,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       return aria === 'true';
     },
     checkSelect(wanted) {
-      const element = live();
+      const element = labelled();
       if (isDisabled(element)) return { ok: false, reason: 'it is disabled' };
       if (isInert(element)) return { ok: false, reason: 'it is inert (a modal or the app blocks it)' };
       if (!visible(element)) return { ok: false, reason: 'it is not visible' };
@@ -1143,7 +1206,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       return intersection(live());
     },
     box() {
-      return firstArea(Array.from(clientRectsOf(live())));
+      return firstContentArea(live());
     },
     watchPointer() {
       const element = live();
@@ -1283,6 +1346,17 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       guard?.stop();
       if (owner !== null) guards.delete(owner);
       return { ...(guard?.verdict ?? { ok: true }), blocked: guard?.blocked ?? 0 };
+    },
+    startsHtmlDrag(x, y) {
+      const element = live();
+      const doc = ownerDocOf(element);
+      const hit = deepAt(doc, x, y) ?? element;
+      for (let at: Element | null = hit; at !== null; at = flatParent(at)) {
+        const drag = getComputedStyle(at).getPropertyValue('-webkit-user-drag');
+        if (drag === 'element' || (drag !== 'none' && (at as HTMLElement).draggable === true)) return true;
+      }
+      const selection = doc.getSelection();
+      return selection !== null && !selection.isCollapsed && selection.containsNode(hit, true);
     },
     dragTargetPreview() {
       const element = live();
@@ -1595,9 +1669,6 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (!checked.ok) return checked;
       element.focus();
       live(false);
-      modalState = undefined;
-      const stillEditable = ops.checkEditable();
-      if (!stillEditable.ok) return stillEditable;
       const nativeSet = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
       if (nativeSet !== undefined) nativeSet.call(element, checked.value);
       else element.value = checked.value;
@@ -2420,6 +2491,15 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     byKey.set(key, picked);
     return picked;
   };
+  let layoutScores: Map<Element, number> | undefined;
+  let leadIs: { readonly pseudo: PwPseudo; readonly scores: Map<Element, number> | undefined } | undefined;
+  const withLayoutScores = <T,>(scores: Map<Element, number> | undefined, run: () => T): T => {
+    const outer = layoutScores;
+    layoutScores = scores;
+    const result = run();
+    layoutScores = outer;
+    return result;
+  };
   const matchesCompound = (
     element: Element,
     parsed: { readonly css: string; readonly pseudos: readonly PwPseudo[] },
@@ -2448,13 +2528,16 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       } else if (pseudo.kind === 'not') {
         if (matchesSelectorList(element, pseudo.arg, scope, limit, allowLimit, queryRoot, light)) return false;
       } else if (pseudo.kind === 'is') {
-        if (!matchesSelectorList(element, pseudo.arg, scope, limit, allowLimit, queryRoot, light)) return false;
+        const matchesList = (): boolean => matchesSelectorList(element, pseudo.arg, scope, limit, allowLimit, queryRoot, light);
+        if (!(pseudo === leadIs?.pseudo ? withLayoutScores(leadIs.scores, matchesList) : matchesList())) return false;
       } else if (pseudo.kind === 'light') {
         if (!matchesSelectorList(element, pseudo.arg, scope, limit, allowLimit, queryRoot, true)) return false;
       } else if (pseudo.kind === 'nth-match') {
         if (element !== nthMatchPick(queryRoot, pseudo.arg, pseudo.index, light)) return false;
       } else if (isLayoutPseudo(pseudo)) {
-        if (layoutScore(pseudo.kind, element, layoutAnchors(queryRoot, pseudo.arg, light), pseudo.maxDistance) === undefined) return false;
+        const score = layoutScore(pseudo.kind, element, layoutAnchors(queryRoot, pseudo.arg, light), pseudo.maxDistance);
+        if (score === undefined) return false;
+        layoutScores?.set(element, score);
       }
     }
     return true;
@@ -2561,6 +2644,19 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     });
     validateItems(parsed);
   };
+  const leadIsOf = (compound: { readonly css: string; readonly pseudos: readonly PwPseudo[] }): (PwPseudo & { readonly arg: string }) | undefined => {
+    if (compound.css !== '*') return undefined;
+    const lead = compound.pseudos.find((p) => p.kind === 'is' || p.kind === 'light' || p.kind === 'nth-match');
+    return lead?.kind === 'is' ? lead : undefined;
+  };
+  const sortsInDocOrder = (compound: { readonly css: string; readonly pseudos: readonly PwPseudo[] }): boolean => {
+    const lead = leadIsOf(compound);
+    if (lead === undefined) return false;
+    const args = split(lead.arg, (idx) => (lead.arg[idx] === ',' ? 1 : 0));
+    if (args.length > 1) return true;
+    const inner = complex(stripLeadingComments(args[0] ?? '').trim()).compounds.at(-1);
+    return inner !== undefined && sortsInDocOrder(parseCompound(inner));
+  };
   const css = (scope: QueryRoot, text: string, light = false): Element[] => {
     const trimmed = text.trim();
     const topNth = parseTopLevelNthMatch(trimmed);
@@ -2617,10 +2713,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     const from = isElementScope ? (scope as Element) : ((scope as Partial<Document>).documentElement ?? null);
     if (scoped && from !== null && nodeTypeOf(rootNodeOf(from)) === 11 && (rootNodeOf(from) as ShadowRoot).mode === 'closed') return [];
     const limit = isElementScope ? (scope as Element) : null;
-    const useDocOrder = !light && (items.length > 1 || items.some((item) => {
-      const terminal = item.compounds.at(-1)!;
-      return terminal.css === '*' && terminal.pseudos.some((p) => p.kind === 'is');
-    }));
+    const useDocOrder = !light && (items.length > 1 || items.some((item) => sortsInDocOrder(item.compounds.at(-1)!)));
     const candidates: Element[] = [];
     if (scoped && isElementScope) candidates.push(scope as Element);
     const deepTraversal = useDocOrder ? deepDocOrder : deep;
@@ -2643,29 +2736,27 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       if (candidates.length === 0) return [];
     }
     if (!scoped && !hasPseudo && items.every((item) => item.combinators.length === 0)) return candidates.filter((element) => elMatches(element, text));
-    const matched = candidates.filter((element) => {
+    const scores = new Map<Element, number>();
+    const leadScores = new Map<Element, number>();
+    const soleTerminal = items.length === 1 ? items[0]!.compounds.at(-1) : undefined;
+    const lead = soleTerminal === undefined ? undefined : leadIsOf(soleTerminal);
+    const outerLead = leadIs;
+    leadIs = soleTerminal === undefined || lead === undefined ? undefined : { pseudo: lead, scores: sortsInDocOrder(soleTerminal) ? undefined : leadScores };
+    const matched = withLayoutScores(items.length === 1 ? scores : undefined, () => candidates.filter((element) => {
       const fromSibling = siblingCandidates.has(element);
       return items.some((item) => {
         if (fromSibling && !item.leadingSibling) return false;
         if (item.terminalLight && rootNodeOf(element) !== scopeRootNode) return false;
         return matchesFrom(element, item.compounds, item.combinators, item.compounds.length - 1, from, limit, item.scoped, scope, light);
       });
-    });
-    const layoutPseudos = items.length === 1
-      ? items[0]!.compounds.at(-1)!.pseudos.filter(isLayoutPseudo)
-      : [];
-    let ordered = matched;
-    if (layoutPseudos.length > 0) {
-      const scoreOf = (el: Element): number => {
-        let total = 0;
-        for (const p of layoutPseudos) {
-          total += layoutScore(p.kind, el, layoutAnchors(scope, p.arg, light), p.maxDistance) ?? Number.MAX_SAFE_INTEGER;
-        }
-        return total;
-      };
-      ordered = matched.map((el, at) => ({ el, score: scoreOf(el), at })).toSorted((a, b) => a.score - b.score || a.at - b.at).map(({ el }) => el);
-    }
-    return ordered;
+    }));
+    leadIs = outerLead;
+    if (scores.size === 0 && leadScores.size === 0) return matched;
+    const rank = (byElement: ReadonlyMap<Element, number>, el: Element): number => byElement.get(el) ?? Number.MAX_SAFE_INTEGER;
+    return matched
+      .map((el, at) => ({ el, at }))
+      .toSorted((a, b) => rank(scores, a.el) - rank(scores, b.el) || rank(leadScores, a.el) - rank(leadScores, b.el) || a.at - b.at)
+      .map(({ el }) => el);
   };
   const queryText = (scope: QueryRoot, body: string, light = false): Element[] => {
     const trimmed = body.trim();

@@ -47,6 +47,12 @@ const PAGES: Readonly<Record<string, string>> = {
   </script></body>`,
   '/number': '<!doctype html><body><input id="n" type="number"></body>',
   '/to-streamed': '<!doctype html><body><a href="/streamed">Zip Hoodie</a></body>',
+  '/filters': `<!doctype html><body><button id="open" onclick="history.pushState(null, '', '#filters')">Open filters</button><button id="close" onclick="history.back()">Close filters</button><img src="/stream" alt="Live feed"></body>`,
+  '/router': `<!doctype html><body><a href="/router/report">Report</a><script>
+    navigation.addEventListener('navigate', (event) => {
+      if (event.canIntercept && !event.hashChange) event.intercept({ handler: () => new Promise(() => undefined) });
+    });
+  </script></body>`,
   '/mask-fails': `<!doctype html><body><input type="password" value="hunter2"><iframe srcdoc="<input type=password value=hunter2><script>globalThis.e2eRemoveMasks = () => { frameElement.remove(); throw new Error('no masks here'); };</script>"></iframe></body>`,
   '/scrolls': `<!doctype html><body><div style="height:3000px">Tall</div><script>
     new MutationObserver(() => scrollBy(0, 40)).observe(document.documentElement, { childList: true });
@@ -64,6 +70,7 @@ const PAGES: Readonly<Record<string, string>> = {
     <div style="height:3000px"></div>
     <script>addEventListener('scroll', () => { document.querySelector('#menu').hidden = true; });</script>
   </body>`,
+  '/open-frame': `<!doctype html><body><iframe></iframe><script>frames[0].document.open(); frames[0].document.write('<p>Invoice #42</p>');</script></body>`,
   '/worker': `<!doctype html><body><p>Worker</p><script>
     const source = "fetch('" + location.origin + "/slow').then((response) => response.text()).then(postMessage)";
     new Worker(URL.createObjectURL(new Blob([source], { type: 'text/javascript' }))).onmessage = (event) => { globalThis.worker = event.data; };
@@ -75,6 +82,12 @@ const PAGES: Readonly<Record<string, string>> = {
     for (const control of document.querySelectorAll('select, input')) control.addEventListener('change', () => { globalThis.active = navigator.userActivation.isActive; });
     document.querySelector('#draft').addEventListener('focus', () => { globalThis.active = navigator.userActivation.isActive; });
   </script></body>`,
+  '/page-classes': `<!doctype html><head><script>
+    const builtins = Object.getOwnPropertyNames(globalThis).filter((name) => /^[A-Z]\\w*$/.test(name) && Object.getOwnPropertyDescriptor(globalThis, name).configurable);
+    const script = document.createElement('script');
+    script.textContent = builtins.map((name) => 'class ' + name + ' {}').join('\\n');
+    document.head.append(script);
+  </script></head><body><button onclick="this.textContent = 'Saved'">Save</button><input type="password" value="hunter2"><div style="height:2000px">Tall</div></body>`,
   '/hostile-query': `<!doctype html><body style="margin:0"><input type="password" value="secret" style="position:absolute;left:0;top:0;width:200px;height:100px;border:0;padding:0;background:rgb(255,0,0);color:rgb(255,0,0)"><script>
     document.querySelectorAll = () => [];
     Element.prototype.querySelectorAll = () => [];
@@ -182,6 +195,18 @@ const PAGES: Readonly<Record<string, string>> = {
   '/seek-bar': `<!doctype html><body style="margin:0"><div id="track" style="position:absolute;left:10.25px;top:20px;width:200.5px;height:20px"></div>
     <iframe id="f" style="position:absolute;left:5.25px;top:60.5px;width:300px;height:80px;border:0" srcdoc="<body style='margin:0'><div id='track' style='position:absolute;left:10.25px;top:20px;width:200.5px;height:20px' onpointerdown='this.dataset.x = event.clientX'></div></body>"></iframe>
     <script>track.addEventListener('pointerdown', (event) => { track.dataset.x = event.clientX; });</script></body>`,
+  '/subpixel-bars': `<!doctype html><body style="margin:0"><div id="src" draggable="true" style="width:60px;height:30px;background:#ccc">Drag</div>
+    <svg width="600" height="140" style="display:block"><rect id="bar" x="40.2" y="10" width="0.6" height="120"/></svg>
+    <iframe id="f" style="display:block;width:300px;height:160px;border:0" srcdoc="<body style='margin:0'><svg width='200' height='140'><rect id='bar' x='40.2' y='10' width='0.6' height='120' onclick=&quot;this.dataset.clicked = 'yes'&quot; ondragover=&quot;event.preventDefault()&quot; ondrop=&quot;event.preventDefault(); this.dataset.dropped = 'yes'&quot;/></svg></body>"></iframe><script>
+    globalThis.hits = [];
+    src.addEventListener('dragstart', (event) => {
+      event.dataTransfer.setData('text/plain', 'x');
+      if (globalThis.shift) f.style.marginLeft = '0.35px';
+    });
+    bar.addEventListener('click', () => hits.push('click'));
+    bar.addEventListener('dragover', (event) => event.preventDefault());
+    bar.addEventListener('drop', (event) => { event.preventDefault(); hits.push('drop'); });
+  </script></body>`,
   '/scaled-drag': `<!doctype html><body style="margin:0"><div style="transform:scale(0.5);transform-origin:0 0;margin-left:100px">
     <iframe id="f" srcdoc="<body style='margin:0'><div id='src' draggable='true' ondragstart=&quot;event.dataTransfer.setData('text/plain','x')&quot; style='position:absolute;left:20px;top:20px;width:60px;height:30px;background:#ccc'>Drag</div><div id='dst' ondragover='event.preventDefault()' ondrop=&quot;this.dataset.dropped='yes'&quot; style='position:absolute;left:240px;top:200px;width:80px;height:40px;background:#eee'>Drop</div></body>" style="display:block;width:400px;height:300px;border:0"></iframe>
   </div></body>`,
@@ -272,6 +297,21 @@ const PAGES: Readonly<Record<string, string>> = {
     document.addEventListener('pointerup', () => {
       document.querySelector('output').value = active ? over.textContent : 'not dragged';
       start = null;
+    });
+  </script></body>`,
+  '/axis-lock-below': `<!doctype html><body style="margin:0;height:3000px"><div id="task" style="position:absolute;left:20px;top:20px;width:120px;height:80px">Report</div><img id="photo" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='80'/%3E" style="position:absolute;left:20px;top:120px;-webkit-user-drag:none"><div id="note" style="position:absolute;left:600px;top:700px;width:120px;height:80px">Memo</div><div id="slot" style="position:absolute;left:600px;top:1600px;width:120px;height:80px">Friday</div><output></output><script>
+    addEventListener('pointerdown', (down) => {
+      let axis = '';
+      let over = 'nothing';
+      onpointermove = (event) => {
+        const dx = Math.abs(event.clientX - down.clientX), dy = Math.abs(event.clientY - down.clientY);
+        if (axis === '') {
+          if (Math.max(dx, dy) >= 8) axis = dx > dy ? 'Reschedule' : 'Reorder';
+          return;
+        }
+        over = document.elementFromPoint(event.clientX, event.clientY)?.id ?? 'nothing';
+      };
+      onpointerup = () => { document.querySelector('output').value = axis + ' ' + over; };
     });
   </script></body>`,
   '/odd-row-drop': `<!doctype html><body><div id="card" draggable="true" style="height:30px">Draft</div><div id="row" style="height:45px">Review</div><script>
@@ -619,6 +659,23 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
+  it('locates, taps, swipes, captures, and sets the clock on a page that declares a top-level class named after every built-in', async () => {
+    const own = await tab('/page-classes');
+    try {
+      expect(await own.evaluateMainWorld<boolean>(own.mainFrame, 'Map === globalThis.Map || Element === globalThis.Element')).toBe(false);
+      const [save] = await nodesOn(own, role('button', 'Save'));
+      await performOnNode(own, registry, save!.ref, { kind: 'tap' }, call());
+      expect(await own.evaluateMainWorld<string>(own.mainFrame, 'document.querySelector("button").textContent')).toBe('Saved');
+      await performOnNode(own, registry, { id: ROOT_NODE_ID, revision: '' }, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 200 }, call());
+      await expect.poll(() => own.evaluateMainWorld<number>(own.mainFrame, 'window.scrollY')).toBeGreaterThan(0);
+      expect((await captureScreenshot(own, {}, call())).size).toBeGreaterThan(0);
+      await own.applyClock({ method: 'setFixedTime', ms: 86_400_000 });
+      expect(await own.clockNow()).toBe(86_400_000);
+    } finally {
+      await own.close();
+    }
+  });
+
   it('keeps a sensitive value with quotes and backslashes out of a refused fill and its causes', async () => {
     const own = await tab('/number');
     const secret = 'p"a\\ss\nword';
@@ -649,6 +706,19 @@ describe('CdpPage regressions on real Chromium', () => {
       expect(await own.evaluateMainWorld<string>(own.mainFrame, 'document.querySelector("#buy").textContent')).toBe('Added');
     } finally {
       await own.close();
+    }
+  });
+
+  it('ends a tap whose handler goes back to a same-document entry or routes through an intercepted navigation, while the page still loads', async () => {
+    for (const [pathname, taps, url] of [['/filters', ['#open', '#close'], '/filters'], ['/router', ['a'], '/router/report']] as const) {
+      const own = await tab('/plain');
+      try {
+        await own.navigate(`${origin}${pathname}`, { timeoutMs: 10_000, waitUntil: 'domcontentloaded' });
+        for (const selector of taps) await performOnNode(own, registry, (await onlyNode(own, selector)).ref, { kind: 'tap' }, call());
+        expect(own.url()).toBe(`${origin}${url}`);
+      } finally {
+        await own.close();
+      }
     }
   });
 
@@ -1106,6 +1176,20 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
+  it('refuses to check the text inside a non-button switch, as Playwright retargets only to buttons, checkboxes, and radios', async () => {
+    const own = await tab('/plain');
+    try {
+      await own.evaluateMainWorld(own.mainFrame, `document.body.innerHTML = '<div role="switch" tabindex="0" aria-checked="false" onclick="this.setAttribute(\\'aria-checked\\', \\'true\\')"><span id="wifi">Wi-Fi</span></div>'`);
+      await expect(performOnNode(own, registry, (await onlyNode(own, '#wifi')).ref, { kind: 'check' }, call(500))).rejects.toMatchObject({
+        code: 'NOT_ACTIONABLE',
+        message: expect.stringContaining('Not a checkbox or radio button'),
+      });
+      expect(await own.evaluateMainWorld(own.mainFrame, `document.querySelector('[role=switch]').getAttribute('aria-checked')`)).toBe('false');
+    } finally {
+      await own.close();
+    }
+  });
+
   it('presses the row a re-sort moved away from a pointer that rests on the point, not the row moved under it', async () => {
     const own = await tab('/resorts');
     const hits = (): Promise<string[]> => own.evaluateMainWorld<string[]>(own.mainFrame, 'globalThis.hits');
@@ -1227,6 +1311,26 @@ describe('CdpPage regressions on real Chromium', () => {
       await own.evaluateMainWorld(own.mainFrame, `document.body.innerHTML = '<div style="height:1500px"></div><textarea id="ta" rows="6"></textarea><div style="height:1500px"></div>'`);
       await performOnNode(own, registry, (await onlyNode(own, '#ta')).ref, { kind: 'fill', value: 'first\nsecond\nthird', sensitive: false }, call());
       expect(await own.evaluateMainWorld(own.mainFrame, `(() => { const box = document.querySelector('#ta').getBoundingClientRect(); return [document.querySelector('#ta').value, box.top >= 0 && box.bottom <= innerHeight]; })()`)).toEqual(['first\nsecond\nthird', true]);
+      } finally {
+        await own.close();
+      }
+    });
+
+  it.each([
+    ['a CSS zoom', 'div', 'zoom:1.25', ''],
+    ['a rotation', 'div', 'rotate:5deg', ''],
+    ['an overflow clip margin', 'div', 'height:30px;overflow:clip;overflow-clip-margin:20px', ''],
+    ['an inline display', 'span', '', ''],
+    ['a fractional height the button fills', 'div', 'height:33.33px', 'height:100%'],
+    ['a CSS zoom and a fractional height the button fills', 'div', 'zoom:1.3;height:33.33px', 'height:100%'],
+    ['a translation and a CSS zoom', 'div', 'transform:translate3d(4px,6px,0);zoom:1.5', ''],
+    ['a translation and a fractional height the button fills', 'div', 'transform:translate(4px,6px);height:33.33px', 'height:100%'],
+  ])('taps a fully visible button inside an overflow-hidden menu with %s without scrolling the page', async (_, tag, style, button) => {
+    const own = await tab('/plain');
+    try {
+      await own.evaluateMainWorld(own.mainFrame, `document.body.innerHTML = '<style>body{margin:0;height:1800px;padding-top:500px}#menu{margin-left:120px;width:280px;height:100px;overflow:hidden;border:1px solid}button{display:block;width:120px;height:40px}</style><${tag} id="menu" style="${style}"><button id="save" style="${button}" onclick="this.dataset.scrollY = String(scrollY)">Save</button></${tag}>'`);
+      await performOnNode(own, registry, (await onlyNode(own, '#save')).ref, { kind: 'tap' }, call(2_000));
+      expect(await own.evaluateMainWorld<string>(own.mainFrame, `document.querySelector('#save').dataset.scrollY`)).toBe('0');
     } finally {
       await own.close();
     }
@@ -1407,6 +1511,11 @@ describe('CdpPage regressions on real Chromium', () => {
       await performOnNode(own, registry, first.ref, { kind: 'dragTo', target: below.ref }, call(3_000));
       expect(await own.evaluateMainWorld<string>(own.mainFrame, `document.querySelector('main').textContent`)).toBe('15,1,2,3,4,5,6,7,8,9,10,11,12,13,14,0,16,17,18,19,');
 
+      await own.navigate(`${origin}/swap-on-enter-below`, { timeoutMs: 10_000, waitUntil: 'load' });
+      const fifth = await onlyNode(own, '#cell5');
+      await performOnNode(own, registry, fifth.ref, { kind: 'dragTo', target: (await onlyNode(own, '#cell15')).ref }, call(3_000));
+      expect(await own.evaluateMainWorld<string>(own.mainFrame, `document.querySelector('main').textContent`)).toBe('0,1,2,3,4,15,6,7,8,9,10,11,12,13,14,5,16,17,18,19,');
+
       await own.navigate(`${origin}/sorts-past-threshold`, { timeoutMs: 10_000, waitUntil: 'load' });
       const draft = await onlyNode(own, '#draft');
       const done = await onlyNode(own, '#done');
@@ -1540,6 +1649,63 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
+  it.each([
+    { action: { kind: 'fill', value: 'Jo', sensitive: false }, controls: '<input id="en" disabled><input id="fr" hidden>', check: 'checkEditable', reason: 'it is disabled', read: 'fr.value', result: 'Jo' },
+    { action: { kind: 'check' }, controls: '<input type="checkbox" id="en" disabled><input type="checkbox" id="fr" hidden>', check: 'checkControlEnabled', reason: 'the control its label names is disabled', read: 'fr.checked', result: true },
+    { action: { kind: 'selectOption', value: 'B' }, controls: '<select id="en" disabled><option>A</option><option>B</option></select><select id="fr" hidden><option>A</option><option>B</option></select>', check: 'checkSelect', reason: 'it is disabled', read: 'fr.value', result: 'B' },
+  ] as const)('$action.kind on a label acts on the control the app points the label at while it waits', async ({ action, controls, check, reason, read, result }) => {
+    const own = await tab('/plain');
+    try {
+      await own.evaluateMainWorld(own.mainFrame, `document.body.innerHTML = '<label for="en">Title</label>${controls}'`);
+      const label = (await onlyNode(own, 'label')).ref;
+      const callRegistryOp = own.callRegistryOp.bind(own);
+      let checked: (state: unknown) => void = () => undefined;
+      const firstCheck = new Promise<unknown>((resolve) => {
+        checked = resolve;
+      });
+      own.callRegistryOp = (async (frameId, registryId, opName, args, dispatch) => {
+        const outcome = await callRegistryOp(frameId, registryId, opName, args, dispatch);
+        if (opName === check) checked(outcome);
+        return outcome;
+      }) as typeof own.callRegistryOp;
+      const acted = performOnNode(own, registry, label, action, call());
+      expect(await firstCheck).toEqual({ ok: false, reason });
+      await own.evaluateMainWorld(own.mainFrame, `(() => {
+        en.hidden = true;
+        fr.hidden = false;
+        document.querySelector('label').htmlFor = 'fr';
+      })()`);
+      await acted;
+      expect(await own.evaluateMainWorld(own.mainFrame, read)).toBe(result);
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('fails check on a label as not a checkbox once the app removes the disabled control it waits on', async () => {
+    const own = await tab('/plain');
+    try {
+      await own.evaluateMainWorld(own.mainFrame, `document.body.innerHTML = '<label for="en">Title</label><input type="checkbox" id="en" disabled>'`);
+      const label = (await onlyNode(own, 'label')).ref;
+      const callRegistryOp = own.callRegistryOp.bind(own);
+      let checked: (state: unknown) => void = () => undefined;
+      const firstCheck = new Promise<unknown>((resolve) => {
+        checked = resolve;
+      });
+      own.callRegistryOp = (async (frameId, registryId, opName, args, dispatch) => {
+        const outcome = await callRegistryOp(frameId, registryId, opName, args, dispatch);
+        if (opName === 'checkControlEnabled') checked(outcome);
+        return outcome;
+      }) as typeof own.callRegistryOp;
+      const acted = performOnNode(own, registry, label, { kind: 'check' }, call());
+      expect(await firstCheck).toEqual({ ok: false, reason: 'the control its label names is disabled' });
+      await own.evaluateMainWorld(own.mainFrame, `en.remove()`);
+      await expect(acted).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringContaining('Not a checkbox or radio button') });
+    } finally {
+      await own.close();
+    }
+  });
+
   it('reads a checkbox the click replaced through its locator, unless the box reported its change', async () => {
     const unchanged = expect.objectContaining({ code: 'NOT_ACTIONABLE', message: expect.stringContaining('checked state did not change') });
     const cases = [
@@ -1571,6 +1737,36 @@ describe('CdpPage regressions on real Chromium', () => {
       const [agree] = await nodesOn(own, frameNode('#consent', role('checkbox', 'Agree')));
       await expect(performOnNode(own, registry, agree!.ref, { kind: 'check' }, call(1_000))).resolves.toBeUndefined();
       expect(await own.evaluateMainWorld(own.mainFrame, `document.querySelector('#consent')`)).toBeNull();
+    } finally {
+      await own.close();
+    }
+  });
+
+  it.each([
+    ['at its leading checkbox, not at the link the line ends with', '<label id="consent"><input id="tos" type="checkbox"> I agree to the <a href="#terms">Terms of Service and Privacy Policy</a></label>'],
+    ['past a visually hidden checkbox', '<label id="consent"><input id="tos" type="checkbox" style="position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0,0,0,0)"> Remember me</label>'],
+    ['past a floated link that comes first', '<label id="consent"><a href="#terms" style="float:right">Terms</a><input id="tos" type="checkbox"> I agree</label>'],
+    ['past a hidden leading decoration', '<label id="consent"><span style="display:inline-block;width:48px;height:48px;visibility:hidden"></span><input id="tos" type="checkbox"> Remember me</label>'],
+  ])('taps and unchecks a consent label %s', async (_, html) => {
+    const own = await tab('/plain');
+    try {
+      await own.evaluateMainWorld(own.mainFrame, `document.body.innerHTML = ${JSON.stringify(html)}`);
+      const consent = (await onlyNode(own, '#consent')).ref;
+      await performOnNode(own, registry, consent, { kind: 'tap' }, call());
+      expect(await own.evaluateMainWorld(own.mainFrame, `[location.hash, document.querySelector('#tos').checked]`)).toEqual(['', true]);
+      await performOnNode(own, registry, consent, { kind: 'uncheck' }, call());
+      expect(await own.evaluateMainWorld(own.mainFrame, `[location.hash, document.querySelector('#tos').checked]`)).toEqual(['', false]);
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('taps a fixed inline link at its visible text when its leading icon is clipped offscreen', async () => {
+    const own = await tab('/plain');
+    try {
+      await own.evaluateMainWorld(own.mainFrame, `document.body.innerHTML = ${JSON.stringify('<div style="position:fixed;top:0;left:-40px;white-space:nowrap"><a id="more" href="#more"><span style="display:inline-block;width:30px;height:16px"></span> Read more</a></div>')}`);
+      await performOnNode(own, registry, (await onlyNode(own, '#more')).ref, { kind: 'tap' }, call(2_000));
+      expect(await own.evaluateMainWorld(own.mainFrame, 'location.hash')).toBe('#more');
     } finally {
       await own.close();
     }
@@ -1726,6 +1922,25 @@ describe('CdpPage regressions on real Chromium', () => {
       const [box] = await nodesOn(own, selectorNode('#terms'));
       await performOnNode(own, registry, box!.ref, { kind: 'check' }, call(2_000));
       expect(await own.evaluateMainWorld(own.mainFrame, `document.querySelector('#terms').checked`)).toBe(true);
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('taps and drops onto an svg bar narrower than a pixel, in the page and in a frame that moves by a fraction of a pixel during the drag', async () => {
+    const own = await tab('/subpixel-bars');
+    try {
+      await expect.poll(() => own.frames().filter((frame) => frame.mainWorldId !== undefined).length).toBe(2);
+      const bar = await onlyNode(own, '#bar');
+      await performOnNode(own, registry, bar.ref, { kind: 'tap' }, call(2_000));
+      await performOnNode(own, registry, (await onlyNode(own, '#src')).ref, { kind: 'dragTo', target: bar.ref }, call(5_000));
+      expect(await own.evaluateMainWorld<string[]>(own.mainFrame, 'globalThis.hits')).toEqual(['click', 'drop']);
+      const [framed] = await nodesOn(own, frameNode('#f', selectorNode('#bar')));
+      await performOnNode(own, registry, framed!.ref, { kind: 'tap' }, call(2_000));
+      expect(await own.evaluateMainWorld<string>(own.mainFrame, `document.querySelector('#f').contentDocument.querySelector('#bar').dataset.clicked`)).toBe('yes');
+      await own.evaluateMainWorld(own.mainFrame, 'globalThis.shift = true');
+      await performOnNode(own, registry, (await onlyNode(own, '#src')).ref, { kind: 'dragTo', target: framed!.ref }, call(5_000));
+      expect(await own.evaluateMainWorld<string>(own.mainFrame, `document.querySelector('#f').contentDocument.querySelector('#bar').dataset.dropped`)).toBe('yes');
     } finally {
       await own.close();
     }
@@ -1901,6 +2116,16 @@ describe('CdpPage regressions on real Chromium', () => {
     try {
       await own.navigate(`${origin}/worker`, { timeoutMs: 5_000, waitUntil: 'networkidle' });
       expect(await own.evaluateMainWorld<string>(own.mainFrame, 'globalThis.worker')).toBe('ready');
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('settles networkidle on a page whose load event never fires', async () => {
+    const own = await tab('/plain');
+    try {
+      await own.navigate(`${origin}/open-frame`, { timeoutMs: 5_000, waitUntil: 'networkidle' });
+      expect(await own.evaluateMainWorld<string>(own.mainFrame, 'document.readyState')).toBe('interactive');
     } finally {
       await own.close();
     }
@@ -2745,6 +2970,21 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
+  it('first moves a pointer dragTo straight into a target below the viewport, not along the unscrolled axis, then moves again inside it', async () => {
+    const own = await tab('/axis-lock-below');
+    try {
+      const target = await onlyNode(own, '#slot');
+      for (const [selector, operation] of [['#task', 'Reschedule'], ['#photo', 'Reschedule'], ['#note', 'Reorder']] as const) {
+        await own.evaluateMainWorld(own.mainFrame, `scrollTo(0, 0)`);
+        const source = await onlyNode(own, selector);
+        await performOnNode(own, registry, source.ref, { kind: 'dragTo', target: target.ref }, call());
+        expect(await own.evaluateMainWorld<string>(own.mainFrame, `document.querySelector('output').value`)).toBe(`${operation} slot`);
+      }
+    } finally {
+      await own.close();
+    }
+  });
+
   it('scrollTo waits for hidden containers, retains the container across row unmount, and settles at mandatory snap points', async () => {
     const own = await tab('/plain');
     try {
@@ -3467,6 +3707,21 @@ describe('CdpPage regressions on real Chromium', () => {
       })()`);
       await performOnNode(own, registry, (await onlyNode(own, '#day')).ref, { kind: 'fill', value: '2030-03-10', sensitive: false }, call());
       expect(await own.evaluateMainWorld(own.mainFrame, `[document.querySelector('#day').value, document.querySelector('#seen').textContent, document.querySelector('#out').textContent]`)).toEqual(['2030-03-10', '2030-03-10', 'Opened']);
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('fills a date input whose focus handler opens a modal calendar, as Playwright does', async () => {
+    const own = await tab('/plain');
+    try {
+      await own.evaluateMainWorld(own.mainFrame, `(() => {
+        document.body.innerHTML = '<input id="in" type="date"><dialog><button>Today</button></dialog><output id="out">None</output>';
+        document.querySelector('#in').addEventListener('focus', () => document.querySelector('dialog').showModal());
+        document.querySelector('#in').addEventListener('change', (event) => { document.querySelector('#out').textContent = event.target.value; });
+      })()`);
+      await performOnNode(own, registry, (await onlyNode(own, '#in')).ref, { kind: 'fill', value: '2026-04-12', sensitive: false }, call());
+      expect(await own.evaluateMainWorld(own.mainFrame, `[document.querySelector('#in').value, document.querySelector('#out').textContent, document.querySelector('dialog').open]`)).toEqual(['2026-04-12', '2026-04-12', true]);
     } finally {
       await own.close();
     }
