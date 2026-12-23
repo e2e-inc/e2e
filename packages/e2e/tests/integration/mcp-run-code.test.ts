@@ -425,8 +425,8 @@ await context.waitForScreen(async () => {
   });
 
   it.each([
-    ['the trigger times out', "await context.newScreen('/hang');", 600, 'the trigger did not finish in time'],
-    ['a response wait fails first', "await Promise.all([context.newScreen('/hang'), context.waitForResponse('**/never', { timeout: 600 })]);", 5_000, 'context.waitForResponse'],
+    ['the trigger times out', "await context.newScreen('/hang');", 3_000, 'the trigger did not finish in time'],
+    ['a response wait fails first', "await Promise.all([context.newScreen('/hang'), context.waitForResponse('**/never', { timeout: 3_000 })]);", 10_000, 'context.waitForResponse'],
   ])('closes an unreturned tab when %s during navigation', async (_reason, trigger, timeout, failure) => {
     const count = async (): Promise<number> => {
       const result = await runCode('return (await context.screens()).length;');

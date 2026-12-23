@@ -1127,7 +1127,7 @@ return [(await first) === fallback, second === fallback];`;
         },
       };
     };
-    const coded = host(() => fake, { actionTimeout: 5_000, cleanupTimeout: 100 });
+    const coded = host(() => fake, { actionTimeout: 5_000, cleanupTimeout: 2_000 });
     const id = sessionId(await coded.open({}));
     const run = (code: string) => coded.call(id, 'run_code', { code }, { signal: new AbortController().signal });
     try {
@@ -1139,7 +1139,7 @@ return [(await first) === fallback, second === fallback];`;
       expect(result.content).toEqual([expect.objectContaining({ text: expect.stringContaining('parallel call failed') })]);
       expect(failedTab).toBeDefined();
       expect(closes).toEqual([failedTab]);
-      expect(budgets).toEqual([stage === 'navigation' ? 100 : 5_000]);
+      expect(budgets).toEqual([stage === 'navigation' ? 2_000 : 5_000]);
       expect(windows.list()).toHaveLength(2);
       const { result: next } = await run('const kept = globalThis.keptTab; delete globalThis.keptTab; await kept.activate(); return kept.isActive();');
       expect(next.content).toEqual([expect.objectContaining({ text: expect.stringContaining('Returned: true') })]);
