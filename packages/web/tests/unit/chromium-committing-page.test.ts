@@ -36,12 +36,12 @@ const DEFAULT_REPLIES: Readonly<Record<string, object>> = {
 async function attachScriptedPage(
   reply: (command: Command, count: number, emit: (message: object) => void) => Reply | 'defer' | undefined,
 ) {
-  let receive: (raw: string) => void = () => undefined;
+  let receive: (message: unknown) => void = () => undefined;
   const counts = new Map<string, number>();
-  const emit = (message: object): void => receive(JSON.stringify(message));
+  const emit = (message: object): void => receive(message);
   const transport: Transport = {
-    send(raw) {
-      const command = JSON.parse(raw) as Command;
+    send(message) {
+      const command: Command = { id: message.id, method: message.method, ...(message.sessionId === undefined ? {} : { sessionId: message.sessionId }), params: (message.params ?? {}) as Record<string, unknown> };
       const count = (counts.get(command.method) ?? 0) + 1;
       counts.set(command.method, count);
       const custom = reply(command, count, emit);
@@ -320,9 +320,13 @@ describe('readDocument CDP transfer', () => {
         });
         return { result: {} };
       }
-      if (command.method === 'Runtime.evaluate' && typeof command.params['expression'] === 'string' && command.params['expression'].startsWith('(function (')) {
-        readSource = command.params['expression'];
-        return { result: { result: { type: 'function', objectId: 'fn-read' } } };
+      if (command.method === 'Runtime.evaluate' && typeof command.params['expression'] === 'string') {
+        const expression = command.params['expression'];
+        if (expression.includes('=> (function (')) {
+          readSource = expression;
+          return { result: { result: { type: 'function', objectId: 'fn-read' } } };
+        }
+        return { result: { result: { type: 'function', objectId: 'fn-semantics' } } };
       }
       if (command.method === 'Runtime.callFunctionOn' && command.params['objectId'] === 'fn-read') {
         readCall += 1;
@@ -382,7 +386,7 @@ describe('readDocument CDP transfer', () => {
         scrollX: 0,
         scrollY: 0,
       }) as (...args: unknown[]) => unknown;
-      const emptyAnswer = pageRead({ testIdAttribute: 'data-testid', secureFieldSelector: '', mode: request.mode }, [], false, true, [], false, [], []);
+      const emptyAnswer = pageRead(() => undefined, { testIdAttribute: 'data-testid', secureFieldSelector: '', mode: request.mode }, [], false, true, [], false, [], []);
       expect(typeof emptyAnswer).toBe('string');
       expect(JSON.parse(emptyAnswer as string)).toMatchObject({ nodes: [], ids: [], href: 'about:blank' });
 

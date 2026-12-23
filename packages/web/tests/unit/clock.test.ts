@@ -2,7 +2,7 @@ import vm from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 import { clockInstallLabel, clockTicks, clockTicksLabel, clockTime, clockTimeLabel, translateClockError } from '../../src/clock.ts';
 import { clockScript } from '../../src/chromium/page.ts';
-import { CLOCK_INIT_SCRIPT } from '../../src/chromium/in-page/clock.ts';
+import { clockControl } from '../../src/chromium/in-page/clock.ts';
 
 describe('clock arguments', () => {
   it('reads ticks as Playwright does: milliseconds, or ss, mm:ss, hh:mm:ss with fields under 60', () => {
@@ -75,19 +75,21 @@ describe('clock errors', () => {
 });
 
 describe('clock replay script', () => {
-  function replayInAdvancingClock(steps: readonly { readonly call: Parameters<typeof clockScript>[0][number]; readonly at: number }[]): {
+  function replayInAdvancingClock(steps: readonly { readonly call: Parameters<typeof clockScript>[0][number]; readonly at: number }[], perfStep = 5): {
     readonly readNow: () => number;
     readonly runFor: (ms: number) => Promise<void>;
     readonly evaluate: (code: string) => unknown;
   } {
     let perfMs = 100;
     const context: Record<string, unknown> = {
-      performance: {
+      performance: Object.assign(new EventTarget(), {
         now() {
-          perfMs += 5;
+          perfMs += perfStep;
           return perfMs;
         },
-      },
+      }),
+      EventTarget,
+      Event: class extends Event {},
       setTimeout: globalThis.setTimeout,
       clearTimeout: globalThis.clearTimeout,
       requestAnimationFrame: () => 0,
@@ -144,6 +146,16 @@ describe('clock replay script', () => {
     expect(evaluate('reminder')).toBe('due');
   });
 
+  it('fires a fractional interval tick whose summed delays land on the end of runFor, as Playwright does', async () => {
+    const { evaluate, runFor } = replayInAdvancingClock([{ call: { method: 'pauseAt', ms: 0 }, at: 1_000 }], 0);
+    evaluate('globalThis.firings = 0; globalThis.fine = setInterval(() => { firings += 1; }, 0.1);');
+    await runFor(1);
+    expect(evaluate('firings')).toBe(10);
+    evaluate('clearInterval(fine); globalThis.frames = 0; setInterval(() => { frames += 1; }, 1000 / 60);');
+    await runFor(250);
+    expect(evaluate('frames')).toBe(15);
+  });
+
   it('runs performance on with Date when a new document replays a clock that has been running', () => {
     const T0 = Date.parse('2024-02-02T08:00:00Z');
     const { evaluate } = replayInAdvancingClock([{ call: { method: 'install', ms: T0 }, at: Date.now() - 500 }]);
@@ -182,7 +194,7 @@ describe('running clock', () => {
     };
     context['window'] = context;
     vm.createContext(context);
-    vm.runInContext(CLOCK_INIT_SCRIPT, context);
+    vm.runInContext(`(${clockControl.toString()})();`, context);
     vm.runInContext(`
       globalThis.rows = 0;
       globalThis.polls = 0;
@@ -206,5 +218,51 @@ describe('running clock', () => {
     ring(100);
     await vi.waitFor(() => expect(context['indicator']).toBe('shown'));
     expect(context['polls']).toBe(2);
+  });
+
+  it('answers a frame request with one timer after the page replaced preventDefault, and leaves none once the request is cancelled', async () => {
+    const performance = Object.assign(new EventTarget(), { now: () => 0 });
+    const PageEvent = class extends Event {};
+    Object.defineProperty(PageEvent.prototype, 'preventDefault', { value: Event.prototype.preventDefault, writable: true });
+    const context: Record<string, unknown> = { performance, EventTarget, Event: PageEvent, MessageChannel, setTimeout, clearTimeout, requestAnimationFrame: () => 0, cancelAnimationFrame: () => undefined };
+    context['window'] = context;
+    vm.createContext(context);
+    vm.runInContext(`(${clockControl.toString()})(undefined, 'frames');`, context);
+    const timers = (): unknown => vm.runInContext('__pwClock.controller.countTimers()', context);
+    const request = (): boolean => performance.dispatchEvent(new PageEvent('frames:frame', { cancelable: true }));
+    vm.runInContext('Event.prototype.preventDefault = () => {}; performance.addEventListener = () => {};', context);
+    expect([request(), request(), timers()]).toEqual([false, false, 1]);
+    performance.dispatchEvent(new Event('frames:cancel'));
+    expect(timers()).toBe(0);
+    const framed = new Promise((resolve) => EventTarget.prototype.addEventListener.call(performance, 'frames:framed', resolve, { once: true }));
+    expect(request()).toBe(false);
+    await vm.runInContext('__pwClock.controller.runFor(16)', context);
+    await framed;
+    expect(timers()).toBe(0);
+  });
+
+  it('answers a frame request when a library had replaced Event, with its own preventDefault, before the clock was installed', async () => {
+    const performance = Object.assign(new EventTarget(), { now: () => 0 });
+    const context: Record<string, unknown> = { performance, EventTarget, MessageChannel, setTimeout, clearTimeout, requestAnimationFrame: () => 0, cancelAnimationFrame: () => undefined };
+    context['window'] = context;
+    vm.createContext(context);
+    vm.runInContext('window.Event = function () {}; Event.prototype.preventDefault = function () { this.event.preventDefault(); };', context);
+    vm.runInContext(`(${clockControl.toString()})(undefined, 'frames');`, context);
+    const framed = new Promise((resolve) => performance.addEventListener('frames:framed', resolve, { once: true }));
+    expect(performance.dispatchEvent(new Event('frames:frame', { cancelable: true }))).toBe(false);
+    await vm.runInContext('__pwClock.controller.runFor(16)', context);
+    await framed;
+  });
+
+  it.each([
+    ['replaced performance with a plain object', 'globalThis.performance = { now: () => 0 };'],
+    ['deleted EventTarget', 'delete globalThis.EventTarget;'],
+  ])('installs at the asked time after the page %s', (_, pageScript) => {
+    const context: Record<string, unknown> = { performance: Object.assign(new EventTarget(), { now: () => 0 }), EventTarget, Event, MessageChannel, setTimeout, clearTimeout, requestAnimationFrame: () => 0, cancelAnimationFrame: () => undefined };
+    context['window'] = context;
+    vm.createContext(context);
+    vm.runInContext(pageScript, context);
+    vm.runInContext(`(${clockControl.toString()})({ method: 'install', ms: 1_000 }, 'frames');`, context);
+    expect(vm.runInContext('Date.now()', context)).toBe(1_000);
   });
 });

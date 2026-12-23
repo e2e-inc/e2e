@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, openAsBlob, readFileSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -7,6 +7,7 @@ import type { LaunchArguments } from '@e2e-dev/core';
 import {
   Deadline,
   EngineError,
+  isTimeoutReason,
   OperationQueue,
   raceAbort,
   rejectUnknownKeys,
@@ -25,7 +26,6 @@ import {
   type NodeRef,
   type ObservationPixels,
   type PointerAction,
-  type ScrollDirection,
   type ScrollEdge,
   type VideoSegment,
   type SemanticNode,
@@ -37,7 +37,7 @@ import {
 } from '@e2e-dev/core/engine';
 import { obj } from './objects.ts';
 import type { MobileAppDeclaration } from './app.ts';
-import { appNotInstalled, daemonRequestSent, densityUnknown, isAppNotRunning, isDensityUnknown, isIncompleteAndroidCapture, isNoActiveRecording, isNoSession, isSessionAlreadyActive, isSnapshotPresentationFailure, isUnreadableCapture, ORIGIN_UNKNOWN_BOUNDS, ORIGIN_WARNING, refusedSwipePath, runCommand, staleOr, translateError } from './errors.ts';
+import { afterCover, appNotInstalled, daemonRequestSent, densityUnknown, isAppNotRunning, isCoveredRefusal, isDensityUnknown, isIncompleteAndroidCapture, isNoActiveRecording, isNoSession, isProviderRefusal, isSessionAlreadyActive, isSnapshotPresentationFailure, isUnreadableCapture, ORIGIN_UNKNOWN_BOUNDS, ORIGIN_WARNING, refusedSwipePath, runCommand, staleOr, translateError } from './errors.ts';
 import { pointerInteraction, DEFAULT_LONG_PRESS_MS, MAX_TAP_COUNT } from './actions.ts';
 import { resolveExpression } from './locate.ts';
 import { stopProviderRecording, type ProviderRecording } from './provider-recording.ts';
@@ -124,6 +124,8 @@ type RawSnapshot = Partial<Pick<CaptureSnapshotResult, 'nodes' | 'viewport' | 't
   readonly focusRead?: 'transition' | 'settled';
 };
 
+type Capture = RawSnapshot & { readonly startedAt: number; readonly durationMs: number; readonly action: number };
+
 const KEYBOARD_DRAG_RATIO = 0.03;
 const KEYBOARD_PAN_MS = 300;
 
@@ -148,13 +150,43 @@ function aboveKeyboard(rect: Rect, raw: RawSnapshot, viewport: ViewportSize | un
   return above(rect, keyboard);
 }
 
-type ProjectedScreen = ProjectedSnapshot & {
+interface ScreenRead {
+  readonly startedAt: number;
+  readonly durationMs: number;
+  readonly action: number;
+  readonly complete: boolean;
+  readonly layout: string;
   readonly keyboardVisible: boolean;
+  readonly keyboardTop: number | undefined;
+}
+
+type ProjectedScreen = ProjectedSnapshot & {
   readonly originUnknown: boolean;
   readonly screen: ViewportSize | undefined;
   readonly screenReported: boolean;
   readonly density: number | undefined;
+  readonly read: ScreenRead;
 };
+
+function layoutOf(index: readonly ProjectedNode[]): string {
+  const rects = index
+    .flatMap(({ onKeyboard, node: { role, testId, rect } }) => {
+      if (onKeyboard) return [];
+
+      if (role === 'text') {
+        if (testId === undefined) return [];
+
+        return rect === undefined ? [`text ${testId}`] : [`text ${testId} ${Math.round(rect.x)},${Math.round(rect.y)}`];
+      }
+
+      return rect === undefined
+        ? []
+        : [`${role ?? ''} ${testId ?? ''} ${Math.round(rect.x)},${Math.round(rect.y)},${Math.round(rect.width)},${Math.round(rect.height)}`];
+    })
+    .toSorted()
+    .join('\n');
+  return createHash('sha1').update(rects).digest('base64');
+}
 
 function measuredKeyboard(raw: RawSnapshot): boolean | undefined {
   if (raw.keyboard?.kind === 'visible') return true;
@@ -178,19 +210,31 @@ interface NodeBinding {
   readonly node: SemanticNode;
   readonly controlRef: string;
   readonly refsGeneration: number | undefined;
-  readonly keyboardVisible: boolean;
   readonly originUnknown: boolean;
   readonly captureViewport: ViewportSize | undefined;
   readonly takesText: boolean;
+  readonly ordinal: number;
+  readonly lookalikes: number;
+  readonly read: ScreenRead;
+  readonly locatedBy: LocatorExpression | undefined;
+}
+
+interface Lookalikes {
+  readonly groups: ReadonlyMap<string, readonly ProjectedNode[]>;
+  readonly places: ReadonlyMap<ProjectedNode, { readonly ordinal: number; readonly group: readonly ProjectedNode[] }>;
 }
 
 const DEFAULT_TRANSITION_MS = 500;
 
 const IOS_DIGIT_DELAY_MS = 80;
 
-const GESTURE_STEADY_MS = 2_000;
+const SAME_SCREEN_READ_MS = 100;
 
-const GESTURE_STEADY_POLL_MS = 100;
+const STEADY_MS = 2_000;
+
+const STEADY_POLL_MS = 100;
+
+const COVER_POLL_MS = 100;
 
 const CHECKED_POLL_MS = 100;
 const CHECKED_MARGIN_MS = 50;
@@ -227,15 +271,39 @@ function sameRect(a: Rect | undefined, b: Rect | undefined): boolean {
   return Math.abs(a.x - b.x) < 1 && Math.abs(a.y - b.y) < 1 && Math.abs(a.width - b.width) < 1 && Math.abs(a.height - b.height) < 1;
 }
 
-function lookalikes(entry: NodeBinding): {
+function lookalikeKey({ role, testId, name, text }: SemanticNode): string {
+  return JSON.stringify([role, testId, name, text]);
+}
+
+const lookalikesByIndex = new WeakMap<readonly ProjectedNode[], Lookalikes>();
+
+function lookalikesIn(index: readonly ProjectedNode[]): Lookalikes {
+  const known = lookalikesByIndex.get(index);
+  if (known !== undefined) return known;
+
+  const groups = new Map<string, ProjectedNode[]>();
+  const places = new Map<ProjectedNode, { ordinal: number; group: readonly ProjectedNode[] }>();
+  for (const entry of index) {
+    const key = lookalikeKey(entry.node);
+    const group = groups.get(key) ?? [];
+    places.set(entry, { ordinal: group.length, group });
+    group.push(entry);
+    groups.set(key, group);
+  }
+
+  const grouped = { groups, places };
+  lookalikesByIndex.set(index, grouped);
+  return grouped;
+}
+
+function lookalikes(entry: { readonly node: SemanticNode }): {
   named: (nodes: readonly ProjectedNode[]) => ProjectedNode[];
-  alike: (nodes: readonly ProjectedNode[]) => ProjectedNode[];
+  alike: (nodes: readonly ProjectedNode[]) => readonly ProjectedNode[];
 } {
-  const { role, testId, name, text } = entry.node;
+  const { role, testId } = entry.node;
   const named = (nodes: readonly ProjectedNode[]): ProjectedNode[] =>
     nodes.filter((candidate) => candidate.node.role === role && candidate.node.testId === testId);
-  const alike = (nodes: readonly ProjectedNode[]): ProjectedNode[] =>
-    named(nodes).filter((candidate) => candidate.node.name === name && candidate.node.text === text);
+  const alike = (nodes: readonly ProjectedNode[]): readonly ProjectedNode[] => lookalikesIn(nodes).groups.get(lookalikeKey(entry.node)) ?? [];
   return { named, alike };
 }
 
@@ -339,6 +407,10 @@ function depthBelow(entry: ProjectedNode, ancestor: ProjectedNode): number {
   return hops;
 }
 
+function coverMoved(entry: NodeBinding): EngineError {
+  return new EngineError('NODE_STALE', `node ${entry.id} changed while the action waited for its cover to go; re-resolve`, { retryable: true });
+}
+
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
     const timer = setTimeout(done, ms);
@@ -383,11 +455,6 @@ function transitionMs(transition: MobileOptions['transition']): number {
 
 function gestureStabilization(operation: EngineCall): GestureStabilizationOptions {
   return operation.origin === 'test' ? { postGestureStabilization: false } : {};
-}
-
-function sameBounds(a: NodeBinding['node']['rect'], b: NodeBinding['node']['rect']): boolean {
-  if (a === undefined || b === undefined) return true;
-  return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
 }
 
 function settleOptions(settle: MobileOptions['settle']): SettleOptions {
@@ -455,7 +522,6 @@ export function surfaceSettings(options: MobileOptions): SurfaceSettings {
 }
 
 export interface SurfaceStart {
-  readonly identity?: string | undefined;
   readonly app: MobileAppDeclaration;
   readonly projectRoot: string;
   readonly resource: MobileResource;
@@ -471,9 +537,9 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   private generation = new Map<string, NodeBinding>();
   private readonly located = new Map<string, NodeBinding>();
   private idCounter = 0;
-  private declaredIdentity: string | undefined;
   private appIdentity: string | undefined;
   private launching = false;
+  private launchRestUntil: number | undefined;
   private installedApp: string | undefined;
   private app: MobileAppDeclaration = {};
   private projectRoot = process.cwd();
@@ -499,10 +565,11 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
 
   readonly settleOptions: SettleOptions;
   private lastActionAt = 0;
+  private actions = 0;
   private skippedStabilizationAt = 0;
   private screenBeforeAction: ProjectedScreen | undefined;
   private latestScreen: ProjectedScreen | undefined;
-  private observedSinceAction = false;
+  private screenReadAction: number | undefined;
   private unchangedCapture: { readonly raw: RawSnapshot; readonly projected: ProjectedScreen; readonly at: number } | undefined;
   private readonly transitionMs: number;
   private readonly interactiveSnapshots: boolean;
@@ -694,10 +761,9 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     return deviceSelection(this.options.platform, this.device);
   }
 
-  async start({ app, identity, projectRoot, resource, signal }: SurfaceStart): Promise<void> {
+  async start({ app, projectRoot, resource, signal }: SurfaceStart): Promise<void> {
     this.projectRoot = projectRoot;
     this.app = app;
-    this.declaredIdentity = identity;
     const { binding, session } = resource;
     const key = deviceKey(binding);
     this.driving = { session, devices: key === undefined ? [] : [key] };
@@ -1289,6 +1355,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     if (identity !== undefined) this.appIdentity = identity;
     this.launching = true;
     this.screenReplaced();
+    this.launchRestUntil = this.options.platform === 'android' ? Number.POSITIVE_INFINITY : undefined;
   }
 
   private screenReplaced(): void {
@@ -1444,20 +1511,20 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     return target;
   }
 
-  private async snapshot(signal: AbortSignal, interactiveOnly: boolean, budget: InputBudget): Promise<RawSnapshot> {
+  private async snapshot(signal: AbortSignal, interactiveOnly: boolean, budget: InputBudget): Promise<Capture> {
     const handle = this.handle;
-    let last: RawSnapshot = {};
-    let captureMs = 0;
+    let last: Capture = { startedAt: Date.now(), durationMs: 0, action: this.actions };
     for (const backoffMs of SPARSE_RETRY_BACKOFF_MS) {
       if (backoffMs > 0) {
-        if (budget !== undefined && budget.remainingMs() <= backoffMs + captureMs) return last;
+        if (budget !== undefined && budget.remainingMs() <= backoffMs + last.durationMs) return last;
         await sleep(backoffMs, signal);
       }
       if (this.handle !== handle) throw invalidState('the handle has closed');
       if (signal.aborted) throw new EngineError('CANCELLED', 'snapshot cancelled', { retryable: false });
       const startedAt = Date.now();
+      const action = this.actions;
       try {
-        last = await this.capture(signal, interactiveOnly, budget);
+        last = { ...(await this.capture(signal, interactiveOnly, budget)), startedAt, durationMs: Date.now() - startedAt, action };
       } catch (cause) {
         if (backoffMs > 0 && !signal.aborted && cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT') {
           if (this.handle !== handle) throw invalidState('the handle has closed');
@@ -1465,7 +1532,6 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         }
         throw cause;
       }
-      captureMs = Date.now() - startedAt;
       if (this.handle !== handle) throw invalidState('the handle has closed');
       this.launching = false;
       if (last.appBundleId !== undefined || last.appName !== undefined) {
@@ -1501,16 +1567,16 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     return { width: Math.round(viewport.width), height: Math.round(viewport.height) };
   }
 
-  private async snapshotOrEmpty(operation: EngineCall, interactiveOnly: boolean, budget: InputBudget): Promise<RawSnapshot> {
+  private async snapshotOrEmpty(operation: EngineCall, interactiveOnly: boolean, budget: InputBudget): Promise<Capture> {
     try {
       return await this.snapshot(operation.signal, interactiveOnly, budget);
     } catch (cause) {
-      if (!this.managesApp && cause instanceof EngineError && cause.code === 'INVALID_STATE') return { nodes: [] };
+      if (!this.managesApp && cause instanceof EngineError && cause.code === 'INVALID_STATE') return { nodes: [], startedAt: Date.now(), durationMs: 0, action: this.actions };
       throw cause;
     }
   }
 
-  private async locateSnapshot(operation: EngineCall, budget: InputBudget): Promise<RawSnapshot | undefined> {
+  private async locateSnapshot(operation: EngineCall, budget: InputBudget): Promise<Capture | undefined> {
     const startedMs = Date.now();
     try {
       return await this.snapshotOrEmpty(operation, false, budget);
@@ -1534,7 +1600,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     return { screen: this.knownViewport, reported: this.knownViewportReported };
   }
 
-  private project(raw: RawSnapshot): ProjectedScreen {
+  private project(raw: Capture, keyboardCheck = false): ProjectedScreen {
     const projection = projectSnapshot(raw.nodes ?? [], {
       mintId: () => {
         this.idCounter += 1;
@@ -1545,16 +1611,25 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       keyboard: keyboardBand(raw.nodes ?? [], raw.keyboard, raw.viewport),
     });
     const { screen, reported } = this.learnScreen(projection.viewport, raw.viewport !== undefined);
+    const keyboardOn = this.knownViewport ?? screen;
     const projected = {
       ...projection,
-      keyboardVisible: keyboardShowing(raw),
       originUnknown: raw.warnings?.includes(ORIGIN_WARNING) === true,
       screen,
       screenReported: reported,
       density: raw.coordinates?.unit === 'dp' ? raw.coordinates.pixelDensity : undefined,
+      read: {
+        startedAt: raw.startedAt,
+        durationMs: raw.durationMs,
+        action: raw.action,
+        complete: !isTruncated(raw),
+        layout: layoutOf(projection.index),
+        keyboardVisible: keyboardShowing(raw),
+        keyboardTop: keyboardOn === undefined ? undefined : keyboardTop(raw, keyboardOn),
+      },
     };
     this.latestScreen = projected;
-    this.observedSinceAction = true;
+    if (!keyboardCheck) this.screenReadAction = raw.action;
     this.unchangedCapture = { raw, projected, at: Date.now() };
     return projected;
   }
@@ -1633,7 +1708,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const projected = this.project(raw);
     this.traceScreen(raw, projected);
     const matches = resolveExpression(expression, projected.index, this.options.platform);
-    for (const entry of matches) this.located.set(entry.id, this.bind(entry, projected));
+    for (const entry of matches) this.located.set(entry.id, { ...this.bind(entry, projected), locatedBy: expression });
     for (const oldest of this.located.keys()) {
       if (this.located.size <= MAX_LOCATED_REFS) break;
       this.located.delete(oldest);
@@ -1643,18 +1718,13 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
 
   private locationApp(raw: RawSnapshot): string | undefined {
     const foreground = raw.appBundleId ?? raw.appName ?? this.appIdentity;
-    const identity = this.declaredIdentity;
     const pinned = this.pinnedApp;
-    if (identity === undefined || foreground === undefined || pinned === undefined) return foreground;
+    if (foreground === undefined || pinned === undefined) return foreground;
     const launched = this.handle?.launched;
     const canonical = (app: string): string => launched?.get(app) ?? app;
-    const squash = (text: string): string => text.replaceAll(/\s+/g, ' ').trim();
-    const named = squash(identity.replaceAll(':', ' '));
-    if (named === '') return foreground;
     const pinnedId = this.handle?.pinnedId ?? canonical(pinned);
     const isPinned = raw.appBundleId === undefined ? canonical(foreground) === pinnedId : raw.appBundleId === pinnedId;
-    if (isPinned) return named;
-    return squash(foreground) === named ? `${foreground} (another app)` : foreground;
+    return isPinned ? 'app' : foreground;
   }
 
   private traceScreen(raw: RawSnapshot, projected: ProjectedScreen): void {
@@ -1726,16 +1796,20 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   private bind(entry: ProjectedNode, snapshot: ProjectedScreen): NodeBinding {
     const { children: _children, ...node } = entry.node;
     const control = this.controlOf(entry, snapshot.index);
+    const place = lookalikesIn(snapshot.index).places.get(entry);
     return {
       id: entry.id,
       ref: entry.ref,
       node,
       controlRef: control.ref,
-      keyboardVisible: snapshot.keyboardVisible,
       originUnknown: snapshot.originUnknown,
       captureViewport: snapshot.screen,
       takesText: mayTakeText(entry.node),
+      ordinal: place?.ordinal ?? -1,
+      lookalikes: place?.group.length ?? 0,
       refsGeneration: snapshot.refsGeneration,
+      read: snapshot.read,
+      locatedBy: undefined,
     };
   }
 
@@ -1755,27 +1829,46 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   private refind(entry: NodeBinding, index: readonly ProjectedNode[]): ProjectedNode | undefined {
-    const candidates = index.filter(
-      (candidate) =>
-        candidate.node.role === entry.node.role &&
-        candidate.node.testId === entry.node.testId &&
-        candidate.node.name === entry.node.name &&
-        candidate.node.text === entry.node.text,
-    );
+    const candidates = lookalikes(entry).alike(index);
     if (candidates.length <= 1 || entry.node.rect === undefined) return candidates[0];
     const was = centreOf(entry.node.rect);
     let best = candidates[0];
     let bestDistance = Number.POSITIVE_INFINITY;
-    for (const candidate of candidates) {
+    const ordered = candidates.length === entry.lookalikes;
+    for (const [position, candidate] of candidates.entries()) {
       if (candidate.node.rect === undefined) continue;
       const at = centreOf(candidate.node.rect);
       const distance = Math.hypot(at.x - was.x, at.y - was.y);
-      if (distance < bestDistance) {
+      if (distance < bestDistance || (distance === bestDistance && ordered && position === entry.ordinal)) {
         best = candidate;
         bestDistance = distance;
       }
     }
     return best;
+  }
+
+  private onlyMatch(locatedBy: LocatorExpression, original: NodeBinding, index: readonly ProjectedNode[], keyed: boolean): ProjectedNode {
+    const matches = resolveExpression(locatedBy, index, this.options.platform);
+    const [found] = matches;
+    if (matches.length !== 1 || found === undefined) throw coverMoved(original);
+    if (keyed && !typesIntoNode({ node: found.node, takesText: mayTakeText(found.node) })) {
+      throw notActionable(`node ${original.id} stopped taking keys while it waited for its cover to go, so the key would reach whichever field has focus; nothing was sent`);
+    }
+    if (found.node.role !== original.node.role) throw coverMoved(original);
+    return found;
+  }
+
+  private dropTarget(ref: NodeRef, retrying: boolean): NodeBinding {
+    const entry = this.resolveRef(ref);
+    if (!retrying) return this.current(entry);
+    const latest = this.latestScreen;
+    if (latest === undefined || entry.locatedBy === undefined) throw coverMoved(entry);
+    return this.bind(this.onlyMatch(entry.locatedBy, entry, latest.index, false), latest);
+  }
+
+  private retriesCover(cause: unknown, operation: EngineCall, input: InputBudget, nextTryMs: number): boolean {
+    if (operation.origin !== 'test' || !isCoveredRefusal(cause) || input.hasSent) return false;
+    return input.remainingMs() > COVER_POLL_MS + nextTryMs;
   }
 
   private async waitOutTransition(operation: EngineCall, budget: InputBudget, interval = this.transitionMs): Promise<void> {
@@ -1791,19 +1884,22 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     }, operation.signal, 'transition wait');
   }
 
-  private async waitOutTransitionAtPoint(operation: EngineCall, budget: InputBudget): Promise<void> {
-    if (this.observedSinceAction) return;
-    await this.waitOutTransition(operation, budget);
+  private readsLastAction(read: ScreenRead): boolean {
+    return read.action === this.actions && read.startedAt - this.lastActionAt >= SAME_SCREEN_READ_MS;
   }
 
-  private async waitForTransition(entry: NodeBinding, operation: EngineCall, budget: InputBudget): Promise<boolean> {
-    const since = Date.now() - this.lastActionAt;
-    const remaining = this.transitionMs - since;
-    if (remaining <= 0) return false;
+  private transitionWait(entry: NodeBinding): number {
+    if (Date.now() - this.lastActionAt >= this.transitionMs) return 0;
     const before = this.screenBeforeAction;
-    if (before !== undefined && before.keyboardVisible === entry.keyboardVisible && this.samePlace(entry, before.index) !== undefined) return false;
-    await this.waitOutTransition(operation, budget);
-    return true;
+    if (before === undefined) return this.transitionMs;
+    if (!this.readsLastAction(entry.read)) return Math.min(SAME_SCREEN_READ_MS, this.transitionMs);
+    const unchanged =
+      before.read.complete &&
+      entry.read.complete &&
+      before.read.keyboardVisible === entry.read.keyboardVisible &&
+      before.read.layout === entry.read.layout &&
+      this.samePlace(entry, before.index) !== undefined;
+    return unchanged ? 0 : this.transitionMs;
   }
 
   private async pan(client: AgentDeviceClient, drags: readonly Drag[], durationMs: number, settle: SettleOptions, input: InputBudget, signal: AbortSignal): Promise<void> {
@@ -1824,42 +1920,73 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     if (operation.origin === 'test') this.skippedStabilizationAt = Date.now();
   }
 
-  private async steadied(entry: NodeBinding, operation: EngineCall, budget: InputBudget, input: boolean): Promise<NodeBinding> {
-    const deadline = this.skippedStabilizationAt + GESTURE_STEADY_MS;
-    if (this.skippedStabilizationAt === 0 || Date.now() >= deadline) return entry;
+  private async settled(
+    entry: NodeBinding,
+    operation: EngineCall,
+    budget: InputBudget,
+    input: boolean,
+    read: boolean,
+    pick?: (index: readonly ProjectedNode[]) => ProjectedNode | undefined,
+  ): Promise<NodeBinding> {
+    let current = entry;
+    let fresh = !read;
+    for (;;) {
+      const wait = this.transitionWait(current);
+      if (wait === 0 && fresh) return current;
+      await this.waitOutTransition(operation, budget, wait);
+      current = await this.relocated(current, operation, budget, input, pick);
+      fresh = true;
+    }
+  }
+
+  private async steadied(
+    entry: NodeBinding,
+    operation: EngineCall,
+    budget: InputBudget,
+    input: boolean,
+    deadline: number,
+    pick?: (index: readonly ProjectedNode[]) => ProjectedNode | undefined,
+  ): Promise<NodeBinding> {
     let current = entry;
     for (;;) {
-      const next = await this.relocated(current, operation, budget, input);
-      const steady = sameBounds(current.node.rect, next.node.rect);
-      current = next;
-      if (steady || Date.now() >= deadline) break;
-      if (budget.remainingMs() <= GESTURE_STEADY_POLL_MS) {
-        throw new EngineError('OPERATION_TIMEOUT', 'the control kept moving until the action budget ran out', { retryable: false });
+      const startsAt = Date.now() + STEADY_POLL_MS;
+      if (startsAt >= deadline) return current;
+      if (startsAt + current.read.durationMs >= Date.now() + budget.remainingMs()) {
+        throw new EngineError('OPERATION_TIMEOUT', 'the action budget cannot fit the check that the screen stopped moving', { retryable: false });
       }
-      await this.timed('wait.stability', sleep(GESTURE_STEADY_POLL_MS, operation.signal));
-      if (operation.signal.aborted) throw new EngineError('CANCELLED', 'gesture wait cancelled', { retryable: false });
+      await this.timed('wait.stability', sleep(STEADY_POLL_MS, operation.signal));
+      if (operation.signal.aborted) throw new EngineError('CANCELLED', 'stability wait cancelled', { retryable: false });
+      const next = await this.relocated(current, operation, budget, input, pick);
+      const steady =
+        current.read.complete &&
+        next.read.complete &&
+        next.read.layout === current.read.layout &&
+        sameRect(current.node.rect, next.node.rect);
+      current = next;
+      if (steady) return current;
     }
-    this.skippedStabilizationAt = 0;
-    return current;
   }
 
-  private async settled(entry: NodeBinding, kind: LocatorAction['kind'], operation: EngineCall, budget: InputBudget): Promise<NodeBinding> {
-    if (kind === 'focus' && this.fieldFocus(entry) === 'pending') {
-      await this.waitOutTransition(operation, budget);
-      throw new EngineError('NODE_STALE', `recheck focus on node ${entry.id} after the transition`, { retryable: true });
-    }
-    if (await this.waitForTransition(entry, operation, budget)) return this.relocated(entry, operation, budget);
-    return entry;
+  private relocated(
+    entry: NodeBinding,
+    operation: EngineCall,
+    budget: InputBudget,
+    input = false,
+    pick: (index: readonly ProjectedNode[]) => ProjectedNode | undefined = (index) => this.refind(entry, index),
+  ): Promise<NodeBinding> {
+    return this.timed('relocate', this.refreshBinding(entry, operation, budget, input, pick));
   }
 
-  private relocated(entry: NodeBinding, operation: EngineCall, budget: InputBudget, input = false): Promise<NodeBinding> {
-    return this.timed('relocate', this.refreshBinding(entry, operation, budget, input));
-  }
-
-  private async refreshBinding(entry: NodeBinding, operation: EngineCall, budget: InputBudget, input: boolean): Promise<NodeBinding> {
+  private async refreshBinding(
+    entry: NodeBinding,
+    operation: EngineCall,
+    budget: InputBudget,
+    input: boolean,
+    pick: (index: readonly ProjectedNode[]) => ProjectedNode | undefined,
+  ): Promise<NodeBinding> {
     const raw = await this.snapshotOrEmpty(operation, false, budget);
     const projected = this.project(raw);
-    const found = this.refind(entry, projected.index);
+    const found = pick(projected.index);
     if (input && (isTruncated(raw) || found === undefined || !sameInputPolicy(entry.node, found.node))) {
       throw new EngineError('NODE_STALE', `input node ${entry.id} changed before mutation; observe and authorize it again`, { retryable: true });
     }
@@ -1870,10 +1997,11 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   private markAction(before: ProjectedScreen | undefined): void {
-    this.screenBeforeAction = before;
+    this.screenBeforeAction = before !== undefined && this.readsLastAction(before.read) ? before : undefined;
+    this.actions += 1;
     this.lastActionAt = Date.now();
-    this.observedSinceAction = false;
     this.unchangedCapture = undefined;
+    this.launchRestUntil = undefined;
   }
 
   private fieldFocus(field: NodeBinding): 'pending' | 'confirmed' | undefined {
@@ -1896,6 +2024,36 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const deterministic = operation.origin === 'test';
     if (deterministic && this.fieldFocus(field) === 'confirmed') return;
     await input.press(client, { ...this.actionTarget(field), ...(deterministic ? {} : this.settleOptions) });
+  }
+
+  private async aimed(
+    entry: NodeBinding,
+    kind: LocatorAction['kind'],
+    operation: EngineCall,
+    input: InputBudget,
+    refuseFill: (binding: NodeBinding) => EngineError,
+  ): Promise<{ readonly target: NodeBinding; readonly steadyUntil: number }> {
+    const deterministic = operation.origin === 'test';
+    const filling = kind === 'fill' || kind === 'clear';
+    const reads = filling || kind === 'swipe';
+    let target = kind === 'dragTo' ? this.current(entry) : entry;
+    if (deterministic && kind === 'focus' && this.fieldFocus(target) === 'pending') {
+      await this.waitOutTransition(operation, input);
+      throw new EngineError('NODE_STALE', `recheck focus on node ${target.id} after the transition`, { retryable: true });
+    }
+    if (deterministic) target = await this.settled(target, operation, input, filling, reads);
+    else if (reads) target = await this.relocated(target, operation, input, filling);
+    if (filling && !target.takesText) throw refuseFill(target);
+    if (!deterministic) return { target, steadyUntil: 0 };
+    if (this.launchRestUntil !== undefined && !filling) this.launchRestUntil = Math.min(this.launchRestUntil, Date.now() + STEADY_MS);
+    const afterGesture = this.skippedStabilizationAt === 0 ? 0 : this.skippedStabilizationAt + STEADY_MS;
+    const deadline = Math.max(afterGesture, filling ? 0 : this.launchRestUntil ?? 0);
+    if (deadline > Date.now()) {
+      target = await this.settled(await this.steadied(target, operation, input, filling, deadline), operation, input, filling, false);
+      if (filling && !target.takesText) throw refuseFill(target);
+    }
+    this.skippedStabilizationAt = 0;
+    return { target, steadyUntil: deadline };
   }
 
   async perform(ref: NodeRef, action: LocatorAction, operation: EngineCall, input: InputBudget): Promise<void> {
@@ -1922,8 +2080,11 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         this.markAction(before);
         return;
       }
-      const { raw, projected } = await this.fullCapture(operation, input);
-      const region = this.scrollRegion(undefined, raw, projected, action.direction);
+      const { projected } = await this.fullCapture(operation, input);
+      const viewport = this.knownViewport ?? projected.screen;
+      const screen = viewport === undefined ? undefined : { x: 0, y: 0, width: viewport.width, height: viewport.height };
+      const container = screen === undefined || projected.originUnknown ? undefined : scrollBoxAt(projected.index, { x: screen.width / 2, y: screen.height / 2 }, action.direction);
+      const region = this.scrollRegion(container ?? screen, viewport, projected.read, 'the screen');
       try {
         await this.command('swipe', (client) => this.pan(client, swipeDrags(region, action.direction, action.distance), action.durationMs, settle, input, operation.signal), operation.signal);
       } finally {
@@ -1947,20 +2108,39 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     if ((action.kind === 'check' || action.kind === 'uncheck') && entry.node.states?.checked === (action.kind === 'check')) {
       return;
     }
-    const before = this.latestScreen;
+    let before = this.latestScreen;
+    let covered: { readonly cause: unknown; readonly locatedBy: LocatorExpression } | undefined;
+    let tryStartedAt = 0;
+    let sendingFrom = 0;
+    let steadyUntil = 0;
+    const refuseUnknownOrigin = (): never => {
+      throw notActionable(
+        `${label} failed: the ${ORIGIN_UNKNOWN_BOUNDS} Nothing was sent. Swipe the screen with screen.swipe({ direction }), or between screen points with screen.swipe({ from, to }) not taken from those bounds.`,
+      );
+    };
+    if (action.kind === 'swipe' && entry.originUnknown) refuseUnknownOrigin();
     const run = async (): Promise<unknown> => {
-      let target = entry;
-      if (filling) {
-        if (deterministic) await this.waitForTransition(entry, operation, input);
-        target = await this.relocated(entry, operation, input, true);
-        if (!target.takesText) throw refuseFill(target);
-      } else if (deterministic) {
-        target = await this.settled(entry, action.kind, operation, input);
-      }
-      if (deterministic) {
-        target = await this.steadied(target, operation, input, filling);
+      let target: NodeBinding;
+      if (covered === undefined) {
+        ({ target, steadyUntil } = await this.aimed(entry, action.kind, operation, input, refuseFill));
+        tryStartedAt = Date.now() - target.read.durationMs;
+      } else {
+        const { locatedBy } = covered;
+        const pick = (index: readonly ProjectedNode[]): ProjectedNode => this.onlyMatch(locatedBy, entry, index, action.kind === 'press');
+        target = await this.relocated(entry, operation, input, filling, pick);
+        const waitingFrom = Date.now();
+        try {
+          target = await this.settled(target, operation, input, filling, false, pick);
+          if (steadyUntil > Date.now()) {
+            target = await this.settled(await this.steadied(target, operation, input, filling, steadyUntil, pick), operation, input, filling, false, pick);
+          }
+        } finally {
+          tryStartedAt += Date.now() - waitingFrom;
+        }
         if (filling && !target.takesText) throw refuseFill(target);
       }
+      before = this.latestScreen;
+      sendingFrom = Date.now();
       switch (action.kind) {
         case 'tap':
           return input.press(client, { ...this.actionTarget(target, true), ...settle });
@@ -2007,16 +2187,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         case 'swipe': {
           const rect = target.node.rect;
           if (rect === undefined) throw notActionable(`node ${target.id} has no bounds to swipe within`);
-          const refuseUnknownOrigin = (): never => {
-            throw notActionable(
-              `${label} failed: the ${ORIGIN_UNKNOWN_BOUNDS} Nothing was sent. Swipe the screen with screen.swipe({ direction }), or between screen points with screen.swipe({ from, to }) not taken from those bounds.`,
-            );
-          };
           if (target.originUnknown) refuseUnknownOrigin();
-          const raw = await this.snapshotOrEmpty(operation, false, input);
-          const projected = this.project(raw);
-          if (projected.originUnknown) refuseUnknownOrigin();
-          const region = this.scrollRegion(target, raw, projected);
+          const region = this.scrollRegion(rect, this.knownViewport ?? target.captureViewport, target.read, `node ${target.id}`);
           await this.pan(client, swipeDrags(region, action.direction, action.distance), action.durationMs, settle, input, operation.signal);
           this.noteGesture(operation);
           return undefined;
@@ -2045,10 +2217,10 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
           return undefined;
         }
         case 'scrollTo':
-          return this.scrollToEdge(target, action.edge, operation, input);
+          return this.scrollToEdge(target, action.edge, operation, input, deterministic && Date.now() - this.lastActionAt < this.transitionMs);
         case 'dragTo': {
           const source = this.current(target);
-          const destination = this.current(this.resolveRef(action.target));
+          const destination = this.dropTarget(action.target, covered !== undefined);
           return input.send(() =>
             client.interactions.drag({
               source: this.actionTarget(source).ref,
@@ -2064,15 +2236,33 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
           throw unsupported(`agent-device cannot perform "${action.kind}" on a device surface`);
       }
     };
-    try {
-      await raceAbort(() => this.track(run()), operation.signal, label);
-    } catch (cause) {
-      if ((action.kind === 'swipe' || action.kind === 'scrollIntoView') && input.hasSent) {
-        this.noteGesture(operation);
-        this.markAction(before);
+    const tries = async (): Promise<void> => {
+      for (;;) {
+        tryStartedAt = Date.now();
+        try {
+          await raceAbort(() => this.track(run()), operation.signal, label);
+          return;
+        } catch (cause) {
+          if (covered !== undefined && !input.hasSent && isTimeoutReason(cause)) {
+            throw staleOr(covered.cause, label, this.where);
+          }
+          const refusal = covered !== undefined && !input.hasSent && (isUnreadableCapture(cause) || isIncompleteAndroidCapture(cause)) ? covered.cause : cause;
+          const { locatedBy } = entry;
+          if (locatedBy === undefined || !this.retriesCover(refusal, operation, input, Date.now() - tryStartedAt)) {
+            if ((action.kind === 'swipe' || action.kind === 'scrollIntoView') && input.hasSent) {
+              this.noteGesture(operation);
+              this.markAction(before);
+            }
+            if (covered === undefined || !input.hasSent) throw staleOr(refusal, label, this.where);
+            throw afterCover(staleOr(input.settle(refusal), label, this.where), staleOr(covered.cause, label, this.where));
+          }
+          covered = { cause: refusal, locatedBy };
+          if (refusal === cause) input.reserveFirstSend(Date.now() - sendingFrom, () => staleOr(refusal, label, this.where));
+        }
+        await sleep(COVER_POLL_MS, operation.signal);
       }
-      throw staleOr(cause, label, this.where);
-    }
+    };
+    await this.track(tries());
     if (action.kind === 'check' || action.kind === 'uncheck') return;
     if (input.hasSent || (action.kind !== 'focus' && action.kind !== 'scrollIntoView')) this.markAction(before);
   }
@@ -2129,14 +2319,31 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     }
   }
 
-  private async scrollToEdge(entry: NodeBinding | undefined, edge: ScrollEdge, operation: EngineCall, input: InputBudget): Promise<void> {
+  private async scrollToEdge(entry: NodeBinding | undefined, edge: ScrollEdge, operation: EngineCall, input: InputBudget, recheck = false): Promise<void> {
     const client = this.requireClient();
     const capture = async (): Promise<{ raw: RawSnapshot; projected: ProjectedScreen }> => {
       const raw = await this.snapshotOrEmpty(operation, false, input);
       return { raw, projected: this.project(raw) };
     };
     const first = await capture();
-    const region = this.scrollRegion(entry, first.raw, first.projected);
+    const viewport = this.knownViewport ?? first.projected.screen;
+    let rect: Rect | undefined;
+    if (entry === undefined) {
+      rect = viewport === undefined ? undefined : { x: 0, y: 0, width: viewport.width, height: viewport.height };
+    } else {
+      const found = this.refind(entry, first.projected.index);
+      if (found === undefined) throw new EngineError('NODE_STALE', `node ${entry.id} is gone from the screen; re-resolve`, { retryable: true });
+      const { read } = first.projected;
+      const unchanged = read.complete && read.layout === entry.read.layout && read.keyboardVisible === entry.read.keyboardVisible && sameRect(found.node.rect, entry.node.rect);
+      if (recheck && !unchanged) {
+        throw new EngineError('NODE_STALE', 'the screen changed after the transition check; re-resolve', { retryable: true });
+      }
+      if (first.projected.originUnknown) {
+        throw notActionable(`perform scrollTo failed: the ${ORIGIN_UNKNOWN_BOUNDS} Nothing was sent. Scroll the screen with screen.scrollTo(edge).`);
+      }
+      rect = found.node.rect;
+    }
+    const region = this.scrollRegion(rect, viewport, first.projected.read, entry === undefined ? 'the screen' : `node ${entry.id}`);
     const signature = ({ raw, projected }: { raw: RawSnapshot; projected: ProjectedScreen }): string | undefined =>
       isTruncated(raw) ? undefined : regionSignature(projected.index, region);
     const drag = dragWithin(region, EDGE_DIRECTION[edge], 0.5);
@@ -2158,28 +2365,14 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     return { raw, projected: this.project(raw) };
   }
 
-  private scrollRegion(entry: NodeBinding | undefined, raw: RawSnapshot, projected: ProjectedScreen, swipeDirection?: ScrollDirection): Rect {
-    const viewport = this.knownViewport ?? projected.screen;
-    let rect: Rect | undefined;
-    if (entry === undefined) {
-      const screen = viewport === undefined ? undefined : { x: 0, y: 0, width: viewport.width, height: viewport.height };
-      const container = screen === undefined || swipeDirection === undefined || projected.originUnknown ? undefined : scrollBoxAt(projected.index, { x: screen.width / 2, y: screen.height / 2 }, swipeDirection);
-      rect = container ?? screen;
-    } else {
-      const found = this.refind(entry, projected.index);
-      if (found === undefined) throw new EngineError('NODE_STALE', `node ${entry.id} is gone from the screen; re-resolve`, { retryable: true });
-      if (projected.originUnknown) {
-        throw notActionable(`perform scrollTo failed: the ${ORIGIN_UNKNOWN_BOUNDS} Nothing was sent. Scroll the screen with screen.scrollTo(edge).`);
-      }
-      rect = found.node.rect;
-    }
-    const target = entry === undefined ? 'the screen' : `node ${entry.id}`;
-    if (rect !== undefined && viewport !== undefined) rect = clipTo(rect, viewport);
+  private scrollRegion(bounds: Rect | undefined, viewport: ViewportSize | undefined, read: ScreenRead, target: string): Rect {
+    const rect = bounds !== undefined && viewport !== undefined ? clipTo(bounds, viewport) : bounds;
     if (rect === undefined || rect.width < 1 || rect.height < 1) throw notActionable(`${target} has no bounds on screen to scroll within`);
-    const region = aboveKeyboard(rect, raw, viewport);
-    if (region === undefined) {
+    const keyboard = read.keyboardTop;
+    if (keyboard === undefined && read.keyboardVisible) {
       throw notActionable('the soft keyboard is up and its bounds are unknown, so a drag could land on it; dismiss it first');
     }
+    const region = above(rect, keyboard);
     if (region.height < 1) throw notActionable(`the soft keyboard covers ${target}; dismiss it first`);
     return region;
   }
@@ -2215,7 +2408,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     this.requireApp();
     const deterministic = operation.origin === 'test';
     const settle = deterministic ? {} : this.settleOptions;
-    if (deterministic) await this.waitOutTransitionAtPoint(operation, input);
+    if (deterministic && this.screenReadAction !== this.actions) await this.waitOutTransition(operation, input);
     const before = this.latestScreen;
     const label = `${action.kind} at point`;
     await this.command(label, (client) => pointerInteraction(client, point, action, settle, gestureStabilization(operation), input).catch(async (cause: unknown) => {
@@ -2261,6 +2454,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       }
       const startedAt = Date.now();
       const raw = await this.snapshot(signal, false, input);
+      this.project(raw, true);
       this.unchangedCapture = undefined;
       captureMs = Date.now() - startedAt;
       reading = { raw, shown: keyboardShownIn(raw, isTruncated(raw)) };
@@ -2359,6 +2553,13 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         throw appNotInstalled(error, app, this.where, 'clear app state of');
       });
       this.forgetRemovedApp(app, app, true);
+      if (this.options.platform !== 'ios') return;
+      try {
+        await this.permission('all', 'reset', app, operation.signal);
+      } catch (cause) {
+        const unsupportedReset = cause instanceof EngineError && cause.code === 'UNSUPPORTED_CAPABILITY';
+        if (!unsupportedReset && !isProviderRefusal(cause)) throw cause;
+      }
     });
   }
 

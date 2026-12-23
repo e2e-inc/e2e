@@ -52,8 +52,10 @@ interface Interception {
 }
 
 interface InFlight {
-  request: WebRequest;
+  readonly request: WebRequest;
   readonly redirected: boolean;
+  readonly resourceType: Protocol.Network.ResourceType | undefined;
+  readonly frameId: string | undefined;
   interception?: Interception;
   waiting?: Listener<WebRequest>[];
   finish?: (result: Session | string) => void;
@@ -64,7 +66,7 @@ interface SessionState {
   readonly serviceWorker: boolean;
   readonly requests: Map<string, InFlight>;
   readonly paused: Map<string, Interception>;
-  readonly redirects: Map<string, { headers: HeadersMap; replace: boolean }>;
+  readonly redirects: Map<string, { headers: HeadersMap; replace: boolean; browserAuthorization?: boolean }>;
   readonly authAttempts: Set<string>;
   readonly fetchIds: Map<string, string>;
   readonly off: (() => void)[];
@@ -85,16 +87,22 @@ type Listener<T> = (request: WebRequest, make: (signal: AbortSignal) => Candidat
 
 function postDataOf(request: Protocol.Network.Request): string | undefined {
   const entries = request.postDataEntries;
-  if (entries !== undefined && entries.length > 0 && entries.every((entry) => entry.bytes !== undefined)) {
-    return new TextDecoder('utf-8', { ignoreBOM: true }).decode(Buffer.concat(entries.map((entry) => Buffer.from(entry.bytes!, 'base64'))));
-  }
-  return request.postData;
+  const text = entries !== undefined && entries.length > 0 && entries.every((entry) => entry.bytes !== undefined)
+    ? new TextDecoder('utf-8', { ignoreBOM: true }).decode(Buffer.concat(entries.map((entry) => Buffer.from(entry.bytes!, 'base64'))))
+    : request.postData;
+  return text || undefined;
 }
 
+const requestViews = new WeakMap<Protocol.Network.Request, WebRequest>();
+
 export function requestView(request: Protocol.Network.Request): WebRequest {
+  const known = requestViews.get(request);
+  if (known !== undefined) return known;
   const { url, method, headers } = request;
   const postData = postDataOf(request);
-  return { url, method, headers: lowercaseNames(headers), ...(postData === undefined ? {} : { postData }) };
+  const view = { url, method, headers: lowercaseNames(headers), ...(postData === undefined ? {} : { postData }) };
+  requestViews.set(request, view);
+  return view;
 }
 
 const NATIVE_FETCH = globalThis.fetch;
@@ -129,7 +137,7 @@ function rawHttpRequest(
   headers: HeadersMap,
   payload: string | Buffer<ArrayBuffer> | undefined,
   signal: AbortSignal,
-): Promise<{ readonly url: string; readonly status: number; readonly statusText: string; readonly headers: HeadersMap; readonly setCookies: readonly string[]; readonly body: Buffer }> {
+): Promise<{ readonly url: string; readonly status: number; readonly statusText: string; readonly headers: HeadersMap; readonly setCookies: readonly string[]; readonly body: Buffer; readonly failure?: Error }> {
   return new Promise((resolve, reject) => {
     const parsed = new URL(url);
     const transport = parsed.protocol === 'https:' ? https : http;
@@ -167,16 +175,16 @@ function rawHttpRequest(
           }
         }
         let body: Buffer = rawBytes;
+        let failure: Error | undefined;
         const encodings = responseHeaders['content-encoding']?.toLowerCase().split(',').map((e) => e.trim()).filter(Boolean);
         if (!bodyless && encodings !== undefined && encodings.length > 0 && rawBytes.byteLength > 0) {
           try {
             body = decodeBody(rawBytes, encodings) ?? rawBytes;
           } catch (cause) {
-            reject(new Error(`failed to decompress '${encodings.join(', ')}' encoding: ${String(cause)}`, { cause }));
-            return;
+            failure = new Error(`failed to decompress '${encodings.join(', ')}' encoding: ${String(cause)}`, { cause });
           }
         }
-        resolve({ url, status, statusText: res.statusMessage ?? '', headers: responseHeaders, setCookies, body });
+        resolve({ url, status, statusText: res.statusMessage ?? '', headers: responseHeaders, setCookies, body, ...(failure === undefined ? {} : { failure }) });
       });
       res.on('close', () => {
         if (!completed) reject(new Error('upstream connection closed prematurely'));
@@ -218,6 +226,30 @@ function webResponse(url: string, status: number, statusText: string, headers: H
     // oxlint-disable-next-line e2e/no-unchecked-json -- the public caller names T, unknown by default
     json: async <T = unknown>() => JSON.parse(await text()) as T,
   };
+}
+
+const REFETCH_SAFE_TYPES: ReadonlySet<Protocol.Network.ResourceType> = new Set(['Font', 'Image', 'Manifest', 'Media', 'Script', 'Stylesheet', 'TextTrack']);
+
+export function refetchable(request: WebRequest, resourceType: Protocol.Network.ResourceType | undefined, response: Protocol.Network.Response): boolean {
+  if (request.method !== 'GET' || !Number(lowercaseNames(response.headers)['content-length'])) return false;
+  if (resourceType !== undefined && REFETCH_SAFE_TYPES.has(resourceType)) return true;
+  return request.headers['sec-purpose']?.startsWith('prefetch') === true;
+}
+
+export async function loadFromCache(session: Session, url: string, frameId: string | undefined): Promise<Buffer> {
+  const { resource } = await session.send('Network.loadNetworkResource', {
+    url, ...(frameId === undefined ? {} : { frameId }), options: { disableCache: false, includeCredentials: true },
+  });
+  const chunks: Buffer[] = [];
+  const handle = resource.stream;
+  if (handle === undefined) return Buffer.alloc(0);
+  for (;;) {
+    const chunk = await session.send('IO.read', { handle });
+    chunks.push(Buffer.from(chunk.data, chunk.base64Encoded ? 'base64' : 'utf8'));
+    if (chunk.eof) break;
+  }
+  await session.send('IO.close', { handle });
+  return Buffer.concat(chunks);
 }
 
 function readWithBudget(call: EngineCall, start: () => Promise<Body>): Promise<Body> {
@@ -500,11 +532,10 @@ export class CdpNetworkManager {
       if (paused) {
         sent.interception = paused;
         const postData = sent.redirected ? paused.request.postData ?? sent.request.postData : sent.request.postData ?? paused.request.postData;
-        sent.request = {
-          ...sent.request,
+        Object.assign(sent.request, {
           headers: { ...sent.request.headers, ...paused.request.headers },
           ...(postData === undefined ? {} : { postData }),
-        };
+        });
         paused.announced = sent.request;
       }
       const waiting = sent.waiting;
@@ -531,7 +562,7 @@ export class CdpNetworkManager {
       if (owner !== state) forgetRequest(state, id);
     };
     state.off.push(
-      session.on('Network.requestWillBeSent', ({ requestId, request, redirectResponse, initiator }) => {
+      session.on('Network.requestWillBeSent', ({ requestId, request, redirectResponse, initiator, type: resourceType, frameId }) => {
         if (initiator.type === 'preflight' || /^data:/i.test(request.url)) return;
         const previous = state.requests.get(requestId);
         if (previous && redirectResponse) {
@@ -541,7 +572,10 @@ export class CdpNetworkManager {
         }
         const view = requestView(request);
         if (this.aborted.get(view.url) !== requestId) this.aborted.delete(view.url);
-        const sent: InFlight = { request: view, redirected: redirectResponse !== undefined, waiting: state.serviceWorker ? [] : [...this.requests] };
+        const sent: InFlight = {
+          request: view, redirected: redirectResponse !== undefined, resourceType, frameId: state.worker ? undefined : frameId,
+          waiting: state.serviceWorker ? [] : [...this.requests],
+        };
         state.requests.set(requestId, sent);
         const fetchState = state.worker && state.intercepting ? ownerOf(requestId, 'fetchIds') : state;
         const paused = fetchState.paused.get(requestId);
@@ -564,9 +598,10 @@ export class CdpNetworkManager {
         const preflightMatched = isPreflight && this.routes.some((route) =>
           route.limit?.spent !== true && route.matches(view.url) && routeMethodMatches(route.pattern, preflightMethod));
         const sent = event.networkId && !preflightMatched ? ownerOf(event.networkId).requests.get(event.networkId) : undefined;
-        const redirected = event.redirectedRequestId !== undefined || sent?.redirected === true;
+        const redirected = event.redirectedRequestId !== undefined || sent?.redirected === true || sent?.interception !== undefined;
         const replay = redirected && event.networkId ? ownerOf(event.networkId, 'redirects').redirects.get(event.networkId) : undefined;
-        const replayed = replay && continueHeaders(view, replay.replace ? replay.headers : { ...view.headers, ...replay.headers });
+        const kept = replay?.browserAuthorization && view.headers['authorization'] !== undefined ? { authorization: view.headers['authorization'] } : {};
+        const replayed = replay && continueHeaders(view, replay.replace ? { ...kept, ...replay.headers } : { ...view.headers, ...replay.headers });
         const sentHeaders = replayed && { ...Object.fromEntries(Object.entries(view.headers).filter(([name]) => browserOwned(name))), ...replayed };
         const shown = sentHeaders === undefined ? view : { ...view, headers: sentHeaders };
         const paused: Interception = { request: redirected ? shown : this.withConfigured(shown) };
@@ -669,7 +704,8 @@ export class CdpNetworkManager {
         if (finished === session) throw cause;
         return session.send('Network.getResponseBody', { requestId });
       });
-      return Buffer.from(result.body, result.base64Encoded ? 'base64' : 'utf8');
+      if (result.body || fulfilled || !refetchable(request, sent.resourceType, response)) return Buffer.from(result.body, result.base64Encoded ? 'base64' : 'utf8');
+      return loadFromCache(session, request.url, sent.frameId);
     };
     let pending: Promise<Buffer> | undefined;
     const read = () => pending ??= bytes();
@@ -796,19 +832,29 @@ export class CdpNetworkManager {
       if (status !== 401 || headers['authorization'] !== undefined) return false;
       return credentialScope.has(new URL(request.url).origin) && challengesBasic(challenge);
     };
+    const storeCookies = async (setCookies: readonly string[], url: string): Promise<void> => {
+      if (!setCookies.length) return;
+      const targetUrl = new URL(url);
+      const cookies = setCookies.map((header) => parseSetCookie(header, targetUrl)).filter((cookie): cookie is Protocol.Network.CookieParam => cookie !== undefined);
+      if (cookies.length > 0) await raceAbort(() => Promise.all(cookies.map((cookie) => session.send('Network.setCookie', cookie).catch(() => undefined))), signal, 'route.fetch');
+    };
+    const authorize = async (credential: NonNullable<typeof basicAuth>): Promise<void> => {
+      headers['authorization'] = `Basic ${Buffer.from(`${credential.username}:${credential.password}`).toString('base64')}`;
+      if (headers['cookie'] !== undefined) return;
+      const { cookies } = await raceAbort(() => session.send('Network.getCookies', { urls: [request.url] }).catch(() => ({ cookies: [] })), signal, 'route.fetch');
+      if (cookies.length > 0) headers['cookie'] = cookies.map(({ name, value }) => `${name}=${value}`).join('; ');
+    };
     if (globalThis.fetch === NATIVE_FETCH && /^https?:/i.test(request.url)) {
       const sendRaw = () => raceAbort(() => rawHttpRequest(request.url, request.method, headers, payload, signal), signal, 'route.fetch');
       try {
         let result = await sendRaw();
         if (basicAuth && acceptsCredentials(result.status, result.headers['www-authenticate'] ?? null)) {
-          headers['authorization'] = `Basic ${Buffer.from(`${basicAuth.username}:${basicAuth.password}`).toString('base64')}`;
+          await storeCookies(result.setCookies, result.url || request.url);
+          await authorize(basicAuth);
           result = await sendRaw();
         }
-        if (result.setCookies.length) {
-          const targetUrl = new URL(result.url || request.url);
-          const cookies = result.setCookies.map((header) => parseSetCookie(header, targetUrl)).filter((cookie): cookie is Protocol.Network.CookieParam => cookie !== undefined);
-          if (cookies.length > 0) await Promise.all(cookies.map((cookie) => session.send('Network.setCookie', cookie).catch(() => undefined)));
-        }
+        await storeCookies(result.setCookies, result.url || request.url);
+        if (result.failure) throw result.failure;
         const bytes = result.body;
         return webResponse(result.url, result.status, result.statusText, result.headers, async () => Buffer.from(bytes));
       } catch (cause) {
@@ -823,17 +869,14 @@ export class CdpNetworkManager {
       let result = await send();
       if (basicAuth && acceptsCredentials(result.status, result.headers.get('www-authenticate'))) {
         await result.body?.cancel();
-        headers['authorization'] = `Basic ${Buffer.from(`${basicAuth.username}:${basicAuth.password}`).toString('base64')}`;
+        await storeCookies(result.headers.getSetCookie(), result.url || request.url);
+        await authorize(basicAuth);
         result = await send();
       }
       const responseHeaders = Object.fromEntries(result.headers);
       const setCookies = result.headers.getSetCookie();
-      if (setCookies.length) {
-        responseHeaders['set-cookie'] = setCookies.join('\n');
-        const targetUrl = new URL(result.url || request.url);
-        const cookies = setCookies.map((header) => parseSetCookie(header, targetUrl)).filter((cookie): cookie is Protocol.Network.CookieParam => cookie !== undefined);
-        if (cookies.length > 0) await Promise.all(cookies.map((cookie) => session.send('Network.setCookie', cookie).catch(() => undefined)));
-      }
+      if (setCookies.length) responseHeaders['set-cookie'] = setCookies.join('\n');
+      await storeCookies(setCookies, result.url || request.url);
       if (result.bodyUsed) {
         const body = await readResponseBody('route.fetch', async () => Buffer.from(await result.arrayBuffer()));
         return webResponse(result.url, result.status, result.statusText, responseHeaders, body);
@@ -891,8 +934,9 @@ export class CdpNetworkManager {
       }
       if (networkId && merged) {
         const overrides = { ...lowercaseNames(given ?? {}) };
-        if (overrides['authorization'] === request.headers['authorization']) delete overrides['authorization'];
-        state.redirects.set(networkId, { headers: { ...overrides, ...configured }, replace: given !== undefined });
+        const passedThrough = overrides['authorization'] !== undefined && overrides['authorization'] === request.headers['authorization'];
+        if (passedThrough) delete overrides['authorization'];
+        state.redirects.set(networkId, { headers: { ...overrides, ...configured }, replace: given !== undefined, browserAuthorization: passedThrough });
       }
       await session.send('Fetch.continueRequest', {
         requestId, ...changes,

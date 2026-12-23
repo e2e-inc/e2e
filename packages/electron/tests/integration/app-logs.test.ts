@@ -1,7 +1,9 @@
+import { writeFileSync } from 'node:fs';
+import path from 'node:path';
 import { describe, it } from 'vitest';
 import { expect } from 'e2e';
 import type { SessionEvent } from '@e2e-dev/core';
-import { launchApp, oneWindow } from './app.ts';
+import { launchApp, oneWindow, tempFolder } from './app.ts';
 
 type SlowPageOptions = {
   readonly mainLogs?: boolean;
@@ -147,6 +149,57 @@ describe('the app log', () => {
     ]));
     expect(await context.app.logs.snapshot()).toEqual([]);
     expect(await context.screen.logs.snapshot()).toEqual([]);
+  });
+
+  it('lets the app collect an object it logged, in a window or the main process, once the console history drops it', async () => {
+    await using context = await launchApp(`app.commandLine.appendSwitch('js-flags', '--expose-gc');
+      require('node:v8').setFlagsFromString('--expose-gc');
+      globalThis.collect = require('node:vm').runInNewContext('gc');
+      ${LOADED}`);
+    await context.app.open();
+    const logRecord = (): void => {
+      const record = { id: 1 };
+      console.log('record', record);
+      Reflect.set(globalThis, 'logged', new WeakRef(record));
+      for (let line = 0; line < 1000; line += 1) console.log('filler');
+      console.log('logged');
+    };
+    const collected = (): boolean => (Reflect.get(globalThis, 'logged') as WeakRef<object>).deref() === undefined;
+
+    await context.screen.evaluate(logRecord);
+    await expect.poll(async () => (await context.screen.logs.snapshot()).map(({ text }) => text)).toContain('logged');
+    await context.screen.evaluate(() => (Reflect.get(globalThis, 'gc') as () => void)());
+    expect(await context.screen.evaluate(collected)).toBe(true);
+
+    await context.app.evaluate(logRecord);
+    await expect.poll(async () => (await context.app.logs.snapshot()).map(({ text }) => text)).toContain('[main] logged');
+    await context.app.evaluate(() => (Reflect.get(globalThis, 'collect') as () => void)());
+    expect(await context.app.evaluate(collected)).toBe(true);
+  });
+
+  it('leaves out what a window logs while it shows a file outside the app, and keeps the app\'s own lines', async () => {
+    const outside = path.join(tempFolder(), 'outside.html');
+    writeFileSync(outside, '<title>Outside</title><script>console.error("private line"); setTimeout(() => { throw new Error("private error"); });</script>');
+    await using context = await launchApp(`app.whenReady().then(async () => {
+  const window = new BrowserWindow({ show: false });
+  await window.loadFile(require('node:path').join(__dirname, 'index.html'));
+  const other = new BrowserWindow({ show: false });
+  await other.loadFile(${JSON.stringify(outside)});
+  await other.webContents.executeJavaScript('new Promise((resolve) => setTimeout(resolve))');
+  await other.loadFile(require('node:path').join(__dirname, 'back.html'));
+});`, {}, { files: { 'index.html': '<title>App</title><script>console.error("app line")</script>', 'back.html': '<title>Back</title><script>console.error("back in the app")</script>' } });
+    await context.app.open();
+
+    await expect.poll(async () => (await context.app.logs.snapshot()).map(({ text }) => text)).toContain('back in the app');
+    expect((await context.app.logs.snapshot()).map(({ text }) => text)).toEqual(['app line', 'back in the app']);
+    expect(await context.app.errors.snapshot()).toEqual([]);
+
+    await context.app.evaluate(async ({ BrowserWindow }, file) => {
+      const other = BrowserWindow.getAllWindows().find((window) => window.getTitle() === 'Back')!;
+      await other.loadFile(file);
+      other.webContents.forcefullyCrashRenderer();
+    }, outside);
+    await expect.poll(async () => (await context.app.errors.snapshot()).map(({ name }) => name)).toEqual(['Crash']);
   });
 
   it('reports a crashed window as an error in app.errors', async () => {

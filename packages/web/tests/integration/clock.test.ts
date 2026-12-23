@@ -52,14 +52,25 @@ describe('context.clock', () => {
 
   const iso = (ms: number) => new Date(ms).toISOString();
 
-  it('pauses at a time, and fires a timer only as runFor reaches it, through a navigation', async () => {
+  it('pauses at a time, and fires a timer only as runFor reaches it, through a navigation, timing performance marks on the clock and hiding native entries', async () => {
     await inAttempt(async (engine, handle, clock) => {
       await clock.install({ time: T0 });
       await clock.pauseAt(T0 + HOUR);
       await open(engine, handle);
       expect(await read(handle)).toEqual({ loaded: iso(T0 + HOUR), now: T0 + HOUR, timer: 'waiting' });
+      const page = await testPage(handle);
+      expect(await page.evaluate(() => {
+        const opened = performance.mark('opened');
+        const entries = [performance.getEntries(), performance.getEntriesByName('opened'), performance.getEntriesByType('mark')].map((list) => list.length);
+        return { since: performance.now() - opened.startTime, entries };
+      })).toEqual({ since: 0, entries: [0, 0, 0] });
       await clock.runFor(999);
       expect(await read(handle)).toMatchObject({ now: T0 + HOUR + 999, timer: 'waiting' });
+      expect(await page.evaluate(() => performance.measure('waited', 'opened').duration)).toBe(999);
+      expect(await page.evaluate(() => {
+        const measure = performance.measure.bind(performance) as (name: string, start: string | null, end: string) => PerformanceMeasure;
+        return performance.now() - measure('lead', null, 'opened').duration;
+      })).toBe(999);
       await clock.runFor('00:01');
       expect(await read(handle)).toMatchObject({ now: T0 + HOUR + 1999, timer: 'fired' });
       await open(engine, handle);
@@ -96,6 +107,47 @@ describe('context.clock', () => {
       });
       await clock.runFor(384);
       expect(await page.evaluate(() => Reflect.get(window, 'shown') as number)).toBe(23);
+    });
+  });
+
+  it('fires every fractional interval tick and advances past non-positive intervals', async () => {
+    await inAttempt(async (engine, handle, clock) => {
+      await open(engine, handle);
+      await clock.install({ time: 0 });
+      await clock.pauseAt(60_000);
+      const page = await testPage(handle);
+      await page.evaluate(() => {
+        const start = performance.now();
+        const ticks = [0.25, 0, -1].map((delay) => {
+          const times: number[] = [];
+          setInterval(() => times.push(performance.now() - start), delay);
+          return times;
+        });
+        Reflect.set(window, 'intervalTicks', ticks);
+      });
+      await clock.runFor(1);
+      expect(await page.evaluate(() => Reflect.get(window, 'intervalTicks'))).toEqual([
+        [0.25, 0.5, 0.75, 1],
+        [0, 1],
+        [0, 1],
+      ]);
+    });
+  });
+
+  it('keeps a running clock\'s interval on its original schedule, so its last tick fires with a timeout due at the same time', async () => {
+    await inAttempt(async (engine, handle, clock) => {
+      await clock.install({ time: T0 });
+      await open(engine, handle);
+      const page = await testPage(handle);
+      await page.evaluate(() => {
+        let count = 0;
+        const tick = setInterval(() => { count += 1; }, 20);
+        setTimeout(() => {
+          clearInterval(tick);
+          Reflect.set(window, 'intervalTicks', count);
+        }, 1000);
+      });
+      await expect.poll(() => page.evaluate(() => Reflect.get(window, 'intervalTicks') as number | undefined), { timeout: 5_000 }).toBe(50);
     });
   });
 
@@ -179,6 +231,31 @@ describe('context.clock', () => {
         expect(after).toBe(T0 + HOUR);
       }
     });
+  });
+
+  it('runs a call at once past a lazy iframe below the fold, and advances a still-loading iframe once when it loads', async () => {
+    await inAttempt(async (engine, handle, clock) => {
+      await clock.install({ time: T0 });
+      await clock.pauseAt(T0 + HOUR);
+      await open(engine, handle);
+      const page = await testPage(handle);
+      await page.evaluate(() => {
+        const spacer = document.createElement('div');
+        spacer.style.height = '6000px';
+        const lazy = document.createElement('iframe');
+        lazy.loading = 'lazy';
+        lazy.src = '/clock';
+        const slow = document.createElement('iframe');
+        slow.src = '/slow';
+        document.body.append(slow, spacer, lazy);
+      });
+      await clock.runFor(60_000);
+      const slowFrame = () => page.evaluate(() => {
+        const frame = window.frames[0] as Window & typeof globalThis;
+        return frame.location.pathname === '/slow' && frame.document.readyState === 'complete' ? frame.Date.now() : undefined;
+      });
+      await expect.poll(slowFrame, { timeout: 10_000 }).toBe(T0 + HOUR + 60_000);
+    }, 3_000);
   });
 
   it('scrolls, observes, and reads the viewport while the page clock is paused', async () => {

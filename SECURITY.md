@@ -76,8 +76,9 @@ its own observation (an unresolved handle, a secure sink, an editable node
 with a compatible purpose, no control transfer since); the
 model never sees or picks the value. Screenshots mask secure fields only, so
 a value the app shows anywhere else, a secret filled into a plain input
-included, is in the pixels the model gets. A text download (`.txt`,
-`.csv`, `.json`, `.html`) is rewritten before it is registered or stored, every secret value becoming
+included, is in the pixels the model gets. A text download (`.css`,
+`.csv`, `.htm`, `.html`, `.ics`, `.js`, `.json`, `.jsonl`, `.log`, `.md`, `.ndjson`,
+`.rtf`, `.svg`, `.tsv`, `.txt`, `.vcf`, `.xml`, `.yaml`, `.yml`) is rewritten before it is registered or stored, every secret value becoming
 `<secret:name>`; any other download is kept as served and marked
 `incomplete`. Sessions are per-run, target-bound, encrypted
 with a memory-only key, and deleted at cleanup.
@@ -95,6 +96,15 @@ Register any sensitive value that can appear in a URL path or error body as a
 `Secret`. Setting `trace: 'off'` disables response body capture and 2xx/3xx step
 network events; failed requests and 4xx/5xx responses still record their
 stripped URL path in `appLog` (`report.json`).
+
+During `e2e explore`, the built-in `read_app_log` tool sends the model only
+the attempt's non-`traceOnly` errors and warnings (no `console.log` entries,
+no response bodies, and network URLs stripped of userinfo, query strings, and
+fragments). Each line passes through fragment- and cut-aware secret redaction
+before it reaches the model, where it is quoted as untrusted evidence.
+`read_app_log` is refused for `file:` apps, and `@e2e-dev/electron` drops
+page-authored console and uncaught-error events from windows showing local
+`file:` pages outside the app directory (renderer crashes are still reported).
 
 A `Blob` from `@e2e-dev/core`'s `context.storage.get()` is plaintext, an
 accepted trade-off: a program holds its own storage. Its facts live
