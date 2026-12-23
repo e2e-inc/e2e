@@ -584,10 +584,10 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     return text;
   };
 
-  const holdsOpenShadow = memoized((el: Element): boolean => {
-    if (openShadowOf(el) !== null) return true;
+  const holdsWalkedText = memoized((el: Element): boolean => {
+    if (openShadowOf(el) !== null || dropsOptionText(el)) return true;
     for (let child = firstElChild(el); child !== null; child = nextElSibling(child)) {
-      if (holdsOpenShadow(child)) return true;
+      if (holdsWalkedText(child)) return true;
     }
     return false;
   });
@@ -614,6 +614,11 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     layOutSkippedContent();
     return rawInnerText !== undefined ? (rawInnerText.call(el) as string) : el.innerText;
   };
+
+  const optionTextOf = (el: HTMLSelectElement): string => Array.from(el.options, (option) => option.text).filter((text) => text !== '').join('\n');
+
+  const dropsOptionText = memoized((el: Element): boolean =>
+    el instanceof HTMLSelectElement && !isUnrendered(el) && textOf(el) === '' && optionTextOf(el) !== '');
 
   const wordSegmenters = new Map<string | undefined, Intl.Segmenter | null>();
   const wordSegmenterOf = (lang: string | undefined): Intl.Segmenter | null => {
@@ -854,8 +859,9 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
 
   const walkedTextWith = (el: Element, inherited: string | undefined): { readonly text: string; readonly shadow: boolean } => {
     if (!(el instanceof HTMLElement) || isUnrendered(el)) return { text: textOf(el), shadow: false };
+    if (dropsOptionText(el)) return { text: optionTextOf(el as HTMLSelectElement), shadow: true };
     const skipped = isInSkippedAutoContent(el) || holdsSkippedAutoContent(el);
-    if (!skipped && !holdsOpenShadow(el)) return { text: textOf(el), shadow: false };
+    if (!skipped && !holdsWalkedText(el)) return { text: textOf(el), shadow: false };
     layOutSkippedContent();
     let text = '';
     let shadow = false;
@@ -898,7 +904,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       }
       const inner = firstLetter !== undefined && inheritsFirstLetter(style) ? walkedTextWith(node, firstLetter) : walkedTextOf(node);
       shadow ||= inner.shadow;
-      const block = isBlockLevel(style) && style.visibility === 'visible' && !skipsContents(node, style);
+      const block = (isBlockLevel(style) || localOf(node) === 'select') && style.visibility === 'visible' && !skipsContents(node, style);
       if (block || (!inner.shadow && edgeBreakOf(node, false))) text += '\n';
       add(inner.text);
       if (style.display === 'table-cell' && nextBoxOf(node) === 'table-cell') text += '\t';
