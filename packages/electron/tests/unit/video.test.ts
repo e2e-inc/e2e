@@ -6,7 +6,7 @@ import type { EngineFrame } from '@e2e-dev/core/engine';
 import type { Protocol } from 'devtools-protocol/types/protocol.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Connection } from '../../src/cdp/connection.ts';
-import { electronHandle } from '../../src/engine.ts';
+import { electronHandle } from '../../src/session-handle.ts';
 import { FrameStream } from '../../src/frame-stream.ts';
 import { PageTarget } from '../../src/page.ts';
 import { Recorder } from '../../src/video.ts';
