@@ -2094,7 +2094,6 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     if ((action.kind === 'check' || action.kind === 'uncheck') && entry.node.states?.checked === (action.kind === 'check')) {
       return;
     }
-    const hold = action.kind === 'longPress' ? (action.durationMs ?? DEFAULT_LONG_PRESS_MS) : 0;
     let before = this.latestScreen;
     let covered: { readonly cause: unknown; readonly locatedBy: LocatorExpression } | undefined;
     let tryStartedAt = 0;
@@ -2120,6 +2119,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
           tryStartedAt = Date.now();
           target = await this.relocated(entry, operation, input, filling, pick);
         }
+        if (filling && !target.takesText) throw refuseFill(target);
       }
       before = this.latestScreen;
       sendingFrom = Date.now();
@@ -2133,7 +2133,10 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         case 'multiTap':
           return input.press(client, { ...this.actionTarget(target), count: action.count, ...settle });
         case 'longPress':
-          return input.send(() => client.interactions.longPress({ ...this.actionTarget(target), ...settle, durationMs: hold }), hold);
+          return input.send(
+            () => client.interactions.longPress({ ...this.actionTarget(target), ...settle, durationMs: action.durationMs ?? DEFAULT_LONG_PRESS_MS }),
+            action.durationMs ?? DEFAULT_LONG_PRESS_MS,
+          );
         case 'hover':
           return input.send(() => client.interactions.hover(this.actionTarget(target)));
         case 'fill':
