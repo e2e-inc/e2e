@@ -924,8 +924,6 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     if (right <= left || bottom <= top) return { ok: false, reason: 'it is outside the viewport' };
     const centre = { x: left + (right - left) / 2, y: top + (bottom - top) / 2 };
     const hit = ops.hitTest(centre.x, centre.y);
-    const inView = centre.x >= 0 && centre.y >= 0 && centre.x < viewWidth() && centre.y < viewHeight();
-    if (!hit.ok && !inView) return { ok: false, reason: hit.reason };
     if (!hit.ok) return { ok: false, reason: hit.reason, covered: true, ...(isSvgEl(live()) || turned(live()) ? { turned: { width: viewWidth(), height: viewHeight() } } : {}) };
     return { ok: true, point: centre, ownBox: ops.box() };
   };
@@ -1612,7 +1610,6 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       return aimed.ok && turned(live()) && drawingLabel(live()) === null ? { ...aimed, turned: { width: viewWidth(), height: viewHeight() } } : aimed;
     },
     aimWithin(left, top, right, bottom, pageOnly) {
-      if (pageOnly && drawingLabel(live()) !== null) return { ok: false, reason: 'its label takes the action' };
       const box = ops.box();
       if (box === null) return { ok: false, reason: 'it has no box on screen (hidden, or empty)' };
       if (pageOnly) return aim(box, { left, top, right, bottom });

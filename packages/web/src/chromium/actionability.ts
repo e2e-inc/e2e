@@ -177,10 +177,6 @@ export async function actionableTarget(
     if (!probed.ok && probed.final) throw notActionable(`the element cannot take the action: ${probed.reason}`);
     const viewed = typeof enabled === 'object' ? undefined : await beforeDeadline(target, aimFrameInPage(target, probed));
     if (viewed === ENDED || target.call.signal.aborted) return reason;
-    if (typeof viewed === 'string') {
-      covered = true;
-      return viewed;
-    }
     let checked: { readonly point: ViewportPoint; readonly ownBox: Box | null };
     if (viewed !== undefined) {
       checked = viewed;
@@ -274,15 +270,16 @@ async function aimInPage(target: NodeTarget, offset: ViewportPoint, pageOnly: bo
   return op(target, 'aimWithin', -offset.x, -offset.y, view.width - offset.x, view.height - offset.y, pageOnly);
 }
 
-async function aimFrameInPage(target: NodeTarget, probed: ReturnType<NodeOps['aimWithin']>): Promise<{ readonly point: ViewportPoint; readonly ownBox: Box | null } | string | undefined> {
+async function aimFrameInPage(target: NodeTarget, probed: ReturnType<NodeOps['aimWithin']>): Promise<{ readonly point: ViewportPoint; readonly ownBox: Box | null } | undefined> {
   if (target.frameId === target.page.mainFrame || probed.turned !== undefined) return undefined;
   if (!probed.ok && probed.covered !== true) return undefined;
   const offset = await target.page.frameOffset(target.frameId);
   if (offset === undefined) throw stale('the frame the element is in went away');
   if (offset.scaled) return undefined;
   const aimed = await aimInPage(target, offset, true);
-  if (aimed.ok) return aimed;
-  return aimed.covered === true ? aimed.reason : undefined;
+  if (!aimed.ok) return undefined;
+  const shown = await toPage(target.page, target.frameId, aimed.point);
+  return shown.hit ? aimed : undefined;
 }
 
 async function aimInPageView(target: NodeTarget, local: ViewportPoint, placed: ViewportPoint): Promise<{ readonly local: ViewportPoint; readonly ownBox: Box | null; readonly placed: PlacedPoint } | undefined> {

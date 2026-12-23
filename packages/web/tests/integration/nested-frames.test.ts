@@ -485,20 +485,23 @@ describe('nested frame locators', () => {
       }
     });
 
-    it('keeps the in-frame point when the page-viewport aim cannot use it: a checkbox its label draws, a scaled frame, or a centre past the frame', async () => {
-      const report = '<script>document.addEventListener("click", (e) => { parent.document.querySelector("output").textContent += e.target.id + ";" })</script>';
+    it('keeps the in-frame point when the page-viewport aim is not a clean hit: a checkbox its label draws, a scaled frame, a centre past the frame, or an outer frame that clips it', async () => {
+      const report = '<script>document.addEventListener("click", (e) => { top.document.querySelector("output").textContent += e.target.id + "@" + parent.scrollY + ";" })</script>';
       const checkbox = '<p style="margin:40px 0 0"><input type="checkbox" id="c" style="position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0 0 0 0)">'
         + `<span style="display:inline-block;width:200px;height:30px">Terms</span></p><label id="l" for="c">Send me updates</label>${report}`;
       const fixed = (size: string): string => attribute(`<body style="margin:0"><div id="target" style="position:fixed;left:0;top:0;${size}"></div>${report}</body>`);
+      const lines = attribute(`<body style="margin:0;font:16px/48px sans-serif">${Array.from({ length: 50 }, (_, i) => `<div id="line${i + 1}">Line ${i + 1}</div>`).join('')}${report}</body>`);
+      const clipping = attribute(`<body style="margin:0"><iframe style="display:block;width:400px;height:500px;border:0" srcdoc="${fixed('width:400px;height:2000px')}"></iframe><div style="height:400px"></div></body>`);
       const cases = [
-        [`<iframe style="border:0;width:400px;height:200px" srcdoc="${attribute(checkbox)}"></iframe>`, '#c', 'l;c;'],
-        [`<iframe style="border:0;width:400px;height:300px;transform:scale(2);transform-origin:0 0" srcdoc="${fixed('width:400px;height:2000px')}"></iframe>`, '#target', 'target;'],
-        [`<iframe style="position:fixed;left:-400px;top:20px;width:400px;height:200px;transform:scale(2);transform-origin:0 0;border:0" srcdoc="${fixed('width:300px;height:80px')}"></iframe>`, '#target', 'target;'],
-        [`<iframe style="position:fixed;left:0;top:-200px;width:400px;height:300px;border:0" srcdoc="${fixed('width:400px;height:2000px')}"></iframe>`, '#target', 'target;'],
+        [`<iframe style="border:0;width:400px;height:200px" srcdoc="${attribute(checkbox)}"></iframe>`, ['iframe'], '#c', 'l@0;c@0;'],
+        [`<iframe style="border:0;width:800px;height:1200px;transform:scale(0.5);transform-origin:0 0" srcdoc="${lines}"></iframe>`, ['iframe'], 'body', 'line13@0;'],
+        [`<iframe style="position:fixed;left:-400px;top:20px;width:400px;height:200px;transform:scale(2);transform-origin:0 0;border:0" srcdoc="${fixed('width:300px;height:80px')}"></iframe>`, ['iframe'], '#target', 'target@0;'],
+        [`<iframe style="position:fixed;left:0;top:-200px;width:400px;height:300px;border:0" srcdoc="${fixed('width:400px;height:2000px')}"></iframe>`, ['iframe'], '#target', 'target@0;'],
+        [`<iframe style="border:0;width:400px;height:300px" srcdoc="${clipping}"></iframe>`, ['iframe', 'iframe'], '#target', 'target@0;'],
       ] as const;
-      for (const [frame, selector, clicked] of cases) {
+      for (const [frame, frames, selector, clicked] of cases) {
         await page.setContent(`<body style="margin:0">${frame}<output></output></body>`);
-        const target = withinFrames(['iframe'], { kind: 'custom', type: 'selector', value: selector });
+        const target = withinFrames(frames, { kind: 'custom', type: 'selector', value: selector });
         await expect.poll(() => handle.locate(target, operation).catch(() => [])).toHaveLength(1);
         const [node] = await handle.locate(target, operation);
         await handle.perform(node!.ref, { kind: 'tap' }, operation);
