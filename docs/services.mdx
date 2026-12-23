@@ -373,7 +373,7 @@ in milliseconds on the object you pass to `defineService`:
 The `signal` passed to `start` aborts when:
 
 - `start` doesn't reach `yield` within `startupTimeout`.
-- Another service fails while this one is still starting.
+- Another service fails to start while this one is still starting.
 - Ctrl+C is pressed during startup in `e2e run`, `e2e explore`, or `e2e mcp`.
 - The `open_session` call or `e2e session open` is cancelled during startup,
   and no other session is waiting for the same services.
