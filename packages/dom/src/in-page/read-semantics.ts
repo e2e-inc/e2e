@@ -842,7 +842,10 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     return inFlow && !/^(none|normal|"\s*")$/.test(before.content) ? undefined : transform;
   };
 
-  const walkedTextOf = memoized((el: Element): { readonly text: string; readonly shadow: boolean } => {
+  const inheritsFirstLetter = (style: CSSStyleDeclaration): boolean =>
+    /^(inline|contents|ruby|block|list-item|flow-root)$/.test(style.display) && style.float === 'none' && style.position !== 'absolute' && style.position !== 'fixed';
+
+  const walkedTextWith = (el: Element, inherited: string | undefined): { readonly text: string; readonly shadow: boolean } => {
     if (!(el instanceof HTMLElement) || isUnrendered(el)) return { text: textOf(el), shadow: false };
     const skipped = isInSkippedAutoContent(el) || holdsSkippedAutoContent(el);
     if (!skipped && !holdsOpenShadow(el)) return { text: textOf(el), shadow: false };
@@ -850,7 +853,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     let text = '';
     let shadow = false;
     let drawn = false;
-    let firstLetter = firstLetterTransformOf(el);
+    let firstLetter = firstLetterTransformOf(el) ?? inherited;
     const add = (piece: string, draws = piece !== ''): void => {
       text += piece;
       drawn ||= draws;
@@ -885,12 +888,11 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
         add(style.visibility === 'visible' ? '\n' : '');
         return;
       }
-      const inner = walkedTextOf(node);
+      const inner = firstLetter !== undefined && inheritsFirstLetter(style) ? walkedTextWith(node, firstLetter) : walkedTextOf(node);
       shadow ||= inner.shadow;
       const block = isBlockLevel(style) && style.visibility === 'visible' && !skipsContents(node, style);
       if (block || (!inner.shadow && edgeBreakOf(node, false))) text += '\n';
-      const head = firstLetter === undefined ? '' : (FIRST_LETTER.exec(inner.text)?.[0] ?? '');
-      add(head === '' ? inner.text : casedText(head, firstLetter!, node, '') + inner.text.slice(head.length));
+      add(inner.text);
       if (style.display === 'table-cell' && nextBoxOf(node) === 'table-cell') text += '\t';
       if (style.display === 'table-row' && precedesRow(node)) text += '\n';
       if (block || (!inner.shadow && edgeBreakOf(node, true))) text += '\n';
@@ -901,7 +903,9 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     if (root !== null) childNodesOf(root).forEach(read);
     shadow ||= drawn;
     return shadow || skipped ? { text, shadow } : { text: textOf(el), shadow };
-  });
+  };
+
+  const walkedTextOf = memoized((el: Element) => walkedTextWith(el, undefined));
 
   const shadowTextOf = (el: Element): string => walkedTextOf(el).text;
 
