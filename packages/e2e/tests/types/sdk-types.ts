@@ -790,7 +790,6 @@ void expect(screen.getByRole('button')).toHaveScreenshot({ clip: { x: 0, y: 0, w
 void expect(screen).toHaveScreenshot({ animations: 'disabled' });
 // @ts-expect-error masks are locators, not selectors
 void expect(screen).toHaveScreenshot({ mask: ['#clock'] });
-// Mask regions are rectangles beside the locator masks, on the screen and on a locator.
 void (expect(screen).toHaveScreenshot({ clip: { x: 0, y: 0, width: 200, height: 100 }, mask: [screen.getByTestId('clock')], maskRegions: [{ x: 10, y: 10, width: 20, height: 20 }] }) satisfies Promise<void>);
 void (expect(screen.getByRole('button')).toHaveScreenshot({ maskRegions: [] }) satisfies Promise<void>);
 // @ts-expect-error a mask region is a rectangle in CSS pixels

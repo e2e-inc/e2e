@@ -726,8 +726,8 @@ export default { targets: [{ name: 'scaled', engine: web({ deviceScaleFactor: 2,
       'tests/regions.e2e.ts': `import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
 
-test('regions', async ({ app, screen }) => {
-  await app.open();
+test('regions', async ({ screen }) => {
+  await screen.navigate('/about');
   await screen.evaluate(() => {
     document.documentElement.style.background = 'rgb(255, 255, 255)';
     document.body.style.margin = '0';
