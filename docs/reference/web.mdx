@@ -266,7 +266,10 @@ can show a snapshot taken before masking.
 
 The recorder checks each capture and withholds the whole recording if the
 active tab closes, the document changes, a view transition is active, a
-style overrides the mask or a check fails. If capture fails, Chromium
+style overrides the mask or a check fails. `app.close()` and
+`app.open({ restart: true })` are the exception. The recorder finishes the
+current clip before the tab closes and keeps it. A later failed check still
+withholds the whole recording. If capture fails, Chromium
 removes the mask and reports the error when recording stops. If cleanup fails,
 retry the operation that failed, either starting or stopping the recording.
 The checks can result in fewer distinct frames on large pages.
