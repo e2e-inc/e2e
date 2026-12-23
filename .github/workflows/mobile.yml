@@ -350,11 +350,24 @@ jobs:
         with:
           platform: android
           gradle-cache-read-only: ${{ env.SAME_REPO != 'true' }}
+      # These three files took half the Android test time in CI. The first
+      # shard gets every other file, including new ones.
+      - name: Select deterministic Android tests
+        if: matrix.suite == 'deterministic'
+        working-directory: apps/mobile-benchmark
+        shell: bash
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          node node_modules/e2e/dist/cli/bin.js list --target android-emulator --reporter json |
+            jq -e --arg shard "$SHARD" '
+              ["tests/device-fixture.e2e.ts", "tests/device.e2e.ts", "tests/flows-lists.e2e.ts"] as $second
+              | [.pairs[].file] | unique
+              | {include: (if $shard == "1/2" then . - $second else $second end)}
+            ' > android-shard.json
       # The emulator lives for this step only (the action terminates it when
       # the step ends) and runs each `script` line in its own shell, so the
       # suite and its second pass over the failed tests are one line.
-      # The retry reads this job's report, which already contains its shard's
-      # failures. Applying --shard again would split those failures.
       # The deterministic lock test needs Swipe rather than a new AVD's None.
       # Enabling Swipe can show keyguard after the runner's boot unlock.
       # Preparation dismisses it and verifies readiness before either suite.
@@ -371,7 +384,7 @@ jobs:
           working-directory: apps/mobile-benchmark
           script: |
             node ../../.github/scripts/prepare-android-emulator.mjs "${{ matrix.suite }}" emulator-5554
-            $E2E_RUN $E2E_SHARD || $E2E_RUN --last-failed
+            $E2E_RUN || $E2E_RUN --last-failed
             E2E_MOBILE_BENCHMARK_COMMENT="android agent live" $E2E_LIVE_RUN || E2E_MOBILE_BENCHMARK_COMMENT="android agent live" $E2E_LIVE_RUN --last-failed
         env:
           E2E_API_KEY: ${{ secrets.E2E_API_KEY }}
@@ -379,8 +392,7 @@ jobs:
           GITHUB_TOKEN: ${{ inputs.agent-device-version == '' && github.token || '' }}
           E2E_MOBILE_BENCHMARK_ANDROID_APP: ${{ steps.app.outputs.app-path }}
           E2E_MOBILE_BENCHMARK_COMMENT: ${{ matrix.comment }}
-          E2E_RUN: node node_modules/e2e/dist/cli/bin.js run --target android-emulator ${{ matrix.suite == 'agentic' && '--config e2e.agent.config.ts --output .e2e/agent --strict-cache --exclude-tag live' || '' }}
-          E2E_SHARD: ${{ matrix.shard != '' && format('--shard {0}', matrix.shard) || '' }}
+          E2E_RUN: node node_modules/e2e/dist/cli/bin.js run --target android-emulator ${{ matrix.suite == 'agentic' && '--config e2e.agent.config.ts --output .e2e/agent --strict-cache --exclude-tag live' || '--selection android-shard.json' }}
           # The agentic suite's second pass; `true` for the deterministic one, which has none.
           E2E_LIVE_RUN: ${{ matrix.suite == 'agentic' && 'node node_modules/e2e/dist/cli/bin.js run --target android-emulator --config e2e.agent.config.ts --output .e2e/agent-live --tag live' || 'true' }}
       - name: Failure screens
