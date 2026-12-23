@@ -94,11 +94,11 @@ export interface WebOptions<ServiceName extends string = string> {
   readonly dedicatedProcess?: boolean | undefined;
   /**
    * Browser to launch: `chromium` (the default), `firefox`, or `webkit`.
-   * Firefox and WebKit run headless only, on macOS arm64 and Linux x64. A
-   * `BrowserProvider` leases hosted browsers instead: one per worker slot at
-   * `provision`, or one per attempt, each attached to over CDP and released
-   * when its scope ends. A provider, `firefox`, and `webkit` each exclude
-   * `connect`.
+   * Firefox and WebKit run headless only, on macOS arm64, Linux x64, Linux
+   * arm64, and Windows x64. A `BrowserProvider` leases hosted browsers
+   * instead: one per worker slot at `provision`, or one per attempt, each
+   * attached to over CDP and released when its scope ends. A provider,
+   * `firefox`, and `webkit` each exclude `connect`.
    */
   readonly browser?: BrowserName | BrowserProvider | undefined;
   /**

@@ -1,4 +1,5 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -39,15 +40,42 @@ input.setEncoding('utf8').on('data', (chunk) => {
 });
 `;
 
-describe.skipIf(process.platform === 'win32')('a browser launched on the pipe', () => {
-  let dir: string;
-  let log: string;
+const FAKE_WINDOWS_BROWSER = `#!${process.execPath}
+const fs = require('node:fs');
+const { WebSocketServer } = require(${JSON.stringify(createRequire(import.meta.url).resolve('ws'))});
+const log = (line) => fs.appendFileSync(process.env.FAKE_LOG, line + '\\n');
+log('pid ' + process.pid);
+if (!process.env.FAKE_PRODUCT) {
+  console.error('Missing WebKit host');
+  process.exit(1);
+}
+const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+server.on('listening', () => {
+  console.error('starting');
+  console.error('DevTools listening on ws://127.0.0.1:' + server.address().port + '/devtools/browser/1');
+});
+server.on('connection', (socket) => socket.on('message', (raw) => {
+  const { id, method } = JSON.parse(raw);
+  log(method);
+  if (method === 'Browser.getVersion') {
+    socket.send(JSON.stringify({ id, result: { product: process.env.FAKE_PRODUCT, args: process.argv.slice(2), env: process.env } }));
+  }
+  if (method === 'Browser.close' && !process.env.FAKE_HANG) {
+    log('cleaned up');
+    process.exit(0);
+  }
+}));
+`;
 
+let dir: string;
+let log: string;
+
+function useFakeBrowser(file: string, source: string): void {
   beforeEach(() => {
     dir = mkdtempSync(path.join(tmpdir(), 'e2e-fake-browser-'));
     log = path.join(dir, 'log');
-    executable.path = path.join(dir, 'e2e-browser-cdp');
-    writeFileSync(executable.path, FAKE_BROWSER, { mode: 0o755 });
+    executable.path = path.join(dir, file);
+    writeFileSync(executable.path, source, { mode: 0o755 });
     vi.stubEnv('FAKE_LOG', log);
   });
 
@@ -55,13 +83,17 @@ describe.skipIf(process.platform === 'win32')('a browser launched on the pipe', 
     vi.unstubAllEnvs();
     rmSync(dir, { recursive: true, force: true });
   });
+}
 
-  const launch = (browserName: BrowserName, product: string, signal?: AbortSignal) => {
-    vi.stubEnv('FAKE_PRODUCT', product);
-    return launchChromium({ browserName, headed: false, chromiumSandbox: false, timeoutMs: 20_000, signal });
-  };
-  const environmentOf = async ({ connection }: LaunchedChromium) => (await connection.root.send('Browser.getVersion') as unknown as { env: Record<string, string> }).env;
-  const lines = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []);
+const launch = (browserName: BrowserName, product: string, signal?: AbortSignal) => {
+  vi.stubEnv('FAKE_PRODUCT', product);
+  return launchChromium({ browserName, headed: false, chromiumSandbox: false, timeoutMs: 20_000, signal });
+};
+const startedWith = async ({ connection }: LaunchedChromium) => await connection.root.send('Browser.getVersion') as unknown as { args: string[]; env: Record<string, string> };
+const lines = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []);
+
+describe.skipIf(process.platform === 'win32')('a browser launched on the pipe', () => {
+  useFakeBrowser('e2e-browser-cdp', FAKE_BROWSER);
 
   it.each([['firefox', 'Firefox/161.0'], ['webkit', 'WebKit/624.1']] as const)('keeps the download override and session bus of the caller away from Linux %s', async (browserName, product) => {
     onHost('linux', 501);
@@ -69,7 +101,7 @@ describe.skipIf(process.platform === 'win32')('a browser launched on the pipe', 
     vi.stubEnv('DBUS_SESSION_BUS_ADDRESS', 'unix:path=/run/user/501/bus');
     const browser = await launch(browserName, product);
     try {
-      const env = await environmentOf(browser);
+      const { env } = await startedWith(browser);
       expect(env['FAKE_PRODUCT']).toBe(product);
       expect(env).not.toHaveProperty('E2E_CDP_DOWNLOAD_DIR');
       expect(env).not.toHaveProperty('DBUS_SESSION_BUS_ADDRESS');
@@ -83,7 +115,7 @@ describe.skipIf(process.platform === 'win32')('a browser launched on the pipe', 
     const browser = await launch('webkit', 'WebKit/624.1');
     const shared = String(browser.downloadRoot);
     try {
-      expect((await environmentOf(browser))['E2E_WPE_FILES_DIR']).toBe(shared);
+      expect((await startedWith(browser)).env['E2E_WPE_FILES_DIR']).toBe(shared);
       expect(shared).toMatch(/^\/tmp\/e2e-wpe-[^/]+$/);
       expect(statSync(shared).mode & 0o777).toBe(0o700);
     } finally {
@@ -115,5 +147,38 @@ describe.skipIf(process.platform === 'win32')('a browser launched on the pipe', 
   it('refuses a headed launch before it starts the browser, as a configuration error of the worker', async () => {
     await expect(startWorker({ browser: 'firefox' }, { headed: true })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', category: 'configuration' });
     expect(lines()).toEqual([]);
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('a Windows browser launched on a WebSocket', () => {
+  useFakeBrowser('e2e-cdp.exe', FAKE_WINDOWS_BROWSER);
+  beforeEach(() => onHost('win32', 501));
+
+  it.each([['firefox', 'Firefox/161.0'], ['webkit', 'WebKit/624.1']] as const)('starts %s from the engines beside e2e-cdp.exe and lets it clean up on close', async (browserName, product) => {
+    vi.stubEnv('E2E_CDP_DOWNLOAD_DIR', '/tmp/elsewhere');
+    vi.stubEnv('E2E_WORKER_DIR', '/tmp/elsewhere');
+    const browser = await launch(browserName, product);
+    try {
+      const { args, env } = await startedWith(browser);
+      expect(args).toEqual(['--engine', browserName, '--remote-debugging-port=0']);
+      expect(env['E2E_WORKER_DIR']).toBe(path.join(dir, 'build', 'engines'));
+      expect(env).not.toHaveProperty('E2E_CDP_DOWNLOAD_DIR');
+    } finally {
+      await browser.close();
+    }
+    expect(lines().slice(-2)).toEqual(['Browser.close', 'cleaned up']);
+  });
+
+  it('kills a browser that ignores Browser.close', async () => {
+    vi.stubEnv('FAKE_HANG', '1');
+    const browser = await launch('webkit', 'WebKit/624.1');
+    await browser.close();
+    expect(lines().slice(1)).toEqual(['Browser.getVersion', 'Browser.close']);
+    const pid = Number(lines()[0]!.slice('pid '.length));
+    expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }));
+  });
+
+  it('reports what a browser that exits before it listens wrote', async () => {
+    await expect(launch('webkit', '')).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('Missing WebKit host') });
   });
 });

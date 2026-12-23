@@ -100,7 +100,7 @@ function pinnedBuild(name: Exclude<BrowserName, 'chromium'>, env: Env): BrowserB
     directory,
     executable: path.join(directory, pinned.executable),
     url: pinned.url,
-    format: 'tar.gz',
+    format: pinned.url.endsWith('.zip') ? 'zip' : 'tar.gz',
     sha256: pinned.sha256,
   };
 }

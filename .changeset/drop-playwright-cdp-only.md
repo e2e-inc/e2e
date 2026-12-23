@@ -4,9 +4,9 @@
 
 **Breaking:** Remove Playwright (`playwright-core`) from `@e2e-dev/web` and run Chromium, Firefox, and WebKit directly over CDP.
 
-- Chromium downloads a pinned Chrome for Testing build. Firefox and WebKit download pinned standalone `e2e-browser` CDP builds from `downloads.e2e.com`, verified with SHA-256. Both run headless on macOS arm64 and Linux x64; other hosts, `--headed`, and `touchscreen: true` fail with `UNSUPPORTED_CAPABILITY`.
+- Chromium downloads a pinned Chrome for Testing build. Firefox and WebKit download pinned standalone `e2e-browser` CDP builds from `downloads.e2e.com`, verified with SHA-256. Both run headless on macOS arm64, Linux x64, Linux arm64, and Windows x64 (also used on Windows arm64); other hosts, `--headed`, and `touchscreen: true` fail with `UNSUPPORTED_CAPABILITY`.
 - On Linux, Firefox requires glibc 2.39 or newer (Ubuntu 24.04+), and WebKit requires a non-root user and unprivileged user namespaces.
-- On macOS and Linux, Firefox and WebKit fail with `UNSUPPORTED_CAPABILITY` for `file:` app URLs. WebKit also fails with `UNSUPPORTED_CAPABILITY` when you set `timezoneId`.
+- Firefox and WebKit fail with `UNSUPPORTED_CAPABILITY` for `file:` app URLs. WebKit also fails with `UNSUPPORTED_CAPABILITY` when you set `timezoneId`.
 - `web({ browser: 'firefox', webMcp: true })` now fails with `INVALID_CONFIG` (`webMcp` is Chromium-only), and Firefox `app.permissions` no longer accepts `local-network-access`, `push`, or `screen-wake-lock`.
 - `surfaceOf(context)` now returns a `CdpLiveSurface` instead of `PlaywrightLiveSurface`. `page()` and `browser()` return a `CdpSession`, and `contextId()` and `targetId()` return the context and target IDs.
 - The browser cache moves from `PLAYWRIGHT_BROWSERS_PATH` and `ms-playwright` to `E2E_BROWSERS_PATH`. The defaults are `~/.cache/e2e/browsers` on Linux, `~/Library/Caches/e2e/browsers` on macOS, and `%LOCALAPPDATA%\e2e\browsers` on Windows.

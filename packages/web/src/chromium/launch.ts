@@ -169,10 +169,20 @@ function launchFailure(child: ChildProcess, title: string, sandbox: boolean): Pr
   });
 }
 
+function listeningEndpoint(child: ChildProcess): Promise<string> {
+  return new Promise((resolve) => {
+    createInterface({ input: child.stderr! }).on('line', (line) => {
+      const endpoint = /DevTools listening on (ws:\/\/\S+)/.exec(line)?.[1];
+      if (endpoint !== undefined) resolve(endpoint);
+    });
+  });
+}
+
 interface LaunchCommand {
   readonly executable: string;
   readonly args: readonly string[];
   readonly env?: NodeJS.ProcessEnv;
+  readonly transport: 'pipe' | 'socket';
   readonly directory?: string;
   readonly downloadRoot?: string;
 }
@@ -182,7 +192,7 @@ async function chromiumCommand(options: LaunchOptions, signal: AbortSignal): Pro
   if (runnable === undefined) throw new EngineError('ENGINE_FAILURE', 'Chromium is not installed. Run "npx @e2e-dev/web install chromium".', { retryable: false });
   signal.throwIfAborted();
   const profile = await mkdtemp(path.join(os.tmpdir(), 'e2e-chromium-'));
-  return { executable: runnable.executable, args: chromiumArgs(profile, options, runnable.fullBuild), directory: profile };
+  return { executable: runnable.executable, args: chromiumArgs(profile, options, runnable.fullBuild), transport: 'pipe', directory: profile };
 }
 
 async function standaloneCommand(browserName: Exclude<BrowserName, 'chromium'>, options: LaunchOptions, signal: AbortSignal): Promise<LaunchCommand> {
@@ -191,8 +201,16 @@ async function standaloneCommand(browserName: Exclude<BrowserName, 'chromium'>, 
   signal.throwIfAborted();
   const env = { ...process.env };
   delete env['E2E_CDP_DOWNLOAD_DIR'];
+  if (process.platform === 'win32') {
+    return {
+      executable: runnable.executable,
+      args: ['--engine', browserName, '--remote-debugging-port=0'],
+      env: { ...env, E2E_WORKER_DIR: path.join(path.dirname(runnable.executable), 'build', 'engines') },
+      transport: 'socket',
+    };
+  }
   if (process.platform === 'linux') delete env['DBUS_SESSION_BUS_ADDRESS'];
-  const command = { executable: runnable.executable, args: ['--remote-debugging-pipe'], env };
+  const command: LaunchCommand = { executable: runnable.executable, args: ['--remote-debugging-pipe'], env, transport: 'pipe' };
   if (browserName !== 'webkit' || process.platform !== 'linux') return command;
   const files = await mkdtemp('/tmp/e2e-wpe-');
   await chmod(files, 0o700);
@@ -239,7 +257,7 @@ export async function launchChromium(options: LaunchOptions): Promise<LaunchedCh
   try {
     signal.throwIfAborted();
     child = spawn(command.executable, command.args, {
-      env: command.env, detached: process.platform !== 'win32', stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'], windowsHide: true,
+      env: command.env, detached: process.platform !== 'win32', stdio: ['ignore', 'ignore', 'pipe', ...(command.transport === 'pipe' ? ['pipe', 'pipe'] as const : [])], windowsHide: true,
     });
     const pid = child.pid;
     if (pid !== undefined) {
@@ -253,7 +271,12 @@ export async function launchChromium(options: LaunchOptions): Promise<LaunchedCh
       });
     }
     const failure = launchFailure(child, title, browserName === 'chromium' && options.chromiumSandbox);
-    connection = new Connection(pipeTransport(child.stdio[4] as Readable, child.stdio[3] as Writable, browserName === 'chromium' ? 'cbor' : 'json'));
+    if (command.transport === 'socket') {
+      const socket = listeningEndpoint(child).then((endpoint) => openCdpSocket({ endpoint }, { timeoutMs: options.timeoutMs, signal }));
+      ({ connection } = await raceAbort(Promise.race([socket, failure]), signal, `${title} launch`));
+    } else {
+      connection = new Connection(pipeTransport(child.stdio[4] as Readable, child.stdio[3] as Writable, browserName === 'chromium' ? 'cbor' : 'json'));
+    }
     const answer = connection.root.send('Browser.getVersion').catch((cause: unknown) => {
       if (connection?.isClosed()) return failure;
       throw cause;

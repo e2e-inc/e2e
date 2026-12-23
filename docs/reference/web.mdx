@@ -135,7 +135,7 @@ type BrowserName = 'chromium' | 'firefox' | 'webkit';
 | --- | --- |
 | `INVALID_CONFIG` | `connect` together with a browser provider, `browser: 'firefox'`, or `browser: 'webkit'`. |
 | `INVALID_CONFIG` | A value outside `BrowserName` and `BrowserProvider`. |
-| `UNSUPPORTED_CAPABILITY` | A local Firefox or WebKit target on a host other than macOS arm64 or Linux x64, or a headed run of either browser. |
+| `UNSUPPORTED_CAPABILITY` | A local Firefox or WebKit target on a host without a [build](#installing-browsers), or a headed run of either browser. |
 
 #### `chromiumSandbox`
 
@@ -1846,18 +1846,18 @@ starts.
 | Browser | Builds | Supported hosts | Modes |
 | --- | --- | --- | --- |
 | Chromium | [Chrome for Testing](https://googlechromelabs.github.io/chrome-for-testing/) | macOS (arm64, x64), Linux (x64, arm64), Windows (x64, arm64, ia32) | Headless and headed |
-| Firefox, WebKit | Standalone `e2e-browser` CDP builds from `downloads.e2e.com` | macOS arm64, Linux x64 | Headless |
+| Firefox, WebKit | Standalone `e2e-browser` CDP builds from `downloads.e2e.com` | macOS arm64, Linux (x64, arm64), Windows x64 | Headless |
 
 A headless Chromium run downloads the smaller headless shell. e2e verifies
 Firefox and WebKit downloads against pinned SHA-256 hashes. Running either
 on an unsupported host or with `--headed` fails with
-`UNSUPPORTED_CAPABILITY`.
+`UNSUPPORTED_CAPABILITY`. Windows arm64 uses the Windows x64 build.
 
 On Linux, Firefox requires glibc 2.39 or newer (Ubuntu 24.04 and later).
 WebKit needs a non-root user and unprivileged user namespaces for its
 `bwrap` sandbox. Running it as root fails with `UNSUPPORTED_CAPABILITY`.
-On macOS and Linux, Firefox and WebKit fail with `UNSUPPORTED_CAPABILITY`
-for `file:` app URLs. Serve the app over HTTP or HTTPS.
+Firefox and WebKit fail with `UNSUPPORTED_CAPABILITY` for `file:` app URLs.
+Serve the app over HTTP or HTTPS.
 
 To preinstall a browser in CI or a container image, run the install command.
 

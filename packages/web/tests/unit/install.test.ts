@@ -254,7 +254,7 @@ describe('installBrowsers', () => {
   });
 });
 
-describe('installBrowsers with a pinned tar.gz build', () => {
+describe('installBrowsers with a pinned build', () => {
   const pinned = PINNED.firefox[HOST];
   let archive: Buffer;
 
@@ -302,6 +302,22 @@ describe('installBrowsers with a pinned tar.gz build', () => {
     await expect(installBrowsers(['firefox'], context())).rejects.toMatchObject({ code: 'BROWSER_INSTALL_FAILED', message: expect.stringContaining(`expected ${'0'.repeat(64)}`) });
     expect(download).toHaveBeenCalledOnce();
     expect(readdirSync(cache)).toEqual([]);
+  });
+
+  it('checks the SHA-256 of a pinned zip build before it extracts it', async () => {
+    const zip = zipOf([{ name: 'build/e2e-cdp.exe', data: 'binary', deflate: true }]);
+    const pinZip = (sha256: string) => {
+      PINNED.firefox[HOST] = { version: 'v9', url: 'https://downloads.test/firefox.zip', sha256, executable: 'build/e2e-cdp.exe' };
+    };
+    serve(() => new Response(new Uint8Array(zip), { headers: { 'content-length': String(zip.length) } }));
+
+    pinZip('0'.repeat(64));
+    await expect(installBrowsers(['firefox'], context())).rejects.toMatchObject({ code: 'BROWSER_INSTALL_FAILED', message: expect.stringContaining(`expected ${'0'.repeat(64)}`) });
+    expect(readdirSync(cache)).toEqual([]);
+
+    pinZip(createHash('sha256').update(zip).digest('hex'));
+    await installBrowsers(['firefox'], context());
+    expect(await installedExecutable('firefox', env, false)).toBe(path.join(cache, 'firefox-v9', 'build', 'e2e-cdp.exe'));
   });
 
   it('names the supported platforms where no build is pinned, in the install and in doctor', async () => {

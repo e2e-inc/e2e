@@ -13,7 +13,7 @@ const USAGE = `Usage: npx @e2e-dev/web install ${INSTALL_ARGS}
 Downloads the browser versions @e2e-dev/web runs; chromium when no browser is
 named. For chromium that is the headless shell for headless runs and the full
 browser for headed runs. firefox and webkit are one headless build each, for
-macOS arm64 and Linux x64.
+macOS arm64, Linux x64, Linux arm64, and Windows x64.
 
 Options:
   --with-deps   also install the system libraries the browsers need on Linux

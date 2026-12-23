@@ -148,8 +148,9 @@ build before starting the app or the test clock.
   macOS (arm64, x64), Linux (x64, arm64), and Windows (x64, arm64, ia32).
 - Firefox and WebKit use standalone `e2e-browser` builds from
   `downloads.e2e.com`, verified with SHA-256. Both run headless on macOS
-  arm64 and Linux x64; other hosts, `--headed`, and `touchscreen: true` fail
-  with `UNSUPPORTED_CAPABILITY`.
+  arm64, Linux x64, Linux arm64, and Windows x64 (also used on Windows
+  arm64); other hosts, `--headed`, and `touchscreen: true` fail with
+  `UNSUPPORTED_CAPABILITY`.
 
 In CI, install the browsers in a separate step so you can cache them.
 
