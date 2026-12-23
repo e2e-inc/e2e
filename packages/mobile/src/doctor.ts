@@ -70,7 +70,7 @@ export async function mobileDoctor(runtime: MobileRuntime, info: DoctorInfo): Pr
     } catch (cause) {
       const conflict = versionConflict(cause);
       if (conflict === undefined) throw cause;
-      return [{ id: 'daemon-version', status: 'fail', message: `${conflict} Set AGENT_DEVICE_STATE_DIR to a separate directory for e2e doctor and e2e run.` }];
+      return [{ id: 'daemon-version', status: 'fail', message: `${conflict} Set AGENT_DEVICE_STATE_DIR to a separate directory for e2e doctor and e2e run.` }, ...(await buildCheck(options, info, async () => 'unknown'))];
     }
   }
   const client = createClient(found !== undefined ? 'e2e-doctor' : options.session ?? 'e2e-doctor');

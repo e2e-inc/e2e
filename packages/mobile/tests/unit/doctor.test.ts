@@ -598,6 +598,16 @@ describe('doctor', () => {
     });
   });
 
+  it('still checks the app path when the running daemon cannot serve this client', async () => {
+    const appPath = 'Missing.app';
+    const h = doctorHarness({ appPath });
+    vi.spyOn(h.runtime, 'ensureDaemon').mockRejectedValue(versionConflict());
+    expect(await h.engine.doctor!(info(h))).toMatchObject([
+      { id: 'daemon-version', status: 'fail' },
+      { id: 'app-path', status: 'fail', message: expect.stringContaining(`${appPath} does not exist`) },
+    ]);
+  });
+
   it('reads a CDATA section in an XML plist as literal text', () => {
     const xml = Buffer.from('<plist version="1.0"><dict><key>CFBundleSupportedPlatforms</key><array><string><![CDATA[iPhoneSimulator]]></string></array><key>mixed</key><string>a &amp; <![CDATA[&amp;]]></string><key>nested</key><string><![CDATA[</string>]]></string></dict></plist>');
     const parsed = parsePlist(xml) as Record<string, unknown>;
