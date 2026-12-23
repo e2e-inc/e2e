@@ -261,8 +261,11 @@ again only activates the existing tab. Stopping before you retry navigation
 saves only the final masked view.
 
 Use a single document without embedded pages, objects, plugins or author
-shadow trees. Wait for view transitions to finish before recording. They
-can show a snapshot taken before masking.
+shadow trees. The recorder withholds the recording for any author shadow
+tree, even one with no form controls. Next.js App Router adds an author
+shadow tree for its route announcer. As a result, the recorder withholds
+masked recordings of App Router apps. Wait for view transitions to finish
+before recording. They can show a snapshot taken before masking.
 
 The recorder checks each capture and withholds the whole recording if the
 active tab closes, the document changes, a view transition is active, a
