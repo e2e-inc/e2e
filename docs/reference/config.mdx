@@ -2112,8 +2112,10 @@ cache: 'read-write', // The file store defaults to 'read-only' in CI.
 - `--no-cache` wins over both and disables caching for the run.
 
 In `read-write` mode, a failed attempt cannot replace a recording it saw
-while replaying or saving, even if `test.fail` covers the failure. The same
-step can keep calling the agent until a later run refreshes the entry.
+while replaying or saving. The same step can keep calling the agent until a
+later run refreshes the entry. A failure that
+[`test.fail`](/reference/test#test-fail) expects does not block a step that a
+check confirmed before it.
 
 A failed cleanup also stops e2e from replacing an existing recording, even
 if the test passes. In a serial group, e2e waits for the shared session to

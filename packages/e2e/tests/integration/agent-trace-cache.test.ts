@@ -199,6 +199,27 @@ test('cached step increments twice', async ({ app, agent, screen }) => {
 });
 `;
 
+const ACT = "await agent.act('increment the counter twice');";
+const CONFIRMING_CHECK = "await expect(screen.getByRole('status')).toHaveText('2');";
+const VISIBLE_CHECK = "await expect(screen.getByRole('status')).toBeVisible();";
+const FAILING_CHECK = "await expect(screen.getByRole('status')).toHaveText('3', { timeout: 500 });";
+const FAILING_SOFT_CHECK = FAILING_CHECK.replace('expect(', 'expect.soft(');
+const PASSING_AFTER_EACH = `test.afterEach(async ({ screen }) => {
+  ${VISIBLE_CHECK}
+});
+`;
+
+function counterSuite(marked: boolean, body: readonly string[], hook = ''): string {
+  return `import { test, expect } from 'e2e';
+
+${hook}
+test${marked ? '.fail' : ''}('cached step increments twice', async ({ app, agent, screen }) => {
+  await app.open();
+  ${body.join('\n  ')}
+});
+`;
+}
+
 describe('trace cache: unconfirmed traces are withheld and poisoned entries evicted', () => {
   aroundAll(withAcceleratedClock);
 
@@ -252,26 +273,54 @@ describe('trace cache: unconfirmed traces are withheld and poisoned entries evic
     return entryFileState(project);
   }
 
-  async function expectWithheldReplacement(code: string, marked: boolean) {
+  it.each([
+    { ending: 'a failed check', code: 'ASSERTION_FAILED', suite: counterSuite(false, [ACT, CONFIRMING_CHECK, FAILING_CHECK]) },
+    { ending: 'a failed soft check', code: 'ASSERTION_FAILED', suite: counterSuite(false, [ACT, CONFIRMING_CHECK, FAILING_SOFT_CHECK]) },
+    { ending: 'an unexpected pass', code: 'UNEXPECTED_PASS', suite: counterSuite(true, [ACT, CONFIRMING_CHECK]) },
+  ])('does not promote a replacement after a check passes but the attempt fails with $ending', async ({ code, suite }) => {
     const previous = await stageStaleRecording();
-    const suite = marked ? SUITE.replace("test('cached", "test.fail('cached") : SUITE;
-    const changed = code === 'UNEXPECTED_PASS' ? suite : suite.replace("toHaveText('2');", `toHaveText('2');
-  await expect(screen.getByRole('status')).toHaveText('3', { timeout: 500 });`);
-    writeFileSync(path.join(project.dir, 'tests', 'act.e2e.ts'), changed);
+    writeFileSync(path.join(project.dir, 'tests', 'act.e2e.ts'), suite);
     const failed = await runExisting(project, options());
-    const attempt = resultByTitle(failed, 'cached step increments twice').attempts[0]!;
-    expect(failed.exitCode).toBe(marked && code === 'ASSERTION_FAILED' ? 0 : 1);
-    expect((attempt.error ?? attempt.expectedFailure?.error)?.code).toBe(code);
+    expect(failed.exitCode).toBe(1);
+    expect(resultByTitle(failed, 'cached step increments twice').attempts[0]!.error?.code).toBe(code);
     expect(actStep(failed).cache).toMatchObject({ mode: 'missed', reason: 'target-not-found', write: 'unconfirmed' });
     expect(entryFileState(project)).toEqual(previous);
-    return previous;
-  }
+    project.cleanup();
+  }, 120_000);
 
   it.each([
-    { code: 'ASSERTION_FAILED', marked: false },
-    { code: 'UNEXPECTED_PASS', marked: true },
-  ])('does not promote a replacement after a check passes but the attempt ends with $code (marked $marked)', async ({ code, marked }) => {
-    await expectWithheldReplacement(code, marked);
+    { ending: 'a failed check', failing: FAILING_CHECK },
+    { ending: 'a failed soft check', failing: FAILING_SOFT_CHECK },
+  ])('refreshes a stale recording a check confirmed before $ending that test.fail expects', async ({ failing }) => {
+    const previous = await stageStaleRecording();
+    writeFileSync(path.join(project.dir, 'tests', 'act.e2e.ts'), counterSuite(true, [ACT, CONFIRMING_CHECK, failing]));
+    const refreshed = await runExisting(project, options());
+    expect(refreshed.exitCode).toBe(0);
+    expect(resultByTitle(refreshed, 'cached step increments twice').attempts[0]!.expectedFailure?.error?.code).toBe('ASSERTION_FAILED');
+    expect(actStep(refreshed).cache).toMatchObject({ reason: 'target-not-found', write: 'saved' });
+    expect(entryFileState(project).bytes).not.toBe(previous.bytes);
+
+    for (const runOptions of [{}, { strictCache: true }, { noModel: true }]) {
+      const replayed = await runExisting(project, { ...options(), runOptions });
+      expect(replayed.exitCode).toBe(0);
+      expect(actStep(replayed).cache?.mode).toBe('self-finalized');
+      expect(records.at(-1)!.calls).toBe(0);
+    }
+    project.cleanup();
+  }, 120_000);
+
+  it.each([true, false].flatMap((marked) => [
+    { marked, when: 'the next check fails', suite: counterSuite(marked, [ACT, FAILING_CHECK]) },
+    { marked, when: 'the last passing check ran before it', suite: counterSuite(marked, [VISIBLE_CHECK, ACT, FAILING_CHECK]) },
+    { marked, when: 'only an afterEach check passes after the failure', suite: counterSuite(marked, [ACT, FAILING_CHECK], PASSING_AFTER_EACH) },
+    { marked, when: 'a soft check fails before a check passes', suite: counterSuite(marked, [ACT, FAILING_SOFT_CHECK, VISIBLE_CHECK]) },
+  ]))('never replaces a recording with an unconfirmed step when $when (test.fail: $marked)', async ({ marked, suite }) => {
+    await stageStaleRecording();
+    writeFileSync(path.join(project.dir, 'tests', 'act.e2e.ts'), suite);
+    const outcome = await runExisting(project, options());
+    expect(outcome.exitCode).toBe(marked ? 0 : 1);
+    expect(actStep(outcome).cache).toMatchObject({ reason: 'target-not-found', write: 'unconfirmed' });
+    expect(readEntries(project)).toEqual([]);
     project.cleanup();
   }, 120_000);
 
@@ -374,19 +423,17 @@ test('needs setup', { session: 'user' }, async () => {});
     project.cleanup();
   }, 120_000);
 
-  it('a covered failure leaves the stale recording in place until a passing run replaces it', async () => {
-    const previous = await expectWithheldReplacement('ASSERTION_FAILED', true);
+  it('fails a --no-model run on a stale recording, then replays it once refreshed', async () => {
+    const previous = await stageStaleRecording();
     const blocked = await runExisting(project, { ...options(), runOptions: { noModel: true } });
     expect(blocked.exitCode).toBe(2);
     expect(stepErrorCode(blocked, 'agent.act')).toBe('REPLAY_STALE');
     expect(records.at(-1)!.calls).toBe(0);
     expect(entryFileState(project)).toEqual(previous);
 
-    writeFileSync(path.join(project.dir, 'tests', 'act.e2e.ts'), SUITE);
-    const fixed = await runExisting(project, options());
-    expect(fixed.exitCode).toBe(0);
-    expect(actStep(fixed).cache?.write).toBe('saved');
-    expect(entryFileState(project)).not.toEqual(previous);
+    const refreshed = await runExisting(project, options());
+    expect(refreshed.exitCode).toBe(0);
+    expect(actStep(refreshed).cache?.write).toBe('saved');
     const replayed = await runExisting(project, { ...options(), runOptions: { noModel: true } });
     expect(replayed.exitCode).toBe(0);
     expect(actStep(replayed).cache?.mode).toBe('self-finalized');

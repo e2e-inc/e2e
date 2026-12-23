@@ -56,7 +56,7 @@ export class ContextRecordings {
     const { status, lastVerifiedAtFailure } = outcome;
     const settlement: AttemptSettlement | undefined = status === 'interrupted' ? undefined : {
       signal: outcome.signal,
-      failed: lastVerifiedAtFailure !== undefined || isFailedStatus(status) || cleanup === 'failed',
+      failed: isFailedStatus(status) || cleanup === 'failed',
       lastVerifiedStepIndex: lastVerifiedAtFailure ?? outcome.lastVerifiedStepIndex,
       implicatesUnconfirmed: lastVerifiedAtFailure === undefined || outcome.implicatesUnconfirmed,
       survived: outcome.survived,

@@ -77,6 +77,9 @@ saw while replaying or saving. To refresh a stale step, fix the failure and
 run again in [read-write mode](/reference/config#mode) with strict replay
 off, model calls allowed, and a check after the step.
 
+A failure that [`test.fail`](/reference/test#test-fail) expects does not block
+the refresh. The step still needs a check that passes before the failure.
+
 <Accordion title="Failures where the model couldn't answer">
 If a test fails only because the model couldn't be reached (no model
 configured, rejected API key, rate limit, or provider outage), e2e doesn't

@@ -146,7 +146,7 @@ describe('the steps on a trace page', () => {
     const [page] = await pagesOf(reportResult({ status: 'failed', attempts: [reportAttempt({ status: 'failed', steps: [step] })] }));
     const [cache] = stepLines(page!.text, 1);
     expect(cache).toContain(
-      'recording not saved: no later check confirmed the step, or the attempt or its cleanup failed. A failed attempt cannot replace an existing recording or save one on a retry, even if test.fail covers the failure. A stale recording may already be deleted',
+      'recording not saved: no later check confirmed the step, or the attempt or its cleanup failed. A failed attempt cannot replace an existing recording or save one on a retry. A failure that test.fail expects does not block it. A stale recording may already be deleted',
     );
   });
 

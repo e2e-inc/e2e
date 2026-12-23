@@ -152,7 +152,7 @@ export async function settleStagedTraces(
         tell('kept');
         continue;
       }
-      const failed = settlement.failed || settlement.survived?.some((event) => entry.step.completionOrder <= event.completedAgents);
+      const failed = settlement.failed ?? settlement.survived?.some((event) => entry.step.completionOrder <= event.completedAgents);
       if (failed && (entry.replacement || existing.status !== 'miss' || !context.replayEligible)) {
         tell('unconfirmed');
         continue;
@@ -245,7 +245,7 @@ function recordingAdvice(cache: ResolvedCacheConfig, source: CacheStrictSource, 
   ].join(' and ');
   const setup = cache.store?.writable === false ? 'configure a writable cache.store and ' : '';
   const run = recording === 'stale'
-    ? `to replace the recording, a later check must confirm the step. A failure blocks replacement even if test.fail covers it. You can ${setup}re-record it with a read-write run ${off}`
+    ? `to replace the recording, a later check must confirm the step and the attempt must pass. A failure that test.fail expects does not block it. You can ${setup}re-record it with a read-write run ${off}`
     : `${setup}record it with a read-write run ${off}`;
   if (cache.store?.writable === false) return run;
   if (cache.store !== undefined) return `${run}; the run writes the new entry to the configured cache.store`;
