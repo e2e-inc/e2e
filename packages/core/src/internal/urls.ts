@@ -120,13 +120,6 @@ export function leftFileApp(location: string | undefined, base: NormalizedBaseUr
   return url.protocol === 'file:' ? fileScopeProblem(url, base, 'a file app') : undefined;
 }
 
-export function portOf(base: NormalizedBaseUrl): number | undefined {
-  if (isFileBase(base)) return undefined;
-  const url = new URL(base.href);
-  if (url.port !== '') return Number(url.port);
-  return url.protocol === 'https:' ? 443 : 80;
-}
-
 function withScheme(raw: string): string {
   if (/^[a-z][a-z0-9+.-]*:(?!\d+(?:[/?#]|$))/i.test(raw)) return raw;
   let probe: URL;
@@ -276,7 +269,6 @@ export function navigationLabel(input: unknown, base?: string): string {
   return trimmed.split(/[?#]/, 1)[0] ?? '';
 }
 
-/** True for loopback hosts where plain HTTP is allowed. */
 export function isLoopbackHost(hostname: string): boolean {
   const host = withoutRootDot(hostname);
   if (host === 'localhost' || host.endsWith('.localhost')) return true;

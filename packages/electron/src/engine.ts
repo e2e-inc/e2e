@@ -1,23 +1,18 @@
 import { createRequire } from 'node:module';
 import {
-  canonicalDigest,
   ConfigurationError,
   defineEngine,
   EngineError,
-  LOCATOR_ACTION_KINDS,
-  POINTER_ACTION_KINDS,
   portableAppPath,
   rejectUnknownKeys,
   rejectUnknownOptions,
   type Engine,
-  type EngineSessionHandle,
   type EngineRuntime,
 } from '@e2e-dev/core/engine';
-import { electronExtension } from './electron.ts';
-import { readWindow } from './page-reads.ts';
 import { appPathProblem, describeExecutable, ensureElectronBinary, installedVersion, resolveExecutable } from './executable.ts';
 import type { ElectronExtension } from './fixtures.ts';
 import { checkCwd, checkLaunchArguments, resolveOptions, type ElectronAppOptions, type ElectronOptions, type ResolvedElectronOptions } from './options.ts';
+import { electronHandle } from './session-handle.ts';
 import { ElectronSurface } from './surface.ts';
 
 /**
@@ -35,24 +30,19 @@ export interface ElectronEngine extends Engine<undefined, 'electron', ElectronEx
  */
 export function electron(options: ElectronOptions): ElectronEngine {
   const resolved = resolveOptions(options);
-  const app = validateApp(options?.app, resolved.executablePath);
-  const appIdentity = portableAppPath(app.appPath);
+  const app = validateApp(options?.app);
+  const program = app.appPath ?? resolved.executablePath;
+  if (program === undefined) {
+    throw new ConfigurationError(
+      'INVALID_CONFIG',
+      "electron() needs app.appPath in its options, the Electron app's directory or main script, such as electron({ app: { appPath: '.' } }), or executablePath for a packaged app. If app is set in the target, move it into electron().",
+    );
+  }
   return defineEngine<undefined, 'electron', ElectronExtension>({
     name: 'electron',
     version: ownVersion(),
     platform: 'electron',
-    ...(appIdentity === undefined ? {} : { appIdentity }),
-    appFingerprint: canonicalDigest({
-      ...app, appPath: appIdentity,
-      ...(appIdentity === undefined ? { executablePath: portableAppPath(resolved.executablePath) } : {}),
-    }),
-    reportAppFingerprint({ projectRoot }) {
-      const appPath = portableAppPath(app.appPath, projectRoot);
-      return canonicalDigest({
-        ...app, appPath,
-        ...(appPath === undefined ? { executablePath: portableAppPath(resolved.executablePath, projectRoot) } : {}),
-      });
-    },
+    appIdentity: ({ projectRoot }) => portableAppPath(program, projectRoot),
     replayProfile: () => (resolved.touchscreen ? { touchscreen: true } : undefined),
     doctor({ projectRoot }) {
       const executable = describeExecutable(projectRoot, resolved.executablePath, process.env);
@@ -105,47 +95,6 @@ function startRuntime(options: ResolvedElectronOptions, app: ElectronAppOptions,
   };
 }
 
-const ACTIONS = { kinds: [...LOCATOR_ACTION_KINDS, 'blur', 'multiTap', 'setInputFilePayloads'], modifiers: true } as const;
-
-export function electronHandle(surface: ElectronSurface): EngineSessionHandle<ElectronExtension> {
-  return {
-    domClasses: true,
-    observe: (observeOptions, call) => surface.observe(observeOptions, call),
-    locate: (expression, call) => surface.locate(expression, call),
-    perform: (ref, action, call) => surface.perform(ref, action, call),
-    actions: ACTIONS,
-    performAt: (point, action, call) => surface.performAt(point, action, call),
-    pointerActions: { kinds: POINTER_ACTION_KINDS },
-    logs: true,
-    errors: true,
-    measureViewportIntersection: (ref, call) => surface.measureViewportIntersection(ref, call),
-    info: () => Promise.resolve(surface.info()),
-    back: (call) => surface.back(call),
-    openApp: (options, call) => surface.openApp(options, call),
-    reset: (call) => surface.reset(call),
-    closeApp: (call) => surface.closeApp(call),
-    flush: (call) => surface.flush(call),
-    keyboard: {
-      type: ({ text, replace }, call) => surface.typeText(text, { replace: replace === true }, call),
-      press: ({ key, modifiers }, call) => surface.pressKey(modifiers === undefined || modifiers.length === 0 ? key : [...modifiers, key].join('+'), call),
-    },
-    screens: {
-      list: (call) => surface.screens(call),
-      url: (call) => readWindow(surface, call, (window) => window.page.url()),
-      title: (call) => readWindow(surface, call, (window) => surface.currentTitle(window, call)),
-      focus: async ({ id }, call) => surface.activateWindow(surface.screenWindow(id), call),
-      close: async ({ id }, call) => surface.closeWindow(surface.screenWindow(id, { allowFailedTouch: true }), call),
-    },
-    artifacts: {
-      screenshot: (screenshotOptions, call) => surface.screenshot(screenshotOptions, call),
-      startVideo: (call) => surface.startVideo(call),
-      stopVideo: () => surface.stopVideo(),
-    },
-    extend: (step) => electronExtension(surface, step),
-    dispose: (disposeOptions) => surface.dispose(disposeOptions),
-  };
-}
-
 const REFUSED_APP_KEYS: Readonly<Record<string, string>> = {
   url: 'app.url is declared, but an electron() target launches an app that loads its own pages; name the app with app.appPath, its directory or main script',
   basicAuth: 'app.basicAuth is declared, but an electron() target has no URL to send it to',
@@ -154,24 +103,31 @@ const REFUSED_APP_KEYS: Readonly<Record<string, string>> = {
   permissions: 'app.permissions is declared, which an electron() target cannot set',
 };
 
-function validateApp(app: ElectronAppOptions = {}, executablePath: string | undefined): ElectronAppOptions {
+function validateApp(app: ElectronAppOptions = {}): ElectronAppOptions {
   if (typeof app !== 'object' || app === null || Array.isArray(app)) throw new ConfigurationError('INVALID_CONFIG', 'electron() app must be an object');
   const refused = Object.keys(REFUSED_APP_KEYS).find((key) => Reflect.get(app, key) !== undefined);
   if (refused !== undefined) throw new ConfigurationError('INVALID_CONFIG', REFUSED_APP_KEYS[refused]!);
-  const targetKey = ['identity', 'environment'].find((key) => Object.hasOwn(app, key));
-  if (targetKey !== undefined) {
-    throw new ConfigurationError('INVALID_CONFIG', `app.${targetKey} belongs on the target: { engine: electron({ app }), ${targetKey} }`);
+  for (const [appKey, targetKey] of Object.entries({ identity: 'appIdentity', appIdentity: 'appIdentity', environment: 'environment' })) {
+    if (Object.hasOwn(app, appKey)) {
+      throw new ConfigurationError('INVALID_CONFIG', `app.${appKey} belongs on the target: { engine: electron({ app }), ${targetKey} }`);
+    }
+  }
+  if (Object.hasOwn(app, 'command')) {
+    throw new ConfigurationError(
+      'INVALID_CONFIG',
+      'app.command belongs in services: add services: { frontend: server({ executable, args, host, port }) } to the config, with server imported from e2e and the host and port from app.readyUrl.',
+    );
+  }
+  if (Object.hasOwn(app, 'readyUrl')) {
+    throw new ConfigurationError(
+      'INVALID_CONFIG',
+      "app.readyUrl belongs in services: use its path as readyPath in server({ executable, args, host, port, readyPath }). If the runner does not start the app's server, remove app.readyUrl.",
+    );
   }
   rejectUnknownKeys('app', app, ['appPath', 'launchArguments']);
   const { appPath, launchArguments } = app;
   if (appPath !== undefined && (typeof appPath !== 'string' || appPath.trim() === '')) throw new ConfigurationError('INVALID_CONFIG', 'app.appPath must be a path, the app\'s directory or main script');
   const args = launchArguments === undefined ? undefined : checkLaunchArguments(launchArguments);
-  if (appPath === undefined && executablePath === undefined) {
-    throw new ConfigurationError(
-      'INVALID_CONFIG',
-      "electron() needs app.appPath, the Electron app's directory or main script, such as app: { appPath: '.' }; or name a packaged app with electron({ executablePath })",
-    );
-  }
   return { appPath, launchArguments: args };
 }
 

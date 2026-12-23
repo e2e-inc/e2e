@@ -19,7 +19,6 @@ import {
   assembleTree,
   decodeJsonTransfer,
   encodeJsonTransfer,
-  readSemanticsFunction,
   CLOSED_SHADOW_ROOTS_KEY,
   REGISTRY_KEY,
   SECURE_FIELD_SELECTOR,
@@ -175,6 +174,12 @@ export interface ReadRequest {
   readonly narrowWithin?: readonly string[];
   readonly watch?: number;
   readonly scopeChains?: readonly (readonly string[])[];
+  readonly keepWithin?: readonly ScopedKeep[];
+}
+
+export interface ScopedKeep {
+  readonly scopes: readonly string[];
+  readonly selector: string;
 }
 
 const LOCATE_WATCH_KEY = 'e2e.locateWatch';
@@ -225,9 +230,8 @@ export async function unchangedSinceLocate(page: CdpPage, frameId: string, watch
   return answer?.value === true;
 }
 
-const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatterns, collectValued, labelPatterns, narrow, narrowWithin, watch, scopeChains) {
+const PAGE_READ = `function (readSemantics, options, selectors, base64, enterFrames, textPatterns, collectValued, labelPatterns, narrow, narrowWithin, watch, scopeChains, keepWithin) {
   if (typeof watch === 'number') (${locateWatch.toString()})(true, watch, ${JSON.stringify(CLOSED_SHADOW_ROOTS_KEY)}, ${JSON.stringify(LOCATE_WATCH_KEY)});
-  const readSemantics = ${readSemanticsFunction.toString()};
   const encodeJsonTransfer = ${encodeJsonTransfer.toString()};
   const querySelectorAllDeep = ${querySelectorAllDeep.toString()};
   const queryXPath = ${queryXPath.toString()};
@@ -244,6 +248,7 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
   const getFirstElementChild = Object.getOwnPropertyDescriptor(Element.prototype, 'firstElementChild')?.get;
   const getNextElementSibling = Object.getOwnPropertyDescriptor(Element.prototype, 'nextElementSibling')?.get;
   const getShadowRoot = Object.getOwnPropertyDescriptor(Element.prototype, 'shadowRoot')?.get;
+  const getInputValue = typeof HTMLInputElement === 'function' ? Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.get : undefined;
   const rawGetAttribute = Element.prototype.getAttribute;
   const getRootNodeFn = nodeProto ? Object.getOwnPropertyDescriptor(nodeProto, 'getRootNode')?.value : undefined;
   const nodeTypeOf = (node) => (getNodeType ? getNodeType.call(node) : node.nodeType);
@@ -271,7 +276,7 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
       return full;
     }
     if (name === 'INPUT' && (root.type === 'submit' || root.type === 'button' || root.type === 'reset')) {
-      full = root.value;
+      full = getInputValue ? getInputValue.call(root) : root.value;
     } else {
       for (let child = firstChildOf(root); child !== null; child = nextSiblingOf(child)) {
         if (nodeTypeOf(child) === 3) full += child.nodeValue || '';
@@ -344,6 +349,20 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
     }
     for (const element of found) keep.add(element);
   }
+  const kept = globalThis[Symbol.for(registryKey)];
+  for (const { scopes, selector } of Array.isArray(keepWithin) ? keepWithin : []) {
+    const roots = [];
+    for (const id of scopes) {
+      const element = kept?.get(id)?.deref();
+      if (element !== undefined && element.isConnected) roots.push(element);
+    }
+    if (roots.length === 0) continue;
+    try {
+      for (const element of querySelectorAllDeep(roots, selector, queryXPath)) keep.add(element);
+    } catch {
+      continue;
+    }
+  }
   if (document.documentElement === null) {
     const empty = encodeJsonTransfer({ nodes: [], ids: [], truncated: false, href: location.href, title: '', viewport: { width: innerWidth, height: innerHeight }, scroll: { x: scrollX, y: scrollY }, selected: {}, invalid }, base64);
     if (!enterFrames) return empty;
@@ -389,16 +408,14 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
       const results = textMatches[index];
       const walkText = (root) => {
         let anyChild = false;
-        let shadowMatches = false;
         for (let child = firstElChild(root); child !== null; child = nextElSibling(child)) {
           if (walkText(child)) anyChild = true;
         }
         const open = openShadowOf(root);
         if (open) {
           for (let child = open.firstElementChild; child !== null; child = nextElSibling(child)) {
-            if (walkText(child)) anyChild = true;
+            walkText(child);
           }
-          shadowMatches = !anyChild && test(domTextOf(open));
         }
         const closed = closedRoots?.get(root);
         if (closed) {
@@ -406,12 +423,13 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
             walkText(child);
           }
         }
-        const selfMatches = !skipForText(root) && test(domTextOf(root));
-        if (selfMatches && !anyChild && !shadowMatches) {
+        const matches = test(domTextOf(root));
+        const shadowMatches = Boolean(open) && test(domTextOf(open));
+        if (matches && !anyChild && !shadowMatches && !skipForText(root)) {
           const id = root[REF_KEY];
           if (typeof id === 'string' && listed.has(id)) results.push(id);
         }
-        return selfMatches || anyChild;
+        return matches;
       };
       walkText(document.documentElement);
     }
@@ -604,16 +622,17 @@ export async function readDocument(page: CdpPage, frameId: string, settings: Rea
     { value: request.narrowWithin ?? [] },
     { value: request.watch ?? null },
     { value: request.scopeChains ?? [] },
+    { value: request.keepWithin ?? [] },
   ];
   if (!enterFrames) {
-    const value: unknown = (await page.callFunction(frameId, PAGE_READ, args)).value;
+    const value: unknown = (await page.callFunction(frameId, PAGE_READ, args, { readSemantics: true })).value;
     if (value == null) throw stale('the page answered the read with no data');
     return { ...decodeJsonTransfer(value as JsonTransfer<Omit<DocumentRead, 'frameIds'>>), frameIds: [] };
   }
   const objectGroup = newObjectGroup();
   let releaseGroup = true;
   try {
-    const answer = await page.callFunction(frameId, PAGE_READ, args, { returnByValue: false, objectGroup });
+    const answer = await page.callFunction(frameId, PAGE_READ, args, { returnByValue: false, objectGroup, readSemantics: true });
     if (typeof answer.value === 'string') {
       releaseGroup = false;
       return { ...decodeJsonTransfer(answer.value as JsonTransfer<Omit<DocumentRead, 'frameIds'>>), frameIds: [] };
@@ -670,6 +689,7 @@ export interface Walk {
   readonly narrowWithin?: readonly string[];
   readonly watch?: number;
   readonly scopeChains?: readonly (readonly string[])[];
+  readonly keepWithin?: readonly ScopedKeep[];
   readonly deadline: number;
   readonly signal: AbortSignal;
 }
@@ -751,6 +771,7 @@ async function readFrame(walk: Walk, frameId: string, depth: number, budget: num
       ...(depth === 0 && walk.narrow !== undefined ? { narrow: walk.narrow, ...(walk.narrowWithin === undefined ? {} : { narrowWithin: walk.narrowWithin }) } : {}),
       ...(depth === 0 && walk.watch !== undefined ? { watch: walk.watch } : {}),
       ...(depth === 0 && walk.scopeChains !== undefined ? { scopeChains: walk.scopeChains } : {}),
+      ...(depth === 0 && walk.keepWithin !== undefined ? { keepWithin: walk.keepWithin } : {}),
     }),
     until - Date.now(),
     walk.signal,
@@ -1026,7 +1047,10 @@ export async function measureCdpViewportIntersection(page: CdpPage, ref: NodeRef
   const objectGroup = newObjectGroup();
   const { home, objectId } = await resolveRef(page, registry, ref, objectGroup);
   try {
-    const observed = page.callOn<ViewportIntersection | 'detached' | 'unsupported'>(home.frameId, objectId, `function () { return (${measureInPage.toString()})(this); }`);
+    const isolated = page.isolatedEngine
+      ? objectId
+      : await page.resolveBackendNode(home.frameId, await page.backendNodeOf(home.frameId, objectId), objectGroup, 'isolated');
+    const observed = page.callOn<ViewportIntersection | 'detached' | 'unsupported'>(home.frameId, isolated, `function () { return (${measureInPage.toString()})(this); }`);
     const budget = Math.max(1, Math.min(2_000, call.timeoutMs / 2));
     const measured = await withinBudget(observed, budget, call.signal, () => new FrameTimeout()).catch(async (cause: unknown) => {
       if (!(cause instanceof FrameTimeout)) throw cause;

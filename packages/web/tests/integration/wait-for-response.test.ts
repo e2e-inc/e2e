@@ -36,6 +36,10 @@ function startBodyServer(): Promise<{ server: Server; url: string }> {
         response.writeHead(request.method === 'POST' ? 201 : 200, { 'content-type': 'application/json' });
         response.end(JSON.stringify({ method: request.method }));
         return;
+      case '/api/prefetched':
+        response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'max-age=60', 'content-length': '11' });
+        response.end('{"sku":"B"}');
+        return;
       case '/api/empty':
         response.writeHead(200, { 'content-type': 'text/plain', 'content-length': '0' });
         response.end();
@@ -180,6 +184,22 @@ describe('context.waitForResponse and waitForRequest', () => {
   it('keeps a leading byte order mark in text()', async () => {
     const response = await observe('/api/statement.csv');
     await expect(response.text()).resolves.toBe('\ufeffDate,Amount\r\n');
+  });
+
+  it('reads the body of a <link rel=prefetch> response that Chromium does not keep', async () => {
+    page = await testPage(surface);
+    await page.goto(`${origin}/`);
+    const [response] = await Promise.all([
+      browser.waitForResponse('**/api/prefetched'),
+      page.evaluate(() => {
+        const link = document.createElement('link');
+        link.rel = 'prefetch';
+        link.href = '/api/prefetched';
+        document.head.append(link);
+      }),
+    ]);
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ sku: 'B' });
   });
 
   it.each([
@@ -406,6 +426,19 @@ describe('context.waitForResponse and waitForRequest', () => {
     expect(byMethod).toMatchObject({ method: 'POST', postData: '{"sku":2}' });
     expect(byPredicate).toMatchObject({ url: `${origin}/api/orders`, method: 'POST' });
     expect(byPredicate.headers['content-type']).toBe('text/plain;charset=UTF-8');
+  });
+
+  it('gives a POST with an empty body no postData, with or without a route', async () => {
+    page = await testPage(surface);
+    await page.goto(`${origin}/`);
+    const post = async () => (await Promise.all([
+      browser.waitForRequest({ method: 'post', url: '**/api/orders' }),
+      fire(`await fetch('/api/orders', { method: 'POST', body: '' });`),
+    ]))[0];
+    const bare = await post();
+    await browser.route('**/api/orders', (route) => route.continue());
+    const routed = await post();
+    expect([bare.postData, routed.postData]).toEqual([undefined, undefined]);
   });
 
   it("routes the fetches a service worker forwards, and sees the requests and responses of its page, not the worker's own fetches", async () => {

@@ -12,6 +12,7 @@ export interface ProjectedNode {
   readonly raw: RawNode;
   readonly node: SemanticNode;
   readonly parent: ProjectedNode | undefined;
+  readonly onKeyboard: boolean;
 }
 
 export interface ProjectedSnapshot {
@@ -485,7 +486,7 @@ export function projectSnapshot(
     const fieldValue = spelled === undefined ? source.value : spelled.value;
     const value = showsHint(source, android, editable) ? '' : fieldValue;
     const secure = SECURE_KINDS.has(kind) || source.password === true;
-    const checked = spelled?.states.checked ?? source.checked ?? checkedOf(role, value);
+    const checked = spelled?.states.checked ?? (source.checked === 'mixed' ? undefined : source.checked ?? checkedOf(role, value));
     const identifier = nonEmpty(source.identifier);
     const kids = children.get(position) ?? [];
     const blank = editable && !secure && (value === undefined || value === '') && nonEmpty(source.placeholder) === undefined;
@@ -501,6 +502,7 @@ export function projectSnapshot(
       kind,
       raw: source,
       parent,
+      onKeyboard,
       get node(): SemanticNode {
         return projected.node as SemanticNode;
       },

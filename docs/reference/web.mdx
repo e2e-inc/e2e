@@ -42,7 +42,7 @@ test('orders in dark mode', async ({ screen, context }) => {
 drives it. The `app` fields are documented under
 [the app under test](/reference/config#the-app-under-test). A
 [`server()`](/reference/config#server) service starts the app, and its
-`identity` and `environment` stay on the target.
+`appIdentity` and `environment` stay on the target.
 
 ```ts
 web({ app: { url: 'http://localhost:3000' }, viewport: { width: 390, height: 844 }, locale: 'de-DE' });
@@ -186,6 +186,12 @@ web({ viewport: { width: 390, height: 844 } }); // default: { width: 1280, heigh
 [`context.setViewport`](#setviewport) still
 fixes one. [Viewports](/web#viewports) shows a suite at several sizes.
 
+On a high-density display, giving a `viewport: null` Chromium window a size
+later through `context.setViewport` or a shared-browser `launch()` override can
+make actions inside nested cross-site iframes fail with `ACTION_FAILED`, and
+`longPress()` or `hover()` can act on the wrong element. Set `viewport` on the
+target instead, or launch the context with `dedicatedProcess: true` and a size.
+
 | Throws | When |
 | --- | --- |
 | `INVALID_CONFIG` | A value that is not `null` or `{ width, height }` in whole pixels, each at least 1, or a size with any other key. |
@@ -205,6 +211,10 @@ web({ deviceScaleFactor: 2 }); // default: 1
 - The factor does not change the image the model reads or the default `'css'`
   image [`toHaveScreenshot`](/reference/expect#tohavescreenshot) compares; pass
   `scale: 'device'` to `toHaveScreenshot` to compare native device pixels.
+- A headed Chromium window that e2e launches for a set viewport opens at this
+  factor, so the default 1 looks less sharp on a high-density display such as
+  Retina. Setting 2 makes the window sharp and doubles each side of saved
+  screenshots.
 
 | Throws | When |
 | --- | --- |
@@ -261,6 +271,12 @@ web({ connect: { cdpEndpoint: async () => 'ws://127.0.0.1:9222' } });
 [Recovering a CDP transport](#recovering-a-cdp-transport).
 
 Either resolver can return `{ endpoint, headers }` as a `CdpTarget` to authenticate the CDP handshake. These headers are separate from `web({ app: { headers } })`, which sends headers to the app.
+
+e2e cannot set the window scale of a Chromium it connects to, so a mismatch
+with `deviceScaleFactor`, which defaults to 1, can cause actions inside nested
+cross-site iframes to fail with `ACTION_FAILED` and let `longPress()` or
+`hover()` act on the wrong element. Start that Chromium with
+`--force-device-scale-factor` set to the same value as `deviceScaleFactor`.
 
 ```ts
 interface WebConnectOptions {
@@ -617,6 +633,9 @@ replaces all tabs with one at `app.url` in the same browser context.
 routes, dialog handlers, and init scripts. `screen.navigate()` or
 `app.open()` then reopens the same `screen`. See [`app`](/reference/app).
 
+After a local Chromium crash, `app.open()` or `screen.navigate()` launches a
+fresh browser with empty cookies and browser storage.
+
 ```ts
 await app.open();
 await app.close();
@@ -782,7 +801,7 @@ The errors are the same at the page and inside a frame:
 | --- | --- |
 | `INVALID_LOCATOR` | An empty selector, here or in the frame's `locator`. |
 | `INVALID_LOCATOR` | The frame's `locator` gets a second argument. |
-| `INVALID_LOCATOR` | On Chromium, the selector matches one element and it isn't an iframe, such as a placeholder `<div>` that took the iframe's id. It fails at once, even for `toHaveCount(0)`. |
+| `INVALID_LOCATOR` | On Chromium, the selector matches one element and it isn't an `<iframe>` or a frameset's `<frame>`, such as a placeholder `<div>` that took the iframe's id. It fails at once, even for `toHaveCount(0)`. |
 | `LOCATOR_NOT_FOUND` | No frame matches. |
 | `LOCATOR_AMBIGUOUS` | Several elements match, even if only one is an iframe. |
 
@@ -802,7 +821,7 @@ that completes the navigation.
 | --- | --- |
 | `'domcontentloaded'` (default) | The document fires `DOMContentLoaded`. |
 | `'load'` | The page fires `load`. Use this to keep the default wait of the removed `browser.goto()`. |
-| `'networkidle'` | The page has no network connections for at least 500 ms. Background requests can keep this wait open until the timeout. |
+| `'networkidle'` | The page has no network connections for at least 500 ms. Background requests can keep this wait open until the timeout, except when only the URL hash changes on a page that already reached network idle. |
 
 ```ts
 await screen.navigate('/dashboard', { waitUntil: 'load', timeout: 10_000 });
@@ -1443,6 +1462,10 @@ expect(analytics.count).toBe(0);
 - Takes the same patterns as [`waitForRequest`](#waitforrequest), or none to
   record every page request. A predicate here must be synchronous; use an
   async predicate on `tracker.waitFor()` to read a body while matching.
+- A recorded request has the same headers and body as the
+  [`waitForRequest`](#waitforrequest) result: the browser's cookie headers
+  when a [`route`](#route) intercepts it, and, once it settles, the
+  `route.continue` overrides that were sent.
 - Records page, frame, and worker requests, cancelled requests, and static
   assets, but not a service worker's own fetches. A request whose tab closes
   before its response arrives is recorded as failed.

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { launch, prepare, type Context, type Engine } from '@e2e-dev/core';
 import { AgentError } from '@e2e-dev/core/lib/agent/error';
+import { classifyError } from '@e2e-dev/core/lib/internal/errors';
 import { createFakeEngine } from '../helpers/fake-engine.ts';
 import { gate } from '../helpers/gate.ts';
 import type { ScriptedNode } from '../helpers/scripted-scene.ts';
@@ -169,6 +170,7 @@ describe('@e2e-dev/core context opening', { timeout: 30_000 }, () => {
           name: 'AggregateError',
           errors: [{ message: expect.stringContaining('runtime cleanup failed') }],
         });
+        expect(classifyError(failure).message.match(/runtime cleanup failed/g)).toHaveLength(1);
       }
       const directory = String(remove.mock.calls[0]![0]);
       const warnings = channel === 'onEvent' ? onEvent.mock.calls.filter(([event]) => event.type === 'notice').map(([event]) => event.message)
@@ -215,25 +217,16 @@ describe('@e2e-dev/core context opening', { timeout: 30_000 }, () => {
     }
   });
 
-  it('refuses a Blob from another app once the handle names its app, before the engine restores it', async () => {
-    const other = createFakeEngine({ storage: true, app: { url: 'http://127.0.0.1:9/other' } });
-    const mismatched = await (await host(other.engine)).storage.get();
-    const fresh = createFakeEngine({ storage: true, preparedWorkers: 1 });
-    await expect(launch(fresh.engine, { cwd: dir, storage: mismatched })).rejects.toMatchObject({ code: 'SESSION_MISMATCH' });
-    expect(fresh.restoredStates).toEqual([]);
-    expect(fresh.events).toEqual(['prepare', 'start', 'open:0', 'close:0', 'dispose', 'prepare.dispose']);
-  });
-
   it('allows a fresh launch after the first launch rejects storage from another app', async () => {
     const source = await host(createFakeEngine({ storage: true, app: { url: 'http://127.0.0.1:9/other' } }).engine);
     const storage = await source.storage.get();
     const fake = createFakeEngine({ storage: true, preparedWorkers: 1 });
     await using runtime = prepare(fake.engine, { cwd: dir });
     await expect(launch(runtime, { storage })).rejects.toMatchObject({ code: 'SESSION_MISMATCH' });
-    expect(fake.events).toEqual(['prepare', 'start', 'open:0', 'close:0']);
+    expect(fake.events).toEqual([]);
     await using context = await launch(runtime);
     await context.app.open();
-    expect(fake.stats()).toMatchObject({ starts: 1, opens: 2 });
+    expect(fake.stats()).toMatchObject({ starts: 1, opens: 1 });
     expect(fake.restoredStates).toEqual([]);
   });
 
