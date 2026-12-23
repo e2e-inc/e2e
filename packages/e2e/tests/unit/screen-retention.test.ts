@@ -289,11 +289,14 @@ it.each(['screen', 'agent', 'replay'])('confirms whether the tab closed when %s 
   expect((await context.screens())[1]).toMatchObject({ serial });
 });
 
-it.each(['primary close', 'restart', 'reset', 'storage'])('releases windows on %s without waiting for another listing', async (route) => {
+it.each(['primary close', 'restart', 'reset', 'storage', 'reset closing tabs', 'storage closing tabs'])('releases windows on %s without waiting for another listing', async (route) => {
   const fake = createFakeEngine({ screens: { open: true }, navigation: true, storage: true });
   const { fixtures, session } = await attemptFixtures(fake.engine);
   const context = fixtures.context as TestWindowContext & { newScreen(): Promise<WindowScreen> };
   const operation = { signal: new AbortController().signal, timeoutMs: 1_000, origin: 'test' as const };
+  if (route.endsWith('closing tabs')) {
+    fake.screens!.relist((open) => fake.operations.some(({ method }) => method === 'reset' || method === 'storage.set') ? [] : open);
+  }
   const release = async () => {
     if (route === 'primary close') {
       const first = (await context.screens())[0]!;
@@ -304,13 +307,14 @@ it.each(['primary close', 'restart', 'reset', 'storage'])('releases windows on %
     if (route === 'restart') {
       fake.screens!.relist(() => []);
       await session.app.open(operation, { restart: true });
-    } else if (route === 'storage') await context.storage.set(await context.storage.get());
+    } else if (route.startsWith('storage')) await context.storage.set(await context.storage.get());
     else await session.app.reset(operation);
     return new WeakRef(other);
   };
   const ref = await release();
   await collect();
   expect(ref.deref()).toBeUndefined();
+  expect(await context.screens()).toHaveLength(route === 'reset' || route === 'storage' ? 2 : 0);
   expect(context.screen).toBe(fixtures.screen);
 });
 
