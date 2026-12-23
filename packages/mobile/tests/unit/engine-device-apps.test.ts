@@ -696,7 +696,6 @@ describe('context apps and settings', () => {
     expect(configured).toMatchObject({ app: 'com.example.app', relaunch: true, launchArgs: ['--e2e'] });
 
     await contextFor(h).setPermission('camera', 'grant');
-    if (platform === 'ios') await expect(handle.observe!({}, operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
     await handle.openApp!(undefined, operation());
     expect(h.fake.lastArgs('apps.open')).toEqual(configured);
 

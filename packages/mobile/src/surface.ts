@@ -1437,7 +1437,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         const hint = app === this.pinnedApp && this.device?.attached !== true ? ' or call app.close() first' : '';
         throw new TestError('INVALID_ARGUMENT', `the app is already running; pass { restart: true }${hint}`);
       }
-      await this.startApp(app, obj({ relaunch: !running || options.restart === true, launchArguments: options.launchArguments, permissions: options.permissions }), signal);
+      await this.startApp(app, obj({ relaunch: !running, launchArguments: options.launchArguments, permissions: options.permissions }), signal);
       await this.ensureReadable(app, signal, budget);
     });
   }
