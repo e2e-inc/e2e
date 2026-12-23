@@ -144,7 +144,7 @@ function frameMoved(before: PlacedPoint, after: PlacedPoint): boolean {
 }
 
 export async function waitFrames(page: CdpPage, frameIds: readonly string[]): Promise<void> {
-  await Promise.all(frameIds.map((id) => page.evaluateMainWorld<void>(id, nextFrame).catch(() => undefined)));
+  await Promise.all(frameIds.map((id) => page.evaluateEngineWorld<void>(id, nextFrame).catch(() => undefined)));
 }
 
 export async function actionableTarget(
@@ -203,7 +203,7 @@ export async function actionableTarget(
         if (aimed !== undefined) checked = aimed;
       }
     } else {
-      covered = probed.covered === true;
+      covered = probed.covered === true || probed.outside === true;
       if (probed.turned === undefined) return probed.reason;
       const aimed = await beforeDeadline(target, aimAtQuads(target, probed.turned));
       if (aimed === ENDED || target.call.signal.aborted) return reason;

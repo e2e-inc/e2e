@@ -98,6 +98,10 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
         </script>`);
         return;
       }
+      if (request.url === '/placeholder-field') {
+        response.end(`<!doctype html><input id="temp" placeholder="Add item" onfocus="const field = document.createElement('input'); field.id = 'sku'; this.replaceWith(field); field.focus();">`);
+        return;
+      }
       if (request.url === '/equation') {
         response.end(`<!doctype html><math tabindex="0" aria-label="Formula"><mi>x</mi></math><label hidden>Formula input <input value="x"></label><script>
           document.querySelector('math').onkeydown = (event) => { if (event.key === 'Enter') { document.querySelector('label').hidden = false; document.querySelector('input').focus(); } };
@@ -275,6 +279,33 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
       await expect(context.screen.navigate('/empty')).rejects.toMatchObject({ code: 'ACTION_FAILED' });
       await expect(context.screen.navigate('/download')).rejects.toMatchObject({ code: 'ACTION_FAILED' });
     });
+
+    it.runIf(available && browser !== 'webkit')(`taps from the border inset of SVG embedded HTML in ${browser}`, async () => {
+      await using context = await launch(web({ browser, app: { url } }));
+      await context.app.open();
+      for (const [caseZoom, caseViewBox, caseScale] of [[1, '0 0 200 100', 2], [2, '0 0 200 100', 1], [2, '0 0 400 200', 3]] as const) {
+        await context.screen.evaluate(({ zoom, viewBox, scale }) => {
+          document.body.style.margin = '80px';
+          document.body.innerHTML = `
+            <div style="zoom:${zoom}">
+              <svg width="200" height="100" viewBox="${viewBox}">
+                <g transform="scale(${scale})">
+                  <foreignObject width="100" height="60">
+                    <div id="target" style="border:5px solid;width:30px;height:20px">
+                      <button id="inside" style="display:block;width:30px;height:20px;border:0;padding:0">OK</button>
+                    </div>
+                  </foreignObject>
+                </g>
+              </svg>
+            </div>`;
+          document.body.dataset.clicked = '';
+          document.getElementById('inside')!.addEventListener('click', () => { document.body.dataset.clicked = 'inside'; });
+          return null;
+        }, { zoom: caseZoom, viewBox: caseViewBox, scale: caseScale });
+        await context.screen.locator('#target').tap({ position: { x: 2, y: 2 } });
+        expect(await context.screen.evaluate(() => document.body.dataset.clicked ?? ''), `zoom ${caseZoom}, viewBox ${caseViewBox}, scale ${caseScale}`).toBe('inside');
+      }
+    });
   }
 
   it('retries the app URL after a failed first navigation and respects an explicit blank page', async () => {
@@ -391,7 +422,7 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     expect(await context.screen.url()).toBe(`${url}/?step=pay`);
   });
 
-  it('reaches the copy the app swaps in for a field as it takes focus, for focus(), press() and fill()', async () => {
+  it('reaches the field the app swaps in as it takes focus, for focus(), press() and fill()', async () => {
     await using context = await open();
     const formula = context.screen.getByRole('textbox', { name: 'Formula bar' });
     const focusedSelection = () => context.screen.evaluate(() => {
@@ -413,6 +444,9 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     await context.screen.navigate('/lazy-editor?date');
     await context.screen.getByLabel('Formula bar').fill('2027-04-14');
     expect(await context.screen.evaluate(() => document.querySelector('input')!.value)).toBe('2027-04-14');
+    await context.screen.navigate('/placeholder-field');
+    await context.screen.locator('#temp').fill('Coffee');
+    expect(await context.screen.locator('#sku').inputValue()).toBe('Coffee');
   });
 
   it('acts in the frame the page mounts again as focus moves into the old one, for fill() and press(), in and out of process', async () => {
