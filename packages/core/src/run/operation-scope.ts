@@ -57,6 +57,10 @@ export function heldByTrigger<T>(name: string, work: Promise<T>): Promise<T> {
   return work;
 }
 
+export function letGo(work: Promise<unknown>, from: TriggerWait | undefined): void {
+  for (let trigger = from; trigger !== undefined; trigger = trigger.outer) trigger.running.delete(work);
+}
+
 export function runCleanup<T>(run: () => T): T {
   const trigger = currentTrigger();
   return runWithin({ readSignal: NEVER_ABORTS, ...(trigger === undefined ? {} : { trigger: { ...trigger, deadline: undefined } }) }, run);

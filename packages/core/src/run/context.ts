@@ -12,7 +12,7 @@ import { createScreen, type ScreenContext } from '../locator/screen.ts';
 import type { ActionOptions, Agent, App, Keyboard, Screen, ScreenMatcher, WindowScreen } from '../types.ts';
 import type { Context, ContextStorage, WindowScreens } from '../types/context.ts';
 import type { AppLifecycle } from './app.ts';
-import { currentTrigger, readSignal, runCleanup, runWithin, type TriggerWait } from './operation-scope.ts';
+import { currentTrigger, letGo, readSignal, runCleanup, runWithin, type TriggerWait } from './operation-scope.ts';
 import { pinnedEngine, screenLifecycle } from './screen-lifecycle.ts';
 import { redactOpening } from './redact-opening.ts';
 
@@ -216,7 +216,6 @@ interface TriggerLimits {
   readonly cleanupTimeout: number;
 }
 
-/** Runs `trigger`, then `search`. When either fails, cancels the calls the trigger left running and gives them up to `cleanupTimeout` to settle. */
 async function withTrigger<T>(trigger: () => Promise<void>, search: () => Promise<T>, { own, signal, cleanupTimeout }: TriggerLimits): Promise<T> {
   const stop = new AbortController();
   const reading = readSignal();
@@ -232,7 +231,10 @@ async function withTrigger<T>(trigger: () => Promise<void>, search: () => Promis
   } catch (cause) {
     const calls = [...wait.running.values()];
     stop.abort();
-    if (!signal.aborted) await waitAtMost(settled(wait.running), cleanupTimeout);
+    if (!signal.aborted) {
+      await waitAtMost(settled(wait.running), cleanupTimeout);
+      for (const work of wait.running.keys()) letGo(work, outer);
+    }
     if (cause !== TRIGGER_EXPIRED) throw cause;
     throw new TestError('ACTION_FAILED', `context.waitForScreen: the trigger did not finish in time${calls.length === 0 ? '' : `; still running: ${calls.join(', ')}`}`);
   } finally {

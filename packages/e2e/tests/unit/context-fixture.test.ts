@@ -18,9 +18,9 @@ import { openEngineSession } from '../helpers/engine-session.ts';
 import { createFakeEngine, startWith, type FakeEngineBehavior, type FakeEngineHandle, type FakeHandle } from '../helpers/fake-engine.ts';
 import { installFakeModel, judgment } from '../helpers/fake-model.ts';
 
-async function windowed(behavior: FakeEngineBehavior = {}) {
+async function windowed(behavior: FakeEngineBehavior = {}, options: Parameters<typeof attemptFixtures>[1] = {}) {
   const fake = createFakeEngine({ screens: {}, ...behavior });
-  const { fixtures, steps } = await attemptFixtures(fake.engine);
+  const { fixtures, steps } = await attemptFixtures(fake.engine, options);
   return {
     fake,
     fixtures,
@@ -411,6 +411,17 @@ describe('context.waitForScreen', () => {
     }, { timeout: 60 }));
     events.push('failed');
     expect(events).toEqual(['navigated', 'failed']);
+  });
+
+  it('gives input that never settles one cleanup timeout, however many waits surround it', async () => {
+    const { context } = await windowed({ navigation: true, onNavigate: () => new Promise<void>(() => undefined) }, { config: { cleanupTimeout: 300 } });
+    const nested = (levels: number): Promise<unknown> => context.waitForScreen(
+      async () => { await (levels === 0 ? context.screen.navigate('https://example.test/stuck') : nested(levels - 1)); },
+      { timeout: levels === 0 ? 50 : 5_000 },
+    );
+    const startedAt = Date.now();
+    expect(await failure(() => nested(3))).toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('still running: screen.navigate') });
+    expect(Date.now() - startedAt).toBeLessThan(600);
   });
 
   it('fails when the trigger blocked past the deadline, even with a new screen open', async () => {
