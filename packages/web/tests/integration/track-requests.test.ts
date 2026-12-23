@@ -7,7 +7,6 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { TestError } from '@e2e-dev/core/engine';
 import type { RequestTracker } from '../../src/request-tracker.ts';
 import {
-  appAt,
   call,
   drive,
   openHandle,
@@ -95,6 +94,11 @@ function startTestServer(hits: Map<string, number>): Promise<{ server: Server; u
       response.end();
       return;
     }
+    if (pathname === '/api/prefetched') {
+      response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'max-age=60', 'content-length': '11' });
+      response.end('{"sku":"B"}');
+      return;
+    }
     if (pathname === '/api/no-content') {
       response.writeHead(204);
       response.end();
@@ -168,6 +172,11 @@ function startTestServer(hits: Map<string, number>): Promise<{ server: Server; u
       response.end(`<!doctype html><script>window.done = fetch('${url.searchParams.get('api')}?seq=frame', { mode: 'no-cors' })</script>`);
       return;
     }
+    if (pathname === '/csp') {
+      response.writeHead(200, { 'content-type': 'text/html', 'content-security-policy': "img-src 'self'" });
+      response.end('<!doctype html><title>CSP</title><img src="http://localhost:9/pixel.png">');
+      return;
+    }
     if (pathname === '/other') {
       response.writeHead(200, { 'content-type': 'text/html' });
       response.end('<!doctype html><title>Other</title><h1>Other</h1>');
@@ -206,7 +215,7 @@ describe.each(BROWSERS)('context.trackRequests and route times on %s', (browserN
     const started = await startTestServer(hits);
     server = started.server;
     origin = started.url;
-    ({ worker } = await startWorker({ browser: browserName }, { app: appAt(`${origin}/`) }));
+    ({ worker } = await startWorker({ browser: browserName, app: { url: `${origin}/` } }));
   });
 
   afterAll(async () => {
@@ -373,10 +382,10 @@ describe.each(BROWSERS)('context.trackRequests and route times on %s', (browserN
     await expect(done.response!.json()).resolves.toEqual({ released: true });
   });
 
-  it('eagerly buffers bounded response bodies across navigation and handles empty, redirect, and cut responses', async () => {
+  it('eagerly buffers bounded response bodies across navigation and handles empty, redirect, cut, and prefetched responses', async () => {
     await browser.shown.navigate('/');
     const orders = await browser.trackRequests('**/api/orders*');
-    const specials = await browser.trackRequests('**/api/{empty,no-content,redirect,cut}');
+    const specials = await browser.trackRequests('**/api/{empty,no-content,redirect,cut,prefetched}');
 
     await browser.shown.evaluate(async () => {
       await (await fetch('/api/orders?seq=nav', { method: 'POST', body: 'hello' })).text();
@@ -384,11 +393,15 @@ describe.each(BROWSERS)('context.trackRequests and route times on %s', (browserN
       await (await fetch('/api/no-content')).text();
       await (await fetch('/api/redirect')).text();
       await fetch('/api/cut').then((r) => r.text()).catch(() => undefined);
+      const link = document.createElement('link');
+      link.rel = 'prefetch';
+      link.href = '/api/prefetched';
+      document.head.append(link);
       return null;
     });
 
     const orderEntry = await orders.waitFor();
-    await expect.poll(() => specials.count).toBe(4);
+    await expect.poll(() => specials.requests().filter((r) => r.state !== 'pending').length).toBe(5);
     await browser.shown.navigate('/other');
 
     await expect(orderEntry.response!.json()).resolves.toEqual({
@@ -401,11 +414,13 @@ describe.each(BROWSERS)('context.trackRequests and route times on %s', (browserN
     const noContent = specials.requests().find((r) => r.url.endsWith('/api/no-content'))!;
     const redirect = specials.requests().find((r) => r.url.endsWith('/api/redirect'))!;
     const cut = specials.requests().find((r) => r.url.endsWith('/api/cut'))!;
+    const prefetched = specials.requests().find((r) => r.url.endsWith('/api/prefetched'))!;
 
     await expect(empty.response!.text()).resolves.toBe('');
     await expect(noContent.response!.text()).resolves.toBe('');
     await expect(redirect.response!.text()).rejects.toMatchObject({ code: 'ACTION_FAILED' });
     await expect(cut.response!.text()).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+    await expect(prefetched.response!.json()).resolves.toEqual({ sku: 'B' });
 
     await browser.shown.navigate('/');
     const unbuffered = await browser.trackRequests('**/api/orders*', { captureBodies: false });
@@ -471,6 +486,13 @@ describe.each(BROWSERS)('context.trackRequests and route times on %s', (browserN
     expect(abortEntry.error).toBeDefined();
   });
 
+  it.runIf(browserName === 'chromium')('reports a request the Content Security Policy blocked as failed with error "csp"', async () => {
+    const pixels = await browser.trackRequests('**/pixel.png');
+    await browser.shown.navigate('/csp');
+    const entry = await pixels.waitFor();
+    expect(entry).toMatchObject({ state: 'failed', error: 'csp' });
+  });
+
   it('fails a request whose tab closes before its response, so a stopped tracker still settles it', async () => {
     await browser.shown.navigate('/');
     const tracker = await browser.trackRequests('**/api/held');
@@ -488,6 +510,28 @@ describe.each(BROWSERS)('context.trackRequests and route times on %s', (browserN
     const entry = await tracker.waitFor();
     expect(entry).toMatchObject({ state: 'failed', error: expect.any(String) });
     expect(entry.durationMs).toBeGreaterThanOrEqual(0);
+  });
+
+  it.skipIf(browserName === 'firefox')('fails pending page and child-frame requests that a navigation cancels', async () => {
+    await browser.shown.navigate('/');
+    const tracker = await browser.trackRequests('**/api/held');
+    await browser.shown.evaluate(async () => {
+      void fetch('/api/held').catch(() => undefined);
+      const frame = document.createElement('iframe');
+      frame.src = '/other';
+      const loaded = new Promise((resolve) => frame.addEventListener('load', resolve, { once: true }));
+      document.body.append(frame);
+      await loaded;
+      void frame.contentWindow?.fetch('/api/held').catch(() => undefined);
+      return null;
+    });
+    await expect.poll(() => tracker.requests().map((entry) => entry.state)).toEqual(['pending', 'pending']);
+
+    await browser.shown.navigate('/other');
+    await expect.poll(() => tracker.requests().map(({ state, error }) => ({ state, error }))).toEqual([
+      { state: 'failed', error: 'net::ERR_ABORTED' },
+      { state: 'failed', error: 'net::ERR_ABORTED' },
+    ]);
   });
 
   it('records requests from a cross-origin frame and a dedicated worker', async () => {
@@ -628,15 +672,19 @@ describe.each(BROWSERS)('context.trackRequests and route times on %s', (browserN
     expect(hits.get('/api/echo')).toBe(1);
   });
 
-  it('shows the body a route.continue sent in the request waitForRequest returns', async () => {
+  it('shows the body and cookie a routed request sent in waitForRequest and the tracked request', async () => {
     await browser.shown.navigate('/');
+    await browser.shown.evaluate(() => { document.cookie = 'lang=en; path=/'; return null; });
+    const tracker = await browser.trackRequests('**/api/orders*');
     await browser.route('**/api/orders*', (route) => route.continue({ postData: 'final' }));
     const [request, response] = await Promise.all([
       browser.waitForRequest('**/api/orders*'),
       browser.waitForResponse('**/api/orders*'),
       browser.shown.evaluate(() => fetch('/api/orders?seq=continued', { method: 'POST', body: 'draft' }).then(() => null)),
     ]);
-    expect([request.postData, response.request.postData]).toEqual(['final', 'final']);
+    const tracked = await tracker.waitFor();
+    expect([request.postData, response.request.postData, tracked.postData]).toEqual(['final', 'final', 'final']);
+    expect([request.headers['cookie'], tracked.headers['cookie']]).toEqual(['lang=en', 'lang=en']);
     await expect(response.json()).resolves.toMatchObject({ received: 'final' });
   });
 

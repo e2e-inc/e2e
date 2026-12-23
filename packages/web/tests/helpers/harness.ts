@@ -3,7 +3,6 @@ import {
   guardKeyboard,
   navigationLabel,
   TestError,
-  type EngineApp,
   type EngineCall,
   type EngineEvent,
   type EngineLaunchOptions,
@@ -39,21 +38,6 @@ export function call(overrides: Partial<EngineCall> = {}): EngineCall {
   return { signal: new AbortController().signal, timeoutMs: 10_000, origin: 'test', ...overrides };
 }
 
-export function appAt(url: string | undefined, extra: Partial<EngineApp> & { readonly declared?: Record<string, unknown> } = {}): EngineApp {
-  const parsed = url !== undefined && URL.canParse(url) ? new URL(url) : undefined;
-  const file = parsed?.protocol === 'file:';
-  const base = parsed === undefined ? undefined : { href: parsed.href, origin: file ? 'file://' : parsed.origin, basePath: parsed.pathname };
-  const origin = parsed === undefined || file ? undefined : parsed.origin;
-  const site = parsed === undefined || file ? undefined : parsed.hostname;
-  return {
-    ...(base === undefined ? {} : { base }),
-    ...(origin === undefined ? {} : { origin }),
-    ...(site === undefined ? {} : { site }),
-    ...extra,
-    declared: { ...(url === undefined ? {} : { url }), ...extra.declared },
-  };
-}
-
 export interface StartedWorker {
   readonly engine: WebEngine;
   readonly worker: AnyWorker;
@@ -61,13 +45,12 @@ export interface StartedWorker {
 }
 
 export async function startWorker(
-  options: WebOptions | WebEngine = {},
+  options: Partial<WebOptions> | WebEngine = {},
   start: Partial<EngineStartOptions<WebResource>> = {},
 ): Promise<StartedWorker> {
-  const engine = 'name' in options ? options : web(options);
+  const engine = 'name' in options ? options : web({ app: { url: 'http://127.0.0.1/' }, ...options });
   const notices: string[] = [];
   const worker = await engine.start!({
-    app: appAt(undefined),
     projectRoot: process.cwd(),
     headed: false,
     signal: new AbortController().signal,
@@ -232,15 +215,13 @@ export function driverOf(handle: AnySurface, steps: RecordedStep[] = [], timeout
 
 export function fakeChromium(defaultBrowserContextId: string): LaunchedChromium {
   let sequence = 0;
-  let receive!: (message: string) => void;
+  let receive!: (message: unknown) => void;
   const connection = new Connection({
     onMessage(handler) { receive = handler; },
     onClose() {},
     close() {},
-    send(raw) {
-      const { id, method, params, sessionId } = JSON.parse(raw) as {
-        id: number; method: string; params: { browserContextId?: string; targetId?: string }; sessionId?: string;
-      };
+    send({ id, method, params, sessionId }) {
+      const payload = (params ?? {}) as { browserContextId?: string; targetId?: string };
       let result: object = {};
       if (method === 'Browser.getVersion') result = { product: 'Chrome/123', userAgent: 'Chrome/123' };
       if (method === 'Target.getBrowserContexts') result = { browserContextIds: [], defaultBrowserContextId };
@@ -248,13 +229,13 @@ export function fakeChromium(defaultBrowserContextId: string): LaunchedChromium 
       if (method === 'Target.createBrowserContext') result = { browserContextId: `context-${++sequence}` };
       if (method === 'Target.createTarget') {
         const targetId = `page-${++sequence}`;
-        const targetInfo = { type: 'page', targetId, browserContextId: params.browserContextId ?? defaultBrowserContextId, url: 'about:blank' };
-        receive(JSON.stringify({ method: 'Target.attachedToTarget', params: { sessionId: targetId, targetInfo } }));
+        const targetInfo = { type: 'page', targetId, browserContextId: payload.browserContextId ?? defaultBrowserContextId, url: 'about:blank' };
+        receive({ method: 'Target.attachedToTarget', params: { sessionId: targetId, targetInfo } });
         result = { targetId };
       }
-      if (method === 'Target.closeTarget') receive(JSON.stringify({ method: 'Target.detachedFromTarget', params: { sessionId: params.targetId } }));
+      if (method === 'Target.closeTarget') receive({ method: 'Target.detachedFromTarget', params: { sessionId: payload.targetId } });
       if (method === 'Page.getFrameTree') result = { frameTree: { frame: { id: sessionId, url: 'about:blank' } } };
-      receive(JSON.stringify({ id, result }));
+      receive({ id, result });
     },
   });
   return {

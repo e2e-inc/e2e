@@ -26,7 +26,7 @@ const { GATEWAYS } = await import(gatewaysModule) as typeof import('../../src/cl
 const execFileAsync = promisify(execFile);
 const PACKAGE_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const CLI = path.join(PACKAGE_ROOT, 'dist', 'cli', 'bin.js');
-const CONFIG = "import { defineEngine } from 'e2e/engine';\nexport default { targets: [{ name: 'local', engine: defineEngine({ name: 'local', version: '1.0.0', platform: 'test', start: async () => ({ launch: async () => ({ dispose: async () => {} }), dispose: async () => {} }) }) }] };\n";
+const CONFIG = "import { defineEngine } from 'e2e/engine';\nexport default { targets: [{ name: 'local', engine: defineEngine({ name: 'local', version: '1.0.0', platform: 'test', appIdentity: () => 'local', start: async () => ({ launch: async () => ({ dispose: async () => {} }), dispose: async () => {} }) }) }] };\n";
 let dir: string;
 
 function linkPackages(...names: readonly string[]): void {
@@ -148,18 +148,14 @@ describe('initializing standalone projects', () => {
       expect(config.targets).toMatchObject([{ name: 'web', platform: 'web', engine: { name: 'web' } }]);
       expect(readFileSync(path.join(dir, 'e2e.config.ts'), 'utf8')).toContain("model: gateway('openai/gpt-6-luna-fast'),");
       expect(config.agent.model).toMatchObject({ provider: 'gateway', id: 'openai/gpt-6-luna-fast' });
-      expect(config.targets[0]!.app.base).toMatchObject({ origin: appUrl ?? 'http://localhost:3000' });
+      expect(readFileSync(path.join(dir, 'e2e.config.ts'), 'utf8')).toContain("engine: web({ app: { url: process.env.APP_URL ?? 'http://localhost:3000' } })");
       expect(collection.tests.map((test) => ({ title: test.title, file: test.file }))).toEqual([
         { title: 'app opens', file: 'tests/example.e2e.ts' },
       ]);
     },
   );
 
-  it.each([
-    { ci: '', script: 'dev', reuseExisting: true },
-    { ci: '1', script: 'start', reuseExisting: undefined },
-  ])('loads the Next.js scaffold with CI=$ci and starts the $script script', async ({ ci, script, reuseExisting }) => {
-    vi.stubEnv('CI', ci);
+  it('loads the Next.js scaffold with its app server() service', async () => {
     const app = { kind: 'app', framework: 'Next.js', docs: '/frameworks/nextjs', url: 'http://localhost:3100', dev: 'dev', production: { build: 'build', start: 'start' } } as const;
     const scaffold = createScaffold(['web'], undefined, { app, manager: 'pnpm' });
     writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ type: 'module', devDependencies: scaffold.dependencies }));
@@ -170,9 +166,10 @@ describe('initializing standalone projects', () => {
     const config = resolveConfig(raw, { projectRoot: dir, env: {} });
 
     expect(scaffold.needsAppUrl).toBe(false);
-    expect(config.targets[0]!.app.base).toMatchObject({ origin: 'http://localhost:3100' });
-    expect(config.targets[0]!.app.command).toMatchObject({ executable: 'pnpm', args: ['run', script] });
-    expect(config.targets[0]!.app.command?.reuseExisting).toBe(reuseExisting);
+    expect(scaffold.config).toContain("engine: web({ app: { service: 'app' } })");
+    expect(config.targets[0]!.engine.service).toBe('app');
+    const service = config.services.find((entry) => entry.name === 'app');
+    expect(service?.service.autoStart).toBe(false);
   });
 
   it.each([
@@ -193,10 +190,8 @@ describe('initializing standalone projects', () => {
     const config = resolveConfig(raw, { projectRoot: dir, env: {} });
     const collection = await collect(config);
 
-    expect(config.targets[0]!.app).toMatchObject({
-      base: undefined,
-      identity: platform === 'ios' ? 'Settings' : 'com.android.settings',
-    });
+    expect(scaffold.config).toContain(`app: { bundleId: '${platform === 'ios' ? 'Settings' : 'com.android.settings'}' }`);
+    expect(config.targets[0]).not.toHaveProperty('app');
     expect(config.workers).toBe(1);
     expect(config.targets).toMatchObject([{ name: platform, platform, engine: { name: 'mobile' } }]);
     expect(collection.tests.map((test) => test.title)).toEqual(['Settings opens']);
@@ -373,7 +368,7 @@ describe('initializing standalone projects', () => {
     writeFileSync(path.join(dir, 'package.json'), '{}');
     writeFileSync(
       path.join(dir, config),
-      "import { defineEngine } from 'e2e/engine';\n/** @type {import('e2e').E2EConfig} */\nexport default { tests: 'tests/**/*.e2e.js', targets: [{ name: 'local', engine: defineEngine({ name: 'local', version: '1.0.0', platform: 'test', start: async () => ({ launch: async () => ({ dispose: async () => {} }), dispose: async () => {} }) }) }] };\n",
+      "import { defineEngine } from 'e2e/engine';\n/** @type {import('e2e').E2EConfig} */\nexport default { tests: 'tests/**/*.e2e.js', targets: [{ name: 'local', engine: defineEngine({ name: 'local', version: '1.0.0', platform: 'test', appIdentity: () => 'local', start: async () => ({ launch: async () => ({ dispose: async () => {} }), dispose: async () => {} }) }) }] };\n",
     );
     mkdirSync(path.join(dir, 'tests'));
     writeFileSync(path.join(dir, 'tests', 'example.e2e.js'), "import { expect, test } from 'e2e';\n\ntest('plain JavaScript', () => {\n  expect(1 + 1).toBe(2);\n});\n");

@@ -35,11 +35,14 @@ export class SignalLadder {
     };
     const onSigint = handler('SIGINT');
     const onSigterm = handler('SIGTERM');
+    const hangUp = (): void => this.graceful.abort();
     process.on('SIGINT', onSigint);
     process.on('SIGTERM', onSigterm);
+    process.on('SIGHUP', hangUp);
     return () => {
       process.removeListener('SIGINT', onSigint);
       process.removeListener('SIGTERM', onSigterm);
+      process.removeListener('SIGHUP', hangUp);
     };
   }
 }

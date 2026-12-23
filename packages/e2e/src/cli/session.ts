@@ -26,6 +26,7 @@ import {
   parseAppOptions,
   parseCallArgs,
   parseEngineOption,
+  withEngineApp,
   saveImagePart,
   type SavedImage,
 } from './session-args.ts';
@@ -124,12 +125,13 @@ async function runSessionCommand(json: boolean, telemetry: Telemetry, body: (sig
 export function runSessionOpen(version: string, flags: SessionOpenFlags, telemetry: Telemetry): Promise<number> {
   const json = flags.json === true;
   return runSessionCommand(json, telemetry, async (signal) => {
-    if (flags.url !== undefined && flags.engine === undefined) {
-      throw new ConfigurationError('INVALID_ARGUMENT', 'e2e session open: --url requires --engine');
+    if (flags.engine === undefined) {
+      if (flags.url !== undefined) throw new ConfigurationError('INVALID_ARGUMENT', 'e2e session open: --url requires --engine');
+      if (flags.app !== undefined) throw new ConfigurationError('INVALID_ARGUMENT', 'e2e session open: --app requires --engine');
     }
     const cwd = process.cwd();
-    const engine = flags.engine === undefined ? undefined : parseEngineOption(flags.engine);
     const app = parseAppOptions({ app: flags.app, url: flags.url }, cwd);
+    const engine = flags.engine === undefined ? undefined : withEngineApp(parseEngineOption(flags.engine), app);
     const resolvedConfig = flags.config === undefined ? undefined : path.resolve(cwd, flags.config);
     const openOptions: OpenSessionOptions = {
       ...(flags.attach === undefined ? {} : { attach: flags.attach, cwd }),
@@ -139,7 +141,6 @@ export function runSessionOpen(version: string, flags: SessionOpenFlags, telemet
       ...(flags.path === undefined ? {} : { path: flags.path }),
       ...(flags.test === undefined ? {} : { test: flags.test }),
       ...(engine === undefined ? {} : { engine }),
-      ...(app === undefined ? {} : { app }),
     };
     validateOpenSessionOptions(openOptions, sessionHints('cli'));
     const checked = OpenSessionSchema.safeParse(openOptions);
@@ -206,19 +207,23 @@ export function runSessionList(version: string, flags: SessionListFlags, telemet
   });
 }
 
+function daemonLookupOptions(version: string, flags: SessionToolsFlags | SessionCallFlags | SessionCloseFlags, signal: AbortSignal) {
+  return {
+    cwd: process.cwd(),
+    version,
+    configPath: flags.config,
+    session: flags.session,
+    env: process.env,
+    signal,
+  };
+}
+
 export function runSessionTools(version: string, tool: string | undefined, flags: SessionToolsFlags, telemetry: Telemetry): Promise<number> {
   const json = flags.json === true;
   return runSessionCommand(json, telemetry, async (signal) => {
     requireNonEmpty('--session', flags.session);
     requireNonEmpty('tool name', tool);
-    const meta = await requireLiveDaemon({
-      cwd: process.cwd(),
-      version,
-      configPath: flags.config,
-      session: flags.session,
-      env: process.env,
-      signal,
-    });
+    const meta = await requireLiveDaemon(daemonLookupOptions(version, flags, signal));
     const reply = await sendDaemonRequest(
       meta,
       version,
@@ -266,14 +271,7 @@ export function runSessionCall(
       readStdin: () => readAllStdin(signal),
     });
 
-    const meta = await requireLiveDaemon({
-      cwd: process.cwd(),
-      version,
-      configPath: flags.config,
-      session: flags.session,
-      env: process.env,
-      signal,
-    });
+    const meta = await requireLiveDaemon(daemonLookupOptions(version, flags, signal));
 
     const reply = await sendDaemonRequest(
       meta,
@@ -356,14 +354,7 @@ export function runSessionClose(version: string, flags: SessionCloseFlags, telem
   const json = flags.json === true;
   return runSessionCommand(json, telemetry, async (signal) => {
     requireNonEmpty('--session', flags.session);
-    const meta = await resolveLiveDaemon({
-      cwd: process.cwd(),
-      version,
-      configPath: flags.config,
-      session: flags.session,
-      env: process.env,
-      signal,
-    });
+    const meta = await resolveLiveDaemon(daemonLookupOptions(version, flags, signal));
 
     if (meta === undefined) {
       if (flags.session !== undefined) {

@@ -4,7 +4,7 @@ import { firefox, webkit } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { BrowserName } from '../../src/index.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
-import { appAt, driverOf, call, focusOpened, openHandle, startWorker, type Driver, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
+import { driverOf, call, focusOpened, openHandle, startWorker, type Driver, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
 const operation = () => call({ timeoutMs: 30_000 });
 
@@ -24,7 +24,7 @@ describe.each(browsers)('history moves in $name', ({ name, installed }) => {
   beforeAll(async () => {
     if (!installed) return;
     app = await startFixtureApp();
-    ({ worker } = await startWorker({ browser: name }, { app: appAt(`${app.url}/`) }));
+    ({ worker } = await startWorker({ app: { url: `${app.url}/` }, browser: name }));
   });
 
   afterAll(async () => {
@@ -290,6 +290,29 @@ describe.each(browsers)('history moves in $name', ({ name, installed }) => {
           const superseded = expect.objectContaining({ code: 'ENGINE_FAILURE' });
           expect(result).toMatchObject(name === 'chromium' ? { status: 'fulfilled' } : { status: 'rejected', reason: superseded });
           await expect.poll(() => browser.shown.url()).toBe(`${app.url}/form`);
+        } finally {
+          release();
+        }
+      });
+    });
+
+    it.skipIf(!installed)('navigate to a fragment of the current page supersedes a pending slow navigation and lands on the fragment', async () => {
+      await attempt(async (browser) => {
+        await browser.shown.navigate('/');
+        let arrived!: () => void;
+        const requested = new Promise<void>((resolve) => { arrived = resolve; });
+        let release!: () => void;
+        const released = new Promise<void>((resolve) => { release = resolve; });
+        await browser.route('**/slow', async (route) => {
+          arrived();
+          await released;
+          await route.continue().catch(() => undefined);
+        });
+        try {
+          await inPage(browser, "location.href = '/slow'");
+          await requested;
+          await browser.shown.navigate('/#settings');
+          expect(await browser.shown.url()).toBe(`${app.url}/#settings`);
         } finally {
           release();
         }

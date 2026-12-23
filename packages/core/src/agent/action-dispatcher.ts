@@ -7,10 +7,11 @@ import { sleep } from '../internal/time.ts';
 import { clampToViewport, requireFinitePoint, requireViewportSize, viewportShare } from '../internal/geometry.ts';
 import type { ActionEvent, ActionHook, BeforeActionHook, ClickOptions, JsonValue, ScrollDirection, Secret } from '../types.ts';
 import { PROJECT_TOOL_EVENT_PREFIX, READ_ONLY_GRAMMAR, type GrammarActionName } from './action-names.ts';
-import { actionEvent, containerText, describeAction, describeTarget, withinKey, type PlacedPoint, type Placement, type RecordableAction } from './actions.ts';
+import { actionEvent, containerText, describeAction, describeTarget, withinKey, type FillSource, type PlacedPoint, type Placement, type RecordableAction } from './actions.ts';
 import { describePosition, hasTwinsWithoutTestId, matchedTierRank, relocateDescriptor } from '../cache/relocate.ts';
 import type { CompletedToolCall } from '../cache/recorder.ts';
 import { jsonWords, plainToolOutput, sanitizeToolInput } from '../cache/tool-call.ts';
+import type { ParamTemplate } from '../cache/template.ts';
 import { appNavigation } from '../cache/route.ts';
 import { isTapActionName, type DerivedReason, type NodeActionName, type PointActionName, type PointPathActionName, type RecordedAction } from '../cache/trace.ts';
 import { derivedJoinReason, derivedReason } from './derived.ts';
@@ -25,12 +26,14 @@ import {
 } from './executor.ts';
 import type { AgentContext } from './invocation.ts';
 import type { ObservationFeed, Resolved } from './observation-feed.ts';
+import { ReplayTarget } from './replay.ts';
 import { resolveScrollTarget } from './scroll-target.ts';
 import type { OperationQueue } from '../internal/operation-queue.ts';
 import { instrumentPhase, recordPolicyEvent } from './phases.ts';
 import { describePointAction, describePointDrag, describePointHit, hitTest, POINT_VERBS, type PointProse } from './point-tap.ts';
 import { nodeReading, normalizeReading, pageLanded, pageMoved, readPage, type PageReading } from './reading.ts';
 import { SETTLE_POLL_MS, type AgentObservation, type RedactedNode, type SemanticAgentObservation } from './observation.ts';
+import { fillWithKeyboardRecovery } from './fill.ts';
 import { authorizeSecretFill } from './secrets.ts';
 import { changeWaitAfter, HELD_STILL_MS, SETTLE_AFTER } from './settle-policy.ts';
 import type { StepAccounting } from './step-accounting.ts';
@@ -98,6 +101,7 @@ export interface ActionDispatcherOptions {
   readonly instruction: string;
   readonly params: Readonly<Record<string, JsonValue>> | undefined;
   readonly secrets: ReadonlyMap<string, Secret>;
+  readonly templates?: readonly ParamTemplate[];
   readonly trace: () => StepTraceSession | undefined;
   readonly onAction?: ActionHook | undefined;
   readonly onBeforeAction?: BeforeActionHook | undefined;
@@ -134,8 +138,9 @@ export class ActionDispatcher {
       longPress: (target) => this.nodeVerb('longPress', target),
       secondaryTap: (target, click) => this.nodeVerb('secondaryTap', target, click),
       hover: (target) => this.nodeVerb('hover', target),
-      type: (target, value) => this.type(target, value),
-      typeSecret: (target, name) => this.typeSecret(target, name),
+      type: (target, value) => this.fill(target, { kind: 'literal', value }),
+      typeParam: (target, path) => this.typeParam(target, path),
+      typeSecret: async (target, name) => this.fill(target, { kind: 'secret', secret: this.declaredSecret(name) }),
       press: (target, key) => this.press(target, key),
       select: (target, value) => this.select(target, value),
       check: (target, checked) => this.check(target, checked),
@@ -223,7 +228,7 @@ export class ActionDispatcher {
       });
       if (control !== undefined) {
         const target = { id: control.ref.id };
-        await this.runActionNow(nodeVerb, () => this.targeted(this.feed.resolve(target), (node) => this.performNode(nodeVerb, node)));
+        await this.runActionNow(nodeVerb, () => this.targeted(target, (node) => this.performNode(nodeVerb, node)));
         return { point: clamped, target, summary };
       }
       if (!this.verbs.has(verb)) {
@@ -276,7 +281,7 @@ export class ActionDispatcher {
       if (byId) {
         const source = { id: fromHit.control.ref.id };
         const destination = { id: toHit.control.ref.id };
-        await this.runActionNow('dragTo', () => this.targeted(this.feed.resolve(source), (node) => this.dragOnto(node, destination)));
+        await this.runActionNow('dragTo', () => this.targeted(source, (node) => this.dragOnto(node, destination)));
         return { from: start, to: end, source, destination, summary };
       }
       if (!this.verbs.has(verb)) {
@@ -471,13 +476,24 @@ export class ActionDispatcher {
     });
   }
 
-  private type(target: ExecutorTarget, value: string): Promise<void> {
-    if (typeof value !== 'string') {
+  private typeParam(target: ExecutorTarget, path: string): Promise<'filled' | 'keyboard'> {
+    const input = this.options.templates?.find(({ pointer }) => pointer === path);
+    if (input === undefined) throw new TestError('INVALID_ARGUMENT', 'typeParam requires a JSON Pointer listed in step.inputParams');
+    return fillWithKeyboardRecovery(
+      () => this.fill(target, { kind: 'param', ...input }),
+      this.actions, target, input.value, !this.accounting.replayingTrace && this.verbs.has('typeText'),
+    );
+  }
+
+  private fill(target: ExecutorTarget, source: FillSource): Promise<void> {
+    if (source.kind === 'literal' && typeof source.value !== 'string') {
       throw new TestError('INVALID_ARGUMENT', 'type value must be a string');
     }
-    return this.commitTargeted('type', target, async (node) => {
-      await this.session.perform(node.ref, { kind: 'fill', value, sensitive: false }, this.accounting.actionOperation());
-      return { name: 'type', node, value };
+    const name = source.kind === 'secret' ? 'typeSecret' : 'type';
+    return this.commitTargeted(name, target, async (node) => {
+      const value = source.kind === 'secret' ? await authorizeSecretFill(this.policyHost(), this.runtime, source.secret, node) : source.value;
+      await this.session.perform(node.ref, { kind: 'fill', value, sensitive: source.kind === 'secret' }, this.accounting.actionOperation());
+      return source.kind === 'secret' ? { name: 'typeSecret', node, secret: source.secret.name } : { name: 'type', node, source };
     });
   }
 
@@ -507,9 +523,9 @@ export class ActionDispatcher {
     };
     if (target === undefined) return this.runAction('scroll', viewport);
     await this.runAction('scroll', async () => {
-      const resolved = resolveScrollTarget(this.feed, target);
+      const resolved = target instanceof ReplayTarget ? this.feed.resolve(target) : resolveScrollTarget(this.feed, target);
       if (resolved === undefined) return viewport();
-      return this.targeted(resolved, async (node, observation) => {
+      return this.targeted(target, async (node, observation) => {
         await this.session.perform(
           node.ref,
           { kind: 'swipe', direction, ...SWIPE },
@@ -521,7 +537,7 @@ export class ActionDispatcher {
           node,
           ...(node.rect === undefined ? {} : { spans: viewportShare(node.rect, observation.viewport) }),
         };
-      });
+      }, resolved);
     });
   }
 
@@ -640,16 +656,16 @@ export class ActionDispatcher {
     if (URL.canParse(trimmed, CREDENTIAL_PROBE_BASE)) {
       const parsed = new URL(trimmed, CREDENTIAL_PROBE_BASE);
       if (parsed.username !== '' || parsed.password !== '') {
-        throw new ConfigurationError('POLICY_DENIED', 'navigate refuses a URL with credentials; configure app.basicAuth instead');
+        throw new ConfigurationError('POLICY_DENIED', 'navigate refuses a URL with credentials');
       }
     }
     await this.runAction('navigate', async () => {
       await this.session.app.navigate(trimmed, this.accounting.operation());
-      return { name: 'navigate', url: appNavigation(trimmed, this.runtime.app.base?.origin) };
+      return { name: 'navigate', url: appNavigation(trimmed, this.runtime.engine.session.baseUrl?.origin) };
     });
   }
 
-  private async typeSecret(target: ExecutorTarget, name: string): Promise<void> {
+  private declaredSecret(name: string): Secret {
     const secret = this.options.secrets.get(name);
     if (secret === undefined) {
       throw new AgentError(
@@ -657,15 +673,7 @@ export class ActionDispatcher {
         `secret "${name}" was not declared in this step's params; only declared secrets can be filled`,
       );
     }
-    await this.commitTargeted('typeSecret', target, async (node) => {
-      const plaintext = await authorizeSecretFill(this.policyHost(), this.runtime, secret, node);
-      await this.session.perform(
-        node.ref,
-        { kind: 'fill', value: plaintext, sensitive: true },
-        this.accounting.actionOperation(),
-      );
-      return { name: 'typeSecret', node, secret: name };
-    });
+    return secret;
   }
 
   private runAction(name: GrammarActionName, body: () => Promise<RecordableAction>): Promise<void> {
@@ -709,14 +717,15 @@ export class ActionDispatcher {
     if (trace === undefined) return;
     if (!this.accounting.replayingTrace && (action.name === 'type' || action.name === 'typeText')) {
       const focusedPurpose = this.feed.oneTimeCodeShown ? 'one-time-code' : undefined;
-      const derived = derivedReason(action.value, this.options.instruction, this.options.params, {
+      const value = action.name === 'typeText' ? action.value : action.source.value;
+      const derived = derivedReason(value, this.options.instruction, this.options.params, {
         ...this.feed.evidence(),
         inputPurpose: action.name === 'type' ? action.node.inputPurpose : focusedPurpose,
       });
       const index = trace.recordedCount;
       if (derived === undefined) trace.record(action);
       else trace.recordDerivedGap(derived);
-      this.joinTyped(trace, index, action.value);
+      this.joinTyped(trace, index, value);
       return;
     }
     if (!keepsTypedRun(action)) this.typedRun = [];
@@ -797,12 +806,13 @@ export class ActionDispatcher {
     target: ExecutorTarget,
     perform: (node: RedactedNode) => Promise<RecordableAction>,
   ): Promise<void> {
-    return this.runAction(name, () => this.targeted(this.feed.resolve(target), perform));
+    return this.runAction(name, () => this.targeted(target, perform));
   }
 
   private async targeted(
-    resolved: Resolved,
+    target: ExecutorTarget,
     perform: (node: RedactedNode, observation: SemanticAgentObservation) => Promise<RecordableAction>,
+    resolved = this.feed.resolve(target),
   ): Promise<RecordableAction> {
     let { node, observation } = resolved;
     let sawSemanticTwins = false;
@@ -834,7 +844,7 @@ export class ActionDispatcher {
         const allowGlobalStrict = targetTestId === undefined ? !sawGlobalAmbiguity : !otherNodeTestIds.has(targetTestId);
         const relocated =
           relocations < MAX_STALE_RELOCATIONS
-            ? await this.feed.relocate(node, observation, retryPlacement, allowGlobalStrict)
+            ? await this.feed.relocate(node, target, observation, retryPlacement, allowGlobalStrict)
             : undefined;
         if (relocated === undefined) {
           throw new AgentError('LOCATOR_NOT_FOUND', 'the target node left the screen before the action reached it', {

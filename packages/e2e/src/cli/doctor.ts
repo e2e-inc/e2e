@@ -1,7 +1,6 @@
 import picocolors from 'picocolors';
 import { loadAiSdk } from '@e2e-dev/core/lib/agent/ai-sdk';
 import { AgentError, isAgentError } from '@e2e-dev/core/lib/agent/error';
-import { engineApp } from '@e2e-dev/core/lib/config/app';
 import { modelLabel, type ResolvedAgentConfig, type ResolvedModel } from '@e2e-dev/core/lib/config/agent';
 import { discoverConfig, loadConfigModule, missingConfigError } from '../config/load.ts';
 import { type ResolvedConfig } from '../config/project.ts';
@@ -16,7 +15,7 @@ import { GATEWAYS } from './init/gateways.ts';
 import { loginOf } from '../oauth/login-model.ts';
 import type { ProviderId } from '../oauth/providers.ts';
 import { bounded } from '../report/format.ts';
-import { redactError, registerStaticSecrets } from '@e2e-dev/core/lib/run/secrecy';
+import { redactError } from '@e2e-dev/core/lib/run/secrecy';
 import type { RunnerOutput } from '../run/process-output.ts';
 
 const DOCTOR_SCHEMA_VERSION = 'doctor-1';
@@ -141,7 +140,6 @@ async function loadConfig(options: DoctorOptions): Promise<ResolvedConfig> {
     if (discovered.configPath === undefined) throw missingConfigError(options.cwd);
     const raw = await loadConfigModule(discovered.configPath);
     const config = resolveConfig(raw, { projectRoot: discovered.projectRoot, configPath: discovered.configPath, env: options.env, cli: {} });
-    registerStaticSecrets(config.allSecrets);
     return config;
   });
 }
@@ -159,7 +157,6 @@ async function engineChecks(target: ResolvedTarget, config: ResolvedConfig, opti
   const pending = Promise.resolve().then(() =>
     hook({
       projectRoot: config.projectRoot,
-      app: engineApp(target.app),
       headed: options.headed,
       signal,
       onEvent: (event) => options.notice(target.name, event.message),

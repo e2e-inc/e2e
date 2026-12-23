@@ -24,11 +24,20 @@
           "id": "not-a-uuid",
           "status": "passed",
           "exitCode": 0,
-          "configDigest": "short"
+          "projectDigest": "short"
         }
       ]
     },
-    "targets": [],
+    "targets": [
+      {
+        "id": "web",
+        "index": 0,
+        "platform": "web",
+        "appIdentity": "",
+        "environment": "test",
+        "engine": { "name": "web", "version": "1.0.0" }
+      }
+    ],
     "serialGroups": [
       { "attempts": [{ "shard": 0 }] }
     ],

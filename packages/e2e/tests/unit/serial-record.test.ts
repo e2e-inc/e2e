@@ -51,33 +51,16 @@ function makeTarget(name: string, index: number): ResolvedTarget {
     index,
     platform: 'web',
     engine: stubEngine('web'),
-    app: {
-      base: undefined,
-      portRequest: undefined,
-      site: undefined,
-      environment: 'test',
-      identity: undefined,
-      basicAuth: undefined,
-      appIdentity: undefined,
-      declared: {},
-      command: undefined,
-      readyUrl: undefined,
-    },
-    declaredApp: {
-      url: undefined,
-      basicAuth: undefined,
-      identity: undefined,
-      environment: undefined,
-      command: undefined,
-      readyUrl: undefined,
-      appIdentity: undefined,
-      declared: {},
-    },
+    appIdentity: 'stub',
+    environment: 'test',
     needs: [],
     trace: { mode: 'off', source: 'default' },
     video: { mode: 'off', source: 'default' },
     fullyParallel: false,
     failOnAppError: false,
+    tests: ['tests/**/*.e2e.ts'],
+    grep: undefined,
+    grepInvert: undefined,
   };
 }
 
@@ -104,7 +87,6 @@ function serialPairs(target: ResolvedTarget): TestTargetPair[] {
       parallel: { declared: false, ordered: undefined, suiteHooks: false },
       serialId: `${file}::wizard`,
       selected: true,
-      focused: false,
     };
     return { test, target, agent: 'default', repeat: 0, options: OPTIONS, disposition: 'run', skip: undefined };
   });

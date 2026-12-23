@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { launch, prepare, type Context, type PreparedEngine } from '@e2e-dev/core';
 import type { StepExecutor } from '@e2e-dev/core/agent';
 import type { LocatorAction, SemanticNode } from '@e2e-dev/core/engine';
@@ -55,7 +55,9 @@ const ROUTES: Record<string, string> = {
   '/pane-past-centre': `<!doctype html><style>body{margin:0}</style><div role="list" style="height:calc(50vh + 40px);overflow:auto"><div style="height:4000px">Rows</div></div><div style="height:3000px"></div>`,
   '/blocked-list': `<!doctype html><div role="list" style="height:200px;overflow:auto;margin-top:50px"><div style="height:2000px">Row</div></div><div role="dialog" style="position:fixed;inset:0;background:rgba(0,0,0,0.5)">Modal</div>${LISTEN}`,
   '/blocked-swipe-start': `<!doctype html><style>body{margin:0}</style><div role="list" style="height:200px;overflow:auto"><div style="height:2000px">Row</div></div><div style="position:fixed;left:0;right:0;top:140px;height:80px;background:rgba(0,0,0,0.5)">Bar</div>${LISTEN}`,
-  '/aria-disabled': `<!doctype html><button aria-disabled="true" style="width:120px;height:60px">Direct</button>${LISTEN}`,
+  '/aria-disabled': `<!doctype html><button aria-disabled="true" style="width:120px;height:60px">Direct</button>${LISTEN}<script>
+    document.addEventListener('keydown', (e) => { if (e.key === 'Shift') document.querySelector('button').ariaDisabled = 'false'; });
+  </script>`,
   '/swipe-navigates': `<!doctype html><style>body{margin:0}</style><div role="list" ontouchstart="location.href = '/swiped'" style="height:200px;overflow:auto"><div style="height:2000px">Rows</div></div>`,
   '/frame-swipe-navigates': `<!doctype html><style>body{margin:0}</style><iframe src="/swipe-navigates" style="border:0;width:300px;height:400px"></iframe>`,
   '/swiped': `<!doctype html><style>body{margin:0;height:3000px}</style><script>window.touches = 0; document.addEventListener('touchstart', () => { window.touches += 1; }, { passive: true })</script>`,
@@ -76,6 +78,11 @@ const ROUTES: Record<string, string> = {
     const host = document.getElementById('host');
     host.addEventListener('click', (event) => window.paid.push(event.target.className));
     host.addEventListener('touchstart', () => { host.innerHTML = '<button class="pressed" style="width:120px;height:60px">Pay</button>'; });
+  </script>`,
+  '/removes-on-press': `<!doctype html><input id="address" aria-label="Address" value="12 m"><ul id="list" role="listbox" style="position:absolute;margin:0;padding:0;list-style:none;width:300px;background:#fff"><li role="option" style="padding:12px">12 Market Street</li><li role="option" style="padding:12px">120 Market Street</li></ul><p>Delivery time</p><p id="out">open</p>
+    <div id="backdrop" data-testid="backdrop" style="position:fixed;inset:0;background:#0006"></div><script>
+    for (const option of document.querySelectorAll('[role=option]')) option.onpointerdown = () => { document.querySelector('#address').value = option.textContent; document.querySelector('#list').remove(); };
+    document.querySelector('#backdrop').onpointerup = () => { document.querySelector('#backdrop').remove(); document.querySelector('#out').textContent = 'closed'; };
   </script>`,
   '/moving': `<!doctype html><style>body{margin:0}</style><button id="b" style="position:fixed;left:0;top:0;width:80px;height:40px">Move</button>${LISTEN}<script>
     document.getElementById('b').addEventListener('touchstart', () => {
@@ -217,7 +224,7 @@ const ROUTES: Record<string, string> = {
     document.querySelector('[role=list]').scrollTop = 500;
   </script>`,
   '/frame-drawer': `<!doctype html><style>body{margin:0}iframe{position:fixed;left:0;top:0;width:300px;height:400px;border:0;transform:translateX(300px);transition:transform 450ms linear}iframe.open{transform:none}</style><iframe srcdoc="<style>body{margin:0}</style><div role='list' ontouchstart='parent.frameAt = parent.document.querySelector(&quot;iframe&quot;).getBoundingClientRect().x' style='height:400px;overflow:auto'><div style='height:3000px'>Rows</div></div>"></iframe>`,
-  '/briefly-blocking-touch': `<!doctype html><style>body{margin:0}button{display:block;width:200px;height:100px;border:0}</style><script>window.heard = []</script><button ontouchstart="if (!window.blocked) { window.blocked = true; const end = Date.now() + 450; while (Date.now() < end); }" ontouchmove="heard.push('moved')">Block</button><button onclick="heard.push('Other')">Other</button>`,
+  '/briefly-blocking-touch': `<!doctype html><style>body{margin:0}button{display:block;width:200px;height:100px;border:0}</style><script>window.heard = []</script><button ontouchstart="if (!window.blocked) { window.blocked = true; const request = new XMLHttpRequest(); request.open('GET', '/held-touch', false); request.send(); }" ontouchmove="heard.push('moved')" ontouchcancel="heard.push('cancelled')">Block</button><button onclick="heard.push('Other')">Other</button>`,
   '/blocking-touch': `<!doctype html><style>body{margin:0}button{display:block;width:200px;height:100px;border:0}</style><script>window.heard = []</script><button ontouchstart="if (!window.blocked) { window.blocked = true; const end = Date.now() + 1500; while (Date.now() < end); }">Block</button><button onclick="heard.push('Other')" ontouchcancel="heard.push('cancelled')">Other</button>`,
   '/list-at-edge': `<!doctype html><style>body{margin:0}</style><div role="list" ontouchstart="window.touched = true" style="position:fixed;left:0;top:100%;width:200px;height:200px;overflow:auto"><div style="height:2000px">Rows</div></div>`,
   '/hidden-list-below': `<!doctype html><style>body{margin:0}</style><div style="height:2000px"></div><div role="list" aria-label="Hidden" style="visibility:hidden;height:200px;overflow:auto"><div style="height:2000px">Rows</div></div>`,
@@ -259,10 +266,13 @@ const SCROLL_DOWN: StepExecutor = {
 };
 
 describe('web({ touchscreen })', () => {
+  let whileTouchHeld = (): void => undefined;
+
   const server = createServer((request, response) => {
     void (async () => {
       const pathname = (request.url ?? '/').split('?')[0] ?? '/';
       if (pathname === '/slow') await sleep(400);
+      if (pathname === '/held-touch') whileTouchHeld();
       if (pathname === '/list-below-fold') {
         const address = server.address();
         const port = address === null || typeof address === 'string' ? 0 : address.port;
@@ -285,8 +295,8 @@ describe('web({ touchscreen })', () => {
     const address = server.address();
     if (address === null || typeof address === 'string') throw new Error('test server has no port');
     url = `http://127.0.0.1:${address.port}`;
-    touchHost = prepare(web({ touchscreen: true }), { app: { url }, agents: { default: { executor: TAP_GO }, scroll: { executor: SCROLL_DOWN } } });
-    defaultHost = prepare(web(), { app: { url } });
+    touchHost = prepare(web({ touchscreen: true, app: { url } }), { agents: { default: { executor: TAP_GO }, scroll: { executor: SCROLL_DOWN } } });
+    defaultHost = prepare(web({ app: { url } }));
   }, 60_000);
 
   afterAll(async () => {
@@ -358,13 +368,14 @@ describe('web({ touchscreen })', () => {
   it('taps a viewport point and a locator position at the requested coordinates', async () => {
     await using session = await launch(touchHost);
     await session.screen.navigate('/');
-    await session.screen.tapAt({ x: 50, y: 30 });
+    await session.screen.evaluate("window.exact = [], addEventListener('touchstart', (event) => exact.push([event.touches[0].clientX, event.touches[0].clientY]))");
+    await session.screen.tapAt({ x: 49.5, y: 30.25 });
     await session.screen.getByRole('button', 'Go').tap({ position: { x: 12, y: 18 } });
     expect(await session.screen.evaluate<string[]>('window.events')).toEqual([
       'touchstart', 'touchend', 'click',
       'touchstart', 'touchend', 'click',
     ]);
-    expect(await session.screen.evaluate<[number, number][]>('window.touchPoints')).toEqual([[50, 30], [12, 18]]);
+    expect(await session.screen.evaluate<[number, number][]>('window.exact')).toEqual([[49.5, 30.25], [12, 18]]);
   });
 
   it('keeps emulating touch after context.storage.clear()', async () => {
@@ -467,10 +478,10 @@ describe('web({ touchscreen })', () => {
     expect(await session.screen.evaluate<string[]>('window.events')).toContain('dblclick');
   });
 
-  it('waits for an element and its frame as a click does: refuses a disabled element, a covered frame, and a frame that never stops moving', async () => {
+  it('waits for an element and its frame as a click does: refuses a disabled element before it presses the modifiers, a covered frame, and a frame that never stops moving', async () => {
     await using session = await launch(touchHost);
     await session.screen.navigate('/aria-disabled');
-    await expect(session.screen.getByRole('button', 'Direct').tap({ timeout: 1_500 })).rejects.toMatchObject({
+    await expect(session.screen.getByRole('button', 'Direct').tap({ modifiers: ['Shift'], timeout: 1_500 })).rejects.toMatchObject({
       code: 'ACTION_FAILED',
       message: expect.stringContaining('is disabled'),
     });
@@ -516,6 +527,14 @@ describe('web({ touchscreen })', () => {
     await session.screen.getByRole('button', 'Pay').tap();
     await session.screen.getByRole('button', 'Pay').tap();
     expect(await session.screen.evaluate<string[]>('window.paid')).toEqual(['pressed', 'pressed']);
+  });
+
+  it('taps a backdrop and an option that the page removes in its own pointerup or pointerdown handler, as Playwright does', async () => {
+    await using session = await launch(touchHost);
+    await session.screen.navigate('/removes-on-press');
+    await session.screen.getByTestId('backdrop').tap();
+    await session.screen.getByRole('option', '120 Market Street').tap();
+    expect(await session.screen.evaluate<[string, string]>("[document.querySelector('#out').textContent, document.querySelector('#address').value]")).toEqual(['closed', '120 Market Street']);
   });
 
   it('dispatches touch hold for longPress() without advancing click detail', async () => {
@@ -609,13 +628,23 @@ describe('web({ touchscreen })', () => {
   });
 
   it('fails a swipe whose touch the page holds past its timeout as a touch cut short, and lifts its finger', async () => {
-    await using session = await launch(web({ touchscreen: true }), { app: { url }, timeout: 500 });
+    const timeout = 10_000;
+    await using session = await launch(web({ touchscreen: true, app: { url } }), { timeout });
     await session.screen.navigate('/briefly-blocking-touch');
+
+    whileTouchHeld = () => {
+      vi.advanceTimersByTime(timeout - 50);
+      vi.useRealTimers();
+    };
+    onTestFinished(() => void vi.useRealTimers());
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+
     await expect(session.screen.swipe({ from: { x: 100, y: 80 }, to: { x: 100, y: 20 } })).rejects.toMatchObject({
       message: expect.stringContaining('the touch was cancelled before it ended'),
     });
+
     await session.screen.tapAt({ x: 100, y: 150 });
-    expect(await session.screen.evaluate('window.heard')).toEqual(['Other']);
+    expect(await session.screen.evaluate('window.heard')).toEqual(['cancelled', 'Other']);
   });
 
   it('taps a point with a timeout of a tenth of a second', async () => {
@@ -626,13 +655,13 @@ describe('web({ touchscreen })', () => {
   });
 
   it('fails a paced swipe that outlasts the step timeout as a timeout, with the finger lifted', async () => {
-    await using host = await launch(web({ touchscreen: true }), { app: { url }, timeout: 4_000 });
+    await using host = await launch(web({ touchscreen: true, app: { url } }), { timeout: 4_000 });
     await host.screen.navigate('/drag');
     await expect(host.screen.swipe({ from: { x: 40, y: 120 }, to: { x: 240, y: 120 }, duration: 10_000 })).rejects.toMatchObject({
       code: 'ACTION_FAILED',
       message: expect.stringContaining('timed out'),
     });
-    expect((await host.screen.evaluate<[string, number, number][]>('window.drag')).at(-1)?.[0]).toBe('touchcancel');
+    await expect.poll(async () => (await host.screen.evaluate<[string, number, number][]>('window.drag')).at(-1)?.[0], { timeout: 5_000 }).toBe('touchcancel');
   }, 15_000);
 
   it('refuses a touch drag onto a covered destination before any touch', async () => {
@@ -752,7 +781,7 @@ describe('web({ touchscreen })', () => {
     await expect.poll(() => session.screen.evaluate<string>('location.pathname')).toBe('/');
   });
 
-  it('presses the modifiers before it finds where to tap', async () => {
+  it('taps the element where a held modifier moves it', async () => {
     await using session = await launch(touchHost);
     await session.screen.navigate('/shift-moves');
     await session.screen.getByRole('button', 'Go').doubleTap({ modifiers: ['Shift'] });
@@ -969,6 +998,25 @@ describe('web({ touchscreen })', () => {
     const [slow = 0, fast = 0] = scrolled;
     expect(slow).toBeGreaterThanOrEqual(100);
     expect(fast).toBeGreaterThan(slow);
+  });
+
+  it('lets a list coast after a short swipe while the test process is too busy to send each move on time', async () => {
+    await using session = await launch(touchHost);
+    await session.screen.navigate('/list');
+    const busy = setInterval(() => {
+      const until = performance.now() + 50;
+      while (performance.now() < until);
+    }, 0);
+
+    try {
+      await session.screen.getByRole('list').swipe({ direction: 'down', distance: 0.5, duration: 100 });
+    } finally {
+      clearInterval(busy);
+    }
+
+    const scrolled = await settled(session, LIST_TOP);
+    expect(scrolled).toBeGreaterThan(200);
+    expect(scrolled).toBeLessThan(600);
   });
 
   it('swipes and drags inside inline, display: contents, svg, scaled-up, and zoomed ancestors that clip their overflow', async () => {

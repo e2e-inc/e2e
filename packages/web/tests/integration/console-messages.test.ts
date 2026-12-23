@@ -2,10 +2,10 @@ import { existsSync } from 'node:fs';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { chromium, firefox, webkit, type Page } from 'playwright-core';
 import type { EngineCall, EngineEvent } from '@e2e-dev/core/engine';
-import { web, type BrowserName, type WebOptions } from '../../src/index.ts';
+import type { BrowserName, WebOptions } from '../../src/index.ts';
 import { closeRemoteChrome, launchRemoteChrome, type RemoteChrome } from '../helpers/cdp-host.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
-import { appAt, call, driverOf, openHandle, startWorker, type Driver, type AnySurface, chromiumOf } from '../helpers/harness.ts';
+import { call, driverOf, openHandle, startWorker, type Driver, type AnySurface, chromiumOf } from '../helpers/harness.ts';
 
 type LogEvent = Extract<EngineEvent, { type: 'console' | 'pageError' }>;
 
@@ -56,8 +56,8 @@ describe('console messages and uncaught errors', () => {
     await app.close();
   });
 
-  async function start(options: WebOptions = {}): Promise<AnySurface> {
-    const { worker } = await startWorker(web(options), { app: appAt(app.url) });
+  async function start(options: Omit<WebOptions, 'app'> = {}): Promise<AnySurface> {
+    const { worker } = await startWorker({ app: { url: app.url }, ...options });
     const opened = await openHandle(worker);
     handle = opened.handle;
     events = opened.events;
@@ -69,7 +69,7 @@ describe('console messages and uncaught errors', () => {
     return opened.navigate({ url }, { ...operation(), screenId: id });
   }
 
-  async function startPersistent(prepare: (tab: Page) => Promise<void>, options: WebOptions = {}): Promise<AnySurface> {
+  async function startPersistent(prepare: (tab: Page) => Promise<void>, options: Omit<WebOptions, 'app'> = {}): Promise<AnySurface> {
     const chrome = await launchRemoteChrome();
     remote = chrome;
     const host = await chromium.connectOverCDP(chrome.endpoint);
@@ -165,6 +165,7 @@ describe('console messages and uncaught errors', () => {
     const date = await screen.evaluate(() => {
       const at = new Date(Date.UTC(2026, 0, 2, 3, 4, 5));
       console.log('plain', { id: 7 }, [1, 'two']);
+      console.info('Filled', { qty: 10, price: 100, get value() { return this.qty * this.price; } });
       console.log('at', at);
       console.log('pattern', /^\d+$/g);
       console.log('cache', new Map([['user', 1]]), new Set(['a', 'b']));
@@ -172,13 +173,17 @@ describe('console messages and uncaught errors', () => {
       console.log('clicked', document.body);
       console.log('pending', Promise.resolve(1));
       console.log('wide', { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7 }, Array.from({ length: 101 }, () => 0));
+      document.body.className = 'a b';
+      console.log('indexed', '2026-10-03'.match(/(\d+)-(\d+)/), document.body.classList);
       return String(at);
     });
 
     await expect.poll(() => texts(entries())).toEqual([
+      'Filled {qty: 10, price: 100, value: undefined}',
       `at ${date}`,
       'cache Map(1) Set(2)',
       'clicked body',
+      'indexed [2026-10, 2026, 10] [a, b]',
       'pattern /^\\d+$/g',
       'pending Promise',
       'plain {id: 7} [1, two]',
@@ -483,7 +488,7 @@ describe.each(extraBrowsers)('console messages and uncaught errors in $name', ({
   beforeAll(async () => {
     if (!installed) return;
     app = await startFixtureApp();
-    const { worker } = await startWorker(web({ browser: name }), { app: appAt(app.url) });
+    const { worker } = await startWorker({ app: { url: app.url }, browser: name });
     ({ handle, events } = await openHandle(worker));
     screen = driverOf(handle, [], TIMEOUTS).shown;
   });

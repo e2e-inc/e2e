@@ -10,7 +10,7 @@ if (pnpmVersion === undefined) {
   process.exit(2);
 }
 
-const PACKAGES = ['core', 'dom', 'e2e', 'otel', 'web', 'mobile', 'desktop', 'desktop/npm/darwin-arm64', 'desktop/npm/darwin-x64', 'desktop/npm/win32-x64'] as const;
+const PACKAGES = ['core', 'dom', 'e2e', 'electron', 'otel', 'web', 'mobile', 'desktop', 'desktop/npm/darwin-arm64', 'desktop/npm/darwin-x64', 'desktop/npm/win32-x64'] as const;
 
 const root = mkdtempSync(join(tmpdir(), 'e2e-install-smoke-'));
 const tarballs = join(root, 'tarballs');
@@ -57,6 +57,7 @@ try {
         '@e2e-dev/web': tarball('e2e-dev-web-'),
         '@e2e-dev/mobile': tarball('e2e-dev-mobile-'),
         '@e2e-dev/desktop': tarball('e2e-dev-desktop-'),
+        '@e2e-dev/electron': tarball('e2e-dev-electron-'),
         typescript: mobileManifest.devDependencies['typescript'],
         '@types/node': mobileManifest.devDependencies['@types/node'],
         '@types/json-schema': '7.0.15',
@@ -67,7 +68,7 @@ try {
   );
   writeFileSync(
     join(project, 'e2e.config.ts'),
-    "import type { E2EConfig } from 'e2e';\nimport { defineEngine } from 'e2e/engine';\n\nconst engine = defineEngine({ name: 'empty', version: '1.0.0', platform: 'none' });\n\nexport default { targets: [{ name: 'local', engine }] } satisfies E2EConfig;\n",
+    "import type { E2EConfig } from 'e2e';\nimport { defineEngine } from 'e2e/engine';\n\nconst engine = defineEngine({ name: 'empty', version: '1.0.0', platform: 'none', appIdentity: () => 'empty' });\n\nexport default { targets: [{ name: 'local', engine }] } satisfies E2EConfig;\n",
   );
   writeFileSync(
     join(project, 'tests', 'smoke.e2e.ts'),
@@ -75,6 +76,10 @@ try {
   );
 
   writeFileSync(join(project, 'otel-types.ts'), "export type { AiTraceDocument } from '@e2e-dev/otel';\n");
+  writeFileSync(
+    join(project, 'electron-types.ts'),
+    "import { electron } from '@e2e-dev/electron';\n\nexport const engine = electron({ app: { appPath: '.' } });\n",
+  );
   writeFileSync(join(project, 'mobile-types.ts'), `
 import { tool } from 'ai';
 import { z } from 'zod';
@@ -82,8 +87,8 @@ import { defineTool } from 'e2e/agent';
 import { mobile, type DeviceSessionClient, type MobileContext } from '@e2e-dev/mobile';
 import { unstable_deviceSession } from '@e2e-dev/mobile/tools';
 
-const iphone = mobile({ platform: 'ios' });
-const pixel = mobile({ platform: 'android' });
+const iphone = mobile({ platform: 'ios', app: { bundleId: 'com.apple.Preferences' } });
+const pixel = mobile({ platform: 'android', app: { bundleId: 'com.android.settings' } });
 export const mobileData = defineTool(tool({
   description: 'Turn cellular mobile data on or off. Wi-Fi is not affected.',
   inputSchema: z.object({ on: z.boolean() }),
@@ -117,9 +122,9 @@ import type { E2EConfig } from 'e2e';
 
 export default {
   targets: [
-    { name: 'web', engine: web() },
-    { name: 'ios', engine: mobile({ platform: 'ios' }) },
-    { name: 'mac', engine: desktop() },
+    { name: 'web', engine: web({ app: { url: 'http://localhost:3000' } }) },
+    { name: 'ios', engine: mobile({ platform: 'ios', app: { bundleId: 'com.apple.Preferences' } }) },
+    { name: 'mac', engine: desktop({ app: { bundleId: 'com.apple.calculator' } }) },
   ],
 } satisfies E2EConfig;
 `);
@@ -127,7 +132,7 @@ export default {
   for (const [step, args] of [
     ['pnpm install', ['install']],
     ['pnpm install --frozen-lockfile', ['install', '--frozen-lockfile']],
-    ['recorder and mobile tool types', ['exec', 'tsc', '--noEmit', '--strict', '--skipLibCheck', 'false', '--types', 'node,json-schema', '--module', 'NodeNext', '--target', 'ES2024', 'otel-types.ts', 'mobile-types.ts']],
+    ['recorder, electron, and mobile tool types', ['exec', 'tsc', '--noEmit', '--strict', '--skipLibCheck', 'false', '--types', 'node,json-schema', '--module', 'NodeNext', '--target', 'ES2024', 'otel-types.ts', 'electron-types.ts', 'mobile-types.ts']],
     ['config declaration', ['exec', 'tsc', '--declaration', '--emitDeclarationOnly', '--outDir', 'types', '--strict', '--skipLibCheck', '--types', 'node', '--module', 'ESNext', '--moduleResolution', 'Bundler', '--target', 'ES2024', 'engines.config.ts']],
     ['e2e run', ['exec', 'e2e', 'run', '--workers', '1']],
   ] as const) {
@@ -142,6 +147,7 @@ export default {
     if (args[0] === 'install') {
       const copies = readdirSync(join(project, 'node_modules', '.pnpm')).filter((dir) => dir.startsWith('@e2e-dev+core@'));
       if (copies.length !== 1) problems.push(`${step} installed ${copies.length} copies of @e2e-dev/core: ${copies.join(', ')}`);
+      if (!existsSync(join(project, 'node_modules', 'e2e', 'docs', 'index.mdx'))) problems.push(`${step} installed e2e without its docs pages`);
     }
     if (driverVersion && args[0] === 'install') {
       const graph = pnpm(['list', 'agent-device', '--depth', 'Infinity', '--json']);
@@ -172,7 +178,11 @@ export default {
       }),
     );
     writeFileSync(join(coreOnly, 'main-entries.mjs'), `
-for (const [name, factory, options] of [['@e2e-dev/web', 'web', undefined], ['@e2e-dev/mobile', 'mobile', { platform: 'ios' }], ['@e2e-dev/desktop', 'desktop', undefined]]) {
+for (const [name, factory, options] of [
+  ['@e2e-dev/web', 'web', { app: { url: 'http://localhost:3000' } }],
+  ['@e2e-dev/mobile', 'mobile', { platform: 'ios', app: { bundleId: 'com.apple.Preferences' } }],
+  ['@e2e-dev/desktop', 'desktop', { app: { bundleId: 'com.apple.calculator' } }],
+]) {
   const entry = await import(name);
   entry[factory](options);
   try {
@@ -201,5 +211,5 @@ if (problems.length > 0) {
   process.stderr.write(`${problems.join('\n\n')}\n`);
   process.exitCode = 1;
 } else {
-  process.stdout.write(`install smoke: pnpm ${pnpmVersion} installs ${PACKAGES.join(', ')} with no build scripts, typechecks the recorder and a mobile tool, emits a config's declaration, runs a TypeScript test, and loads the engines' main entries without e2e\n`);
+  process.stdout.write(`install smoke: pnpm ${pnpmVersion} installs ${PACKAGES.join(', ')} with no build scripts, typechecks the recorder, the Electron engine, and a mobile tool, emits a config's declaration, runs a TypeScript test, and loads the engines' main entries without e2e\n`);
 }

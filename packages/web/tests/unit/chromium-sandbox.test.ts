@@ -45,6 +45,7 @@ describe('BrowserConnection', () => {
       timeout: 1_000,
       handleSIGINT: false,
       handleSIGTERM: false,
+      handleSIGHUP: false,
       chromiumSandbox: true,
     });
     await connection.dispose();
@@ -146,11 +147,11 @@ describe('defaultChromiumSandbox', () => {
 
 describe('web({ chromiumSandbox })', () => {
   it('rejects a value that is not a boolean as INVALID_CONFIG', () => {
-    expect(() => web({ chromiumSandbox: 'yes' as unknown as boolean })).toThrowError(expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringContaining('must be a boolean') }));
+    expect(() => web({ app: { url: 'https://app.example' }, chromiumSandbox: 'yes' as unknown as boolean })).toThrowError(expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringContaining('must be a boolean') }));
   });
 
   it('accepts true and false', () => {
-    expect(() => web({ chromiumSandbox: true })).not.toThrow();
-    expect(() => web({ chromiumSandbox: false })).not.toThrow();
+    expect(() => web({ app: { url: 'https://app.example' }, chromiumSandbox: true })).not.toThrow();
+    expect(() => web({ app: { url: 'https://app.example' }, chromiumSandbox: false })).not.toThrow();
   });
 });

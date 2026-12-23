@@ -1,13 +1,12 @@
 import path from 'node:path';
-import { isFileApp } from '@e2e-dev/core/lib/config/app';
 import { BLOCKABLE_CODES } from '@e2e-dev/core/lib/agent/executor';
 import { DEFAULT_LIMITS } from '@e2e-dev/core/lib/config/agent';
 import type { ResolvedConfig, ResolvedLimits, ResolvedTarget } from '../config/project.ts';
 import type { AgentErrorCode } from '@e2e-dev/core/lib/types';
 import type { ErrorCategory, ErrorDetails, ErrorPhase, HookScope, SerializedError } from '@e2e-dev/core/lib/internal/errors';
 import { resultId, timestamp } from '@e2e-dev/core/lib/internal/ids';
-import { obj } from '@e2e-dev/core/lib/internal/objects';
 import { projectRelativePath } from '@e2e-dev/core/lib/internal/source';
+import { processSecrets } from '@e2e-dev/core/lib/run/secrecy';
 import type { CiInfo } from '../internal/ci.ts';
 import type { GitInfo } from '../internal/git-info.ts';
 import { machineInfo, runnerInfo, type RunnerInfo } from './run-context.ts';
@@ -84,8 +83,8 @@ export interface ReportMergeShard {
   status: BuildReportOptions['status'] | 'blocked';
   /** The source shard run's exit code. */
   exitCode: BuildReportOptions['exitCode'];
-  /** The source shard's `run.project.configDigest`. */
-  configDigest: string;
+  /** The source shard's `run.project.digest`. */
+  projectDigest: string;
   /** The CI run of the source shard, when it recorded one. */
   ci?: CiInfo | undefined;
   /** The source shard's `run.changes`, when present. */
@@ -411,8 +410,8 @@ export interface ReportTarget {
   id: string;
   index: number;
   platform: string;
-  /** Origin of the target's declared app URL; absent for a surface without one. */
-  baseOrigin?: string;
+  /** The app the target ran against: its `appIdentity`, else the engine's default. Shards of one run must agree on it. */
+  appIdentity: string;
   environment: string;
   engine: { name: string; version: string };
 }
@@ -483,7 +482,8 @@ export interface Report1Document {
     finishedAt: string;
     /** Elapsed run time in milliseconds, excluding intervals when all running workers were held. The field may be absent in older reports. */
     durationMs?: number;
-    project: { id: string; configDigest: string };
+    /** `digest` hashes the run's config. `e2e merge-reports` compares it to spot shards with different configs, and what it covers can change in any release. */
+    project: { id: string; digest: string };
     environment: {
       trustNoticeShown: boolean;
       os: string;
@@ -691,13 +691,11 @@ function expectedFailureField(result: ResultRecord): Pick<ReportResult, 'expecte
 
 function serializeTarget(target: ResolvedTarget): ReportTarget {
   return {
-    ...obj({
-      id: target.name,
-      index: target.index,
-      platform: target.platform,
-      baseOrigin: isFileApp(target.app) ? undefined : target.app.base?.origin,
-      environment: target.app.environment,
-    }),
+    id: target.name,
+    index: target.index,
+    platform: target.platform,
+    appIdentity: processSecrets.redact(target.appIdentity),
+    environment: target.environment,
     engine: { name: target.engine.name, version: target.engine.version },
   };
 }
@@ -821,7 +819,7 @@ function computeUsage(options: {
 
 export function buildReport(options: BuildReportOptions): Report1Document {
   const { config } = options;
-  const targets = config?.targets.map((target) => serializeTarget(target)) ?? [];
+  const targets = config?.targets.map(serializeTarget) ?? [];
 
   const results = options.results
     .toSorted(compareResults)
@@ -850,7 +848,7 @@ export function buildReport(options: BuildReportOptions): Report1Document {
       durationMs,
       project: {
         id: config?.projectId ?? 'unknown',
-        configDigest: config?.configDigest ?? '0'.repeat(64),
+        digest: config?.configDigest ?? '0'.repeat(64),
       },
       environment: {
         trustNoticeShown: false,

@@ -27,7 +27,7 @@ process.stdout.write(\`config split: \${token.slice(0, 9)}\`);
 process.stdout.write(\`\${token.slice(9)}\\n\`);
 ${AFTER_RUN}
 export default {
-  targets: [{ name: 'headless', engine: defineEngine({ name: 'noop', version: '1', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }), platform: 'test' }) }],
+  targets: [{ name: 'headless', engine: defineEngine({ name: 'noop', version: '1', appIdentity: () => 'noop', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }), platform: 'test' }) }],
   workers: 1,
   secrets: { apiToken: token },
   reporters: ['list', {
@@ -265,7 +265,7 @@ describe('e2e run redacts what user code prints outside a test', () => {
 process.stdout.write('${hex('config hex\n')}', 'hex');
 
 export default {
-  targets: [{ name: 'headless', engine: defineEngine({ name: 'noop', version: '1', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }), platform: 'test' }) }],
+  targets: [{ name: 'headless', engine: defineEngine({ name: 'noop', version: '1', appIdentity: () => 'noop', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }), platform: 'test' }) }],
   workers: 1,
   secrets: { apiToken: '${TOKEN}' },
 };
@@ -317,10 +317,10 @@ test('prints and pauses', async ({ screen }) => {
 `,
     'e2e.config.ts': `import { defineTool } from 'e2e/agent';
 import { z } from 'zod';
-import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
+import { createFakeEngine } from '../../helpers/fake-engine.ts';
 
 export default {
-  targets: [{ name: 'fake', engine: createFakeEngine({}).engine, app: FAKE_APP }],
+  targets: [{ name: 'fake', engine: createFakeEngine({}).engine }],
   agents: { default: { tools: {
     print_line: defineTool({
       inputSchema: z.object({}),

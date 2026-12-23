@@ -1,14 +1,16 @@
-import { existsSync, mkdtempSync } from 'node:fs';
-import { createServer, type Server } from 'node:http';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { firefox, webkit } from 'playwright-core';
-import { launch, prepare } from '@e2e-dev/core';
+import { launch, prepare, secrets } from '@e2e-dev/core';
 import { missingBrowserLibraries } from '../../src/install.ts';
 import { ChromiumWorker } from '../../src/chromium/worker.ts';
 import { surfaceOf, web } from '../../src/engine.ts';
+import { closeRemoteChrome, launchRemoteChrome } from '../helpers/cdp-host.ts';
 
 let hasWebKit = existsSync(webkit.executablePath());
 if (hasWebKit && process.platform === 'linux') {
@@ -27,8 +29,25 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
 
   beforeAll(async () => {
     let loaded = false;
+    let releases = 0;
+    const held: ServerResponse[] = [];
+    const release = () => {
+      while (releases > 0 && held.length > 0) {
+        releases -= 1;
+        held.shift()!.end();
+      }
+    };
     server = createServer((request, response) => {
       if (request.url === '/empty') return void response.writeHead(204).end();
+      if (request.url === '/held') {
+        held.push(response);
+        return release();
+      }
+      if (request.url === '/release') {
+        releases += 1;
+        release();
+        return void response.writeHead(204).end();
+      }
       if (request.url === '/download') return void response.writeHead(200, { 'Content-Disposition': 'attachment; filename="report.csv"' }).end('a,b');
       if (request.url === '/hangs') return;
       if (request.url === '/hangs-on-reload') {
@@ -47,8 +66,8 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
         </script>`);
         return;
       }
-      if (request.url === '/lazy-editor' || request.url === '/lazy-editor?microtask') {
-        response.end(`<!doctype html><label>Formula bar <input value="Total"></label><script>
+      if (request.url === '/lazy-editor' || request.url === '/lazy-editor?microtask' || request.url === '/lazy-editor?date') {
+        response.end(`<!doctype html><label>Formula bar <input ${request.url.endsWith('?date') ? 'type="date"' : 'value="Total"'}></label><script>
           const original = document.querySelector('input');
           const upgrade = () => {
             const upgraded = original.cloneNode();
@@ -58,6 +77,29 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
           };
           original.addEventListener('focus', ${request.url.endsWith('?microtask') ? '() => queueMicrotask(upgrade)' : 'upgrade'}, { once: true });
         </script>`);
+        return;
+      }
+      if (request.url === '/checkout') {
+        response.end(`<!doctype html><label>Tip <input id="tip"></label><div id="slot"><iframe src="/pay"></iframe></div><script>
+          tip.onchange = () => { slot.innerHTML = '<iframe src="/pay"></iframe>'; };
+        </script>`);
+        return;
+      }
+      if (request.url === '/checkout?cross-site') {
+        const pay = `http://localhost:${request.socket.localPort}/pay`;
+        response.end(`<!doctype html><label>Tip <input id="tip"></label><div id="slot"><iframe src="${pay}?held"></iframe></div><script>
+          tip.onchange = () => { slot.innerHTML = '<iframe src="${pay}"></iframe>'; fetch('/release'); };
+        </script>`);
+        return;
+      }
+      if (request.url === '/pay' || request.url === '/pay?held') {
+        response.end(`<!doctype html><label>Card number <input></label><script>
+          if (location.search === '?held') addEventListener('focusin', () => { const held = new XMLHttpRequest(); held.open('GET', '/held', false); held.send(); });
+        </script>`);
+        return;
+      }
+      if (request.url === '/placeholder-field') {
+        response.end(`<!doctype html><input id="temp" placeholder="Add item" onfocus="const field = document.createElement('input'); field.id = 'sku'; this.replaceWith(field); field.focus();">`);
         return;
       }
       if (request.url === '/equation') {
@@ -90,13 +132,76 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
 
-  const open = (timeout?: number) => launch(web(), { app: { url }, cwd: mkdtempSync(path.join(tmpdir(), 'e2e-web-launch-')), ...(timeout === undefined ? {} : { timeout }) });
+  const open = (timeout?: number) => launch(web({ app: { url } }), { cwd: mkdtempSync(path.join(tmpdir(), 'e2e-web-launch-')), ...(timeout === undefined ? {} : { timeout }) });
+
+  it('opens the caller-provided service URL in direct and prepared contexts', async () => {
+    const engine = web({ app: { service: 'frontend' } });
+    const services = { frontend: { url: `${url}/shop/` } };
+    await using direct = await launch(engine, { services });
+    await direct.app.open();
+    expect(await direct.screen.url()).toBe(services.frontend.url);
+    await using prepared = prepare(engine, { services });
+    await using shared = await launch(prepared);
+    await shared.app.open();
+    expect(await shared.screen.title()).toBe('Form');
+  });
+
+  it('redacts the Basic password and both token spellings without making them fillable', async () => {
+    const basicAuth = { username: 'ada', password: 'preview-key-1' };
+    const encoded = Buffer.from(`${basicAuth.username}:${basicAuth.password}`).toString('base64');
+    expect(encoded).toMatch(/=$/);
+    const echo = [basicAuth.password, encoded, encoded.replace(/=+$/, '')].join(' ');
+    const masked = Array(3).fill('<secret:basicAuth.password>').join(' ');
+    const logs: string[] = [];
+    const errors: string[] = [];
+    await using context = await launch(web({ app: { url, basicAuth } }), {
+      onEvent: (event) => {
+        if (event.type === 'console') logs.push(event.text);
+        if (event.type === 'pageError') errors.push(event.error?.message ?? event.text);
+      },
+    });
+    await context.app.open();
+    await context.screen.evaluate((text) => {
+      console.log(text);
+      setTimeout(() => { throw new Error(text); }, 0);
+      return null;
+    }, echo);
+    await expect.poll(() => logs).toContain(masked);
+    await expect.poll(() => errors).toContain(masked);
+    await expect(context.screen.getByRole('textbox', { name: 'Name' }).fill(secrets.get('basicAuth.password'))).rejects.toMatchObject({
+      code: 'SECRET_UNAVAILABLE',
+    });
+  });
+
+  it('allows test reads after a local page escapes its directory but withholds the screen from agents', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'e2e-file-site-'));
+    try {
+      const index = path.join(root, 'site', 'index.html');
+      mkdirSync(path.dirname(index));
+      writeFileSync(index, '<a href="../outside.html">Open file</a>');
+      writeFileSync(path.join(root, 'outside.html'), '<h1>Private file</h1>');
+      const engine = web({ app: { url: pathToFileURL(index).href } });
+      await using context = await launch(engine, {
+        agents: { default: { executor: { name: 'reader', runStep: async (step) => {
+          await step.observe();
+          return { status: 'passed', summary: 'read' };
+        } } } },
+      });
+      await context.app.open();
+      expect(context.app.baseUrl).toBe(pathToFileURL(index).href);
+      await context.screen.getByRole('link', { name: 'Open file' }).tap();
+      await expect.poll(() => context.screen.tree()).toContain('Private file');
+      await expect(context.agent.act('Read this screen')).rejects.toMatchObject({ code: 'POLICY_DENIED' });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 
   it('shares a browser while keeping viewport, locale and time zone local to each launch', async () => {
     const defaults = { locale: 'en-US', timezoneId: 'UTC', viewport: { width: 1024, height: 768 } };
     const options = { locale: 'pl-PL', timezoneId: 'Europe/Warsaw', viewport: { width: 390, height: 844 } };
-    const engine = web(defaults);
-    await using prepared = prepare(engine, { app: { url } });
+    const engine = web({ ...defaults, app: { url } });
+    await using prepared = prepare(engine);
     using acquire = vi.spyOn(ChromiumWorker.prototype, 'acquireBrowser');
     await using alice = await launch(prepared, { name: 'alice', overrides: options });
     const browser = await acquire.mock.results.at(-1)!.value;
@@ -122,7 +227,7 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
   });
 
   it.runIf(hasWebKit)('exposes the live Playwright page and context until the client closes', async () => {
-    await using client = await launch(web({ browser: 'webkit' }), { app: { url } });
+    await using client = await launch(web({ browser: 'webkit', app: { url } }));
     await client.app.open();
     const live = surfaceOf(client)!;
     expect(live.page().context()).toBe(live.context());
@@ -134,12 +239,12 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
 
   it('redacts configured secrets in override validation errors', async () => {
     const token = 'not_a_locale_12345';
-    const client = launch(web(), { app: { url }, secrets: { TOKEN: token }, overrides: { locale: token } });
+    const client = launch(web({ app: { url } }), { secrets: { TOKEN: token }, overrides: { locale: token } });
     await expect(client).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.not.stringContaining(token) });
   });
 
   it.each([true, false])('closes only the dedicated browser with its client (dedicatedProcess default %s)', async (dedicatedProcess) => {
-    await using prepared = prepare(web({ dedicatedProcess }), { app: { url } });
+    await using prepared = prepare(web({ dedicatedProcess, app: { url } }));
     using acquire = vi.spyOn(ChromiumWorker.prototype, 'acquireBrowser');
     await using first = await launch(prepared);
     const firstBrowser = await acquire.mock.results.at(-1)!.value;
@@ -169,7 +274,7 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
   for (const browser of ['chromium', 'firefox', 'webkit'] as const) {
     const available = browser === 'chromium' || (browser === 'webkit' ? hasWebKit : existsSync(firefox.executablePath()));
     it.runIf(available)(`reports navigations without a document as test failures in ${browser}`, async () => {
-      await using context = await launch(web({ browser }), { app: { url } });
+      await using context = await launch(web({ browser, app: { url } }));
       await context.app.open();
       await expect(context.screen.navigate('/empty')).rejects.toMatchObject({ code: 'ACTION_FAILED' });
       await expect(context.screen.navigate('/download')).rejects.toMatchObject({ code: 'ACTION_FAILED' });
@@ -197,7 +302,7 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
   });
 
   it('opens and navigates past a stalled image and hides unrecognized key text', async () => {
-    await using context = await launch(web(), { app: { url: `${url}/stalled` } });
+    await using context = await launch(web({ app: { url: `${url}/stalled` } }));
     await context.app.open({ timeout: 5_000 });
     expect(await context.screen.title()).toBe('Ready');
     await context.screen.navigate('/stalled', { timeout: 5_000 });
@@ -290,7 +395,7 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     expect(await context.screen.url()).toBe(`${url}/?step=pay`);
   });
 
-  it('reaches the copy the app swaps in for a field as it takes focus, for focus(), press() and fill()', async () => {
+  it('reaches the field the app swaps in as it takes focus, for focus(), press() and fill()', async () => {
     await using context = await open();
     const formula = context.screen.getByRole('textbox', { name: 'Formula bar' });
     const focusedSelection = () => context.screen.evaluate(() => {
@@ -309,6 +414,36 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     await context.screen.navigate('/lazy-editor?microtask');
     await formula.fill('Sum');
     expect(await context.screen.evaluate(() => document.querySelector('input')!.value)).toBe('Sum');
+    await context.screen.navigate('/lazy-editor?date');
+    await context.screen.getByLabel('Formula bar').fill('2027-04-14');
+    expect(await context.screen.evaluate(() => document.querySelector('input')!.value)).toBe('2027-04-14');
+    await context.screen.navigate('/placeholder-field');
+    await context.screen.locator('#temp').fill('Coffee');
+    expect(await context.screen.locator('#sku').inputValue()).toBe('Coffee');
+  });
+
+  it('acts in the frame the page mounts again as focus moves into the old one, for fill() and press(), in and out of process', async () => {
+    const chrome = await launchRemoteChrome(['--site-per-process']);
+    try {
+      const isolated = web({ connect: { cdpEndpoint: () => chrome.endpoint }, app: { url } });
+      for (const checkout of ['/checkout', '/checkout?cross-site']) {
+        await using context = checkout === '/checkout' ? await open() : await launch(isolated, { cwd: mkdtempSync(path.join(tmpdir(), 'e2e-web-launch-')) });
+        const frame = context.screen.frameLocator('iframe');
+        const card = frame.getByLabel('Card number');
+        const remountOnFocus = async () => {
+          await context.screen.navigate(checkout, { waitUntil: 'load' });
+          await context.screen.getByLabel('Tip').fill('5');
+        };
+        await remountOnFocus();
+        await card.fill('4242');
+        expect(await card.inputValue(), checkout).toBe('4242');
+        await remountOnFocus();
+        await card.press('4');
+        expect(await card.inputValue(), checkout).toBe('4');
+      }
+    } finally {
+      await closeRemoteChrome(chrome);
+    }
   });
 
   it('sends focus() and press() input to the field the focus handler hands focus to, even when it replaces the target', async () => {

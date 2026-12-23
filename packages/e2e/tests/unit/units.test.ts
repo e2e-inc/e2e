@@ -22,40 +22,21 @@ import { decodeResult } from '../../src/run/worker/protocol.ts';
 import { encodeResult, type ResultRecord } from '../../src/run/records.ts';
 import { stubEngine } from '../helpers/fake-engine.ts';
 
-const EMPTY_APP: ResolvedTarget['app'] = {
-  base: undefined,
-  portRequest: undefined,
-  site: undefined,
-  environment: 'test',
-  identity: undefined,
-  basicAuth: undefined,
-  appIdentity: undefined,
-  declared: {},
-  command: undefined,
-  readyUrl: undefined,
-};
-const EMPTY_DECLARED: ResolvedTarget['declaredApp'] = {
-  url: undefined,
-  basicAuth: undefined,
-  identity: undefined,
-  environment: undefined,
-  command: undefined,
-  readyUrl: undefined,
-  appIdentity: undefined,
-  declared: {},
-};
 const target: ResolvedTarget = {
   name: 'web',
   index: 0,
   platform: 'web',
   engine: stubEngine('web'),
-  app: EMPTY_APP,
-  declaredApp: EMPTY_DECLARED,
+  appIdentity: 'stub',
+  environment: 'test',
   needs: [],
   trace: { mode: 'off', source: 'default' },
   video: { mode: 'off', source: 'default' },
   fullyParallel: false,
   failOnAppError: false,
+  tests: ['tests/**/*.e2e.ts'],
+  grep: undefined,
+  grepInvert: undefined,
 };
 
 function makeTest(
@@ -84,7 +65,6 @@ function makeTest(
     parallel: { declared: false, ordered: undefined, suiteHooks: false },
     serialId: undefined,
     selected: true,
-    focused: false,
     ...overrides,
   };
 }

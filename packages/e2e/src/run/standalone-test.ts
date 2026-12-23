@@ -31,6 +31,7 @@ import { storedRecordingsFor } from '@e2e-dev/core/lib/cache/rekeyed';
 import { replayIdentity } from '@e2e-dev/core/lib/run/sessions';
 import { createFixtures } from './fixtures.ts';
 import { testArtifacts, WrittenScreenshots } from './screenshots.ts';
+import type { ServicesForTarget } from './services.ts';
 import { createLaunch } from './test-launch.ts';
 import { findRegistered, runHook, type Realm } from './realm.ts';
 import type { FailureEvidence, RunError } from './records.ts';
@@ -147,6 +148,7 @@ export function createStandaloneTestRun(env: AutomationSession, test: Standalone
   readonly config: ResolvedConfig;
   readonly target: ResolvedTarget;
   readonly engine: EngineHost;
+  readonly servicesForTarget: ServicesForTarget;
   readonly headed: boolean;
   readonly guests: AttemptGuestSessions;
   onLaunchCleanup(error: SerializedError): void;
@@ -348,8 +350,6 @@ export function createStandaloneTestRun(env: AutomationSession, test: Standalone
         ownStep: isOwnStep(steps.all().findLast((step) => step.status !== 'passed') ?? {}),
         ledger: sessionLedger(env.session, config.allSecrets),
         config,
-        appOrigin: target.app.base?.origin,
-        appBase: target.app.base,
         artifacts: env.artifacts,
         operation,
         interrupt: env.signal,

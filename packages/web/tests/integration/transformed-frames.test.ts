@@ -6,7 +6,7 @@ import { launch, prepare, type PreparedEngine } from '@e2e-dev/core';
 import type { LocatorExpression, SemanticNode } from '@e2e-dev/core/engine';
 import { web, type BrowserName } from '../../src/index.ts';
 import { closeRemoteChrome, launchRemoteChrome, type RemoteChrome } from '../helpers/cdp-host.ts';
-import { appAt, call, openHandle, startWorker } from '../helpers/harness.ts';
+import { call, openHandle, startWorker } from '../helpers/harness.ts';
 
 const FRAME_DOCUMENT = "<style>body{margin:0}button{display:block;float:left;width:100px;height:40px;margin:0;border:0}</style><button onclick='top.clicked.push(this.textContent)'>Left</button><button onclick='top.clicked.push(this.textContent)'>Right</button>";
 
@@ -39,6 +39,8 @@ const ROUTES: Readonly<Record<string, string>> = {
   '/unchanged': framed('scale:1;rotate:0deg'),
   '/in-inline': framed('', (iframe) => `<span style="transform:scale(2)">${iframe}</span>`),
   '/in-contents': framed('', (iframe) => `<div style="display:contents;transform:scale(2)">${iframe}</div>`),
+  '/in-perspective': framed('transform:rotateY(50deg)', (iframe) => `<div style="perspective:300px">${iframe}</div>`),
+  '/in-perspective-pushed': framed('translate:0 0 120px;transform:rotateY(30deg)', (iframe) => `<div style="perspective:300px">${iframe}</div>`),
   '/in-dialog': framed('', (iframe) => `<div style="transform:scaleX(-1)"><dialog style="margin:0;padding:0;border:0;width:300px;height:140px">${iframe}</dialog></div><script>document.querySelector('dialog').showModal()</script>`),
   '/offset-calc': framed('translate:calc(10% + 2px) 3px'),
   '/fractional': framed('width:33.3333%'),
@@ -74,7 +76,7 @@ describe('an iframe a CSS transform draws', () => {
     const address = server.address();
     if (address === null || typeof address === 'string') throw new Error('test server has no port');
     url = `http://127.0.0.1:${address.port}`;
-    prepared = prepare(web(), { app: { url } });
+    prepared = prepare(web({ app: { url } }));
   });
 
   afterAll(async () => {
@@ -87,6 +89,15 @@ describe('an iframe a CSS transform draws', () => {
     for (const route of ['/moved', '/scaled', '/pushed', '/offset-calc', '/dialog-tilted', '/flipped-twice', '/turned-back', '/bordered-perspective', '/bordered-scaled', '/full-turn']) {
       await session.screen.navigate(route);
       await session.screen.frameLocator('iframe').getByRole('button', 'Right').tap({ position: { x: 10, y: 10 } });
+      expect(await session.screen.evaluate<string[]>('window.clicked'), route).toEqual(['Right']);
+    }
+  }, 60_000);
+
+  it('taps an element of a frame in a modal dialog under a transformed ancestor, in an inline element a transform does not draw, and turned under a perspective', async () => {
+    await using session = await launch(prepared);
+    for (const route of ['/in-dialog', '/in-inline', '/in-perspective', '/in-perspective-pushed']) {
+      await session.screen.navigate(route);
+      await session.screen.frameLocator('iframe').getByRole('button', 'Right').tap({ timeout: 3000 });
       expect(await session.screen.evaluate<string[]>('window.clicked'), route).toEqual(['Right']);
     }
   }, 60_000);
@@ -133,7 +144,7 @@ describe('an iframe a CSS transform draws', () => {
   });
 
   it('shows the agent the box of an element in a frame where it shows, a scale of a hair included, and none in one a transform mirrors or turns', async () => {
-    const { worker } = await startWorker(web({}), { app: appAt(url) });
+    const { worker } = await startWorker(web({ app: { url } }));
     const opened = await openHandle(worker);
     try {
       const boxes: Record<string, SemanticNode['rect']> = {};
@@ -155,6 +166,8 @@ describe('an iframe a CSS transform draws', () => {
         '/unchanged': { x: 50, y: 50, width: 100, height: 40 },
         '/in-inline': { x: 50, y: 50, width: 100, height: 40 },
         '/in-contents': { x: 50, y: 50, width: 100, height: 40 },
+        '/in-perspective': undefined,
+        '/in-perspective-pushed': undefined,
         '/in-dialog': { x: 50, y: 50, width: 100, height: 40 },
         '/offset-calc': { x: 72, y: 53, width: 100, height: 40 },
         '/fractional': { x: 50, y: 50, width: 100, height: 40 },
@@ -184,7 +197,7 @@ describe('an iframe a CSS transform draws', () => {
     let other: PreparedEngine<ReturnType<typeof web>>;
 
     beforeAll(() => {
-      if (installed) other = prepare(web({ browser: name }), { app: { url } });
+      if (installed) other = prepare(web({ browser: name, app: { url } }));
     });
 
     afterAll(async () => {
@@ -209,7 +222,7 @@ describe('an iframe a CSS transform draws', () => {
     }, 60_000);
 
     it.skipIf(!installed)('shows the agent the box of an element in a frame CSS alone places, and none in one only the drawing places', async () => {
-      const { worker } = await startWorker(web({ browser: name }), { app: appAt(url) });
+      const { worker } = await startWorker(web({ browser: name, app: { url } }));
       const opened = await openHandle(worker);
       try {
         const boxes: Record<string, SemanticNode['rect']> = {};
@@ -241,7 +254,7 @@ describe('an iframe a CSS transform draws', () => {
     }, 60_000);
 
     it.skipIf(!installed)('locates an element the agent saw in a scaled frame at the box the agent saw', async () => {
-      const { worker } = await startWorker(web({ browser: name }), { app: appAt(url) });
+      const { worker } = await startWorker(web({ browser: name, app: { url } }));
       const opened = await openHandle(worker);
       try {
         await opened.handle.navigate({ url: `${url}/scaled` }, call());
@@ -287,7 +300,7 @@ describe('an out-of-process iframe a CSS transform draws', () => {
     const address = server.address();
     if (address === null || typeof address === 'string') throw new Error('test server has no port');
     chrome = await launchRemoteChrome(['--site-per-process']);
-    prepared = prepare(web({ connect: { cdpEndpoint: () => chrome.endpoint } }), { app: { url: `http://127.0.0.1:${address.port}` } });
+    prepared = prepare(web({ connect: { cdpEndpoint: () => chrome.endpoint }, app: { url: `http://127.0.0.1:${address.port}` } }));
   }, 60_000);
 
   afterAll(async () => {

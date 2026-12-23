@@ -3,7 +3,7 @@ import type { ResolvedTarget } from '../config/resolve.ts';
 import { ConfigurationError } from '../internal/errors.ts';
 import { canonicalDigest, canonicalJson } from '../internal/ids.ts';
 import { snapshotJsonOptions } from '../internal/json-value.ts';
-import { isRecord, obj } from '../internal/objects.ts';
+import { isRecord } from '../internal/objects.ts';
 import { redactOpeningError } from './redact-opening.ts';
 import type { SavedSecrets } from './secrecy.ts';
 
@@ -21,7 +21,7 @@ export function targetIdentity(target: ResolvedTarget): SessionIdentity {
     engineName: target.engine.name,
     engineVersion: target.engine.version,
     platform: target.platform,
-    appIdentity: canonicalDigest(obj({ identity: target.app.identity, environment: target.app.environment })),
+    appIdentity: canonicalDigest({ identity: target.appIdentity, environment: target.environment }),
   };
 }
 

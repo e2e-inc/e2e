@@ -7,7 +7,7 @@ import { uuidv7 } from '../internal/ids.ts';
 import { Deadline, MAX_TIMER_MS, withTimeout } from '../internal/time.ts';
 import type { SecretLedger } from '../internal/redact.ts';
 import { AttemptBudget } from './budget.ts';
-import type { EngineHost, RestoredState, SessionPlan } from './engine-host.ts';
+import type { EngineHost, SessionPlan } from './engine-host.ts';
 import { createClient, preloadAgentIfNeeded, type ArtifactSink, type Client, type ClientEnvironment } from './client.ts';
 import { routeDownloads } from './downloads.ts';
 import { processSecrets, redactForSession, sessionLedger } from './secrecy.ts';
@@ -44,7 +44,7 @@ interface SessionOptions {
     readonly cut: (call: string) => E2EError;
   };
   readonly redactThrown?: boolean;
-  readonly state?: RestoredState | undefined;
+  readonly state?: SessionPlan['session'];
   readonly video?: SessionPlan['video'] | undefined;
 }
 

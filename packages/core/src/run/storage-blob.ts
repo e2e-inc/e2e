@@ -51,6 +51,5 @@ export function restoredStorage(api: string, storage: Blob, target: ResolvedTarg
   return {
     state: { data: storage },
     secrets: restorableStorage(api, storage, target),
-    check: () => void restorableStorage(api, storage, target),
   };
 }

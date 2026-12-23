@@ -13,6 +13,7 @@ async function heldOpen() {
     name: 'held',
     version: '1.0.0',
     platform: 'fake',
+    appIdentity: () => 'held',
     async start() {
       return {
         async launch(_options: EngineLaunchOptions): Promise<EngineSessionHandle> {
@@ -23,7 +24,7 @@ async function heldOpen() {
       };
     },
   });
-  const worker = await engine.start!({ app: { declared: {} }, projectRoot: process.cwd(), headed: false, signal: call.signal, onEvent: () => undefined });
+  const worker = await engine.start!({ projectRoot: process.cwd(), headed: false, signal: call.signal, onEvent: () => undefined });
   const { session, open } = createHandleSession({ engine, targetName: 'web', artifactsDir: tmpdir() });
   return { session, open: (signal: AbortSignal) => open(worker, { signal }), budgets, release };
 }

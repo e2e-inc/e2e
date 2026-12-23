@@ -30,10 +30,10 @@ export function sampleReport(): Report1Document {
     startedAt: STARTED_AT,
     finishedAt: '2026-09-08T10:00:05.000Z',
     durationMs: 4500,
-    project: { id: '@acme/secret-app', configDigest: 'a'.repeat(64) },
+    project: { id: '@acme/secret-app', digest: 'a'.repeat(64) },
     environment: { trustNoticeShown: false, os: 'darwin 25.6.0', arch: 'arm64', runtime: 'node v26.4.0' },
     targets: [
-      reportTarget({ baseOrigin: 'http://acme.example' }),
+      reportTarget({ environment: 'staging' }),
       reportTarget({
         id: 'headset',
         index: 1,

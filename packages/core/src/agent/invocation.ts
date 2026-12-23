@@ -1,15 +1,13 @@
-import { isFileApp } from '../config/app.ts';
 import type { StepExecutorContext } from './executor.ts';
 import type { JSONSchema7 } from 'ai';
 import type { AgentCacheContext } from '../cache/context.ts';
 import { markUnservedModel } from '../internal/unserved-model.ts';
 import { missingModelError, type ResolvedAgentConfig } from '../config/agent.ts';
-import type { ResolvedApp, ResolvedConfig } from '../config/resolve.ts';
+import type { ResolvedConfig } from '../config/resolve.ts';
 import type { TargetSession } from '../engine/surface.ts';
 import type { DebugTrace } from '../internal/debug.ts';
 import { timestamp } from '../internal/ids.ts';
 import { Deadline } from '../internal/time.ts';
-import { checkObservedLocation } from '../internal/urls.ts';
 import type { LocatorEngine } from '../locator/engine.ts';
 import type { SecretResolver } from '../locator/screen.ts';
 import type { ArtifactSink } from '../run/client.ts';
@@ -68,7 +66,6 @@ export interface AgentContext {
   readonly reportUnservedModel: (error: AgentError) => void;
   readonly config: ResolvedConfig;
   readonly target: StepExecutorContext['target'];
-  readonly app: ResolvedApp;
   readonly attempt: ExecutorAttempt;
   readonly priorSteps: () => readonly StepRecord[];
   readonly secrets: SecretResolver;
@@ -157,7 +154,7 @@ export class Invocation {
     const observation = await this.instrument(
       { kind: 'observation', phase: 'agent.observe' },
       async () => {
-        const fileApp = isFileApp(this.runtime.app);
+        const { fileApp } = this.session;
         if (fileApp && this.options.vision === 'only') {
           throw new AgentError(
             'POLICY_DENIED',
@@ -166,17 +163,16 @@ export class Invocation {
         }
         const pixelsAllowed = this.options.vision !== false && !fileApp;
         const raw = await retryingObserve({
-          capture: () => this.session.observe(this.operation(), { pixels: this.pixelTier && !fileApp, pixelFallback: pixelsAllowed }),
+          capture: () => this.session.observe(this.operation(), { automated: true, pixels: this.pixelTier && !fileApp, pixelFallback: pixelsAllowed }),
           guard: (cause) => this.checkDeadline(cause),
           signal: this.runtime.engine.signal,
         });
-        checkObservedLocation(raw.location, this.runtime.app.base);
         const prepared = prepareObservation(raw, {
           redact: this.runtime.redact,
           redactCut: this.runtime.redactCut,
           maxBytes: this.observationByteBudget(),
           pixelsAllowed,
-          appOrigin: this.runtime.app.base?.origin,
+          appOrigin: this.runtime.engine.session.baseUrl?.origin,
         });
         return prepared;
       },

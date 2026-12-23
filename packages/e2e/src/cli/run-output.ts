@@ -20,6 +20,8 @@ async function drainRunnerOutput(): Promise<void> {
 
 export async function exitIfStopped(exit: () => void = () => process.exit()): Promise<void> {
   if (process.exitCode !== 130 && !leftWorkBehind()) return;
+  if (process.exitCode === 130) killManagedProcessGroups();
+  await stopsSettled();
   await drainRunnerOutput();
   exit();
 }

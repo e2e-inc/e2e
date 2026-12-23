@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { EngineCall, LocatorExpression, TextPattern } from '@e2e-dev/core/engine';
 import type { WebEngine } from '../../src/index.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
-import { appAt, call, openHandle, startWorker, testPage, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
+import { call, openHandle, startWorker, testPage, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
 function operation(): EngineCall {
   return call({ timeoutMs: 30_000 });
@@ -34,7 +34,7 @@ interface Booted {
 }
 
 async function boot(app: FixtureApp): Promise<Booted> {
-  const { engine, worker } = await startWorker({}, { app: appAt(undefined, { site: new URL(app.url).hostname }) });
+  const { engine, worker } = await startWorker({ app: { url: app.url } });
   return { engine, worker, opened: await openHandle(worker) };
 }
 
@@ -111,6 +111,28 @@ describe('an exact label query composed as a has filter', () => {
     `);
     expect(await testIds(byLabel('Fallback', false))).toEqual(['missing-ref']);
     expect(await testIds({ kind: 'query', query: { kind: 'label', value: { kind: 'regexp', source: 'Fallback', flags: '' } } })).toEqual(['missing-ref']);
+  });
+
+  it('finds a form by its label when named controls shadow ariaLabelledByElements', async () => {
+    const page = await testPage(handle);
+    await page.setContent(`
+      <form aria-label="Sign up" data-testid="signup">
+        <input name="ariaLabelledByElements"><input name="ariaLabelledByElements">
+      </form>
+      <span id="billing-label">Billing details</span>
+      <form aria-labelledby="billing-label" aria-label="Fallback" data-testid="billing">
+        <input name="ariaLabelledByElements"><input name="ariaLabelledByElements">
+      </form>
+      <span id="shipping-label">Shipping details</span>
+      <input id="shipping" data-testid="shipping">
+    `);
+    await page.evaluate(() => {
+      document.getElementById('shipping')!.ariaLabelledByElements = [document.getElementById('shipping-label')!];
+    });
+    expect(await testIds(byLabel('Sign up', false))).toEqual(['signup']);
+    expect(await testIds(byLabel('Billing', false))).toEqual(['billing']);
+    expect(await testIds(byLabel('Fallback', false))).toEqual([]);
+    expect(await testIds(byLabel('Shipping', false))).toEqual(['shipping']);
   });
 
   it('reads one label source, aria-labelledby before aria-label before a <label>, as Playwright does', async () => {

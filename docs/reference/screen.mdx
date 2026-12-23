@@ -96,6 +96,11 @@ neither `expanded: true` nor `expanded: false`, though
 passes on it. A missing `checked`, `disabled`, `selected`, or `pressed`
 state counts as `false` (on the web engine, Playwright rejects `checked`,
 `selected`, or `pressed` on roles that do not support them).
+On the web and in Electron, role filters use the matched element's state.
+For example, an icon inside a disabled button matches
+`getByRole('img', { disabled: false })`. Calling `isDisabled()` on that
+locator reads the button and returns `true`.
+
 For visible content inside an unlabelled list item or status, filter by
 text, for example `screen.getByRole('listitem').filter({ hasText: 'Invoice 42' })`.
 
@@ -186,10 +191,10 @@ Slate editor renders into, is a `textbox`.
   is never part of a value.
 - In observations, it is named by its `aria-label`, `placeholder`,
   `aria-placeholder`, or the `data-placeholder` its editor paints. Strict
-  `getByRole()` queries ignore `placeholder`, `aria-placeholder`, and
-  `data-placeholder` (matching Playwright), so they read only `aria-label`,
-  `aria-labelledby`, or `title`. The blocks inside it are content, not
-  textboxes.
+  `getByRole()` queries and `toHaveAccessibleName()` ignore `placeholder`,
+  `aria-placeholder`, and `data-placeholder` (matching Playwright), so they
+  read only `aria-label`, `aria-labelledby`, or `title`. The blocks inside it
+  are content, not textboxes.
 - The tag does not matter: an `<article contenteditable>` is the editor, not
   an article. A native control or a drawn surface made editable keeps its own
   role.
@@ -472,7 +477,7 @@ screen read or action before that, and after `app.close()`, fails with
 
 #### `screen.navigate`
 
-Opens a URL on this screen: a path relative to the target's `app.url`, or
+Opens a URL on this screen: a path relative to the engine's `app.url`, or
 any absolute `http(s)` URL.
 
 ```ts
@@ -1504,8 +1509,9 @@ On a secure field, `textContent`, `inputValue`, `getAttribute`, and
 
 On the web, `inputValue`, `isEnabled`, `isDisabled`, and `isChecked`, and the
 matching `expect` matchers, read a `<label>` as the control it labels and an
-element inside a button as that button, as actions and Playwright do. The
-label of a secure field has no value to read.
+element inside a button as that button. A widget with its own value, such
+as a meter inside a radio, keeps that value. The label of a secure field has
+no value to read.
 
 <Fold>
 

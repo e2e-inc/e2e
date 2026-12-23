@@ -12,7 +12,7 @@ import { validateChangedSince } from '../run/changes.ts';
 import type { RunEventSink } from '../run/events.ts';
 import type { RunnerOutput } from '../run/process-output.ts';
 import { run, type RunOutcome } from '../run/runner.ts';
-import { registerStaticSecrets, staticOutputLedger, staticSecretLedger } from '@e2e-dev/core/lib/run/secrecy';
+import { staticOutputLedger, staticSecretLedger } from '@e2e-dev/core/lib/run/secrecy';
 import type { RecordingMode } from '../types/project.ts';
 import type { BuiltinReporter, E2EConfig } from '../run-types.ts';
 import { createExploreBody } from './body.ts';
@@ -50,6 +50,7 @@ export interface ExploreOptions {
   readonly video?: RecordingMode | undefined;
   readonly interruptSignal?: AbortSignal | undefined;
   readonly forceSignal?: AbortSignal | undefined;
+  readonly catchUncaught?: boolean | undefined;
   readonly env?: NodeJS.ProcessEnv | undefined;
   readonly rawConfig?: E2EConfig | undefined;
   readonly notice?: ((message: string) => void) | undefined;
@@ -86,7 +87,6 @@ export async function explore(options: ExploreOptions = {}): Promise<ExploreOutc
         ...(options.output === undefined ? {} : { output: options.output }),
       },
     });
-    registerStaticSecrets(resolved.allSecrets);
     if (resolved.reporters.some((reporter) => builtinId(reporter) === 'json')) options.processOutput?.leaveStdout();
     return { raw, projectRoot, configPath, resolved };
   };
@@ -132,6 +132,7 @@ export async function explore(options: ExploreOptions = {}): Promise<ExploreOutc
     video: options.video,
     interruptSignal: options.interruptSignal,
     forceSignal: options.forceSignal,
+    catchUncaught: options.catchUncaught,
     onEvent: options.onEvent,
     quiet: options.quiet,
     processOutput: options.processOutput,

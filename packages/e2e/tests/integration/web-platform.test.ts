@@ -405,8 +405,18 @@ const CLASSES = `import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
 
 test('class assertions poll for a node that arrives late', async ({ context, screen }) => {
-  await screen.navigate('/classes');
-  await expect(screen.locator('#late-card')).toHaveClass('card late', { timeout: 1800 });
+  await screen.navigate('/about');
+  await Promise.all([
+    expect(screen.locator('#late-card')).toHaveClass('card late', { timeout: 5_000 }),
+    screen.evaluate(() => {
+      setTimeout(() => {
+        const card = document.createElement('div');
+        card.id = 'late-card';
+        card.className = 'card late';
+        document.body.append(card);
+      }, 600);
+    }),
+  ]);
 });
 
 test('reads wait for a node that arrives late', async ({ screen }) => {
@@ -466,6 +476,13 @@ test('waitForURL reads URL globs, and toHaveURL compares exactly, as in Playwrig
   await expect(screen).not.toHaveURL('**/classes?tab=a', { timeout: 300 });
   await screen.navigate('/classes?filter={"a":1}');
   await expect(screen).toHaveURL('/classes?filter={"a":1}');
+});
+
+test('toHaveURL reads the URL without its text fragment directive, as in Playwright', async ({ screen }) => {
+  await screen.navigate('/classes#cards:~:text=card');
+  await expect(screen).toHaveURL('/classes#cards');
+  await screen.navigate('/classes?tab=a#:~:text=card');
+  await expect(screen).toHaveURL('/classes?tab=a');
 });
 
 test('a URL glob prints as written', async ({ context, screen }) => {
@@ -603,6 +620,7 @@ describe('web platform integration', () => {
     'reads wait for a node that arrives late',
     'toHaveURL ignoreCase folds the comparison',
     'waitForURL reads URL globs, and toHaveURL compares exactly, as in Playwright',
+    'toHaveURL reads the URL without its text fragment directive, as in Playwright',
     'string and RegExp URL patterns match what they name',
     'toHaveRole compares the role the tree reads',
     'toBeEmpty reads an input or textarea by value and anything else by text content',
@@ -673,7 +691,7 @@ test('resize', async ({ app, context, screen }) => {
     }, {
       appUrl: app.url,
       configSource: `import { web } from '@e2e-dev/web';
-export default { targets: [{ name: 'scaled', engine: web({ deviceScaleFactor: 2 }), app: { url: process.env.APP_URL } }] };`,
+export default { targets: [{ name: 'scaled', engine: web({ deviceScaleFactor: 2, app: { url: process.env.APP_URL } }) }] };`,
       runOptions: { updateSnapshots: true },
     });
     try {
@@ -719,7 +737,7 @@ test('pushed', async ({ app, screen }) => {
     }, {
       appUrl: app.url,
       configSource: `import { web } from '@e2e-dev/web';
-export default { assertionTimeout: 4_000, targets: [{ name: 'chromium', engine: web({ browser: 'chromium' }), app: { url: process.env.APP_URL } }] };`,
+export default { assertionTimeout: 4_000, targets: [{ name: 'chromium', engine: web({ browser: 'chromium', app: { url: process.env.APP_URL } }) }] };`,
       runOptions: { updateSnapshots: true },
     });
     try {

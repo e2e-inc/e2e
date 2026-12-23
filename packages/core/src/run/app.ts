@@ -37,12 +37,6 @@ function unreachableApp(cause: unknown, url: string, hint = 'check that the app 
   );
 }
 
-function labelBaseOf(app: ResolvedTarget['app']): string | undefined {
-  if (app.base !== undefined) return app.base.href;
-  const linkBase = app.declared['linkBase'];
-  return typeof linkBase === 'string' && linkBase.trim() !== '' ? linkBase : undefined;
-}
-
 function stackWithoutModuleFrames(stack: string): string {
   return stack
     .split('\n')
@@ -75,14 +69,13 @@ function echoesNavigation(message: string, input: string): boolean {
 
 const SETUP_DIAGNOSTICS = new Set(['APP_URL_REQUIRED', 'TEST_SETUP_FAILED', 'POLICY_DENIED', 'INVALID_ARGUMENT']);
 
-function failedOpen(target: Pick<ResolvedTarget, 'app'>, url: string, cause: unknown): unknown {
-  const { base } = target.app;
+function failedOpen(target: Pick<ResolvedTarget, 'unreachableHint'>, base: LocatorEngine['session']['baseUrl'], url: string, cause: unknown): unknown {
   const resolved = URL.parse(url, base?.href);
   if (resolved !== null && ['http:', 'https:'].includes(resolved.protocol)) {
-    const unreachable = unreachableApp(cause, printableUrl(resolved.href), target.app.unreachableHint);
+    const unreachable = unreachableApp(cause, printableUrl(resolved.href), target.unreachableHint);
     if (unreachable !== undefined) return unreachable;
   }
-  const label = navigationLabel(url, labelBaseOf(target.app));
+  const label = navigationLabel(url, base?.href);
   const trimmed = url.trim();
   const resolvedSensitive =
     resolved !== null && (resolved.username !== '' || resolved.password !== '' || resolved.search !== '' || resolved.hash !== '');
@@ -101,6 +94,7 @@ export type LifecycleEnvironment = Pick<ClientEnvironment, 'config' | 'steps' | 
 
 export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorEngine): AppLifecycle {
   const { config, steps, target } = environment;
+  const base = engine.session.baseUrl;
   const recordings = sessionRecordings(environment.session, target.name);
   const recordingOperation = () => {
     const { screenId: _screen, ...operation } = engine.operation();
@@ -120,17 +114,9 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
 
   return {
     async openInitial() {
-      const { base } = target.app;
       if (engine.session.app.hasOpen) {
-        try {
-          await this.open();
-          return true;
-        } catch (cause) {
-          if (base !== undefined || !isE2EError(cause)) throw cause;
-          if (cause.code === 'APP_URL_REQUIRED') return false;
-          if (target.app.appIdentity === undefined && cause.code === 'UNSUPPORTED_CAPABILITY') return false;
-          throw cause;
-        }
+        await this.open();
+        return true;
       }
       if (base !== undefined) {
         if (engine.session.verbs.has('navigate')) {
@@ -139,7 +125,7 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
         }
         throw new ConfigurationError(
           'UNSUPPORTED_CAPABILITY',
-          `target "${target.name}" sets app.url, but engine ${target.engine.name} can neither open the app nor navigate to ${base.href}`,
+          `target "${target.name}" has a base URL, but engine ${target.engine.name} can neither open the app nor navigate to ${base.href}`,
         );
       }
       return false;
@@ -157,7 +143,7 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
         try {
           await engine.session.app.open(engine.operation(timeout), options === undefined ? undefined : given);
         } catch (cause) {
-          throw target.app.base === undefined ? cause : failedOpen(target, target.app.base.href, cause);
+          throw base === undefined ? cause : failedOpen(target, base, base.href, cause);
         }
       });
     },
@@ -168,7 +154,7 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
     },
     navigate: (url, options) => {
       const api = 'screen.navigate';
-      return steps.run('app', api, navigationLabel(url, labelBaseOf(target.app)), async () => {
+      return steps.run('app', api, navigationLabel(url, base?.href), async () => {
         if (typeof url !== 'string') throw new TestError('INVALID_ARGUMENT', `${api} takes the URL to open, as a string`);
         if (options !== undefined && !isPlainObject(options)) throw new TestError('INVALID_ARGUMENT', `${api} takes an options object`);
         if (!engine.session.verbs.has('navigate')) {
@@ -186,7 +172,7 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
             extra,
           );
         } catch (cause) {
-          throw failedOpen(target, url, cause);
+          throw failedOpen(target, base, url, cause);
         }
       });
     },

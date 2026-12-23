@@ -18,11 +18,11 @@ afterEach(() => {
 
 function fakeConfig(behavior = '{}', extra = ''): string {
   return `import type { E2EConfig } from 'e2e';
-import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
+import { createFakeEngine } from '../../helpers/fake-engine.ts';
 
 export default {
   tests: 'tests/**/*.e2e.ts',
-  targets: [{ name: 'fake', engine: createFakeEngine(${behavior}).engine, app: FAKE_APP }],
+  targets: [{ name: 'fake', engine: createFakeEngine(${behavior}).engine }],
   workers: 1,
   cache: 'off',${extra}
 } satisfies E2EConfig;
@@ -73,7 +73,7 @@ describe('the run command through the CLI', () => {
       'e2e.config.mjs': `
         import { defineEngine } from 'e2e/engine';
         const engine = defineEngine({
-          name: 'toy', version: '1.0.0', platform: 'web',
+          name: 'toy', version: '1.0.0', platform: 'web', appIdentity: () => 'toy',
           async start() {
             return { launch: async () => ({ async dispose() {} }), async dispose() {} };
           },
@@ -174,7 +174,7 @@ describe('the run command through the CLI', () => {
     const { project, exitCode, output } = cli({
       'e2e.config.ts': `import { defineEngine } from 'e2e/engine';
 const engine = (name) => defineEngine({
-  name, version: '1.0.0', platform: name,
+  name, version: '1.0.0', platform: name, appIdentity: () => name,
   async provision({ reservedResources, overrides }) {
     const slot = overrides?.device ?? name + '-slot';
     return { reservedResources: [slot], resources: [{ slot, prior: reservedResources ?? [] }] };
@@ -231,7 +231,7 @@ test('${name}', { targets: ['site'] }, async ({ launch }) => {
       'e2e.config.ts': `import { defineEngine } from 'e2e/engine';
 import { stubEngine } from '../../helpers/fake-engine.ts';
 const phone = defineEngine({
-  name: 'mobile', version: '1', platform: 'ios',
+  name: 'mobile', version: '1', platform: 'ios', appIdentity: () => 'mobile',
   async provision({ demand, reservedResources = [] }) {
     if (!demand) return;
     const id = reservedResources.includes('A') ? 'B' : 'A';
@@ -334,10 +334,10 @@ test('x', async () => { if (!existsSync(new URL('../x-ready', import.meta.url)))
 
   it('keeps a filtered target in rerun history until the config removes it', () => {
     const project = fixture({
-      'e2e.config.ts': `import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
+      'e2e.config.ts': `import { createFakeEngine } from '../../helpers/fake-engine.ts';
 export default {
   tests: 'tests/**/*.e2e.ts',
-  targets: ['fake', 'retired'].map(name => ({ name, engine: createFakeEngine().engine, app: FAKE_APP })),
+  targets: ['fake', 'retired'].map(name => ({ name, engine: createFakeEngine().engine })),
   workers: 1,
   cache: 'off',
 };

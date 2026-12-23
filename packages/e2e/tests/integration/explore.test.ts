@@ -14,7 +14,7 @@ import { installFakeLoopModel, loopCalls, nodeIdFor, type LoopCall, type LoopToo
 import { extracted, fakeCalls, installFakeModel, type FakeCall } from '../helpers/fake-model.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { defineEngine } from '@e2e-dev/core/lib/engine/index';
-import { createFakeEngine, FAKE_APP, startWith, stubEngine } from '../helpers/fake-engine.ts';
+import { createFakeEngine, startWith, stubEngine } from '../helpers/fake-engine.ts';
 import { snapshot } from '../helpers/snapshot.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
 import { commitFiles, initRepo, runGit } from '../helpers/git-repo.ts';
@@ -146,6 +146,16 @@ describe('e2e explore', () => {
     expect(paths.every((entry) => entry !== undefined)).toBe(true);
     expect(new Set(paths).size).toBe(2);
     expect(paths.map((entry) => entry!.split('/').at(-1)).toSorted((a, b) => (a ?? '').localeCompare(b ?? ''))).toEqual(['finding-1.png', 'finding-2.png']);
+  });
+
+  it('explores on a target whose grep and grepInvert would drop the goal, which is no test file', async () => {
+    const model = installExploreModel({
+      plan: () => ({ decision: 'finish', summary: 'Nothing to report.' }),
+      loop: () => [{ toolName: 'complete_step', input: { status: 'passed', summary: 'Looked' } }],
+    });
+    const outcome = await runExplore(project, { ...webTarget('web', app.url), grep: /checkout/, grepInvert: /home/ }, model);
+    expect(outcome.report.run.errors).toEqual([]);
+    expect(outcome.report.run.explore).toMatchObject({ ended: 'finished', summary: 'Nothing to report.' });
   });
 
   it('keeps its own timeout and ignores the config\'s maxDuration', async () => {
@@ -442,7 +452,7 @@ describe('e2e explore', () => {
     const outcome = await explore({
       cwd: project.dir,
       rawConfig: {
-        targets: [{ name: 'web', engine: web(), app: { url: app.url } }] as never,
+        targets: [{ name: 'web', engine: web({ app: { url: app.url } }) }] as never,
         agents: { default: { model } },
         secrets: { probe: value },
       },
@@ -466,7 +476,7 @@ describe('e2e explore', () => {
       explore({
         cwd: project.dir,
         rawConfig: {
-          targets: [{ name: 'web', engine: web(), app: { url: app.url } }] as never,
+          targets: [{ name: 'web', engine: web({ app: { url: app.url } }) }] as never,
           agents: { default: { model } },
           secrets: { 'a-long-secret-name': value },
         },
@@ -532,7 +542,7 @@ describe('e2e explore', () => {
     const outcome = await explore({
       cwd: project.dir,
       rawConfig: {
-        targets: [{ engine: createFakeEngine({ platform: 'web' }).engine, app: FAKE_APP }, counterTarget('second')],
+        targets: [{ engine: createFakeEngine({ platform: 'web' }).engine }, counterTarget('second')],
         agents: { default: { model } },
       },
       goal: 'Look around',
@@ -544,7 +554,7 @@ describe('e2e explore', () => {
     expect(outcome.report.run.results.map((result) => result.targetId)).toEqual(['web']);
     expect(outcome.report.run.results[0]!.attempts[0]!.steps[0]!.api).toBe('app.open');
 
-    const config = { targets: [{ name: 'web', engine: web(), app: { url: app.url } }] as never, agents: { default: { model } } };
+    const config = { targets: [{ name: 'web', engine: web({ app: { url: app.url } }) }] as never, agents: { default: { model } } };
     await expect(explore({ cwd: project.dir, rawConfig: { ...config, reporters: 'json' as never }, goal: 'Look around' })).rejects.toMatchObject({
       code: 'INVALID_CONFIG',
       message: /reporters must be an array/,
@@ -557,11 +567,11 @@ describe('e2e explore', () => {
 
   it('never observes the previous screen when the engine cannot open the configured URL', async () => {
     const observe = vi.fn(async () => snapshot([]));
-    const engine = defineEngine({ name: 'observer', platform: 'custom', version: '1', start: startWith({ observe }) });
+    const engine = defineEngine({ name: 'observer', platform: 'custom', version: '1', appIdentity: () => 'observer', start: startWith({ observe, baseUrl: app.url }) });
     const model = installExploreModel({ plan: () => ({ decision: 'finish', summary: 'Done.' }), loop: () => [] });
     const outcome = await explore({
       cwd: project.dir,
-      rawConfig: { targets: [{ name: 'observer', engine, app: { url: app.url } }], agents: { default: { model } } },
+      rawConfig: { targets: [{ name: 'observer', engine }], agents: { default: { model } } },
       notice: () => {},
     });
     expect(outcome.report.run.results[0]!.attempts[0]!.error?.code).toBe('UNSUPPORTED_CAPABILITY');
@@ -576,7 +586,7 @@ describe('e2e explore', () => {
     const fake = createFakeEngine({ device: true, scene: () => [{ id: 'greet', role: 'button', name: 'Greet' }], platform: 'ios' });
     const outcome = await explore({
       cwd: project.dir,
-      rawConfig: { targets: [{ name: 'device', engine: fake.engine, app: { bundleId: 'com.example.greet' } }] as never, agents: { default: { model } } },
+      rawConfig: { targets: [{ name: 'device', engine: fake.engine }] as never, agents: { default: { model } } },
       goal: 'Look around',
       maxSteps: 1,
       timeoutMs: 180_000,
@@ -626,14 +636,14 @@ describe('e2e explore', () => {
     expect(loopCalls.at(-1)!.toolResults).toContain('pong');
 
     await expect(
-      explore({ cwd: project.dir, rawConfig: { targets: [{ name: 'web', engine: web(), app: { url: app.url } }] as never, agents: { default: { model } } }, agent: 'nope' }),
+      explore({ cwd: project.dir, rawConfig: { targets: [{ name: 'web', engine: web({ app: { url: app.url } }) }] as never, agents: { default: { model } } }, agent: 'nope' }),
     ).rejects.toMatchObject({ code: 'INVALID_CONFIG', message: 'unknown agent "nope"; configured: default' });
   }, 120_000);
 
   it('rejects an agent with no model before anything starts, naming it, a custom executor that brought none included', async () => {
     const custom: StepExecutor = { name: 'math-brain', runStep: async () => ({ status: 'passed', summary: 'never runs' }) };
     const rawConfig = {
-      targets: [{ name: 'web', engine: web(), app: { url: app.url } }] as never,
+      targets: [{ name: 'web', engine: web({ app: { url: app.url } }) }] as never,
       agents: { default: { model: installExploreModel({ plan: () => ({ decision: 'finish', summary: '' }), loop: () => [] }) }, custom: { executor: custom } },
     };
     const notices: string[] = [];
@@ -717,7 +727,7 @@ describe('e2e explore', () => {
   it('rejects a custom executor that takes an extension but answers no question, when no model plans for it', async () => {
     const custom: StepExecutor = { name: 'mute-brain', runStep: async () => ({ status: 'passed', summary: 'never runs' }), extend: () => custom };
     await expect(
-      explore({ cwd: project.dir, rawConfig: { targets: [{ name: 'web', engine: web(), app: { url: app.url } }] as never, agents: { default: { executor: custom } } } }),
+      explore({ cwd: project.dir, rawConfig: { targets: [{ name: 'web', engine: web({ app: { url: app.url } }) }] as never, agents: { default: { executor: custom } } } }),
     ).rejects.toMatchObject({
       code: 'MODEL_UNAVAILABLE',
       message: expect.stringContaining('explore plans each step with a model, which the executor "mute-brain" does not answer for, and agents.default has none'),
@@ -741,7 +751,7 @@ describe('e2e explore', () => {
     const outcome = await explore({
       cwd: project.dir,
       rawConfig: {
-        targets: [{ name: 'web', engine: web(), app: { url: app.url } }] as never,
+        targets: [{ name: 'web', engine: web({ app: { url: app.url } }) }] as never,
         agents: { default: { model } },
         credentials: { ada: { username: 'ada@example.test', password: 'bookworm' } },
       },
@@ -769,7 +779,7 @@ describe('e2e explore', () => {
       Array.from({ length: 400 }, (_, i) => [`account-${String(i)}`, { username: `${'u'.repeat(200)}@example.test`, password: 'password' }]),
     );
     await expect(
-      explore({ cwd: project.dir, rawConfig: { targets: [{ name: 'web', engine: web(), app: { url: app.url } }] as never, credentials } }),
+      explore({ cwd: project.dir, rawConfig: { targets: [{ name: 'web', engine: web({ app: { url: app.url } }) }] as never, credentials } }),
     ).rejects.toMatchObject({ code: 'INVALID_CONFIG', message: expect.stringContaining('400 account(s) serialize to') });
   });
 });
@@ -816,7 +826,7 @@ test('never runs under explore', async () => {
     explore({
       cwd: project.dir,
       rawConfig: {
-        targets: [{ name: 'web', engine: web(), app: { url: app.url } }] as never,
+        targets: [{ name: 'web', engine: web({ app: { url: app.url } }) }] as never,
         agents: { default: { model } },
         credentials: { ada: { username: 'ada@example.test', password: 'bookworm' } },
         actionTimeout: 10_000,
@@ -1078,7 +1088,7 @@ describe('explore from e2e/runner', () => {
 
     expect(outcome.exitCode).toBe(0);
     const notice = events.find((event) => event.type === 'notice' && event.target === 'run');
-    expect(notice).toMatchObject({ message: 'exploring target "web"; pass --target to explore another' });
+    expect(notice).toMatchObject({ source: { kind: 'run' }, level: 'info', message: 'exploring target "web"; pass --target to explore another' });
     expect(events.findIndex((event) => event.type === 'run-started')).toBeLessThan(events.indexOf(notice!));
     expect(outcome.reportPath).toBe(path.join(project.dir, '.e2e', 'report.json'));
     expect(outcome.report.run.results.map((result) => result.targetId)).toEqual(['web']);
@@ -1117,7 +1127,7 @@ try {
 const token = '${TOKEN}';
 console.log(\`config console.log: \${token}\`);
 export default {
-  targets: [{ name: 'headless', engine: defineEngine({ name: 'noop', version: '1', platform: 'test', start: async () => ({ launch: async () => ({ dispose: async () => {} }), dispose: async () => {} }) }) }],
+  targets: [{ name: 'headless', engine: defineEngine({ name: 'noop', version: '1', platform: 'test', appIdentity: () => 'noop', start: async () => ({ launch: async () => ({ dispose: async () => {} }), dispose: async () => {} }) }) }],
   secrets: { apiToken: token },
   reporters: ['${reporter}'],
 };

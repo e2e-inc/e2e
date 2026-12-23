@@ -33,26 +33,22 @@ export interface RunEventResult extends WireResultRecord {
  * What one setup step is about. `collect` loads the test files; `filter` is
  * one test filter deciding what runs, by its name;
  * `prepare` is one target's engine provisioning (a first-run browser
- * download); `service` and `app` are the processes the run owns, labelled the
- * way the runner names them (`service "postgres"`, `target "web" command`).
- * An `app` step's `url` is the one its readiness probe polls, with a free
- * port already assigned and without userinfo or query.
+ * download); `service` is one configured service starting, by its name,
+ * labelled `service "postgres"`.
  */
 export type SetupStep =
   | { readonly kind: 'collect' }
   | { readonly kind: 'filter'; readonly name: string }
   | { readonly kind: 'prepare'; readonly target: string; readonly engine: string }
-  | { readonly kind: 'service'; readonly label: string }
-  | { readonly kind: 'app'; readonly label: string; readonly url?: string };
+  | { readonly kind: 'service'; readonly name: string; readonly label: string };
 
 /**
- * How a setup step ended other than plainly done: `reused` when a service
- * or app command attached to a process already serving its URL instead of
- * spawning; `failed` when a test filter threw or answered with something
- * other than `{ exclude, relevance?, note? }`, and `timed-out` when one ran past 5
- * minutes and the run stopped waiting for it. Either way it left nothing out.
+ * How a setup step ended other than plainly done: `failed` when a test filter
+ * threw or answered with something other than `{ exclude, relevance?, note? }`,
+ * and `timed-out` when one ran past 5 minutes and the run stopped waiting for
+ * it. Either way it left nothing out.
  */
-export type SetupOutcome = 'reused' | FilterOutcome;
+export type SetupOutcome = FilterOutcome;
 
 /** One test, target, and agent of the run, as `collected` lists it. */
 export interface CollectedTestInfo {
@@ -94,6 +90,18 @@ export interface PausedStep {
   /** Where the test called it; absent when the call site is not in the project. */
   readonly source?: SourceLocation;
 }
+
+/** Severity of a `notice` run event. */
+export type NoticeLevel = 'info' | 'warning';
+
+/** Structured origin of a `notice` run event. */
+export type NoticeSource =
+  | { readonly kind: 'service'; readonly name: string }
+  | { readonly kind: 'filter'; readonly name?: string }
+  | { readonly kind: 'prepare'; readonly target: string }
+  | { readonly kind: 'collect' }
+  | { readonly kind: 'worker'; readonly target: string }
+  | { readonly kind: 'run' };
 
 /** One fact about the run; the emitter wraps it in the envelope. */
 export type RunEventFact =
@@ -176,17 +184,21 @@ export type RunEventFact =
   | {
       /**
        * One line of run-level progress outside any test: a first-run
-       * download narrating under a `prepare` step, a reused app process
-       * under an `app` step, or what a worker's engine `init` reported
-       * (`<target> worker <slot>: <line>`) once the run is executing.
-       * `target` is the target the line is about, `app` for the app
-       * process and its services, `collect` for a test file a narrowed
+       * download narrating under a `prepare` step, a service's own
+       * `notice` under a `service` step, or what a worker's engine `init`
+       * reported (`worker <slot>: <line>`) once the run is executing.
+       * `target` is the target the line is about, `service` for a
+       * service, `collect` for a test file a narrowed
        * run skipped, `filter` for a test filter's progress and summary, or
        * `run` for a recording the run asked for and will not make.
+       * `source` says which service, filter, or target the line came from,
+       * and `message` is the line without that name or its `level` in front.
        */
       readonly type: 'notice';
       readonly target: string;
       readonly message: string;
+      readonly level: NoticeLevel;
+      readonly source: NoticeSource;
     }
   | {
       /**
@@ -215,9 +227,9 @@ export type RunEventFact =
   | {
       /**
        * One step of the run's setup, before any test: `started` as it begins,
-       * `finished` once it is done, with how long it took. Collection and each
-       * target's engine `provision` come before `collected`; the services and app
-       * commands start after it. A step that fails ends as a `run-error`
+       * `finished` once it is done, with how long it took. After collection,
+       * service startup and engine provisioning overlap before `collected`.
+       * A step that fails ends as a `run-error`
        * instead, and a step the interrupt cuts short reports nothing more.
        */
       readonly type: 'setup';
@@ -395,6 +407,8 @@ export type RunEvent = RunEventHeader & RunEventFact;
 
 /** The fact of one event type, for a consumer that handles types one at a time. */
 export type RunEventOf<Type extends RunEventFact['type']> = Extract<RunEventFact, { type: Type }>;
+
+export type RunNotice = Pick<RunEventOf<'notice'>, 'source' | 'level' | 'message'>;
 
 /**
  * An event consumer. Must not block; a throw — or, when it returns a
