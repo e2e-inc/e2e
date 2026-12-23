@@ -72,11 +72,12 @@ interface ScreenEngineOptions {
   readonly domClasses?: boolean;
   readonly platform?: string;
   readonly gadget?: boolean;
+  readonly clock?: SemanticNode;
 }
 
 function screenEngine(
   current: () => ObservationPixels | undefined,
-  { tree = TREE, observe, fullPage = false, domClasses = false, platform = 'web', gadget = false }: ScreenEngineOptions = {},
+  { tree = TREE, observe, fullPage = false, domClasses = false, platform = 'web', gadget = false, clock = tree.children![1]! }: ScreenEngineOptions = {},
 ): { fake: FakeEngineHandle; asked: EngineObserveOptions[] } {
   const asked: EngineObserveOptions[] = [];
   const fake = createFakeEngine({
@@ -89,7 +90,7 @@ function screenEngine(
     locate: (located) => {
       const expression = located.kind === 'custom' && located.source !== undefined ? located.source : located;
       if (expression.kind === 'query' && expression.query.kind === 'role') return [tree.children![0]!];
-      if (expression.kind === 'query' && expression.query.kind === 'testId') return [tree.children![1]!];
+      if (expression.kind === 'query' && expression.query.kind === 'testId') return [clock];
       return [];
     },
     pixels: (options) => {
@@ -535,6 +536,54 @@ test('framed', async ({ screen }) => {
       }
     },
     30_000,
+  );
+
+  it(
+    'skips a mask match its frame clips away, nested frames included, and writes no screenshot when a frame around the match has a box but places none of its content, as a rotated one',
+    async () => {
+      const box = { x: 200, y: 100, width: 150, height: 100 };
+      const node = (id: string, framePath: readonly string[] | undefined, placed: boolean, children: SemanticNode[] = []): SemanticNode => ({
+        ref: { id, revision: '' },
+        role: 'generic',
+        ...(framePath === undefined ? {} : { framePath }),
+        ...(placed ? { rect: box } : {}),
+        states: { hidden: false },
+        children,
+      });
+      const { rect: _rect, ...clock } = TREE.children![1]!;
+      const frame = (framePath: readonly string[], element: boolean, content: boolean, inner: SemanticNode[] = []): SemanticNode =>
+        node(`frame-${framePath.join('-')}`, framePath.length > 1 ? framePath.slice(0, -1) : undefined, element, [node(`root-${framePath.join('-')}`, framePath, content, inner)]);
+      const inPreview = { ...clock, framePath: ['#preview'] };
+      const inInner = { ...clock, framePath: ['#outer', '#inner'] };
+      const rows = [
+        { name: 'scrolled', clock: inPreview, frames: frame(['#preview'], true, true, [inPreview]), fails: false },
+        { name: 'nested', clock: inInner, frames: frame(['#outer'], true, true, [frame(['#outer', '#inner'], false, false, [inInner])]), fails: false },
+        { name: 'rotated', clock: inPreview, frames: frame(['#preview'], true, false, [inPreview]), fails: true },
+        { name: 'outer-rotated', clock: inInner, frames: frame(['#outer'], true, false, [frame(['#outer', '#inner'], false, false, [inInner])]), fails: true },
+      ];
+      const test = `import { test, expect } from 'e2e';
+
+test('framed', async ({ screen }) => {
+  await screen.navigate('/');
+  const frame = (screen as unknown as { frame(): typeof screen }).frame();
+  await expect(screen).toHaveScreenshot('framed', { mask: [frame.getByTestId('clock')], timeout: 1000 });
+});
+`;
+      for (const row of rows) {
+        const tree: SemanticNode = { ...TREE, children: [TREE.children![0]!, row.frames] };
+        const { fake } = screenEngine(() => screenPng(WHITE, BLUE), { tree, clock: row.clock, domClasses: true, gadget: true });
+        const { outcome, project } = await runProject({ 'tests/framed.e2e.ts': test }, { appUrl: FAKE_APP_URL, config: fakeConfig(fake), runOptions: { updateSnapshots: true } });
+        try {
+          const error = attemptOf(outcome, 'framed').error;
+          const stored = existsSync(path.join(project.dir, 'tests', 'framed.e2e.ts-snapshots', `framed${SUFFIX}.png`));
+          expect({ name: row.name, failed: error !== undefined, noBox: error?.message.includes('no box to paint over') === true, stored })
+            .toEqual({ name: row.name, failed: row.fails, noBox: row.fails, stored: !row.fails });
+        } finally {
+          project.cleanup();
+        }
+      }
+    },
+    60_000,
   );
 
   it(

@@ -1,4 +1,4 @@
-import type { LocatorExpression } from '@e2e-dev/core/lib/engine/surface';
+import type { LocatorExpression, SemanticNode } from '@e2e-dev/core/lib/engine/surface';
 import { asEngineError, ConfigurationError, isE2EError, translateEngineError } from '@e2e-dev/core/lib/internal/errors';
 import { clipBox, cropImage, cropPngToRgba, decodePng, decodePngResized, paintBoxes, type ImageBox, type ImageSize, type RgbaImage } from '@e2e-dev/core/lib/internal/image';
 import { clipOutsideViewport, describeClip, type ScreenshotRegion } from '@e2e-dev/core/lib/internal/screenshot-region';
@@ -86,15 +86,26 @@ async function captureOnce(context: ScreenContext, request: CaptureRequest, read
   if (observation.kind === 'semantic' && observation.pixelsWithheld !== undefined) {
     throw new ConfigurationError('POLICY_DENIED', `${request.api} could not prove every secure field on screen was masked, so the screenshot is not kept`);
   }
-  const { pixels } = observation;
-  if (pixels === undefined) return { missing: 'the engine returned no screenshot' };
   const masked: ImageBox[] = [];
+  let unplaced: ReadonlySet<string> | undefined;
   for (const mask of request.masks) {
     const hiddenKeepBox = engine.session.domClasses && !inNestedDocument(mask);
     for (const node of await engine.readAllNow(mask, reads)) {
-      if (node.rect !== undefined && (hiddenKeepBox || isNodeVisible(node))) masked.push(node.rect);
+      if (!hiddenKeepBox && !isNodeVisible(node)) continue;
+      if (node.rect !== undefined) {
+        masked.push(node.rect);
+        continue;
+      }
+      if (node.framePath === undefined || observation.kind !== 'semantic') continue;
+      const frames = (unplaced ??= unplacedFrames(observation.tree));
+      const { framePath } = node;
+      if (framePath.some((_, depth) => frames.has(JSON.stringify(framePath.slice(0, depth + 1))))) {
+        return { missing: `mask ${describeExpression(mask)} matches an element inside a frame that a CSS transform rotates, skews, or mirrors, so it has no box to paint over; mask the frame itself or remove the transform` };
+      }
     }
   }
+  const { pixels } = observation;
+  if (pixels === undefined) return { missing: 'the engine returned no screenshot' };
   const pixelScale = pixels.scale > 0 ? pixels.scale : 1;
   const native = request.scale === 'device' || pixelScale === 1;
   if (native && cut.keep === undefined && request.masks.length === 0) {
@@ -157,6 +168,22 @@ function inNestedDocument(expression: LocatorExpression): boolean {
     case 'union':
       return inNestedDocument(expression.left) || inNestedDocument(expression.right);
   }
+}
+
+function unplacedFrames(tree: SemanticNode): Set<string> {
+  const shownFrames = new Set<string>();
+  const placedFrames = new Set<string>();
+  const pending: SemanticNode[] = [tree];
+  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+    const own = node.framePath === undefined ? undefined : JSON.stringify(node.framePath);
+    if (own !== undefined && node.rect !== undefined) placedFrames.add(own);
+    for (const child of node.children ?? []) {
+      const inner = child.framePath === undefined ? undefined : JSON.stringify(child.framePath);
+      if (inner !== undefined && inner !== own && node.rect !== undefined) shownFrames.add(inner);
+      pending.push(child);
+    }
+  }
+  return new Set([...shownFrames].filter((frame) => !placedFrames.has(frame)));
 }
 
 function logicalSize(size: ImageSize, scale: number): ImageSize {
