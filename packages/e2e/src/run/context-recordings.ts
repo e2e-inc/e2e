@@ -1,7 +1,7 @@
 import { canonicalDigest } from '@e2e-dev/core/lib/internal/ids';
 import { replayIdentity } from '@e2e-dev/core/lib/run/sessions';
 import type { ResolvedTarget } from '@e2e-dev/core/lib/config/resolve';
-import { createAgentCacheContext, settleStagedTraces, type AgentCacheContext, type AttemptSettlement, type CacheWrite } from '@e2e-dev/core/lib/cache/context';
+import { createAgentCacheContext, settleStagedTraces, type AgentCacheContext, type AttemptSettlement, type CacheWrite, type SurvivedFailure } from '@e2e-dev/core/lib/cache/context';
 import { isFailedStatus, type AttemptRecord, type AttemptStatus } from './records.ts';
 
 type AttemptCacheIdentity = Omit<Parameters<typeof createAgentCacheContext>[0], 'actor'>;
@@ -50,6 +50,7 @@ export class ContextRecordings {
     lastVerifiedStepIndex: number;
     lastVerifiedAtFailure: number | undefined;
     implicatesUnconfirmed: boolean;
+    survived: readonly SurvivedFailure[];
     steps?: AttemptRecord['steps'];
   }, cleanup?: AttemptRecord['cleanup']): Promise<void> {
     const { status, lastVerifiedAtFailure } = outcome;
@@ -58,6 +59,7 @@ export class ContextRecordings {
       failed: lastVerifiedAtFailure !== undefined || isFailedStatus(status) || cleanup === 'failed',
       lastVerifiedStepIndex: lastVerifiedAtFailure ?? outcome.lastVerifiedStepIndex,
       implicatesUnconfirmed: lastVerifiedAtFailure === undefined || outcome.implicatesUnconfirmed,
+      survived: outcome.survived,
     };
     const writes = new Map<number, CacheWrite>();
     for (const cache of this.held) {

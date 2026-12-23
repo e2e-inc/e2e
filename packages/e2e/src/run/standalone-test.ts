@@ -207,6 +207,7 @@ export function createStandaloneTestRun(env: AutomationSession, test: Standalone
     let skipped: CaughtRuntimeSkip | undefined;
     let expectedFailure = pair.options.expectedFailure;
     let timedOut = false;
+    const soft = new SoftFailures(steps);
     let lastVerifiedAtFailure: number | undefined;
     let implicatesUnconfirmed = false;
     const fail = (cause: unknown, phase: RunPhase): void => {
@@ -239,7 +240,6 @@ export function createStandaloneTestRun(env: AutomationSession, test: Standalone
         afterEach: realms.hooksFor(realm, registered, 'afterEach'),
       }).open({ builtIns, pool: workerFixtures, signal: budget.signal });
       fixtures = attemptFixtures;
-      const soft = new SoftFailures();
       const polls = new PollScope('the test body');
       const publication = new AbortController();
       publishAttempt(
@@ -369,6 +369,7 @@ export function createStandaloneTestRun(env: AutomationSession, test: Standalone
       lastVerifiedStepIndex: steps.lastVerifiedStepIndex,
       lastVerifiedAtFailure,
       implicatesUnconfirmed,
+      survived: soft.survived,
     });
     const outcome: StandaloneTestOutcome = {
       status: verdict.status,

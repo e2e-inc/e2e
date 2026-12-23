@@ -5,7 +5,7 @@ import path from 'node:path';
 import { createServer, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
-import type { EngineCall, LocatorExpression, SemanticNode } from '@e2e-dev/core/engine';
+import { EngineError, type EngineCall, type LocatorExpression, type SemanticNode } from '@e2e-dev/core/engine';
 import { dispatchTypeText as typeText, performAtPoint, performOnNode } from '../../src/chromium/actions.ts';
 import { captureScreenshot } from '../../src/chromium/capture.ts';
 import { HeldInput } from '../../src/chromium/cdp/input.ts';
@@ -76,6 +76,8 @@ const LIBRARIES: Readonly<Record<string, string>> = {
       match() { return true; },
     });`,
 };
+
+const SLOW_BACKDROP = '<div style="position:absolute;z-index:-1;inset:0;filter:blur(40px);background:conic-gradient(red,blue)"></div>'.repeat(40);
 
 const PAGES: Readonly<Record<string, string>> = {
   ...Object.fromEntries(Object.entries(LIBRARIES).map(([pathname, script]) => [pathname, `<!doctype html><body><script>${script}</script>${LIBRARY_PAGE}`])),
@@ -208,6 +210,11 @@ const PAGES: Readonly<Record<string, string>> = {
     <iframe id="near" src="/rotated-clipped" style="position:absolute;left:150px;top:0;width:320px;height:280px;border:0"></iframe>
     <iframe id="far" src="OTHER_SITE/rotated-clipped" style="position:absolute;left:150px;top:300px;width:320px;height:280px;border:0"></iframe>
   </body>`,
+  '/slow-to-draw-frame': `<!doctype html><body style="margin:0"><iframe id="far" src="OTHER_SITE/records-input" style="width:400px;height:300px;border:0"></iframe>${SLOW_BACKDROP}</body>`,
+  '/slow-to-draw-player': `<!doctype html><body style="margin:0"><iframe id="far" src="OTHER_SITE/records-input" style="width:400px;height:300px;border:0"></iframe><div id="controls" style="display:none;position:absolute;inset:0">Controls</div><script>
+    document.querySelector('#far').onpointerenter = () => { controls.style.display = 'block'; setTimeout(() => { controls.style.display = 'none'; }, 40); };
+  </script>${SLOW_BACKDROP}</body>`,
+  '/records-input': `<body><script>globalThis.seen = [];</script><button onpointerenter="seen.push('pointerenter')" onmousedown="seen.push('mousedown')" onclick="seen.push('click')">Pay</button></body>`,
   '/perspective-card': `<!doctype html><body><div id="card" style="margin:180px 300px;width:380px;line-height:24px;transform:perspective(600px) rotateY(45deg) rotateZ(-10deg)" onclick="this.dataset.hit = event.target.textContent">
     <div>Boarding pass</div><div>Seoul to Paris</div><div>Flight 52</div><div>Terminal 1</div><div>Gate 18</div><div>Seat 24A</div><div>Group 2</div><div>Boarding 09:00</div><div>Departure 09:30</div>
   </div></body>`,
@@ -1373,6 +1380,38 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
+  it('says why an option could not be selected when the call ends during a later check', async () => {
+    const own = await tab('/plain');
+
+    try {
+      await own.evaluateMainWorld(own.mainFrame, `document.body.innerHTML = '<select id="ship"><option>Mail</option><option aria-disabled="true">Rush</option></select>'`);
+      const ship = (await onlyNode(own, '#ship')).ref;
+      const callRegistryOp = own.callRegistryOp.bind(own);
+      const ending = new AbortController();
+      let checked = false;
+      own.callRegistryOp = (async (frameId, registryId, opName, args, dispatch) => {
+        if (opName === 'checkSelect' && checked) {
+          ending.abort(new EngineError('OPERATION_TIMEOUT', 'the call ran out of time', { retryable: false }));
+
+          return new Promise(() => undefined);
+        }
+
+        const result = await callRegistryOp(frameId, registryId, opName, args, dispatch);
+        if (opName === 'checkSelect') checked = true;
+
+        return result;
+      }) as typeof own.callRegistryOp;
+
+      await expect(performOnNode(own, registry, ship, { kind: 'selectOption', value: 'Rush' }, { ...call(), signal: ending.signal })).rejects.toMatchObject({
+        code: 'NOT_ACTIONABLE',
+        message: expect.stringContaining('not enabled'),
+      });
+      expect(await own.evaluateMainWorld(own.mainFrame, `document.querySelector('#ship').value`)).toBe('Mail');
+    } finally {
+      await own.close();
+    }
+  });
+
   it('checks and selects through native accessors, not ones the page defines on the control', async () => {
     const own = await tab('/plain');
     try {
@@ -2375,6 +2414,24 @@ describe('CdpPage regressions on real Chromium', () => {
       const [button] = await nodesOn(own, frameNode(frame, role('button', 'Release')));
       await performOnNode(own, registry, button!.ref, { kind: 'tap' }, call());
       expect(await nodesOn(own, frameNode(frame, role('button', 'Clicked')))).toHaveLength(1);
+    } finally {
+      await own.close();
+    }
+  });
+
+  it.each([
+    { action: { kind: 'tap' }, event: 'click', route: '/slow-to-draw-frame', page: 'page' },
+    { action: { kind: 'longPress', durationMs: 50 }, event: 'mousedown', route: '/slow-to-draw-frame', page: 'page' },
+    { action: { kind: 'hover' }, event: 'pointerenter', route: '/slow-to-draw-frame', page: 'page' },
+    { action: { kind: 'tap' }, event: 'click', route: '/slow-to-draw-player', page: 'player that briefly shows controls' },
+  ] as const)('sends a $action.kind to a cross-site frame the browser is still drawing, on a $page', async ({ action, event, route }) => {
+    const own = await tab(route);
+    try {
+      await expect.poll(() => own.frames().filter((each) => each.mainWorldId !== undefined).length).toBe(2);
+      const [button] = await nodesOn(own, frameNode('#far', role('button', 'Pay')));
+      await performOnNode(own, registry, button!.ref, action, call());
+      const far = own.frames().find((frame) => frame.url.includes('/records-input'))!;
+      expect(await own.evaluateMainWorld<string[]>(far.frameId, 'globalThis.seen')).toContain(event);
     } finally {
       await own.close();
     }
