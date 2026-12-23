@@ -35,6 +35,16 @@ function historyOf(project: FixtureProject): Report1Document {
   return report;
 }
 
+function serialHistory({ run }: Report1Document, title: string) {
+  return run.results
+    .filter((row) => row.selected && row.titlePath.at(-1) === title)
+    .map((row) => {
+      const group = run.serialGroups.find((candidate) => candidate.id === row.serialGroupId);
+      const members = group?.attempts.flatMap((attempt) => attempt.members.filter((member) => member.testId === row.testId));
+      return { repeat: row.repeat, members };
+    });
+}
+
 function fixture(files: Record<string, string>): FixtureProject {
   const created = createProject(files);
   projects.push(created);
@@ -382,15 +392,7 @@ describe('flow', { serial: true, targets: ['a'] }, () => {
 export default { workers: 1, targets: ['a', 'b'].map(name => ({ name, engine: createFakeEngine().engine })) };`,
       [file]: flow(false) + other,
     });
-    const linked = (title: string) => {
-      const { run } = historyOf(project);
-      return run.results
-        .filter((row) => row.selected && row.titlePath.at(-1) === title)
-        .map((row) => {
-          const group = run.serialGroups.find((candidate) => candidate.id === row.serialGroupId);
-          return group?.attempts.map((attempt) => attempt.members.find((member) => member.testId === row.testId)?.status);
-        });
-    };
+    const linked = (title: string) => serialHistory(historyOf(project), title).map(({ members }) => members?.map((member) => member.status));
     expect(rerun(project, ['run', '--repeat-each', '2']).exitCode).toBe(1);
     writeFileSync(path.join(project.dir, file), flow(true));
     expect(rerun(project, ['run', '--last-failed', '--max-failures', '1']).exitCode).toBe(1);
@@ -419,6 +421,9 @@ export default { targets: ['a', 'b'].map(name => ({ name, engine: createFakeEngi
       [file]: flow("throw new Error('initial');") + other,
     });
     expect(rerun(project, ['run', '--repeat-each', '2']).exitCode).toBe(1);
+    const firstAttempts = (report: Report1Document) =>
+      serialHistory(report, 'first').map(({ repeat, members }) => [repeat, members?.map((member) => member.id)]);
+    const original = firstAttempts(reportOf(project));
     writeFileSync(path.join(project.dir, file), flow("throw new Error('again');", split));
     expect(rerun(project, ['run', '--last-failed']).exitCode).toBe(1);
     const history = historyOf(project).run;
@@ -434,7 +439,9 @@ export default { targets: ['a', 'b'].map(name => ({ name, engine: createFakeEngi
 
     writeFileSync(path.join(project.dir, file), flow('', split) + other);
     expect(rerun(project, ['run', '--last-failed']).exitCode).toBe(0);
-    const { run } = historyOf(project);
+    const combined = historyOf(project);
+    if (split) expect(firstAttempts(combined)).toEqual(original);
+    const { run } = combined;
     const second = run.results.find((row) => row.selected && row.titlePath.at(-1) === 'second');
     expect(second?.status).toBe('flaky');
     expect(run.serialGroups.find((group) => group.id === second?.serialGroupId)).toMatchObject({
