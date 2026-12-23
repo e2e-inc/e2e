@@ -273,7 +273,7 @@ export function foldLastRun(current: Report, lastRun: Report): Report {
     ...[...beforeGroups.values()].filter((group) => !currentGroups.has(group.id) && (!absorbedGroups.has(group) || referencedGroups.has(group.id))),
     ...carriedGroups,
     ...retainedGroups.values(),
-    ...[...foldedGroups.values()].filter((group) => group.status !== 'skipped' || referencedGroups.has(group.id)),
+    ...[...foldedGroups.values()].filter((group) => currentGroups.get(group.id)?.status !== 'skipped' || referencedGroups.has(group.id)),
   ].filter((group) => !otherShardGroupIds.has(group.id) || referencedGroups.has(group.id));
 
   const carriedGroupMap = new Map((carried?.serialGroups ?? []).map((group) => [group.id, group]));

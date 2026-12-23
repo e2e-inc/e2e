@@ -167,22 +167,29 @@ describe('foldLastRun serial groups', () => {
   const attempt = (id: string, second: number) => ({ ...sample.attempts[0]!, id, startedAt: `2026-01-01T00:00:0${second}.000Z` });
   const row = (repeat: number) => reportResult({ id: `row-${repeat}`, repeat, serialGroupId: `group-${repeat}`, attempts: [] });
 
-  it.each(['group-0', 'moved'])('keeps the original failure when an interrupt skips serial group %s before its first attempt', (id) => {
+  it.each(['group-0', 'moved', 'reused'])('keeps the original failure when an interrupt skips serial group %s before its first attempt', (id) => {
     const member = sample.attempts[0]!.members[0]!;
     const original = { ...row(0), testId: member.testId };
     const error = reportError({ message: 'original failure' });
     const failed = { ...attempt('failed', 0), status: 'failed' as const, error, members: [{ ...member, status: 'failed' as const, error }] };
+    const group = { ...sample, id: 'group-0', status: 'failed' as const, attempts: [failed] };
+    const priorGate = reportResult({ id: 'gate', testId: 'gate', status: 'failed', serialGroupId: 'reused', attempts: [] });
+    const gateAttempt = { ...failed, id: 'gate-attempt', members: [{ ...failed.members[0]!, id: 'gate-member', testId: 'gate' }] };
+    const reused = { ...group, id: 'reused', serialId: 'outer', memberTestIds: ['gate'], attempts: [gateAttempt] };
     const previous = reportDocument({
-      results: [{ ...original, status: 'failed' }],
-      serialGroups: [{ ...sample, id: 'group-0', status: 'failed', attempts: [failed] }],
+      results: [{ ...original, status: 'failed' }, ...(id === 'reused' ? [priorGate] : [])],
+      serialGroups: id === 'reused' ? [group, reused] : [group],
     });
     const rerun = reportDocument({
-      results: [{ ...original, status: 'skipped', serialGroupId: id, skip: { cause: 'serial-predecessor-failed', reason: 'not reached' } }],
-      serialGroups: [{ ...sample, id, status: 'skipped', skip: { cause: 'infrastructure-unavailable', reason: 'interrupted' }, attempts: [] }],
+      results: [
+        { ...original, status: 'skipped', serialGroupId: id, skip: { cause: 'serial-predecessor-failed', reason: 'not reached' } },
+        ...(id === 'reused' ? [reportResult({ id: 'gate', testId: 'gate' })] : []),
+      ],
+      serialGroups: [{ ...sample, id, serialId: id === 'reused' ? 'outer' : sample.serialId, status: 'skipped', skip: { cause: 'infrastructure-unavailable', reason: 'interrupted' }, attempts: [] }],
     });
     const { run } = foldLastRun(rerun, previous);
     expect(run.results[0]).toMatchObject({ status: 'failed', serialGroupId: 'group-0' });
-    expect(run.serialGroups).toEqual(previous.run.serialGroups);
+    expect(run.serialGroups).toEqual([group]);
   });
 
   it('keeps an interrupted first attempt from an older report distinct from a cut retry when renumbering repeats', () => {
