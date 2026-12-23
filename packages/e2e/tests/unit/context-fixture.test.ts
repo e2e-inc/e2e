@@ -381,6 +381,48 @@ describe('context.waitForScreen', () => {
     });
   });
 
+  it('refuses what the trigger does later when it returned but no screen opened', async () => {
+    const { context } = await windowed({ navigation: true });
+    const resume = gate();
+    let late: Promise<unknown> | undefined;
+    const failed = await failure(() => context.waitForScreen(async () => {
+      late = failure(async () => {
+        await resume.promise;
+        await context.screen.navigate('https://example.test/late');
+      });
+    }, { timeout: 60 }));
+    expect(failed).toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('no new screen was open in time') });
+    resume.open();
+    expect(await late).toMatchObject({ code: 'CANCELLED' });
+  });
+
+  it('waits for input that a wait inside the trigger sent', async () => {
+    const events: string[] = [];
+    const { context } = await windowed({
+      navigation: true,
+      async onNavigate() {
+        // oxlint-disable-next-line e2e/no-test-sleep -- input that outlasts both waits
+        await new Promise((resolve) => { setTimeout(resolve, 200); });
+        events.push('navigated');
+      },
+    });
+    await failure(() => context.waitForScreen(async () => {
+      await context.waitForScreen(() => context.screen.navigate('https://example.test/slow'), { timeout: 5_000 });
+    }, { timeout: 60 }));
+    events.push('failed');
+    expect(events).toEqual(['navigated', 'failed']);
+  });
+
+  it('fails when the trigger blocked past the deadline, even with a new screen open', async () => {
+    const { context, windows } = await windowed();
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    expect(await failure(() => context.waitForScreen(async () => {
+      windows.add('Popup');
+      vi.setSystemTime(Date.now() + 60);
+    }, { timeout: 60 }))).toMatchObject({ code: 'ACTION_FAILED', message: 'context.waitForScreen: the trigger did not finish in time' });
+  });
+
   it("fails with the trigger's own error when a button is missing", async () => {
     const { context } = await windowed({ locate: () => [] });
     expect(await failure(() => context.waitForScreen(() => context.screen.getByRole('button', 'Buy').tap(), { timeout: 400 }))).toMatchObject({

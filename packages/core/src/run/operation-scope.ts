@@ -6,6 +6,7 @@ import { NEVER_ABORTS, type Deadline } from '../internal/time.ts';
 export interface TriggerWait {
   deadline: Deadline | undefined;
   readonly running: Map<Promise<unknown>, string>;
+  readonly outer: TriggerWait | undefined;
 }
 
 export interface OperationScope {
@@ -42,22 +43,23 @@ export function readSignal(): AbortSignal | undefined {
   return slot.get(globalThis)?.getStore()?.readSignal;
 }
 
-export function triggerDeadline(): Deadline | undefined {
-  return slot.get(globalThis)?.getStore()?.trigger?.deadline;
+export function currentTrigger(): TriggerWait | undefined {
+  return slot.get(globalThis)?.getStore()?.trigger;
 }
 
 export function heldByTrigger<T>(name: string, work: Promise<T>): Promise<T> {
-  const running = slot.get(globalThis)?.getStore()?.trigger?.running;
-  if (running === undefined) return work;
-  running.set(work, name);
-  const ended = (): void => void running.delete(work);
-  work.then(ended, ended);
+  for (let trigger = currentTrigger(); trigger !== undefined; trigger = trigger.outer) {
+    const { running } = trigger;
+    running.set(work, name);
+    const ended = (): void => void running.delete(work);
+    work.then(ended, ended);
+  }
   return work;
 }
 
 export function runCleanup<T>(run: () => T): T {
-  const trigger = slot.get(globalThis)?.getStore()?.trigger;
-  return runWithin({ readSignal: NEVER_ABORTS, ...(trigger === undefined ? {} : { trigger: { deadline: undefined, running: trigger.running } }) }, run);
+  const trigger = currentTrigger();
+  return runWithin({ readSignal: NEVER_ABORTS, ...(trigger === undefined ? {} : { trigger: { ...trigger, deadline: undefined } }) }, run);
 }
 
 export function outlivedTest(): boolean {

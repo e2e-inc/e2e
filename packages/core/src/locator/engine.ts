@@ -34,7 +34,7 @@ import { timestamp } from '../internal/ids.ts';
 import { obj } from '../internal/objects.ts';
 import { targetLabel } from '../cache/trace.ts';
 import type { AttemptBudget } from '../run/budget.ts';
-import { triggerDeadline } from '../run/operation-scope.ts';
+import { currentTrigger } from '../run/operation-scope.ts';
 import type { StepEvent } from '../run/steps.ts';
 import type { ScreenPoint } from '../types.ts';
 
@@ -180,7 +180,7 @@ export class LocatorEngine {
 
   private capped(timeoutMs: number | undefined): StepDeadline {
     const { deadline } = this.options.budget;
-    const trigger = triggerDeadline();
+    const trigger = currentTrigger()?.deadline;
     return new StepDeadline(timeoutMs ?? this.options.actionTimeout, trigger === undefined ? deadline : Deadline.min(trigger, deadline));
   }
 

@@ -62,7 +62,13 @@ test('launch', async ({ context, launch }) => {
 });
 
 test('extended', { timeout: 400 }, async ({ context }) => {
-  await context.waitForScreen(async () => { test.setTimeout(5_000); await sleep(700); await context.newScreen(); }, { timeout: 0 });
+  let opened;
+  await context.waitForScreen(async () => {
+    test.setTimeout(5_000);
+    await sleep(500);
+    opened = sleep(300).then(() => context.newScreen());
+  }, { timeout: 0 });
+  await opened;
 });
 
 test.describe('teardown', () => {
@@ -167,6 +173,7 @@ it('cancels what a waitForScreen trigger left running, and waits for input alrea
     const attempt = (name: string) => resultByTitle(outcome, name).attempts[0]!;
     for (const name of ['hook trigger', 'launch', 'extended', 'sent input']) expect(attempt(name).error, name).toBeUndefined();
     expect(attempt('late verdict')).toMatchObject({ status: 'failed', error: { message: 'real failure' } });
+    expect(attempt('sent input').steps.map((step) => [step.api, step.status])).toContainEqual(['screen.navigate', 'cancelled']);
     expect(events).toEqual(['start https://example.test/slow', 'end https://example.test/slow', 'start https://example.test/cleanup', 'end https://example.test/cleanup']);
   } finally {
     project.cleanup();
