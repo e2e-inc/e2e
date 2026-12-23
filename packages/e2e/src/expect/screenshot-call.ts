@@ -9,7 +9,7 @@ import { parseMaskRegions, parseScreenshotRegion, type ScreenshotRegion } from '
 import { locatorInternals, ownedLocator, type ScreenContext } from '@e2e-dev/core/lib/locator/screen';
 import type { ScreenshotScale } from '@e2e-dev/core/lib/types';
 import type { ScreenshotContext } from '../run/screenshots.ts';
-import type { ScreenshotComparisonOptions, ScreenshotAssertionOptions } from '../types/expect.ts';
+import type { ImageComparisonOptions, ScreenshotAssertionOptions } from '../types/expect.ts';
 
 export interface ScreenshotCall {
   readonly stem: string;
@@ -73,12 +73,12 @@ export function parseScreenshotCall(
   };
 }
 
-export function suppliedTolerance(api: string, options: ScreenshotComparisonOptions | undefined, defaults: ImageTolerance): ImageTolerance {
+export function suppliedTolerance(api: string, options: ImageComparisonOptions | undefined, defaults: ImageTolerance): ImageTolerance {
   rejectUnknownOptions(api, options, TOLERANCE_KEYS);
   return imageTolerance(api, options, defaults);
 }
 
-function imageTolerance(api: string, options: ScreenshotComparisonOptions | undefined, defaults: ImageTolerance): ImageTolerance {
+function imageTolerance(api: string, options: ImageComparisonOptions | undefined, defaults: ImageTolerance): ImageTolerance {
   const maxDiffPixels: unknown = options?.maxDiffPixels;
   if (maxDiffPixels !== undefined && !isPixelCount(maxDiffPixels)) {
     throw new TestError('INVALID_ARGUMENT', `${api} option maxDiffPixels must be a whole number of pixels, 0 or more`);

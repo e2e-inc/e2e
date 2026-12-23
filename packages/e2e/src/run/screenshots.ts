@@ -46,10 +46,6 @@ export interface TestArtifacts extends ArtifactSink {
   readonly screenshots?: ScreenshotContext;
 }
 
-export function screenshotSettings(config: ResolvedConfig): Pick<ScreenshotContext, 'ignore' | 'tolerance'> {
-  return { ignore: config.ignoreSnapshots, tolerance: config.toHaveScreenshot };
-}
-
 export function testArtifacts(config: ResolvedConfig, pair: TestTargetPair, written: WrittenScreenshots, sink: ArtifactSink): TestArtifacts {
   const file = (arg: string) => renderSnapshotPath(config.snapshotPathTemplate, {
     testFile: pair.test.file, arg, target: pair.target.name,
@@ -63,7 +59,12 @@ export function testArtifacts(config: ResolvedConfig, pair: TestTargetPair, writ
       update: config.updateSnapshots,
       ci: config.ci,
       written,
-      ...screenshotSettings(config),
+      ignore: config.ignoreSnapshots,
+      tolerance: {
+        threshold: config.toHaveScreenshot.threshold,
+        maxDiffPixels: config.toHaveScreenshot.maxDiffPixels,
+        maxDiffPixelRatio: config.toHaveScreenshot.maxDiffPixelRatio,
+      },
       scale: config.toHaveScreenshot.scale,
     },
   };

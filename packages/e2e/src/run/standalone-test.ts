@@ -30,7 +30,7 @@ import type { EngineHost } from '@e2e-dev/core/lib/run/engine-host';
 import { storedRecordingsFor } from '@e2e-dev/core/lib/cache/rekeyed';
 import { replayIdentity } from '@e2e-dev/core/lib/run/sessions';
 import { createFixtures } from './fixtures.ts';
-import { screenshotSettings, testArtifacts, WrittenScreenshots } from './screenshots.ts';
+import { testArtifacts, WrittenScreenshots } from './screenshots.ts';
 import type { ServicesForTarget } from './services.ts';
 import { createLaunch } from './test-launch.ts';
 import { findRegistered, runHook, type Realm } from './realm.ts';
@@ -248,7 +248,6 @@ export function createStandaloneTestRun(env: AutomationSession, test: Standalone
           testKind: 'test',
           assertionTimeout: config.assertionTimeout,
           toPass: config.toPass,
-          screenshots: screenshotSettings(config),
           recordSecondaryError: (error) => { secondaryErrors.push(serialize(error, phase)); },
           step: attemptStep(steps, budget),
           budget,
@@ -419,7 +418,6 @@ export function createStandaloneTestRun(env: AutomationSession, test: Standalone
       try {
         publishAttempt({
           attemptId, testKind: 'test', assertionTimeout: config.assertionTimeout, toPass: config.toPass,
-          screenshots: screenshotSettings(config),
           budget, soft, setTimeout: () => 'teardown',
           expectFailure: () => { throw lateExpectedFailureError(); },
           step: attemptStep(steps, budget),

@@ -269,16 +269,16 @@ type WithMatcher<T, Matcher, Value, Kept> = Omit<Value, 'not'> & Matcher & {
 /** Value matchers for a function, with retries for positive and negated assertions. */
 export type PassExpectation<T, Value = ValueExpectation<T>, Kept = never> = WithMatcher<T, PassMatcher, Value, Kept>;
 
-/** Color and pixel tolerances for screenshots that have already been captured. */
-export type ScreenshotComparisonOptions = Pick<ScreenshotOptions, 'threshold' | 'maxDiffPixels' | 'maxDiffPixelRatio'>;
+/** Color and pixel tolerances of `toMatchImage`. */
+export type ImageComparisonOptions = Pick<ScreenshotOptions, 'threshold' | 'maxDiffPixels' | 'maxDiffPixelRatio'>;
 
-type ScreenshotMatcher = {
-  /** Compares two supplied PNGs once, without capturing the screen or writing a baseline. */
-  toHaveScreenshot(expected: Uint8Array, options?: ScreenshotComparisonOptions): Promise<void>;
+type ImageMatcher = {
+  /** Compares two supplied PNGs once by their decoded pixels. */
+  toMatchImage(expected: Uint8Array, options?: ImageComparisonOptions): Promise<void>;
 };
 
 /** Value matchers for bytes, plus a comparison with a supplied reference PNG. */
-export type ScreenshotBytesExpectation<T, Value = ValueExpectation<T>, Kept = never> = WithMatcher<T, ScreenshotMatcher, Value, Kept>;
+export type ImageBytesExpectation<T, Value = ValueExpectation<T>, Kept = never> = WithMatcher<T, ImageMatcher, Value, Kept>;
 
 /**
  * The asynchronous form of every `ValueExpectation<T>` matcher: the same
@@ -333,7 +333,7 @@ export interface ExpectCall {
   /** `message` opens each assertion failure, before the matcher. */
   <S extends Screen>(actual: NotAny<S>, message?: string): ScreenExpectation;
   <F extends () => unknown>(actual: NotAny<F>, message?: string): PassExpectation<F>;
-  <B extends Uint8Array>(actual: NotAny<B>, message?: string): ScreenshotBytesExpectation<B>;
+  <B extends Uint8Array>(actual: NotAny<B>, message?: string): ImageBytesExpectation<B>;
   /** `message` opens the failure text, so a bare `expected false to be true` says which check it was. */
   <T>(actual: T, message?: string): ValueExpectation<T>;
 }
@@ -349,7 +349,7 @@ export interface SoftExpectCall {
   /** `message` opens each assertion failure, before the matcher. */
   <S extends Screen>(actual: NotAny<S>, message?: string): ScreenExpectation;
   <F extends () => unknown>(actual: NotAny<F>, message?: string): PassExpectation<F, SoftValueExpectation<F>, undefined>;
-  <B extends Uint8Array>(actual: NotAny<B>, message?: string): ScreenshotBytesExpectation<B, SoftValueExpectation<B>, undefined>;
+  <B extends Uint8Array>(actual: NotAny<B>, message?: string): ImageBytesExpectation<B, SoftValueExpectation<B>, undefined>;
   /** `message` opens the failure text, so a bare `expected false to be true` says which check it was. */
   <T>(actual: T, message?: string): SoftValueExpectation<T>;
 }

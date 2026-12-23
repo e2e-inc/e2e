@@ -38,13 +38,13 @@ function attemptError(outcome: RunOutcome, title = 'home') {
   return result.attempts.at(-1)!.error;
 }
 
-describe('toHaveScreenshot without the @swc/anyfiles-image binding', () => {
+describe('image matchers without the @swc/anyfiles-image binding', () => {
   it(
     'reports IMAGE_CODEC_UNAVAILABLE for both stored and supplied screenshots',
     async () => {
       const saved = `test('saved', async () => {
   const png = Buffer.from('${Buffer.from(PNG_1X1).toString('base64')}', 'base64');
-  await expect(png).not.toHaveScreenshot(png);
+  await expect(png).not.toMatchImage(png);
 });`;
       const { outcome, project } = await runProject(
         { 'tests/home.e2e.ts': SCREEN_TEST + saved, [STORED]: 'a screenshot some other machine took' },

@@ -8,7 +8,6 @@ import type { RunError } from './records.ts';
 import { planSuiteHook } from '../collect/fixture-plan.ts';
 import type { SuiteHook } from '../collect/registry.ts';
 import { attemptlessBuiltIns, bindFixtures, type BuiltInReader, type WorkerFixturePool } from './fixture-pool.ts';
-import { screenshotSettings } from './screenshots.ts';
 import { runHook, type SuiteHookRunner } from './realm.ts';
 
 export interface SuiteHooksContext {
@@ -57,7 +56,6 @@ export class SuiteHooks implements SuiteHookRunner {
       budget,
       assertionTimeout: config.assertionTimeout,
       toPass: config.toPass,
-      screenshots: screenshotSettings(config),
       recordSecondaryError: (error) => { retryMessages.push(error.message); },
       ...(running.settable ? { setTimeout: (update) => (timeout.set(update(timeout.timeoutMs)) ? 'set' : 'ended') } : {}),
     };

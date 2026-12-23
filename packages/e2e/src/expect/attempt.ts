@@ -4,7 +4,6 @@ import { realmSlot } from '@e2e-dev/core/lib/internal/realm-slot';
 import type { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
 import type { PassOptions } from '@e2e-dev/core/lib/types';
 import type { TimeoutChange, TimeoutUpdate } from '../internal/test-timeout.ts';
-import type { ScreenshotContext } from '../run/screenshots.ts';
 import type { SoftFailures } from './soft.ts';
 
 export interface PublishedAttempt {
@@ -12,7 +11,6 @@ export interface PublishedAttempt {
   readonly testKind: 'test' | 'setup';
   readonly assertionTimeout: number;
   readonly toPass: Readonly<Required<PassOptions>>;
-  readonly screenshots?: Pick<ScreenshotContext, 'ignore' | 'tolerance'>;
   readonly recordSecondaryError: (error: TestError) => void;
   readonly budget: AttemptBudget;
   readonly soft: SoftFailures;

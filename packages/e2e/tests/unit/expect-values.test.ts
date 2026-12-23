@@ -45,52 +45,56 @@ function view(values: number[], offset = 0, length = values.length): DataView {
 }
 
 describe('value matchers', () => {
-  it('toHaveScreenshot compares decoded pixels across encodings, including under .not', async () => {
+  it('toMatchImage compares decoded pixels across encodings, including under .not', async () => {
     const same = Buffer.from(await encodePng({ width: 1, height: 1, data: Uint8Array.of(0, 255, 0, 127) }));
     vexpect(same.equals(PNG_1X1)).toBe(false);
-    await e2eExpect(same).toHaveScreenshot(PNG_1X1, { threshold: 0 });
-    await vexpect(e2eExpect(PNG_1X1, 'drawer').not.toHaveScreenshot(same)).rejects.toMatchObject({
-      code: 'ASSERTION_FAILED', message: vexpect.stringMatching(/^drawer: .*PNGs to differ/),
+    await e2eExpect(same).toMatchImage(PNG_1X1, { threshold: 0 });
+    await vexpect(e2eExpect(PNG_1X1, 'drawer').not.toMatchImage(same)).rejects.toMatchObject({
+      code: 'ASSERTION_FAILED', message: vexpect.stringMatching(/^drawer: .*images to differ/),
     });
   });
 
-  it('toHaveScreenshot reports different pixels and dimensions, and respects the tighter pixel limit', async () => {
+  it('toMatchImage reports different pixels and dimensions, and respects the tighter pixel limit', async () => {
     const data = Uint8Array.of(0, 0, 0, 255, 255, 255, 255, 255);
     const row = await encodePng({ width: 2, height: 1, data });
     const column = await encodePng({ width: 1, height: 2, data });
     const changed = await encodePng({ width: 2, height: 1, data: Uint8Array.of(0, 0, 0, 255, 128, 128, 128, 255) });
-    await vexpect(e2eExpect(row).toHaveScreenshot(column, { maxDiffPixelRatio: 1 })).rejects.toMatchObject({
+    await vexpect(e2eExpect(row).toMatchImage(column, { maxDiffPixelRatio: 1 })).rejects.toMatchObject({
       code: 'ASSERTION_FAILED', message: vexpect.stringMatching(/1x2.*2x1/),
     });
-    await e2eExpect(row).not.toHaveScreenshot(changed);
-    await e2eExpect(row).toHaveScreenshot(changed, { threshold: 0.8 });
-    await e2eExpect(row).toHaveScreenshot(changed, { maxDiffPixels: 1 });
-    await vexpect(e2eExpect(row, 'menu').toHaveScreenshot(changed, { maxDiffPixels: 1, maxDiffPixelRatio: 0.4 })).rejects.toMatchObject({
-      code: 'ASSERTION_FAILED', message: vexpect.stringMatching(/^menu: .*1 pixel differs/),
+    await e2eExpect(row).not.toMatchImage(changed);
+    await e2eExpect(row).toMatchImage(changed, { threshold: 0.8 });
+    await e2eExpect(row).toMatchImage(changed, { maxDiffPixels: 1 });
+    await vexpect(e2eExpect(row, 'menu').toMatchImage(changed, { maxDiffPixels: 1, maxDiffPixelRatio: 0.4 })).rejects.toMatchObject({
+      code: 'ASSERTION_FAILED', message: vexpect.stringMatching(/^menu: .*1 pixel \(50% of the image\) differed/),
     });
   });
 
-  it('toHaveScreenshot rejects capture options on saved images', async () => {
+  it('toMatchImage rejects capture options', async () => {
     const options = { threshold: 0, scale: 'device' };
-    await vexpect(e2eExpect(PNG_1X1).toHaveScreenshot(PNG_1X1, options)).rejects.toMatchObject({
+    await vexpect(e2eExpect(PNG_1X1).toMatchImage(PNG_1X1, options)).rejects.toMatchObject({
       code: 'INVALID_ARGUMENT', message: vexpect.stringContaining('scale'),
     });
   });
 
-  it('toHaveScreenshot rejects paths and unreadable PNGs even under negation', async () => {
+  it('toMatchImage rejects paths and unreadable PNGs even under negation', async () => {
+    // @ts-expect-error JavaScript callers can pass a file name instead of the actual bytes.
+    await vexpect(e2eExpect('menu.png').not.toMatchImage(PNG_1X1)).rejects.toMatchObject({
+      code: 'INVALID_ARGUMENT', message: vexpect.stringContaining('the actual PNG bytes'),
+    });
     // @ts-expect-error JavaScript callers can pass a file name instead of the reference bytes.
-    await vexpect(e2eExpect(PNG_1X1).not.toHaveScreenshot('menu.png')).rejects.toMatchObject({
-      code: 'INVALID_ARGUMENT', message: vexpect.stringContaining('expected PNG bytes'),
+    await vexpect(e2eExpect(PNG_1X1).not.toMatchImage('menu.png')).rejects.toMatchObject({
+      code: 'INVALID_ARGUMENT', message: vexpect.stringContaining('the expected PNG bytes'),
     });
     const truncated = PNG_1X1.subarray(0, 16);
-    await vexpect(e2eExpect(truncated).toHaveScreenshot(truncated)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
-    await vexpect(e2eExpect(Buffer.from('menu')).toHaveScreenshot(PNG_1X1)).rejects.toMatchObject({
-      code: 'INVALID_ARGUMENT', message: vexpect.stringMatching(/actual.*PNG: .*unknown image format/), cause: { code: 'ERR_UNSUPPORTED_FORMAT' },
+    await vexpect(e2eExpect(truncated).toMatchImage(truncated)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await vexpect(e2eExpect(Buffer.from('menu')).toMatchImage(PNG_1X1)).rejects.toMatchObject({
+      code: 'INVALID_ARGUMENT', message: vexpect.stringMatching(/actual.*PNG: .+/), cause: { code: 'ERR_UNSUPPORTED_FORMAT' },
     });
-    await vexpect(e2eExpect(PNG_1X1).not.toHaveScreenshot(truncated)).rejects.toMatchObject({
+    await vexpect(e2eExpect(PNG_1X1).not.toMatchImage(truncated)).rejects.toMatchObject({
       code: 'INVALID_ARGUMENT', message: vexpect.stringMatching(/expected.*PNG/),
     });
-    await vexpect(e2eExpect(truncated).not.toHaveScreenshot(PNG_1X1)).rejects.toMatchObject({
+    await vexpect(e2eExpect(truncated).not.toMatchImage(PNG_1X1)).rejects.toMatchObject({
       code: 'INVALID_ARGUMENT', message: vexpect.stringMatching(/actual.*PNG/),
     });
   });

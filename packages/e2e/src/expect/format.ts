@@ -131,3 +131,7 @@ export function formatStrict(value: unknown): string {
     return format(value);
   }
 }
+
+export function formatRatio(ratio: number): string {
+  return `${Number((ratio * 100).toPrecision(2))}%`;
+}
