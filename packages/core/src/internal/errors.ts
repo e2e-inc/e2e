@@ -106,7 +106,7 @@ export function messageWithCauses(error: Error): string {
   const parts = error.message === '' ? [] : [error.message];
   if (error instanceof AggregateError) {
     const members = describeMembers(error, 0);
-    if (!members.every((member) => error.message.includes(member))) parts.push(members.join('; '));
+    if (!members.every((member) => lists(error.message, member))) parts.push(members.join('; '));
   }
   let current: unknown = reportedCause(error);
   for (let depth = 0; current !== undefined && depth < MAX_CAUSE_DEPTH; depth += 1) {
@@ -115,6 +115,10 @@ export function messageWithCauses(error: Error): string {
     current = current instanceof Error ? reportedCause(current) : undefined;
   }
   return parts.join(': ');
+}
+
+function lists(message: string, member: string): boolean {
+  return message.split('; ').some((part) => part === member || part.endsWith(`: ${member}`));
 }
 
 function describeMembers(error: AggregateError, depth: number): string[] {
@@ -132,7 +136,7 @@ function describeCause(cause: unknown, depth: number): string {
     const code = (cause as { code?: unknown }).code;
     return typeof code === 'string' ? code : '';
   }
-  return String(cause);
+  return errorMessage(cause);
 }
 
 export type ErrorPhase =
