@@ -185,4 +185,29 @@ describe('foldLastRun serial groups', () => {
     const [folded] = foldLastRun(rerun, previous).run.serialGroups;
     expect(folded?.attempts.map(({ id }) => id)).toEqual(expected);
   });
+
+  it('keeps a blocked rerun failed when the blockable error in the folded group belongs to another member', () => {
+    const [member] = sample.attempts[0]!.members;
+    const original = reportError({ code: 'ASSERTION_FAILED', message: 'first failed' });
+    const budget = reportError({ code: 'STEP_BUDGET_EXHAUSTED', message: 'no model calls left' });
+    const failed = (testId: string, error: typeof original) => ({ ...member!, testId, status: 'failed' as const, error });
+    const skipped = (testId: string) => ({ ...member!, testId, status: 'skipped' as const });
+    const tried = (id: string, error: typeof original, members: (typeof sample.attempts)[number]['members']) => ({ ...sample.attempts[0]!, id, status: 'failed' as const, error, members });
+    const group = (...attempts: typeof sample.attempts) => ({ ...sample, id: 'group', memberTestIds: ['first', 'second'], attempts });
+    const memberRow = (testId: string, overrides: Parameters<typeof reportResult>[0] = {}) => reportResult({ id: testId, testId, serialGroupId: 'group', status: 'failed', attempts: [], ...overrides });
+    const previous = reportDocument({
+      status: 'failed',
+      exitCode: 1,
+      results: [memberRow('first'), memberRow('second')],
+      serialGroups: [group(tried('one', original, [failed('first', original), skipped('second')]), tried('two', budget, [failed('second', budget)]))],
+    });
+    const rerun = reportDocument({
+      id: 'run-2',
+      status: 'blocked',
+      exitCode: 1,
+      results: [memberRow('second'), memberRow('first', { status: 'skipped', skip: { cause: 'serial-predecessor-failed', reason: 'second failed' } })],
+      serialGroups: [group(tried('three', budget, [failed('second', budget), skipped('first')]))],
+    });
+    expect(foldLastRun(rerun, previous).run.status).toBe('failed');
+  });
 });

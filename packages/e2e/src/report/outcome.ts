@@ -88,7 +88,8 @@ function attemptViews(result: ReportResult, groups: ReadonlyMap<string, ReportSe
     }));
   }
   const attempts = groups.get(result.serialGroupId)?.attempts ?? [];
-  return attempts.map((attempt, index) => {
+  const mine = attempts.filter((attempt) => attempt.members.some((candidate) => candidate.testId === result.testId));
+  return mine.map((attempt, index) => {
     const member = attempt.members.find((candidate) => candidate.testId === result.testId);
     const hideGroupError = member?.status === 'passed' || (member?.status === 'skipped' && member.skip?.cause !== 'hook-failed');
     const ran = member !== undefined && memberRan(member);

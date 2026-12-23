@@ -145,6 +145,18 @@ describe('serial members', () => {
       ['failed in afterAll', failure.message],
     ]);
   });
+  it('leaves out a folded attempt of other tests in the group, so a test does not show their failure', () => {
+    const [group] = REPORT.run.serialGroups;
+    const [attempt] = group!.attempts;
+    const [member] = attempt!.members;
+    const result = REPORT.run.results.find((candidate) => candidate.serialGroupId === group!.id)!;
+    const error = (message: string) => ({ ...REPORT.run.results.flatMap((each) => each.attempts).find((each) => each.error !== undefined)!.error!, message });
+    const own = { ...attempt!, error: error('own'), members: [{ ...member!, testId: result.testId, status: 'failed' as const, error: error('own') }] };
+    const sibling = { ...attempt!, index: 1, error: error('sibling'), members: [{ ...member!, testId: 'sibling', status: 'failed' as const, error: error('sibling') }] };
+    const report = { ...REPORT, run: { ...REPORT.run, results: [{ ...result, status: 'failed' as const }], serialGroups: [{ ...group!, attempts: [own, sibling] }] } };
+    const model = buildModel({ report, media: { mode: 'none' }, resultsDir: '.e2e/results', traces: {}, sources: {} });
+    expect(model.attempts(model.results[0]!).map((each) => each.error?.message)).toEqual(['own']);
+  });
 });
 
 describe('a failed test whose retry the run interrupted', () => {

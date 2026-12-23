@@ -395,6 +395,27 @@ export default { targets: ['a', 'b'].map(name => ({ name, engine: createFakeEngi
     });
   });
 
+  it('shows a serial test its own failure after another member failed while it was outside the group', () => {
+    const file = 'tests/flow.e2e.ts';
+    const member = (name: string, failure?: string) => `test('${name}', async () => { ${failure === undefined ? '' : `throw new Error('${failure}');`} });`;
+    const flow = (body: string, serial = true) => `describe('flow', { serial: ${serial}, targets: ['a'] }, () => { ${body} });\n`;
+    const source = (...groups: string[]) => `import { describe, test } from 'e2e';\n${groups.join('')}`;
+    const other = "describe('flow', { serial: true, targets: ['b'] }, () => { test('other', async () => {}); });";
+    const project = fixture({
+      'e2e.config.ts': `import { createFakeEngine } from '../../helpers/fake-engine.ts';
+export default { targets: ['a', 'b'].map(name => ({ name, engine: createFakeEngine().engine })) };`,
+      [file]: source(flow(member('first', 'first failed') + member('second')), other),
+    });
+    expect(rerun(project, ['run']).exitCode).toBe(1);
+    writeFileSync(path.join(project.dir, file), source(flow(member('first'), false), flow(member('second', 'second failed alone'))));
+    expect(rerun(project, ['run', '--last-failed', '--grep', 'second']).exitCode).toBe(1);
+    writeFileSync(path.join(project.dir, file), source(flow(member('second', 'second failed again') + member('first')), other));
+    expect(rerun(project, ['run', '--last-failed']).exitCode).toBe(1);
+    const [, first] = renderMarkdownReport(historyOf(project)).split('flow › first**');
+    expect(first).toContain('> first failed');
+    expect(first).not.toContain('second failed');
+  });
+
   it.each([
     { firstStartsSerial: true, title: 'both members start in the group' },
     { firstStartsSerial: false, title: 'the groups share no attempt' },
