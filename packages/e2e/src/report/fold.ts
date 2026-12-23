@@ -18,7 +18,7 @@ export function testKey(result: ReportResult): string {
   return JSON.stringify([result.testId, result.targetId, result.agent]);
 }
 
-function foldedStatus(current: ReportResult, before: readonly ReportResult[], unreached: boolean): ReportResult['status'] {
+function foldedStatus(current: ReportResult, before: readonly Pick<ReportResult, 'status'>[], unreached: boolean): ReportResult['status'] {
   if (current.status !== 'passed' && !unreached) return current.status;
 
   const priorFailure = before.findLast((result) => FAILED_STATUSES.has(result.status));
@@ -56,6 +56,18 @@ function foldRerun(current: ReportResult, history: readonly ReportResult[]): Rep
     ...(status === 'skipped' && skip !== undefined ? { skip } : {}),
     ...(serialGroupId === undefined ? {} : { serialGroupId }),
   };
+}
+
+function withRestoredStatus(row: ReportResult, currentAttempts: number, groups: ReadonlyMap<string, ReportSerialGroup>): ReportResult {
+  const restored = outcome(row, groups).attempts.slice(0, -currentAttempts);
+  const verdicts = restored.flatMap(({ ran, cut, status }) =>
+    ran && !cut && (status === 'passed' || FAILED_STATUSES.has(status)) ? [status] : [],
+  );
+  const last = verdicts.at(-1);
+  if (last === undefined) return row;
+  const recovered = last === 'passed' && verdicts.some((status) => FAILED_STATUSES.has(status));
+  const { skip: _skip, ...linked } = row;
+  return { ...linked, status: foldedStatus(row, [{ status: recovered ? 'flaky' : last }], isUnreached(row)) };
 }
 
 function foldGroup(current: ReportSerialGroup, before: readonly ReportSerialGroup[], restored?: ReadonlySet<string>): ReportSerialGroup {
@@ -252,12 +264,12 @@ export function foldLastRun(current: Report, lastRun: Report): Report {
   const results = rows.map((row): ReportResult => {
     const id = row.serialGroupId;
     if (id === undefined) return row;
-    if (currentById.get(row.id)?.serialGroupId === id) {
-      if (row.repeat > 0 && row.status === 'passed' && !beforeById.has(row.id)) {
-        const failed = outcome(row, foldedGroups).attempts.some((attempt) => attempt.ran && !attempt.cut && FAILED_STATUSES.has(attempt.status));
-        if (failed) return { ...row, status: 'flaky' };
-      }
-      return row;
+    const ran = currentById.get(row.id);
+    if (ran?.serialGroupId === id) {
+      const gainedHistory = row.repeat > 0 && beforeById.get(row.id)?.serialGroupId === undefined;
+      const reconcile = gainedHistory && ran.selected !== false && (row.status === 'passed' || isUnreached(row));
+      const currentAttempts = currentGroups.get(id)?.attempts.length ?? 0;
+      return reconcile ? withRestoredStatus(row, currentAttempts, foldedGroups) : row;
     }
     if (!absorbed.has(id)) return row;
     const previous = beforeGroups.get(id);

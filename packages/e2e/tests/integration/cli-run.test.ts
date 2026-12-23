@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -366,6 +366,68 @@ describe('outer', { serial: ${!inner} }, () => {
     const linked = run.serialGroups.find((group) => group.id === run.results[0]?.serialGroupId);
     expect(linked?.attempts.map((attempt) => attempt.status)).toEqual(expected);
     expect(run.serialGroups).toHaveLength(1);
+  });
+
+  it.each([
+    { title: 'when every repeat passes', last: [['none', 0]], expected: 'flaky' },
+    { title: 'when an earlier test stops the second repeat', last: [['first', 1]], expected: 'failed' },
+    { title: 'after a failure limit stopped the second repeat', last: [['gate', 0], ['none', 0]], expected: 'flaky' },
+  ] as const)('gives a later repeat the status of its restored attempts $title', ({ last, expected }) => {
+    const file = 'tests/flow.e2e.ts';
+    const flow = (inner: boolean, title: string, repeat: number) => `import { describe, test } from 'e2e';
+import { existsSync, writeFileSync } from 'node:fs';
+const run = (title: string) => async () => {
+  const marker = '${title}-${repeat}-' + title;
+  const repeat = existsSync(marker) ? 1 : 0;
+  writeFileSync(marker, '');
+  if (title === '${title}' && repeat === ${repeat}) throw new Error(title);
+};
+describe('outer', { serial: ${!inner} }, () => {
+  test('first', run('first'));
+  describe('inner', { serial: ${inner} }, () => {
+    test('same', run('same'));
+    test('gate', run('gate'));
+  });
+});`;
+    const project = fixture({ 'e2e.config.ts': fakeConfig(), [file]: flow(false, 'same', 1) });
+    expect(rerun(project, ['run', '--repeat-each', '2']).exitCode).toBe(1);
+    writeFileSync(path.join(project.dir, file), flow(true, 'gate', 0));
+    expect(rerun(project, ['run', '--last-failed']).exitCode).toBe(1);
+    for (const [title, repeat] of last) {
+      for (const name of ['first', 'same', 'gate']) rmSync(path.join(project.dir, `${title}-${repeat}-${name}`), { force: true });
+      writeFileSync(path.join(project.dir, file), flow(false, title, repeat));
+      rerun(project, ['run', '--last-failed', '--repeat-each', '2', '--max-failures', '1']);
+    }
+    const second = historyOf(project).run.results.find((row) => row.titlePath.at(-1) === 'same' && row.repeat === 1);
+    expect(second).toMatchObject({ status: expected });
+    expect(second).not.toHaveProperty('skip');
+  });
+
+  it('keeps a new repeat skipped when a retry fails before the test it already failed', () => {
+    const flow = (body: string) => `import { describe, test } from 'e2e';
+import { existsSync, writeFileSync } from 'node:fs';
+const runs = (name: string) => {
+  let run = 1;
+  while (existsSync(name + run)) run += 1;
+  writeFileSync(name + run, '');
+  return run;
+};
+describe('flow', { serial: true }, () => {
+  ${body}
+});`;
+    const file = 'tests/flow.e2e.ts';
+    const project = fixture({
+      'e2e.config.ts': fakeConfig(),
+      [file]: flow("test('first', async () => {}); test('second', async () => { throw new Error('initial'); });"),
+    });
+    expect(rerun(project, ['run']).exitCode).toBe(1);
+    writeFileSync(path.join(project.dir, file), flow(`
+      test('first', async () => { if (runs('first') === 3) throw new Error('retry stopped early'); });
+      test('second', async () => { if (runs('second') === 2) throw new Error('second repeat'); });`));
+    expect(rerun(project, ['run', '--last-failed', '--repeat-each', '2', '--retries', '1']).exitCode).toBe(1);
+    const second = (report: Report1Document) => report.run.results.find((row) => row.titlePath.at(-1) === 'second' && row.repeat === 1);
+    expect(second(reportOf(project))?.status).toBe('skipped');
+    expect(second(historyOf(project))).toMatchObject({ status: 'skipped', skip: { cause: 'serial-predecessor-failed' } });
   });
 
   it('keeps the failed repeat linked across a failure limit and a change of group id', () => {

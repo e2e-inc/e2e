@@ -201,6 +201,23 @@ describe('foldLastRun serial groups', () => {
     expect(run.results[0]?.status).toBe('failed');
   });
 
+  it.each(['passed', 'skipped'] as const)('shows a later repeat as flaky when its restored attempts recovered and the rerun has it %s', (status) => {
+    const member = sample.attempts[0]!.members[0]!;
+    const tried = (id: string, second: number, result: typeof status | 'failed') => ({ ...attempt(id, second), members: [{ ...member, status: result }] });
+    const group = (repeat: number, ...attempts: typeof sample.attempts) => ({ ...sample, id: `group-${repeat}`, repeat, attempts });
+    const selected = (repeat: number) => ({ ...row(repeat), testId: member.testId });
+    const previous = reportDocument({
+      results: [selected(0), reportResult({ id: 'sibling', testId: 'sibling', serialGroupId: 'group-1', attempts: [] })],
+      serialGroups: [group(0, attempt('first', 0)), group(1, tried('failed', 1, 'failed'), tried('recovered', 2, 'passed'))],
+    });
+    const skip = { cause: 'serial-predecessor-failed', reason: 'not reached' } as const;
+    const rerun = reportDocument({
+      results: [selected(0), { ...selected(1), status, ...(status === 'skipped' ? { skip } : {}) }],
+      serialGroups: [group(0, attempt('third', 3)), group(1, { ...attempt('last', 4), members: [{ ...member, status, ...(status === 'skipped' ? { skip } : {}) }] })],
+    });
+    expect(foldLastRun(rerun, previous).run.results[1]?.status).toBe('flaky');
+  });
+
   it('keeps an interrupted first attempt from an older report distinct from a cut retry when renumbering repeats', () => {
     const interrupted = { ...attempt('old', 1), index: 0, status: 'interrupted' as const };
     const previous = reportDocument({
