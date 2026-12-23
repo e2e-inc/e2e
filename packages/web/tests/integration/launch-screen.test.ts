@@ -10,6 +10,7 @@ import { launch, prepare, secrets } from '@e2e-dev/core';
 import { missingBrowserLibraries } from '../../src/install.ts';
 import { ChromiumWorker } from '../../src/chromium/worker.ts';
 import { surfaceOf, web } from '../../src/engine.ts';
+import { closeRemoteChrome, launchRemoteChrome } from '../helpers/cdp-host.ts';
 
 let hasWebKit = existsSync(webkit.executablePath());
 if (hasWebKit && process.platform === 'linux') {
@@ -61,9 +62,10 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
         </script>`);
         return;
       }
-      if (request.url === '/checkout') {
-        response.end(`<!doctype html><label>Tip <input id="tip"></label><div id="slot"><iframe src="/pay"></iframe></div><script>
-          tip.onchange = () => { slot.innerHTML = '<iframe src="/pay"></iframe>'; };
+      if (request.url === '/checkout' || request.url === '/checkout?cross-site') {
+        const pay = request.url === '/checkout' ? '/pay' : `http://localhost:${request.socket.localPort}/pay`;
+        response.end(`<!doctype html><label>Tip <input id="tip"></label><div id="slot"><iframe src="${pay}"></iframe></div><script>
+          tip.onchange = () => { slot.innerHTML = '<iframe src="${pay}"></iframe>'; };
         </script>`);
         return;
       }
@@ -388,18 +390,28 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     expect(await context.screen.evaluate(() => document.querySelector('input')!.value)).toBe('2027-04-14');
   });
 
-  it('acts in the frame the page mounts again as focus moves into the old one, for fill() and press()', async () => {
-    await using context = await open();
-    const tip = context.screen.getByLabel('Tip');
-    const card = context.screen.frameLocator('iframe').getByLabel('Card number');
-    await context.screen.navigate('/checkout', { waitUntil: 'load' });
-    await tip.fill('5');
-    await card.fill('4242');
-    expect(await card.inputValue()).toBe('4242');
-    await context.screen.navigate('/checkout', { waitUntil: 'load' });
-    await tip.fill('5');
-    await card.press('4');
-    expect(await card.inputValue()).toBe('4');
+  it('acts in the frame the page mounts again as focus moves into the old one, for fill() and press(), in and out of process', async () => {
+    const chrome = await launchRemoteChrome(['--site-per-process']);
+    try {
+      const isolated = web({ connect: { cdpEndpoint: () => chrome.endpoint }, app: { url } });
+      for (const checkout of ['/checkout', '/checkout?cross-site']) {
+        await using context = checkout === '/checkout' ? await open() : await launch(isolated, { cwd: mkdtempSync(path.join(tmpdir(), 'e2e-web-launch-')) });
+        const frame = context.screen.frameLocator('iframe');
+        const card = frame.getByLabel('Card number');
+        const remountOnFocus = async () => {
+          await context.screen.navigate(checkout, { waitUntil: 'load' });
+          await context.screen.getByLabel('Tip').fill('5');
+        };
+        await remountOnFocus();
+        await card.fill('4242');
+        expect(await card.inputValue(), checkout).toBe('4242');
+        await remountOnFocus();
+        await card.press('4');
+        expect(await card.inputValue(), checkout).toBe('4');
+      }
+    } finally {
+      await closeRemoteChrome(chrome);
+    }
   });
 
   it('sends focus() and press() input to the field the focus handler hands focus to, even when it replaces the target', async () => {

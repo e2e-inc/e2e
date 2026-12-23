@@ -304,10 +304,17 @@ async function sendFocusOp<K extends 'focus' | 'fillValue'>(step: Step, name: K,
   try {
     return await sendOp(step.budget, step, name, ...args);
   } catch (cause) {
-    if (!isNavigationRaceError(cause)) throw cause;
+    if (!isNavigationRaceError(cause) && !(await subframeDetached(step, cause))) throw cause;
     if (first) step.budget.withdraw();
     throw stale('the document the element is in went away as it took focus', cause);
   }
+}
+
+async function subframeDetached(step: Step, cause: unknown): Promise<boolean> {
+  const { page } = step;
+  if (step.frameId === page.mainFrame || page.isClosed() || !isDisconnectedError(cause)) return false;
+  await page.session.send('Runtime.evaluate', { expression: '0', returnByValue: true }).catch(() => undefined);
+  return !page.isClosed();
 }
 
 function replacedOnFocus(budget: CallBudget, first: boolean): EngineError {
