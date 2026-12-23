@@ -2601,7 +2601,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
         const index = include(el, parent, style);
         const node = nodes[index]!;
         markRoleRead(node, el, ariaHidden);
-        if (tag === 'iframe') markFrame(node, el, style);
+        if (tag === 'iframe' || tag === 'frame') markFrame(node, el, style);
         return index;
       };
       const rootTag = tagOf(element).toLowerCase();
@@ -2706,7 +2706,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
         index = include(el, parent, style);
         const node = nodes[index]!;
         markRoleRead(node, el, ariaHidden);
-        if (tag === 'iframe') {
+        if (tag === 'iframe' || tag === 'frame') {
           markFrame(node, el, style);
           return;
         }
