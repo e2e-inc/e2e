@@ -1932,7 +1932,14 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     }
   }
 
-  private async steadied(entry: NodeBinding, operation: EngineCall, budget: InputBudget, input: boolean, deadline: number): Promise<NodeBinding> {
+  private async steadied(
+    entry: NodeBinding,
+    operation: EngineCall,
+    budget: InputBudget,
+    input: boolean,
+    deadline: number,
+    pick?: (index: readonly ProjectedNode[]) => ProjectedNode | undefined,
+  ): Promise<NodeBinding> {
     let current = entry;
     for (;;) {
       const startsAt = Date.now() + STEADY_POLL_MS;
@@ -1942,7 +1949,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       }
       await this.timed('wait.stability', sleep(STEADY_POLL_MS, operation.signal));
       if (operation.signal.aborted) throw new EngineError('CANCELLED', 'stability wait cancelled', { retryable: false });
-      const next = await this.relocated(current, operation, budget, input);
+      const next = await this.relocated(current, operation, budget, input, pick);
       const steady =
         current.read.complete &&
         next.read.complete &&
@@ -2018,7 +2025,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     operation: EngineCall,
     input: InputBudget,
     refuseFill: (binding: NodeBinding) => EngineError,
-  ): Promise<NodeBinding> {
+  ): Promise<{ readonly target: NodeBinding; readonly steadyUntil: number }> {
     const deterministic = operation.origin === 'test';
     const filling = kind === 'fill' || kind === 'clear';
     const reads = filling || kind === 'swipe';
@@ -2030,7 +2037,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     if (deterministic) target = await this.settled(target, operation, input, filling, reads);
     else if (reads) target = await this.relocated(target, operation, input, filling);
     if (filling && !target.takesText) throw refuseFill(target);
-    if (!deterministic) return target;
+    if (!deterministic) return { target, steadyUntil: 0 };
     if (this.launchRestUntil !== undefined && !filling) this.launchRestUntil = Math.min(this.launchRestUntil, Date.now() + STEADY_MS);
     const afterGesture = this.skippedStabilizationAt === 0 ? 0 : this.skippedStabilizationAt + STEADY_MS;
     const deadline = Math.max(afterGesture, filling ? 0 : this.launchRestUntil ?? 0);
@@ -2039,7 +2046,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       if (filling && !target.takesText) throw refuseFill(target);
     }
     this.skippedStabilizationAt = 0;
-    return target;
+    return { target, steadyUntil: deadline };
   }
 
   async perform(ref: NodeRef, action: LocatorAction, operation: EngineCall, input: InputBudget): Promise<void> {
@@ -2098,6 +2105,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     let covered: { readonly cause: unknown; readonly locatedBy: LocatorExpression } | undefined;
     let tryStartedAt = 0;
     let sendingFrom = 0;
+    let steadyUntil = 0;
     const refuseUnknownOrigin = (): never => {
       throw notActionable(
         `${label} failed: the ${ORIGIN_UNKNOWN_BOUNDS} Nothing was sent. Swipe the screen with screen.swipe({ direction }), or between screen points with screen.swipe({ from, to }) not taken from those bounds.`,
@@ -2107,12 +2115,17 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const run = async (): Promise<unknown> => {
       let target: NodeBinding;
       if (covered === undefined) {
-        target = await this.aimed(entry, action.kind, operation, input, refuseFill);
+        ({ target, steadyUntil } = await this.aimed(entry, action.kind, operation, input, refuseFill));
         tryStartedAt = Date.now() - target.read.durationMs;
       } else {
         const { locatedBy } = covered;
         const pick = (index: readonly ProjectedNode[]): ProjectedNode => this.onlyMatch(locatedBy, entry, index, action.kind === 'press');
         target = await this.relocated(entry, operation, input, filling, pick);
+        if (steadyUntil > Date.now()) {
+          const steadyingFrom = Date.now();
+          target = await this.steadied(target, operation, input, filling, steadyUntil, pick);
+          tryStartedAt += Date.now() - steadyingFrom;
+        }
         const wait = this.transitionWait(target);
         if (wait > 0) {
           await this.waitOutTransition(operation, input, wait);

@@ -99,21 +99,26 @@ describe('input freshness', () => {
   });
 
   it.each([
-    ['before typing', 'agent', 0],
-    ['while a cover kept the fill from landing', 'test', 1],
-  ] as const)('rejects an unclassified iOS element that gained a control %s', async (_when, origin, refusals) => {
+    ['before typing', 'agent', 0, false, 0],
+    ['while a cover kept the fill from landing', 'test', 1, false, 0],
+    ['while it waited for the screen to stop moving after a swipe and a cover kept the fill from landing', 'test', 1, true, 1],
+  ] as const)('rejects an unclassified iOS element that gained a control %s', async (_when, origin, refusals, swiped, hiddenFor) => {
     const h = harness({ transition: 0 });
     await openHandle(h);
-    const gained = () => unclassified({}, child('Button', 'Loading'));
     h.fake.respond('capture.snapshot', () => unclassified({}, child('StaticText', 'Loading')));
+    if (swiped) await h.handle.perform!((await screenRootOf(h)).ref, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400 }, { ...operation(), origin: 'test' });
     const [element] = await h.handle.locate!(testIdQuery('account'), operation());
     if (element === undefined) throw new Error('the locator matched nothing');
-    if (refusals === 0) h.fake.respond('capture.snapshot', gained);
     let refused = 0;
+    let shown = 0;
+    h.fake.respond('capture.snapshot', () => {
+      const ready = refused >= refusals;
+      if (ready) shown += 1;
+      return unclassified({}, child(ready && shown > hiddenFor ? 'Button' : 'StaticText', 'Loading'));
+    });
     h.fake.respond('interactions.fill', () => {
       if (refused >= refusals) return {};
       refused += 1;
-      h.fake.respond('capture.snapshot', gained);
       throw new AppError('COMMAND_FAILED', '@e20 is covered by another visible element and cannot be tapped safely', { reason: 'target_covered', dispatched: 'no' });
     });
     await expect(h.handle.perform!(element.ref, { kind: 'fill', value: 'example', sensitive: false }, { ...operation(), origin }))
@@ -2380,7 +2385,7 @@ describe('a covered target', () => {
 
     await h.handle.perform!(greet.ref, { kind: 'tap' }, test());
 
-    expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual(['capture.snapshot', 'interactions.press', 'capture.snapshot', 'capture.snapshot', 'interactions.press']);
+    expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual(['capture.snapshot', 'interactions.press', 'capture.snapshot', 'capture.snapshot', 'capture.snapshot', 'interactions.press']);
   });
 
   it('stops retrying a covered tap when another try as slow as the last cannot fit its budget', async () => {
@@ -2462,6 +2467,33 @@ describe('a covered target', () => {
     await h.handle.perform!(about.ref, { kind: 'tap' }, test(700));
 
     expect(pressedAt.map((at) => at - startedAt)).toEqual([100, 500, 600]);
+  });
+
+  it.each([
+    ['stops moving, without counting the wait against the next try', 2, 150, 800, [500, 900, 1_100]],
+    ['is still moving when the swipe\'s 2-second check ends', 1, Infinity, 3_000, [500, 1_900]],
+  ] as const)('retries a covered tap after a swipe once a target that started moving %s', async (_when, refusals, settlesAt, timeoutMs, presses) => {
+    const h = harness();
+    await openHandle(h);
+    await h.handle.perform!((await screenRootOf(h)).ref, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400 }, test());
+    const swipedAt = Date.now();
+    await sleep(400);
+    const pressedAt: number[] = [];
+    h.fake.respond('interactions.press', () => {
+      pressedAt.push(Date.now() - swipedAt);
+      if (pressedAt.length <= refusals) throw covered();
+      return {};
+    });
+    let y = 120;
+    h.fake.respond('capture.snapshot', () => {
+      if (pressedAt.length > 0) y = Math.min(y + 10, settlesAt);
+      return { ...SETTINGS_SNAPSHOT, nodes: SETTINGS_NODES.map((node) => (node.label === 'About' ? { ...node, rect: { ...node.rect, y } } : node)) };
+    });
+    const about = await located(h, ABOUT);
+
+    await h.handle.perform!(about.ref, { kind: 'tap' }, test(timeoutMs));
+
+    expect(pressedAt).toEqual(presses);
   });
 
   it('does not count a covered toggle that reached the wanted state while it waited as an action', async () => {
@@ -2785,6 +2817,28 @@ describe('a covered target', () => {
     h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, nodes: ROWS }));
 
     await expect(h.handle.perform!(button.ref, { kind: 'tap' }, test())).rejects.toMatchObject({ code: 'NODE_STALE', retryable: true });
+
+    expect(h.fake.methods().filter((method) => method === 'interactions.press')).toHaveLength(1);
+  });
+
+  it('fails a covered tap as stale when its locator matches more than one node while it waits for the screen to stop moving after a swipe', async () => {
+    const h = harness({ transition: 0 });
+    await openHandle(h);
+    h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, nodes: ROWS.filter((node) => node.ref !== '@e5') }));
+    await h.handle.perform!((await screenRootOf(h)).ref, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400 }, test());
+    coveredFor(h, 'interactions.press', 1);
+    let capturesAfterPress = 0;
+    h.fake.respond('capture.snapshot', () => {
+      if (h.fake.methods().includes('interactions.press')) capturesAfterPress += 1;
+      return { ...SETTINGS_SNAPSHOT, nodes: capturesAfterPress < 2 ? ROWS.filter((node) => node.ref !== '@e5') : ROWS };
+    });
+    const button = await located(h, { kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'button', exact: true }, name: { kind: 'string', value: 'Delete', exact: true } } });
+
+    await expect(h.handle.perform!(button.ref, { kind: 'tap' }, test())).rejects.toMatchObject({
+      code: 'NODE_STALE',
+      retryable: true,
+      message: expect.stringMatching(/^node \S+ changed while the action waited for its cover to go; re-resolve$/),
+    });
 
     expect(h.fake.methods().filter((method) => method === 'interactions.press')).toHaveLength(1);
   });
