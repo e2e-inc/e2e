@@ -67,6 +67,10 @@ describe('context.clock', () => {
       await clock.runFor(999);
       expect(await read(handle)).toMatchObject({ now: T0 + HOUR + 999, timer: 'waiting' });
       expect(await page.evaluate(() => performance.measure('waited', 'opened').duration)).toBe(999);
+      expect(await page.evaluate(() => {
+        const measure = performance.measure.bind(performance) as (name: string, start: string | null, end: string) => PerformanceMeasure;
+        return performance.now() - measure('lead', null, 'opened').duration;
+      })).toBe(999);
       await clock.runFor('00:01');
       expect(await read(handle)).toMatchObject({ now: T0 + HOUR + 1999, timer: 'fired' });
       await open(engine, handle);

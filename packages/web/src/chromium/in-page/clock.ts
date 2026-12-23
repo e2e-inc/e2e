@@ -228,8 +228,8 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
       configurable: true,
     },
     measure: {
-      value: (name: string, start?: string | PerformanceMeasureOptions, end?: string) => {
-        const options: PerformanceMeasureOptions = typeof start === 'object' ? { ...start } : { ...(start === undefined ? {} : { start }), ...(end === undefined ? {} : { end }) };
+      value: (name: string, start?: string | PerformanceMeasureOptions | null, end?: string) => {
+        const options: PerformanceMeasureOptions = typeof start === 'object' && start !== null ? { ...start } : { ...(start === undefined || start === null ? {} : { start }), ...(end === undefined ? {} : { end }) };
         if (options.end === undefined && options.duration === undefined) options.end = elapsed();
         return nativeMeasure.call(performance, name, options);
       },
