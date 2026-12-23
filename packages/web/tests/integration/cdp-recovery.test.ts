@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { chromium } from 'playwright-core';
 import { FIRST_SCREEN, type EngineCall, type EngineEvent } from '@e2e-dev/core/engine';
 import { Connection } from '../../src/chromium/cdp/connection.ts';
+import { CdpPage } from '../../src/chromium/page.ts';
 import type { WebConnectOptions, WebEngine, WebOptions } from '../../src/index.ts';
 import { closeRemoteChrome, launchRemoteChrome, type RemoteChrome } from '../helpers/cdp-host.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
@@ -743,6 +744,8 @@ describe('CDP session recovery', () => {
       const hiddenField = field.cloneNode(true) as HTMLInputElement;
       hiddenField.style.top = '80px';
       root.append(hiddenField);
+      EventTarget.prototype.dispatchEvent = () => true;
+      Reflect.set(globalThis, 'hooked', Element.prototype.attachShadow);
     });
     for (const reconnect of [false, true]) {
       if (reconnect) connectionOf(handle).close();
@@ -754,29 +757,41 @@ describe('CDP session recovery', () => {
       expect(image.pixelAt(40, 100)).toEqual([0, 0, 0, 255]);
       expect(image.pixelAt(300, 160)).toEqual([0, 0, 255, 255]);
     }
+    expect(await (await testPage(handle)).evaluate(() => Element.prototype.attachShadow === Reflect.get(globalThis, 'hooked'))).toBe(true);
   });
 
-  it('refuses recovery when disconnected navigation lost the closed-root tracking hook', async () => {
+  it.each(['before the reconnect', 'after the reconnect checked its frames'])('refuses recovery when a navigation %s lost the closed-root tracking hook', async (when) => {
     const remote = await host();
     const { handle } = await start({ cdpEndpoint: () => remote.endpoint, reconnectEndpoint: () => remote.endpoint });
     connectionOf(handle).close();
-    const hostControl = await chromium.connectOverCDP(remote.endpoint);
-    try {
-      const page = hostControl.contexts()[0]!.pages().find((candidate) => candidate.url().endsWith('/login'))!;
-      await page.goto(`${app.url}/form`);
-      const tracked = await page.evaluate(() => {
-        const shadowHost = document.createElement('div');
-        document.body.append(shadowHost);
-        const root = shadowHost.attachShadow({ mode: 'closed' });
-        root.innerHTML = '<input type="password" value="private">';
-        return Object.prototype.hasOwnProperty.call(globalThis, Symbol.for('e2e.closedShadowRoots'));
+    const navigateAway = async (): Promise<void> => {
+      const hostControl = await chromium.connectOverCDP(remote.endpoint);
+      try {
+        const page = hostControl.contexts()[0]!.pages().find((candidate) => candidate.url().endsWith('/login'))!;
+        await page.goto(`${app.url}/form`);
+        await page.evaluate(() => {
+          const shadowHost = document.createElement('div');
+          document.body.append(shadowHost);
+          const root = shadowHost.attachShadow({ mode: 'closed' });
+          root.innerHTML = '<input type="password" value="private">';
+        });
+        expect(await page.locator('body').count()).toBe(1);
+      } finally {
+        await hostControl.close();
+      }
+    };
+    const attach = CdpPage.attach.bind(CdpPage);
+    using attached = vi.spyOn(CdpPage, 'attach');
+    if (when === 'before the reconnect') await navigateAway();
+    else {
+      attached.mockImplementationOnce(async (options) => {
+        await navigateAway();
+        return attach(options);
       });
-      expect(tracked).toBe(false);
-      expect(await page.locator('body').count()).toBe(1);
-    } finally {
-      await hostControl.close();
     }
-    await expect(handle.observe({ pixels: true }, operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    await expect(handle.observe({ pixels: true }, operation()))
+      .rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('closed shadow root tracking is unavailable') });
+    expect(attached).toHaveBeenCalledTimes(when === 'before the reconnect' ? 0 : 1);
   });
 
   it('reports a transport drop racing an in-flight call as ENGINE_FAILURE rather than a closed tab', async () => {
