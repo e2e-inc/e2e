@@ -6,7 +6,7 @@
 'e2e': patch
 ---
 
-Fix memory growth in long-lived contexts by releasing closed screen objects returned by `context.screens()`, `context.newScreen()`, and `context.waitForScreen()`. Engines can provide `screens.listForCleanup` for background checks. After an open or restart succeeds or fails, engines without `screens.listForCleanup` can keep closed screen objects until the next successful listing. Update web and core together. An older web build can omit a live tab from a listing during a CDP disconnect and lose extension state unless you keep a reference to that screen. On desktop, keep a screen reference to preserve extension state if a window temporarily disappears from listings.
+Fix memory growth in long-lived contexts by releasing closed screen objects returned by `context.screens()`, `context.newScreen()`, and `context.waitForScreen()`. Engines can provide `screens.listForCleanup` for background checks. After an open or restart succeeds or fails, engines without `screens.listForCleanup` can keep closed screen objects until the next successful listing. Update web and core together. An older web build can omit a live tab from a listing during a CDP disconnect and lose extension state unless you keep a reference to that screen. On desktop, keep a screen reference to preserve extension state if a window temporarily disappears from listings. `app.open()` alone keeps the state of a window that is open but cannot be read.
 
 If you drop your references to a screen and a listing misses its window, the window can come back as a new screen object with fresh extension state. While you keep a reference, every listing of that window returns the same object.
 

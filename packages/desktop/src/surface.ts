@@ -403,6 +403,9 @@ export class DesktopSurface {
   async screens(operation: Pick<EngineCall, 'signal' | 'timeoutMs' | 'screenId'>, mode: 'whileRunning' | 'cleanup' = 'whileRunning'): Promise<EngineScreenList> {
     if (operation.screenId !== undefined) this.requireApp();
     const windows = await this.ownWindows(operation, operation.screenId === undefined ? mode : 'appMustRun');
+    if (mode === 'cleanup' && windows.some((window) => window.system !== true && window.accessible === false)) {
+      throw new EngineError('NODE_STALE', `a window of ${this.appProcess.appName ?? 'the app'} could not be read, so closed windows stay unconfirmed`, { retryable: true, cause: UNREADABLE });
+    }
     const listed = this.openWindows.inOrder(windows);
     const { pid } = this.appProcess;
     if (listed.length === 0 && pid !== undefined && (await this.appProcess.running(pid))) this.unlessLocked();
