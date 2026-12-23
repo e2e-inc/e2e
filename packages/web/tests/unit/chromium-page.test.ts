@@ -1706,12 +1706,12 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
-  it('reads a checkbox the click replaced through its locator, unless the box reported its change', async () => {
-    const unchanged = expect.objectContaining({ code: 'NOT_ACTIONABLE', message: expect.stringContaining('checked state did not change') });
+  it('reads a checkbox the click replaced through its locator and clicks an unchecked one again, unless the box reported its change', async () => {
     const cases = [
       ['a copy after its change', `onchange="this.outerHTML = '<input id=box type=checkbox>'"`, undefined],
       ['a checked copy from its click handler', `onclick="this.outerHTML = '<input id=box type=checkbox checked>'"`, undefined],
-      ['an unchecked copy after cancelling the click', `onclick="event.preventDefault(); this.outerHTML = '<input id=box type=checkbox disabled>'"`, unchanged],
+      ['an unchecked copy rendered as the press starts', `onmousedown="this.parentElement.outerHTML = '<label><input id=box type=checkbox> Glass cover</label>'"`, undefined],
+      ['an unchecked copy after cancelling the click', `onclick="event.preventDefault(); this.outerHTML = '<input id=box type=checkbox disabled>'"`, expect.objectContaining({ code: 'NOT_ACTIONABLE', message: 'the element cannot take the action: it is disabled' })],
       ['a label around a checked copy', `onclick="this.outerHTML = '<label id=box><input type=checkbox checked></label>'"`, undefined],
       ['a label around a checked copy it keeps re-rendering', `onclick="const end = Date.now() + 100; const render = new MessageChannel(); render.port1.onmessage = () => { document.querySelector('#box').outerHTML = '<label id=box><input type=checkbox checked></label>'; if (Date.now() < end) render.port2.postMessage(0) }; render.port1.onmessage()"`, undefined],
     ] as const;

@@ -480,6 +480,7 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
     }
     let first = true;
     let current = control;
+    let retarget: Step | undefined;
     await pollCondition({
       deadline: step.deadline,
       signal: step.call.signal,
@@ -488,7 +489,13 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
         const firstRead = first;
         first = false;
         try {
-          return (await op(current, 'readChecked')) === want;
+          if ((await op(current, 'readChecked')) === want) return true;
+          if (retarget === undefined) return false;
+          const target = retarget;
+          retarget = undefined;
+          first = true;
+          await primaryTap(target, async () => (await op(current, 'checkState', want)).kind === 'already');
+          return false;
         } catch (cause) {
           if (current.frameId !== page.mainFrame && !page.isClosed() && (isStaleProtocolError(cause) || isDisconnectedError(cause))) {
             await page.session.send('Runtime.evaluate', { expression: '0', returnByValue: true }).catch(() => undefined);
@@ -503,7 +510,8 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
           if (watch?.reported() === want) return true;
           const replacement = await replacementOf(step);
           if (replacement === undefined) return true;
-          current = replacement;
+          current = replacement.control;
+          retarget = replacement.target;
           first = true;
           return false;
         }
@@ -515,7 +523,7 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
   }
 }
 
-async function replacementOf(step: Step): Promise<Step | undefined> {
+async function replacementOf(step: Step): Promise<{ readonly target: Step; readonly control: Step } | undefined> {
   if (step.home.unique === undefined) return undefined;
   let match: Pick<RefHome, 'frameId' | 'registryId'>;
   try {
@@ -524,11 +532,12 @@ async function replacementOf(step: Step): Promise<Step | undefined> {
     if (cause instanceof EngineError && (cause.code === 'NODE_STALE' || cause.code === 'FRAME_NOT_FOUND' || cause.code === 'FRAME_AMBIGUOUS')) return undefined;
     throw cause;
   }
-  const replacement = { ...step, frameId: match.frameId, registryId: match.registryId };
-  return followLabel(replacement).catch((cause: unknown) => {
-    if (isStaleProtocolError(cause) || isDetached(cause)) return replacement;
+  const target = { ...step, frameId: match.frameId, registryId: match.registryId };
+  const control = await followLabel(target).catch((cause: unknown) => {
+    if (isStaleProtocolError(cause) || isDetached(cause)) return target;
     throw cause;
   });
+  return { target, control };
 }
 
 function isDetached(cause: unknown): boolean {
