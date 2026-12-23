@@ -1215,7 +1215,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
         .filter((text) => text !== '')
         .join(' ');
     }
-    if (tagOf(el) === 'OUTPUT') return (el.getAttribute('title') ?? '').trim();
+    if (tagOf(el) === 'OUTPUT') return (getAttr(el, 'title') ?? '').trim();
     if (!native) return null;
     if (el instanceof HTMLInputElement && el.type === 'file') return 'Choose File';
     const title = (el.getAttribute('title') ?? '').trim();
