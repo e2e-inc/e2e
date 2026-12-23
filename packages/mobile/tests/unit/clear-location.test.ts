@@ -132,7 +132,7 @@ describe('context.clearLocation', () => {
     expect(signals.map((signal) => signal.aborted)).toEqual([true]);
   });
 
-  it('keeps a cancelled simctl in flight: the next attempt waits for it to exit', async () => {
+  it('keeps a cancelled simctl in flight: the next attempt waits for the runner to settle', async () => {
     const { runner } = scripted();
     const started = deferred();
     const exited = deferred();
@@ -152,7 +152,7 @@ describe('context.clearLocation', () => {
     await h.handle.dispose(cleanup());
     let reopened = false;
     const next = h.open().then(() => { reopened = true; });
-    // oxlint-disable-next-line e2e/no-test-sleep -- negative wait: the next attempt must not open while simctl runs
+    // oxlint-disable-next-line e2e/no-test-sleep -- negative wait: the next attempt must not open before the runner settles
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(reopened).toBe(false);
     exited.resolve();
