@@ -1834,7 +1834,7 @@ export interface BrowserClock {
 
 | Throws | When |
 | --- | --- |
-| `INVALID_ARGUMENT` | A time that is not a finite number, a parsable non-empty string, or a valid `Date`; ticks that are negative or outside `'hh:mm:ss'`; an unknown `install` option; `pauseAt` before the clock's current time. |
+| `INVALID_ARGUMENT` | A time that is not a finite number, a parsable non-empty string, or a valid `Date`; ticks that are negative or outside `'hh:mm:ss'`; an unknown `install` option; `pauseAt` before the clock's current time. Real time that no page has read yet does not count, so `pauseAt(time)` right after `install({ time })` passes. |
 | `EVALUATE_FAILED` | A timer the page ran during `runFor`, `fastForward`, or `pauseAt` threw. The message carries the page's error. |
 | `ACTION_FAILED` | The call ran past `actionTimeout`. |
 

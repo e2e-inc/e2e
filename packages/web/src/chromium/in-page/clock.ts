@@ -59,10 +59,21 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
   let wake: number | undefined;
   let draining = false;
 
-  const elapsed = (): number => ticks + (paused || advancing ? 0 : realNow() - anchor);
-  const now = (): number => fixed ?? origin + Math.floor(elapsed());
+  const elapsed = (): number => {
+    if (!paused && !advancing) {
+      const real = realNow();
+      ticks += real - anchor;
+      anchor = real;
+    }
+    return ticks;
+  };
+  const synced = (): number => fixed ?? origin + Math.floor(ticks);
+  const now = (): number => {
+    elapsed();
+    return synced();
+  };
   const pin = (): void => {
-    ticks = elapsed();
+    elapsed();
     anchor = realNow();
   };
   const next = (): Timer | undefined => {
@@ -177,7 +188,7 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
   };
 
   const controller: Controller = {
-    now,
+    now: synced,
     running: () => !paused,
     countTimers: () => timers.size,
     install(ms) {
@@ -197,8 +208,7 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
     fastForward: (ms) => advance(Math.trunc(ms), true),
     runFor: (ms) => advance(ms, false),
     pauseAt(ms) {
-      pin();
-      const current = now();
+      const current = synced();
       if (ms < current) throw new Error("the time is before the clock's current time");
       paused = true;
       origin = current - Math.floor(ticks);

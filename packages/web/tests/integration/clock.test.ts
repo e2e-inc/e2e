@@ -248,6 +248,19 @@ describe('context.clock', () => {
     });
   });
 
+  it('pauses an open page at the time install or setSystemTime just set, before the page reads the clock', async () => {
+    await inAttempt(async (engine, handle, clock) => {
+      await open(engine, handle);
+      await clock.install({ time: T0 });
+      await clock.pauseAt(T0);
+      expect((await read(handle)).now).toBe(T0);
+      await clock.resume();
+      await clock.setSystemTime(T0 + HOUR);
+      await clock.pauseAt(T0 + HOUR);
+      expect((await read(handle)).now).toBe(T0 + HOUR);
+    });
+  });
+
   it('keeps a failed or refused call\'s effect the same in the page, the next document, and after context.storage.clear()', async () => {
     await inAttempt(async (engine, handle, clock) => {
       await clock.install({ time: T0 });

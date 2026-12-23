@@ -45,13 +45,17 @@ export type ClockCall =
 export interface ClockHost {
   readonly __pwClock?: {
     readonly builtins: Pick<Window, 'requestAnimationFrame' | 'cancelAnimationFrame' | 'setTimeout' | 'clearTimeout'>;
-    readonly controller: { now(): number; running?(): boolean };
+    readonly controller: { now(): number; running?(): boolean; _replayLogOnce?(): void; readonly _now?: { readonly time: number } };
   };
 }
 
 export function readClockNow(): number | undefined {
   // oxlint-disable-next-line no-underscore-dangle -- Playwright's name for its page clock
-  return (globalThis as ClockHost).__pwClock?.controller.now();
+  const controller = (globalThis as ClockHost).__pwClock?.controller;
+  // oxlint-disable-next-line no-underscore-dangle -- Playwright's clock applies the calls a new document has not seen yet here, as its pauseAt does first
+  controller?._replayLogOnce?.();
+  // oxlint-disable-next-line no-underscore-dangle -- the time Playwright's pauseAt compares with, which now() would first move on by the real time not yet synced
+  return controller?._now?.time ?? controller?.now();
 }
 
 export function pausedInThePast(label: string, cause?: unknown): TestError {
