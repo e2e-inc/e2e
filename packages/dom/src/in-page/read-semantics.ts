@@ -1224,13 +1224,12 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   };
 
   const embeddedControlNameOf = (el: Element, walk: NameWalk): string | null => {
-    const role = implicitRole(el);
+    const role = ariaRoleOf(el);
     if (role === null) return null;
     if ((labelledByTargetsOf(el) ?? []).indexOf(el) !== -1) return null;
     if (elMatches(el, options.secureFieldSelector)) return '';
     if (role === 'textbox' || role === 'searchbox') {
-      if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) return valueOf(el);
-      return explicitRole(el) === null ? childrenNameOf(el, walk) : textContentOf(el);
+      return el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement ? valueOf(el) : textContentOf(el);
     }
     if (role === 'combobox' || role === 'listbox') {
       let selected: Element[];
@@ -1355,7 +1354,8 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
 
   const addsContentToName = (el: Element): boolean => {
     const tag = tagOf(el).toLowerCase();
-    const role = explicitRole(el) === null && tag in PLAYWRIGHT_TAG_ROLES ? PLAYWRIGHT_TAG_ROLES[tag] ?? null : implicitRole(el);
+    const contentRole = isEditingHost(el) ? ariaRoleOf(el) : implicitRole(el);
+    const role = explicitRole(el) === null && tag in PLAYWRIGHT_TAG_ROLES ? PLAYWRIGHT_TAG_ROLES[tag] ?? null : contentRole;
     return role === null || ACCNAME_CONTENT_ROLES.has(role) || CONTENT_DESCENDANT_ROLES.has(role);
   };
 
