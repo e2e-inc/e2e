@@ -41,6 +41,8 @@ data <x-icon></x-icon></p>
   <p data-testid="shout" class="shout">paid <x-icon></x-icon></p>
   <p data-testid="boxed" class="lead"><button>paid</button> <x-icon></x-icon></p>
   <p data-testid="nested" class="shout"><span>paid <x-icon></x-icon></span></p>
+  <p data-testid="prefixed" class="lead"><span class="noted">paid <x-icon></x-icon></span></p>
+  <p data-testid="broken" class="lead"><br>paid <x-icon></x-icon></p>
   <drop-down data-testid="menu"><div>Delete item</div></drop-down>
   <details data-testid="folded"><summary>More</summary><p data-testid="inside">Folded <x-icon></x-icon></p></details>
   <div contenteditable data-testid="editor"><div>A   B</div><x-icon></x-icon></div>
@@ -139,6 +141,8 @@ describe('text an open shadow root renders', () => {
     expect(await texts(byTestId('shout'))).toEqual(['pAID *']);
     expect(await texts(byTestId('boxed'))).toEqual(['paid *']);
     expect(await texts(byTestId('nested'))).toEqual(['pAID *']);
+    expect(await texts(byTestId('prefixed'))).toEqual(['paid *']);
+    expect(await texts(byTestId('broken'))).toEqual(['paid *']);
     expect(await texts(byTestId('menu'))).toEqual(['Menu']);
   });
 

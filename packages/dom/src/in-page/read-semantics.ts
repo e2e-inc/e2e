@@ -830,16 +830,20 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
 
   const FIRST_LETTER = /^[\s\p{Ps}\p{Pe}\p{Pi}\p{Pf}\p{Po}]*[\p{L}\p{N}]/u;
 
-  const firstLetterTransformOf = (el: Element): string | undefined => {
-    const style = styleOf(el);
-    if (style === undefined || !/^(block|inline-block|list-item|flow-root|table-cell|table-caption)$/.test(style.display)) return undefined;
-    const view = ownerDocOf(el).defaultView;
-    if (view === null) return undefined;
-    const transform = view.getComputedStyle(el, '::first-letter').textTransform;
-    if (transform === style.textTransform) return undefined;
+  const leadsWithBefore = (view: Window, el: Element): boolean => {
     const before = view.getComputedStyle(el, '::before');
     const inFlow = before.float === 'none' && before.position !== 'absolute' && before.position !== 'fixed';
-    return inFlow && !/^(none|normal|"\s*")$/.test(before.content) ? undefined : transform;
+    return inFlow && !/^(none|normal|"\s*")$/.test(before.content);
+  };
+
+  const firstLetterTransformOf = (el: Element, inherited: string | undefined): string | undefined => {
+    const style = styleOf(el);
+    const view = ownerDocOf(el).defaultView;
+    if (style === undefined || view === null) return undefined;
+    const boxed = /^(block|inline-block|list-item|flow-root|table-cell|table-caption)$/.test(style.display);
+    const transform = boxed ? view.getComputedStyle(el, '::first-letter').textTransform : style.textTransform;
+    const own = transform === style.textTransform ? inherited : transform;
+    return own === undefined || leadsWithBefore(view, el) ? undefined : own;
   };
 
   const inheritsFirstLetter = (style: CSSStyleDeclaration): boolean =>
@@ -853,7 +857,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     let text = '';
     let shadow = false;
     let drawn = false;
-    let firstLetter = firstLetterTransformOf(el) ?? inherited;
+    let firstLetter = firstLetterTransformOf(el, inherited);
     const add = (piece: string, draws = piece !== ''): void => {
       text += piece;
       drawn ||= draws;
@@ -885,6 +889,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       if (node instanceof HTMLSlotElement && node.assignedNodes().length > 0) return;
       const style = styleOf(node)!;
       if (localOf(node) === 'br') {
+        firstLetter = undefined;
         add(style.visibility === 'visible' ? '\n' : '');
         return;
       }
