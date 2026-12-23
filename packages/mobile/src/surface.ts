@@ -338,6 +338,7 @@ interface OpenHandle {
   session: { readonly id: string | undefined } | undefined;
   appClosed: boolean;
   closingApp: boolean;
+  permissionMayHaveStoppedApp: boolean;
 }
 
 type Recording = ScreenRecording | LeaseRecording;
@@ -874,6 +875,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       session: undefined,
       appClosed: false,
       closingApp: false,
+      permissionMayHaveStoppedApp: false,
     };
     this.generation = new Map();
     this.located.clear();
@@ -1292,6 +1294,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   async setPermission(permission: DevicePermission, state: PermissionState, signal: AbortSignal): Promise<void> {
     assertPermission('context.setPermission', permission, state, 'INVALID_ARGUMENT');
     await this.permission(permission, state, this.pinnedApp, signal);
+    const app = this.pinnedApp;
+    if (app !== undefined && this.handle?.launched.has(app) === true) this.handle.permissionMayHaveStoppedApp = true;
   }
 
   private async permission(permission: DevicePermission | 'all', state: PermissionState, app: string | undefined, signal: AbortSignal): Promise<void> {
@@ -1349,6 +1353,23 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     launched.set(id, id);
     launched.set(target, id);
     if (name !== undefined) launched.set(name, id);
+    if (target === this.pinnedApp) handle.permissionMayHaveStoppedApp = false;
+  }
+
+  private async appIsRunning(app: string, signal: AbortSignal, budget: InputBudget | undefined, label: string): Promise<boolean> {
+    const handle = this.handle;
+    if (handle?.launched.has(app) !== true) return false;
+    if (app !== this.pinnedApp || handle.permissionMayHaveStoppedApp !== true) return true;
+    const reads = budget ?? this.inputBudget(label, { signal, timeoutMs: 30_000 });
+    try {
+      await this.snapshot(signal, true, reads);
+      if (this.handle === handle) handle.permissionMayHaveStoppedApp = false;
+      return true;
+    } catch (cause) {
+      if (!isAppNotRunning(cause)) throw cause;
+      if (this.handle === handle) handle.permissionMayHaveStoppedApp = false;
+      return false;
+    }
   }
 
   private launched(identity: string | undefined): void {
@@ -1401,7 +1422,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     return this.lifecycle(signal, async () => {
       const app = options.app ?? this.pinnedApp;
       if (app === undefined) throw unsupported(`app.open() needs the target's \`app.bundleId\`, or ${UNINSTALLED_BUILD}`);
-      const running = this.handle?.launched.has(app) === true;
+      const running = await this.appIsRunning(app, signal, budget, 'app.open');
       if (running && options.restart !== true && (options.launchArguments !== undefined || options.permissions !== undefined)) {
         const hint = app === this.pinnedApp && this.device?.attached !== true ? ' or call app.close() first' : '';
         throw new TestError('INVALID_ARGUMENT', `the app is already running; pass { restart: true }${hint}`);
@@ -1415,7 +1436,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const timeout = new AbortController();
     return this.lifecycle(AbortSignal.any([signal, timeout.signal]), async () => {
       const target = app ?? this.pinnedApp;
-      if (target !== undefined && target === this.pinnedApp && this.handle?.launched.has(target) !== true) {
+      if (target !== undefined && target === this.pinnedApp && !(await this.appIsRunning(target, signal, input, 'screen.navigate'))) {
         await this.startApp(target, { relaunch: true }, signal);
       }
       const deliver = () => this.deliverLink(url, app, signal);
@@ -1475,6 +1496,9 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const canonical = (name: string | undefined) => name === undefined ? undefined : launched.get(name) ?? name;
     const ids = new Set([canonical(target), canonical(removed)]);
     if (closed || ids.has(handle.session?.id)) handle.session = undefined;
+    if (closed || ids.has(handle.pinnedId) || target === this.pinnedApp || removed === this.pinnedApp) {
+      handle.permissionMayHaveStoppedApp = false;
+    }
     if (ids.has(handle.pinnedId)) handle.pinnedId = undefined;
     this.appIdentity = undefined;
     this.launching = false;

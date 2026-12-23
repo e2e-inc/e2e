@@ -1160,6 +1160,9 @@ await screen.getByText('Find stores').tap(); // the app launches here
   [Launch arguments and permissions](#launch-arguments-and-permissions).
 - A change terminates a running app on iOS, and a revoke one on Android, so
   call it before the test's first screen operation, which launches the app.
+  If a change ends the running app, the next `app.open()` or
+  `screen.navigate()` starts it fresh, with the target's `app.launchArguments`
+  and `app.permissions`.
 
 | Throws | When |
 | --- | --- |

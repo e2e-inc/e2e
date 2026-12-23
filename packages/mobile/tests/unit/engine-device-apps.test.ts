@@ -675,6 +675,65 @@ describe('context apps and settings', () => {
     expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual(['settings.update']);
   });
 
+  it.each(['ios', 'android'] as const)('starts the pinned app fresh on the next open after setPermission ends it on %s', async (platform) => {
+    const h = harness({ platform, bundleId: 'com.example.app', launchArguments: ['--e2e'] });
+    let running = false;
+    h.fake.respond('apps.open', () => {
+      running = true;
+      return { appName: 'Example', appBundleId: 'com.example.app' };
+    });
+    h.fake.respond('settings.update', (args) => {
+      if ((args as { permission?: string }).permission !== 'location') running = false;
+      return {};
+    });
+    h.fake.respond('capture.snapshot', () => {
+      if (!running) throw new AppError('COMMAND_FAILED', "app 'com.example.app' is not running", { runnerErrorCode: 'APP_NOT_RUNNING' });
+      return { ...SETTINGS_SNAPSHOT, appName: 'Example', appBundleId: 'com.example.app' };
+    });
+    const handle = await openHandle(h);
+    const configured = h.fake.lastArgs('apps.open');
+    expect(configured).toMatchObject({ app: 'com.example.app', relaunch: true, launchArgs: ['--e2e'] });
+
+    await contextFor(h).setPermission('camera', 'grant');
+    await expect(handle.observe!({}, operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    await handle.openApp!(undefined, operation());
+    expect(h.fake.lastArgs('apps.open')).toEqual(configured);
+
+    await contextFor(h).setPermission('camera', 'deny');
+    await handle.openApp!({ launchArguments: ['--fresh'] }, operation());
+    expect(h.fake.lastArgs('apps.open')).toMatchObject({ relaunch: true, launchArgs: ['--fresh'] });
+
+    await contextFor(h).setPermission('location', 'grant');
+    await handle.openApp!(undefined, operation());
+    expect(h.fake.lastArgs('apps.open')).not.toHaveProperty('relaunch');
+    expect(h.fake.lastArgs('apps.open')).not.toHaveProperty('launchArgs');
+  });
+
+  it('starts the pinned app fresh before a link that follows a setPermission that ended it', async () => {
+    const h = harness({ bundleId: 'com.example.app', launchArguments: ['--e2e'] });
+    let running = false;
+    h.fake.respond('apps.open', () => {
+      running = true;
+      return { appName: 'Example', appBundleId: 'com.example.app' };
+    });
+    h.fake.respond('settings.update', () => {
+      running = false;
+      return {};
+    });
+    h.fake.respond('capture.snapshot', () => {
+      if (!running) throw new AppError('COMMAND_FAILED', "app 'com.example.app' is not running", { runnerErrorCode: 'APP_NOT_RUNNING' });
+      return { ...SETTINGS_SNAPSHOT, appName: 'Example', appBundleId: 'com.example.app' };
+    });
+    await openHandle(h);
+    await contextFor(h).setPermission('camera', 'grant');
+    const before = h.fake.calls.length;
+    await navigatorFor(h)('https://example.test/home');
+    expect(h.fake.calls.slice(before).filter((call) => call.method === 'apps.open').map((call) => call.args)).toEqual([
+      expect.objectContaining({ app: 'com.example.app', relaunch: true, launchArgs: ['--e2e'] }),
+      expect.objectContaining({ app: 'com.example.app', url: 'https://example.test/home' }),
+    ]);
+  });
+
   it('switches Wi-Fi and airplane mode on Android; on iOS, where simctl only repaints the status bar, refuses going offline and restores with no device command', async () => {
     const ios = harness();
     await openHandle(ios);
