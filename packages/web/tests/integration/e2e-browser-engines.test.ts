@@ -23,6 +23,8 @@ const PAGE = `<!doctype html><title>Orders</title>
 
 const PINNED = createRequire(import.meta.url)('../../browsers.json') as Readonly<Record<'firefox' | 'webkit', Readonly<Record<string, object>>>>;
 
+const REQUIRED = process.env['E2E_REQUIRE_E2E_BROWSERS'] ?? '';
+
 const INSTALLED = {
   firefox: await installedExecutable('firefox', process.env, false) !== false,
   webkit: await installedExecutable('webkit', process.env, false) !== false,
@@ -52,7 +54,7 @@ describe.each(['firefox', 'webkit'] as const)('web({ browser: %j })', (browser) 
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
 
-  it.runIf(process.env['E2E_REQUIRE_E2E_BROWSERS'] === '1' && `${process.platform}-${process.arch}` in PINNED[browser])('has its pinned build installed where the run requires it', () => {
+  it.runIf(REQUIRED === '1' ? `${process.platform}-${process.arch}` in PINNED[browser] : REQUIRED.split(',').includes(browser))('has its pinned build installed where the run requires it', () => {
     expect(ready, `run "npx @e2e-dev/web install ${browser}"`).toBe(true);
   });
 
