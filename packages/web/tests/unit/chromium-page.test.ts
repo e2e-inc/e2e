@@ -1772,6 +1772,17 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
+  it('taps an image map image whose centre is on a hotspot, so the hotspot gets the click', async () => {
+    const own = await tab('/plain');
+    try {
+      await own.evaluateMainWorld(own.mainFrame, `document.body.innerHTML = ${JSON.stringify(`<img id="cell" alt="Cell diagram" usemap="#cell" width="200" height="100" src="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'/>"><map name="cell"><area shape="circle" coords="100,50,30" href="#nucleus" alt="Nucleus"></map>`)}`);
+      await performOnNode(own, registry, (await onlyNode(own, '#cell')).ref, { kind: 'tap' }, call(2_000));
+      expect(await own.evaluateMainWorld(own.mainFrame, 'location.hash')).toBe('#nucleus');
+    } finally {
+      await own.close();
+    }
+  });
+
   it('cancels a touch tap whose lift the browser refuses, and fails the tap', async () => {
     const own = await tab('/plain');
     try {
