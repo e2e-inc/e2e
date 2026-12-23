@@ -712,7 +712,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
           range.setEnd(child, at + 1);
           const rect = range.getBoundingClientRect();
           if (rect.height > 0) return rect.top + rect.height / 2;
-        } else if (child.nodeType === 1 && UNPAINTED_TEXT_TAGS.indexOf(localOf(child as Element)) === -1) {
+        } else if (child.nodeType === 1 && UNPAINTED_TEXT_TAGS.indexOf(localOf(child as Element)) === -1 && !/^(absolute|fixed)$/.test(styleOf(child as Element)?.position ?? '')) {
           const middle = firstGlyph(child);
           if (middle !== null) return middle;
         }
