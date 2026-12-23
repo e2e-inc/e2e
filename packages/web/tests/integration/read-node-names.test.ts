@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { readSemanticsFunction, SECURE_FIELD_SELECTOR } from '@e2e-dev/dom';
 import { flatten, openDomPage, testIdSelector, type DomPage } from '../helpers/dom-page.ts';
-import { labelNode, roleNode } from '../helpers/locators.ts';
+import { labelNode, roleNode, selectorNode } from '../helpers/locators.ts';
 
 let page: DomPage;
 
@@ -230,22 +230,28 @@ describe('names from content and precedence', () => {
         <option data-testid="svg-title"><svg width="9" height="9"><title>Spain flag</title></svg> Español</option>
         <option data-testid="titled"><i title="Italy flag"></i> Italiano</option>
         <option data-testid="span">Nederlands <span>NL</span></option>
+        <option data-testid="contents"><span style="display: contents"><img src="${PIXEL}" alt="Austria flag"></span> Österreich</option>
       </select></td></tr></table>
       <select size="5"><option data-testid="listbox"><img src="${PIXEL}" alt="Japan flag"> 日本語</option></select>
+      <style>.custom, .custom::picker(select) { appearance: base-select }</style>
+      <select class="custom" aria-label="Region"><option data-testid="drawn"><span style="display: contents"><img src="${PIXEL}" alt="Swiss flag"></span> Schweiz</option></select>
     `);
-    const { tree } = await capture();
-    const byTestId = new Map(flatten(tree).map((node) => [node.testId, node]));
+    await page.act(selectorNode('.custom'), { kind: 'tap' });
+    await expect.poll(() => page.evaluate(() => document.querySelector('.custom')!.matches(':open'))).toBe(true);
+    const byTestId = await page.nodesByTestId();
     const cases: readonly [testId: string, role: 'option' | 'row', name: string][] = [
       ['img', 'option', 'Deutsch'],
       ['svg', 'option', 'Français'],
       ['svg-title', 'option', 'Español'],
       ['titled', 'option', 'Italiano'],
       ['listbox', 'option', '日本語'],
+      ['contents', 'option', 'Österreich'],
+      ['drawn', 'option', 'Swiss flag Schweiz'],
       ['row', 'row', 'Language Deutsch'],
     ];
     for (const [testId, role, name] of cases) {
       expect(byTestId.get(testId), testId).toMatchObject({ role, name });
-      expect(await locatedTestId(role, name), name).toBe(testId);
+      expect(await locatedTestIds(role, name), name).toEqual([testId]);
     }
     expect(byTestId.get('span')).toMatchObject({ role: 'option', name: 'Nederlands NL' });
   });
