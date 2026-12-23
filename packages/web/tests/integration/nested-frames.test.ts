@@ -485,6 +485,25 @@ describe('nested frame locators', () => {
       }
     });
 
+    it('keeps the in-frame point for a checkbox its label draws and for an element larger than a scaled iframe', async () => {
+      const report = '<script>document.addEventListener("click", (e) => { parent.document.querySelector("output").textContent += e.target.id + ";" })</script>';
+      const checkbox = '<p style="margin:40px 0 0"><input type="checkbox" id="c" style="position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0 0 0 0)">'
+        + `<span style="display:inline-block;width:200px;height:30px">Terms</span></p><label id="l" for="c">Send me updates</label>${report}`;
+      const tall = `<body style="margin:0"><div id="tall" style="position:fixed;inset:0 auto auto 0;width:400px;height:2000px"></div>${report}</body>`;
+      const cases = [
+        [`<iframe style="border:0;width:400px;height:200px" srcdoc="${attribute(checkbox)}"></iframe>`, '#c', 'l;c;'],
+        [`<iframe style="border:0;width:400px;height:300px;transform:scale(2);transform-origin:0 0" srcdoc="${attribute(tall)}"></iframe>`, '#tall', 'tall;'],
+      ] as const;
+      for (const [frame, selector, clicked] of cases) {
+        await page.setContent(`<body style="margin:0">${frame}<output></output></body>`);
+        const target = withinFrames(['iframe'], { kind: 'custom', type: 'selector', value: selector });
+        await expect.poll(() => handle.locate(target, operation).catch(() => [])).toHaveLength(1);
+        const [node] = await handle.locate(target, operation);
+        await handle.perform(node!.ref, { kind: 'tap' }, operation);
+        expect(await page.evaluate(() => document.querySelector('output')!.textContent)).toBe(clicked);
+      }
+    });
+
     it('scrolls inside an iframe to move the target out from under a fixed header of the host page before tapping it', async () => {
       await page.setContent(`
         <body style="margin:0">

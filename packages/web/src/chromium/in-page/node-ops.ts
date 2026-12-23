@@ -1610,6 +1610,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       return aimed.ok && turned(live()) && drawingLabel(live()) === null ? { ...aimed, turned: { width: viewWidth(), height: viewHeight() } } : aimed;
     },
     aimWithin(left, top, right, bottom) {
+      if (drawingLabel(live()) !== null) return { ok: false, reason: 'its label takes the action' };
       const box = ops.box();
       if (box === null) return { ok: false, reason: 'it has no box on screen (hidden, or empty)' };
       return aim(box, { left, top, right, bottom });

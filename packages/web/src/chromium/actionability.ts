@@ -272,6 +272,7 @@ export async function actionableTarget(
 async function aimInPage(target: NodeTarget): Promise<ReturnType<NodeOps['aimWithin']>> {
   const [view, offset] = await Promise.all([target.page.viewportSize(), target.page.frameOffset(target.frameId)]);
   if (offset === undefined) throw stale('the frame the element is in went away');
+  if (offset.scaled) return { ok: false, reason: 'the frame it is in is scaled or turned' };
   return op(target, 'aimWithin', -offset.x, -offset.y, view.width - offset.x, view.height - offset.y);
 }
 
