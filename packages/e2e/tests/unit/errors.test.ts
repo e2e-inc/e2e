@@ -130,11 +130,13 @@ describe('classifyError', () => {
     );
   });
 
-  it('still classifies aggregates with cyclic or unprintable members', () => {
+  it('still classifies aggregates with cyclic, unprintable or long members', () => {
     const failure = new AggregateError([Object.create(null), new Error('offline')], 'All promises were rejected');
     failure.errors.push(failure);
     expect(classifyError(failure).message).toContain('offline');
     expect(classifyError(failure).message).toContain('All promises were rejected');
+    const long = 'x'.repeat(100_000);
+    expect(classifyError(new AggregateError([new Error(long)], 'outer')).message).toBe(`outer: ${long}`);
   });
 
   it('applies the canonical driver mapping to EngineErrors from any surface', () => {

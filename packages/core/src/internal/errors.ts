@@ -1,7 +1,6 @@
 import { stripVTControlCharacters } from 'node:util';
 import { ConfigurationError, E2E_ERROR_MARKER, E2EError, type E2EErrorOptions, type ErrorCategory, type ErrorDetails } from './error-classes.ts';
 import { realmSlot } from './realm-slot.ts';
-import { escapeRegexpChar } from './regexp.ts';
 import { sourceLocation, type SourceLocation } from './source.ts';
 import {
   ENGINE_ERROR_CODES,
@@ -126,8 +125,15 @@ function formatMessage(error: Error, depth: number): string {
 }
 
 function containsDetail(message: string, detail: string): boolean {
-  const escaped = [...detail].map(escapeRegexpChar).join('');
-  return new RegExp(`(?:^|[:;] )${escaped}(?:$|[:;] )`).test(message);
+  for (let start = message.indexOf(detail); start !== -1; start = message.indexOf(detail, start + 1)) {
+    const before = message.slice(Math.max(0, start - 2), start);
+    const end = start + detail.length;
+    const after = message.slice(end, end + 2);
+    const startsDetail = start === 0 || before === ': ' || before === '; ';
+    const endsDetail = end === message.length || after === ': ' || after === '; ';
+    if (startsDetail && endsDetail) return true;
+  }
+  return false;
 }
 
 function describeCause(cause: unknown, depth: number, withCauses = false): string {
