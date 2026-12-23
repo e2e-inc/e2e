@@ -136,9 +136,13 @@ describe('Playwright page screencast', () => {
 
     starts.length = 0;
     await screencastOf(page).record(recording);
+    await framed.stopFrames();
     resize({ width: 1200, height: 900 });
     await framed.viewportChanged(page);
     expect(starts).toEqual([{ path: recording.path, size: recording.size }]);
+    const reattached: EngineFrame[] = [];
+    await framed.startFrames({ onFrame: (frame) => reattached.push(frame), onError: (cause) => errors.push(cause) });
+    expect(reattached).toEqual([]);
     await screencastOf(page).unrecord();
     expect(starts.at(-1)).toEqual({ size: { width: 1200, height: 900 } });
 

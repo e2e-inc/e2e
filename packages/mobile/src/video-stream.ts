@@ -147,6 +147,7 @@ class VideoRun {
     const startedAt = Date.now();
     const child = this.spawn(target.adb, ['-s', target.serial, 'exec-out', target.command]);
     let pushed = 0;
+    let hadMotion = false;
     let broken = false;
     let draining = false;
     let ended = false;
@@ -154,6 +155,7 @@ class VideoRun {
       onChunk: (chunk) => {
         if (this.stopped || this.failure !== undefined) return;
         pushed += 1;
+        if (!ended) hadMotion = true;
         const { config } = chunk;
         this.options.onChunk(config === undefined ? chunk : { ...chunk, config: { ...config, scale: Math.max(config.width, config.height) / target.logicalLongSide } });
       },
@@ -213,7 +215,7 @@ class VideoRun {
         if (!(await ready) || this.stopped || this.failure !== undefined) return;
         if (code === 0 && pushed > 0 && (draining || Date.now() - startedAt >= MIN_RECORD_RUN_MS)) {
           let nextMode: 'active' | 'settle' | 'settled' = 'active';
-          if (draining) nextMode = drainMode === 'settle' ? 'settled' : 'settle';
+          if (draining) nextMode = drainMode === 'settle' && !hadMotion ? 'settled' : 'settle';
           void this.restart(target, nextMode).catch((cause: unknown) => this.fail(cause));
           return;
         }

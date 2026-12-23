@@ -89,6 +89,7 @@ class PageScreencast {
 
   viewportChanged(): Promise<void> {
     return this.inTurn(async () => {
+      this.last = undefined;
       if (this.running === undefined || 'path' in this.running) return;
       await this.halt();
       await this.apply().catch((cause: unknown) => {
