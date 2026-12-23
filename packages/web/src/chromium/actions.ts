@@ -952,11 +952,19 @@ async function clickNode(step: Step, target: ActionableTarget, options: ClickOpt
     const inMainFrame = step.frameId === page.mainFrame;
     let at = target;
     for (;;) {
-      if (!inMainFrame && !page.mouse.isAt(at.point.x, at.point.y)) {
+      const moved = !inMainFrame && !page.mouse.isAt(at.point.x, at.point.y);
+      if (moved) {
         budget.check();
         await page.mouse.move(at.point.x, at.point.y, gesture(budget));
       }
-      let missed = await missedUnderPointer(step, at, true, true);
+      let missed: string | undefined;
+      try {
+        missed = await missedUnderPointer(step, at, true, true);
+      } catch (cause) {
+        if (moved && (await frameClosed(step))) return;
+        throw cause;
+      }
+      if (missed !== undefined && moved && (await frameClosed(step))) return;
       if (missed === undefined) {
         const settledBefore = page.mouse.pressInputsSettled;
         const guarded = await guardPress(step);
@@ -1052,9 +1060,18 @@ async function hoverOnce(step: Step): Promise<string | undefined> {
     const objectId = await step.page.callNodeOpForObject(step.frameId, { registryId: step.registryId }, 'watchPointer', group);
     if (objectId === null) throw stale('the element left the document before the pointer moved');
     watched = { page: step.page, frameId: step.frameId, objectId };
-    await step.page.mouse.move(target.point.x, target.point.y, gesture(step.budget));
-    const after = await op(watched, 'pointerReached');
+    try {
+      await step.page.mouse.move(target.point.x, target.point.y, gesture(step.budget));
+    } catch (cause) {
+      if (targetClosed(step)) return undefined;
+      throw cause;
+    }
+    const after = await op(watched, 'pointerReached').catch((cause: unknown) => {
+      if (targetClosed(step)) return undefined;
+      throw cause;
+    });
     watched = undefined;
+    if (after === undefined) return undefined;
     if (!after.connected) {
       if (after.reached) return undefined;
       throw stale('the element left the document before the pointer reached it');
@@ -1063,13 +1080,23 @@ async function hoverOnce(step: Step): Promise<string | undefined> {
     const now = after.box;
     const settled = after.hit || (before !== null && now !== null && sameBox(before, now));
     if (settled && !(await frameMoved(step, target))) return undefined;
-    if (after.reached && now !== null && !(await op(step, 'hitTest', now.x + now.width / 2, now.y + now.height / 2)).ok) return undefined;
+    if (after.reached && (now === null || !(await op(step, 'hitTest', now.x + now.width / 2, now.y + now.height / 2)).ok)) return undefined;
   } finally {
     const release = (): void => step.page.releaseGroup(step.frameId, group);
     if (watched === undefined) release();
     else void op(watched, 'pointerReached').catch(() => undefined).finally(release);
   }
   return missedUnderPointer(step, target, false, true);
+}
+
+function targetClosed({ page, frameId }: Step): boolean {
+  return !page.connection.isClosed() && (page.isClosed() || page.frame(frameId) === undefined);
+}
+
+async function frameClosed(step: Step): Promise<boolean> {
+  if (targetClosed(step)) return true;
+  const shown = await step.page.checkFrameAncestors(step.frameId, false).catch(() => undefined);
+  return shown === undefined ? targetClosed(step) : !shown.ok;
 }
 
 async function frameMoved(step: Step, target: ActionableTarget): Promise<boolean> {

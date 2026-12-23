@@ -18,7 +18,13 @@ const ROUTES: Readonly<Record<string, string>> = {
   '/pointer': `<!doctype html>
     <style>body{margin:0}button{display:block;width:100px;height:40px}</style>
     <button onclick="window.close()">Close</button>
-    <button onmousedown="window.close()">Close on press</button>`,
+    <button onmousedown="window.close()">Close on press</button>
+    <button onmouseenter="window.close()">Close on hover</button>`,
+  '/ad': `<!doctype html><iframe id="ad" src="/ad-frame"></iframe><p id="state">showing</p>
+    <script>onmessage = () => { document.getElementById('ad').remove(); document.getElementById('state').textContent = 'closed'; };</script>`,
+  '/ad-hide': `<!doctype html><iframe id="ad" src="/ad-frame"></iframe><p id="state">showing</p>
+    <script>onmessage = () => { document.getElementById('ad').style.display = 'none'; document.getElementById('state').textContent = 'closed'; };</script>`,
+  '/ad-frame': `<!doctype html><button onmouseenter="parent.postMessage('close', '*')">Preview</button>`,
   '/cleanup': `<!doctype html>
     <script>
       const active = new Set();
@@ -168,6 +174,21 @@ describe.each(BROWSERS)('a popup tab a checkbox closes, in $name', ({ name, inst
       await expect(popup.tapAt(point), `${point.y}`).resolves.toBeUndefined();
       await expect.poll(async () => (await session.screens()).length, { message: `${point.y}` }).toBe(1);
     }
+  });
+
+  it.skipIf(name !== 'chromium')('treats a hover or click whose move makes the host remove or hide its frame, or closes its own popup tab, as done', async () => {
+    await using session = await launch(prepared);
+    for (const route of ['/ad', '/ad-hide']) {
+      for (const action of ['hover', 'click'] as const) {
+        await session.screen.navigate(route);
+        await expect(session.screen.frameLocator('#ad').getByRole('button', 'Preview')[action]({ timeout: 5_000 }), `${route} ${action}`).resolves.toBeUndefined();
+        await expect.poll(() => session.screen.locator('#state').textContent(), { message: `${route} ${action}` }).toBe('closed');
+      }
+    }
+    await session.screen.navigate('/opener');
+    const popup = await session.waitForScreen(() => session.screen.getByRole('button', 'Open pointer').click());
+    await expect(popup.getByRole('button', 'Close on hover').hover({ timeout: 5_000 })).resolves.toBeUndefined();
+    await expect.poll(async () => (await session.screens()).length).toBe(1);
   });
 
   it.skipIf(!installed || name === 'chromium')('removes the change listener a check adds as soon as the check fails', async () => {
