@@ -1,5 +1,5 @@
 import { Deadline } from '../internal/time.ts';
-import { leftRunning, readSignal } from './operation-scope.ts';
+import { outlivedTest, readSignal } from './operation-scope.ts';
 
 interface Phase {
   readonly signal: AbortSignal;
@@ -43,7 +43,7 @@ export class AttemptBudget {
   }
 
   private get phase(): Phase {
-    return leftRunning() ? ENDED : this.current;
+    return outlivedTest() ? ENDED : this.current;
   }
 
   enter(parent: AbortSignal, timeoutMs: number): AbortController {

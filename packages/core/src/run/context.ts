@@ -1,20 +1,23 @@
 import { isRegExp } from 'node:util/types';
 import { FIRST_SCREEN } from '../engine/contract.ts';
+import { waitDeadline } from '../engine/timing.ts';
 import type { EngineScreen } from '../engine/surface.ts';
 import { asEngineError, ConfigurationError, TestError, translateEngineError } from '../internal/errors.ts';
 import { guardKeyboard } from '../internal/keys.ts';
 import { isPlainObject, rejectUnknownOptions } from '../internal/options.ts';
 import { testPattern } from '../internal/regexp.ts';
-import { POLL_INTERVAL_MS, sleep } from '../internal/time.ts';
+import { cancelledError, Deadline, POLL_INTERVAL_MS, sleep, stepTimeout, waitAtMost, withAbort, withTimeout } from '../internal/time.ts';
 import type { LocatorEngine } from '../locator/engine.ts';
 import { createScreen, type ScreenContext } from '../locator/screen.ts';
 import type { ActionOptions, Agent, App, Keyboard, Screen, ScreenMatcher, WindowScreen } from '../types.ts';
 import type { Context, ContextStorage, WindowScreens } from '../types/context.ts';
 import type { AppLifecycle } from './app.ts';
+import { readSignal, runWithin, type TriggerWait } from './operation-scope.ts';
 import { pinnedEngine, screenLifecycle } from './screen-lifecycle.ts';
 import { redactOpening } from './redact-opening.ts';
 
 export interface ContextParts {
+  readonly cleanupTimeout: number;
   readonly platform: string;
   readonly screen: OwnScreen;
   readonly app: () => App;
@@ -201,6 +204,31 @@ function withEngineMembers<Built extends object>(context: Built, parts: ContextP
   return parts.members === undefined ? context : addMembers(context, parts.members(), 'context', [...CORE_CONTEXT_MEMBERS, Symbol.asyncDispose]);
 }
 
+const TRIGGER_EXPIRED = new Error('the wait ran out');
+
+/**
+ * Runs a trigger for at most `own`. At the end its calls are cancelled, and
+ * the wait fails once they have settled: a call that already reached the app
+ * would otherwise go on beside whatever the test does next.
+ */
+async function runTrigger(trigger: () => Promise<void>, own: Deadline, signal: AbortSignal, cleanupTimeout: number): Promise<void> {
+  const stop = new AbortController();
+  const outer = readSignal();
+  const wait: TriggerWait = { deadline: waitDeadline(own.remaining()), running: new Map() };
+  const within = { readSignal: outer === undefined ? stop.signal : AbortSignal.any([outer, stop.signal]), trigger: wait };
+  try {
+    await withTimeout(withAbort(() => runWithin(within, async () => trigger()), signal, cancelledError), own.remaining(), () => TRIGGER_EXPIRED);
+  } catch (cause) {
+    if (cause !== TRIGGER_EXPIRED) throw cause;
+    const calls = [...wait.running.values()];
+    stop.abort();
+    await waitAtMost(Promise.allSettled(wait.running.keys()), cleanupTimeout);
+    throw new TestError('ACTION_FAILED', `context.waitForScreen: the trigger did not finish in time${calls.length === 0 ? '' : `; still running: ${calls.join(', ')}`}`);
+  } finally {
+    wait.deadline = undefined;
+  }
+}
+
 function screensMembers(parts: ContextParts): Partial<WindowScreens<WindowScreen>> & { newScreen?: (url?: string) => Promise<WindowScreen> } {
   if (!parts.screen.windowed) return {};
   const { base } = parts;
@@ -234,11 +262,14 @@ function screensMembers(parts: ContextParts): Partial<WindowScreens<WindowScreen
       }
       rejectUnknownOptions('context.waitForScreen', options, ['timeout']);
       return steps.run('screen', 'context.waitForScreen', '', async () => {
-        const deadline = engine.deadline(options?.timeout);
+        const own = new Deadline(stepTimeout(options?.timeout, 'the step') ?? engine.actionTimeout);
+        const left = (): Deadline => Deadline.min(own, engine.deadline(0));
+        let deadline = left();
         let wanted: (each: EngineScreen) => boolean;
         if (typeof what === 'function') {
           const before = new Set((await windows.list(engine.operationWithin(deadline))).screens.map((each) => each.id));
-          await what();
+          await runTrigger(what, own, engine.signal, parts.cleanupTimeout);
+          deadline = left();
           wanted = (each) => !before.has(each.id);
         } else {
           wanted = (each) => matches(each, what);
