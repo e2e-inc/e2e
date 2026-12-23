@@ -61,6 +61,16 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
         </script>`);
         return;
       }
+      if (request.url === '/checkout') {
+        response.end(`<!doctype html><label>Tip <input id="tip"></label><div id="slot"><iframe src="/pay"></iframe></div><script>
+          tip.onchange = () => { slot.innerHTML = '<iframe src="/pay"></iframe>'; };
+        </script>`);
+        return;
+      }
+      if (request.url === '/pay') {
+        response.end('<!doctype html><label>Card number <input></label>');
+        return;
+      }
       if (request.url === '/equation') {
         response.end(`<!doctype html><math tabindex="0" aria-label="Formula"><mi>x</mi></math><label hidden>Formula input <input value="x"></label><script>
           document.querySelector('math').onkeydown = (event) => { if (event.key === 'Enter') { document.querySelector('label').hidden = false; document.querySelector('input').focus(); } };
@@ -376,6 +386,20 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     await context.screen.navigate('/lazy-editor?date');
     await context.screen.getByLabel('Formula bar').fill('2027-04-14');
     expect(await context.screen.evaluate(() => document.querySelector('input')!.value)).toBe('2027-04-14');
+  });
+
+  it('acts in the frame the page mounts again as focus moves into the old one, for fill() and press()', async () => {
+    await using context = await open();
+    const tip = context.screen.getByLabel('Tip');
+    const card = context.screen.frameLocator('iframe').getByLabel('Card number');
+    await context.screen.navigate('/checkout', { waitUntil: 'load' });
+    await tip.fill('5');
+    await card.fill('4242');
+    expect(await card.inputValue()).toBe('4242');
+    await context.screen.navigate('/checkout', { waitUntil: 'load' });
+    await tip.fill('5');
+    await card.press('4');
+    expect(await card.inputValue()).toBe('4');
   });
 
   it('sends focus() and press() input to the field the focus handler hands focus to, even when it replaces the target', async () => {
