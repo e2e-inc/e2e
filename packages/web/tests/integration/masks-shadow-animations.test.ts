@@ -140,3 +140,13 @@ it('hides a caret whose inline style sets caret-color with !important while mask
   expect(await carets()).toEqual(['rgba(0, 0, 0, 0)', 'rgb(255, 0, 0)', 'rgb(255, 0, 0)']);
   expect((await styles()).slice(1)).toEqual([style, style]);
 });
+
+it('restores a caret whose inline !important caret-color the page set through CSSOM under a CSP that blocks style attributes', async () => {
+  await page.setContent(`<meta http-equiv="Content-Security-Policy" content="style-src 'self'"><input id="notes" value="Deliver after 10">`);
+  await page.evaluate(() => document.getElementById('notes')!.style.setProperty('caret-color', '#ff0000', 'important'));
+  const caret = () => page.evaluate(() => getComputedStyle(document.getElementById('notes')!).caretColor);
+  await page.evaluate(placeMasks, 'input[type=password i]');
+  expect(await caret()).toBe('rgba(0, 0, 0, 0)');
+  await page.evaluate(removeMasks, 'input[type=password i]');
+  expect(await caret()).toBe('rgb(255, 0, 0)');
+});

@@ -55,8 +55,9 @@ export function placeMasks(selector: string): MaskState {
   const undo = (measure?: () => void): void => {
     for (const root of adopted) root.adoptedStyleSheets = root.adoptedStyleSheets.filter((sheet) => sheet !== caret);
     for (const { element, style, value, text, written } of inline) {
-      if (rawGetAttribute.call(element, 'style') === written) rawSetAttribute.call(element, 'style', text);
-      else if (style.getPropertyValue('caret-color') === 'transparent' && style.getPropertyPriority('caret-color') === 'important') style.setProperty('caret-color', value, 'important');
+      const untouched = rawGetAttribute.call(element, 'style') === written;
+      if (style.getPropertyValue('caret-color') === 'transparent' && style.getPropertyPriority('caret-color') === 'important') style.setProperty('caret-color', value, 'important');
+      if (untouched && rawGetAttribute.call(element, 'style') !== text) rawSetAttribute.call(element, 'style', text);
     }
     layer.remove();
     try {
