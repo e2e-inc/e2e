@@ -322,11 +322,10 @@ interface FragmentResolution {
   inFreshLoad?: typeof inFreshLoad;
 }
 
-const fragmentLoads = new WeakMap<object, { readonly keyed: string; readonly resolved: string }>();
+const fragmentLoads = new Map<string, string>();
 
 const loadFragment: LoadHookSync = (url, context, next) => {
-  const pair = fragmentLoads.get(context.importAttributes);
-  return next(pair?.keyed === url ? pair.resolved : url, context);
+  return next(fragmentLoads.get(url) ?? url, context);
 };
 
 const finishFragment: ResolveHookSync = (specifier, context, next) => {
@@ -334,13 +333,13 @@ const finishFragment: ResolveHookSync = (specifier, context, next) => {
   const current: FragmentResolution = {};
   freshness.resolvingFragment = current;
   try {
-    const { parentURL, importAttributes } = context;
+    const { parentURL } = context;
     const result = next(specifier, context);
     if (!current.inFreshLoad || writtenIn(result.url)) return result;
     const key = writtenIn(parentURL)?.key ?? atWork.getStore();
     const fresh = current.inFreshLoad(parentURL, result, key);
     if (fresh !== result) {
-      fragmentLoads.set(result.importAttributes ?? importAttributes, { keyed: fresh.url, resolved: result.url });
+      fragmentLoads.set(fresh.url, result.url);
     }
     return fresh;
   } finally {

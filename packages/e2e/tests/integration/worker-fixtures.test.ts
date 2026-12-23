@@ -506,6 +506,38 @@ test('uses the fixture in ${file}', ({ value }) => {});
     }
   }, 30_000);
 
+  it('passes each resolved URL to load when imports share an attributes object', () => {
+    const project = createProject({
+      'e2e.config.ts': `import './instrument.mjs';\n${workerFakeConfigSource(1)}`,
+      'instrument.mjs': `
+import { registerHooks } from 'node:module';
+const importAttributes = {};
+const resolved = new Set();
+registerHooks({ resolve(specifier, context, next) {
+  const result = next(specifier, context);
+  if (!specifier.includes('/shared.ts#')) return result;
+  resolved.add(result.url);
+  return { ...result, importAttributes };
+}, load(url, context, next) {
+  if (url.includes('/shared.ts') && !resolved.has(url)) throw new Error('unexpected load URL: ' + url);
+  return next(url, context);
+} });
+`,
+      'shared.ts': "import { test } from 'e2e'; test.beforeEach(() => {});",
+      ...Object.fromEntries(['a', 'b'].map((file) => [`tests/${file}.e2e.ts`, `
+import { test } from 'e2e';
+import '../shared.ts#one';
+import '../shared.ts#two';
+test('local ${file}', () => {});
+`])),
+    });
+    try {
+      expect(runFixtureCLI(project.dir).run.results).toHaveLength(2);
+    } finally {
+      project.cleanup();
+    }
+  }, 30_000);
+
   it.each([
     ['sets a query parameter', "const url = new URL(result.url);\n  url.searchParams.set('instrumented', '1');\n  return { ...result, url: url.href };", ['?variant=one#one', '?variant=two#one']],
     ['appends to an import with only a fragment', "return { ...result, url: result.url + (result.url.includes('?') ? '&' : '?') + 'instrumented=1' };", ['#variant', '?variant=two']],
