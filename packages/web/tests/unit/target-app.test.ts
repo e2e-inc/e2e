@@ -7,6 +7,10 @@ import { startWorker } from '../helpers/harness.ts';
 import { grantedPermissions, grantPermissions } from '../../src/permissions.ts';
 
 describe('web() and the target app', () => {
+  it.each([undefined, {}])('says where the app goes for web(%o), as a config that keeps app on the target calls it', (options) => {
+    expect(() => web(options as never)).toThrow(/web\(\{ app: \{ url: .*a target's own app belongs inside web\(\)/);
+  });
+
   it('needs a destination on the target, and refuses the fields of an installed device app', () => {
     expect(() => web({ app: { url: 'http://localhost:3000' } })).not.toThrow();
     // @ts-expect-error JavaScript callers can omit the options.

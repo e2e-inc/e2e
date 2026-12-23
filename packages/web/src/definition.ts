@@ -81,9 +81,12 @@ export function defineWebEngine(settings: WebSettings, options: WebOptions): Eng
   });
 }
 
+export const WEB_APP_REQUIRED =
+  "web() needs app.url or app.service, such as web({ app: { url: 'http://localhost:3000' } }); a target's own app belongs inside web()";
+
 function validateWebApp(options: WebOptions, settings: WebSettings): ValidatedWebApp {
   const { app } = options;
-  if (!isPlainObject(app)) throw new ConfigurationError('INVALID_CONFIG', 'web() needs app.url or app.service');
+  if (!isPlainObject(app)) throw new ConfigurationError('INVALID_CONFIG', WEB_APP_REQUIRED);
   for (const key of NATIVE_APP_KEYS) {
     if (Reflect.get(app, key) !== undefined) {
       throw new ConfigurationError('INVALID_CONFIG', `app.${key} is declared, which describes an installed device app; a web() target opens app.url`);
