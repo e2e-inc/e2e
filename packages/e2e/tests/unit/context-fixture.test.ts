@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { inspect } from 'node:util';
 import { runInNewContext } from 'node:vm';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { isE2EError, launch, type WindowContext as LaunchedWindowContext } from '@e2e-dev/core';
 import { defineEngine, FIRST_SCREEN, type EngineExtension, type EngineStepFactory } from '@e2e-dev/core/lib/engine/index';
 import type { TestWindowContext as WindowContext } from '../../src/types/context.ts';
@@ -356,6 +356,29 @@ describe('context.waitForScreen', () => {
     resume.open();
     await done.promise;
     expect(late).toMatchObject({ code: 'CANCELLED' });
+  });
+
+  it('points an uncaught trigger timeout at the line that called waitForScreen', async () => {
+    const { context } = await windowed();
+    const held = gate();
+    const failed = await failure(() => context.waitForScreen(() => held.promise, { timeout: 30 }));
+    held.open();
+    expect(failed).toMatchObject({ code: 'ACTION_FAILED', message: 'context.waitForScreen: the trigger did not finish in time' });
+    expect((failed as Error).stack).toContain(path.basename(import.meta.filename));
+  });
+
+  it('names the screens of a first listing that arrives after the deadline', async () => {
+    const { context, windows } = await windowed();
+    windows.add('Receipt');
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    windows.relist((open) => {
+      vi.setSystemTime(Date.now() + 60);
+      return open;
+    });
+    expect(await failure(() => context.waitForScreen({ title: 'Refund' }, { timeout: 60 }))).toMatchObject({
+      code: 'ACTION_FAILED', message: expect.stringContaining('open: "Main", "Receipt"'),
+    });
   });
 
   it("fails with the trigger's own error when a button is missing", async () => {
