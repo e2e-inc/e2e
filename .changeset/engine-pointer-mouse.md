@@ -3,7 +3,7 @@
 "e2e": patch
 ---
 
-Add `pointer?: 'mouse'` to `LocatorAction` (`tap`, `doubleTap`, `multiTap`) and `PointerAction` (`tap`) in `@e2e-dev/core/engine` and `e2e/engine`.
+Add `pointer?: 'mouse'` to `LocatorAction` (`tap`, `doubleTap`, `multiTap`) in `@e2e-dev/core/engine` and `e2e/engine`.
 
 `click()` and `dblclick()` now send `pointer: 'mouse'` to every engine (including `click({ count })` and `click({ position })`), while `tap()` and `doubleTap()` leave it off. An engine that emulates a touchscreen can branch on `action.pointer === 'mouse'` to send a mouse click; any other engine can ignore it. Fake-engine tests that assert exact action objects for `click()` or `dblclick()` will see the new field.
 

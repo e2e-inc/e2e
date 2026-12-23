@@ -44,7 +44,7 @@ import {
 } from '@e2e-dev/core/engine';
 import type { AppOpenOptions } from '@e2e-dev/core';
 import { unreachableReason } from '@e2e-dev/dom';
-import { classifyActionError, classifyInputError, closedUnder, dispatchLocatorAction, dispatchPointerAction } from './actions.ts';
+import { classifyActionError, classifyInputError, closedUnder, dispatchLocatorAction, dispatchPointerAction, tapWithin } from './actions.ts';
 import { BrowserConnection, isBrowserName, type BrowserName } from './browser-connection.ts';
 import { grantedPermissions, grantPermissions } from './permissions.ts';
 import { pressCharacter, pressCharacterOn, requireCharacterPress } from './press-character.ts';
@@ -68,7 +68,7 @@ import { captureObservation } from './observation-capture.ts';
 import { maskOptions, secureFieldMasks } from './observe.ts';
 import { clipOutsidePage, regionOptions } from './screenshot-region.ts';
 import { SHOWN_SELECTOR } from './shown-selector.ts';
-import { readFrame, scaleRect, type FrameRead, type FrameScale } from './frame-transform.ts';
+import { placeFrames, readFrame, scaledNode, type FrameRead, type FrameScale } from './frame-transform.ts';
 import { withHiddenCaret } from './screenshot-caret.ts';
 import { readThroughNavigation } from './navigation-reads.ts';
 import { measureViewportIntersection } from './viewport-measure.ts';
@@ -112,8 +112,6 @@ interface NavigationWatch {
 
 type RoutePredicate = (url: URL) => boolean;
 type RouteHandler = (route: Route) => Promise<void>;
-
-type FrameBox = NonNullable<LocatedFrame>['ancestors'][number];
 
 interface MeasurableFrame {
   evaluate(read: (element: Element) => FrameRead): Promise<FrameRead>;
@@ -678,27 +676,20 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
     });
   }
 
-  private async locateNow(
-    tab: TabTarget,
-    expression: LocatorExpression,
-    currentOperation: EngineCall,
-    observed?: { target: ElementHandle<Element>; box: LocatedFrame; scale?: FrameScale; hidden: boolean },
-  ): Promise<readonly SemanticNode[]> {
-    const { refs, page } = tab;
-    const frame = observed ?? await this.frameOf(page, expression);
-    const projected = projectExpression(page, expression, { testIdAttribute: this.testIdAttribute, frameHidden: frame.hidden });
+  private async matchNow(page: Page, expression: LocatorExpression, hidden: boolean, target: ElementHandle<Element> | undefined) {
+    const projected = projectExpression(page, expression, { testIdAttribute: this.testIdAttribute, frameHidden: hidden });
     const predicate = candidateFilter(projected);
     const read = readSelector({ testIdAttribute: this.testIdAttribute, secureFieldSelector: SECURE_FIELD_SELECTOR });
     const reading = projected.locator.locator(read.selector);
-    const { handles, taken } = await readCandidates(reading, read.token, observed?.target, predicate !== null);
-    const releaseHandles = (): void => {
+    const { handles, taken } = await readCandidates(reading, read.token, target, predicate !== null);
+    const release = (): void => {
       for (const handle of handles ?? []) void handle.dispose().catch(() => undefined);
     };
     const reads = taken
       .filter((raw) => raw !== null)
-      .map((raw) => (frame.hidden ? { ...raw, states: { ...raw.states, hidden: true } } : raw));
+      .map((raw) => (hidden ? { ...raw, states: { ...raw.states, hidden: true } } : raw));
     if (reads.length !== taken.length) {
-      releaseHandles();
+      release();
       throw new TestError(
         'INVALID_LOCATOR',
         'a selector that captures with * (*css=article >> text=Hello) is not supported: use filter({ has }) instead',
@@ -713,8 +704,8 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
             projected.steps,
             async ({ index }, options) => {
               const filtered = projected.locator.nth(index).filter(options);
-              if (observed === undefined) return (await filtered.count()) > 0;
-              const hits = await probeMatches(observed.target, filtered);
+              if (target === undefined) return (await filtered.count()) > 0;
+              const hits = await probeMatches(target, filtered);
               try {
                 return hits.length === 1 && await hits[0]!.evaluate((hit, selected) => hit === selected, handles![index]!);
               } finally {
@@ -722,6 +713,18 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
               }
             },
           );
+    return { projected, handles, reads, matches, release };
+  }
+
+  private async locateNow(
+    tab: TabTarget,
+    expression: LocatorExpression,
+    currentOperation: EngineCall,
+    observed?: { target: ElementHandle<Element>; box: LocatedFrame; scale?: FrameScale; hidden: boolean },
+  ): Promise<readonly SemanticNode[]> {
+    const { refs, page } = tab;
+    const frame = observed ?? await this.frameOf(page, expression);
+    const { projected, handles, reads, matches, release: releaseHandles } = await this.matchNow(page, expression, frame.hidden, observed?.target);
     if (observed !== undefined && handles !== null && matches.length > 0) {
       const elements = matches.map(({ index }) => handles[index]!);
       const found = await observed.target.evaluate((target, hits) => hits.includes(target), elements).catch((cause: unknown) => {
@@ -750,12 +753,24 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
     return matches.map(({ raw, index }) => {
       const pinned = handles?.[index];
       const locator = reads.length === 1 ? projected.locator : projected.locator.nth(index);
+      const rematch = async (frameHidden: boolean): Promise<boolean> => {
+        const again = await this.matchNow(page, expression, frameHidden, observed?.target);
+        try {
+          const [only] = again.matches;
+          const handle = only === undefined ? undefined : again.handles?.[only.index];
+          return again.matches.length === 1 && handle !== undefined && await handle.evaluate((node, kept) => node === kept, pinned).catch(async (cause: unknown) => {
+            if (await pinned?.evaluate((node) => node.isConnected).catch(() => false)) throw cause;
+            return false;
+          });
+        } finally {
+          again.release();
+        }
+      };
       const id = refs.storeLocated(
-        pinned === undefined ? { kind: 'locator', locator } : { kind: 'element', element: pinned },
+        pinned === undefined ? { kind: 'locator', locator } : { kind: 'element', element: pinned, rematch },
       );
       const { scale } = frame;
-      const drawn = scale === undefined ? raw : { ...raw, rect: raw.rect === null ? null : scaleRect(raw.rect, scale), origin: raw.origin === null ? null : { x: raw.origin.x * scale.x, y: raw.origin.y * scale.y } };
-      return locatedNode({ id, revision: '' }, drawn, frame.box);
+      return locatedNode({ id, revision: '' }, scaledNode(raw, scale), frame.box);
     });
   }
 
@@ -778,7 +793,8 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
         const target = await refs.lookup(ref);
         currentOperation.signal.throwIfAborted();
         try {
-          if (character === undefined) await dispatchLocatorAction(target, action, currentOperation, (other) => refs.lookup(other));
+          if (action.kind === 'tap' && action.position !== undefined) await tapWithin(target, page, action.position, currentOperation);
+          else if (character === undefined) await dispatchLocatorAction(target, action, currentOperation, (other) => refs.lookup(other));
           else await pressCharacterOn(target, page, character, currentOperation, tab.checkpoint(currentOperation.signal, action.kind));
         } catch (cause) {
           if (action.kind !== 'check' && action.kind !== 'uncheck' && dispatchedInput(cause) && tab.closed()) return;
@@ -898,25 +914,7 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
   private async frameGeometry(elements: readonly MeasurableFrame[], hidden: boolean): Promise<{ box: LocatedFrame; scale?: FrameScale; hidden: boolean }> {
     try {
       const frames = await Promise.all(elements.map((element) => element.evaluate(readFrame)));
-      let scale: FrameScale = { x: 1, y: 1 };
-      let origin = { x: 0, y: 0 };
-      const boxes: FrameBox[] = [];
-      for (const frame of frames) {
-        if (frame.box === null || frame.scale === null) return { box: null, hidden };
-        const border = {
-          x: origin.x + frame.box.x * scale.x,
-          y: origin.y + frame.box.y * scale.y,
-          width: frame.box.width * scale.x,
-          height: frame.box.height * scale.y,
-        };
-        scale = { x: scale.x * frame.scale.x, y: scale.y * frame.scale.y };
-        const inset = scaleRect(frame.inset, scale);
-        origin = { x: border.x + inset.x, y: border.y + inset.y };
-        boxes.push({ border, inset });
-      }
-      const innermost = boxes.at(-1);
-      if (innermost === undefined) return { box: undefined, hidden };
-      return { box: { ...innermost, ancestors: boxes.slice(0, -1) }, scale, hidden };
+      return { ...placeFrames(frames), hidden };
     } catch (cause) {
       throw translatePwError(cause, 'frame resolution');
     }

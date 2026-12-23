@@ -910,7 +910,6 @@ describe('coordinate input', () => {
     await expect(fixtures.screen.doubleTapAt({ x: 1, y: 1 })).rejects.toMatchObject({
       code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining('the "doubleTap" action at a point'),
     });
-    await expect(fixtures.screen.getByLabel('Pad').tap({ position: { x: 1, y: 1 } })).rejects.toMatchObject(unsupported);
     await expect(fixtures.screen.swipe({ from: { x: 1, y: 1 }, to: { x: 1, y: 9 } })).rejects.toMatchObject({
       code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining('the "swipeTo" action at a point'),
     });

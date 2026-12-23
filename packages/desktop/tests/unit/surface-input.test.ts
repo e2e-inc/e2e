@@ -1,9 +1,12 @@
 import { type EngineCall, type SemanticNode } from '@e2e-dev/core/engine';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { alive, failure, snapshotAnswer, type Answer, type FakeDriver, type Scenario, type Scripted } from '../helpers/fake-driver.ts';
-import { cleanUp, last, launched, operation, signal, gone, ok, windows, renamed, screen, testId, inputs } from '../helpers/surface.ts';
+import { cleanUp, last, launched, onFakeClock, operation, signal, gone, ok, useFakeClock, windows, renamed, screen, testId, inputs } from '../helpers/surface.ts';
 
-afterEach(cleanUp);
+afterEach(async () => {
+  vi.useRealTimers();
+  await cleanUp();
+});
 
 describe('DesktopSurface: acting', () => {
   it('fills a field with the value as a call argument, never through another process', async () => {
@@ -62,6 +65,123 @@ describe('DesktopSurface: acting', () => {
     const [stable] = (await moved.surface.observe(operation(), undefined)).root.children!;
     await moved.surface.perform(stable!.ref, { kind: 'doubleTap' }, operation());
     expect(moved.fake.of('pointer').at(-1)?.args).toEqual([125, 20, 'doubleTap']);
+  });
+
+  it('taps a position on a control once two reads at least 50 ms apart find its box in one place, and refuses one that keeps moving or runs out of time first', async () => {
+    const at = (x: number) =>
+      screen('w-mine', {
+        name: 'Form',
+        bounds: { x: 0, y: 0, width: 300, height: 200 },
+        children: [{ role: 'button', name: 'Go', ref_id: '@s:e1', native_id: { kind: 'ax_identifier', value: 'go' }, available_actions: ['Click'], bounds: { x, y: 10, width: 50, height: 20 } }],
+      });
+    const placed = windows(() => [{ id: 'w-mine', is_focused: true, bounds: { x: 0, y: 0, width: 300, height: 200 } }]);
+    const tap = { kind: 'tap', position: { x: 5, y: 6 } } as const;
+    const starts: number[] = [];
+    const read = (x: number): Scripted => () => {
+      starts.push(Date.now());
+      return { ...at(x), sleepMs: 30 };
+    };
+    const sliding = await launched({ snapshot: [at(10), at(10), read(40), read(70), read(100), read(100)], listWindows: [placed] }, { options: { physicalInput: true } });
+    let x = 10;
+    const endless = await launched({ snapshot: [at(10), at(10), () => at((x += 10))], listWindows: [placed] }, { options: { physicalInput: true } });
+    const late = await launched({ snapshot: [at(10), at(10), read(10)], listWindows: [placed] }, { options: { physicalInput: true } });
+    useFakeClock();
+    await onFakeClock(() => sliding.surface.perform(sliding.byTestId('go'), tap, operation()));
+    expect(sliding.fake.of('pointer').map((call) => call.args.slice(0, 3))).toEqual([[105, 16, 'tap']]);
+    expect(sliding.fake.acted()).toEqual([]);
+    expect(starts.slice(1).map((start, index) => start - (starts[index] ?? start) - 30)).toEqual([50, 50, 50]);
+
+    await expect(onFakeClock(() => endless.surface.perform(endless.byTestId('go'), tap, { ...operation(), timeoutMs: 300 }))).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringMatching(/still moving/) });
+    expect(inputs(endless.fake)).toEqual([]);
+
+    await expect(onFakeClock(() => late.surface.perform(late.byTestId('go'), tap, { ...operation(), timeoutMs: 60 }))).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+    expect(inputs(late.fake)).toEqual([]);
+  });
+
+  it('follows an element with no stable identity as it moves while it is the only match, and refuses the tap when identical elements match', async () => {
+    const list = (x: number, names: readonly string[]) =>
+      screen('w-mine', {
+        name: 'Form',
+        bounds: { x: 0, y: 0, width: 300, height: 200 },
+        elided: 40,
+        children: names.map((name, index) => ({ role: 'button', name, ref_id: `@s:e${index + 1}`, available_actions: ['Click'], bounds: { x, y: 10 + index * 30, width: 50, height: 20 } })),
+      });
+    const placed = windows(() => [{ id: 'w-mine', is_focused: true, bounds: { x: 0, y: 0, width: 300, height: 200 } }]);
+    const start = async (names: readonly string[], ...reads: Scripted[]) => {
+      const { surface, fake } = await launched({ snapshot: [list(10, names), list(10, names), ...reads], listWindows: [placed] }, { observe: false, options: { physicalInput: true } });
+      const { root } = await surface.observe(operation(), undefined);
+      const ref = root.children![1]!.ref;
+      return { fake, tap: (timeoutMs: number) => onFakeClock(() => surface.perform(ref, { kind: 'tap', position: { x: 5, y: 6 } }, { ...operation(), timeoutMs })) };
+    };
+    const rows = ['Ann', 'Bob'];
+    const twins = ['Delete', 'Delete'];
+    const settles = await start(rows, list(40, rows), list(70, rows), list(100, rows), list(100, rows));
+    let x = 10;
+    const endless = await start(rows, () => list((x += 10), rows));
+    const removed = await start(rows, list(10, rows), list(40, ['Ann', 'Cid']));
+    const ambiguous = await start(twins, list(10, twins), list(40, twins));
+    const movedBefore = await start(twins, list(40, twins));
+    useFakeClock();
+
+    await settles.tap(10_000);
+    expect(settles.fake.of('pointer').map((call) => call.args.slice(0, 3))).toEqual([[105, 46, 'tap']]);
+
+    await expect(endless.tap(300)).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringMatching(/still moving/) });
+    await expect(removed.tap(10_000)).rejects.toMatchObject({ code: 'NODE_STALE', retryable: true });
+    await expect(ambiguous.tap(10_000)).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', retryable: false, message: expect.stringMatching(/moved, and 2 identical elements match/) });
+    await expect(movedBefore.tap(10_000)).rejects.toMatchObject({ code: 'NODE_STALE', retryable: true });
+    for (const { fake } of [endless, removed, ambiguous, movedBefore]) expect(inputs(fake)).toEqual([]);
+  });
+
+  it('follows an element with no stable identity only within the container it was in, and never on a read that left part of the window out', async () => {
+    type Rows = readonly (readonly string[])[];
+    const panel = (name: string, x: number, y: number, rows: Rows) => ({
+      role: 'group',
+      name,
+      ref_id: `@s:${name}`,
+      bounds: { x: 0, y, width: 300, height: 100 },
+      children: rows.map((names, index) => ({
+        role: 'row',
+        ref_id: `@s:${name}${index}`,
+        bounds: { x, y: y + index * 30, width: 100, height: 30 },
+        children: names.map((label) => ({ role: 'button', name: label, ref_id: `@s:${name}${index}${label}`, available_actions: ['Click'], bounds: { x, y: y + index * 30, width: 50, height: 20 } })),
+      })),
+    });
+    const panels = (x: number, left: Rows, right: Rows, extra: readonly Record<string, unknown>[] = []) =>
+      screen('w-mine', { name: 'Form', bounds: { x: 0, y: 0, width: 300, height: 200 }, children: [panel('A', x, 0, left), panel('B', x, 100, right), ...extra] });
+    const placed = windows(() => [{ id: 'w-mine', is_focused: true, bounds: { x: 0, y: 0, width: 300, height: 200 } }]);
+    const start = async (first: Answer, row: number, ...reads: Scripted[]) => {
+      const { surface, fake } = await launched({ snapshot: [first, first, first, ...reads], listWindows: [placed] }, { observe: false, options: { physicalInput: true } });
+      const { root } = await surface.observe(operation(), undefined);
+      const ref = root.children![0]!.children![row]!.children![0]!.ref;
+      return { fake, tap: () => onFakeClock(() => surface.perform(ref, { kind: 'tap', position: { x: 5, y: 6 } }, operation())) };
+    };
+    const bobs: Rows = [['Bob'], ['Bob']];
+    const mixed: Rows = [['Ann'], ['Bob']];
+    const carried = await start(panels(10, mixed, mixed), 1, panels(40, mixed, mixed), panels(40, mixed, mixed));
+    const otherPanel = await start(panels(10, mixed, mixed), 1, panels(10, [['Ann'], []], mixed));
+    const otherRow = await start(panels(10, bobs, []), 0, panels(10, [[], ['Bob']], []));
+    const otherRowMoved = await start(panels(10, bobs, []), 0, panels(40, [[], ['Bob']], []));
+    const partial = await start(panels(10, mixed, []), 1, panels(40, mixed, [], [{ role: 'list', name: 'More', subtree_truncated: true }]));
+    useFakeClock();
+
+    await carried.tap();
+    expect(carried.fake.of('pointer').map((call) => call.args.slice(0, 3))).toEqual([[45, 36, 'tap']]);
+
+    for (const [name, { fake, tap }] of Object.entries({ otherPanel, otherRow, otherRowMoved, partial })) {
+      await expect(tap(), name).rejects.toMatchObject({ code: 'NODE_STALE', retryable: true });
+      expect(inputs(fake), name).toEqual([]);
+    }
+  });
+
+  it('taps a position on a window root once two reads find it in one place', async () => {
+    const form = screen('w-mine', { name: 'Login', bounds: { x: 100, y: 40, width: 300, height: 200 }, children: [{ role: 'statictext', value: 'Hello', bounds: { x: 110, y: 50, width: 50, height: 20 } }] });
+    const placed = windows(() => [{ id: 'w-mine', is_focused: true, bounds: { x: 100, y: 40, width: 300, height: 200 } }]);
+    const { surface, fake } = await launched({ snapshot: [form], listWindows: [placed] }, { observe: false, options: { physicalInput: true } });
+    const { root } = await surface.observe(operation(), undefined);
+    useFakeClock();
+    await onFakeClock(() => surface.perform(root.ref, { kind: 'tap', position: { x: 25, y: 50 } }, operation()));
+    expect(fake.of('pointer').map((call) => call.args.slice(0, 3))).toEqual([[125, 90, 'tap']]);
   });
 
   it('refuses a tap on a control the read found off screen, and scrolls one into view first when it can', async () => {

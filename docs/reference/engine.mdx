@@ -435,7 +435,8 @@ reaches the engine.
 | `screen` and `Locator` actions | `perform`, each only for a kind listed in `actions.kinds` |
 | `screen.swipe()` | `perform` with `swipe` on the observation root |
 | `modifiers` on a tap (`row.click({ modifiers: ['Shift'] })`) | `actions.modifiers: true`; the keys are held for the click |
-| `screen.tapAt`, `tap({ position })` | `performAt` with the `tap` pointer kind |
+| `tap({ position })` | `perform` with `tap`, which receives `position` |
+| `screen.tapAt` | `performAt` with the `tap` pointer kind |
 | `screen.doubleTapAt` | `performAt` with the `doubleTap` pointer kind |
 | `screen.swipe({ from, to })` | `performAt` with the `swipeTo` pointer kind |
 | `locator.pressSequentially` | the `focus` action and `keyboard`; the harness composes `focus` then `keyboard.type` |
@@ -1154,11 +1155,20 @@ export interface EnginePointerActions {
 
 `actions.modifiers` says the tap kinds (`tap`, `doubleTap`, `multiTap`,
 `secondaryTap`) honor `modifiers`. The harness refuses `modifiers` before
-dispatch on a handle without it.
+dispatch on a handle without it. Every handle that declares `tap` can receive
+`position` on `perform` as `{ kind: 'tap', position }`, and `click({ position })`
+also adds `pointer: 'mouse'`. The harness scrolls the node into view only when
+the handle declares `scrollIntoView`, and always waits for a visible box first.
+It never pairs `position` with `modifiers`. Your handle must wait for the node
+to stop moving, or at least run the same transition and post-action waits as a
+plain `tap`, then tap `SemanticNode.origin`, or the top-left corner of `rect`,
+plus that offset, without enabled or covering checks. Throw
+`UNSUPPORTED_CAPABILITY` if your engine cannot honor `position`, or it will
+ignore the offset and tap its default point without an error.
 
 | Kind | Fields | `actions.kinds` | `pointerActions.kinds` |
 | --- | --- | --- | --- |
-| `tap` | `modifiers?` on a node, `pointer?: 'mouse'` from `click()` | yes | yes |
+| `tap` | `modifiers?` on a node, `pointer?: 'mouse'` on a node from `click()`, `position?` on a node | yes | yes |
 | `doubleTap` | `modifiers?` on a node, `pointer?: 'mouse'` on a node from `dblclick()` or `click({ count: 2 })` | yes | yes |
 | `multiTap` | `count` (3 or more), `modifiers?`, `pointer?: 'mouse'` from `click({ count })` | yes | - |
 | `secondaryTap` | `modifiers?` on a node | yes | yes |
@@ -1220,6 +1230,9 @@ Only repeat viewport swipes inside `screen.scrollUntilVisible()` set
 async perform(ref, action, call) {
   switch (action.kind) {
     case 'tap':
+      if (action.position) {
+        throw new EngineError('UNSUPPORTED_CAPABILITY', 'kiosk cannot tap at a position', { retryable: false });
+      }
       return session.tap(ref.id, { signal: call.signal });
     case 'swipe':
       return session.scroll(ref.id === rootId ? undefined : ref.id, action.direction);
@@ -1232,7 +1245,13 @@ async perform(ref, action, call) {
 ```ts
 export type LocatorAction =
   | {
-      readonly kind: 'tap' | 'doubleTap';
+      readonly kind: 'tap';
+      readonly modifiers?: readonly KeyModifier[];
+      readonly pointer?: 'mouse';
+      readonly position?: ViewportPoint;
+    }
+  | {
+      readonly kind: 'doubleTap';
       readonly modifiers?: readonly KeyModifier[];
       readonly pointer?: 'mouse';
     }
@@ -1338,10 +1357,6 @@ export const LOCATOR_ACTION_KINDS = [
 Pointer actions use viewport coordinates when no semantic node is available.
 
 - `dragTo` ends at another point.
-- `click({ position })` sends `pointer: 'mouse'` on `tap`, while
-  `tap({ position })` and `screen.tapAt()` omit it. An engine that emulates a
-  touchscreen sends a mouse click for it; any other engine can ignore the
-  field.
 - `swipe` starts a scroll gesture at the given point.
 - `swipeTo` is the one kind with no node form: the finger's path from the
   point to `target`, a touch swipe on a device and a pointer drag on a
@@ -1356,8 +1371,7 @@ Pointer actions use viewport coordinates when no semantic node is available.
 
 ```ts
 export type PointerAction =
-  | { readonly kind: 'tap'; readonly pointer?: 'mouse' }
-  | { readonly kind: 'doubleTap' | 'secondaryTap' | 'hover' }
+  | { readonly kind: 'tap' | 'doubleTap' | 'secondaryTap' | 'hover' }
   | { readonly kind: 'longPress'; readonly durationMs?: number }
   | { readonly kind: 'dragTo'; readonly target: ViewportPoint }
   | Omit<SwipeAction, 'continuation'>

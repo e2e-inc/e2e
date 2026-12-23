@@ -1777,6 +1777,14 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     return { ref: entry.refsGeneration === undefined ? `@${ref}` : formatPinnedRef(ref, entry.refsGeneration) };
   }
 
+  private pointWithin(entry: NodeBinding, offset: ViewportPoint): ViewportPoint {
+    if (entry.node.states?.hidden === true) throw notActionable(`node ${entry.id} is not visible on screen to tap within`);
+    if (entry.originUnknown) throw notActionable(`node ${entry.id} cannot take a tap at a position: the ${ORIGIN_UNKNOWN_BOUNDS} Nothing was sent. Tap it without a position.`);
+    const corner = entry.node.origin ?? entry.node.rect;
+    if (corner === undefined) throw notActionable(`node ${entry.id} has no bounds to tap within`);
+    return { x: corner.x + offset.x, y: corner.y + offset.y };
+  }
+
   private controlOf(entry: ProjectedNode, snapshot: readonly ProjectedNode[]): ProjectedNode {
     const role = entry.node.role;
     if (role !== 'switch' && role !== 'checkbox') return entry;
@@ -2143,7 +2151,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       sendingFrom = Date.now();
       switch (action.kind) {
         case 'tap':
-          return input.press(client, { ...this.actionTarget(target, true), ...settle });
+          return input.press(client, { ...(action.position === undefined ? this.actionTarget(target, true) : this.pointWithin(target, action.position)), ...settle });
         case 'focus':
           return this.focusField(client, target, operation, input);
         case 'doubleTap':

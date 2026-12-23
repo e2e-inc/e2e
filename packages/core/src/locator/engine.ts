@@ -541,15 +541,15 @@ export class LocatorEngine {
   async performWithin(
     expression: LocatorExpression,
     offset: ViewportPoint,
-    action: PointerAction,
+    action: Omit<Extract<LocatorAction, { kind: 'tap' }>, 'modifiers' | 'position'>,
     timeoutMs?: number,
   ): Promise<void> {
-    this.checkPointerAction(action);
+    const tap = { ...action, position: offset };
+    this.checkAction(tap);
     const deadline = this.deadline(timeoutMs);
     if (this.session.actions.has('scrollIntoView')) {
       await this.performUntil(expression, { kind: 'scrollIntoView' }, deadline);
     }
-    let origin: ViewportPoint | undefined;
     await pollReads({
       deadline,
       signal: this.signal,
@@ -558,9 +558,7 @@ export class LocatorEngine {
       evaluate: async (reads) => {
         if (deadline.expired()) return false;
         const { node } = await this.tryRead(expression, reads);
-        if (!isNodeVisible(node) || node.rect === undefined) return false;
-        origin = node.origin ?? node.rect;
-        return true;
+        return isNodeVisible(node) && node.rect !== undefined;
       },
       onTimeout: (cause) =>
         new TestError('LOCATOR_NOT_FOUND', `locator did not become visible with a box to act within: ${describeExpression(expression)}`, {
@@ -568,8 +566,7 @@ export class LocatorEngine {
           ...(cause === undefined ? {} : { cause }),
         }),
     });
-    const at = origin!;
-    await this.dispatchAt({ x: at.x + offset.x, y: at.y + offset.y }, action, deadline);
+    await this.performUntil(expression, tap, deadline);
   }
 
   private lateAction(kind: string, target: string): Error & { readonly code: string } {
