@@ -485,14 +485,16 @@ describe('nested frame locators', () => {
       }
     });
 
-    it('keeps the in-frame point for a checkbox its label draws and for an element larger than a scaled iframe', async () => {
+    it('keeps the in-frame point when the page-viewport aim cannot use it: a checkbox its label draws, a scaled frame, or a centre past the frame', async () => {
       const report = '<script>document.addEventListener("click", (e) => { parent.document.querySelector("output").textContent += e.target.id + ";" })</script>';
       const checkbox = '<p style="margin:40px 0 0"><input type="checkbox" id="c" style="position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0 0 0 0)">'
         + `<span style="display:inline-block;width:200px;height:30px">Terms</span></p><label id="l" for="c">Send me updates</label>${report}`;
-      const tall = `<body style="margin:0"><div id="tall" style="position:fixed;inset:0 auto auto 0;width:400px;height:2000px"></div>${report}</body>`;
+      const fixed = (size: string): string => attribute(`<body style="margin:0"><div id="target" style="position:fixed;left:0;top:0;${size}"></div>${report}</body>`);
       const cases = [
         [`<iframe style="border:0;width:400px;height:200px" srcdoc="${attribute(checkbox)}"></iframe>`, '#c', 'l;c;'],
-        [`<iframe style="border:0;width:400px;height:300px;transform:scale(2);transform-origin:0 0" srcdoc="${attribute(tall)}"></iframe>`, '#tall', 'tall;'],
+        [`<iframe style="border:0;width:400px;height:300px;transform:scale(2);transform-origin:0 0" srcdoc="${fixed('width:400px;height:2000px')}"></iframe>`, '#target', 'target;'],
+        [`<iframe style="position:fixed;left:-400px;top:20px;width:400px;height:200px;transform:scale(2);transform-origin:0 0;border:0" srcdoc="${fixed('width:300px;height:80px')}"></iframe>`, '#target', 'target;'],
+        [`<iframe style="position:fixed;left:0;top:-200px;width:400px;height:300px;border:0" srcdoc="${fixed('width:400px;height:2000px')}"></iframe>`, '#target', 'target;'],
       ] as const;
       for (const [frame, selector, clicked] of cases) {
         await page.setContent(`<body style="margin:0">${frame}<output></output></body>`);

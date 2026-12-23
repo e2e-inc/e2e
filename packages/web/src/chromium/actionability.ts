@@ -221,7 +221,7 @@ export async function actionableTarget(
     let first = await beforeDeadline(target, toPage(target.page, target.frameId, local));
     if (first === ENDED || target.call.signal.aborted) return reason;
     if (!first.hit && (frameRetries > 0 || !scroll)) {
-      const shown = await beforeDeadline(target, aimInPageView(target, local));
+      const shown = await beforeDeadline(target, aimInPageView(target, local, first.point));
       if (shown === ENDED || target.call.signal.aborted) return reason;
       if (shown !== undefined) ({ local, ownBox, placed: first } = shown);
     }
@@ -269,23 +269,24 @@ export async function actionableTarget(
   return found;
 }
 
-async function aimInPage(target: NodeTarget): Promise<ReturnType<NodeOps['aimWithin']>> {
-  const [view, offset] = await Promise.all([target.page.viewportSize(), target.page.frameOffset(target.frameId)]);
-  if (offset === undefined) throw stale('the frame the element is in went away');
-  if (offset.scaled) return { ok: false, reason: 'the frame it is in is scaled or turned' };
-  return op(target, 'aimWithin', -offset.x, -offset.y, view.width - offset.x, view.height - offset.y);
+async function aimInPage(target: NodeTarget, offset: ViewportPoint, pageOnly: boolean): Promise<ReturnType<NodeOps['aimWithin']>> {
+  const view = await target.page.viewportSize();
+  return op(target, 'aimWithin', -offset.x, -offset.y, view.width - offset.x, view.height - offset.y, pageOnly);
 }
 
 async function aimFrameInPage(target: NodeTarget, probed: ReturnType<NodeOps['aimWithin']>): Promise<{ readonly point: ViewportPoint; readonly ownBox: Box | null } | string | undefined> {
   if (target.frameId === target.page.mainFrame || probed.turned !== undefined) return undefined;
   if (!probed.ok && probed.covered !== true) return undefined;
-  const aimed = await aimInPage(target);
+  const offset = await target.page.frameOffset(target.frameId);
+  if (offset === undefined) throw stale('the frame the element is in went away');
+  if (offset.scaled) return undefined;
+  const aimed = await aimInPage(target, offset, true);
   if (aimed.ok) return aimed;
   return aimed.covered === true ? aimed.reason : undefined;
 }
 
-async function aimInPageView(target: NodeTarget, local: ViewportPoint): Promise<{ readonly local: ViewportPoint; readonly ownBox: Box | null; readonly placed: PlacedPoint } | undefined> {
-  const aimed = await aimInPage(target);
+async function aimInPageView(target: NodeTarget, local: ViewportPoint, placed: ViewportPoint): Promise<{ readonly local: ViewportPoint; readonly ownBox: Box | null; readonly placed: PlacedPoint } | undefined> {
+  const aimed = await aimInPage(target, { x: placed.x - local.x, y: placed.y - local.y }, false);
   if (!aimed.ok || (aimed.point.x === local.x && aimed.point.y === local.y)) return undefined;
   const shown = await toPage(target.page, target.frameId, aimed.point);
   return shown.hit ? { local: aimed.point, ownBox: aimed.ownBox, placed: shown } : undefined;
