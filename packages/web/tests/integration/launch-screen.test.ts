@@ -196,7 +196,7 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
 
       it('treats screens as closed when the local browser closed before the listing', async () => {
         using launched = vi.spyOn(ChromiumWorker.prototype, 'launch');
-        await using context = await open(TIMEOUT_MS, browserName);
+        await using context = await open(undefined, browserName);
         const handle = await launched.mock.results.at(-1)?.value;
         await context.app.open();
         const popup = await context.newScreen();
@@ -211,7 +211,7 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
 
       it.each(['tab', 'browser'])('distinguishes a closed tab from a lost browser when the %s closes during listing', async (closed) => {
         using launched = vi.spyOn(ChromiumWorker.prototype, 'launch');
-        await using context = await open(TIMEOUT_MS, browserName);
+        await using context = await open(undefined, browserName);
         const handle = await launched.mock.results.at(-1)?.value;
         await context.app.open();
         const [primary] = await context.screens();
@@ -238,7 +238,7 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
 
   it.runIf(hasWebKit)('lists the opener as active when the shown WebKit tab closes during listing', async () => {
     using launched = vi.spyOn(WebWorker.prototype, 'launch');
-    await using context = await open(TIMEOUT_MS, 'webkit');
+    await using context = await open(undefined, 'webkit');
     await context.app.open();
     const popup = await context.newScreen();
     await popup.activate();
