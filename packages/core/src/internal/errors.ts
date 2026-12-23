@@ -118,7 +118,7 @@ export function messageWithCauses(error: Error): string {
 }
 
 function lists(message: string, member: string): boolean {
-  return message.split('; ').some((part) => part === member || part.endsWith(`: ${member}`));
+  return message === member || message.split('; ').some((part) => part === member || part.endsWith(`: ${member}`));
 }
 
 function describeMembers(error: AggregateError, depth: number): string[] {

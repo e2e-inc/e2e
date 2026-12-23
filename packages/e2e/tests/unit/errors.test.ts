@@ -138,6 +138,7 @@ describe('classifyError', () => {
     ['nothing more when the message already lists the members', new AggregateError([new Error('a'), new Error('b')], 'release failed: a; b'), 'release failed: a; b'],
     ['nothing for an aggregate with nothing to show', new AggregateError([new Error('')], ''), ''],
     ['a member the message only matches in part', new AggregateError([new Error('connect ECONNREFUSED 127.0.0.1:80')], 'connect ECONNREFUSED 127.0.0.1:8080'), 'connect ECONNREFUSED 127.0.0.1:8080: connect ECONNREFUSED 127.0.0.1:80'],
+    ['a member that is the whole message once', new AggregateError([new Error('query failed; retry exhausted')], 'query failed; retry exhausted'), 'query failed; retry exhausted'],
     ['a member that cannot be shown as text', new AggregateError([Object.create(null)], 'batch failed'), 'batch failed: a value that cannot be shown as text'],
     ['a repeated member once', new AggregateError([new Error('same'), new Error('same')], ''), 'same'],
     ['a member that repeats the message once', new AggregateError([new Error('same')], 'same'), 'same'],
