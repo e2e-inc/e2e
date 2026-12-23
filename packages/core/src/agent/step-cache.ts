@@ -15,6 +15,7 @@ import type { RecordableAction } from './actions.ts';
 import { ActionHookError, AgentError, isAgentError, isModelUnreachable } from './error.ts';
 import { isRuntimeHardStop, type ReplayedPrefix, type StepVerdict } from './executor.ts';
 import {
+  endReadsBeforeTimeout,
   replayTrace,
   RETRY_DELAYS_MS,
   verifyEndState,
@@ -22,6 +23,7 @@ import {
   type ObservedScreen,
   type ReplayHost,
   type ReplayOutcome,
+  type ScreenHost,
   type SemanticScreen,
 } from './replay.ts';
 import { redactNodesAgain, type NodeRedaction } from './observation.ts';
@@ -43,6 +45,7 @@ export interface StepCacheOptions {
   readonly redact: (text: string) => string;
   readonly redactCut: (text: string) => string;
   readonly maxActions: number;
+  readonly hasExplicitTimeout: boolean;
   readonly step: Readonly<TraceStep>;
 }
 
@@ -367,7 +370,9 @@ export class StepTraceSession {
 
   private async endStateMatches(trace: ActionTrace, start: SemanticScreen, screens: readonly ObservedScreen[]): Promise<EndStateCheck> {
     if (!this.host.traceEligible) return { matches: false };
-    const arrived = await this.endScreen(trace);
+    const useStepTimeout = this.cache.strict !== false && this.options.hasExplicitTimeout;
+    const host = useStepTimeout ? endReadsBeforeTimeout(this.host) : this.host;
+    const arrived = await this.endScreen(trace, host);
     if (arrived === undefined) return { matches: false };
     const baseline = baselineScreen(screens, arrived.path);
     const baselineNodes = baseline === undefined ? undefined : redactNodesAgain(baseline.nodes, this.redaction);
@@ -382,29 +387,30 @@ export class StepTraceSession {
       mismatch = deltaMismatch(trace, screen.nodes, beforeNodes, this.options.templates);
       return mismatch === undefined;
     };
-    const matches = (await verifyEndState(this.host, holds, {
+    const matches = (await verifyEndState(host, holds, {
       initial: arrived,
+      useStepTimeout,
       ...(trace.endWaitMs === undefined ? {} : { waitMs: trace.endWaitMs }),
     })) && this.host.traceEligible;
     return matches ? { matches } : { matches, ...(mismatch === undefined ? {} : { failure: mismatch }) };
   }
 
-  private async endScreen(trace: ActionTrace): Promise<SemanticScreen | undefined> {
+  private async endScreen(trace: ActionTrace, host: ScreenHost): Promise<SemanticScreen | undefined> {
     const startedMs = Date.now();
     const recorded = trace.endPath;
     for (let attempt = 0; ; attempt += 1) {
-      const observation = await probeScreen(this.host, 'raw');
-      if (observation?.kind !== 'semantic' || !this.host.traceEligible) return undefined;
+      const observation = await probeScreen(host, 'raw');
+      if (observation?.kind !== 'semantic' || !host.traceEligible) return undefined;
       if (recorded === undefined || observation.path === undefined || sameRoute(recorded, observation.path)) return observation;
       const delay = RETRY_DELAYS_MS[attempt] ?? RETRY_DELAYS_MS[RETRY_DELAYS_MS.length - 1]!;
       if (
         Date.now() - startedMs + delay > END_PATH_TIMEOUT_MS ||
-        this.host.remainingMs() <= delay ||
-        this.host.signal.aborted
+        host.remainingMs() <= delay ||
+        host.signal.aborted
       ) {
         return undefined;
       }
-      await sleep(delay, this.host.signal);
+      await sleep(delay, host.signal);
     }
   }
 
@@ -572,7 +578,7 @@ function baselineScreen(screens: readonly ObservedScreen[], endPath: string | un
 
 const OPENING_STOPS: ReadonlySet<string> = new Set(['POLICY_DENIED', 'INVALID_CONFIG']);
 
-async function probeScreen(host: StepCacheHost, mode: SettleMode, opening = false): Promise<ObservedScreen | undefined> {
+async function probeScreen(host: Pick<ScreenHost, 'observe'>, mode: SettleMode, opening = false): Promise<ObservedScreen | undefined> {
   try {
     return await host.observe(mode);
   } catch (cause) {

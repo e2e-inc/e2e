@@ -15,7 +15,7 @@ import type { SemanticNode, ViewportPoint } from '../engine/surface.ts';
 import type { RedactedNode } from './observation.ts';
 import { hasCause } from '../internal/errors.ts';
 import { clampToViewport, containsPoint, type Box } from '../internal/geometry.ts';
-import { sleep } from '../internal/time.ts';
+import { sleep, withScopedBudget } from '../internal/time.ts';
 import type { JsonValue, ScrollDirection } from '../types.ts';
 import { describeTarget } from './actions.ts';
 import {
@@ -53,7 +53,7 @@ export type ReplayToolResult =
 
 export interface ReplayHost {
   readonly traceEligible: boolean;
-  observe(mode: SettleMode): Promise<ObservedScreen>;
+  observe(mode: SettleMode, signal?: AbortSignal): Promise<ObservedScreen>;
   readonly settle: (mode: SettleMode) => Promise<void>;
   readonly actions: ExecutorActions;
   readonly callTool: (call: ReplayToolCall) => Promise<ReplayToolResult>;
@@ -62,7 +62,7 @@ export interface ReplayHost {
   remainingMs(): number;
 }
 
-type ScreenHost = Pick<ReplayHost, 'traceEligible' | 'observe' | 'signal' | 'remainingMs'>;
+export type ScreenHost = Pick<ReplayHost, 'traceEligible' | 'observe' | 'signal' | 'remainingMs'>;
 
 export interface ReplayOutcome {
   readonly completed: boolean;
@@ -361,7 +361,7 @@ export async function replayTrace(
 export async function verifyEndState(
   host: ScreenHost,
   holds: (screen: SemanticScreen) => boolean,
-  options: { readonly waitMs?: number; readonly initial?: SemanticScreen } = {},
+  options: { readonly waitMs?: number; readonly useStepTimeout?: boolean; readonly initial?: SemanticScreen } = {},
 ): Promise<boolean> {
   const startedMs = Date.now();
   try {
@@ -370,10 +370,16 @@ export async function verifyEndState(
       options.initial === undefined ? HELD_STILL : { kind: 'in-hand', screen: options.initial },
     );
     if (present === true) return true;
-    const deadline = startedMs + Math.min(options.waitMs ?? 0, Math.max(0, host.remainingMs() - END_WAIT_RESERVE_MS));
+    const deadline = options.useStepTimeout
+      ? Date.now() + host.remainingMs() - END_WAIT_POLL_MS + END_READ_RESERVE_MS
+      : startedMs + Math.min(options.waitMs ?? 0, Math.max(0, host.remainingMs() - END_WAIT_RESERVE_MS));
     while (Date.now() < deadline && !host.signal.aborted) {
       await sleep(Math.min(END_WAIT_POLL_MS, deadline - Date.now()), host.signal);
-      const screen = await host.observe('raw');
+      const leftMs = deadline - Date.now();
+      if (options.useStepTimeout && (leftMs <= 0 || !host.traceEligible)) return false;
+      const screen = options.useStepTimeout
+        ? await withScopedBudget(leftMs, host.signal, () => new Error('end state check expired'), (signal) => host.observe('raw', signal))
+        : await host.observe('raw');
       if (screen.kind === 'pixels' || !host.traceEligible) return false;
       if (holds(screen)) return true;
     }
@@ -386,6 +392,24 @@ export async function verifyEndState(
 
 const END_WAIT_POLL_MS = 1_000;
 const END_WAIT_RESERVE_MS = 20_000;
+const END_READ_RESERVE_MS = 250;
+
+export function endReadsBeforeTimeout(host: ScreenHost): ScreenHost {
+  const remainingMs = () => host.remainingMs() - END_READ_RESERVE_MS;
+  const expired = () => new Error('end state read expired');
+  return {
+    get traceEligible() {
+      return host.traceEligible;
+    },
+    signal: host.signal,
+    remainingMs,
+    observe: async (mode, signal = host.signal) => {
+      const leftMs = remainingMs();
+      if (leftMs <= 0) throw expired();
+      return withScopedBudget(leftMs, signal, expired, (scoped) => host.observe(mode, scoped));
+    },
+  };
+}
 
 async function relocate(
   host: ReplayHost,

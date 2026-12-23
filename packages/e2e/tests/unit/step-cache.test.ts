@@ -104,6 +104,7 @@ function makeSession(cache: AgentCacheContext, host: StepCacheHost, overrides: P
     redact: (text) => text,
     redactCut: (text) => text,
     maxActions: 25,
+    hasExplicitTimeout: false,
     step: { index: 1, firstCheck: 2, completionOrder: 1 },
     ...overrides,
   });
@@ -1016,6 +1017,63 @@ describe('settleStagedTraces and a re-recorded flow', () => {
 
 describe('cache.strict', () => {
   const strict = (context: AgentCacheContext): AgentCacheContext => ({ ...context, mode: 'read-only', strict: { advice: 're-record it', recordAdvice: 'record it' } });
+
+  it('extends the recorded wait only for an explicit timeout in strict replay', async () => {
+    vi.useFakeTimers();
+    vi.setTimerTickMode('nextTimerAsync');
+    const RECORDED_WAIT_MS = 20_000;
+    const STEP_TIMEOUT_MS = 60_000;
+    const WAIT_RESERVE_MS = 1_000;
+    const entry = () => entryContext({ endPath: '/customers', endAnchors: [savedAnchor], endWaitMs: RECORDED_WAIT_MS });
+    const host = (start: number) => ({
+      ...makeHost(['/pricing', '/customers']),
+      remainingMs: () => start + STEP_TIMEOUT_MS - Date.now(),
+    });
+
+    const implicitStart = Date.now();
+    const implicit = makeSession(strict(entry()), host(implicitStart));
+    await expect(implicit.begin()).rejects.toMatchObject({ code: 'REPLAY_STALE' });
+    expect(Date.now() - implicitStart).toBe(RECORDED_WAIT_MS);
+
+    const liveStart = Date.now();
+    const live = makeSession(entry(), host(liveStart), { hasExplicitTimeout: true });
+    expect(await live.begin()).toBeUndefined();
+    expect(live.replayedPrefix?.stopReason).toBe('end-mismatch');
+    expect(Date.now() - liveStart).toBe(RECORDED_WAIT_MS);
+
+    const explicitStart = Date.now();
+    const explicit = makeSession(strict(entry()), host(explicitStart), { hasExplicitTimeout: true });
+    await expect(explicit.begin()).rejects.toMatchObject({ code: 'REPLAY_STALE' });
+    expect(Date.now() - explicitStart).toBe(STEP_TIMEOUT_MS - WAIT_RESERVE_MS);
+  });
+
+  it.each([
+    { name: 'a first end read that stalls', readsMs: [20_000], reads: 1, outcome: 'REPLAY_STALE' },
+    { name: 'a second end read that stalls', readsMs: [0, 20_000], reads: 2, outcome: 'REPLAY_STALE' },
+    { name: 'a retry that would start 1 ms before the timeout', readsMs: [8_499, 0, 0, 0, 0, 20], reads: 5, outcome: 'REPLAY_STALE' },
+    { name: 'a matching read that ends just before the timeout', readsMs: [9_500], reads: 1, outcome: 'passed' },
+  ])('ends strict replay before an explicit timeout: $name', async ({ readsMs, reads, outcome }) => {
+    vi.useFakeTimers();
+    vi.setTimerTickMode('nextTimerAsync');
+    const STEP_TIMEOUT_MS = 10_000;
+    const wait = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
+    const start = Date.now();
+    const base = makeHost(['/pricing'], outcome === 'passed' ? [[], [savedMarker]] : [[]]);
+    let endReads = 0;
+    const session = makeSession(strict(entryContext({ endAnchors: [savedAnchor] })), {
+      ...base,
+      remainingMs: () => start + STEP_TIMEOUT_MS - Date.now(),
+      observe: async (mode) => {
+        const readMs = mode === 'raw' ? readsMs[endReads++] ?? 0 : 0;
+        if (readMs > 0) await wait(readMs);
+        return base.observe(mode);
+      },
+    }, { hasExplicitTimeout: true });
+
+    const ended = session.begin().then((verdict) => verdict?.status, (cause: unknown) => (cause as { code?: string }).code);
+    expect(await Promise.race([ended, wait(STEP_TIMEOUT_MS).then(() => 'STEP_TIMEOUT')])).toBe(outcome);
+    expect(endReads).toBe(reads);
+  });
 
   it('fails diverged, malformed, and wrong-context recordings with REPLAY_STALE and missed cacheInfo', async () => {
     const diverged = makeSession(strict(entryContext({ endPath: '/customers', endAnchors: [savedAnchor] })), makeHost(['/pricing', '/customers']));

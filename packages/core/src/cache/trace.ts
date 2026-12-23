@@ -430,10 +430,10 @@ export interface ActionTrace {
    */
   readonly goneAnchors?: readonly TraceTargetDescriptor[];
   /**
-   * How long the recorded run took from its first action to its passing
-   * verdict, plus a margin. A replay waits up to this long for the anchors to
-   * appear: the recorded run waited for its effect too (a report that takes
-   * half a minute), and the click alone proves nothing.
+   * Time from the last recorded action, or from the end of an agent takeover
+   * that recorded none, to the passing verdict, plus a margin. A click alone
+   * proves nothing, so replay waits for its effect using this estimate
+   * unless strict replay has an explicit step timeout.
    */
   readonly endWaitMs?: number;
   /** Set when recording overflowed a cap; the trace documents, never replays. */
