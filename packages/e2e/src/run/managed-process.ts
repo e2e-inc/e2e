@@ -321,6 +321,11 @@ export class ManagedProcess {
   }
 
   private async terminate(child: ChildProcess, force?: AbortSignal): Promise<void> {
+    if (child.pid === undefined) {
+      live.delete(child);
+      return;
+    }
+
     const shutdownTimeout = this.command.shutdownTimeout ?? DEFAULT_SHUTDOWN_TIMEOUT_MS;
     signalProcessGroup(child, 'SIGTERM');
     const exited = child.exitCode !== null || child.signalCode !== null
