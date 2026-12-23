@@ -233,6 +233,7 @@ function readsCandidate(selector: string): boolean {
   if (readsLightTree(selector)) return true;
   if (/:scope(?![a-z0-9_-])/i.test(selector) || selector.includes('>>') || /:nth-match\(/i.test(selector) || /:(?:left-of|right-of|above|below|near)\(/i.test(selector)) return true;
   const trimmed = selector.trim();
+  if (/(?:^|,)\s*(?:\/\*[\s\S]*?\*\/\s*)*[>+~]/.test(trimmed.replace(/^\*?css=/i, ''))) return true;
   return /^(?:xpath=|text(?::light)?=|["']|\/\/|\.\.|(?:\(+\s*\/))/i.test(trimmed) || /^\.(?:\.|\/|$)/.test(trimmed);
 }
 

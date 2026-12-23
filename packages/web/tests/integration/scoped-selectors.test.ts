@@ -146,6 +146,9 @@ describe('a selector scoped inside a locator', () => {
     const ownWrapperCss: LocatorExpression = { kind: 'filter', source: css('section'), has: css('button', css(':scope > .wrapper')) };
     expect(await located(ownWrapperCss)).toEqual(await playwright(page.locator('section').filter({ has: page.locator(':scope > .wrapper').locator('button') })));
     expect(await located(ownWrapperCss)).toEqual(['pair-1', 'pair-2']);
+    const childWrapperButton: LocatorExpression = { kind: 'filter', source: css('section'), has: { kind: 'query', query: { kind: 'role', value: exact('button') }, scope: css('> .wrapper') } };
+    expect(await located(childWrapperButton)).toEqual(await playwright(page.locator('section').filter({ has: page.locator('> .wrapper').getByRole('button') })));
+    expect(await located(childWrapperButton)).toEqual(['pair-1', 'pair-2']);
   });
 
   it('follows its scope into a frame, and finds nothing under a scope a hidden frame hides', async () => {
