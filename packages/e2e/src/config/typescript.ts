@@ -329,6 +329,8 @@ function inlineSourceMap(base64: string): EncodedSourceMap | undefined {
   return { version: 3, mappings, sources, names, ...obj({ sourceRoot, sourcesContent, ignoreList }) };
 }
 
+const NAMESPACE_EXPORT_WARNING = 'Namespaces exporting non-const';
+
 export function compileTypeScript(file: string, source: string, kind: CompiledExtension, compilerOptions: CompilerOptions): string {
   const result = oxcTransform().transformSync(file, source, {
     ...transformOptions(compilerOptions),
@@ -337,7 +339,9 @@ export function compileTypeScript(file: string, source: string, kind: CompiledEx
     target: `node${process.versions.node}`,
     sourcemap: true,
   });
-  const errors = result.errors.filter((error: { readonly severity: string }) => error.severity === 'Error');
+  const errors = result.errors.filter(
+    (error: { readonly severity: string; readonly message: string }) => error.severity === 'Error' || error.message.startsWith(NAMESPACE_EXPORT_WARNING),
+  );
   if (errors.length > 0) {
     const bytes = Buffer.from(source, 'utf8');
     throw new SyntaxError(errors.map((error) => describeError(file, bytes, error)).join('\n'));

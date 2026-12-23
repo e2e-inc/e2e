@@ -2339,9 +2339,9 @@ way TypeScript resolves it:
 
 ### What fails to compile
 
-- e2e refuses, naming the file and line, two things it cannot compile:
-  auto-accessors (`accessor x = 1`) and decorators without
-  `experimentalDecorators`.
+- e2e refuses, naming the file and line, three things it cannot compile:
+  auto-accessors (`accessor x = 1`), decorators without
+  `experimentalDecorators`, and a `namespace` that exports a `let` or `var`.
 - Each file compiles on its own, without type information. So a type
   imported without `import type` fails to load when the import stays in the
   output (a decorated member's type under `emitDecoratorMetadata`, a

@@ -217,6 +217,19 @@ describe('compileTypeScript', () => {
     expect(() => compileTypeScript(file, source, KINDS[path.extname(name)]!, options)).toThrow(`${file}:${message}`);
   });
 
+  it.each([
+    ['let', 'export namespace Cart {\n  export let total = 0;\n  export const add = (n: number) => { total += n; };\n}\n', '2:14'],
+    ['var, in a nested namespace', 'export namespace Shop.Cart {\n  export var total = 0;\n}\n', '2:14'],
+  ])('refuses a namespace that exports a %s', (_case, source, position) => {
+    const file = path.join(dir, 'cart.ts');
+    expect(() => compileTypeScript(file, source, KINDS['.ts']!, {})).toThrow(`${file}:${position}: Namespaces exporting non-const are not supported`);
+  });
+
+  it('compiles a namespace whose let is ambient or not exported', () => {
+    const source = 'declare namespace Env { export let mode: string; }\nnamespace Cart { let total = 0; export const add = (n: number) => (total += n); }\nCart.add(2);\nexport const result = Cart.add(3);\n';
+    expect(run('file.ts', source)).toEqual({ value: 5 });
+  });
+
   it('runs legacy decorators and type-only .cts imports the checks let through', () => {
     expect(() => compileTypeScript(path.join(dir, 'ok.ts'), 'const d = (t: unknown) => t;\n@d export class B {}\n', KINDS['.ts']!, { experimentalDecorators: true })).not.toThrow();
     expect(() => compileTypeScript(path.join(dir, 'ok.cts'), "import type { T } from './t';\nexport = 1 as T;\n", KINDS['.cts']!, {})).not.toThrow();
