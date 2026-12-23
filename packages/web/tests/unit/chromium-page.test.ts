@@ -2474,6 +2474,23 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
+  it.each([
+    ['deleted', 'delete Reflect.defineProperty'],
+    ['stubbed', 'Reflect.defineProperty = () => true'],
+  ])('uploads a directory with its relative paths to a browser on another machine after the page %s Reflect.defineProperty', async (_, pageScript) => {
+    const own = await tab('/directory-upload');
+    const directory = mkdtempSync(path.join(os.tmpdir(), 'e2e-upload-'));
+    try {
+      writeFileSync(path.join(directory, 'team.csv'), 'ID');
+      await own.evaluateMainWorld(own.mainFrame, `{ ${pageScript}; }`);
+      await performOnNode(own, registry, (await onlyNode(own, '#d')).ref, { kind: 'setInputFiles', paths: [directory] }, call(), { remote: true });
+      expect(await own.evaluateMainWorld<string[]>(own.mainFrame, 'globalThis.imported')).toEqual([`${path.basename(directory)}/team.csv`, 'team.csv']);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+      await own.close();
+    }
+  });
+
   const putOther = `{
     const transfer = new DataTransfer();
     transfer.items.add(new File(['ID'], 'b.csv', { type: 'text/csv' }));
@@ -4255,6 +4272,32 @@ describe('CdpPage regressions on real Chromium', () => {
       }`);
       await performOnNode(own, registry, (await onlyNode(own, 'button')).ref, { kind: 'focus' }, call());
       expect(await own.evaluateMainWorld(own.mainFrame, 'document.activeElement.id')).toBe('field');
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('focuses and presses the field that the focus() of a customized built-in made with createElement focuses', async () => {
+    const own = await tab('/plain');
+    try {
+      await own.evaluateMainWorld(own.mainFrame, `{
+        customElements.define('proxy-button', class extends HTMLButtonElement {
+          focus() {
+            this.querySelector('input').focus();
+          }
+        }, { extends: 'button' });
+        const button = document.createElement('button', { is: 'proxy-button' });
+        button.innerHTML = '<input id="inner">';
+        document.body.replaceChildren(button, Object.assign(document.createElement('input'), { id: 'other' }));
+        document.querySelector('#other').focus();
+      }`);
+      expect(await own.evaluateMainWorld(own.mainFrame, `document.querySelector('button').hasAttribute('is')`)).toBe(false);
+      const { ref } = await onlyNode(own, 'button');
+      await performOnNode(own, registry, ref, { kind: 'focus' }, call());
+      expect(await own.evaluateMainWorld(own.mainFrame, 'document.activeElement.id')).toBe('inner');
+      await own.evaluateMainWorld(own.mainFrame, `document.querySelector('#other').focus()`);
+      await performOnNode(own, registry, ref, { kind: 'press', key: 'a' }, call());
+      expect(await own.evaluateMainWorld(own.mainFrame, `document.querySelector('#inner').value`)).toBe('a');
     } finally {
       await own.close();
     }

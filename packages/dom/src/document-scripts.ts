@@ -45,6 +45,8 @@ const MODAL_ORDER_KEY = 'e2e.modalDialogOrder';
 
 const HAS_ONCLICK_KEY = 'e2e.hasOnclick';
 
+const HAS_CUSTOM_FOCUS_KEY = 'e2e.hasCustomFocus';
+
 const ISOLATED_READER_KEY = 'e2e.isolatedReader';
 
 /**
@@ -138,7 +140,10 @@ export interface IsolatedReaderScripts {
  * `onclick` reads as `null` from any other world, so `receiver` publishes a
  * function that asks `hook` whether an element has one, and `hook` reads the
  * property through the browser's own getter. An accessor the page put in its
- * place never runs, so it is not handed an element from a closed root.
+ * place never runs, so it is not handed an element from a closed root. A
+ * `focus()` the page defines on an element or its class is hidden the same way,
+ * so `receiver` publishes a second function that asks `hook` whether there is
+ * one, and `hook` looks for the property without reading it.
  *
  * An event is the one thing that carries a node between worlds: `hook`
  * dispatches a `FocusEvent` whose `relatedTarget` is that node.
@@ -231,9 +236,11 @@ export function isolatedReaderScripts(channel: string): IsolatedReaderScripts {
     number(dialog);
   });
   const hasOnclick = (el) => !performance.dispatchEvent(new FocusEvent(channel + ':onclick', { cancelable: true, relatedTarget: el }));
+  const hasCustomFocus = (el) => !performance.dispatchEvent(new FocusEvent(channel + ':custom-focus', { cancelable: true, relatedTarget: el }));
   on(':ready', () => {
     publish(${JSON.stringify(CLOSED_SHADOW_ROOTS_KEY)}, roots);
     publish(${JSON.stringify(HAS_ONCLICK_KEY)}, hasOnclick);
+    publish(${JSON.stringify(HAS_CUSTOM_FOCUS_KEY)}, hasCustomFocus);
     if (typeof HTMLDialogElement === 'function' && typeof HTMLDialogElement.prototype.showModal === 'function') {
       publish(${JSON.stringify(MODAL_ORDER_KEY)}, order);
     }
@@ -241,12 +248,13 @@ export function isolatedReaderScripts(channel: string): IsolatedReaderScripts {
 })(${JSON.stringify(channel)});`,
     hook: `((channel) => {
   const { performance, FocusEvent, Element, ShadowRoot, HTMLElement, HTMLDialogElement, EventTarget, Event, Reflect, Object } = globalThis;
-  const { apply } = Reflect;
+  const { apply, getPrototypeOf } = Reflect;
   const { getOwnPropertyDescriptor } = Object;
   const { addEventListener, dispatchEvent } = EventTarget.prototype;
   const { preventDefault } = Event.prototype;
   const relatedTargetOf = getOwnPropertyDescriptor(FocusEvent.prototype, 'relatedTarget').get;
-  const onclickOf = getOwnPropertyDescriptor(HTMLElement.prototype, 'onclick').get;
+  const htmlProto = HTMLElement.prototype;
+  const onclickOf = getOwnPropertyDescriptor(htmlProto, 'onclick').get;
   const heard = (kind, relatedTarget) =>
     !apply(dispatchEvent, performance, [new FocusEvent(channel + kind, { __proto__: null, cancelable: true, relatedTarget })]);
   if (heard(':hooked', null)) return;
@@ -275,6 +283,18 @@ export function isolatedReaderScripts(channel: string): IsolatedReaderScripts {
     const target = apply(relatedTargetOf, event, []);
     try {
       if (apply(onclickOf, target, []) !== null) apply(preventDefault, event, []);
+    } catch {}
+  }]);
+  apply(addEventListener, performance, [channel + ':custom-focus', (event) => {
+    const target = apply(relatedTargetOf, event, []);
+    if (target === null) return;
+    try {
+      for (let obj = target; obj !== null && obj !== htmlProto; obj = getPrototypeOf(obj)) {
+        if (getOwnPropertyDescriptor(obj, 'focus') !== undefined) {
+          apply(preventDefault, event, []);
+          return;
+        }
+      }
     } catch {}
   }]);
   const { attachShadow } = Element.prototype;

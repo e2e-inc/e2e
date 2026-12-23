@@ -584,6 +584,15 @@ export function userAgentOverride(userAgent: string | undefined, locale: string 
   };
 }
 
+export function addReaderScripts(session: Session, isolatedEngine: boolean, recovered: boolean): Promise<unknown>[] {
+  const inPage = recovered ? {} : { runImmediately: true };
+  if (!isolatedEngine) return READER_INIT_SCRIPTS.map((source) => session.send('Page.addScriptToEvaluateOnNewDocument', { source, ...inPage }));
+  return [
+    session.send('Page.addScriptToEvaluateOnNewDocument', { source: READER_SCRIPTS.receiver, worldName: WORLD_NAME, runImmediately: true }),
+    session.send('Page.addScriptToEvaluateOnNewDocument', { source: READER_SCRIPTS.hook, ...inPage }),
+  ];
+}
+
 export function paintsWithoutWorld(frame: Pick<CdpFrame, 'mainWorldId' | 'url'>): boolean {
   return frame.mainWorldId === undefined && frame.url !== '' && frame.url !== 'about:blank';
 }
@@ -2031,16 +2040,10 @@ export class CdpPage {
     const offs = this.listen(session);
     this.sessions.set(session.sessionId, { session, info, offs });
     const { fonts } = await browserInfoFor(this.connection);
-    const { receiver, hook, replay } = READER_SCRIPTS;
     const world = this.isolatedEngine
       ? session.send('Page.createIsolatedWorld', { frameId: info.targetId, worldName: WORLD_NAME, grantUniveralAccess: true })
       : undefined;
-    const readerScripts = this.isolatedEngine
-      ? [
-        session.send('Page.addScriptToEvaluateOnNewDocument', { source: receiver, worldName: WORLD_NAME, runImmediately: true }),
-        session.send('Page.addScriptToEvaluateOnNewDocument', { source: hook, ...(recovered ? {} : { runImmediately: true }) }),
-      ]
-      : READER_INIT_SCRIPTS.map((source) => session.send('Page.addScriptToEvaluateOnNewDocument', { source, ...(recovered ? {} : { runImmediately: true }) }));
+    const readerScripts = addReaderScripts(session, this.isolatedEngine, recovered);
     const runImmediately = main && this.runInitScriptsNow;
     const tree = session.send('Page.getFrameTree');
     const commands: Promise<unknown>[] = [
@@ -2062,7 +2065,7 @@ export class CdpPage {
     const running = session.send('Runtime.runIfWaitingForDebugger').catch(() => undefined);
     const replayed = world === undefined
       ? Promise.resolve()
-      : Promise.all([world, running]).then(([{ executionContextId }]) => session.send('Runtime.evaluate', { contextId: executionContextId, expression: replay })).catch(() => undefined);
+      : Promise.all([world, running]).then(([{ executionContextId }]) => session.send('Runtime.evaluate', { contextId: executionContextId, expression: READER_SCRIPTS.replay })).catch(() => undefined);
     try {
       const settled = await Promise.allSettled([...commands, hooked]);
       const failed = settled.find((result) => result.status === 'rejected');

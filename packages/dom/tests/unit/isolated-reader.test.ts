@@ -86,3 +86,30 @@ describe('onclick handlers asked for from an isolated world', () => {
     expect(handed).toEqual([]);
   });
 });
+
+describe('focus() overrides asked for from an isolated world', () => {
+  it('finds one on the element, its class, or a parent class, and runs no getter', () => {
+    const { isolated, HTMLElement, install } = isolatedReader();
+    Object.defineProperty(HTMLElement.prototype, 'focus', { value: () => undefined, configurable: true, writable: true });
+    install();
+    const hasCustomFocus = Reflect.get(isolated, Symbol.for('e2e.hasCustomFocus')) as (el: object) => boolean;
+    const Plain = class extends HTMLElement {};
+    const Field = class extends HTMLElement {
+      focus() {}
+    };
+    const EmailField = class extends Field {};
+    const read: unknown[] = [];
+    const Spying = class extends HTMLElement {
+      get focus() {
+        read.push(this);
+        return () => undefined;
+      }
+    };
+    Object.defineProperty(HTMLElement, Symbol.hasInstance, { value: (target: unknown) => read.push(target) > 0 });
+    const own = new HTMLElement();
+    expect(hasCustomFocus(own)).toBe(false);
+    Reflect.set(own, 'focus', () => undefined);
+    expect([own, new Plain(), new Field(), new EmailField(), new Spying()].map(hasCustomFocus)).toEqual([true, false, true, true, true]);
+    expect(read).toEqual([]);
+  });
+});

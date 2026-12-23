@@ -7,7 +7,7 @@ import type { Connection, Session } from './cdp/connection.ts';
 import { closedWhileAttaching, isDisconnectedError, isNavigationRaceError } from './errors.ts';
 import { connectChromium, type LaunchedChromium } from './launch.ts';
 import { withOwnBuiltins } from './own-builtins.ts';
-import { paintsWithoutWorld, WORLD_NAME, type CdpPage } from './page.ts';
+import { addReaderScripts, paintsWithoutWorld, WORLD_NAME, type CdpPage } from './page.ts';
 
 const FRAME_RETRY_MS = 10;
 
@@ -55,6 +55,7 @@ function recoverDocument(shadowKey: string, registryKey: string): boolean {
 
 async function verifyFrames(connection: Connection, session: Session, isolatedEngine: boolean): Promise<void> {
   const worlds = new Map<string, string>();
+  const defaultWorlds = new Set<string>();
   const children: Session[] = [];
   session.on('Target.attachedToTarget', ({ sessionId, targetInfo }) => {
     if (targetInfo.type === 'iframe') children.push(connection.session(sessionId));
@@ -63,8 +64,11 @@ async function verifyFrames(connection: Connection, session: Session, isolatedEn
     const data = context.auxData as { isDefault?: boolean; frameId?: string } | undefined;
     const matches = isolatedEngine ? context.name === WORLD_NAME : data?.isDefault === true;
     if (matches && data?.frameId !== undefined) worlds.set(data.frameId, context.uniqueId);
+    if (data?.isDefault === true && data.frameId !== undefined) defaultWorlds.add(data.frameId);
   });
   await Promise.all([
+    session.send('Page.enable'),
+    ...addReaderScripts(session, isolatedEngine, true),
     session.send('Runtime.enable'),
     session.send('Target.setAutoAttach', {
       autoAttach: true, flatten: true, waitForDebuggerOnStart: false, filter: [{ type: 'iframe' }],
@@ -72,13 +76,15 @@ async function verifyFrames(connection: Connection, session: Session, isolatedEn
   ]);
   const { frameTree } = await session.send('Page.getFrameTree');
   const check = async ({ frame, childFrames }: Protocol.Page.FrameTree): Promise<void> => {
-    const uniqueContextId = worlds.get(frame.id);
-    const tracked = uniqueContextId !== undefined && await session.send('Runtime.evaluate', {
-      uniqueContextId, expression: withOwnBuiltins(`(${recoverDocument.toString()})(${JSON.stringify(CLOSED_SHADOW_ROOTS_KEY)}, ${JSON.stringify(REGISTRY_KEY)})`),
-    });
-    if (tracked && tracked.exceptionDetails) throw recoveryFailed('the document could not clear stale node references');
-    if (!tracked || tracked.result.value !== true) {
-      throw trackingLost();
+    if (defaultWorlds.has(frame.id) || paintsWithoutWorld({ mainWorldId: undefined, url: frame.url })) {
+      const uniqueContextId = worlds.get(frame.id);
+      const tracked = uniqueContextId !== undefined && await session.send('Runtime.evaluate', {
+        uniqueContextId, expression: withOwnBuiltins(`(${recoverDocument.toString()})(${JSON.stringify(CLOSED_SHADOW_ROOTS_KEY)}, ${JSON.stringify(REGISTRY_KEY)})`),
+      });
+      if (tracked && tracked.exceptionDetails) throw recoveryFailed('the document could not clear stale node references');
+      if (!tracked || tracked.result.value !== true) {
+        throw trackingLost();
+      }
     }
     await Promise.all((childFrames ?? []).map(check));
   };

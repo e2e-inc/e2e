@@ -1100,7 +1100,8 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (isEditableEl(target) && !wasFocused && prevActive !== null && isHtmlSvgOrMathEl(prevActive)) {
         prevActive.blur();
       }
-      if (isHtmlEl(target) && (tagOf(target).includes('-') || elHasAttr(target, 'is'))) {
+      const hasCustomFocus = (globalThis as Record<symbol, ((el: Element) => boolean) | undefined>)[Symbol.for('e2e.hasCustomFocus')];
+      if (isHtmlEl(target) && hasCustomFocus?.(target) === true) {
         return resetSelection && !wasFocused && isInput(target) ? 'customReset' : 'custom';
       }
       let took = false;

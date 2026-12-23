@@ -710,7 +710,13 @@ const SET_RELATIVE_PATHS = `function (expected) {
     if (file.name !== name || file.size !== size || file.type !== type || file.lastModified !== lastModified) return false;
   }
   for (let i = 0; i < expected.length; i += 1) {
-    if (!globalThis.Reflect.defineProperty(files[i], 'webkitRelativePath', { __proto__: null, value: expected[i].relativePath, enumerable: true, configurable: true })) return false;
+    const file = files[i];
+    const { relativePath } = expected[i];
+    const descriptor = { __proto__: null, value: relativePath, enumerable: true, configurable: true };
+    try { globalThis.Reflect?.defineProperty?.(file, 'webkitRelativePath', descriptor); } catch {}
+    if (file.webkitRelativePath === relativePath) continue;
+    try { globalThis.Object?.defineProperty?.(file, 'webkitRelativePath', descriptor); } catch {}
+    if (file.webkitRelativePath !== relativePath) return false;
   }
   return true;
 }`;
