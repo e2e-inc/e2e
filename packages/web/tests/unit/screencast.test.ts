@@ -15,6 +15,7 @@ function playwrightPage(initial = { width: 1000, height: 500 }, browserName = 'c
   const fail = { record: false, stream: false };
   let running = false;
   let lateAcks = false;
+  let deliver: ((frame: { data: Buffer; viewportWidth: number; timestamp: number }) => void) | undefined;
   const page = {
     context: () => ({
       browser: () => ({ browserType: () => ({ name: () => browserName }) }),
@@ -26,17 +27,24 @@ function playwrightPage(initial = { width: 1000, height: 500 }, browserName = 'c
     viewportSize: () => viewport,
     isClosed: () => false,
     screencast: {
-      start: async (options: { path?: string; size?: { width: number; height: number }; fps?: number }) => {
+      start: async (options: {
+        path?: string;
+        size?: { width: number; height: number };
+        fps?: number;
+        onFrame?: (frame: { data: Buffer; viewportWidth: number; timestamp: number }) => void;
+      }) => {
         if (running) throw new Error('screencast already running');
         if (options.fps !== undefined && !Number.isInteger(options.fps)) throw new Error(`expected integer, got float ${options.fps}`);
         if (options.path === undefined ? fail.stream : fail.record) throw new Error('start failed');
         if (lateAcks) throw new Error('a late ack of the stopped screencast stalls this one');
-        const { path, size, fps } = options;
+        const { path, size, fps, onFrame } = options;
         starts.push({ ...(path === undefined ? {} : { path }), ...(size === undefined ? {} : { size }), ...(fps === undefined ? {} : { fps }) });
+        deliver = onFrame;
         running = true;
       },
       stop: async () => {
         running = false;
+        deliver = undefined;
         lateAcks = browserName === 'firefox';
       },
     },
@@ -44,7 +52,10 @@ function playwrightPage(initial = { width: 1000, height: 500 }, browserName = 'c
   const resize = (size: { width: number; height: number }): void => {
     viewport = size;
   };
-  return { page, starts, fail, resize, isRunning: () => running };
+  const paint = (): void => {
+    deliver?.({ data: JPEG, viewportWidth: viewport.width, timestamp: Date.now() });
+  };
+  return { page, starts, fail, resize, paint, isRunning: () => running };
 }
 
 const noVideo: AttemptVideo = {
@@ -117,7 +128,7 @@ describe('Playwright page screencast', () => {
   });
 
   it('restarts a stream at the new viewport, clears cached frames, and leaves a recording running until it ends', async () => {
-    const { page, starts, fail, resize, isRunning } = playwrightPage();
+    const { page, starts, fail, resize, paint, isRunning } = playwrightPage();
     const framed = withLiveFrames(noVideo);
     await framed.pageOpened(page);
     const errors: unknown[] = [];
@@ -136,6 +147,7 @@ describe('Playwright page screencast', () => {
 
     starts.length = 0;
     await screencastOf(page).record(recording);
+    paint();
     await framed.stopFrames();
     resize({ width: 1200, height: 900 });
     await framed.viewportChanged(page);
@@ -143,6 +155,8 @@ describe('Playwright page screencast', () => {
     const reattached: EngineFrame[] = [];
     await framed.startFrames({ onFrame: (frame) => reattached.push(frame), onError: (cause) => errors.push(cause) });
     expect(reattached).toEqual([]);
+    paint();
+    expect(reattached).toHaveLength(1);
     await screencastOf(page).unrecord();
     expect(starts.at(-1)).toEqual({ size: { width: 1200, height: 900 } });
 
