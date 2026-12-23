@@ -212,7 +212,10 @@ async function elementInShownFrame(target: ActionTarget, deadline: Deadline, sig
   }
   const resolve = (): Promise<ElementHandle<Element>> => target.locator.elementHandle({ timeout: Math.max(1, deadline.remaining()) });
   const first = await resolve();
-  const frame = await first.ownerFrame();
+  const frame = await first.ownerFrame().catch((cause: unknown) => {
+    void first.dispose().catch(() => undefined);
+    throw cause;
+  });
   if (frame === null || frame.parentFrame() === null) return first;
   void first.dispose().catch(() => undefined);
   const inShownFrame = async (): Promise<ElementHandle<Element> | undefined> => {
