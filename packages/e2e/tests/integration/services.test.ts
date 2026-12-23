@@ -884,6 +884,36 @@ test('reads both servers', async ({ services }) => {
     expect(eventLines(project)).toEqual(['web answers web', 'api answers api']);
   });
 
+  it('calls no args or env function of a server() that is still picking its port when another service fails to start', async () => {
+    const called: string[] = [];
+
+    const outcome = await runInProcess({ 'server.cjs': SERVER, 'tests/a.e2e.ts': PASSING_TEST }, {
+      services: {
+        app: server({
+          executable: process.execPath,
+          args: () => {
+            called.push('args');
+            return ['server.cjs'];
+          },
+          env: ({ port }) => {
+            called.push('env');
+            return { PORT: String(port) };
+          },
+        }),
+        broken: defineService({
+          // oxlint-disable-next-line require-yield -- this service fails before it yields, which is what the test checks
+          async *start() {
+            throw new Error('port 4010 is taken');
+          },
+        }),
+      },
+      targets: [appTarget()],
+    });
+
+    expect(runErrors(outcome)).toEqual([{ code: 'SERVICE_START_FAILED', message: 'service "broken" failed to start: port 4010 is taken' }]);
+    expect(called).toEqual([]);
+  });
+
   it('stops the process of a server() that still starts when another service fails to start', async () => {
     const port = await freePort();
     const project = createProject({ 'server.cjs': SERVER, 'tests/a.e2e.ts': PASSING_TEST });
@@ -1206,12 +1236,21 @@ test('reads both servers', async ({ services }) => {
     expect(leftWorkBehind()).toBe(true);
   });
 
-  it('reports why a service failed to start before the engine that was still preparing when the cleanup budget ended', async () => {
+  it('reports why a service failed to start before the engine still preparing when the cleanup budget ends, even while another service still stops', async () => {
     const provisioning = gate();
+    const timedOut = gate();
+    const slow = defineService({
+      async *start() {
+        yield {};
+        await timedOut.promise;
+      },
+    });
     const outcome = await runInProcess({ 'tests/a.e2e.ts': PASSING_TEST }, {
       cleanupTimeout: 50,
       services: {
+        slow,
         broken: defineService({
+          needs: { slow },
           // oxlint-disable-next-line require-yield -- this service fails before it yields, which is what the test checks
           async *start() {
             await provisioning.promise;
@@ -1228,6 +1267,10 @@ test('reads both servers', async ({ services }) => {
           },
         },
       }],
+    }, {
+      onEvent: (event: RunEvent) => {
+        if (event.type === 'run-error' && event.error.code === 'CLEANUP_TIMEOUT') timedOut.open();
+      },
     });
     expect(runErrors(outcome).map(({ code }) => code)).toEqual(['SERVICE_START_FAILED', 'CLEANUP_TIMEOUT']);
   });
@@ -1398,8 +1441,8 @@ test('reads both servers', async ({ services }) => {
     });
 
     expect(outcome.report.run.errors.map(({ code, message, phase }) => ({ code, message, phase }))).toEqual([
-      { code: 'SERVICE_STOP_FAILED', message: 'service "first" failed to stop: could not flush the inbox', phase: 'cleanup' },
       { code: 'SERVICE_START_FAILED', message: 'service "broken" failed to start: port 4010 is taken', phase: undefined },
+      { code: 'SERVICE_STOP_FAILED', message: 'service "first" failed to stop: could not flush the inbox', phase: 'cleanup' },
     ]);
   });
 

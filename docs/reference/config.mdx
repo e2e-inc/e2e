@@ -1714,15 +1714,16 @@ export default defineConfig({
 with the value you want tests to get, and stop the dependency after the
 `yield`. The code after `yield` runs when the services are no longer needed.
 `start` receives `{ signal, services, projectRoot, env, notice, fail }`.
-`signal` aborts when startup is cancelled, when another service fails during
-startup, when the service doesn't yield within `startupTimeout`, when cleanup
-after `yield` doesn't finish within `shutdownTimeout`, or when Ctrl+C is
-pressed a second time in `e2e run` or `e2e explore` during the tests or while
-services are stopping. Call `notice(message)` to emit a progress line, and call
-`fail(cause)` to report an unexpected crash after `yield`. In `e2e run`,
-`fail(cause)` fails unfinished dependent targets with `APP_UNREACHABLE` (or the
-cause's error code) and skips their queued tests. In `e2e mcp` and
-`e2e session`, it logs a warning and the next session starts the service again.
+`signal` aborts when startup is cancelled, when another service fails while this
+one is still starting, when the service doesn't yield within `startupTimeout`,
+when cleanup after `yield` doesn't finish within `shutdownTimeout`, or when
+Ctrl+C is pressed a second time in `e2e run` or `e2e explore` during the tests
+or while services are stopping. Call `notice(message)` to emit a progress line,
+and call `fail(cause)` to report an unexpected crash after `yield`. In
+`e2e run`, `fail(cause)` fails unfinished dependent targets with
+`APP_UNREACHABLE` (or the cause's error code) and skips their queued tests. In
+`e2e mcp` and `e2e session`, it logs a warning and the next session starts the
+service again.
 
 On a service, `startupTimeout` and `shutdownTimeout` are the time limits in
 milliseconds for starting (default 60000) and stopping (default 10000).

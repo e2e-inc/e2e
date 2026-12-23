@@ -32,7 +32,7 @@ export class SharedProcesses<Held extends SharedProcess = SharedProcess> {
     key: string,
     start: (signal: AbortSignal, exited: (cause: unknown) => void, failed: (cause: unknown) => void) => Promise<Held>,
     signal: AbortSignal,
-    handlers: AcquireHandlers<Held> = { stopFailed: () => undefined },
+    handlers: AcquireHandlers<Held>,
   ): Promise<Acquired<Held>> {
     if (signal.aborted) throw abortError(signal, gaveUp);
     let entry = this.entries.get(key);

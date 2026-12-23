@@ -939,28 +939,20 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
         startup.abort();
         recordFailure(cause, phase);
       };
-      let serviceFailed = false;
       const startingServices = debug.time('services.start', () =>
         startServices(starting, {
           signal,
           force: forceController.signal,
           starting: (name) => emit({ type: 'setup', step: serviceStep(name), state: 'started' }),
           ready: (name, durationMs) => emit({ type: 'setup', step: serviceStep(name), state: 'finished', durationMs }),
-          startFailed: () => {
-            if (signal.aborted) return;
-            serviceFailed = true;
-            startup.abort();
-          },
+          startFailed: failed,
           stopFailed: (cause) => recordFailure(cause, 'cleanup'),
           projectRoot: config.projectRoot,
           env,
           notice: (name, message, level) => notice({ source: { kind: 'service', name }, level, message }),
           failed: (service, cause) => receiveAppFailure({ targetNames: dependents(service), error: serializeError(cause) }),
         }),
-      ).catch((cause: unknown) => {
-        if (serviceFailed) recordFailure(cause);
-        else failed(cause);
-      });
+      ).catch((cause: unknown) => failed(cause));
       const provisioning = withinCleanupBudget(stopsSettled(), { signal, timeoutMs: config.cleanupTimeout }).then(() =>
         debug.time('engine.provision', () =>
           provisionEngines(

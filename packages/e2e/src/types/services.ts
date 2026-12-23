@@ -3,8 +3,9 @@ export type ServiceStartContext<Needs = {}> = {
   /**
    * Aborts when:
    *
-   * - Startup is cancelled, another service fails during startup, or the
-   *   service doesn't yield within `startupTimeout` (60 seconds by default).
+   * - Startup is cancelled, another service fails while this one is still
+   *   starting, or the service doesn't yield within `startupTimeout` (60
+   *   seconds by default).
    * - Cleanup after `yield` doesn't finish within `shutdownTimeout` (10
    *   seconds by default).
    * - Ctrl+C is pressed a second time in `e2e run` or `e2e explore`, during
