@@ -2620,17 +2620,17 @@
     },
     {
       "slug": "humanless-email",
-      "title": "Check signup email delivery with Humanless",
+      "title": "Isolate browser tests with Humanless agent identities",
       "shortTitle": "Humanless",
-      "description": "Submit a demo form and check that a fresh inbox receives an email. No account or API key needed.",
+      "description": "Provision email and TOTP for each test, check identity expiry and verify the demo sends a signup challenge.",
       "source": "community",
-      "repository": "https://github.com/usehumanless/integrations/tree/627c53faaa09d0c89c2a2d6511840b1b6b77a7ad/e2e",
+      "repository": "https://github.com/usehumanless/integrations/tree/a1c47579d03895b4f75dd344a3d565d571d91c07/e2e",
       "author": {
         "name": "Humanless",
         "github": "usehumanless"
       },
       "license": "MIT",
-      "licenseUrl": "https://github.com/usehumanless/integrations/blob/627c53faaa09d0c89c2a2d6511840b1b6b77a7ad/LICENSE",
+      "licenseUrl": "https://github.com/usehumanless/integrations/blob/a1c47579d03895b4f75dd344a3d565d571d91c07/LICENSE",
       "tags": {
         "framework": [
           "nodejs"
