@@ -50,6 +50,7 @@ export const HARNESS_TOOL_NAMES: ReadonlyMap<string, string> = new Map([
   ['start_recording', MCP_SESSION_SURFACE],
   ['stop_recording', MCP_SESSION_SURFACE],
   ['report_finding', 'e2e explore'],
+  ['read_app_log', 'e2e explore'],
 ]);
 
 export const RECORDED_BY_HARNESS = Symbol.for('e2e.recorded-by-harness.v1');
@@ -62,6 +63,7 @@ export const GRAMMAR_TOOL_NAMES: ReadonlySet<string> = new Set([
   'right_click',
   'hover',
   'type',
+  'type_param',
   'type_secret',
   'press',
   'select',

@@ -84,9 +84,8 @@ const ARIA_ROLES = [
 async function setChecked(target: ActionTarget, checked: boolean, operation: ConnectionBudget): Promise<void> {
   const deadline = new Deadline(operation.timeoutMs);
   const remaining = (): number => Math.max(1, deadline.remaining());
-  const element: ElementHandle<Element> =
-    target.kind === 'element' ? target.element : await target.locator.elementHandle({ timeout: operation.timeoutMs });
   const verb = checked ? 'check' : 'uncheck';
+  const element = await elementInShownFrame(target, deadline, operation.signal, verb);
   let control: JSHandle<Element> | undefined;
   let watch: JSHandle<ChangeWatch | null> | undefined;
   let settled = false;
@@ -200,6 +199,66 @@ async function setChecked(target: ActionTarget, checked: boolean, operation: Con
   }
 }
 
+async function elementInShownFrame(target: ActionTarget, deadline: Deadline, signal: AbortSignal, verb: string): Promise<ElementHandle<Element>> {
+  if (target.kind === 'element') {
+    await pollCondition({
+      deadline,
+      signal,
+      negated: false,
+      evaluate: () => frameShown(target.element),
+      onTimeout: () => new EngineError('NOT_ACTIONABLE', `${verb}: the frame it is in is not visible`, { retryable: false }),
+    });
+    return target.element;
+  }
+  const resolve = (): Promise<ElementHandle<Element>> => target.locator.elementHandle({ timeout: Math.max(1, deadline.remaining()) });
+  const first = await resolve();
+  const frame = await first.ownerFrame().catch((cause: unknown) => {
+    void first.dispose().catch(() => undefined);
+    throw cause;
+  });
+  if (frame === null || frame.parentFrame() === null) return first;
+  void first.dispose().catch(() => undefined);
+  const inShownFrame = async (): Promise<ElementHandle<Element> | undefined> => {
+    const element = await resolve();
+    let shown = false;
+    try {
+      shown = await frameShown(element);
+    } finally {
+      if (!shown) void element.dispose().catch(() => undefined);
+    }
+    return shown ? element : undefined;
+  };
+  let found: ElementHandle<Element> | undefined;
+  await pollCondition({
+    deadline,
+    signal,
+    negated: false,
+    evaluate: async () => {
+      const probe = await inShownFrame();
+      if (probe === undefined) return false;
+      void probe.dispose().catch(() => undefined);
+      found = await inShownFrame();
+      return found !== undefined;
+    },
+    onTimeout: () => new EngineError('NOT_ACTIONABLE', `${verb}: the frame it is in is not visible`, { retryable: false }),
+  });
+  return found!;
+}
+
+async function frameShown(element: ElementHandle<Element>): Promise<boolean> {
+  let frame = await element.ownerFrame();
+  while (frame !== null && frame.parentFrame() !== null) {
+    const owner = await frame.frameElement();
+    try {
+      if (!(await owner.isVisible())) return false;
+    } finally {
+      void owner.dispose().catch(() => undefined);
+    }
+    frame = frame.parentFrame();
+  }
+  return true;
+}
+
 type RadioKind = 'native' | 'aria' | null;
 
 type CheckedState = { readonly checked: boolean; readonly radio: RadioKind; readonly native: boolean } | 'detached' | 'uncheckable';
@@ -230,15 +289,16 @@ function checkControl(node: Element, roles: readonly string[]): Element {
   }
 
   if (matches(control, 'a, input, textarea, button, select, option, optgroup') || editable(control)) return control;
-  if (['link', 'button', 'checkbox', 'switch', 'radio'].includes(role(control))) return control;
+  if (['link', 'button', 'checkbox', 'radio'].includes(role(control))) return control;
   const label = closest(control, 'label');
   return label instanceof HTMLLabelElement ? (label.control ?? control) : control;
 }
 
 function checkedState(control: Element, roles: readonly string[]): CheckedState {
   if (!control.isConnected) return 'detached';
-  if (control instanceof HTMLInputElement && (control.type === 'checkbox' || control.type === 'radio')) {
-    return { checked: Reflect.get(HTMLInputElement.prototype, 'checked', control) === true, radio: control.type === 'radio' ? 'native' : null, native: true };
+  const type: unknown = control instanceof HTMLInputElement ? Reflect.get(HTMLInputElement.prototype, 'type', control) : undefined;
+  if (type === 'checkbox' || type === 'radio') {
+    return { checked: Reflect.get(HTMLInputElement.prototype, 'checked', control) === true, radio: type === 'radio' ? 'native' : null, native: true };
   }
 
   const attr = (element: Element, name: string): string | null => Element.prototype.getAttribute.call(element, name);
@@ -274,7 +334,8 @@ function watchChange(control: Element, ms: number): ChangeWatch | null {
 const UNRENDERED = 'the control and its labels are not visible';
 
 function pickStandIn(node: Element, unrendered: string): HTMLLabelElement | null {
-  if (!(node instanceof HTMLInputElement) || (node.type !== 'checkbox' && node.type !== 'radio') || node.matches(':disabled')) {
+  const type: unknown = node instanceof HTMLInputElement ? Reflect.get(HTMLInputElement.prototype, 'type', node) : undefined;
+  if (!(node instanceof HTMLInputElement) || (type !== 'checkbox' && type !== 'radio') || node.matches(':disabled')) {
     return null;
   }
   const labels = [...(node.labels ?? [])];

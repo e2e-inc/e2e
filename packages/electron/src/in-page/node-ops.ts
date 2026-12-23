@@ -43,7 +43,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   const TYPEAHEAD_ROLES = new Set(['listbox', 'option', 'tree', 'treeitem', 'menu', 'menubar', 'menuitem', 'combobox', 'grid', 'gridcell', 'radiogroup', 'tablist', 'tab']);
   const TYPED_PICKER_TYPES = new Set(['date', 'time', 'datetime-local', 'month', 'week']);
   const INTERACTIVE = 'a,button,input,select,textarea,summary,[contenteditable],[role="button"],[role="link"]';
-  const FOLLOW_LABEL_STOPS = 'a, input, textarea, button, select, [role=link], [role=button], [role=checkbox], [role=switch], [role=radio]';
+  const FOLLOW_LABEL_STOPS = 'a, input, textarea, button, select, [role=link], [role=button], [role=checkbox], [role=radio]';
   const live = (): Element => {
     if (owner === null || !Reflect.get(Node.prototype, 'isConnected', owner)) throw new Error('Node is detached: it is no longer in the document');
     return owner;
@@ -123,9 +123,13 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   const optionIndex = (options: readonly HTMLOptionElement[], wanted: WantedOption): number => {
     if (wanted.index !== undefined) return wanted.index >= 0 && wanted.index < options.length ? wanted.index : -1;
     if (wanted.value !== undefined) return options.findIndex((option) => option.value === wanted.value);
-    const byLabel = options.findIndex((option) => option.label === wanted.label);
+    const { label } = wanted;
+    if (label === undefined) return -1;
+    const byLabel = options.findIndex((option) => option.label === label);
     if (byLabel >= 0) return byLabel;
-    return options.findIndex((option) => !option.hasAttribute('label') && option.text.trim() === wanted.label);
+    const normalize = (text: string): string => text.replace(/[\u200b\u00ad]/g, '').trim().replace(/\s+/g, ' ');
+    const needle = normalize(label);
+    return options.findIndex((option) => normalize(option.label) === needle);
   };
 
   const findOption = (select: HTMLSelectElement, wanted: WantedOption): { readonly index: number } | Readiness => {

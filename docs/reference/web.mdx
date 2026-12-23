@@ -785,7 +785,7 @@ The errors are the same at the page and inside a frame:
 | --- | --- |
 | `INVALID_LOCATOR` | An empty selector, here or in the frame's `locator`. |
 | `INVALID_LOCATOR` | The frame's `locator` gets a second argument. |
-| `INVALID_LOCATOR` | On Chromium, the selector matches one element and it isn't an iframe, such as a placeholder `<div>` that took the iframe's id. It fails at once, even for `toHaveCount(0)`. |
+| `INVALID_LOCATOR` | On Chromium, the selector matches one element and it isn't an `<iframe>` or a frameset's `<frame>`, such as a placeholder `<div>` that took the iframe's id. It fails at once, even for `toHaveCount(0)`. |
 | `LOCATOR_NOT_FOUND` | No frame matches. |
 | `LOCATOR_AMBIGUOUS` | Several elements match, even if only one is an iframe. |
 
@@ -805,7 +805,7 @@ that completes the navigation.
 | --- | --- |
 | `'domcontentloaded'` (default) | The document fires `DOMContentLoaded`. |
 | `'load'` | The page fires `load`. Use this to keep the default wait of the removed `browser.goto()`. |
-| `'networkidle'` | The page has no network connections for at least 500 ms. Background requests can keep this wait open until the timeout. |
+| `'networkidle'` | The page has no network connections for at least 500 ms. Background requests can keep this wait open until the timeout, except when only the URL hash changes on a page that already reached network idle. |
 
 ```ts
 await screen.navigate('/dashboard', { waitUntil: 'load', timeout: 10_000 });
@@ -1446,6 +1446,10 @@ expect(analytics.count).toBe(0);
 - Takes the same patterns as [`waitForRequest`](#waitforrequest), or none to
   record every page request. A predicate here must be synchronous; use an
   async predicate on `tracker.waitFor()` to read a body while matching.
+- A recorded request has the same headers and body as the
+  [`waitForRequest`](#waitforrequest) result: the browser's cookie headers
+  when a [`route`](#route) intercepts it, and, once it settles, the
+  `route.continue` overrides that were sent.
 - Records page, frame, and worker requests, cancelled requests, and static
   assets, but not a service worker's own fetches. A request whose tab closes
   before its response arrives is recorded as failed.

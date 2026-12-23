@@ -21,13 +21,17 @@ const PAGE = `
 <iframe id="frame" srcdoc="<ul aria-label='Framed'><li class='x' data-testid='f1'>fig</li></ul>"></iframe>
 <iframe id="hidden" style="visibility: hidden" srcdoc="<ul aria-label='Hidden'><li class='x' data-testid='h1'>hidden</li></ul>"></iframe>
 <article data-testid="outer"><article data-testid="inner"><p class="direct" data-testid="early">early</p></article><p class="direct" data-testid="late">late</p></article>
-<ol id="plans" aria-label="Plans"><li data-testid="basic">Basic</li><style>li { margin: 0 }</style><li data-testid="pro">Pro</li><li data-testid="team">Team</li></ol>
+<ol id="plans" aria-label="Plans" data-testid="plans"><li data-testid="basic">Basic</li><style>li { margin: 0 }</style><li data-testid="pro">Pro</li><li data-testid="team">Team</li></ol>
 <div id="host" data-testid="host"></div>
 <section class="pair" data-testid="pair-1"><div class="wrapper"><div class="inner"><button>One</button></div></div></section>
 <section class="pair" data-testid="pair-2"><div class="wrapper"><div class="inner"><button>Two</button></div></div></section>
 <section data-testid="deck"><div><button data-testid="d1">D1</button></div></section>
 <seat-map data-testid="seats"></seat-map><button class="seat" data-testid="9a">9A</button>
+<h2>Orders</h2>
+<article><order-action></order-action><a href="#receipt" data-testid="receipt">Receipt</a></article>
+<article><button data-testid="cancel">Cancel</button></article>
 <script>
+  document.querySelector('order-action').attachShadow({ mode: 'open' }).innerHTML = '<button data-testid="refund">Refund</button>';
   document.querySelector('seat-map').attachShadow({ mode: 'open' }).innerHTML = '<div id="row" data-testid="row"><button class="seat" data-testid="3a">3A</button></div>';
   const root = document.getElementById('host').attachShadow({ mode: 'closed' });
   root.innerHTML = '<ul aria-label="Shadow"><li class="x" data-testid="s1">shade</li></ul>';
@@ -81,12 +85,16 @@ describe('a selector scoped inside a locator', () => {
     ['CSS under nested and repeated scope matches', 'ul', 'li.x', ['a1', 'a2', 'a2-inner', 'b1']],
     ['a leading // XPath, read from the scope', '#b', '//li', ['b1']],
     [':scope, the scope element itself', '#a', ':scope > li', ['a1', 'a2']],
+    [':is() with a :scope branch, whose other branches skip the scope itself', '#a', ':is(:scope > li, ul)', ['a1', 'a2', 'a2-list']],
+    [':scope inside :nth-child(of), the scope element itself', '#a', ':nth-child(1 of :scope > li)', ['a1']],
     ['an XPath parent step, which leaves the scope', '[data-testid="a1"]', 'xpath=..', ['a']],
     ['a >> chain', '#a', 'li >> nth=1 >> li', ['a2-inner']],
     ['nested scope matches, in scope order rather than document order', 'article', ':scope > .direct', ['late', 'early']],
     ['a position, which picks from the matches of every scope match together', 'ul', 'li >> nth=0', ['a1']],
     ['children the page does not render, such as a <style>', '#plans', ':scope > *', ['basic', null, 'pro', 'team']],
     ['a light-tree selector, from a scope inside an open shadow root', '#row', 'css:light=button', ['3a']],
+    ['a leading ~, with the light DOM of every later sibling before their shadow roots', 'h2', ':scope ~ article button', ['cancel', 'refund']],
+    ['a leading + in a selector list, in document order through a shadow root', 'h2', ':scope + article button, :scope + article a', ['refund', 'receipt']],
   ])('matches Playwright for %s', async (_case, scope, selector, expected) => {
     expect(await playwright(page.locator(scope).locator(selector))).toEqual(expected);
     expect(await located(css(selector, css(scope)))).toEqual(expected);
@@ -140,6 +148,22 @@ describe('a selector scoped inside a locator', () => {
     expect(await located(withButton)).toEqual(await playwright(page.locator('section.pair').filter({ has: pwFirstInner })));
     expect(await located(withButton)).toEqual(['pair-1', 'pair-2']);
     expect(await located({ kind: 'filter', source: css('section.pair'), hasNot: { kind: 'query', query: { kind: 'role', value: exact('button') }, scope: firstInner } })).toEqual([]);
+    const ownWrapperButton: LocatorExpression = { kind: 'filter', source: css('section'), has: { kind: 'query', query: { kind: 'role', value: exact('button') }, scope: css(':scope > .wrapper') } };
+    expect(await located(ownWrapperButton)).toEqual(await playwright(page.locator('section').filter({ has: page.locator(':scope > .wrapper').getByRole('button') })));
+    expect(await located(ownWrapperButton)).toEqual(['pair-1', 'pair-2']);
+    const ownWrapperCss: LocatorExpression = { kind: 'filter', source: css('section'), has: css('button', css(':scope > .wrapper')) };
+    expect(await located(ownWrapperCss)).toEqual(await playwright(page.locator('section').filter({ has: page.locator(':scope > .wrapper').locator('button') })));
+    expect(await located(ownWrapperCss)).toEqual(['pair-1', 'pair-2']);
+    const childWrapperButton: LocatorExpression = { kind: 'filter', source: css('section'), has: { kind: 'query', query: { kind: 'role', value: exact('button') }, scope: css('> .wrapper') } };
+    expect(await located(childWrapperButton)).toEqual(await playwright(page.locator('section').filter({ has: page.locator('> .wrapper').getByRole('button') })));
+    expect(await located(childWrapperButton)).toEqual(['pair-1', 'pair-2']);
+  });
+
+  it('keeps children the page does not render under a semantic scope, as Playwright does', async () => {
+    const children = ['basic', null, 'pro', 'team'];
+    expect(await playwright(page.getByTestId('plans').locator(':scope > *'))).toEqual(children);
+    expect(await located(css(':scope > *', query({ kind: 'testId', value: exact('plans') })))).toEqual(children);
+    expect(await located(css(':scope > *', byRole('list', 'Plans')))).toEqual(children);
   });
 
   it('follows its scope into a frame, and finds nothing under a scope a hidden frame hides', async () => {
