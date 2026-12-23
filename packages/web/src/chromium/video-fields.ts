@@ -26,6 +26,10 @@ function installFieldMask() {
   const rule = sheet.cssRules[0]!.cssText;
   let failure: string | false | null = null;
 
+  const nativeContains = (element: Element, other: Element | null) => Element.prototype.contains.call(element, other);
+  const nativeBounds = (element: Element) => Element.prototype.getBoundingClientRect.call(element);
+  const nativeParent = (element: Element): Element | null => Reflect.get(Element.prototype, 'parentElement', element);
+
   const cancelFade = (field: Element) => {
     for (const animation of field.getAnimations()) {
       if (animation instanceof CSSTransition && animation.transitionProperty === 'opacity') animation.cancel();
@@ -41,17 +45,17 @@ function installFieldMask() {
     return { x: (left + right) / 2, y: (top + bottom) / 2 };
   };
   const inView = (r: DOMRect) => r.width > 0 && r.height > 0 && r.right > 0 && r.bottom > 0 && r.left < innerWidth && r.top < innerHeight;
-  const fields = Array.from(document.querySelectorAll(selector), field => ({ field, rect: field.getBoundingClientRect() }))
+  const fields = Array.from(document.querySelectorAll(selector), field => ({ field, rect: nativeBounds(field) }))
     .filter(({ rect }) => inView(rect));
   const overlaps: { target: Element; field: Element }[] = [];
   for (const target of fields.length ? document.querySelectorAll('body *') : []) {
-    if (target.matches(selector)) continue;
-    const bounds = target.getBoundingClientRect();
-    if (!inView(bounds)) continue;
+    if (Element.prototype.matches.call(target, selector)) continue;
+    const box = nativeBounds(target);
+    if (!inView(box)) continue;
     for (const { field, rect } of fields) {
-      const point = overlap(bounds, rect);
-      if (!point || target.contains(field)) continue;
-      if (target.contains(document.elementFromPoint(point.x, point.y))) overlaps.push({ target, field });
+      const point = overlap(box, rect);
+      if (!point || nativeContains(target, field)) continue;
+      if (nativeContains(target, document.elementFromPoint(point.x, point.y))) overlaps.push({ target, field });
     }
   }
 
@@ -59,15 +63,15 @@ function installFieldMask() {
   const preserveTargets = () => {
     for (const layer of layers.splice(0)) layer.cancel();
     for (const { target, field } of overlaps) {
-      const point = overlap(target.getBoundingClientRect(), field.getBoundingClientRect());
+      const point = overlap(nativeBounds(target), nativeBounds(field));
       if (!point || document.elementFromPoint(point.x, point.y) !== field) continue;
-      for (let node: Element | null = target; node && !node.contains(field); node = node.parentElement) {
+      for (let node: Element | null = target; node && !nativeContains(node, field); node = nativeParent(node)) {
         const lift = getComputedStyle(node).position === 'static'
           ? { position: ['relative', 'relative'], inset: ['auto', 'auto'], zIndex: ['1', '1'] }
           : { zIndex: ['1', '1'] };
-        const layer = node.animate(lift, { fill: 'both' });
+        const layer = Element.prototype.animate.call(node, lift, { fill: 'both' });
         layer.finish();
-        if (target.contains(document.elementFromPoint(point.x, point.y))) {
+        if (nativeContains(target, document.elementFromPoint(point.x, point.y))) {
           layers.push(layer);
           break;
         }
@@ -118,7 +122,7 @@ function installFieldMask() {
         for (const node of change.removedNodes) {
           if (!(node instanceof Element)) continue;
           removed.add(node);
-          for (const child of node.querySelectorAll('*')) removed.add(child);
+          for (const child of Element.prototype.querySelectorAll.call(node, '*')) removed.add(child);
         }
       }
     }

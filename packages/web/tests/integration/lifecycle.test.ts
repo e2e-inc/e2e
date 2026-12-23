@@ -1380,6 +1380,27 @@ describe('web engine lifecycle', () => {
     });
   });
 
+  it.each(['matches', 'getBoundingClientRect', 'contains', 'parentElement', 'animate'])('masks fields and keeps click targets around a form control named %s', async (name) => {
+    const engine = web({ app: { url: app.url }, viewport: { width: 384, height: 256 }, screencast: { maskFields: true } });
+    await withHandle(engine, async (handle) => {
+      await openHome(engine, handle, app);
+      const page = await testPage(handle);
+      await page.setContent(`
+        <style>body { margin: 0; background: linear-gradient(white 75%, black 75%) fixed }</style>
+        <div style="position: absolute; transform: translateZ(0)">
+          <form style="transform: translateZ(0)"><i style="position: absolute; width: 200px; height: 60px"></i><input type="hidden" name="${name}"></form>
+        </div>
+        <input style="display: block; width: 200px; height: 60px; background: black">
+      `);
+      const target = () => page.evaluate(() => document.elementFromPoint(100, 30)!.tagName);
+      expect(await target()).toBe('I');
+      await handle.artifacts.startVideo!(operation());
+      expect(await target()).toBe('I');
+      const [video] = videoFiles(await handle.artifacts.stopVideo!(operation()));
+      expect((await videoFrame(page, Buffer.from(await video!.data.arrayBuffer()))).inked).toBeCloseTo(0.25, 2);
+    });
+  });
+
   it('keeps the original click target inside a transformed wrapper while fields are masked', async () => {
     const engine = web({ app: { url: app.url }, screencast: { maskFields: true } });
     await withHandle(engine, async (handle) => {
@@ -1537,6 +1558,32 @@ describe('web engine lifecycle', () => {
       expect(peak).toBeLessThan(200);
       expect(existsSync(path.join(handle.dir, 'video.webm'))).toBe(mode === 'none');
       expect(await page.evaluate(() => getComputedStyle(document.querySelector('input')!).opacity)).toBe('1');
+    });
+  });
+
+  it('withholds masked video when a form that hides querySelectorAll drops a shadow tree during capture', async () => {
+    const engine = web({ app: { url: app.url }, screencast: { maskFields: true } });
+    await withHandle(engine, async (handle) => {
+      await openHome(engine, handle, app);
+      const page = await testPage(handle);
+      await handle.artifacts.startVideo!(operation());
+      const { connection } = chromiumOf(handle).target(undefined).page;
+      const send = connection.send.bind(connection);
+      using spy = vi.spyOn(connection, 'send');
+      spy.mockImplementation(async (method, params, session) => {
+        if (method !== 'Page.captureScreenshot') return send(method, params, session);
+        await page.evaluate(() => {
+          const form = document.createElement('form');
+          form.innerHTML = '<input name="querySelectorAll"><div></div>';
+          form.lastElementChild!.attachShadow({ mode: 'open' }).append(document.createElement('input'));
+          document.body.append(form);
+        });
+        const shot = await send(method, params, session);
+        await page.evaluate(() => { document.querySelector('form')!.remove(); });
+        return shot;
+      });
+      await expect(handle.artifacts.stopVideo!(operation())).rejects.toMatchObject({ code: 'POLICY_DENIED', message: expect.stringContaining('shadow tree') });
+      expect(existsSync(path.join(handle.dir, 'video.webm'))).toBe(false);
     });
   });
 
