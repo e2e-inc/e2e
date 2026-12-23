@@ -124,16 +124,12 @@ function formatMessage(error: Error, depth: number): string {
   return parts.filter((text) => text !== '').join(': ');
 }
 
+const DETAIL_SEPARATORS = [': ', '; '];
+
 function containsDetail(message: string, detail: string): boolean {
-  for (let start = message.indexOf(detail); start !== -1; start = message.indexOf(detail, start + 1)) {
-    const before = message.slice(Math.max(0, start - 2), start);
-    const end = start + detail.length;
-    const after = message.slice(end, end + 2);
-    const startsDetail = start === 0 || before === ': ' || before === '; ';
-    const endsDetail = end === message.length || after === ': ' || after === '; ';
-    if (startsDetail && endsDetail) return true;
-  }
-  return false;
+  if (detail.length > message.length) return false;
+  const padded = `; ${message}; `;
+  return DETAIL_SEPARATORS.some((before) => DETAIL_SEPARATORS.some((after) => padded.includes(`${before}${detail}${after}`)));
 }
 
 function describeCause(cause: unknown, depth: number, withCauses = false): string {
