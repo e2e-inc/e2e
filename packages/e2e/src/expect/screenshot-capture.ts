@@ -35,6 +35,8 @@ function rawPngImage(png: Uint8Array): CapturedImage {
   return { png, rgba: () => (decoded ??= decodePng(png)) };
 }
 
+const MAX_PADDED_PIXELS = 1 << 26;
+
 interface Cut {
   readonly fullPage: boolean;
   readonly keep: Keep | undefined;
@@ -102,7 +104,7 @@ async function captureOnce(context: ScreenContext, request: CaptureRequest, read
   }
   const boxScale = request.scale === 'device' ? pixelScale : 1;
   const scroll = pixels.scroll ?? { x: 0, y: 0 };
-  const whole = target.kind === 'locator' && cut.keep !== undefined && !exceeds(cut.keep.box, observation.viewport);
+  const whole = target.kind === 'locator' && cut.keep !== undefined && (cut.keep.scrolls || !exceeds(cut.keep.box, observation.viewport));
   let image: RgbaImage;
   let corner = { x: 0, y: 0 };
   if (native) {
@@ -145,6 +147,7 @@ function keptBox({ box, scrolls }: Keep, scroll: { readonly x: number; readonly 
 function padded(image: RgbaImage, kept: ImageBox, box: ImageBox, whole: boolean): { readonly image: RgbaImage; readonly corner: ImageBox } {
   if (!whole) return { image, corner: kept };
   const frame = roundBox(box);
+  if (frame.width * frame.height > MAX_PADDED_PIXELS) return { image, corner: kept };
   return { image: padImage(image, kept, frame), corner: frame };
 }
 

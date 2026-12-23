@@ -423,7 +423,9 @@ match larger than the viewport is compared whole on an engine that captures
 page is past the size the browser captures in one screenshot (32,767 pixels on
 a side in Firefox, 16,384 in Electron). A match that fits the viewport but
 hangs past its edge, such as a `position: fixed` sheet, is compared at its
-whole size, with the part off screen transparent.
+whole size, with the part off screen transparent. The part of a match past the
+end of the page, such as the rest of a tall element in a scroll pane, is
+transparent too.
 
 | Property | Value |
 | --- | --- |

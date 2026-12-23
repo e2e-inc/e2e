@@ -781,6 +781,37 @@ export default { assertionTimeout: 4_000, targets: [{ name: 'chromium', engine: 
     }
   });
 
+  it('compares the whole box of a locator taller than the viewport inside a scroll pane of a page no taller than the viewport', async () => {
+    const shell = await runProjectWithConfigFile({
+      'tests/shell.e2e.ts': `import { test } from '@e2e-dev/web';
+import { expect } from 'e2e';
+
+test('shell', async ({ app, screen }) => {
+  await app.open();
+  await screen.evaluate(() => {
+    document.body.style.margin = '0';
+    document.body.innerHTML = '<div style="height: 100vh; display: grid; grid-template-rows: 60px 1fr 60px"><header></header><div style="overflow: auto; min-height: 0"><section data-testid="terms" style="width: 200px; height: 1500px; background: rgb(0, 0, 255)"></section></div><footer></footer></div>';
+  });
+  await expect(screen.getByTestId('terms')).toHaveScreenshot('terms.png');
+});`,
+    }, {
+      appUrl: app.url,
+      configSource: `import { web } from '@e2e-dev/web';
+export default { assertionTimeout: 4_000, targets: [{ name: 'chromium', engine: web({ browser: 'chromium', app: { url: process.env.APP_URL } }) }] };`,
+      runOptions: { updateSnapshots: true },
+    });
+    try {
+      const result = resultByTitle(shell.outcome, 'shell');
+      expect(result.status, JSON.stringify(result.attempts[0]?.error)).toBe('passed');
+      const snapshotsDir = path.join(shell.project.dir, 'tests', 'shell.e2e.ts-snapshots');
+      const file = readdirSync(snapshotsDir).find((entry) => entry.startsWith('terms-'));
+      const bytes = readFileSync(path.join(snapshotsDir, file!));
+      expect([bytes.readUInt32BE(16), bytes.readUInt32BE(20)]).toEqual([200, 1500]);
+    } finally {
+      shell.project.cleanup();
+    }
+  });
+
   it('sets a viewport before the first navigation without opening a page', () => {
     const result = resultByTitle(outcome, 'a viewport set before the first navigation opens no page');
     expect(result.attempts[0]!.steps.map((step) => [step.api, step.status])).toEqual([
