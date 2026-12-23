@@ -356,15 +356,14 @@ export function createStandaloneTestRun(env: AutomationSession, test: Standalone
       }).catch(() => undefined);
     }
     if (recordings !== undefined) {
-      await recordings.settle(
-        status === 'interrupted'
-          ? undefined
-          : {
-              lastVerifiedStepIndex: failure === undefined ? steps.lastVerifiedStepIndex : lastVerifiedAtFailure,
-              implicatesUnconfirmed: failure === undefined || implicatesUnconfirmed,
-              survived: soft.survived,
-            },
-      );
+      await recordings.settle({
+        status,
+        failed: failure !== undefined,
+        lastVerifiedStepIndex: steps.lastVerifiedStepIndex,
+        lastVerifiedAtFailure,
+        implicatesUnconfirmed,
+        survived: soft.survived,
+      });
     }
     budget.end();
     const verdict: { status: StandaloneTestOutcome['status']; error?: SerializedError; skip?: string; secondaryErrors: SerializedError[]; expectedFailure?: ExpectedFailureInfo } = {

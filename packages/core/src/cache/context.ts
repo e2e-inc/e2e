@@ -4,6 +4,7 @@ import { displayPath, insideProjectRoot } from '../internal/paths.ts';
 import { REPLAY_POLICY_VERSION } from './relocate.ts';
 import {
   buildTraceCacheKey,
+  callDigest,
   createCallIndexer,
   keyContext,
   projectIdentity,
@@ -28,10 +29,11 @@ export interface TraceStep {
 export type StagedTrace = {
   readonly keyHash: string;
   readonly step: Readonly<TraceStep>;
+  readonly prompt?: () => string;
 } & (
   | { readonly kind: 'write'; readonly trace: ActionTrace }
   | { readonly kind: 'keep'; readonly recordedFor: TraceProvenance }
-  | { readonly kind: 'decided'; readonly outcome: 'evicted' | 'no-change' }
+  | { readonly kind: 'decided'; readonly outcome: 'evicted' | 'no-change' | 'kept' }
 );
 
 export interface ClaimedKey {
@@ -57,7 +59,7 @@ export interface AgentCacheContext {
 /**
  * What became of a step's recording. `saved`: written for the next run.
  * `kept`: the entry it replayed, or one holding the same flow, stays as it
- * is. `unconfirmed`: not saved, because no check passed after the step.
+ * is. `unconfirmed`: withheld because the attempt failed before confirmation.
  * `evicted`: the entry was deleted, since it replayed into a failure or a
  * repair. `no-change`: the step passed but changed nothing a replay could
  * check, so there was nothing to record. `not-written`: confirmed, but the
@@ -72,9 +74,10 @@ async function holdsSameFlow(store: CacheStore, keyHash: string, trace: ActionTr
 }
 
 function flowOf(trace: ActionTrace): string {
-  const { summary: _summary, endWaitMs: _endWaitMs, keyedBy: _keyedBy, recordedBy: _recordedBy, actions, ...flow } = trace;
+  const { summary: _summary, keyedBy: _keyedBy, recordedBy: _recordedBy, recordedFor, executor: _executor, actions, ...flow } = trace;
   return canonicalJson({
     ...flow,
+    call: trace.assertionDigest ? null : callDigest(recordedFor) ?? null,
     actions: actions.map((action) => {
       if (action.name !== 'tool') return action;
       const { derived: _derived, ...gap } = action;
@@ -83,15 +86,25 @@ function flowOf(trace: ActionTrace): string {
   });
 }
 
-async function completeProvenance(store: CacheStore, keyHash: string, recordedFor: TraceProvenance): Promise<void> {
+function writeRecording(store: CacheStore, entry: StagedTrace, trace: ActionTrace) {
+  return store instanceof FileCacheStore
+    ? store.write(entry.keyHash, trace, entry.prompt?.())
+    : store.write(entry.keyHash, trace);
+}
+
+async function completeProvenance(store: CacheStore, entry: Extract<StagedTrace, { kind: 'keep' }>): Promise<void> {
+  const { keyHash, recordedFor } = entry;
   const existing = await store.read(keyHash);
   if (existing.status !== 'hit') return;
   const stored = existing.entry.payload.recordedFor;
-  const complete = stored?.callIndex !== undefined && stored.identityDigest === recordedFor.identityDigest;
-  if (!complete) await store.write(keyHash, { ...existing.entry.payload, recordedFor });
+  const complete = stored && 'callDigest' in stored
+    ? stored.callDigest === callDigest(recordedFor)
+    : stored?.callIndex !== undefined && stored.identityDigest === recordedFor.identityDigest;
+  if (!complete) await writeRecording(store, entry, { ...existing.entry.payload, recordedFor });
 }
 
 export interface AttemptSettlement {
+  readonly passed?: boolean;
   readonly lastVerifiedStepIndex: number;
   readonly implicatesUnconfirmed: boolean;
   readonly survived?: readonly SurvivedFailure[];
@@ -132,7 +145,7 @@ export async function settleStagedTraces(
     }
     if (settlement === undefined || context.mode !== 'read-write') continue;
     const failure = settlement.survived && recordingFailure(entry.step, settlement.survived);
-    const confirmed = failure === undefined && firstCheck <= settlement.lastVerifiedStepIndex;
+    const confirmed = failure === undefined && Number.isFinite(firstCheck) && (settlement.passed === true || firstCheck <= settlement.lastVerifiedStepIndex);
     try {
       if (!confirmed) {
         const deletes = (failure?.implicates ?? settlement.implicatesUnconfirmed) && context.store.delete !== undefined;
@@ -142,14 +155,14 @@ export async function settleStagedTraces(
       }
       if (entry.kind === 'keep') {
         tell('kept');
-        await completeProvenance(context.store, entry.keyHash, entry.recordedFor);
+        await completeProvenance(context.store, entry);
         continue;
       }
       if (await holdsSameFlow(context.store, entry.keyHash, entry.trace)) {
         tell('kept');
         continue;
       }
-      const written = await context.store.write(entry.keyHash, entry.trace);
+      const written = await writeRecording(context.store, entry, entry.trace);
       tell(written === undefined ? 'not-written' : 'saved');
     } catch {
       if (entry.kind === 'write' && confirmed) tell('not-written');
@@ -179,6 +192,7 @@ export function createAgentCacheContext(options: {
       writable: mode === 'read-write',
     });
   const project = projectIdentity(options.projectId);
+  let previousKey: string | undefined;
   const indexers = new Map<string, ReturnType<typeof createCallIndexer>>();
   const nextCallIndex = (agent: CacheAgentIdentity, signature: TraceCallSignature): number => {
     const agentKey = canonicalJson([agent.name, agent.context ?? '']);
@@ -211,8 +225,10 @@ export function createAgentCacheContext(options: {
         policyVersion: REPLAY_POLICY_VERSION,
         actor: options.actor,
       });
+      const keyHash = traceCacheKeyHash(previousKey === undefined ? key : { ...key, previousKey });
+      if (kind === 'act') previousKey = keyHash;
       return {
-        keyHash: traceCacheKeyHash(key),
+        keyHash,
         context: keyContext(key),
         step: {
           testId: options.testId,
