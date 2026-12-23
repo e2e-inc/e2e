@@ -353,6 +353,7 @@ async function fill(label: Step, value: string): Promise<void> {
   }
   if (outcome.kind === 'applySet') {
     const committed = await sendOp(budget, step, 'commitSetValue', outcome.value);
+    if (committed === 'replaced') throw replacedOnFocus(budget, first);
     if (!committed.ok) throw notActionable(committed.reason);
     return;
   }
@@ -865,7 +866,11 @@ async function dragTo(step: Step, action: ActionOf<'dragTo'>): Promise<void> {
         if (before === undefined) return target();
         const { node, found } = before;
         const still = await op(node, 'hitTest', found.local.x, found.local.y).catch(() => undefined);
-        if (still?.ok !== true) return target();
+        if (still === undefined) return target();
+        if (!still.ok) {
+          const box = await op(node, 'box').catch(() => null);
+          if (box === null || found.ownBox === null || !sameBox(box, found.ownBox)) return target();
+        }
         const placed = await toPage(page, node.frameId, found.local).catch(() => undefined);
         if (placed?.hit !== true) return target();
         const now = whole(placed.point);
@@ -1031,7 +1036,15 @@ async function holding<T>(page: CdpPage, budget: CallBudget, down: () => Promise
 }
 
 async function hover(step: Step): Promise<void> {
-  const target = await actionableTarget(step, false);
+  for (;;) {
+    const missed = await hoverOnce(step);
+    if (missed === undefined) return;
+    if (step.deadline.expired()) throw notActionable(`the element cannot take the action: ${missed}`);
+  }
+}
+
+async function hoverOnce(step: Step): Promise<string | undefined> {
+  const target = await actionableTarget(step, false, { followFrame: true });
   step.budget.check();
   const group = newObjectGroup();
   let watched: { readonly page: CdpPage; readonly frameId: string; readonly objectId: string } | undefined;
@@ -1043,19 +1056,19 @@ async function hover(step: Step): Promise<void> {
     const after = await op(watched, 'pointerReached');
     watched = undefined;
     if (!after.connected) {
-      if (after.reached) return;
+      if (after.reached) return undefined;
       throw stale('the element left the document before the pointer reached it');
     }
     const before = target.ownBox;
     const now = after.box;
-    if (before !== null && now !== null && sameBox(before, now) && !(await frameMoved(step, target))) return;
-    if (after.reached && now !== null && !(await op(step, 'hitTest', now.x + now.width / 2, now.y + now.height / 2)).ok) return;
+    if (before !== null && now !== null && sameBox(before, now) && !(await frameMoved(step, target))) return undefined;
+    if (after.reached && now !== null && !(await op(step, 'hitTest', now.x + now.width / 2, now.y + now.height / 2)).ok) return undefined;
   } finally {
     const release = (): void => step.page.releaseGroup(step.frameId, group);
     if (watched === undefined) release();
     else void op(watched, 'pointerReached').catch(() => undefined).finally(release);
   }
-  await confirmUnderPointer(step, target, false);
+  return missedUnderPointer(step, target, false, true);
 }
 
 async function frameMoved(step: Step, target: ActionableTarget): Promise<boolean> {

@@ -235,6 +235,10 @@ const PAGES: Readonly<Record<string, string>> = {
   </script></body>`,
   '/drop-shows-on-press': showsArchive('pointerdown'),
   '/drop-shows-on-dragstart': showsArchive('dragstart'),
+  '/hint-on-dragstart': `<!doctype html><body><style>section { position: relative; height: 120px } aside { position: absolute; inset: 0; display: none }</style>
+    <div id="card" draggable="true" ondragstart="hint.style.display = 'block'">Docs</div>
+    <section ondragover="event.preventDefault()" ondrop="event.preventDefault(); result.textContent = 'Moved'"><div id="row">Review</div><aside id="hint">Move to Review</aside></section>
+    <output id="result">Ready</output></body>`,
   '/locked-card': `<!doctype html><body><style>#card, #done { position: absolute; top: 60px; width: 120px; height: 60px } #done { left: 300px }</style>
     <div id="card" role="button" aria-disabled="true" draggable="true">Locked</div><div id="done">Done</div><script>
     const done = document.querySelector('#done');
@@ -1180,6 +1184,23 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
+  it('checks visibility on the matched label, not the select it names, before selecting', async () => {
+    const own = await tab('/plain');
+    try {
+      await own.evaluateMainWorld(own.mainFrame, `document.body.innerHTML = '<label id="plan-label" for="plan">Plan</label><select id="plan" hidden><option>Basic</option><option>Pro</option></select>'
+        + '<label id="size-label" for="size" hidden>Size</label><select id="size"><option>Small</option><option>Large</option></select>'`);
+      await performOnNode(own, registry, (await onlyNode(own, '#plan-label')).ref, { kind: 'selectOption', value: 'Pro' }, call());
+      expect(await own.evaluateMainWorld(own.mainFrame, `document.querySelector('#plan').value`)).toBe('Pro');
+      await expect(performOnNode(own, registry, (await onlyNode(own, '#size-label')).ref, { kind: 'selectOption', value: 'Large' }, call(300))).rejects.toMatchObject({
+        code: 'NOT_ACTIONABLE',
+        message: expect.stringContaining('it is not visible'),
+      });
+      expect(await own.evaluateMainWorld(own.mainFrame, `document.querySelector('#size').value`)).toBe('Small');
+    } finally {
+      await own.close();
+    }
+  });
+
   it('taps help text in an aria-disabled group, and refuses the widgets the group disables', async () => {
     const own = await tab('/plain');
     try {
@@ -1476,6 +1497,18 @@ describe('CdpPage regressions on real Chromium', () => {
       await expect(performOnNode(own, registry, card.ref, { kind: 'dragTo', target: archive.ref }, call(900))).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
       await expect.poll(() => own.mouse.pressed()).toEqual([]);
       expect(await own.evaluateMainWorld<boolean>(own.mainFrame, `document.querySelector('#archive').hidden`)).toBe(true);
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('drops through a hint the drag\'s start shows over a target that was clear before the press', async () => {
+    const own = await tab('/hint-on-dragstart');
+    try {
+      const source = await onlyNode(own, '#card');
+      const target = await onlyNode(own, '#row');
+      await performOnNode(own, registry, source.ref, { kind: 'dragTo', target: target.ref }, call(3_000));
+      expect(await own.evaluateMainWorld<string>(own.mainFrame, `document.querySelector('#result').textContent`)).toBe('Moved');
     } finally {
       await own.close();
     }
@@ -2432,7 +2465,7 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
-  it('hover throws NODE_STALE when parent hover shifts the target out from under the pointer and succeeds on retry, allows disabled targets, and succeeds when its own move covers, moves, or remounts the target', async () => {
+  it('hover follows a target that parent hover shifts out from under the pointer, allows disabled targets, and succeeds when its own move covers, moves, or remounts the target', async () => {
     const own = await tab('/plain');
     try {
       await own.evaluateMainWorld(
@@ -2456,9 +2489,8 @@ describe('CdpPage regressions on real Chromium', () => {
       const reg = new CdpRefRegistry();
       const targetRef = (await locate(own, selectorNode('#target'), { registry: reg, settings: { testIdAttribute: 'data-testid', site: undefined, base64Transfer: true }, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes[0]!.ref;
       const before = await own.evaluateMainWorld<{ x: number; y: number }>(own.mainFrame, `(() => { const r = document.querySelector('#target').getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`);
-      await expect(performOnNode(own, reg, targetRef, { kind: 'hover' }, call())).rejects.toMatchObject({ code: 'NODE_STALE', retryable: true });
-      expect(await own.evaluateMainWorld(own.mainFrame, `document.elementFromPoint(${before.x}, ${before.y})?.id`)).toBe('reveal');
       await performOnNode(own, reg, targetRef, { kind: 'hover' }, call());
+      expect(await own.evaluateMainWorld(own.mainFrame, `document.elementFromPoint(${before.x}, ${before.y})?.id`)).toBe('reveal');
       expect(await own.evaluateMainWorld(own.mainFrame, `document.querySelector('#target').matches(':hover')`)).toBe(true);
 
       const disabledRef = (await locate(own, selectorNode('#off'), { registry: reg, settings: { testIdAttribute: 'data-testid', site: undefined, base64Transfer: true }, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes[0]!.ref;
@@ -2503,12 +2535,11 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
-  it('hover throws NODE_STALE when parent hover moves the frame the target is in, and succeeds on retry', async () => {
+  it('hover follows a target whose frame parent hover moves', async () => {
     const own = await tab('/frame-shifts-on-hover');
     try {
       await expect.poll(() => own.frames().filter((frame) => frame.mainWorldId !== undefined).length).toBe(2);
       const [button] = await nodesOn(own, frameNode('#f', selectorNode('#b')));
-      await expect(performOnNode(own, registry, button!.ref, { kind: 'hover' }, call())).rejects.toMatchObject({ code: 'NODE_STALE', retryable: true });
       await performOnNode(own, registry, button!.ref, { kind: 'hover' }, call());
       expect(await own.evaluateMainWorld(own.mainFrame, `document.querySelector('#f').contentDocument.querySelector('#b').matches(':hover')`)).toBe(true);
     } finally {
@@ -2701,6 +2732,28 @@ describe('CdpPage regressions on real Chromium', () => {
       await performOnNode(own, registry, button.ref, { kind: 'scrollIntoView' }, call(2_000));
       await performOnNode(own, registry, button.ref, { kind: 'tap' }, call(2_000));
       expect(await own.evaluateMainWorld<boolean>(own.mainFrame, 'globalThis.tapped')).toBe(true);
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('taps a badge that keeps bouncing inside a still button, as Playwright checks the button for stability', async () => {
+    const own = await tab('/plain');
+    try {
+      await own.evaluateMainWorld(
+        own.mainFrame,
+        `document.body.innerHTML = \`
+          <style>
+            @keyframes bounce { from { transform: translateY(-6px); } to { transform: translateY(6px); } }
+            #cart { display: inline-block; animation: bounce 0.6s linear infinite alternate; }
+          </style>
+          <button style="width:180px;height:56px" onclick="globalThis.opened = true"><span id="cart">Cart (2)</span></button>
+        \`;
+        globalThis.opened = false;`,
+      );
+      const badge = await onlyNode(own, '#cart');
+      await performOnNode(own, registry, badge.ref, { kind: 'tap' }, call(3_000));
+      expect(await own.evaluateMainWorld<boolean>(own.mainFrame, 'globalThis.opened')).toBe(true);
     } finally {
       await own.close();
     }

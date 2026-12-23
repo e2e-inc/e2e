@@ -87,10 +87,10 @@ type Listener<T> = (request: WebRequest, make: (signal: AbortSignal) => Candidat
 
 function postDataOf(request: Protocol.Network.Request): string | undefined {
   const entries = request.postDataEntries;
-  if (entries !== undefined && entries.length > 0 && entries.every((entry) => entry.bytes !== undefined)) {
-    return new TextDecoder('utf-8', { ignoreBOM: true }).decode(Buffer.concat(entries.map((entry) => Buffer.from(entry.bytes!, 'base64'))));
-  }
-  return request.postData;
+  const text = entries !== undefined && entries.length > 0 && entries.every((entry) => entry.bytes !== undefined)
+    ? new TextDecoder('utf-8', { ignoreBOM: true }).decode(Buffer.concat(entries.map((entry) => Buffer.from(entry.bytes!, 'base64'))))
+    : request.postData;
+  return text || undefined;
 }
 
 export function requestView(request: Protocol.Network.Request): WebRequest {
@@ -593,7 +593,7 @@ export class CdpNetworkManager {
         const preflightMatched = isPreflight && this.routes.some((route) =>
           route.limit?.spent !== true && route.matches(view.url) && routeMethodMatches(route.pattern, preflightMethod));
         const sent = event.networkId && !preflightMatched ? ownerOf(event.networkId).requests.get(event.networkId) : undefined;
-        const redirected = event.redirectedRequestId !== undefined || sent?.redirected === true;
+        const redirected = event.redirectedRequestId !== undefined || sent?.redirected === true || sent?.interception !== undefined;
         const replay = redirected && event.networkId ? ownerOf(event.networkId, 'redirects').redirects.get(event.networkId) : undefined;
         const replayed = replay && continueHeaders(view, replay.replace ? replay.headers : { ...view.headers, ...replay.headers });
         const sentHeaders = replayed && { ...Object.fromEntries(Object.entries(view.headers).filter(([name]) => browserOwned(name))), ...replayed };
@@ -826,19 +826,28 @@ export class CdpNetworkManager {
       if (status !== 401 || headers['authorization'] !== undefined) return false;
       return credentialScope.has(new URL(request.url).origin) && challengesBasic(challenge);
     };
+    const storeCookies = async (setCookies: readonly string[], url: string): Promise<void> => {
+      if (!setCookies.length) return;
+      const targetUrl = new URL(url);
+      const cookies = setCookies.map((header) => parseSetCookie(header, targetUrl)).filter((cookie): cookie is Protocol.Network.CookieParam => cookie !== undefined);
+      if (cookies.length > 0) await raceAbort(() => Promise.all(cookies.map((cookie) => session.send('Network.setCookie', cookie).catch(() => undefined))), signal, 'route.fetch');
+    };
+    const authorize = async (credential: NonNullable<typeof basicAuth>): Promise<void> => {
+      headers['authorization'] = `Basic ${Buffer.from(`${credential.username}:${credential.password}`).toString('base64')}`;
+      if (headers['cookie'] !== undefined) return;
+      const { cookies } = await raceAbort(() => session.send('Network.getCookies', { urls: [request.url] }).catch(() => ({ cookies: [] })), signal, 'route.fetch');
+      if (cookies.length > 0) headers['cookie'] = cookies.map(({ name, value }) => `${name}=${value}`).join('; ');
+    };
     if (globalThis.fetch === NATIVE_FETCH && /^https?:/i.test(request.url)) {
       const sendRaw = () => raceAbort(() => rawHttpRequest(request.url, request.method, headers, payload, signal), signal, 'route.fetch');
       try {
         let result = await sendRaw();
         if (basicAuth && acceptsCredentials(result.status, result.headers['www-authenticate'] ?? null)) {
-          headers['authorization'] = `Basic ${Buffer.from(`${basicAuth.username}:${basicAuth.password}`).toString('base64')}`;
+          await storeCookies(result.setCookies, result.url || request.url);
+          await authorize(basicAuth);
           result = await sendRaw();
         }
-        if (result.setCookies.length) {
-          const targetUrl = new URL(result.url || request.url);
-          const cookies = result.setCookies.map((header) => parseSetCookie(header, targetUrl)).filter((cookie): cookie is Protocol.Network.CookieParam => cookie !== undefined);
-          if (cookies.length > 0) await Promise.all(cookies.map((cookie) => session.send('Network.setCookie', cookie).catch(() => undefined)));
-        }
+        await storeCookies(result.setCookies, result.url || request.url);
         const bytes = result.body;
         return webResponse(result.url, result.status, result.statusText, result.headers, async () => Buffer.from(bytes));
       } catch (cause) {
@@ -853,17 +862,14 @@ export class CdpNetworkManager {
       let result = await send();
       if (basicAuth && acceptsCredentials(result.status, result.headers.get('www-authenticate'))) {
         await result.body?.cancel();
-        headers['authorization'] = `Basic ${Buffer.from(`${basicAuth.username}:${basicAuth.password}`).toString('base64')}`;
+        await storeCookies(result.headers.getSetCookie(), result.url || request.url);
+        await authorize(basicAuth);
         result = await send();
       }
       const responseHeaders = Object.fromEntries(result.headers);
       const setCookies = result.headers.getSetCookie();
-      if (setCookies.length) {
-        responseHeaders['set-cookie'] = setCookies.join('\n');
-        const targetUrl = new URL(result.url || request.url);
-        const cookies = setCookies.map((header) => parseSetCookie(header, targetUrl)).filter((cookie): cookie is Protocol.Network.CookieParam => cookie !== undefined);
-        if (cookies.length > 0) await Promise.all(cookies.map((cookie) => session.send('Network.setCookie', cookie).catch(() => undefined)));
-      }
+      if (setCookies.length) responseHeaders['set-cookie'] = setCookies.join('\n');
+      await storeCookies(setCookies, result.url || request.url);
       if (result.bodyUsed) {
         const body = await readResponseBody('route.fetch', async () => Buffer.from(await result.arrayBuffer()));
         return webResponse(result.url, result.status, result.statusText, responseHeaders, body);

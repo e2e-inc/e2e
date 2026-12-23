@@ -350,6 +350,10 @@ describe('names from content and precedence', () => {
       <x-tip id="l7" hidden>Copy link</x-tip>
       <button aria-labelledby="l8" data-testid="shown-unslotted-reference">x</button>
       <x-tip id="l8">Unslotted</x-tip>
+      <button aria-labelledby="l11" data-testid="hidden-svg-reference">Details</button>
+      <svg id="l11" style="display:none"><desc>Sales</desc><text>Up 20%</text></svg>
+      <button aria-labelledby="l12" data-testid="shown-svg-reference">Details</button>
+      <svg id="l12" width="10" height="10"><desc>Costs</desc><text>Down 5%</text></svg>
       <script>
         document.getElementById('l7').attachShadow({ mode: 'open' });
         document.getElementById('l8').attachShadow({ mode: 'open' }).innerHTML = 'Drawn';
@@ -368,6 +372,8 @@ describe('names from content and precedence', () => {
       ['aria-hidden-ancestor-reference', 'Label gone'],
       ['unslotted-reference', 'Copy link'],
       ['shown-unslotted-reference', 'Drawn'],
+      ['hidden-svg-reference', 'Sales Up 20%'],
+      ['shown-svg-reference', 'Down 5%'],
     ];
     for (const [testId, name] of cases) {
       expect(byTestId.get(testId), testId).toMatchObject({ role: 'button', name });
@@ -443,6 +449,7 @@ describe('names from content and precedence', () => {
       <a href="#" data-testid="structure"><p>Read <strong>more</strong></p><ul><li>about it</li></ul></a>
       <button aria-labelledby="reference" data-testid="reference">x</button><span id="reference">Sent <span role="status">4</span></span>
       <table><tr><td data-testid="nested-table"><table><caption>Tracking events</caption><tr><td>Delivered</td></tr></table></td></tr></table>
+      <table><tr><td data-testid="hidden-figcaption">ACME<figure><figcaption hidden>Rising</figcaption><canvas></canvas></figure></td></tr></table>
     `);
     const { tree } = await capture();
     const byTestId = new Map(flatten(tree).map((node) => [node.testId, node]));
@@ -459,6 +466,7 @@ describe('names from content and precedence', () => {
       ['structure', 'link', 'Read more about it'],
       ['reference', 'button', 'Sent 4'],
       ['nested-table', 'cell', 'Tracking events'],
+      ['hidden-figcaption', 'cell', 'ACME Rising'],
     ];
     for (const [testId, role, name] of cases) {
       expect(byTestId.get(testId), testId).toMatchObject({ role, name });

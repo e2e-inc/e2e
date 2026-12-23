@@ -21,7 +21,7 @@ const PAGE = `
 <iframe id="frame" srcdoc="<ul aria-label='Framed'><li class='x' data-testid='f1'>fig</li></ul>"></iframe>
 <iframe id="hidden" style="visibility: hidden" srcdoc="<ul aria-label='Hidden'><li class='x' data-testid='h1'>hidden</li></ul>"></iframe>
 <article data-testid="outer"><article data-testid="inner"><p class="direct" data-testid="early">early</p></article><p class="direct" data-testid="late">late</p></article>
-<ol id="plans" aria-label="Plans"><li data-testid="basic">Basic</li><style>li { margin: 0 }</style><li data-testid="pro">Pro</li><li data-testid="team">Team</li></ol>
+<ol id="plans" aria-label="Plans" data-testid="plans"><li data-testid="basic">Basic</li><style>li { margin: 0 }</style><li data-testid="pro">Pro</li><li data-testid="team">Team</li></ol>
 <div id="host" data-testid="host"></div>
 <section class="pair" data-testid="pair-1"><div class="wrapper"><div class="inner"><button>One</button></div></div></section>
 <section class="pair" data-testid="pair-2"><div class="wrapper"><div class="inner"><button>Two</button></div></div></section>
@@ -81,6 +81,8 @@ describe('a selector scoped inside a locator', () => {
     ['CSS under nested and repeated scope matches', 'ul', 'li.x', ['a1', 'a2', 'a2-inner', 'b1']],
     ['a leading // XPath, read from the scope', '#b', '//li', ['b1']],
     [':scope, the scope element itself', '#a', ':scope > li', ['a1', 'a2']],
+    [':is() with a :scope branch, whose other branches skip the scope itself', '#a', ':is(:scope > li, ul)', ['a1', 'a2', 'a2-list']],
+    [':scope inside :nth-child(of), the scope element itself', '#a', ':nth-child(1 of :scope > li)', ['a1']],
     ['an XPath parent step, which leaves the scope', '[data-testid="a1"]', 'xpath=..', ['a']],
     ['a >> chain', '#a', 'li >> nth=1 >> li', ['a2-inner']],
     ['nested scope matches, in scope order rather than document order', 'article', ':scope > .direct', ['late', 'early']],
@@ -140,6 +142,13 @@ describe('a selector scoped inside a locator', () => {
     expect(await located(withButton)).toEqual(await playwright(page.locator('section.pair').filter({ has: pwFirstInner })));
     expect(await located(withButton)).toEqual(['pair-1', 'pair-2']);
     expect(await located({ kind: 'filter', source: css('section.pair'), hasNot: { kind: 'query', query: { kind: 'role', value: exact('button') }, scope: firstInner } })).toEqual([]);
+  });
+
+  it('keeps children the page does not render under a semantic scope, as Playwright does', async () => {
+    const children = ['basic', null, 'pro', 'team'];
+    expect(await playwright(page.getByTestId('plans').locator(':scope > *'))).toEqual(children);
+    expect(await located(css(':scope > *', query({ kind: 'testId', value: exact('plans') })))).toEqual(children);
+    expect(await located(css(':scope > *', byRole('list', 'Plans')))).toEqual(children);
   });
 
   it('follows its scope into a frame, and finds nothing under a scope a hidden frame hides', async () => {

@@ -175,6 +175,12 @@ export interface ReadRequest {
   readonly narrowWithin?: readonly string[];
   readonly watch?: number;
   readonly scopeChains?: readonly (readonly string[])[];
+  readonly keepWithin?: readonly ScopedKeep[];
+}
+
+export interface ScopedKeep {
+  readonly scopes: readonly string[];
+  readonly selector: string;
 }
 
 const LOCATE_WATCH_KEY = 'e2e.locateWatch';
@@ -225,7 +231,7 @@ export async function unchangedSinceLocate(page: CdpPage, frameId: string, watch
   return answer?.value === true;
 }
 
-const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatterns, collectValued, labelPatterns, narrow, narrowWithin, watch, scopeChains) {
+const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatterns, collectValued, labelPatterns, narrow, narrowWithin, watch, scopeChains, keepWithin) {
   if (typeof watch === 'number') (${locateWatch.toString()})(true, watch, ${JSON.stringify(CLOSED_SHADOW_ROOTS_KEY)}, ${JSON.stringify(LOCATE_WATCH_KEY)});
   const readSemantics = ${readSemanticsFunction.toString()};
   const encodeJsonTransfer = ${encodeJsonTransfer.toString()};
@@ -244,6 +250,7 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
   const getFirstElementChild = Object.getOwnPropertyDescriptor(Element.prototype, 'firstElementChild')?.get;
   const getNextElementSibling = Object.getOwnPropertyDescriptor(Element.prototype, 'nextElementSibling')?.get;
   const getShadowRoot = Object.getOwnPropertyDescriptor(Element.prototype, 'shadowRoot')?.get;
+  const getInputValue = typeof HTMLInputElement === 'function' ? Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.get : undefined;
   const rawGetAttribute = Element.prototype.getAttribute;
   const getRootNodeFn = nodeProto ? Object.getOwnPropertyDescriptor(nodeProto, 'getRootNode')?.value : undefined;
   const nodeTypeOf = (node) => (getNodeType ? getNodeType.call(node) : node.nodeType);
@@ -271,7 +278,7 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
       return full;
     }
     if (name === 'INPUT' && (root.type === 'submit' || root.type === 'button' || root.type === 'reset')) {
-      full = root.value;
+      full = getInputValue ? getInputValue.call(root) : root.value;
     } else {
       for (let child = firstChildOf(root); child !== null; child = nextSiblingOf(child)) {
         if (nodeTypeOf(child) === 3) full += child.nodeValue || '';
@@ -343,6 +350,20 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
       continue;
     }
     for (const element of found) keep.add(element);
+  }
+  const kept = globalThis[Symbol.for(registryKey)];
+  for (const { scopes, selector } of Array.isArray(keepWithin) ? keepWithin : []) {
+    const roots = [];
+    for (const id of scopes) {
+      const element = kept?.get(id)?.deref();
+      if (element !== undefined && element.isConnected) roots.push(element);
+    }
+    if (roots.length === 0) continue;
+    try {
+      for (const element of querySelectorAllDeep(roots, selector, queryXPath)) keep.add(element);
+    } catch {
+      continue;
+    }
   }
   if (document.documentElement === null) {
     const empty = encodeJsonTransfer({ nodes: [], ids: [], truncated: false, href: location.href, title: '', viewport: { width: innerWidth, height: innerHeight }, scroll: { x: scrollX, y: scrollY }, selected: {}, invalid }, base64);
@@ -603,6 +624,7 @@ export async function readDocument(page: CdpPage, frameId: string, settings: Rea
     { value: request.narrowWithin ?? [] },
     { value: request.watch ?? null },
     { value: request.scopeChains ?? [] },
+    { value: request.keepWithin ?? [] },
   ];
   if (!enterFrames) {
     const value: unknown = (await page.callFunction(frameId, PAGE_READ, args)).value;
@@ -669,6 +691,7 @@ export interface Walk {
   readonly narrowWithin?: readonly string[];
   readonly watch?: number;
   readonly scopeChains?: readonly (readonly string[])[];
+  readonly keepWithin?: readonly ScopedKeep[];
   readonly deadline: number;
   readonly signal: AbortSignal;
 }
@@ -750,6 +773,7 @@ async function readFrame(walk: Walk, frameId: string, depth: number, budget: num
       ...(depth === 0 && walk.narrow !== undefined ? { narrow: walk.narrow, ...(walk.narrowWithin === undefined ? {} : { narrowWithin: walk.narrowWithin }) } : {}),
       ...(depth === 0 && walk.watch !== undefined ? { watch: walk.watch } : {}),
       ...(depth === 0 && walk.scopeChains !== undefined ? { scopeChains: walk.scopeChains } : {}),
+      ...(depth === 0 && walk.keepWithin !== undefined ? { keepWithin: walk.keepWithin } : {}),
     }),
     until - Date.now(),
     walk.signal,

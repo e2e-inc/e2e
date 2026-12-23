@@ -656,10 +656,13 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     }
   };
 
+  const SVG_METADATA_TAGS: ReadonlySet<string> = new Set(['title', 'desc', 'metadata']);
+
   const foreignTextOf = (node: Element, inRun: boolean, before: string): string => {
     if (isUnrendered(node)) return '';
     if (node instanceof HTMLElement) return isInlineLevel(styleOf(node)!) ? shadowTextOf(node) : `\n${shadowTextOf(node)}\n`;
     const svg = node.namespaceURI === 'http://www.w3.org/2000/svg';
+    if (svg && SVG_METADATA_TAGS.has(localOf(node))) return '';
     const starts = svg && !inRun && localOf(node) === 'text';
     const run = inRun || starts || !svg;
     const style = styleOf(node);
@@ -878,7 +881,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       const line = el as SVGLineElement;
       points = [[line.x1.animVal.value, line.y1.animVal.value], [line.x2.animVal.value, line.y2.animVal.value]];
     } else if (tag === 'polyline' || tag === 'polygon') {
-      const list = (el as SVGPolylineElement).points;
+      const list = (el as SVGPolylineElement).animatedPoints;
       points = Array.from({ length: list.numberOfItems }, (_, k): Point => [list.getItem(k).x, list.getItem(k).y]);
     }
     return points === null || points.length === 0 ? mappedBox(matrix, box, 0) : boxAround(points.map((point) => mappedPoint(matrix, point)));
@@ -896,7 +899,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       if (!shape.startsWith('M')) return undefined;
       joins = !/^Mnn(?:L?nn|[HV]n)$/.test(shape);
     } else if (tag === 'polyline' || tag === 'polygon') {
-      const points = (el as SVGPolylineElement).points.numberOfItems;
+      const points = (el as SVGPolylineElement).animatedPoints.numberOfItems;
       if (points === 0) return undefined;
       joins = tag === 'polygon' || points !== 2;
     } else if (tag !== 'line' && (box.width <= 0 || box.height <= 0)) {
@@ -1214,6 +1217,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
         .filter((text) => text !== '')
         .join(' ');
     }
+    if (tagOf(el) === 'OUTPUT') return (getAttr(el, 'title') ?? '').trim();
     if (!native) return null;
     if (el instanceof HTMLInputElement && el.type === 'file') return 'Choose File';
     const title = (el.getAttribute('title') ?? '').trim();
@@ -1237,8 +1241,9 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
 
   const excludedDescendantNameOf = (el: Element, walk: NameWalk): string => {
     const caption = namingChildOf(el);
-    if (caption !== undefined) return contentNameOf(caption, styleOf(caption), { ...walk, fromContent: false });
-    return getAttr(el, 'title')?.trim() ?? '';
+    if (caption === undefined) return getAttr(el, 'title')?.trim() ?? '';
+    const hiddenAllowed = walk.hiddenAllowed || isReferenceHidden(caption);
+    return contentNameOf(caption, styleOf(caption), { ...walk, fromContent: false, hiddenAllowed });
   };
 
   const childrenNameOf = (el: Element, walk: NameWalk): string => {
@@ -1250,7 +1255,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
         if (walk.hiddenAllowed || !foldsChild(el, child)) out += child.nodeValue ?? '';
         continue;
       }
-      if (!(child instanceof Element) || child instanceof SVGTitleElement || child instanceof SVGDescElement) continue;
+      if (!(child instanceof Element) || (!walk.hiddenAllowed && (child instanceof SVGTitleElement || child instanceof SVGDescElement))) continue;
       const style = styleOf(child);
       const token = contentNameOf(child, style, walk);
       const block = tagOf(child) === 'BR' || (style?.display ?? 'inline') !== 'inline';

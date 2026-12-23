@@ -108,7 +108,7 @@ export interface NodeOps {
   aimWithin(left: number, top: number, right: number, bottom: number): ActionableProbe;
   checkFrameOwner(inert: boolean): Readiness;
   fillValue(value: string): Promise<FillOutcome>;
-  commitSetValue(value: string): Readiness;
+  commitSetValue(value: string): Readiness | 'replaced';
   checkState(want: boolean): CheckState;
   fileInputState(count: number): FileInputState;
 }
@@ -253,6 +253,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   const isHtmlEl = (el: Element): el is HTMLElement => namespaceOf(el) === 'http://www.w3.org/1999/xhtml';
   const isSvgEl = (el: Element): el is SVGElement => namespaceOf(el) === 'http://www.w3.org/2000/svg';
   const isMathEl = (el: Element): el is MathMLElement => typeof MathMLElement === 'function' && namespaceOf(el) === 'http://www.w3.org/1998/Math/MathML';
+  const isHtmlSvgOrMathEl = (el: Element): el is HTMLElement | SVGElement | MathMLElement => isHtmlEl(el) || isSvgEl(el) || isMathEl(el);
   const isInput = (el: Element): el is HTMLInputElement => isHtmlEl(el) && tagOf(el).toLowerCase() === 'input';
   const isTextArea = (el: Element): el is HTMLTextAreaElement => isHtmlEl(el) && tagOf(el).toLowerCase() === 'textarea';
   const isSelect = (el: Element): el is HTMLSelectElement => isHtmlEl(el) && tagOf(el).toLowerCase() === 'select';
@@ -649,6 +650,14 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     }
     if (elMatches(option, ':disabled') || isAriaDisabled(option)) return { ok: false, reason: `option being selected is not enabled: ${JSON.stringify(optionLabelOf(option))} is disabled` };
     return { index };
+  };
+  const selectReadiness = (element: Element, wanted: WantedOption, shown: boolean): Readiness => {
+    if (isDisabled(element)) return { ok: false, reason: 'it is disabled' };
+    if (isInert(element)) return { ok: false, reason: 'it is inert (a modal or the app blocks it)' };
+    if (!shown) return { ok: false, reason: 'it is not visible' };
+    if (!isSelect(element)) return { ok: false, reason: 'Element is not a <select> element', final: true };
+    const found = findOption(element, wanted);
+    return 'index' in found ? { ok: true } : found;
   };
   const labelled = (target: Element = live()): Element => {
     const element = widgetOf(target);
@@ -1060,7 +1069,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const wasFocused = holdsFocus(target);
       const prevRoot = rootNodeOf(target);
       const prevActive = isDocument(prevRoot) || isShadowRoot(prevRoot) ? prevRoot.activeElement : ownerDocOf(target).activeElement;
-      if (isEditableEl(target) && !wasFocused && prevActive !== null && isHtmlEl(prevActive)) {
+      if (isEditableEl(target) && !wasFocused && prevActive !== null && isHtmlSvgOrMathEl(prevActive)) {
         prevActive.blur();
       }
       let took = false;
@@ -1068,7 +1077,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
         if (event.target === target) took = true;
       };
       prevRoot.addEventListener('focus', onFocus, true);
-      if (isHtmlEl(target) || isSvgEl(target) || isMathEl(target)) {
+      if (isHtmlSvgOrMathEl(target)) {
         target.focus();
         target.focus();
       }
@@ -1158,18 +1167,13 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       return aria === 'true';
     },
     checkSelect(wanted) {
-      const element = labelled();
-      if (isDisabled(element)) return { ok: false, reason: 'it is disabled' };
-      if (isInert(element)) return { ok: false, reason: 'it is inert (a modal or the app blocks it)' };
-      if (!visible(element)) return { ok: false, reason: 'it is not visible' };
-      if (!isSelect(element)) return { ok: false, reason: 'Element is not a <select> element', final: true };
-      const found = findOption(element, wanted);
-      return 'index' in found ? { ok: true } : found;
+      const matched = live();
+      return selectReadiness(labelled(matched), wanted, visible(matched));
     },
     selectOption(wanted) {
-      const ready = ops.checkSelect(wanted);
+      const element = labelled();
+      const ready = selectReadiness(element, wanted, true);
       if (!ready.ok) return ready;
-      const element = live();
       if (!isSelect(element)) return { ok: false, reason: 'Element is not a <select> element', final: true };
       const found = findOption(element, wanted);
       if (!('index' in found)) return found;
@@ -1387,11 +1391,14 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     },
     async stableBox(wait = true) {
       const element = live();
+      const steady = elMatches(element, 'input, textarea, select') || isEditableEl(element)
+        ? element
+        : elClosest(element, 'button, [role=button], [role=checkbox], [role=radio]') ?? element;
       const read = () => {
         const ownBox = ops.box() ?? contentsBox(element);
         if (!isClippedHiddenCheckbox(element)) {
           if (ownBox === null) return null;
-          const { left, top, width, height } = elRect(element);
+          const { left, top, width, height } = elRect(steady);
           return { own: ownBox, point: null, left, top, width, height };
         }
         if (ownBox !== null && ownPointReachable(element, ownBox)) {
@@ -1421,14 +1428,14 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
         return rawGetAnimations !== undefined ? rawGetAnimations.call(el) : [];
       };
       const animated = (now = false): boolean => {
-        for (let at: Element | null = element; at !== null; at = flatParent(at)) {
+        for (let at: Element | null = steady; at !== null; at = flatParent(at)) {
           if (animationsOf(at).some((animation) => (animation.pending || animation.playState === 'running') && mayAffectGeometry(animation, now))) return true;
         }
         return false;
       };
       const pendingAnimation = (): boolean => {
         if (document.visibilityState === 'hidden') return false;
-        for (let at: Element | null = element; at !== null; at = flatParent(at)) {
+        for (let at: Element | null = steady; at !== null; at = flatParent(at)) {
           if (animationsOf(at).some((animation) => animation.playState === 'running' && animation.pending && animation.timeline !== null && animation.timeline.currentTime !== null && mayAffectGeometry(animation))) return true;
         }
         return false;
@@ -1468,12 +1475,14 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
         before.top !== after.top ||
         before.width !== after.width ||
         before.height !== after.height ||
-        before.own?.x !== after.own?.x ||
-        before.own?.y !== after.own?.y ||
-        before.own?.width !== after.own?.width ||
-        before.own?.height !== after.own?.height ||
-        before.point?.x !== after.point?.x ||
-        before.point?.y !== after.point?.y;
+        steady === element && (
+          before.own?.x !== after.own?.x ||
+          before.own?.y !== after.own?.y ||
+          before.own?.width !== after.own?.width ||
+          before.own?.height !== after.own?.height ||
+          before.point?.x !== after.point?.x ||
+          before.point?.y !== after.point?.y
+        );
       await frame();
       let after = read();
       let moving = false;
@@ -1675,6 +1684,8 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const checked = validateDirectValue(element, value);
       if (!checked.ok) return checked;
       element.focus();
+      const doc = ownerDocOf(element);
+      if (!element.isConnected && doc.activeElement !== null && doc.activeElement !== doc.body) return 'replaced';
       live(false);
       const nativeSet = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
       if (nativeSet !== undefined) nativeSet.call(element, checked.value);
@@ -1872,10 +1883,13 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
   const rawTextContent: ((this: Node) => string | null) | undefined = nodeDescriptor('textContent')?.get;
   const rawGetRootNode = nodeDescriptor('getRootNode')?.value as ((this: Node) => Node) | undefined;
   const rawMatches = Element.prototype.matches;
+  const rawQuerySelectorAll = Element.prototype.querySelectorAll;
   const rawChecked: ((this: HTMLInputElement) => boolean) | undefined = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'checked')?.get;
   const rawSelected: ((this: HTMLOptionElement) => boolean) | undefined = Object.getOwnPropertyDescriptor(HTMLOptionElement.prototype, 'selected')?.get;
+  const rawInputValue: ((this: HTMLInputElement) => string) | undefined = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.get;
   const checkedOf = (input: HTMLInputElement): boolean => (rawChecked !== undefined ? rawChecked.call(input) : input.checked);
   const selectedOf = (option: HTMLOptionElement): boolean => (rawSelected !== undefined ? rawSelected.call(option) : option.selected);
+  const inputValueOf = (input: HTMLInputElement): string => (rawInputValue !== undefined ? rawInputValue.call(input) : input.value);
   const nodeTypeOf = (node: Node): number => (rawNodeType !== undefined ? rawNodeType.call(node) : node.nodeType);
   const firstElChild = (node: QueryRoot | Element): Element | null => (nodeTypeOf(node) === 1 && rawFirstElementChild !== undefined ? rawFirstElementChild.call(node as Element) : node.firstElementChild);
   const nextElSibling = (el: Element): Element | null => (rawNextElementSibling !== undefined ? rawNextElementSibling.call(el) : el.nextElementSibling);
@@ -1937,9 +1951,10 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     }
     return cursor + 1;
   };
-  const hasScopePseudo = (source: string): boolean => {
+  const hasScopePseudo = (source: string, nested = false): boolean => {
     let quote = '';
     let bracketDepth = 0;
+    let parenDepth = 0;
     for (let index = 0; index < source.length; index += 1) {
       const char = source[index]!;
       if (char === '\\') {
@@ -1962,7 +1977,12 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         if (bracketDepth > 0) bracketDepth -= 1;
         continue;
       }
-      if (bracketDepth === 0 && source.slice(index, index + 6).toLowerCase() === ':scope' && !/[a-zA-Z0-9_-]/.test(source[index + 6] ?? '')) return true;
+      if (bracketDepth > 0) continue;
+      if (char === '(' || char === ')') {
+        parenDepth = Math.max(0, parenDepth + (char === '(' ? 1 : -1));
+        continue;
+      }
+      if ((nested || parenDepth === 0) && source.slice(index, index + 6).toLowerCase() === ':scope' && !/[a-zA-Z0-9_-]/.test(source[index + 6] ?? '')) return true;
     }
     return false;
   };
@@ -2178,7 +2198,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         return full;
       }
       if (el instanceof HTMLInputElement && (el.type === 'submit' || el.type === 'button' || el.type === 'reset')) {
-        full = el.value;
+        full = inputValueOf(el);
         textCache.set(root, full);
         return full;
       }
@@ -2203,6 +2223,8 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         const code = Number.parseInt(hex[0], 16);
         out += String.fromCodePoint(code > 0x10ffff ? 0xfffd : code);
         i = cssEscapeEnd(body, i) - 1;
+      } else if (cssEscapes && ch === '\\' && /[\n\f\r]/.test(body[i + 1] ?? '')) {
+        i += body[i + 1] === '\r' && body[i + 2] === '\n' ? 2 : 1;
       } else if (ch === '\\' && i + 1 < body.length) {
         const next = body[i + 1]!;
         out += escapes.get(next) ?? next;
@@ -2218,7 +2240,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       const el = node as Element;
       if (skipForText(el)) return [];
       if (el instanceof HTMLInputElement && (el.type === 'submit' || el.type === 'button' || el.type === 'reset')) {
-        return [el.value];
+        return [inputValueOf(el)];
       }
     }
     const runs: string[] = [];
@@ -2454,7 +2476,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     listText: string,
     scope: Element | null,
     limit: Element | null,
-    allowLimit: boolean,
+    expanded: boolean,
     queryRoot: QueryRoot,
     light = false,
   ): boolean => {
@@ -2466,10 +2488,10 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       for (const parsed of compounds) {
         document.createDocumentFragment().querySelector(replaceScopePseudo(parsed.css));
       }
-      return { compounds, combinators: raw.combinators, scoped: hasScopePseudo(trimmedItem), widensRoot: compounds.some((parsed) => hasScopePseudo(parsed.css)) };
+      return { compounds, combinators: raw.combinators, scoped: hasScopePseudo(trimmedItem, true), widensRoot: compounds.some((parsed) => hasScopePseudo(parsed.css, true)) };
     });
     return items.some(({ compounds, combinators, scoped, widensRoot }) =>
-      matchesFrom(element, compounds, combinators, compounds.length - 1, scope, limit, allowLimit || scoped, widensRoot ? widenForScope(queryRoot) : queryRoot, light));
+      matchesFrom(element, compounds, combinators, compounds.length - 1, scope, limit, expanded || scoped, expanded || widensRoot, widensRoot ? widenForScope(queryRoot) : queryRoot, light));
   };
   const hasLeadingCombinator = (source: string): boolean => {
     let quote = '';
@@ -2509,7 +2531,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
   const bindsScope = (innerSelector: string): boolean => {
     let binds = bindsScopeCache.get(innerSelector);
     if (binds === undefined) {
-      binds = hasScopePseudo(innerSelector) || hasLeadingCombinator(innerSelector);
+      binds = hasScopePseudo(innerSelector, true) || hasLeadingCombinator(innerSelector);
       bindsScopeCache.set(innerSelector, binds);
     }
     return binds;
@@ -2548,6 +2570,24 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     byKey.set(key, picked);
     return picked;
   };
+  const nestedScopeCache = new WeakMap<Element, Map<string, ReadonlySet<Element>>>();
+  const matchesBase = (element: Element, compound: string, scope: Element | null): boolean => {
+    if (hasScopePseudo(compound)) return element === scope && elMatches(element, replaceScopePseudo(compound));
+    if (!hasScopePseudo(compound, true)) return elMatches(element, compound);
+    if (scope === null) return false;
+    if (element === scope) return elMatches(element, compound);
+    let byCompound = nestedScopeCache.get(scope);
+    if (byCompound === undefined) {
+      byCompound = new Map();
+      nestedScopeCache.set(scope, byCompound);
+    }
+    let matched = byCompound.get(compound);
+    if (matched === undefined) {
+      matched = new Set(rawQuerySelectorAll.call(scope, compound));
+      byCompound.set(compound, matched);
+    }
+    return matched.has(element);
+  };
   let layoutScores: Map<Element, number> | undefined;
   let leadIs: { readonly pseudo: PwPseudo; readonly scores: Map<Element, number> | undefined } | undefined;
   const withLayoutScores = <T,>(scores: Map<Element, number> | undefined, run: () => T): T => {
@@ -2562,15 +2602,12 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     parsed: { readonly css: string; readonly pseudos: readonly PwPseudo[] },
     scope: Element | null,
     limit: Element | null,
-    allowLimit: boolean,
+    expanded: boolean,
     queryRoot: QueryRoot,
     light = false,
   ): boolean => {
     const { css: compound, pseudos } = parsed;
-    const baseOk = hasScopePseudo(compound)
-      ? element === scope && elMatches(element, replaceScopePseudo(compound))
-      : elMatches(element, compound);
-    if (!baseOk) return false;
+    if (!matchesBase(element, compound, scope)) return false;
     for (const pseudo of pseudos) {
       if (pseudo.kind === 'visible') {
         if (!isVisible(element)) return false;
@@ -2583,12 +2620,12 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       } else if (pseudo.kind === 'has') {
         if (css(element, pseudo.arg, light).length === 0) return false;
       } else if (pseudo.kind === 'not') {
-        if (matchesSelectorList(element, pseudo.arg, scope, limit, allowLimit, queryRoot, light)) return false;
+        if (matchesSelectorList(element, pseudo.arg, scope, limit, expanded, queryRoot, light)) return false;
       } else if (pseudo.kind === 'is') {
-        const matchesList = (): boolean => matchesSelectorList(element, pseudo.arg, scope, limit, allowLimit, queryRoot, light);
+        const matchesList = (): boolean => matchesSelectorList(element, pseudo.arg, scope, limit, expanded, queryRoot, light);
         if (!(pseudo === leadIs?.pseudo ? withLayoutScores(leadIs.scores, matchesList) : matchesList())) return false;
       } else if (pseudo.kind === 'light') {
-        if (!matchesSelectorList(element, pseudo.arg, scope, limit, allowLimit, queryRoot, true)) return false;
+        if (!matchesSelectorList(element, pseudo.arg, scope, limit, expanded, queryRoot, true)) return false;
       } else if (pseudo.kind === 'nth-match') {
         if (element !== nthMatchPick(queryRoot, scope, pseudo.arg, pseudo.index, light)) return false;
       } else if (isLayoutPseudo(pseudo)) {
@@ -2607,31 +2644,32 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     scope: Element | null,
     limit: Element | null,
     allowLimit: boolean,
+    expanded: boolean,
     queryRoot: QueryRoot,
     light = false,
   ): boolean => {
     if (!allowLimit && element === limit) return false;
-    if (!matchesCompound(element, compounds[at]!, scope, limit, allowLimit, queryRoot, light)) return false;
+    if (!matchesCompound(element, compounds[at]!, scope, limit, expanded, queryRoot, light)) return false;
     if (at === 0) return true;
     if (element === limit) return false;
     switch (combinators[at - 1]) {
       case '>': {
         const parent = light ? parentElOf(element) : parentOf(element);
-        return parent !== null && matchesFrom(parent, compounds, combinators, at - 1, scope, limit, allowLimit, queryRoot, light);
+        return parent !== null && matchesFrom(parent, compounds, combinators, at - 1, scope, limit, allowLimit, expanded, queryRoot, light);
       }
       case '+': {
         const previous = prevElSibling(element);
-        return previous !== null && matchesFrom(previous, compounds, combinators, at - 1, scope, limit, allowLimit, queryRoot, light);
+        return previous !== null && matchesFrom(previous, compounds, combinators, at - 1, scope, limit, allowLimit, expanded, queryRoot, light);
       }
       case '~': {
         for (let previous = prevElSibling(element); previous !== null; previous = prevElSibling(previous)) {
-          if (matchesFrom(previous, compounds, combinators, at - 1, scope, limit, allowLimit, queryRoot, light)) return true;
+          if (matchesFrom(previous, compounds, combinators, at - 1, scope, limit, allowLimit, expanded, queryRoot, light)) return true;
         }
         return false;
       }
       default: {
         for (let ancestor = light ? parentElOf(element) : parentOf(element); ancestor !== null; ancestor = light ? parentElOf(ancestor) : parentOf(ancestor)) {
-          if (matchesFrom(ancestor, compounds, combinators, at - 1, scope, limit, allowLimit, queryRoot, light)) return true;
+          if (matchesFrom(ancestor, compounds, combinators, at - 1, scope, limit, allowLimit, expanded, queryRoot, light)) return true;
           if (ancestor === limit) break;
         }
         return false;
@@ -2762,7 +2800,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       const terminal = compounds.at(-1)!;
       const terminalLight = !light && terminal.css === '*'
         && terminal.pseudos.find((p) => p.kind === 'is' || p.kind === 'light' || p.kind === 'nth-match')?.kind === 'light';
-      const widensRoot = compounds.some((parsed) => hasScopePseudo(parsed.css));
+      const widensRoot = compounds.some((parsed) => hasScopePseudo(parsed.css, true));
       return { compounds, combinators: raw.combinators, scoped: hasOuterScope(compounds), leadingSibling, terminalLight, widensRoot };
     });
     const scoped = items.some((item) => item.scoped);
@@ -2795,7 +2833,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       validateItems(items);
       if (candidates.length === 0) return [];
     }
-    if (!scoped && !hasPseudo && items.every((item) => item.combinators.length === 0)) return candidates.filter((element) => elMatches(element, text));
+    if (!scoped && !hasPseudo && !hasScopePseudo(text, true) && items.every((item) => item.combinators.length === 0)) return candidates.filter((element) => elMatches(element, text));
     const scores = new Map<Element, number>();
     const leadScores = new Map<Element, number>();
     const soleTerminal = items.length === 1 ? items[0]!.compounds.at(-1) : undefined;
@@ -2807,7 +2845,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       return items.some((item) => {
         if (fromSibling && !item.leadingSibling) return false;
         if (item.terminalLight && rootNodeOf(element) !== scopeRootNode) return false;
-        return matchesFrom(element, item.compounds, item.combinators, item.compounds.length - 1, from, limit, item.scoped, item.widensRoot ? widenedRoot : scope, light);
+        return matchesFrom(element, item.compounds, item.combinators, item.compounds.length - 1, from, limit, item.scoped, item.widensRoot, item.widensRoot ? widenedRoot : scope, light);
       });
     }));
     leadIs = outerLead;
@@ -3343,12 +3381,15 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         return getAttr(el, 'alt') ?? getAttr(el, 'title') ?? '';
       }
       if (el instanceof HTMLInputElement && (el.type === 'button' || el.type === 'submit' || el.type === 'reset')) {
-        if (el.value.trim() !== '') return el.value.trim();
+        const value = inputValueOf(el).trim();
+        if (value !== '') return value;
         if (el.type === 'submit') return 'Submit';
         if (el.type === 'reset') return 'Reset';
         const btnTitle = getAttr(el, 'title');
         return btnTitle === null ? '' : btnTitle.trim();
       }
+      const output = outputTextOf(el, presentational, visited);
+      if (output !== null) return output;
       if (embedded) {
         const native = nativeControlTextOf(el, visited);
         if (native !== null) return native;
@@ -3449,7 +3490,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
           if (v !== '') parts.push(v);
         } else if (nodeTypeOf(child) === 1) {
           const childEl = child as Element;
-          if (childEl instanceof SVGTitleElement || childEl instanceof SVGDescElement) continue;
+          if (!hiddenAllowed && (childEl instanceof SVGTitleElement || childEl instanceof SVGDescElement)) continue;
           const childStyle = getComputedStyle(childEl);
           if (!hiddenAllowed && hiddenFromName(childEl, childStyle)) {
             visited.add(childEl);
@@ -3502,6 +3543,12 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     ]);
     const PLACEHOLDER_INPUT_TYPES = new Set(['text', 'password', 'number', 'search', 'tel', 'email', 'url']);
     const NATIVE_CONTROL_TAGS = new Set(['INPUT', 'TEXTAREA', 'SELECT', 'METER', 'PROGRESS']);
+    const outputTextOf = (el: Element, presentational: boolean, visited: Set<Element>): string | null => {
+      if (presentational || tagOf(el) !== 'OUTPUT' || labelledByTargetsOf(el).length > 0) return null;
+      const labels = labelsOf(el);
+      if (labels.length === 0) return getAttr(el, 'title') ?? '';
+      return labels.map((label) => normalizeText(rawAccTextOf(label, visited, false, includeHidden || isAriaHidden(label), false))).filter(Boolean).join(' ');
+    };
     const nativeControlTextOf = (el: Element, visited: Set<Element>): string | null => {
       if (isPresentationalRole(implicitRoleOf(el))) return null;
       const labels = labelsOf(el);
@@ -3534,7 +3581,8 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       if (isHtmlNs && local === 'input') {
         const input = el as Partial<HTMLInputElement>;
         if (input.type === 'button' || input.type === 'submit' || input.type === 'reset') {
-          if (typeof input.value === 'string' && input.value.trim() !== '') return normalizeText(input.value);
+          const value = inputValueOf(el as HTMLInputElement);
+          if (value.trim() !== '') return normalizeText(value);
           if (input.type === 'submit') return 'Submit';
           if (input.type === 'reset') return 'Reset';
           const btnTitle = getAttr(el, 'title');

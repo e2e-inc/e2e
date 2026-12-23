@@ -1,6 +1,6 @@
 import { chromium, type Browser, type Page } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { LocatorExpression } from '@e2e-dev/core/engine';
+import type { LocatorExpression, TextPattern } from '@e2e-dev/core/engine';
 import { call, openHandle, startWorker, testPage, type AnySurface, type AnyWorker, type OpenedHandle } from '../helpers/harness.ts';
 import { querySelectorAllDeep, queryXPath } from '../../src/chromium/in-page/node-ops.ts';
 
@@ -175,6 +175,24 @@ describe('Chromium CDP selector and role-query parity', () => {
     expect(await rawIds('role=option[selected=true]')).toEqual(['pro']);
   });
 
+  it('reads a button input\'s text from its native value, not a value getter the page defines on it, as Playwright does', async () => {
+    await setBoth('<input type="button" value="Visa ending 1234" data-key="pm_1" data-testid="visa">', () => {
+      const visa = document.querySelector<HTMLInputElement>('[data-testid=visa]')!;
+      Object.defineProperty(visa, 'value', { configurable: true, get: () => visa.dataset['key'] });
+    });
+    const byHasText = (hasText: TextPattern): LocatorExpression => ({ kind: 'filter', source: byRole('button'), hasText });
+    expect(await pwPage.getByText('Visa ending 1234', { exact: true }).count()).toBe(1);
+    expect((await handle.locate({ kind: 'query', query: { kind: 'text', value: { kind: 'string', value: 'Visa ending 1234', exact: true } } }, op)).map((node) => node.testId)).toEqual(['visa']);
+    expect(await pwPage.getByRole('button').filter({ hasText: /Visa/ }).count()).toBe(1);
+    expect((await handle.locate(byHasText({ kind: 'regexp', source: 'Visa', flags: '' }), op)).map((node) => node.testId)).toEqual(['visa']);
+    expect(await pwPage.getByRole('button').filter({ hasText: 'pm_1' }).count()).toBe(0);
+    expect(await handle.locate(byHasText({ kind: 'string', value: 'pm_1', exact: false }), op)).toEqual([]);
+    for (const selector of ['text="Visa ending 1234"', 'role=button[name="Visa ending 1234"]']) {
+      expect(await pwPage.locator(selector).count(), selector).toBe(1);
+      expect(await rawIds(selector), selector).toEqual(['visa']);
+    }
+  });
+
   it('finds a native optgroup by the name its label attribute gives, as Playwright does', async () => {
     await setBoth(`
       <select multiple aria-label="Sessions">
@@ -196,6 +214,17 @@ describe('Chromium CDP selector and role-query parity', () => {
     expect((await handle.locate(byRole('table', 'Projects'), op)).map((node) => [node.testId, node.name])).toEqual([['projects', 'Projects']]);
     await expectSameAsPlaywright('role=table[name="Projects"s]', ['projects']);
     await expectSameAsPlaywright('role=table[name="Invoices"s]', ['captioned']);
+  });
+
+  it("aligns raw role= names read through aria-labelledby from an svg's desc only when the svg is hidden", async () => {
+    await setBoth(`
+      <button aria-labelledby="hidden-chart" data-testid="hidden-chart-ref">Details</button>
+      <svg id="hidden-chart" style="display:none"><desc>Sales</desc><text>Up 20%</text></svg>
+      <button aria-labelledby="shown-chart" data-testid="shown-chart-ref">Details</button>
+      <svg id="shown-chart" width="10" height="10"><desc>Costs</desc><text>Down 5%</text></svg>
+    `);
+    await expectSameAsPlaywright('role=button[name="Sales Up 20%"s]', ['hidden-chart-ref']);
+    await expectSameAsPlaywright('role=button[name="Down 5%"s]', ['shown-chart-ref']);
   });
 
   it('aligns raw role= names that hold a presentational icon, whose alt and title add nothing', async () => {
@@ -435,6 +464,17 @@ describe('Chromium CDP selector and role-query parity', () => {
     }
   });
 
+  it('leaves an <output> in a label out of the name the label gives its control, as Playwright does', async () => {
+    await setBoth(`
+      <label>Budget <input type="range" value="100" data-testid="budget"> <output>100</output></label>
+      <input type="range" aria-labelledby="level" data-testid="level"><output id="level" title="Volume">7</output>
+    `);
+    expect((await handle.locate(byRole('slider', 'Budget'), op)).map((node) => [node.testId, node.name])).toEqual([['budget', 'Budget']]);
+    expect(await pwPage.getByRole('slider', { name: 'Budget', exact: true }).count()).toBe(1);
+    await expectSameAsPlaywright('role=slider[name="Budget"]', ['budget']);
+    await expectSameAsPlaywright('role=slider[name="Volume"]', ['level']);
+  });
+
   it('aligns anchored regex text matching and shadow-root text suppression', async () => {
     await setBoth(
       '<button data-testid="outer">Save <span>or <b data-testid="deep">Save</b> as</span></button><div id="shadow-text" data-testid="shadow-text-host"></div>',
@@ -498,6 +538,17 @@ describe('Chromium CDP selector and role-query parity', () => {
     expect(await pwPage.getByTestId('account').filter({ has: pwPreferred.getByTestId('vip') }).count()).toBe(1);
     expect((await handle.locate(preferred, op)).map((node) => node.testId)).toEqual(['profile']);
     expect(await handle.locate({ kind: 'filter', source: byTestId('account'), has: byTestId('vip', preferred) }, op)).toHaveLength(1);
+  });
+
+  it('keeps a selector list inside a has filter in document order across an open shadow root, as outside the filter', async () => {
+    await setBoth('<article data-testid="ticket"><issue-tools></issue-tools><button>Reply</button></article>', () => {
+      document.querySelector('issue-tools')!.attachShadow({ mode: 'open' }).innerHTML = '<a href="#">Details</a>';
+    });
+    const ticket: LocatorExpression = { kind: 'query', query: { kind: 'testId', value: { kind: 'string', value: 'ticket', exact: true } } };
+    const reply = { kind: 'string', value: 'Reply', exact: false } as const;
+    expect(await pwPage.getByTestId('ticket').filter({ has: pwPage.locator('a,button').last().filter({ hasText: 'Reply' }) }).count()).toBe(1);
+    const lastReply: LocatorExpression = { kind: 'filter', source: { kind: 'index', index: 'last', source: rawSelector('a,button') }, hasText: reply };
+    expect(await handle.locate({ kind: 'filter', source: ticket, has: lastReply }, op)).toHaveLength(1);
   });
 
   it("lists a scope host's own shadow matches before its slotted children's shadow matches", async () => {
@@ -585,6 +636,8 @@ describe('Chromium CDP selector and role-query parity', () => {
     await expectSameAsPlaywright('article:HAS-TEXT("First")', ['art']);
     await expectSameAsPlaywright('time:text-is("\\32 026-12-03")', ['date']);
     await expectSameAsPlaywright('time:has-text("\\32 026")', ['date']);
+    await expectSameAsPlaywright('article:has-text("Fi\\\nrst")', ['art']);
+    await expectSameAsPlaywright('time:text-is("2026-\\\r\n12-03")', ['date']);
     await expectSameAsPlaywright('text="\\32 026-12-03"', []);
     await expectSameAsPlaywright('#box >> :SCOPE', ['box']);
     await expectSameAsPlaywright('#box >> :SCOPE > span', ['box-span']);
