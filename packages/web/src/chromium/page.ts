@@ -342,7 +342,7 @@ interface FrameState {
   mainWorldId: number | undefined;
   isolatedWorldId: number | undefined;
   isolated: Promise<number> | undefined;
-  functions: Map<string, { readonly contextId: number; readonly handle: Promise<string> }>;
+  functions: Map<number, Map<string, Promise<string>>>;
 }
 
 interface InflightRequest {
@@ -1012,16 +1012,21 @@ export class CdpPage {
     evaluate: () => Promise<{ readonly result: Protocol.Runtime.RemoteObject; readonly exceptionDetails?: Protocol.Runtime.ExceptionDetails }> = () =>
       frame.session.send('Runtime.evaluate', { expression: withOwnBuiltins(source), contextId }),
   ): Promise<string> {
-    const cached = frame.functions.get(source);
-    if (cached !== undefined && cached.contextId === contextId) return cached.handle;
+    let functions = frame.functions.get(contextId);
+    const cached = functions?.get(source);
+    if (cached !== undefined) return cached;
+    if (functions === undefined) {
+      functions = new Map();
+      frame.functions.set(contextId, functions);
+    }
     const handle = evaluate().then(({ result, exceptionDetails }) => {
       if (exceptionDetails !== undefined) throw new PageScriptError(thrown(exceptionDetails));
       if (result.objectId === undefined) throw new PageScriptError('the page could not install the engine function');
       return result.objectId;
     });
-    frame.functions.set(source, { contextId, handle });
+    functions.set(source, handle);
     handle.catch(() => {
-      if (frame.functions.get(source)?.handle === handle) frame.functions.delete(source);
+      if (functions.get(source) === handle) functions.delete(source);
     });
     return handle;
   }
@@ -2236,6 +2241,7 @@ export class CdpPage {
         if (frame.isolatedWorldId === executionContextId) {
           frame.isolatedWorldId = undefined;
           frame.isolated = undefined;
+          frame.functions.delete(executionContextId);
         }
       }),
       session.on('Runtime.executionContextsCleared', () => {
