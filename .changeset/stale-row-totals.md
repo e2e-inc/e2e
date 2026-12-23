@@ -1,0 +1,9 @@
+---
+'e2e': patch
+'@e2e-dev/core': patch
+---
+
+Fix `agent.act()` retrying a tap on the wrong row after a list reorders.
+In rows numbered like "1", "Row 1 of 2" or "Item 1/2", the tap now fails with
+`LOCATOR_NOT_FOUND` if the buttons are indistinguishable, even when the rows did
+not move, or if the original test ID disappears.

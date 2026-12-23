@@ -171,6 +171,70 @@ describe('agent action on a stale node', () => {
     expect(replaced.performedIds).toEqual([replaced.tappedId]);
   });
 
+  it('retries distinct buttons sharing a testId in positional rows', async () => {
+    const result = await runStaleTap({
+      observe: (gen) => [
+        listRow(gen, 'alpha', 'Row 1 of 2', { name: 'Save', testId: 'action' }),
+        listRow(gen, 'beta', 'Row 2 of 2', { name: 'Cancel', testId: 'action' }),
+      ],
+      targetId: (gen) => `btn-alpha-${gen}`,
+    });
+    expect(result.failure).toBeUndefined();
+    expect(result.performedIds).toEqual([result.tappedId, `btn-alpha-${result.counts.observe}`]);
+  });
+
+  it('follows a uniquely named button with a shared testId across bare row numbers', async () => {
+    const result = await runStaleTap({
+      observe: (gen, performs) => {
+        const alpha = { name: 'Delete Alpha', testId: 'delete' };
+        const beta = { name: 'Delete Beta', testId: 'delete' };
+        return performs === 0
+          ? [listRow(gen, 'alpha', '1', alpha), listRow(gen, 'beta', '2', beta)]
+          : [listRow(gen, 'beta', '1', beta), listRow(gen, 'alpha', '2', alpha)];
+      },
+      targetId: (gen) => `btn-alpha-${gen}`,
+    });
+    expect(result.failure).toBeUndefined();
+    expect(result.performedIds).toEqual([result.tappedId, `btn-alpha-${result.counts.observe}`]);
+  });
+
+  it.each([['Item 12', 'Item 13'], ['12/25', '12/26']])('keeps %s as a row name because it has no total', async (first, second) => {
+    const result = await runStaleTap({
+      observe: (gen, performs) =>
+        performs === 0
+          ? [listRow(gen, 'alpha', first), listRow(gen, 'beta', second)]
+          : [listRow(gen, 'beta', second), listRow(gen, 'alpha', first)],
+      targetId: (gen) => `btn-alpha-${gen}`,
+    });
+    expect(result.failure).toBeUndefined();
+    expect(result.performedIds).toEqual([result.tappedId, `btn-alpha-${result.counts.observe}`]);
+  });
+
+  it('does not follow a shared testId to a replacement in another numbered row', async () => {
+    const result = await runStaleTap({
+      observe: (gen, performs) => performs === 0
+        ? [
+            listRow(gen, 'alpha', 'Row 1 of 2', { name: 'Save', testId: 'action' }),
+            listRow(gen, 'beta', 'Row 2 of 2', { name: 'Cancel', testId: 'action' }),
+          ]
+        : [listRow(gen, 'beta', 'Row 2 of 2', { name: 'Save', testId: 'action' })],
+      targetId: (gen) => `btn-alpha-${gen}`,
+    });
+    expect(result.failure).toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
+    expect(result.performedIds).toEqual([result.tappedId]);
+  });
+
+  it.each([['Row 1 of 2', 'Row 2 of 2'], ['1', '2']])('stops if the only visible button changes testId in row %s', async (before, after) => {
+    const result = await runStaleTap({
+      observe: (gen, performs) => performs === 0
+        ? [listRow(gen, 'alpha', before, { testId: 'item-alpha' })]
+        : [listRow(gen, 'beta', after, { testId: 'item-beta' })],
+      targetId: (gen) => `btn-alpha-${gen}`,
+    });
+    expect(result.failure).toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
+    expect(result.performedIds).toEqual([result.tappedId]);
+  });
+
   it('fails closed when two rows share a testId and the targeted row disappears', async () => {
     const result = await runStaleTap({
       observe: (gen, performs) =>
@@ -345,11 +409,16 @@ describe('agent action on a stale node', () => {
     expect(sharedRaw.performedIds).toEqual([sharedRaw.tappedId]);
   });
 
-  it('rejects positional row labels (numbers, ordinals, Rank N) when controls have no unique testId', async () => {
+  it('rejects positional row labels with or without totals when controls have no unique testId', async () => {
     for (const [first, second] of [
       ['1', '2'],
       ['1st', '2nd'],
       ['Rank 1', 'Rank 2'],
+      ['Row 1 of 2', 'Row 2 of 2'],
+      ['1st of 2', '2nd of 2'],
+      ['Row 1 of 1,000', 'Row 2 of 1,000'],
+      ['Row 1/2', 'Row 2/2'],
+      ['Item 1 of 2', 'Item 2 of 2'],
     ] as const) {
       const result = await runStaleTap({
         observe: (gen, performs) =>

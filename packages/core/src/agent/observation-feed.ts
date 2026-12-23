@@ -4,7 +4,7 @@ import { TestError } from '../internal/errors.ts';
 import { takesText } from '../internal/roles.ts';
 import type { StepAgentDetails, VisionDegradation } from '../run/steps.ts';
 import type { TraceTargetDescriptor } from '../cache/trace.ts';
-import { describeTarget, withinKey, type Placement } from './actions.ts';
+import { containerKey, describeTarget, withinKey, type Placement } from './actions.ts';
 import type { StepEvidence } from './derived.ts';
 import { AgentError } from './error.ts';
 import type { ExecutorObservation, ExecutorObserveOptions, ExecutorTarget } from './executor.ts';
@@ -34,6 +34,8 @@ const MAX_RECENT_OBSERVATIONS = 8;
 const MAX_SHOWN_TEXTS = 4_096;
 
 const POSITIONAL_CONTAINER_KEY = /^(?:(?:rank|row|line|pos(?:ition)?|no\.?)\s+)?#?\d+(?:st|nd|rd|th)?[.)]?$/iu;
+const TOTALLED_CONTAINER_KEY =
+  /^(?:(?:(?:rank|row|line|pos(?:ition)?|no\.?|item)\s+)?#?(?:\d{1,3}(?:,\d{3})+|\d+)(?:st|nd|rd|th)?\s+of\s+|(?:rank|row|line|pos(?:ition)?|no\.?|item)\s+#?(?:\d{1,3}(?:,\d{3})+|\d+)\s*\/\s*)(?:\d{1,3}(?:,\d{3})+|\d+)[.)]?$/iu;
 
 type PastScreen = Pick<SemanticAgentObservation, 'nodes' | 'viewport'>;
 
@@ -220,7 +222,8 @@ export class ObservationFeed {
     const wasUniqueGlobal =
       relocateDescriptor(base, previous.nodes).kind === 'found' && matchedTierRank(base, previous.nodes) === 0;
     const rawWithin = placement?.within === undefined ? undefined : withinKey(placement.within);
-    const within = rawWithin !== undefined && !POSITIONAL_CONTAINER_KEY.test(rawWithin) ? rawWithin : undefined;
+    const totalled = rawWithin !== undefined && TOTALLED_CONTAINER_KEY.test(rawWithin);
+    const within = rawWithin !== undefined && !totalled && !POSITIONAL_CONTAINER_KEY.test(rawWithin) ? rawWithin : undefined;
     const scopedBase: TraceTargetDescriptor = within === undefined ? base : { ...base, within };
     const wasUniqueScoped =
       within !== undefined &&
@@ -241,10 +244,13 @@ export class ObservationFeed {
       if (globalRank === 0) {
         const strictGlobal = relocateDescriptor(base, observation.nodes);
         if (strictGlobal.kind !== 'found') return undefined;
-        if (allowGlobalStrict) {
+        if (allowGlobalStrict || totalled) {
+          if (!allowGlobalStrict && containerKey(strictGlobal.id, observation.nodes, observation.parents) !== rawWithin) return undefined;
           const node = observation.nodes.get(strictGlobal.id);
           return node === undefined ? undefined : { node, observation };
         }
+      } else if (rawWithin !== undefined && within === undefined) {
+        return undefined;
       }
     }
     const twinsWithoutTestId =
