@@ -643,6 +643,14 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     if (elMatches(option, ':disabled') || isAriaDisabled(option)) return { ok: false, reason: `option being selected is not enabled: ${JSON.stringify(option.label)} is disabled` };
     return { index };
   };
+  const selectReadiness = (element: Element, wanted: WantedOption, shown: boolean): Readiness => {
+    if (isDisabled(element)) return { ok: false, reason: 'it is disabled' };
+    if (isInert(element)) return { ok: false, reason: 'it is inert (a modal or the app blocks it)' };
+    if (!shown) return { ok: false, reason: 'it is not visible' };
+    if (!isSelect(element)) return { ok: false, reason: 'Element is not a <select> element', final: true };
+    const found = findOption(element, wanted);
+    return 'index' in found ? { ok: true } : found;
+  };
   const labelled = (target: Element = live()): Element => {
     const element = widgetOf(target);
     if (elMatches(element, FOLLOW_LABEL_STOPS) || FOLLOW_LABEL_ROLES.has(explicitRole(element)) || isEditableEl(element)) return element;
@@ -1152,18 +1160,12 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     },
     checkSelect(wanted) {
       const matched = live();
-      const element = labelled(matched);
-      if (isDisabled(element)) return { ok: false, reason: 'it is disabled' };
-      if (isInert(element)) return { ok: false, reason: 'it is inert (a modal or the app blocks it)' };
-      if (!visible(matched)) return { ok: false, reason: 'it is not visible' };
-      if (!isSelect(element)) return { ok: false, reason: 'Element is not a <select> element', final: true };
-      const found = findOption(element, wanted);
-      return 'index' in found ? { ok: true } : found;
+      return selectReadiness(labelled(matched), wanted, visible(matched));
     },
     selectOption(wanted) {
-      const ready = ops.checkSelect(wanted);
-      if (!ready.ok) return ready;
       const element = labelled();
+      const ready = selectReadiness(element, wanted, true);
+      if (!ready.ok) return ready;
       if (!isSelect(element)) return { ok: false, reason: 'Element is not a <select> element', final: true };
       const found = findOption(element, wanted);
       if (!('index' in found)) return found;
