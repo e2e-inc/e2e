@@ -2024,6 +2024,7 @@ export class CdpPage {
       this.crashedFlag = false;
     }
     if (navigated) {
+      this.networkIdleLoader = undefined;
       this.dropInflight((request) => request.frameId === frame.id && request.loaderId !== frame.loaderId);
       this.networkQuietSince = Date.now();
     }
