@@ -11,10 +11,13 @@ import { Connection, pipeTransport } from './cdp/connection.ts';
 import { connectionFailure, openCdpSocket, type ConnectOptions } from './cdp/socket.ts';
 import { killGroup, startWatchdog, type Watchdog } from './watchdog.ts';
 
+const SAFARI_SUFFIX = ' Version/26.0 Safari/605.1.15';
+
 export interface LaunchedChromium {
   readonly connection: Connection;
   readonly browser: BrowserName;
   readonly version: string;
+  readonly userAgent?: string | undefined;
   readonly downloadRoot?: string | undefined;
   isConnected(): boolean;
   onDisconnect(handler: () => void): () => void;
@@ -111,11 +114,22 @@ function connectSignal({ timeoutMs, signal }: ConnectOptions): AbortSignal {
   return signal === undefined ? timeout : AbortSignal.any([signal, timeout]);
 }
 
-function browserHandle(connection: Connection, product: string, close: () => Promise<void>, downloadRoot?: string): LaunchedChromium {
+interface BrowserVersion {
+  readonly product: string;
+  readonly userAgent?: string;
+}
+
+function safariUserAgent({ product, userAgent }: BrowserVersion): string | undefined {
+  return browserOfProduct(product) === 'webkit' && userAgent?.includes('Safari/') === false ? `${userAgent}${SAFARI_SUFFIX}` : undefined;
+}
+
+function browserHandle(connection: Connection, version: BrowserVersion, close: () => Promise<void>, downloadRoot?: string): LaunchedChromium {
+  const { product } = version;
   return {
     connection,
     browser: browserOfProduct(product),
     version: product.slice(product.indexOf('/') + 1),
+    userAgent: safariUserAgent(version),
     downloadRoot,
     isConnected: () => !connection.isClosed(),
     onDisconnect: (handler) => connection.onClose(handler),
@@ -128,8 +142,8 @@ export async function connectChromium(target: CdpTarget, options: ConnectOptions
   const socket = await openCdpSocket(target, { timeoutMs: options.timeoutMs, signal });
   const { connection } = socket;
   try {
-    const { product } = await raceAbort(() => connection.root.send('Browser.getVersion'), signal, 'browser connection');
-    return browserHandle(connection, product, async () => socket.close());
+    const version = await raceAbort(() => connection.root.send('Browser.getVersion'), signal, 'browser connection');
+    return browserHandle(connection, version, async () => socket.close());
   } catch (cause) {
     socket.close();
     throw connectionFailure(target, cause);
@@ -240,15 +254,15 @@ export async function launchChromium(options: LaunchOptions): Promise<LaunchedCh
     }
     const failure = launchFailure(child, title, browserName === 'chromium' && options.chromiumSandbox);
     connection = new Connection(pipeTransport(child.stdio[4] as Readable, child.stdio[3] as Writable, browserName === 'chromium' ? 'cbor' : 'json'));
-    const version = connection.root.send('Browser.getVersion').catch((cause: unknown) => {
+    const answer = connection.root.send('Browser.getVersion').catch((cause: unknown) => {
       if (connection?.isClosed()) return failure;
       throw cause;
     });
-    const { product } = await raceAbort(Promise.race([version, failure]), signal, `${title} launch`);
-    const answered = browserOfProduct(product);
-    if (answered !== browserName) throw new EngineError('ENGINE_FAILURE', `the ${title} launch started ${BROWSER_TITLES[answered]} (${product}) instead`, { retryable: false });
+    const version = await raceAbort(Promise.race([answer, failure]), signal, `${title} launch`);
+    const answered = browserOfProduct(version.product);
+    if (answered !== browserName) throw new EngineError('ENGINE_FAILURE', `the ${title} launch started ${BROWSER_TITLES[answered]} (${version.product}) instead`, { retryable: false });
     connection.onClose(() => void close().catch(() => undefined));
-    return browserHandle(connection, product, close, command.downloadRoot);
+    return browserHandle(connection, version, close, command.downloadRoot);
   } catch (cause) {
     connection?.close();
     await close();

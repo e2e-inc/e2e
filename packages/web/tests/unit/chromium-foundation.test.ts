@@ -378,12 +378,14 @@ describe('browser connection', () => {
     }
   });
 
-  it('tells the browsers apart by the product they answer with', async () => {
+  it('tells the browsers apart by the product they answer with, and completes the Safari agent WebKit cuts short', async () => {
+    const short = 'Mozilla/5.0 (Macintosh) AppleWebKit/605.1.15 (KHTML, like Gecko)';
     let product = '';
+    let userAgent: string | undefined = short;
     const sockets = new WebSocketServer({ port: 0, host: '127.0.0.1' });
     sockets.on('connection', (socket) => socket.on('message', (raw) => {
       const { id }: Command = JSON.parse(raw.toString());
-      socket.send(JSON.stringify({ id, result: { product } }));
+      socket.send(JSON.stringify({ id, result: { product, userAgent } }));
     }));
     await once(sockets, 'listening');
     try {
@@ -391,10 +393,17 @@ describe('browser connection', () => {
       const identified: unknown[] = [];
       for (product of ['Firefox/161.0.1', 'WebKit/624.1.2', 'HeadlessChrome/159.0.1', 'Lightpanda/1.0']) {
         const browser = await connectChromium({ endpoint: `ws://127.0.0.1:${port}/browser` }, { timeoutMs: 3_000 });
-        identified.push([browser.browser, browser.version]);
+        identified.push([browser.browser, browser.version, browser.userAgent]);
         await browser.close();
       }
-      expect(identified).toEqual([['firefox', '161.0.1'], ['webkit', '624.1.2'], ['chromium', '159.0.1'], ['chromium', '1.0']]);
+      expect(identified).toEqual([
+        ['firefox', '161.0.1', undefined], ['webkit', '624.1.2', `${short} Version/26.0 Safari/605.1.15`], ['chromium', '159.0.1', undefined], ['chromium', '1.0', undefined],
+      ]);
+      for ([product, userAgent] of [['WebKit/624.1.2', `${short} Version/18.0 Safari/605.1.15`], ['WebKit/624.1.2', undefined]] as const) {
+        const browser = await connectChromium({ endpoint: `ws://127.0.0.1:${port}/browser` }, { timeoutMs: 3_000 });
+        expect(browser.userAgent).toBeUndefined();
+        await browser.close();
+      }
     } finally {
       for (const socket of sockets.clients) socket.terminate();
       sockets.close();

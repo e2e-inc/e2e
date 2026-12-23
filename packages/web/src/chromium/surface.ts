@@ -607,7 +607,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
       installCdpAppLog(session, targetInfo.targetId, (entry) => {
         if (entry.type === 'console') this.emit(entry);
       }, this.pageLogs, { browser: binding.browser.browser, ownNavigation: () => false, testPage: () => undefined });
-      const override = userAgentOverride(this.settings.userAgent, this.settings.locale);
+      const override = userAgentOverride(binding.browser.browser, this.settings.userAgent ?? binding.browser.userAgent, this.settings.locale);
       if (override !== undefined) void session.send('Emulation.setUserAgentOverride', override).catch(() => undefined);
       const { timezoneId } = this.settings;
       if (timezoneId !== undefined) void session.send('Emulation.setTimezoneOverride', { timezoneId }).catch(() => undefined);
@@ -694,6 +694,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     options: { popupUrl?: string; runInitScriptsNow?: boolean; recovered?: boolean; viewport?: ViewportSize; childSettleDeadline?: number; childSettleSignal?: AbortSignal } = {},
   ): Promise<CdpPage> {
     const { settings } = this;
+    const userAgent = settings.userAgent ?? binding.browser.userAgent;
     const viewport = this.viewport === null ? null : (options.viewport ?? this.viewport);
     const page = await CdpPage.attach({
       connection: binding.browser.connection,
@@ -709,7 +710,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
       ...(viewport === null && this.persistent ? {} : { viewport }),
       ...(settings.deviceScaleFactor === undefined ? {} : { deviceScaleFactor: settings.deviceScaleFactor }),
       ...(Object.keys(this.media).length === 0 ? {} : { media: this.media }),
-      ...(settings.userAgent === undefined ? {} : { userAgent: settings.userAgent }),
+      ...(userAgent === undefined ? {} : { userAgent }),
       ...(settings.locale === undefined ? {} : { locale: settings.locale }),
       ...(settings.timezoneId === undefined ? {} : { timezoneId: settings.timezoneId }),
       ...(settings.touchscreen ? { touchscreen: true } : {}),
@@ -1473,7 +1474,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
       'navigation',
       async (current) => {
         if (current.screenId === undefined || current.screenId === FIRST_SCREEN) await this.reopenLocalContext(current.signal);
-        await this.navigating(current, (page, checkRouteAbort) => page.navigate(resolved, { waitUntil, settleScripts, timeoutMs: current.timeoutMs, signal: current.signal, checkRouteAbort, appUnreachable: true }), { openPage: true, settleScripts });
+        await this.navigating(current, (page, checkRouteAbort) => page.navigate(resolved, { waitUntil, settleScripts, timeoutMs: current.timeoutMs, signal: current.signal, checkRouteAbort, appUnreachable: !this.offline }), { openPage: true, settleScripts });
       },
       translateCdpError,
       'full',

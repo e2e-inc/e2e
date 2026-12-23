@@ -1,5 +1,6 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
+import { createServer as createSecureServer } from 'node:https';
 import { createRequire } from 'node:module';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -9,6 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { surfaceOf, web } from '../../src/engine.ts';
 import { installedExecutable } from '../../src/install.ts';
 import { decodePng } from '../helpers/png.ts';
+import { SELF_SIGNED } from '../helpers/tls.ts';
 
 const PAGE = `<!doctype html><title>Orders</title>
 <style>body { margin: 0; background: rgb(0, 128, 0) }</style>
@@ -41,6 +43,7 @@ describe.each(['firefox', 'webkit'] as const)('web({ browser: %j })', (browser) 
       if (request.url === '/api/total') return void response.writeHead(200, { 'content-type': 'application/json' }).end('{"total":1}');
       if (request.url === '/report') return void response.writeHead(200, { 'content-disposition': 'attachment; filename="report.csv"' }).end('a,b');
       if (request.url === '/teapot') return void response.writeHead(418).end();
+      if (request.url === '/agent') return void response.end(request.headers['user-agent']);
       if (request.url === '/echo') return void response.end(request.headers.cookie ?? '');
       response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(PAGE);
     });
@@ -169,5 +172,33 @@ describe.each(['firefox', 'webkit'] as const)('web({ browser: %j })', (browser) 
       await screen.evaluate('(target) => { window.location.href = target; }', `${url}/echo?${String(round)}`);
       await screen.waitForURL(`**/echo?${String(round)}`);
     }
+  }, 60_000);
+
+  it.skipIf(!ready)('says why an app did not open: nothing listens there, or its certificate is not trusted', async () => {
+    const secure = createSecureServer(SELF_SIGNED);
+    const closed = createServer();
+    await Promise.all([secure, closed].map((each) => new Promise<void>((resolve) => each.listen(0, '127.0.0.1', resolve))));
+    const [securePort, closedPort] = [secure, closed].map((each) => (each.address() as AddressInfo).port);
+    await new Promise((resolve) => closed.close(resolve));
+    try {
+      await using down = await launch(web({ browser, app: { url: `http://127.0.0.1:${String(closedPort)}` } }));
+      await expect(down.app.open()).rejects.toMatchObject({ name: 'InfrastructureError', code: 'APP_UNREACHABLE', message: expect.stringContaining('ECONNREFUSED') });
+      await using untrusted = await launch(web({ browser, app: { url: `https://127.0.0.1:${String(securePort)}` } }));
+      await expect(untrusted.app.open()).rejects.toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('DEPTH_ZERO_SELF_SIGNED_CERT') });
+    } finally {
+      secure.closeAllConnections();
+      await new Promise((resolve) => secure.close(resolve));
+    }
+  }, 60_000);
+
+  it.skipIf(!ready)('tells the page and the server the same user agent, the one its users know', async () => {
+    const agents = async (options: { readonly userAgent?: string }) => {
+      await using client = await launch(web({ browser, app: { url }, ...options }));
+      await client.screen.navigate('/');
+      return await client.screen.evaluate(async () => [navigator.userAgent, await fetch('/agent').then((response) => response.text()), 'userAgentData' in navigator]);
+    };
+    const own = expect.stringMatching(browser === 'webkit' ? /Version\/[\d.]+ Safari\/[\d.]+$/ : /Gecko\/\d+ Firefox\/[\d.]+$/);
+    expect(await agents({})).toEqual([own, own, false]);
+    expect(await agents({ userAgent: 'Mozilla/5.0 e2e' })).toEqual(['Mozilla/5.0 e2e', 'Mozilla/5.0 e2e', false]);
   }, 60_000);
 });
