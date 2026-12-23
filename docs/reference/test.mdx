@@ -332,7 +332,7 @@ To mark every test in a group, use [`describe.fail`](#describe-fail).
 | --- | --- |
 | `INVALID_ARGUMENT` | A Promise or function condition inside a running test, its hooks, or its fixtures. |
 | `INVALID_ARGUMENT` | A truthy condition in a setup test, a serial group member, an `afterEach` hook, or a fixture teardown. |
-| `INVALID_ARGUMENT` | A call from code a test left running after it ended. |
+| `INVALID_ARGUMENT` | A call from code left running after its test, or a wait in it, ended. |
 | `COLLECTION_ERROR` | The conditional form, outside a test body, or the `fail` option inside a serial group. |
 
 #### `test.setTimeout`
@@ -359,7 +359,7 @@ test('imports a large file', async ({ screen }) => {
 
 | Throws | When |
 | --- | --- |
-| `INVALID_ARGUMENT` | A timeout that is not a positive safe integer of milliseconds, one above 2147483647, or a call from an `afterEach` or `afterAll` hook or a fixture teardown; or from code a test or hook left running after it ended. |
+| `INVALID_ARGUMENT` | A timeout that is not a positive safe integer of milliseconds, one above 2147483647, or a call from an `afterEach` or `afterAll` hook or a fixture teardown; or from code left running after its test, hook, or wait ended. |
 | `COLLECTION_ERROR` | A call outside a running test or hook. Use the `timeout` option there. |
 
 #### `test.slow`
@@ -394,7 +394,7 @@ test('renders the report', async ({ platform }) => {
 | Throws | When |
 | --- | --- |
 | `INVALID_ARGUMENT` | A Promise or function condition inside a test body or hook. |
-| `INVALID_ARGUMENT` | A call from an `afterEach` or `afterAll` hook or a fixture teardown; or from code a test or hook left running after it ended. |
+| `INVALID_ARGUMENT` | A call from an `afterEach` or `afterAll` hook or a fixture teardown; or from code left running after its test, hook, or wait ended. |
 | `COLLECTION_ERROR` | A call outside a running test or hook, even with a falsy condition, or `test.slow(title, fn)`. Use the `timeout` option there. |
 
 #### `test.step`
@@ -432,7 +432,7 @@ test('buys a ticket', async ({ app, screen }) => {
 | Throws | When |
 | --- | --- |
 | `INVALID_ARGUMENT` | A title that is not a non-empty string, or no function. |
-| `CANCELLED` | A call from work its phase left running, such as a body or hook past its timeout. |
+| `CANCELLED` | A call from work its phase or a failed wait left running, such as a body or hook past its timeout. |
 | `COLLECTION_ERROR` | Any other call outside a running test, hook, or fixture, such as one at collection. |
 
 #### `test.only`
