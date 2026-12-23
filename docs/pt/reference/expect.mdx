@@ -168,6 +168,9 @@ estado que o navegador aplica, não apenas o atributo, como no Playwright:
   que esteja no primeiro `<legend>` desse fieldset.
 - `aria-disabled="true"` em um ancestral desabilita os widgets abaixo desse
   ancestral até que um `aria-disabled="false"` interrompa a cadeia.
+- `aria-disabled` só conta em um papel que dá suporte a ele, como `button`,
+  `link`, `textbox` ou `option`. Um `<div>`, um `<li>` ou um `<a>` sem `href`
+  continua habilitado.
 
 #### `toBeEditable`
 
@@ -431,7 +434,11 @@ await expect(screen).toHaveScreenshot('landing.png', { fullPage: true });
 
 As duas formas aceitam as [Opções de captura de tela](#screenshot-options).
 `fullPage` e `clip` valem só para `expect(screen)`: um localizador compara a
-caixa da correspondência dele.
+caixa da correspondência dele. Uma correspondência maior que o viewport é
+comparada inteira em uma engine que captura `fullPage`, e só a parte dentro do
+viewport nas outras engines ou quando a página passa do tamanho que o navegador
+captura em uma única captura de tela (32.767 pixels de lado no Firefox, 16.384
+no Electron).
 
 | Propriedade | Valor |
 | --- | --- |
@@ -481,7 +488,10 @@ caixa da correspondência dele.
   `threshold` e a `scale` padrão, e os valores padrão de `maxDiffPixels` e de
   `maxDiffPixelRatio` de uma chamada que não define nenhum dos dois.
 - `mask` lista localizadores pintados por cima antes da comparação, para
-  conteúdo que muda de uma execução para outra.
+  conteúdo que muda de uma execução para outra. Na web e no Electron, uma
+  correspondência oculta que mantém a caixa, como uma sob `visibility: hidden`,
+  também é pintada por cima, a menos que esteja dentro de um frame: ali um
+  frame oculto a esconde, e nada é pintado.
 - `maskColor` é a cor das caixas de `mask`, como `#rrggbb`.
 - `timeout` é o orçamento da asserção em milissegundos.
 
@@ -600,9 +610,11 @@ expect(payload).toEqual({ ok: true, items: [{ sku: 'a' }] });
 - Primitivos são comparados com `Object.is`, então `NaN` é igual a `NaN` e `0`
   não é igual a `-0`.
 - Arrays e objetos simples são comparados pelo conteúdo, `Date` pelo instante,
-  `RegExp` pelo padrão e pelas flags, `Map` e `Set` pelas entradas. Cada
+  `RegExp` pelo padrão e pelas flags, `ArrayBuffer` pelos bytes, `DataView`
+  pelos bytes que a view dele abrange, `Map` e `Set` pelas entradas. Cada
   entrada precisa corresponder a uma entrada distinta da outra coleção, em
-  qualquer ordem.
+  qualquer ordem. Uma subclasse de `Map` ou `Set` pode ser igual ao tipo base
+  dela quando as entradas correspondem.
 - Uma propriedade cujo valor é `undefined` é tratada como ausente, e um array
   esparso é igual a um array que contém `undefined`.
 - Tipos de classe não são comparados: uma instância de classe é igual a um
@@ -643,6 +655,8 @@ expect(order).toMatchObject({ customer: { name: 'Ada' }, lines: [{ sku: 'a' }, {
   elemento, cada elemento de novo como subconjunto.
 - Uma `RegExp` em `expected` corresponde a outra `RegExp` com o mesmo source
   e as mesmas flags. Para testar uma string, use `expect.stringMatching(/^paid$/)`.
+- Um `ArrayBuffer` ou `DataView` em `expected` corresponde ao mesmo tipo com os
+  mesmos bytes, não a `null` nem a outro objeto.
 - Os dois lados precisam ser objetos; um primitivo em qualquer lado é recusado.
 
 #### `toBeTruthy` e `toBeFalsy`
@@ -984,6 +998,10 @@ ASSERTION_FAILED: 2 soft assertions failed
 - Depois que o corpo termina, e antes de `afterEach`, a tentativa falha com
   um único `ASSERTION_FAILED` que lista todas as falhas guardadas, em ordem. A
   linha de origem do erro é a do primeiro matcher suave que falhou.
+- Um matcher suave de localizador também guarda como falha o erro
+  `LOCATOR_AMBIGUOUS` de um localizador que corresponde a mais de um nó.
+  Outros erros, como uma opção inválida ou uma leitura negada, são lançados
+  mesmo assim.
 - Um matcher suave de localizador ou de navegador continua sendo um passo
   `expect.<matcher>` registrado, marcado como falho, então o relatório mostra
   em que ponto do fluxo ele aconteceu.
@@ -1004,8 +1022,11 @@ ASSERTION_FAILED: 2 soft assertions failed
 <Note>
 Fora do corpo de um teste não há onde guardar uma falha, então `expect.soft`
 lança o erro na hora, como `expect`: em um script independente e em um hook
-`afterEach`, que roda depois que as falhas suaves já foram consolidadas. Não
-existe `expect.soft.poll`; `expect.poll` tem o próprio tempo limite para falhar.
+`afterEach`, que roda depois que as falhas suaves já foram consolidadas. Uma
+falha suave vinda de código que o corpo de um teste deixou rodando depois de
+exceder o tempo limite é descartada: esse teste já tem o veredito dele, e a
+falha não é atribuída ao teste que está rodando naquele momento. Não existe
+`expect.soft.poll`; `expect.poll` tem o próprio tempo limite para falhar.
 </Note>
 
 ### Fazer polling de um valor

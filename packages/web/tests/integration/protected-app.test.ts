@@ -145,12 +145,26 @@ describe('app.headers and app.basicAuth', () => {
     try {
       const { handle } = await openHandle(worker);
       expect(handle.baseUrl).toBe(`${app.url}/`);
-      expect(handle.allowPixels).toBe(true);
       expect(await headingAt({ engine, worker, handle }, '/protected')).toBe('Protected');
       expect(await headingAt({ engine, worker, handle }, `${otherPort}/protected`)).toBe('Unauthorized');
     } finally {
       await worker.dispose({ signal: AbortSignal.timeout(30_000) });
     }
+  });
+
+  it('keeps the challenge\'s cookie when route.fetch answers it, so the retry carries the cookie', async () => {
+    await withContext({}, app, async (context) => {
+      const driver = driverOf(context.handle);
+      let retried: string | undefined;
+      await driver.route('**/protected', async (route) => {
+        const upstream = await route.fetch();
+        retried = upstream.headers['x-fixture-cookie'];
+        await route.fulfill({ status: upstream.status, headers: { 'content-type': 'text/html' }, body: await upstream.body() });
+      });
+      expect(await headingAt(context, `${app.url}/protected`)).toBe('Protected');
+      expect(retried).toBe('affinity=blue');
+      expect((await driver.cookies()).map(({ name, value }) => `${name}=${value}`)).toEqual(['affinity=blue']);
+    }, PROTECTED_CREDENTIAL);
   });
 
   it('answers a challenge from an origin credentialOrigins lists, and no other', async () => {

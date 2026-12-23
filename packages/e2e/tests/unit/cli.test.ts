@@ -582,7 +582,7 @@ describe('e2e list', () => {
     const left = listed({ file: 'tests/a.e2e.ts', title: 'refunds', titlePath: ['refunds'], tags: [], target: 'web', disposition: 'filtered', reason: 'the diff misses billing', filter: 'areas' });
     listMock.mockImplementation(async (_options: ListOptions, notice: (message: string) => void) => {
       notice('areas: reading the diff\u001b[2J');
-      notice('areas kept 1 of 2 tests, left out 1 (src/auth changed)');
+      notice('areas: kept 1 of 2 tests, left out 1 (src/auth changed)');
       return { pairs: [pairs[0]!, left, pairs[3]!] };
     });
     await invoke('list', '--reporter', 'json');
@@ -591,7 +591,7 @@ describe('e2e list', () => {
     expect(json.pairs).toEqual(JSON.parse(JSON.stringify([pairs[0], left])));
     const raw = stderrSpy.mock.calls.map((call: readonly unknown[]) => String(call[0])).join('');
     expect(raw).not.toContain('\u001b');
-    expect(written(stderrSpy)).toBe(['areas: reading the diff', 'areas kept 1 of 2 tests, left out 1 (src/auth changed)', ''].join('\n'));
+    expect(written(stderrSpy)).toBe(['areas: reading the diff', 'areas: kept 1 of 2 tests, left out 1 (src/auth changed)', ''].join('\n'));
 
     stdoutSpy.mockClear();
     await invoke('list');
@@ -769,7 +769,7 @@ describe('e2e explore without a config', () => {
     initMock.mockImplementation(async () => {
       writeFileSync(
         path.join(dir, 'e2e.config.ts'),
-        `import { defineEngine } from ${JSON.stringify(import.meta.resolve('@e2e-dev/core/engine'))};\nexport default { targets: [{ name: 'local', engine: defineEngine({ name: 'stub', version: '1.0.0', platform: 'test', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) }) }] };\n`,
+        `import { defineEngine } from ${JSON.stringify(import.meta.resolve('@e2e-dev/core/engine'))};\nexport default { targets: [{ name: 'local', engine: defineEngine({ name: 'stub', version: '1.0.0', platform: 'test', appIdentity: () => 'stub', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) }) }] };\n`,
       );
       return { ...initOutcome(0), ready: true };
     });
@@ -797,7 +797,7 @@ describe('e2e explore without a config', () => {
     terminal(true);
     writeFileSync(
       path.join(dir, 'e2e.config.ts'),
-      `import { defineEngine } from ${JSON.stringify(import.meta.resolve('@e2e-dev/core/engine'))};\nexport default { targets: [{ name: 'local', engine: defineEngine({ name: 'local', version: '1.0.0', platform: 'test', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) }) }] };\n`,
+      `import { defineEngine } from ${JSON.stringify(import.meta.resolve('@e2e-dev/core/engine'))};\nexport default { targets: [{ name: 'local', engine: defineEngine({ name: 'local', version: '1.0.0', platform: 'test', appIdentity: () => 'local', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) }) }] };\n`,
     );
     await invoke('explore');
     expect(initMock).not.toHaveBeenCalled();
@@ -813,7 +813,7 @@ describe('e2e explore without a config', () => {
     initMock.mockImplementation(async (targetDir: string) => {
       writeFileSync(
         path.join(targetDir, 'e2e.config.ts'),
-        `import { defineEngine } from ${JSON.stringify(import.meta.resolve('@e2e-dev/core/engine'))};\nexport default { targets: [{ name: 'local', engine: defineEngine({ name: 'stub', version: '1.0.0', platform: 'test', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) }) }] };\n`,
+        `import { defineEngine } from ${JSON.stringify(import.meta.resolve('@e2e-dev/core/engine'))};\nexport default { targets: [{ name: 'local', engine: defineEngine({ name: 'stub', version: '1.0.0', platform: 'test', appIdentity: () => 'stub', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) }) }] };\n`,
       );
       return { ...initOutcome(0), ready: true };
     });
@@ -836,7 +836,7 @@ describe('e2e explore without a config', () => {
     mkdirSync(sub);
     writeFileSync(
       path.join(sub, 'e2e.config.ts'),
-      `import { defineEngine } from ${JSON.stringify(import.meta.resolve('@e2e-dev/core/engine'))};\nexport default { targets: [{ name: 'child', engine: defineEngine({ name: 'stub', version: '1.0.0', platform: 'test', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) }) }] };\n`,
+      `import { defineEngine } from ${JSON.stringify(import.meta.resolve('@e2e-dev/core/engine'))};\nexport default { targets: [{ name: 'child', engine: defineEngine({ name: 'stub', version: '1.0.0', platform: 'test', appIdentity: () => 'stub', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) }) }] };\n`,
     );
     vi.stubEnv('npm_command', 'exec');
     vi.stubEnv('npm_package_json', undefined);
@@ -850,7 +850,7 @@ describe('e2e explore without a config', () => {
       process.exitCode = undefined;
       writeFileSync(
         path.join(dir, 'e2e.config.ts'),
-        `import { defineEngine } from ${JSON.stringify(import.meta.resolve('@e2e-dev/core/engine'))};\nexport default { targets: [{ name: 'parent', engine: defineEngine({ name: 'stub', version: '1.0.0', platform: 'test', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) }) }] };\n`,
+        `import { defineEngine } from ${JSON.stringify(import.meta.resolve('@e2e-dev/core/engine'))};\nexport default { targets: [{ name: 'parent', engine: defineEngine({ name: 'stub', version: '1.0.0', platform: 'test', appIdentity: () => 'stub', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) }) }] };\n`,
       );
       await invoke('explore', '--target', 'parent');
       expect(initMock).not.toHaveBeenCalled();
@@ -1287,7 +1287,7 @@ describe('e2e telemetry', () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'e2e-cli-telemetry-config-'));
     try {
       const off = path.join(dir, 'e2e.config.mjs');
-      writeFileSync(off, `import { defineEngine } from ${JSON.stringify(import.meta.resolve('@e2e-dev/core/engine'))};\nexport default { telemetry: false, targets: [{ name: 'web', engine: defineEngine({ name: 'stub', version: '1.0.0', platform: 'web', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) }) }] };\n`);
+      writeFileSync(off, `import { defineEngine } from ${JSON.stringify(import.meta.resolve('@e2e-dev/core/engine'))};\nexport default { telemetry: false, targets: [{ name: 'web', engine: defineEngine({ name: 'stub', version: '1.0.0', platform: 'web', appIdentity: () => 'stub', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) }) }] };\n`);
       await invoke('doctor', '--config', off, '--json');
       expect(written(stderrSpy)).not.toContain('e2e collects anonymous usage telemetry');
       expect(printedEvents()).toEqual([]);
