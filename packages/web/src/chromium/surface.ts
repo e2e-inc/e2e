@@ -68,6 +68,7 @@ import { createChromiumBrowser } from './browser.ts';
 import { captureScreenshot } from './capture.ts';
 import { HeldInput } from './cdp/input.ts';
 import type { Session } from './cdp/connection.ts';
+import { getCookies } from './cookies.ts';
 import { CdpDownloadManager, downloadCancelSignal } from './downloads.ts';
 import { isDisconnectedError, isNavigationRaceError, isTabClosedError, translateCdpError, translateReadError } from './errors.ts';
 import type { LaunchedChromium } from './launch.ts';
@@ -490,6 +491,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
       basicAuth: this.basicAuth,
       step: (options, run) => (...args) => (this.step === undefined ? run(unboundCall(), ...args) : this.step(options, run)(...args)),
       onDisconnect: (handler) => connection.onClose(handler),
+      cookies: (url) => getCookies(connection.root, commandContextId, [url]),
     });
     const pages = new Map<string, CdpPage>();
     const downloads = new CdpDownloadManager(connection, commandContextId, {

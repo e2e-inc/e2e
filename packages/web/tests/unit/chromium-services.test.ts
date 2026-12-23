@@ -219,6 +219,7 @@ function network(protectedApp = false) {
     ...(protectedApp ? { headers: { 'X-Gate': 'open' }, basicAuth: { username: 'a', password: 'b' } } : {}),
     step: (_options, run) => (...args) => run(call(), ...args),
     onDisconnect: (handler) => connection.onClose(handler),
+    cookies: (url) => getCookies(root, contextId, [url]),
   });
   return { manager, errors };
 }
@@ -628,7 +629,7 @@ describe('direct Chromium services', () => {
     }
   });
 
-  it('forwards omitted credentials and binary bodies unchanged and retries route.fetch only for scoped unauthenticated Basic 401s', async () => {
+  it('sends context cookies for omitted credentials as Playwright does, forwards binary bodies unchanged, and retries route.fetch only for scoped unauthenticated Basic 401s', async () => {
     const { manager, errors } = network(true);
     await manager.attachSession(session);
     await navigate(session);
@@ -640,8 +641,7 @@ describe('direct Chromium services', () => {
       }, call());
     }
     const headers = await evaluate("fetch('/echo', {credentials:'omit'}).then(r=>r.json()).then(r=>r.headers)");
-    expect(headers).toMatchObject({ 'x-gate': 'open' });
-    expect(headers).not.toHaveProperty('cookie');
+    expect(headers).toMatchObject({ 'x-gate': 'open', cookie: 'private=yes' });
     expect(await evaluate("fetch('/bytes',{method:'POST', body:new Uint8Array([0,128,255])}).then(r=>r.arrayBuffer()).then(b=>[...new Uint8Array(b)])"))
       .toEqual([0, 128, 255]);
     expect(await evaluate("fetch('/bearer').then(r=>r.status)")).toBe(401);
@@ -734,6 +734,7 @@ describe('direct Chromium services', () => {
       handlers: new BackgroundHandlers((cause) => errors.push(cause)),
       step: (_options, run) => (...args) => run(call(), ...args),
       onDisconnect: (handler) => connection.onClose(handler),
+      cookies: (target) => getCookies(root, contextId, [target]),
     });
     await scoped.attachSession(session);
     other.preflights.length = 0;

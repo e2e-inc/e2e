@@ -182,6 +182,15 @@ describe('browser route and waitForResponse decisions', () => {
     }
   });
 
+  it('fetch sends a cookie the handler set after the request was paused', async () => {
+    await browser.route('**/echo', async (route) => {
+      await browser.setCookies([{ name: 'sid', value: 'ada', url: route.request.url }]);
+      const echo = await (await route.fetch()).json<Echo>();
+      await route.fulfill({ body: echo.headers['cookie'] ?? 'no cookie' });
+    });
+    expect(await fetchText(`${origin}/echo`)).toBe('sid=ada');
+  });
+
   it('returns an upstream redirect without following it', async () => {
     await browser.route('**/redirect', async route => {
       const upstream = await route.fetch();

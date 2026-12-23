@@ -27,6 +27,7 @@ interface Settings {
   readonly basicAuth?: { readonly username: string; readonly password: string } | undefined;
   readonly step: EngineStepFactory;
   readonly onDisconnect: (handler: () => void) => () => void;
+  readonly cookies: (url: string) => Promise<readonly { readonly name: string; readonly value: string }[]>;
 }
 
 type RouteArgs = Parameters<BrowserMembers['route']>;
@@ -812,6 +813,10 @@ export class CdpNetworkManager {
     const signal = AbortSignal.timeout(timeoutMs);
     const { basicAuth, credentialScope } = this.settings;
     const headers: Record<string, string> = { 'accept-encoding': 'gzip,deflate,br', ...request.headers, ...this.configured(request.url) };
+    if (headers['cookie'] === undefined) {
+      const cookies = await this.settings.cookies(request.url);
+      if (cookies.length > 0) headers['cookie'] = cookies.map(({ name, value }) => `${name}=${value}`).join('; ');
+    }
     const entries = original.postDataEntries;
     let payload: string | Buffer<ArrayBuffer> | undefined = request.postData;
     if (entries?.length) {
