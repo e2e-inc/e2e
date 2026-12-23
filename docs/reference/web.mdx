@@ -1722,9 +1722,11 @@ the active tab as it is, unless it closes that tab.
 [`context.newScreen(url?)`](/reference/context#newscreen) opens one, blank
 or at `url`.
 
-If the local browser closes while `context.screens()` is reading open tabs,
-the call fails with `ENGINE_FAILURE`. If the local browser is already closed,
-`context.screens()` returns `[]`.
+If the local browser closes while a call is reading the open tabs, the call
+fails with `ENGINE_FAILURE`. This applies to `context.screens()`,
+`context.waitForScreen()`, `screen.isClosed()`, `screen.isActive()`, and
+`screen.close()`. If the local browser is already closed, `context.screens()`
+returns `[]`.
 
 The agent acts on the active tab. A tab the app opens stays in the
 background. Call `await popup.activate()` to bring it to the front.
