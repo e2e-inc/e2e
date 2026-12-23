@@ -3387,15 +3387,14 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       || visibilityHidesFromName(element, style)
       || (style.display === 'contents' && !(element instanceof HTMLSlotElement) && shadowOf(element) === null && isAriaHidden(element));
     const ownedHiddenFromName = (element: Element, style: CSSStyleDeclaration): boolean => hiddenFromName(element, style) || isAriaHidden(element);
-    const embeddedInLabelledBy = (el: Element): 'labelledBy' | false => (labelledByTargetsOf(el).includes(el) ? false : 'labelledBy');
-    const rawAccTextOf = (el: Element, visited: Set<Element>, inReference = false, hiddenAllowed = false, embedded: boolean | 'labelledBy' = false, fromContent = false, inDescription?: boolean): string => {
+    const rawAccTextOf = (el: Element, visited: Set<Element>, inReference = false, hiddenAllowed = false, embedded = false, fromContent = false, inDescription?: boolean): string => {
       if (skipForText(el) || visited.has(el)) return '';
       visited.add(el);
       if (!inReference) {
         const refTargets = labelledByTargetsOf(el);
         if (refTargets.length > 0) {
           const refParts = refTargets
-            .map((node) => rawAccTextOf(node, visited, true, hiddenAllowed || isAriaHidden(node), embeddedInLabelledBy(node), false).trim())
+            .map((node) => rawAccTextOf(node, visited, true, hiddenAllowed || isAriaHidden(node), false, false).trim())
             .filter(Boolean);
           if (refParts.length > 0) return refParts.join(' ');
         }
@@ -3424,7 +3423,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         const btnTitle = getAttr(el, 'title');
         return btnTitle === null ? '' : btnTitle.trim();
       }
-      const controlText = controlTextOf(el, presentational, visited, embedded === true, inDescription === true);
+      const controlText = controlTextOf(el, presentational, visited, embedded, inDescription === true);
       if (controlText !== null) return controlText;
       const svgTitle = presentational ? null : svgTitleOf(el);
       if (svgTitle !== null) return svgTitle;
@@ -3474,7 +3473,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
           if (refTargets.length > 0) {
             const named = refTargets
               .filter((node) => !visited.has(node))
-              .map((node) => normalizeText(rawAccTextOf(node, visited, true, hiddenAllowed || isAriaHidden(node), embeddedInLabelledBy(node), false)))
+              .map((node) => normalizeText(rawAccTextOf(node, visited, true, hiddenAllowed || isAriaHidden(node), false, false)))
               .filter(Boolean)
               .join(' ');
             if (named !== '') childLabel = named;
@@ -3611,7 +3610,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       if (labelledByTargets.length > 0) {
         const visited = new Set<Element>();
         const parts = labelledByTargets
-          .map((node) => normalizeText(rawAccTextOf(node, visited, true, includeHidden || isAriaHidden(node), embeddedInLabelledBy(node))))
+          .map((node) => normalizeText(rawAccTextOf(node, visited, true, includeHidden || isAriaHidden(node), false)))
           .filter(Boolean);
         if (parts.length > 0) return parts.join(' ');
       }
