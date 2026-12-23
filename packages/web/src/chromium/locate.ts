@@ -309,7 +309,7 @@ function directFilter(expression: LocatorExpression): AllCandidateFilter | undef
           (part.hasNot === undefined || visit(part.hasNot, true, true))
         );
       case 'query': {
-        if (part.scope !== undefined && !visit(part.scope, false, underHas)) return false;
+        if (part.scope !== undefined && !visit(part.scope, inHas, underHas)) return false;
         switch (part.query.kind) {
           case 'role':
             if (part.query.value.kind !== 'string') return false;
@@ -351,7 +351,7 @@ function directFilter(expression: LocatorExpression): AllCandidateFilter | undef
           if (!isSelectorOnly(node.scope)) return false;
           const chained = !underHas && readsLightTree(node.selector) && scopeSelectors(node.scope) !== undefined;
           if (needsCandidateScope(node.selector) && !chained) return false;
-          if (!visit(node.scope, false, underHas)) return false;
+          if (!visit(node.scope, inHas, underHas)) return false;
         } else if ((inHas && needsCandidateScope(node.selector)) || (underHas && readsLightTree(node.selector))) {
           return false;
         }
