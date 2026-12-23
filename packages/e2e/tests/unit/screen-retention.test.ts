@@ -376,6 +376,55 @@ it.each(['close', 'restore', 'self-close'])('does not resurrect a popup during a
   expect(context.screen).toBe(fixtures.screen);
 });
 
+it.each([
+  ['closed', 1],
+  ['still open', 2],
+] as const)('checks a popup again when an older listing that misses it finishes after a newer one (%s)', async (state, open) => {
+  const POPUP = 'Popup';
+  const fake = createFakeEngine({ screens: { open: true } });
+  const windows = fake.screens!;
+  const hooksFor = windows.hooksFor;
+  const started = gate();
+  const resume = gate();
+  let reads = 0;
+  let checks = 0;
+  windows.hooksFor = (handle) => {
+    const hooks = hooksFor(handle);
+    return {
+      ...hooks,
+      async list(call) {
+        if (++reads !== 2) return hooks.list(call);
+        started.open();
+        await resume.promise;
+        const listing = await hooks.list(call);
+        return { ...listing, screens: listing.screens.filter((screen) => screen.title !== POPUP) };
+      },
+      async listForCleanup(call) {
+        checks++;
+        return hooks.list(call);
+      },
+    };
+  };
+  const { fixtures } = await attemptFixtures(fake.engine);
+  const context = fixtures.context as TestWindowContext;
+  windows.add(POPUP);
+  await context.screens();
+  const race = async () => {
+    const older = context.screens();
+    await started.promise;
+    const popup = new WeakRef((await context.screens({ title: POPUP }))[0]!);
+    if (state === 'closed') windows.relist((listed) => listed.filter((screen) => screen.title !== POPUP));
+    resume.open();
+    expect(await older).toHaveLength(1);
+    return popup;
+  };
+  const popup = await race();
+  await collect();
+  expect(checks).toBe(1);
+  expect(popup.deref() === undefined).toBe(state === 'closed');
+  expect(await context.screens()).toHaveLength(open);
+});
+
 it('retires a popup discovered by an earlier listing while a newer listing is pending', async () => {
   const fake = createFakeEngine({ screens: { open: true } });
   const windows = fake.screens!;

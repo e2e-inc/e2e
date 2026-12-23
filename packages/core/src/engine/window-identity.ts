@@ -233,8 +233,8 @@ export class WindowStore {
     let uncertain = false;
     for (const [key, remembered] of this.memories) {
       if (key === ACTIVE_SCREEN || key === FIRST_SCREEN || present.has(key)) continue;
-      if (remembered.firstListing > sequence) uncertain = true;
-      else if (remembered.confirmed < sequence) this.forget(key, 'missing');
+      if (remembered.firstListing > sequence || remembered.confirmed > sequence) uncertain = true;
+      else this.forget(key, 'missing');
     }
     return uncertain;
   }
