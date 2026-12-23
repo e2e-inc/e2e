@@ -44,6 +44,7 @@ export class FrameStream {
   private lost: { readonly windowId: string; readonly error: string } | undefined;
   private transientRetries = 0;
   private failed = false;
+  private publishedWindowId: string | undefined;
   private readonly lifetime = new AbortController();
   private readonly closing = new Set<Promise<void>>();
 
@@ -88,6 +89,7 @@ export class FrameStream {
   async stop(operation: Pick<EngineCall, 'signal' | 'timeoutMs'>): Promise<void> {
     this.stopped = true;
     this.following = false;
+    this.publishedWindowId = undefined;
     clearTimeout(this.timer);
     this.lifetime.abort();
     if (this.source !== undefined) this.source.stopped = true;
@@ -141,21 +143,20 @@ export class FrameStream {
     const operation: EngineCall = { signal: this.lifetime.signal, timeoutMs: BACKGROUND_MS, origin: 'test' };
     const selection = this.selection;
     const window = await this.host.window(operation);
-    let cleared = false;
+    if (this.stopped || this.failed) return;
     if (this.lost !== undefined && this.lost.windowId !== window?.id) {
       this.lost = undefined;
       this.transientRetries = 0;
-      this.options.onClear?.();
-      cleared = true;
     }
-    if (this.stopped || (this.source?.stopped !== true && sameWindow(this.source?.window, window))) return;
+    if (this.publishedWindowId !== undefined && this.publishedWindowId !== window?.id) {
+      this.publishedWindowId = undefined;
+      this.options.onClear?.();
+    }
+    if (this.source?.stopped !== true && sameWindow(this.source?.window, window)) return;
     const previous = this.source;
     this.source = undefined;
-    if (!cleared && previous !== undefined && previous.window.id !== window?.id) {
-      this.options.onClear?.();
-    }
     if (previous !== undefined) await this.close(previous, operation);
-    if (window !== undefined && !this.stopped && this.selection === selection) await this.open(window, operation);
+    if (window !== undefined && !this.stopped && !this.failed && this.selection === selection) await this.open(window, operation);
   }
 
   private async open(window: StreamWindow, operation: EngineCall): Promise<void> {
@@ -169,6 +170,7 @@ export class FrameStream {
       }
       this.lost = undefined;
       this.transientRetries = 0;
+      this.publishedWindowId = window.id;
       const data = new Uint8Array(frame.data.buffer, frame.data.byteOffset, frame.data.byteLength);
       this.options.onFrame({ data, mediaType: 'image/jpeg', width: frame.width, height: frame.height, scale: frame.scale, timestamp: frame.timestamp });
     };

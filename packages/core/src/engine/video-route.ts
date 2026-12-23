@@ -14,6 +14,8 @@ export const VIDEO_DEFAULT_BITRATE = 1_500_000;
 
 export const VIDEO_DEFAULT_KEYFRAME_MS = 2_000;
 
+const KEYFRAME_GRACE_MS = 250;
+
 export interface VideoCaptureParts {
   readonly supported: () => boolean;
   readonly start: (options: EngineVideoStreamOptions, call: EngineCall) => Promise<void>;
@@ -80,6 +82,10 @@ export function createVideoCapture(parts: VideoCaptureParts): VideoCapture {
     stopping: 'stopping live video',
     supported: parts.supported,
     restartOnClear: parts.restartOnClear,
+    resync: {
+      refreshes: (chunk) => chunk.type === 'key',
+      windowMs: ({ keyframeIntervalMs = VIDEO_DEFAULT_KEYFRAME_MS }) => Math.min(keyframeIntervalMs, VIDEO_DEFAULT_KEYFRAME_MS) + KEYFRAME_GRACE_MS,
+    },
     start: (bounds, sink, call) =>
       parts.start({ onChunk: (chunk) => sink.push(chunk), onClear: () => sink.clear(), onError: (cause) => sink.fail(cause), codec: 'h264', ...bounds }, call),
     async stop(call) {

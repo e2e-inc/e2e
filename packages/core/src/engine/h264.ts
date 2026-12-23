@@ -15,8 +15,8 @@ export interface AnnexBParser {
    * Takes the next bytes of the stream, split anywhere. An access unit is
    * stamped with the `timestamp` of the call its first NAL unit started in,
    * and pushed once the next one starts. Deltas before the first keyframe
-   * with SPS and PPS are dropped. Throws an `ENGINE_FAILURE` on an SPS it
-   * cannot read.
+   * with SPS and PPS are dropped. Throws an `ENGINE_FAILURE` on an SPS or
+   * PPS it cannot read.
    */
   push(bytes: Uint8Array, timestamp: number): void;
   /** Ends the stream: pushes the access unit still open, if any. */
@@ -32,6 +32,12 @@ const NAL_AUD = 9;
 const NAL_END_SEQUENCE = 10;
 const NAL_END_STREAM = 11;
 
+interface ParameterSet {
+  readonly id: number;
+  readonly spsId: number;
+  readonly nal: Uint8Array;
+}
+
 /** Creates a parser that splits an Annex-B H.264 stream (3- or 4-byte start codes) into AVCC access units for WebCodecs. */
 export function createAnnexBParser({ onChunk, scale = 1 }: AnnexBParserOptions): AnnexBParser {
   let tail = new Uint8Array(0);
@@ -44,7 +50,8 @@ export function createAnnexBParser({ onChunk, scale = 1 }: AnnexBParserOptions):
   let hasSlice = false;
   let key = false;
   let sps: Uint8Array | undefined;
-  let pps: Uint8Array | undefined;
+  let activeSpsId: number | undefined;
+  let ppsList: ParameterSet[] = [];
   let config: EngineVideoConfig | undefined;
   let emitted: EngineVideoConfig | undefined;
   let keyed = false;
@@ -60,8 +67,12 @@ export function createAnnexBParser({ onChunk, scale = 1 }: AnnexBParserOptions):
     key = false;
     if (!complete || timestamp === undefined) return;
     if (isKey) {
-      if (sps === undefined || pps === undefined) return;
-      config ??= configOf(sps, pps, scale);
+      const activePps = activeSpsId === undefined ? ppsList : ppsList.filter((known) => known.spsId === activeSpsId);
+      if (sps === undefined || activePps.length === 0) {
+        keyed = false;
+        return;
+      }
+      config ??= configOf(sps, activePps.map(({ nal }) => nal), scale);
     } else if (!keyed) {
       return;
     }
@@ -99,16 +110,25 @@ export function createAnnexBParser({ onChunk, scale = 1 }: AnnexBParserOptions):
         hasSlice = true;
         if (type === NAL_IDR) key = true;
         return;
-      case NAL_SPS:
+      case NAL_SPS: {
         startUnit(timestamp);
-        if (sps === undefined || !sameBytes(sps, nal)) config = undefined;
+        if (sps !== undefined && sameBytes(sps, nal)) return;
+        const id = spsId(nal);
+        ppsList = ppsList.filter((known) => known.spsId === id);
+        activeSpsId = id;
+        config = undefined;
         sps = nal;
         return;
-      case NAL_PPS:
+      }
+      case NAL_PPS: {
         startUnit(timestamp);
-        if (pps === undefined || !sameBytes(pps, nal)) config = undefined;
-        pps = nal;
+        if (ppsList.some((known) => sameBytes(known.nal, nal))) return;
+        const { id, spsId: owner } = ppsIds(nal);
+        const at = ppsList.findIndex((known) => known.id === id);
+        ppsList.splice(at < 0 ? ppsList.length : at, 1, { id, spsId: owner, nal });
+        config = undefined;
         return;
+      }
       case NAL_AUD:
         startUnit(timestamp);
         return;
@@ -195,15 +215,20 @@ function avcc(nals: readonly Uint8Array[]): Uint8Array {
   return data;
 }
 
-function configOf(sps: Uint8Array, pps: Uint8Array, scale: number): EngineVideoConfig {
+function configOf(sps: Uint8Array, ppsList: readonly Uint8Array[], scale: number): EngineVideoConfig {
   if (sps.byteLength < 4) throw new EngineError('ENGINE_FAILURE', 'the H.264 stream has an SPS shorter than 4 bytes', { retryable: false });
   const { width, height } = spsSize(sps);
   const hex = (byte: number): string => byte.toString(16).padStart(2, '0').toUpperCase();
-  const description = new Uint8Array(11 + sps.byteLength + pps.byteLength);
+  const description = new Uint8Array(ppsList.reduce((size, pps) => size + 2 + pps.byteLength, 9 + sps.byteLength));
   description.set([1, sps[1]!, sps[2]!, sps[3]!, 0xff, 0xe1, sps.byteLength >> 8, sps.byteLength & 0xff]);
   description.set(sps, 8);
-  description.set([1, pps.byteLength >> 8, pps.byteLength & 0xff], 8 + sps.byteLength);
-  description.set(pps, 11 + sps.byteLength);
+  let at = 8 + sps.byteLength;
+  description[at++] = ppsList.length;
+  for (const pps of ppsList) {
+    description.set([pps.byteLength >> 8, pps.byteLength & 0xff], at);
+    description.set(pps, at + 2);
+    at += 2 + pps.byteLength;
+  }
   return { codec: `avc1.${hex(sps[1]!)}${hex(sps[2]!)}${hex(sps[3]!)}`, description, width, height, scale };
 }
 
@@ -215,6 +240,26 @@ function sameBytes(one: Uint8Array, other: Uint8Array): boolean {
   if (one.byteLength !== other.byteLength) return false;
   for (let i = 0; i < one.byteLength; i++) if (one[i] !== other[i]) return false;
   return true;
+}
+
+function spsId(sps: Uint8Array): number {
+  if (sps.byteLength < 4) throw new EngineError('ENGINE_FAILURE', 'the H.264 stream has an SPS shorter than 4 bytes', { retryable: false });
+  try {
+    const bits = new BitReader(unescape(sps.subarray(1)));
+    bits.bits(24);
+    return bits.ue();
+  } catch {
+    throw new EngineError('ENGINE_FAILURE', 'the H.264 stream has an SPS whose id cannot be read', { retryable: false });
+  }
+}
+
+function ppsIds(pps: Uint8Array): { readonly id: number; readonly spsId: number } {
+  try {
+    const bits = new BitReader(unescape(pps.subarray(1)));
+    return { id: bits.ue(), spsId: bits.ue() };
+  } catch {
+    throw new EngineError('ENGINE_FAILURE', 'the H.264 stream has a PPS whose id cannot be read', { retryable: false });
+  }
 }
 
 const HIGH_PROFILES = new Set([100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135]);
@@ -302,7 +347,7 @@ class BitReader {
     let value = 0;
     for (let n = 0; n < count; n++) {
       const byte = this.data[this.at >> 3];
-      if (byte === undefined) throw new RangeError('read past the SPS');
+      if (byte === undefined) throw new RangeError('read past the parameter set');
       value = value * 2 + ((byte >> (7 - (this.at & 7))) & 1);
       this.at += 1;
     }

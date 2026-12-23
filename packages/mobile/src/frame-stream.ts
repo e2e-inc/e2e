@@ -40,45 +40,69 @@ const MAX_BACKOFF_MS = 1_000;
 const SHOT_FAILURES = 5;
 const MIN_RECORD_RUN_MS = 5_000;
 const KILL_GRACE_MS = 1_000;
+const PID_GRACE_MS = 250;
 const STOP_TASKS_MS = 2_000;
 const QUERY_MS = 5_000;
 const TAIL_REFRESH_MS = 1_000;
 const MAX_JPEG_BYTES = 32 * 1024 * 1024;
 const JPEG_QUALITY = 80;
 
-export class FrameStream {
-  private run: Run | undefined;
-  private stopping: Promise<void> | undefined;
+interface Capture {
+  begin(): Promise<void>;
+  stop(): Promise<void>;
+}
+
+export class CaptureStream<Options extends Pick<EngineFramesOptions, 'onClear' | 'onError'>> {
+  private active: { options: Options; capture: Capture | undefined } | undefined;
+  private stopping = Promise.resolve();
 
   constructor(
-    private readonly source: FrameSource,
-    private readonly tools: FrameTools = hostTools,
+    private readonly label: string,
+    private readonly create: (options: Options) => Capture,
   ) {}
 
-  async start(options: EngineFramesOptions, signal: AbortSignal): Promise<void> {
-    await this.stop();
-    if (signal.aborted) throw new EngineError('CANCELLED', 'starting live frames cancelled', { retryable: false });
-    const run = new Run(options);
-    this.run = run;
+  async start(options: Options, signal: AbortSignal): Promise<void> {
+    const stopped = this.stop();
+    const active = { options, capture: undefined };
+    this.active = active;
+    await stopped;
+    if (this.active !== active) return;
     try {
-      await raceAbort(begin(run, this.source, this.tools), signal, 'starting live frames');
+      if (signal.aborted) throw new EngineError('CANCELLED', `${this.label} cancelled`, { retryable: false });
+      const capture = this.create(options);
+      this.active.capture = capture;
+      await raceAbort(capture.begin(), signal, this.label);
     } catch (cause) {
-      if (this.run === run) await this.stop();
-      else await run.stop();
+      if (this.active !== active) return;
+      await this.stop();
       throw cause;
     }
   }
 
-  async stop(): Promise<void> {
-    const run = this.run;
-    this.run = undefined;
-    if (run !== undefined) {
-      const stopping = run.stop().finally(() => {
-        if (this.stopping === stopping) this.stopping = undefined;
-      });
-      this.stopping = stopping;
-    }
-    await this.stopping;
+  refresh(): void {
+    const active = this.active;
+    if (active === undefined) return;
+    const { options } = active;
+    void this.start(options, new AbortController().signal).catch((cause: unknown) => options.onError?.(cause));
+    options.onClear?.();
+  }
+
+  stop(): Promise<void> {
+    const capture = this.active?.capture;
+    this.active = undefined;
+    if (capture === undefined) return this.stopping;
+    const stop = capture.stop();
+    this.stopping = stop.catch(() => undefined);
+    return stop;
+  }
+}
+
+export class FrameStream extends CaptureStream<EngineFramesOptions> {
+  constructor(source: FrameSource, tools: FrameTools = hostTools) {
+    super('starting live frames', (options) => {
+      const run = new Run(options);
+      return { begin: () => begin(run, source, tools), stop: () => run.stop() };
+    });
   }
 }
 
@@ -403,21 +427,7 @@ async function recordOnce(
       recorder.stdout?.resume();
     });
   };
-  let header: Buffer | undefined = Buffer.alloc(0);
-  recorder.stdout?.on('data', (chunk: Buffer) => {
-    if (header === undefined) {
-      forward(chunk);
-      return;
-    }
-    header = Buffer.concat([header, chunk]);
-    const newline = header.indexOf(0x0a);
-    if (newline < 0) return;
-    const line = header.subarray(0, newline).toString('latin1').trim();
-    remote.set(/^\d+$/.test(line) ? line : undefined);
-    const rest = header.subarray(newline + 1);
-    header = undefined;
-    if (rest.length > 0) forward(rest);
-  });
+  void readRecorder(recorder, (pid) => remote.set(pid), forward);
   recorder.stdout?.on('end', () => decoder.stdin?.end());
   const recorderExit = exited(recorder);
   const decoderExit = exited(decoder);
@@ -443,9 +453,10 @@ function ffmpegArgs({ maxLongSide, maxFps }: EngineFramesOptions, passthrough: '
   args.push('-probesize', '32', '-analyzeduration', '0', '-threads', '1', '-f', 'h264', '-i', 'pipe:0');
   const filters: string[] = [];
   if (interval !== undefined) filters.push(`select='isnan(prev_selected_t)+gte(t-prev_selected_t,${interval.toFixed(4)})'`);
-  if (maxLongSide !== undefined && maxLongSide >= 2) {
-    const most = Math.floor(maxLongSide / 2) * 2;
-    filters.push(`scale='if(gt(iw,ih),trunc(min(${most},iw)/2)*2,-2)':'if(gt(iw,ih),-2,trunc(min(${most},ih)/2)*2)'`);
+  if (maxLongSide !== undefined && maxLongSide > 0) {
+    const most = Math.max(2, Math.floor(maxLongSide / 2) * 2);
+    const factor = `min(1,${most}/max(iw,ih))`;
+    filters.push(`scale='max(2,round(iw*${factor}/2)*2)':'max(2,round(ih*${factor}/2)*2)'`);
   }
   if (filters.length > 0) args.push('-vf', filters.join(','));
   if (interval !== undefined) args.push(passthrough, 'passthrough');
@@ -733,7 +744,34 @@ export function spawned(child: ChildProcess): Promise<boolean> {
   });
 }
 
+const recorderHeaders = new WeakMap<ChildProcess, Promise<boolean>>();
+
+export function readRecorder(child: ChildProcess, setPid: (pid: string | undefined) => void, feed: (bytes: Buffer) => void): Promise<boolean> {
+  const ready = new Promise<boolean>((resolve) => {
+    let header: Buffer | undefined = Buffer.alloc(0);
+    child.stdout?.on('data', (chunk: Buffer) => {
+      if (header === undefined) return feed(chunk);
+      header = Buffer.concat([header, chunk]);
+      const newline = header.indexOf(0x0a);
+      if (newline < 0) return;
+      const line = header.subarray(0, newline).toString('latin1').trim();
+      const rest = header.subarray(newline + 1);
+      header = undefined;
+      setPid(/^\d+$/.test(line) ? line : undefined);
+      resolve(true);
+      if (rest.length > 0) feed(rest);
+    });
+    child.once('close', () => resolve(false));
+    child.once('error', () => resolve(false));
+  });
+  recorderHeaders.set(child, ready);
+  void ready.then(() => recorderHeaders.delete(child));
+  return ready;
+}
+
 export async function terminate(child: ChildProcess): Promise<void> {
+  const header = recorderHeaders.get(child);
+  if (header !== undefined) await settleWithin(header, PID_GRACE_MS);
   if (child.exitCode !== null || child.signalCode !== null) return;
   if (child.pid === undefined) {
     const up = spawned(child);

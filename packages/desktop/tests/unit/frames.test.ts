@@ -174,6 +174,7 @@ describe('DesktopSurface: live frames', () => {
       operation(),
     );
 
+    fake.pushFrame('101');
     fake.failStream('101', 'the window server stopped the frame stream: the window closed');
     await vi.waitFor(() => expect(fake.of('startFrameStream')).toHaveLength(2), { timeout: 1_000 });
     app.open = [];
@@ -186,7 +187,48 @@ describe('DesktopSurface: live frames', () => {
     fake.failStream('102', 'the window server stopped the frame stream: the window closed');
     await vi.waitFor(() => expect(fake.streamedWindows()).toEqual([]), { timeout: 1_000 });
     expect(errors).toEqual([]);
-    expect(clears.length).toBeGreaterThanOrEqual(1);
+    expect(clears).toHaveLength(1);
     await surface.stopFrames(operation());
+  });
+
+  it('clears the old window\'s frames once when the window changes after a restart on it failed', async () => {
+    const { surface, fake, app } = await launched([MAIN, PANEL], {
+      startFrameStream: [ok({ stream_id: 1 }), failure('WINDOW_NOT_FOUND', 'not_delivered', 'window 101 is closing'), ok({ stream_id: 2 })],
+    });
+    const seen: string[] = [];
+    await surface.startFrames({ onFrame: (frame) => seen.push(`frame ${String(frame.width)}`), onClear: () => seen.push('clear') }, operation());
+    fake.pushFrame('101');
+
+    app.open = [{ ...MAIN, bounds: { x: 100, y: 100, width: 500, height: 300 } }, PANEL];
+    await surface.activateWindow('101', operation());
+    await vi.waitFor(() => expect(fake.of('startFrameStream')).toHaveLength(2), { timeout: 1_000 });
+    expect(seen).toEqual(['frame 400']);
+
+    await surface.activateWindow('102', operation());
+    await vi.waitFor(() => expect(fake.streamedWindows()).toEqual(['102']), { timeout: 1_000 });
+    fake.pushFrame('102', { width: 300, height: 200 });
+    expect(seen).toEqual(['frame 400', 'clear', 'frame 300']);
+    await surface.stopFrames(operation());
+  });
+
+  it('starts no native stream after onError when the stream fails while the active window is being read', async () => {
+    let answer = (): void => undefined;
+    const late = new Promise<void>((resolve) => (answer = resolve));
+    const { surface, fake, app } = await launched([MAIN]);
+    const errors: unknown[] = [];
+    await surface.startFrames({ onFrame: () => undefined, onError: (cause) => errors.push(cause) }, operation());
+    fake.failStream('101', 'the window server stopped the frame stream: stopped');
+    await vi.waitFor(() => expect(fake.frameStreams.has(2)).toBe(true), { timeout: 1_000 });
+
+    const reads = fake.of('listWindows').length;
+    fake.rescript({ listWindows: [{ ...ok(app.open), until: late }] });
+    await vi.waitFor(() => expect(fake.of('listWindows').length).toBeGreaterThan(reads), { timeout: 3_000 });
+    fake.failStream('101', 'the window server stopped the frame stream: stopped again');
+    expect(errors).toHaveLength(1);
+    answer();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await surface.stopFrames(operation());
+    expect(fake.of('startFrameStream')).toHaveLength(2);
+    expect(fake.streamedWindows()).toEqual([]);
   });
 });

@@ -70,6 +70,7 @@ import { previousLocale, requireLocale } from './locale.ts';
 import { ambientDaemonIsLocal, type DevicePool } from './pool.ts';
 import { FrameStream, type FrameShot, type LocalDevice } from './frame-stream.ts';
 import { VideoStream } from './video-stream.ts';
+import type { DeviceOrientation } from './device.ts';
 import { bootRequest, untilAborted } from './warm.ts';
 import { recordLease, travelledLease, type DeviceLease, type RecordingDeviceProvider } from './provider.ts';
 import { createLeaseStorageBackend, isValidAppId, MobileStateLifecycle, receiptDirectory } from './state/lifecycle.ts';
@@ -2449,8 +2450,20 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     return app;
   }
 
+  private refreshGeometry(): void {
+    if (this.options.platform !== 'android') return;
+    this.frames?.refresh();
+    this.video?.refresh();
+  }
+
+  async setOrientation(orientation: DeviceOrientation, signal: AbortSignal): Promise<void> {
+    await this.deviceScreenCommand('context.setOrientation', (client) => client.command.orientation({ ...this.selection(), orientation }), signal);
+    this.refreshGeometry();
+  }
+
   async fold(pose: FoldPose, signal: AbortSignal): Promise<void> {
     await this.deviceScreenCommand('context.fold', (client) => client.command.fold({ ...this.selection(), pose }), signal);
+    this.refreshGeometry();
   }
 
   async clearKeychain(signal: AbortSignal): Promise<void> {

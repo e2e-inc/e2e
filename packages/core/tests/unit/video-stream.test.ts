@@ -116,12 +116,6 @@ describe('screen.stream.video', () => {
     expect(await reads(late, 1)).toEqual(['key3']);
     expect(state.starts).toBe(1);
 
-    for (let n = 4; n < 70; n++) push(delta(n));
-    const third = stream.video({ codec: 'h264', maxFps: 5 }).getReader();
-    const thirdRead = third.read();
-    await vi.waitFor(() => expect(state.starts).toBe(2));
-    state.push!(key(70, CONFIG));
-    expect(shape((await thirdRead).value)).toBe('key70+config');
     await unread.cancel();
   });
 
@@ -152,6 +146,8 @@ describe('screen.stream.video', () => {
   });
 
   it('drops a slow reader\'s stale GOP and resumes it at the next keyframe, never on an orphaned delta', async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
     const { handle, state } = videoHandle();
     const { stream } = await openStream(handle);
     const slow = stream.video({ codec: 'h264' }).getReader();
@@ -169,12 +165,50 @@ describe('screen.stream.video', () => {
     expect(await reads(slow, 2)).toEqual(['key4', 'delta5']);
 
     for (let n = 6; n < 80; n++) push(delta(n));
+    await vi.advanceTimersByTimeAsync(3_000);
     const resumed = slow.read();
     await vi.waitFor(() => expect(state.starts).toBe(2));
     state.push!(delta(80));
     state.push!(key(81, { ...CONFIG, width: 8 }));
     expect(shape((await resumed).value)).toBe('key81+config');
     expect(shape((await fast.read()).value)).toBe('key81+config');
+  });
+
+  it('lets starved readers wait for the scheduled keyframe, and restarts the shared capture once only when it does not come', async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    const { handle, state } = videoHandle();
+    const { stream } = await openStream(handle);
+    const slow = stream.video({ codec: 'h264', keyframeIntervalMs: 10_000 }).getReader();
+    const opened = slow.read();
+    const push = await running(state);
+    push(key(1, CONFIG));
+    await opened;
+    const overflow = (): void => {
+      for (let n = 2; n < 80; n++) state.push!(delta(n));
+    };
+
+    overflow();
+    const late = stream.video({ codec: 'h264', keyframeIntervalMs: 10_000 }).getReader();
+    const waiting = [slow.read(), late.read()];
+    await vi.advanceTimersByTimeAsync(2_000);
+    push(key(80));
+    expect((await Promise.all(waiting)).map(({ value }) => shape(value))).toEqual(['key80', 'key80+config']);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(state.starts).toBe(1);
+
+    push(key(81));
+    expect([await reads(slow, 1), await reads(late, 1)]).toEqual([['key81'], ['key81']]);
+    overflow();
+    const stalled = [slow.read(), late.read()];
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(state.starts).toBe(1);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(state.starts).toBe(2);
+    state.push!(key(82, CONFIG));
+    expect((await Promise.all(stalled)).map(({ value }) => shape(value))).toEqual(['key82+config', 'key82+config']);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(state.starts).toBe(2);
   });
 
   it('gives each reader its own bytes, closes on cancel without waiting for a slow stop, and stops before dispose', async () => {
@@ -343,7 +377,7 @@ describe.skipIf(!hasLocalX264 && process.env['CI'] !== 'true')('screen.stream.vi
     expect(chunks).toEqual([]);
   });
 
-  it('encodes JPEG frames to decodable H.264, drops a cleared screen\'s frame, flushes a lone frame, and restarts on a new size', async () => {
+  it('encodes JPEG frames to decodable H.264 on the engine\'s clock, drops a cleared screen\'s frame, flushes a lone frame, and restarts on a new size', async () => {
     const [red, blue, wide] = await Promise.all([jpeg('64x48', 'red'), jpeg('64x48', 'blue'), jpeg('97x40', 'green')]);
     const state: { push: ((frame: EngineFrame) => void) | undefined; clear: (() => void) | undefined; stops: number } = { push: undefined, clear: undefined, stops: 0 };
     const handle: EngineSessionHandle = {
@@ -361,7 +395,8 @@ describe.skipIf(!hasLocalX264 && process.env['CI'] !== 'true')('screen.stream.vi
     const reader = stream.video({ codec: 'h264', maxFps: 30 }).getReader();
     const first = reader.read();
     await vi.waitFor(() => expect(state.push).toBeDefined(), { timeout: 10_000 });
-    const frame = (data: Uint8Array, width: number, height: number, scale = 2): EngineFrame => ({ data, mediaType: 'image/jpeg', width, height, scale, timestamp: Date.now() });
+    const engineLagMs = 3_600_000;
+    const frame = (data: Uint8Array, width: number, height: number, scale = 2): EngineFrame => ({ data, mediaType: 'image/jpeg', width, height, scale, timestamp: Date.now() - engineLagMs });
 
     state.push?.(frame(blue, 64, 48));
     state.clear?.();
@@ -377,6 +412,8 @@ describe.skipIf(!hasLocalX264 && process.env['CI'] !== 'true')('screen.stream.vi
     const next = (await reader.read()).value!;
     chunks.push(next);
     expect(next.config).toBeUndefined();
+    expect(next.timestamp).toBeGreaterThan(opened!.timestamp);
+    expect(next.timestamp).toBeLessThan(Date.now() - engineLagMs / 2);
     expect(await decodes(chunks)).toEqual({ frames: chunks.length, stderr: '' });
 
     state.push?.(frame(wide, 97, 40, 1));

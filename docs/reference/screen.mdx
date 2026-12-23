@@ -648,8 +648,10 @@ for await (const frame of frames) {
 
 - `maxFps` caps the frames this stream gets per second.
 - `maxLongSide` caps the longer image side in pixels and never upscales.
-  It's a request: a running video recording may keep its own size, and
-  streams read at once share the largest size any of them asks for.
+  It's a request: a running video recording may keep its own size, streams read
+  at once share the largest size any of them asks for, and engines may enforce
+  their encoder's minimum frame dimension (for example 10 px on Firefox or
+  16 px on Android H.264).
 - `signal` stops the stream from outside the loop. Aborting it errors the
   stream with the signal's reason; `break` ends it quietly.
 - The stream is pull-based. A slow reader gets the newest frame and skips
@@ -713,7 +715,8 @@ decoder.decode(new EncodedVideoChunk({ type: chunk.type, timestamp: chunk.timest
   keyframes. The defaults are the built-in encoder's; an engine with its
   own encoder may pick others. A device encoder, such as local Android's,
   may ignore `maxFps` and `keyframeIntervalMs`.
-- `maxLongSide` caps the longer image side in pixels and never upscales.
+- `maxLongSide` caps the longer image side in pixels and never upscales
+  (subject to the encoder's minimum frame size).
 - Streams read at once share one encoding: the highest rate, size, and
   bitrate, and the shortest keyframe interval any of them asks for.
 - `signal` stops the stream from outside the loop, like it does for

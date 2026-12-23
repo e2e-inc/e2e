@@ -309,6 +309,29 @@ describe('AttemptSession', () => {
     await owner.close(cleanup());
   });
 
+  it('restarts a live stream at the size an open page is resized to', async () => {
+    const current = remote('current');
+    vi.mocked(connectCdp).mockResolvedValue(current.browser);
+    const active = target('page');
+    let viewport = { width: 320, height: 200 };
+    const sizes: unknown[] = [];
+    const context = active.page.context();
+    Object.assign(active.page, {
+      context: () => ({ ...context, browser: () => ({ browserType: () => ({ name: () => 'chromium' }) }) }),
+      viewportSize: () => viewport,
+      setViewportSize: async (size: typeof viewport) => { viewport = size; },
+      screencast: { start: async ({ size }: { size: unknown }) => { sizes.push(size); }, stop: async () => undefined },
+    });
+    current.pages.push(active.page);
+    const owner = session();
+    await owner.start(cleanup());
+    await owner.ensurePage();
+    await owner.startFrames({ onFrame: () => undefined }, cleanup());
+    await owner.setViewport({ width: 800, height: 600 });
+    expect(sizes).toEqual([{ width: 320, height: 200 }, { width: 800, height: 600 }]);
+    await owner.close(cleanup());
+  });
+
   it('reads a failed navigation as offline only while a test holds a connected browser with an open page offline', async () => {
     const current = remote('current');
     const initial = target('initial');

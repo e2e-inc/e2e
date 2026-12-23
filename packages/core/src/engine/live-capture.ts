@@ -32,6 +32,10 @@ export interface LiveCaptureParts<Item, Bounds, Subscriber extends LiveSubscribe
   readonly widens: (active: Bounds, wanted: Bounds) => boolean;
   readonly feed: LiveFeed<Item, Subscriber>;
   readonly restartOnClear?: () => boolean;
+  readonly resync?: {
+    readonly refreshes: (item: Item) => boolean;
+    readonly windowMs: (active: Bounds) => number;
+  };
 }
 
 export interface LiveRoute<Subscriber> {
@@ -58,6 +62,20 @@ export function createLiveCapture<Item, Bounds, Subscriber extends LiveSubscribe
   let queue: Promise<void> = Promise.resolve();
   let queued = 0;
   const lifetime = new AbortController();
+  const starving = new Set<Subscriber>();
+  let refreshedAt = Number.NEGATIVE_INFINITY;
+  let resyncTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const cancelResync = (): void => {
+    starving.clear();
+    clearTimeout(resyncTimer);
+    resyncTimer = undefined;
+  };
+
+  const forget = (): void => {
+    feed.forget();
+    cancelResync();
+  };
 
   const push = (captured: number, item: Item): void => {
     if (captured !== generation || !running) return;
@@ -67,10 +85,15 @@ export function createLiveCapture<Item, Bounds, Subscriber extends LiveSubscribe
       fail(captured, verdict.failure);
       return;
     }
+    if (parts.resync?.refreshes(item) === true) {
+      refreshedAt = performance.now();
+      cancelResync();
+    }
     for (const subscriber of subscribers) tell(() => feed.deliver(subscriber, item));
   };
 
   const endAll = (ended?: { readonly failure: unknown }): void => {
+    cancelResync();
     for (const subscriber of subscribers) {
       subscribers.delete(subscriber);
       tell(() => subscriber.end(ended));
@@ -79,7 +102,7 @@ export function createLiveCapture<Item, Bounds, Subscriber extends LiveSubscribe
 
   const halt = (): void => {
     running = false;
-    feed.forget();
+    forget();
     generation += 1;
   };
 
@@ -148,7 +171,7 @@ export function createLiveCapture<Item, Bounds, Subscriber extends LiveSubscribe
   };
 
   const forgetAll = (): void => {
-    feed.forget();
+    forget();
     for (const subscriber of subscribers) tell(() => subscriber.clear?.());
   };
 
@@ -176,6 +199,20 @@ export function createLiveCapture<Item, Bounds, Subscriber extends LiveSubscribe
     }
   };
 
+  const restartFor = (subscriber: Subscriber): void => {
+    const seen = generation;
+    const waitMs = parts.resync === undefined || active === undefined ? 0 : refreshedAt + parts.resync.windowMs(active) - performance.now();
+    if (waitMs <= 0) {
+      void enqueue(() => reconcile(seen));
+      return;
+    }
+    starving.add(subscriber);
+    resyncTimer ??= setTimeout(() => {
+      cancelResync();
+      void enqueue(() => reconcile(seen));
+    }, Math.ceil(waitMs));
+  };
+
   const route: LiveRoute<Subscriber> = {
     get supported() {
       return parts.supported();
@@ -186,17 +223,17 @@ export function createLiveCapture<Item, Bounds, Subscriber extends LiveSubscribe
         return () => undefined;
       }
       subscribers.add(subscriber);
-      const seen = generation;
-      const fresh = synced(subscriber);
-      void enqueue(() => reconcile(fresh ? undefined : seen));
+      if (!synced(subscriber)) restartFor(subscriber);
+      void enqueue(() => reconcile());
       return () => {
-        if (subscribers.delete(subscriber)) void enqueue(reconcile);
+        if (!subscribers.delete(subscriber)) return;
+        if (starving.delete(subscriber) && starving.size === 0) cancelResync();
+        void enqueue(() => reconcile());
       };
     },
     resync(subscriber) {
       if (closed || !subscribers.has(subscriber)) return;
-      const seen = generation;
-      if (!synced(subscriber)) void enqueue(() => reconcile(seen));
+      if (!synced(subscriber)) restartFor(subscriber);
     },
   };
 

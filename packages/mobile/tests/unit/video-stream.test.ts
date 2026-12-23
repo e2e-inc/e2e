@@ -123,17 +123,57 @@ describe('Android native live video', () => {
     expect(children.filter(isRemoteKill).map((child) => child.args.at(-1))).toEqual(['kill 5309 2>/dev/null']);
   });
 
-  it('pushes the last frame once screenrecord goes quiet, scaled by the size screenrecord actually encodes', async () => {
+  it('drains a static screen through clean EOF, settles a resumed keyframe once, and stops looping', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const lone = Buffer.concat([hex('6742c01fd900b40a1b011000000300100000030320f1832480'), hex('68cb83cb20'), IDR].flatMap((nal) => [Buffer.of(0, 0, 0, 1), Buffer.from(nal)]));
-    const { tools } = fakeTools((child) => {
+    const { tools, children } = fakeTools((child) => {
       device(child, 'Physical size: 1440x2560\nPhysical density: 560\n');
       if (isRecorder(child)) setImmediate(() => child.stdout.write(Buffer.concat([Buffer.from('5309\n'), lone])));
     });
     const chunks: EngineVideoChunk[] = [];
     const stream = new VideoStream({ ...source, pixelUnits: true }, tools);
     await stream.start({ codec: 'h264', onChunk: (chunk) => chunks.push(chunk) }, new AbortController().signal);
-    await vi.waitFor(() => expect(chunks).toHaveLength(1));
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(children.some((child) => child.args.at(-1) === 'kill -INT 5309 2>/dev/null')).toBe(true);
+    expect(chunks).toEqual([]);
+    children.find(isRecorder)!.exit(0);
+    await vi.waitFor(() => expect(children.filter(isRecorder)).toHaveLength(2));
     expect(chunks[0]).toMatchObject({ type: 'key', config: { width: 720, height: 1280, scale: 0.5 } });
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(children.filter((child) => child.args.at(-1)?.startsWith('kill -INT'))).toHaveLength(2);
+    children.filter(isRecorder)[1]!.exit(0);
+    await vi.waitFor(() => expect(children.filter(isRecorder)).toHaveLength(3));
+    expect(chunks).toHaveLength(2);
+
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(children.filter((child) => child.args.at(-1)?.startsWith('kill -INT'))).toHaveLength(2);
+    await stream.stop();
+  });
+
+  it('recovers when a kill -INT drain fails instead of wedging future idle drains', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const lone = Buffer.concat([hex('6742c01fd900b40a1b011000000300100000030320f1832480'), hex('68cb83cb20'), IDR].flatMap((nal) => [Buffer.of(0, 0, 0, 1), Buffer.from(nal)]));
+    let interrupts = 0;
+    const { tools, children } = fakeTools((child) => {
+      if (child.args.at(-1)?.startsWith('kill -INT')) {
+        interrupts += 1;
+        setImmediate(() => child.exit(interrupts === 1 ? 1 : 0));
+        return;
+      }
+      device(child, 'Physical size: 1440x2560\nPhysical density: 560\n');
+      if (isRecorder(child)) setImmediate(() => child.stdout.write(Buffer.concat([Buffer.from('5309\n'), lone])));
+    });
+    const chunks: EngineVideoChunk[] = [];
+    const stream = new VideoStream({ ...source, pixelUnits: true }, tools);
+    await stream.start({ codec: 'h264', onChunk: (chunk) => chunks.push(chunk) }, new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(() => expect(interrupts).toBe(1));
+    await new Promise<void>((resolve) => setImmediate(() => setImmediate(resolve)));
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(() => expect(interrupts).toBe(2));
+    children.find(isRecorder)!.exit(0);
+    await vi.waitFor(() => expect(chunks).toHaveLength(1));
     await stream.stop();
   });
 
@@ -162,27 +202,56 @@ describe('Android native live video', () => {
     await stream.stop();
   });
 
-  it('restarts screenrecord on a fresh keyframe when bytes after an idle flush continue a cut NAL instead of opening one', async () => {
-    const opening = Buffer.concat([Buffer.from('5309\n'), ...[SPS, PPS].flatMap((nal) => [Buffer.of(0, 0, 0, 1), Buffer.from(nal)]), Buffer.of(0, 0, 0, 1), Buffer.from(IDR.subarray(0, 2))]);
+  it('keeps a keyframe intact across a mid-NAL transport stall', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const split = STREAM.indexOf(IDR) + 2;
     const { tools, children } = fakeTools((child) => {
       device(child);
-      if (!isRecorder(child)) return;
-      const first = children.filter(isRecorder).length === 1;
-      setImmediate(() => child.stdout.write(first ? opening : Buffer.concat([Buffer.from('5310\n'), STREAM])));
+      if (isRecorder(child)) setImmediate(() => child.stdout.write(Buffer.concat([Buffer.from('5309\n'), STREAM.subarray(0, split)])));
     });
-    const events: unknown[] = [];
-    const errors: unknown[] = [];
+    const chunks: EngineVideoChunk[] = [];
     const stream = new VideoStream(source, tools);
-    await stream.start({ codec: 'h264', onChunk: (chunk) => events.push(scaled(chunk)), onClear: () => events.push('clear'), onError: (cause) => errors.push(cause) }, new AbortController().signal);
-    await vi.waitFor(() => expect(events).toEqual([['key', 0.7]]));
-
-    const recorder = children.find(isRecorder)!;
-    recorder.stdout.write(Buffer.concat([Buffer.from(IDR.subarray(2)), Buffer.of(0, 0, 0, 1), Buffer.from(SLICE), Buffer.of(0, 0, 0, 1), Buffer.from(AUD)]));
-    await vi.waitFor(() => expect(events).toEqual([['key', 0.7], 'clear', ['key', 0.7], 'delta']));
-    expect(recorder.signals).toEqual(['SIGTERM']);
-    expect(children.filter(isRecorder)).toHaveLength(2);
-    expect(errors).toEqual([]);
+    await stream.start({ codec: 'h264', onChunk: (chunk) => chunks.push(chunk) }, new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(350);
+    expect(chunks).toEqual([]);
+    children.find(isRecorder)!.stdout.write(STREAM.subarray(split));
+    expect(chunks.map((chunk) => chunk.type)).toEqual(['key', 'delta']);
+    expect(chunks[0]!.data).toEqual(Uint8Array.of(0, 0, 0, 4, ...IDR));
     await stream.stop();
+  });
+
+  it('restarts with the rotated display and new scale at the minimum encoder size', async () => {
+    let display = DISPLAY;
+    const { tools, children } = fakeTools((child) => {
+      device(child, display);
+      if (isRecorder(child)) setImmediate(() => child.stdout.write(Buffer.concat([Buffer.from('5309\n'), STREAM])));
+    });
+    const stream = new VideoStream(source, tools);
+    const events: unknown[] = [];
+    await stream.start({ codec: 'h264', maxLongSide: 1, onChunk: (chunk) => events.push(scaled(chunk)), onClear: () => events.push('clear') }, new AbortController().signal);
+    expect(children.find(isRecorder)!.args.at(-1)).toContain('--size=16x36');
+    display = ROTATED;
+    stream.refresh();
+    expect(events).toEqual([['key', 0.7], 'delta', 'clear']);
+    await vi.waitFor(() => expect(events).toEqual([['key', 0.7], 'delta', 'clear', ['key', 0.933], 'delta']));
+    expect(children.filter(isRecorder)[1]!.args.at(-1)).toContain('--size=36x16');
+    await stream.stop();
+  });
+
+  it('keeps adb alive for a split PID line when cancelled just after spawn', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const controller = new AbortController();
+    const { tools, children } = fakeTools((child) => {
+      device(child);
+      if (isRecorder(child)) setImmediate(() => {
+        child.stdout.write('53');
+        controller.abort();
+        setImmediate(() => setImmediate(() => child.stdout.write('09\n')));
+      });
+    });
+    const stream = new VideoStream(source, tools);
+    await expect(stream.start({ codec: 'h264', onChunk: () => undefined }, controller.signal)).rejects.toMatchObject({ code: 'CANCELLED' });
+    expect(children.filter(isRemoteKill).map((child) => child.args.at(-1))).toEqual(['kill 5309 2>/dev/null']);
   });
 
   it('rolls a start back when its call aborts before screenrecord runs, killing adb and the remote pid it reports after', async () => {

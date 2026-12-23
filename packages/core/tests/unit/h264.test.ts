@@ -4,6 +4,8 @@ import { createAnnexBParser, type EngineVideoChunk } from '../../src/engine/inde
 const SPS_322X242 = hex('6742c00cda05421e22230110000003001000000301e8f142aa');
 const SPS_640X360 = hex('6742c016da0280bfe5c0440000030004000003007a3c58ba80');
 const PPS = hex('68ce0fc8');
+const PPS_REVISED = hex('68ce3c80');
+const PPS_1 = hex('6853e3c8');
 const IDR_FIRST = Uint8Array.of(0x65, 0x88, 0x84, 0x21);
 const IDR_NEXT = Uint8Array.of(0x65, 0x04, 0x22, 0x10);
 const SLICE_FIRST = Uint8Array.of(0x41, 0x9a, 0x21, 0x6c);
@@ -93,6 +95,36 @@ describe('createAnnexBParser', () => {
       ['key', undefined],
       ['delta', undefined],
       ['key', '640x360'],
+    ]);
+  });
+
+  it('carries every active PPS in the config, replacing a revised one by id and retaining compatible PPS across same-id SPS updates', () => {
+    const chunks = parse([
+      [annexB([SPS_322X242, PPS, PPS_1, IDR_FIRST]), 1],
+      [annexB([SPS_322X242, PPS, PPS_1, IDR_FIRST]), 2],
+      [annexB([PPS_REVISED, IDR_FIRST]), 3],
+      [annexB([SPS_640X360, IDR_FIRST, SLICE_FIRST]), 4],
+    ]);
+    const parameterSets = (chunk: EngineVideoChunk, sps: Uint8Array) => chunk.config?.description.subarray(8 + sps.byteLength);
+    expect(chunks.map((chunk, index) => parameterSets(chunk, index >= 3 ? SPS_640X360 : SPS_322X242))).toEqual([
+      Uint8Array.of(2, 0, 4, ...PPS, 0, 4, ...PPS_1),
+      undefined,
+      Uint8Array.of(2, 0, 4, ...PPS_REVISED, 0, 4, ...PPS_1),
+      Uint8Array.of(2, 0, 4, ...PPS_REVISED, 0, 4, ...PPS_1),
+      undefined,
+    ]);
+    expect(chunks.map((chunk) => chunk.type)).toEqual(['key', 'key', 'key', 'key', 'delta']);
+  });
+
+  it('drops incompatible PPS and suppresses dependent deltas when an SPS switches id without a matching PPS', () => {
+    const spsId1 = hex('6742c0166d01405ff2e0220000030002000003003d1e2c5d40');
+    const chunks = parse([
+      [annexB([SPS_322X242, PPS, IDR_FIRST, SLICE_FIRST]), 1],
+      [annexB([spsId1, IDR_FIRST, SLICE_FIRST]), 2],
+    ]);
+    expect(chunks.map((chunk) => [chunk.type, chunk.timestamp])).toEqual([
+      ['key', 1],
+      ['delta', 1],
     ]);
   });
 });

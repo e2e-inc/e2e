@@ -44,6 +44,7 @@ class PageScreencast {
   private stream: ScreencastStream | undefined;
   private running: ScreencastRecording | ScreencastStream | undefined;
   private last: ScreencastFrame | undefined;
+  private acksPending = false;
   private queue: Promise<void> = Promise.resolve();
 
   constructor(private readonly page: Page) {}
@@ -86,6 +87,16 @@ class PageScreencast {
     return this.inTurn(() => this.apply());
   }
 
+  viewportChanged(): Promise<void> {
+    return this.inTurn(async () => {
+      if (this.running === undefined || 'path' in this.running) return;
+      await this.halt();
+      await this.apply().catch((cause: unknown) => {
+        if (!this.page.isClosed()) this.stream?.error(cause);
+      });
+    });
+  }
+
   private inTurn(work: () => Promise<void>): Promise<void> {
     const run = this.queue.then(work);
     this.queue = run.catch(() => undefined);
@@ -97,6 +108,7 @@ class PageScreencast {
     if (wanted === this.running) return;
     await this.halt();
     if (wanted === undefined) return;
+    if (this.acksPending) await this.drainAcks();
     const onFrame = (frame: ScreencastFrame | undefined): void => this.frame(wanted, frame);
     if ('path' in wanted) {
       const { path, size, quality } = wanted;
@@ -114,9 +126,16 @@ class PageScreencast {
     if (running === undefined) return;
     this.running = undefined;
     this.last = undefined;
+    this.acksPending = true;
     const stopping = this.page.screencast.stop();
     if ('path' in running) await stopping;
     else await stopping.catch(() => undefined);
+  }
+
+  private async drainAcks(): Promise<void> {
+    const context = this.page.context();
+    if (context.browser()?.browserType().name() === 'firefox') await context.cookies();
+    this.acksPending = false;
   }
 
   private frame(startedFor: ScreencastRecording | ScreencastStream, frame: ScreencastFrame | undefined): void {
@@ -133,6 +152,7 @@ function deliver(stream: ScreencastStream, { data, viewportWidth, timestamp }: S
 }
 
 export interface FramedVideo extends AttemptVideo {
+  viewportChanged(page: Page): Promise<void>;
   startFrames(options: EngineFramesOptions, signal?: AbortSignal): Promise<void>;
   stopFrames(): Promise<void>;
   closeFrames(): void;
@@ -154,6 +174,10 @@ export function withLiveFrames(video: AttemptVideo): FramedVideo {
     pageOpened: (page) => frames.follow(page, () => video.pageOpened(page)),
     pageClosing: () => frames.follow(undefined, () => video.pageClosing()),
     pageClosed: () => frames.follow(undefined, () => video.pageClosed()),
+    viewportChanged: (page) => {
+      frames.clear(page);
+      return screencastOf(page).viewportChanged();
+    },
     stop: (signal) => video.stop(signal),
     abandon: (signal) => video.abandon(signal),
     startFrames: (options, signal) => frames.start(options, signal),

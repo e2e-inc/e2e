@@ -4,11 +4,12 @@ import { EventEmitter } from 'node:events';
 import { readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { PassThrough } from 'node:stream';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import { encodeSync } from '@swc/anyfiles-image';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { EngineFrame } from '@e2e-dev/core/engine';
-import { FrameStream, type FrameSource, type FrameTools } from '../../src/frame-stream.ts';
-import { harness, openHandle, operation, testCall } from '../helpers/harness.ts';
+import { FrameStream, hostTools, type FrameSource, type FrameTools } from '../../src/frame-stream.ts';
+import { contextOn, harness, openHandle, operation, testCall } from '../helpers/harness.ts';
 import { observed } from '../helpers/engine.ts';
 
 function image(width: number, height: number, format: 'png' | 'jpeg'): Uint8Array {
@@ -16,6 +17,11 @@ function image(width: number, height: number, format: 'png' | 'jpeg'): Uint8Arra
 }
 
 const isJpeg = (frame: EngineFrame): boolean => frame.data[0] === 0xff && frame.data[1] === 0xd8 && frame.data.at(-2) === 0xff && frame.data.at(-1) === 0xd9;
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 describe('live frames through the handle', () => {
   it('streams resized screenshots without touching the screen state refs live on, and stops idempotently', async () => {
@@ -30,6 +36,7 @@ describe('live frames through the handle', () => {
     const node = await observed(h, 'About');
     const snapshots = h.fake.methods().filter((method) => method === 'capture.snapshot').length;
 
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const frames: EngineFrame[] = [];
     await h.handle.startFrames!({ onFrame: (frame) => frames.push(frame), maxLongSide: 100 }, testCall());
     await vi.waitFor(() => expect(frames.length).toBeGreaterThanOrEqual(2), { timeout: 5_000 });
@@ -42,8 +49,7 @@ describe('live frames through the handle', () => {
     await h.handle.stopFrames!(testCall());
     const stoppedAt = frames.length;
     await h.handle.stopFrames!(testCall());
-    // oxlint-disable-next-line e2e/no-test-sleep -- negative wait: proves no frame arrives after stopFrames
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    await vi.advanceTimersByTimeAsync(200);
     expect(frames).toHaveLength(stoppedAt);
   });
 });
@@ -140,8 +146,7 @@ function simulatorSource(): FrameSource & { readonly shots: () => number; readon
       shots += 1;
       running += 1;
       most = Math.max(most, running);
-      // oxlint-disable-next-line e2e/no-test-sleep -- fake slow screenshot, so overlapping captures would show in mostAtOnce
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await nextTurn();
       running -= 1;
       return { data: shot, logicalLongSide: 200 };
     },
@@ -217,9 +222,60 @@ describe('Android screenrecord stream', () => {
     await stream.stop();
   });
 
+  it('clears the previous frame and re-reads display density on rotation and fold', async () => {
+    let density = 420;
+    const { tools, children } = fakeTools((child) => {
+      if (isWm(child)) setImmediate(() => {
+        child.stdout.write(`Physical size: 1080x2400\nPhysical density: ${String(density)}\n`);
+        child.exit(0);
+      });
+      if (isRecorder(child)) setImmediate(() => child.stdout.write('5309\n'));
+      if (isRemoteKill(child)) setImmediate(() => child.exit(0));
+    });
+    vi.spyOn(hostTools, 'find').mockImplementation(tools.find);
+    vi.spyOn(hostTools, 'spawn').mockImplementation(tools.spawn);
+    vi.spyOn(hostTools, 'passthroughOption').mockImplementation(tools.passthroughOption);
+    const h = harness({ platform: 'android' }, false);
+    const handle = await openHandle(h, { resource: { binding: { attached: true, deviceId: 'emulator-5554' }, session: 'live', runId: 'run-1', targetName: 'android' } });
+    const events: unknown[] = [];
+    await handle.startFrames!({ onFrame: (frame) => events.push([frame.width, frame.scale]), onClear: () => events.push('clear') }, testCall());
+    const decoders = (): FakeChild[] => children.filter((child) => child.args.includes('mjpeg'));
+    decoders()[0]!.stdout.write(image(288, 640, 'jpeg'));
+    await vi.waitFor(() => expect(events).toEqual([[288, 0.7]]));
+    density = 600;
+    await contextOn(handle).setOrientation('landscape-left');
+    decoders()[0]!.stdout.write(image(288, 640, 'jpeg'));
+    expect(events).toEqual([[288, 0.7], 'clear']);
+    await vi.waitFor(() => expect(decoders()).toHaveLength(2));
+    decoders()[1]!.stdout.write(image(640, 288, 'jpeg'));
+    await vi.waitFor(() => expect(events).toEqual([[288, 0.7], 'clear', [640, 1]]));
+    await contextOn(handle).fold('open');
+    await handle.stopFrames!(testCall());
+    expect(events).toEqual([[288, 0.7], 'clear', [640, 1], 'clear']);
+    expect(decoders()).toHaveLength(2);
+  });
+
+  it('scales tiny requests in ffmpeg and waits for the remote PID on immediate stop', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const { tools, children } = fakeTools((child) => {
+      if (isRemoteKill(child)) setImmediate(() => child.exit(0));
+    });
+    const stream = new FrameStream(androidSource(), tools);
+    await stream.start({ maxLongSide: 1, onFrame: () => undefined }, new AbortController().signal);
+    const decoder = children.find((child) => child.args.includes('mjpeg'))!;
+    expect(decoder.args[decoder.args.indexOf('-vf') + 1]).toContain("scale='max(2,round(iw*min(1,2/max(iw,ih))/2)*2)':'max(2,round(ih*min(1,2/max(iw,ih))/2)*2)'");
+    const stopping = stream.stop();
+    await nextTurn();
+    const recorder = children.find(isRecorder)!;
+    expect(recorder.signals).toEqual([]);
+    recorder.stdout.write('5309\n');
+    await stopping;
+    expect(children.filter(isRemoteKill).map((child) => child.args.at(-1))).toEqual(['kill 5309 2>/dev/null']);
+  });
+
   it('falls back to screenshots when screenrecord ends before pushing a frame', async () => {
     const { tools, children } = fakeTools((child) => {
-      if (isRecorder(child)) setTimeout(() => child.exit(0), 20);
+      if (isRecorder(child)) child.process.once('spawn', () => child.exit(0));
     });
     const source = androidSource();
     const frames: EngineFrame[] = [];
@@ -252,14 +308,13 @@ describe('Android screenrecord stream', () => {
     const starting = stream.start({ onFrame: (frame) => frames.push(frame) }, controller.signal);
     await vi.waitFor(() => expect(children.filter((child) => isRecorder(child) || child.args.includes('mjpeg'))).toHaveLength(2));
     controller.abort();
-    setTimeout(release, 20);
+    setImmediate(release);
 
     await expect(starting).rejects.toMatchObject({ code: 'CANCELLED' });
     const local = children.filter((child) => !isRemoteKill(child));
     expect(local.map((child) => child.signals)).toEqual(local.map(() => ['SIGTERM']));
     expect(children.filter(isRemoteKill).map((child) => child.args.at(-1))).toEqual(['kill 5309 2>/dev/null']);
-    // oxlint-disable-next-line e2e/no-test-sleep -- negative wait: proves a cancelled start pushes no late frame
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    await nextTurn();
     expect(frames).toEqual([]);
   });
 
@@ -267,10 +322,10 @@ describe('Android screenrecord stream', () => {
     const { tools, children } = fakeTools((child) => {
       if (isRecorder(child)) {
         setImmediate(() => child.stdout.write('5309\n'));
-        setTimeout(() => {
+        child.process.once('spawn', () => {
           child.exit(1);
           children.find((each) => each.args.includes('mjpeg'))?.exit(0);
-        }, 20);
+        });
       }
     });
     const stream = new FrameStream(androidSource(), tools);
@@ -281,8 +336,7 @@ describe('Android screenrecord stream', () => {
     const stopping = stream.stop().then(() => {
       stopped = true;
     });
-    // oxlint-disable-next-line e2e/no-test-sleep -- negative wait: proves stop waits for the remote kill to exit
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await nextTurn();
     expect(stopped).toBe(false);
     children.find(isRemoteKill)!.exit(0);
     await stopping;
@@ -331,8 +385,7 @@ describe('iOS simulator stream', () => {
     await expect(starting).rejects.toMatchObject({ code: 'CANCELLED' });
     release();
 
-    // oxlint-disable-next-line e2e/no-test-sleep -- negative wait: proves a cancelled start spawns and captures nothing later
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await nextTurn();
     expect(children).toEqual([]);
     expect(source.shots()).toBe(0);
     expect(frameDirs()).toEqual(before);

@@ -9,27 +9,42 @@ import type { AttemptVideo } from '../../src/video.ts';
 
 const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0x10, 0x00, 0x20, 0x03, 0x01, 0x22, 0x00]);
 
-function playwrightPage(viewport = { width: 1000, height: 500 }) {
+function playwrightPage(initial = { width: 1000, height: 500 }, browserName = 'chromium') {
+  let viewport = initial;
   const starts: { path?: string; size?: { width: number; height: number }; fps?: number }[] = [];
   const fail = { record: false, stream: false };
   let running = false;
+  let lateAcks = false;
   const page = {
+    context: () => ({
+      browser: () => ({ browserType: () => ({ name: () => browserName }) }),
+      cookies: async () => {
+        lateAcks = false;
+        return [];
+      },
+    }),
     viewportSize: () => viewport,
+    isClosed: () => false,
     screencast: {
       start: async (options: { path?: string; size?: { width: number; height: number }; fps?: number }) => {
         if (running) throw new Error('screencast already running');
         if (options.fps !== undefined && !Number.isInteger(options.fps)) throw new Error(`expected integer, got float ${options.fps}`);
         if (options.path === undefined ? fail.stream : fail.record) throw new Error('start failed');
+        if (lateAcks) throw new Error('a late ack of the stopped screencast stalls this one');
         const { path, size, fps } = options;
         starts.push({ ...(path === undefined ? {} : { path }), ...(size === undefined ? {} : { size }), ...(fps === undefined ? {} : { fps }) });
         running = true;
       },
       stop: async () => {
         running = false;
+        lateAcks = browserName === 'firefox';
       },
     },
   } as unknown as Page;
-  return { page, starts, fail, isRunning: () => running };
+  const resize = (size: { width: number; height: number }): void => {
+    viewport = size;
+  };
+  return { page, starts, fail, resize, isRunning: () => running };
 }
 
 const noVideo: AttemptVideo = {
@@ -75,6 +90,63 @@ describe('Playwright page screencast', () => {
     expect(errors).toEqual([new Error('start failed')]);
     expect(isRunning()).toBe(false);
     expect(starts.map((start) => start.path)).toEqual([undefined, '/tmp/video.webm']);
+  });
+
+  it('asks for at least 10 pixels a side, the least Firefox accepts', async () => {
+    const { page, starts } = playwrightPage();
+    const framed = withLiveFrames(noVideo);
+    await framed.pageOpened(page);
+    await framed.startFrames({ maxLongSide: 1, onFrame: () => undefined });
+    await framed.startFrames({ maxLongSide: 16, onFrame: () => undefined });
+    expect(starts).toEqual([{ size: { width: 10, height: 10 } }, { size: { width: 16, height: 10 } }]);
+  });
+
+  it('starts again on Firefox only after the browser took the stopped screencast\'s last ack', async () => {
+    const { page, starts, resize } = playwrightPage(undefined, 'firefox');
+    const framed = withLiveFrames(noVideo);
+    await framed.pageOpened(page);
+    const errors: unknown[] = [];
+    const options = { onFrame: () => undefined, onError: (cause: unknown) => errors.push(cause) };
+    await framed.startFrames(options);
+    resize({ width: 600, height: 800 });
+    await framed.viewportChanged(page);
+    await framed.stopFrames();
+    await framed.startFrames(options);
+    expect(errors).toEqual([]);
+    expect(starts).toHaveLength(3);
+  });
+
+  it('restarts a stream at the new viewport, clears cached frames, and leaves a recording running until it ends', async () => {
+    const { page, starts, fail, resize, isRunning } = playwrightPage();
+    const framed = withLiveFrames(noVideo);
+    await framed.pageOpened(page);
+    const errors: unknown[] = [];
+    let clears = 0;
+    await framed.startFrames({
+      onFrame: () => undefined,
+      onClear: () => {
+        clears += 1;
+      },
+      onError: (cause) => errors.push(cause),
+    });
+    resize({ width: 600, height: 800 });
+    await framed.viewportChanged(page);
+    expect(clears).toBe(1);
+    expect(starts).toEqual([{ size: { width: 1000, height: 500 } }, { size: { width: 600, height: 800 } }]);
+
+    starts.length = 0;
+    await screencastOf(page).record(recording);
+    resize({ width: 1200, height: 900 });
+    await framed.viewportChanged(page);
+    expect(starts).toEqual([{ path: recording.path, size: recording.size }]);
+    await screencastOf(page).unrecord();
+    expect(starts.at(-1)).toEqual({ size: { width: 1200, height: 900 } });
+
+    expect(errors).toEqual([]);
+    fail.stream = true;
+    await framed.viewportChanged(page);
+    expect(errors).toEqual([new Error('start failed')]);
+    expect(isRunning()).toBe(false);
   });
 });
 

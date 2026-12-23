@@ -633,6 +633,7 @@ export class AttemptSession {
     const page = this.current().page;
     if (page !== null && !page.isClosed()) await page.setViewportSize({ width, height });
     this.requestedViewport = { width, height };
+    if (page !== null && !page.isClosed()) await this.video.viewportChanged(page);
   }
 
   async emulateMedia(media: WebMedia): Promise<void> {

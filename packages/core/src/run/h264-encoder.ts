@@ -95,7 +95,7 @@ class Encoding {
   private process: ChildProcess | undefined;
   private shape: Shape | undefined;
   private pending: EngineFrame | undefined;
-  private last: Uint8Array | undefined;
+  private last: Pick<EngineFrame, 'data' | 'timestamp'> | undefined;
   private writing = false;
   private repeated = true;
   private writtenAt = Number.NEGATIVE_INFINITY;
@@ -174,13 +174,14 @@ class Encoding {
       this.launch(shape);
     }
     this.repeated = false;
-    this.write(frame.data, frame.timestamp);
+    this.write(frame);
   }
 
-  private write(jpeg: Uint8Array, timestamp: number): void {
+  private write(frame: Pick<EngineFrame, 'data' | 'timestamp'>): void {
     const stdin = this.process?.stdin;
     if (stdin === null || stdin === undefined || !stdin.writable) return;
-    this.last = jpeg;
+    const { data: jpeg, timestamp } = frame;
+    this.last = frame;
     this.writing = true;
     this.writtenAt = performance.now();
     this.stamps.push(timestamp);
@@ -204,7 +205,7 @@ class Encoding {
       const last = this.last;
       if (this.writing || this.pending !== undefined || last === undefined) return;
       this.repeated = true;
-      this.write(last, Date.now());
+      this.write({ data: last.data, timestamp: last.timestamp + Math.max(1, Math.round(performance.now() - this.writtenAt)) });
     }, Math.max(IDLE_REPEAT_MS, Math.ceil(this.intervalMs * 1.5)));
   }
 
@@ -294,7 +295,7 @@ function encoderArgs(ffmpeg: Ffmpeg, shape: Shape, fps: number, options: EngineV
     '-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency', '-profile:v', 'baseline', '-bf', '0', '-pix_fmt', 'yuv420p',
     '-g', String(gopFrames), '-keyint_min', String(gopFrames), '-sc_threshold', '0',
     '-force_key_frames', `expr:if(isnan(prev_forced_t),1,gte(t-prev_forced_t,${String(keyframeMs / 1000)}))`,
-    '-b:v', bitrate, '-maxrate', bitrate, '-bufsize', bitrate,
+    '-b:v', bitrate, '-maxrate', bitrate, '-bufsize', bitrate, '-x264-params', `fps=${String(fps)}`,
     '-flush_packets', '1', '-f', 'h264', 'pipe:1',
   ];
 }

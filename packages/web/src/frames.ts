@@ -1,9 +1,11 @@
 
 import { raceAbort, type EngineFrame, type EngineFramesOptions, type ViewportSize } from '@e2e-dev/core/engine';
 
+const PLAYWRIGHT_MIN_SIDE = 10;
+
 export function fitLongSide(size: ViewportSize, longSide: number | undefined): ViewportSize {
   const ratio = longSide === undefined ? 1 : Math.min(1, longSide / Math.max(size.width, size.height));
-  const even = (side: number): number => Math.max(2, Math.floor((side * ratio) / 2) * 2);
+  const even = (side: number): number => Math.max(PLAYWRIGHT_MIN_SIDE, Math.floor((side * ratio) / 2) * 2);
   return { width: even(size.width), height: even(size.height) };
 }
 
@@ -119,6 +121,10 @@ export class LiveFrames<K extends object, S> {
       throw cause;
     }
     await others;
+  }
+
+  clear(target?: K): void {
+    if (target === undefined || this.target === target) this.clearShown?.();
   }
 
   stop(): Promise<void> {
