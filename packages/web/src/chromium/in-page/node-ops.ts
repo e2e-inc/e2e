@@ -423,6 +423,15 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     }
     return kind;
   };
+  const scrollScale = (
+    at: Element,
+    bounds: { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number } | null,
+  ): { readonly x: number; readonly y: number } => {
+    const zoom = cssZoomOf(at);
+    const x = bounds !== null && at instanceof HTMLElement && at.offsetWidth > 0 ? (bounds.right - bounds.left) / at.offsetWidth : zoom;
+    const y = bounds !== null && at instanceof HTMLElement && at.offsetHeight > 0 ? (bounds.bottom - bounds.top) / at.offsetHeight : zoom;
+    return { x: x > 0 ? x : 1, y: y > 0 ? y : 1 };
+  };
   const scrollBoxIntoView = (
     anchor: Element,
     initial: { readonly x: number; readonly y: number; readonly width: number; readonly height: number },
@@ -454,16 +463,12 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const needY = canY && (force || current.y < bounds.top || current.y + current.height > bounds.bottom);
       const needX = canX && (force || current.x < bounds.left || current.x + current.width > bounds.right);
       if (needX || needY) {
-        const zoom = cssZoomOf(at);
-        const scaleX = !isRoot && at instanceof HTMLElement && at.offsetWidth > 0 ? (bounds.right - bounds.left) / at.offsetWidth : zoom;
-        const scaleY = !isRoot && at instanceof HTMLElement && at.offsetHeight > 0 ? (bounds.bottom - bounds.top) / at.offsetHeight : zoom;
-        const divX = scaleX > 0 ? scaleX : 1;
-        const divY = scaleY > 0 ? scaleY : 1;
+        const div = scrollScale(at, isRoot ? null : bounds);
         const beforeX = at.scrollLeft;
         const beforeY = at.scrollTop;
         at.scrollBy({
-          left: needX ? alignDelta(current.x, current.width, bounds.left, bounds.right) / divX : 0,
-          top: needY ? alignDelta(current.y, current.height, bounds.top, bounds.bottom) / divY : 0,
+          left: needX ? alignDelta(current.x, current.width, bounds.left, bounds.right) / div.x : 0,
+          top: needY ? alignDelta(current.y, current.height, bounds.top, bounds.bottom) / div.y : 0,
           behavior: 'instant',
         });
         if (at.scrollLeft !== beforeX || at.scrollTop !== beforeY) {
@@ -1569,7 +1574,8 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
           chain.slice(restored + 1).forEach((at, index) => {
             const hold = holds[restored + 1 + index]!;
             const now = elRect(target);
-            at.scrollBy({ left: hold.x ? 0 : now.left - placed.left, top: hold.y ? 0 : now.top - placed.top, behavior: 'instant' });
+            const div = scrollScale(at, at === root ? null : elRect(at));
+            at.scrollBy({ left: hold.x ? 0 : (now.left - placed.left) / div.x, top: hold.y ? 0 : (now.top - placed.top) / div.y, behavior: 'instant' });
           });
           const after = elRect(target);
           scrolled = rect.left !== after.left || rect.top !== after.top;
