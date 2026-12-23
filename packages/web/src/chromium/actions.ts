@@ -3,7 +3,7 @@ import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { CLOSED_SHADOW_ROOTS_KEY } from '../closed-shadow.ts';
 import { scrollTimeout } from '../scroll-to.ts';
-import { scrollDelta, scrollExtent } from '../support.ts';
+import { scrollDelta, scrollExtent, wheelDelta } from '../support.ts';
 import { mimeTypeForPath, uploadMimeTypeForName } from './mime.ts';
 import {
   CallBudget,
@@ -1162,7 +1162,7 @@ async function swipeViewport(page: CdpPage, budget: CallBudget, action: ActionOf
   await swipeAt(page, budget, whole({ x: viewport.width / 2, y: viewport.height / 2 }), action);
 }
 
-async function swipeAt(page: CdpPage, budget: CallBudget, point: ViewportPoint, action: { readonly direction: ScrollDirection; readonly distance: number; readonly continuation?: boolean }): Promise<void> {
+async function swipeAt(page: CdpPage, budget: CallBudget, point: ViewportPoint, action: SwipeAction): Promise<void> {
   if (!(action.continuation === true && page.mouse.isAt(point.x, point.y) && page.mouse.pressed().length === 0)) {
     await budget.send(() => page.mouse.move(point.x, point.y));
   }
@@ -1171,10 +1171,8 @@ async function swipeAt(page: CdpPage, budget: CallBudget, point: ViewportPoint, 
   await wheel(page, budget, extent, action, point);
 }
 
-async function wheel(page: CdpPage, budget: CallBudget, extent: number, action: { readonly direction: ScrollDirection; readonly distance: number }, point: ViewportPoint): Promise<void> {
-  const { direction } = action;
-  const distance = Math.max(1, Math.round(extent * action.distance));
-  const [deltaX, deltaY] = scrollDelta(direction, distance);
+async function wheel(page: CdpPage, budget: CallBudget, extent: number, action: SwipeAction, point: ViewportPoint): Promise<void> {
+  const [deltaX, deltaY] = wheelDelta(action.direction, extent, action.distance);
   await budget.send(() => page.mouse.wheelAt(point.x, point.y, deltaX, deltaY));
   await page.evaluateMainWorld<void>(page.mainFrame, nextFrame).catch(() => undefined);
 }
@@ -1413,15 +1411,16 @@ function touchSwipeDrags(
 }
 
 async function touchSwipePage(page: CdpPage, budget: CallBudget, action: SwipeAction, at?: ViewportPoint): Promise<void> {
+  const distance = action.distance ?? MAX_DRAG_SHARE;
   const [viewport, zoom] = await Promise.all([page.viewportSize(), zoomOf(page)]);
   const centre = at ?? whole({ x: viewport.width / 2, y: viewport.height / 2 });
-  const drags = Math.ceil(action.distance / MAX_DRAG_SHARE);
+  const drags = Math.ceil(distance / MAX_DRAG_SHARE);
   const slop = TOUCH_SLOP_PX / zoom;
   const measure = { direction: action.direction, at: centre, closedRootsKey: CLOSED_SHADOW_ROOTS_KEY };
-  const touch = at === undefined ? { touch: { share: action.distance / drags, slop } } : {};
+  const touch = at === undefined ? { touch: { share: distance / drags, slop } } : {};
   const { extent, box, start, inFrame } = await page.evaluateMainWorld<ReturnType<typeof scrollExtent>>(page.mainFrame, scrollExtent, [{ ...measure, ...touch }]);
   budget.check();
-  const total = extent * action.distance;
+  const total = extent * distance;
   const from = start ?? centre;
   const planned = touchSwipePath(from, total / drags, action.direction, viewport, zoom);
   const split = planned === undefined ? undefined : touchSwipeDrags(planned, from, total, drags, action.direction, viewport, zoom);
@@ -1429,7 +1428,7 @@ async function touchSwipePage(page: CdpPage, budget: CallBudget, action: SwipeAc
   const next = async (): Promise<SwipePath | undefined> => {
     if (box === undefined && at !== undefined) return split.route;
     const again = box === undefined
-      ? { ...(inFrame === true ? {} : { page: true }), touch: { share: action.distance / split.drags, slop } }
+      ? { ...(inFrame === true ? {} : { page: true }), touch: { share: distance / split.drags, slop } }
       : {};
     const now = await page.evaluateMainWorld<ReturnType<typeof scrollExtent>>(page.mainFrame, scrollExtent, [{ ...measure, ...again }]).catch((cause: unknown) => {
       if (isStaleProtocolError(cause)) return undefined;
@@ -1443,6 +1442,7 @@ async function touchSwipePage(page: CdpPage, budget: CallBudget, action: SwipeAc
 }
 
 async function touchSwipeNode(step: Step, action: ActionOf<'swipe'>): Promise<void> {
+  const distance = action.distance ?? MAX_DRAG_SHARE;
   const { page } = step;
   const vertical = action.direction === 'up' || action.direction === 'down';
   const zoom = await zoomOf(page);
@@ -1504,8 +1504,8 @@ async function touchSwipeNode(step: Step, action: ActionOf<'swipe'>): Promise<vo
         height: Math.abs(bottomRight.y - topLeft.y),
       };
       const viewport = await page.viewportSize();
-      const drags = Math.ceil(action.distance / MAX_DRAG_SHARE);
-      const total = (vertical ? box.height * Math.abs(scale.y) : box.width * Math.abs(scale.x)) * action.distance;
+      const drags = Math.ceil(distance / MAX_DRAG_SHARE);
+      const total = (vertical ? box.height * Math.abs(scale.y) : box.width * Math.abs(scale.x)) * distance;
       const planned = touchSwipePath(inPage, total / drags, action.direction, viewport, zoom);
       const found = planned === undefined ? undefined : touchSwipeDrags(planned, inPage, total, drags, action.direction, viewport, zoom);
       if (found === undefined) {

@@ -17,7 +17,7 @@ type Turning = 'now' | 'late' | 'deferred' | 'drawn-late' | 'never';
 interface Paged {
   readonly capturesPerPage: number[];
   readonly swipes: number;
-  readonly gestures: { distance: number; durationMs: number }[];
+  readonly gestures: { distance: number | undefined; durationMs: number }[];
   readonly error: string | undefined;
   readonly found: string | undefined;
 }
@@ -54,7 +54,7 @@ async function scrollTo(text: string, turning: Turning, withClock = false, textO
   let observations = 0;
   let page = 0;
   const atSwipe: number[] = [];
-  const gestures: { distance: number; durationMs: number }[] = [];
+  const gestures: { distance: number | undefined; durationMs: number }[] = [];
   const list: ScriptedNode = { id: 'list', role: 'list', name: 'Ledger', rect: { x: 0, y: 20, width: 100, height: 120 }, children: rowsOf(0, PER_PAGE, textOf) };
   const clock: ScriptedNode = { id: 'clock', role: 'status', name: 'Clock', text: clockText(0), rect: { x: 0, y: 0, width: 100, height: 20 } };
   const counter: ScriptedNode = { id: 'counter', role: 'status', name: 'Inbox', text: '0 unread', rect: { x: 0, y: 0, width: 100, height: 20 } };
@@ -130,9 +130,9 @@ describe('scroll_to a text, reads per page', () => {
     expect(result.capturesPerPage).toEqual([1, 1, 1, 1]);
   });
 
-  it('pages in the steps scrollUntilVisible takes, 0.65 of the list over 800 ms each', async () => {
+  it('leaves the step distance to the engine and uses the same drag duration as scrollUntilVisible', async () => {
     const result = await scrollTo('Row 13', 'now');
-    expect(result.gestures).toEqual(Array.from({ length: 4 }, () => ({ distance: 0.65, durationMs: 800 })));
+    expect(result.gestures).toEqual(Array.from({ length: 4 }, () => ({ distance: undefined, durationMs: 800 })));
   });
 
   it('keeps reading a page that turns after the stability poll, instead of ending the list', async () => {

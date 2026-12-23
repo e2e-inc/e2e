@@ -946,7 +946,7 @@ export class DesktopSurface {
   }
 
   private async scroll(binding: NodeBinding, action: SwipeAction, operation: EngineCall): Promise<void> {
-    await this.refCommand('scroll', binding, operation, { direction: action.direction, pages: action.distance });
+    await this.refCommand('scroll', binding, operation, { direction: action.direction, pages: action.distance ?? 0.65 });
   }
 
   private async pointAtNode(binding: NodeBinding, kind: 'hover' | 'doubleTap', where: CallWindow, operation: EngineCall): Promise<void> {

@@ -21,12 +21,12 @@ type ScrollOptions = Parameters<Screen['scrollUntilVisible']>[1];
 interface Swipe {
   readonly ref: string;
   readonly direction: string;
-  readonly distance: number;
+  readonly distance: number | undefined;
   readonly durationMs: number;
   readonly continuation?: true;
 }
 
-const STEP = { distance: 0.65, durationMs: 800 } as const;
+const STEP = { distance: undefined, durationMs: 800 } as const;
 
 interface ScrollScript {
   readonly screens: readonly (readonly SemanticNode[])[];
@@ -112,7 +112,8 @@ async function scrollScreen(script: ScrollScript) {
               await sleep(budget);
               throw new EngineError('OPERATION_TIMEOUT', `swipe exceeded ${budget} ms`, { retryable: false });
             }
-            if (script.refuse !== undefined && Math.ceil(action.distance / STEP.distance) * action.durationMs >= operation.timeoutMs) {
+            const drags = action.distance === undefined ? 1 : Math.ceil(action.distance / 0.65);
+            if (script.refuse !== undefined && drags * action.durationMs >= operation.timeoutMs) {
               throw script.refuse === 'unsent'
                 ? tooShort('OPERATION_TIMEOUT', 'nothing was sent')
                 : tooShort('ACTION_MAY_HAVE_COMMITTED', 'the swipe sent part of its input');
@@ -153,7 +154,7 @@ describe('screen.scrollUntilVisible', () => {
     expect(viewport.swipes).toEqual([{ ref: 'root', direction: 'up', distance: 0.4, durationMs: 150 }]);
     const { screen, swipes } = await scrollScreen({ screens: [[feed()], [feed(TARGET)]] });
     await screen.getByRole('list', { name: 'Feed' }).scrollUntilVisible(screen.getByText('Accept'), { direction: 'right', duration: 1500 });
-    expect(swipes).toEqual([{ ref: 'feed', direction: 'right', distance: 0.65, durationMs: 1500 }]);
+    expect(swipes).toEqual([{ ref: 'feed', direction: 'right', distance: undefined, durationMs: 1500 }]);
   });
 
   it.each([

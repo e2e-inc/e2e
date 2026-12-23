@@ -51,6 +51,9 @@ const ROUTES: Record<string, string> = {
   '/tiny': `<!doctype html><style>body{margin:0}</style><button style="border:0;width:200px;height:10px">Tiny</button>${LISTEN}`,
   '/labelled': `<!doctype html><label><input type="checkbox" style="position:absolute;opacity:0;width:0;height:0;margin:0">Accept</label>${LISTEN}`,
   '/list': `<!doctype html><div role="list" style="height:200px;overflow:auto;margin-top:300px"><button>Row</button><div style="height:2000px"></div></div><div style="height:3000px"></div>${LISTEN}`,
+  '/windowed-list': `<!doctype html><div role="list" style="height:200px;overflow:auto;margin-top:300px" onscroll="this.querySelector('button').hidden = false">
+    <div style="height:240px"></div><button hidden>Next row</button><div style="height:1000px"></div>
+  </div>${LISTEN}`,
   '/tall-list': `<!doctype html><style>body{margin:0}</style><div role="list" style="height:1400px;overflow:auto"><div style="height:6000px">Rows</div></div>`,
   '/pane-past-centre': `<!doctype html><style>body{margin:0}</style><div role="list" style="height:calc(50vh + 40px);overflow:auto"><div style="height:4000px">Rows</div></div><div style="height:3000px"></div>`,
   '/blocked-list': `<!doctype html><div role="list" style="height:200px;overflow:auto;margin-top:50px"><div style="height:2000px">Row</div></div><div role="dialog" style="position:fixed;inset:0;background:rgba(0,0,0,0.5)">Modal</div>${LISTEN}`,
@@ -379,6 +382,22 @@ describe('web({ touchscreen })', () => {
       await screen.getByRole('button', 'Go').tap();
     });
     expect(events).toEqual(['touchstart', 'touchend', 'click']);
+  });
+
+  it('pages a windowed list by three quarters with a wheel and in one drag with touch', async () => {
+    const reveal = async ({ screen }: Session, options?: { distance: number }) => {
+      await screen.navigate('/windowed-list');
+      await screen.getByRole('list').scrollUntilVisible(screen.getByRole('button', 'Next row'), options);
+    };
+    await using mouse = await launch(defaultHost);
+    await reveal(mouse);
+    expect(await mouse.screen.evaluate<number>(LIST_TOP)).toBe(150);
+    await reveal(mouse, { distance: 0.65 });
+    expect(await mouse.screen.evaluate<number>(LIST_TOP)).toBe(130);
+
+    await using touch = await launch(touchHost);
+    await reveal(touch);
+    expect(await strokes(touch)).toHaveLength(1);
   });
 
   it('sends touch swipes for element and viewport swipes without moving the mouse', async () => {

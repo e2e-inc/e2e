@@ -10,7 +10,7 @@ export function swipeAction(
   api: string,
   direction: ScrollDirection,
   options: { readonly distance?: number; readonly duration?: number } | undefined,
-  defaults: { readonly distance: number; readonly durationMs: number },
+  defaults: Pick<SwipeAction, 'distance' | 'durationMs'>,
 ): SwipeAction {
   const receivedDirection: unknown = direction;
   if (!DIRECTIONS.has(receivedDirection)) {
@@ -18,14 +18,14 @@ export function swipeAction(
   }
 
   const distance = options?.distance === undefined ? defaults.distance : options.distance;
-  if (typeof distance !== 'number' || !(distance > 0 && distance <= 1)) {
+  if (distance !== undefined && (typeof distance !== 'number' || !(distance > 0 && distance <= 1))) {
     throw new TestError('INVALID_ARGUMENT', `${api} distance must be a number above 0 and at most 1, got ${String(distance)}`);
   }
 
   return {
     kind: 'swipe',
     direction,
-    distance,
+    ...(distance === undefined ? {} : { distance }),
     durationMs: validateSwipeDuration(api, options?.duration) ?? defaults.durationMs,
   };
 }

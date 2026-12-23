@@ -1,11 +1,11 @@
 {
   "schemaVersion": "trace-1",
-  "createdAt": "2026-10-04T08:29:16.739Z",
+  "createdAt": "2026-12-22T17:49:05.027Z",
   "payload": {
     "actions": [
       {
         "name": "scrollUntil",
-        "summary": "scroll down on node \"feed\" until \"Golden Ticket\" shows (20 screens)",
+        "summary": "scroll down on node \"feed\" until \"Golden Ticket\" shows (24 screens)",
         "text": "Golden Ticket",
         "direction": "down",
         "target": {
@@ -35,7 +35,11 @@
       "callIndex": 0,
       "agent": "default"
     },
-    "summary": "Scrolled the feed until the Golden Ticket appeared and clicked Claim. The page now shows “Golden Ticket claimed.”",
+    "recordedBy": {
+      "provider": "gateway",
+      "model": "openai/gpt-6-luna-fast"
+    },
+    "summary": "Scrolled the feed until the Golden Ticket appeared at entry 138, then clicked Claim. The page confirms “Golden Ticket claimed.”",
     "startPath": "/e/infinite-scroll",
     "endPath": "/e/infinite-scroll",
     "endAnchors": [
@@ -65,6 +69,15 @@
         "text": "Item 44"
       }
     ],
-    "endWaitMs": 11656
+    "endWaitMs": 10993,
+    "keyedBy": {
+      "cacheSchema": "trace-1",
+      "policyVersion": "conservative/6",
+      "project": "6c340b4558007fd12144b6a4e0daf3abb724b92faa2d08705fa564444b68533c",
+      "platform": "web",
+      "engineName": "web",
+      "appIdentity": "dc587874e98340c0ead3b9555bef25c85bca9337c6c8e28ae9e991c982ef1202",
+      "agentContextDigest": "02e45116d4a18a6603260cbbc8fa198d311b6a1a01362cc9dd6aa341d16bb3cf"
+    }
   }
 }

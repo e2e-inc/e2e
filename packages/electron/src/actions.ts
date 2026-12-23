@@ -526,15 +526,16 @@ async function swipeNode(step: Step, action: ActionOf<'swipe'>): Promise<void> {
 }
 
 async function touchSwipeNode(step: Step, action: ActionOf<'swipe'>): Promise<void> {
+  const distance = action.distance ?? MAX_DRAG_SHARE;
   const { devtools, window, backendNodeId } = step;
   const vertical = action.direction === 'up' || action.direction === 'down';
-  const planned = Math.ceil(action.distance / MAX_DRAG_SHARE);
+  const planned = Math.ceil(distance / MAX_DRAG_SHARE);
   let reason: string | undefined;
   let split: { readonly route: SwipePath; readonly drags: number } | undefined;
   let covered = false;
   let viewport: Size = { width: 0, height: 0 };
   let zoom = 1;
-  const totalOf = (box: Box): number => (vertical ? box.height : box.width) * action.distance;
+  const totalOf = (box: Box): number => (vertical ? box.height : box.width) * distance;
   await pollCondition({
     deadline: step.deadline,
     signal: step.operation.signal,
@@ -701,11 +702,11 @@ async function drag(budget: Budget, window: AppWindow, from: ViewportPoint, targ
   }
 }
 
-async function swipe(budget: Budget, window: AppWindow, at: ViewportPoint, box: Size, action: { readonly direction: ScrollDirection; readonly distance: number }): Promise<void> {
+async function swipe(budget: Budget, window: AppWindow, at: ViewportPoint, box: Size, action: SwipeAction): Promise<void> {
   const { direction } = action;
   const vertical = direction === 'up' || direction === 'down';
   const extent = vertical ? box.height : box.width;
-  const distance = Math.max(1, Math.round(extent * action.distance));
+  const distance = Math.max(1, Math.round(extent * (action.distance ?? 0.75)));
   const delta = direction === 'up' || direction === 'left' ? -distance : distance;
   const deltaX = vertical ? 0 : delta;
   const deltaY = vertical ? delta : 0;
@@ -936,13 +937,14 @@ function touchSwipeDrags(planned: SwipePath, total: number, drags: number, zoom:
 }
 
 async function touchSwipeWindow(context: ActionContext, budget: Budget, window: AppWindow, action: SwipeAction, at?: ViewportPoint): Promise<void> {
+  const distance = action.distance ?? MAX_DRAG_SHARE;
   const { page } = window;
   const viewport = await page.evaluate(viewportSize);
   const anchor = at ?? whole({ x: viewport.width / 2, y: viewport.height / 2 });
-  const planned = Math.ceil(action.distance / MAX_DRAG_SHARE);
+  const planned = Math.ceil(distance / MAX_DRAG_SHARE);
   const zoom = await zoomOf(window);
-  const target = await page.evaluate(scrollTarget, action.direction, anchor, at === undefined ? { share: action.distance / planned, slop: panStart(zoom) } : null);
-  const total = target.extent * action.distance;
+  const target = await page.evaluate(scrollTarget, action.direction, anchor, at === undefined ? { share: distance / planned, slop: panStart(zoom) } : null);
+  const total = target.extent * distance;
   const pathFrom = (from: ViewportPoint, scroll: number): SwipePath | undefined => touchSwipePath(undefined, scroll, action.direction, viewport, zoom, from);
   const initialStart = target.start;
   const first = initialStart === null ? undefined : pathFrom(initialStart, total / planned);

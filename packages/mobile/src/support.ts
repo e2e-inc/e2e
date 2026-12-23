@@ -155,7 +155,7 @@ export type BoxUnit = 'points' | 'dp' | 'px';
 
 const MIN_CENTRING_MOVE: Readonly<Record<BoxUnit, number>> = { points: 16, dp: 12, px: 32 };
 
-export function swipeDrags(box: Rect, direction: ScrollDirection, distance: number): Drag[] {
+export function swipeDrags(box: Rect, direction: ScrollDirection, distance = MAX_SINGLE_DRAG): Drag[] {
   const count = Math.ceil(distance / MAX_SINGLE_DRAG);
   const drag = dragWithin(box, direction, distance / count);
   return Array.from({ length: count }, () => drag);
