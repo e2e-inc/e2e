@@ -359,6 +359,31 @@ describe('context.waitForScreen', () => {
     expect(await result).toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('open: "Main", "Receipt"') });
   });
 
+  it('reports the titles of a first listing that arrives after the deadline, without resolving with it', async () => {
+    const { context, windows } = await timedWindow();
+    windows.add('Refund');
+    windows.relist((open) => {
+      vi.setSystemTime(Date.now() + 60);
+      return open;
+    });
+    const result = failure(() => context.waitForScreen({ title: 'Refund' }, { timeout: 60 }));
+    await vi.advanceTimersByTimeAsync(60);
+    expect(await result).toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('open: "Main", "Refund"') });
+  });
+
+  it('points an uncaught trigger timeout at the line that called waitForScreen', async () => {
+    const { context } = await windowed();
+    const control = await failure(() => context.waitForScreen(async () => undefined, { timeout: 30 }));
+    const held = gate();
+    const failed = await failure(() => context.waitForScreen(() => held.promise, { timeout: 30 }));
+    held.open();
+    expect(failed).toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('the trigger did not finish in time') });
+    const here = path.basename(import.meta.filename);
+    expect((control as Error).stack).toContain(here);
+    expect((failed as Error).stack).toContain(here);
+    expect((failed as Error).stack!.split('\n')[0]).toBe(`TestError: ${(failed as Error).message}`);
+  });
+
   it('retains the last in-time titles when the listing timer fires just before the deadline', async () => {
     const { context, windows } = await timedWindow();
     windows.add('Receipt');

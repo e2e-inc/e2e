@@ -1,6 +1,7 @@
 import { isRegExp } from 'node:util/types';
 import { FIRST_SCREEN } from '../engine/contract.ts';
 import { diagnosticCall, type EngineScreen } from '../engine/surface.ts';
+import { relocateStack } from '../internal/abandoned.ts';
 import { asEngineError, classifyError, ConfigurationError, TestError, translateEngineError } from '../internal/errors.ts';
 import { guardKeyboard } from '../internal/keys.ts';
 import { isPlainObject, rejectUnknownOptions } from '../internal/options.ts';
@@ -278,6 +279,7 @@ function screensMembers(parts: ContextParts): Partial<WindowScreens<WindowScreen
         if (MATCHED.every((name) => match[name] === undefined)) throw new TestError('INVALID_ARGUMENT', 'context.waitForScreen() takes a title or a url to wait for');
       }
       rejectUnknownOptions('context.waitForScreen', options, ['timeout']);
+      const calledFrom = new Error().stack;
       const excluded = new Set<string>();
       const wait = async (): Promise<WindowScreen> => {
         const deadline = engine.deadline(options?.timeout);
@@ -305,7 +307,9 @@ function screensMembers(parts: ContextParts): Partial<WindowScreens<WindowScreen
             if (steps.timeOutIfDue()) return cancelledError(cause);
             expired.abort();
             if (cause instanceof Error && classifyError(cause).category === 'infrastructure') return cause;
-            return new TestError('ACTION_FAILED', 'context.waitForScreen: the trigger did not finish in time; give the action a shorter timeout to see its own error first', cause === undefined ? {} : { cause });
+            const error = new TestError('ACTION_FAILED', 'context.waitForScreen: the trigger did not finish in time; give the action a shorter timeout to see its own error first', cause === undefined ? {} : { cause });
+            relocateStack(error, calledFrom);
+            return error;
           };
           await withScopedBudget(deadline.remaining(), engine.signal, triggerTimeout, async (signal) => {
             if (!signal.aborted && deadline.expired()) throw triggerTimeout();
@@ -334,7 +338,10 @@ function screensMembers(parts: ContextParts): Partial<WindowScreens<WindowScreen
             return undefined;
           });
           const now = Date.now();
-          if (deadline.expired(now)) break;
+          if (deadline.expired(now)) {
+            if (last.length === 0) last = listed?.screens ?? last;
+            break;
+          }
           last = listed?.screens ?? last;
           const found = listed?.screens.find(wanted);
           if (found !== undefined) return screenOf(found);
