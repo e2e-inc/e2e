@@ -97,7 +97,7 @@ describe('classifyError', () => {
     expect(classifyError('string failure').category).toBe('test');
   });
 
-  it('appends the cause chain to a plain error, the way fetch reports a refused connection', () => {
+  it('keeps refused-connection details in direct aggregates and the fetch cause chain', () => {
     const refused = Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:3000'), { code: 'ECONNREFUSED' });
     expect(classifyError(new TypeError('fetch failed', { cause: refused })).message).toBe(
       'fetch failed: connect ECONNREFUSED 127.0.0.1:3000',
@@ -105,6 +105,10 @@ describe('classifyError', () => {
     const aggregate = new AggregateError(
       [Object.assign(new Error(''), { code: 'ECONNREFUSED' }), new Error('connect ECONNREFUSED ::1:3000')],
       '',
+    );
+    expect(classifyError(aggregate).message).toBe('ECONNREFUSED; connect ECONNREFUSED ::1:3000');
+    expect(classifyError(new AggregateError(aggregate.errors, 'All promises were rejected')).message).toBe(
+      'All promises were rejected: ECONNREFUSED; connect ECONNREFUSED ::1:3000',
     );
     expect(classifyError(new TypeError('fetch failed', { cause: aggregate })).message).toBe(
       'fetch failed: ECONNREFUSED; connect ECONNREFUSED ::1:3000',

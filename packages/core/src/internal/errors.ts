@@ -104,13 +104,17 @@ const MAX_CAUSE_DEPTH = 3;
 
 export function messageWithCauses(error: Error): string {
   const parts = [error.message];
+  if (error instanceof AggregateError) {
+    const text = describeCause(error);
+    if (!parts.includes(text)) parts.push(text);
+  }
   let current: unknown = reportedCause(error);
   for (let depth = 0; current !== undefined && depth < MAX_CAUSE_DEPTH; depth += 1) {
     const text = describeCause(current);
     if (text !== '' && !parts.includes(text)) parts.push(text);
     current = current instanceof Error ? reportedCause(current) : undefined;
   }
-  return parts.join(': ');
+  return parts.filter((text) => text !== '').join(': ');
 }
 
 function describeCause(cause: unknown): string {
