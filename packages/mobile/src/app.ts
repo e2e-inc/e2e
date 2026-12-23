@@ -53,7 +53,7 @@ export function validateApp(declared: MobileAppOptions, platform: MobilePlatform
   if (Object.hasOwn(declared, 'command')) {
     throw new ConfigurationError(
       'INVALID_CONFIG',
-      'app.command belongs in services: add services: { frontend: server({ executable, args, host, port }) } to the config, with server imported from e2e and the host and port from app.readyUrl.',
+      'app.command belongs in services: define const frontend = server({ executable, args, host, port, autoStart: false }), with server imported from e2e and the host and port from app.readyUrl. Then add services: { frontend } to the config and needs: { frontend } to the target.',
     );
   }
   if (Object.hasOwn(declared, 'readyUrl')) {
