@@ -2167,7 +2167,7 @@ test('enters the PIN', async ({ agent, screen }) => {
 
     const config: Partial<E2EConfig> = {
       cache: 'read-write',
-      secrets: { pin: async () => pin },
+      secrets: { pin: async () => (run === 1 && typesNote ? 'initial-pin-000' : pin) },
       targets: [{ name: 'fake', engine: createFakeEngine({ scene }).engine }],
       agents: { default: { model, tools: { read_pin: readPin } } },
     };
