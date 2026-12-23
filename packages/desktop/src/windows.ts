@@ -85,7 +85,7 @@ export interface ScreenLock {
   appName(): string | undefined;
 }
 
-export type WindowListing = 'lenient' | 'appMustRun' | 'whileRunning';
+export type WindowListing = 'lenient' | 'appMustRun' | 'whileRunning' | 'cleanup';
 
 export function closedWindow(screen: string): TestError {
   return new TestError('ACTION_FAILED', `${screen === FIRST_SCREEN ? 'the first screen, the one `screen` stays on,' : 'the screen'} has closed; context.screens() lists the open ones`);

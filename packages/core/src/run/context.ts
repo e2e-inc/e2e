@@ -1,4 +1,5 @@
 import { isRegExp } from 'node:util/types';
+import { windowIdentity } from '../engine/window-identity.ts';
 import { FIRST_SCREEN } from '../engine/contract.ts';
 import type { EngineScreen } from '../engine/surface.ts';
 import { asEngineError, ConfigurationError, TestError, translateEngineError } from '../internal/errors.ts';
@@ -207,14 +208,16 @@ function screensMembers(parts: ContextParts): Partial<WindowScreens<WindowScreen
   const { engine, steps } = base;
   const { windows } = engine.session;
 
-  const held = new Map<string, WindowScreen>();
+  const held = new WeakMap<object, WindowScreen>();
+  const identityHeldBy = new WeakMap<WindowScreen, object>();
   const screenOf = (listed: EngineScreen): WindowScreen => {
-    let screen = held.get(listed.id);
-    if (screen === undefined) {
-      const screenContext: ScreenContext = { ...base, engine: engine.onScreen(listed.id) };
-      screen = buildScreen<WindowScreen>(screenContext, parts.screenExtension, parts.lifecycle, windowMembers(screenContext, listed.id));
-      held.set(listed.id, screen);
-    }
+    const identity = windowIdentity(listed);
+    const known = held.get(identity);
+    if (known !== undefined) return known;
+    const screenContext: ScreenContext = { ...base, engine: engine.onScreen(listed.id) };
+    const screen = buildScreen<WindowScreen>(screenContext, parts.screenExtension, parts.lifecycle, windowMembers(screenContext, listed.id));
+    held.set(identity, screen);
+    identityHeldBy.set(screen, identity);
     return screen;
   };
 

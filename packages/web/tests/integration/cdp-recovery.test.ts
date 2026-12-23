@@ -1,12 +1,18 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
+import { Session } from 'node:inspector/promises';
 import path from 'node:path';
+import { setImmediate } from 'node:timers/promises';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { chromium } from 'playwright-core';
+import { launch } from '@e2e-dev/core';
 import { FIRST_SCREEN, type EngineCall, type EngineEvent } from '@e2e-dev/core/engine';
 import { Connection } from '../../src/chromium/cdp/connection.ts';
 import { connectChromium } from '../../src/chromium/launch.ts';
 import { CdpPage } from '../../src/chromium/page.ts';
-import type { WebConnectOptions, WebEngine, WebOptions } from '../../src/index.ts';
+import { ChromiumSurface } from '../../src/chromium/surface.ts';
+import { VideoRecorder } from '../../src/chromium/video.ts';
+import { ChromiumWorker } from '../../src/chromium/worker.ts';
+import { web, type WebConnectOptions, type WebEngine, type WebOptions } from '../../src/index.ts';
 import { closeRemoteChrome, launchRemoteChrome, type RemoteChrome } from '../helpers/cdp-host.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { decodePng } from '../helpers/png.ts';
@@ -504,6 +510,174 @@ describe('CDP session recovery', () => {
       await Promise.all(hosts.map(closeRemoteChrome));
     }
   }, 60_000);
+
+  it('joins recovery that began while a screen listing waited for tab activation', async () => {
+    const remote = await host();
+    let resume!: () => void;
+    const reconnect = new Promise<void>((resolve) => { resume = resolve; });
+    const reconnectEndpoint = vi.fn(async () => {
+      await reconnect;
+      return remote.endpoint;
+    });
+    const engine = web({ app: { url: `${app.url}/login` }, connect: { cdpEndpoint: () => remote.endpoint, reconnectEndpoint } });
+    using launched = vi.spyOn(ChromiumWorker.prototype, 'launch');
+    await using context = await launch(engine);
+    await context.app.open();
+    const handle = await launched.mock.results.at(-1)!.value;
+    const connection = connectionOf(handle);
+    const state = new WeakMap<object, number>();
+    await context.newScreen().then((screen) => { state.set(screen, 42); });
+    await context.screen.activate();
+    let release!: () => void;
+    const hold = new Promise<void>((resolve) => { release = resolve; });
+    const video = vi.spyOn(VideoRecorder.prototype, 'pageOpened').mockReturnValueOnce(hold);
+    try {
+      const activation = context.screens().then(([, popup]) => popup!.activate());
+      await vi.waitFor(() => expect(video).toHaveBeenCalled());
+      const listing = context.screens().then((screens) => screens.length, (error: unknown) => error);
+      await setImmediate();
+      connection.close();
+      const recovery = context.screen.title();
+      await vi.waitFor(() => expect(reconnectEndpoint).toHaveBeenCalledOnce());
+      using tabs = vi.spyOn(handle, 'openTabs');
+      release();
+      await activation;
+      await setImmediate();
+      expect(tabs).not.toHaveBeenCalled();
+      resume();
+      await recovery;
+      expect(await listing).toBe(2);
+      expect(tabs).toHaveBeenCalled();
+    } finally {
+      video.mockRestore();
+      release();
+      resume();
+    }
+    await setImmediate();
+    const inspector = new Session();
+    inspector.connect();
+    try {
+      await inspector.post('HeapProfiler.collectGarbage');
+    } finally {
+      inspector.disconnect();
+    }
+    const [, current] = await context.screens();
+    expect(state.get(current!)).toBe(42);
+    expect(reconnectEndpoint).toHaveBeenCalledOnce();
+  });
+
+  it.each(['foreground', 'background', 'replaced', 'closing'])('keeps a live tab when the transport drops during a %s listing', async (route) => {
+    const remote = await host();
+    const reconnectEndpoint = vi.fn(() => remote.endpoint);
+    const engine = web({ app: { url: `${app.url}/login` }, connect: { cdpEndpoint: () => remote.endpoint, reconnectEndpoint } });
+    using launched = vi.spyOn(ChromiumWorker.prototype, 'launch');
+    await using context = await launch(engine);
+    await context.app.open();
+    const handle = await launched.mock.results.at(-1)!.value;
+    const page = handle.target(undefined).page;
+    await context.screen.evaluate(() => { document.title = 'Before'; return null; });
+    const state = new WeakMap<object, number>();
+    await context.screens().then(([screen]) => { state.set(screen!, 42); });
+
+    let finish!: () => void;
+    const read = new Promise<void>((resolve) => { finish = resolve; });
+    const title = page.title.bind(page);
+    vi.spyOn(page, 'title').mockImplementationOnce(async () => {
+      try {
+        const value = await title();
+        if (route === 'closing') {
+          const closed = new Promise<never>((_, reject) => {
+            page.onClose(() => { reject(new Error('title read interrupted')); });
+          });
+          page.connection.close();
+          return await closed;
+        }
+        page.connection.close();
+        if (route === 'replaced') {
+          await context.screen.title();
+          await context.screen.evaluate(() => { document.title = 'After'; return null; });
+          return value;
+        }
+        return await title();
+      } finally {
+        finish();
+      }
+    });
+    let outcome: string;
+    if (route === 'background') {
+      const open = vi.spyOn(ChromiumSurface.prototype, 'openApp').mockRejectedValueOnce(new Error('restart refused'));
+      try {
+        outcome = await context.app.open({ restart: true }).then(() => 'restarted', (error: Error) => error.message);
+        await read;
+      } finally {
+        open.mockRestore();
+      }
+    } else {
+      outcome = await context.screens({ title: route === 'replaced' ? 'After' : 'Before' }).then((screens) => `${String(screens.length)} listed`);
+    }
+    expect(outcome).toContain(route === 'background' ? 'restart refused' : '1 listed');
+
+    await setImmediate();
+    const inspector = new Session();
+    inspector.connect();
+    try {
+      await inspector.post('HeapProfiler.collectGarbage');
+    } finally {
+      inspector.disconnect();
+    }
+    expect(route === 'background' && reconnectEndpoint.mock.calls.length > 0).toBe(false);
+    const [current] = await context.screens();
+    expect(state.get(current!)).toBe(42);
+    expect(reconnectEndpoint).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['refused reset', 'restart'])('leaves recovery to the next operation after a %s', async (route) => {
+    const remote = await host();
+    let resume!: (endpoint: string) => void;
+    const endpoint = new Promise<string>((resolve) => { resume = resolve; });
+    const reconnectEndpoint = vi.fn(() => endpoint);
+    const engine = web({ app: { url: `${app.url}/login` }, connect: { cdpEndpoint: () => remote.endpoint, reconnectEndpoint } });
+    using launched = vi.spyOn(ChromiumWorker.prototype, 'launch');
+    await using context = await launch(engine);
+    await context.app.open();
+    const [first] = await context.screens();
+    const handle = await launched.mock.results.at(-1)!.value;
+    const drop = async () => {
+      await context.screen.evaluate(() => { document.title = 'Unsaved'; return null; });
+      connectionOf(handle).close();
+    };
+    const refusals: string[] = [];
+    try {
+      if (route === 'refused reset') {
+        await drop();
+        for (let i = 0; i < 2; i++) {
+          refusals.push(await context.storage.clear().then(() => 'cleared', (error: { code: string }) => error.code));
+        }
+      } else {
+        const open = ChromiumSurface.prototype.openApp;
+        const spy = vi.spyOn(ChromiumSurface.prototype, 'openApp').mockImplementationOnce(async function (this: ChromiumSurface, ...args) {
+          await open.apply(this, args);
+          await drop();
+        });
+        try {
+          await context.app.open({ restart: true });
+        } finally {
+          spy.mockRestore();
+        }
+      }
+    } finally {
+      resume(remote.endpoint);
+    }
+    expect(refusals).toEqual(route === 'refused reset' ? ['UNSUPPORTED_CAPABILITY', 'UNSUPPORTED_CAPABILITY'] : []);
+    const callsBeforeRead = reconnectEndpoint.mock.calls.length;
+    const restored = context.screens();
+    await expect(restored).resolves.toHaveLength(1);
+    const [current] = await restored;
+    expect(current === first).toBe(route === 'refused reset');
+    expect(await context.screen.title()).toBe('Unsaved');
+    expect(callsBeforeRead).toBe(0);
+    expect(reconnectEndpoint).toHaveBeenCalledTimes(1);
+  });
 
   it('shares recovery between concurrent operations while a cancelled waiter dispatches nothing', async () => {
     const remote = await host();

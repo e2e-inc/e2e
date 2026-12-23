@@ -1,12 +1,26 @@
+import { Session } from 'node:inspector/promises';
+import { setTimeout } from 'node:timers/promises';
 import { launch, secrets } from '@e2e-dev/core';
 import { FIRST_SCREEN, type EngineCall } from '@e2e-dev/core/engine';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { defineDesktop } from '../../src/engine.ts';
 import { resolveOptions } from '../../src/options.ts';
 import { DesktopSurface } from '../../src/surface.ts';
 import { failure, fakeDriver, killSpawned, snapshotAnswer, type Answer, type FakeDriver, type Scenario } from '../helpers/fake-driver.ts';
 
 const signal = new AbortController().signal;
+
+async function collect(): Promise<void> {
+  // oxlint-disable-next-line e2e/no-test-sleep -- negative wait: a background listing gets time to release a screen it must keep
+  await setTimeout(50);
+  const session = new Session();
+  session.connect();
+  try {
+    await session.post('HeapProfiler.collectGarbage');
+  } finally {
+    session.disconnect();
+  }
+}
 const surfaces: DesktopSurface[] = [];
 
 afterEach(async () => {
@@ -403,6 +417,53 @@ describe('DesktopSurface: screens', () => {
     await surface.close(signal, 2_000);
   });
 
+  it('keeps the new primary and active window when a cleanup listing returns late', async () => {
+    const { app, scenario } = scriptedApp([MAIN]);
+    let hold = false;
+    let started!: () => void;
+    const reading = new Promise<void>((resolve) => { started = resolve; });
+    let release!: () => void;
+    const until = new Promise<void>((resolve) => { release = resolve; });
+    const driver = fakeDriver({
+      ...scenario,
+      listWindows: [(fake) => {
+        const answer = ok(app.open.map((window) => ({ pid: fake.pid, ...window })));
+        if (!hold) return answer;
+        hold = false;
+        started();
+        return { ...answer, until };
+      }],
+    });
+    const engine = defineDesktop(resolveOptions({ settle: false }), 'macos', () => driver, { bundleId: 'dev.e2e.spike.form' });
+    const worker = await engine.start!({ projectRoot: process.cwd(), headed: false, signal, onEvent: () => undefined });
+    try {
+      const handle = await worker.launch({ signal });
+      await handle.openApp!({ restart: true }, operation());
+      const screens = handle.screens!;
+      expect((await screens.list(operation())).primaryId).toBe('101');
+      hold = true;
+      const cleanup = screens.listForCleanup!(operation());
+      await reading;
+      app.open = [];
+      expect((await screens.list(operation())).screens).toEqual([]);
+      const replacement = { ...MAIN, id: '303' };
+      app.open = [replacement, PANEL];
+      expect((await screens.list(operation())).primaryId).toBe('303');
+      await screens.focus({ id: '102' }, operation());
+      app.open = [replacement, PANEL, { ...PANEL, id: '99' }];
+      const before = await screens.list(operation());
+      expect(before.activeId).toBe('102');
+      expect(before.screens.map((screen) => screen.id)).toEqual(['303', '102', '99']);
+      release();
+      expect((await cleanup).screens.map((screen) => screen.id)).toEqual(['101']);
+      const after = await screens.list(operation());
+      expect(after).toMatchObject({ primaryId: '303', activeId: '102' });
+      expect(after.screens.map((screen) => screen.id)).toEqual(['303', '102', '99']);
+    } finally {
+      release();
+      await worker.dispose({ signal });
+    }
+  });
 });
 
 describe('desktop screens', () => {
@@ -424,6 +485,28 @@ describe('desktop screens', () => {
     const screens = await context.screens();
     expect(await context.screen.title()).toBe('Renamed');
     expect(await Promise.all(screens.map((screen) => screen.title()))).toEqual(['Renamed', 'Panel', 'Main']);
+  });
+
+  it.each([
+    ['cannot be read', [{ ...PANEL, accessible: false }], true],
+    ['has closed', [], false],
+  ] as const)('app.open() on a running app keeps the state of an unheld window only while it %s', async (_state, panel, kept) => {
+    const { app, scenario } = scriptedApp([MAIN, PANEL]);
+    const driver = fakeDriver(scenario);
+    const engine = defineDesktop(resolveOptions({ settle: false }), 'macos', () => driver, { bundleId: 'dev.e2e.spike.form' });
+    await using context = await launch(engine);
+    await context.app.open();
+    const listed = async () => new WeakRef((await context.screens({ title: PANEL.title as string }))[0]!);
+    const before = await listed();
+
+    app.open = [MAIN, ...panel];
+    const reads = driver.of('listWindows').length;
+    await context.app.open();
+    await vi.waitFor(() => { expect(driver.of('listWindows').length).toBeGreaterThan(reads); });
+    await vi.waitFor(async () => {
+      await collect();
+      expect(before.deref() !== undefined).toBe(kept);
+    });
   });
 
   it('returns the same screen by trigger, list and title without switching the active window', async () => {

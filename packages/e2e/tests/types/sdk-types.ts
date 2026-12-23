@@ -88,6 +88,7 @@ import type {
   EngineExtension,
   EngineObserveOptions,
   EngineLaunchOptions,
+  EngineScreens,
   EngineSessionHandle,
   EngineSnapshot,
   EngineStepFactory,
@@ -245,6 +246,11 @@ disposeOptions.timeoutMs satisfies number | undefined;
 // @ts-expect-error there is no attempt lifecycle: open begins a handle and its dispose ends it
 ({ name: 'toy', version: '1.0.0', platform: 'web', appIdentity: () => 'toy', start: toyStart, async endAttempt() {} }) satisfies ToyEngine;
 ({ back: async (call: EngineCall) => { call.timeoutMs; }, dispose: async () => {} }) satisfies EngineSessionHandle;
+declare const foregroundScreens: Pick<EngineScreens, 'list' | 'focus' | 'close'>;
+foregroundScreens satisfies EngineScreens;
+({ ...foregroundScreens, listForCleanup: (call) => foregroundScreens.list(call) }) satisfies EngineScreens;
+// @ts-expect-error a cleanup listing must return the same shape as a foreground one
+({ ...foregroundScreens, listForCleanup: async () => [] }) satisfies EngineScreens;
 // @ts-expect-error CSS inspection is outside the engine contract
 'readStyle' satisfies keyof EngineSessionHandle;
 // @ts-expect-error an operation is the handle's, never the engine's

@@ -104,7 +104,7 @@ describe('electron()', () => {
     expect(handle.pointerActions?.kinds).toContain('swipeTo');
     expect(handle.artifacts?.startVideo).toBeTypeOf('function');
     expect(handle.artifacts?.stopVideo).toBeTypeOf('function');
-    expect(Object.keys(handle.screens!).toSorted()).toEqual(['close', 'focus', 'list', 'title', 'url']);
+    expect(Object.keys(handle.screens!).toSorted()).toEqual(['close', 'focus', 'list', 'listForCleanup', 'title', 'url']);
     expect(Object.keys(handle.keyboard!).toSorted()).toEqual(['press', 'type']);
     expect(handle.logs).toBe(true);
     expect(handle.errors).toBe(true);

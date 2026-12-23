@@ -803,7 +803,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     bound: OperationBound = 'deadline',
   ): Promise<T> {
     try {
-      const budget = await this.ready(operation, label);
+      const budget = await this.ready(operation, label, bound);
       return await withOperationDeadline(budget, label, (remaining) => fn({ ...operation, ...remaining() }), bound);
     } catch (cause) {
       throw this.classifyFailure(cause, label, translate);
@@ -824,7 +824,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     return new EngineError('ENGINE_FAILURE', `${label}: CDP transport disconnected (${detail})`, { retryable: false, cause });
   }
 
-  private async ready(operation: EngineCall, label: string): Promise<ConnectionBudget> {
+  private async ready(operation: EngineCall, label: string, bound: OperationBound = 'deadline'): Promise<ConnectionBudget> {
     const downloadSignal = downloadCancelSignal();
     const baseSignal = AbortSignal.any([operation.signal, this.lifetime.signal]);
     const signal = downloadSignal === undefined
@@ -835,6 +835,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     const endsAt = Date.now() + operation.timeoutMs;
     const binding = this.binding;
     if (this.persistentBinding !== undefined && (this.reconnecting !== undefined || (binding !== undefined && !binding.browser.isConnected()))) {
+      if (bound === 'cleanup') throw invalidState('connection recovery needs a foreground operation');
       await raceAbort(
         () => withConnectionBudget({ signal: baseSignal, timeoutMs: operation.timeoutMs }, label, (remaining) => this.reconnect(remaining(), signal)),
         signal,
@@ -949,6 +950,11 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     this.binding = binding;
     this.invalidate();
     if (this.shown !== undefined) await this.video.pageOpened(this.shown.page.session);
+  }
+
+  listingConnection(): Pick<Binding, 'browser' | 'identity'> | undefined {
+    if (this.reconnecting !== undefined) throw new EngineError('NODE_STALE', 'the connection changed before listing screens', { retryable: true });
+    return this.binding;
   }
 
   openTabs(): readonly ChromiumTab[] {

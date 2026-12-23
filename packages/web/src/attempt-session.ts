@@ -95,6 +95,15 @@ export class AttemptSession {
     return this.state.binding;
   }
 
+  listingConnection(): Pick<SessionBinding, 'browser' | 'identity'> {
+    const state = this.state;
+    if (state.kind === 'pending') {
+      if (this.options.persistent !== undefined) throw new EngineError('NODE_STALE', 'the connection changed before listing screens', { retryable: true });
+      if (state.binding !== undefined) return state.binding;
+    }
+    return this.current();
+  }
+
   private invalidate(): void {
     this.generation = {};
     for (const tab of this.tabs.open) tab.refs.clear();
@@ -138,6 +147,7 @@ export class AttemptSession {
     );
     const endsAt = Date.now() + operation.timeoutMs;
     if (persistent !== undefined && reconnect) {
+      if (bound === 'cleanup') throw invalidState('connection recovery needs a foreground operation');
       await withConnectionBudget({ signal, timeoutMs: operation.timeoutMs }, label, async (remaining) => {
         if (this.state.kind === 'pending') {
           await raceAbort(this.state.work, remaining().signal, 'CDP recovery');

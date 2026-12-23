@@ -12,6 +12,7 @@ import { requireKey } from '../internal/keys.ts';
 import { isFileBase, leftFileApp, normalizeBaseUrl, type NormalizedBaseUrl } from '../internal/urls.ts';
 import { pollDelay, sleep, withAbort } from '../internal/time.ts';
 import { pixelsProvenMasked, registerProviderKeys } from '../run/secrecy.ts';
+import { WindowStore } from './window-identity.ts';
 import { screenPixels } from './screen-pixels.ts';
 import type {
   Engine,
@@ -194,35 +195,11 @@ function fileLabel(label: string | undefined, fallback: string): string {
   return (label ?? fallback).replaceAll(/[^A-Za-z0-9._-]/g, '_').slice(0, 64).replace(/^\.+/, '') || fallback;
 }
 
-const ACTIVE_SCREEN = '';
-
 export function createHandleSession(options: HandleSessionOptions): HandleSession {
   const { engine, targetName, artifactsDir } = options;
   let handle: EngineSessionHandle | undefined;
   let declared: Declared = NOTHING_DECLARED;
   let revision = 0;
-  interface ScreenMemory {
-    root: NodeRef | undefined;
-    readonly located: Map<string, string>;
-  }
-  const memories = new Map<string, ScreenMemory>();
-  const memory = (operation: EngineCall): ScreenMemory => {
-    const key = operation.screenId ?? ACTIVE_SCREEN;
-    let held = memories.get(key);
-    if (held === undefined) {
-      held = { root: undefined, located: new Map() };
-      memories.set(key, held);
-    }
-    return held;
-  };
-
-  const forgetClosedScreens = ({ screens: listed, primaryId }: EngineScreenList): void => {
-    const open = new Set(listed.map((screen) => screen.id));
-    if (primaryId !== undefined && open.has(primaryId)) open.add(FIRST_SCREEN);
-    for (const key of memories.keys()) {
-      if (key !== ACTIVE_SCREEN && !open.has(key)) memories.delete(key);
-    }
-  };
   const checkScreen = (screen: EngineScreen): EngineScreen => {
     if (screen.id === FIRST_SCREEN) {
       throw new EngineError(
@@ -287,15 +264,18 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
 
   const rejectSupersededLocate = (ref: NodeRef, operation: EngineCall): void => {
     if (!ref.revision.startsWith(LOCATE_REVISION_PREFIX)) return;
-    const known = memory(operation).located.get(ref.id);
+    const known = windows.revision(operation, ref.id);
     if (known !== undefined && known !== ref.revision) throw stale(ref);
   };
 
   const onHandle = (current: EngineSessionHandle) => current;
   /* oxlint-disable typescript/unbound-method -- guard reads each member once and calls it on its owner with Reflect.apply */
   const listScreensRaw = guard('screens', (h) => h.screens, (screens) => screens.list, { bound: true });
+  const listForCleanup = guard('background screen listing', (h) => h.screens, (screens) => screens.listForCleanup, { bound: true });
+  const windows = new WindowStore(listScreensRaw, listForCleanup, checkScreen);
   const focusScreenRaw = guard('screens', (h) => h.screens, (screens) => screens.focus);
   const closeScreenRaw = guard('screens', (h) => h.screens, (screens) => screens.close);
+  const closeScreen = (id: string, call: EngineCall, by: 'id' | 'index') => windows.close(id, call, by, () => closeScreenRaw(call, { id }));
   const openScreenRaw = guard('opening a screen', (h) => h.screens, (screens) => screens.open);
   const screenTitle = guard('screen title', (h) => h.screens, (screens) => screens.title, { bound: true });
   const locateRaw = guard('locators (screen)', onHandle, (h) => h.locate);
@@ -316,7 +296,6 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
   const flushRaw = guard('flushing background handlers', onHandle, (h) => h.flush, { steps: false });
   const infoRaw = guard('handle facts', onHandle, (h) => h.info, { steps: false });
   const resizeRaw = guard('viewport resizing', onHandle, (h) => h.resize);
-  const openAppRaw = guard('opening the app', onHandle, (h) => h.openApp, { bound: true });
   const closeAppRaw = guard('closing the app', onHandle, (h) => h.closeApp);
   const backRaw = guard('back navigation', onHandle, (h) => h.back);
   const resetRaw = guard('app state reset', onHandle, (h) => h.reset);
@@ -332,10 +311,10 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
   };
 
   const screenAt = async (index: number, operation: EngineCall): Promise<EngineScreen> => {
-    const { screens: listed } = await listScreensRaw(operation);
+    const { screens: listed } = await windows.list(operation, 'engine');
     const screen = Number.isSafeInteger(index) ? listed[index] : undefined;
     if (screen === undefined) throw new TestError('ACTION_FAILED', `there is no tab ${String(index + 1)}: ${String(listed.length)} ${listed.length === 1 ? 'is' : 'are'} open`);
-    return checkScreen(screen);
+    return screen;
   };
 
   let tabCloses: Promise<void> = Promise.resolve();
@@ -350,12 +329,11 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
       } finally {
         done();
       }
-      const { screens: listed } = await listScreensRaw(leftSince(operation, startedMs));
+      const { screens: listed } = await windows.list(leftSince(operation, startedMs), 'engine');
       if (listed.length <= 1) throw new TestError('ACTION_FAILED', 'the last open tab cannot be closed');
       const screen = Number.isSafeInteger(index) ? listed[index] : undefined;
       if (screen === undefined) throw new TestError('ACTION_FAILED', `there is no tab ${String(index + 1)}: ${String(listed.length)} are open`);
-      await closeScreenRaw(leftSince(operation, startedMs), { id: checkScreen(screen).id });
-      memories.delete(screen.id);
+      await closeScreen(screen.id, leftSince(operation, startedMs), 'index');
     })();
     tabCloses = Promise.allSettled([ahead, turn]).then(() => undefined);
     await turn;
@@ -365,9 +343,17 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
     get hasOpen() {
       return handle?.openApp !== undefined;
     },
-    open: openAppRaw,
-    close: closeAppRaw,
-    navigate: (url, operation, extra) => navigateRaw(operation, extra === undefined ? { url } : { url, options: extra }),
+    async open(operation, openOptions) {
+      const what = 'opening the app';
+      // oxlint-disable-next-line typescript/unbound-method -- guard calls the member it checked on its owner with Reflect.apply
+      const method = requireHandle().openApp;
+      if (method === undefined) return unsupported(what);
+      const openApp = guard(what, onHandle, () => method, { bound: true });
+      const restart = typeof openOptions === 'object' && openOptions !== null && 'restart' in openOptions && openOptions.restart === true;
+      await windows.changeApp(operation, restart ? 'restart' : 'launch', () => openApp(operation, openOptions));
+    },
+    close: (operation) => windows.changeApp(operation, 'close', () => closeAppRaw(operation)),
+    navigate: (url, operation, extra) => windows.changeApp(operation, 'open', () => navigateRaw(operation, extra === undefined ? { url } : { url, options: extra })),
     back: backRaw,
     resize: (size, operation) => resizeRaw(operation, size),
     async switchTab(index, operation) {
@@ -376,7 +362,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
       await focusScreenRaw(leftSince(operation, startedMs), { id });
     },
     closeTab,
-    reset: resetRaw,
+    reset: (operation) => windows.changeApp(operation, 'close', () => resetRaw(operation)),
   };
 
   let screenshots = 0;
@@ -561,16 +547,11 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
     }
   };
 
-  const listWindows = async (operation: SessionCall): Promise<EngineScreenList> => {
-    const list = await retryListing(listScreensRaw, operation);
-    const listed = list.screens.map(checkScreen);
-    forgetClosedScreens(list);
-    const first = listed.findIndex((screen) => screen.id === list.primaryId);
-    return first <= 0 ? list : { ...list, screens: [listed[first]!, ...listed.slice(0, first), ...listed.slice(first + 1)] };
-  };
+  const listWindows = (operation: SessionCall): Promise<EngineScreenList> => retryListing((call) => windows.list(call, 'primary'), operation);
 
   const captureState = (operation: EngineCall): Promise<EngineStorageData> => storageGetRaw(operation);
-  const restoreState = (state: EngineStorageData, operation: SessionCall): Promise<void> => storageSetRaw(operation, state);
+  const restoreState = (state: EngineStorageData, operation: SessionCall): Promise<void> =>
+    windows.changeApp(operation, 'close', () => storageSetRaw(operation, state));
 
   const session: TargetSession = {
     get baseUrl() { return declared.baseUrl; },
@@ -659,16 +640,16 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
           throw new EngineError('INVALID_STATE', 'an unavailable semantic tree must contain only the stable root reference', { retryable: false });
         }
         const pixels = screenPixels(snapshot.pixels, snapshot.viewport);
-        memory(operation).located.clear();
+        windows.memory(operation).located.clear();
         revision += 1;
-        memory(operation).root = metadata.root;
+        windows.memory(operation).root = metadata.root;
         return { ...metadata, kind: 'pixels', pixels };
       }
       const captured = requested && (snapshot.pixels !== undefined || snapshot.maskedRegionCount !== undefined);
       const proven = pixelsAllowed && snapshot.pixels !== undefined && pixelsProvenMasked(metadata.redaction);
       const pixels = proven ? screenPixels(snapshot.pixels, snapshot.viewport) : undefined;
       revision += 1;
-      memory(operation).root = metadata.root;
+      windows.memory(operation).root = metadata.root;
       const observation: Observation = {
         ...metadata,
         kind: 'semantic',
@@ -687,14 +668,13 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
       locateRevision += 1;
       const locateRev = `${LOCATE_REVISION_PREFIX}${locateRevision}`;
       const stamped: SemanticNode[] = [];
-      const { located } = memory(operation);
+      const { located } = windows.memory(operation);
       for (const node of nodes) {
         if (visible && node.states?.hidden === true) continue;
         const { children: _children, ...match } = node;
         match.ref = { id: node.ref.id, revision: locateRev };
         stamped.push(match);
-        located.delete(node.ref.id);
-        located.set(node.ref.id, locateRev);
+        windows.record(located, match.ref);
       }
       const keep = Math.max(MAX_LOCATED_REFS, stamped.length);
       for (const oldest of located.keys()) {
@@ -722,14 +702,14 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
     },
     async swipe(swipe, operation) {
       if (!declared.actions.has('swipe')) unsupported('swipe gestures');
-      const { root } = memory(operation);
+      const root = windows.root(operation);
       if (root !== undefined) return performRaw(operation, root, swipe);
       const startedMs = Date.now();
       const observed = (await session.observe(operation)).root;
       await performRaw(leftSince(operation, startedMs), observed, swipe);
     },
     async rootRef(operation) {
-      return memory(operation).root ?? (await session.observe(operation)).root;
+      return windows.root(operation) ?? (await session.observe(operation)).root;
     },
     async performAt(point, action, operation) {
       if (!declared.pointerActions.has(action.kind)) unsupported(`the "${action.kind}" action at a point`);
@@ -744,11 +724,8 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
       },
       list: listWindows,
       focus: (id, operation) => focusScreenRaw(operation, { id }),
-      async close(id, operation) {
-        await closeScreenRaw(operation, { id });
-        memories.delete(id);
-      },
-      open: async (operation) => checkScreen(await openScreenRaw(operation)),
+      close: (id, operation) => closeScreen(id, operation, 'id'),
+      open: (operation) => windows.open(operation, () => openScreenRaw(operation)),
       get hasUrl() {
         return handle?.screens?.url !== undefined;
       },
@@ -795,6 +772,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
     },
     close(operation) {
       ended = true;
+      windows.clear();
       closing ??= disposeHandle(operation);
       return closing;
     },

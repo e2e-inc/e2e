@@ -111,6 +111,7 @@ function openHandle(surface: DesktopSurface, physical: boolean): DesktopHandle {
     },
     screens: {
       list: async (call) => held.value.screens(call),
+      listForCleanup: async (call) => held.value.screens(call, 'cleanup'),
       focus: async ({ id }, call) => held.value.activateScreen(id, call),
       close: async ({ id }, call) => held.value.closeScreen(id, call),
     },

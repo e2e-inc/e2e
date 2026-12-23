@@ -400,15 +400,18 @@ export class DesktopSurface {
     });
   }
 
-  async screens(operation: Pick<EngineCall, 'signal' | 'timeoutMs' | 'screenId'>): Promise<EngineScreenList> {
+  async screens(operation: Pick<EngineCall, 'signal' | 'timeoutMs' | 'screenId'>, mode: 'whileRunning' | 'cleanup' = 'whileRunning'): Promise<EngineScreenList> {
     if (operation.screenId !== undefined) this.requireApp();
-    const windows = await this.ownWindows(operation, operation.screenId === undefined ? 'whileRunning' : 'appMustRun');
+    const windows = await this.ownWindows(operation, operation.screenId === undefined ? mode : 'appMustRun');
+    if (mode === 'cleanup' && windows.some((window) => window.system !== true && window.accessible === false)) {
+      throw new EngineError('NODE_STALE', `a window of ${this.appProcess.appName ?? 'the app'} could not be read, so closed windows stay unconfirmed`, { retryable: true, cause: UNREADABLE });
+    }
     const listed = this.openWindows.inOrder(windows);
     const { pid } = this.appProcess;
     if (listed.length === 0 && pid !== undefined && (await this.appProcess.running(pid))) this.unlessLocked();
-    const active = this.activeWindow(windows)?.id;
     const screens = listed.map((window) => ({ id: window.id, title: window.title ?? '' }));
-    return { screens, primaryId: this.openWindows.firstId, activeId: active };
+    if (mode === 'cleanup') return { screens };
+    return { screens, primaryId: this.openWindows.firstId, activeId: this.activeWindow(windows)?.id };
   }
 
   async activateScreen(screen: string, operation: EngineCall): Promise<void> {
@@ -654,7 +657,7 @@ export class DesktopSurface {
     try {
       const windows = await this.read('list windows', operation, (driver) => driver.listWindows(pid));
       const own = windows.filter((window) => window.pid === undefined || window.pid === pid);
-      this.openWindows.see(own);
+      if (listing !== 'cleanup') this.openWindows.see(own);
       return own;
     } catch (cause) {
       if (!(cause instanceof DriverFailure && NO_WINDOW_CODES.has(cause.code))) throw translate(cause, 'list windows', false);
@@ -664,6 +667,7 @@ export class DesktopSurface {
         case 'appMustRun':
           await this.requireRunning();
           break;
+        case 'cleanup':
         case 'whileRunning':
           if (!(await this.appProcess.running(pid))) return [];
       }

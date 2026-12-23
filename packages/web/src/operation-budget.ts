@@ -7,7 +7,7 @@ export interface ConnectionBudget {
 
 const PLAYWRIGHT_TIMEOUT_LEAD_MS = 250;
 
-export type OperationBound = 'deadline' | 'full' | 'test-code' | 'mutation';
+export type OperationBound = 'deadline' | 'full' | 'test-code' | 'mutation' | 'cleanup';
 
 export function withOperationDeadline<T>(
   budget: ConnectionBudget,

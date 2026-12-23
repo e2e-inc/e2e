@@ -32,6 +32,7 @@ describe('HandleSession.open refuses a half-declared handle', () => {
       [{ performAt: noop, pointerActions: { kinds: [] } }, 'must give performAt with a non-empty pointerActions.kinds'],
       [{ keyboard: { type: noop } }, 'declares keyboard without keyboard.press()'],
       [{ screens: { list: async () => ({ screens: [] }), focus: noop } }, 'declares screens without screens.close()'],
+      [{ screens: { list: async () => ({ screens: [] }), listForCleanup: true, focus: noop, close: noop } }, 'declares screens.listForCleanup as a non-function'],
       [{ screens: { list: async () => ({ screens: [] }), focus: noop, close: noop } }, 'declares screens without observe'],
       [{ storage: { get: async () => ({ data: new Blob([]) }) } }, 'declares storage without storage.set()'],
       [{ artifacts: {} }, 'declares artifacts without artifacts.screenshot()'],
@@ -77,6 +78,24 @@ describe('HandleSession.open refuses a half-declared handle', () => {
 });
 
 describe('HandleSession operations', () => {
+  it.each([false, true])('calls the openApp method it checked on the original handle (restart: %s)', async (restart) => {
+    const handle = { dispose: noop, openApp: noop };
+    const engine = defineEngine({ name: 'toy', version: '1.0.0', platform: 'toy', appIdentity: () => 'toy', start: async () => ({ launch: async () => handle, dispose: noop }) });
+    const session = await openEngineSession(engine, { targetName: 'toy' });
+    let reads = 0;
+    let calledOnHandle = false;
+    Object.defineProperty(handle, 'openApp', {
+      get() {
+        if (++reads !== 1) return undefined;
+        return async function (this: unknown) { calledOnHandle = this === handle; };
+      },
+    });
+    await expect(session.app.open(OP, { restart })).resolves.toBeUndefined();
+    expect(calledOnHandle).toBe(true);
+    await expect(session.app.open(OP, { restart })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(reads).toBe(2);
+  });
+
   it('preserves a grouped member class receiver and refuses undeclared capabilities', async () => {
     class Keyboard {
       #calls = 0;
