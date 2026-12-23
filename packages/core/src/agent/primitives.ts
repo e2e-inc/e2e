@@ -716,12 +716,10 @@ function createPointTools(
     if (!keyboard) {
       throw new Error(`${hit.summary}; ${verb} needs a control the screen lists. Tap the target first, or aim at the control itself.`);
     }
+    if (reviewPointFocus && turn !== undefined) turn.tapped = true;
     await context.actions.tapAt(point);
     if (reviewPointFocus) {
-      if (turn !== undefined) {
-        turn.tapped = true;
-        turn.deferredInput = verb;
-      }
+      if (turn !== undefined) turn.deferredInput = verb;
       const next = verb === 'type_at' ? 'type' : 'press';
       return {
         kind: 'review' as const,
@@ -744,10 +742,9 @@ function createPointTools(
         ` Last resort: when the screen lists the target, ${byId}.`,
       inputSchema: z.object({ x, y }),
       execute: ({ x: px, y: py }, execution) => atPoint(tool, px, py, async (point) => {
-        const result = await context.actions[verb](point);
         const turn = execution?.[POINT_FOCUS_TURN];
         if (reviewTap && turn !== undefined) turn.tapped = true;
-        return result.summary;
+        return (await context.actions[verb](point)).summary;
       }),
     });
   }
