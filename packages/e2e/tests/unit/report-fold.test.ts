@@ -192,6 +192,15 @@ describe('foldLastRun serial groups', () => {
     expect(run.serialGroups).toEqual([group]);
   });
 
+  it('keeps the earlier row of a report without selection flags when the rerun skips its serial group', () => {
+    const { selected: _selected, ...older } = { ...row(0), status: 'failed' as const };
+    const group = { ...sample, id: 'group-0', status: 'failed' as const };
+    const skipped = { ...sample, id: 'group-0', status: 'skipped' as const, attempts: [] };
+    const rerun = reportDocument({ results: [{ ...row(0), status: 'skipped' }], serialGroups: [skipped] });
+    const { run } = foldLastRun(rerun, reportDocument({ results: [older as ReturnType<typeof row>], serialGroups: [group] }));
+    expect(run.results[0]?.status).toBe('failed');
+  });
+
   it('keeps an interrupted first attempt from an older report distinct from a cut retry when renumbering repeats', () => {
     const interrupted = { ...attempt('old', 1), index: 0, status: 'interrupted' as const };
     const previous = reportDocument({

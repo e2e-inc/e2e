@@ -231,7 +231,7 @@ export function foldLastRun(current: Report, lastRun: Report): Report {
     }
     const group = result.serialGroupId === undefined ? undefined : currentGroups.get(result.serialGroupId);
     if (group?.status === 'skipped') {
-      rows.push(previous?.selected ? previous : result);
+      rows.push(previous !== undefined && previous.selected !== false ? previous : result);
       continue;
     }
     const key = testKey(result);
