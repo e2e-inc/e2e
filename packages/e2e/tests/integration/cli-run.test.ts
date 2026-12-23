@@ -332,26 +332,65 @@ test('x', async () => { if (!existsSync(new URL('../x-ready', import.meta.url)))
     expect(folded.run.results.map((row) => [row.titlePath.at(-1), row.status, row.attempts.length])).toEqual([['x', 'flaky', 3]]);
   });
 
-  it('keeps a failed extra repeat when the serial group moves inward', () => {
+  it.each([
+    { inward: true, firstFails: false, expected: ['passed', 'failed', 'passed'] },
+    { inward: false, firstFails: true, expected: ['failed', 'passed', 'passed'] },
+  ])('keeps every repeat when the serial group moves (inward: $inward)', ({ inward, firstFails, expected }) => {
     const file = 'tests/flow.e2e.ts';
     const flow = (inner: boolean) => `import { describe, test } from 'e2e';
 import { existsSync, writeFileSync } from 'node:fs';
 describe('outer', { serial: ${!inner} }, () => {
   describe('inner', { serial: ${inner} }, () => {
     test('same', async () => {
-      if (${inner}) return;
-      if (existsSync('ran')) throw new Error('second repeat');
+      if (${inner === inward}) return;
+      const first = !existsSync('ran');
       writeFileSync('ran', '');
+      if (first === ${firstFails}) throw new Error('original failure');
     });
   });
 });`;
-    const project = fixture({ 'e2e.config.ts': fakeConfig(), [file]: flow(false) });
+    const project = fixture({ 'e2e.config.ts': fakeConfig(), [file]: flow(!inward) });
     expect(rerun(project, ['run', '--repeat-each', '2']).exitCode).toBe(1);
-    writeFileSync(path.join(project.dir, file), flow(true));
+    writeFileSync(path.join(project.dir, file), flow(inward));
     expect(rerun(project, ['run', '--last-failed']).exitCode).toBe(0);
     const { run } = historyOf(project);
     const linked = run.serialGroups.find((group) => group.id === run.results[0]?.serialGroupId);
-    expect(linked?.attempts.map((attempt) => attempt.status)).toEqual(['failed', 'passed']);
+    expect(linked?.attempts.map((attempt) => attempt.status)).toEqual(expected);
+    expect(run.serialGroups).toHaveLength(1);
+  });
+
+  it('keeps the failed repeat linked across a failure limit and a change of group id', () => {
+    const file = 'tests/flow.e2e.ts';
+    const flow = `import { describe, test } from 'e2e';
+import { existsSync, writeFileSync } from 'node:fs';
+describe('gate', { targets: ['a'] }, () => {
+  test('gate', async () => { if (!existsSync('ready')) throw new Error('stop'); });
+});
+describe('flow', { serial: true, targets: ['a'] }, () => {
+  test('x', async () => {
+    if (existsSync('ran')) return;
+    writeFileSync('ran', '');
+    throw new Error('first repeat');
+  });
+});`;
+    const other = "describe('flow', { serial: true, targets: ['b'] }, () => { test('other', async () => {}); });";
+    const project = fixture({
+      'e2e.config.ts': `import { createFakeEngine } from '../../helpers/fake-engine.ts';
+export default { workers: 1, targets: ['a', 'b'].map(name => ({ name, engine: createFakeEngine().engine })) };`,
+      [file]: flow + other,
+    });
+    const linked = () => {
+      const { run } = historyOf(project);
+      const row = run.results.find((result) => result.selected && result.titlePath.at(-1) === 'x');
+      return run.serialGroups.find((group) => group.id === row?.serialGroupId)?.attempts.map((attempt) => attempt.error?.message ?? attempt.status);
+    };
+    expect(rerun(project, ['run', '--repeat-each', '2']).exitCode).toBe(1);
+    writeFileSync(path.join(project.dir, file), flow);
+    expect(rerun(project, ['run', '--last-failed', '--max-failures', '1']).exitCode).toBe(1);
+    expect.soft(linked()).toEqual(['first repeat', 'passed']);
+    writeFileSync(path.join(project.dir, 'ready'), '');
+    expect(rerun(project, ['run', '--last-failed']).exitCode).toBe(0);
+    expect(linked()).toEqual(['first repeat', 'passed', 'passed']);
   });
 
   it.each([false, true])('keeps serial attempts linked when a namesake disappears and returns (first member leaves the group: %s)', (split) => {
