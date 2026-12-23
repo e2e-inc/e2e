@@ -447,9 +447,10 @@ export default { targets: ['a', 'b'].map(name => ({ name, engine: createFakeEngi
       const ids = (report: Report1Document) => serialHistory(report, title).flatMap((members) => members?.map((member) => member.id) ?? []);
       expect(ids(combined).toSorted()).toEqual(runs.flatMap(ids).toSorted());
     }
-    const second = combined.run.results.find((row) => row.selected && row.titlePath.at(-1) === 'second');
-    expect(second?.status).toBe('flaky');
-    expect(combined.run.serialGroups.find((group) => group.id === second?.serialGroupId)).toMatchObject({
+    const second = combined.run.results.filter((row) => row.selected && row.titlePath.at(-1) === 'second');
+    expect(second.map((row) => row.status)).toEqual(expand ? ['flaky', 'flaky'] : ['flaky']);
+    expect(combined.run.summary.flaky).toBe(second.length);
+    expect(combined.run.serialGroups.find((group) => group.id === second[0]?.serialGroupId)).toMatchObject({
       targetId: 'a',
       attempts: (expand ? ['failed', 'failed', 'passed'] : ['failed', 'failed', 'failed', 'passed']).map((status, index) => ({ status, index })),
     });

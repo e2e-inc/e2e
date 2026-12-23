@@ -76,7 +76,7 @@ function foldGroups(
   current: readonly ReportSerialGroup[],
   previous: ReadonlyMap<string, ReportSerialGroup>,
   absorbed: ReadonlyMap<string, Set<ReportSerialGroup>>,
-): ReportSerialGroup[] {
+): Map<string, ReportSerialGroup> {
   const histories = current.map((group) => {
     const same = previous.get(group.id);
     const before = [...(absorbed.get(group.id) ?? [])].toSorted((a, b) => a.repeat - b.repeat);
@@ -92,10 +92,14 @@ function foldGroups(
     }
     restored.set(key, ids);
   }
-  return histories.map(({ group, before, key }) => {
-    if (group.status === 'skipped') return previous.get(group.id) ?? group;
-    return foldGroup(group, before, group.repeat === 0 ? restored.get(key) : undefined);
-  });
+  const groups = new Map<string, ReportSerialGroup>();
+  for (const { group, before, key } of histories) {
+    const folded = group.status === 'skipped'
+      ? previous.get(group.id) ?? group
+      : foldGroup(group, before, group.repeat === 0 ? restored.get(key) : undefined);
+    groups.set(group.id, folded);
+  }
+  return groups;
 }
 
 export function combineReportUsage(a: ReportRun['usage'], b: ReportRun['usage'], discoveredResults: number): ReportRun['usage'] {
@@ -243,10 +247,19 @@ export function foldLastRun(current: Report, lastRun: Report): Report {
   }
   for (const extra of leftovers.values()) rows.push(...extra);
 
+  const foldedGroups = foldGroups(current.run.serialGroups, beforeGroups, absorbed);
   const retainedGroups = new Map<string, ReportSerialGroup>();
-  const results = rows.map((row) => {
+  const results = rows.map((row): ReportResult => {
     const id = row.serialGroupId;
-    if (id === undefined || !absorbed.has(id) || currentById.get(row.id)?.serialGroupId === id) return row;
+    if (id === undefined) return row;
+    if (currentById.get(row.id)?.serialGroupId === id) {
+      if (row.repeat > 0 && row.status === 'passed' && !beforeById.has(row.id)) {
+        const failed = outcome(row, foldedGroups).attempts.some((attempt) => attempt.ran && !attempt.cut && FAILED_STATUSES.has(attempt.status));
+        if (failed) return { ...row, status: 'flaky' };
+      }
+      return row;
+    }
+    if (!absorbed.has(id)) return row;
     const previous = beforeGroups.get(id);
     if (previous === undefined) return row;
     const retained = retainedGroups.get(id) ?? { ...previous, id: canonicalDigest({ runId: lastRun.run.id, groupId: id }) };
@@ -260,11 +273,7 @@ export function foldLastRun(current: Report, lastRun: Report): Report {
     ...[...beforeGroups.values()].filter((group) => !currentGroups.has(group.id) && (!absorbedGroups.has(group) || referencedGroups.has(group.id))),
     ...carriedGroups,
     ...retainedGroups.values(),
-    ...foldGroups(
-      current.run.serialGroups.filter((group) => group.status !== 'skipped' || referencedGroups.has(group.id)),
-      beforeGroups,
-      absorbed,
-    ),
+    ...[...foldedGroups.values()].filter((group) => group.status !== 'skipped' || referencedGroups.has(group.id)),
   ].filter((group) => !otherShardGroupIds.has(group.id) || referencedGroups.has(group.id));
 
   const carriedGroupMap = new Map((carried?.serialGroups ?? []).map((group) => [group.id, group]));
