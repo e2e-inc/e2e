@@ -75,12 +75,20 @@ describe('web engine over CDP', () => {
       expect(await browser.shown.url()).toBe(`${app.url}/next`);
 
       await browser.shown.navigate('/form#section');
-      await browser.shown.evaluate("window.marker = 'form'");
+      await browser.shown.evaluate(() => {
+        Reflect.set(window, 'marker', 'form');
+        const host = document.createElement('div');
+        document.body.append(host);
+        host.attachShadow({ mode: 'closed' }).innerHTML = '<button>Closed pay</button>';
+        return null;
+      });
       await browser.shown.navigate('/login');
       await browser.shown.evaluate("window.marker = 'login'");
       await browser.shown.back();
       expect(await browser.shown.url()).toBe(`${app.url}/form#section`);
       expect(await browser.shown.evaluate('window.marker')).toBe('form');
+      const closed = await handle.locate({ kind: 'query', query: { kind: 'text', value: { kind: 'string', value: 'Closed pay', exact: true } } }, operation());
+      expect(closed.map((node) => node.name)).toEqual(['Closed pay']);
       await browser.shown.forward();
       expect(await browser.shown.url()).toBe(`${app.url}/login`);
       expect(await browser.shown.evaluate('window.marker')).toBe('login');
@@ -98,8 +106,10 @@ describe('web engine over CDP', () => {
       await browser.shown.navigate('/');
       const sizes = 'JSON.stringify([innerWidth, innerHeight, outerWidth, outerHeight])';
       expect(await browser.shown.evaluate(sizes)).toBe('[1280,720,1280,720]');
+      await browser.shown.evaluate('addEventListener(\'resize\', () => { window.seenOnResize = `${innerWidth}/${outerWidth}`; })');
       await browser.setViewport({ width: 1000, height: 700 });
       expect(await browser.shown.evaluate(sizes)).toBe('[1000,700,1000,700]');
+      await expect.poll(() => browser.shown.evaluate('window.seenOnResize'), { timeout: 5_000 }).toBe('1000/1000');
       await close();
     } finally {
       await worker.dispose(cleanup());

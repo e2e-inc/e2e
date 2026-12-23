@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { createAgentDeviceClient } from 'agent-device';
+import { AppError, createAgentDeviceClient } from 'agent-device';
 import { describe, expect, it, vi } from 'vitest';
 import { centringDrags, InputBudget, sanitizeFilename, screenLocation, swipeDrags } from '../../src/support.ts';
 
@@ -35,6 +35,19 @@ describe('support helpers', () => {
       })).toThrow('no target');
       await vi.advanceTimersByTimeAsync(100);
       await expect(refused.send(async () => undefined)).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+
+      const covered = (sent: 'no' | 'unknown') => () => Promise.reject(new AppError('COMMAND_FAILED', 'covered', { reason: 'target_covered', dispatched: sent }));
+      const unsent = new InputBudget('press', 100, (pending) => pending, new AbortController().signal);
+      await expect(unsent.send(covered('no'))).rejects.toMatchObject({ code: 'COMMAND_FAILED' });
+      const unknown = new InputBudget('press', 100, (pending) => pending, new AbortController().signal);
+      await expect(unknown.send(covered('unknown'))).rejects.toMatchObject({ code: 'COMMAND_FAILED' });
+      const partial = new InputBudget('press', 100, (pending) => pending, new AbortController().signal);
+      await partial.send(async () => undefined);
+      await expect(partial.send(covered('no'))).rejects.toMatchObject({ code: 'COMMAND_FAILED' });
+      expect(partial.hasSent).toBe(true);
+      await vi.advanceTimersByTimeAsync(100);
+      await expect(unsent.send(async () => undefined)).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+      await expect(unknown.send(async () => undefined)).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
 
       let held = false;
       await expect(new InputBudget('longPress', 2_000, (pending) => pending, new AbortController().signal).send(async () => (held = true), 3_000)).rejects.toMatchObject({
@@ -118,6 +131,10 @@ describe('support helpers', () => {
     it('counts a row flush with an edge that has content past it as cut off, and one at a list end as inside', () => {
       expect(centringDrags({ x: 0, y: 460, width: 200, height: 40 }, list, 'points')).toHaveLength(1);
       expect(centringDrags({ x: 0, y: 460, width: 200, height: 40 }, { ...list, hiddenBelow: false }, 'points')).toEqual([]);
+
+      const dp = (px: number) => px / 2.625;
+      const listWithRoundedUpBottom = { x: 0, y: dp(283), width: dp(1080), height: dp(1925), hiddenAbove: false, hiddenBelow: true };
+      expect(centringDrags({ x: dp(42), y: dp(2091), width: dp(482), height: dp(117) }, listWithRoundedUpBottom, 'dp')).toHaveLength(1);
     });
 
     it('leaves a row a fraction of a pixel past the top of a list at its top where it is, so the list is not pulled to refresh', () => {

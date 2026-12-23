@@ -348,15 +348,18 @@ Redaction matches strings. These pass through:
   are redacted before any provider runs,
 - console output of tests that run in the runner's own process, when an
   embedding host passes the config or tests in memory,
-- on the web and Electron engines, a password field that a page script hides from e2e, for
-  example by replacing `Element.prototype.matches`. e2e reads it as a plain
+- on Firefox, WebKit, [Moli](/integrations/moli), and Electron, a password field
+  that a page script hides from e2e, for example by replacing
+  `Element.prototype.matches`. e2e reads the page there in the same JavaScript
+  world as the page's own scripts, so it reads the field as a plain
   field: the observed screen and `inputValue` show its value, and a failed
   `toHaveValue` prints it. `getAttribute` and `toHaveAttribute` do the same
   when the HTML `value` attribute holds it. A configured secret's value is
-  still `<secret:name>`. Screenshots still mask the field. On the web engine
-  they miss one in a closed shadow root when the page also replaces
+  still `<secret:name>`. Screenshots still mask the field. On Firefox, WebKit,
+  and Moli they miss one in a closed shadow root when the page also replaces
   `querySelectorAll`; on Electron a field in a closed shadow root withholds
-  the screenshot,
+  the screenshot. Chromium and [Lightpanda](/integrations/lightpanda) read and
+  mask from an isolated world, which these replacements do not reach,
 - a screenshot, including one sent to the model: it masks secure fields
   only, so a value the app shows elsewhere is in the image,
 - video: it masks nothing and is labeled `redaction: "incomplete"`. A
@@ -390,8 +393,9 @@ is depends on the machine and the process.
 
 ### Downloads
 
-The runner scans UTF-8 text downloads (`.txt`, `.csv`, `.json`, `.html`, or
-`.htm`) when the session knows an app secret or a [provider key](#provider-keys).
+The runner scans UTF-8 text downloads (`.css`, `.csv`, `.htm`, `.html`, `.ics`,
+`.js`, `.json`, `.jsonl`, `.log`, `.md`, `.ndjson`, `.rtf`, `.svg`, `.tsv`,
+`.txt`, `.vcf`, `.xml`, `.yaml`, or `.yml`) when the session knows an app secret or a [provider key](#provider-keys).
 When only provider keys are known, it scans files up to 16 MiB. The scan
 runs on the report's copy. The file `waitForDownload` returns is the test's
 own: it keeps the original bytes and is deleted when the test's browser
@@ -530,7 +534,7 @@ plugins, and app can make more connections.
 | Command | Rule |
 | --- | --- |
 | `e2e mcp` | Uses stdio and the same action authorization as a test run. Four open sessions by default ([`--max-sessions`](/reference/mcp), 1 through 16). Closes idle sessions. `open_session {engine}` loads the installed packages the agent names and calls the exports it names. That code runs with the server's full authority, like a config's imports. `engine` names packages only, never a path or a URL, and the server installs nothing. |
-| `e2e explore` | Offers every configured credential to every step. The explorer sees account names and usernames. Passwords stay handles and need an engine that supports sensitive fills; without one, the explorer skips them. With no credentials, it may sign in with made-up test credentials, typed as plain text. |
+| `e2e explore` | Offers every configured credential to every step. The explorer sees account names and usernames. Passwords stay handles and need an engine that supports sensitive fills; without one, the explorer skips them. With no credentials, it may sign in with made-up test credentials, typed as plain text. Its `read_app_log` tool sends the model the attempt's non-`traceOnly` console errors and warnings, uncaught exceptions, and failed or 4xx/5xx network status lines (URLs stripped of userinfo, query strings, and fragments; no response bodies; passed through fragment- and cut-aware secret redaction). Unregistered tokens or PII in console or error text can still reach the model provider. `read_app_log` is refused for `file:` apps. |
 | `e2e explore --changed-since` | Sends the commit messages, the changed files' names, and the committed patches since the base to the model, cut to fit its context. In a GitHub Actions `pull_request` or `pull_request_target` job, or a GitLab merge request pipeline, it also sends the pull request's title and description. A file no commit changed, such as one CI wrote, and a committed file's later local edits go by name only, never read. Secret values the config gives as strings, and runs of 8 or more of their characters, are redacted from all of it. A secret provider's value, and a secret committed to the repository that the config doesn't name, reach the model. |
 
 ### Attached desktop apps

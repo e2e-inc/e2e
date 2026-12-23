@@ -339,15 +339,46 @@ readonly transition?: number | undefined;
 mobile({ platform: 'ios', transition: 800 }); // default: 500
 ```
 
-A espera, em milissegundos, antes de agir sobre um controle que acabou de
-aparecer ou de se mover. Aumente o valor para transições mais lentas.
+Por quanto tempo, em milissegundos, um passo de teste pode esperar depois da
+última ação até a tela terminar de mudar, antes de agir sobre um controle.
+Aumente o valor para transições mais lentas ou defina `0` para desligar as
+esperas de transição. Definir `0` não desliga as verificações de 2 segundos
+depois da inicialização no Android ou de gestos, descritas abaixo.
 
-- Um controle que não se moveu recebe a ação na hora só quando a visibilidade
-  do teclado não mudou. Abrir ou fechar o teclado também consome o orçamento
-  restante.
-- No iOS, `focus()` e `pressSequentially()` podem aguardar o tempo de
-  transição restante enquanto o foco se estabiliza, inclusive no mesmo campo
-  de texto quando ele não se moveu.
+- Depois que `transition` milissegundos se passam desde a última ação, um teste
+  age sobre um controle na hora, a menos que uma das verificações de 2 segundos
+  abaixo se aplique.
+- Dentro de `transition`, um teste age na hora só quando a tela e o controle
+  continuam no mesmo lugar e a visibilidade do teclado não muda. Mudanças de
+  texto no próprio lugar, como as de um contador ou rótulo de status, e mudanças
+  dentro do teclado não contam como mudança de tela. Como uma transição pode
+  começar logo depois de um toque, ações consecutivas esperam cerca de 100 ms
+  depois da ação anterior e verificam a tela de novo antes de agir.
+- Quando a tela muda, como ao abrir uma nova tela na pilha de navegação ou uma
+  sheet, ao dispensar um alerta ou quando o teclado abre ou fecha, a ação
+  aguarda o resto de `transition` e verifica a tela de novo antes de agir. Isso
+  vale até para um controle que ficou no mesmo lugar, como um botão da barra de
+  abas.
+- `fill`, `clear` e gestos de deslizar em um controle sempre fazem uma nova
+  verificação da tela antes de agir.
+- No iOS, `focus()` e `pressSequentially()` podem aguardar o tempo de transição
+  restante enquanto o foco se estabiliza, inclusive no mesmo campo de texto
+  quando ele não se moveu.
+- No Android, a primeira ação sobre um controle depois de `app.open()` ou
+  `screen.navigate()` espera até cerca de 2 segundos para que a tela fique
+  parada e, se ela ainda estiver se movendo, segue com o estado mais recente da
+  tela. Se qualquer outra ação vier primeiro, inclusive `fill`, `clear`, um
+  gesto de deslizar na tela ou um toque em um ponto, essa verificação é pulada.
+- Depois de um gesto que pode deixar a tela rolando, a próxima ação sobre um
+  controle faz a mesma verificação por até cerca de 2 segundos. Isso se aplica
+  depois de `screen.swipe({ direction })`, `screen.swipe({ from, to })`,
+  `locator.swipe({ direction })`, `screen.scrollUntilVisible()`,
+  `locator.scrollIntoView()` quando rolou a tela, e `tap({ position })`,
+  `click({ position })` ou capturas de tela de localizador quando rolaram a tela
+  para deixar o alvo visível. `screen.scrollTo()` e `locator.scrollTo()` não
+  acionam essa verificação.
+- Passos do agente, como `agent.act()`, pulam as esperas de `transition` e usam
+  [`settle`](#settle) no lugar delas.
 - Um gesto de deslizar na tela em um teste aguarda o fim do orçamento
   restante. Dentro de `screen.scrollUntilVisible()`, os gestos seguintes
   limitam essa espera a 500 ms. Os toques seguintes continuam usando
@@ -360,7 +391,10 @@ aparecer ou de se mover. Aumente o valor para transições mais lentas.
   parada.
 - Um ponto definido a partir de uma leitura feita depois da última ação sai na
   hora: uma porcentagem (ela lê o viewport), `tap({ position })`,
-  `click({ position })`, e um `tap_at` ou `swipe_at` reproduzido.
+  `click({ position })`, e um `tap_at` ou `swipe_at` reproduzido. As ações em
+  pontos aguardam o fim de `transition`, a menos que uma leitura da tela tenha
+  começado depois da última ação. `screen.keyboard.isShown()` não conta como
+  leitura, e as ações em pontos não comparam layouts.
 - A espera conta para o tempo limite da ação. Um tempo limite curto demais
   para o resto do orçamento, ou para o `duration` de um gesto de deslizar
   depois dele, falha com `ACTION_FAILED` e não envia nada.
@@ -425,12 +459,11 @@ export default {
   dispositivo que reserva.
 - Sem `bundleId`, o bundle id ou pacote instalado passa a ser o app que o
   teste inicia.
-- Gravações e sessões salvas usam como chave a
-  [`identity`](/reference/config#appidentity) do alvo, depois `bundleId`, depois
-  o `appPath` normalizado. Defina uma `identity` de alvo quando o caminho do
-  build ou o bundle id muda a cada build (uma versão no nome do arquivo, um
-  sufixo de bundle id por branch), para que as gravações sobrevivam à mudança
-  de nome. Essa identidade também nomeia o app na localização de um passo.
+- Por padrão, `bundleId` (ou `appPath` a partir da raiz do projeto) nomeia o
+  app para as gravações e as sessões salvas. Defina a
+  [`appIdentity`](/reference/config#appidentity) do alvo quando esse nome muda
+  entre builds, como em nomes de arquivo com versão ou bundle ids por branch,
+  para que as gravações continuem sendo reproduzidas.
 
 | Lança | Quando |
 | --- | --- |
@@ -441,9 +474,14 @@ export default {
 
 #### Argumentos de inicialização e permissões
 
-`app.launchArguments` e `app.permissions` acompanham toda nova inicialização
-do app fixado: `app.open()` e a inicialização que `screen.navigate()` faz.
-`context.storage.clear()` redefine as permissões junto com os dados.
+`app.launchArguments` e `app.permissions` acompanham toda nova inicialização do
+app fixado: `app.open()` e a inicialização que `screen.navigate()` faz.
+`context.storage.clear()` redefine as permissões junto com os dados. A próxima
+nova inicialização aplica `app.permissions` de novo, e o sistema operacional
+pede as outras. Um simulador iOS local ou do Limrun mantém a permissão de
+notificações, que o `simctl` não consegue redefinir. Se o runtime do simulador
+não consegue redefinir as permissões, ou se o Revyl recusa a redefinição, o
+simulador mantém todas elas, e a limpeza termina com sucesso mesmo assim.
 
 ```ts title="e2e.config.ts"
 export default {
@@ -567,7 +605,7 @@ próxima tentativa espera que eles terminem.
 | `locate` | Toda consulta de `screen`. Consultas por texto e por rótulo respondem com a correspondência mais interna. No Android, uma consulta por test id, seja uma string ou uma RegExp, também corresponde a um resource id sem o prefixo `<package>:id/`, para qualquer pacote menos o `android` do framework, quando nada na tela corresponde ao id completo. `screen.locator('id=…')` é o seletor do agent-device e recebe o id completo. |
 | `navigate`, `back`, `openApp`, `closeApp`, `reset` | `navigate` abre um link no app fixado. `openApp` inicia o app ou o traz para o primeiro plano. Com `{ restart: true }`, inicia um processo novo. `closeApp` encerra o app e mantém o armazenamento dele. `reset` limpa o armazenamento. |
 | `artifacts` | Capturas de tela com dados ocultados em `screenshots/NNN-<label>.png`; uma captura de tela que não pode ter os dados ocultados falha em vez de ser salva. Vídeo, quando o [modo de vídeo](/reference/config#video) da tentativa grava, como `video/video.mp4`, ou a gravação do próprio provedor de dispositivos. |
-| `location` | `<bundle id> / <screen title>`, a âncora do cache de replay. O iOS usa o título da barra de navegação. Sem barra de navegação, o iOS usa o primeiro título desenhado apenas se ele começar no terço superior da tela. O Android usa o título da toolbar. |
+| `location` | `app / <screen title>` para o app em teste, `<bundle id> / <screen title>` para qualquer outro app. Os replays se ancoram nesse valor. O iOS usa o título da barra de navegação ou, sem ela, o primeiro título que começa no terço superior da tela. O Android usa o título da toolbar. |
 | `storage` | Embutido nos dispositivos locais suportados. Provedores hospedados ativam o recurso com `DeviceProvider.storage` (`get`, `set`, `clear`). |
 
 ### Armazenamento de sessão
@@ -1813,10 +1851,13 @@ em foco.
 - Um contêiner cujo centro está sob o teclado continua visível enquanto um
   dos filhos do contêiner aparece acima do teclado.
 - Um nó sob outra view, como um rodapé que o teclado levanta, não fica
-  oculto. Um toque nesse nó falha com `ACTION_FAILED` quando o agent-device
-  encontra a cobertura, e a mensagem nomeia a cobertura. Um toque sob o
-  teclado falha da mesma forma. Feche a cobertura, ou role o alvo até que
-  ele fique descoberto.
+  oculto. Quando o agent-device encontra a cobertura, ações de localizador
+  como `tap()` e `fill()` esperam por até `actionTimeout`, ou pelo `timeout`
+  da chamada, e rodam assim que a cobertura some (como quando uma gaveta se
+  fecha). Se a cobertura ainda estiver lá quando o tempo se esgotar, a ação
+  falha com `ACTION_FAILED`, e a mensagem nomeia a cobertura. Um toque ou
+  preenchimento sob o teclado espera da mesma forma. Se a cobertura não sumir
+  sozinha, feche-a ou role o alvo até que ele fique descoberto.
 
 ## Rolagem
 
@@ -1864,13 +1905,11 @@ gravação foi encerrada.
 
 ## Cache de replay em um dispositivo
 
-O cache de replay se ancora na [`location`](#capabilities) que um dispositivo
-informa, `<bundle id> / <screen title>`. Um passo gravado em
-`com.apple.Preferences / General` só é reproduzido quando o app Settings está
-de novo em General. Quando a árvore de um simulador é lida pelo serviço de
-acessibilidade, como no [Revyl](/integrations/revyl), ela não tem barra de
-navegação, e o título da tela é o primeiro título desenhado, quando esse
-título começa no terço superior da tela.
+Cada passo em cache se ancora na [`location`](#capabilities) do dispositivo e
+só é reproduzido na tela em que você o gravou. Por exemplo, um passo de
+`app / General` só é reproduzido quando o seu app está de novo em General. Nos
+simuladores do [Revyl](/integrations/revyl), não há barra de navegação, então
+o título da tela vem, em vez disso, do primeiro título no topo da tela.
 
 ```ts
 await screen.getByText('General').tap();
@@ -1884,10 +1923,9 @@ await agent.act('Open About and read the iOS version');
 - Troque de app entre os passos.
 - Um passo gravado depois de [`screen.navigate(url)`](#navigate) é reproduzido
   quando o link leva de novo à mesma tela.
-- Com uma [`identity`](/reference/config#appidentity) de alvo, a localização
-  nomeia o app em teste por essa identidade em vez do bundle id, então uma gravação é
-  reproduzida em um build com outro bundle id, como `com.example.app.pr123`.
-  Qualquer outro app mantém o próprio bundle id.
+- Para reproduzir uma gravação em um build com outro bundle id, como
+  `com.example.app.pr123`, defina a mesma
+  [`appIdentity`](/reference/config#appidentity) de alvo para os dois builds.
 
 ## Relacionados
 

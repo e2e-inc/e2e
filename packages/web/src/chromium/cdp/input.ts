@@ -36,9 +36,18 @@ function platformKey(key: string): string {
 }
 
 function splitChord(key: string): string[] {
-  if (key === '+') return ['+'];
-  if (key.endsWith('++')) return [...key.slice(0, -2).split('+'), '+'];
-  return key.split('+');
+  const parts: string[] = [];
+  let part = '';
+  for (const char of key) {
+    if (char === '+' && part !== '') {
+      parts.push(part);
+      part = '';
+    } else {
+      part += char;
+    }
+  }
+  parts.push(part);
+  return parts;
 }
 
 function modifierOf(key: string): Modifier | undefined {
@@ -307,6 +316,10 @@ export class Mouse {
     return this.buttons.includes(button);
   }
 
+  dragging(): boolean {
+    return this.dragData !== undefined;
+  }
+
   isAt(x: number, y: number): boolean {
     return this.placed && this.x === x && this.y === y;
   }
@@ -480,8 +493,10 @@ export class Mouse {
     await this.keyboard.withModifiers(modifiers, options, async () => {
       const count = options.clickCount ?? 1;
       const resting = this.isAt(x, y);
-      if (!delay && count === 1 && this.buttons.length === 0) {
-        const settled = await Promise.allSettled([...(resting ? [] : [this.move(x, y)]), this.down({ button }), this.up({ button })]);
+      if (!delay && this.buttons.length === 0) {
+        const sent = resting ? [] : [this.move(x, y)];
+        for (let clickCount = 1; clickCount <= count; clickCount += 1) sent.push(this.down({ button, clickCount }), this.up({ button, clickCount }));
+        const settled = await Promise.allSettled(sent);
         const failed = settled.find((result) => result.status === 'rejected');
         if (failed !== undefined) throw failed.reason;
         signal?.throwIfAborted();
