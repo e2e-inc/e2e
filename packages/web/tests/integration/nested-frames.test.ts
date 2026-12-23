@@ -465,6 +465,26 @@ describe('nested frame locators', () => {
       }
     });
 
+    it('taps the centre of the part of an element larger than its iframe that the page viewport shows, as Playwright does', async () => {
+      const report = '<script>document.addEventListener("click", (e) => { parent.document.querySelector("output").textContent = e.target.textContent })</script>';
+      const lines = Array.from({ length: 50 }, (_, i) => `<div>Line ${i + 1}</div>`).join('');
+      const rows = Array.from({ length: 40 }, (_, i) => `<li>Track ${i + 1}</li>`).join('');
+      const queue = '<style>body{margin:0;font:16px/40px sans-serif}ul{width:300px;height:360px;overflow:auto;margin:0;padding:0}li{width:900px;height:40px;list-style:none}'
+        + 'header,footer{position:fixed;left:0;right:0;height:60px;background:#ddd}header{top:0}footer{bottom:0}</style>';
+      const cases = [
+        [`<h1 style="height:200px;margin:0">Edit lyrics</h1><iframe style="border:0;width:400px;height:352px" srcdoc="${attribute(`<body style="margin:0;font:16px/40px sans-serif">${lines}${report}</body>`)}"></iframe>`, { kind: 'custom', type: 'selector', value: 'body' }, 'Line 7'],
+        [`<iframe style="border:0;width:640px;height:360px;margin-left:200px" srcdoc="${attribute(`${queue}<header>Queue</header><ul>${rows}</ul><footer>Now playing</footer>${report}`)}"></iframe>`, { kind: 'query', query: { kind: 'text', value: { kind: 'string', value: 'Track 20', exact: true } } }, 'Track 20'],
+      ] as const;
+      for (const [frame, inner, clicked] of cases) {
+        await page.setContent(`<body style="margin:0">${frame}<output></output></body>`);
+        const target = withinFrames(['iframe'], inner);
+        await expect.poll(() => handle.locate(target, operation).catch(() => [])).toHaveLength(1);
+        const [node] = await handle.locate(target, operation);
+        await handle.perform(node!.ref, { kind: 'tap' }, operation);
+        expect(await page.evaluate(() => document.querySelector('output')!.textContent)).toBe(clicked);
+      }
+    });
+
     it('scrolls inside an iframe to move the target out from under a fixed header of the host page before tapping it', async () => {
       await page.setContent(`
         <body style="margin:0">
