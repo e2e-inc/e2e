@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { parentsOf } from '../../src/agent/actions.ts';
 import { resultLocator } from '../../src/cache/relocate.ts';
 import { redactNode, type RedactedNode } from '../../src/agent/observation.ts';
-import { checkFailure, checksHold, readChecks } from '../../src/cache/checks.ts';
+import { bindRowChecks, checkFailure, checksHold, readChecks } from '../../src/cache/checks.ts';
 import type { SemanticNode } from '../../src/engine/contract.ts';
 
 function node(id: string, fields: Omit<SemanticNode, 'ref'>): RedactedNode {
@@ -17,7 +17,7 @@ describe('replay checks', () => {
     const count = { role: 'row', check: 'count', expected: '2' };
     expect(readChecks([saved, count])).toEqual([saved, count]);
     const invoice = { testId: 'order1Status', withinTestId: 'step2Summary', check: 'exact', expected: 'Invoice-1042' };
-    for (const expected of ['Invoice-1042', 'qa+1@example.com', 'Invoice-2024-Q1 paid', 'Plan: $1,299.00/year']) {
+    for (const expected of ['Invoice-1042', 'qa+1@example.com', 'Invoice-2024-Q1 paid', 'Plan: $1,299.00/year', 'Invoice-2024-001', 'Ticket-12-345 closed']) {
       expect(readChecks([{ ...invoice, expected }])).toEqual([{ ...invoice, expected }]);
     }
     expect(readChecks([{ ...invoice, check: 'value', expected: '' }])).toBeDefined();
@@ -29,8 +29,39 @@ describe('replay checks', () => {
       { ...saved, expected: '<secret:token>' },
       { ...saved, expected: 'Temporary password aB3!kQ9#xZ2$mN7%' },
       { text: 'Xk7q-R2p_Lm9Tz4w', check: 'visible' },
+      { ...saved, expected: `Key ${['sk', 'live', '4eC39HqLyjWDarjtT1zdp7dc'].join('_')}` },
+      { ...saved, expected: ['ghp', '16c7e42f292c6912e7710c838347ae178b4a'].join('_') },
+      { ...saved, expected: 'Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln' },
+      { ...saved, expected: 'P@ssw0rd1234' },
+      { ...saved, expected: 'aB3dE6gH9jK2' },
       { ...count, expected: '2 rows' },
     ]) expect(readChecks([saved, clause])).toBeUndefined();
+  });
+
+  it('accepts a token-shaped unique() value as whole words only', () => {
+    const exempt = ['Acme-3f9a2b1c', 'a'];
+    const checks = [{ ...saved, expected: 'Created Acme-3f9a2b1c' }];
+    expect(readChecks(checks)).toBeUndefined();
+    expect(readChecks(checks, { exempt })).toEqual(checks);
+    expect(readChecks([{ ...saved, expected: 'Acme-3f9a2b1c aB3dE6gH9jK2' }], { exempt })).toBeUndefined();
+  });
+
+  it('follows a tapped row whose own button and sibling count both change', () => {
+    const card = (action: string, likes: string, state: string, title = 'Budget post') => {
+      const heading = node('title', { role: 'heading', name: title });
+      const status = node('state', { role: 'status', name: state, text: state });
+      const buttons = [node('act', { role: 'button', name: action }), node('likes', { role: 'button', name: likes })];
+      return [node('card', { role: 'article', testId: 'post', children: [heading, status, ...buttons] }), heading, status, ...buttons] as const;
+    };
+    const before = card('Archive', 'Like 12', 'Active');
+    const after = card('Restore', 'Like 13', 'Archived');
+    const nodes = new Map(after.map((item) => [item.ref.id, item]));
+    const checks = [{ ...resultLocator(after[2], 'visible', nodes, parentsOf(nodes)), check: 'visible' }] as const;
+    const taps = new Map([['post', { row: before[0], id: 'act', path: '/' }]]);
+    const plain = { redact: (text: string) => text, redactCut: (text: string) => text };
+    const bound = bindRowChecks(checks, taps, plain, '/', after)!;
+    expect(checkFailure(bound, before, after)).toBeUndefined();
+    expect(checkFailure(bound, before, card('Restore', 'Like 13', 'Archived', 'Forecast'))).toBe('check 1 (visible) failed');
   });
 
   it.each([true, false])('checks every sibling button when the status changes (stable ID %s)', (stable) => {
@@ -45,7 +76,7 @@ describe('replay checks', () => {
     const locator = resultLocator(paid[1], 'exact', nodes, parentsOf(nodes));
     const checks = [{ ...locator, check: 'exact', expected: 'Paid' }] as const;
     expect(checkFailure(checks, row('Pending', 'Budget'), paid)).toBeUndefined();
-    expect(checkFailure(checks, row('Pending', 'Budget'), row('Paid', 'Forecast'))).toBeDefined();
+    expect(checkFailure(checks, row('Pending', 'Budget'), row('Paid', 'Forecast'))).toBe('check 1 (exact) failed');
     expect(checkFailure(checks, row('Pending', 'Forecast'), paid)).toBe('ambiguous-baseline');
   });
 
@@ -65,10 +96,10 @@ describe('replay checks', () => {
     const byText = [{ withinTestId: 'invoice-427', withinLabel: 'invoice-427', text: 'Paid', check: 'visible' }] as const;
     expect(checkFailure(byText, before, [...other, ...paid])).toBeUndefined();
     expect(checkFailure(byText, invoice('invoice-427', 'Pending', 'Other'), paid)).toBe('ambiguous-baseline');
-    expect(checkFailure(checks, before, [...other, ...invoice('invoice-427', 'Declined')])).toBeDefined();
-    expect(checkFailure(checks, before, other)).toBeDefined();
-    expect(checkFailure(checks, before, invoice('invoice-427', 'Paid', 'Forecast'))).toBeDefined();
-    expect(checkFailure(checks, invoice('invoice-427', 'Pending', 'Forecast'), paid)).toBeDefined();
+    expect(checkFailure(checks, before, [...other, ...invoice('invoice-427', 'Declined')])).toBe('check 1 (exact) failed');
+    expect(checkFailure(checks, before, other)).toBe('check 1 (exact) failed');
+    expect(checkFailure(checks, before, invoice('invoice-427', 'Paid', 'Forecast'))).toBe('check 1 (exact) failed');
+    expect(checkFailure(checks, invoice('invoice-427', 'Pending', 'Forecast'), paid)).toBe('ambiguous-baseline');
   });
 
   it('checks the entire filtered list when its text lives on its children', () => {
@@ -86,6 +117,8 @@ describe('replay checks', () => {
     const checks = [{ testId: 'download', check: 'pattern', expected: 'Download {positive} Mbps' }] as const;
     const reading = (text: string) => [node('reading', { testId: 'download', text })];
     expect(checkFailure(checks, [], reading('Download 16.03 Mbps'))).toBeUndefined();
+    expect(checksHold(checks, reading('Download 1,234.56 Mbps'))).toBe(true);
+    expect(checksHold(checks, reading('Download 1,23.4 Mbps'))).toBe(false);
     expect(checksHold(checks, reading('Download 0.00 Mbps'))).toBe(false);
     expect(checksHold(checks, reading('Download unavailable, 0 Mbps'))).toBe(false);
     expect(readChecks([{ ...checks[0], expected: 'Download {anything} Mbps' }])).toBeUndefined();
@@ -107,10 +140,10 @@ describe('replay checks', () => {
     const denied = node('status', { testId: 'result', role: 'status', name: 'Saved', text: 'Not Saved' });
     const container = node('wrapper', { testId: 'result', role: 'status', name: 'Saved', children: [denied] });
     for (const message of [denied, container]) {
-      expect(checkFailure([{ testId: 'result', check: 'visible' }], [], [message])).toBeDefined();
-      expect(checkFailure([{ role: 'status', name: 'Saved', check: 'visible' }], [], [message])).toBeDefined();
+      expect(checkFailure([{ testId: 'result', check: 'visible' }], [], [message])).toBe('check 1 (visible) failed');
+      expect(checkFailure([{ role: 'status', name: 'Saved', check: 'visible' }], [], [message])).toBe('check 1 (visible) failed');
     }
-    expect(checkFailure([{ testId: 'result', check: 'contains', expected: 'Saved' }], [], [denied])).toBeDefined();
+    expect(checkFailure([{ testId: 'result', check: 'contains', expected: 'Saved' }], [], [denied])).toBe('missing-positive-result');
   });
 
   it('does not credit typing when the saved message already showed', () => {
@@ -126,12 +159,12 @@ describe('replay checks', () => {
     const row = node('row', { text: 'Plan' });
     const before = [node('list', { testId: 'list', children: [row] }), row];
     const empty = node('list', { testId: 'list' });
-    expect(checkFailure(checks, before, [empty])).toBeDefined();
+    expect(checkFailure(checks, before, [empty])).toBe('missing-positive-result');
     expect(checkFailure([...checks, saved], before, [empty, result])).toBeUndefined();
     expect(checkFailure(checks, before, [node('list', { testId: 'list', childrenOutOfView: 1 })])).toBe('check 1 (hidden) failed');
     expect(checkFailure(checks, before, [])).toBe('check 1 (hidden) failed');
-    expect(checkFailure([{ text: 'Plan', check: 'hidden' }], before, [])).toBeDefined();
-    expect(checkFailure([{ role: 'row', check: 'count', expected: '0' }], [node('r', { role: 'row' })], [])).toBeDefined();
+    expect(checkFailure([{ text: 'Plan', check: 'hidden' }], before, [])).toBe('missing-positive-result');
+    expect(checkFailure([{ role: 'row', check: 'count', expected: '0' }], [node('r', { role: 'row' })], [])).toBe('missing-positive-result');
   });
 
   it('rejects an extra alert even when the expected result appears', () => {
@@ -140,6 +173,16 @@ describe('replay checks', () => {
     expect(checkFailure([{ role: 'alert', name: 'Result', check: 'visible' }], [], [namedAlert])).toBe('unexpected-alert');
     expect(checkFailure([saved], [], [result, alert])).toBe('unexpected-alert');
     expect(checkFailure([saved], [alert], [result, alert])).toBeUndefined();
+    const ticking = (text: string) => node('clock', { role: 'alert', text });
+    for (const [then, now] of [
+      ['Offline since 11:59:58 AM', 'Offline since 12:00:03 PM'],
+      ['Synced 2026-10-01T09:00:00Z', 'Synced 2026-10-02T10:30:00Z'],
+      ['Backup due October 1st', 'Backup due October 2nd'],
+      ['Session ends in 4 minutes', 'Session ends in 3 minutes'],
+    ] as const) {
+      expect(checkFailure([saved], [ticking(then)], [result, ticking(now)]), now).toBeUndefined();
+    }
+    expect(checkFailure([saved], [ticking('Offline since 11:59')], [result, ticking('Write failed at 12:00')])).toBe('unexpected-alert');
     expect(checkFailure([saved], [], [node('notice', { role: 'alert', testId: 'result', text: 'Saved' })])).toBeUndefined();
   });
 });

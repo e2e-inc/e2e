@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { validateParams } from '@e2e-dev/core/lib/agent/act-validation';
+import { containerKey, parentsOf } from '@e2e-dev/core/lib/agent/actions';
 import { paramsDigest } from '@e2e-dev/core/lib/cache/identity';
+import { readChecks } from '@e2e-dev/core/lib/cache/checks';
 import {
   expandText,
   expandTrace,
@@ -13,6 +15,7 @@ import {
 } from '@e2e-dev/core/lib/cache/template';
 import type { ActionTrace } from '@e2e-dev/core/lib/cache/trace';
 import { unique } from '@e2e-dev/core/lib/params';
+import { redacted } from '../helpers/redacted.ts';
 
 const admin = { kind: 'secret', name: 'admin', purpose: 'password' } as const;
 
@@ -220,6 +223,51 @@ describe('templateTrace and expandTrace', () => {
     expect(templateTrace({ ...form, actions: [copied] }, budget('20'), new Map()).trace).toBeUndefined();
     expect(templateTrace({ ...form, actions: [...form.actions, choice] }, budget('20'), new Map()).trace).toBeUndefined();
     expect(expandTrace({ ...form, actions: [...form.actions, choice] }, budget('40')).trace).toBeUndefined();
+  });
+
+  it('binds a form named in the step by its container label, heading or row text', () => {
+    const field = redacted({ ref: { id: 'f', revision: 'r' }, role: 'textbox', name: 'Name' });
+    const formIn = (container: 'region' | 'row', children: Parameters<typeof redacted>[0][], label?: string) => {
+      const parent = redacted({ ref: { id: 'p', revision: 'r' }, role: container, ...(label && { name: label }), children: [...children, field] });
+      const nodes = new Map([parent, field, ...children.map((child) => redacted(child))].map((node) => [node.ref.id, node]));
+      const within = containerKey('f', nodes, parentsOf(nodes))!;
+      const form = trace('Acme Corp');
+      return { ...form, actions: [{ name: 'type', summary: 'type', target: { role: 'textbox', name: 'Name', within }, value: { param: '/name' } }] } satisfies ActionTrace;
+    };
+    const billing = formIn('region', [{ ref: { id: 'h', revision: 'r' }, role: 'heading', name: 'Billing Address' }], 'Billing');
+    const line = formIn('row', [
+      { ref: { id: 't', revision: 'r' }, role: 'text', text: 'Line 1' },
+      { ref: { id: 'b', revision: 'r' }, role: 'button', name: 'Remove' },
+    ]);
+    const naming = (instruction: string) => ({ ...inputs('Acme Corp'), instruction });
+    for (const [form, instruction] of [[billing, 'Enter {name} under Billing'], [line, 'Enter {name} on Line 1']] as const) {
+      const recorded = templateTrace(form, naming(instruction), new Map()).trace;
+      expect(recorded?.actions, instruction).toEqual(form.actions);
+      expect(templateTrace(form, naming('Enter {name}'), new Map()).trace, instruction).toBeUndefined();
+    }
+  });
+
+  it.each([
+    ['User-9f3a1c2e', 'User-4b7d2e9a'],
+    ['Acme-3f9a2b1c', 'Acme-7c1d5e8f'],
+    ['Acme-1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed', 'Acme-7d444840-9dc0-41d1-b245-5ffdce74fad2'],
+  ])('replays a unique() value that looks like a token (%s)', (first, next) => {
+    const saved = (value: string): ActionTrace => {
+      const { actions, ...rest } = trace(value);
+      return {
+        ...rest,
+        actions: actions.map((action, index) => index ? { ...action, onPath: `/drafts/${value}` } : action),
+        verify: [{ role: 'status', check: 'exact', expected: `Created ${value}!` }],
+      };
+    };
+    const recorded = templateTrace(saved(first), inputs(first), new Map()).trace!;
+    expect(JSON.stringify([recorded.actions, recorded.verify])).not.toContain(first);
+    expect(readChecks(recorded.verify)).toEqual(recorded.verify);
+    const replayed = expandTrace(recorded, inputs(next)).trace!;
+    expect(replayed.actions).toEqual(saved(next).actions);
+    expect(replayed.verify).toEqual(saved(next).verify);
+    const leaked = { ...saved(first), verify: [{ text: `${first} aB3dE6gH9jK2`, check: 'visible' }] } satisfies ActionTrace;
+    expect(templateTrace(leaked, inputs(first), new Map()).trace).toBeUndefined();
   });
 
   it('refuses to template a recording whose text already spells a placeholder', () => {

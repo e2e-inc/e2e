@@ -76,7 +76,7 @@ const { summary, cache } = await agent.act('Sign in', {
 | `notRecorded` | `param-collision` when a fresh input overlaps another param or e2e cannot safely associate a fill or its confirmation with that input. |
 | `replayedActions` | How many recorded actions the replay ran before finishing or handing off. |
 | `totalActions` | How many recorded actions the consulted cache entry holds. |
-| `entry` | The step's cache key, which names its entry file (a `.replay.yaml` file under `cache.dir` in the file store). |
+| `entry` | The step's cache key, whose first 16 hex characters are in its filename (`<name>.<16 characters>.replay.yaml` under `cache.dir` in the file store). |
 | `detail` | The recorded action the replay stopped at and what went wrong there, or the screen the recording started on against the one the step did. |
 | `recordedBy` | The configured model when the consulted entry was recorded. Absent on older entries. |
 

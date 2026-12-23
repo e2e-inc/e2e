@@ -28,8 +28,10 @@ interface CacheEntrySummary {
 interface CacheContents {
   readonly directory: string;
   readonly entries: readonly CacheEntrySummary[];
-  readonly unreadable: readonly { readonly name: string; readonly bytes: number }[];
+  readonly unreadable: readonly string[];
   readonly legacy: readonly string[];
+  readonly backups: readonly string[];
+  readonly replacing: readonly string[];
   readonly foreign: readonly string[];
   readonly removable: readonly string[];
 }
@@ -85,8 +87,10 @@ async function readContents(directory: string): Promise<CacheContents> {
   const { recordingTitle } = await import('@e2e-dev/core/lib/cache/recording-yaml');
   const store = new FileCacheStore({ directory, maxBytes: MAX_CACHE_WIRE_BYTES, writable: false });
   const entries: CacheEntrySummary[] = [];
-  const unreadable: { name: string; bytes: number }[] = [];
+  const unreadable: string[] = [];
   const legacy: string[] = [];
+  const backups: string[] = [];
+  const replacing: string[] = [];
   const foreign: string[] = [];
   const removable: string[] = [];
 
@@ -95,7 +99,7 @@ async function readContents(directory: string): Promise<CacheContents> {
     names = await readdir(directory);
   } catch (cause) {
     if ((cause as NodeJS.ErrnoException).code === 'ENOENT') {
-      return { directory, entries, unreadable, legacy, foreign, removable };
+      return { directory, entries, unreadable, legacy, backups, replacing, foreign, removable };
     }
     throw cause;
   }
@@ -109,13 +113,18 @@ async function readContents(directory: string): Promise<CacheContents> {
       }
       continue;
     }
+    if (kind === 'backup') {
+      backups.push(name);
+      continue;
+    }
     removable.push(name);
     if (kind === 'legacy') legacy.push(name);
+    if (kind === 'replacing') replacing.push(name);
   }
 
   for (const { name, read } of await store.recordings()) {
     if (read.status !== 'hit') {
-      unreadable.push({ name, bytes: read.bytes ?? 0 });
+      unreadable.push(read.reason);
       continue;
     }
     const trace = read.entry.payload;
@@ -130,7 +139,7 @@ async function readContents(directory: string): Promise<CacheContents> {
       targetId: trace.recordedFor?.targetId,
     });
   }
-  return { directory, entries, unreadable, legacy, foreign, removable };
+  return { directory, entries, unreadable, legacy, backups, replacing, foreign, removable };
 }
 
 function list(contents: CacheContents): number {
@@ -180,6 +189,7 @@ function stats(contents: CacheContents): number {
   if (edited > 0) rows.push(['edited', String(edited)]);
   if (contents.unreadable.length > 0) rows.push(['unreadable', String(contents.unreadable.length)]);
   if (contents.legacy.length > 0) rows.push(['legacy', String(contents.legacy.length)]);
+  if (contents.backups.length > 0) rows.push(['backups', String(contents.backups.length)]);
   const width = Math.max(...rows.map(([label]) => label.length));
   for (const [label, value] of rows) {
     process.stdout.write(`${label.padEnd(width)}  ${value}\n`);
@@ -198,7 +208,7 @@ async function clear(contents: CacheContents): Promise<number> {
       if ((cause as NodeJS.ErrnoException).code !== 'ENOENT') throw cause;
     }
   }
-  if (contents.foreign.length === 0) await rmdir(contents.directory).catch(() => undefined);
+  if (contents.foreign.length === 0 && contents.backups.length === 0) await rmdir(contents.directory).catch(() => undefined);
   const edited = contents.entries.filter((entry) => entry.edited).length;
   process.stdout.write(
     removed === 0
@@ -206,13 +216,14 @@ async function clear(contents: CacheContents): Promise<number> {
       : `cleared ${removed} file(s)${edited > 0 ? `, ${edited} of them edited by hand,` : ''} from ${contents.directory}\n`,
   );
   if (contents.foreign.length > 0) warnAboutForeign(contents);
+  warnAboutBackups(contents);
   return 0;
 }
 
 function warnAboutSkipped(contents: CacheContents): void {
   if (contents.unreadable.length > 0) {
     process.stderr.write(
-      `${contents.unreadable.length} recording(s) in ${contents.directory} cannot be replayed. Fix or delete the affected files: ${contents.unreadable.map((file) => file.name).join(', ')}\n`,
+      `${contents.unreadable.length} recording(s) in ${contents.directory} cannot be replayed. Fix or delete the affected files.\n${contents.unreadable.map((reason) => `  ${reason}`).join('\n')}\n`,
     );
   }
   if (contents.legacy.length > 0) {
@@ -220,7 +231,20 @@ function warnAboutSkipped(contents: CacheContents): void {
       `${contents.legacy.length} JSON entr${contents.legacy.length === 1 ? 'y' : 'ies'} in ${contents.directory} came from an earlier release and no longer replay. Record those steps again and remove only the old JSON files\n`,
     );
   }
+  if (contents.replacing.length > 0) {
+    process.stderr.write(
+      `Interrupted replacements in ${contents.directory} can block writes: ${contents.replacing.join(', ')}. After all writers exit, recover any edits and remove the leftover .replacing files to resume writes.\n`,
+    );
+  }
   if (contents.foreign.length > 0) warnAboutForeign(contents);
+  warnAboutBackups(contents);
+}
+
+function warnAboutBackups(contents: CacheContents): void {
+  if (contents.backups.length === 0) return;
+  process.stderr.write(
+    `Recovery backups in ${contents.directory} were left in place: ${contents.backups.join(', ')}. Review or recover their recording data, then delete the .bak files manually.\n`,
+  );
 }
 
 function warnAboutForeign(contents: CacheContents): void {

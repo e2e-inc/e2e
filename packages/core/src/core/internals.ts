@@ -8,7 +8,7 @@ export class FailureWatch {
 
   readonly onProgress = (progress: StepProgressFact, record: StepRecord): void => {
     if (progress.phase !== 'end' || progress.status === 'passed' || this.steps === undefined) return;
-    if (progress.kind !== 'agent' && progress.kind !== 'assertion') return;
+    if (progress.kind !== 'agent' && progress.kind !== 'assertion' && progress.verifies !== true) return;
     const code = progress.error?.code;
     this.failures.push({
       lastVerifiedStepIndex: this.steps.lastVerifiedStepIndex,

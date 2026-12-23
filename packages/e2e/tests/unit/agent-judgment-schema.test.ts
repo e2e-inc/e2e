@@ -48,6 +48,7 @@ const cases: readonly { readonly name: string; readonly value: unknown; readonly
   { name: 'an extra key', value: judgment({ confidence: 0.9 }), accepted: false },
   { name: 'no cacheable evidence', value: judgment({ verify: [] }), accepted: true },
   { name: 'observed evidence', value: judgment({ verify: [{ node: 'n4', check: 'checked' }] }), accepted: true },
+  { name: 'a node ID of 240 code points and 241 UTF-16 units', value: judgment({ verify: [{ node: `${'n'.repeat(239)}${ASTRAL}`, check: 'exact' }] }), accepted: true },
   { name: 'invented expected text', value: judgment({ verify: [{ node: 'n4', check: 'exact', expected: 'Paid' }] }), accepted: false },
   { name: 'too many checks', value: judgment({ verify: Array.from({ length: 7 }, () => ({ node: 'n4', check: 'exact' })) }), accepted: false },
   { name: 'a verdict outside the enum', value: judgment({ verdict: 'true' }), accepted: false },

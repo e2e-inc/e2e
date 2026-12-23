@@ -6,10 +6,11 @@ import { EngineError } from '@e2e-dev/core/lib/engine/index';
 import { withAcceleratedClock } from '../helpers/accelerated-clock.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
-import { nodeIdFor } from '../helpers/fake-loop-model.ts';
+import { installFakeLoopModel, loopCalls, nodeIdFor } from '../helpers/fake-loop-model.ts';
 import { installFakeModel, judgment } from '../helpers/fake-model.ts';
 import { createScriptedInstance } from '../helpers/scripted-model.ts';
 import { createFakeEngine, FAKE_APP_URL } from '../helpers/fake-engine.ts';
+import { TINY_PIXELS } from '../helpers/snapshot.ts';
 import {
   counterTarget,
   createProject,
@@ -151,7 +152,7 @@ it('rechecks a cached assertion when an unselected part of the evidence changes'
   let calls = 0;
   const model = installFakeModel(({ observation }) => {
     calls++;
-    if (calls > 1) return judgment(false, 'The counter has changed');
+    if (calls === 2) return judgment(false, 'The counter has changed');
     return {
       protocolVersion: 'agent-judgment-2', verdict: 'holds', explanation: 'Increment is visible with a zero count',
       verify: [{ node: nodeIdFor(observation, /button "Increment"/), check: 'exact' }],
@@ -180,10 +181,82 @@ it('rechecks a cached assertion when an unselected part of the evidence changes'
     expect(resultByTitle(changed, 'counter').attempts[0]?.error?.message).toContain('The counter has changed');
     expect(calls).toBe(2);
     expect(await entryFileState(project)).toEqual(recorded);
+
+    const file = path.join(project.dir, 'tests/counter.e2e.ts');
+    writeFileSync(file, readFileSync(file, 'utf8').replace("toHaveText('0')", "toHaveText('1')"));
+    const varied = await run(false);
+    expect(varied.exitCode).toBe(0);
+    expect(calls).toBe(3);
+    const cached = resultByTitle(varied, 'counter').attempts[0]?.steps.find((step) => step.api === 'agent.assert')?.cache;
+    expect(cached).toMatchObject({ mode: 'missed', reason: 'end-mismatch', detail: expect.stringContaining('Delete the recording') });
+    expect(await entryFileState(project)).toEqual(recorded);
+
+    let failedOnce = false;
+    const retryModel = installFakeModel(({ observation }) => {
+      calls++;
+      if (!failedOnce) {
+        failedOnce = true;
+        return judgment(false, 'transient mismatch');
+      }
+      return {
+        protocolVersion: 'agent-judgment-2', verdict: 'holds', explanation: 'Increment is visible',
+        verify: [{ node: nodeIdFor(observation, /button "Increment"/), check: 'exact' }],
+      };
+    });
+    const retried = await runExisting(project, {
+      config: {
+        tests: 'tests/**/*.e2e.ts', targets: [counterTarget('counter')], agents: { default: { model: retryModel } },
+        cache: { mode: 'read-write' }, retries: 1,
+      },
+    });
+    expect(retried.exitCode).toBe(0);
+    expect(resultByTitle(retried, 'counter').attempts).toHaveLength(2);
+    expect(await entryFileState(project)).toEqual(recorded);
   } finally {
     project.cleanup();
   }
 });
+
+it('writes an assertion recording only for a passing judgment in read-write mode, and judges a screenshot-only assertion live', async () => {
+  const suite = (options = '') => `import { test, expect } from 'e2e';
+    test('counter', async ({ app, agent, screen }) => {
+      await app.open();
+      await agent.assert('The Increment button is visible'${options});
+      await expect(screen.getByRole('status')).toHaveText('0');
+    });`;
+  const project = createProject({ 'tests/counter.e2e.ts': suite() });
+  let holds = false;
+  let calls = 0;
+  const model = installFakeModel(({ observation }) => {
+    calls += 1;
+    if (observation === '') return judgment(true, 'The screenshot shows Increment');
+    return {
+      protocolVersion: 'agent-judgment-2', verdict: holds ? 'holds' : 'fails', explanation: 'Looked for Increment',
+      verify: [{ node: nodeIdFor(observation, /button "Increment"/), check: 'exact' }],
+    };
+  });
+  const run = async (mode: 'read-only' | 'read-write') => {
+    calls = 0;
+    const { exitCode } = await runExisting(project, {
+      config: { targets: [counterTarget('counter', { pixels: () => ({ pixels: TINY_PIXELS }) })], agents: { default: { model } }, cache: mode },
+    });
+    return { exitCode, calls, recordings: (await readEntries(project)).length };
+  };
+  try {
+    expect(await run('read-write')).toEqual({ exitCode: 1, calls: 1, recordings: 0 });
+    holds = true;
+    expect(await run('read-only')).toEqual({ exitCode: 0, calls: 1, recordings: 0 });
+    expect(await run('read-write')).toEqual({ exitCode: 0, calls: 1, recordings: 1 });
+    expect(await run('read-only')).toEqual({ exitCode: 0, calls: 0, recordings: 1 });
+
+    const recorded = await entryFileState(project);
+    writeFileSync(path.join(project.dir, 'tests/counter.e2e.ts'), suite(", { vision: 'only' }"));
+    expect(await run('read-write')).toEqual({ exitCode: 0, calls: 1, recordings: 1 });
+    expect(await entryFileState(project)).toEqual(recorded);
+  } finally {
+    project.cleanup();
+  }
+}, 60_000);
 
 describe('trace cache: divergence hands the step over mid-step', () => {
   aroundAll(withAcceleratedClock);
@@ -313,8 +386,59 @@ describe('trace cache: edited checks guard the original actions', () => {
         },
       });
       expect(actStep(outcome).error?.code).toBe('POLICY_DENIED');
+      expect(actStep(outcome).cache?.detail).toContain('Edited recording preserved.');
       expect(dispatched).toBe(taps);
       expect(readFileSync(file, 'utf8')).toBe(edited);
+    } finally {
+      project.cleanup();
+    }
+  }, 60_000);
+
+  it('asks to fix or delete an edited recording that is no longer valid, and leaves it in place', async () => {
+    const project = createProject({ 'tests/act.e2e.ts': SUITE });
+    const run = (strictCache: boolean) => runExisting(project, {
+      config: { targets: [counterTarget('counter')], agents: { default: { executor: twoTapExecutor({ calls: 0, prefixes: [] }) } }, cache: 'read-write' },
+      runOptions: { strictCache },
+    });
+    try {
+      expect((await run(false)).exitCode).toBe(0);
+      const { file } = await readOnlyEntry(project);
+      const document = parseDocument(readFileSync(file, 'utf8'));
+      document.setIn(['verify', 0, 'check'], 'looks-right');
+      const edited = document.toString();
+      writeFileSync(file, edited);
+
+      const step = actStep(await run(true));
+      expect(step.error).toMatchObject({ code: 'REPLAY_STALE', message: expect.stringContaining('fix or delete the edited recording') });
+      expect(step.cache).toMatchObject({ mode: 'missed', reason: 'invalid-entry', detail: expect.stringContaining('Edited recording preserved.') });
+
+      expect((await run(false)).exitCode).toBe(0);
+      expect(readFileSync(file, 'utf8')).toBe(edited);
+    } finally {
+      project.cleanup();
+    }
+  }, 60_000);
+
+  it('lets the built-in agent only inspect the screen after a full replay misses its end state', async () => {
+    const project = createProject({ 'tests/act.e2e.ts': SUITE });
+    let dispatched = 0;
+    const target = counterTarget('counter', { perform: () => { dispatched += 1; } });
+    const run = (agent: { executor: StepExecutor } | { model: ReturnType<typeof installFakeLoopModel> }) => runExisting(project, {
+      config: { targets: [target], agents: { default: agent }, cache: 'read-write' },
+    });
+    try {
+      expect((await run({ executor: twoTapExecutor({ calls: 0, prefixes: [] }) })).exitCode).toBe(0);
+      await rewriteOnlyEntry(project, (payload) => ({ ...payload, verify: payload.verify.map((check) => ({ ...check, expected: '3' })) }));
+
+      dispatched = 0;
+      const model = installFakeLoopModel(() => [{ toolName: 'complete_step', input: { status: 'passed', summary: 'the counter shows 2' } }]);
+      const outcome = await run({ model });
+      expect(actStep(outcome).cache).toMatchObject({ mode: 'agent-concluded', reason: 'end-mismatch', replayedActions: 2, totalActions: 2 });
+      expect(dispatched).toBe(2);
+      expect(loopCalls[0]?.toolNames).toContain('complete_step');
+      expect(loopCalls[0]?.toolNames).not.toContain('tap');
+      expect(loopCalls[0]?.prompt).toContain('Every recorded action ran');
+      expect(loopCalls[0]?.prompt).toContain('without acting');
     } finally {
       project.cleanup();
     }
@@ -428,7 +552,7 @@ describe('trace cache: unconfirmed traces are withheld and poisoned entries evic
     writeFileSync(path.join(project.dir, 'tests', 'act.e2e.ts'), SOFT_WRONG_EXPECT_THEN_PASSING_SUITE, 'utf8');
     const outcome = await runExisting(project, options());
     expect(actStep(outcome).cache?.write).toBe('evicted');
-    expect(readdirSync(cacheDir(project))).toHaveLength(0);
+    expect(await readEntries(project)).toHaveLength(0);
   }, 240_000);
 
   it.each([

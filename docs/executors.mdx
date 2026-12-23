@@ -150,6 +150,8 @@ export default {
 | `ctx.target` | The target's `name`, `platform`, and `verbs`, the actions its engine supports. Offer only these to the model. `tapModifiers` is true when `tap`, `doubleTap`, and `secondaryTap` take `{ modifiers }` |
 | `ctx.signal` | Aborts on cancellation, at the step deadline, or on any other hard stop. The deadline can't stop work that ignores it |
 | `ctx.replayedPrefix` | Set when a cache replay ran part of the step first. See [Replay cache](#replay-cache) |
+| `ctx.recordChecks(proposal)` | Set when the step can be recorded. Turns the checks your model proposes into [`verify`](#the-verdict) entries, or returns a string that says why it rejected them |
+| `ctx.verifyOnly` | `true` when the step may only read the screen and return [a verdict](#the-verdict). Every action is refused |
 | `ctx.model`, `ctx.providerOptions` | The agent's configured model and `providerOptions`, when set |
 | `ctx.agentContext` | The agent's `context` plus the test's `agentContext` |
 | `ctx.ledger` | The completed steps of the test |
@@ -257,7 +259,12 @@ With `ctx.recordChecks`, the model can send a check like
 A rejected check leaves the verdict open for correction. The agent may
 inspect the result again, but cannot repeat the action. Omit `verify`
 to finish a successful step without recording it. Executors returning a
-`StepVerdict` directly must supply durable locators in `verify`.
+`StepVerdict` directly must supply durable locators in `verify`, typed as
+`ReplayCheck` from `e2e`.
+
+`decisionExecutor` picks one visible text for this check: a status, alert, or
+log message, a heading, or text of up to 120 characters on an element with a
+test ID.
 
 When `ctx.verifyOnly` is true, inspect the current screen and return a verdict.
 Do not repeat actions. Replay can stop before the first action, between

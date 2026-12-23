@@ -44,7 +44,8 @@ export async function judgeAssertion(
   const nodes = [...screen.nodes.values()];
   invocation.checkDeadline();
   const timeout = new Error('assertion recording lookup timed out');
-  const read = cache.replayEligible ? await withTimeout(
+  const shouldRead = cache.replayEligible || cache.mode === 'read-write';
+  const read = shouldRead ? await withTimeout(
     withAbort(() => readRecording(cache.store, keyHash), runtime.engine.signal, () => new AgentError('CANCELLED', 'agent.assert was cancelled')),
     Math.min(1_000, invocation.deadline.remaining() / 2),
     () => timeout,
@@ -52,11 +53,11 @@ export async function judgeAssertion(
     if (cause !== timeout) throw cause;
     return undefined;
   }) : undefined;
-  if (cache.replayEligible && !read) return judge(false);
+  if (shouldRead && !read) return judge(false);
   invocation.checkDeadline();
   const saved = read?.status === 'hit' ? read.entry.payload : undefined;
   const details = { entry: keyHash, replayedActions: 0, totalActions: 0, ...(read?.locked && { detail: lockNotice(keyHash) }) };
-  if (saved?.assertionDigest === assertionDigest && assertionHolds(saved.verify, nodes)) {
+  if (cache.replayEligible && saved?.assertionDigest === assertionDigest && assertionHolds(saved.verify, nodes)) {
     invocation.checkDeadline();
     runtime.steps.attachAgentDetails({ cache: { ...details, mode: 'self-finalized' } });
     return { protocolVersion: 'agent-judgment-2', verdict: 'holds', explanation: 'Verified the recorded assertion on the current screen.' };
@@ -65,6 +66,14 @@ export async function judgeAssertion(
     runtime.steps.attachAgentDetails({ cache: {
       ...details, mode: 'missed', reason: saved ? 'end-mismatch' : 'invalid-entry',
       detail: 'The edited assertion recording no longer matches. Fix or delete it to record again.',
+    } });
+    return judge(false);
+  }
+  if (saved && saved.assertionDigest !== assertionDigest) {
+    const kept = 'The screen differs from the recorded one, so the assertion ran live. Delete the recording to record it again.';
+    runtime.steps.attachAgentDetails({ cache: {
+      ...details, mode: 'missed', reason: 'end-mismatch',
+      detail: read?.locked ? `${lockNotice(keyHash)} ${kept}` : kept,
     } });
     return judge(false);
   }
@@ -80,7 +89,7 @@ export async function judgeAssertion(
   if (!step) return judgment;
   if (!saved) runtime.steps.attachAgentDetails({ cache: { ...details, mode: 'missed', reason: 'no-entry' } });
   cache.staged.push({
-    kind: 'write', step, keyHash, prompt: () => runtime.redact(instruction),
+    kind: 'write', step, keyHash, prompt: () => runtime.redact(instruction), redact: runtime.redact,
     trace: {
       actions: [], assertionDigest, verify, summary: 'Verify the assertion on the current screen',
       executor: { name: 'agent.assert' },

@@ -105,6 +105,7 @@ export class TraceRecorder {
     readonly startPath?: string;
     readonly endPath?: string;
     readonly verify?: readonly ReplayCheck[];
+    readonly exempt?: readonly string[];
     readonly keyedBy?: TraceKeyContext;
   }): ActionTrace | undefined {
     if (this.actions.length === 0) return undefined;
@@ -116,7 +117,7 @@ export class TraceRecorder {
     const startPath = this.anchorPath(conclusion.startPath);
     const endPath = this.endsAtGap ? undefined : this.anchorPath(conclusion.endPath);
     const prefix = this.truncated || this.endsAtGap;
-    const verify = prefix ? [] : readChecks(conclusion.verify);
+    const verify = prefix ? [] : readChecks(conclusion.verify, { exempt: conclusion.exempt ?? [] });
     if (!verify || !this.canVerify(verify)) return undefined;
     if (verify.some((check) => Object.values({ ...check }).some((value) => this.redact(value) !== value))) return undefined;
     return {

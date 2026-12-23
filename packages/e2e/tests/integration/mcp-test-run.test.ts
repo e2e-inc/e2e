@@ -702,7 +702,7 @@ test('blocked setup', () => test.setTimeout(10_000));
       const sessions = inProcessHost(project, cacheConfig(flowsModel([counter])));
       expect((await sessions.open({ test: 'tests/flows.e2e.ts' })).text).toContain('ASSERTION_FAILED');
       await sessions.close('done');
-      expect(entriesFor(project, counter.title)).toHaveLength(0);
+      expect(await entriesFor(project, counter.title)).toHaveLength(0);
     });
   });
 

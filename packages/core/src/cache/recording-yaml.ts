@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { Document, isMap, isScalar, isSeq, parseDocument } from 'yaml';
+import { Document, isMap, isScalar, isSeq, LineCounter, parseDocument } from 'yaml';
 import { callDigest, contextFingerprint } from './identity.ts';
 import { readRecordedModel } from './trace-fields.ts';
 import { MAX_TRACE_DESCRIPTOR_CHARS, type ActionTrace, type TraceEntry } from './trace.ts';
@@ -11,13 +11,14 @@ export const RECORDING_NAME_HASH_CHARS = 16;
 
 const MAX_SLUG_CHARS = 60;
 
-const HEADER = '# Edit checks and steps here. Delete this file to record again.';
+const EDIT_HEADER = '# Edit checks and steps here. Delete this file to record again.';
+const REVIEW_HEADER = '# Review only. Delete this file to record again.';
+const WINDOWS_DEVICE_SLUG = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/iu;
 const CHECKSUM_PREFIX = '# e2e-checksum: ';
 const CHECKSUM_LINE = /\n# e2e-checksum: ([a-f0-9]{64})\n$/u;
 
 const SECTION_STARTS = new Set(['prompt', 'startPath', 'verify', 'steps', 'metadata']);
 const FIELDS = new Set(['format', 'test', 'target', 'actor', 'prompt', 'summary', 'startPath', 'endPath', 'truncated', 'steps', 'verify', 'metadata']);
-const METADATA = new Set(['key', 'recordedAt', 'evidence', 'call', 'context', 'repeat', 'recordedBy']);
 
 export interface ParsedRecording {
   readonly keyHash: unknown;
@@ -65,29 +66,33 @@ export function serializeRecording(keyHash: string, entry: TraceEntry, prompt?: 
       }
     }
   }
-  const body = `${HEADER}\n\n${yaml.toString({ lineWidth: 0, minContentWidth: 0 })}\n`;
+  const header = assertion || verify.length === 0 || actions.some((action) => 'derived' in action) ? REVIEW_HEADER : EDIT_HEADER;
+  const body = `${header}\n\n${yaml.toString({ lineWidth: 0, minContentWidth: 0 })}\n`;
   const text = `${body}${CHECKSUM_PREFIX}${checksum(body)}\n`;
-  if (isEdited(text) || !isDeepStrictEqual(parseYaml(text), plain)) return undefined;
+  const parsed = parseYaml(text);
+  if (isEdited(text) || 'reason' in parsed || !isDeepStrictEqual(parsed.value, plain)) return undefined;
   return text;
 }
 
-export function parseRecording(source: string): ParsedRecording | undefined {
+export function parseRecording(source: string): ParsedRecording | { readonly reason: string } {
   const text = normalizeLineEndings(source);
-  const data = parseYaml(text);
-  if (typeof data !== 'object' || data === null || Array.isArray(data)) return undefined;
+  const parsed = parseYaml(text);
+  if ('reason' in parsed) return parsed;
+  const { value: data } = parsed;
+  if (typeof data !== 'object' || data === null || Array.isArray(data)) return { reason: 'expected a single plain YAML mapping' };
   return readDocument(data as Record<string, unknown>, isEdited(text));
 }
 
-function readDocument(data: Record<string, unknown>, edited: boolean): ParsedRecording | undefined {
-  if (Object.keys(data).some((field) => !FIELDS.has(field))) return undefined;
+function readDocument(data: Record<string, unknown>, edited: boolean): ParsedRecording | { readonly reason: string } {
+  if (Object.keys(data).some((field) => !FIELDS.has(field))) return { reason: 'unknown top-level recording field' };
   const { format, test, target, actor, prompt, summary, steps, metadata, ...checks } = data;
-  if (prompt !== undefined && typeof prompt !== 'string') return undefined;
-  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return undefined;
-  if (Object.keys(metadata).some((field) => !METADATA.has(field))) return undefined;
+  if (prompt !== undefined && typeof prompt !== 'string') return { reason: 'prompt must be a string' };
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return { reason: 'metadata must be a mapping' };
   const { key, recordedAt, evidence, call, repeat, context, recordedBy } = metadata as Record<string, unknown>;
   const assertion = evidence !== undefined;
-  const actionFields = [steps, summary, call, context, repeat];
-  if (assertion && actionFields.some((value) => value !== undefined)) return undefined;
+  if (assertion && [steps, summary, call, context, repeat].some((value) => value !== undefined)) {
+    return { reason: 'assertion recordings cannot include steps, summary, metadata.call, metadata.context, or metadata.repeat' };
+  }
   const model = readRecordedModel(recordedBy, MAX_TRACE_DESCRIPTOR_CHARS);
   const source = [test, target, actor, call, repeat].every((value) => value === undefined)
     ? undefined
@@ -132,16 +137,22 @@ export function recordingSlug(source: ActionTrace['recordedFor']): string {
     if (next.length > MAX_SLUG_CHARS) break;
     slug = next;
   }
+  if (WINDOWS_DEVICE_SLUG.test(slug)) return `step-${slug}`;
   return slug === '' ? 'step' : slug;
 }
 
-function parseYaml(text: string): unknown {
-  const document = parseDocument(text, { version: '1.2', schema: 'core', merge: false, uniqueKeys: true, strict: true, prettyErrors: false });
-  if (document.errors.length > 0 || document.warnings.length > 0) return undefined;
+function parseYaml(text: string): { readonly value: unknown } | { readonly reason: string } {
+  const lineCounter = new LineCounter();
+  const document = parseDocument(text, { version: '1.2', schema: 'core', merge: false, uniqueKeys: true, strict: true, prettyErrors: false, lineCounter });
+  const issue = document.errors[0] ?? document.warnings[0];
+  if (issue !== undefined) {
+    const { line, col } = lineCounter.linePos(issue.pos[0]);
+    return { reason: `invalid YAML at line ${line}, column ${col} (${issue.code})` };
+  }
   try {
-    return document.toJS({ maxAliasCount: 0 });
+    return { value: document.toJS({ maxAliasCount: 0 }) };
   } catch {
-    return undefined;
+    return { reason: 'could not read YAML values. Aliases are unsupported' };
   }
 }
 

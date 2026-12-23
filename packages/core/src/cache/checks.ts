@@ -6,21 +6,35 @@ import { priorScopeLabel, resultScopeLabel, scopeBeforeTap } from '../agent/cont
 import { redactNode, type NodeRedaction, type RedactedNode } from '../agent/observation.ts';
 import { shownText } from '../engine/resolve.ts';
 import { isPlainObject } from '../internal/options.ts';
+import { CLOCK_TIME, DAY_MONTH_DATE, ISO_DATE, MONTH_DAY_DATE } from '../internal/dates.ts';
 import { normalizeText } from '../internal/text.ts';
 
 export const REPLAY_PREDICATES = ['visible', 'hidden', 'checked', 'unchecked', 'exact', 'contains', 'pattern', 'value', 'count'] as const;
 export const MAX_VERIFY_CHECKS = 6;
 const fields = new Set(['testId', 'role', 'name', 'text', 'withinTestId', 'withinLabel', 'beforeLabel', 'check', 'expected']);
 
+/**
+ * One condition a cached step must meet on the final screen before its replay
+ * passes. It finds its element by exactly one of `testId`, `role` or `text`.
+ */
 export interface ReplayCheck {
+  /** Test ID of the element. */
   readonly testId?: string;
+  /** Role of the element, narrowed by `name` when present. */
   readonly role?: string;
+  /** Accessible name. Only valid with `role`. */
   readonly name?: string;
+  /** Exact visible text of the element. */
   readonly text?: string;
+  /** Test ID of the one container to search in. */
   readonly withinTestId?: string;
+  /** Label the `withinTestId` container must show, so a reused row does not match. */
   readonly withinLabel?: string;
+  /** Label that container showed before the action, when the action changed it. */
   readonly beforeLabel?: string;
+  /** Condition to test. `pattern` accepts one `{positive}` or `{integer}` slot in `expected`. */
   readonly check: (typeof REPLAY_PREDICATES)[number];
+  /** Expected text, value, pattern or count. Required by `exact`, `contains`, `pattern`, `value` and `count`. */
   readonly expected?: string;
 }
 
@@ -36,26 +50,44 @@ export function matchesPattern(expected: string, text: string): boolean {
   const actual = normalizeText(text);
   if (!slot || !actual.startsWith(slot.prefix) || !actual.endsWith(slot.suffix)) return false;
   const number = actual.slice(slot.prefix.length, actual.length - slot.suffix.length);
-  return slot.positive ? /^\d+(?:[.,]\d+)?$/u.test(number) && /[1-9]/u.test(number) : /^\d+$/u.test(number);
+  return slot.positive ? /^(?:\d+(?:[.,]\d+)?|\d{1,3}(?:,\d{3})+(?:\.\d+)?)$/u.test(number) && /[1-9]/u.test(number) : /^\d+$/u.test(number);
 }
+
+const RECORD_ID = /^[A-Z]?[a-z]+(?:-[a-z]+)*(?:-\d+)+$/u;
+const KNOWN_TOKEN = /^(?:sk_|gh[a-z]_|eyJ)/u;
 
 export function resemblesCredential(text: string): boolean {
-  return text.split(/\s+/u).some((word) =>
-    word.length >= 12 && !/^[\w.+-]+@[\w.-]+\.[a-z]+$/iu.test(word)
-    && !/^\$[\d,.]+\/[a-z]+$/iu.test(word) && !/^[a-z]+-\d{4}-Q[1-4]$/iu.test(word)
-    && /[0-9]/u.test(word) && /[a-z]/iu.test(word)
-    && (/[!#$%&*+?]/u.test(word) || (/\d\D+\d/u.test(word) && /[A-Z]/u.test(word) && /[a-z]/u.test(word) && /^[\w-]+$/u.test(word))),
-  );
+  return text.replace(/\{\{param:.*?\}\}/gsu, '_').split(/\s+/u).some((word) => {
+    if (word.length < 12 || !/[0-9]/u.test(word) || !/[a-z]/iu.test(word)) return false;
+    if (/^[\w.+-]+@[\w.-]+\.[a-z]+$/iu.test(word) || /^\$[\d,.]+\/[a-z]+$/iu.test(word)) return false;
+    if (/^[a-z]+-\d{4}-Q[1-4]$/iu.test(word) || RECORD_ID.test(word)) return false;
+    if (KNOWN_TOKEN.test(word) || /[!#$%&*+?]/u.test(word)) return true;
+    if (!/[A-Z]/u.test(word) || !/[a-z]/u.test(word)) return false;
+    return /\w@/u.test(word) || (/\d\D+\d/u.test(word) && /^[\w-]+$/u.test(word));
+  });
 }
 
-function isCheck(value: unknown): value is ReplayCheck {
+interface ReadChecksOptions {
+  readonly checkCredentials?: boolean;
+  readonly exempt?: readonly string[];
+}
+
+function withoutExempt(text: string, exempt: readonly string[]): string {
+  return exempt.reduce((rest, value) => {
+    if (!value) return rest;
+    const literal = value.replace(/[\\^$.*+?()[\]{}|]/gu, String.raw`\$&`);
+    return rest.replace(new RegExp(String.raw`(?<![\p{L}\p{N}])${literal}(?![\p{L}\p{N}])`, 'gu'), '_'.repeat(value.length));
+  }, text);
+}
+
+function isCheck(value: unknown, { checkCredentials = true, exempt = [] }: ReadChecksOptions): value is ReplayCheck {
   if (!isPlainObject(value)) return false;
   for (const [key, field] of Object.entries(value)) {
     if (!fields.has(key) || typeof field !== 'string' || field.length > 240) return false;
     const cleared = key === 'expected' && value['check'] === 'value' && field === '';
     if (!cleared && !field.trim()) return false;
     if (field.includes('<secret:')) return false;
-    if (key !== 'testId' && key !== 'withinTestId' && resemblesCredential(field)) return false;
+    if (checkCredentials && key !== 'testId' && key !== 'withinTestId' && resemblesCredential(withoutExempt(field, exempt))) return false;
     for (const char of field) {
       if (char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127) return false;
     }
@@ -74,10 +106,10 @@ function isCheck(value: unknown): value is ReplayCheck {
   return (check === 'exact' || check === 'contains' || check === 'value') === (expected !== undefined);
 }
 
-export function readChecks(value: unknown): readonly ReplayCheck[] | undefined {
+export function readChecks(value: unknown, options: ReadChecksOptions = {}): readonly ReplayCheck[] | undefined {
   if (!Array.isArray(value) || value.length === 0 || value.length > MAX_VERIFY_CHECKS) return undefined;
   const checks = Array.from<unknown>(value);
-  return checks.every(isCheck) ? checks : undefined;
+  return checks.every((check): check is ReplayCheck => isCheck(check, options)) ? checks : undefined;
 }
 
 export interface RowTap {
@@ -240,9 +272,20 @@ function alerts(nodes: readonly RedactedNode[]) {
   return nodes.filter((node) => !node.states?.hidden && (node.role === 'alert' || node.role === 'alertdialog'));
 }
 
-function alertKey(node: RedactedNode, map?: (text: string) => string): string {
+const VOLATILE_SPANS: readonly RegExp[] = [
+  /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}(?::?\d{2})?)?/gu,
+  /\b\d+\s*(?:ms|s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?)\b/giu,
+  ...[MONTH_DAY_DATE, DAY_MONTH_DATE, ISO_DATE].map(({ source }) => new RegExp(source, 'gi')),
+  new RegExp(String.raw`${CLOCK_TIME.source}(?:\s*[ap]\.?m\b\.?)?`, 'gi'),
+];
+
+function maskVolatile(text: string): string {
+  return VOLATILE_SPANS.reduce((masked, span) => masked.replace(span, '#'), text);
+}
+
+function alertKey(node: RedactedNode, map: (text: string) => string = (text) => text): string {
   const text = [node.name, resultText(node), node.value];
-  return JSON.stringify([node.role, node.testId, ...text.map((part) => part && map ? map(part) : part)]);
+  return JSON.stringify([node.role, node.testId, ...text.map((part) => part && maskVolatile(map(part)))]);
 }
 
 export function alertDigest(nodes: readonly RedactedNode[], map?: (text: string) => string): string | undefined {

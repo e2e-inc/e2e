@@ -35,7 +35,7 @@ import { nodeReading, normalizeReading, pageLanded, pageMoved, readPage, type Pa
 import { SETTLE_POLL_MS, type AgentObservation, type RedactedNode, type SemanticAgentObservation } from './observation.ts';
 import { fillWithKeyboardRecovery } from './fill.ts';
 import { authorizeSecretFill } from './secrets.ts';
-import { changeWaitAfter, HELD_STILL_MS, SETTLE_AFTER } from './settle-policy.ts';
+import { changeWaitAfter, HELD_STILL_MS, SETTLE_AFTER, type SettleMode } from './settle-policy.ts';
 import type { StepAccounting } from './step-accounting.ts';
 import type { StepTraceSession } from './step-cache.ts';
 import { authorizeUploadPaths } from './upload-paths.ts';
@@ -578,17 +578,17 @@ export class ActionDispatcher {
               const engineError = asEngineError(cause);
               if (engineError?.code === 'NODE_STALE' && engineError.retryable && stale < MAX_STALE_RELOCATIONS) {
                 stale += 1;
-                observation = await this.feed.look('raw');
+                observation = await this.lookInAction('raw');
                 continue;
               }
               if (!scrollIntoViewGaveUp(cause)) throw cause;
               intoViewGaveUp = true;
-              observation = await this.feed.look('raw');
+              observation = await this.lookInAction('raw');
               this.accounting.checkpoint();
               continue;
             }
             if (isInViewport(found.rect, observation.viewport)) return { name: 'scrollUntil', text, direction, screens, ...paged };
-            observation = await this.feed.look('raw');
+            observation = await this.lookInAction('raw');
             const again = readFound(observation);
             if (again !== undefined && isInViewport(again.rect, observation.viewport)) return { name: 'scrollUntil', text, direction, screens, ...paged };
           }
@@ -611,18 +611,24 @@ export class ActionDispatcher {
     });
   }
 
+  private async lookInAction(mode: SettleMode, settledWhen?: (seen: AgentObservation) => boolean): Promise<AgentObservation> {
+    const observation = await this.feed.look(mode, settledWhen);
+    this.options.trace()?.observedInAction();
+    return observation;
+  }
+
   private async readScrolledPage(previous: PageReading | undefined): Promise<AgentObservation> {
     const landed = (seen: AgentObservation): boolean =>
       previous !== undefined && seen.kind === 'semantic' && pageLanded(previous, readPage(seen));
     const stillThere = (seen: AgentObservation): boolean =>
       previous !== undefined && seen.kind === 'semantic' && !pageMoved(previous, readPage(seen));
-    let observation = await this.feed.look('held-still', landed);
+    let observation = await this.lookInAction('held-still', landed);
     const beatEnds = Date.now() + HELD_STILL_MS;
     while (stillThere(observation) && this.accounting.remainingMs() > SETTLE_POLL_MS) {
       const pause = Math.min(SETTLE_POLL_MS, beatEnds - Date.now());
       if (pause <= 0) break;
       await sleep(pause, this.accounting.signal);
-      observation = await this.feed.look('raw');
+      observation = await this.lookInAction('raw');
     }
     return observation;
   }
@@ -778,6 +784,7 @@ export class ActionDispatcher {
     if (hook === undefined || this.accounting.closed) return;
     await this.invokeHook('onAction', async () => {
       await this.feed.settleNow(SETTLE_AFTER[kind].look);
+      this.options.trace()?.observedAfterAction();
       await hook(
         event({
           index: this.accounting.metrics.actionSteps,

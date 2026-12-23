@@ -266,7 +266,7 @@ describe('replayTrace: bare-point taps and hovers', () => {
       return screen(partial.calls.includes('scroll') ? [email] : [list, email]);
     };
     const outcome = await replayTrace(partial, trace([{ name: 'scroll', summary: 'scroll down x3', direction: 'down', target: { role: 'group', name: 'Rows 1 to 12' }, times: 3, spans: 0.3 }]));
-    expect(outcome).toMatchObject({ completed: false, executed: 1, stopReason: 'target-not-found', summaries: ['scroll down x3 (1 of 3 repeats)'] });
+    expect(outcome).toMatchObject({ completed: false, executed: 0, stopReason: 'target-not-found', summaries: ['scroll down x3 (1 of 3 repeats)'] });
     expect(partial.calls).toEqual(['scroll']);
 
     const carousel = { role: 'group', name: 'Recommended' };

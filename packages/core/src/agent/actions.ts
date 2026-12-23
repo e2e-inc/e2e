@@ -1,6 +1,6 @@
 import type { ParamTemplate } from '../cache/template.ts';
 import type { ViewportPoint, ViewportSize } from '../engine/surface.ts';
-import { enclosingRow, firstLeafText, ownLabel, rowLabel, sectionHeading } from './container-label.ts';
+import { enclosingRow, firstLeafText, ownLabel, rowLabel, rowTitle, sectionHeading } from './container-label.ts';
 import { redactNode, type NodeRedaction, type RedactedNode } from './observation.ts';
 import {
   isNodeAction,
@@ -94,7 +94,8 @@ export function containerKey(
     }
     if (container !== undefined && (!record || container === record) && CONTAINER_ROLES.has(container.role ?? '')) {
       const row = container.role === 'row' || container.role === 'listitem' || container.role === 'article';
-      const leaf = namedAfterTwinOf(container, nodes.get(came)) ? undefined : firstLeafText(container, row || container.role === 'dialog');
+      const title = row ? rowTitle(container) : firstLeafText(container, container.role === 'dialog');
+      const leaf = namedAfterTwinOf(container, nodes.get(came)) ? undefined : title;
       const alert = container.role === 'alert' || container.role === 'alertdialog';
       const label = ownLabel(container);
       if (row) {

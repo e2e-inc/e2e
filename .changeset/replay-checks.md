@@ -13,11 +13,26 @@ The built-in `agent.assert()` judge can save exact text and checked state checks
 
 #### Migration
 
-Run the tests once with a model and commit the new recordings before enabling strict replay again. Custom executors can return `verify` on a passing verdict to record a step.
+Run the tests once with a model and commit the new recordings before enabling strict replay again. Then delete the old `.json` files from `.e2e/cache/`, which no longer replay. Custom executors can return `verify` on a passing verdict to record a step.
 
 ```diff
 - pnpm exec e2e run --strict-cache
 + pnpm exec e2e run
+```
+
+If you commit recordings, update `.gitignore` so only active ones are tracked:
+
+```diff
+- .e2e/cache/
++ .e2e/cache/*
++ !.e2e/cache/*.replay.yaml
+```
+
+A custom `CacheStore` must return `trace-2` entries from `read()`. Discard stored `trace-1` entries and record them again:
+
+```diff
+- return { status: 'hit', bytes, entry: { schemaVersion: 'trace-1', createdAt, payload } };
++ return { status: 'hit', bytes, entry: { schemaVersion: 'trace-2', createdAt, payload } };
 ```
 
 See [replay recordings](https://e2e.com/docs/cache).

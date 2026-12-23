@@ -1,4 +1,5 @@
 import { readChecks } from './checks.ts';
+import { withinParts } from '../agent/container-label.ts';
 import { hasWord } from '../agent/derived.ts';
 import type { RedactedNode } from '../agent/observation.ts';
 import { isReadonlyArray } from '../internal/objects.ts';
@@ -201,9 +202,10 @@ function bindingFailure(trace: ActionTrace, { templates, params, instruction }: 
     if (action.name !== 'type' && action.name !== 'typeSecret' && action.name !== 'select' && action.name !== 'tap') return 'Split this step into simple forms. Only fills, fixed selections and a final button tap can replay with unique().';
     const { target } = action;
     if (target.position !== undefined || target.twinsWithoutTestId) return 'The field needs a distinct label or test ID.';
-    if (target.within !== undefined && (target.within.endsWith('…') || !namedInStep(target.within))) return 'Name the form or group in the instruction or a plain parameter.';
+    if (target.within !== undefined && !withinParts(target.within).some(namedInStep)) return 'Name the form or group in the instruction or a plain parameter.';
     const { role: _role, ...identity } = target;
-    if (Object.values(identity).some((field) => typeof field === 'string' && marked.some((text) => field.toLowerCase().includes(text)))) return 'A unique() input appears in a target. Use a plain parameter for targets.';
+    const texts = Object.values(identity).filter((field) => typeof field === 'string').flatMap(withinParts);
+    if (texts.some((field) => marked.some((text) => field.toLowerCase().includes(text)))) return 'A unique() input appears in a target. Use a plain parameter for targets.';
     if (action.name === 'type') {
       if (typeof action.value === 'string') {
         if (!literals.has(action.value)) return 'A literal fill needs a plain parameter. Use type_param for unique() inputs.';
@@ -228,9 +230,18 @@ function inputMatcher(templates: readonly ParamTemplate[]): (text: string | unde
   };
 }
 
-function mapResult(trace: ActionTrace, map: (text: string) => string | undefined): ActionTrace | undefined {
-  const endPath = trace.endPath === undefined || trace.endPath === trace.startPath ? trace.endPath : map(trace.endPath);
-  if (trace.endPath !== undefined && (endPath === undefined || endPath.length > MAX_TRACE_INPUT_CHARS)) return undefined;
+function mapResult(trace: ActionTrace, map: (text: string) => string | undefined, checkCredentials: boolean): ActionTrace | undefined {
+  const mapPath = (path: string) => {
+    const mapped = path === trace.startPath ? path : map(path);
+    return mapped === undefined || mapped.length > MAX_TRACE_INPUT_CHARS ? undefined : mapped;
+  };
+  const endPath = trace.endPath === undefined ? undefined : mapPath(trace.endPath);
+  if (trace.endPath !== undefined && endPath === undefined) return undefined;
+  const actions = each(trace.actions, (action) => {
+    if (action.onPath === undefined) return action;
+    const onPath = mapPath(action.onPath);
+    return onPath === undefined ? undefined : { ...action, onPath };
+  });
   const verify = each(trace.verify, (check) => {
     const mapped = { ...check };
     for (const field of ['testId', 'name', 'text', 'withinTestId', 'withinLabel', 'beforeLabel', 'expected'] as const) {
@@ -242,8 +253,8 @@ function mapResult(trace: ActionTrace, map: (text: string) => string | undefined
     }
     return mapped;
   });
-  if (!verify || !readChecks(verify)) return undefined;
-  return { ...trace, verify, ...(endPath === undefined ? {} : { endPath }) };
+  if (!actions || !verify || !readChecks(verify, { checkCredentials })) return undefined;
+  return { ...trace, actions, verify, ...(endPath === undefined ? {} : { endPath }) };
 }
 
 export function templateTrace(trace: ActionTrace, inputs: StepInputs, start: ReadonlyMap<string, RedactedNode>): BindingResult {
@@ -266,7 +277,7 @@ export function templateTrace(trace: ActionTrace, inputs: StepInputs, start: Rea
     const segments = templateSegments(text, allowed);
     if (segments.some((segment) => segment.literal && mentionsInput(segment.text))) return undefined;
     return segments.map((segment) => segment.text).join('');
-  });
+  }, true);
   return result === undefined ? { detail: 'The confirmation is ambiguous or exceeds the recording limits.' } : { trace: result };
 }
 
@@ -276,6 +287,6 @@ export function expandTrace(trace: ActionTrace, inputs: StepInputs): BindingResu
   const invalid = { detail: 'The recorded confirmation cannot be bound to the current inputs.' };
   if (inputs.templates.length === 0) return JSON.stringify(trace).includes(PLACEHOLDER_PREFIX) ? invalid : { trace };
   const values = new Map(inputs.templates.map(({ pointer, value }) => [pointer, value]));
-  const result = mapResult(trace, (text) => expandText(text, values));
+  const result = mapResult(trace, (text) => expandText(text, values), false);
   return result === undefined || JSON.stringify(result).includes(PLACEHOLDER_PREFIX) ? invalid : { trace: result };
 }

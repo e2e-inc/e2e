@@ -51,7 +51,7 @@ export const JUDGMENT_SCHEMA: JSONSchema7 = {
 function validPicks(value: unknown): value is NonNullable<JudgmentResponse['verify']> {
   return Array.isArray(value) && value.length <= 6 && value.every((item: unknown) => {
     const pick = asClosedRecord(item, ['node', 'check']);
-    return pick !== null && typeof pick['node'] === 'string' && pick['node'].length > 0 && pick['node'].length <= 240 && ASSERT_PROPERTIES.some((name) => name === pick['check']);
+    return pick !== null && typeof pick['node'] === 'string' && pick['node'].length > 0 && [...pick['node']].length <= 240 && ASSERT_PROPERTIES.some((name) => name === pick['check']);
   });
 }
 

@@ -137,13 +137,16 @@ describe('e2e cache ls', () => {
     expect(process.exitCode).toBe(0);
   });
 
-  it('counts a recording the store cannot read as unreadable, not as an entry', async () => {
+  it('reports the location of invalid YAML without printing the affected line', async () => {
     mkdirSync(path.join(root, CACHE_DIR), { recursive: true });
-    writeFileSync(path.join(root, CACHE_DIR, recordingName('step', 'c'.repeat(64))), 'steps: [torn', 'utf8');
+    const file = recordingName('step', 'c'.repeat(64));
+    writeFileSync(path.join(root, CACHE_DIR, file), 'steps: [private recording text', 'utf8');
     await invoke('cache', 'ls');
     expect(written(stdoutSpy)).toContain('no replay cache entries in');
-    expect(written(stderrSpy)).toContain('1 recording(s)');
-    expect(written(stderrSpy)).toContain('cannot be replayed');
+    const warning = written(stderrSpy);
+    expect(warning).toContain('1 recording(s)');
+    expect(warning).toContain(`${file}: invalid YAML at line 1, column `);
+    expect(warning).not.toContain('private recording text');
   });
 
   it('tells a JSON entry from an earlier release to be recorded again', async () => {
@@ -192,12 +195,41 @@ describe('e2e cache clear', () => {
     const directory = path.join(root, CACHE_DIR);
     const a = recordingName('step', 'a'.repeat(64));
     const b = recordingName('step', 'b'.repeat(64));
-    renameSync(path.join(directory, a), path.join(directory, `.${a}.replacing`));
+    const interrupted = `.${a}.replacing`;
+    renameSync(path.join(directory, a), path.join(directory, interrupted));
     copyFileSync(path.join(directory, b), path.join(directory, `.${b}.replacing`));
+    await invoke('cache', 'ls');
+    expect(written(stdoutSpy)).toContain(interrupted);
+    expect(written(stderrSpy)).toContain(`writes: ${interrupted}`);
+    stdoutSpy.mockClear();
     await invoke('cache', 'clear');
     expect(written(stdoutSpy)).toContain('cleared 3 file(s)');
     expect(readdirSync(root).toSorted()).toEqual(['e2e.config.ts', 'package.json']);
     expect(process.exitCode).toBe(0);
+  });
+
+  it('lists and counts recovery backups and leaves them in place when clearing', async () => {
+    const keyHash = 'a'.repeat(64);
+    await seed([{ keyHash, trace: trace(undefined, 1) }]);
+    const directory = path.join(root, CACHE_DIR);
+    const active = recordingName('step', keyHash);
+    const backup = `${active}.0123456789abcdef.bak`;
+    copyFileSync(path.join(directory, active), path.join(directory, backup));
+    for (const [command, output] of [
+      ['ls', /^TEST +TARGET +AGE +STEPS +FILE$/mu],
+      ['stats', /^backups +1$/mu],
+      ['clear', /cleared 1 file\(s\)/u],
+    ] as const) {
+      stdoutSpy.mockClear();
+      stderrSpy.mockClear();
+      await invoke('cache', command);
+      const warning = written(stderrSpy);
+      expect(warning).toContain('Recovery backups');
+      expect(warning).toContain(backup);
+      expect(warning).toContain('delete the .bak files manually');
+      expect(written(stdoutSpy)).toMatch(output);
+    }
+    expect(readdirSync(directory)).toEqual([backup]);
   });
 
   it('removes edited, unreadable, and legacy entries and a crashed writer\u2019s temporary file', async () => {

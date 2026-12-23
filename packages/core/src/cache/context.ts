@@ -1,6 +1,8 @@
 import type { CacheStrictSource, ResolvedCacheConfig } from '../config/resolve.ts';
+import { errorMessage } from '../internal/errors.ts';
 import { canonicalJson } from '../internal/ids.ts';
 import { displayPath, insideProjectRoot } from '../internal/paths.ts';
+import { processSecrets } from '../run/secrecy.ts';
 import { REPLAY_POLICY_VERSION } from './relocate.ts';
 import {
   buildTraceCacheKey,
@@ -18,18 +20,21 @@ import {
 import type { StoredRecordings } from './rekeyed.ts';
 import { FileCacheStore, MAX_CACHE_WIRE_BYTES, type CacheStore } from './store.ts';
 import type { ActionTrace, TraceKeyContext, TraceProvenance } from './trace.ts';
+import type { RedactedNode } from '../agent/observation.ts';
 import type { JsonValue } from '../types.ts';
 
 export interface TraceStep {
   readonly index: number;
   firstCheck: number;
   completionOrder: number;
+  readonly reportWriteFailure?: (detail: string) => void;
 }
 
 export type StagedTrace = {
   readonly keyHash: string;
   readonly step: Readonly<TraceStep>;
   readonly prompt?: () => string;
+  readonly redact?: (text: string) => string;
 } & (
   | { readonly kind: 'write'; readonly trace: ActionTrace }
   | { readonly kind: 'keep'; readonly recordedFor: TraceProvenance }
@@ -53,6 +58,7 @@ export interface AgentCacheContext {
     params: Readonly<Record<string, JsonValue>> | undefined,
     agent: CacheAgentIdentity,
   ): ClaimedKey;
+  settledAlerts?: readonly RedactedNode[] | undefined;
   readonly staged: StagedTrace[];
 }
 
@@ -87,9 +93,18 @@ function flowOf(trace: ActionTrace): string {
 }
 
 function writeRecording(store: CacheStore, entry: StagedTrace, trace: ActionTrace) {
+  if (containsSecret(trace, entry.redact ?? processSecrets.redact)) return undefined;
   return store instanceof FileCacheStore
     ? store.write(entry.keyHash, trace, entry.prompt?.())
     : store.write(entry.keyHash, trace);
+}
+
+function containsSecret(value: unknown, redact: (text: string) => string): boolean {
+  if (typeof value === 'string') return redact(value) !== value;
+  if (Array.isArray(value)) return value.some((item) => containsSecret(item, redact));
+  return value !== null && typeof value === 'object' && Object.entries(value).some(
+    ([key, field]) => redact(key) !== key || containsSecret(field, redact),
+  );
 }
 
 async function completeProvenance(store: CacheStore, entry: Extract<StagedTrace, { kind: 'keep' }>): Promise<void> {
@@ -164,7 +179,8 @@ export async function settleStagedTraces(
       }
       const written = await writeRecording(context.store, entry, entry.trace);
       tell(written === undefined ? 'not-written' : 'saved');
-    } catch {
+    } catch (cause) {
+      entry.step.reportWriteFailure?.(errorMessage(cause));
       if (entry.kind === 'write' && confirmed) tell('not-written');
     }
   }
@@ -183,7 +199,7 @@ export function createAgentCacheContext(options: {
 }): AgentCacheContext | undefined {
   if (options.cache.mode === 'off') return undefined;
   const strict = options.cache.strict !== false;
-  const mode = strict ? 'read-only' : options.cache.mode;
+  const mode = strict || options.cache.store?.writable === false ? 'read-only' : options.cache.mode;
   const store =
     options.cache.store ??
     new FileCacheStore({

@@ -82,6 +82,7 @@ export interface ReplayOutcome {
   readonly toolOutputs: ReadonlyMap<number, JsonValue>;
   readonly stopReason?: ReplayHandOffReason;
   readonly uncertainAction?: string;
+  readonly stoppedMidAction?: true;
   readonly derived?: DerivedReason;
   readonly toolStop?: { readonly tool: string; readonly kind: 'changed' | 'threw' | 'uncacheable' };
   readonly stoppedAt?: ReplayStop;
@@ -231,7 +232,7 @@ function planCall(action: Exclude<RecordedAction, { readonly name: 'callTool' }>
 }
 
 export interface ReplayOptions {
-  readonly beforeAction?: (action: RecordedAction) => void;
+  readonly beforeAction?: (action: RecordedAction, position: number) => void;
   readonly initial?: SemanticScreen;
 }
 
@@ -246,12 +247,14 @@ export async function replayTrace(
   let current: ReplayStop | undefined;
   const stop = (stopReason: ReplayHandOffReason, partial?: string, why?: string): ReplayOutcome => {
     const stoppedAt = current === undefined ? undefined : { ...current, ...(why === undefined ? {} : { why }) };
+    const executed = summaries.length;
     if (partial !== undefined) summaries.push(partial);
-    return { completed: false, executed: summaries.length, total, summaries, toolOutputs, stopReason, ...(stoppedAt === undefined ? {} : { stoppedAt }) };
+    return { completed: false, executed, total, summaries, toolOutputs, stopReason, ...(stoppedAt === undefined ? {} : { stoppedAt }) };
   };
 
   let previous: RecordedAction | undefined;
   let initial = options.initial;
+  const openingAnchor = options.initial && trace.startPath;
   let navigated = false;
   for (const [position, action] of trace.actions.entries()) {
     current = { index: position + 1, summary: action.summary };
@@ -284,13 +287,14 @@ export async function replayTrace(
       const outputDigest = canonicalDigest(result.output);
       host.commitReplayedTool({ tool: action.tool, input: action.input, output: result.output });
       toolOutputs.set(position, result.output);
-      if (outputDigest !== action.outputDigest) return { ...stop('gap', action.summary, 'tool output changed'), toolStop: { tool: action.tool, kind: 'changed' } };
       summaries.push(action.summary);
+      if (outputDigest !== action.outputDigest) return { ...stop('gap', undefined, 'tool output changed'), toolStop: { tool: action.tool, kind: 'changed' } };
       continue;
     }
-    options.beforeAction?.(action);
+    options.beforeAction?.(action, position);
     if (action.name === 'navigate') navigated = true;
-    const onPath = !navigated && position > 0 && action.onPath !== undefined && action.onPath === trace.startPath ? options.initial?.path ?? action.onPath : action.onPath;
+    const recordedPath = previous === undefined ? action.onPath ?? openingAnchor : action.onPath;
+    const onPath = navigated ? action.onPath : livePath(recordedPath, trace.startPath, options.initial?.path);
     const look = { ...lookBeforeAction(previous, initial), onPath };
     const planned = planCall(action, host.actions);
     if (planned.kind === 'gap') {
@@ -364,7 +368,10 @@ export async function replayTrace(
         }
       }
     } catch (cause) {
-      if (cause instanceof ReplayGuardError) return stop(cause.reason, partial(), cause.message);
+      const guard = guardCause(cause);
+      if (guard !== undefined) {
+        return { ...stop(guard.reason, partial(), guard.message), ...(guard === cause ? {} : { stoppedMidAction: true }) };
+      }
       if (isReplayFatal(cause, host.signal)) throw cause;
       if (isUncertainCommit(cause)) {
         return { ...stop('action-uncertain', partial()), uncertainAction: action.summary };
@@ -375,6 +382,10 @@ export async function replayTrace(
     previous = action;
   }
   return { completed: true, executed: summaries.length, total, summaries, toolOutputs };
+}
+
+function livePath(recorded: string | undefined, startPath: string | undefined, opening: string | undefined): string | undefined {
+  return recorded !== undefined && recorded === startPath ? opening ?? recorded : recorded;
 }
 
 export async function verifyEndState(
@@ -806,6 +817,12 @@ async function pollSettled<T>(
   }
   if (wrongPath) throw new ReplayGuardError('the recorded screen did not appear before the next action', 'target-not-found');
   return undefined;
+}
+
+function guardCause(cause: unknown): ReplayGuardError | undefined {
+  const guards: ReplayGuardError[] = [];
+  hasCause(cause, (error) => error instanceof ReplayGuardError && guards.push(error) > 0);
+  return guards[0];
 }
 
 function isUncertainCommit(cause: unknown): boolean {

@@ -435,10 +435,10 @@ describe('recorded provenance', () => {
 });
 
 describe('reading provenance and optional trace fields', () => {
-  const stored = (payload: Record<string, unknown>, action: Record<string, unknown> = {}) => {
+  const stored = (payload: Record<string, unknown>, action?: Record<string, unknown>) => {
     const entry = JSON.parse(JSON.stringify(buildTraceEntry({ ...trace('recorded flow'), recordedFor: STEP })));
     Object.assign(entry.payload, payload);
-    Object.assign(entry.payload.actions[0], action);
+    if (action !== undefined) entry.payload.actions[0] = action;
     return entry;
   };
   const scroll = { name: 'scroll', summary: 'scroll down', direction: 'down' };

@@ -6,6 +6,7 @@ import { takesText } from '../internal/roles.ts';
 import type { StepAgentDetails, VisionDegradation } from '../run/steps.ts';
 import type { TraceTargetDescriptor } from '../cache/trace.ts';
 import { describeTarget, recordingTarget, type Placement } from './actions.ts';
+import { withinParts } from './container-label.ts';
 import type { StepEvidence } from './derived.ts';
 import { AgentError } from './error.ts';
 import type { ExecutorObservation, ExecutorObserveOptions, ExecutorTarget } from './executor.ts';
@@ -223,7 +224,7 @@ export class ObservationFeed {
     const wasUniqueGlobal =
       relocateDescriptor(base, previous.nodes).kind === 'found' && matchedTierRank(base, previous.nodes) === 0;
     const rawWithin = placement?.within;
-    const within = rawWithin !== undefined && !POSITIONAL_CONTAINER_KEY.test(rawWithin) ? rawWithin : undefined;
+    const within = rawWithin !== undefined && !withinParts(rawWithin).some((part) => POSITIONAL_CONTAINER_KEY.test(part)) ? rawWithin : undefined;
     const scopedBase: TraceTargetDescriptor = within === undefined ? base : { ...base, within };
     const wasUniqueScoped =
       within !== undefined &&

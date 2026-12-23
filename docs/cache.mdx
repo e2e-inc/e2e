@@ -22,6 +22,12 @@ current screen. See [Self-healing tests](/self-healing).
 
 The built-in agent can also [reuse assertion checks](#assertion-checks).
 `agent.waitFor` and `agent.extract` always run live.
+
+<Note>
+Upgrading from a version that wrote `.json` recordings? They no longer
+replay. See [Replace JSON recordings](#replace-json-recordings).
+</Note>
+
 The run summary shows how often e2e reused a recording:
 
 ```text
@@ -34,8 +40,9 @@ because the agent couldn't name a check that proves the step worked.
 If the engine can't confirm whether an action took effect, e2e also leaves
 the step uncached, even when the agent finishes it successfully.
 
-The decision executor can record a step when the model selects a visible
-status or alert that proves the result. Steps that need other evidence run live.
+The decision executor can record a step when one visible text proves the
+result: a status, alert, or log message, a heading, or short text on an
+element with a test ID. Steps that need other evidence run live.
 
 ## Assertion checks
 
@@ -47,7 +54,8 @@ For example, `await agent.assert('the order total is $25')` can reuse a
 check on the order summary. If the Pay button changes to $30 while the
 summary still says $25, the judge needs to see that disagreement. e2e
 therefore compares the whole observation as well as running the checks.
-Even an unrelated text change can trigger another model call.
+Even an unrelated text change triggers another model call and leaves the
+existing recording untouched; delete the file to record a new baseline.
 
 The judge runs live for visual and exploratory assertions, assertions with
 `unique()` parameters, incomplete observations, and claims it can't express
@@ -152,9 +160,10 @@ and agent. A cache miss happens if you:
 - switch to a different agent or change its `context` / `agentContext`,
 - switch engines, or change `projectId` or the target's `appIdentity` or `environment`.
 
-Changing an earlier `agent.act()` also invalidates later acts in the same
-attempt. If you change “Add 3 products” to “Add 4 products”, e2e records
-“Pay for the cart” again, even though its wording stayed the same. Steps
+Changing an earlier `agent.act()` also invalidates every later recording in
+the same attempt, for both `agent.act()` and `agent.assert()`. If you change
+"Add 3 products" to "Add 4 products", e2e records "Pay for the cart" again,
+even though its wording stayed the same. Steps
 before the edit keep their recordings. If a test sometimes skips an act,
 record both paths before running in strict mode. Each path gets its own
 recordings for the steps that follow.
@@ -206,20 +215,7 @@ model calls:
 
 1. **Check the starting screen** to make sure the app is on the same route.
 2. **Replay each recorded action** using the target saved in the recording.
-   e2e waits for controls to appear and stops
-   if a match is ambiguous. A tap, hover, or drag at a point recorded inside
-   a control waits until the point lands inside that control on screen, and
-   a drag that waits for one end stops if a control named like the other
-   end appears meanwhile, or leaves while the recorded point has to pick
-   between them. Once replay matches a control by test ID, it keeps that ID
-   while waiting or retrying the action. A same-named replacement without
-   that ID can't take its place. Retries also check the control's observed
-   role, name, placeholder, and input purpose, including details absent
-   from the recording. If the control had a test ID and same-named controls
-   were on screen, the retry needs that test ID too. A drag with an
-   ambiguous drop point stops even while a source already on screen is still
-   loading (hidden, without a box, or out of view). A source not on screen
-   yet still waits.
+   e2e waits for controls to appear and stops if a match is ambiguous.
 3. **Run the replay checks.** If the result already shows before the next
    action, e2e stops before dispatching it. An alert seen during recording can appear again before the same action. A new or changed alert stops replay. After the final action, every check must pass.
 4. **Finish with zero model calls**, or hand off to the live agent with a
@@ -231,6 +227,23 @@ and re-run authorization.
 Replay finishes as soon as its checks pass, which can happen before
 content further down the page finishes loading. If the next step
 checks async content, use `agent.waitFor` instead of `agent.assert`.
+
+<Accordion title="How replay matches points, drags, and retries">
+A tap, hover, or drag at a point recorded inside a control waits until the
+point lands inside that control on screen. A drag that waits for one end
+stops if a control named like the other end appears meanwhile, or leaves
+while the recorded point has to pick between them. A drag with an ambiguous
+drop point stops even while a source already on screen is still loading
+(hidden, without a box, or out of view). A source not on screen yet still
+waits.
+
+Once replay matches a control by test ID, it keeps that ID while waiting or
+retrying the action. A same-named replacement without that ID can't take its
+place. Retries also check the control's observed role, name, placeholder, and
+input purpose, including details absent from the recording. If the control had
+a test ID and same-named controls were on screen, the retry needs that test ID
+too.
+</Accordion>
 
 <Accordion title="What counts as the same route">
 A route includes the origin, path, and query parameters, ignoring dynamic
@@ -376,6 +389,7 @@ verify:
     expected: 1 item
 
   - testId: cart-row
+    withinTestId: cart-panel
     check: count
     expected: "1"
 
@@ -390,9 +404,9 @@ verify:
 | `testId`, `role`, or `text` | How to find the element. Use exactly one. |
 | `name` | Accessible name, only together with `role`. Required for a `visible` role check. |
 | `withinTestId` | Test ID of a parent to search inside. |
-| `withinLabel` | Identifying text of that parent. This protects results in rows whose IDs get reused. |
-| `beforeLabel` | The same row before its button changed. Replay uses this label only to detect an outcome that already happened. |
-| `check` | `visible`, `hidden`, `checked`, `unchecked`, `exact`, `contains`, `pattern`, `value`, or `count`. |
+| `withinLabel` | Identifying text of that parent (requires `withinTestId`). This protects results in rows whose IDs get reused. |
+| `beforeLabel` | The same row before its button changed (requires `withinLabel`). Replay uses this label only to detect an outcome that already happened. |
+| `check` | `visible`, `hidden`, `checked`, `unchecked`, `exact`, `contains`, `pattern`, `value`, or `count`. On a `testId` element that has text or a value, `visible` can't be the only outcome check. e2e writes only `exact`, `checked`, and `unchecked` in assertion recordings. |
 | `expected` | The text for `exact` and `contains`, a label with one numeric slot for `pattern`, the field value for `value`, or a whole number in quotes for `count`. |
 
 A row button can change or disappear after a tap, even if you confirm in
@@ -408,7 +422,7 @@ can follow that same integer pattern inside the same app. Use `exact` for a
 specific order or amount.
 
 Use `exact` for a result message. A stable test ID can show either
-“Paid” or “Declined”, and `contains` can match “Not paid”. Use `contains`
+"Paid" or "Declined", and `contains` can match "Not paid". Use `contains`
 only alongside a positive result. A heading by itself can verify that you
 opened a named screen, but cannot establish that a payment succeeded.
 
@@ -429,22 +443,23 @@ stops matching the app. Until you fix it, the step runs live on every run.
 Under `--strict-cache`, a stale `agent.act()` recording fails the step.
 Delete the file, or run `e2e cache clear`, to record it again.
 
+<Accordion title="Recover an edit or an interrupted write">
 If you save through an open editor while e2e replaces or evicts a recording,
-look for your edit in the hidden `.<filename>.<version>.previous` files.
-These copies accumulate until you run `e2e cache clear`. Recover any edits
-first. Stop all runs that write to this cache before clearing it. A concurrent
-writer can restore a recording after the clear.
+look for your edit in the hidden files next to it. Stop every run that writes
+to this cache before you restore or remove one.
 
-Use a filesystem that supports hard links for writable caches. If a writer
-stops during replacement, replay can still read `.<filename>.replacing` when
-the main file is missing. After all writers exit, restore that file to its
-original name or compare it with the newer recording and keep the version
-you want. `e2e cache clear` removes both versions. It reports writer locks
-but leaves them in place. Both `.<16-character key prefix>.lock` and `.bak`
-files can contain complete recordings. A `.bak` can come from conflicting
-saves or an interrupted eviction. After all writers exit, recover any edits
-and remove leftover locks to resume writes. Remove backups separately if
-you want to erase the cache.
+| File | What it holds | What to do |
+| --- | --- | --- |
+| `.<filename>.<version>.previous` | The version e2e replaced. Copies accumulate until you clear the cache. | Recover your edits, then run `e2e cache clear`. |
+| `.<filename>.replacing` | The recording a writer was replacing when it stopped. Replay still reads it when the main file is missing. | Restore its original name, or compare it with the newer recording and keep the one you want. |
+| `.<16-character key prefix>.lock` | A leftover writer lock, which can contain a complete recording. It blocks writes for that step. | Recover any edits, then remove it to resume writes. |
+| `<filename>.<version>.bak` | A backup from conflicting saves or an interrupted eviction. | Recover any edits, then remove it. |
+
+`e2e cache clear` removes `.previous` and `.replacing` files. It reports
+`.lock` and `.bak` files but leaves them in place, so remove those yourself
+if you want to erase the cache. A run still writing during the clear can
+restore a recording.
+</Accordion>
 
 If a system dialog changes its title or test IDs between OS versions, you can
 scope its button by setting `alertText` on the target. The dialog must contain
@@ -500,13 +515,6 @@ After the last action, the destination and result checks share the project's
 default), capped by the remaining step time. Outside strict mode, replay
 reserves half the remaining step time (up to 20 seconds) for the live
 agent to inspect a mismatch. Timeout changes apply to existing recordings.
-
-<Note>
-Recordings from earlier `e2e` versions were `.json` files and no longer
-replay. Run your suite once in `read-write` mode, commit the new
-`.replay.yaml` files, and delete the old `.json` ones. Until then, those
-steps run live, or fail under `--strict-cache`.
-</Note>
 
 ## Modes
 
@@ -573,6 +581,20 @@ CI defaults to `read-only`. A local run changes a recording only when a
 step is recorded for the first time, heals after a UI or tool-output change,
 gets evicted, or an `e2e` upgrade changes the cache key format. It never
 rewrites a file you edited.
+
+### Replace JSON recordings
+
+Earlier `e2e` versions wrote `.json` recordings, which no longer replay. Until
+you record again, those steps run live, or fail under `--strict-cache`.
+
+1. Run your suite once in `read-write` mode with a model.
+2. Commit the new `.replay.yaml` files.
+3. Delete the old `.json` files. Don't use `e2e cache clear` for this, since it
+   removes both the old `.json` and the new `.replay.yaml` files.
+
+If the run reports every step as `not saved`, the cache folder may not support
+hard links. Set `E2E_CACHE_DIR` to a folder on a local disk, then copy the
+`.replay.yaml` files back to commit them.
 
 ## Fail on a stale recording
 
@@ -664,7 +686,7 @@ lowers the cost of a model call. The replay cache skips the call.
 
 <CardGroup cols={2}>
   <Card title="Config reference" icon="sliders" href="/reference/config#cache">
-    `mode`, `store`, `dir`.
+    `mode`, `store`, `dir`, `strict`.
   </Card>
   <Card title="CLI reference" icon="terminal" href="/reference/cli#e2e-cache">
     `e2e cache ls`, `stats`, `clear`.

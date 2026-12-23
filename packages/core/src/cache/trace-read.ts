@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { canVerify, readChecks } from './checks.ts';
 import { isKeyModifier, KEY_MODIFIERS, type KeyModifier } from '../engine/contract.ts';
 import type { ScrollDirection } from '../types.ts';
@@ -50,65 +51,84 @@ function readKeyContext(document: unknown): ActionTrace['keyedBy'] {
 
 const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
 
-export function readTraceEntry(document: unknown): TraceEntry | undefined {
+export function readTraceEntry(document: unknown, invalidField?: (path: string) => void): TraceEntry | undefined {
+  const invalid = (path: string): undefined => {
+    invalidField?.(path);
+    return undefined;
+  };
   const raw = readObject(document);
-  if (raw === undefined) return undefined;
-  if (raw['schemaVersion'] !== TRACE_SCHEMA_VERSION) return undefined;
+  if (raw === undefined) return invalid('recording');
+  if (raw['schemaVersion'] !== TRACE_SCHEMA_VERSION) return invalid('format');
   const createdAt = raw['createdAt'];
-  if (typeof createdAt !== 'string' || !ISO_INSTANT.test(createdAt)) return undefined;
-  const payload = readActionTrace(raw['payload']);
+  if (typeof createdAt !== 'string' || !ISO_INSTANT.test(createdAt)) return invalid('metadata.recordedAt');
+  const payload = readActionTrace(raw['payload'], invalid);
   if (payload === undefined) return undefined;
   return { schemaVersion: TRACE_SCHEMA_VERSION, createdAt, payload };
 }
 
-function readActionTrace(document: unknown): ActionTrace | undefined {
+function readActionTrace(document: unknown, invalid: (path: string) => undefined): ActionTrace | undefined {
   const raw = readObject(document);
-  if (raw === undefined) return undefined;
+  if (raw === undefined) return invalid('payload');
 
   const executorRaw = raw['executor'];
-  if (typeof executorRaw !== 'object' || executorRaw === null) return undefined;
+  if (typeof executorRaw !== 'object' || executorRaw === null) return invalid('executor');
   const executorName = (executorRaw as Record<string, unknown>)['name'];
   const executorVersion = (executorRaw as Record<string, unknown>)['version'];
-  if (typeof executorName !== 'string' || executorName === '') return undefined;
-  if (executorVersion !== undefined && typeof executorVersion !== 'string') return undefined;
+  if (typeof executorName !== 'string' || executorName === '') return invalid('executor.name');
+  if (executorVersion !== undefined && typeof executorVersion !== 'string') return invalid('executor.version');
 
   const recordedFor = readOptional(raw, 'recordedFor', readProvenance);
-  if (recordedFor === undefined) return undefined;
+  if (recordedFor === undefined) return invalid('provenance (test, target, actor, metadata.call, or metadata.repeat)');
 
   const recordedBy = readRecordedModel(raw['recordedBy'], MAX_TRACE_DESCRIPTOR_CHARS);
 
   const summary = readBoundedText(raw['summary'], MAX_TRACE_SUMMARY_CHARS);
-  if (summary === undefined) return undefined;
+  if (summary === undefined) return invalid('summary');
 
   const startPath = readOptional(raw, 'startPath', readInputText);
   const endPath = readOptional(raw, 'endPath', readInputText);
 
   const truncated = readOptional(raw, 'truncated', accept((value): value is boolean => typeof value === 'boolean'));
-  if (startPath === undefined || endPath === undefined || truncated === undefined) return undefined;
+  if (startPath === undefined) return invalid('startPath');
+  if (endPath === undefined) return invalid('endPath');
+  if (truncated === undefined) return invalid('truncated');
   const assertionDigest = raw['assertionDigest'];
   const assertion = assertionDigest !== undefined;
-  if (assertion && (!isDigest(assertionDigest) || raw['truncated'] !== undefined)) return undefined;
+  if (assertion && !isDigest(assertionDigest)) return invalid('metadata.evidence');
+  if (assertion && raw['truncated'] !== undefined) return invalid('truncated');
   const actionsRaw = raw['actions'];
   if (!Array.isArray(actionsRaw) || (actionsRaw.length === 0) !== assertion || actionsRaw.length > MAX_TRACE_ACTIONS) {
-    return undefined;
+    return invalid('steps');
   }
-  const actions = each(actionsRaw, (item) => {
+  const actions: RecordedAction[] = [];
+  for (const [index, item] of actionsRaw.entries()) {
+    const field = `steps[${index}]`;
     const rawAction = readObject(item);
-    if (!rawAction) return undefined;
+    if (!rawAction) return invalid(field);
     const action = readRecordedAction(rawAction);
+    if (action === undefined) return invalid(field);
+    const tool = action.name === 'tool' || action.name === 'callTool';
     const alert = readOptional(rawAction, 'alertDigest', accept(isDigest));
-    if (!alert || (alert.alertDigest && (action?.name === 'tool' || action?.name === 'callTool'))) return undefined;
+    if (!alert || (alert.alertDigest && tool)) return invalid(`${field}.alertDigest`);
     const path = readOptional(rawAction, 'onPath', readInputText);
-    if (path?.onPath !== undefined && (action?.name === 'tool' || action?.name === 'callTool')) return undefined;
-    return action && path ? { ...action, ...path, ...alert } : undefined;
-  });
-  if (!actions) return undefined;
+    if (!path || (path.onPath !== undefined && tool)) return invalid(`${field}.onPath`);
+    const normalized = { ...action, ...path, ...alert };
+    if (!isDeepStrictEqual(rawAction, normalized)) return invalid(field);
+    actions.push(normalized);
+  }
   const last = actions.at(-1);
   const prefix = truncated.truncated || last?.name === 'tool';
   const checks = raw['verify'];
   const verify = prefix && Array.isArray(checks) && !checks.length ? [] : readChecks(checks);
-  if (!verify || (!assertion && !prefix && !canVerify(verify, actions))) return undefined;
-  if (assertion && verify.some(({ check }) => check !== 'exact' && check !== 'checked' && check !== 'unchecked')) return undefined;
+  if (!verify) {
+    if (!Array.isArray(checks)) return invalid('verify');
+    const index = checks.findIndex((check: unknown) => readChecks([check]) === undefined);
+    if (index < 0) return invalid('verify');
+    const expected = readObject(checks[index])?.['expected'];
+    return invalid(`verify[${index}]${expected !== undefined && typeof expected !== 'string' ? '.expected' : ''}`);
+  }
+  if (!assertion && !prefix && !canVerify(verify, actions)) return invalid('verify');
+  if (assertion && verify.some(({ check }) => check !== 'exact' && check !== 'checked' && check !== 'unchecked')) return invalid('verify');
   const keyedBy = readKeyContext(raw['keyedBy']);
 
   return {
@@ -147,7 +167,6 @@ function readFill(value: unknown): string | { readonly param: string } | undefin
 }
 
 function readRecordedAction(raw: Record<string, unknown>): RecordedAction | undefined {
-  if ('param' in raw) return undefined;
   const summary = readBoundedText(raw['summary'], MAX_TRACE_SUMMARY_CHARS);
   if (summary === undefined) return undefined;
 

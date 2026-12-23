@@ -4,6 +4,7 @@ import { afterEach, aroundEach, beforeEach, describe, expect, it, onTestFinished
 import type { StepExecutor, StepExecutorContext } from '@e2e-dev/core/lib/agent/executor';
 import { AgentError } from '@e2e-dev/core/lib/agent/error';
 import { createProjectTools, defineTool, getToolContext } from '@e2e-dev/core/agent';
+import { FileCacheStore, MAX_CACHE_WIRE_BYTES } from '@e2e-dev/core/lib/cache/store';
 import { unique } from '@e2e-dev/core/lib/params';
 import type { AgentParams, AgentTool, ModelInstance } from '@e2e-dev/core/lib/types';
 import { jsonSchema } from 'ai';
@@ -215,6 +216,53 @@ test('needs db', async () => {});
 
     const reopened = await host(fake.engine);
     expect(reopened.platform).toBe('kiosk');
+  });
+
+  it('only records the passing checkout when a standalone test unexpectedly passes', async () => {
+    const attemptModule = new URL('../../dist/session/standalone.js', import.meta.url).href;
+    const standaloneTestModule = new URL('../../dist/run/standalone-test.js', import.meta.url).href;
+    const resolveRunModule = new URL('../../dist/config/resolve-run.js', import.meta.url).href;
+    const { openStandaloneSession } = (await import(attemptModule)) as typeof import('../../src/session/standalone.ts');
+    const { selectStandaloneTest } = (await import(standaloneTestModule)) as typeof import('../../src/run/standalone-test.ts');
+    const { resolveConfig } = (await import(resolveRunModule)) as typeof import('../../src/config/resolve-run.ts');
+    const checkout = `async ({ screen, agent }) => {
+  await screen.navigate('/');
+  await agent.act('checkout with the coupon');
+}`;
+    const expectedFailure = `async ({ screen, agent }) => {
+  await screen.navigate('/');
+  await agent.act('checkout with the coupon');
+  await screen.getByRole('button', 'Missing').waitFor({ timeout: 100 });
+}`;
+    writeFileSync(path.join(dir, 'unexpected.e2e.ts'), `import { test } from 'e2e';\ntest.fail('unexpected checkout', ${checkout});\n`);
+    writeFileSync(path.join(dir, 'expected.e2e.ts'), `import { test } from 'e2e';\ntest.fail('expected failure checkout', ${expectedFailure});\n`);
+    writeFileSync(path.join(dir, 'ordinary.e2e.ts'), `import { test } from 'e2e';\ntest('ordinary checkout', ${checkout});\n`);
+    const cacheDir = path.join(dir, 'cache');
+    const fake = createFakeEngine({ scene: shop });
+    const resolved = resolveConfig({
+      targets: [{ name: 'shop', engine: fake.engine }], tests: ['*.e2e.ts'],
+      agents: { default: { executor: scripted() } }, cache: { dir: cacheDir, mode: 'read-write' },
+    }, { projectRoot: dir, env: {} });
+    for (const [file, status, code] of [
+      ['unexpected.e2e.ts', 'failed', 'UNEXPECTED_PASS'],
+      ['expected.e2e.ts', 'passed', undefined],
+      ['ordinary.e2e.ts', 'passed', undefined],
+    ] as const) {
+      const selected = await selectStandaloneTest(resolved, resolved.targets[0]!, file, file);
+      const session = await openStandaloneSession({
+        config: resolved, target: resolved.targets[0]!, headed: false, env: {}, signal: new AbortController().signal, timeoutMs: 60_000, test: selected,
+      });
+      try {
+        const outcome = await session.test!.run();
+        expect(outcome.status, JSON.stringify(outcome.error)).toBe(status);
+        expect(outcome.error?.code).toBe(code);
+      } finally {
+        await session.close();
+      }
+    }
+    expect((await readEntries(cacheDir)).map(({ entry }) => entry.payload.recordedFor?.testId)).toEqual([
+      'ordinary.e2e.ts::ordinary checkout',
+    ]);
   });
 
   it('runs past screen.pause() right away in a program', async () => {
@@ -1354,12 +1402,75 @@ test('needs db', async () => {});
       });
     });
 
-    it('withholds a new recording when a standalone assertion fails before close', async () => {
+    it.each([
+      { api: 'assertion', code: 'ASSERTION_FAILED', verify: (session: Context) => expectScreen(session.screen.getByRole('status')).toHaveText('Refunded', { timeout: 100 }) },
+      { api: 'locator.waitFor', code: 'LOCATOR_NOT_FOUND', verify: (session: Context) => session.screen.getByRole('status', 'Refunded').waitFor({ timeout: 100 }) },
+    ])('withholds a new recording when standalone $api fails before close', async ({ verify, code }) => {
       const cacheDir = path.join(dir, 'cache');
       await using session = await host(createFakeEngine({ scene: shop }).engine, { name: 'checkout', agents: { default: { executor: scripted() } }, cache: { dir: cacheDir, mode: 'read-write' } });
       await session.screen.navigate('/');
       await session.agent.act('checkout with the coupon');
-      await expect(expectScreen(session.screen.getByRole('status')).toHaveText('Refunded', { timeout: 100 })).rejects.toThrow();
+      await expect(verify(session)).rejects.toMatchObject({ code });
+      await session.dispose();
+      expect(await readEntries(cacheDir)).toHaveLength(0);
+    });
+
+    it('replays a read-only custom store without writing or evicting entries', async () => {
+      const cacheDir = path.join(dir, 'cache');
+      const files = new FileCacheStore({ directory: cacheDir, maxBytes: MAX_CACHE_WIRE_BYTES, writable: true });
+      const brain = scripted();
+      const engine = createFakeEngine({ scene: shop }).engine;
+      const agents = { default: { executor: brain } };
+      const write = vi.fn(files.write.bind(files));
+      const remove = vi.fn(files.delete.bind(files));
+      const store = { writable: false, read: files.read.bind(files), write, delete: remove };
+
+      const original = await host(engine, { name: 'checkout', agents, cache: { dir: cacheDir, mode: 'read-write' } });
+      await original.screen.navigate('/');
+      await original.agent.act('checkout with the coupon');
+      await original.screen.getByRole('status', 'Paid').waitFor();
+      await original.dispose();
+
+      const replay = await host(engine, { name: 'checkout', agents, cache: { store } });
+      await replay.screen.navigate('/');
+      expect((await replay.agent.act('checkout with the coupon')).cache?.mode).toBe('self-finalized');
+      await expect(replay.screen.getByRole('status', 'Refunded').waitFor({ timeout: 100 })).rejects.toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
+      await replay.dispose();
+
+      const fresh = await host(engine, { name: 'new-checkout', agents, cache: { store } });
+      await fresh.screen.navigate('/');
+      await fresh.agent.act('checkout with the coupon');
+      await fresh.screen.getByRole('status', 'Paid').waitFor();
+      await fresh.dispose();
+      expect(write).not.toHaveBeenCalled();
+      expect(remove).not.toHaveBeenCalled();
+      expect(await readEntries(cacheDir)).toHaveLength(1);
+    });
+
+    it('withholds a staged trace containing a secret that resolves before flush', async () => {
+      const value = 'spring invoice token';
+      const brain = scripted();
+      const executor: StepExecutor = {
+        ...brain,
+        runStep: async (context) => ({ ...await brain.runStep(context), summary: `paid using ${value}` }),
+      };
+      const cacheDir = path.join(dir, 'cache');
+      const engine = createFakeEngine({ scene: () => [
+        ...shop(), { id: 'secret', role: 'textbox', name: 'Password', value: '' },
+        { id: 'echo', role: 'paragraph', name: '', text: value },
+      ] }).engine;
+      const session = await host(engine, {
+        agents: { default: { executor } }, cache: { dir: cacheDir, mode: 'read-write' },
+        secrets: { INVOICE_TOKEN: () => value },
+      });
+      await session.screen.navigate('/');
+      const result = await session.agent.act('checkout with the coupon');
+      expect(result.summary).toContain(value);
+      await session.screen.getByLabel('Password').fill(secrets.get('INVOICE_TOKEN'));
+      const tree = await session.screen.tree();
+      expect(tree).toContain('<secret:INVOICE_TOKEN>');
+      expect(tree).not.toContain(value);
+      await session.screen.getByRole('status', 'Paid').waitFor();
       await session.dispose();
       expect(await readEntries(cacheDir)).toHaveLength(0);
     });

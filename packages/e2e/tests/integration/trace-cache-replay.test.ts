@@ -257,6 +257,29 @@ const DIVERGENCE: readonly Flow[] = [
   { ...archives, title: 'retires a record', open: () => '/records/2b3c4d5e6f7a' },
 ];
 
+describe('trace cache: a unique() value that looks like a token', () => {
+  it('records once and replays another such value under --strict-cache without a model call', async () => {
+    const named = (value: string): Flow => ({ ...company, body: company.body.replace(/const name = .*;/u, `const name = '${value}';`) });
+    const app = await startFixtureApp();
+    const project = createProject({ [FLOWS_FILE]: flowsSuite([named('User-9f3a1c2e')], 'record') });
+    const run = (strictCache: boolean) =>
+      runExisting(project, { appUrl: app.url, config: cacheConfig(flowsModel([company])), runOptions: { strictCache } });
+    try {
+      expectPassed(await run(false));
+      const [entry] = await entriesFor(project, company.title);
+      expect(entry?.payload.verify).toEqual([{ role: 'heading', name: '{{param:/name}}', check: 'visible' }]);
+      writeFileSync(path.join(project.dir, FLOWS_FILE), flowsSuite([named('Acme-3f9a2b1c')], 'record'));
+      const strict = await run(true);
+      expectPassed(strict);
+      expect(loopCalls).toHaveLength(0);
+      expectReplayed(onlyActStep(strict, company.title), 2);
+    } finally {
+      project.cleanup();
+      await app.close();
+    }
+  }, 120_000);
+});
+
 describe('trace cache: a changed screen hands the step to the agent, which re-records it, and --strict-cache fails it instead', () => {
   let app: FixtureApp;
   let project: FixtureProject;

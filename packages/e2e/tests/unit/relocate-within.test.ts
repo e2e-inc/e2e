@@ -105,6 +105,40 @@ describe('container keys', () => {
     expect(relocateDescriptor(key, page('Budget', 'Actions for Forecast'))).toMatchObject({ kind: 'failed' });
   });
 
+  it('keeps a row found when a sibling count changes but not when a numbered title does', () => {
+    const page = (likes: string, title = 'Budget post', extra = 'Share') => {
+      const label = redacted({ ref: { id: 't', revision: 'r' }, role: 'text', text: title });
+      const buttons = ['Archive', likes, `(${likes.slice(5)}) comments`, '×', extra].map((name, index) =>
+        redacted({ ref: { id: 'b' + String(index), revision: 'r' }, role: 'button', name }));
+      const row = redacted({ ref: { id: 'r', revision: 'r' }, role: 'listitem', children: [label, ...buttons] });
+      return new Map([row, label, ...buttons].map((node) => [node.ref.id, node]));
+    };
+    const nodes = page('Like 12');
+    const within = containerKey('b0', nodes, parentsOf(nodes))!;
+    expect(within).toBe('["Share","Budget post"]');
+    const key = { role: 'button', name: 'Archive', within };
+    expect(relocateDescriptor(key, page('Like 1.3K'))).toEqual({ kind: 'found', id: 'b0' });
+    expect(relocateDescriptor(key, page('Like 12', 'Forecast post'))).toMatchObject({ kind: 'failed' });
+    const invoice = page('Like 12', 'Active', 'Invoice 1042');
+    const invoiceKey = { ...key, within: containerKey('b0', invoice, parentsOf(invoice))! };
+    expect(relocateDescriptor(invoiceKey, page('Like 12', 'Active', 'Invoice 1043'))).toMatchObject({ kind: 'failed' });
+    const shortInvoice = page('Like 12', 'Active', 'Invoice 42');
+    const shortInvoiceKey = { ...key, within: containerKey('b0', shortInvoice, parentsOf(shortInvoice))! };
+    expect(relocateDescriptor(shortInvoiceKey, page('Like 12', 'Active', 'Invoice 43'))).toMatchObject({ kind: 'failed' });
+  });
+
+  it.each([['article', 'heading'], ['article', 'text'], ['row', 'text']])('names a large %s by its %s so its target stays recordable', (role, titleRole) => {
+    const title = redacted({ ref: { id: 't', revision: 'r' }, role: titleRole, name: 'Trail Shoe' });
+    const buttons = Array.from({ length: 25 }, (_, index) =>
+      redacted({ ref: { id: 'b' + String(index), revision: 'r' }, role: 'button', name: 'Colour option ' + String.fromCodePoint(65 + index) }));
+    const card = redacted({ ref: { id: 'a', revision: 'r' }, role, children: [title, ...buttons] });
+    const nodes = new Map([card, title, ...buttons].map((node) => [node.ref.id, node]));
+    const within = containerKey('b0', nodes, parentsOf(nodes))!;
+    const described = describeAction({ name: 'tap', node: buttons[0]!, within }, { redact: identity, redactCut: identity });
+    expect(described.target?.within).toBe('Trail Shoe');
+    expect(described.unsafeTarget).toBeUndefined();
+  });
+
   it.each([['region', 'heading'], ['group', 'heading'], ['region', 'text'], ['group', 'text']])('keeps the document title in a %s with a shared label and %s', (role, titleRole) => {
     const button = redacted({ ref: { id: 'b', revision: 'r' }, role: 'button', name: 'Archive', testId: 'archive' });
     const page = (name: string) => {

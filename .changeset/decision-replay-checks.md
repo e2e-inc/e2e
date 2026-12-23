@@ -2,4 +2,6 @@
 '@e2e-dev/decision': patch
 ---
 
-Allow the decision model to select a status message that proves the step completed. The runner checks that message before saving a replay.
+Allow `decisionExecutor` to record a step for replay when one visible text proves it completed: a status, alert, or log message, a heading, or short text on an element with a test ID.
+
+When a replay finishes without confirming its result, the decision model judges the current screen without repeating any action.

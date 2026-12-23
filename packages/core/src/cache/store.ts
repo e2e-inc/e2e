@@ -1,10 +1,10 @@
 import { randomBytes } from 'node:crypto';
-import { link, mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { link, mkdir, open, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { errorMessage } from '../internal/errors.ts';
 import { parseRecording, RECORDING_NAME_HASH_CHARS, RECORDING_SUFFIX, recordingSlug, serializeRecording } from './recording-yaml.ts';
-import { buildTraceEntry, TRACE_SCHEMA_VERSION, type ActionTrace, type TraceEntry } from './trace.ts';
+import { buildTraceEntry, type ActionTrace, type TraceEntry } from './trace.ts';
 import { readTraceEntry } from './trace-read.ts';
 
 export const MAX_CACHE_WIRE_BYTES = 1_048_576;
@@ -19,6 +19,7 @@ const PREVIOUS_SUFFIX = '.previous';
 const REPLACING_SUFFIX = '.replacing';
 
 const TEMPORARY_FILE = /^[a-z0-9]+(?:-[a-z0-9]+)*\.[a-f0-9]{16}\.replay\.yaml\.[a-f0-9]{16}\.tmp$/u;
+const BACKUP_FILE = /^[a-z0-9]+(?:-[a-z0-9]+)*\.[a-f0-9]{16}\.replay\.yaml\.[a-f0-9]{16}\.bak$/u;
 
 export type CacheReadResult =
   | {
@@ -58,9 +59,10 @@ export async function readRecording(store: CacheStore, keyHash: string): Promise
   try {
     const read = await store.read(keyHash);
     if (read.status !== 'hit') return read;
-    const entry = readTraceEntry(read.entry);
+    let field: string | undefined;
+    const entry = readTraceEntry(read.entry, (path) => { field = path; });
     if (entry) return { ...read, entry };
-    return { status: 'invalid', reason: 'the store returned a malformed recording', ...(read.edited && { edited: true }) };
+    return { status: 'invalid', reason: `the store returned a malformed recording at ${field ?? 'payload'}`, ...(read.edited && { edited: true }) };
   } catch {
     return undefined;
   }
@@ -78,11 +80,12 @@ export interface StoredRecording {
   readonly read: Exclude<CacheReadResult, { readonly status: 'miss' }>;
 }
 
-export function storeFileKind(name: string): 'recording' | 'legacy' | 'temporary' | undefined {
+export function storeFileKind(name: string): 'recording' | 'legacy' | 'temporary' | 'replacing' | 'backup' | undefined {
   if (RECORDING_FILE.test(name)) return 'recording';
   if (LEGACY_FILE.test(name)) return 'legacy';
   if (TEMPORARY_FILE.test(name)) return 'temporary';
-  if (name.startsWith('.') && name.endsWith(REPLACING_SUFFIX) && RECORDING_FILE.test(name.slice(1, -REPLACING_SUFFIX.length))) return 'temporary';
+  if (BACKUP_FILE.test(name)) return 'backup';
+  if (name.startsWith('.') && name.endsWith(REPLACING_SUFFIX) && RECORDING_FILE.test(name.slice(1, -REPLACING_SUFFIX.length))) return 'replacing';
   if (name.startsWith('.') && name.endsWith(PREVIOUS_SUFFIX)) {
     const original = name.slice(1, -PREVIOUS_SUFFIX.length).replace(/\.[a-f0-9]{16}$/u, '');
     if (RECORDING_FILE.test(original)) return 'temporary';
@@ -95,8 +98,13 @@ async function publish(source: string, destination: string): Promise<boolean> {
     await link(source, destination);
     return true;
   } catch (cause) {
-    if ((cause as NodeJS.ErrnoException).code === 'EEXIST') return false;
-    throw cause;
+    const code = (cause as NodeJS.ErrnoException).code;
+    if (code === 'EEXIST') return false;
+    if (code === undefined) throw cause;
+    const hint = code === 'ENOTSUP' || code === 'EOPNOTSUPP' || code === 'EPERM'
+      ? ' Set E2E_CACHE_DIR to a local filesystem that supports hard links.'
+      : '';
+    throw Object.assign(new Error(`Could not create a cache hard link (${code}).${hint}`, { cause }), { code });
   }
 }
 
@@ -127,7 +135,7 @@ export class FileCacheStore implements CacheStore {
     const file = names[0] === undefined ? undefined : await this.readRecording(names[0]);
     if (file === undefined) return { status: 'miss', ...lock };
     if (file.read.status === 'hit' && file.keyHash !== keyHash) {
-      return { status: 'invalid', reason: `${names[0]} records another key`, bytes: file.read.bytes };
+      return { status: 'invalid', reason: `${file.name} records another key`, bytes: file.read.bytes };
     }
     return { ...file.read, ...lock };
   }
@@ -272,43 +280,43 @@ export class FileCacheStore implements CacheStore {
   private async readRecording(name: string): Promise<StoredRecording | undefined> {
     const loaded = await this.load(name) ?? await this.load(`.${name}${REPLACING_SUFFIX}`) ?? await this.load(name);
     if (loaded === undefined) return undefined;
-    if ('reason' in loaded) return { name, read: { status: 'invalid', ...loaded } };
+    const { name: filename } = loaded;
+    if ('reason' in loaded) return { name: filename, read: { status: 'invalid', reason: loaded.reason, ...(loaded.bytes === undefined ? {} : { bytes: loaded.bytes }) } };
     const { text, bytes } = loaded;
     const parsed = parseRecording(text);
-    if (parsed === undefined) return { name, read: { status: 'invalid', reason: `${name} is not a single plain YAML mapping`, bytes, edited: true } };
+    if ('reason' in parsed) return { name: filename, read: { status: 'invalid', reason: `${filename}: ${parsed.reason}`, bytes, edited: true } };
     const head = RECORDING_FILE.exec(name)?.[1];
     const keyHash = typeof parsed.keyHash === 'string' && KEY_HASH.test(parsed.keyHash) && parsed.keyHash.startsWith(head ?? '-') ? parsed.keyHash : undefined;
-    const entry = readTraceEntry(parsed.entry);
+    let field: string | undefined;
+    const entry = readTraceEntry(parsed.entry, (path) => { field = path; });
     if (keyHash === undefined || entry === undefined || !isDeepStrictEqual(parsed.entry, entry)) {
       return {
-        name,
+        name: filename,
         ...(keyHash === undefined ? {} : { keyHash }),
-        read: { status: 'invalid', reason: `${name} is not a replayable ${TRACE_SCHEMA_VERSION} entry`, bytes, ...(parsed.edited ? { edited: true } : {}) },
+        read: { status: 'invalid', reason: `${filename}: invalid ${keyHash === undefined ? 'metadata.key' : field ?? 'metadata.context'}`, bytes, ...(parsed.edited ? { edited: true } : {}) },
       };
     }
-    return { name, keyHash, read: { status: 'hit', entry, bytes, ...(parsed.edited ? { edited: true } : {}) } };
+    return { name: filename, keyHash, read: { status: 'hit', entry, bytes, ...(parsed.edited ? { edited: true } : {}) } };
   }
 
   private async replaceable(name: string, keyHash: string): Promise<boolean> {
     const loaded = await this.load(name);
     if (!loaded || 'reason' in loaded) return false;
     const parsed = parseRecording(loaded.text);
-    return parsed !== undefined && !parsed.edited && parsed.keyHash === keyHash;
+    return !('reason' in parsed) && !parsed.edited && parsed.keyHash === keyHash;
   }
 
-  private async load(name: string): Promise<{ text: string; bytes: number } | { reason: string; bytes?: number } | undefined> {
+  private async load(name: string): Promise<({ text: string; bytes: number } | { reason: string; bytes?: number }) & { name: string } | undefined> {
     const path = join(this.directory, name);
-    let bytes: number;
+    let bytes: number | undefined;
     try {
-      bytes = (await stat(path)).size;
-    } catch {
-      return undefined;
-    }
-    if (bytes > this.maxBytes) return { reason: `recording is ${bytes} bytes, over the ${this.maxBytes}-byte limit`, bytes };
-    try {
-      return { text: await readFile(path, 'utf8'), bytes };
+      await using file = await open(path, 'r');
+      bytes = (await file.stat()).size;
+      if (bytes > this.maxBytes) return { name, reason: `${name} is ${bytes} bytes, over the ${this.maxBytes}-byte limit`, bytes };
+      return { name, text: await file.readFile('utf8'), bytes };
     } catch (cause) {
-      return { reason: `recording is unreadable: ${errorMessage(cause)}`, bytes };
+      if ((cause as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+      return { name, reason: `${name} is unreadable: ${errorMessage(cause)}`, ...(bytes === undefined ? {} : { bytes }) };
     }
   }
 }

@@ -112,7 +112,7 @@ export function stepTools(slot: StepSlot, first: StepExecutorContext, extra: Ext
       return { text: `${name} failed: ${said.split('\n')[0] ?? ''}`, isError: true };
     }
   };
-  const serve = (name: string, tool: SdkTool, readOnly: boolean, answer: (active: ActiveStep, args: unknown) => Promise<ToolResult>): ServedTool => ({
+  const serve = (name: string, tool: SdkTool, readOnly: boolean, verifies: boolean, answer: (active: ActiveStep, args: unknown) => Promise<ToolResult>): ServedTool => ({
     name,
     get description() {
       const described = name === 'type_secret' ? TYPE_SECRET : (tool.description ?? name);
@@ -126,7 +126,7 @@ export function stepTools(slot: StepSlot, first: StepExecutorContext, extra: Ext
         if (!readOnly && active.ctx.step.kind === 'assert') {
           throw new Error('this step is an assertion: read the screen and conclude, do not change it');
         }
-        if (!readOnly && active.ctx.verifyOnly === true) {
+        if (!verifies && active.ctx.verifyOnly === true) {
           throw new Error('this step only verifies what already ran: read the screen and conclude, do not change it');
         }
         if (active.tools[name] === undefined) throw new Error(unavailable(name));
@@ -138,7 +138,7 @@ export function stepTools(slot: StepSlot, first: StepExecutorContext, extra: Ext
   const readOnlyTools = createGrammarTools(assertionContext);
   const actions = createGrammarTools(widest) as SdkTools;
   const tools = Object.entries(actions).map(([name, tool]) =>
-    serve(name, tool, Object.hasOwn(readOnlyTools, name), async (active, args) => screen(await runAction(active.tools, name, args))),
+    serve(name, tool, Object.hasOwn(readOnlyTools, name), name === 'observe' || name === 'screenshot', async (active, args) => screen(await runAction(active.tools, name, args))),
   );
   const offered = createProjectTools(widest, extra) as SdkTools;
   for (const [name, defined] of Object.entries(extra)) {
@@ -149,7 +149,8 @@ export function stepTools(slot: StepSlot, first: StepExecutorContext, extra: Ext
     }
     const unlisted = unlistable(name, tool.inputSchema);
     if (unlisted !== undefined) throw new ConfigurationError('INVALID_CONFIG', `the ${name} tool cannot be listed to an ACP agent: ${unlisted}`);
-    tools.push(serve(name, tool, !defined.annotations.mutates, async (active, input) => projectResult(active, name, input, await run(active.tools, name, input))));
+    const readOnly = !defined.annotations.mutates;
+    tools.push(serve(name, tool, readOnly, readOnly, async (active, input) => projectResult(active, name, input, await run(active.tools, name, input))));
   }
   const conclusion = createVerdictTool('act', { checks: true }).tool as SdkTool;
   tools.push({
