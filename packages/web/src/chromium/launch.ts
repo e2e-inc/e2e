@@ -22,6 +22,7 @@ export interface LaunchedChromium {
 interface LaunchOptions extends ConnectOptions {
   readonly headed: boolean;
   readonly chromiumSandbox: boolean;
+  readonly deviceScaleFactor?: number | undefined;
   readonly launch?: BrowserLaunchOptions | undefined;
 }
 
@@ -90,12 +91,13 @@ function chromiumArgs(profile: string, options: LaunchOptions, fullBuild: boolea
     for (const feature of match[2]!.split(',')) if (feature) features.add(feature);
   }
   if (!options.chromiumSandbox) args.push('--no-sandbox');
+  if (options.deviceScaleFactor !== undefined && (options.headed || fullBuild)) args.push(`--force-device-scale-factor=${options.deviceScaleFactor}`);
   if (!options.headed) {
     args.push(fullBuild ? '--headless=new' : '--headless', '--hide-scrollbars', '--mute-audio',
       '--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4');
   }
   args.push(`--enable-features=${[...enabled].join(',')}`, `--disable-features=${[...disabled].join(',')}`);
-  return [...args, '--remote-debugging-pipe', `--user-data-dir=${profile}`, 'about:blank'];
+  return [...args, '--remote-debugging-pipe=cbor', `--user-data-dir=${profile}`, 'about:blank'];
 }
 
 function connectSignal({ timeoutMs, signal }: ConnectOptions): AbortSignal {

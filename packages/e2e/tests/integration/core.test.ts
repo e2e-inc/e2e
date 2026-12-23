@@ -90,7 +90,7 @@ describe('e2e/core', { timeout: 60_000 }, () => {
   it('rejects shared settings on a prepared launch before starting the runtime', async () => {
     const fake = createFakeEngine();
     await using runtime = prepare(fake.engine, { cwd: dir });
-    await expect(launch(runtime, { identity: 'shop' } as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await expect(launch(runtime, { appIdentity: 'shop' } as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     expect(fake.events).toEqual([]);
     await launch(runtime);
     expect(fake.stats()).toMatchObject({ starts: 1, opens: 1 });
@@ -99,7 +99,7 @@ describe('e2e/core', { timeout: 60_000 }, () => {
   it('snapshots overrides before startup and passes them to runtime.launch', async () => {
     const received: unknown[] = [];
     const engine = defineEngine<undefined, 'fake', EngineExtension, { viewport: { width: number } }>({
-      name: 'overrides', platform: 'fake', version: '1',
+      name: 'overrides', platform: 'fake', version: '1', appIdentity: () => 'overrides',
       start: async () => ({
         launch: async ({ overrides }) => {
           received.push(overrides);
@@ -227,7 +227,7 @@ test('needs db', async () => {});
     const secret = 'private-label';
     const artifactsDir = path.join(dir, 'kept');
     const context = await host(defineEngine({
-      name: 'labelled', platform: secret, version: '1',
+      name: 'labelled', platform: secret, version: '1', appIdentity: () => 'labelled',
       start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }),
     }), {
       secrets: { LABEL: secret }, artifactsDir,
@@ -314,11 +314,11 @@ test('needs db', async () => {});
     }
     await expect(launch(web(), { cwd: dir, storage: 'saved' as never })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('Blob') });
     await expect(launch(web(), { cwd: dir, app: FAKE_APP } as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('has no key "app"') });
-    for (const [field, value] of [['identity', ''], ['environment', 'preview']] as const) {
+    for (const [field, value] of [['appIdentity', ''], ['environment', 'preview']] as const) {
       await expect(launch(web(), { cwd: dir, [field]: value } as never)).rejects.toMatchObject({ code: 'INVALID_CONFIG', message: expect.stringContaining(`launch ${field} must be`) });
     }
     const validated: unknown[] = [];
-    const flavored = defineEngine({ name: 'flavored', version: '1.0.0', platform: 'fake', start: createFakeEngine().engine.start!, validateOverrides: (overrides: { flavor?: string }) => {
+    const flavored = defineEngine({ name: 'flavored', version: '1.0.0', platform: 'fake', appIdentity: () => 'flavored', start: createFakeEngine().engine.start!, validateOverrides: (overrides: { flavor?: string }) => {
       validated.push(overrides.flavor);
       if (overrides.flavor !== 'beta') throw new Error(`flavor must be beta, got ${String(overrides.flavor)}`);
     } });
@@ -523,6 +523,7 @@ test('needs db', async () => {});
         readonly params?: (round: number) => AgentParams;
       }) => {
         const cacheDir = path.join(dir, 'cache');
+        if (options.cache !== false) mkdirSync(cacheDir, { recursive: true });
         const results = [];
         const stored: string[] = [];
         for (let round = 1; round <= (options.rounds ?? 2); round += 1) {
@@ -876,7 +877,7 @@ test('needs db', async () => {});
         await expect(checkout(turns, tools, { strictFrom: 2 })).rejects.toMatchObject({ code: 'REPLAY_STALE' });
       });
 
-      it('runs a tool again with the unique() value of each run, in the keys of its input too', async () => {
+      it('runs a tool live when its input keys come from a fresh param', async () => {
         const accounts = (round: number) => `acct-${String(round)}${String(round)}${String(round)}`;
         const seen: string[] = [];
         const lookupAccount = defineTool({
@@ -889,7 +890,7 @@ test('needs db', async () => {});
         const { results } = await checkout((round) => [{ toolName: 'lookup_account', input: { [accounts(round)]: true } }, 'add', 'pay'], () => ({ lookup_account: lookupAccount }), {
           params: (round) => ({ account: unique(accounts(round)) }),
         });
-        expect(results[1]).toMatchObject({ modelCalls: 0, cache: { mode: 'self-finalized' } });
+        expect(results[1]?.cache).toMatchObject({ mode: 'missed', reason: 'no-entry', replayedActions: 0 });
         expect(seen).toEqual(['acct-111', 'acct-222']);
       });
 
@@ -906,7 +907,7 @@ test('needs db', async () => {});
         const { results } = await checkout((round) => [{ toolName: 'lookup_order', input: { id: Number(ids(round)) } }, 'add', 'pay'], () => ({ lookup_order: lookupOrder }), {
           params: (round) => ({ id: unique(ids(round)) }),
         });
-        expect(results[1]?.cache).toMatchObject({ mode: 'missed', reason: 'gap', totalActions: 1 });
+        expect(results[1]?.cache).toMatchObject({ mode: 'missed', reason: 'no-entry', replayedActions: 0 });
         expect(seen).toEqual([11_111_111, 22_222_222]);
       });
 
@@ -1324,7 +1325,7 @@ test('needs db', async () => {});
       const brain = scripted();
       const agents = { default: { executor: brain } };
       const engine = createFakeEngine({ scene: shop }).engine;
-      const local = await host(engine, { identity: 'shop', agents, cache: 'read-write' });
+      const local = await host(engine, { appIdentity: 'shop', agents, cache: 'read-write' });
       await local.screen.navigate('/');
       await local.agent.act('checkout with the coupon');
       await local.screen.getByRole('status', 'Paid').waitFor();
@@ -1332,14 +1333,14 @@ test('needs db', async () => {});
 
       const previewEngine = createFakeEngine({ scene: shop, app: { url: 'https://preview.example.com' } }).engine;
       const cache = { mode: 'read-only', strict: true } as const;
-      await using runtime = prepare(previewEngine, { cwd: dir, identity: 'shop', environment: 'test', agents, cache });
+      await using runtime = prepare(previewEngine, { cwd: dir, appIdentity: 'shop', environment: 'test', agents, cache });
       await using session = await launch(runtime);
       await session.screen.navigate('/');
       expect((await session.agent.act('checkout with the coupon')).cache?.mode).toBe('self-finalized');
       await session.screen.getByRole('status', 'Paid').waitFor();
       expect(brain.calls).toBe(1);
 
-      await using production = await host(previewEngine, { identity: 'shop', environment: 'production', agents, cache });
+      await using production = await host(previewEngine, { appIdentity: 'shop', environment: 'production', agents, cache });
       await production.screen.navigate('/');
       await expect(production.agent.act('checkout with the coupon')).rejects.toMatchObject({
         code: 'REPLAY_STALE', message: expect.stringContaining('environment changed'),
