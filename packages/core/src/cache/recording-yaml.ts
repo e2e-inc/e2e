@@ -1,6 +1,6 @@
-import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { Document, isMap, isScalar, isSeq, LineCounter, parseDocument } from 'yaml';
+import { canonicalDigest } from '../internal/ids.ts';
 import { callDigest, contextFingerprint } from './identity.ts';
 import { readRecordedModel } from './trace-fields.ts';
 import { MAX_TRACE_DESCRIPTOR_CHARS, type ActionTrace, type TraceEntry } from './trace.ts';
@@ -15,7 +15,7 @@ const EDIT_HEADER = '# Edit checks and steps here. Delete this file to record ag
 const REVIEW_HEADER = '# Review only. Delete this file to record again.';
 const WINDOWS_DEVICE_SLUG = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/iu;
 const CHECKSUM_PREFIX = '# e2e-checksum: ';
-const CHECKSUM_LINE = /\n# e2e-checksum: ([a-f0-9]{64})\n$/u;
+const CHECKSUM_LINE = /(?:^|\n)# e2e-checksum: ([a-f0-9]{64})[ \t]*(?:\n[ \t]*)*$/u;
 
 const SECTION_STARTS = new Set(['prompt', 'startPath', 'verify', 'steps', 'metadata']);
 const FIELDS = new Set(['format', 'test', 'target', 'actor', 'prompt', 'summary', 'startPath', 'endPath', 'truncated', 'steps', 'verify', 'metadata']);
@@ -68,9 +68,9 @@ export function serializeRecording(keyHash: string, entry: TraceEntry, prompt?: 
   }
   const header = assertion || verify.length === 0 || actions.some((action) => 'derived' in action) ? REVIEW_HEADER : EDIT_HEADER;
   const body = `${header}\n\n${yaml.toString({ lineWidth: 0, minContentWidth: 0 })}\n`;
-  const text = `${body}${CHECKSUM_PREFIX}${checksum(body)}\n`;
+  const text = `${body}${CHECKSUM_PREFIX}${canonicalDigest(plain)}\n`;
   const parsed = parseYaml(text);
-  if (isEdited(text) || 'reason' in parsed || !isDeepStrictEqual(parsed.value, plain)) return undefined;
+  if ('reason' in parsed || isEdited(text, parsed.value) || !isDeepStrictEqual(parsed.value, plain)) return undefined;
   return text;
 }
 
@@ -80,7 +80,7 @@ export function parseRecording(source: string): ParsedRecording | { readonly rea
   if ('reason' in parsed) return parsed;
   const { value: data } = parsed;
   if (typeof data !== 'object' || data === null || Array.isArray(data)) return { reason: 'expected a single plain YAML mapping' };
-  return readDocument(data as Record<string, unknown>, isEdited(text));
+  return readDocument(data as Record<string, unknown>, isEdited(text, data));
 }
 
 function readDocument(data: Record<string, unknown>, edited: boolean): ParsedRecording | { readonly reason: string } {
@@ -156,14 +156,14 @@ function parseYaml(text: string): { readonly value: unknown } | { readonly reaso
   }
 }
 
-function isEdited(text: string): boolean {
+function isEdited(text: string, value: unknown): boolean {
   const match = CHECKSUM_LINE.exec(text);
   if (match === null) return true;
-  return checksum(text.slice(0, match.index + 1)) !== match[1];
-}
-
-function checksum(body: string): string {
-  return createHash('sha256').update(body, 'utf8').digest('hex');
+  try {
+    return canonicalDigest(value) !== match[1];
+  } catch {
+    return true;
+  }
 }
 
 function normalizeLineEndings(text: string): string {

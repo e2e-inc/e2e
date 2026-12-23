@@ -1,4 +1,4 @@
-import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
@@ -104,7 +104,8 @@ describe('e2e cache ls', () => {
 
   it('marks a recording changed by hand', async () => {
     await seed([{ keyHash: 'b'.repeat(64), trace: trace(undefined, 1) }]);
-    appendFileSync(path.join(root, CACHE_DIR, recordingName('step', 'b'.repeat(64))), '# reviewed\n', 'utf8');
+    const file = path.join(root, CACHE_DIR, recordingName('step', 'b'.repeat(64)));
+    writeFileSync(file, readFileSync(file, 'utf8').replace('testId: done', 'testId: confirmed'), 'utf8');
     await invoke('cache', 'ls');
     expect(written(stdoutSpy).trimEnd().split('\n')[1]).toMatch(/ step\.b{16}\.replay\.yaml \(edited\)$/);
   });
@@ -235,7 +236,8 @@ describe('e2e cache clear', () => {
   it('removes edited, unreadable, and legacy entries and a crashed writer\u2019s temporary file', async () => {
     await seed([{ keyHash: 'a'.repeat(64), trace: trace(undefined, 1) }]);
     const directory = path.join(root, CACHE_DIR);
-    appendFileSync(path.join(directory, recordingName('step', 'a'.repeat(64))), '# mine\n', 'utf8');
+    const edited = path.join(directory, recordingName('step', 'a'.repeat(64)));
+    writeFileSync(edited, readFileSync(edited, 'utf8').replace('testId: done', 'testId: confirmed'), 'utf8');
     writeFileSync(path.join(directory, recordingName('step', 'c'.repeat(64))), 'torn', 'utf8');
     writeFileSync(path.join(directory, `${'c'.repeat(64)}.json`), '{}', 'utf8');
     writeFileSync(path.join(directory, `${recordingName('step', 'd'.repeat(64))}.0123456789abcdef.tmp`), '', 'utf8');

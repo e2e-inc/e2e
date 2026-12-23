@@ -44,4 +44,4 @@ metadata:
     provider: gateway
     model: anthropic/claude-fable-5.2
 
-# e2e-checksum: 33287ef7f7c7b552c12338ea071bd2e544727d1b6e2e217e6426fe58a3bbe7b9
+# e2e-checksum: 27e976ce063e2efced86920a598c8110db0588cca60f6dfa5c5454602b72e64e

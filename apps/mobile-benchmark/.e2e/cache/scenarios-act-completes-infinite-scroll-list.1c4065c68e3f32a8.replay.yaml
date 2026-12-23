@@ -38,4 +38,4 @@ metadata:
     provider: gateway
     model: openai/gpt-6-luna-fast
 
-# e2e-checksum: 55bf4b9718a2a5fbf3c87770ddadb7db69fa14353442360a09ccfe45e0409b2a
+# e2e-checksum: 26f41bd44bd83e914744d8948ca4638e9b5fc7c2ea6aace1530dd3ec457611e3

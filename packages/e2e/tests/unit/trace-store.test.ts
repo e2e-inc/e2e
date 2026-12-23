@@ -127,7 +127,7 @@ steps:
     const { directory, store } = await makeStore();
     await store.write(KEY, payload);
     const file = path.join(directory, FILE);
-    const edited = (await readFile(file, 'utf8')).replace('expected: Paid', 'expected: Paid # was Pending');
+    const edited = (await readFile(file, 'utf8')).replace('expected: Paid', 'expected: Confirmed');
     await writeFile(file, edited, 'utf8');
 
     const read = await store.read(KEY);
@@ -174,7 +174,7 @@ steps:
     const { directory, store } = await makeStore();
     await store.write(KEY, payload);
     const file = path.join(directory, FILE);
-    const edited = (await readFile(file, 'utf8')) + '# manual edit\n';
+    const edited = (await readFile(file, 'utf8')).replace('summary: upgraded the plan', 'summary: hand-edited plan');
     const rename = fs.rename;
     const move = vi.spyOn(fs, 'rename').mockImplementationOnce(async (source, destination) => {
       const late = operation === 'publish' || operation === 'save during eviction';
@@ -292,7 +292,7 @@ steps:
     const move = fs.rename;
     const rename = vi.spyOn(fs, 'rename').mockImplementationOnce(async (source, destination) => {
       await move(source, destination);
-      await fs.appendFile(destination, '# manual edit\n');
+      await writeFile(destination, (await readFile(destination, 'utf8')).replace('summary: upgraded the plan', 'summary: hand-edited plan'), 'utf8');
       const other = new FileCacheStore({ directory, writable: true, maxBytes: MAX_CACHE_WIRE_BYTES });
       expect(await other.read(KEY)).toMatchObject({ status: 'hit', edited: true });
       expect(await other.write(KEY, payload)).toBeUndefined();
@@ -332,11 +332,15 @@ steps:
     }
   });
 
-  it('does not count converted line endings as an edit', async () => {
+  it('does not count reformatting, comments, or converted line endings as an edit', async () => {
     const { directory, store } = await makeStore();
     await store.write(KEY, payload);
     const file = path.join(directory, FILE);
-    await writeFile(file, (await readFile(file, 'utf8')).replaceAll('\n', '\r\n'), 'utf8');
+    const reformatted = (await readFile(file, 'utf8'))
+      .replace('expected: Paid', 'expected: "Paid" # formatted')
+      .replace('startPath: /billing', 'startPath: "/billing"\n')
+      .replaceAll('\n', '\r\n') + '\r\n';
+    await writeFile(file, reformatted, 'utf8');
     const read = await store.read(KEY);
     expect(read.status === 'hit' && read.edited).toBeUndefined();
     expect(await store.write(KEY, payload)).toBeDefined();

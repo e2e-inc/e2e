@@ -38,4 +38,4 @@ metadata:
     provider: gateway
     model: openai/gpt-6.3-astra
 
-# e2e-checksum: 402edd16b467e8b06fe02356c7ddc978024e07300d80b68dd89fe3efe8a4dddd
+# e2e-checksum: 39fef7cb5c4fd76776f22cfd0c405ca3fddec581c8de5d5d9ed6965d1c5e842a
