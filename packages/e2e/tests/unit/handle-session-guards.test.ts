@@ -32,6 +32,7 @@ describe('HandleSession.open refuses a half-declared handle', () => {
       [{ performAt: noop, pointerActions: { kinds: [] } }, 'must give performAt with a non-empty pointerActions.kinds'],
       [{ keyboard: { type: noop } }, 'declares keyboard without keyboard.press()'],
       [{ screens: { list: async () => ({ screens: [] }), focus: noop } }, 'declares screens without screens.close()'],
+      [{ screens: { list: async () => ({ screens: [] }), listForCleanup: true, focus: noop, close: noop } }, 'declares screens.listForCleanup as a non-function'],
       [{ screens: { list: async () => ({ screens: [] }), focus: noop, close: noop } }, 'declares screens without observe'],
       [{ storage: { get: async () => ({ data: new Blob([]) }) } }, 'declares storage without storage.set()'],
       [{ artifacts: {} }, 'declares artifacts without artifacts.screenshot()'],
