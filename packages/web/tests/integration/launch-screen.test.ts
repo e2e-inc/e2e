@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer, type Server } from 'node:http';
+import { createServer, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -29,8 +29,25 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
 
   beforeAll(async () => {
     let loaded = false;
+    let releases = 0;
+    const held: ServerResponse[] = [];
+    const release = () => {
+      while (releases > 0 && held.length > 0) {
+        releases -= 1;
+        held.shift()!.end();
+      }
+    };
     server = createServer((request, response) => {
       if (request.url === '/empty') return void response.writeHead(204).end();
+      if (request.url === '/held') {
+        held.push(response);
+        return release();
+      }
+      if (request.url === '/release') {
+        releases += 1;
+        release();
+        return void response.writeHead(204).end();
+      }
       if (request.url === '/download') return void response.writeHead(200, { 'Content-Disposition': 'attachment; filename="report.csv"' }).end('a,b');
       if (request.url === '/hangs') return;
       if (request.url === '/hangs-on-reload') {
@@ -62,15 +79,23 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
         </script>`);
         return;
       }
-      if (request.url === '/checkout' || request.url === '/checkout?cross-site') {
-        const pay = request.url === '/checkout' ? '/pay' : `http://localhost:${request.socket.localPort}/pay`;
-        response.end(`<!doctype html><label>Tip <input id="tip"></label><div id="slot"><iframe src="${pay}"></iframe></div><script>
-          tip.onchange = () => { slot.innerHTML = '<iframe src="${pay}"></iframe>'; };
+      if (request.url === '/checkout') {
+        response.end(`<!doctype html><label>Tip <input id="tip"></label><div id="slot"><iframe src="/pay"></iframe></div><script>
+          tip.onchange = () => { slot.innerHTML = '<iframe src="/pay"></iframe>'; };
         </script>`);
         return;
       }
-      if (request.url === '/pay') {
-        response.end('<!doctype html><label>Card number <input></label>');
+      if (request.url === '/checkout?cross-site') {
+        const pay = `http://localhost:${request.socket.localPort}/pay`;
+        response.end(`<!doctype html><label>Tip <input id="tip"></label><div id="slot"><iframe src="${pay}?held"></iframe></div><script>
+          tip.onchange = () => { slot.innerHTML = '<iframe src="${pay}"></iframe>'; fetch('/release'); };
+        </script>`);
+        return;
+      }
+      if (request.url === '/pay' || request.url === '/pay?held') {
+        response.end(`<!doctype html><label>Card number <input></label><script>
+          if (location.search === '?held') addEventListener('focusin', () => { const held = new XMLHttpRequest(); held.open('GET', '/held', false); held.send(); });
+        </script>`);
         return;
       }
       if (request.url === '/equation') {
