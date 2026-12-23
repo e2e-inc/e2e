@@ -123,6 +123,65 @@ describe('screen.evaluate error boundaries', () => {
     await expect(browser.shown.evaluate('() => { const cart = {}; cart.self = cart; return cart; }')).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: 'evaluate result contains a cycle' });
   });
 
+  it.each([
+    ['a class extending null', 'new (class Draft extends null { constructor() { return Object.create(new.target.prototype) } get sku() { return 42 } })()'],
+    ['a custom prototype', 'Object.create(Object.assign(Object.create(null), { sku: 42 }))'],
+    ['a borrowed constructor', 'Object.create(Object.assign(Object.create(null), { constructor: Object }))'],
+    ['a fabricated constructor chain', `() => {
+      const prototype = Object.create(null);
+      prototype.sku = 42;
+      prototype.constructor = function Draft() {};
+      Object.setPrototypeOf(prototype.constructor, Object.setPrototypeOf(function () {}, prototype));
+      return Object.create(prototype);
+    }`],
+    ['a fabricated valueOf chain', `() => {
+      const prototype = Object.create(null);
+      prototype.valueOf = Object.setPrototypeOf(function valueOf() {}, Object.setPrototypeOf(function () {}, prototype));
+      return Object.create(prototype);
+    }`],
+    ['a constructor getter', `() => {
+      const prototype = Object.defineProperty(Object.create(null), 'constructor', { get() { throw Error() } });
+      Object.defineProperty(Object.prototype, 'value', { get() { throw Error() } });
+      return Object.create(prototype);
+    }`],
+  ])('rejects a result with %s even when its prototype inherits from null', async (_, source) => {
+    await expect(browser.shown.evaluate(source)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+  });
+
+  it.each(['function () {}', 'function () {}.bind(null)', 'new Proxy(function () {}, {})'])(
+    'rejects a borrowed native method with a fabricated parent %s', async (parent) => {
+      await expect(browser.shown.evaluate(`() => {
+        const prototype = Object.assign(Object.create(null), { sku: 42, valueOf: Object.prototype.valueOf });
+        Object.setPrototypeOf(prototype.valueOf, Object.setPrototypeOf(${parent}, prototype));
+        return Object.create(prototype);
+      }`)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    },
+  );
+
+  it.each(['Array.isArray', 'Function.prototype'])('does not invoke a toString accessor on %s', async (object) => {
+    await page.setContent(`<script>Object.defineProperty(${object}, 'toString', { get() { throw Error() } })</script>`);
+    await expect(browser.shown.evaluate('42')).resolves.toBe(42);
+  });
+
+  it.each([
+    'delete Object.prototype.constructor',
+    'Object.prototype.constructor = null',
+    'delete Object.prototype.valueOf; delete Object.prototype.hasOwnProperty',
+  ])(
+    'preserves plain iframe objects after %s', async (change) => {
+      await page.setContent(`<iframe srcdoc="<script>window.draft = { sku: 42 }; ${change}</script>"></iframe>`);
+      await expect(browser.shown.evaluate('frames[0].draft')).resolves.toEqual({ sku: 42 });
+    },
+  );
+
+  it('does not call an iframe prototype getter when checking its realm', async () => {
+    await page.setContent(`<iframe srcdoc="<script>
+      window.draft = { sku: 42 };
+      Object.defineProperty(Object.prototype, 'valueOf', { get() { throw Error() } });
+    </script>"></iframe>`);
+    await expect(browser.shown.evaluate('frames[0].draft')).resolves.toEqual({ sku: 42 });
+  });
+
   it('returns JSON only', async () => {
     await page.setContent('<div></div><iframe srcdoc="<script>window.draft = { text: \'hello\' }; window.saved = new Date(0);</script>"></iframe>');
     await expect(browser.shown.evaluate('frames[0].draft')).resolves.toEqual({ text: 'hello' });
@@ -148,11 +207,10 @@ describe('screen.evaluate error boundaries', () => {
     )).resolves.toEqual({ items: [1, 'two'], ok: true });
   });
 
-  it('keeps evaluating, and fails a locate as EVALUATE_FAILED, once the page replaced Map', async () => {
-    await page.setContent('<div>cart</div><script>window.Map = 1;</script>');
+  it('keeps evaluating and locating once the page replaced Map and deleted other built-ins', async () => {
+    await page.setContent('<div>cart</div><script>window.Map = 1; for (const name of ["Set", "WeakMap", "WeakRef", "Symbol", "Array", "JSON", "Element"]) delete window[name];</script>');
     await expect(browser.shown.evaluate('() => typeof window.Map')).resolves.toBe('number');
-    await expect(opened.handle.locate(selectorNode('div'), call({ timeoutMs: 5_000 })))
-      .rejects.toMatchObject({ code: 'EVALUATE_FAILED', category: 'test' });
+    await expect(opened.handle.locate(selectorNode('div'), call({ timeoutMs: 5_000 }))).resolves.toHaveLength(1);
   });
 
   it('returns each object the page returned once the page replaced Map with one that lacks methods or lies', async () => {

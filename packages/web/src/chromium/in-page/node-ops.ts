@@ -3,8 +3,11 @@ import type { ClockHost } from '../../clock.ts';
 
 declare const readSemanticsFunction: typeof Dom.readSemanticsFunction;
 declare const SECURE_FIELD_SELECTOR: typeof Dom.SECURE_FIELD_SELECTOR;
+declare const FRAME_CHANNEL: string;
 
 export type Readiness = { readonly ok: true } | { readonly ok: false; readonly reason: string; readonly final?: true };
+
+export type PressVerdict = Readiness & { readonly blocked: number };
 
 export interface WantedOption {
   readonly label?: string;
@@ -27,6 +30,7 @@ type ActionableProbe =
       readonly ok: false;
       readonly reason: string;
       readonly covered?: true;
+      readonly outside?: true;
       readonly final?: true;
       readonly turned?: { readonly width: number; readonly height: number };
     };
@@ -54,6 +58,19 @@ type FileInputState =
   | { readonly kind: 'invalid'; readonly reason: string }
   | { readonly kind: 'ready' };
 
+interface AttachedFile {
+  readonly name: string;
+  readonly size: number;
+  readonly type: string;
+  readonly lastModified: number;
+  readonly relativePath: string;
+}
+
+interface PendingUpload {
+  readonly files: FileList;
+  readonly length: number;
+}
+
 export interface NodeOps {
   isVisible(): boolean;
   isHidden(): boolean;
@@ -63,13 +80,14 @@ export interface NodeOps {
   checkControlEnabled(): Readiness;
   readCheckedAsLeft(): boolean | null;
   fileInputKind(): { readonly directory: boolean; readonly multiple: boolean };
-  setFiles(files: readonly { readonly name: string; readonly mimeType: string; readonly base64: string; readonly lastModified?: number; readonly relativePath?: string }[], inDocument?: boolean): void;
+  setFiles(files: readonly { readonly name: string; readonly mimeType: string; readonly base64: string; readonly lastModified?: number; readonly relativePath?: string }[], inDocument?: boolean, fireEvents?: boolean): readonly AttachedFile[] | undefined;
+  fireInputEvents(inDocument?: boolean): boolean;
   checkVisible(): Readiness;
   checkConnected(): Readiness;
   checkEnabled(enabled: boolean): Readiness;
   hitTest(x: number, y: number): Readiness;
   scrollIntoView(block?: ScrollAlign): void;
-  focus(resetSelection?: boolean): 'held' | 'moved' | 'none';
+  focus(resetSelection?: boolean): 'held' | 'moved' | 'none' | 'custom' | 'customReset';
   blur(): void;
   checkEditable(): Readiness;
   selectContents(allowUnfocusable: boolean): 'held' | 'lostFocus' | 'replaced';
@@ -86,13 +104,14 @@ export interface NodeOps {
     readonly view: { readonly intersects: boolean; readonly ratio: number };
   };
   box(): { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null;
+  startsHtmlDrag(x: number, y: number): boolean;
   watchPointer(): Element;
   pointerReached(): { readonly reached: boolean; readonly connected: boolean; readonly box: { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null };
   watchTouch(): Element;
   touchLanded(): TouchLanding;
   unwatchTouch(): TouchLanding;
   guardPress(): Element;
-  pressGuarded(): Readiness;
+  pressGuarded(): PressVerdict;
   stableBox(wait?: boolean): Promise<{ readonly box: { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null; readonly moving: boolean }>;
   scrollIntoViewIfNeeded(label?: boolean): boolean;
   selectAll(): boolean;
@@ -102,10 +121,10 @@ export interface NodeOps {
   probeActionable(enabled: boolean, scrolls: boolean, align?: ScrollAlign): Promise<ActionableProbe>;
   swipeBox(vertical: boolean, align?: ScrollAlign): ActionableProbe;
   swipeArea(align?: ScrollAlign): Promise<SwipeArea>;
-  aimWithin(left: number, top: number, right: number, bottom: number): ActionableProbe;
-  checkFrameOwner(): Readiness;
+  aimWithin(left: number, top: number, right: number, bottom: number, pageOnly: boolean): ActionableProbe;
+  checkFrameOwner(inert: boolean): Readiness;
   fillValue(value: string): Promise<FillOutcome>;
-  commitSetValue(value: string): Readiness;
+  commitSetValue(value: string): Readiness | 'replaced';
   checkState(want: boolean): CheckState;
   fileInputState(count: number): FileInputState;
 }
@@ -145,13 +164,21 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   const TYPED_PICKER_TYPES = new Set(['date', 'time', 'datetime-local', 'month', 'week']);
   const INTERACTIVE = 'a,button,input,select,textarea,summary,[contenteditable],[role="button"],[role="link"]';
   const FOLLOW_LABEL_STOPS = 'a, input, textarea, button, select, option, optgroup';
-  const FOLLOW_LABEL_ROLES = new Set(['link', 'button', 'checkbox', 'switch', 'radio']);
+  const FOLLOW_LABEL_ROLES = new Set(['link', 'button', 'checkbox', 'radio']);
   const explicitRole = (element: Element): string => (Element.prototype.getAttribute.call(element, 'role') ?? '').trim().split(/\s+/).map((token) => token.toLowerCase()).find((token) => VALID_ARIA_ROLES.has(token)) ?? '';
   const pointerWatches = (): WeakMap<Element, { reached: boolean; readonly stop: () => void }> => {
     const key = Symbol.for('e2e.pointerWatches');
     const known = Reflect.get(globalThis, key) as WeakMap<Element, { reached: boolean; readonly stop: () => void }> | undefined;
     if (known !== undefined) return known;
     const created = new WeakMap<Element, { reached: boolean; readonly stop: () => void }>();
+    Reflect.set(globalThis, key, created);
+    return created;
+  };
+  const pendingUploads = (): WeakMap<HTMLInputElement, PendingUpload> => {
+    const key = Symbol.for('e2e.pendingUploadFiles');
+    const known = Reflect.get(globalThis, key) as WeakMap<HTMLInputElement, PendingUpload> | undefined;
+    if (known !== undefined) return known;
+    const created = new WeakMap<HTMLInputElement, PendingUpload>();
     Reflect.set(globalThis, key, created);
     return created;
   };
@@ -163,11 +190,11 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     Reflect.set(globalThis, key, created);
     return created;
   };
-  const pressGuards = (): WeakMap<Element, { verdict: Readiness | undefined; readonly stop: () => void }> => {
+  const pressGuards = (): WeakMap<Element, { verdict: Readiness | undefined; blocked: number; readonly stop: () => void }> => {
     const key = Symbol.for('e2e.pressGuards');
-    const known = Reflect.get(globalThis, key) as WeakMap<Element, { verdict: Readiness | undefined; readonly stop: () => void }> | undefined;
+    const known = Reflect.get(globalThis, key) as WeakMap<Element, { verdict: Readiness | undefined; blocked: number; readonly stop: () => void }> | undefined;
     if (known !== undefined) return known;
-    const created = new WeakMap<Element, { verdict: Readiness | undefined; readonly stop: () => void }>();
+    const created = new WeakMap<Element, { verdict: Readiness | undefined; blocked: number; readonly stop: () => void }>();
     Reflect.set(globalThis, key, created);
     return created;
   };
@@ -202,8 +229,15 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   const rawAssignedSlot: ((this: Element) => HTMLSlotElement | null) | undefined = Object.getOwnPropertyDescriptor(Element.prototype, 'assignedSlot')?.get;
   const rawFirstElementChild: ((this: Element) => Element | null) | undefined = Object.getOwnPropertyDescriptor(Element.prototype, 'firstElementChild')?.get;
   const rawChecked: ((this: HTMLInputElement) => boolean) | undefined = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'checked')?.get;
+  const rawInputType: ((this: HTMLInputElement) => string) | undefined = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'type')?.get;
+  const rawInputReadOnly: ((this: HTMLInputElement) => boolean) | undefined = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'readOnly')?.get;
+  const rawTextAreaReadOnly: ((this: HTMLTextAreaElement) => boolean) | undefined = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'readOnly')?.get;
+  const rawTextAreaValue: ((this: HTMLTextAreaElement) => string) | undefined = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.get;
   const rawOptionValue: ((this: HTMLOptionElement) => string) | undefined = Object.getOwnPropertyDescriptor(HTMLOptionElement.prototype, 'value')?.get;
+  const rawOptionLabel: ((this: HTMLOptionElement) => string) | undefined = Object.getOwnPropertyDescriptor(HTMLOptionElement.prototype, 'label')?.get;
+  const rawSetFiles: ((this: HTMLInputElement, files: FileList) => void) | undefined = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'files')?.set;
   const rawSetSelectedIndex: ((this: HTMLSelectElement, index: number) => void) | undefined = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'selectedIndex')?.set;
+  const rawSetOptionSelected: ((this: HTMLOptionElement, selected: boolean) => void) | undefined = Object.getOwnPropertyDescriptor(HTMLOptionElement.prototype, 'selected')?.set;
   const rawExecCommand = typeof Document.prototype.execCommand === 'function' ? Document.prototype.execCommand : undefined;
   const rawParentElement: ((this: Node) => HTMLElement | null) | undefined = nodeProto !== null && typeof nodeProto === 'object' ? Object.getOwnPropertyDescriptor(nodeProto, 'parentElement')?.get : undefined;
   const rawChildNodes: ((this: Node) => NodeListOf<ChildNode>) | undefined = nodeProto !== null && typeof nodeProto === 'object' ? Object.getOwnPropertyDescriptor(nodeProto, 'childNodes')?.get : undefined;
@@ -229,7 +263,13 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   const rootNodeOf = (el: Element): Node => (typeof rawGetRootNode === 'function' ? rawGetRootNode.call(el) : el.getRootNode());
   const assignedSlotOf = (el: Element): HTMLSlotElement | null => (rawAssignedSlot !== undefined ? rawAssignedSlot.call(el) : el.assignedSlot);
   const checkedOf = (input: HTMLInputElement): boolean => (rawChecked !== undefined ? rawChecked.call(input) : input.checked);
+  const textAreaValueOf = (field: HTMLTextAreaElement): string => (rawTextAreaValue !== undefined ? rawTextAreaValue.call(field) : field.value);
   const optionValueOf = (option: HTMLOptionElement): string => (rawOptionValue !== undefined ? rawOptionValue.call(option) : option.value);
+  const optionLabelOf = (option: HTMLOptionElement): string => (rawOptionLabel !== undefined ? rawOptionLabel.call(option) : option.label);
+  const setFilesOf = (input: HTMLInputElement, files: FileList): void => {
+    if (rawSetFiles !== undefined) rawSetFiles.call(input, files);
+    else input.files = files;
+  };
   const execDocCommand = (doc: Document, command: string, value?: string): boolean => {
     if (rawExecCommand !== undefined) {
       return value === undefined ? rawExecCommand.call(doc, command, false) : rawExecCommand.call(doc, command, false, value);
@@ -240,12 +280,20 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   const isHtmlEl = (el: Element): el is HTMLElement => namespaceOf(el) === 'http://www.w3.org/1999/xhtml';
   const isSvgEl = (el: Element): el is SVGElement => namespaceOf(el) === 'http://www.w3.org/2000/svg';
   const isMathEl = (el: Element): el is MathMLElement => typeof MathMLElement === 'function' && namespaceOf(el) === 'http://www.w3.org/1998/Math/MathML';
+  const isHtmlSvgOrMathEl = (el: Element): el is HTMLElement | SVGElement | MathMLElement => isHtmlEl(el) || isSvgEl(el) || isMathEl(el);
   const isInput = (el: Element): el is HTMLInputElement => isHtmlEl(el) && tagOf(el).toLowerCase() === 'input';
   const isTextArea = (el: Element): el is HTMLTextAreaElement => isHtmlEl(el) && tagOf(el).toLowerCase() === 'textarea';
   const isSelect = (el: Element): el is HTMLSelectElement => isHtmlEl(el) && tagOf(el).toLowerCase() === 'select';
   const isLabel = (el: Element): el is HTMLLabelElement => isHtmlEl(el) && tagOf(el).toLowerCase() === 'label';
   const isEditableEl = (el: Element): el is HTMLElement => isHtmlEl(el) && el.isContentEditable;
-  const typeOf = (target: Element): string => (isInput(target) ? target.type : (elGetAttr(target, 'type') ?? '').toLowerCase());
+  const typeOf = (target: Element): string => {
+    if (!isInput(target)) return (elGetAttr(target, 'type') ?? '').toLowerCase();
+    return rawInputType !== undefined ? rawInputType.call(target) : target.type;
+  };
+  const readOnlyOf = (field: HTMLInputElement | HTMLTextAreaElement): boolean => {
+    if (isInput(field)) return rawInputReadOnly !== undefined ? rawInputReadOnly.call(field) : field.readOnly;
+    return rawTextAreaReadOnly !== undefined ? rawTextAreaReadOnly.call(field) : field.readOnly;
+  };
   const above = (target: Element, selector: string): Element | null => {
     for (let at: Element | null = target; at !== null; at = flatParent(at)) {
       if (elMatches(at, selector)) return at;
@@ -255,7 +303,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   const widgetOf = (target: Element): Element => {
     if (elMatches(target, 'input, textarea, select') || isEditableEl(target)) return target;
     for (let at: Element | null = target; at !== null; at = parentElOf(at)) {
-      if (elMatches(at, 'button') || ['button', 'checkbox', 'switch', 'radio'].includes(explicitRole(at))) return at;
+      if (elMatches(at, 'button') || ['button', 'checkbox', 'radio'].includes(explicitRole(at))) return at;
     }
     return target;
   };
@@ -297,6 +345,39 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   const firstArea = (rects: readonly DOMRect[]): { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null => {
     for (const rect of rects) if (rect.width > 0 && rect.height > 0) return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
     return null;
+  };
+  const replacedTags = new Set(['img', 'video', 'audio', 'canvas', 'iframe', 'embed', 'object', 'input', 'textarea', 'select', 'button', 'meter', 'progress']);
+  const contentArea = (element: Element, keep: (rect: DOMRect) => boolean): ReturnType<typeof firstArea> => {
+    const own = (): ReturnType<typeof firstArea> => firstArea(Array.from(clientRectsOf(element)).filter(keep));
+    if (!isHtmlEl(element) || replacedTags.has(tagOf(element).toLowerCase()) || getComputedStyle(element).display !== 'inline') return own();
+    const doc = ownerDocOf(element);
+    const visit = (container: Element | ShadowRoot): ReturnType<typeof firstArea> => {
+      const assigned = container instanceof HTMLSlotElement ? container.assignedNodes() : [];
+      const nodes: readonly Node[] = assigned.length > 0 ? assigned : Array.from(childNodesOf(container));
+      for (const child of nodes) {
+        if (child.nodeType === 3) {
+          const parent = (child as Text).assignedSlot ?? child.parentElement;
+          if (parent !== null && getComputedStyle(parent).visibility !== 'visible') continue;
+          const range = doc.createRange();
+          range.selectNode(child);
+          const box = firstArea(Array.from(range.getClientRects()).filter(keep));
+          if (box !== null) return box;
+          continue;
+        }
+        if (!(child instanceof Element)) continue;
+        const { display, position, float, visibility } = getComputedStyle(child);
+        if (display === 'none' || float !== 'none' || position === 'absolute' || position === 'fixed') continue;
+        const box = display === 'contents' || visibility !== 'visible' ? visit(shadowOf(child) ?? child) : contentArea(child, keep);
+        if (box !== null) return box;
+      }
+      return null;
+    };
+    return visit(shadowOf(element) ?? element) ?? own();
+  };
+  const firstContentArea = (element: Element): ReturnType<typeof firstArea> => {
+    const width = viewWidth();
+    const height = viewHeight();
+    return contentArea(element, (rect) => rect.x < width && rect.y < height && rect.x + rect.width > 0 && rect.y + rect.height > 0) ?? contentArea(element, () => true);
   };
   const contentsBox = (element: Element): { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null => {
     const style = getComputedStyle(element);
@@ -352,6 +433,23 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     const shadow = shadowOf(root);
     return shadow !== null ? visit(shadow, rootVisibility) : visit(root, rootVisibility);
   };
+  const cssZoomOf = (element: Element): number => {
+    const zoom = (element as Element & { readonly currentCSSZoom?: number }).currentCSSZoom;
+    return typeof zoom === 'number' && Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+  };
+  const transformOf = (element: Element): 'none' | 'scaled' | 'turned' => {
+    let kind: 'none' | 'scaled' = 'none';
+    for (let at: Element | null = element; at !== null; at = flatParent(at)) {
+      const style = getComputedStyle(at);
+      if (style.rotate !== 'none' || style.transform.startsWith('matrix3d')) return 'turned';
+      if (style.offsetPath !== 'none' && style.offsetRotate !== '0deg') return 'turned';
+      const matrix = /^matrix\(([^,]+), ([^,]+), ([^,]+), ([^,]+),/.exec(style.transform);
+      if (matrix !== null && (Number(matrix[2]) !== 0 || Number(matrix[3]) !== 0)) return 'turned';
+      const resized = matrix !== null && (Number(matrix[1]) !== 1 || Number(matrix[4]) !== 1);
+      if (resized || (style.scale !== 'none' && style.scale !== '1')) kind = 'scaled';
+    }
+    return kind;
+  };
   const scrollBoxIntoView = (
     anchor: Element,
     initial: { readonly x: number; readonly y: number; readonly width: number; readonly height: number },
@@ -383,8 +481,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const needY = canY && (force || current.y < bounds.top || current.y + current.height > bounds.bottom);
       const needX = canX && (force || current.x < bounds.left || current.x + current.width > bounds.right);
       if (needX || needY) {
-        const rawZoom = (at as Element & { readonly currentCSSZoom?: number }).currentCSSZoom;
-        const zoom = typeof rawZoom === 'number' && Number.isFinite(rawZoom) && rawZoom > 0 ? rawZoom : 1;
+        const zoom = cssZoomOf(at);
         const scaleX = !isRoot && at instanceof HTMLElement && at.offsetWidth > 0 ? (bounds.right - bounds.left) / at.offsetWidth : zoom;
         const scaleY = !isRoot && at instanceof HTMLElement && at.offsetHeight > 0 ? (bounds.bottom - bounds.top) / at.offsetHeight : zoom;
         const divX = scaleX > 0 ? scaleX : 1;
@@ -568,19 +665,27 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     if (label === undefined) return -1;
     const normalize = (text: string): string => text.replace(/[\u200b\u00ad]/g, '').trim().replace(/\s+/g, ' ');
     const needle = normalize(label);
-    return options.findIndex((option) => normalize(option.label) === needle);
+    return options.findIndex((option) => normalize(optionLabelOf(option)) === needle);
   };
 
-  const findOption = (select: HTMLSelectElement, wanted: WantedOption): { readonly index: number } | Readiness => {
+  const findOption = (select: HTMLSelectElement, wanted: WantedOption): { readonly option: HTMLOptionElement } | Readiness => {
     const options = [...select.options];
     const index = optionIndex(options, wanted);
     const option = options[index];
     if (option === undefined) {
       const byValue = wanted.label !== undefined && options.some((each) => optionValueOf(each) === wanted.label) ? `; an option has the value ${JSON.stringify(wanted.label)}: pass { value: ${JSON.stringify(wanted.label)} }` : '';
-      return { ok: false, reason: `no option matches ${JSON.stringify(wanted)}; the options are ${options.map((each) => JSON.stringify(each.label)).join(', ')}${byValue}` };
+      return { ok: false, reason: `no option matches ${JSON.stringify(wanted)}; the options are ${options.map((each) => JSON.stringify(optionLabelOf(each))).join(', ')}${byValue}` };
     }
-    if (elMatches(option, ':disabled') || isAriaDisabled(option)) return { ok: false, reason: `option being selected is not enabled: ${JSON.stringify(option.label)} is disabled` };
-    return { index };
+    if (elMatches(option, ':disabled') || isAriaDisabled(option)) return { ok: false, reason: `option being selected is not enabled: ${JSON.stringify(optionLabelOf(option))} is disabled` };
+    return { option };
+  };
+  const selectReadiness = (element: Element, wanted: WantedOption, shown: boolean): Readiness => {
+    if (isDisabled(element)) return { ok: false, reason: 'it is disabled' };
+    if (isInert(element)) return { ok: false, reason: 'it is inert (a modal or the app blocks it)' };
+    if (!shown) return { ok: false, reason: 'it is not visible' };
+    if (!isSelect(element)) return { ok: false, reason: 'Element is not a <select> element', final: true };
+    const found = findOption(element, wanted);
+    return 'option' in found ? { ok: true } : found;
   };
   const labelled = (target: Element = live()): Element => {
     const element = widgetOf(target);
@@ -610,7 +715,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     }
     for (let at: Element | null = hit; at !== null; at = flatParent(at)) {
       if (isLabel(at)) {
-        if (at.control === element && isInput(element) && (element.type === 'checkbox' || element.type === 'radio')) return { ok: true };
+        if (at.control === element && isInput(element) && (typeOf(element) === 'checkbox' || typeOf(element) === 'radio')) return { ok: true };
         break;
       }
       if (elMatches(at, INTERACTIVE)) break;
@@ -619,7 +724,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     return { ok: false, reason: `another element (${tagOf(hit).toLowerCase()}${hitId === '' ? '' : `#${hitId}`}) would receive the click` };
   };
   const isClippedHiddenCheckbox = (element: Element): element is HTMLInputElement => {
-    if (!isInput(element) || (element.type !== 'checkbox' && element.type !== 'radio')) return false;
+    if (!isInput(element) || (typeOf(element) !== 'checkbox' && typeOf(element) !== 'radio')) return false;
     const own = elRect(element);
     if (own.width <= 0 || own.height <= 0) return true;
     const style = getComputedStyle(element);
@@ -711,21 +816,43 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     let right = Math.min(viewWidth(), box.right);
     let bottom = Math.min(viewHeight(), box.bottom);
     const clip = (parent: Element, style: CSSStyleDeclaration): void => {
-      if (parent === document.documentElement || parent === document.body || style.overflow === 'visible') return;
+      if (parent === document.documentElement || parent === document.body || style.overflow === 'visible' || style.display === 'inline') return;
       if (isSvgEl(parent) && parent.ownerSVGElement !== null && tagOf(parent) !== 'foreignObject') return;
       const inner = elRect(parent);
+      const zoom = cssZoomOf(parent);
+      const transform = transformOf(parent);
+      const margin = style.getPropertyValue('overflow-clip-margin');
+      const visualBox = /content-box|border-box/.exec(margin)?.[0];
+      const outset = (Number(/(-?[\d.]+)px/.exec(margin)?.[1]) || 0) * zoom;
+      const px = (value: string): number => Math.round((Number.parseFloat(value) || 0) * zoom * 64) / 64;
+      const visualOutset = (border: number, padding: number): number => {
+        if (visualBox === 'border-box') return border + outset;
+        if (visualBox === 'content-box') return outset - padding;
+        return outset;
+      };
       const { offsetWidth, offsetHeight } = parent instanceof HTMLElement ? parent : { offsetWidth: 0, offsetHeight: 0 };
+      const span = (low: number, size: number, offset: number, client: number, clientLow: number, overflow: string, edges: readonly string[]): readonly [number, number] => {
+        const [borderLow = 0, borderHigh = 0, paddingLow = 0, paddingHigh = 0] = edges.map(px);
+        const scale = transform === 'scaled' && offset > 0 ? size / (offset * zoom) : 1;
+        const rotated = transform === 'turned';
+        const gutter = (offset - client) * zoom - borderLow - borderHigh;
+        const lowGutter = clientLow * zoom - borderLow > zoom ? Math.min(gutter, clientLow * zoom - borderLow) : 0;
+        const farGutter = gutter - lowGutter;
+        const farInset = farGutter > zoom ? borderHigh + farGutter : borderHigh;
+        const start = rotated ? low : low + (borderLow + lowGutter) * scale;
+        const end = rotated ? low + size : low + size - farInset * scale;
+        if (overflow !== 'clip') return [start, end];
+        return [start - visualOutset(borderLow, paddingLow) * scale, end + visualOutset(borderHigh, paddingHigh) * scale];
+      };
       if (style.overflowX !== 'visible') {
-        const scale = offsetWidth > 0 ? inner.width / offsetWidth : 1;
-        const start = inner.left + parent.clientLeft * scale;
+        const [start, end] = span(inner.left, inner.width, offsetWidth, parent.clientWidth, parent.clientLeft, style.overflowX, [style.borderLeftWidth, style.borderRightWidth, style.paddingLeft, style.paddingRight]);
         left = Math.max(left, start);
-        right = Math.min(right, start + parent.clientWidth * scale);
+        right = Math.min(right, end);
       }
       if (style.overflowY !== 'visible') {
-        const scale = offsetHeight > 0 ? inner.height / offsetHeight : 1;
-        const start = inner.top + parent.clientTop * scale;
+        const [start, end] = span(inner.top, inner.height, offsetHeight, parent.clientHeight, parent.clientTop, style.overflowY, [style.borderTopWidth, style.borderBottomWidth, style.paddingTop, style.paddingBottom]);
         top = Math.max(top, start);
-        bottom = Math.min(bottom, start + parent.clientHeight * scale);
+        bottom = Math.min(bottom, end);
       }
     };
     let position = getComputedStyle(target).position;
@@ -832,27 +959,19 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   };
   const aim = (
     box: NonNullable<ReturnType<NodeOps['box']>>,
-    within = { left: 0, top: 0, right: Number.POSITIVE_INFINITY, bottom: Number.POSITIVE_INFINITY },
+    within = { left: 0, top: 0, right: viewWidth(), bottom: viewHeight() },
   ): ActionableProbe => {
-    const left = Math.max(0, within.left, box.x);
-    const top = Math.max(0, within.top, box.y);
-    const right = Math.min(viewWidth(), within.right, box.x + box.width);
-    const bottom = Math.min(viewHeight(), within.bottom, box.y + box.height);
-    if (right <= left || bottom <= top) return { ok: false, reason: 'it is outside the viewport' };
+    const left = Math.max(within.left, box.x);
+    const top = Math.max(within.top, box.y);
+    const right = Math.min(within.right, box.x + box.width);
+    const bottom = Math.min(within.bottom, box.y + box.height);
+    if (right <= left || bottom <= top) return { ok: false, reason: 'it is outside the viewport', outside: true };
     const centre = { x: left + (right - left) / 2, y: top + (bottom - top) / 2 };
     const hit = ops.hitTest(centre.x, centre.y);
     if (!hit.ok) return { ok: false, reason: hit.reason, covered: true, ...(isSvgEl(live()) || turned(live()) ? { turned: { width: viewWidth(), height: viewHeight() } } : {}) };
     return { ok: true, point: centre, ownBox: ops.box() };
   };
-  const turned = (element: Element): boolean => {
-    for (let at: Element | null = element; at !== null; at = flatParent(at)) {
-      const style = getComputedStyle(at);
-      if (style.rotate !== 'none' || style.transform.startsWith('matrix3d')) return true;
-      const matrix = /^matrix\(([^,]+), ([^,]+), ([^,]+),/.exec(style.transform);
-      if (matrix !== null && (Number(matrix[2]) !== 0 || Number(matrix[3]) !== 0)) return true;
-    }
-    return false;
-  };
+  const turned = (element: Element): boolean => transformOf(element) === 'turned';
   const wheelAim = (aimed: ActionableProbe & { readonly ok: true }, box: NonNullable<ReturnType<NodeOps['box']>>, vertical: boolean): ActionableProbe => {
     const element = live();
     const scrollsAlong = (at: Element): boolean => {
@@ -921,10 +1040,10 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       return control === owner ? null : control;
     },
     checkControlEnabled() {
-      return isDisabled(live()) ? { ok: false, reason: 'the control its label names is disabled' } : { ok: true };
+      return isDisabled(labelled()) ? { ok: false, reason: 'the control its label names is disabled' } : { ok: true };
     },
     readCheckedAsLeft() {
-      return owner !== null && isInput(owner) && (owner.type === 'checkbox' || owner.type === 'radio') ? checkedOf(owner) : null;
+      return owner !== null && isInput(owner) && (typeOf(owner) === 'checkbox' || typeOf(owner) === 'radio') ? checkedOf(owner) : null;
     },
 
     checkVisible() {
@@ -937,9 +1056,9 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       live();
       return { ok: true };
     },
-    checkFrameOwner() {
+    checkFrameOwner(inert) {
       const element = live();
-      if (isInert(element)) return { ok: false, reason: 'the frame it is in is inert (a modal or the app blocks it)' };
+      if (inert && isInert(element)) return { ok: false, reason: 'the frame it is in is inert (a modal or the app blocks it)' };
       if (!visible(element)) return { ok: false, reason: 'the frame it is in is not visible' };
       const style = getComputedStyle(element);
       const padX = (Number.parseFloat(style.paddingLeft) || 0) + (Number.parseFloat(style.paddingRight) || 0);
@@ -978,15 +1097,19 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const wasFocused = holdsFocus(target);
       const prevRoot = rootNodeOf(target);
       const prevActive = isDocument(prevRoot) || isShadowRoot(prevRoot) ? prevRoot.activeElement : ownerDocOf(target).activeElement;
-      if (isEditableEl(target) && !wasFocused && prevActive !== null && isHtmlEl(prevActive)) {
+      if (isEditableEl(target) && !wasFocused && prevActive !== null && isHtmlSvgOrMathEl(prevActive)) {
         prevActive.blur();
+      }
+      const hasCustomFocus = (globalThis as Record<symbol, ((el: Element) => boolean) | undefined>)[Symbol.for('e2e.hasCustomFocus')];
+      if (isHtmlEl(target) && hasCustomFocus?.(target) === true) {
+        return resetSelection && !wasFocused && isInput(target) ? 'customReset' : 'custom';
       }
       let took = false;
       const onFocus = (event: Event): void => {
         if (event.target === target) took = true;
       };
       prevRoot.addEventListener('focus', onFocus, true);
-      if (isHtmlEl(target) || isSvgEl(target) || isMathEl(target)) {
+      if (isHtmlSvgOrMathEl(target)) {
         target.focus();
         target.focus();
       }
@@ -1012,7 +1135,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       else if (isMathEl(target)) MathMLElement.prototype.blur.call(target);
     },
     checkEditable() {
-      const element = live();
+      const element = labelled();
       const type = typeOf(element);
       const field = isTextArea(element) || (isInput(element) && (TEXT_INPUT_TYPES.has(type) || SET_VALUE_TYPES.has(type))) ? element : undefined;
       if (isDisabled(element)) return { ok: false, reason: 'it is disabled' };
@@ -1020,7 +1143,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const readOnly = (at: Element): boolean =>
         elGetAttr(at, 'aria-readonly')?.toLowerCase() === 'true' &&
         readSemanticsFunction(at, { testIdAttribute: '', secureFieldSelector: SECURE_FIELD_SELECTOR, mode: { kind: 'node' } }).states.readonly === true;
-      if (field?.readOnly === true || (field === undefined && readOnly(element))) return { ok: false, reason: 'it is read-only' };
+      if (field !== undefined ? readOnlyOf(field) : readOnly(element)) return { ok: false, reason: 'it is read-only' };
       if (!visible(element)) return { ok: false, reason: 'it is not visible' };
       if (isInput(element) && field === undefined) return { ok: false, reason: `Input of type ${JSON.stringify(type)} cannot be filled`, final: true };
       if (field === undefined && !isEditableEl(element)) return { ok: false, reason: 'Element is not an <input>, <textarea> or [contenteditable] element', final: true };
@@ -1038,7 +1161,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       host.addEventListener('focus', onFocus, { once: true });
       if (isTextArea(target)) {
         target.selectionStart = 0;
-        target.selectionEnd = target.value.length;
+        target.selectionEnd = textAreaValueOf(target).length;
       } else if (isInput(target)) {
         target.select();
       }
@@ -1069,30 +1192,27 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     },
     readChecked() {
       const target = live();
-      if (isInput(target) && (target.type === 'checkbox' || target.type === 'radio')) return checkedOf(target);
+      if (isInput(target) && (typeOf(target) === 'checkbox' || typeOf(target) === 'radio')) return checkedOf(target);
       const role = explicitRole(target) || (isHtmlEl(target) && tagOf(target).toLowerCase() === 'option' ? 'option' : '');
       if (!CHECKED_ROLES.has(role)) return null;
       const aria = elGetAttr(target, 'aria-checked')?.toLowerCase();
       return aria === 'true';
     },
     checkSelect(wanted) {
-      const element = live();
-      if (isDisabled(element)) return { ok: false, reason: 'it is disabled' };
-      if (isInert(element)) return { ok: false, reason: 'it is inert (a modal or the app blocks it)' };
-      if (!visible(element)) return { ok: false, reason: 'it is not visible' };
-      if (!isSelect(element)) return { ok: false, reason: 'Element is not a <select> element', final: true };
-      const found = findOption(element, wanted);
-      return 'index' in found ? { ok: true } : found;
+      const matched = live();
+      return selectReadiness(labelled(matched), wanted, visible(matched));
     },
     selectOption(wanted) {
-      const ready = ops.checkSelect(wanted);
+      const element = labelled();
+      const ready = selectReadiness(element, wanted, true);
       if (!ready.ok) return ready;
-      const element = live();
       if (!isSelect(element)) return { ok: false, reason: 'Element is not a <select> element', final: true };
       const found = findOption(element, wanted);
-      if (!('index' in found)) return found;
-      if (rawSetSelectedIndex !== undefined) rawSetSelectedIndex.call(element, found.index);
-      else element.selectedIndex = found.index;
+      if (!('option' in found)) return found;
+      if (rawSetSelectedIndex !== undefined) rawSetSelectedIndex.call(element, -1);
+      else element.selectedIndex = -1;
+      if (rawSetOptionSelected !== undefined) rawSetOptionSelected.call(found.option, true);
+      else found.option.selected = true;
       fire(element);
       return { ok: true };
     },
@@ -1102,36 +1222,56 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     },
     clearFiles(inDocument = true) {
       const input = fileInput(inDocument);
-      input.files = new globalThis.DataTransfer().files;
+      setFilesOf(input, new globalThis.DataTransfer().files);
       fire(input);
     },
-    setFiles(files, inDocument = true) {
+    setFiles(files, inDocument = true, fireEvents = true) {
       const input = fileInput(inDocument);
       if (files.length > 1 && !input.multiple && !input.webkitdirectory) throw new Error('Non-multiple file input can only accept single file');
       const transfer = new globalThis.DataTransfer();
+      const attached: AttachedFile[] = [];
       for (const file of files) {
         const entry = new globalThis.File(
           [globalThis.Uint8Array.from(globalThis.atob(file.base64), (character) => character.charCodeAt(0))],
           file.name,
           { type: file.mimeType, ...(file.lastModified === undefined ? {} : { lastModified: file.lastModified }) },
         );
-        if (file.relativePath !== undefined) {
+        if (fireEvents && file.relativePath !== undefined) {
           Object.defineProperty(entry, 'webkitRelativePath', { value: file.relativePath, enumerable: true, configurable: true });
         }
         transfer.items.add(entry);
+        attached.push({ name: entry.name, size: entry.size, type: entry.type, lastModified: entry.lastModified, relativePath: file.relativePath ?? '' });
       }
-      input.files = transfer.files;
+      const selection = transfer.files;
+      setFilesOf(input, selection);
+      if (!fireEvents) {
+        pendingUploads().set(input, { files: selection, length: selection.length });
+        return attached;
+      }
       fire(input);
+      return undefined;
+    },
+    fireInputEvents(inDocument = true) {
+      const pending = pendingUploads();
+      try {
+        const input = fileInput(inDocument);
+        const expected = pending.get(input);
+        if (expected === undefined || input.files !== expected.files || expected.files.length !== expected.length) return false;
+        fire(input);
+        return true;
+      } finally {
+        if (owner instanceof HTMLInputElement) pending.delete(owner);
+      }
     },
     isNativeRadio() {
       const target = live();
-      return isInput(target) && target.type === 'radio';
+      return isInput(target) && typeOf(target) === 'radio';
     },
     viewportIntersection() {
       return intersection(live());
     },
     box() {
-      return firstArea(Array.from(clientRectsOf(live())));
+      return firstContentArea(live());
     },
     watchPointer() {
       const element = live();
@@ -1169,7 +1309,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       watches.get(element)?.stop();
       const view = ownerDocOf(element).defaultView ?? globalThis;
       const types = ['pointerdown', 'touchstart', 'pointerup', 'touchend', 'pointercancel', 'touchcancel', 'mousedown', 'mouseup', 'click'];
-      const settles = ['touchstart', 'touchend'];
+      const settles = ['pointerdown', 'touchstart', 'pointerup', 'touchend'];
       const started = new Set<string>();
       let at: { readonly clientX: number; readonly clientY: number } | undefined;
       let movedAside = false;
@@ -1242,8 +1382,9 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const guards = pressGuards();
       guards.get(element)?.stop();
       const types = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'auxclick', 'dblclick', 'contextmenu'];
-      const guard: { verdict: Readiness | undefined; readonly stop: () => void } = {
+      const guard: { verdict: Readiness | undefined; blocked: number; readonly stop: () => void } = {
         verdict: undefined,
+        blocked: 0,
         stop: () => {
           for (const type of types) EventTarget.prototype.removeEventListener.call(view, type, judge, true);
         },
@@ -1256,6 +1397,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
           guard.verdict = ready.ok ? hitTestFor(element, clientX, clientY) : ready;
         }
         if (guard.verdict.ok) return;
+        if (event.type === 'pointerdown' || event.type === 'pointerup') guard.blocked += 1;
         event.preventDefault();
         event.stopImmediatePropagation();
       };
@@ -1268,7 +1410,18 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const guard = owner === null ? undefined : guards.get(owner);
       guard?.stop();
       if (owner !== null) guards.delete(owner);
-      return guard?.verdict ?? { ok: true };
+      return { ...(guard?.verdict ?? { ok: true }), blocked: guard?.blocked ?? 0 };
+    },
+    startsHtmlDrag(x, y) {
+      const element = live();
+      const doc = ownerDocOf(element);
+      const hit = deepAt(doc, x, y) ?? element;
+      for (let at: Element | null = hit; at !== null; at = flatParent(at)) {
+        const drag = getComputedStyle(at).getPropertyValue('-webkit-user-drag');
+        if (drag === 'element' || (drag !== 'none' && (at as HTMLElement).draggable === true)) return true;
+      }
+      const selection = doc.getSelection();
+      return selection !== null && !selection.isCollapsed && selection.containsNode(hit, true);
     },
     dragTargetPreview() {
       const element = live();
@@ -1292,11 +1445,14 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     },
     async stableBox(wait = true) {
       const element = live();
+      const steady = elMatches(element, 'input, textarea, select') || isEditableEl(element)
+        ? element
+        : elClosest(element, 'button, [role=button], [role=checkbox], [role=radio]') ?? element;
       const read = () => {
         const ownBox = ops.box() ?? contentsBox(element);
         if (!isClippedHiddenCheckbox(element)) {
           if (ownBox === null) return null;
-          const { left, top, width, height } = elRect(element);
+          const { left, top, width, height } = elRect(steady);
           return { own: ownBox, point: null, left, top, width, height };
         }
         if (ownBox !== null && ownPointReachable(element, ownBox)) {
@@ -1321,19 +1477,16 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
         return { box: { x: aimX - 0.5, y: aimY - 0.5, width: 1, height: 1 }, moving };
       };
       if (!wait) return boxOf(initial, false);
-      const animationsOf = (el: Element): readonly Animation[] => {
-        if (typeof el.getAnimations === 'function') return el.getAnimations();
-        return rawGetAnimations !== undefined ? rawGetAnimations.call(el) : [];
-      };
+      const animationsOf = (el: Element): readonly Animation[] => (rawGetAnimations !== undefined ? rawGetAnimations.call(el) : []);
       const animated = (now = false): boolean => {
-        for (let at: Element | null = element; at !== null; at = flatParent(at)) {
+        for (let at: Element | null = steady; at !== null; at = flatParent(at)) {
           if (animationsOf(at).some((animation) => (animation.pending || animation.playState === 'running') && mayAffectGeometry(animation, now))) return true;
         }
         return false;
       };
       const pendingAnimation = (): boolean => {
         if (document.visibilityState === 'hidden') return false;
-        for (let at: Element | null = element; at !== null; at = flatParent(at)) {
+        for (let at: Element | null = steady; at !== null; at = flatParent(at)) {
           if (animationsOf(at).some((animation) => animation.playState === 'running' && animation.pending && animation.timeline !== null && animation.timeline.currentTime !== null && mayAffectGeometry(animation))) return true;
         }
         return false;
@@ -1354,16 +1507,23 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
             resolve(true);
           });
         });
-        if (clock?.controller.running?.() !== true) return rendered;
+        if (performance.dispatchEvent(new Event(`${FRAME_CHANNEL}:frame`, { cancelable: true }))) return rendered;
         await new Promise<void>((resolve) => {
-          const timer = native.setTimeout(() => {
-            window.cancelAnimationFrame(request);
-            resolve();
-          }, 100);
-          const request = window.requestAnimationFrame(() => {
+          const framed = `${FRAME_CHANNEL}:framed`;
+          const waiting = Symbol.for('e2e.frameWaits');
+          const world = globalThis as Record<symbol, number | undefined>;
+          world[waiting] = (world[waiting] ?? 0) + 1;
+          const finish = (): void => {
             native.clearTimeout(timer);
+            performance.removeEventListener(framed, finish);
+            world[waiting]! -= 1;
             resolve();
-          });
+          };
+          const timer = native.setTimeout(() => {
+            finish();
+            if (world[waiting] === 0) performance.dispatchEvent(new Event(`${FRAME_CHANNEL}:cancel`));
+          }, 100);
+          performance.addEventListener(framed, finish);
         });
         return rendered;
       };
@@ -1373,12 +1533,16 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
         before.top !== after.top ||
         before.width !== after.width ||
         before.height !== after.height ||
-        before.own?.x !== after.own?.x ||
-        before.own?.y !== after.own?.y ||
-        before.own?.width !== after.own?.width ||
-        before.own?.height !== after.own?.height ||
-        before.point?.x !== after.point?.x ||
-        before.point?.y !== after.point?.y;
+        steady === element && (
+          ((before.width === 0 || before.height === 0) && (
+            before.own?.x !== after.own?.x ||
+            before.own?.y !== after.own?.y ||
+            before.own?.width !== after.own?.width ||
+            before.own?.height !== after.own?.height
+          )) ||
+          before.point?.x !== after.point?.x ||
+          before.point?.y !== after.point?.y
+        );
       await frame();
       let after = read();
       let moving = false;
@@ -1498,8 +1662,8 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const activeTag = tagOf(active);
       if (activeTag === 'IFRAME' || activeTag === 'WEBVIEW') return true;
       if (isEditableEl(active)) return true;
-      if (isTextArea(active)) return !active.readOnly && !active.disabled;
-      if (isInput(active) && (active.readOnly || active.disabled)) return false;
+      if (isTextArea(active)) return !readOnlyOf(active) && !active.disabled;
+      if (isInput(active) && (readOnlyOf(active) || active.disabled)) return false;
       const activeDoc = ownerDocOf(active);
       if (active === activeDoc.body || active === activeDoc.documentElement) return false;
       if (!replacing) return true;
@@ -1512,19 +1676,19 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (!ready.ok) return { ok: false, reason: ready.reason };
       if (align !== undefined) ops.scrollIntoView(align);
       else if (scrolls) ops.scrollIntoViewIfNeeded(true);
-      const { box, moving } = await ops.stableBox(scrolled);
+      const { box } = await ops.stableBox(false);
       if (box === null) return { ok: false, reason: 'it has no box on screen (hidden, or empty)' };
-      if (moving) return { ok: false, reason: 'it is still moving' };
       modalState = undefined;
       const settledState = ops.checkEnabled(enabled);
       if (!settledState.ok) return { ok: false, reason: settledState.reason };
       const aimed = aim(box);
       return aimed.ok && turned(live()) && drawingLabel(live()) === null ? { ...aimed, turned: { width: viewWidth(), height: viewHeight() } } : aimed;
     },
-    aimWithin(left, top, right, bottom) {
+    aimWithin(left, top, right, bottom, pageOnly) {
       const box = ops.box();
       if (box === null) return { ok: false, reason: 'it has no box on screen (hidden, or empty)' };
-      return aim(box, { left, top, right, bottom });
+      if (pageOnly) return aim(box, { left, top, right, bottom });
+      return aim(box, { left: Math.max(0, left), top: Math.max(0, top), right: Math.min(viewWidth(), right), bottom: Math.min(viewHeight(), bottom) });
     },
     swipeBox(vertical, align) {
       const ready = ops.checkEnabled(false);
@@ -1580,10 +1744,9 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const checked = validateDirectValue(element, value);
       if (!checked.ok) return checked;
       element.focus();
+      const doc = ownerDocOf(element);
+      if (!element.isConnected && doc.activeElement !== null && doc.activeElement !== doc.body) return 'replaced';
       live(false);
-      modalState = undefined;
-      const stillEditable = ops.checkEditable();
-      if (!stillEditable.ok) return stillEditable;
       const nativeSet = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
       if (nativeSet !== undefined) nativeSet.call(element, checked.value);
       else element.value = checked.value;
@@ -1780,10 +1943,13 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
   const rawTextContent: ((this: Node) => string | null) | undefined = nodeDescriptor('textContent')?.get;
   const rawGetRootNode = nodeDescriptor('getRootNode')?.value as ((this: Node) => Node) | undefined;
   const rawMatches = Element.prototype.matches;
+  const rawQuerySelectorAll = Element.prototype.querySelectorAll;
   const rawChecked: ((this: HTMLInputElement) => boolean) | undefined = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'checked')?.get;
   const rawSelected: ((this: HTMLOptionElement) => boolean) | undefined = Object.getOwnPropertyDescriptor(HTMLOptionElement.prototype, 'selected')?.get;
+  const rawInputValue: ((this: HTMLInputElement) => string) | undefined = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.get;
   const checkedOf = (input: HTMLInputElement): boolean => (rawChecked !== undefined ? rawChecked.call(input) : input.checked);
   const selectedOf = (option: HTMLOptionElement): boolean => (rawSelected !== undefined ? rawSelected.call(option) : option.selected);
+  const inputValueOf = (input: HTMLInputElement): string => (rawInputValue !== undefined ? rawInputValue.call(input) : input.value);
   const nodeTypeOf = (node: Node): number => (rawNodeType !== undefined ? rawNodeType.call(node) : node.nodeType);
   const firstElChild = (node: QueryRoot | Element): Element | null => (nodeTypeOf(node) === 1 && rawFirstElementChild !== undefined ? rawFirstElementChild.call(node as Element) : node.firstElementChild);
   const nextElSibling = (el: Element): Element | null => (rawNextElementSibling !== undefined ? rawNextElementSibling.call(el) : el.nextElementSibling);
@@ -1845,9 +2011,10 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     }
     return cursor + 1;
   };
-  const hasScopePseudo = (source: string): boolean => {
+  const hasScopePseudo = (source: string, nested = false): boolean => {
     let quote = '';
     let bracketDepth = 0;
+    let parenDepth = 0;
     for (let index = 0; index < source.length; index += 1) {
       const char = source[index]!;
       if (char === '\\') {
@@ -1870,7 +2037,12 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         if (bracketDepth > 0) bracketDepth -= 1;
         continue;
       }
-      if (bracketDepth === 0 && source.slice(index, index + 6).toLowerCase() === ':scope' && !/[a-zA-Z0-9_-]/.test(source[index + 6] ?? '')) return true;
+      if (bracketDepth > 0) continue;
+      if (char === '(' || char === ')') {
+        parenDepth = Math.max(0, parenDepth + (char === '(' ? 1 : -1));
+        continue;
+      }
+      if ((nested || parenDepth === 0) && source.slice(index, index + 6).toLowerCase() === ':scope' && !/[a-zA-Z0-9_-]/.test(source[index + 6] ?? '')) return true;
     }
     return false;
   };
@@ -2086,7 +2258,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         return full;
       }
       if (el instanceof HTMLInputElement && (el.type === 'submit' || el.type === 'button' || el.type === 'reset')) {
-        full = el.value;
+        full = inputValueOf(el);
         textCache.set(root, full);
         return full;
       }
@@ -2111,6 +2283,8 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         const code = Number.parseInt(hex[0], 16);
         out += String.fromCodePoint(code > 0x10ffff ? 0xfffd : code);
         i = cssEscapeEnd(body, i) - 1;
+      } else if (cssEscapes && ch === '\\' && /[\n\f\r]/.test(body[i + 1] ?? '')) {
+        i += body[i + 1] === '\r' && body[i + 2] === '\n' ? 2 : 1;
       } else if (ch === '\\' && i + 1 < body.length) {
         const next = body[i + 1]!;
         out += escapes.get(next) ?? next;
@@ -2126,7 +2300,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       const el = node as Element;
       if (skipForText(el)) return [];
       if (el instanceof HTMLInputElement && (el.type === 'submit' || el.type === 'button' || el.type === 'reset')) {
-        return [el.value];
+        return [inputValueOf(el)];
       }
     }
     const runs: string[] = [];
@@ -2356,12 +2530,13 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     }
     return { css: cssText.trim() === '' ? '*' : cssText, pseudos };
   };
+  const widenForScope = (root: QueryRoot): QueryRoot => (nodeTypeOf(root) === 1 ? (parentOf(root as Element) ?? root) : root);
   const matchesSelectorList = (
     element: Element,
     listText: string,
     scope: Element | null,
     limit: Element | null,
-    allowLimit: boolean,
+    expanded: boolean,
     queryRoot: QueryRoot,
     light = false,
   ): boolean => {
@@ -2373,53 +2548,141 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       for (const parsed of compounds) {
         document.createDocumentFragment().querySelector(replaceScopePseudo(parsed.css));
       }
-      return { compounds, combinators: raw.combinators, scoped: hasScopePseudo(trimmedItem) };
+      return { compounds, combinators: raw.combinators, scoped: hasScopePseudo(trimmedItem, true), widensRoot: compounds.some((parsed) => hasScopePseudo(parsed.css, true)) };
     });
-    return items.some(({ compounds, combinators, scoped }) =>
-      matchesFrom(element, compounds, combinators, compounds.length - 1, scope, limit, allowLimit || scoped, queryRoot, light));
+    const queried = lightRoot;
+    return items.some(({ compounds, combinators, scoped, widensRoot }) => queryingIn(queried, () =>
+      matchesFrom(element, compounds, combinators, compounds.length - 1, scope, limit, expanded || scoped, expanded || widensRoot, widensRoot ? widenForScope(queryRoot) : queryRoot, light)));
   };
-  const anchorCache = new WeakMap<QueryRoot, Map<string, Element[]>>();
-  const layoutAnchors = (queryRoot: QueryRoot, innerSelector: string, light: boolean): Element[] => {
-    let byKey = anchorCache.get(queryRoot);
+  const hasLeadingCombinator = (source: string): boolean => {
+    let quote = '';
+    let bracketDepth = 0;
+    let atStart = true;
+    for (let index = 0; index < source.length; index += 1) {
+      const char = source[index]!;
+      if (char === '\\') {
+        index = cssEscapeEnd(source, index) - 1;
+        atStart = false;
+        continue;
+      }
+      if (quote !== '') {
+        if (char === quote) quote = '';
+        continue;
+      }
+      if (char === '/' && source[index + 1] === '*') {
+        const end = source.indexOf('*/', index + 2);
+        index = end === -1 ? source.length : end + 1;
+        continue;
+      }
+      if (/[ \t\n\f\r]/.test(char)) continue;
+      if (char === '"' || char === "'") {
+        quote = char;
+        atStart = false;
+        continue;
+      }
+      if (char === '[') bracketDepth += 1;
+      else if (char === ']' && bracketDepth > 0) bracketDepth -= 1;
+      const combinator = char === '>' || char === '+' || char === '~';
+      if (bracketDepth === 0 && atStart && combinator) return true;
+      atStart = bracketDepth === 0 && (char === '(' || char === ',');
+    }
+    return false;
+  };
+  const bindsScopeCache = new Map<string, boolean>();
+  const bindsScope = (innerSelector: string): boolean => {
+    let binds = bindsScopeCache.get(innerSelector);
+    if (binds === undefined) {
+      binds = hasScopePseudo(innerSelector, true) || hasLeadingCombinator(innerSelector);
+      bindsScopeCache.set(innerSelector, binds);
+    }
+    return binds;
+  };
+  const cacheFor = <T>(cache: WeakMap<QueryRoot, WeakMap<object, Map<string, T>>>, queryRoot: QueryRoot, bound: Element | null, innerSelector: string): Map<string, T> => {
+    let byBound = cache.get(queryRoot);
+    if (byBound === undefined) {
+      byBound = new WeakMap();
+      cache.set(queryRoot, byBound);
+    }
+    const boundKey = bound !== null && bindsScope(innerSelector) ? bound : queryRoot;
+    let byKey = byBound.get(boundKey);
     if (byKey === undefined) {
       byKey = new Map();
-      anchorCache.set(queryRoot, byKey);
+      byBound.set(boundKey, byKey);
     }
+    return byKey;
+  };
+  const anchorCache = new WeakMap<QueryRoot, WeakMap<object, Map<string, Element[]>>>();
+  const layoutAnchors = (queryRoot: QueryRoot, bound: Element | null, innerSelector: string, light: boolean): Element[] => {
+    const byKey = cacheFor(anchorCache, queryRoot, bound, innerSelector);
     const cacheKey = `${light ? 'L:' : 'D:'}${innerSelector}`;
     let cached = byKey.get(cacheKey);
     if (cached === undefined) {
-      cached = css(queryRoot, innerSelector, light);
+      cached = css(queryRoot, innerSelector, light, bound);
       byKey.set(cacheKey, cached);
     }
     return cached;
   };
-  const nthMatchCache = new WeakMap<QueryRoot, Map<string, Element | null>>();
-  const nthMatchPick = (queryRoot: QueryRoot, innerSelector: string, index: number, light: boolean): Element | null => {
-    let byKey = nthMatchCache.get(queryRoot);
-    if (byKey === undefined) {
-      byKey = new Map();
-      nthMatchCache.set(queryRoot, byKey);
-    }
+  const nthMatchCache = new WeakMap<QueryRoot, WeakMap<object, Map<string, Element | null>>>();
+  const nthMatchPick = (queryRoot: QueryRoot, bound: Element | null, innerSelector: string, index: number, light: boolean): Element | null => {
+    const byKey = cacheFor(nthMatchCache, queryRoot, bound, innerSelector);
     const key = `${light ? 'L' : 'D'}:${index}:${innerSelector}`;
     if (byKey.has(key)) return byKey.get(key)!;
-    const picked = css(queryRoot, innerSelector, light)[index - 1] ?? null;
+    const picked = css(queryRoot, innerSelector, light, bound)[index - 1] ?? null;
     byKey.set(key, picked);
     return picked;
   };
+  const nestedScopeCache = new WeakMap<Element, Map<string, ReadonlySet<Element>>>();
+  const matchesBase = (element: Element, compound: string, scope: Element | null): boolean => {
+    if (hasScopePseudo(compound)) return element === scope && elMatches(element, replaceScopePseudo(compound));
+    if (!hasScopePseudo(compound, true)) return elMatches(element, compound);
+    if (scope === null) return false;
+    if (element === scope) return elMatches(element, compound);
+    let byCompound = nestedScopeCache.get(scope);
+    if (byCompound === undefined) {
+      byCompound = new Map();
+      nestedScopeCache.set(scope, byCompound);
+    }
+    let matched = byCompound.get(compound);
+    if (matched === undefined) {
+      matched = new Set(rawQuerySelectorAll.call(scope, compound));
+      byCompound.set(compound, matched);
+    }
+    return matched.has(element);
+  };
+  let layoutScores: Map<Element, number> | undefined;
+  let leadIs: { readonly pseudo: PwPseudo; readonly scores: Map<Element, number> | undefined } | undefined;
+  const withLayoutScores = <T,>(scores: Map<Element, number> | undefined, run: () => T): T => {
+    const outer = layoutScores;
+    layoutScores = scores;
+    const result = run();
+    layoutScores = outer;
+    return result;
+  };
+  let lightRoot: Node | undefined;
+  const queryingIn = <T,>(root: Node | undefined, run: () => T): T => {
+    const outer = lightRoot;
+    lightRoot = root;
+    const result = run();
+    lightRoot = outer;
+    return result;
+  };
+  const leadOf = (compound: { readonly css: string; readonly pseudos: readonly PwPseudo[] }): PwPseudo | undefined =>
+    (compound.css === '*' ? compound.pseudos.find((p) => p.kind === 'is' || p.kind === 'light' || p.kind === 'nth-match') : undefined);
   const matchesCompound = (
     element: Element,
     parsed: { readonly css: string; readonly pseudos: readonly PwPseudo[] },
     scope: Element | null,
     limit: Element | null,
-    allowLimit: boolean,
+    expanded: boolean,
     queryRoot: QueryRoot,
     light = false,
   ): boolean => {
     const { css: compound, pseudos } = parsed;
-    const baseOk = hasScopePseudo(compound)
-      ? element === scope && elMatches(element, replaceScopePseudo(compound))
-      : elMatches(element, compound);
-    if (!baseOk) return false;
+    const queried = lightRoot;
+    lightRoot = undefined;
+    const lead = queried === undefined ? undefined : leadOf(parsed);
+    if (lead?.kind === 'light' && rootNodeOf(element) !== queried) return false;
+    if (!matchesBase(element, compound, scope)) return false;
     for (const pseudo of pseudos) {
       if (pseudo.kind === 'visible') {
         if (!isVisible(element)) return false;
@@ -2432,15 +2695,18 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       } else if (pseudo.kind === 'has') {
         if (css(element, pseudo.arg, light).length === 0) return false;
       } else if (pseudo.kind === 'not') {
-        if (matchesSelectorList(element, pseudo.arg, scope, limit, allowLimit, queryRoot, light)) return false;
+        if (matchesSelectorList(element, pseudo.arg, scope, limit, expanded, queryRoot, light)) return false;
       } else if (pseudo.kind === 'is') {
-        if (!matchesSelectorList(element, pseudo.arg, scope, limit, allowLimit, queryRoot, light)) return false;
+        const matchesList = (): boolean => queryingIn(pseudo === lead ? queried : undefined, () => matchesSelectorList(element, pseudo.arg, scope, limit, expanded, queryRoot, light));
+        if (!(pseudo === leadIs?.pseudo ? withLayoutScores(leadIs.scores, matchesList) : matchesList())) return false;
       } else if (pseudo.kind === 'light') {
-        if (!matchesSelectorList(element, pseudo.arg, scope, limit, allowLimit, queryRoot, true)) return false;
+        if (!matchesSelectorList(element, pseudo.arg, scope, limit, expanded, queryRoot, true)) return false;
       } else if (pseudo.kind === 'nth-match') {
-        if (element !== nthMatchPick(queryRoot, pseudo.arg, pseudo.index, light)) return false;
+        if (element !== nthMatchPick(queryRoot, scope, pseudo.arg, pseudo.index, light)) return false;
       } else if (isLayoutPseudo(pseudo)) {
-        if (layoutScore(pseudo.kind, element, layoutAnchors(queryRoot, pseudo.arg, light), pseudo.maxDistance) === undefined) return false;
+        const score = layoutScore(pseudo.kind, element, layoutAnchors(queryRoot, scope, pseudo.arg, light), pseudo.maxDistance);
+        if (score === undefined) return false;
+        layoutScores?.set(element, score);
       }
     }
     return true;
@@ -2453,32 +2719,34 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     scope: Element | null,
     limit: Element | null,
     allowLimit: boolean,
+    expanded: boolean,
     queryRoot: QueryRoot,
     light = false,
   ): boolean => {
-    if (!allowLimit && element === limit) return false;
-    if (!matchesCompound(element, compounds[at]!, scope, limit, allowLimit, queryRoot, light)) return false;
+    if (element === limit && !(at === compounds.length - 1 ? allowLimit : expanded)) return false;
+    if (limit !== null && element === parentOf(limit)) return false;
+    if (!matchesCompound(element, compounds[at]!, scope, limit, expanded, queryRoot, light)) return false;
     if (at === 0) return true;
-    if (element === limit) return false;
+    if (element === limit && (element !== scope || (combinators[at - 1] !== '+' && combinators[at - 1] !== '~'))) return false;
     switch (combinators[at - 1]) {
       case '>': {
         const parent = light ? parentElOf(element) : parentOf(element);
-        return parent !== null && matchesFrom(parent, compounds, combinators, at - 1, scope, limit, allowLimit, queryRoot, light);
+        return parent !== null && matchesFrom(parent, compounds, combinators, at - 1, scope, limit, allowLimit, expanded, queryRoot, light);
       }
       case '+': {
         const previous = prevElSibling(element);
-        return previous !== null && matchesFrom(previous, compounds, combinators, at - 1, scope, limit, allowLimit, queryRoot, light);
+        return previous !== null && matchesFrom(previous, compounds, combinators, at - 1, scope, limit, allowLimit, expanded, queryRoot, light);
       }
       case '~': {
         for (let previous = prevElSibling(element); previous !== null; previous = prevElSibling(previous)) {
-          if (matchesFrom(previous, compounds, combinators, at - 1, scope, limit, allowLimit, queryRoot, light)) return true;
+          if (matchesFrom(previous, compounds, combinators, at - 1, scope, limit, allowLimit, expanded, queryRoot, light)) return true;
         }
         return false;
       }
       default: {
         for (let ancestor = light ? parentElOf(element) : parentOf(element); ancestor !== null; ancestor = light ? parentElOf(ancestor) : parentOf(ancestor)) {
-          if (matchesFrom(ancestor, compounds, combinators, at - 1, scope, limit, allowLimit, queryRoot, light)) return true;
-          if (ancestor === limit) break;
+          if (matchesFrom(ancestor, compounds, combinators, at - 1, scope, limit, allowLimit, expanded, queryRoot, light)) return true;
+          if (ancestor === limit || (limit !== null && ancestor === parentOf(limit))) break;
         }
         return false;
       }
@@ -2547,12 +2815,24 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     });
     validateItems(parsed);
   };
-  const css = (scope: QueryRoot, text: string, light = false): Element[] => {
+  const leadIsOf = (compound: { readonly css: string; readonly pseudos: readonly PwPseudo[] }): (PwPseudo & { readonly arg: string }) | undefined => {
+    const lead = leadOf(compound);
+    return lead?.kind === 'is' ? lead : undefined;
+  };
+  const sortsInDocOrder = (compound: { readonly css: string; readonly pseudos: readonly PwPseudo[] }): boolean => {
+    const lead = leadIsOf(compound);
+    if (lead === undefined) return false;
+    const args = split(lead.arg, (idx) => (lead.arg[idx] === ',' ? 1 : 0));
+    if (args.length > 1) return true;
+    const inner = complex(stripLeadingComments(args[0] ?? '').trim()).compounds.at(-1);
+    return inner !== undefined && sortsInDocOrder(parseCompound(inner));
+  };
+  const css = (scope: QueryRoot, text: string, light = false, bound?: Element | null): Element[] => {
     const trimmed = text.trim();
     const topNth = parseTopLevelNthMatch(trimmed);
     if (topNth !== null) {
       if (!/^[1-9]\d*$/.test(topNth.indexText)) throw new Error(`Invalid :nth-match index ${JSON.stringify(topNth.indexText)}`);
-      const picked = css(scope, topNth.inner, light)[Number(topNth.indexText) - 1];
+      const picked = css(scope, topNth.inner, light, bound)[Number(topNth.indexText) - 1];
       return picked === undefined ? [] : [picked];
     }
     const items = split(text, (index) => (text[index] === ',' ? 1 : 0)).map((item) => {
@@ -2592,35 +2872,40 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
             })));
       };
       const leadingSibling = reachesFollowingSibling(compounds, raw.combinators);
-      const terminal = compounds.at(-1)!;
-      const terminalLight = !light && terminal.css === '*'
-        && terminal.pseudos.find((p) => p.kind === 'is' || p.kind === 'light' || p.kind === 'nth-match')?.kind === 'light';
-      return { compounds, combinators: raw.combinators, scoped: hasOuterScope(compounds), leadingSibling, terminalLight };
+      const widensRoot = compounds.some((parsed) => hasScopePseudo(parsed.css, true));
+      return { compounds, combinators: raw.combinators, scoped: hasOuterScope(compounds), leadingSibling, widensRoot };
     });
     const scoped = items.some((item) => item.scoped);
     const isElementScope = nodeTypeOf(scope) === 1;
+    const widenedRoot = widenForScope(scope);
     const scopeRootNode = isElementScope ? rootNodeOf(scope) : scope;
-    const from = isElementScope ? (scope as Element) : ((scope as Partial<Document>).documentElement ?? null);
+    const ownScope = isElementScope && (bound === undefined || bound === scope);
+    const from = bound ?? (isElementScope ? (scope as Element) : ((scope as Partial<Document>).documentElement ?? null));
     if (scoped && from !== null && nodeTypeOf(rootNodeOf(from)) === 11 && (rootNodeOf(from) as ShadowRoot).mode === 'closed') return [];
     const limit = isElementScope ? (scope as Element) : null;
-    const useDocOrder = !light && (items.length > 1 || items.some((item) => {
-      const terminal = item.compounds.at(-1)!;
-      return terminal.css === '*' && terminal.pseudos.some((p) => p.kind === 'is');
-    }));
+    const useDocOrder = !light && (items.length > 1 || items.some((item) => sortsInDocOrder(item.compounds.at(-1)!)));
     const candidates: Element[] = [];
-    if (scoped && isElementScope) candidates.push(scope as Element);
+    if (scoped && ownScope) candidates.push(scope as Element);
     const deepTraversal = useDocOrder ? deepDocOrder : deep;
     const traverse = light ? shallow : deepTraversal;
     for (const el of traverse(scope)) candidates.push(el);
     const siblingCandidates = new Set<Element>();
-    if (isElementScope && items.some((item) => item.leadingSibling)) {
+    if (ownScope && items.some((item) => item.leadingSibling)) {
+      const lightFirst = !light && !useDocOrder;
+      const shadows: ShadowRoot[] = [];
+      const add = (el: Element): void => {
+        candidates.push(el);
+        siblingCandidates.add(el);
+      };
       for (let sibling = nextElSibling(scope as Element); sibling !== null; sibling = nextElSibling(sibling)) {
-        candidates.push(sibling);
-        siblingCandidates.add(sibling);
-        for (const el of light ? shallow(sibling) : deep(sibling)) {
-          candidates.push(el);
-          siblingCandidates.add(el);
+        for (const el of [sibling, ...(lightFirst || light ? shallow(sibling) : deepDocOrder(sibling))]) {
+          add(el);
+          const shadow = lightFirst ? shadowOf(el) : null;
+          if (shadow !== null) shadows.push(shadow);
         }
+      }
+      for (const shadow of shadows) {
+        for (const el of deep(shadow)) add(el);
       }
     }
     const hasPseudo = items.some((item) => item.compounds.some((c) => c.pseudos.length > 0));
@@ -2628,30 +2913,28 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       validateItems(items);
       if (candidates.length === 0) return [];
     }
-    if (!scoped && !hasPseudo && items.every((item) => item.combinators.length === 0)) return candidates.filter((element) => elMatches(element, text));
-    const matched = candidates.filter((element) => {
+    if (!scoped && !hasPseudo && !hasScopePseudo(text, true) && items.every((item) => item.combinators.length === 0)) return candidates.filter((element) => elMatches(element, text));
+    const scores = new Map<Element, number>();
+    const leadScores = new Map<Element, number>();
+    const soleTerminal = items.length === 1 ? items[0]!.compounds.at(-1) : undefined;
+    const lead = soleTerminal === undefined ? undefined : leadIsOf(soleTerminal);
+    const outerLead = leadIs;
+    leadIs = soleTerminal === undefined || lead === undefined ? undefined : { pseudo: lead, scores: sortsInDocOrder(soleTerminal) ? undefined : leadScores };
+    const matched = withLayoutScores(items.length === 1 ? scores : undefined, () => candidates.filter((element) => {
       const fromSibling = siblingCandidates.has(element);
       return items.some((item) => {
         if (fromSibling && !item.leadingSibling) return false;
-        if (item.terminalLight && rootNodeOf(element) !== scopeRootNode) return false;
-        return matchesFrom(element, item.compounds, item.combinators, item.compounds.length - 1, from, limit, item.scoped, scope, light);
+        return queryingIn(light ? undefined : scopeRootNode, () =>
+          matchesFrom(element, item.compounds, item.combinators, item.compounds.length - 1, from, limit, item.scoped, item.widensRoot, item.widensRoot ? widenedRoot : scope, light));
       });
-    });
-    const layoutPseudos = items.length === 1
-      ? items[0]!.compounds.at(-1)!.pseudos.filter(isLayoutPseudo)
-      : [];
-    let ordered = matched;
-    if (layoutPseudos.length > 0) {
-      const scoreOf = (el: Element): number => {
-        let total = 0;
-        for (const p of layoutPseudos) {
-          total += layoutScore(p.kind, el, layoutAnchors(scope, p.arg, light), p.maxDistance) ?? Number.MAX_SAFE_INTEGER;
-        }
-        return total;
-      };
-      ordered = matched.map((el, at) => ({ el, score: scoreOf(el), at })).toSorted((a, b) => a.score - b.score || a.at - b.at).map(({ el }) => el);
-    }
-    return ordered;
+    }));
+    leadIs = outerLead;
+    if (scores.size === 0 && leadScores.size === 0) return matched;
+    const rank = (byElement: ReadonlyMap<Element, number>, el: Element): number => byElement.get(el) ?? Number.MAX_SAFE_INTEGER;
+    return matched
+      .map((el, at) => ({ el, at }))
+      .toSorted((a, b) => rank(scores, a.el) - rank(scores, b.el) || rank(leadScores, a.el) - rank(leadScores, b.el) || a.at - b.at)
+      .map(({ el }) => el);
   };
   const queryText = (scope: QueryRoot, body: string, light = false): Element[] => {
     const trimmed = body.trim();
@@ -2922,9 +3205,10 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       if (type === 'search') return 'searchbox';
       return type === 'hidden' ? null : 'textbox';
     };
+    const rawAriaLabelledByElements: ((this: Element) => readonly Element[] | null) | undefined = Object.getOwnPropertyDescriptor(Element.prototype, 'ariaLabelledByElements')?.get;
     const hasLandmarkName = (el: Element): boolean => {
       if (hasAttr(el, 'aria-label') || hasAttr(el, 'aria-labelledby')) return true;
-      const labelledBy = (el as Element & { ariaLabelledByElements?: readonly Element[] | null }).ariaLabelledByElements;
+      const labelledBy = rawAriaLabelledByElements?.call(el);
       return (labelledBy?.length ?? 0) > 0;
     };
     const nativeRoleOf = (el: Element): string | null => {
@@ -2945,9 +3229,8 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         case 'header':
         case 'footer': {
           for (let at = parentOf(el); at !== null; at = parentOf(at)) {
-            if (SECTIONING_TAGS.has(tagOf(at).toLowerCase())) return null;
             const atRole = explicitRoleOf(at);
-            if (atRole !== null && SECTIONING_ROLES.has(atRole)) return null;
+            if (atRole !== null ? SECTIONING_ROLES.has(atRole) : SECTIONING_TAGS.has(tagOf(at).toLowerCase())) return null;
           }
           return tag === 'header' ? 'banner' : 'contentinfo';
         }
@@ -3043,9 +3326,10 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       }
       const style = getComputedStyle(el);
       if (style.display === 'contents') {
-        for (let child = firstChildOf(el); child !== null; child = nextSiblingOf(child)) {
+        const assigned = el instanceof HTMLSlotElement ? el.assignedNodes() : [];
+        for (const child of assigned.length > 0 ? assigned : Array.from(rawChildNodesOf(el))) {
           if (nodeTypeOf(child) === 1 && !isAriaHidden(child as Element)) return false;
-          if (nodeTypeOf(child) === 3 && style.visibility === 'visible') {
+          if (nodeTypeOf(child) === 3) {
             const range = ownerDocOf(el).createRange();
             range.selectNode(child);
             const box = range.getBoundingClientRect();
@@ -3056,18 +3340,40 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       }
       return !elCheckVisible(el);
     };
+    const cssContentTextOf = (el: Element, style: CSSStyleDeclaration, pseudo: boolean): string | null => {
+      if (style.display === 'none' || style.visibility === 'hidden') return null;
+      const value = style.content;
+      if (value === '' || value === 'none' || value === 'normal') return null;
+      const tokens: string[] = [];
+      const token = /\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[-\w]+\((?:[^()"']|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')*\)|\/|[-\w]+)/gy;
+      let match: RegExpExecArray | null;
+      let end = 0;
+      while ((match = token.exec(value)) !== null) {
+        tokens.push(match[1]!);
+        end = token.lastIndex;
+      }
+      if (value.slice(end).trim() !== '' || (!pseudo && !tokens.includes('/'))) return null;
+      let text = '';
+      for (const part of tokens.slice(tokens.lastIndexOf('/') + 1)) {
+        const attribute = /^attr\(\s*([-\w]+)\s*\)$/.exec(part);
+        if (attribute !== null) text += getAttr(el, attribute[1]!) ?? '';
+        else if (part.startsWith('"') || part.startsWith("'")) text += unquote(part, true);
+        else return null;
+      }
+      return text;
+    };
     const pseudoContentOf = (el: Element, pseudo: '::before' | '::after'): string => {
-      const raw = getComputedStyle(el, pseudo).content;
-      if (!raw || raw === 'none' || raw === 'normal') return '';
-      if ((raw.startsWith('"') && raw.endsWith('"')) || (raw.startsWith("'") && raw.endsWith("'"))) return unquote(raw);
-      return '';
+      const style = getComputedStyle(el, pseudo);
+      const text = cssContentTextOf(el, style, true);
+      if (text === null) return '';
+      return style.display === 'inline' ? text : ` ${text} `;
     };
     const RANGE_ROLES = new Set(['progressbar', 'scrollbar', 'slider', 'spinbutton', 'meter']);
     const embeddedControlValueOf = (el: Element, visited: Set<Element>, inReference: boolean, hiddenAllowed: boolean): string | null => {
       const role = implicitRoleOf(el);
       if (role === null) return null;
+      if (el instanceof HTMLInputElement && el.type === 'password') return '';
       if (role === 'textbox' || role === 'searchbox') {
-        if (el instanceof HTMLInputElement && el.type === 'password') return '';
         return el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement ? el.value : (textContentOf(el) ?? '');
       }
       if (role === 'combobox' || role === 'listbox') {
@@ -3119,7 +3425,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       return owned;
     };
     const labelledByTargetsOf = (el: Element): readonly Element[] => {
-      const reflected = (el as Element & { ariaLabelledByElements?: readonly Element[] | null }).ariaLabelledByElements;
+      const reflected = rawAriaLabelledByElements?.call(el);
       if (reflected !== undefined && reflected !== null && reflected.length > 0) return Array.from(reflected);
       const labelledBy = getAttr(el, 'aria-labelledby');
       if (!labelledBy) return [];
@@ -3134,7 +3440,9 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     const svgTitleOf = (el: Element): string | null => {
       if (namespaceOf(el) !== 'http://www.w3.org/2000/svg') return null;
       for (let child = firstElChild(el); child !== null; child = nextElSibling(child)) {
-        if (namespaceOf(child) === 'http://www.w3.org/2000/svg' && tagOf(child).toLowerCase() === 'title') return textContentOf(child);
+        if (namespaceOf(child) === 'http://www.w3.org/2000/svg' && tagOf(child).toLowerCase() === 'title') {
+          return rawAccTextOf(child, new Set(), true, includeHidden || isAriaHidden(child), false);
+        }
       }
       return null;
     };
@@ -3149,7 +3457,11 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     const visibilityHidesFromName = (element: Element, style: CSSStyleDeclaration): boolean =>
       style.display !== 'contents' && style.visibility !== 'visible' && !(element instanceof HTMLOptionElement && elClosest(element, 'select') !== null);
     const hiddenFromName = (element: Element, style: CSSStyleDeclaration): boolean =>
-      getAttr(element, 'aria-hidden')?.toLowerCase() === 'true' || style.display === 'none' || visibilityHidesFromName(element, style);
+      getAttr(element, 'aria-hidden')?.toLowerCase() === 'true'
+      || style.display === 'none'
+      || visibilityHidesFromName(element, style)
+      || (style.display === 'contents' && !(element instanceof HTMLSlotElement) && shadowOf(element) === null && isAriaHidden(element));
+    const ownedHiddenFromName = (element: Element, style: CSSStyleDeclaration): boolean => hiddenFromName(element, style) || isAriaHidden(element);
     const rawAccTextOf = (el: Element, visited: Set<Element>, inReference = false, hiddenAllowed = false, embedded = false, fromContent = false, inDescription?: boolean): string => {
       if (skipForText(el) || visited.has(el)) return '';
       visited.add(el);
@@ -3162,7 +3474,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
           if (refParts.length > 0) return refParts.join(' ');
         }
       }
-      if (embedded) {
+      if ((embedded || inReference) && !labelledByTargetsOf(el).includes(el)) {
         const embeddedVal = embeddedControlValueOf(el, visited, inReference, hiddenAllowed);
         if (embeddedVal !== null) return embeddedVal;
       }
@@ -3178,17 +3490,12 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         }
         return getAttr(el, 'alt') ?? getAttr(el, 'title') ?? '';
       }
-      if (el instanceof HTMLInputElement && (el.type === 'button' || el.type === 'submit' || el.type === 'reset')) {
-        if (el.value.trim() !== '') return el.value.trim();
-        if (el.type === 'submit') return 'Submit';
-        if (el.type === 'reset') return 'Reset';
-        const btnTitle = getAttr(el, 'title');
-        return btnTitle === null ? '' : btnTitle.trim();
-      }
-      if (embedded) {
-        const native = nativeControlTextOf(el, visited);
-        if (native !== null) return native;
-      }
+      const buttonInput = buttonInputTextOf(el);
+      if (buttonInput !== null) return buttonInput;
+      const figcaption = figcaptionTextOf(el, presentational, visited, inReference, hiddenAllowed, inDescription);
+      if (figcaption !== null) return figcaption;
+      const controlText = controlTextOf(el, presentational, visited, embedded, inDescription === true);
+      if (controlText !== null) return controlText;
       const svgTitle = presentational ? null : svgTitleOf(el);
       if (svgTitle !== null) return svgTitle;
       if (el instanceof HTMLOptionElement || el instanceof HTMLOptGroupElement) {
@@ -3198,7 +3505,10 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       const parts: string[] = [];
       const before = pseudoContentOf(el, '::before');
       if (before !== '') parts.push(before);
+      const ownContent = cssContentTextOf(el, getComputedStyle(el), false);
+      if (ownContent !== null) parts.push(ownContent);
       const childNodesOf = (node: Element): ChildNode[] => {
+        if (ownContent !== null) return [];
         if (node instanceof HTMLSlotElement) {
           const assigned = node.assignedNodes();
           if (assigned.length > 0) return assigned as ChildNode[];
@@ -3248,6 +3558,9 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
             if (child !== undefined) {
               const caption = normalizeText(rawAccTextOf(child, visited, inReference, hiddenAllowed || isAriaHidden(child), false, false));
               if (caption !== '') childLabel = caption;
+            } else if (childTag === 'table') {
+              const summary = getAttr(childEl, 'summary');
+              if (summary !== null && summary !== '') childLabel = summary;
             }
           }
           if (childLabel === null && !(childTag === 'table' && addsContentToName(childRole))) {
@@ -3285,7 +3598,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
           if (v !== '') parts.push(v);
         } else if (nodeTypeOf(child) === 1) {
           const childEl = child as Element;
-          if (childEl instanceof SVGTitleElement || childEl instanceof SVGDescElement) continue;
+          if (!hiddenAllowed && (childEl instanceof SVGTitleElement || childEl instanceof SVGDescElement)) continue;
           const childStyle = getComputedStyle(childEl);
           if (!hiddenAllowed && hiddenFromName(childEl, childStyle)) {
             visited.add(childEl);
@@ -3294,14 +3607,14 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
           appendDescendant(childEl, childStyle);
         }
       }
-      const owns = getAttr(el, 'aria-owns');
+      const owns = ownContent === null ? getAttr(el, 'aria-owns') : null;
       if (owns !== null && owns.trim() !== '') {
         const root = rootNodeOf(el) as Document | ShadowRoot;
         for (const id of owns.trim().split(/\s+/)) {
           const owned = 'getElementById' in root ? root.getElementById(id) : ownerDocOf(el).getElementById(id);
           if (owned === null || visited.has(owned)) continue;
           const ownedStyle = getComputedStyle(owned);
-          if (!hiddenAllowed && hiddenFromName(owned, ownedStyle)) continue;
+          if (!hiddenAllowed && ownedHiddenFromName(owned, ownedStyle)) continue;
           appendDescendant(owned, ownedStyle);
         }
       }
@@ -3338,6 +3651,25 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     ]);
     const PLACEHOLDER_INPUT_TYPES = new Set(['text', 'password', 'number', 'search', 'tel', 'email', 'url']);
     const NATIVE_CONTROL_TAGS = new Set(['INPUT', 'TEXTAREA', 'SELECT', 'METER', 'PROGRESS']);
+    const outputTextOf = (el: Element, presentational: boolean, visited: Set<Element>): string | null => {
+      if (presentational || tagOf(el) !== 'OUTPUT' || labelledByTargetsOf(el).length > 0) return null;
+      const labels = labelsOf(el);
+      if (labels.length === 0) return getAttr(el, 'title') ?? '';
+      return labels.map((label) => normalizeText(rawAccTextOf(label, visited, false, includeHidden || isAriaHidden(label), false))).filter(Boolean).join(' ');
+    };
+    const buttonInputTextOf = (el: Element): string | null => {
+      if (!(el instanceof HTMLInputElement && (el.type === 'button' || el.type === 'submit' || el.type === 'reset'))) return null;
+      const value = inputValueOf(el).trim();
+      if (value !== '') return value;
+      if (el.type === 'submit') return 'Submit';
+      if (el.type === 'reset') return 'Reset';
+      const btnTitle = getAttr(el, 'title');
+      return btnTitle === null ? '' : btnTitle.trim();
+    };
+    const figcaptionTextOf = (el: Element, presentational: boolean, visited: Set<Element>, inReference: boolean, hiddenAllowed: boolean, inDescription: boolean | undefined): string | null => {
+      const caption = !presentational && tagOf(el) === 'FIGURE' && labelledByTargetsOf(el).length === 0 ? namingChild(el, 'figure') : undefined;
+      return caption === undefined ? null : rawAccTextOf(caption, visited, inReference, hiddenAllowed || isAriaHidden(caption), false, false, inDescription);
+    };
     const nativeControlTextOf = (el: Element, visited: Set<Element>): string | null => {
       if (isPresentationalRole(implicitRoleOf(el))) return null;
       const labels = labelsOf(el);
@@ -3350,6 +3682,10 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       const placeholderNamed = tagOf(el) === 'TEXTAREA' || (el instanceof HTMLInputElement && PLACEHOLDER_INPUT_TYPES.has(el.type));
       if (title !== '' || !placeholderNamed) return title;
       return (getAttr(el, 'placeholder') ?? '').trim();
+    };
+    const controlTextOf = (el: Element, presentational: boolean, visited: Set<Element>, embedded: boolean, inDescription: boolean): string | null => {
+      const native = embedded || (inDescription && labelledByTargetsOf(el).length === 0);
+      return outputTextOf(el, presentational, visited) ?? (native ? nativeControlTextOf(el, visited) : null);
     };
     const accTextOf = (el: Element, inReference = false, fromContent = false): string => normalizeText(rawAccTextOf(el, new Set(), inReference, includeHidden, false, fromContent));
     const nameOf = (el: Element, role: string): string => {
@@ -3370,7 +3706,8 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       if (isHtmlNs && local === 'input') {
         const input = el as Partial<HTMLInputElement>;
         if (input.type === 'button' || input.type === 'submit' || input.type === 'reset') {
-          if (typeof input.value === 'string' && input.value.trim() !== '') return normalizeText(input.value);
+          const value = inputValueOf(el as HTMLInputElement);
+          if (value.trim() !== '') return normalizeText(value);
           if (input.type === 'submit') return 'Submit';
           if (input.type === 'reset') return 'Reset';
           const btnTitle = getAttr(el, 'title');
@@ -3379,11 +3716,15 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       }
       const labels = labelsOf(el);
       if (labels.length > 0) {
-        const joined = labels.map((label) => normalizeText(rawAccTextOf(label, new Set([el]), false, includeHidden || isAriaHidden(label), false))).filter(Boolean).join(' ');
+        const joined = labels
+          .filter((label) => !labels.some((outer) => outer !== label && outer.contains(label)))
+          .map((label) => normalizeText(rawAccTextOf(label, new Set([el]), false, includeHidden || isAriaHidden(label), false)))
+          .filter(Boolean)
+          .join(' ');
         if (joined !== '') return joined;
       }
       if (isHtmlNs && local === 'input' && (el as Partial<HTMLInputElement>).type === 'file') return 'Choose File';
-      const captionElement = namingChild(el, tag);
+      const captionElement = tag === 'table' || labelledByTargets.length === 0 ? namingChild(el, tag) : undefined;
       if (captionElement !== undefined) {
         const caption = normalizeText(rawAccTextOf(captionElement, new Set([el]), false, includeHidden || isAriaHidden(captionElement), false));
         if (caption !== '') return caption;

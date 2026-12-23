@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer, type Server } from 'node:http';
+import { createServer, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -11,6 +11,7 @@ import { missingBrowserLibraries } from '../../src/install.ts';
 import { ChromiumWorker } from '../../src/chromium/worker.ts';
 import { surfaceOf, web } from '../../src/engine.ts';
 import { WebWorker } from '../../src/worker.ts';
+import { closeRemoteChrome, launchRemoteChrome } from '../helpers/cdp-host.ts';
 import { call } from '../helpers/harness.ts';
 
 let hasWebKit = existsSync(webkit.executablePath());
@@ -30,8 +31,25 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
 
   beforeAll(async () => {
     let loaded = false;
+    let releases = 0;
+    const held: ServerResponse[] = [];
+    const release = () => {
+      while (releases > 0 && held.length > 0) {
+        releases -= 1;
+        held.shift()!.end();
+      }
+    };
     server = createServer((request, response) => {
       if (request.url === '/empty') return void response.writeHead(204).end();
+      if (request.url === '/held') {
+        held.push(response);
+        return release();
+      }
+      if (request.url === '/release') {
+        releases += 1;
+        release();
+        return void response.writeHead(204).end();
+      }
       if (request.url === '/download') return void response.writeHead(200, { 'Content-Disposition': 'attachment; filename="report.csv"' }).end('a,b');
       if (request.url === '/hangs') return;
       if (request.url === '/hangs-on-reload') {
@@ -50,8 +68,8 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
         </script>`);
         return;
       }
-      if (request.url === '/lazy-editor' || request.url === '/lazy-editor?microtask') {
-        response.end(`<!doctype html><label>Formula bar <input value="Total"></label><script>
+      if (request.url === '/lazy-editor' || request.url === '/lazy-editor?microtask' || request.url === '/lazy-editor?date') {
+        response.end(`<!doctype html><label>Formula bar <input ${request.url.endsWith('?date') ? 'type="date"' : 'value="Total"'}></label><script>
           const original = document.querySelector('input');
           const upgrade = () => {
             const upgraded = original.cloneNode();
@@ -61,6 +79,29 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
           };
           original.addEventListener('focus', ${request.url.endsWith('?microtask') ? '() => queueMicrotask(upgrade)' : 'upgrade'}, { once: true });
         </script>`);
+        return;
+      }
+      if (request.url === '/checkout') {
+        response.end(`<!doctype html><label>Tip <input id="tip"></label><div id="slot"><iframe src="/pay"></iframe></div><script>
+          tip.onchange = () => { slot.innerHTML = '<iframe src="/pay"></iframe>'; };
+        </script>`);
+        return;
+      }
+      if (request.url === '/checkout?cross-site') {
+        const pay = `http://localhost:${request.socket.localPort}/pay`;
+        response.end(`<!doctype html><label>Tip <input id="tip"></label><div id="slot"><iframe src="${pay}?held"></iframe></div><script>
+          tip.onchange = () => { slot.innerHTML = '<iframe src="${pay}"></iframe>'; fetch('/release'); };
+        </script>`);
+        return;
+      }
+      if (request.url === '/pay' || request.url === '/pay?held') {
+        response.end(`<!doctype html><label>Card number <input></label><script>
+          if (location.search === '?held') addEventListener('focusin', () => { const held = new XMLHttpRequest(); held.open('GET', '/held', false); held.send(); });
+        </script>`);
+        return;
+      }
+      if (request.url === '/placeholder-field') {
+        response.end(`<!doctype html><input id="temp" placeholder="Add item" onfocus="const field = document.createElement('input'); field.id = 'sku'; this.replaceWith(field); field.focus();">`);
         return;
       }
       if (request.url === '/equation') {
@@ -361,6 +402,33 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
       await expect(context.screen.navigate('/empty')).rejects.toMatchObject({ code: 'ACTION_FAILED' });
       await expect(context.screen.navigate('/download')).rejects.toMatchObject({ code: 'ACTION_FAILED' });
     });
+
+    it.runIf(available && browser !== 'webkit')(`taps from the border inset of SVG embedded HTML in ${browser}`, async () => {
+      await using context = await launch(web({ browser, app: { url } }));
+      await context.app.open();
+      for (const [caseZoom, caseViewBox, caseScale] of [[1, '0 0 200 100', 2], [2, '0 0 200 100', 1], [2, '0 0 400 200', 3]] as const) {
+        await context.screen.evaluate(({ zoom, viewBox, scale }) => {
+          document.body.style.margin = '80px';
+          document.body.innerHTML = `
+            <div style="zoom:${zoom}">
+              <svg width="200" height="100" viewBox="${viewBox}">
+                <g transform="scale(${scale})">
+                  <foreignObject width="100" height="60">
+                    <div id="target" style="border:5px solid;width:30px;height:20px">
+                      <button id="inside" style="display:block;width:30px;height:20px;border:0;padding:0">OK</button>
+                    </div>
+                  </foreignObject>
+                </g>
+              </svg>
+            </div>`;
+          document.body.dataset.clicked = '';
+          document.getElementById('inside')!.addEventListener('click', () => { document.body.dataset.clicked = 'inside'; });
+          return null;
+        }, { zoom: caseZoom, viewBox: caseViewBox, scale: caseScale });
+        await context.screen.locator('#target').tap({ position: { x: 2, y: 2 } });
+        expect(await context.screen.evaluate(() => document.body.dataset.clicked ?? ''), `zoom ${caseZoom}, viewBox ${caseViewBox}, scale ${caseScale}`).toBe('inside');
+      }
+    });
   }
 
   it('retries the app URL after a failed first navigation and respects an explicit blank page', async () => {
@@ -477,7 +545,7 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     expect(await context.screen.url()).toBe(`${url}/?step=pay`);
   });
 
-  it('reaches the copy the app swaps in for a field as it takes focus, for focus(), press() and fill()', async () => {
+  it('reaches the field the app swaps in as it takes focus, for focus(), press() and fill()', async () => {
     await using context = await open();
     const formula = context.screen.getByRole('textbox', { name: 'Formula bar' });
     const focusedSelection = () => context.screen.evaluate(() => {
@@ -496,6 +564,36 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     await context.screen.navigate('/lazy-editor?microtask');
     await formula.fill('Sum');
     expect(await context.screen.evaluate(() => document.querySelector('input')!.value)).toBe('Sum');
+    await context.screen.navigate('/lazy-editor?date');
+    await context.screen.getByLabel('Formula bar').fill('2027-04-14');
+    expect(await context.screen.evaluate(() => document.querySelector('input')!.value)).toBe('2027-04-14');
+    await context.screen.navigate('/placeholder-field');
+    await context.screen.locator('#temp').fill('Coffee');
+    expect(await context.screen.locator('#sku').inputValue()).toBe('Coffee');
+  });
+
+  it('acts in the frame the page mounts again as focus moves into the old one, for fill() and press(), in and out of process', async () => {
+    const chrome = await launchRemoteChrome(['--site-per-process']);
+    try {
+      const isolated = web({ connect: { cdpEndpoint: () => chrome.endpoint }, app: { url } });
+      for (const checkout of ['/checkout', '/checkout?cross-site']) {
+        await using context = checkout === '/checkout' ? await open() : await launch(isolated, { cwd: mkdtempSync(path.join(tmpdir(), 'e2e-web-launch-')) });
+        const frame = context.screen.frameLocator('iframe');
+        const card = frame.getByLabel('Card number');
+        const remountOnFocus = async () => {
+          await context.screen.navigate(checkout, { waitUntil: 'load' });
+          await context.screen.getByLabel('Tip').fill('5');
+        };
+        await remountOnFocus();
+        await card.fill('4242');
+        expect(await card.inputValue(), checkout).toBe('4242');
+        await remountOnFocus();
+        await card.press('4');
+        expect(await card.inputValue(), checkout).toBe('4');
+      }
+    } finally {
+      await closeRemoteChrome(chrome);
+    }
   });
 
   it('sends focus() and press() input to the field the focus handler hands focus to, even when it replaces the target', async () => {

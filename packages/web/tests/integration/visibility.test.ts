@@ -103,13 +103,13 @@ describe('the text of a visibility: hidden element', () => {
     await page.setContent(`
       <div id="kpi" style="visibility:hidden">$3150 <span style="visibility:visible">Pending</span></div>
       <p id="veiled" style="visibility:hidden">Saved<script>void 0</script></p>
-      <div id="unrendered" hidden style="visibility:hidden">Saved<script>void 0</script></div>
+      <div id="unrendered" hidden style="visibility:hidden">Shipping help. <noscript>Enable JavaScript to track your order.</noscript></div>
       <form id="named" style="visibility:hidden">Saved<input type="hidden" name="innerText"></form>
     `);
     const textOf = async (selector: string) => (await page.locator(selector).evaluate(readSemanticsFunction<typeof READ_OPTIONS.mode>, READ_OPTIONS)).text;
     expect(await textOf('#kpi')).toBe('Pending');
     expect(await textOf('#veiled')).toBe('Saved');
-    expect(await textOf('#unrendered')).toBe('Saved');
+    expect(await textOf('#unrendered')).toBe('Shipping help. Enable JavaScript to track your order.');
     expect(await textOf('#named')).toBe('Saved');
   });
 });
@@ -170,6 +170,8 @@ describe('the bounding box', () => {
     ['a rotated line', '<g transform="rotate(30 60 60)"><line id="box" x1="20" x2="100" y1="60" y2="60" stroke="teal" stroke-width="10"/></g>', { width: 82.94, height: 53.66 }],
     ['a non-scaling stroke in a scaled page', '<g transform="scale(3)"><line id="box" x1="10" x2="60" y1="20" y2="20" stroke="teal" stroke-width="4" vector-effect="non-scaling-stroke"/></g>', { width: 154, height: 4 }],
     ['a stroke width in percent', '<line id="box" x1="20" x2="240" y1="70" y2="70" stroke="teal" stroke-width="5%"/>', { width: 232.75, height: 12.75 }],
+    ['a stroke width that mixes units in calc()', '<line id="box" x1="20" x2="240" y1="70" y2="70" stroke="teal" stroke-width="calc(2px + 2%)"/>', { width: 227.1, height: 7.1 }],
+    ['a stroke width in percent of an SVG that CSS resizes', '<svg width="200" height="100" style="width:400px;height:200px"><line id="box" x1="20" x2="200" y1="60" y2="60" stroke="teal" stroke-width="10%"/></svg>', { width: 211.62, height: 31.62 }],
     ['a stroked rect with no height, which Chromium does not paint', '<rect id="box" x="30" y="40" width="20" height="0" stroke="teal" stroke-width="1"/>', { width: 0, height: 0 }],
     ['a stroked path with no data', '<path id="box" stroke="red" stroke-width="12"/>', { width: 0, height: 0 }],
     ['a moveto-only path, which Chromium grows by the miter limit', '<path id="box" d="M30,40" stroke="red" stroke-width="12"/>', { width: 48, height: 48 }],
@@ -183,6 +185,14 @@ describe('the bounding box', () => {
     for (const key of ['x', 'y', 'width', 'height'] as const) expect(reader![key], key).toBeCloseTo(playwright![key], 1);
     expect(reader!.width / 2).toBeCloseTo(size.width, 1);
     expect(reader!.height / 2).toBeCloseTo(size.height, 1);
+  });
+
+  it('of an SVG shape: a non-scaling polyline measured on the points an animation sets', async () => {
+    await page.setContent('<body style="margin:0"><svg width="200" height="100"><polyline id="box" points="20,90 120,80" fill="none" stroke="teal" stroke-width="4" vector-effect="non-scaling-stroke"><set attributeName="points" to="20,90 60,60 120,80 180,40" begin="0s"/></polyline></svg></body>');
+    await page.waitForFunction(() => document.querySelector<SVGPolylineElement>('#box')!.animatedPoints.numberOfItems === 4);
+    const { reader, playwright } = await boxOf('#box');
+    expect(reader).toEqual({ x: 12, y: 32, width: 176, height: 66 });
+    expect(reader).toEqual(playwright);
   });
 
   it('of an SVG shape: a stroked line under display: none', async () => {
@@ -398,12 +408,16 @@ describe('a read of content the page skips', () => {
     expect(after - before).toBeLessThan(10);
   });
 
-  it('reads past a custom element whose own checkVisibility throws', async () => {
+  it('reads past a custom element whose own checkVisibility throws or answers for something else', async () => {
     await page.setContent(`
       <probe-host><button>Inside</button></probe-host>
+      <probe-switch role="switch" aria-checked="false" tabindex="0">Weekend notifications</probe-switch>
       <script>
         customElements.define('probe-host', class extends HTMLElement {
           checkVisibility() { throw new Error('page checkVisibility'); }
+        });
+        customElements.define('probe-switch', class extends HTMLElement {
+          checkVisibility() { return false; }
         });
       </script>
     `);
@@ -413,5 +427,6 @@ describe('a read of content the page skips', () => {
       mode: { kind: 'all' as const, maxNodes: 10_000, idSeed: 1 },
     });
     expect(nodes.filter((node) => node.role === 'button').map((node) => [node.name, node.states.hidden])).toEqual([['Inside', false]]);
+    expect(nodes.filter((node) => node.role === 'switch').map((node) => [node.name, node.states.hidden])).toEqual([['Weekend notifications', false]]);
   });
 });

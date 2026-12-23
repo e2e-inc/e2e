@@ -41,6 +41,7 @@ it.each(['switch', 'cleanup', 'list', 'first', 'reset', 'close'])('rejects a sup
   const engine = defineEngine({
     name: 'reader',
     platform: 'reader',
+    appIdentity: () => 'reader',
     version: '1.0.0',
     start: startWith({
       observe: async () => {
@@ -108,6 +109,7 @@ it('keeps a window that a newer listing confirmed when an older listing without 
   const engine = defineEngine({
     name: 'reader',
     platform: 'reader',
+    appIdentity: () => 'reader',
     version: '1.0.0',
     start: startWith({
       observe: async () => {
@@ -577,6 +579,7 @@ it.each(['app.open', 'screen.navigate', 'overlapping reopen failures', 'navigati
   const engine = defineEngine({
     name: 'reader',
     platform: 'reader',
+    appIdentity: () => 'reader',
     version: '1.0.0',
     start: startWith({
       observe: async () => ({ root: { ref: { id: 'root', revision: '1' }, role: 'window' }, viewport: { width: 1, height: 1 } }),
@@ -643,6 +646,7 @@ it.each(['before', 'after'])('keeps a replacement delivered by a pre-reset listi
   const engine = defineEngine({
     name: 'reader',
     platform: 'reader',
+    appIdentity: () => 'reader',
     version: '1.0.0',
     start: startWith({
       observe: async () => ({ root: { ref: { id: 'root', revision: '1' }, role: 'window' }, viewport: { width: 1, height: 1 } }),
@@ -688,6 +692,7 @@ it('does not check for an old popup again after a swipe failed on the closed win
   const engine = defineEngine({
     name: 'reader',
     platform: 'reader',
+    appIdentity: () => 'reader',
     version: '1.0.0',
     start: startWith({
       actions: { kinds: ['swipe'] },
@@ -728,6 +733,7 @@ it.each(['unsupported', 'restart', 'navigation', 'navigation still pending', 'na
   const engine = defineEngine({
     name: 'reader',
     platform: 'reader',
+    appIdentity: () => 'reader',
     version: '1.0.0',
     start: startWith({
       actions: { kinds: ['swipe'] },
@@ -797,6 +803,7 @@ it.each([
   const engine = defineEngine({
     name: 'reader',
     platform: 'reader',
+    appIdentity: () => 'reader',
     version: '1.0.0',
     start: startWith({
       observe: async () => ({ root: { ref: { id: 'root', revision: '1' }, role: 'window' }, viewport: { width: 1, height: 1 } }),
@@ -847,6 +854,7 @@ it.each([
   const engine = defineEngine({
     name: 'reader',
     platform: 'reader',
+    appIdentity: () => 'reader',
     version: '1.0.0',
     start: startWith({
       observe: async () => ({ root: { ref: { id: 'root', revision: '1' }, role: 'window' }, viewport: { width: 1, height: 1 } }),
@@ -1079,6 +1087,7 @@ it.each(['close', 'reset', 'restore'])('checks the whole session after %s queues
   const engine = defineEngine({
     name: 'queued',
     platform: 'queued',
+    appIdentity: () => 'queued',
     version: '1.0.0',
     start: startWith({
       observe: async () => ({ root: { ref: { id: 'root', revision: '1' }, role: 'window' }, viewport: { width: 1, height: 1 } }),
@@ -1681,6 +1690,7 @@ it('releases windows on app close without a subsequent listing', async () => {
   const engine = defineEngine({
     name: 'reader',
     platform: 'reader',
+    appIdentity: () => 'reader',
     version: '1.0.0',
     start: startWith({
       observe: async () => ({ root: { ref: { id: 'root', revision: '1' }, role: 'window' }, viewport: { width: 1, height: 1 } }),
@@ -1853,6 +1863,7 @@ it.each([
   const engine = defineEngine({
     name: 'reader',
     platform: 'reader',
+    appIdentity: () => 'reader',
     version: '1.0.0',
     start: startWith({
       observe: async () => ({ root: { ref: { id: 'root', revision: '1' }, role: 'window' }, viewport: { width: 1, height: 1 } }),
