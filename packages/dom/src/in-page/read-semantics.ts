@@ -728,17 +728,17 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     return middle === null ? null : { transform, middle };
   });
 
-  const lineCasedText = (node: Text, transform: string, parent: Element, before: string): string => {
+  const lineCasedText = (node: Text, transform: string, parent: Element, before: string, from = 0): string => {
     const data = node.data;
     const first = firstLineOf(parent);
-    if (first === null) return casedText(data, transform, parent, before);
+    if (first === null) return casedText(data.slice(from), transform, parent, before);
     const range = ownerDocOf(parent).createRange();
     const onFirstLine = (end: number): boolean => {
       range.setStart(node, 0);
       range.setEnd(node, end);
       return Array.from(range.getClientRects()).every((rect) => rect.top < first.middle);
     };
-    let low = 0;
+    let low = from;
     let high = data.length;
     if (onFirstLine(high)) low = high;
     while (high - low > 1) {
@@ -746,7 +746,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       if (onFirstLine(mid)) low = mid;
       else high = mid;
     }
-    const head = casedText(data.slice(0, low), first.transform, parent, before);
+    const head = casedText(data.slice(from, low), first.transform, parent, before);
     return head + casedText(data.slice(low), transform, parent, before + head);
   };
 
@@ -828,13 +828,18 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     return null;
   };
 
-  const firstLetterCased = (el: Element, text: string): string => {
+  const FIRST_LETTER = /^[\s\p{Ps}\p{Pe}\p{Pi}\p{Pf}\p{Po}]*[\p{L}\p{N}]/u;
+
+  const firstLetterTransformOf = (el: Element): string | undefined => {
     const style = styleOf(el);
-    if (style === undefined || !/^(block|inline-block|list-item|flow-root|table-cell|table-caption)$/.test(style.display)) return text;
-    const transform = ownerDocOf(el).defaultView?.getComputedStyle(el, '::first-letter').textTransform;
-    if (transform === undefined || transform === style.textTransform) return text;
-    const [, lead = '', letter = ''] = /^([\s\p{Ps}\p{Pe}\p{Pi}\p{Pf}\p{Po}]*)([\p{L}\p{N}])/u.exec(text) ?? [];
-    return letter === '' ? text : lead + casedText(letter, transform, el, '') + text.slice(lead.length + letter.length);
+    if (style === undefined || !/^(block|inline-block|list-item|flow-root|table-cell|table-caption)$/.test(style.display)) return undefined;
+    const view = ownerDocOf(el).defaultView;
+    if (view === null) return undefined;
+    const transform = view.getComputedStyle(el, '::first-letter').textTransform;
+    if (transform === style.textTransform) return undefined;
+    const before = view.getComputedStyle(el, '::before');
+    const inFlow = before.float === 'none' && before.position !== 'absolute' && before.position !== 'fixed';
+    return inFlow && !/^(none|normal|"\s*")$/.test(before.content) ? undefined : transform;
   };
 
   const walkedTextOf = memoized((el: Element): { readonly text: string; readonly shadow: boolean } => {
@@ -845,9 +850,11 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     let text = '';
     let shadow = false;
     let drawn = false;
+    let firstLetter = firstLetterTransformOf(el);
     const add = (piece: string, draws = piece !== ''): void => {
       text += piece;
       drawn ||= draws;
+      if (piece.trim() !== '') firstLetter = undefined;
     };
     const read = (node: Node): void => {
       if (node.nodeType === 3) {
@@ -858,7 +865,9 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
         if (localOf(slot) === 'details' && isHtml(slot) && foldsBody(slot)) return;
         const data = (node as Text).data;
         const draws = data.trim() !== '' || drawsBox(node as Text);
-        const cased = lineCasedText(node as Text, style.textTransform, slot, text);
+        const head = firstLetter === undefined ? '' : (FIRST_LETTER.exec(data)?.[0] ?? '');
+        const lead = head === '' ? '' : casedText(head, firstLetter!, slot, text);
+        const cased = lead + lineCasedText(node as Text, style.textTransform, slot, text + lead, head.length);
         add(draws ? securedText(cased, style) : cased, draws);
         return;
       }
@@ -880,7 +889,8 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       shadow ||= inner.shadow;
       const block = isBlockLevel(style) && style.visibility === 'visible' && !skipsContents(node, style);
       if (block || (!inner.shadow && edgeBreakOf(node, false))) text += '\n';
-      add(inner.text);
+      const head = firstLetter === undefined ? '' : (FIRST_LETTER.exec(inner.text)?.[0] ?? '');
+      add(head === '' ? inner.text : casedText(head, firstLetter!, node, '') + inner.text.slice(head.length));
       if (style.display === 'table-cell' && nextBoxOf(node) === 'table-cell') text += '\t';
       if (style.display === 'table-row' && precedesRow(node)) text += '\n';
       if (block || (!inner.shadow && edgeBreakOf(node, true))) text += '\n';
@@ -890,7 +900,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     const root = openShadowOf(el);
     if (root !== null) childNodesOf(root).forEach(read);
     shadow ||= drawn;
-    return shadow || skipped ? { text: firstLetterCased(el, text), shadow } : { text: textOf(el), shadow };
+    return shadow || skipped ? { text, shadow } : { text: textOf(el), shadow };
   });
 
   const shadowTextOf = (el: Element): string => walkedTextOf(el).text;
