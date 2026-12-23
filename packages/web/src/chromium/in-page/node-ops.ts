@@ -2464,14 +2464,45 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     return items.some(({ compounds, combinators, scoped, widensRoot }) =>
       matchesFrom(element, compounds, combinators, compounds.length - 1, scope, limit, allowLimit || scoped, widensRoot ? widenForScope(queryRoot) : queryRoot, light));
   };
+  const hasLeadingCombinator = (source: string): boolean => {
+    let quote = '';
+    let bracketDepth = 0;
+    let atStart = true;
+    for (let index = 0; index < source.length; index += 1) {
+      const char = source[index]!;
+      if (char === '\\') {
+        index = cssEscapeEnd(source, index) - 1;
+        atStart = false;
+        continue;
+      }
+      if (quote !== '') {
+        if (char === quote) quote = '';
+        continue;
+      }
+      if (char === '/' && source[index + 1] === '*') {
+        const end = source.indexOf('*/', index + 2);
+        index = end === -1 ? source.length : end + 1;
+        continue;
+      }
+      if (/[ \t\n\f\r]/.test(char)) continue;
+      if (char === '"' || char === "'") {
+        quote = char;
+        atStart = false;
+        continue;
+      }
+      if (char === '[') bracketDepth += 1;
+      else if (char === ']' && bracketDepth > 0) bracketDepth -= 1;
+      const combinator = char === '>' || char === '+' || char === '~';
+      if (bracketDepth === 0 && atStart && combinator) return true;
+      atStart = bracketDepth === 0 && (char === '(' || char === ',');
+    }
+    return false;
+  };
   const bindsScopeCache = new Map<string, boolean>();
   const bindsScope = (innerSelector: string): boolean => {
     let binds = bindsScopeCache.get(innerSelector);
     if (binds === undefined) {
-      binds = split(innerSelector, (idx) => (innerSelector[idx] === ',' ? 1 : 0)).some((item) => {
-        const trimmedItem = stripLeadingComments(item).trim();
-        return /^[>+~]/.test(trimmedItem) || hasScopePseudo(trimmedItem);
-      });
+      binds = hasScopePseudo(innerSelector) || hasLeadingCombinator(innerSelector);
       bindsScopeCache.set(innerSelector, binds);
     }
     return binds;

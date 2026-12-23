@@ -553,6 +553,8 @@ describe('Chromium CDP selector and role-query parity', () => {
     await expectSameAsPlaywright('tr >> :scope > td:below(td:text-is("$20"))', ['fee-amount', 'fee']);
     await expectSameAsPlaywright('tr >> :scope > :nth-match(:scope > td, 2)', ['rent-amount', 'fee-amount']);
     await expectSameAsPlaywright('tr >> > td:right-of(> td:text-is("Rent"))', ['rent-amount']);
+    await expectSameAsPlaywright('tr >> > td:right-of(:nth-match(> td:text-is("Rent"), 1))', ['rent-amount']);
+    await expectSameAsPlaywright('tr >> > :nth-match(td:right-of(> td:text-is("Fee")), 1)', ['fee-amount']);
     await expectSameAsPlaywright('tr >> :nth-match(td, 1)', ['rent', 'fee']);
   });
 
