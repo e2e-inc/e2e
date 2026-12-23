@@ -108,7 +108,7 @@ impl Sink {
 
     /// Stops the stream on its own, as when the capture fails: JavaScript is told why once, and gets no frame after.
     /// A stream already stopped stays silent.
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(target_os = "macos")]
     pub fn fail(&self, error: String) {
         let mut pending = self.slot.pending.lock().unwrap_or_else(PoisonError::into_inner);
         // Under the lock `close` takes: a stop that ran first is never followed by a failure.
