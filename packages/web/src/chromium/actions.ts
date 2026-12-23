@@ -1045,6 +1045,7 @@ async function hover(step: Step): Promise<void> {
     if (objectId === null) throw stale('the element left the document before the pointer moved');
     watched = { page: step.page, frameId: step.frameId, objectId };
     await step.page.mouse.move(target.point.x, target.point.y, gesture(step.budget));
+    if (step.page.mouse.dragging()) return;
     const after = await op(watched, 'pointerReached');
     watched = undefined;
     if (!after.connected) {
