@@ -52,6 +52,8 @@ const PIXEL_FALLBACK_RESERVE_MS = 2_000;
 
 const MIN_PIXEL_RETRY_MS = 250;
 
+const OBSERVER_SILENCE_MS = 2_000;
+
 const MAX_LOCATED_REFS = 4_096;
 
 const NAVIGATION_RETRIES = 3;
@@ -1026,11 +1028,12 @@ export async function measureCdpViewportIntersection(page: CdpPage, ref: NodeRef
   const { home, objectId } = await resolveRef(page, registry, ref, objectGroup);
   try {
     const observed = page.callOn<ViewportIntersection | 'detached' | 'unsupported'>(home.frameId, objectId, `function () { return (${measureInPage.toString()})(this); }`);
-    const budget = Math.max(1, Math.min(2_000, call.timeoutMs / 2));
-    const measured = await withinBudget(observed, budget, call.signal, () => new FrameTimeout()).catch(async (cause: unknown) => {
-      if (!(cause instanceof FrameTimeout)) throw cause;
-      return page.callNodeOp(home.frameId, objectId, 'viewportIntersection', []);
-    });
+    const measured = call.timeoutMs < 2 * OBSERVER_SILENCE_MS
+      ? await raceAbort(observed, call.signal, 'read')
+      : await withinBudget(observed, OBSERVER_SILENCE_MS, call.signal, () => new FrameTimeout()).catch(async (cause: unknown) => {
+        if (!(cause instanceof FrameTimeout)) throw cause;
+        return page.callNodeOp(home.frameId, objectId, 'viewportIntersection', []);
+      });
     if (measured === 'detached') throw stale('node is detached; locate it again');
     if (measured === 'unsupported') throw new EngineError('UNSUPPORTED_CAPABILITY', 'the browser has no IntersectionObserver to measure the viewport with', { retryable: false });
     return measured;

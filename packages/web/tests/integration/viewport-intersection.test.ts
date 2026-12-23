@@ -79,6 +79,30 @@ describe('viewport intersection on the web engine', () => {
     expect(await measure('#secret')).toEqual({ intersects: true, ratio: 1 });
   });
 
+  it('waits for a slow observer on a short budget instead of reading clip-path or closed details content as shown', async () => {
+    await page.evaluate(() => {
+      document.body.insertAdjacentHTML('beforeend', `
+        <div id="clip-pathed" style="position: absolute; left: 200px; top: 200px; width: 80px; height: 80px; background: red; clip-path: inset(0 0 0 100%)"></div>
+        <details style="position: absolute; left: 200px; top: 300px"><summary>EXIF</summary><p id="folded">ISO 200</p></details>`);
+      const Native = window.IntersectionObserver;
+      Reflect.set(window, 'NativeIntersectionObserver', Native);
+      window.IntersectionObserver = class extends Native {
+        constructor(callback: IntersectionObserverCallback) {
+          super((entries, observer) => setTimeout(() => callback(entries, observer), 1_100));
+        }
+      };
+    });
+    try {
+      const short = call({ signal, timeoutMs: 2_000 });
+      expect(await handle.measureViewportIntersection(await locate('#clip-pathed'), short)).toEqual({ intersects: false, ratio: 0 });
+      expect(await handle.measureViewportIntersection(await locate('#folded'), short)).toEqual({ intersects: false, ratio: 0 });
+    } finally {
+      await page.evaluate(() => {
+        window.IntersectionObserver = Reflect.get(window, 'NativeIntersectionObserver') as typeof IntersectionObserver;
+      });
+    }
+  });
+
   it('follows scrolling, and a removed element is stale', async () => {
     const below = await locate('#below');
     await page.evaluate(() => window.scrollTo(0, 1950));
