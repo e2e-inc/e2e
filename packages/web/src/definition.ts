@@ -100,7 +100,13 @@ function validateWebApp(options: WebOptions, settings: WebSettings): ValidatedWe
   if (Object.hasOwn(app, 'command')) {
     throw new ConfigurationError(
       'INVALID_CONFIG',
-      "app.command belongs in services: add services: { frontend: server({ executable, args, host, port }) } to the config, with server imported from e2e and the host and port from app.url. Then use web({ app: { service: 'frontend' } }) in place of app.url. If app.url has a path, keep app.url instead.",
+      "app.command belongs in services: add services: { frontend: server({ executable, args, host, port }) } to the config, with server imported from e2e and the host and port from app.url. Then use web({ app: { service: 'frontend' } }) in place of app.url. If app.url has a path, keep app.url and use its path as readyPath in server().",
+    );
+  }
+  if (Object.hasOwn(app, 'readyUrl')) {
+    throw new ConfigurationError(
+      'INVALID_CONFIG',
+      "app.readyUrl belongs in services: use its path as readyPath in server({ executable, args, host, port, readyPath }). If the runner does not start the app's server, remove app.readyUrl.",
     );
   }
   rejectUnknownKeys('app', app, WEB_APP_KEYS);

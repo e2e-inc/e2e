@@ -31,6 +31,18 @@ export function validateDesktopApp(app: DesktopAppOptions, platform: DesktopPlat
       throw new ConfigurationError('INVALID_CONFIG', `app.${appKey} belongs on the target: { engine: desktop({ app }), ${targetKey} }`);
     }
   }
+  if (Object.hasOwn(app, 'command')) {
+    throw new ConfigurationError(
+      'INVALID_CONFIG',
+      'app.command belongs in services: add services: { frontend: server({ executable, args, host, port }) } to the config, with server imported from e2e and the host and port from app.readyUrl.',
+    );
+  }
+  if (Object.hasOwn(app, 'readyUrl')) {
+    throw new ConfigurationError(
+      'INVALID_CONFIG',
+      "app.readyUrl belongs in services: use its path as readyPath in server({ executable, args, host, port, readyPath }). If the runner does not start the app's server, remove app.readyUrl.",
+    );
+  }
   rejectUnknownKeys('app', app, ['bundleId', 'appPath', 'launchArguments']);
   const bundleId = nonEmpty(app.bundleId, 'app.bundleId');
   const appPath = nonEmpty(app.appPath, 'app.appPath');

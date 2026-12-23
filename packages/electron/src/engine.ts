@@ -112,6 +112,18 @@ function validateApp(app: ElectronAppOptions = {}): ElectronAppOptions {
       throw new ConfigurationError('INVALID_CONFIG', `app.${appKey} belongs on the target: { engine: electron({ app }), ${targetKey} }`);
     }
   }
+  if (Object.hasOwn(app, 'command')) {
+    throw new ConfigurationError(
+      'INVALID_CONFIG',
+      'app.command belongs in services: add services: { frontend: server({ executable, args, host, port }) } to the config, with server imported from e2e and the host and port from app.readyUrl.',
+    );
+  }
+  if (Object.hasOwn(app, 'readyUrl')) {
+    throw new ConfigurationError(
+      'INVALID_CONFIG',
+      "app.readyUrl belongs in services: use its path as readyPath in server({ executable, args, host, port, readyPath }). If the runner does not start the app's server, remove app.readyUrl.",
+    );
+  }
   rejectUnknownKeys('app', app, ['appPath', 'launchArguments']);
   const { appPath, launchArguments } = app;
   if (appPath !== undefined && (typeof appPath !== 'string' || appPath.trim() === '')) throw new ConfigurationError('INVALID_CONFIG', 'app.appPath must be a path, the app\'s directory or main script');
