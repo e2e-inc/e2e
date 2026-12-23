@@ -25,7 +25,7 @@
           "id": "not-a-uuid",
           "status": "passed",
           "exitCode": 0,
-          "configDigest": "short"
+          "projectDigest": "short"
         }
       ]
     },
@@ -34,7 +34,7 @@
         "id": "web",
         "index": 0,
         "platform": "web",
-        "appFingerprint": "short",
+        "appIdentity": "",
         "environment": "test",
         "engine": { "name": "web", "version": "1.0.0" }
       }

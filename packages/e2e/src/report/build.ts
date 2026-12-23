@@ -5,7 +5,6 @@ import type { ResolvedConfig, ResolvedLimits, ResolvedTarget } from '../config/p
 import type { AgentErrorCode } from '@e2e-dev/core/lib/types';
 import type { ErrorCategory, ErrorDetails, ErrorPhase, HookScope, SerializedError } from '@e2e-dev/core/lib/internal/errors';
 import { resultId, timestamp } from '@e2e-dev/core/lib/internal/ids';
-import { obj } from '@e2e-dev/core/lib/internal/objects';
 import { projectRelativePath } from '@e2e-dev/core/lib/internal/source';
 import { processSecrets } from '@e2e-dev/core/lib/run/secrecy';
 import type { CiInfo } from '../internal/ci.ts';
@@ -43,7 +42,6 @@ export interface ReportSource {
 
 export interface BuildReportOptions {
   filterUsage?: Pick<StepModelInfo, 'calls' | 'inputTokens' | 'outputTokens' | 'pricedCalls' | 'estimatedCostUsd'> | undefined;
-  readonly appFingerprints?: ReadonlyMap<string, string>;
   runId: string;
   config: ResolvedConfig | undefined;
   startedAt: string;
@@ -86,8 +84,8 @@ export interface ReportMergeShard {
   status: BuildReportOptions['status'] | 'blocked';
   /** The source shard run's exit code. */
   exitCode: BuildReportOptions['exitCode'];
-  /** The source shard's `run.project.configDigest`. */
-  configDigest: string;
+  /** The source shard's `run.project.digest`. */
+  projectDigest: string;
   /** The CI run of the source shard, when it recorded one. */
   ci?: CiInfo | undefined;
   /** The source shard's `run.changes`, when present. */
@@ -413,12 +411,8 @@ export interface ReportTarget {
   id: string;
   index: number;
   platform: string;
-  /** The app the target ran against: its `identity`, else its engine's app identity. Shards of one run must agree on it. */
-  appIdentity?: string;
-  /** Digest of the engine's non-secret app settings, independent of the target's replay identity. */
-  appFingerprint?: string;
-  /** The app origin of an older report, before `appIdentity`; read when merging such shards, never written. */
-  baseOrigin?: string;
+  /** The app the target ran against: its `appIdentity`, else the engine's default. Shards of one run must agree on it. */
+  appIdentity: string;
   environment: string;
   engine: { name: string; version: string };
 }
@@ -496,7 +490,8 @@ export interface Report1Document {
     finishedAt: string;
     /** Elapsed run time in milliseconds, excluding intervals when all running workers were held. The field may be absent in older reports. */
     durationMs?: number;
-    project: { id: string; configDigest: string };
+    /** `digest` hashes the run's config. `e2e merge-reports` compares it to spot shards with different configs, and what it covers can change in any release. */
+    project: { id: string; digest: string };
     environment: {
       trustNoticeShown: boolean;
       os: string;
@@ -702,20 +697,13 @@ function expectedFailureField(result: ResultRecord): Pick<ReportResult, 'expecte
   return mark === undefined ? {} : { expectedFailure: { reason: mark.reason } };
 }
 
-function serializeTarget(target: ResolvedTarget, resolved: string | undefined): ReportTarget {
-  const { engine } = target;
-  const appFingerprint = engine.reportAppFingerprint === undefined ? engine.appFingerprint : resolved;
-  const rawIdentity = target.identity ?? target.engine.appIdentity;
-  const appIdentity = rawIdentity === undefined ? undefined : processSecrets.redact(rawIdentity);
+function serializeTarget(target: ResolvedTarget): ReportTarget {
   return {
-    ...obj({
-      id: target.name,
-      index: target.index,
-      platform: target.platform,
-      appIdentity,
-      appFingerprint,
-      environment: target.environment,
-    }),
+    id: target.name,
+    index: target.index,
+    platform: target.platform,
+    appIdentity: processSecrets.redact(target.appIdentity),
+    environment: target.environment,
     engine: { name: target.engine.name, version: target.engine.version },
   };
 }
@@ -847,7 +835,7 @@ function computeUsage(options: {
 
 export function buildReport(options: BuildReportOptions): Report1Document {
   const { config } = options;
-  const targets = config?.targets.map((target) => serializeTarget(target, options.appFingerprints?.get(target.name))) ?? [];
+  const targets = config?.targets.map(serializeTarget) ?? [];
 
   const results = options.results
     .toSorted(compareResults)
@@ -876,7 +864,7 @@ export function buildReport(options: BuildReportOptions): Report1Document {
       durationMs,
       project: {
         id: config?.projectId ?? 'unknown',
-        configDigest: config?.configDigest ?? '0'.repeat(64),
+        digest: config?.configDigest ?? '0'.repeat(64),
       },
       environment: {
         trustNoticeShown: false,

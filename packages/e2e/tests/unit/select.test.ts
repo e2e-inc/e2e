@@ -46,6 +46,7 @@ const WEB_ENGINE = defineEngine({
   name: 'toy',
   version: '1.0.0',
   platform: 'web',
+  appIdentity: () => 'toy',
   start: startWith({ storage: { get: async () => ({ data: new Blob() }), set: async () => undefined } }),
 });
 
@@ -1110,6 +1111,23 @@ describe('positional file selection', () => {
     const neighbour = byTitle('an ordinary neighbour of the setup');
     expect(neighbour.disposition).toBe('filtered');
     expect(neighbour.skip).toEqual({ cause: 'filtered', reason: 'file not selected by a positional argument' });
+  });
+
+  it('keeps an explicit skip whose reason matches the internal target-grep text', async () => {
+    const col = await collectionOf([
+      {
+        file: 'tests/a.e2e.ts',
+        body: () => {
+          test('runs', noop);
+          test('skipped', { skip: 'excluded by target grep or grepInvert' }, noop);
+        },
+      },
+    ]);
+    const selection = select(col, config());
+    expect(selection.pairs.find((pair) => pair.test.title === 'skipped')).toMatchObject({
+      disposition: 'skip',
+      skip: { cause: 'explicit', reason: 'excluded by target grep or grepInvert' },
+    });
   });
 
   it('ignores a .only in a file no positional named, locally and in CI', async () => {

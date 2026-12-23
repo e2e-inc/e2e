@@ -88,7 +88,7 @@ describe('withStallGuard', () => {
 const peek = defineTool({ inputSchema: z.object({}), execute: async () => 'looked' }, { mutates: false });
 
 const runtime = (config: Partial<E2EConfig>) =>
-  attemptFixtures(defineEngine({ name: 'fake', version: '1', platform: 'custom', start: startWith({ observe: async () => snapshot([]) }) }), { config });
+  attemptFixtures(defineEngine({ name: 'fake', version: '1', platform: 'custom', appIdentity: () => 'fake', start: startWith({ observe: async () => snapshot([]) }) }), { config });
 
 describe('tool loop stall', () => {
   it('stops before dispatch if building the prompt spent the last model call', async () => {

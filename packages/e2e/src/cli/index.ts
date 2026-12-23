@@ -683,6 +683,7 @@ async function createProgram(version: string, telemetry: Telemetry, updateCheck:
         if (options.device !== undefined) process.env['E2E_DEVICE'] = options.device;
         const runOptions: RunOptions = {
           files,
+          catchUncaught: true,
           configPath: options.config,
           targetIds: options.target,
           ...selectionRunOptions(options),
@@ -878,6 +879,7 @@ async function createProgram(version: string, telemetry: Telemetry, updateCheck:
             video: recordingOption(options.video),
             interruptSignal: signals.interruptSignal,
             forceSignal: signals.forceSignal,
+            catchUncaught: true,
             notice: (message) => process.stderr.write(`e2e explore: ${message}\n`),
           });
         }).finally(() => output.end());

@@ -589,7 +589,8 @@ expect(payload).toEqual({ ok: true, items: [{ sku: 'a' }] });
   equal `-0`.
 - Arrays and plain objects compare by their contents, `Date` by time,
   `RegExp` by source and flags, `Map` and `Set` by their entries. Each entry must match
-  a distinct entry in the other collection, in any order.
+  a distinct entry in the other collection, in any order. A `Map` or `Set`
+  subclass can equal its base type when their entries match.
 - A property whose value is `undefined` is treated as absent, and a sparse
   array equals one holding `undefined`.
 - Class types are not compared: a class instance equals a plain object with
@@ -982,8 +983,10 @@ ASSERTION_FAILED: 2 soft assertions failed
 <Note>
 Outside a test body there is nothing to keep a failure for, so `expect.soft`
 throws at once like `expect`: in a standalone script, and in an `afterEach`
-hook, which runs after the soft failures have been settled. There is no
-`expect.soft.poll`; `expect.poll` has its own timeout to fail on.
+hook, which runs after the soft failures have been settled. A soft failure
+from code a test body left running after it timed out is dropped: that test
+already has its verdict, and the test running then is not charged with it.
+There is no `expect.soft.poll`; `expect.poll` has its own timeout to fail on.
 </Note>
 
 ### Polling a value

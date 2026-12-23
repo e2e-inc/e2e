@@ -48,7 +48,8 @@ export default defineConfig({
 ```
 
 ```text
- ✓ service "app" ready 1.20s
+ service app  listening at http://127.0.0.1:53187/
+ service app  ready 1.20s
 ```
 
 | Opção | Finalidade |
@@ -91,7 +92,7 @@ de um túnel. Por exemplo, um preview da Vercel aceita um cabeçalho de bypass d
 proteção:
 
 ```ts title="Target fragment"
-identity: 'storefront',
+appIdentity: 'storefront',
 engine: web({
   app: {
     url: process.env.PREVIEW_URL ?? 'http://localhost:3000',
@@ -107,8 +108,8 @@ O navegador envia `app.headers` apenas em requisições que começam na origem d
 origem. Para incluir outra origem, como um host de API atrás da mesma
 proteção, liste-a em `app.credentialOrigins` (veja
 [credenciais de requisição](/reference/security#request-credentials)). Para o
-ngrok, use `'ngrok-skip-browser-warning': '1'`. Definir a `identity` do alvo
-mantém as chaves do cache de replay estáveis quando as URLs de preview mudam.
+ngrok, use `'ngrok-skip-browser-warning': '1'`. Defina a `appIdentity` do
+alvo para reutilizar as gravações quando as URLs de preview mudarem.
 
 <Note>
 Definir `app.headers` desativa o cache HTTP do navegador e bloqueia service
@@ -167,7 +168,8 @@ export default {
 
 Cada teste roda em cada alvo, com um resultado separado por nome de alvo, a
 menos que a opção [`targets`](#scoping-a-test-to-one-size) do teste indique
-só alguns deles.
+só alguns deles, ou que um alvo defina os próprios
+[`tests`](/reference/config#targets), `grep` ou `grepInvert`.
 Cada nova tentativa começa no tamanho do alvo.
 
 - Rode um tamanho com `npx e2e run --target phone`. Liste os pares de teste e
