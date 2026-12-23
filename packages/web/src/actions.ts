@@ -237,8 +237,9 @@ function checkControl(node: Element, roles: readonly string[]): Element {
 
 function checkedState(control: Element, roles: readonly string[]): CheckedState {
   if (!control.isConnected) return 'detached';
-  if (control instanceof HTMLInputElement && (control.type === 'checkbox' || control.type === 'radio')) {
-    return { checked: Reflect.get(HTMLInputElement.prototype, 'checked', control) === true, radio: control.type === 'radio' ? 'native' : null, native: true };
+  const type: unknown = control instanceof HTMLInputElement ? Reflect.get(HTMLInputElement.prototype, 'type', control) : undefined;
+  if (type === 'checkbox' || type === 'radio') {
+    return { checked: Reflect.get(HTMLInputElement.prototype, 'checked', control) === true, radio: type === 'radio' ? 'native' : null, native: true };
   }
 
   const attr = (element: Element, name: string): string | null => Element.prototype.getAttribute.call(element, name);
