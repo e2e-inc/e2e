@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { decodePng } from '@e2e-dev/core/lib/internal/image';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
 import {
@@ -741,6 +742,42 @@ export default { assertionTimeout: 4_000, targets: [{ name: 'chromium', engine: 
       expect([bytes.readUInt32BE(16), bytes.readUInt32BE(20)]).toEqual([200, 100]);
     } finally {
       pushed.project.cleanup();
+    }
+  });
+
+  it('captures the whole box of a fixed locator that hangs past the viewport edge', async () => {
+    const peek = await runProjectWithConfigFile({
+      'tests/peek.e2e.ts': `import { test } from '@e2e-dev/web';
+import { expect } from 'e2e';
+import { readFileSync } from 'node:fs';
+
+test('peek', async ({ app, screen }) => {
+  await app.open();
+  await screen.evaluate(() => {
+    document.body.innerHTML = '<div data-testid="sheet" style="position: fixed; left: 40px; bottom: -200px; width: 400px; height: 300px; background: rgb(0, 0, 255)"></div>';
+  });
+  const sheet = screen.getByTestId('sheet');
+  const png = readFileSync(await sheet.screenshot());
+  expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([400, 300]);
+  await expect(sheet).toHaveScreenshot('sheet.png');
+});`,
+    }, {
+      appUrl: app.url,
+      configSource: `import { web } from '@e2e-dev/web';
+export default { assertionTimeout: 4_000, targets: [{ name: 'chromium', engine: web({ browser: 'chromium', app: { url: process.env.APP_URL } }) }] };`,
+      runOptions: { updateSnapshots: true },
+    });
+    try {
+      const result = resultByTitle(peek.outcome, 'peek');
+      expect(result.status, JSON.stringify(result.attempts[0]?.error)).toBe('passed');
+      const snapshotsDir = path.join(peek.project.dir, 'tests', 'peek.e2e.ts-snapshots');
+      const file = readdirSync(snapshotsDir).find((entry) => entry.startsWith('sheet-'));
+      const image = await decodePng(readFileSync(path.join(snapshotsDir, file!)));
+      expect([image.width, image.height]).toEqual([400, 300]);
+      expect([...image.data.subarray(0, 4)]).toEqual([0, 0, 255, 255]);
+      expect(image.data[(299 * 400 + 399) * 4 + 3]).toBe(0);
+    } finally {
+      peek.project.cleanup();
     }
   });
 

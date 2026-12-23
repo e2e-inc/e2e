@@ -102,6 +102,22 @@ export function clipBox(image: Pick<RgbaImage, 'width' | 'height'>, box: ImageBo
   return x1 > x0 && y1 > y0 ? { x: x0, y: y0, width: x1 - x0, height: y1 - y0 } : undefined;
 }
 
+export function roundBox(box: ImageBox): ImageBox {
+  const x = Math.round(box.x);
+  const y = Math.round(box.y);
+  return { x, y, width: Math.round(box.x + box.width) - x, height: Math.round(box.y + box.height) - y };
+}
+
+export function padImage(image: RgbaImage, at: ImageBox, frame: ImageBox): RgbaImage {
+  if (at.x === frame.x && at.y === frame.y && image.width === frame.width && image.height === frame.height) return image;
+  const data = new Uint8Array(frame.width * frame.height * 4);
+  const rowBytes = image.width * 4;
+  for (let row = 0; row < image.height; row += 1) {
+    data.set(image.data.subarray(row * rowBytes, (row + 1) * rowBytes), ((at.y - frame.y + row) * frame.width + at.x - frame.x) * 4);
+  }
+  return { width: frame.width, height: frame.height, data };
+}
+
 export function cropImage(image: RgbaImage, box: ImageBox): RgbaImage {
   const data = new Uint8Array(box.width * box.height * 4);
   for (let row = 0; row < box.height; row += 1) {

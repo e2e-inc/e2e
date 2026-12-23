@@ -97,7 +97,7 @@ describe('locator.screenshot', () => {
   });
 
   it('keeps the part inside the viewport of a match larger than it', async () => {
-    const box = { x: 80, y: 40, width: 50, height: 50 };
+    const box = { x: 80, y: 40, width: 120, height: 60 };
     const { card: locator } = await screenWith(screenImage(1, box), () => card(box));
     const image = await decodePng(readFileSync(await locator.screenshot()));
     expect({ width: image.width, height: image.height }).toEqual({ width: 20, height: 10 });
@@ -122,14 +122,15 @@ describe('locator.screenshot', () => {
     expect(captures()).toBe(0);
   });
 
-  it('scales both axes by the width and cuts inside the viewport when the screenshot shows more', async () => {
+  it('scales both axes by the width and cuts inside the viewport when the screenshot shows more, leaving the rest of the box transparent', async () => {
     const box = { x: 10, y: 40, width: 20, height: 40 };
     const image = screenImage(2, box);
     const taller: RgbaImage = { width: image.width, height: image.height + 20, data: new Uint8Array([...image.data, ...new Uint8Array(image.width * 20 * 4).fill(255)]) };
     const { card: locator } = await screenWith(taller, () => card(box));
     const cut = await decodePng(readFileSync(await locator.screenshot()));
-    expect({ width: cut.width, height: cut.height }).toEqual({ width: 40, height: 20 });
-    expect(isAll(cut, RED)).toBe(true);
+    expect({ width: cut.width, height: cut.height }).toEqual({ width: 40, height: 80 });
+    expect(isAll({ ...cut, height: 20, data: cut.data.subarray(0, 40 * 20 * 4) }, RED)).toBe(true);
+    expect(isAll({ ...cut, height: 60, data: cut.data.subarray(40 * 20 * 4) }, [0, 0, 0, 0])).toBe(true);
   });
 
   it('leaves no file behind when the round fails after the capture', async () => {

@@ -1,6 +1,6 @@
 import type { LocatorExpression } from '@e2e-dev/core/lib/engine/surface';
 import { asEngineError, ConfigurationError, isE2EError, translateEngineError } from '@e2e-dev/core/lib/internal/errors';
-import { clipBox, cropImage, cropPngToRgba, decodePng, decodePngResized, paintBoxes, type ImageBox, type ImageSize, type RgbaImage } from '@e2e-dev/core/lib/internal/image';
+import { clipBox, cropImage, cropPngToRgba, decodePng, decodePngResized, padImage, paintBoxes, roundBox, type ImageBox, type ImageSize, type RgbaImage } from '@e2e-dev/core/lib/internal/image';
 import { clipOutsideViewport, describeClip, type ScreenshotRegion } from '@e2e-dev/core/lib/internal/screenshot-region';
 import { SCROLL_INTO_VIEW_LIMIT_MS, scrollIntoViewGaveUp } from '@e2e-dev/core/lib/internal/swipe';
 import type { ReadWindow } from '@e2e-dev/core/lib/internal/time';
@@ -102,15 +102,16 @@ async function captureOnce(context: ScreenContext, request: CaptureRequest, read
   }
   const boxScale = request.scale === 'device' ? pixelScale : 1;
   const scroll = pixels.scroll ?? { x: 0, y: 0 };
+  const whole = target.kind === 'locator' && cut.keep !== undefined && !exceeds(cut.keep.box, observation.viewport);
   let image: RgbaImage;
   let corner = { x: 0, y: 0 };
   if (native) {
     if (cut.keep !== undefined) {
       const box = keptBox(cut.keep, scroll);
-      const kept = clipBox(pixels, boxScale === 1 ? box : scaleBox(box, boxScale));
+      const scaled = boxScale === 1 ? box : scaleBox(box, boxScale);
+      const kept = clipBox(pixels, scaled);
       if (kept === undefined) return cut.keep.outside(logicalSize(pixels, pixelScale));
-      image = await cropPngToRgba(pixels.data, kept);
-      corner = kept;
+      ({ image, corner } = padded(await cropPngToRgba(pixels.data, kept), kept, scaled, whole));
     } else {
       image = await decodePng(pixels.data);
     }
@@ -121,10 +122,10 @@ async function captureOnce(context: ScreenContext, request: CaptureRequest, read
       pixels,
     );
     if (cut.keep !== undefined) {
-      const kept = clipBox(image, keptBox(cut.keep, scroll));
+      const box = keptBox(cut.keep, scroll);
+      const kept = clipBox(image, box);
       if (kept === undefined) return cut.keep.outside(image);
-      image = cropImage(image, kept);
-      corner = kept;
+      ({ image, corner } = padded(cropImage(image, kept), kept, box, whole));
     }
   }
   if (request.masks.length === 0) return { image: decodedImage(image) };
@@ -139,6 +140,12 @@ async function captureOnce(context: ScreenContext, request: CaptureRequest, read
 
 function keptBox({ box, scrolls }: Keep, scroll: { readonly x: number; readonly y: number }): ImageBox {
   return scrolls ? { ...box, x: box.x + scroll.x, y: box.y + scroll.y } : box;
+}
+
+function padded(image: RgbaImage, kept: ImageBox, box: ImageBox, whole: boolean): { readonly image: RgbaImage; readonly corner: ImageBox } {
+  if (!whole) return { image, corner: kept };
+  const frame = roundBox(box);
+  return { image: padImage(image, kept, frame), corner: frame };
 }
 
 function scaleBox(box: ImageBox, factor: number): ImageBox {

@@ -421,7 +421,9 @@ Both forms take the [Screenshot options](#screenshot-options). `fullPage` and
 match larger than the viewport is compared whole on an engine that captures
 `fullPage`, and only its part inside the viewport on the others or when the
 page is past the size the browser captures in one screenshot (32,767 pixels on
-a side in Firefox, 16,384 in Electron).
+a side in Firefox, 16,384 in Electron). A match that fits the viewport but
+hangs past its edge, such as a `position: fixed` sheet, is compared at its
+whole size, with the part off screen transparent.
 
 | Property | Value |
 | --- | --- |

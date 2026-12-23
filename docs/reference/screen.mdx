@@ -1738,7 +1738,9 @@ const card = await screen.getByTestId('order-summary').screenshot('summary');
 - `label` joins the step's name and the file name.
 - It returns the file's absolute path.
 - The match is scrolled into view first. One larger than the viewport keeps
-  the part inside it.
+  the part inside it. One that fits the viewport but hangs past its edge, such
+  as a `position: fixed` sheet, keeps its whole box, with the part off screen
+  transparent.
 - It waits until the match is visible, and its box and the viewport hold
   still across the capture. A match the page moves out of the viewport is
   scrolled back.
