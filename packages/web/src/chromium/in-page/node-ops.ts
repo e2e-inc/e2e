@@ -2464,13 +2464,25 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     return items.some(({ compounds, combinators, scoped, widensRoot }) =>
       matchesFrom(element, compounds, combinators, compounds.length - 1, scope, limit, allowLimit || scoped, widensRoot ? widenForScope(queryRoot) : queryRoot, light));
   };
-  const cacheFor = <T>(cache: WeakMap<QueryRoot, WeakMap<object, Map<string, T>>>, queryRoot: QueryRoot, bound: Element | null): Map<string, T> => {
+  const bindsScopeCache = new Map<string, boolean>();
+  const bindsScope = (innerSelector: string): boolean => {
+    let binds = bindsScopeCache.get(innerSelector);
+    if (binds === undefined) {
+      binds = split(innerSelector, (idx) => (innerSelector[idx] === ',' ? 1 : 0)).some((item) => {
+        const trimmedItem = stripLeadingComments(item).trim();
+        return /^[>+~]/.test(trimmedItem) || hasScopePseudo(trimmedItem);
+      });
+      bindsScopeCache.set(innerSelector, binds);
+    }
+    return binds;
+  };
+  const cacheFor = <T>(cache: WeakMap<QueryRoot, WeakMap<object, Map<string, T>>>, queryRoot: QueryRoot, bound: Element | null, innerSelector: string): Map<string, T> => {
     let byBound = cache.get(queryRoot);
     if (byBound === undefined) {
       byBound = new WeakMap();
       cache.set(queryRoot, byBound);
     }
-    const boundKey = bound ?? queryRoot;
+    const boundKey = bound !== null && bindsScope(innerSelector) ? bound : queryRoot;
     let byKey = byBound.get(boundKey);
     if (byKey === undefined) {
       byKey = new Map();
@@ -2480,7 +2492,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
   };
   const anchorCache = new WeakMap<QueryRoot, WeakMap<object, Map<string, Element[]>>>();
   const layoutAnchors = (queryRoot: QueryRoot, bound: Element | null, innerSelector: string, light: boolean): Element[] => {
-    const byKey = cacheFor(anchorCache, queryRoot, bound);
+    const byKey = cacheFor(anchorCache, queryRoot, bound, innerSelector);
     const cacheKey = `${light ? 'L:' : 'D:'}${innerSelector}`;
     let cached = byKey.get(cacheKey);
     if (cached === undefined) {
@@ -2491,7 +2503,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
   };
   const nthMatchCache = new WeakMap<QueryRoot, WeakMap<object, Map<string, Element | null>>>();
   const nthMatchPick = (queryRoot: QueryRoot, bound: Element | null, innerSelector: string, index: number, light: boolean): Element | null => {
-    const byKey = cacheFor(nthMatchCache, queryRoot, bound);
+    const byKey = cacheFor(nthMatchCache, queryRoot, bound, innerSelector);
     const key = `${light ? 'L' : 'D'}:${index}:${innerSelector}`;
     if (byKey.has(key)) return byKey.get(key)!;
     const picked = css(queryRoot, innerSelector, light, bound)[index - 1] ?? null;
