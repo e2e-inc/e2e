@@ -9,6 +9,7 @@ export interface VideoSource {
 
 const MIN_RECORD_RUN_MS = 5_000;
 const QUERY_MS = 5_000;
+const START_TIMEOUT_MS = 10_000;
 const STOP_TASKS_MS = 2_000;
 const DEFAULT_BITRATE = 1_500_000;
 const IDLE_DRAIN_MS = 1_000;
@@ -223,7 +224,19 @@ class VideoRun {
       }),
     );
     if (!(await spawned(child))) throw new EngineError('ENGINE_FAILURE', `adb at ${target.adb} did not start`, { retryable: false });
-    if (!(await ready)) throw new EngineError('ENGINE_FAILURE', `adb exec-out screenrecord on ${target.serial} exited before it started`, { retryable: false });
+    let startTimer: ReturnType<typeof setTimeout> | undefined;
+    const started = await Promise.race([
+      ready.then((ok) => (ok ? 'ready' : 'exited')),
+      new Promise<'timeout'>((resolve) => {
+        startTimer = setTimeout(() => resolve('timeout'), START_TIMEOUT_MS);
+      }),
+    ]);
+    clearTimeout(startTimer);
+    if (started === 'timeout') {
+      void terminate(child);
+      throw new EngineError('ENGINE_FAILURE', `adb exec-out screenrecord on ${target.serial} did not start within ${String(START_TIMEOUT_MS)} ms`, { retryable: false });
+    }
+    if (started === 'exited') throw new EngineError('ENGINE_FAILURE', `adb exec-out screenrecord on ${target.serial} exited before it started`, { retryable: false });
   }
 }
 

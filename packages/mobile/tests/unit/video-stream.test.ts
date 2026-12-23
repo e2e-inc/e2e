@@ -202,7 +202,7 @@ describe('Android native live video', () => {
     await stream.stop();
   });
 
-  it('keeps a keyframe intact across a mid-NAL transport stall', async () => {
+  it('keeps a keyframe intact across a mid-NAL transport stall even past the idle drain threshold', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const split = STREAM.indexOf(IDR) + 2;
     const { tools, children } = fakeTools((child) => {
@@ -212,11 +212,37 @@ describe('Android native live video', () => {
     const chunks: EngineVideoChunk[] = [];
     const stream = new VideoStream(source, tools);
     await stream.start({ codec: 'h264', onChunk: (chunk) => chunks.push(chunk) }, new AbortController().signal);
-    await vi.advanceTimersByTimeAsync(350);
+    await vi.advanceTimersByTimeAsync(1_100);
+    expect(children.some((child) => child.args.at(-1) === 'kill -INT 5309 2>/dev/null')).toBe(true);
     expect(chunks).toEqual([]);
-    children.find(isRecorder)!.stdout.write(STREAM.subarray(split));
-    expect(chunks.map((chunk) => chunk.type)).toEqual(['key', 'delta']);
+    const recorder = children.find(isRecorder)!;
+    recorder.stdout.write(STREAM.subarray(split));
+    recorder.exit(0);
+    await vi.waitFor(() => expect(chunks.map((chunk) => chunk.type)).toEqual(['key', 'delta']));
     expect(chunks[0]!.data).toEqual(Uint8Array.of(0, 0, 0, 4, ...IDR));
+    await stream.stop();
+  });
+
+  it('bounds a stalled screenrecord startup during background restart and reports it to onError', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let spawns = 0;
+    const { tools, children } = fakeTools((child) => {
+      device(child);
+      if (isRecorder(child)) {
+        spawns += 1;
+        if (spawns === 1) setImmediate(() => child.stdout.write(Buffer.concat([Buffer.from('5309\n'), STREAM])));
+      }
+    });
+    const errors: unknown[] = [];
+    const stream = new VideoStream(source, tools);
+    await stream.start({ codec: 'h264', onChunk: () => undefined, onError: (cause) => errors.push(cause) }, new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(1_000);
+    children.find(isRecorder)!.exit(0);
+    await vi.waitFor(() => expect(children.filter(isRecorder)).toHaveLength(2));
+    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.waitFor(() => expect(errors).toEqual([expect.objectContaining({ code: 'ENGINE_FAILURE', message: expect.stringContaining('did not start within') })]));
+    await vi.advanceTimersByTimeAsync(300);
+    expect(children.filter(isRecorder)[1]!.signals).toEqual(['SIGTERM']);
     await stream.stop();
   });
 

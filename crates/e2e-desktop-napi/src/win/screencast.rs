@@ -35,8 +35,8 @@ pub struct Stream {
 impl Stream {
     /// Captures the window once, which reports a window that cannot be captured, then goes on capturing on a thread.
     pub fn start(window: u32, bounds: Bounds, sink: Arc<Sink>, deadline: Instant) -> Outcome<Stream> {
-        let first = frame(&imaging()?, window, bounds, deadline)?;
         let (stop, stopped) = mpsc::channel::<()>();
+        let (started_tx, started_rx) = mpsc::channel::<Outcome<Frame>>();
         let (finished, done) = mpsc::channel();
         // `Bounds` holds no rate under one an hour, so this is always a duration.
         let interval = Duration::from_secs_f64(1.0 / bounds.max_fps.unwrap_or(DEFAULT_FPS).min(MAX_FPS));
@@ -46,18 +46,22 @@ impl Stream {
             .spawn(move || {
                 let apartment = super::own_thread();
                 // A factory of the thread's own: COM interfaces in `windows` are not `Send`, so the caller's stays there.
-                match imaging() {
-                    Err(failure) => thread_sink.fail(format!("the frame stream stopped: {}", failure.message)),
-                    Ok(factory) => {
-                        let mut next = Instant::now() + interval;
-                        while !thread_sink.closed() {
-                            match stopped.recv_timeout(next.saturating_duration_since(Instant::now())) {
-                                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                                Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                            }
-                            next = (next + interval).max(Instant::now());
-                            if let Ok(frame) = frame(&factory, window, bounds, Instant::now() + Duration::from_millis(CAPTURE_MS)) {
-                                thread_sink.push(frame);
+                match imaging().and_then(|factory| frame(&factory, window, bounds, deadline).map(|first| (factory, first))) {
+                    Err(failure) => {
+                        let _ = started_tx.send(Err(failure));
+                    }
+                    Ok((factory, first)) => {
+                        if started_tx.send(Ok(first)).is_ok() {
+                            let mut next = Instant::now() + interval;
+                            while !thread_sink.closed() {
+                                match stopped.recv_timeout(next.saturating_duration_since(Instant::now())) {
+                                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                                    Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                                }
+                                next = (next + interval).max(Instant::now());
+                                if let Ok(frame) = frame(&factory, window, bounds, Instant::now() + Duration::from_millis(CAPTURE_MS)) {
+                                    thread_sink.push(frame);
+                                }
                             }
                         }
                     }
@@ -67,6 +71,16 @@ impl Stream {
                 let _ = finished.send(());
             })
             .map_err(|error| Failure::refused(codes::INTERNAL, format!("the frame stream's thread could not start: {error}")))?;
+        let first = match started_rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(outcome) => outcome?,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                let _ = stop.send(());
+                return Err(Failure::timeout("starting the frame stream"));
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(Failure::refused(codes::INTERNAL, "the frame stream stopped before starting"));
+            }
+        };
         sink.push(first);
         Ok(Stream { stop, done })
     }

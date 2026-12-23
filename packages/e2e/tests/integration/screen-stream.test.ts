@@ -1,7 +1,7 @@
 
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { gunzipSync } from 'node:zlib';
@@ -104,6 +104,7 @@ const FFMPEG_SHA256: Readonly<Record<string, string>> = {
 };
 
 let ffmpeg = process.env['E2E_FFMPEG_PATH'] || 'ffmpeg';
+let ffmpegDir: string | undefined;
 const ffmpegEncoders = spawnSync(ffmpeg, ['-hide_banner', '-encoders'], { encoding: 'utf8' }).stdout ?? '';
 const onCi = process.env['CI'] === 'true';
 
@@ -113,20 +114,21 @@ async function ensureX264Ffmpeg(): Promise<string | undefined> {
   const key = `${process.platform}-${process.arch}`;
   const expected = FFMPEG_SHA256[key];
   if (expected === undefined) throw new Error(`no pinned ffmpeg build for ${key}`);
-  const dir = path.join(tmpdir(), 'e2e-test-ffmpeg-b6.1.1');
+  const dir = mkdtempSync(path.join(tmpdir(), 'e2e-ffmpeg-'));
   const target = path.join(dir, process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
-  if (!existsSync(target)) {
-    mkdirSync(dir, { recursive: true });
+  try {
     const response = await fetch(`https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-${key}.gz`);
     if (!response.ok) throw new Error(`ffmpeg download failed with ${String(response.status)}`);
     const compressed = Buffer.from(await response.arrayBuffer());
     const actual = createHash('sha256').update(compressed).digest('hex');
     if (actual !== expected) throw new Error(`ffmpeg checksum mismatch: expected ${expected}, got ${actual}`);
-    const staging = `${target}.${String(process.pid)}.tmp`;
-    writeFileSync(staging, gunzipSync(compressed));
-    if (process.platform !== 'win32') chmodSync(staging, 0o755);
-    renameSync(staging, target);
+    writeFileSync(target, gunzipSync(compressed));
+    if (process.platform !== 'win32') chmodSync(target, 0o755);
+  } catch (cause) {
+    rmSync(dir, { recursive: true, force: true });
+    throw cause;
   }
+  ffmpegDir = dir;
   ffmpeg = target;
   return target;
 }
@@ -162,6 +164,7 @@ describe('screen.stream on Chromium', () => {
   afterAll(async () => {
     if (previousFfmpegPath === undefined) delete process.env['E2E_FFMPEG_PATH'];
     else process.env['E2E_FFMPEG_PATH'] = previousFfmpegPath;
+    if (ffmpegDir !== undefined) rmSync(ffmpegDir, { recursive: true, force: true });
     project?.cleanup();
     await app?.close();
   });

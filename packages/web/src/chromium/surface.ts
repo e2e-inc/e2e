@@ -308,7 +308,12 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
   };
   private readonly frames = chromiumLiveFrames();
   readonly startFrames = (options: EngineFramesOptions, call: EngineCall): Promise<void> =>
-    this.guard(call, 'live frames', (current) => this.frames.start(options, current.signal));
+    this.guard(call, 'live frames', (current) => {
+      if (this.persistentBinding === undefined && this.binding !== undefined && !this.binding.browser.isConnected()) {
+        throw new EngineError('ENGINE_FAILURE', 'browser disconnected while streaming live frames', { retryable: false });
+      }
+      return this.frames.start(options, current.signal);
+    });
   readonly stopFrames = (call: EngineCall): Promise<void> => raceAbort(this.frames.stop(), call.signal, 'stopping live frames');
   readonly handlers: BackgroundHandlers;
   readonly dialogs: DialogRouter;
@@ -455,13 +460,21 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     });
   }
 
+  private handleDisconnect(): void {
+    if (this.persistentBinding !== undefined) {
+      this.frames.suspend();
+      return;
+    }
+    this.frames.disconnect(new EngineError('ENGINE_FAILURE', 'browser disconnected while streaming live frames', { retryable: false }));
+  }
+
   private accept(binding: Binding, remaining?: () => ConnectionBudget): void {
     try {
       remaining?.();
       if (this.disposed) throw invalidState('the context this browser belongs to has closed');
       this.binding = binding;
       if (!binding.browser.isConnected()) {
-        this.frames.disconnect(new EngineError('ENGINE_FAILURE', 'browser disconnected while streaming live frames', { retryable: false }));
+        this.handleDisconnect();
       }
     } catch (cause) {
       void this.release(binding).catch(() => undefined);
@@ -538,9 +551,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     const router = TargetRouter.of(connection);
     binding.offs.push(router.own(contextId, (event) => this.attached(binding, event)));
     binding.offs.push(connection.onClose(() => {
-      if (this.binding === binding && !this.disposed) {
-        this.frames.disconnect(new EngineError('ENGINE_FAILURE', 'browser disconnected while streaming live frames', { retryable: false }));
-      }
+      if (this.binding === binding && !this.disposed) this.handleDisconnect();
     }));
     try {
       if (identity !== undefined) await this.replayRoutes(network);

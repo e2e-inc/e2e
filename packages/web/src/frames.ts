@@ -143,6 +143,19 @@ export class LiveFrames<K extends object, S> {
     this.touched.clear();
   }
 
+  suspend(): void {
+    const previous = this.target;
+    if (previous === undefined) return;
+    this.target = undefined;
+    if (this.attached?.key === previous) {
+      this.parts.holderOf(previous).detach(this.attached.stream);
+      this.attached = undefined;
+    }
+    this.touched.delete(previous);
+    this.parts.gone?.(previous);
+    this.clearShown?.();
+  }
+
   disconnect(cause: unknown): void {
     const previous = this.target;
     const clear = this.clearShown;

@@ -636,19 +636,63 @@ describe('AttemptSession', () => {
     }
   });
 
-  it('clears cached frames and notifies live frame streams when the browser disconnects', async () => {
-    const host = remote('ctx');
-    const { page } = target('p1');
-    Object.assign(page, { screencast: { start: async () => undefined, stop: async () => undefined } });
-    host.pages.push(page);
-    vi.mocked(connectCdp).mockResolvedValue(host.browser);
-    const active = session();
+  it('suspends live frame streams on persistent disconnect and fails them on non-persistent disconnect', async () => {
+    const persistentHost = remote('ctx');
+    const { page: persistentPage } = target('p1');
+    Object.assign(persistentPage, { screencast: { start: async () => undefined, stop: async () => undefined } });
+    persistentHost.pages.push(persistentPage);
+    vi.mocked(connectCdp).mockResolvedValue(persistentHost.browser);
+    const persistentSession = session();
+    let persistentCleared = 0;
+    const persistentErrors: unknown[] = [];
+    try {
+      await persistentSession.start(new AbortController().signal);
+      await persistentSession.ensurePage();
+      await persistentSession.startFrames(
+        {
+          onFrame: () => undefined,
+          onClear: () => {
+            persistentCleared += 1;
+          },
+          onError: (cause) => persistentErrors.push(cause),
+        },
+        new AbortController().signal,
+      );
+      persistentHost.disconnect();
+      expect(persistentCleared).toBe(1);
+      expect(persistentErrors).toEqual([]);
+    } finally {
+      await persistentSession.close(cleanup());
+    }
+
+    const ephemeralHost = remote();
+    const { page: ephemeralPage } = target('p2');
+    Object.assign(ephemeralPage, { screencast: { start: async () => undefined, stop: async () => undefined } });
+    ephemeralHost.pages.push(ephemeralPage);
+    const context = {
+      pages: () => ephemeralHost.pages,
+      newPage: async () => ephemeralPage,
+      on: () => undefined,
+      close: async () => undefined,
+      _channel: { registerSelectorEngine: async () => undefined },
+    };
+    Object.assign(ephemeralHost.browser, { newContext: async () => context });
+    const ephemeral = new AttemptSession({
+      videoDir: tmpdir(),
+      viewport: { width: 320, height: 200 },
+      contextOptions: {},
+      screencast: {},
+      media: {},
+      acquire: async () => ephemeralHost.browser,
+      configure: async () => undefined,
+      clockUsed: () => false,
+    });
     let cleared = 0;
     const errors: unknown[] = [];
     try {
-      await active.start(new AbortController().signal);
-      await active.ensurePage();
-      await active.startFrames(
+      await ephemeral.start(new AbortController().signal);
+      await ephemeral.ensurePage();
+      await ephemeral.startFrames(
         {
           onFrame: () => undefined,
           onClear: () => {
@@ -658,11 +702,12 @@ describe('AttemptSession', () => {
         },
         new AbortController().signal,
       );
-      host.disconnect();
+      ephemeralHost.disconnect();
       expect(cleared).toBe(1);
       expect(errors).toEqual([expect.objectContaining({ code: 'ENGINE_FAILURE', message: expect.stringContaining('disconnected') })]);
+      await expect(ephemeral.startFrames({ onFrame: () => undefined }, new AbortController().signal)).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
     } finally {
-      await active.close(cleanup());
+      await ephemeral.close(cleanup());
     }
   });
 });

@@ -83,7 +83,7 @@ export class CaptureStream<Options extends Pick<EngineFramesOptions, 'onClear' |
     const active = this.active;
     if (active === undefined) return;
     const { options } = active;
-    void this.start(options, new AbortController().signal).catch((cause: unknown) => options.onError?.(cause));
+    void this.start(options, AbortSignal.timeout(10_000)).catch((cause: unknown) => options.onError?.(cause));
     options.onClear?.();
   }
 

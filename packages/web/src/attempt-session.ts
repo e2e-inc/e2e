@@ -722,9 +722,13 @@ export class AttemptSession {
     this.disconnectHook?.off();
     this.disconnectHook = undefined;
     const notify = (): void => {
-      if (this.state.kind === 'ready' && this.state.binding.browser === browser) {
-        this.video.disconnectFrames(new EngineError('ENGINE_FAILURE', 'browser disconnected while streaming live frames', { retryable: false }));
+      const bound = this.state.kind === 'ready' || this.state.kind === 'pending' ? this.state.binding : undefined;
+      if (bound?.browser !== browser) return;
+      if (this.options.persistent !== undefined) {
+        this.video.suspendFrames();
+        return;
       }
+      this.video.disconnectFrames(new EngineError('ENGINE_FAILURE', 'browser disconnected while streaming live frames', { retryable: false }));
     };
     if (typeof browser.isConnected === 'function' && !browser.isConnected()) {
       notify();
@@ -749,6 +753,12 @@ export class AttemptSession {
   }
 
   startFrames(options: EngineFramesOptions, signal: AbortSignal): Promise<void> {
+    if (this.options.persistent === undefined) {
+      const bound = this.state.kind === 'ready' || this.state.kind === 'pending' ? this.state.binding : undefined;
+      if (bound !== undefined && typeof bound.browser.isConnected === 'function' && !bound.browser.isConnected()) {
+        return Promise.reject(new EngineError('ENGINE_FAILURE', 'browser disconnected while streaming live frames', { retryable: false }));
+      }
+    }
     return this.video.startFrames(options, signal);
   }
 
