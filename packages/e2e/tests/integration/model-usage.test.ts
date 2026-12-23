@@ -12,6 +12,8 @@ import { startWith } from '../helpers/fake-engine.ts';
 
 const OVER_INPUT_LIMIT = 'x'.repeat(5_000);
 const MAX_INPUT_TOKENS = 5_000;
+const READY = 'ready';
+const READY_ANSWER = JSON.stringify(judgment(true, READY));
 const CALL_COST_USD = 0.25;
 const CALL_TOKENS = { inputTokens: 100, outputTokens: 20 };
 
@@ -138,7 +140,7 @@ describe('reported model usage', () => {
   const pricedModel = (onCall: () => void) => createScriptedInstance('test', 'usage', async () => {
     onCall();
     return {
-      ...scriptedResult([{ type: 'text', text: JSON.stringify(judgment(true, 'ready')) }], 'stop'),
+      ...scriptedResult([{ type: 'text', text: READY_ANSWER }], 'stop'),
       usage: { inputTokens: { total: CALL_TOKENS.inputTokens }, outputTokens: { total: CALL_TOKENS.outputTokens } },
       providerMetadata: { gateway: { cost: String(CALL_COST_USD) } },
     };
@@ -148,20 +150,20 @@ describe('reported model usage', () => {
     runStep: async () => ({ status: 'passed', summary: 'looked' }),
     async answer() {
       onCall();
-      return { text: JSON.stringify(judgment(true, 'ready')), ...CALL_TOKENS, estimatedCostUsd: CALL_COST_USD };
+      return { text: READY_ANSWER, ...CALL_TOKENS, estimatedCostUsd: CALL_COST_USD };
     },
   });
 
   it.each([
-    { judge: 'a model', agentWith: (onCall: () => void) => ({ model: pricedModel(onCall) }) },
-    { judge: 'a custom executor', agentWith: (onCall: () => void) => ({ executor: answeringExecutor(onCall) }) },
-  ])('counts a judgment by $judge only once it is sent, not when maxInputTokens rejects it', async ({ agentWith }) => {
+    { judge: 'a model', api: 'assert', agentWith: (onCall: () => void) => ({ model: pricedModel(onCall) }) },
+    { judge: 'a custom executor', api: 'waitFor', agentWith: (onCall: () => void) => ({ executor: answeringExecutor(onCall) }) },
+  ])('counts a judgment by $judge only once it is sent, not when maxInputTokens rejects it', async ({ api, agentWith }) => {
     const project = createProject({ 'tests/usage.e2e.ts': `import { test } from 'e2e';
       test('judge twice', async ({ agent }) => {
-        await agent.waitFor('ready');
-        await agent.waitFor(${JSON.stringify(OVER_INPUT_LIMIT)});
+        await agent.${api}('${READY}');
+        await agent.${api}('${OVER_INPUT_LIMIT}');
       });
-      test('judge offline', ({ agent }) => agent.waitFor('ready'));` });
+      test('judge offline', ({ agent }) => agent.${api}('${READY}'));` });
     let requests = 0;
     const answerOnce = () => {
       requests += 1;
