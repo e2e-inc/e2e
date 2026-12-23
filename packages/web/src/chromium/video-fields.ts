@@ -148,16 +148,16 @@ function installFieldMask() {
   };
 }
 
-function bounded<T>(work: Promise<T>): Promise<T> {
-  return withTimeout(work, 2_000, () => new EngineError('OPERATION_TIMEOUT', 'Timed out checking video field masking.', { retryable: false }));
-}
-
 function withheld(reason: string): ConfigurationError {
   return new ConfigurationError('POLICY_DENIED', `Recording withheld because video field masking failed. ${reason}.`);
 }
 
+export function answered<T>(work: Promise<T>): Promise<T> {
+  return withTimeout(work, 2_000, () => withheld('The page did not answer a mask check within 2 seconds'));
+}
+
 async function checkDocument(session: Session): Promise<void> {
-  const { documents, strings } = await bounded(session.send('DOMSnapshot.captureSnapshot', { computedStyles: [] }));
+  const { documents, strings } = await answered(session.send('DOMSnapshot.captureSnapshot', { computedStyles: [] }));
   const document = documents[0];
   if (documents.length !== 1 || !document) throw withheld('The page must contain a single document');
   const roots = document.nodes.shadowRootType;
@@ -227,14 +227,17 @@ export async function recordMaskedFields(
   async function check(id: string, phase: 'before' | 'after' | 'remove'): Promise<void> {
     const objectGroup = newObjectGroup();
     try {
-      const { result, exceptionDetails } = await bounded(session.send('Runtime.callFunctionOn', {
+      const { result, exceptionDetails } = await answered(session.send('Runtime.callFunctionOn', {
         objectId: id, objectGroup, functionDeclaration: 'function(stop, capturing) { return this(stop, capturing); }',
         arguments: [{ value: phase === 'remove' }, { value: phase === 'before' }],
       }));
       if (exceptionDetails) throw new Error(phase === 'remove' ? 'Could not remove the video field mask.' : 'Could not check the video field mask.');
       if (phase === 'remove' && result.value === false) return fail(new Error('Could not inspect the masked controls.'));
-      if (typeof result.value === 'string') throw withheld(result.value);
-      if (result.subtype === 'array' && result.objectId) return await bounded(checkDetachedShadowHosts(session, result.objectId));
+      if (typeof result.value === 'string') {
+        if (phase === 'remove') return fail(withheld(result.value));
+        throw withheld(result.value);
+      }
+      if (result.subtype === 'array' && result.objectId) return await answered(checkDetachedShadowHosts(session, result.objectId));
       if (result.value !== null) throw new Error('Could not inspect the masked controls.');
     } finally {
       void session.send('Runtime.releaseObjectGroup', { objectGroup }).catch(() => undefined);
@@ -247,7 +250,7 @@ export async function recordMaskedFields(
     try {
       await check(id, 'remove');
     } catch (cause) {
-      if (!(cause instanceof ConfigurationError) && !retired) throw cause;
+      if (!retired) throw cause;
       fail(cause);
     }
     objectId = undefined;
@@ -281,11 +284,11 @@ export async function recordMaskedFields(
     if (!objectId) throw new Error('Missing video field mask.');
     await check(objectId, 'before');
     await checkDocument(session);
-    const shot = await bounded(session.send('Page.captureScreenshot', { format: 'jpeg', quality }));
+    const shot = await answered(session.send('Page.captureScreenshot', { format: 'jpeg', quality }));
     await checkDocument(session);
     await check(objectId, 'after');
     if (failure) return;
-    await bounded(frame(Buffer.from(shot.data, 'base64')));
+    await withTimeout(frame(Buffer.from(shot.data, 'base64')), 2_000, () => new EngineError('OPERATION_TIMEOUT', 'Timed out encoding a masked video frame.', { retryable: false }));
     if (!stopping) {
       timer = setTimeout(() => {
         pending = sample().catch(fail).then(() => failure ? removeMask() : undefined);
@@ -294,11 +297,11 @@ export async function recordMaskedFields(
   }
 
   try {
-    const { frameTree } = await bounded(session.send('Page.getFrameTree'));
+    const { frameTree } = await answered(session.send('Page.getFrameTree'));
     if (frameTree.childFrames?.length) throw withheld('The page contains an embedded frame');
-    const { executionContextId } = await bounded(session.send('Page.createIsolatedWorld', { frameId: frameTree.frame.id, worldName: '__e2e_video_fields__' }));
+    const { executionContextId } = await answered(session.send('Page.createIsolatedWorld', { frameId: frameTree.frame.id, worldName: '__e2e_video_fields__' }));
     context = executionContextId;
-    const { result, exceptionDetails } = await bounded(session.send('Runtime.evaluate', {
+    const { result, exceptionDetails } = await answered(session.send('Runtime.evaluate', {
       contextId: executionContextId, objectGroup: maskGroup,
       expression: `(${prepareFieldMask.toString()})(${installFieldMask.toString()})`,
     }));

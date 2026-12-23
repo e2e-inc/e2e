@@ -266,7 +266,9 @@ can show a snapshot taken before masking.
 
 The recorder checks each capture and withholds the whole recording if the
 active tab closes, the document changes, a view transition is active, a
-style overrides the mask or a check fails. `app.close()` and
+style overrides the mask or a check fails. A check fails when the page does
+not answer within 2 seconds. A long main-thread task or a dialog that stays
+open can block the page for that long. `app.close()` and
 `app.open({ restart: true })` are the exception. The recorder finishes the
 current clip before the tab closes and keeps it. A later failed check still
 withholds the whole recording. If capture fails, Chromium

@@ -525,8 +525,9 @@ call {tool: "stop_recording"}
   [`video`](/reference/config#video) mode applies to runs, not sessions, and
   a session writes no [trace](/reference/config#trace).
 - Chromium discards a [field-masked recording](/reference/web#screencast)
-  if a mask check fails (`POLICY_DENIED`), capture times out (`ACTION_FAILED`),
-  or the encoder fails (`ENGINE_FAILURE`). After Chromium confirms cleanup,
+  if a mask check fails or gets no answer within 2 seconds (`POLICY_DENIED`),
+  encoding a frame times out (`ACTION_FAILED`), or the encoder fails
+  (`ENGINE_FAILURE`). After Chromium confirms cleanup,
   you can start another recording. If cleanup fails or `stop_recording`
   times out during cleanup, retry `stop_recording`.
 - Each recording is saved to `<output>/videos/<session>/<n>[-<name>].webm`

@@ -3,6 +3,7 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { EngineCall, LocatorExpression, SemanticNode, VideoFile, VideoSegment } from '@e2e-dev/core/engine';
 import { web, type WebEngine } from '../../src/index.ts';
+import { recordMaskedFields } from '../../src/chromium/video-fields.ts';
 import { selectorNode } from '../../src/locators.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { chromiumOf, testPage, type TestPage, call, openHandle, startWorker, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
@@ -1189,7 +1190,7 @@ describe('web engine lifecycle', () => {
         return reply;
       });
       try {
-        await expect(handle.artifacts.startVideo!(operation())).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+        await expect(handle.artifacts.startVideo!(operation())).rejects.toMatchObject({ code: 'POLICY_DENIED', message: expect.stringContaining('did not answer a mask check') });
         expect(await page.evaluate(() => document.adoptedStyleSheets.length)).toBe(0);
         await handle.artifacts.startVideo!(operation());
       } finally {
@@ -1587,7 +1588,12 @@ describe('web engine lifecycle', () => {
     });
   });
 
-  it('keeps the first masked capture timeout and removes the mask', async () => {
+  it.each([
+    ['Runtime.callFunctionOn', true],
+    ['DOMSnapshot.captureSnapshot', undefined],
+    ['Page.captureScreenshot', undefined],
+    ['Runtime.callFunctionOn', false],
+  ])('withholds masked video when the page does not answer %s (capturing: %s)', async (command, capturing) => {
     const engine = web({ app: { url: app.url }, screencast: { maskFields: true } });
     await withHandle(engine, async (handle) => {
       await openHome(engine, handle, app);
@@ -1597,11 +1603,73 @@ describe('web engine lifecycle', () => {
       const send = connection.send.bind(connection);
       using spy = vi.spyOn(connection, 'send');
       spy.mockImplementation(async (method, params, session) => {
-        if (method === 'DOMSnapshot.captureSnapshot') return new Promise<never>(() => {});
-        return send(method, params, session);
+        const [stop, phase] = (params as { arguments?: { value?: unknown }[] }).arguments ?? [];
+        return method === command && stop?.value !== true && phase?.value === capturing ? new Promise<never>(() => {}) : send(method, params, session);
       });
-      await expect(handle.artifacts.stopVideo!(operation())).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT', videoDiscarded: true });
+      await expect(handle.artifacts.stopVideo!(operation())).rejects.toMatchObject({
+        code: 'POLICY_DENIED', videoDiscarded: true, message: expect.stringContaining('did not answer a mask check within 2 seconds'),
+      });
       expect(existsSync(path.join(handle.dir, 'video.webm'))).toBe(false);
+      expect(await page.evaluate(() => document.adoptedStyleSheets.length)).toBe(0);
+    });
+  });
+
+  it.each([
+    ['during a recording', true],
+    ['before the first capture', false],
+  ])('withholds masked video when a long task blocks the page %s', async (_when, recording) => {
+    const engine = web({
+      app: { url: app.url },
+      screencast: { maskFields: true },
+      initScripts: [() => {
+        const block = () => { const end = performance.now() + 2_600; while (performance.now() < end); };
+        addEventListener('block', () => setTimeout(block));
+        if (location.pathname === '/form') addEventListener('load', () => setTimeout(block));
+      }],
+    });
+    await withHandle(engine, async (handle) => {
+      if (recording) await openHome(engine, handle, app);
+      const page = await testPage(handle);
+      await handle.artifacts.startVideo!(operation());
+      if (recording) await page.evaluate(() => { dispatchEvent(new Event('block')); });
+      else await handle.navigate({ url: `${app.url}/form`, options: { waitUntil: 'load' } }, operation());
+      await expect(handle.artifacts.stopVideo!(operation())).rejects.toMatchObject({
+        code: 'POLICY_DENIED', videoDiscarded: true, message: expect.stringContaining('did not answer a mask check'),
+      });
+      expect(await page.evaluate(() => getComputedStyle(document.querySelector('input')!).opacity)).toBe('1');
+    });
+  });
+
+  it('reports a stalled encoder as a timeout, not as a withheld recording', async () => {
+    const engine = web({ app: { url: app.url }, screencast: { maskFields: true } });
+    await withHandle(engine, async (handle) => {
+      await openHome(engine, handle, app);
+      const page = await testPage(handle);
+      const { session } = chromiumOf(handle).target(undefined).page;
+      await expect(recordMaskedFields(session, 90, 25, () => new Promise(() => {}), new Set())).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+      expect(await page.evaluate(() => document.adoptedStyleSheets.length)).toBe(0);
+    });
+  });
+
+  it('keeps a mask removal without an answer retryable until the live page is restored', async () => {
+    const engine = web({ app: { url: app.url }, screencast: { maskFields: true } });
+    await withHandle(engine, async (handle) => {
+      await openHome(engine, handle, app);
+      const page = await testPage(handle);
+      await handle.artifacts.startVideo!(operation());
+      const { connection } = chromiumOf(handle).target(undefined).page;
+      const send = connection.send.bind(connection);
+      using spy = vi.spyOn(connection, 'send');
+      spy.mockImplementation(async (method, params, session) => {
+        const remove = method === 'Runtime.callFunctionOn' && (params as { arguments?: { value?: unknown }[] }).arguments?.[0]?.value === true;
+        return remove ? new Promise<never>(() => {}) : send(method, params, session);
+      });
+      const incomplete = { code: 'ENGINE_FAILURE', videoDiscarded: false, message: expect.stringContaining('Video cleanup is incomplete') };
+      await expect(handle.artifacts.stopVideo!(operation())).rejects.toMatchObject(incomplete);
+      await expect(handle.artifacts.stopVideo!(operation())).rejects.toMatchObject(incomplete);
+      expect(await page.evaluate(() => document.adoptedStyleSheets.length)).toBe(1);
+      spy.mockRestore();
+      await expect(handle.artifacts.stopVideo!(operation())).rejects.toMatchObject({ code: 'POLICY_DENIED', videoDiscarded: true });
       expect(await page.evaluate(() => document.adoptedStyleSheets.length)).toBe(0);
     });
   });

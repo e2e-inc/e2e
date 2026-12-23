@@ -5,7 +5,7 @@ import { EngineError, withTimeout, type VideoSegment, type ViewportSize } from '
 import type { WebScreencastOptions } from '../options.ts';
 import type { Session } from './cdp/connection.ts';
 import type { Ffmpeg } from './ffmpeg.ts';
-import { maskStartupError, recordMaskedFields } from './video-fields.ts';
+import { answered, maskStartupError, recordMaskedFields } from './video-fields.ts';
 
 const FPS = 25;
 const FRAME_GRACE_MS = 1000;
@@ -23,6 +23,11 @@ interface Segment {
 
 function bounded<T>(answer: Promise<T>): Promise<T> {
   return withTimeout(answer, CDP_TIMEOUT_MS, () => new Error('Chromium did not answer a screencast command'));
+}
+
+function incompleteCleanup(cause: unknown): EngineError {
+  const reason = cause instanceof Error ? cause.message : String(cause);
+  return new EngineError('ENGINE_FAILURE', `Video cleanup is incomplete. Retry stopping the recording. ${reason}`, { retryable: false, cause });
 }
 
 export class VideoRecorder {
@@ -44,7 +49,7 @@ export class VideoRecorder {
 
   private async retryCleanup(): Promise<void> {
     for (const retry of this.deferred) {
-      await retry();
+      await retry().catch((cause: unknown) => { throw incompleteCleanup(cause); });
       this.deferred.delete(retry);
     }
   }
@@ -105,7 +110,7 @@ export class VideoRecorder {
   private async startSegment(session: Session, ffmpeg: string): Promise<void> {
     let size = this.options.size;
     if (size === undefined) {
-      const { cssVisualViewport } = await bounded(session.send('Page.getLayoutMetrics'));
+      const { cssVisualViewport } = await (this.options.maskFields ? answered : bounded)(session.send('Page.getLayoutMetrics'));
       size = { width: cssVisualViewport.clientWidth, height: cssVisualViewport.clientHeight };
     }
     const width = Math.max(2, Math.floor(size.width / 2) * 2);
@@ -211,7 +216,7 @@ export class VideoRecorder {
       if (failure) {
         if (!this.options.maskFields) throw failure;
         if (this.deferred.size) {
-          throw new EngineError('ENGINE_FAILURE', `Video cleanup is incomplete. Retry stopping the recording. ${failure.message}`, { retryable: false, cause: failure });
+          throw incompleteCleanup(failure);
         }
         this.failure = undefined;
         throw Object.assign(failure, { videoDiscarded: true });
