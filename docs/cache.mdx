@@ -66,7 +66,7 @@ In the JSON report, `step.cache.write` records what happened to the entry:
 | --- | --- |
 | `saved` | Recorded for future runs. |
 | `kept` | Existing entry left as is. |
-| `unconfirmed` | No later check passed, an attempt or cleanup failure blocked replacing the existing recording, or a retry failed. |
+| `unconfirmed` | No later check passed, a soft assertion failed before the step was checked, an attempt or cleanup failure blocked replacing the existing recording, or a retry failed. |
 | `evicted` | Deleted because the replay failed, needed repair, or wasn't confirmed before a failure. |
 | `no-change` | Not saved because no visible control or route changed (including steps that only touch a [cross-origin iframe](/reference/web#framelocator)). Such a step runs live on every run. |
 | `not-written` | Not saved because the cache store rejected it or failed to write it (for example, exceeding the size limit). |
