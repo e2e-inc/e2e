@@ -785,6 +785,10 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     if (own !== null && ownPointReachable(element, own)) return null;
     return labelFallback(element)?.label ?? null;
   };
+  const contained = (style: CSSStyleDeclaration): boolean =>
+    style.contain !== 'none' || (style.containerType ?? 'normal').split(' ').some((type) => type !== 'normal' && type !== 'scroll-state');
+  const bodyGivesOverflow = (rootStyle: CSSStyleDeclaration, bodyStyle: CSSStyleDeclaration): boolean =>
+    rootStyle.overflowX === 'visible' && rootStyle.overflowY === 'visible' && !contained(rootStyle) && !contained(bodyStyle);
   const clippedRect = (
     target: Element,
     box: { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number },
@@ -795,8 +799,9 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     let top = inView ? Math.max(0, box.top) : box.top;
     let right = inView ? Math.min(viewWidth(), box.right) : box.right;
     let bottom = inView ? Math.min(viewHeight(), box.bottom) : box.bottom;
-    const clip = (parent: Element, style: CSSStyleDeclaration): void => {
-      if (parent === document.documentElement || parent === document.body || style.overflow === 'visible' || style.display === 'inline') return;
+    const clip = (parent: Element, style: CSSStyleDeclaration, scroller = false): void => {
+      const viewportOwned = parent === document.documentElement || (parent === document.body && !scroller);
+      if (viewportOwned || style.overflow === 'visible' || style.display === 'inline') return;
       if (isSvgEl(parent) && parent.ownerSVGElement !== null && tagOf(parent) !== 'foreignObject') return;
       const inner = elRect(parent);
       const zoom = cssZoomOf(parent);
@@ -836,7 +841,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       }
     };
     if (within !== undefined) {
-      if (within !== null) clip(within, getComputedStyle(within));
+      if (within !== null) clip(within, getComputedStyle(within), true);
       return { left, top, right, bottom };
     }
     let position = getComputedStyle(target).position;
@@ -850,15 +855,17 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   };
   const scrollChain = (target: Element): Element[] => {
     const chain: Element[] = [];
+    const doc = ownerDocOf(target);
+    const root = doc.scrollingElement;
     let position = getComputedStyle(target).position;
     for (let parent = inTopLayer(target) ? null : flatParent(target); parent !== null && position !== 'fixed'; parent = inTopLayer(parent) ? null : flatParent(parent)) {
-      if (parent === document.documentElement || parent === document.body) break;
+      if (parent === doc.documentElement) break;
       const style = getComputedStyle(parent);
       if (style.display === 'contents' || (position === 'absolute' && style.position === 'static')) continue;
       position = style.position;
+      if (parent === root || (parent === doc.body && bodyGivesOverflow(getComputedStyle(doc.documentElement), style))) continue;
       if ([style.overflowX, style.overflowY].some((overflow) => overflow !== 'visible' && overflow !== 'clip')) chain.push(parent);
     }
-    const root = ownerDocOf(target).scrollingElement;
     return root === null ? chain : [...chain, root];
   };
   const intersection = (
@@ -907,22 +914,19 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     const view = doc.defaultView ?? window;
     const scrolling = doc.scrollingElement ?? doc.documentElement;
     const overflowOf = (style: CSSStyleDeclaration): string => (vertical ? style.overflowY : style.overflowX);
-    const contained = (style: CSSStyleDeclaration): boolean =>
-      style.contain !== 'none' || (style.containerType ?? 'normal').split(' ').some((type) => type !== 'normal' && type !== 'scroll-state');
 
     const rootStyle = view.getComputedStyle(doc.documentElement);
     const bodyStyle = doc.body === null ? undefined : view.getComputedStyle(doc.body);
-    const bodyGivesOverflow = bodyStyle !== undefined && rootStyle.overflowX === 'visible' && rootStyle.overflowY === 'visible'
-      && !contained(rootStyle) && !contained(bodyStyle);
+    const bodyGives = bodyStyle !== undefined && bodyGivesOverflow(rootStyle, bodyStyle);
     const viewportScrolls = (): boolean => {
-      const overflow = overflowOf(bodyGivesOverflow && bodyStyle !== undefined ? bodyStyle : rootStyle);
+      const overflow = overflowOf(bodyGives && bodyStyle !== undefined ? bodyStyle : rootStyle);
       return overflow !== 'hidden' && overflow !== 'clip';
     };
     const scrolls = (element: Element): boolean => {
       const room = vertical ? element.scrollHeight - element.clientHeight : element.scrollWidth - element.clientWidth;
       if (room < 1) return false;
       if (element === scrolling) return viewportScrolls();
-      if (element === doc.body && bodyGivesOverflow) return false;
+      if (element === doc.body && bodyGives) return false;
       const overflow = overflowOf(view.getComputedStyle(element));
       return overflow === 'auto' || overflow === 'scroll' || overflow === 'overlay';
     };
@@ -1562,6 +1566,12 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
         });
         scroll(target, outerBlock, rect, outerInline);
         const placed = elRect(target);
+        const extent = (): { readonly x: number; readonly y: number } => {
+          const shown = clippedRect(target, elRect(target));
+          return { x: Math.max(0, shown.right - shown.left), y: Math.max(0, shown.bottom - shown.top) };
+        };
+        const shownAt = extent();
+        const offsets = chain.map((at) => ({ left: at.scrollLeft, top: at.scrollTop }));
         const restored = chain.findIndex((at, index) => {
           const hold = holds[index]!;
           return (hold.x && at.scrollLeft !== hold.left) || (hold.y && at.scrollTop !== hold.top);
@@ -1577,6 +1587,8 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
             const div = scrollScale(at, at === root ? null : elRect(at));
             at.scrollBy({ left: hold.x ? 0 : (now.left - placed.left) / div.x, top: hold.y ? 0 : (now.top - placed.top) / div.y, behavior: 'instant' });
           });
+          const shown = extent();
+          if (shown.x < shownAt.x - 1 || shown.y < shownAt.y - 1) chain.forEach((at, index) => at.scrollTo({ ...offsets[index]!, behavior: 'instant' }));
           const after = elRect(target);
           scrolled = rect.left !== after.left || rect.top !== after.top;
         }
