@@ -104,18 +104,27 @@ const MAX_CAUSE_DEPTH = 3;
 
 export function messageWithCauses(error: Error): string {
   const parts = error.message === '' ? [] : [error.message];
-  let current: unknown = error instanceof AggregateError ? error : reportedCause(error);
+  if (error instanceof AggregateError) {
+    const members = describeMembers(error, 0);
+    if (!members.every((member) => error.message.includes(member))) parts.push(members.join('; '));
+  }
+  let current: unknown = reportedCause(error);
   for (let depth = 0; current !== undefined && depth < MAX_CAUSE_DEPTH; depth += 1) {
-    const text = describeCause(current);
+    const text = describeCause(current, 0);
     if (text !== '' && !parts.includes(text)) parts.push(text);
     current = current instanceof Error ? reportedCause(current) : undefined;
   }
   return parts.join(': ');
 }
 
-function describeCause(cause: unknown, depth = 0): string {
-  if (cause instanceof AggregateError && depth < MAX_CAUSE_DEPTH) {
-    const members = [...new Set(cause.errors.map((member) => describeCause(member, depth + 1)).filter((text) => text !== ''))];
+function describeMembers(error: AggregateError, depth: number): string[] {
+  if (depth >= MAX_CAUSE_DEPTH) return [];
+  return [...new Set(error.errors.map((member) => describeCause(member, depth + 1)).filter((text) => text !== ''))];
+}
+
+function describeCause(cause: unknown, depth: number): string {
+  if (cause instanceof AggregateError) {
+    const members = describeMembers(cause, depth);
     if (members.length > 0) return members.join('; ');
   }
   if (cause instanceof Error) {

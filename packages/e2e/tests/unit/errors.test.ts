@@ -135,7 +135,7 @@ describe('classifyError', () => {
     ['nested aggregates', new AggregateError([new AggregateError([new Error('a'), new Error('b')], ''), new Error('c')], ''), 'a; b; c'],
     ['members that are not errors', new AggregateError(['text', 7, null], ''), 'text; 7; null'],
     ['the code of a member with no message', new AggregateError([Object.assign(new Error(''), { code: 'ECONNREFUSED' })], ''), 'ECONNREFUSED'],
-    ['the code of an aggregate with no members and no message', Object.assign(new AggregateError([], ''), { code: 'ECONNREFUSED' }), 'ECONNREFUSED'],
+    ['nothing more when the message already lists the members', new AggregateError([new Error('a'), new Error('b')], 'release failed: a; b'), 'release failed: a; b'],
     ['nothing for an aggregate with nothing to show', new AggregateError([new Error('')], ''), ''],
     ['a repeated member once', new AggregateError([new Error('same'), new Error('same')], ''), 'same'],
     ['a member that repeats the message once', new AggregateError([new Error('same')], 'same'), 'same'],
