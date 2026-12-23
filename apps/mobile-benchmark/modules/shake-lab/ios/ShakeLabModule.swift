@@ -2,6 +2,8 @@ import ExpoModulesCore
 import UIKit
 
 private let didShake = Notification.Name("ShakeLabDidShake")
+// Debug builds swap UIWindow's motionEnded for React Native's dev menu handler, which only posts this.
+private let didShakeForDevMenu = Notification.Name("RCTShowDevMenuNotification")
 
 extension UIWindow {
   open override func motionEnded(_ motion: UIEvent.EventSubtype, with event: UIEvent?) {
@@ -13,7 +15,7 @@ extension UIWindow {
 }
 
 public final class ShakeLabModule: Module {
-  private var observer: NSObjectProtocol?
+  private var observers: [NSObjectProtocol] = []
 
   public func definition() -> ModuleDefinition {
     Name("ShakeLab")
@@ -21,13 +23,15 @@ public final class ShakeLabModule: Module {
     Events("onShake")
 
     OnCreate {
-      self.observer = NotificationCenter.default.addObserver(forName: didShake, object: nil, queue: .main) { [weak self] _ in
-        self?.sendEvent("onShake")
+      self.observers = [didShake, didShakeForDevMenu].map { name in
+        NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+          self?.sendEvent("onShake")
+        }
       }
     }
 
     OnDestroy {
-      self.observer.map(NotificationCenter.default.removeObserver)
+      self.observers.forEach(NotificationCenter.default.removeObserver)
     }
   }
 }
