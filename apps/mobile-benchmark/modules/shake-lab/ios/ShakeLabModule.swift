@@ -20,15 +20,14 @@ public final class ShakeLabModule: Module {
 
     Events("onShake")
 
-    OnStartObserving {
+    OnCreate {
       self.observer = NotificationCenter.default.addObserver(forName: didShake, object: nil, queue: .main) { [weak self] _ in
         self?.sendEvent("onShake")
       }
     }
 
-    OnStopObserving {
+    OnDestroy {
       self.observer.map(NotificationCenter.default.removeObserver)
-      self.observer = nil
     }
   }
 }
