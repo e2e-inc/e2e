@@ -269,7 +269,7 @@ export class DevTools {
     });
   }
 
-  focusedTakesText(page: PageTarget): Promise<boolean> {
+  focusedTakesText(page: PageTarget, targeted: boolean): Promise<boolean> {
     return this.inWorld(page, async (session, executionContextId, objectGroup) => {
       const focusedUnder = async (objectId: string): Promise<string | undefined> =>
         (await session.send('Runtime.callFunctionOn', { objectId, functionDeclaration: ACTIVE_UNDER, arguments: [{ objectId }], objectGroup })).result.objectId;
@@ -290,7 +290,7 @@ export class DevTools {
         objectId: await page.script(NODE_OP, executionContextId),
         functionDeclaration: CALL,
         objectGroup,
-        arguments: [{ objectId: active }, { value: 'takesText' satisfies keyof NodeOps }, { value: [] }],
+        arguments: [{ objectId: active }, { value: 'takesText' satisfies keyof NodeOps }, { value: [targeted] }],
         returnByValue: true,
       });
       return result.value === true;

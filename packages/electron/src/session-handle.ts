@@ -25,7 +25,7 @@ export function electronHandle(surface: ElectronSurface): EngineSessionHandle<El
     closeApp: (call) => surface.closeApp(call),
     flush: (call) => surface.flush(call),
     keyboard: {
-      type: ({ text, replace }, call) => surface.typeText(text, { replace: replace === true }, call),
+      type: ({ text, replace, targeted }, call) => surface.typeText(text, { replace: replace === true, targeted: targeted === true }, call),
       press: ({ key, modifiers }, call) => surface.pressKey(modifiers === undefined || modifiers.length === 0 ? key : [...modifiers, key].join('+'), call),
     },
     screens: {

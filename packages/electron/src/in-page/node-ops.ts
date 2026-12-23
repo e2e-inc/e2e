@@ -32,7 +32,7 @@ export interface NodeOps {
   setFiles(files: readonly { readonly name: string; readonly mimeType: string; readonly base64: string }[], inDocument: boolean): void;
   isNativeRadio(): boolean;
   isFileInput(): boolean;
-  takesText(): boolean;
+  takesText(targeted: boolean): boolean;
 }
 
 export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Parameters<NodeOps[K]>): ReturnType<NodeOps[K]> {
@@ -391,7 +391,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const target = live();
       return target instanceof HTMLInputElement && target.type === 'file';
     },
-    takesText() {
+    takesText(targeted) {
       const active = live();
       const tag = Reflect.get(Element.prototype, 'tagName', active);
       if (tag === 'IFRAME' || tag === 'WEBVIEW') return true;
@@ -400,7 +400,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (TYPEAHEAD_ROLES.has(Element.prototype.getAttribute.call(active, 'role') ?? '')) return true;
       if (active instanceof HTMLInputElement) return (TEXT_INPUT_TYPES.has(typeOf(active)) || TYPED_PICKER_TYPES.has(typeOf(active))) && !active.readOnly && !active.disabled;
       const doc = Reflect.get(Element.prototype, 'ownerDocument', active);
-      if (active === doc.body || active === doc.documentElement) return false;
+      if (active === doc.body || active === doc.documentElement) return targeted;
       return !(active instanceof HTMLSelectElement || active instanceof HTMLButtonElement || active instanceof HTMLAnchorElement || active instanceof SVGAElement);
     },
   };

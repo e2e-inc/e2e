@@ -155,9 +155,9 @@ export async function swipeWindow(context: ActionContext, window: AppWindow, act
   await swipe(budget, window, whole({ x: size.width / 2, y: size.height / 2 }), size, action);
 }
 
-export async function typeText(context: ActionContext, window: AppWindow, text: string, replace: boolean, budget: Budget): Promise<void> {
+export async function typeText(context: ActionContext, window: AppWindow, text: string, { replace, targeted }: { readonly replace: boolean; readonly targeted: boolean }, budget: Budget): Promise<void> {
   const { keyboard } = window.page;
-  if (!(await context.devtools.focusedTakesText(window.page))) throw notActionable('nothing that takes text has keyboard focus; tap the field first');
+  if (!(await context.devtools.focusedTakesText(window.page, targeted && !replace))) throw notActionable('nothing that takes text has keyboard focus; tap the field first');
   if (replace) {
     await withModifiers(budget, window, ['ControlOrMeta'], () => budget.send(() => keyboard.press('A')));
     await budget.send(() => keyboard.press('Delete'));

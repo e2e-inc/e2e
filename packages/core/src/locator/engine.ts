@@ -654,7 +654,7 @@ export class LocatorEngine {
       }
       if (deadline.expired()) throw timedOut(index);
       try {
-        await this.session.keyboard.type(chunk, { replace: false }, this.operationWithin(deadline));
+        await this.session.keyboard.type(chunk, { replace: false, targeted: true }, this.operationWithin(deadline));
       } catch (cause) {
         throw translateLocatorError(cause, expression);
       }

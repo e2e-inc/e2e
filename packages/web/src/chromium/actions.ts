@@ -249,11 +249,11 @@ export function performAtPoint(page: CdpPage, point: ViewportPoint, action: Poin
   });
 }
 
-export function dispatchTypeText(page: CdpPage, { text, replace }: EngineTypeOptions, call: EngineCall): Promise<void> {
+export function dispatchTypeText(page: CdpPage, { text, replace, targeted }: EngineTypeOptions, call: EngineCall): Promise<void> {
   const budget = new TabBudget(page, call, 'keyboard.type', classifyCdpInputError);
   return budget.run(async () => {
     const objectGroup = newObjectGroup();
-    const focused = await requireEditableFocus(page, objectGroup, replace === true);
+    const focused = await requireEditableFocus(page, objectGroup, replace === true, targeted === true);
     try {
       if (replace === true) {
         if (!(await sendOp(budget, { page, frameId: focused.frameId, objectId: focused.objectId }, 'selectAll'))) throw lostFocus();

@@ -74,6 +74,13 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
         </script>`);
         return;
       }
+      if (request.url === '/shortcut') {
+        response.end(`<!doctype html><h1>Backlog</h1><script>
+          let previous;
+          document.addEventListener('keydown', (event) => { if (previous === 'g' && event.key === 'i') document.querySelector('h1').textContent = 'Inbox'; previous = event.key; });
+        </script>`);
+        return;
+      }
       if (request.url === '/grid-editor') {
         response.end(`<!doctype html><div role="gridcell" id="price" tabindex="0">12</div><script>
           price.onfocus = () => { const field = document.createElement('input'); field.value = price.textContent; price.replaceWith(field); field.select(); };
@@ -390,6 +397,15 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     await context.screen.locator('#price').press('5');
     expect(await context.screen.locator('input').inputValue()).toBe('5');
   });
+
+  for (const browser of ['chromium', 'firefox'] as const) {
+    it.runIf(browser === 'chromium' || existsSync(firefox.executablePath()))(`sends pressSequentially() keys on the page body to a document shortcut in ${browser}, as Playwright does`, async () => {
+      await using context = await launch(web({ browser, app: { url } }));
+      await context.screen.navigate('/shortcut');
+      await context.screen.locator('body').pressSequentially('gi');
+      expect(await context.screen.locator('h1').textContent()).toBe('Inbox');
+    });
+  }
 
   it('focuses a focusable MathML formula for focus() and press(), as Playwright does', async () => {
     await using context = await open();

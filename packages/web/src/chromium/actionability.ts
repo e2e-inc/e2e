@@ -351,13 +351,13 @@ export async function missedUnderPointer(target: NodeTarget, found: ActionableTa
   return pressable.ok ? undefined : `the element moved, was covered, or stopped taking the action as the pointer reached it: ${pressable.reason}`;
 }
 
-const FOCUSED = `function () {
+const FOCUSED = `function (targeted) {
   if (!document.hasFocus()) return undefined;
   const activeUnder = ${activeUnder.toString()};
   const active = activeUnder(document);
   if (active === null) return undefined;
-  // Keys to the page itself are lost, unless the page is being edited: the body of an iframe editor is its editing host.
-  if ((active === document.body || active === document.documentElement) && active.isContentEditable !== true) return undefined;
+  // Keys to the page itself are lost, unless the page is being edited (the body of an iframe editor is its editing host) or the caller focused its target first.
+  if ((active === document.body || active === document.documentElement) && active.isContentEditable !== true && targeted !== true) return undefined;
   if (active.tagName === 'IFRAME' || active.tagName === 'FRAME') return undefined;
   return active;
 }`;
@@ -367,14 +367,14 @@ interface FocusedHandle {
   readonly objectId: string;
 }
 
-async function focusedElement(page: CdpPage, objectGroup: string): Promise<FocusedHandle | undefined> {
+async function focusedElement(page: CdpPage, objectGroup: string, targeted: boolean): Promise<FocusedHandle | undefined> {
   const answers = await Promise.all(
     page
       .frames()
       .filter((frame) => frame.mainWorldId !== undefined)
       .map(async (frame) => {
         try {
-          const result = await page.callFunction(frame.frameId, FOCUSED, [], { returnByValue: false, objectGroup });
+          const result = await page.callFunction(frame.frameId, FOCUSED, [{ value: targeted }], { returnByValue: false, objectGroup });
           return result.objectId === undefined ? undefined : { frameId: frame.frameId, session: frame.session, objectId: result.objectId };
         } catch {
           return undefined;
@@ -388,13 +388,13 @@ async function focusedElement(page: CdpPage, objectGroup: string): Promise<Focus
 
 const FOCUS_READS = 3;
 
-export async function requireEditableFocus(page: CdpPage, objectGroup: string, replacing: boolean): Promise<FocusedHandle> {
+export async function requireEditableFocus(page: CdpPage, objectGroup: string, replacing: boolean, targeted: boolean): Promise<FocusedHandle> {
   for (let read = 1; ; read += 1) {
-    const focused = await focusedElement(page, objectGroup);
+    const focused = await focusedElement(page, objectGroup, targeted);
     if (focused === undefined) throw noEditableFocus();
     let takesText: boolean;
     try {
-      takesText = await page.callNodeOp(focused.frameId, focused.objectId, 'takesText', [replacing]);
+      takesText = await page.callNodeOp(focused.frameId, focused.objectId, 'takesText', [replacing, targeted]);
     } catch (cause) {
       page.releaseGroup(focused.frameId, objectGroup);
       if (read < FOCUS_READS && isPreMutationDetached(cause)) continue;

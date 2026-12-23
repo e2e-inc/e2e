@@ -652,6 +652,11 @@ export interface EngineTypeOptions {
   readonly text: string;
   /** Clears the field first. */
   readonly replace?: boolean;
+  /**
+   * The caller focused its target first, as `locator.pressSequentially` does:
+   * send the keys even when only the page itself holds focus.
+   */
+  readonly targeted?: boolean;
 }
 
 export interface EnginePressOptions {

@@ -407,9 +407,9 @@ export class ElectronSurface {
     await this.act(operation, action.kind, window, (budget) => performAtPoint(this.actions(operation), window, point, action, budget));
   }
 
-  async typeText(text: string, options: { readonly replace: boolean }, operation: EngineCall): Promise<void> {
+  async typeText(text: string, options: { readonly replace: boolean; readonly targeted: boolean }, operation: EngineCall): Promise<void> {
     const window = this.requireWindow(operation);
-    await this.act(operation, 'keyboard.type', window, (budget) => typeText(this.actions(operation), window, text, options.replace, budget));
+    await this.act(operation, 'keyboard.type', window, (budget) => typeText(this.actions(operation), window, text, options, budget));
   }
 
   async pressKey(key: string, operation: EngineCall): Promise<void> {

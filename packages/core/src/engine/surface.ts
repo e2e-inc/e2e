@@ -246,7 +246,7 @@ export interface TargetSession {
   rootRef(operation: EngineCall): Promise<NodeRef>;
   performAt(point: ViewportPoint, action: PointerAction, operation: EngineCall): Promise<void>;
   readonly keyboard: {
-    type(text: string, options: { readonly replace: boolean }, operation: EngineCall): Promise<void>;
+    type(text: string, options: { readonly replace: boolean; readonly targeted?: boolean }, operation: EngineCall): Promise<void>;
     press(key: string, operation: EngineCall): Promise<void>;
     dismiss(operation: EngineCall): Promise<void>;
   };

@@ -764,7 +764,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
       },
     },
     keyboard: {
-      type: (text, typeOptions, operation) => typeRaw(operation, { text, ...(typeOptions.replace ? { replace: true } : {}) }),
+      type: (text, typeOptions, operation) => typeRaw(operation, { text, ...(typeOptions.replace ? { replace: true } : {}), ...(typeOptions.targeted === true ? { targeted: true } : {}) }),
       press: (key, operation) => {
         requireKey(key);
         return pressRaw(operation, { key });

@@ -158,6 +158,21 @@ describe('fill()', () => {
   });
 });
 
+describe('pressSequentially()', () => {
+  it('sends keys on the page body to a document shortcut, as Playwright does', async () => {
+    const page = `<h1>Backlog</h1><script>
+      let previous;
+      document.addEventListener('keydown', (event) => { if (previous === 'g' && event.key === 'i') document.querySelector('h1').textContent = 'Inbox'; previous = event.key; });
+    </script>`;
+    await using context = await launchApp(oneWindow(page));
+    await context.app.open();
+
+    await context.screen.locator('body').pressSequentially('gi');
+
+    await expect(context.screen.getByRole('heading')).toHaveText('Inbox');
+  });
+});
+
 describe('setInputFiles', () => {
   it('refuses files when the chooser\'s input stops taking files, and fires no change event', async () => {
     const page = `<body>

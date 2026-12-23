@@ -81,7 +81,7 @@ export interface NodeOps {
   selectOption(wanted: WantedOption): Readiness;
   clearFiles(inDocument?: boolean): void;
   isNativeRadio(): boolean;
-  takesText(replacing: boolean): boolean;
+  takesText(replacing: boolean, targeted: boolean): boolean;
   viewportIntersection(): { readonly intersects: boolean; readonly ratio: number };
   dragTargetPreview(): {
     readonly box: { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null;
@@ -1515,7 +1515,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     },
     selectAll() {
       const target = live();
-      if (!ops.takesText(true) || ['IFRAME', 'FRAME', 'WEBVIEW'].includes(tagOf(target))) return false;
+      if (!ops.takesText(true, false) || ['IFRAME', 'FRAME', 'WEBVIEW'].includes(tagOf(target))) return false;
       if (isInput(target) || isTextArea(target)) {
         try {
           target.select();
@@ -1581,7 +1581,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
         timers.setTimeout(finish, 100);
       });
     },
-    takesText(replacing) {
+    takesText(replacing, targeted) {
       const active = live();
       const activeTag = tagOf(active);
       if (activeTag === 'IFRAME' || activeTag === 'WEBVIEW') return true;
@@ -1589,7 +1589,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (isTextArea(active)) return !readOnlyOf(active) && !active.disabled;
       if (isInput(active) && (readOnlyOf(active) || active.disabled)) return false;
       const activeDoc = ownerDocOf(active);
-      if (active === activeDoc.body || active === activeDoc.documentElement) return false;
+      if (active === activeDoc.body || active === activeDoc.documentElement) return targeted && !replacing;
       if (!replacing) return true;
       if (TYPEAHEAD_ROLES.has(explicitRole(active))) return true;
       if (isInput(active)) return TEXT_INPUT_TYPES.has(typeOf(active)) || TYPED_PICKER_TYPES.has(typeOf(active));
