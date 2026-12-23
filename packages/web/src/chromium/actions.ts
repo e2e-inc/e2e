@@ -1036,6 +1036,12 @@ async function holding<T>(page: CdpPage, budget: CallBudget, down: () => Promise
 }
 
 async function hover(step: Step): Promise<void> {
+  for (;;) {
+    if (await hoverOnce(step)) return;
+  }
+}
+
+async function hoverOnce(step: Step): Promise<boolean> {
   const target = await actionableTarget(step, false, { followFrame: true });
   step.budget.check();
   const group = newObjectGroup();
@@ -1048,19 +1054,19 @@ async function hover(step: Step): Promise<void> {
     const after = await op(watched, 'pointerReached');
     watched = undefined;
     if (!after.connected) {
-      if (after.reached) return;
+      if (after.reached) return true;
       throw stale('the element left the document before the pointer reached it');
     }
     const before = target.ownBox;
     const now = after.box;
-    if (before !== null && now !== null && sameBox(before, now) && !(await frameMoved(step, target))) return;
-    if (after.reached && now !== null && !(await op(step, 'hitTest', now.x + now.width / 2, now.y + now.height / 2)).ok) return;
+    if (before !== null && now !== null && sameBox(before, now) && !(await frameMoved(step, target))) return true;
+    if (after.reached && now !== null && !(await op(step, 'hitTest', now.x + now.width / 2, now.y + now.height / 2)).ok) return true;
   } finally {
     const release = (): void => step.page.releaseGroup(step.frameId, group);
     if (watched === undefined) release();
     else void op(watched, 'pointerReached').catch(() => undefined).finally(release);
   }
-  await confirmUnderPointer(step, target, false, true);
+  return (await missedUnderPointer(step, target, false, true)) === undefined;
 }
 
 async function frameMoved(step: Step, target: ActionableTarget): Promise<boolean> {
