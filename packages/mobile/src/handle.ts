@@ -74,7 +74,7 @@ export function sessionHandle(held: RevocableHandle<AgentDeviceSurface>): Mobile
             stopVideo: (call) => operate(held, 'stop video', call, (surface) => surface.stopVideo(call)),
           } satisfies EngineArtifacts,
         }
-      : {}),
+      : { pixels: false }),
     ...(held.value.supportsStorage
       ? {
           storage: {

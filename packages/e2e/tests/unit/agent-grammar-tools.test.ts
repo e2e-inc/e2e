@@ -94,6 +94,13 @@ describe('the grammar tools have closed schemas', () => {
     }
   });
 
+  it('offers no tool that needs a screenshot on an engine that captures none', () => {
+    const offered = (screenshots: boolean) => Object.keys(createGrammarTools(fakeExecutorContext({ screenshots }).context));
+    const needsPixels = (name: string) => name === 'screenshot' || name.endsWith('_at');
+    expect(offered(true).filter(needsPixels)).toEqual(expect.arrayContaining(['screenshot', 'tap_at', 'type_at']));
+    expect(offered(false)).toEqual(offered(true).filter((name) => !needsPixels(name)));
+  });
+
   it('keeps screenshot strict once saveScreenshot adds a path field', () => {
     const schema = schemaOf(grammarTools(fakeExecutorContext().context, { saveScreenshot: async (file) => file }), 'screenshot');
     expect(schema.safeParse({}).success).toBe(true);

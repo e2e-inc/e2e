@@ -30,6 +30,9 @@ describe('agent tool pack', () => {
     for (const defined of Object.values(mobileTools(ios, android))) {
       expect(defined.annotations.platforms).toEqual(['ios', 'android']);
     }
+    const vega = harness({ platform: 'vega' }).engine;
+    expect(Object.keys(mobileTools(vega))).toEqual(['open_app']);
+    expect(mobileTools(android, vega)['alert']!.annotations.platforms).toEqual(['android']);
     expect(() => mobileTools(foreign)).toThrowError(expect.objectContaining({ code: 'INVALID_STATE' }));
   });
 

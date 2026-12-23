@@ -706,8 +706,8 @@ npx agent-device daemon stop   # a running daemon loads plugins only at start
 ```
 
 ```bash pnpm
-pnpm exec agent-device plugins add @agent-device/vega
-pnpm exec agent-device daemon stop   # a running daemon loads plugins only at start
+pnpm dlx agent-device plugins add @agent-device/vega
+pnpm dlx agent-device daemon stop   # a running daemon loads plugins only at start
 ```
 
 ```bash bun
@@ -759,10 +759,11 @@ await expect(screen.getByTestId('player')).toBeVisible();
 agent-device reads an element tree on Vega OS and no pixels, so the platform
 does less than iOS and Android:
 
-- Locators can `tap`, `fill`, `clear`, `press` a character, and `focus`.
+- Locators can `tap` (any `count`), `fill`, `clear`, `press` a character, and `focus`.
   Long press, swipes, and scrolling are `UNSUPPORTED_CAPABILITY`: move through
   a list with `pressRemote`.
-- There are no screenshots or video, and the agent works from the tree alone.
+- There are no screenshots or video: `toHaveScreenshot()` fails with
+  `UNSUPPORTED_CAPABILITY`, and the agent works from the tree alone.
 - `app.appPath`, `app.launchArguments`, `app.permissions`, and `app.linkBase`
   fail with `INVALID_CONFIG`, and `screen.navigate()` with
   `UNSUPPORTED_CAPABILITY`.
@@ -771,6 +772,18 @@ does less than iOS and Android:
   A device provider is refused.
 - The tree also holds the launcher behind the app. A text the launcher shows
   too, such as the app's own name, matches twice: use a test id for it.
+
+The Vega plugin and Amazon's Automation Toolkit have limits of their own:
+
+- `fill()` takes ASCII only. Other characters can cut the value short while the
+  call still succeeds, so check the field with `toHaveValue()`.
+- An empty field reports its placeholder as its value, so `toHaveValue('')`
+  fails after `clear()` on a field that has one.
+- Every control reads as enabled, and none as checked or selected:
+  `toBeDisabled()` and `toBeChecked()` do not hold.
+- On a screen with thousands of elements, `keyboard.dismiss()` can leave the
+  toolkit failing with `failed to getPageSource` until the device restarts.
+  Close the keyboard with `context.pressRemote('back')` there.
 
 ## Hosted devices
 

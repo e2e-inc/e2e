@@ -572,30 +572,32 @@ export function grammarTools(
       execute: ({ tab }) => acting({ done: `Closed tab ${String(tab)}.`, attempt: `close_tab ${String(tab)}` }, () => context.actions.closeTab(tab)),
     });
   }
-  const description =
-    'Attach a screenshot of the current viewport. Use it when the screen lists too little to act on (a canvas, a map, an image, a game, a system sheet) or contradicts what you expect. From then on every action result carries a fresh screenshot too, so you can see what each action did.';
-  const look = async (): Promise<ScreenOutput> => screen.present(await context.observe({ pixels: true }));
-  const save = options.saveScreenshot;
-  tools['screenshot'] =
-    save === undefined
-      ?
-        markWaitingTool(screenTool({ description, inputSchema: z.object({}), execute: () => inOrder(() => guard(look)) }))
-      : screenTool({
-          description: `${description} With path, also saves the masked full-resolution screenshot as a PNG file and returns its absolute path.`,
-          inputSchema: z.object({
-            path: z.string().regex(/\.png$/i, 'a .png file').optional().describe('PNG file to save it to, inside the project and relative to its root, e.g. "screenshots/checkout.png"'),
-          }),
-          execute: ({ path }) =>
-            inOrder(() =>
-              guard(async () => {
-                const shown = await look();
-                if (path === undefined) return shown;
-                const saved = `Saved to ${await save(path)}`;
-                return typeof shown === 'string' ? `${shown}\n${saved}` : { ...shown, text: `${shown.text}\n${saved}` };
-              }),
-            ),
-        });
-  Object.assign(tools, createPointTools(context, { screen, inOrder, perform }));
+  if (context.target.screenshots !== false) {
+    const description =
+      'Attach a screenshot of the current viewport. Use it when the screen lists too little to act on (a canvas, a map, an image, a game, a system sheet) or contradicts what you expect. From then on every action result carries a fresh screenshot too, so you can see what each action did.';
+    const look = async (): Promise<ScreenOutput> => screen.present(await context.observe({ pixels: true }));
+    const save = options.saveScreenshot;
+    tools['screenshot'] =
+      save === undefined
+        ?
+          markWaitingTool(screenTool({ description, inputSchema: z.object({}), execute: () => inOrder(() => guard(look)) }))
+        : screenTool({
+            description: `${description} With path, also saves the masked full-resolution screenshot as a PNG file and returns its absolute path.`,
+            inputSchema: z.object({
+              path: z.string().regex(/\.png$/i, 'a .png file').optional().describe('PNG file to save it to, inside the project and relative to its root, e.g. "screenshots/checkout.png"'),
+            }),
+            execute: ({ path }) =>
+              inOrder(() =>
+                guard(async () => {
+                  const shown = await look();
+                  if (path === undefined) return shown;
+                  const saved = `Saved to ${await save(path)}`;
+                  return typeof shown === 'string' ? `${shown}\n${saved}` : { ...shown, text: `${shown.text}\n${saved}` };
+                }),
+              ),
+          });
+    Object.assign(tools, createPointTools(context, { screen, inOrder, perform }));
+  }
   const secrets = context.step.secrets;
   const listedByCaller = options.secretsListedByCaller === true;
   if (verbs.has('typeSecret') && (listedByCaller || secrets.length > 0)) {

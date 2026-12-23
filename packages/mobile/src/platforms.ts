@@ -19,11 +19,12 @@ export interface PlatformTraits {
   readonly actions: readonly LocatorActionKind[];
   readonly pointerActions: readonly PointerActionKind[];
   readonly screenshots: boolean;
+  readonly alerts: boolean;
   readonly savesState: boolean;
   readonly noneBooted: string;
   readonly refusals: Readonly<Partial<Record<Refusable, string>>>;
   readonly identify: (client: AgentDeviceClient, selection: DeviceSelection) => Promise<ReadyDevice>;
-  readonly ready: (client: AgentDeviceClient, selection: DeviceSelection) => Promise<ReadyDevice>;
+  readonly ready: (client: AgentDeviceClient, selection: DeviceSelection, signal: AbortSignal) => Promise<ReadyDevice>;
   readonly readCapture: <Capture extends RawCapture>(raw: Capture, interactiveOnly: boolean) => Capture;
 }
 
@@ -37,6 +38,7 @@ const BOOTABLE: PlatformTraits = {
   actions: DEVICE_ACTIONS,
   pointerActions: DEVICE_POINTER_ACTIONS,
   screenshots: true,
+  alerts: true,
   savesState: true,
   noneBooted: 'agent-device boots a shut-down one (iPhone over iPad over Apple TV on iOS, phone or tablet over TV on Android, then newest OS, then name)',
   refusals: {},
@@ -52,6 +54,7 @@ export const PLATFORMS: Readonly<Record<MobilePlatform, PlatformTraits>> = {
     actions: VEGA_ACTIONS,
     pointerActions: VEGA_POINTER_ACTIONS,
     screenshots: false,
+    alerts: false,
     savesState: false,
     noneBooted: 'agent-device cannot start one',
     refusals: VEGA_REFUSALS,

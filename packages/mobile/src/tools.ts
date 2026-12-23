@@ -7,6 +7,8 @@ import { runtimeOf } from './engine.ts';
 import { isAppNotInstalled } from './errors.ts';
 import { pressRemote, REMOTE_KEYS } from './remote.ts';
 import type { AgentDeviceSurface, FoldPose } from './surface.ts';
+import type { MobilePlatform } from './options.ts';
+import { PLATFORMS } from './platforms.ts';
 import type { MobileRuntime } from './worker.ts';
 
 function deviceTool<INPUT>(definition: Tool<INPUT, string>): Tool<INPUT, string> {
@@ -64,11 +66,12 @@ function appUnderTest(surface: AgentDeviceSurface): string {
 
 const abort = (options: { abortSignal?: AbortSignal }): AbortSignal | undefined => options.abortSignal;
 
-function pack(engines: readonly Engine[]): { active: () => AgentDeviceSurface; annotate: (mutates: boolean) => ToolAnnotations } {
+function pack(engines: readonly Engine[]): { active: () => AgentDeviceSurface; platforms: readonly MobilePlatform[]; annotate: (mutates: boolean) => ToolAnnotations } {
   const runtimes = engines.map(requireRuntime);
   const platforms = [...new Set(runtimes.map((runtime) => runtime.options.platform))];
   return {
     active: () => runningSurface(runtimes),
+    platforms,
     annotate: (mutates) => ({ mutates, platforms }),
   };
 }
@@ -87,7 +90,8 @@ function pack(engines: readonly Engine[]): { active: () => AgentDeviceSurface; a
 export function mobileTools(
   ...engines: readonly [Engine, ...Engine[]]
 ): Readonly<Record<string, DefinedTool>> {
-  const { active, annotate } = pack(engines);
+  const { active, platforms, annotate } = pack(engines);
+  const alertPlatforms = platforms.filter((platform) => PLATFORMS[platform].alerts);
 
   return {
     open_app: defineTool(
@@ -113,19 +117,21 @@ export function mobileTools(
       }),
       annotate(true),
     ),
-    alert: defineTool(
-      deviceTool({
-        description:
-          'Accept or dismiss a visible system alert or permission prompt. Use it when the alert\'s buttons are not listed on screen; a listed button tapped by id is the same tap and replays from the trace cache, this tool does not.',
-        inputSchema: z.object({ action: z.enum(['accept', 'dismiss']) }),
-        execute: async ({ action }, options) => {
-          const surface = active();
-          await surface.deviceCommand('alert', (client) => client.command.alert({ ...surface.selection(), action }), abort(options));
-          return `Alert ${action}ed.`;
-        },
-      }),
-      annotate(true),
-    ),
+    ...(alertPlatforms.length === 0 ? {} : {
+      alert: defineTool(
+        deviceTool({
+          description:
+            'Accept or dismiss a visible system alert or permission prompt. Use it when the alert\'s buttons are not listed on screen; a listed button tapped by id is the same tap and replays from the trace cache, this tool does not.',
+          inputSchema: z.object({ action: z.enum(['accept', 'dismiss']) }),
+          execute: async ({ action }, options) => {
+            const surface = active();
+            await surface.deviceCommand('alert', (client) => client.command.alert({ ...surface.selection(), action }), abort(options));
+            return `Alert ${action}ed.`;
+          },
+        }),
+        { mutates: true, platforms: alertPlatforms },
+      ),
+    }),
   };
 }
 

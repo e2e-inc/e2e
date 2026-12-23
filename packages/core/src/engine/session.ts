@@ -588,6 +588,9 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
     get tapModifiers() {
       return handle?.actions?.modifiers === true;
     },
+    get capturesPixels() {
+      return handle?.pixels !== false;
+    },
     get domClasses() {
       return handle?.domClasses === true;
     },

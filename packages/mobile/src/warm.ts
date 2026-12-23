@@ -150,7 +150,7 @@ export async function warmSession(
   const took: string[] = [];
   let boot: Promise<unknown> | undefined;
   try {
-    await timed(took, 'boot', () => runCommand('boot', () => (boot = PLATFORMS[platform].ready(client, where)), info.signal, at));
+    await timed(took, 'boot', () => runCommand('boot', () => (boot = PLATFORMS[platform].ready(client, where, info.signal)), info.signal, at));
     progress.booted = true;
     if (platform === 'ios') await timed(took, 'iOS runner', () => prepareRunner(client, where, info, at, warm.movable));
   } catch (cause) {

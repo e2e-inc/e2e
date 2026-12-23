@@ -7,19 +7,21 @@ export type AgentDeviceClient = ReturnType<typeof createAgentDeviceClient>;
 
 export type ClientFactory = (session: string, connection?: DeviceConnection) => AgentDeviceClient;
 
-export type MobileAppOptions = (
-  | { readonly bundleId: string; readonly appPath?: string | undefined }
-  | { readonly appPath: string; readonly bundleId?: string | undefined }
+type NotOnVega<Platform extends MobilePlatform, Value> = Platform extends 'vega' ? never : Value;
+
+export type MobileAppOptions<Platform extends MobilePlatform = MobilePlatform> = (
+  | { readonly bundleId: string; readonly appPath?: NotOnVega<Platform, string> | undefined }
+  | { readonly appPath: NotOnVega<Platform, string>; readonly bundleId?: string | undefined }
 ) & {
-  readonly launchArguments?: LaunchArguments | undefined;
-  readonly permissions?: LaunchPermissions | undefined;
-  readonly linkBase?: string | undefined;
+  readonly launchArguments?: NotOnVega<Platform, LaunchArguments> | undefined;
+  readonly permissions?: NotOnVega<Platform, LaunchPermissions> | undefined;
+  readonly linkBase?: NotOnVega<Platform, string> | undefined;
 };
 
 export type MobilePlatform = 'ios' | 'android' | 'vega';
 
 /** Platforms a `DeviceProvider` can lease. */
-export type LeasedPlatform = Exclude<MobilePlatform, 'vega'>;
+export type LeasedPlatform = 'ios' | 'android';
 
 /** Every permission agent-device can grant, deny, or reset on an app: what an engine's `app.permissions` and `app.open` may name. */
 export const DEVICE_PERMISSIONS = [
@@ -53,7 +55,7 @@ export type LaunchPermissions = Readonly<Partial<Record<DevicePermission, Permis
 
 /** Settings for the app, device and agent-device session. */
 export interface MobileOptions<Platform extends MobilePlatform = MobilePlatform> {
-  readonly app: MobileAppOptions;
+  readonly app: MobileAppOptions<Platform>;
   /** Platform the target's device runs. */
   readonly platform: Platform;
   /**
@@ -89,7 +91,7 @@ export interface MobileOptions<Platform extends MobilePlatform = MobilePlatform>
    * (`192.168.0.10:5555`). Start it first, since agent-device cannot, and
    * a `DeviceProvider` is refused.
    */
-  readonly device?: string | readonly string[] | DeviceProvider | undefined;
+  readonly device?: string | readonly string[] | NotOnVega<Platform, DeviceProvider> | undefined;
   /**
    * agent-device session name prefix: worker `n` drives its device under
    * `<session>-h<host>-p<pid>-<run id>-t<target hash>-<n>` (`e2e-` by

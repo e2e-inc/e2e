@@ -120,7 +120,7 @@ export function handleShapeProblem(handle: EngineSessionHandle): string | undefi
     const group: unknown = handle[name];
     if (group !== undefined && (typeof group !== 'object' || group === null)) return `declares ${name} as ${group === null ? 'null' : typeof group}, not an object`;
   }
-  for (const name of ['logs', 'errors', 'domClasses'] as const) {
+  for (const name of ['logs', 'errors', 'domClasses', 'pixels'] as const) {
     const flag: unknown = handle[name];
     if (flag !== undefined && typeof flag !== 'boolean') return `declares ${name} as ${flag === null ? 'null' : typeof flag}, not a boolean`;
   }

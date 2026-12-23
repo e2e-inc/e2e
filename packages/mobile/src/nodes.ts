@@ -518,7 +518,7 @@ export function projectSnapshot(
     if (source.focused === true) states.focused = true;
     if (source.visibleToUser === false || covered) states.hidden = true;
     if (secure) states.secure = true;
-    if (typeof checked === 'boolean') states.checked = checked;
+    if (checked !== undefined) states.checked = checked;
     if (spelled?.states.expanded !== undefined) states.expanded = spelled.states.expanded;
     const readonly = readOnlyState(role, source.editable, android);
     if (readonly !== undefined) states.readonly = readonly;

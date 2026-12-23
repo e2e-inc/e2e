@@ -25,6 +25,17 @@ const farm = {
 ({ app: { bundleId: 'com.example.app.main' }, platform: 'vega', device: 'VirtualDevice' }) satisfies MobileOptions;
 // @ts-expect-error coordinates is Android only: Vega OS uses its own screen units.
 ({ app: { bundleId: 'com.example.app.main' }, platform: 'vega', coordinates: 'px' }) satisfies MobileOptions<'vega'>;
+mobile({ app: { bundleId: 'com.example.app.main' }, platform: 'vega', device: ['VirtualDevice'] });
+// @ts-expect-error agent-device cannot install a build on Vega OS.
+mobile({ app: { bundleId: 'com.example.app.main', appPath: './app.vpkg' }, platform: 'vega' });
+// @ts-expect-error agent-device cannot set permissions on Vega OS.
+mobile({ app: { bundleId: 'com.example.app.main', permissions: 'all' }, platform: 'vega' });
+// @ts-expect-error agent-device cannot open links on Vega OS.
+mobile({ app: { bundleId: 'com.example.app.main', linkBase: 'myapp://' }, platform: 'vega' });
+// @ts-expect-error agent-device cannot pass launch arguments on Vega OS.
+mobile({ app: { bundleId: 'com.example.app.main', launchArguments: ['-reset'] }, platform: 'vega' });
+// @ts-expect-error a provider leases iOS and Android devices only.
+mobile({ app: { bundleId: 'com.example.app.main' }, platform: 'vega', device: farm });
 // @ts-expect-error the platform is ios, android, or vega.
 ({ app: { bundleId: 'Settings' }, platform: 'web' }) satisfies MobileOptions;
 ({ app: { bundleId: 'Settings' }, platform: 'android', coordinates: 'px' }) satisfies MobileOptions;

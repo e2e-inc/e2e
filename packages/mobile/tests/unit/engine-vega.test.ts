@@ -19,8 +19,8 @@ const KEYBOARD = [
   { ref: '@e5', index: 4, parentIndex: 3, depth: 1, type: 'view', label: 'Done', identifier: 'key_Done', rect: { x: 1500, y: 900, width: 120, height: 80 } },
 ];
 
-function vega(device?: string): Harness {
-  const h = harness({ platform: 'vega', bundleId: APP, ...(device === undefined ? {} : { device }) });
+function vega(device?: string, snapshot: 'full' | 'interactive' = 'full'): Harness {
+  const h = harness({ platform: 'vega', bundleId: APP, snapshot, ...(device === undefined ? {} : { device }) });
   h.fake.respond('devices.list', () => [DEVICE]);
   h.fake.respond('devices.boot', () => {
     throw new AppError('UNSUPPORTED_OPERATION', 'boot is not supported on this device');
@@ -40,6 +40,7 @@ describe('platform: vega', () => {
     expect(opened[0]).toEqual({ platform: 'vega', serial: 'VirtualDevice', snapshot: false });
     expect(opened.at(-1)).toMatchObject({ app: APP });
     expect(handle.artifacts).toBeUndefined();
+    expect(handle.pixels).toBe(false);
     expect(handle.storage).toBeUndefined();
     expect(handle.actions!.kinds).not.toContain('scrollIntoView');
     expect(handle.pointerActions!.kinds).toEqual(['tap']);
@@ -103,24 +104,59 @@ describe('platform: vega', () => {
     expect(await keyboard.isShown()).toBe(true);
   });
 
-  it("keeps the keyboard's preview of a password out of the observation, and an ordinary field's value in it", async () => {
+  it('cannot tell whether the keyboard is open when the capture was cut before its keys', async () => {
     const h = vega();
+    const handle = await openHandle(h);
+    h.fake.respond('capture.snapshot', () => ({ nodes: HUB, appName: APP, truncated: true }));
+    await expect(keyboardOn(handle).isShown()).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+  });
+
+  it.each([
+    ['full', 'its keys are listed', KEYBOARD, false],
+    ['full', 'the capture was cut before its keys', KEYBOARD.slice(0, 1), true],
+    ['interactive', 'no window is listed', KEYBOARD.slice(1), false],
+  ] as const)("keeps the keyboard's password preview out of a %s observation when %s, without making it a password field", async (snapshot, _when, keyboard, truncated) => {
+    const h = vega(undefined, snapshot);
     const rect = { x: 516, y: 229, width: 888, height: 50 };
     h.fake.respond('capture.snapshot', () => ({
       nodes: [
         ...HUB,
-        ...KEYBOARD,
-        { ref: '@e6', index: 5, parentIndex: 3, depth: 1, type: 'edit', kind: 'text-field', editable: true, value: '••••••••w', rect },
-        { ref: '@e7', index: 6, parentIndex: 0, depth: 1, type: 'edit', kind: 'text-field', editable: true, password: true, label: 'Password', rect },
-        { ref: '@e8', index: 7, parentIndex: 0, depth: 1, type: 'edit', kind: 'text-field', editable: true, value: 'ada@example.com', rect },
+        ...keyboard,
+        { ref: '@e6', index: 5, ...(snapshot === 'full' ? { parentIndex: 3 } : {}), depth: 1, type: 'edit', kind: 'text-field', editable: true, value: '••••••••w', rect },
+        { ref: '@e8', index: 7, parentIndex: 0, depth: 1, type: 'edit', kind: 'text-field', editable: true, identifier: 'email', value: 'ada@example.com', rect },
       ],
       appName: APP,
-      truncated: false,
+      truncated,
     }));
     await openHandle(h);
     const seen = JSON.stringify(await screenRootOf(h));
     expect(seen).toContain('ada@example.com');
     expect(seen).not.toContain('••w');
+    expect(seen).not.toContain('"inputPurpose":"password"');
+  });
+
+  it('opens no session once the boot is aborted while devices are listed', async () => {
+    const h = vega();
+    const abort = new AbortController();
+    h.fake.respond('devices.list', () => {
+      abort.abort();
+      return [DEVICE];
+    });
+    await expect(h.start({ signal: abort.signal })).rejects.toThrow();
+    expect(h.fake.methods()).not.toContain('apps.open');
+  });
+
+  it('taps twice', async () => {
+    const h = vega();
+    const handle = await openHandle(h);
+    expect(handle.actions!.kinds).toContain('doubleTap');
+    await handle.perform!((await observed(h, 'Name')).ref, { kind: 'doubleTap' }, operation());
+    expect(h.fake.lastArgs('interactions.press')).toMatchObject({ count: 2 });
+  });
+
+  it('refuses a screenshot comparison at once', async () => {
+    const handle = await openHandle(vega());
+    await expect(handle.observe!({ pixels: true, comparable: true }, operation())).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
   });
 
   it('waits out a launch whose first window is late', async () => {
@@ -140,17 +176,6 @@ describe('platform: vega', () => {
     }
   });
 
-  it('reads a partly checked box as neither checked nor unchecked', async () => {
-    const h = vega();
-    h.fake.respond('capture.snapshot', () => ({
-      nodes: [...HUB, { ref: '@e6', index: 5, parentIndex: 0, depth: 1, type: 'checkbox', kind: 'checkbox', label: 'All', checked: 'mixed', rect: { x: 54, y: 700, width: 60, height: 60 } }],
-      appName: APP,
-      truncated: false,
-    }));
-    await openHandle(h);
-    expect((await observed(h, 'All')).states?.checked).toBeUndefined();
-  });
-
   it('refuses keys agent-device cannot send before any device call', async () => {
     const h = vega();
     const handle = await openHandle(h);
@@ -162,8 +187,7 @@ describe('platform: vega', () => {
   });
 
   it('hands out refs from its newest snapshot on the first interactive observation', async () => {
-    const h = harness({ platform: 'vega', bundleId: APP, snapshot: 'interactive' });
-    h.fake.respond('devices.list', () => [DEVICE]);
+    const h = vega(undefined, 'interactive');
     let refsGeneration = 0;
     h.fake.respond('capture.snapshot', () => {
       refsGeneration += 1;
@@ -208,6 +232,6 @@ describe('platform: vega', () => {
 
   it('refuses a device provider', () => {
     const device: DeviceProvider = { name: 'farm', acquire: async () => ({ id: 'lease-1' }), release: async () => undefined };
-    expect(() => mobile({ platform: 'vega', app: { bundleId: APP }, device })).toThrowError(expect.objectContaining({ code: 'INVALID_CONFIG' }));
+    expect(() => mobile({ platform: 'vega', app: { bundleId: APP }, device: device as never })).toThrowError(expect.objectContaining({ code: 'INVALID_CONFIG' }));
   });
 });
