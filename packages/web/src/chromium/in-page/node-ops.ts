@@ -3386,6 +3386,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       || style.display === 'none'
       || visibilityHidesFromName(element, style)
       || (style.display === 'contents' && !(element instanceof HTMLSlotElement) && shadowOf(element) === null && isAriaHidden(element));
+    const ownedHiddenFromName = (element: Element, style: CSSStyleDeclaration): boolean => hiddenFromName(element, style) || isAriaHidden(element);
     const embeddedInLabelledBy = (el: Element): 'labelledBy' | false => (labelledByTargetsOf(el).includes(el) ? false : 'labelledBy');
     const rawAccTextOf = (el: Element, visited: Set<Element>, inReference = false, hiddenAllowed = false, embedded: boolean | 'labelledBy' = false, fromContent = false, inDescription?: boolean): string => {
       if (skipForText(el) || visited.has(el)) return '';
@@ -3543,7 +3544,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
           const owned = 'getElementById' in root ? root.getElementById(id) : ownerDocOf(el).getElementById(id);
           if (owned === null || visited.has(owned)) continue;
           const ownedStyle = getComputedStyle(owned);
-          if (!hiddenAllowed && (hiddenFromName(owned, ownedStyle) || isAriaHidden(owned))) continue;
+          if (!hiddenAllowed && ownedHiddenFromName(owned, ownedStyle)) continue;
           appendDescendant(owned, ownedStyle);
         }
       }
