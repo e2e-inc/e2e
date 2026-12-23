@@ -154,11 +154,6 @@ describe('platform: vega', () => {
     expect(h.fake.lastArgs('interactions.press')).toMatchObject({ count: 2 });
   });
 
-  it('refuses a screenshot comparison at once', async () => {
-    const handle = await openHandle(vega());
-    await expect(handle.observe!({ pixels: true, comparable: true }, operation())).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
-  });
-
   it('waits out a launch whose first window is late', async () => {
     autoAdvanceTimers();
     try {

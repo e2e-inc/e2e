@@ -129,6 +129,7 @@ export interface FakeEngineBehavior {
   fullPage?: boolean;
   logs?: boolean;
   domClasses?: boolean;
+  screenshots?: false;
   errors?: boolean;
   navigation?: boolean;
   navigateOnly?: boolean;
@@ -412,6 +413,7 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
         await behavior.perform?.(ref, action, call, index);
       },
       domClasses: behavior.domClasses === true,
+      ...(behavior.screenshots === false ? { pixels: false } : {}),
       ...(behavior.logs === undefined ? {} : { logs: behavior.logs }),
       ...(behavior.errors === undefined ? {} : { errors: behavior.errors }),
       ...(behavior.pointerActions === undefined
