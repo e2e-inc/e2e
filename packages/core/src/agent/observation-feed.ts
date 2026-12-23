@@ -26,6 +26,7 @@ import {
 import { observationByteBudget } from './observation-budget.ts';
 import type { OperationQueue } from '../internal/operation-queue.ts';
 import { instrumentPhase, recordPolicyEvent, retryingObserve } from './phases.ts';
+import { ReplayTarget } from './replay.ts';
 import { HELD_STILL_MS, type SettleMode } from './settle-policy.ts';
 import type { StepAccounting } from './step-accounting.ts';
 
@@ -64,7 +65,6 @@ export class ObservationFeed {
   private pixelsDecided: string | undefined;
   private visionDegraded: VisionDegradation | undefined;
   private pixelsSent = false;
-  private evidencePermitted = false;
   private observationTruncated = false;
   private oneTimeCodeSeen = false;
 
@@ -93,10 +93,6 @@ export class ObservationFeed {
 
   get pixelsShown(): boolean {
     return this.pixelsSent;
-  }
-
-  get allowsEvidence(): boolean {
-    return this.evidencePermitted;
   }
 
   get oneTimeCodeShown(): boolean {
@@ -187,7 +183,9 @@ export class ObservationFeed {
     if (latest.kind === 'pixels') {
       throw new AgentError('LOCATOR_NOT_FOUND', 'semantic capture is unavailable; previous node ids are no longer valid, so use the current screenshot');
     }
-    return { id, node: latest.nodes.get(id) ?? this.refound(id, latest), observation: latest };
+    let node = latest.nodes.get(id) ?? this.refound(id, latest);
+    if (node !== undefined && target instanceof ReplayTarget && !target.matches(node, latest.nodes)) node = undefined;
+    return { id, node, observation: latest };
   }
 
   lastSeen(id: string): { readonly node: RedactedNode; readonly observation: PastScreen } | undefined {
@@ -201,10 +199,22 @@ export class ObservationFeed {
 
   async relocate(
     stale: RedactedNode,
+    target: ExecutorTarget,
     previous: SemanticAgentObservation,
     placement?: Placement,
     allowGlobalStrict = true,
-  ): Promise<{ node: RedactedNode; observation: SemanticAgentObservation } | undefined> {
+  ): Promise<Resolved | undefined> {
+    const found = await this.relocateStale(stale, previous, placement, allowGlobalStrict);
+    if (found === undefined || !(target instanceof ReplayTarget)) return found;
+    return target.matches(found.node, found.observation.nodes) ? found : undefined;
+  }
+
+  private async relocateStale(
+    stale: RedactedNode,
+    previous: SemanticAgentObservation,
+    placement: Placement | undefined,
+    allowGlobalStrict: boolean,
+  ): Promise<Resolved | undefined> {
     const base = describeTarget(stale);
     if (base === undefined) return undefined;
     const wasUniqueGlobal =
@@ -359,7 +369,6 @@ export class ObservationFeed {
 
   private async capture(pixels: boolean, probeSignal?: AbortSignal): Promise<AgentObservation> {
     this.opening = undefined;
-    this.evidencePermitted = false;
     const raw = await retryingObserve({
       capture: () => {
         const operation = this.accounting.operation();
@@ -375,15 +384,13 @@ export class ObservationFeed {
       this.newest = undefined;
       this.recent.length = 0;
     }
-    const prepared = prepareObservation(raw, {
+    return prepareObservation(raw, {
       redact: this.runtime.redact,
       redactCut: this.runtime.redactCut,
       maxBytes: this.byteBudget(pixels || raw.kind === 'pixels'),
       pixelsAllowed: this.options.pixelsAllowed,
       appOrigin: this.runtime.engine.session.baseUrl?.origin,
     });
-    this.evidencePermitted = true;
-    return prepared;
   }
 
   private byteBudget(pixels: boolean): number {

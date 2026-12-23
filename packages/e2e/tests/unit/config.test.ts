@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { discoverConfig } from '../../src/config/load.ts';
+import { digestTargets } from '../../src/config/targets.ts';
 import { isCiMode, resolveProjectConfig, type CliOverrides } from '../../src/config/project.ts';
 import { resolveConfig } from '../../src/config/resolve-run.ts';
 import { ConfigurationError, defineEngine } from '@e2e-dev/core/lib/engine/index';
@@ -36,10 +37,10 @@ function resolve(raw: Partial<E2EConfig>, env: NodeJS.ProcessEnv = BASE_ENV) {
 }
 
 function fakeEngine() {
-  return defineEngine({ name: 'fake', version: '1.0.0', platform: 'web', start: startWith({ observe: async () => snapshot([]) }) });
+  return defineEngine({ name: 'fake', version: '1.0.0', platform: 'web', appIdentity: () => 'fake', start: startWith({ observe: async () => snapshot([]) }) });
 }
 
-type TargetFields = Pick<Target, 'identity' | 'environment' | 'needs'>;
+type TargetFields = Pick<Target, 'appIdentity' | 'environment' | 'needs'>;
 
 function declaredTarget(fields: TargetFields = {}): Target {
   return { ...WEB, engine: fakeEngine(), ...fields };
@@ -96,7 +97,6 @@ describe('resolveConfig', () => {
     expect(config.cache.dir).toBe(path.join(ROOT, '.e2e', 'cache'));
     expect(config.targets[0]!.trace).toEqual({ mode: 'retain-on-failure', source: 'default' });
     expect(config.targets[0]!.video).toEqual({ mode: 'off', source: 'default' });
-    expect(config.targets[0]).not.toHaveProperty('identity');
     expect(config.targets[0]).toMatchObject({ environment: 'test', needs: [] });
     expect(config.reporters.map((reporter) => reporter.name)).toEqual(['list']);
 
@@ -150,6 +150,24 @@ describe('resolveConfig', () => {
     expect(appErrors({ failOnAppError: false })).toEqual([false, true, false]);
     expect(() => resolve(invalid({ failOnAppError: 'true' }))).toThrow(/^failOnAppError must be a boolean/);
     expect(() => resolve(invalid({ targets: [{ ...WEB, failOnAppError: null }] }))).toThrow('target "web" failOnAppError must be a boolean');
+  });
+
+  it("resolves a target's own tests in place of the config's, and keeps the digest of a config with none", () => {
+    const config = resolve({ tests: 'tests/**/*.e2e.ts', targets: [{ ...WEB, tests: ['api/**/*.e2e.ts', '!api/wip/**'] }, { name: 'ui', engine: stubEngine('web') }] });
+    expect(config.targets.map((target) => target.tests)).toEqual([['api/**/*.e2e.ts', '!api/wip/**'], ['tests/**/*.e2e.ts']]);
+    expect(config.tests).toEqual(['tests/**/*.e2e.ts']);
+    const restated = resolve({ targets: [{ ...WEB, tests: 'tests/**/*.e2e.ts' }] });
+    expect(restated.targets.map((target) => target.tests)).toEqual([['tests/**/*.e2e.ts']]);
+    expect(restated.configDigest).toBe(resolve({}).configDigest);
+    expect(digestTargets(config.targets, config.tests).map((target) => 'tests' in target)).toEqual([true, false]);
+    expect(resolve({ targets: [{ ...WEB, grep: /smoke/ }] }).configDigest).not.toBe(resolve({}).configDigest);
+    expect(resolve({ targets: [{ ...WEB, grepInvert: /slow/ }] }).configDigest).not.toBe(resolve({}).configDigest);
+    expect(resolve({ targets: [{ ...WEB, tests: 'api/**/*.e2e.ts' }] }).configDigest).not.toBe(resolve({}).configDigest);
+    expect(() => resolve(invalid({ targets: [{ ...WEB, tests: [] }] }))).toThrow('target "web" tests must not be empty');
+    expect(() => resolve(invalid({ targets: [{ ...WEB, tests: [3] }] }))).toThrow('target "web" tests must be a glob or a list of globs relative to the project root, got 3 in the list');
+    const holed: RegExp[] = [];
+    holed.length = 1;
+    expect(() => resolve(invalid({ targets: [{ ...WEB, grep: holed }] }))).toThrow('target "web" grep must be a RegExp or a non-empty list of RegExps, got undefined in the list');
   });
 
   it('defaults each toPass and expect.toHaveScreenshot option independently, and maps expect.* aliases', () => {
@@ -336,13 +354,10 @@ describe('resolveConfig', () => {
     expect(() => resolve({ specVersion: 1 } as never)).toThrow(/specVersion was removed/);
   });
 
-  it('defaults environment to test whatever the app, takes one of the three, and keeps a declared identity', () => {
+  it('defaults environment to test whatever the app, and takes one of the three', () => {
     expect(resolveTarget().environment).toBe('test');
     expect(resolveTarget({ environment: 'production' }).environment).toBe('production');
     expect(() => resolveTarget({ environment: 'prod' as never })).toThrow(/^target "web" environment must be one of test, staging, production, got "prod"$/);
-    expect(resolveTarget({ identity: 'checkout-app' }).identity).toBe('checkout-app');
-    expect(resolveTarget()).not.toHaveProperty('identity');
-    expect(() => resolveTarget({ identity: '  ' })).toThrow(/^target "web" identity must be a non-empty string$/);
   });
 
   it('validates target names, defaulted names, engine shape, and removed target platform', () => {
@@ -354,7 +369,7 @@ describe('resolveConfig', () => {
     ]);
     expect(resolve({ targets: [{ name: 'phone', engine: ios }] }).targets[0]).toMatchObject({ name: 'phone', platform: 'ios' });
 
-    const plain = { name: 'plain', version: '1', platform: 'web' };
+    const plain = { name: 'plain', version: '1', platform: 'web', appIdentity: () => 'plain' };
     expect(resolve({ targets: [{ ...WEB, engine: plain }] }).targets[0]?.engine).toBe(plain);
 
     expect(() => resolve({ targets: [{ name: 'bad name', engine: stubEngine('web') }] })).toThrow(
@@ -391,7 +406,7 @@ describe('resolveConfig', () => {
       'target "web" engine "x": platform must be a non-empty string',
     );
     expect(() => resolve({ targets: [{ name: 'default', platform: 'custom' }] } as never)).toThrow(
-      `target "default" needs an engine, and the engine sets the platform. For tests that do not drive a UI, use engine: defineEngine({ name: 'empty', version: '1.0.0', platform: "custom" }) from e2e/engine`,
+      `target "default" needs an engine, and the engine sets the platform. For tests that do not drive a UI, use engine: defineEngine({ name: 'empty', version: '1.0.0', platform: "custom", appIdentity: () => 'empty' }) from e2e/engine`,
     );
     expect(() => resolve({ targets: [{ name: 'phone', platform: 'ios', engine: ios }] } as never)).toThrow(
       'target "phone" sets platform, which targets no longer accept. A target gets its platform from the engine, so delete platform here or declare it on the engine',
@@ -899,11 +914,11 @@ describe('resolveConfig', () => {
       const declare = (fields: TargetFields, options: ServerFixture = { executable: 'x' }) =>
         resolve({ targets: [declaredTarget(fields)], services: { app: server({ port: 3000, ...options }) } }).configDigest;
       expect(declare({}, { executable: 'x', autoStart: false })).not.toBe(declare({}));
-      expect(declare({ identity: 'a' })).not.toBe(declare({ identity: 'b' }));
+      expect(declare({ appIdentity: 'a' })).not.toBe(declare({ appIdentity: 'b' }));
       expect(declare({ environment: 'staging' })).not.toBe(declare({}));
 
       const driving = (platform: string) =>
-        defineEngine({ name: 'fake', version: '1.0.0', platform, start: startWith({ observe: async () => snapshot([]) }) });
+        defineEngine({ name: 'fake', version: '1.0.0', platform, appIdentity: () => 'fake', start: startWith({ observe: async () => snapshot([]) }) });
       const platformDigest = (platform: string) => resolve({ targets: [{ name: 'app', engine: driving(platform) }] }).configDigest;
       expect(platformDigest('web')).toBe(platformDigest('web'));
       expect(platformDigest('web')).not.toBe(platformDigest('ios'));
@@ -1067,6 +1082,13 @@ describe('resolveConfig', () => {
       expect(refusal({ output: 'tests' })).toContain('holds tests, where the tests glob "tests/**/*.e2e.ts" finds test files');
       expect(refusal({ output: 'e2e', tests: ['e2e/smoke/**/*.e2e.ts'] })).toContain('holds e2e/smoke');
       expect(refusal({ output: 'e2e', tests: 'e2e/login.e2e.ts' })).toContain('holds e2e,');
+      expect(() => resolve({ output: 'api', targets: [{ ...WEB, tests: 'api/**/*.e2e.ts' }] })).toThrow('holds api, where the tests glob "api/**/*.e2e.ts" finds test files');
+      expect(() => resolve({ output: 'out', tests: 'out/results/**/*.e2e.ts', targets: [{ ...WEB, tests: 'live/*.e2e.ts' }] })).toThrow('holds out/results, where the tests glob "out/results/**/*.e2e.ts" finds test files');
+      for (const tests of [{}, { tests: 'tests/**/*.e2e.ts' }]) {
+        expect(() => resolve({ ...tests, output: 'tests', targets: [{ ...WEB, tests: 'live/**/*.e2e.ts' }] })).toThrow(
+          'holds tests, where the tests glob "tests/**/*.e2e.ts" finds test files',
+        );
+      }
       expect(refusal({ output: 'out', tests: 'out/..specs/**/*.e2e.ts' })).toContain('holds out/..specs');
       expect(refusal({ cache: { dir: '.e2e' } })).toBe(
         'output ".e2e" (the default) is the cache directory .e2e or inside it; keep results and the replay cache apart',

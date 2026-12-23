@@ -42,7 +42,7 @@ test('orders in dark mode', async ({ screen, context }) => {
 drives it. The `app` fields are documented under
 [the app under test](/reference/config#the-app-under-test). A
 [`server()`](/reference/config#server) service starts the app, and its
-`identity` and `environment` stay on the target.
+`appIdentity` and `environment` stay on the target.
 
 ```ts
 web({ app: { url: 'http://localhost:3000' }, viewport: { width: 390, height: 844 }, locale: 'de-DE' });
@@ -617,6 +617,9 @@ replaces all tabs with one at `app.url` in the same browser context.
 routes, dialog handlers, and init scripts. `screen.navigate()` or
 `app.open()` then reopens the same `screen`. See [`app`](/reference/app).
 
+After a local Chromium crash, `app.open()` or `screen.navigate()` launches a
+fresh browser with empty cookies and browser storage.
+
 ```ts
 await app.open();
 await app.close();
@@ -782,7 +785,7 @@ The errors are the same at the page and inside a frame:
 | --- | --- |
 | `INVALID_LOCATOR` | An empty selector, here or in the frame's `locator`. |
 | `INVALID_LOCATOR` | The frame's `locator` gets a second argument. |
-| `INVALID_LOCATOR` | On Chromium, the selector matches one element and it isn't an iframe, such as a placeholder `<div>` that took the iframe's id. It fails at once, even for `toHaveCount(0)`. |
+| `INVALID_LOCATOR` | On Chromium, the selector matches one element and it isn't an `<iframe>` or a frameset's `<frame>`, such as a placeholder `<div>` that took the iframe's id. It fails at once, even for `toHaveCount(0)`. |
 | `LOCATOR_NOT_FOUND` | No frame matches. |
 | `LOCATOR_AMBIGUOUS` | Several elements match, even if only one is an iframe. |
 
@@ -802,7 +805,7 @@ that completes the navigation.
 | --- | --- |
 | `'domcontentloaded'` (default) | The document fires `DOMContentLoaded`. |
 | `'load'` | The page fires `load`. Use this to keep the default wait of the removed `browser.goto()`. |
-| `'networkidle'` | The page has no network connections for at least 500 ms. Background requests can keep this wait open until the timeout. |
+| `'networkidle'` | The page has no network connections for at least 500 ms. Background requests can keep this wait open until the timeout, except when only the URL hash changes on a page that already reached network idle. |
 
 ```ts
 await screen.navigate('/dashboard', { waitUntil: 'load', timeout: 10_000 });
@@ -882,7 +885,7 @@ const title = await screen.evaluate<string>('document.title');
 
 | Throws | When |
 | --- | --- |
-| `INVALID_ARGUMENT` | `arg` or the return value is not JSON: a string, number, boolean, `null`, or an array or plain object of those. A class instance, such as a `DOMRect` or an element, is not: return `rect.toJSON()` or the fields you need. Also when the return value holds more than 268,435,456 values, counting an object the result reaches more than once at each place it appears. |
+| `INVALID_ARGUMENT` | `arg` or the return value is not JSON: a string, number, boolean, `null`, or an array or plain object of those. A plain object from an iframe or `Object.create(null)` works. For a class instance or an object with a custom prototype, copy the fields you need into a plain object, or use `rect.toJSON()` for a `DOMRect`. Also when the return value holds more than 268,435,456 values, counting an object the result reaches more than once at each place it appears. |
 | `EVALUATE_FAILED` | The evaluated code threw, or the page replaced a JavaScript built-in such as `Map` that the engine needs. The error carries the message. |
 | `ACTION_FAILED` | The evaluation timed out. |
 | `ENGINE_FAILURE` | The page closed or the context was lost. |
@@ -938,8 +941,10 @@ await screen.keyboard.insertText('héllo');
 
 - `press` and `type` replace the [core keyboard's](/reference/screen#keyboard)
   with Playwright's. `type` takes a `delay` between keys.
-- `down(key)` holds a key until `up(key)` releases it, and a repeated `down`
-  sends a repeat event.
+- `down(key)` holds a key, and repeating `down` sends a repeat event.
+  Calling `up(key)` or any `press` that includes the key releases that key.
+  For example, `press('KeyA+KeyB')` releases `KeyA` and `KeyB` even when
+  `KeyA` is already held.
 - `insertText(text)` inserts text as an input method would: an `input`
   event and no key events.
 - Prefer `locator.press` and `locator.fill` when a target exists.
@@ -1441,6 +1446,10 @@ expect(analytics.count).toBe(0);
 - Takes the same patterns as [`waitForRequest`](#waitforrequest), or none to
   record every page request. A predicate here must be synchronous; use an
   async predicate on `tracker.waitFor()` to read a body while matching.
+- A recorded request has the same headers and body as the
+  [`waitForRequest`](#waitforrequest) result: the browser's cookie headers
+  when a [`route`](#route) intercepts it, and, once it settles, the
+  `route.continue` overrides that were sent.
 - Records page, frame, and worker requests, cancelled requests, and static
   assets, but not a service worker's own fetches. A request whose tab closes
   before its response arrives is recorded as failed.

@@ -8,7 +8,7 @@ import type { RunOutcome } from '../helpers/run-project.ts';
 import { startWith } from '../helpers/fake-engine.ts';
 import { withAcceleratedClock } from '../helpers/accelerated-clock.ts';
 
-const SUITE = `import { test, credentials, expect } from 'e2e';
+const SUITE = `import { test, credentials, expect, unique } from 'e2e';
 
 test('taps a canvas pin the tree does not list', async ({ agent, screen }) => {
   await screen.navigate('/canvas');
@@ -96,8 +96,10 @@ test('types into a focused drawn field with type and press without a target', as
 
 test('types into a listed widget the engine cannot fill', async ({ agent, screen }) => {
   await screen.navigate('/canvas');
-  await agent.act('type yo into the pad');
+  await agent.act('type {message} into the pad', { params: { message: unique('yo') } });
   await expect(screen.getByRole('status')).toHaveText('pad: yo');
+  await agent.act('type hi into the pad');
+  await expect(screen.getByRole('status')).toHaveText('pad: yohi');
 });
 
 test('refuses focused typing when nothing editable has focus', async ({ screen, agent }) => {
@@ -180,9 +182,11 @@ function actModel(call: LoopCall) {
     if (calls === 3) return [{ toolName: 'press', input: { key: 'Enter' } }];
     return conclude('passed');
   }
-  if (call.prompt.includes('type yo into the pad')) {
+  if (call.prompt.includes('into the pad')) {
     const pad = /#(\S+) application "Pad"/.exec(call.prompt)?.[1] ?? 'missing';
-    if (calls === 0) return [{ toolName: 'type', input: { target: pad, value: 'yo' } }];
+    if (calls === 0) return call.prompt.includes('type hi into the pad')
+      ? [{ toolName: 'type', input: { target: pad, value: 'hi' } }]
+      : [{ toolName: 'type_param', input: { target: pad, param: '/message' } }];
     if (calls === 1) return [{ toolName: 'press', input: { target: pad, key: 'Enter' } }];
     return conclude('passed');
   }
@@ -401,7 +405,7 @@ describe('agent.act pixel verbs', () => {
     const step = stepOf('types into a listed widget the engine cannot fill');
     const actions = step.events.filter((event) => event.kind === 'engine');
     expect(actions.map((event) => `${event.name}:${event.status}`)).toEqual(['type:failed', 'tap:passed', 'typeText:passed', 'press:passed']);
-    const [, second] = turnsOf('type yo into the pad');
+    const [, second] = turnsOf('type {message} into the pad');
     expect(second!.lastToolResult).toMatch(/#\S+ is not an input; tapped it to focus it and typed through the keyboard\./);
     expect(second!.lastToolResult).toContain(
       "The tree does not list this node's text, so an unchanged listing says nothing about the typing: verify it through the app's reaction or a screenshot.",
@@ -507,7 +511,7 @@ describe('actions.tapAt on an engine that taps listed nodes only', () => {
   beforeAll(async () => {
     const rect = (x: number, y: number, width: number, height: number) => ({ x, y, width, height });
     const engine = defineEngine({
-      name: 'node-taps-only', version: '1', platform: 'fixture',
+      name: 'node-taps-only', version: '1', platform: 'fixture', appIdentity: () => 'node-taps-only',
       start: startWith({ actions: { kinds: ['tap'] }, perform: async (ref: NodeRef) => { performed.push(ref.id); }, observe: async () => ({
         root: {
           ref: { id: 'root', revision: '' },
@@ -574,7 +578,7 @@ describe('actions.dragAt on an engine that drags listed nodes only', () => {
   beforeAll(async () => {
     const rect = (x: number, y: number, width: number, height: number) => ({ x, y, width, height });
     const engine = defineEngine({
-      name: 'node-drags-only', version: '1', platform: 'fixture',
+      name: 'node-drags-only', version: '1', platform: 'fixture', appIdentity: () => 'node-drags-only',
       start: startWith({ actions: { kinds: ['dragTo'] }, perform: async (ref: NodeRef, action: LocatorAction) => { performed.push(action.kind === 'dragTo' ? `${ref.id} onto ${action.target.id}` : ref.id); }, observe: async () => ({
         root: {
           ref: { id: 'root', revision: '' },

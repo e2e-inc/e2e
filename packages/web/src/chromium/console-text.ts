@@ -18,12 +18,12 @@ function argumentText(arg: Protocol.Runtime.RemoteObject): string {
 }
 
 function previewText(preview: Protocol.Runtime.ObjectPreview): string {
-  if (preview.subtype === 'array') return `[${preview.properties.map(propertyText).join(', ')}]`;
+  if (preview.subtype === 'array') return `[${preview.properties.filter((property) => Number(property.name) >= 0).map(propertyText).join(', ')}]`;
   return `{${preview.properties.map((property) => `${property.name}: ${propertyText(property)}`).join(', ')}}`;
 }
 
-function propertyText({ value, type }: Protocol.Runtime.PropertyPreview): string {
-  if (value === undefined) return type;
+function propertyText({ value }: Protocol.Runtime.PropertyPreview): string {
+  if (value === undefined) return 'undefined';
   return value.length === 100 && (value[50] === '…' || value[99] === '…') ? '…' : value;
 }
 

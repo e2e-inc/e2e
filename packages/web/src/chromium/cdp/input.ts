@@ -36,9 +36,18 @@ function platformKey(key: string): string {
 }
 
 function splitChord(key: string): string[] {
-  if (key === '+') return ['+'];
-  if (key.endsWith('++')) return [...key.slice(0, -2).split('+'), '+'];
-  return key.split('+');
+  const parts: string[] = [];
+  let part = '';
+  for (const char of key) {
+    if (char === '+' && part !== '') {
+      parts.push(part);
+      part = '';
+    } else {
+      part += char;
+    }
+  }
+  parts.push(part);
+  return parts;
 }
 
 function modifierOf(key: string): Modifier | undefined {
@@ -67,7 +76,8 @@ export class HeldInput {
 }
 
 export class Keyboard {
-  private readonly heldKeys = new Map<string, string>();
+  private readonly heldKeys = new Map<string, { name: string; order: number }>();
+  private keyOrder = 0;
   private cancelDrag: (() => Promise<boolean>) | undefined;
 
   constructor(
@@ -78,7 +88,7 @@ export class Keyboard {
 
   modifiers(): ReadonlySet<Modifier> {
     const result = new Set<Modifier>();
-    for (const name of this.heldKeys.values()) {
+    for (const { name } of this.heldKeys.values()) {
       const modifier = modifierOf(name);
       if (modifier !== undefined) result.add(modifier);
     }
@@ -97,7 +107,7 @@ export class Keyboard {
   }
 
   async releaseAll(): Promise<void> {
-    for (const name of [...this.heldKeys.values()].toReversed()) await this.up(name).catch(() => undefined);
+    for (const { name } of [...this.heldKeys.values()].toReversed()) await this.up(name).catch(() => undefined);
     this.held.keyboards.delete(this);
   }
 
@@ -105,12 +115,13 @@ export class Keyboard {
     this.cancelDrag = cancel;
   }
 
-  async down(name: string): Promise<void> {
+  async down(name: string, order = ++this.keyOrder): Promise<void> {
     const key = this.describe(name);
     if (key.code === 'Escape' && this.cancelDrag !== undefined && await this.cancelDrag()) return;
     const id = key.code || key.key;
     const previous = this.heldKeys.get(id);
-    this.heldKeys.set(id, name);
+    const hold = { name, order };
+    this.heldKeys.set(id, hold);
     this.held.keyboards.add(this);
     const modifiers = this.modifiers();
     const chord = [...(['Shift', 'Control', 'Alt', 'Meta'] as const).filter((mod) => modifiers.has(mod)), key.code].join('+');
@@ -123,7 +134,7 @@ export class Keyboard {
         autoRepeat: previous !== undefined, location: key.location, isKeypad: key.location === 3,
       });
     } catch (cause) {
-      if (this.heldKeys.get(id) === name) {
+      if (this.heldKeys.get(id) === hold) {
         if (previous === undefined) this.heldKeys.delete(id);
         else this.heldKeys.set(id, previous);
       }
@@ -132,11 +143,15 @@ export class Keyboard {
     }
   }
 
-  async up(name: string): Promise<void> {
+  async up(name: string, releaseThrough = this.keyOrder): Promise<void> {
     const key = this.describe(name);
-    this.heldKeys.delete(key.code || key.key);
+    const id = key.code || key.key;
+    if ((this.heldKeys.get(id)?.order ?? 0) > releaseThrough) return;
+    this.heldKeys.delete(id);
     if (platformKey(name) === modifierOf(name)) {
-      for (const [id, heldName] of this.heldKeys) if (modifierOf(heldName) === key.key) this.heldKeys.delete(id);
+      for (const [heldId, held] of this.heldKeys) {
+        if (held.order <= releaseThrough && modifierOf(held.name) === key.key) this.heldKeys.delete(heldId);
+      }
     }
     if (this.heldKeys.size === 0) this.held.keyboards.delete(this);
     await this.session.send('Input.dispatchKeyEvent', {
@@ -157,7 +172,7 @@ export class Keyboard {
       ? MODIFIER_ORDER.flatMap((modifier) => {
         const name = wanted.get(modifier);
         if (name !== undefined) return [{ name, down: true }];
-        return [...this.heldKeys.values()].filter((held) => modifierOf(held) === modifier).map((held) => ({ name: held, down: false }));
+        return [...this.heldKeys.values()].filter((held) => modifierOf(held.name) === modifier).map((held) => ({ name: held.name, down: false }));
       })
       : modifiers.map((name) => ({ name, down: true }));
     try {
@@ -181,14 +196,16 @@ export class Keyboard {
 
   async press(key: string, options: Gesture = {}): Promise<void> {
     const parts = splitChord(key);
-    const name = parts.pop()!;
-    for (const part of parts) requireModifier(part);
+    if (parts.length > 1) {
+      for (const part of parts) this.describe(part);
+    }
+    const order = ++this.keyOrder;
     const pressed: string[] = [];
     const failures: unknown[] = [];
     try {
-      for (const part of [...parts, name]) {
+      for (const part of parts) {
         proceed(options);
-        await this.down(part);
+        await this.down(part, order);
         pressed.push(part);
       }
       if (options.delay) await sleep(options.delay, options.signal);
@@ -196,7 +213,7 @@ export class Keyboard {
     } catch (cause) {
       failures.push(cause);
     } finally {
-      for (const part of pressed.toReversed()) await this.up(part).catch((error: unknown) => failures.push(error));
+      for (const part of pressed.toReversed()) await this.up(part, order).catch((error: unknown) => failures.push(error));
     }
     if (failures.length > 0) throw failures[0];
   }
@@ -227,7 +244,7 @@ export class Keyboard {
       const chars = [...key];
       const codePoint = chars.length === 1 ? chars[0]!.codePointAt(0) : undefined;
       if (codePoint === undefined || codePoint < 0x20 || (codePoint >= 0x7f && codePoint <= 0x9f)) {
-        throw new Error(`Unknown key ${JSON.stringify(key)}`);
+        throw new TestError('INVALID_ARGUMENT', 'Unknown key name');
       }
       description = { key, code: '', keyCode: 0, keyCodeWithoutLocation: 0, text: key, location: 0 };
     }
@@ -270,6 +287,8 @@ export class Mouse {
   private moveSeq = 0;
   private dragData: Protocol.Input.DragData | undefined;
   private readonly buttons: MouseButton[] = [];
+  pressInputsSent = 0;
+  pressInputsSettled = 0;
 
   constructor(
     private readonly session: Session,
@@ -280,12 +299,25 @@ export class Mouse {
     keyboard.cancelsDrag(() => this.cancelDrag());
   }
 
+  async sendPressInput(send: () => Promise<unknown>): Promise<void> {
+    this.pressInputsSent += 1;
+    try {
+      await send();
+    } finally {
+      this.pressInputsSettled += 1;
+    }
+  }
+
   pressed(): readonly MouseButton[] {
     return [...this.buttons];
   }
 
   holds(button: MouseButton): boolean {
     return this.buttons.includes(button);
+  }
+
+  dragging(): boolean {
+    return this.dragData !== undefined;
   }
 
   isAt(x: number, y: number): boolean {
@@ -403,7 +435,7 @@ export class Mouse {
     if (!previous) this.buttons.push(button);
     this.held.mice.add(this);
     try {
-      await this.session.send('Input.dispatchMouseEvent', { type: 'mousePressed', button, clickCount, ...this.state() });
+      await this.sendPressInput(() => this.session.send('Input.dispatchMouseEvent', { type: 'mousePressed', button, clickCount, ...this.state() }));
     } catch (cause) {
       if (!previous && this.holds(button)) {
         this.drop(button);
@@ -436,12 +468,12 @@ export class Mouse {
     const state = this.state(button);
     if (data !== undefined) {
       this.dragData = undefined;
-      await this.session.send('Input.dispatchDragEvent', { type: cancel ? 'dragCancel' : 'drop', x: state.x, y: state.y, data, modifiers: state.modifiers });
+      await this.sendPressInput(() => this.session.send('Input.dispatchDragEvent', { type: cancel ? 'dragCancel' : 'drop', x: state.x, y: state.y, data, modifiers: state.modifiers }));
     } else if (cancel) {
-      await this.session.send('Input.dispatchMouseEvent', { type: 'mouseReleased', button, clickCount, ...state, x: -1, y: -1 });
+      await this.sendPressInput(() => this.session.send('Input.dispatchMouseEvent', { type: 'mouseReleased', button, clickCount, ...state, x: -1, y: -1 }));
       this.clearPlaced();
     } else {
-      await this.session.send('Input.dispatchMouseEvent', { type: 'mouseReleased', button, clickCount, ...state });
+      await this.sendPressInput(() => this.session.send('Input.dispatchMouseEvent', { type: 'mouseReleased', button, clickCount, ...state }));
     }
     this.drop(button);
   }
@@ -461,8 +493,10 @@ export class Mouse {
     await this.keyboard.withModifiers(modifiers, options, async () => {
       const count = options.clickCount ?? 1;
       const resting = this.isAt(x, y);
-      if (!delay && count === 1 && this.buttons.length === 0) {
-        const settled = await Promise.allSettled([...(resting ? [] : [this.move(x, y)]), this.down({ button }), this.up({ button })]);
+      if (!delay && this.buttons.length === 0) {
+        const sent = resting ? [] : [this.move(x, y)];
+        for (let clickCount = 1; clickCount <= count; clickCount += 1) sent.push(this.down({ button, clickCount }), this.up({ button, clickCount }));
+        const settled = await Promise.allSettled(sent);
         const failed = settled.find((result) => result.status === 'rejected');
         if (failed !== undefined) throw failed.reason;
         signal?.throwIfAborted();
@@ -500,29 +534,35 @@ export class Mouse {
   }
 }
 
+const LIFT_MS = 1;
+
 export class Touchscreen {
   private active: symbol | undefined;
+  private lastAt: number | undefined;
 
   constructor(
     private readonly session: Session,
     private readonly keyboard: Keyboard,
     private readonly mouse: Mouse,
+    private readonly remote: boolean,
   ) {}
 
-  async start(x: number, y: number, id: symbol): Promise<void> {
+  async start(x: number, y: number, id: symbol, at?: number): Promise<void> {
     this.active = id;
+    this.lastAt = at;
     this.mouse.clearPlaced();
-    await this.send('touchStart', [{ x, y }]);
+    await this.send('touchStart', [{ x, y }], at);
   }
 
-  async move(x: number, y: number, id: symbol): Promise<void> {
+  async move(x: number, y: number, id: symbol, at?: number): Promise<void> {
     if (this.active !== id) return;
-    await this.send('touchMove', [{ x, y }]);
+    this.lastAt = at;
+    await this.send('touchMove', [{ x, y }], at);
   }
 
   async end(id: symbol): Promise<void> {
     if (this.active !== id) return;
-    await this.send('touchEnd', []);
+    await this.send('touchEnd', [], this.lastAt === undefined ? undefined : this.lastAt + LIFT_MS);
     if (this.active === id) this.active = undefined;
   }
 
@@ -532,7 +572,12 @@ export class Touchscreen {
     await this.send('touchCancel', []);
   }
 
-  private async send(type: 'touchStart' | 'touchMove' | 'touchEnd' | 'touchCancel', touchPoints: Protocol.Input.TouchPoint[]): Promise<void> {
-    await this.session.send('Input.dispatchTouchEvent', { type, touchPoints, modifiers: this.keyboard.mask() });
+  private async send(type: 'touchStart' | 'touchMove' | 'touchEnd' | 'touchCancel', touchPoints: Protocol.Input.TouchPoint[], at?: number): Promise<void> {
+    await this.mouse.sendPressInput(() => this.session.send('Input.dispatchTouchEvent', {
+      type,
+      touchPoints,
+      modifiers: this.keyboard.mask(),
+      ...(at === undefined || this.remote ? {} : { timestamp: at / 1_000 }),
+    }));
   }
 }
