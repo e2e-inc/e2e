@@ -195,7 +195,7 @@ export function createClient(environment: ClientEnvironment): Client {
         `unknown agent "${name}"; configured: ${[...config.agents.keys()].join(', ')}${didYouMean(name, [...config.agents.keys()])}`,
       );
     }
-    environment.models.preflight(resolved, name, environment.cache !== undefined);
+    if (!config.noModel) environment.models.preflight(resolved, name, environment.cache !== undefined);
     const services = environment.services ?? {};
     const tools = () => agentRuntime.withEngineTools(resolveAgentTools(resolved.tools, services, `agents.${name}`), `agents.${name}`);
     const selection: AgentSelection = {

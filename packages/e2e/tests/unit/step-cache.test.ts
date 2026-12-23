@@ -1055,7 +1055,7 @@ describe('cache.strict', () => {
     const session = makeSession(strict(fakeContext(async () => { throw new Error('redis is down'); })), makeHost(['/']));
     const failure = session.begin();
     await expect(failure).rejects.toMatchObject({ code: 'REPLAY_MISSING' });
-    await expect(failure).rejects.toThrow('the cache store could not be read, and cache.strict hands no step to the agent; restore access to the store, then rerun');
+    await expect(failure).rejects.toThrow('the cache store could not be read, and strict replay hands no step to the agent; restore access to the store, then rerun');
     await expect(failure).rejects.not.toThrow('record it');
   });
 });

@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { withStallGuard } from '@e2e-dev/core/lib/agent/model/stall';
 import { asSdkLanguageModel } from '@e2e-dev/core/lib/agent/ai-sdk';
 import { defineTool } from '@e2e-dev/core/lib/agent/tool';
+import { createToolLoopExecutor } from '@e2e-dev/core/lib/agent/tool-loop';
 import { defineEngine } from '@e2e-dev/core/lib/engine/index';
 import type { E2EConfig } from '../../src/run-types.ts';
 import { attemptFixtures } from '../helpers/attempt-fixtures.ts';
@@ -90,6 +91,26 @@ const runtime = (config: Partial<E2EConfig>) =>
   attemptFixtures(defineEngine({ name: 'fake', version: '1', platform: 'custom', appIdentity: () => 'fake', start: startWith({ observe: async () => snapshot([]) }) }), { config });
 
 describe('tool loop stall', () => {
+  it('stops before dispatch if building the prompt spent the last model call', async () => {
+    let requests = 0;
+    const model = installFakeLoopModel(() => {
+      requests += 1;
+      return [{ toolName: 'complete_step', input: { status: 'passed', summary: 'done' } }];
+    });
+    const executor = createToolLoopExecutor({
+      name: 'with-planner',
+      tools: () => ({}),
+      buildPrompt: ({ budgets }) => {
+        budgets.recordModelCall({ inputTokens: 10, outputTokens: 2 });
+        return 'finish the plan';
+      },
+    });
+    const { fixtures, steps } = await runtime({ agents: { default: { executor, model, maxModelCalls: 1 } } });
+    await expect(fixtures.agent.act('finish')).rejects.toMatchObject({ code: 'STEP_BUDGET_EXHAUSTED' });
+    expect(requests).toBe(0);
+    expect(steps.all()[0]!.metrics?.modelCalls).toBe(1);
+  });
+
   it('sends a stalled turn again and notes it on the turn before', async () => {
     let requests = 0;
     const model = createScriptedInstance('fake', 'stalls-once', async (options: { abortSignal?: AbortSignal }) => {
@@ -106,6 +127,7 @@ describe('tool loop stall', () => {
     await fixtures.agent.act('look around');
 
     expect(requests).toBe(3);
+    expect(steps.all()[0]!.metrics?.modelCalls).toBe(2);
     const turns = steps.all()[0]!.turns!;
     expect(turns.map((turn) => turn.calls)).toEqual([['peek({})'], ['complete_step({"status":"passed","summary":"done"})']]);
     expect(turns[0]!.outcome.split('\n').at(-1)).toBe('[loop] turn 2 got no response in 0.05s: sending it again');
@@ -135,7 +157,10 @@ describe('tool loop step timeout', () => {
     let turns = 0;
     const model = createScriptedInstance('fake', 'hangs', async (options: { abortSignal?: AbortSignal }) => {
       turns += 1;
-      if (turns === 1) return scriptedResult([{ type: 'tool-call', toolCallId: 'c1', toolName: 'peek', input: '{}' }], 'tool-calls');
+      if (turns === 1) return {
+        ...scriptedResult([{ type: 'tool-call', toolCallId: 'c1', toolName: 'peek', input: '{}' }], 'tool-calls'),
+        providerMetadata: { gateway: { cost: '0.25' } },
+      };
       return never(options.abortSignal);
     });
     const { fixtures, steps } = await runtime({ agents: { default: { tools: { peek }, model } } });
@@ -144,6 +169,8 @@ describe('tool loop step timeout', () => {
 
     const step = steps.all()[0]!;
     expect(step.turns?.map((turn) => turn.calls)).toEqual([['peek({})']]);
+    expect(step.metrics?.modelCalls).toBe(2);
+    expect(step.model).toMatchObject({ calls: 2, pricedCalls: 1, estimatedCostUsd: 0.25 });
   });
 
   it('reports a loop note on a turn whole, after the clipped tool results', async () => {

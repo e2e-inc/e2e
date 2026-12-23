@@ -568,6 +568,14 @@ does not carry them.
 - `lastRun` holds the runs before this one, already folded together, so a
   second rerun still sees the first run's passes. The runner writes the same
   fold, this run included, to `report-with-reruns.json` beside the report.
+- When a rerun or shard merge includes an older report without pricing
+  counters, `run.usage.modelCostStatus` preserves known gaps. `partial` means
+  at least one call had no price, and `overflow` means the total was too
+  large to represent. If an older report records model calls or tokens
+  without an estimate, combining that report with a priced run marks the
+  total as partial. The report omits the number of unpriced calls when
+  the exact count is unknown. If no estimate is available, the summary
+  shows `cost unavailable`.
 - A test the rerun owed but another filter left out is in the rerun's
   `run.carried`. It holds the test's last result, the serial group its
   attempts live on, and the `beforeAll` or `afterAll` failure whose scope
@@ -664,7 +672,7 @@ type RunEventFact =
   | { type: 'run-error'; error: SerializedError }
   | { type: 'run-interrupted'; mode: 'graceful' | 'forced' }
   | { type: 'run-stopped'; failures; limit }
-  | { type: 'run-finished'; status; exitCode; durationMs?; reportPath?; aiTracePath?; traces?; systemLoad? };
+  | { type: 'run-finished'; status; exitCode; durationMs?; reportPath?; aiTracePath?; traces?; systemLoad?; usage? };
 ```
 
 - `run-started` comes first. After `run-finished` only two events can
@@ -723,6 +731,9 @@ type RunEventFact =
   when no such interval is open.
 - `durationMs` and [`systemLoad`](#system-load) on `run-finished` match the
   report's `run.durationMs` and `run.systemLoad`.
+- The optional `usage` field on `run-finished` includes model calls,
+  tokens and reported cost across attempts and test filters, plus the
+  effective replay settings.
 - `test-finished` carries the full result record, including every attempt's
   artifacts.
 - `explore` appears only in an `e2e explore` run: `started`, `planning`,

@@ -16,7 +16,7 @@ afterEach(() => {
   for (const project of projects.splice(0)) project.cleanup();
 });
 
-function fakeConfig(behavior = '{}', extra = ''): string {
+function fakeConfig(behavior = '{}', extra = '', cache: 'off' | 'read-only' = 'off'): string {
   return `import type { E2EConfig } from 'e2e';
 import { createFakeEngine } from '../../helpers/fake-engine.ts';
 
@@ -24,7 +24,7 @@ export default {
   tests: 'tests/**/*.e2e.ts',
   targets: [{ name: 'fake', engine: createFakeEngine(${behavior}).engine }],
   workers: 1,
-  cache: 'off',${extra}
+  cache: '${cache}',${extra}
 } satisfies E2EConfig;
 `;
 }
@@ -116,6 +116,98 @@ describe('the run command through the CLI', () => {
     }, ['run']);
     expect(ran.exitCode, ran.output).toBe(1);
     expect(reportOf(ran.project).run.results[0]?.attempts[0]?.error?.code).toBe('STEP_NOT_AWAITED');
+  });
+
+  it('passes --no-model to workers and refuses a live judgment before dispatch', () => {
+    const ran = cli({
+      'e2e.config.ts': fakeConfig('{}', `
+  agents: { default: { model: installFakeModel(() => {
+    appendFileSync('dispatches', 'called');
+    return judgment(true, 'ready');
+  }) } },`) + `
+import { appendFileSync } from 'node:fs';
+import { installFakeModel, judgment } from '../../helpers/fake-model.ts';
+`,
+      'tests/ready.e2e.ts': "import { test } from 'e2e';\ntest('ready', ({ agent }) => agent.assert('ready'));\n",
+      'tests/plain.e2e.ts': test('plain'),
+      dispatches: '',
+    }, ['run', '--workers', '2', '--no-model']);
+    expect(ran.exitCode, ran.output).toBe(2);
+    expect(readFileSync(path.join(ran.project.dir, 'dispatches'), 'utf8')).toBe('');
+    const { run } = reportOf(ran.project);
+    expect(run.usage).toMatchObject({ noModel: true, modelCalls: 0, pricedModelCalls: 0 });
+    expect(run.results.find((result) => result.titlePath.at(-1) === 'ready')?.attempts[0]?.error?.code).toBe('MODEL_DISALLOWED');
+    expect(run.results.find((result) => result.titlePath.at(-1) === 'plain')?.status).toBe('passed');
+
+    const live = rerun(ran.project, ['run', '--workers', '2']);
+    expect(live.exitCode, live.output).toBe(0);
+    expect(readFileSync(path.join(ran.project.dir, 'dispatches'), 'utf8')).toBe('called');
+    expect(reportOf(ran.project).run.usage).toMatchObject({ noModel: false, modelCalls: 1 });
+  });
+
+  it('keeps a denied judgment or missing replay from satisfying a negative test under --no-model', () => {
+    const ran = cli({
+      'e2e.config.ts': fakeConfig('{}', '', 'read-only'),
+      'tests/negative.e2e.ts': `import { expect, test } from 'e2e';
+test('judgment', async ({ agent, app }) => {
+  await app.open();
+  await expect(agent.assert('ready')).rejects.toThrow();
+});
+test('missing', async ({ agent }) => {
+  await agent.act('submit').catch(() => {});
+});
+test.fail('another failure', async ({ agent }) => {
+  await agent.assert('ready').catch(() => {});
+  expect(1).toBe(2);
+});
+test('independent', () => {});`,
+    }, ['run', '--no-model']);
+    expect(ran.exitCode, ran.output).toBe(2);
+    const { run } = reportOf(ran.project);
+    expect(run.results.map(({ status, attempts }) => [status, attempts[0]?.error?.code])).toEqual([
+      ['failed', 'MODEL_DISALLOWED'],
+      ['failed', 'REPLAY_MISSING'],
+      ['failed', 'ASSERTION_FAILED'],
+      ['passed', undefined],
+    ]);
+    expect(run.results[0]?.attempts[0]?.failure?.screen).toBeDefined();
+    expect(run.results[2]?.attempts[0]?.secondaryErrors).toMatchObject([{ code: 'MODEL_DISALLOWED' }]);
+    expect(run.usage?.modelCalls).toBe(0);
+  });
+
+  it.each([false, true])('does not retry a caught --no-model refusal beside another failure (serial %s)', (serial) => {
+    const ran = cli({
+      'e2e.config.ts': fakeConfig('{}', `
+  reporters: [{ name: 'attempts', onEvent(event) {
+    if (event.type === '${serial ? 'serial-group' : 'test-finished'}') {
+      writeFileSync('attempts.json', JSON.stringify(event.${serial ? 'group' : 'result'}.attempts));
+    }
+  } }],`, 'read-only') + "\nimport { writeFileSync } from 'node:fs';\n",
+      'tests/retry.e2e.ts': `import { expect, test } from 'e2e';
+import { existsSync, writeFileSync } from 'node:fs';
+test.describe('group', { serial: ${serial}, retries: 1 }, () => {
+  test('blocked', async ({ agent }) => {
+    if (existsSync('retried')) return;
+    writeFileSync('retried', '');
+    await agent.assert('ready').catch(() => {});
+    expect(1).toBe(2);
+  });
+});`,
+    }, ['run', '--no-model']);
+    expect(ran.exitCode, ran.output).toBe(2);
+    const { run } = reportOf(ran.project);
+    const attempts = serial ? run.serialGroups[0]?.attempts : run.results[0]?.attempts;
+    expect(attempts).toHaveLength(1);
+    const reported = JSON.parse(readFileSync(path.join(ran.project.dir, 'attempts.json'), 'utf8'));
+    expect(reported).toMatchObject([{ status: 'failed' }]);
+    expect(reported[0]).not.toHaveProperty('modelRefused');
+    const attempt = serial ? run.serialGroups[0]?.attempts[0]?.members[0] : run.results[0]?.attempts[0];
+    expect(attempt).toMatchObject({
+      status: 'failed',
+      error: { code: 'ASSERTION_FAILED' },
+      secondaryErrors: [{ code: 'MODEL_DISALLOWED' }],
+    });
+    expect(run.usage?.modelCalls).toBe(0);
   });
 
   it('produces a valid report with live metrics when agent.assert or agent.act is abandoned mid-step', () => {

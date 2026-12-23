@@ -3,7 +3,7 @@ import path from 'node:path';
 import { formatNode, prepareObservation, type AgentObservation, type RedactedNode } from '@e2e-dev/core/lib/agent/observation';
 import type { ResolvedConfig } from '../config/project.ts';
 import { diagnosticCall, type EngineCall, type TargetSession } from '@e2e-dev/core/lib/engine/surface';
-import { isE2EError, truncateUtf8, type E2EError } from '@e2e-dev/core/lib/internal/errors';
+import { isE2EError, truncateUtf8, type E2EError, type SerializedError } from '@e2e-dev/core/lib/internal/errors';
 import type { SecretLedger } from '@e2e-dev/core/lib/internal/redact';
 import { isTypoOf } from '@e2e-dev/core/lib/internal/suggest';
 import { Deadline, withAbort } from '@e2e-dev/core/lib/internal/time';
@@ -19,7 +19,7 @@ const SCREEN_FILE = 'screen-at-failure.txt';
 
 export interface FailureEvidenceOptions {
   readonly session: TargetSession;
-  readonly error: E2EError;
+  readonly error: E2EError | SerializedError;
   readonly ownStep: boolean;
   readonly ledger: SecretLedger;
   readonly config: ResolvedConfig;
@@ -101,7 +101,7 @@ function testIdScore(actual: string | undefined, requested: string | undefined):
 }
 
 function locatorCandidates(
-  error: E2EError,
+  error: FailureEvidenceOptions['error'],
   observation: AgentObservation,
   redact: (text: string) => string,
   appOrigin: string | undefined,

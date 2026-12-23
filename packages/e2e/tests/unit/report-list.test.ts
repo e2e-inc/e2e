@@ -6,6 +6,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import picocolors from 'picocolors';
 import { resultId } from '@e2e-dev/core/lib/internal/ids';
 import { visibleWidth } from '../../src/report/format.ts';
+import { reportDocument } from '../helpers/report.ts';
 import { DotProgress } from '../../src/report/dot.ts';
 import { LineProgress } from '../../src/report/line.ts';
 import { ListReporter } from '../../src/report/list.ts';
@@ -193,7 +194,7 @@ function runFinished(
     aiTracePath?: string;
     systemLoad?: ReportSystemLoad;
   } = {},
-): RunEventFact {
+): RunEventOf<'run-finished'> {
   return {
     type: 'run-finished',
     status: overrides.status ?? 'passed',
@@ -560,6 +561,70 @@ describe('ListReporter', () => {
   });
 
   describe('summary', () => {
+    it.each([false, true])('omits model attribution when a dispatched step is abandoned (other identified step: %s)', (mixed) => {
+      const { lines, output } = capture();
+      const reporter = plainReporter(output);
+      reporter.handle(runStarted({ model: 'test/unused' }));
+      reporter.handle(plan([{ file: 'tests/a.e2e.ts', tests: 1 }]));
+      const abandoned: AttemptRecord['steps'][number] = {
+        id: 'act', index: 0, kind: 'agent', api: 'agent.act', label: 'sign in',
+        status: 'failed', startedAt: new Date(0).toISOString(), durationMs: 10, events: [], artifacts: [],
+        metrics: { modelCalls: 1, actionSteps: 0, observationBytes: 0, contextBytes: 0, ledgerBytes: 0 },
+      };
+      const steps = [abandoned];
+      if (mixed) steps.push({
+        ...abandoned, id: 'judged', index: 1, status: 'passed',
+        model: {
+          provider: 'test', model: 'named', endpoint: 'local', adapterVersion: '1', policyVersion: '1',
+          calls: 1, tokenAccounting: 'provider', peakTokensPerCall: 100, inputTokens: 100, outputTokens: 0,
+        },
+      });
+      reporter.handle(finished(result({ status: 'failed', file: 'tests/a.e2e.ts', attempts: [attempt({ steps })] })));
+      const usage = { ...reportDocument().run.usage, modelCalls: steps.length, modelTokens: mixed ? 100 : 0 };
+      reporter.handle({ ...runFinished({ reportPath: 'r.json' }), usage });
+      const ai = lines.find((line) => line.trimStart().startsWith('AI '));
+      expect(ai).toContain(`${steps.length} model call`);
+      expect(ai).not.toContain('test/');
+    });
+
+    it.each([0, 900])('shows a prompt cache percentage only when the step inputs cover the run (%i filter tokens)', (filterTokens) => {
+      const { lines, output } = capture();
+      const reporter = plainReporter(output);
+      reporter.handle(runStarted());
+      reporter.handle(plan([{ file: 'tests/a.e2e.ts', tests: 1 }]));
+      const step: AttemptRecord['steps'][number] = {
+        id: 'act', index: 0, kind: 'agent', api: 'agent.act', label: 'sign in',
+        status: 'passed', startedAt: new Date(0).toISOString(), durationMs: 10, events: [], artifacts: [],
+        model: {
+          provider: 'test', model: 'cached', endpoint: 'local', adapterVersion: '1', policyVersion: '1',
+          calls: 1, tokenAccounting: 'provider', peakTokensPerCall: 100, inputTokens: 100, outputTokens: 0, cacheReadTokens: 100,
+        },
+      };
+      reporter.handle(finished(result({ status: 'passed', id: 'a', title: ['acts'], file: 'tests/a.e2e.ts', attempts: [attempt({ steps: [step] })] })));
+      const modelCalls = filterTokens ? 2 : 1;
+      const usage = { ...reportDocument().run.usage, modelCalls, modelTokens: 100 + filterTokens };
+      reporter.handle({ ...runFinished({ reportPath: 'r.json' }), usage });
+      const ai = lines.find((line) => line.trimStart().startsWith('AI '));
+      expect(ai).toContain(filterTokens ? '1.0k tokens' : '100 tokens · 100% cached');
+      expect(ai?.includes('% cached')).toBe(filterTokens === 0);
+      expect(ai?.includes('test/cached')).toBe(filterTokens === 0);
+    });
+
+    it.each([
+      [{ noModel: true, modelCalls: 0, pricedModelCalls: 0 }, '0 model calls ($0.00)'],
+      [{ noModel: false, modelCalls: 2, pricedModelCalls: 0 }, 'cost unavailable · 2 model calls'],
+      [{ noModel: false, modelCalls: 3, pricedModelCalls: 2, estimatedCostUsd: 0.25 }, '$0.25 (partial, 1 unpriced) · 3 model calls'],
+    ] as const)('includes the final totals even for calls before the first test step %j', (usage, expected) => {
+      const { lines, output } = capture();
+      const reporter = plainReporter(output);
+      reporter.handle(runStarted({ model: 'unused/model' }));
+      const end = runFinished({ reportPath: 'r.json' });
+      reporter.handle({ ...end, usage: { ...reportDocument().run.usage, ...usage } });
+      const ai = lines.find((line) => line.trimStart().startsWith('AI '));
+      expect(ai).toContain(expected);
+      expect(ai).not.toContain('unused/model');
+    });
+
     it('closes with each failed test after the reporter rows: its file and failing line, else its declaration, the error, and the trace page', () => {
       const thrownAt = (message: string, file: string, line: number): AttemptRecord => {
         const failed = failedAttempt(message);
@@ -2321,7 +2386,7 @@ function agentStepRecord(
     events: [],
     artifacts: [],
     ...(cache === undefined ? {} : { cache }),
-    model: usage,
+    model: { ...usage, pricedCalls: usage.estimatedCostUsd === undefined ? 0 : usage.calls },
   } as unknown as AttemptRecord['steps'][number];
 }
 

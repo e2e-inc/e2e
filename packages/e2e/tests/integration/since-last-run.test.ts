@@ -7,6 +7,7 @@ import type { Report1Document } from '../../src/report/build.ts';
 import type { RunOptions } from '../../src/run/runner.ts';
 import type { E2EConfig, TestFilter, TestFilterCandidate } from '../../src/run-types.ts';
 import { createFakeEngine } from '../helpers/fake-engine.ts';
+import { installFakeModel, judgment } from '../helpers/fake-model.ts';
 import { commitFiles, initRepo, runGit } from '../helpers/git-repo.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
 import { createProject, listExisting, runExisting, runExistingWithConfigFile, type FixtureProject } from '../helpers/run-project.ts';
@@ -170,6 +171,31 @@ describe('--since-last-run', () => {
     expect(compared.notices).toEqual([expect.stringContaining("the last run's record is of another config")]);
     expect(executed(compared.report)).toEqual(['alpha', 'beta', 'gamma']);
     expect(executed((await run(project)).report)).toEqual([]);
+  });
+
+  it('refuses a judgment under --no-model even when it just passed on the same tree with a model', async () => {
+    const project = fixture({ 'tests/ready.e2e.ts': "import { test } from 'e2e';\ntest('ready', ({ agent }) => agent.assert('ready'));\n" });
+    const model = installFakeModel(() => judgment(true, 'ready'));
+    const config = { agents: { default: { model } } };
+    const live = await run(project, config);
+    expect(live.report.run.results[0]?.status).toBe('passed');
+    expect(live.report.run.usage?.modelCalls).toBe(1);
+    expect(executed((await run(project, config)).report)).toEqual([]);
+
+    const blocked = await run(project, config, { noModel: true });
+    expect(blocked.outcome.exitCode, JSON.stringify(blocked.report.run.results)).toBe(2);
+    expect(blocked.report.run.results[0]?.attempts[0]?.error?.code).toBe('MODEL_DISALLOWED');
+    expect(blocked.report.run.usage?.modelCalls).toBe(0);
+  });
+
+  it('reuses model-free passes only while replay and model access stay the same', async () => {
+    const project = fixture({ 'tests/one.e2e.ts': testFile('one') });
+    const config = { cache: 'read-only' } as const;
+    const replay = { noModel: true };
+    expect(executed((await run(project, config, replay)).report)).toEqual(['one']);
+    expect(executed((await run(project, config, replay)).report)).toEqual([]);
+    expect(executed((await run(project, config, { ...replay, noCache: true })).report)).toEqual(['one']);
+    expect(executed((await run(project, config, { noCache: true })).report)).toEqual(['one']);
   });
 
   it('runs every test again once failOnAppError turns on for its target, though a run with it off passed them', async () => {

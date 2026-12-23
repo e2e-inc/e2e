@@ -45,6 +45,7 @@ export interface ResolvedConfig {
   /** Every configured agent, `default` included, by name. */
   readonly agents: ReadonlyMap<string, ResolvedAgentConfig>;
   readonly cache: ResolvedCacheConfig;
+  readonly noModel?: boolean;
   readonly limits: ResolvedLimits;
   readonly credentials: ReadonlyMap<string, ResolvedCredential>;
   /** The `config.secrets` entries by name: what `secrets.get()` takes. */
@@ -75,8 +76,9 @@ export interface ResolvedCacheConfig {
   readonly strict: false | CacheStrictSource;
 }
 
-/** What turned `cache.strict` on for the run: the config key, the `--strict-cache` flag, or both. */
+/** Which configuration and command-line settings require strict replay. */
 export interface CacheStrictSource {
+  readonly noModel?: true;
   readonly config: boolean;
   readonly flag: boolean;
 }
@@ -94,7 +96,7 @@ export function resolveCacheConfig(
   value: CacheMode | CacheConfig | undefined,
   ci: boolean,
   projectRoot: string,
-  cli: { cache?: CacheMode; cacheStrict?: boolean; cacheDir?: string },
+  cli: { cache?: CacheMode; cacheStrict?: boolean; cacheDir?: string; noModel?: boolean },
   env: NodeJS.ProcessEnv,
 ): { readonly cache: ResolvedCacheConfig; readonly source: CacheDirSource } {
   let mode: CacheMode = 'read-write';
@@ -157,9 +159,13 @@ export function resolveCacheConfig(
       `${cliStrict ? '--strict-cache' : 'cache.strict'} replays recordings, so it needs the replay cache: ${cli.cache === 'off' ? 'drop --no-cache' : "cache mode is 'off'"}`,
     );
   }
+  const noModel = cli.noModel === true && mode !== 'off';
   const cacheDir = resolveCacheDir(projectRoot, dir, store, cli.cacheDir, env);
   return {
-    cache: { mode, store, dir: cacheDir.dir, strict: strict || cliStrict ? { config: strict, flag: cliStrict } : false },
+    cache: {
+      mode, store, dir: cacheDir.dir,
+      strict: strict || cliStrict || noModel ? { config: strict, flag: cliStrict, ...(noModel ? { noModel: true } : {}) } : false,
+    },
     source: cacheDir.source,
   };
 }

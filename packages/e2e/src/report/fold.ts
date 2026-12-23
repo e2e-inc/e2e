@@ -66,6 +66,15 @@ export function combineReportUsage(a: ReportRun['usage'], b: ReportRun['usage'],
   const optional = (x: number | undefined, y: number | undefined): number | undefined => (x === undefined && y === undefined ? undefined : (x ?? 0) + (y ?? 0));
   const cachedTokens = optional(a.modelCachedTokens, b.modelCachedTokens);
   const cost = optional(a.estimatedCostUsd, b.estimatedCostUsd);
+  const inputs = [a, b];
+  const overflowed = (cost !== undefined && !Number.isFinite(cost)) ||
+    inputs.some((usage) => usage.modelCostStatus === 'overflow' || ((usage.pricedModelCalls ?? 0) > 0 && usage.estimatedCostUsd === undefined));
+  const missingCounts = inputs.some((usage) => usage.modelCalls === undefined || usage.pricedModelCalls === undefined);
+  const partial = inputs.some((usage) => {
+    if (usage.modelCostStatus === 'partial') return true;
+    if (usage.modelCalls !== undefined && usage.pricedModelCalls !== undefined) return usage.pricedModelCalls < usage.modelCalls;
+    return usage.estimatedCostUsd === undefined && (usage.modelTokens > 0 || usage.maxModelCallsInStep > 0 || (usage.modelCalls ?? 0) > 0);
+  });
   return {
     discoveredResults,
     maxAgentContextBytes: Math.max(a.maxAgentContextBytes, b.maxAgentContextBytes),
@@ -74,11 +83,16 @@ export function combineReportUsage(a: ReportRun['usage'], b: ReportRun['usage'],
     artifactBytes: a.artifactBytes + b.artifactBytes,
     downloads: a.downloads + b.downloads,
     events: a.events + b.events,
-    modelTokens: a.modelTokens + b.modelTokens,
+    modelTokens: Math.min(Number.MAX_SAFE_INTEGER, a.modelTokens + b.modelTokens),
+    ...(a.modelCalls === undefined || b.modelCalls === undefined ? {} : { modelCalls: a.modelCalls + b.modelCalls }),
+    ...(a.pricedModelCalls === undefined || b.pricedModelCalls === undefined ? {} : { pricedModelCalls: a.pricedModelCalls + b.pricedModelCalls }),
+    ...(a.noModel === undefined || b.noModel === undefined ? {} : { noModel: a.noModel && b.noModel }),
+    ...(a.strictCache === undefined || b.strictCache === undefined ? {} : { strictCache: a.strictCache && b.strictCache }),
     maxModelCallsInStep: Math.max(a.maxModelCallsInStep, b.maxModelCallsInStep),
     maxActionStepsInStep: Math.max(a.maxActionStepsInStep, b.maxActionStepsInStep),
     ...(cachedTokens === undefined ? {} : { modelCachedTokens: cachedTokens }),
-    ...(cost === undefined ? {} : { estimatedCostUsd: cost }),
+    ...(cost === undefined || overflowed ? {} : { estimatedCostUsd: cost }),
+    ...(missingCounts && (partial || overflowed) ? { modelCostStatus: overflowed ? 'overflow' : 'partial' } : {}),
   };
 }
 

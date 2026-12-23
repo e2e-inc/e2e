@@ -302,6 +302,11 @@ export default {
   sending them to a model. `redact` masks static secrets and credential
   passwords (including any 8+ character substring of one), but values
   returned by a secret provider pass through.
+- To include a model call in the run totals, call
+  `const finish = context.startModelCall?.()` before sending it. On a
+  response, call `finish?.({ inputTokens, outputTokens, estimatedCostUsd })`
+  with the available usage. A call without a response still counts.
+  The decision filter does this for you.
 - Keep filtering work inside `filter()` rather than module top level, since
   worker processes also import your config file.
 

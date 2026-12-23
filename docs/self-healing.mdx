@@ -113,7 +113,7 @@ A [custom executor](/executors#replay-cache) gets the hand-off in
 
 ## Keep healing from costing model calls in CI
 
-In CI, `cache` defaults to `read-only`, so a healed step isn't saved back to
+In CI, the file store defaults to `read-only`, so a healed step isn't saved back to
 disk and will hand off (and pay for model calls) on every CI run until you
 update it. Rerun locally in `read-write` mode and
 [commit the updated cache](/cache#commit-the-replay-cache).

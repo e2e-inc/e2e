@@ -849,6 +849,7 @@ Test files, directories, or globs relative to the project root:
 | `--repeat-each <n>` | Runs every selected test this many times, at least 1. Default: `1`. Each run is its own result, with `repeat` 0 through `n - 1` and its own `id`. The list reporter titles later runs `(repeat #1)`, `(repeat #2)`, and puts their artifacts under a `repeat-<n>` directory. Setup tests run once. With the replay cache on, the first run records and the rest replay; add `--no-cache` to call the model each time. The `list` summary adds a `Repeats` row (`1 of 2 tests passed all 5 runs`) and one line per test that did not pass every run, naming the failed runs. The `markdown` page has the same tally. |
 | `--ignore-snapshots` | Turns on [`ignoreSnapshots`](/reference/config#ignoresnapshots) for this run: every [`toHaveScreenshot`](/reference/expect#screenshot-matchers) passes without comparing, and none is written. |
 | `--no-cache` | Turns the replay cache off for this run, whatever `config.cache` says. |
+| `--no-model` | [Run without a model](/cache#run-without-a-model). With caching enabled, `agent.act` uses strict replay. A missing recording fails with `REPLAY_MISSING`, and a stale recording fails with `REPLAY_STALE`. Live judgments and actions without replay, including with `--no-cache`, fail with `MODEL_DISALLOWED`. If a change would invoke a test filter, the run fails before calling it. The run exits with code 2 unless another [exit code](#exit-codes) takes precedence. |
 | `--strict-cache` | Turns on `cache.strict` for this run. `agent.act` never calls a model: a recording that no longer replays fails with `REPLAY_STALE`, and a step with no replayable recording fails with `REPLAY_MISSING`. Retries replay too, and the run never writes the cache. With `--no-cache` it is `INVALID_CONFIG`. See [Fail on a stale recording](/cache#fail-on-a-stale-recording). |
 | `-u`, `--update-snapshots` | Writes each stored screenshot [`toHaveScreenshot`](/reference/expect#screenshot-matchers) finds missing or different, and passes the matcher. Without it, a missing one is written and fails; in CI it is only attached to the results. |
 | `-w`, `--watch` | Runs, then reruns when a test file or the config changes, or on a key. See [Watch mode](#watch-mode). |
@@ -918,7 +919,9 @@ a fresh checkout, as in CI, there is no record and every test runs.
   of its own, so its passes leave out no test of a run that compares. A run
   keeps one of its own for each set of targets that have
   [`failOnAppError`](/reference/config#failonapperror) on, so turning it on
-  or off for a target runs every test again.
+  or off for a target runs every test again. Switching `--no-model` on or
+  off runs every selected test again. With `--no-model`, changing the cache
+  directory or turning replay on or off also reruns them.
 - A test the run does not select, as under `--grep`, a positional,
   `--target`, or `--last-failed`, keeps its tree, so a later run still runs
   it once a file has changed since.
@@ -1043,7 +1046,7 @@ cache, `-` when it reports no split. The report records the same per step
 | `list` | Terminal progress, failures with code frames, and a run summary. On a TTY, live progress shows the current agent step, model turns, tool calls, and reasoning excerpts; when stdout is not a terminal (piped, redirected, most CI), each test prints as it finishes. The output ends with each failed test's file and line, first error line, and trace page when one was written. |
 | `dot` | One mark per selected test result, followed by failure details and a run summary. See [`dot`](/reference/reporters#dot) for marks, colors, and wrapping. With `dot,json`, all terminal output goes to stderr. |
 | `line` | One row of progress, replaced in place on a TTY and printed per finished test elsewhere. A failure prints when it happens, and the run summary follows. See [`line`](/reference/reporters#line). With `line,json`, all terminal output goes to stderr. |
-| `json` | The report document to stdout, and nothing else there, so `e2e run --reporter json \| jq` works. It is the `<output>/report.json` document, described by `schema/report-v1.schema.json` in the package. Its `schemaVersion` is `report-1`. The changelog lists every breaking change to its shape. |
+| `json` | The report document to stdout, and nothing else there, so `e2e run --reporter json \| jq` works. It is the `<output>/report.json` document, described by `schema/report-v1.schema.json` in the package. Its `schemaVersion` is `report-1`. e2e can add optional fields while `schemaVersion` stays `report-1`, so validate with the schema from the e2e package that wrote the report. The changelog lists every breaking change to its shape. |
 | `junit` | `junit.xml` beside the report. One `<testsuite>` per file, one `<testcase>` per test-target pair named `title > path [target]`. A test-class error is a `<failure>`, any other an `<error>`, a skip a `<skipped>` with its reason. An interrupted test reached no verdict, so it is a `<skipped>` whose message starts `interrupted:`. A test a [test filter](/filters) left out is a `<skipped>` whose message starts `left out by filter <name>:`; other tests the run did not select are not listed. Run-level errors form a `run` suite. |
 | `markdown` | `summary.md` beside the report: counts, cost, errors, and failure details, each naming its trace page when one was kept. Exploration runs show findings. [`@e2e-dev/github`](/github) uses this summary for pull request comments. |
 | `ctrf` | `ctrf.json` beside the report, in the [Common Test Report Format](https://ctrf.io) 0.3.0: one test per `junit` test case outside the `run` suite, with its earlier attempts, steps, and attachments. Run-level errors are in `results.errors`, never counted as tests. See [`ctrf`](/reference/reporters#ctrf). |
@@ -1882,6 +1885,11 @@ E2E_TELEMETRY_DEBUG=1 bunx e2e run
 ```sh
 e2e merge-reports <directories...> --output <dir>
 ```
+
+Use the same e2e build to run the shards and merge their reports.
+An older `merge-reports` can reject new optional fields. To recover,
+rerun the merge with the build that produced the shards and reuse the
+original shard directories.
 
 Pass one output directory from each shard of the same run. Relative input
 directories start at the working directory. Download each shard's newest

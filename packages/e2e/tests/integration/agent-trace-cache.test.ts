@@ -3,6 +3,7 @@ import path from 'node:path';
 import { afterAll, aroundAll, beforeAll, describe, expect, it } from 'vitest';
 import { withAcceleratedClock } from '../helpers/accelerated-clock.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
+import { initRepo } from '../helpers/git-repo.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
 import { nodeIdFor } from '../helpers/fake-loop-model.ts';
 import { createScriptedInstance } from '../helpers/scripted-model.ts';
@@ -157,8 +158,8 @@ test('cached step increments twice', async ({ app, agent, screen }) => {
 
 const WRONG_EXPECT_WITH_TEARDOWN_SUITE = `import { test, expect } from 'e2e';
 
-test.afterEach(async ({ app }) => {
-  await app.open();
+test.afterEach(async ({ screen }) => {
+  await expect(screen.getByRole('status')).toHaveText('2');
 });
 
 test('cached step increments twice', async ({ app, agent, screen }) => {
@@ -198,6 +199,31 @@ test('cached step increments twice', async ({ app, agent, screen }) => {
 });
 `;
 
+const COUNTER_TEST = 'cached step increments twice';
+const SUITE_FILE = 'tests/act.e2e.ts';
+const EXPECTED_CODE = 'ASSERTION_FAILED';
+const STALE_REASON = 'target-not-found';
+const ACT = "await agent.act('increment the counter twice');";
+const CONFIRMING_CHECK = "await expect(screen.getByRole('status')).toHaveText('2');";
+const VISIBLE_CHECK = "await expect(screen.getByRole('status')).toBeVisible();";
+const FAILING_CHECK = "await expect(screen.getByRole('status')).toHaveText('3', { timeout: 500 });";
+const FAILING_SOFT_CHECK = FAILING_CHECK.replace('expect(', 'expect.soft(');
+const PASSING_AFTER_EACH = `test.afterEach(async ({ screen }) => {
+  ${VISIBLE_CHECK}
+});
+`;
+
+function counterSuite(marked: boolean, body: readonly string[], hook = ''): string {
+  return `import { test, expect } from 'e2e';
+
+${hook}
+test${marked ? '.fail' : ''}('${COUNTER_TEST}', async ({ app, agent, screen }) => {
+  await app.open();
+  ${body.join('\n  ')}
+});
+`;
+}
+
 describe('trace cache: unconfirmed traces are withheld and poisoned entries evicted', () => {
   aroundAll(withAcceleratedClock);
 
@@ -211,7 +237,7 @@ describe('trace cache: unconfirmed traces are withheld and poisoned entries evic
     return {
       config: {
         tests: 'tests/**/*.e2e.ts',
-        targets: [counterTarget('counter')],
+        targets: [counterTarget('counter', { storage: true })],
         agents: { default: { executor: twoTapExecutor(record) } },
         cache: 'read-write' as const,
       },
@@ -227,11 +253,197 @@ describe('trace cache: unconfirmed traces are withheld and poisoned entries evic
     await app?.close();
   });
 
-  it('teardown steps passing after the failure cannot confirm the implicated trace', async () => {
-    project = createProject({ 'tests/act.e2e.ts': WRONG_EXPECT_WITH_TEARDOWN_SUITE });
+  it.each([false, true])('teardown checks passing after the failure cannot confirm the implicated trace (marked %s)', async (marked) => {
+    const suite = marked ? WRONG_EXPECT_WITH_TEARDOWN_SUITE.replace("test('cached", "test.fail('cached") : WRONG_EXPECT_WITH_TEARDOWN_SUITE;
+    project = createProject({ 'tests/act.e2e.ts': suite });
     const outcome = await runExisting(project, options());
-    expect(outcome.exitCode).not.toBe(0);
+    expect(outcome.exitCode).toBe(marked ? 0 : 1);
+    const attempt = resultByTitle(outcome, 'cached step increments twice').attempts[0]!;
+    expect((attempt.error ?? attempt.expectedFailure?.error)?.code).toBe('ASSERTION_FAILED');
+    expect(attempt.steps.at(-1)).toMatchObject({ phase: 'afterEach', status: 'passed' });
     expect(existsSync(cacheDir(project))).toBe(false);
+    project.cleanup();
+  }, 120_000);
+
+  async function stageStaleRecording(suite = SUITE) {
+    project = createProject({ 'tests/act.e2e.ts': suite });
+    expect((await runExisting(project, options())).exitCode).toBe(0);
+    rewriteOnlyEntry(project, (payload) => ({
+      ...payload,
+      actions: payload.actions.map((action) => action.name === 'tap'
+        ? { ...action, target: { ...action.target, name: 'Old label' } }
+        : action),
+    }));
+    return entryFileState(project);
+  }
+
+  it.each([
+    { ending: 'a failed check', code: EXPECTED_CODE, suite: counterSuite(false, [ACT, CONFIRMING_CHECK, FAILING_CHECK]) },
+    { ending: 'a failed soft check', code: EXPECTED_CODE, suite: counterSuite(false, [ACT, CONFIRMING_CHECK, FAILING_SOFT_CHECK]) },
+    { ending: 'an unexpected pass', code: 'UNEXPECTED_PASS', suite: counterSuite(true, [ACT, CONFIRMING_CHECK]) },
+  ])('does not promote a replacement after a check passes but the attempt fails with $ending', async ({ code, suite }) => {
+    const previous = await stageStaleRecording();
+    writeFileSync(path.join(project.dir, SUITE_FILE), suite);
+    const failed = await runExisting(project, options());
+    expect(failed.exitCode).toBe(1);
+    expect(resultByTitle(failed, COUNTER_TEST).attempts[0]!.error?.code).toBe(code);
+    expect(actStep(failed).cache).toMatchObject({ mode: 'missed', reason: STALE_REASON, write: 'unconfirmed' });
+    expect(entryFileState(project)).toEqual(previous);
+    project.cleanup();
+  }, 120_000);
+
+  it.each([
+    { ending: 'a failed check', failing: FAILING_CHECK },
+    { ending: 'a failed soft check', failing: FAILING_SOFT_CHECK },
+  ])('refreshes a stale recording a check confirmed before $ending that test.fail expects', async ({ failing }) => {
+    const previous = await stageStaleRecording();
+    writeFileSync(path.join(project.dir, SUITE_FILE), counterSuite(true, [ACT, CONFIRMING_CHECK, failing]));
+    const refreshed = await runExisting(project, options());
+    expect(refreshed.exitCode).toBe(0);
+    expect(resultByTitle(refreshed, COUNTER_TEST).attempts[0]!.expectedFailure?.error?.code).toBe(EXPECTED_CODE);
+    expect(actStep(refreshed).cache).toMatchObject({ reason: STALE_REASON, write: 'saved' });
+    expect(entryFileState(project).bytes).not.toBe(previous.bytes);
+
+    for (const runOptions of [{}, { strictCache: true }, { noModel: true }]) {
+      const replayed = await runExisting(project, { ...options(), runOptions });
+      expect(replayed.exitCode).toBe(0);
+      expect(actStep(replayed).cache?.mode).toBe('self-finalized');
+      expect(records.at(-1)!.calls).toBe(0);
+    }
+    project.cleanup();
+  }, 120_000);
+
+  it.each([true, false].flatMap((marked) => [
+    { marked, when: 'the next check fails', suite: counterSuite(marked, [ACT, FAILING_CHECK]) },
+    { marked, when: 'the last passing check ran before it', suite: counterSuite(marked, [VISIBLE_CHECK, ACT, FAILING_CHECK]) },
+    { marked, when: 'only an afterEach check passes after the failure', suite: counterSuite(marked, [ACT, FAILING_CHECK], PASSING_AFTER_EACH) },
+    { marked, when: 'a soft check fails before a check passes', suite: counterSuite(marked, [ACT, FAILING_SOFT_CHECK, VISIBLE_CHECK]) },
+  ]))('never replaces a recording with an unconfirmed step when $when (test.fail: $marked)', async ({ marked, suite }) => {
+    await stageStaleRecording();
+    writeFileSync(path.join(project.dir, SUITE_FILE), suite);
+    const outcome = await runExisting(project, options());
+    expect(outcome.exitCode).toBe(marked ? 0 : 1);
+    expect(actStep(outcome).cache).toMatchObject({ reason: STALE_REASON, write: 'unconfirmed' });
+    expect(readEntries(project)).toEqual([]);
+    project.cleanup();
+  }, 120_000);
+
+  function serialSuite(next: string) {
+    return SUITE.replace("test('cached", "test.describe('group', { serial: true }, () => {\ntest('cached") + next + '});\n';
+  }
+
+  it.each([false, true])('withholds a confirmed replacement when session cleanup fails (serial: %s)', async (serial) => {
+    const previous = await stageStaleRecording(serial ? serialSuite('') : SUITE);
+    const failing = options();
+    failing.config.targets = [counterTarget('counter', {
+      storage: true,
+      onClose() { throw new Error('close failed'); },
+    })];
+    const outcome = await runExisting(project, failing);
+    expect(outcome.exitCode).toBe(3);
+    const { run } = outcome.report;
+    const attempt = serial ? run.serialGroups[0]!.attempts[0]! : run.results[0]!.attempts[0]!;
+    expect(attempt).toMatchObject({ status: 'passed', cleanup: 'failed' });
+    const { steps } = 'members' in attempt ? attempt.members[0]! : attempt;
+    expect(steps.find((step) => step.api === 'agent.act')?.cache).toMatchObject({ reason: 'target-not-found', write: 'unconfirmed' });
+    expect(entryFileState(project)).toEqual(previous);
+    expect((await runExisting(project, options())).exitCode).toBe(0);
+    expect(entryFileState(project).bytes).not.toBe(previous.bytes);
+    project.cleanup();
+  }, 120_000);
+
+  it('discards a confirmed repair when the serial group is interrupted', async () => {
+    const previous = await stageStaleRecording(serialSuite("test('second member', async () => {});\n"));
+    const controller = new AbortController();
+    const outcome = await runExisting(project, {
+      ...options(),
+      runOptions: {
+        interruptSignal: controller.signal,
+        onEvent(event) {
+          if (event.type === 'test-started' && event.title === 'group > second member') controller.abort();
+        },
+      },
+    });
+    expect(outcome.exitCode).toBe(130);
+    const attempt = outcome.report.run.serialGroups[0]!.attempts[0]!;
+    expect(attempt.status).toBe('interrupted');
+    const first = attempt.members[0]!;
+    expect(first.status).toBe('passed');
+    const step = first.steps.find((candidate) => candidate.api === 'agent.act');
+    expect(step?.cache?.reason).toBe('target-not-found');
+    expect(entryFileState(project)).toEqual(previous);
+    expect(step?.cache?.write).toBeUndefined();
+    project.cleanup();
+  }, 120_000);
+
+  it('saves a confirmed repair from a passing serial member when only a later member fails', async () => {
+    const previous = await stageStaleRecording(serialSuite(''));
+    writeFileSync(path.join(project.dir, 'tests', 'act.e2e.ts'), serialSuite(`
+test('second member', async ({ screen }) => {
+  await expect(screen.getByRole('status')).toHaveText('3', { timeout: 500 });
+});
+`));
+    const outcome = await runExisting(project, options());
+    expect(outcome.exitCode).toBe(1);
+    const attempt = outcome.report.run.serialGroups[0]!.attempts[0]!;
+    expect(attempt.cleanup).toBe('complete');
+    expect(attempt.members.map((member) => member.status)).toEqual(['passed', 'failed']);
+    const step = attempt.members[0]!.steps.find((candidate) => candidate.api === 'agent.act');
+    expect(step?.cache).toMatchObject({ reason: 'target-not-found', write: 'saved' });
+    expect(entryFileState(project).bytes).not.toBe(previous.bytes);
+    project.cleanup();
+  }, 120_000);
+
+  it('preserves a stale recording when setup passes its checks but omits a required session', async () => {
+    const setup = `import { test, expect } from 'e2e';
+test.setup('cached step increments twice', { sessions: ['user'] }, async ({ app, agent, screen, session }) => {
+  await app.open();
+  await agent.act('increment the counter twice');
+  await expect(screen.getByRole('status')).toHaveText('2');
+  await session.save('user');
+});
+test('needs setup', { session: 'user' }, async () => {});
+`;
+    const previous = await stageStaleRecording(setup);
+    writeFileSync(path.join(project.dir, 'tests', 'act.e2e.ts'), setup.replace("await session.save('user');", ''));
+    const outcome = await runExisting(project, options());
+    const attempt = resultByTitle(outcome, 'cached step increments twice').attempts[0]!;
+    expect(attempt.error?.code).toBe('SESSION_CONTRACT');
+    expect(actStep(outcome).cache).toMatchObject({ reason: 'target-not-found', write: 'unconfirmed' });
+    expect(entryFileState(project)).toEqual(previous);
+    project.cleanup();
+  }, 120_000);
+
+  it.each(['skip', 'fixme'])('keeps a confirmed replacement when the test later calls test.%s', async (method) => {
+    const previous = await stageStaleRecording();
+    const suite = SUITE.replace("toHaveText('2');", `toHaveText('2');
+  test.${method}(true, 'manual stop');`);
+    writeFileSync(path.join(project.dir, 'tests', 'act.e2e.ts'), suite);
+    const skipped = await runExisting(project, options());
+    expect(skipped.exitCode).toBe(0);
+    expect(resultByTitle(skipped, 'cached step increments twice').attempts[0]?.status).toBe('skipped');
+    expect(actStep(skipped).cache).toMatchObject({ reason: 'target-not-found', write: 'saved' });
+    expect(entryFileState(project).bytes).not.toBe(previous.bytes);
+    project.cleanup();
+  }, 120_000);
+
+  it('fails a --no-model run on a stale recording without naming cache.strict, then replays it once refreshed', async () => {
+    const previous = await stageStaleRecording();
+    const blocked = await runExisting(project, { ...options(), runOptions: { noModel: true } });
+    expect(blocked.exitCode).toBe(2);
+    expect(stepErrorCode(blocked, 'agent.act')).toBe('REPLAY_STALE');
+    expect(actStep(blocked).error?.message).toContain('without --no-model');
+    expect(actStep(blocked).error?.message).not.toContain('cache.strict');
+    expect(records.at(-1)!.calls).toBe(0);
+    expect(entryFileState(project)).toEqual(previous);
+
+    const refreshed = await runExisting(project, options());
+    expect(refreshed.exitCode).toBe(0);
+    expect(actStep(refreshed).cache?.write).toBe('saved');
+    const replayed = await runExisting(project, { ...options(), runOptions: { noModel: true } });
+    expect(replayed.exitCode).toBe(0);
+    expect(actStep(replayed).cache?.mode).toBe('self-finalized');
+    expect(records.at(-1)!.calls).toBe(0);
     project.cleanup();
   }, 120_000);
 
@@ -371,11 +583,24 @@ describe('trace cache: a model that never answered implicates nothing', () => {
       return { ...payload, actions: [firstTap, { ...secondTap, target: { ...secondTap.target, name: 'No Such Button' } }] };
     });
     const handedOff = entryFileState(project);
+    let requests = 0;
+    const down = createScriptedInstance('fake', 'offline', async () => {
+      requests += 1;
+      throw new Error('provider unavailable');
+    });
+    const ended: number[] = [];
     const outcome = await runExisting(project, {
+      runOptions: {
+        onEvent(event) {
+          if (event.type === 'step' && event.progress.api === 'agent.act' && event.progress.phase === 'end') {
+            ended.push(event.progress.modelCalls);
+          }
+        },
+      },
       config: {
         tests: 'tests/**/*.e2e.ts',
         targets: [counterTarget('counter')],
-        agents: { default: { model: unreachableModel } },
+        agents: { default: { model: down } },
         cache: 'read-write' as const,
       },
     });
@@ -383,6 +608,10 @@ describe('trace cache: a model that never answered implicates nothing', () => {
     expect(actStep(outcome).cache).toMatchObject({ mode: 'agent-concluded', reason: 'target-not-found', replayedActions: 1 });
     expect(stepErrorCode(outcome, 'agent.act')).toBe('MODEL_PROVIDER_FAILED');
     expect(entryFileState(project)).toEqual(handedOff);
+    expect(requests).toBe(1);
+    expect(ended).toEqual([requests]);
+    expect(actStep(outcome).metrics?.modelCalls).toBe(requests);
+    expect(outcome.report.run.usage).toMatchObject({ modelCalls: requests, pricedModelCalls: 0 });
     project.cleanup();
   }, 240_000);
 
@@ -626,6 +855,31 @@ describe('trace cache: --strict-cache never writes the cache', () => {
     runOptions: { strictCache },
   });
 
+  it.each([
+    { change: { cacheDir: '.e2e/empty' }, code: 'REPLAY_MISSING' },
+    { change: { noCache: true }, code: 'MODEL_DISALLOWED' },
+  ])('rechecks a previous --no-model replay under --since-last-run when $code now applies', async ({ change, code }) => {
+    const project = createProject({ 'tests/act.e2e.ts': SUITE, '.gitignore': '.e2e/\n' });
+    try {
+      initRepo(project.dir);
+      const recording = await runExisting(project, options({ calls: 0, prefixes: [] }, false));
+      expect(recording.exitCode).toBe(0);
+      const record: ExecutorRecord = { calls: 0, prefixes: [] };
+      const { config } = options(record, false);
+      const replay = { noModel: true, sinceLastRun: true };
+      const first = await runExisting(project, { config, runOptions: replay });
+      expect(actStep(first).cache?.replayedActions).toBe(2);
+      const same = await runExisting(project, { config, runOptions: { ...replay, cacheDir: '.e2e/./cache' } });
+      expect(same.report.run.results[0]?.selected).toBe(false);
+      const blocked = await runExisting(project, { config, runOptions: { ...replay, ...change } });
+      expect(blocked.exitCode).toBe(2);
+      expect(actStep(blocked).error?.code).toBe(code);
+      expect(record.calls).toBe(0);
+    } finally {
+      project.cleanup();
+    }
+  }, 180_000);
+
   it('replays on a retry and leaves the entry exactly as recorded when the first attempt fails', async () => {
     const project = createProject({ 'tests/act.e2e.ts': FAILS_FIRST_ATTEMPT_SUITE });
     try {
@@ -666,7 +920,7 @@ describe('trace cache: --strict-cache never writes the cache', () => {
       expect(attempts).toHaveLength(1);
       const step = attempts[0]!.steps.find((s) => s.api === 'agent.act')!;
       expect(step.error?.code).toBe('REPLAY_MISSING');
-      expect(step.error?.message).toContain('this step has no recording, and cache.strict hands no step to the agent; record it with a read-write run without --strict-cache and commit the new entry under .e2e/cache');
+      expect(step.error?.message).toContain('this step has no recording, and strict replay hands no step to the agent; record it with a read-write run without --strict-cache and commit the new entry under .e2e/cache');
       expect(step.cache).toMatchObject({ mode: 'missed', reason: 'no-entry', replayedActions: 0 });
       expect(existsSync(cacheDir(project))).toBe(false);
     } finally {
@@ -686,6 +940,12 @@ describe('trace cache: --strict-cache never writes the cache', () => {
       const step = resultByTitle(outcome, 'cached step increments twice').attempts[0]!.steps.find((s) => s.api === 'agent.act')!;
       expect(step.error?.code).toBe('REPLAY_MISSING');
       expect(step.error?.message).toContain(`executor "two-tap-executor" declares cache: 'off'`);
+
+      const denied = await runExisting(project, { ...uncached, runOptions: { noModel: true } });
+      expect(denied.exitCode).toBe(2);
+      expect(record.calls).toBe(0);
+      expect(actStep(denied).error?.code).toBe('MODEL_DISALLOWED');
+      expect(actStep(denied).error?.message).toContain('--no-model');
     } finally {
       project.cleanup();
     }

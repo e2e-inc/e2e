@@ -35,6 +35,7 @@ export interface ModelCall<Value> {
   readonly signal: AbortSignal;
   readonly timeoutMs: number;
   readonly maxRetries?: number | undefined;
+  readonly onDispatch?: (() => void) | undefined;
 }
 
 export interface ModelResult<Value> {

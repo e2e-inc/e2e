@@ -15,7 +15,7 @@ import {
   type TraceCallSignature,
 } from './identity.ts';
 import type { StoredRecordings } from './rekeyed.ts';
-import { FileCacheStore, MAX_CACHE_WIRE_BYTES, type CacheStore } from './store.ts';
+import { FileCacheStore, MAX_CACHE_WIRE_BYTES, type CacheReadResult, type CacheStore } from './store.ts';
 import type { ActionTrace, TraceKeyContext, TraceProvenance } from './trace.ts';
 import type { JsonValue } from '../types.ts';
 
@@ -29,7 +29,7 @@ export type StagedTrace = {
   readonly keyHash: string;
   readonly step: Readonly<TraceStep>;
 } & (
-  | { readonly kind: 'write'; readonly trace: ActionTrace }
+  | { readonly kind: 'write'; readonly trace: ActionTrace; readonly replacement?: boolean }
   | { readonly kind: 'keep'; readonly recordedFor: TraceProvenance }
   | { readonly kind: 'decided'; readonly outcome: 'evicted' | 'no-change' }
 );
@@ -57,7 +57,7 @@ export interface AgentCacheContext {
 /**
  * What became of a step's recording. `saved`: written for the next run.
  * `kept`: the entry it replayed, or one holding the same flow, stays as it
- * is. `unconfirmed`: not saved, because no check passed after the step.
+ * is. `unconfirmed`: no later check passed or the replacement came from a failed attempt.
  * `evicted`: the entry was deleted, since it replayed into a failure or a
  * repair. `no-change`: the step passed but changed nothing a replay could
  * check, so there was nothing to record. `not-written`: confirmed, but the
@@ -66,8 +66,7 @@ export interface AgentCacheContext {
  */
 export type CacheWrite = 'saved' | 'kept' | 'unconfirmed' | 'evicted' | 'no-change' | 'not-written';
 
-async function holdsSameFlow(store: CacheStore, keyHash: string, trace: ActionTrace): Promise<boolean> {
-  const existing = await store.read(keyHash);
+function holdsSameFlow(existing: CacheReadResult, trace: ActionTrace): boolean {
   return existing.status === 'hit' && flowOf(existing.entry.payload) === flowOf(trace);
 }
 
@@ -83,15 +82,17 @@ function flowOf(trace: ActionTrace): string {
   });
 }
 
-async function completeProvenance(store: CacheStore, keyHash: string, recordedFor: TraceProvenance): Promise<void> {
+async function completeProvenance(store: CacheStore, keyHash: string, recordedFor: TraceProvenance, signal?: AbortSignal): Promise<void> {
   const existing = await store.read(keyHash);
-  if (existing.status !== 'hit') return;
+  if (existing.status !== 'hit' || signal?.aborted) return;
   const stored = existing.entry.payload.recordedFor;
   const complete = stored?.callIndex !== undefined && stored.identityDigest === recordedFor.identityDigest;
   if (!complete) await store.write(keyHash, { ...existing.entry.payload, recordedFor });
 }
 
 export interface AttemptSettlement {
+  readonly signal?: AbortSignal;
+  readonly failed?: boolean;
   readonly lastVerifiedStepIndex: number;
   readonly implicatesUnconfirmed: boolean;
   readonly survived?: readonly SurvivedFailure[];
@@ -130,7 +131,7 @@ export async function settleStagedTraces(
       tell(entry.outcome);
       continue;
     }
-    if (settlement === undefined || context.mode !== 'read-write') continue;
+    if (settlement === undefined || context.mode !== 'read-write' || settlement.signal?.aborted) continue;
     const failure = settlement.survived && recordingFailure(entry.step, settlement.survived);
     const confirmed = failure === undefined && firstCheck <= settlement.lastVerifiedStepIndex;
     try {
@@ -142,11 +143,18 @@ export async function settleStagedTraces(
       }
       if (entry.kind === 'keep') {
         tell('kept');
-        await completeProvenance(context.store, entry.keyHash, entry.recordedFor);
+        await completeProvenance(context.store, entry.keyHash, entry.recordedFor, settlement.signal);
         continue;
       }
-      if (await holdsSameFlow(context.store, entry.keyHash, entry.trace)) {
+      const existing = await context.store.read(entry.keyHash);
+      if (settlement.signal?.aborted) continue;
+      if (holdsSameFlow(existing, entry.trace)) {
         tell('kept');
+        continue;
+      }
+      const failed = settlement.failed ?? settlement.survived?.some((event) => entry.step.completionOrder <= event.completedAgents);
+      if (failed && (entry.replacement || existing.status !== 'miss' || !context.replayEligible)) {
+        tell('unconfirmed');
         continue;
       }
       const written = await context.store.write(entry.keyHash, entry.trace);
@@ -170,7 +178,7 @@ export function createAgentCacheContext(options: {
 }): AgentCacheContext | undefined {
   if (options.cache.mode === 'off') return undefined;
   const strict = options.cache.strict !== false;
-  const mode = strict ? 'read-only' : options.cache.mode;
+  const mode = strict || options.cache.store?.writable === false ? 'read-only' : options.cache.mode;
   const store =
     options.cache.store ??
     new FileCacheStore({
@@ -232,9 +240,14 @@ export function createAgentCacheContext(options: {
 function recordingAdvice(cache: ResolvedCacheConfig, source: CacheStrictSource, projectRoot: string, recording: 'stale' | 'missing'): string {
   const off = [
     ...(source.flag ? ['without --strict-cache'] : []),
+    ...(source.noModel ? ['without --no-model'] : []),
     ...(source.config ? ['with cache.strict set to false'] : []),
   ].join(' and ');
-  const run = `${recording === 'stale' ? 're-record' : 'record'} it with a read-write run ${off}`;
+  const setup = cache.store?.writable === false ? 'configure a writable cache.store and ' : '';
+  const run = recording === 'stale'
+    ? `to replace the recording, a later check must confirm the step and the attempt must pass. A failure that test.fail expects does not block it. You can ${setup}re-record it with a read-write run ${off}`
+    : `${setup}record it with a read-write run ${off}`;
+  if (cache.store?.writable === false) return run;
   if (cache.store !== undefined) return `${run}; the run writes the new entry to the configured cache.store`;
   const where = displayPath(projectRoot, cache.dir);
   return insideProjectRoot(projectRoot, cache.dir)

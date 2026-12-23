@@ -35,6 +35,7 @@ export function changeBase(options: { readonly changedSince?: unknown; readonly 
 }
 
 export interface FilterSelectionOptions {
+  readonly startModelCall?: TestFilterContext['startModelCall'];
   readonly config: ResolvedRunConfig;
   readonly since: ChangeBase;
   readonly signal: AbortSignal;
@@ -56,6 +57,7 @@ interface FilteredSelection {
 type FilterDecision = Omit<ReportFilter, 'excluded'>;
 
 export interface TestFilterScope {
+  readonly startModelCall?: TestFilterContext['startModelCall'];
   readonly projectRoot: string;
   readonly changes: TestFilterChanges;
   readonly configFile: string | undefined;
@@ -139,6 +141,9 @@ async function filterSinceRef(first: Selection, options: FilterSelectionOptions,
   const changes = await findChanges({ cwd: onDiskPath(config.projectRoot), changedSince: ref, signal });
   const counts = { base: changes.base, files: changes.files.length };
   if (changes.files.length === 0) return keepFirst(first, notice, { ...counts, skipped: `no files changed since ${shortCommit(changes.base)}` });
+  if (config.noModel) {
+    throw new ConfigurationError('MODEL_DISALLOWED', 'Test filters may call a model. Drop --changed-since or run without --no-model.');
+  }
   notice({ source: { kind: 'filter' }, level: 'info', message: `judging ${plural(changes.files.length, 'file')} changed since ${shortCommit(changes.base)}` });
   const applied = await applyTestFilters(config.filters, candidates, filterScope(options, changes));
   return decided(options, applied, counts);
@@ -171,6 +176,7 @@ function filterScope(options: FilterSelectionOptions, changes: TestFilterChanges
     secrets: config.allSecrets,
     collectedIds: new Set(collection.tests.map((test) => test.id)),
     timeoutMs: options.timeoutMs ?? FILTER_TIMEOUT_MS,
+    startModelCall: options.startModelCall,
     signal: options.signal,
     notice: options.notice,
     step: options.step ?? ((_name, work) => work()),
@@ -266,6 +272,7 @@ async function callFilter(filter: TestFilter, input: readonly TestFilterCandidat
     projectRoot: scope.projectRoot,
     changes: scope.changes,
     configFile: scope.configFile,
+    ...(scope.startModelCall === undefined ? {} : { startModelCall: scope.startModelCall }),
     signal,
     log: (line: unknown) => {
       if (live) scope.notice({ source: { kind: 'filter', name }, level: 'info', message: cut(redact(String(line))) });

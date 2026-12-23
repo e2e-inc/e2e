@@ -322,8 +322,9 @@ test('runs after the timeout', async ({ app }) => {
       const file = `import { test } from 'e2e';
 
 test.describe('wizard', { serial: true }, () => {
-  test('step 1 passes', async ({ app }) => {
+  test('step 1 passes', async ({ app, agent }) => {
     await app.open();
+    await agent.act('tap Submit');
   });
   test('step 2 crashes the worker', async ({ app }) => {
     await app.open();
@@ -332,9 +333,20 @@ test.describe('wizard', { serial: true }, () => {
   test('step 3 never starts', async () => {});
 });
 `;
+      const configSource = workerFakeConfigSource(1, `
+  cache: 'read-write',
+  agents: { default: { executor: {
+    name: 'submit',
+    version: 'test',
+    async runStep(context) {
+      const { tree } = await context.observe({ tree: true });
+      await context.actions.tap({ id: tree!.id });
+      return { status: 'passed', summary: 'submitted' };
+    },
+  } } },`);
       const { outcome, project } = await runProjectWithConfigFile(
         { 'tests/serial-crash.e2e.ts': file },
-        { configSource: workerFakeConfigSource(1) },
+        { configSource },
       );
       const group = outcome.report.run.serialGroups[0]!;
       expect(group.status).toBe('failed');
@@ -343,6 +355,8 @@ test.describe('wizard', { serial: true }, () => {
         ['failed', 'WORKER_CRASH'],
         ['skipped', undefined],
       ]);
+      const action = group.attempts[0]!.members[0]!.steps.find((step) => step.api === 'agent.act');
+      expect(action?.cache?.write).toBe('no-change');
       expect(resultByTitle(outcome, 'step 1 passes').status).toBe('passed');
       const crashed = resultByTitle(outcome, 'step 2 crashes the worker');
       expect(crashed.status).toBe('failed');

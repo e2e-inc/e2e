@@ -46,6 +46,7 @@ import { foldLastRun } from '../report/fold.ts';
 import { writeJsonReport, writeTextReport } from '../report/write.ts';
 import { toEventAttempt, toEventResult, type CollectedTestInfo, type RunEventSink, type RunExitCode, type RunStatus, type RunEventFact, type RunNotice, type SetupOutcome, type SetupStep } from './events.ts';
 import { cleanupErrorsOf, someSkippedAfterFailure, tracedResultIds, type ResultRecord, type RunError, type SerialGroupRecord } from './records.ts';
+import { hasModelRefusal } from './retry.ts';
 import { runUnits, type TargetFailure } from './scheduler.ts';
 import { applyLoadWarning, ranUnstable, startSystemLoadMonitor } from './system-load.ts';
 import { pauseEvents, type BeforeStep } from './step-hold.ts';
@@ -69,6 +70,7 @@ import { copyServiceValues, NO_SERVICES, servicesToStart, startServices, targetS
 import { setSecretRegistry } from '@e2e-dev/core/lib/secrets';
 import type { RecordingMode } from '../types/project.ts';
 import type { BuiltinReporter, E2EConfig, Reporter } from '../run-types.ts';
+import { ModelUsage } from '@e2e-dev/core/lib/agent/usage';
 import { checkAgentTools, modelLabel } from '@e2e-dev/core/lib/config/agent';
 import { boundedInt, describeValue, positiveInt, timerMs } from '@e2e-dev/core/lib/config/validate';
 import { detectGit, redactGit, type GitInfo } from '../internal/git-info.ts';
@@ -215,6 +217,8 @@ export interface RunOptions {
   ignoreSnapshots?: boolean | undefined;
   /** Turns `cache.strict` on (`--strict-cache`): an `agent.act` replays its recording or fails, and never calls a model. */
   strictCache?: boolean | undefined;
+  /** Forbid live agent execution and judgment, and refuse dynamic test filters (`--no-model`). */
+  noModel?: boolean | undefined;
   /** Rewrites the stored screenshots `toHaveScreenshot` finds different (`--update-snapshots`). */
   updateSnapshots?: boolean | undefined;
   /**
@@ -485,6 +489,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
   if (options.ignoreSnapshots === true) cli.ignoreSnapshots = true;
   if (options.noCache === true) cli.cache = 'off';
   if (options.strictCache === true) cli.cacheStrict = true;
+  if (options.noModel === true) cli.noModel = true;
   if (options.updateSnapshots === true) cli.updateSnapshots = true;
   if (options.output !== undefined) cli.output = options.output;
   if (options.cacheDir !== undefined) cli.cacheDir = options.cacheDir;
@@ -580,7 +585,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
   const currentExitCode = (): RunExitCode =>
     combineExitCodes(
       [
-        ...verdictExitCodes(results, serialGroups, appExitTargets),
+        ...verdictExitCodes(results, serialGroups, appExitTargets, loaded.config?.noModel === true),
         ...(loaded.config?.failOnSkippedFailure === true && someSkippedAfterFailure(results, serialGroups) ? [1] : []),
         ...runErrors.map((runError) => exitCodeForCategory(runError.error.category)),
         ...(interruptController.signal.aborted ? [130] : []),
@@ -594,6 +599,8 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
   let rerunCollection: RerunCollection = { testIds: new Set(), uncollectedFiles: new Set(), targetIds: new Set() };
   let sinceLastRun: SinceLastRun | undefined;
   let filterReport: readonly ReportFilter[] = [];
+  let filterCalls = 0;
+  const filterUsage = new ModelUsage();
   let changesReport: ReportChanges | undefined;
   let pendingNonRun: readonly ResultRecord[] = [];
   let selectedPairs: readonly TestTargetPair[] = [];
@@ -612,6 +619,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
       runErrors,
       changes: changesReport,
       filters: filterReport,
+      filterUsage: { calls: filterCalls, ...filterUsage.totals() },
       explore: options.tests?.explore?.snapshot(),
       shard: loaded.config === undefined ? undefined : options.shard,
       systemLoad,
@@ -731,6 +739,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     pauses.end();
     emit({
       type: 'run-finished',
+      usage: { ...report.run.usage },
       status,
       exitCode,
       durationMs: report.run.durationMs,
@@ -886,6 +895,19 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
           notice,
           step: (name, work) => setupStep({ kind: 'filter', name }, () => debug.time('filter', work), (call) => (call.outcome === 'answered' ? undefined : call.outcome)),
           timeoutMs: options.filterTimeout,
+          startModelCall: () => {
+            filterCalls += 1;
+            let reported = false;
+            return ({ inputTokens, outputTokens, estimatedCostUsd }) => {
+              if (reported) return;
+              reported = true;
+              filterUsage.record({
+                ...(inputTokens === undefined ? {} : { inputTokens }),
+                ...(outputTokens === undefined ? {} : { outputTokens }),
+                estimatedCostUsd,
+              });
+            };
+          },
         });
         selection = filtered.selection;
         relevance = filtered.relevance;
@@ -1065,6 +1087,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
       runUnits({
         plans,
         workers: runWorkers,
+        noModel: config.noModel,
         ...(options.maxFailures === undefined ? {} : { maxFailures: options.maxFailures }),
         ...(timeLimit === undefined ? {} : { timeLimit }),
         spawn,
@@ -1378,7 +1401,7 @@ function plannedFiles(selection: Selection): { file: string; target: string; tes
   return [...files.values()];
 }
 
-function verdictExitCodes(results: readonly ResultRecord[], serialGroups: readonly SerialGroupRecord[], appExitTargets: ReadonlySet<string>): number[] {
+function verdictExitCodes(results: readonly ResultRecord[], serialGroups: readonly SerialGroupRecord[], appExitTargets: ReadonlySet<string>, noModel: boolean): number[] {
   const codes: number[] = [0];
   for (const verdict of [...results, ...serialGroups]) {
     switch (verdict.status) {
@@ -1387,6 +1410,7 @@ function verdictExitCodes(results: readonly ResultRecord[], serialGroups: readon
         codes.push(1);
         for (const attempt of verdict.attempts) {
           if (attempt.error !== undefined) codes.push(exitCodeForCategory(attempt.error.category));
+          if (noModel && hasModelRefusal(attempt)) codes.push(exitCodeForCategory('configuration'));
         }
         break;
       case 'interrupted':

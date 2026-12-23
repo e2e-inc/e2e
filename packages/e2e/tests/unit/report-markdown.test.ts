@@ -159,6 +159,12 @@ function spent(document: Report1Document): Report1Document {
 }
 
 describe('renderMarkdownReport', () => {
+  it('does not present an amount from a report that flags a cost overflow', () => {
+    const body = renderMarkdownReport(page({ usage: { ...page().run.usage, estimatedCostUsd: 0.25, modelCostStatus: 'overflow' } }));
+    expect(body).toContain('cost unavailable');
+    expect(body).not.toContain('$0.25');
+  });
+
   it("leads with the counts and the spend, blocks each failure with its step and the agent's word, folds the flaky tests, and folds every test by file", () => {
     const body = renderMarkdownReport(spent(page({ status: 'failed', results: [passing, failing, flaky, skipped, judged] })), links);
     expect(body).toBe(
@@ -406,6 +412,9 @@ describe('renderMarkdownReport', () => {
     document.run.usage = { ...document.run.usage, modelTokens: 20_000, modelCachedTokens: 10_000 };
     expect(renderMarkdownReport(document)).toContain('· 20.0k tokens (100% cached)\n');
 
+    document.run.usage = { ...document.run.usage, modelCalls: 2, modelTokens: 20_900 };
+    expect(renderMarkdownReport(document)).toContain('· 20.9k tokens\n');
+
     const member = named({ title: 'step two', status: 'passed', serialGroupId: 'g1' });
     const group: ReportSerialGroup = {
       id: 'g1',
@@ -431,6 +440,14 @@ describe('renderMarkdownReport', () => {
     const both = page({ results: [result, member], serialGroups: [group] });
     both.run.usage = { ...both.run.usage, modelTokens: 40_000, modelCachedTokens: 10_000 };
     expect(renderMarkdownReport(both)).toContain('· 40.0k tokens (50% cached)\n');
+
+    const retried = named({
+      title: 'signs in on retry',
+      status: 'flaky',
+      attempts: [attempt({ status: 'failed', steps: [cachedStep(0, 0)] }), attempt({ steps: [cachedStep(0, 10_000)] })],
+    });
+    const history = page({ results: [retried], usage: both.run.usage });
+    expect(renderMarkdownReport(history)).toContain('2 model calls · 40.0k tokens (50% cached)');
   });
 
   it('escapes a pipe in a code span only inside a table, where GFM drops the backslash; elsewhere it would show', () => {

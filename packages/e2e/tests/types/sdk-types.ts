@@ -16,6 +16,7 @@ import {
   type ActionEvent,
   type ActionName,
   type Agent,
+  type AgentError,
   type APIRequest,
   type APIRequestError,
   type WebResponse,
@@ -622,6 +623,7 @@ declare const filterContext: TestFilterContext;
 // @ts-expect-error the change is read-only
 filterContext.changes.files.push('src/a.ts');
 filterContext.configFile satisfies string | undefined;
+filterContext.startModelCall?.()({ inputTokens: 10, outputTokens: 4, estimatedCostUsd: 0.25 });
 // @ts-expect-error a filter takes its tests read-only: the runner freezes them
 ({ name: 'sorts', filter: (tests: TestFilterCandidate[]) => ({ exclude: {}, note: `${tests.push(filterCandidate)}` }) }) satisfies TestFilter;
 declare const finishedRun: FinishedRun;
@@ -651,6 +653,12 @@ if (runNotice.source.kind === 'prepare' || runNotice.source.kind === 'worker') r
 ({ kind: 'service' }) satisfies NoticeSource;
 declare const runFinished: RunEventOf<'run-finished'>;
 runFinished.systemLoad satisfies Report['run']['systemLoad'];
+runFinished.usage satisfies Report['run']['usage'] | undefined;
+// @ts-expect-error retry policy is not part of a reported attempt
+'modelRefused' satisfies keyof RunEventOf<'test-finished'>['result']['attempts'][number];
+// @ts-expect-error serial attempts report the errors on their members
+'modelRefused' satisfies keyof RunEventOf<'serial-group'>['group']['attempts'][number];
+'MODEL_DISALLOWED' satisfies AgentError['code'];
 // @ts-expect-error a load reading is a number, never a label
 'high' satisfies NonNullable<Report['run']['systemLoad']>['peakCpuPercent'];
 // @ts-expect-error the shard marker is set or absent, never false
@@ -3004,6 +3012,12 @@ if (typeof rendered !== 'string') rendered.pixels.mediaType satisfies string;
 
 declare const report: Report;
 report.run.durationMs satisfies number | undefined;
+report.run.usage.modelCalls satisfies number | undefined;
+report.run.usage.pricedModelCalls satisfies number | undefined;
+report.run.usage.modelCostStatus satisfies 'partial' | 'overflow' | undefined;
+report.run.usage.noModel satisfies boolean | undefined;
+report.run.usage.strictCache satisfies boolean | undefined;
+report.run.results[0]!.attempts[0]!.steps[0]!.model?.pricedCalls satisfies number | undefined;
 // @ts-expect-error the field may be absent in older reports
 report.run.durationMs satisfies number;
 report.run.results[0]!.tags satisfies readonly string[];

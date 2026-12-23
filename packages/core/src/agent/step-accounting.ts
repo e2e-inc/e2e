@@ -115,7 +115,22 @@ export class StepAccounting {
     this.metrics.actionSteps += 1;
   }
 
+  startModelCall(model: Pick<ExecutorModelCall, 'provider' | 'modelId'>): (usage?: ExecutorModelCall) => void {
+    this.checkpoint();
+    if (this.ended) throw new AgentError('CANCELLED', 'the step has ended');
+    this.countModelCall('before');
+    if (model.provider !== undefined) this.modelProvider = model.provider;
+    if (model.modelId !== undefined) this.modelId = model.modelId;
+    return (usage) => this.recordModelUsage(usage);
+  }
+
   recordModelCall(usage: ExecutorModelCall | undefined): void {
+    if (this.ended) return;
+    this.recordModelUsage(usage);
+    this.countModelCall('after');
+  }
+
+  private recordModelUsage(usage: ExecutorModelCall | undefined): void {
     if (this.ended) return;
     const tokens = this.usage.record(usage);
     if (usage?.provider !== undefined) this.modelProvider = usage.provider;
@@ -131,12 +146,12 @@ export class StepAccounting {
       ...reasoningField(usage?.reasoning, this.runtime.redact),
     });
     this.runtime.debug?.record('agent.model', Math.max(0, Math.round(usage?.durationMs ?? 0)));
-    this.countModelCall();
   }
 
-  private countModelCall(): void {
-    this.metrics.modelCalls += 1;
-    if (this.metrics.modelCalls > this.maxModelCalls) {
+  private countModelCall(timing: 'before' | 'after'): void {
+    const exhausted = this.metrics.modelCalls >= this.maxModelCalls;
+    if (!exhausted || timing === 'after') this.metrics.modelCalls += 1;
+    if (exhausted) {
       throw this.fatalize(
         new AgentError(
           'STEP_BUDGET_EXHAUSTED',

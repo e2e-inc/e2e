@@ -79,8 +79,18 @@ describe('decisionFilter', () => {
       { 'src/cart.ts': 'export const total = 2;\n' },
     );
     const { model, requests } = scriptedJudge(() => 0.9);
-    await decisionFilter({ model }).filter([ADDS, SIGNS_IN, FINDS], filterContext(repo).context);
+    const totals: (number | undefined)[] = [];
+    let starts = 0;
+    await decisionFilter({ model }).filter([ADDS, SIGNS_IN, FINDS], {
+      ...filterContext(repo).context,
+      startModelCall() {
+        starts++;
+        return (usage) => totals.push(usage.inputTokens);
+      },
+    });
     expect(requests.map((request) => Object.keys(sent(request))).toSorted(([a], [b]) => (a ?? '').localeCompare(b ?? ''))).toEqual([[CART], [LOGIN, SEARCH]]);
+    expect(starts).toBe(requests.length);
+    expect(totals).toEqual([10, 10]);
     for (const request of requests) {
       const { diff, testFiles } = request.state as { diff: string; testFiles: Record<string, string> };
       expect(diff).toContain('+export const total = 2;');

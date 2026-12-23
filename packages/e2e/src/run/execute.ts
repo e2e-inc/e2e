@@ -43,7 +43,7 @@ import type {
 } from './records.ts';
 import { isFailedStatus, keepsTrace, type SerialAttemptRecord } from './records.ts';
 import { traceScreen } from '@e2e-dev/core/lib/run/step-screens';
-import { runWithRetries } from './retry.ts';
+import { isModelRefusal, runWithRetries } from './retry.ts';
 import { ContextRecordings } from './context-recordings.ts';
 import { AttemptGuestSessions } from './guests.ts';
 import { runSerialUnit, type SerialAttemptStart, type SerialHost, type SharedSerialSession } from './serial.ts';
@@ -127,6 +127,21 @@ export function classifyAttemptStatus(
     return 'timed-out';
   }
   return 'failed';
+}
+
+function modelRefusal(steps: StepRecorder): SerializedError | undefined {
+  const refused = steps.all().find(({ kind, error }) => kind === 'agent' && isModelRefusal(error));
+  return refused?.error === undefined ? undefined : { ...refused.error, phase: refused.phase ?? 'body' };
+}
+
+function retainModelRefusal(record: AttemptRecord, error: SerializedError): void {
+  if (record.error?.code === error.code || record.secondaryErrors.some((other) => other.code === error.code)) return;
+  if (record.error !== undefined) {
+    record.secondaryErrors.push(error);
+  } else {
+    record.status = 'failed';
+    record.error = error;
+  }
 }
 
 export function createTestScopes(options: Omit<SuiteHooksContext, 'workerFixtures'> & Pick<EngineHostOptions, 'debug'>) {
@@ -321,7 +336,7 @@ export class TargetExecutor implements SerialHost {
         );
         if (realm !== null) await this.realms.leave(realm);
         realm = null;
-        const group = await runSerialUnit(this, members, file);
+        const group = await runSerialUnit(this, members, file, this.config.noModel);
         if (group.status !== 'passed') failed = true;
         continue;
       }
@@ -385,6 +400,7 @@ export class TargetExecutor implements SerialHost {
         return attempt;
       },
       () => !this.engine.startupFailed,
+      this.config.noModel,
     );
 
     this.emit(unitResult(pair, finalStatus, attempts, hookFailure));
@@ -437,6 +453,7 @@ export class TargetExecutor implements SerialHost {
         return attempt;
       },
       () => !this.engine.startupFailed,
+      this.config.noModel,
     );
 
     this.emit(unitResult(pair, finalStatus, attempts, hookFailure));
@@ -581,7 +598,7 @@ export class TargetExecutor implements SerialHost {
     let timedOut = false;
     const bodyPolls = new PollScope('the test body');
     const soft = new SoftFailures(steps);
-    let lastVerifiedAtFailure = -1;
+    let lastVerifiedAtFailure: number | undefined;
     let verifiedAtAppError: number | undefined;
     let implicatesUnconfirmed = false;
     const recordFailure = (cause: unknown, atPhase: AttemptPhase): void => {
@@ -600,7 +617,7 @@ export class TargetExecutor implements SerialHost {
       failureSource = stepSource;
     };
     let evidenceTried = false;
-    const captureEvidence = async (error = failure): Promise<void> => {
+    const captureEvidence = async (error: E2EError | SerializedError | undefined = failure): Promise<void> => {
       if (error === undefined || evidenceTried || openSession === null || this.interruptSignal.aborted) return;
       if (inMemory !== undefined && error.code === 'UNSUPPORTED_CAPABILITY' && steps.all().length === 0) return;
       evidenceTried = true;
@@ -637,8 +654,10 @@ export class TargetExecutor implements SerialHost {
       } else {
         record.status = classifyAttemptStatus(failure, timedOut, this.interruptSignal.aborted);
         record.error = serializeError(failure, { phase: failurePhase ?? phase, projectRoot: this.config.projectRoot, redact, stepSource: failureSource });
-        await captureEvidence();
       }
+      const refusal = this.config.noModel ? modelRefusal(steps) : undefined;
+      if (refusal !== undefined) retainModelRefusal(record, refusal);
+      if (failure !== undefined || refusal !== undefined) await captureEvidence(failure ?? refusal);
       settleExpectedFailure(record, expectedFailure, {
         serialize: (error) => serializeError(error, { phase: 'body', projectRoot: this.config.projectRoot, redact }),
         redact,
@@ -967,6 +986,10 @@ export class TargetExecutor implements SerialHost {
         }
       }
 
+      if (this.config.noModel && !evidenceTried) {
+        const refusal = modelRefusal(steps);
+        if (refusal !== undefined) await captureEvidence(refusal);
+      }
       enter('afterEach');
       const teardowns = fixtures.cleanup();
       for (const teardown of teardowns) {
@@ -1009,18 +1032,20 @@ export class TargetExecutor implements SerialHost {
     if (appLog.length > 0) record.appLog = [...appLog];
 
     if (contextRecordings) {
-      const settlement =
-        record.status === 'interrupted'
-          ? undefined
-          : {
-              lastVerifiedStepIndex: failure === undefined ? steps.lastVerifiedStepIndex : lastVerifiedAtFailure,
-              implicatesUnconfirmed: failure === undefined || implicatesUnconfirmed,
-              survived: soft.survived,
-            };
-      const writes = await contextRecordings.settle(settlement);
-      for (const step of record.steps) {
-        const write = writes.get(step.index);
-        if (step.cache !== undefined && write !== undefined) step.cache.write = write;
+      const settle = contextRecordings.settle.bind(contextRecordings, {
+        status: record.status,
+        signal: this.interruptSignal,
+        steps: record.steps,
+        lastVerifiedStepIndex: steps.lastVerifiedStepIndex,
+        lastVerifiedAtFailure,
+        implicatesUnconfirmed,
+        survived: soft.survived,
+      });
+      if (shared === undefined) {
+        await settle(record.cleanup);
+      } else {
+        contextRecordings.reportDecisions(record.steps);
+        shared.pendingRecordings.push(settle);
       }
     }
     return record;

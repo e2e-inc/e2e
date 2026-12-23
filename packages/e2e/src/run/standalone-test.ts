@@ -208,7 +208,7 @@ export function createStandaloneTestRun(env: AutomationSession, test: Standalone
     let expectedFailure = pair.options.expectedFailure;
     let timedOut = false;
     const soft = new SoftFailures(steps);
-    let lastVerifiedAtFailure = -1;
+    let lastVerifiedAtFailure: number | undefined;
     let implicatesUnconfirmed = false;
     const fail = (cause: unknown, phase: RunPhase): void => {
       const classified = classifyError(cause);
@@ -355,17 +355,6 @@ export function createStandaloneTestRun(env: AutomationSession, test: Standalone
         interrupt: env.signal,
       }).catch(() => undefined);
     }
-    if (recordings !== undefined) {
-      await recordings.settle(
-        status === 'interrupted'
-          ? undefined
-          : {
-              lastVerifiedStepIndex: failure === undefined ? steps.lastVerifiedStepIndex : lastVerifiedAtFailure,
-              implicatesUnconfirmed: failure === undefined || implicatesUnconfirmed,
-              survived: soft.survived,
-            },
-      );
-    }
     budget.end();
     const verdict: { status: StandaloneTestOutcome['status']; error?: SerializedError; skip?: string; secondaryErrors: SerializedError[]; expectedFailure?: ExpectedFailureInfo } = {
       status,
@@ -374,6 +363,14 @@ export function createStandaloneTestRun(env: AutomationSession, test: Standalone
       secondaryErrors,
     };
     settleExpectedFailure(verdict, expectedFailure, { serialize: (error) => serialize(error, 'body'), redact: env.redact });
+    await recordings?.settle({
+      status: verdict.status,
+      signal: env.signal,
+      lastVerifiedStepIndex: steps.lastVerifiedStepIndex,
+      lastVerifiedAtFailure,
+      implicatesUnconfirmed,
+      survived: soft.survived,
+    });
     const outcome: StandaloneTestOutcome = {
       status: verdict.status,
       ...(verdict.error === undefined ? {} : { error: verdict.error }),

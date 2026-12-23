@@ -179,11 +179,15 @@ function agentStepsByApi(steps: readonly ReportStep[]): Record<string, number> {
   );
 }
 
+function stepModelCalls(step: ReportStep): number {
+  return step.metrics?.modelCalls ?? step.model?.calls ?? 0;
+}
+
 function modelCallsByApi(steps: readonly ReportStep[]): Record<string, number> {
   return Object.fromEntries(
     AGENT_APIS.map((api): [string, number] => [
       `model_calls_${api.slice('agent.'.length).toLowerCase()}`,
-      steps.reduce((total, step) => total + (step.kind === 'agent' && step.api === api ? (step.model?.calls ?? 0) : 0), 0),
+      steps.reduce((total, step) => total + (step.kind === 'agent' && step.api === api ? stepModelCalls(step) : 0), 0),
     ]),
   );
 }
@@ -306,6 +310,7 @@ export function runCompletedEvent(report: Report1Document, context: RunContext):
   const recorded = [...scopes(report)];
   const steps = recorded.flatMap((scope) => scope.steps ?? []);
   const models = steps.flatMap((step) => (step.model === undefined ? [] : [step.model]));
+  const calls = run.usage.modelCalls ?? steps.reduce((total, step) => total + stepModelCalls(step), 0);
   const first = models[0];
   const firstModel = first === undefined ? undefined : splitModel(first);
   const errors = [...run.errors, ...recorded.flatMap(errorsOf)];
@@ -361,12 +366,12 @@ export function runCompletedEvent(report: Report1Document, context: RunContext):
       model_gateway: first?.provider ?? null,
       model_provider: firstModel?.provider ?? null,
       model_id: firstModel === undefined ? null : plainToken(firstModel.id),
-      model_calls: models.reduce((total, model) => total + model.calls, 0),
+      model_calls: calls,
       ...modelCallsByApi(steps),
       model_tokens: run.usage.modelTokens,
       model_cached_tokens: run.usage.modelCachedTokens ?? null,
       estimated_cost_usd: run.usage.estimatedCostUsd ?? null,
-      cost_source: costSource(run.usage, models.length),
+      cost_source: costSource(run.usage, calls),
       artifact_bytes: run.usage.artifactBytes,
       errors: run.errors.length,
       primary_error_code: primary === undefined ? null : errorCodeToken(primary.code),

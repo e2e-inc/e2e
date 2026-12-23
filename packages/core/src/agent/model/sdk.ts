@@ -62,6 +62,7 @@ export function createModelAdapter(model: ResolvedModel | undefined, agentName =
         timeout: call.timeoutMs,
       } as const;
       let finished: FinishedCall | undefined;
+      call.onDispatch?.();
       try {
         if (schema === undefined) {
           const result = await generateText(settings);

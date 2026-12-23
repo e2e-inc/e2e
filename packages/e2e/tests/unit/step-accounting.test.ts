@@ -45,20 +45,32 @@ describe('step accounting operation contexts', () => {
   });
 });
 
-describe('step accounting model reasoning', () => {
-  function accountingWithSteps(): { accounting: StepAccounting; steps: StepRecorder } {
+describe('step accounting model calls', () => {
+  function accountingWithSteps(maxModelCalls = 5): { accounting: StepAccounting; steps: StepRecorder } {
     const context = runtime();
     return {
       accounting: new StepAccounting(context, {
         api: 'agent.act',
         timeoutMs: 10_000,
         maxActions: 5,
-        maxModelCalls: 5,
+        maxModelCalls,
         contextBytes: 0,
       }),
       steps: context.steps,
     };
   }
+
+  it.each(['before', 'after'] as const)('counts only dispatched turns when checking the budget %s a call', async (timing) => {
+    const { accounting, steps } = accountingWithSteps(1);
+    await steps.run('agent', 'agent.act', 'mixed executor', async () => {
+      accounting.recordModelCall({ inputTokens: 10, estimatedCostUsd: 0.25 });
+      const next = () => timing === 'before' ? accounting.startModelCall({}) : accounting.recordModelCall({ inputTokens: 5 });
+      expect(next).toThrow('exhausted its model-call budget');
+    });
+    expect(accounting.hardStop?.code).toBe('STEP_BUDGET_EXHAUSTED');
+    expect(accounting.metrics.modelCalls).toBe(timing === 'before' ? 1 : 2);
+    expect(accounting.usage.totals().inputTokens).toBe(timing === 'before' ? 10 : 15);
+  });
 
   it('records a call\'s reasoning on its model event, bounded to the schema cap', async () => {
     const { accounting, steps } = accountingWithSteps();

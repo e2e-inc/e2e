@@ -29,6 +29,7 @@ export interface SharedSerialSession {
   readonly attemptId: string;
   readonly artifactSegments: readonly string[];
   readonly priorSteps: StepRecord[];
+  readonly pendingRecordings: ((cleanup: SerialAttemptRecord['cleanup']) => Promise<void>)[];
   readonly memory: Map<string, unknown>;
 }
 
@@ -73,6 +74,7 @@ export async function runSerialUnit(
   host: SerialHost,
   members: readonly TestTargetPair[],
   file: FileRef,
+  noModel = false,
 ): Promise<SerialGroupRecord> {
   const group = newSerialGroup(members, host.target);
   const finalStatus = await runWithRetries(
@@ -86,6 +88,7 @@ export async function runSerialUnit(
       return attempt;
     },
     () => !host.engine.startupFailed,
+    noModel,
   );
 
   if (group.attempts.length === 0) {
@@ -183,11 +186,12 @@ export class SerialGroupProgress {
     target: ResolvedTarget,
     error: SerializedError,
     status: 'failed' | 'timed-out',
+    noModel = false,
   ): SettledSerialGroup | undefined {
     const last = this.finished.at(-1);
     if (!this.inFlight) {
       if (last === undefined) return undefined;
-      if (!retryFollows(last, this.finished.length, members)) {
+      if (!retryFollows(last, this.finished.length, members, noModel)) {
         const closed: SerialAttemptRecord = { ...last, secondaryErrors: [...last.secondaryErrors, error], cleanup: 'forced' };
         return this.settled([...this.finished.slice(0, -1), closed], members, target);
       }
@@ -253,8 +257,8 @@ export class SerialGroupProgress {
   }
 }
 
-function retryFollows(record: SerialAttemptRecord, attempts: number, members: readonly TestTargetPair[]): boolean {
-  return attempts < members[0]!.options.retries + 1 && isRetryEligible(record) && record.error?.code !== 'HOOK_FAILED';
+function retryFollows(record: SerialAttemptRecord, attempts: number, members: readonly TestTargetPair[], noModel: boolean): boolean {
+  return attempts < members[0]!.options.retries + 1 && isRetryEligible(record, noModel) && record.error?.code !== 'HOOK_FAILED';
 }
 
 const NEVER_INTERRUPTED = new AbortController().signal;
@@ -319,6 +323,7 @@ async function runSerialAttempt(
       attemptId,
       artifactSegments,
       priorSteps: [],
+      pendingRecordings: [],
       memory: new Map(),
     };
   } catch (cause) {
@@ -415,6 +420,7 @@ async function runSerialAttempt(
     record.secondaryErrors.push(serializeError(classifyError(cause), { phase: 'cleanup' }));
   });
   await artifacts.settle();
+  for (const settle of shared.pendingRecordings) await settle(record.cleanup);
   record.durationMs = Date.now() - startedMs;
   return finishedSerialAttempt(record, memberRecords.some(memberRan));
 }

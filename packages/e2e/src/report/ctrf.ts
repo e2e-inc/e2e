@@ -372,8 +372,11 @@ export function renderCtrfReport(report: Report1Document, options: CtrfReportOpt
         projectDigest: run.project.digest,
         usage: {
           modelTokens: run.usage.modelTokens,
+          ...(run.usage.modelCalls === undefined ? {} : { modelCalls: run.usage.modelCalls }),
+          ...(run.usage.pricedModelCalls === undefined ? {} : { pricedModelCalls: run.usage.pricedModelCalls }),
+          ...(run.usage.modelCostStatus === undefined ? {} : { modelCostStatus: run.usage.modelCostStatus }),
           ...(run.usage.modelCachedTokens === undefined ? {} : { modelCachedTokens: run.usage.modelCachedTokens }),
-          ...(run.usage.estimatedCostUsd === undefined ? {} : { estimatedCostUsd: run.usage.estimatedCostUsd }),
+          ...(run.usage.estimatedCostUsd === undefined || run.usage.modelCostStatus === 'overflow' ? {} : { estimatedCostUsd: run.usage.estimatedCostUsd }),
         },
       },
     },

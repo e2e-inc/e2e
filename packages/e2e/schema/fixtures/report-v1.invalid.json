@@ -4,6 +4,7 @@
     "id": "not-a-uuid",
     "status": "passed",
     "exitCode": 4,
+    "usage": { "modelCalls": -1, "pricedModelCalls": 0.5, "modelCostStatus": "complete", "noModel": "false", "strictCache": 1 },
     "durationMs": -1,
     "shard": { "index": 0, "total": 3 },
     "ci": { "provider": "", "attempt": 0 },
@@ -125,6 +126,19 @@
                     }
                   }
                 ],
+                "model": {
+                  "provider": "example",
+                  "model": "model-A",
+                  "endpoint": "provider-default",
+                  "adapterVersion": "1",
+                  "policyVersion": "1",
+                  "calls": 1,
+                  "pricedCalls": -1,
+                  "tokenAccounting": "provider",
+                  "peakTokensPerCall": 120,
+                  "inputTokens": 100,
+                  "outputTokens": 20
+                },
                 "metrics": {
                   "modelCalls": 1,
                   "actionSteps": 0,

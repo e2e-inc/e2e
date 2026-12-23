@@ -41,6 +41,7 @@ export interface ReportSource {
 }
 
 export interface BuildReportOptions {
+  filterUsage?: Pick<StepModelInfo, 'calls' | 'inputTokens' | 'outputTokens' | 'pricedCalls' | 'estimatedCostUsd'> | undefined;
   runId: string;
   config: ResolvedConfig | undefined;
   startedAt: string;
@@ -433,6 +434,13 @@ export interface ReportUsage {
   modelTokens: number;
   /** Input tokens served from provider prompt caches; present once any step reports the split. */
   modelCachedTokens?: number;
+  /** Logical model turns over all attempts and participating filters. Older reports omit these fields. */
+  modelCalls?: number;
+  pricedModelCalls?: number;
+  /** Preserves known gaps in pricing or a numeric overflow when combining reports without exact call counts. */
+  modelCostStatus?: 'partial' | 'overflow';
+  noModel?: boolean;
+  strictCache?: boolean;
   maxModelCallsInStep: number;
   maxActionStepsInStep: number;
   estimatedCostUsd?: number;
@@ -745,10 +753,13 @@ function deriveRunStatus(
 }
 
 function computeUsage(options: {
+  filterUsage: BuildReportOptions['filterUsage'];
+  config: BuildReportOptions['config'];
   results: readonly ResultRecord[];
   serialGroups: readonly SerialGroupRecord[];
   discovered: number;
 }): ReportUsage {
+  const { filterUsage, config } = options;
   const usage: ReportUsage = {
     discoveredResults: options.discovered,
     maxAgentContextBytes: 0,
@@ -757,12 +768,15 @@ function computeUsage(options: {
     artifactBytes: 0,
     downloads: 0,
     events: 0,
-    modelTokens: 0,
+    modelTokens: Math.min(Number.MAX_SAFE_INTEGER, (filterUsage?.inputTokens ?? 0) + (filterUsage?.outputTokens ?? 0)),
+    noModel: config?.noModel === true,
+    strictCache: config !== undefined && config.cache.mode !== 'off' && config.cache.strict !== false,
     maxModelCallsInStep: 0,
     maxActionStepsInStep: 0,
   };
-  let cost = 0;
-  let costSeen = false;
+  let modelCalls = filterUsage?.calls ?? 0;
+  let pricedModelCalls = filterUsage?.pricedCalls ?? 0;
+  let cost = filterUsage?.estimatedCostUsd ?? (pricedModelCalls > 0 ? Infinity : 0);
   let cachedTokens: number | undefined;
 
   const countStep = (step: StepRecord): void => {
@@ -776,15 +790,15 @@ function computeUsage(options: {
       usage.maxActionStepsInStep = Math.max(usage.maxActionStepsInStep, metrics.actionSteps);
     }
     const model = step.model;
+    modelCalls += metrics?.modelCalls ?? model?.calls ?? 0;
     if (model !== undefined) {
       usage.modelTokens = Math.min(Number.MAX_SAFE_INTEGER, usage.modelTokens + model.inputTokens + model.outputTokens);
       if (model.cacheReadTokens !== undefined) {
         cachedTokens = Math.min(Number.MAX_SAFE_INTEGER, (cachedTokens ?? 0) + model.cacheReadTokens);
       }
-      if (model.estimatedCostUsd !== undefined) {
-        cost += model.estimatedCostUsd;
-        costSeen = true;
-      }
+      const priced = model.pricedCalls ?? 0;
+      pricedModelCalls += priced;
+      cost += model.estimatedCostUsd ?? (priced > 0 ? Infinity : 0);
     }
   };
 
@@ -813,7 +827,9 @@ function computeUsage(options: {
   return {
     ...usage,
     ...(cachedTokens === undefined ? {} : { modelCachedTokens: cachedTokens }),
-    ...(costSeen && Number.isFinite(cost) ? { estimatedCostUsd: cost } : {}),
+    modelCalls,
+    pricedModelCalls,
+    ...(pricedModelCalls > 0 && Number.isFinite(cost) ? { estimatedCostUsd: cost } : {}),
   };
 }
 
@@ -865,6 +881,8 @@ export function buildReport(options: BuildReportOptions): Report1Document {
       summary,
       limits: config?.limits ?? DEFAULT_LIMITS,
       usage: computeUsage({
+        config,
+        filterUsage: options.filterUsage,
         results: options.results,
         serialGroups: options.serialGroups,
         discovered: summary.discovered,

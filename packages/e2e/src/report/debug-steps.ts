@@ -1,7 +1,7 @@
 import { formatMs, table } from '@e2e-dev/core/lib/internal/debug';
 import type { ResultRecord, SerialGroupRecord } from '../run/records.ts';
 import type { StepRecord } from '@e2e-dev/core/lib/run/steps';
-import { stepModelLabel } from './format.ts';
+import { modelsText, stepModelLabel, stepsModelTally, stepsUsage } from './format.ts';
 
 export function agentStepTable(
   results: readonly ResultRecord[],
@@ -10,8 +10,10 @@ export function agentStepTable(
   const steps = collectAgentSteps(results, serialGroups);
   if (steps.length === 0) return '';
 
-  const models = new Set(steps.map(viaLabel).filter((model): model is string => model !== undefined));
-  const mixedModels = models.size > 1;
+  const { calls, pricedCalls, costUsd } = stepsUsage([steps]);
+  const models = stepsModelTally([steps]);
+  const sharedModel = models.size === 1 ? modelsText(models, calls) : undefined;
+  const mixedModels = models.size > 0 && sharedModel === undefined;
 
   const rows = steps.map((step) => [
     truncate(step.label === '' ? step.api : `${step.api} ${JSON.stringify(step.label)}`, 64),
@@ -20,25 +22,16 @@ export function agentStepTable(
     formatMs(eventMs(step, 'model')),
     formatMs(eventMs(step, 'observation')),
     formatMs(eventMs(step, 'engine')),
-    String(step.model?.calls ?? 0),
+    String(step.metrics?.modelCalls ?? step.model?.calls ?? 0),
     `${String(step.model?.inputTokens ?? 0)}/${String(step.model?.outputTokens ?? 0)}`,
     cachedShare(step),
-    step.model?.estimatedCostUsd === undefined ? '-' : formatUsd(step.model.estimatedCostUsd),
+    step.model?.estimatedCostUsd === undefined ? '-' : formatUsd(step.model.estimatedCostUsd, step.model.pricedCalls, step.model.calls),
   ]);
 
-  const knownCosts = steps
-    .map((step) => step.model?.estimatedCostUsd)
-    .filter((cost): cost is number => cost !== undefined);
-  const total =
-    knownCosts.length === 0
-      ? ''
-      : `, total ${formatUsd(knownCosts.reduce((sum, cost) => sum + cost, 0))}${
-          knownCosts.length < steps.length ? '+' : ''
-        }`;
-  const sharedModel = mixedModels || models.size === 0 ? '' : `, model ${[...models][0] ?? ''}`;
+  const total = costUsd === undefined || !Number.isFinite(costUsd) ? '' : `, total ${formatUsd(costUsd, pricedCalls, calls)}`;
 
   return table(
-    `[e2e debug] agent steps (execution order${sharedModel}${total})`,
+    `[e2e debug] agent steps (execution order${sharedModel === undefined ? '' : `, model ${sharedModel}`}${total})`,
     [
       'step',
       ...(mixedModels ? ['via'] : []),
@@ -99,9 +92,9 @@ function truncate(value: string, maxLength: number): string {
   return `${value.slice(0, maxLength - 1)}…`;
 }
 
-function formatUsd(value: number): string {
+function formatUsd(value: number, priced: number | undefined, calls: number): string {
   const digits = value >= 0.1 ? 2 : 6;
   const trimmed = value.toFixed(digits).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
-  return `$${trimmed}`;
+  return `$${trimmed}${priced !== undefined && priced < calls ? '+' : ''}`;
 }
 

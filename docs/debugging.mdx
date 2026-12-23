@@ -237,6 +237,20 @@ bunx e2e run tests/todos.e2e.ts --no-cache --debug --ai-trace
 calls, tokens, prompt-cache share, and cost when the provider reports one.
 See [Debug output](/reference/cli#debug-output).
 
+In `report.json`, `run.usage.modelCalls` counts model turns across attempts,
+workers, and reporting test filters. For custom executors, e2e counts only the
+calls they report. Transport retries within a turn do not add calls. Compare
+`pricedModelCalls` with `modelCalls` to see how many turns contributed to
+`estimatedCostUsd`. For a partial cost, the summary shows the number of
+unpriced calls. If no estimate is available, the summary says
+`cost unavailable`. When reports include older runs without call counts, the
+summary can mark the cost as partial without stating how many calls were
+unpriced.
+
+`run.usage.noModel` records the ban on live model calls. `strictCache`
+records whether the runner required strict replay. With `--no-model`,
+`strictCache` is true when the cache is enabled and false with `--no-cache`.
+
 `--ai-trace` writes every model call to `.e2e/ai-trace.json` as an
 OpenTelemetry span. Send the file to an OpenTelemetry backend, as
 [Output](/reference/cli#output) shows, to see the prompts and tool calls.

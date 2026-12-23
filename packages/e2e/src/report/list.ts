@@ -912,7 +912,12 @@ export class ListReporter {
     });
   }
 
-  private summaryRows(final: boolean, durationMs?: number, loadWarning?: string): string[] {
+  private summaryModels(calls: number, legacy: boolean): string | undefined {
+    if (legacy) return modelsText(this.runModels) ?? this.models;
+    return modelsText(this.runModels, calls);
+  }
+
+  private summaryRows(final: boolean, durationMs?: number, loadWarning?: string, totals?: RunEventOf<'run-finished'>['usage']): string[] {
     const { pc } = this;
     const files = this.fileCounters();
     const tests = this.testCounters();
@@ -923,11 +928,21 @@ export class ListReporter {
       ];
     const leftOut = this.leftOutText();
     if (leftOut !== undefined) rows.push(padTitle(pc, 'Left out') + leftOut);
-    const ai = usageText(this.runUsage);
+    const stepsCoverRun = totals?.modelCalls === undefined || totals.modelCalls === this.runUsage.calls;
+    const usage = totals?.modelCalls === undefined ? this.runUsage : {
+      ...this.runUsage,
+      calls: totals.modelCalls,
+      pricedCalls: totals.pricedModelCalls ?? 0,
+      tokens: totals.modelTokens,
+      cachedTokens: stepsCoverRun ? this.runUsage.cachedTokens : 0,
+      costUsd: totals.estimatedCostUsd,
+    };
+    const ai = usageText(usage, totals?.pricedModelCalls !== undefined);
     if (ai !== undefined) {
-      const models = modelsText(this.runModels) ?? this.models;
-      rows.push(padTitle(pc, 'AI') + `${ai} · ${this.runUsage.calls} model calls${models === undefined ? '' : ` · ${models}`}`);
+      const models = this.summaryModels(usage.calls, final && totals?.modelCalls === undefined);
+      rows.push(padTitle(pc, 'AI') + `${ai} · ${usage.calls} model calls${models === undefined ? '' : ` · ${models}`}`);
     }
+    if (totals?.noModel && usage.calls === 0) rows.push(padTitle(pc, 'AI') + '0 model calls ($0.00)');
     const cache = cacheText(pc, this.runCache);
     if (cache !== undefined) rows.push(padTitle(pc, 'Cache') + cache);
     if (final) rows.push(...this.repeatRows());
@@ -1186,7 +1201,7 @@ export class ListReporter {
     this.printFailures('Skipped After Failure', this.skippedFailures, pages);
     this.printErrors();
     this.print('');
-    for (const row of this.summaryRows(true, event.durationMs, event.systemLoad?.warning)) this.print(row);
+    for (const row of this.summaryRows(true, event.durationMs, event.systemLoad?.warning, event.usage)) this.print(row);
     if (event.reportPath === undefined) this.print(padTitle(pc, 'Report') + pc.dim('(not written)'));
     const paged = Object.values(pages);
     if (paged.length > 0) {

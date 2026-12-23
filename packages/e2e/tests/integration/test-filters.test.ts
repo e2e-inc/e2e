@@ -176,11 +176,22 @@ function cli(project: FixtureProject, args: readonly string[], env: NodeJS.Proce
 }
 
 describe('test filters on a run', () => {
+  it('refuses a dynamic filter before it can call a model under --no-model', async () => {
+    const project = fixture(THREE_TESTS);
+    const { filter, calls } = recording(keepOnly('areas', ['alpha']));
+    const outcome = await runExisting(project, { config: { filters: [filter] }, runOptions: { noModel: true } });
+    expect(calls).toHaveLength(0);
+    expect(outcome.report.run.errors.map((error) => error.code)).toEqual(['MODEL_DISALLOWED']);
+    expect(outcome.exitCode).toBe(2);
+  });
+
   it('runs every configured filter on a change, leaving out the tests it names with its reasons, after collection and before the plan', async () => {
     const project = fixture(THREE_TESTS);
     const { filter, calls } = recording({
       name: 'areas',
       filter: (tests, context) => {
+        context.startModelCall?.()({ inputTokens: 10, outputTokens: 5, estimatedCostUsd: 0.25 });
+        context.startModelCall?.();
         context.log(`judging ${tests.length} tests`);
         return keepOnly('areas', ['alpha']).filter(tests, context);
       },
@@ -194,6 +205,7 @@ describe('test filters on a run', () => {
     expect(outcome.exitCode).toBe(0);
     expect(outcome.status).toBe('passed');
 
+    expect(outcome.report.run.usage).toMatchObject({ modelCalls: 2, pricedModelCalls: 1, modelTokens: 15, estimatedCostUsd: 0.25 });
     expect(calls).toHaveLength(1);
     const [{ tests, context }] = calls as [(typeof calls)[number]];
     expect(tests.map((test) => ({ ...test }))).toEqual(

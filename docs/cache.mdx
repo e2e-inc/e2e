@@ -24,7 +24,7 @@ state no longer matches, the agent takes over from the current screen. See
 The run summary breaks down what happened to your `agent.act` steps:
 
 ```text
-           AI  4.1k tokens · 2 model calls · openai/gpt-6-luna-fast
+           AI  4.1k tokens · cost unavailable · 2 model calls · openai/gpt-6-luna-fast
         Cache  4 replayed · 1 handed off · 1 missed · 1 not saved
 ```
 
@@ -66,15 +66,19 @@ In the JSON report, `step.cache.write` records what happened to the entry:
 | --- | --- |
 | `saved` | Recorded for future runs. |
 | `kept` | Existing entry left as is. |
-| `unconfirmed` | Not saved because no verification check passed after the step. |
+| `unconfirmed` | No later check passed, a soft assertion failed before the step was checked, an attempt or cleanup failure blocked replacing the existing recording, or a retry failed. |
 | `evicted` | Deleted because the replay failed, needed repair, or wasn't confirmed before a failure. |
 | `no-change` | Not saved because no visible control or route changed (including steps that only touch a [cross-origin iframe](/reference/web#framelocator)). Such a step runs live on every run. |
 | `not-written` | Not saved because the cache store rejected it or failed to write it (for example, exceeding the size limit). |
 
-If a test fails partway through, e2e still saves any earlier steps that were
-already confirmed, and evicts the broken replay. To preserve setup steps
-while you debug a failing assertion, put a quick `locator.waitFor()` after
-setup. Cancelling a run leaves the cache untouched.
+On the first attempt, e2e can save a new step after a check confirms it,
+even if the test fails later. A failed attempt cannot replace a recording it
+saw while replaying or saving. To refresh a stale step, fix the failure and
+run again in [read-write mode](/reference/config#mode) with strict replay
+off, model calls allowed, and a check after the step.
+
+A failure that [`test.fail`](/reference/test#test-fail) expects does not block
+the refresh. The step still needs a check that passes before the failure.
 
 <Accordion title="Failures where the model couldn't answer">
 If a test fails only because the model couldn't be reached (no model
@@ -300,8 +304,8 @@ committing or sharing them. See [cache trust](/reference/security#cache-trust).
 
 | Mode | Replays | Records | Default |
 | --- | --- | --- | --- |
-| `'read-write'` | yes | yes | locally |
-| `'read-only'` | yes | no | in CI when `cache` is unset |
+| `'read-write'` | yes | yes | locally and for custom stores in CI |
+| `'read-only'` | yes | no | for the file store in CI |
 | `'off'` | no | no | `--no-cache` for one run |
 
 ```ts title="e2e.config.ts fragment"
@@ -323,9 +327,11 @@ Point multiple checkouts or worktrees at one shared folder with
 `E2E_CACHE_DIR` or `--cache-dir`. Give each checkout the same `projectId`
 (or `package.json` `name`) so entries match across paths.
 
-- Writes are atomic so parallel runs can share the directory. Checkouts
-  share entries, so a failing run in any checkout evicts the shared entry
-  and different branches with the same app identity overwrite each other.
+- Each file write is atomic. Reading and then writing or deleting an entry
+  are separate operations. Writers racing on the same key can overwrite or
+  evict one another, replacing or deleting a newer recording, including
+  across branches using the same app identity. Use a single writer and set
+  other checkouts to `read-only`.
 - While the override is set, a cache committed in `cache.dir` isn't read.
 - Keep one directory per project so `--strict-cache` doesn't confuse entries
   from another repo.
@@ -395,11 +401,27 @@ When a step stops at a read-only tool, the error names the tool and the reason
 error message. Make the tool return the same data on every run, re-record the
 step if the change is permanent, or exclude the test from the strict run.
 
-<Note>
-`agent.assert`, `agent.waitFor`, and `agent.extract` are never recorded, so
-they call their model under strict mode too. A run that uses only
-`agent.act` and `expect` needs no model key in CI.
-</Note>
+### Run without a model
+
+Use `e2e run --no-model` in CI to replay recorded actions and check their
+effects with locator assertions. A missing or stale recording fails as it
+does with `--strict-cache`. The runner never writes the cache.
+
+`--strict-cache` still lets `agent.assert`, `agent.waitFor`, and
+`agent.extract` run live. With `--no-model`, these steps fail with
+`MODEL_DISALLOWED` before dispatch, even when a
+[custom executor](/executors) would answer them. Under `--no-model`, catching this
+error or a missing or stale replay still fails the test. Put tests that need live judgments
+in a separate run, for example with `--tag live` after running
+`e2e run --no-model --exclude-tag live`.
+
+Use `--no-model --no-cache` to run deterministic tests with replay off.
+An `agent.act` that needs live execution fails with `MODEL_DISALLOWED`.
+
+The flag and the `0 model calls ($0.00)` summary cover the runner's own
+model calls. Project code can make independent requests, including from
+a separate `@e2e-dev/core` session. Keep model credentials out of the
+replay job.
 
 ## Inspect the cache
 

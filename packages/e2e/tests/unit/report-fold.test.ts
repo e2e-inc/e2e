@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ReportSystemLoad } from '../../src/report/build.ts';
 import { foldLastRun } from '../../src/report/fold.ts';
+import { renderMarkdownReport } from '../../src/report/markdown.ts';
 import { reportAttempt, reportDocument, reportError, reportResult, reportTarget } from '../helpers/report.ts';
 
 const quiet: ReportSystemLoad = { workers: 2, cpus: 4, samples: 3, saturatedPercent: 0, peakCpuPercent: 30, peakEventLoopDelayMs: 5 };
@@ -12,6 +13,70 @@ function warned(warning: string): ReportSystemLoad {
 function pass(id: string, systemLoad?: ReportSystemLoad) {
   return reportDocument({ id, ...(systemLoad === undefined ? {} : { systemLoad }) });
 }
+
+describe('foldLastRun model usage', () => {
+  it('keeps a known partial estimate through older history without guessing the missing call counts', () => {
+    const current = pass('current');
+    Object.assign(current.run.usage, { modelCalls: 2, pricedModelCalls: 1, estimatedCostUsd: 0.25 });
+    const older = pass('older');
+    older.run.usage.estimatedCostUsd = 0.5;
+    for (const mixed of [foldLastRun(current, older), foldLastRun(older, current)]) {
+      expect(mixed.run.usage).toMatchObject({ estimatedCostUsd: 0.75, modelCostStatus: 'partial' });
+      expect(mixed.run.usage.modelCalls).toBeUndefined();
+      expect(mixed.run.usage.pricedModelCalls).toBeUndefined();
+      expect(renderMarkdownReport(mixed)).toContain('$0.75 (partial)');
+      expect(renderMarkdownReport(foldLastRun(pass('later'), mixed))).toContain('$0.75 (partial)');
+    }
+    expect(renderMarkdownReport(foldLastRun(current, current))).toContain('$0.50 (partial, 2 unpriced)');
+    expect(foldLastRun(older, older).run.usage).not.toHaveProperty('modelCostStatus');
+  });
+
+  it('keeps an earlier pricing gap when the first estimate comes from a later run', () => {
+    const filter = pass('filter');
+    Object.assign(filter.run.usage, { modelCalls: 1, pricedModelCalls: 0 });
+    const mixed = foldLastRun(filter, pass('older'));
+    expect(renderMarkdownReport(mixed)).toContain('cost unavailable');
+    const priced = pass('priced');
+    Object.assign(priced.run.usage, { modelCalls: 1, pricedModelCalls: 1, estimatedCostUsd: 0.25 });
+    expect(renderMarkdownReport(foldLastRun(priced, mixed))).toContain('$0.25 (partial)');
+    expect(foldLastRun(priced, pass('older')).run.usage).not.toHaveProperty('modelCostStatus');
+
+    for (const activity of [{ modelTokens: 120 }, { maxModelCallsInStep: 1 }]) {
+      const older = pass('older');
+      Object.assign(older.run.usage, activity);
+      for (const history of [foldLastRun(priced, older), foldLastRun(older, priced)]) {
+        expect(history.run.usage.modelCalls).toBeUndefined();
+        expect(renderMarkdownReport(history)).toContain('$0.25 (partial)');
+        expect(renderMarkdownReport(foldLastRun(priced, history))).toContain('$0.50 (partial)');
+      }
+      older.run.usage.estimatedCostUsd = 0;
+      expect(foldLastRun(priced, older).run.usage).not.toHaveProperty('modelCostStatus');
+    }
+  });
+
+  it('does not restore an overflowed cost after folding in an older report and another price', () => {
+    const large = pass('large');
+    Object.assign(large.run.usage, { modelCalls: 1, pricedModelCalls: 1, estimatedCostUsd: Number.MAX_VALUE });
+    const overflow = foldLastRun(large, large);
+    const mixed = foldLastRun(pass('older'), overflow);
+    const next = foldLastRun(large, mixed);
+    expect(next.run.usage).not.toHaveProperty('estimatedCostUsd');
+    expect(renderMarkdownReport(next)).toContain('cost unavailable');
+  });
+
+  it('counts both runs without extending the model prohibition to a prior live run', () => {
+    const first = pass('first');
+    const second = pass('second');
+    Object.assign(first.run.usage, { modelCalls: 3, pricedModelCalls: 1, estimatedCostUsd: 0.5, noModel: false, strictCache: true });
+    Object.assign(second.run.usage, { modelCalls: 0, pricedModelCalls: 0, noModel: true, strictCache: true });
+    expect(foldLastRun(second, first).run.usage).toMatchObject({
+      modelCalls: 3, pricedModelCalls: 1, estimatedCostUsd: 0.5, noModel: false, strictCache: true,
+    });
+    const legacy = foldLastRun(second, pass('older')).run.usage;
+    expect(legacy.modelCalls).toBeUndefined();
+    expect(legacy.noModel).toBeUndefined();
+  });
+});
 
 describe('foldLastRun system load', () => {
   it("keeps the first pass's warning when the rerun ran quiet", () => {

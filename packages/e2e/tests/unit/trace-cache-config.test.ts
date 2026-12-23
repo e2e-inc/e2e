@@ -140,6 +140,7 @@ describe('cache config resolution', () => {
     expect(resolve({ ...APP, cache: 'off' }, ci).cache.mode).toBe('off');
     expect(resolve({ ...APP, cache: 'read-write' }, ci).cache.mode).toBe('read-write');
     expect(resolve({ ...APP, cache: { mode: 'read-write' } }, ci).cache.mode).toBe('read-write');
+    expect(resolve({ ...APP, cache: { store } }, ci).cache).toMatchObject({ mode: 'read-write', store });
     expect(resolve({ ...APP, cache: { mode: 'read-write', store } }, ci).cache).toMatchObject({ mode: 'read-write', store });
   });
 
@@ -180,6 +181,7 @@ describe('REPLAY_STALE advice', () => {
     const relative = adviceFor({ cache: { strict: true, dir: 'recordings/replays' } }, { cacheStrict: true });
     expect(relative).toContain('without --strict-cache');
     expect(relative).toContain('with cache.strict set to false');
+    expect(relative).toContain('the attempt must pass. A failure that test.fail expects does not block it');
     expect(relative).toMatch(/commit .* under recordings\/replays$/u);
 
     const dir = path.resolve('/shared/e2e').split(path.sep).join('/');
@@ -188,6 +190,14 @@ describe('REPLAY_STALE advice', () => {
     expect(external).not.toContain('commit');
 
     expect(adviceFor({ cache: { strict: true, store: memoryStore() } })).toContain('configured cache.store');
+  });
+
+  it('requires a writable store in recording advice when the configured store is read-only', () => {
+    const store = { ...memoryStore(), writable: false };
+    expect(adviceFor({ cache: { strict: true, store } })).toContain('configure a writable cache.store');
+    const advice = adviceFor({ cache: { store } }, { noModel: true });
+    expect(advice).toContain('configure a writable cache.store');
+    expect(advice).toContain('without --no-model');
   });
 });
 
@@ -215,6 +225,43 @@ describe('settleStagedTraces', () => {
 
   const KEY_A = 'a'.repeat(64);
   const KEY_B = 'b'.repeat(64);
+
+  it('honors a read-only custom store even when the run requested writes and eviction', async () => {
+    const store = memoryStore();
+    const original = JSON.stringify(buildTraceEntry(trace('existing')));
+    store.entries.set(KEY_B, original);
+    const context = contextWith({ ...store, writable: false });
+    context.staged.push({ kind: 'write', keyHash: KEY_A, trace: trace('new'), step: completed(1) });
+    context.staged.push({ kind: 'keep', keyHash: KEY_B, step: completed(3), recordedFor: STEP });
+    await settleStagedTraces(context, { lastVerifiedStepIndex: 2, implicatesUnconfirmed: true });
+    expect([...store.entries]).toEqual([[KEY_B, original]]);
+  });
+
+  it.each(['write', 'keep'] as const)('discards the pending %s and later eviction when interrupted during a store read', async (kind) => {
+    const store = memoryStore();
+    const controller = new AbortController();
+    const original = JSON.stringify(buildTraceEntry(trace('existing')));
+    store.entries.set(KEY_B, original);
+    const context = contextWith({
+      ...store,
+      async read(key) {
+        const result = await store.read(key);
+        controller.abort();
+        return result;
+      },
+    });
+    if (kind === 'keep') {
+      store.entries.set(KEY_A, original);
+      context.staged.push({ kind, keyHash: KEY_A, step: completed(1), recordedFor: { ...STEP, identityDigest: 'a'.repeat(64) } });
+    } else {
+      context.staged.push({ kind, keyHash: KEY_A, step: completed(1), trace: trace('new') });
+    }
+    context.staged.push({ kind: 'keep', keyHash: KEY_B, step: completed(3), recordedFor: STEP });
+    const before = [...store.entries];
+    await settleStagedTraces(context, { lastVerifiedStepIndex: 2, implicatesUnconfirmed: true, signal: controller.signal });
+    expect(controller.signal.aborted).toBe(true);
+    expect([...store.entries]).toEqual(before);
+  });
 
   it('writes only traces confirmed by a later verification step, and evicts unconfirmed implicated ones', async () => {
     const store = memoryStore();
@@ -344,6 +391,28 @@ describe('settleStagedTraces', () => {
     expect(written).toEqual([]);
     expect(cleanStore.entries.get(KEY_A)).toBe(stored);
     expect(writes.get(1)).toBe('kept');
+  });
+
+  it('protects earlier recordings across a caught core session failure and allows later repairs', async () => {
+    const store = memoryStore();
+    const stored = JSON.stringify(buildTraceEntry(trace('original')));
+    store.entries.set(KEY_A, stored);
+    store.entries.set(KEY_B, stored);
+    const changed: ActionTrace = {
+      ...trace('repair'),
+      actions: [{ name: 'tap', summary: 'tap new button', target: { role: 'button', name: 'Y' } }],
+    };
+    const context = contextWith(store);
+    context.staged.push({ kind: 'write', keyHash: KEY_A, trace: changed, step: completed(0), replacement: true });
+    context.staged.push({ kind: 'write', keyHash: KEY_B, trace: changed, step: completed(3), replacement: true });
+    const writes = await settleStagedTraces(context, {
+      lastVerifiedStepIndex: 4,
+      implicatesUnconfirmed: false,
+      survived: [{ completedAgents: 1, lastVerifiedStepIndex: 1, failedStepIndex: 2, implicates: true }],
+    });
+    expect([...writes]).toEqual([[0, 'unconfirmed'], [3, 'saved']]);
+    expect(store.entries.get(KEY_A)).toBe(stored);
+    expect(store.entries.get(KEY_B)).not.toBe(stored);
   });
 
   it('writes what was confirmed and leaves every unconfirmed entry as stored when the failure implicates nothing', async () => {

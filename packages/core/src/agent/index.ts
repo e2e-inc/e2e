@@ -14,6 +14,7 @@ import { runActStep, runAssertStep } from './act.ts';
 import { judgmentShape, type AgentObservation } from './observation.ts';
 import {
   Invocation,
+  requireModelAccess,
   type AgentContext,
   type InvocationOptions,
 } from './invocation.ts';
@@ -95,6 +96,7 @@ export function createAgentFixture(runtime: AgentContext): Agent {
       async () => {
         const invocation = new Invocation(runtime, { ...options, label });
         try {
+          requireModelAccess(runtime, options.api);
           return await body(invocation);
         } catch (cause) {
           const error = unservedModelError(cause) ?? toAgentError(cause);
