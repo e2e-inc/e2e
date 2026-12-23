@@ -1,5 +1,5 @@
 import { redactToolResult } from './redaction.ts';
-import type { StepResult, Tool, ToolSet } from 'ai';
+import type { StepResult, Tool, ToolExecutionOptions, ToolSet } from 'ai';
 import { z } from 'zod';
 import { fillWithKeyboardRecovery } from './fill.ts';
 import { isTapActionName, type NodeActionName, type PointActionName } from '../cache/trace.ts';
@@ -16,7 +16,7 @@ import { markWaitingTool } from './loop-guards.ts';
 import { OperationQueue } from '../internal/operation-queue.ts';
 import { imagePointToViewport, POINT_VERBS } from './point-tap.ts';
 import { SAMPLE_NAMES, SAMPLE_PREFIX } from './sample-files.ts';
-import { POINT_FOCUS_REVIEW, ScreenPresenter, type ScreenOutput, type ScreenUpdateOptions } from './screen-update.ts';
+import { ScreenPresenter, type ScreenOutput, type ScreenUpdateOptions } from './screen-update.ts';
 
 const MODEL_ERROR_CODES = [
   'ACTION_FAILED',
@@ -55,10 +55,27 @@ export const VERDICT_RULES = `Verdict rules:
 - Conclude from the newest screen and changes already in this conversation; never guess success. Observe again before concluding only when the newest result shows work still in progress (a spinner, "Saving…", a pending state), or when a press that commits something (a save, a submit, a delete) showed no confirmation.
 - "passed" means the application behaved as the step required. "failed" means it did not. "blocked" means credentials, the environment, or test setup prevented a product verdict — blocked says nothing about the product and requires an errorCode.`;
 
+export const POINT_FOCUS_TURN = Symbol('pointFocusTurn');
+
+export interface PointFocusTurn {
+  tapped?: true;
+  deferredInput?: string;
+}
+
+type GrammarExecutionOptions = ToolExecutionOptions<unknown> & { readonly [POINT_FOCUS_TURN]?: PointFocusTurn };
+
+const CHECK_POINT_FOCUS = 'Check focus on the updated screen before sending keyboard input.';
+
+function requirePointFocusReview(turn: PointFocusTurn | undefined, tool: string): void {
+  if (turn?.tapped !== true) return;
+  turn.deferredInput ??= tool;
+  throw new TestError('ACTION_FAILED', CHECK_POINT_FOCUS);
+}
+
 function schemaTool<Schema extends z.ZodObject, Output = string>(definition: {
   readonly description: string;
   readonly inputSchema: Schema;
-  readonly execute: (input: z.output<Schema>) => Promise<Output>;
+  readonly execute: (input: z.output<Schema>, options: GrammarExecutionOptions) => Promise<Output>;
   readonly toModelOutput?: (options: { readonly output: Output }) => ModelOutput;
 }): Tool {
   const strict = definition.inputSchema.strict();
@@ -78,7 +95,7 @@ type ModelOutput =
 function screenTool<Schema extends z.ZodObject>(definition: {
   readonly description: string;
   readonly inputSchema: Schema;
-  readonly execute: (input: z.output<Schema>) => Promise<ScreenOutput>;
+  readonly execute: (input: z.output<Schema>, options: GrammarExecutionOptions) => Promise<ScreenOutput>;
 }): Tool {
   return schemaTool({ ...definition, toModelOutput: screenModelOutput });
 }
@@ -380,13 +397,14 @@ export function grammarTools(
         value: z.string(),
         ...(focused ? { replace: z.boolean().optional().describe('Without target: select all and delete before typing, for a field that visibly holds text you must remove; default false. Leave it off for an empty field.') } : {}),
       }),
-      execute: (input) => {
+      execute: (input, execution) => {
         const id = 'target' in input ? (input.target as string | undefined) : undefined;
         const { value } = input;
         return id === undefined
-          ? acting({ done: 'Typed into the focused field.', attempt: 'type into the focused field' }, () =>
-              context.actions.typeText(value, { replace: (input as { replace?: boolean }).replace === true }),
-            )
+          ? acting({ done: 'Typed into the focused field.', attempt: 'type into the focused field' }, () => {
+              requirePointFocusReview(execution?.[POINT_FOCUS_TURN], 'type');
+              return context.actions.typeText(value, { replace: (input as { replace?: boolean }).replace === true });
+            })
           : acting({ done: `Typed into #${id}.`, attempt: `type #${id}` }, () => typeIntoNode(context, { id }, value, `#${id}`));
       },
     });
@@ -432,7 +450,7 @@ export function grammarTools(
         key: z.string().min(1).max(64),
         times,
       }),
-      execute: (input) => {
+      execute: (input, execution) => {
         const id = 'target' in input ? (input.target as string | undefined) : undefined;
         const { key, times: count } = input;
         return acting(
@@ -440,7 +458,10 @@ export function grammarTools(
             done: pressed(key, count ?? 1, id),
             attempt: id === undefined ? `press ${key}` : `press ${key} on #${id}`,
           },
-          () => pressing(key, id, count ?? 1),
+          () => {
+            if (id === undefined) requirePointFocusReview(execution?.[POINT_FOCUS_TURN], 'press');
+            return pressing(key, id, count ?? 1);
+          },
           { expectChange: !movesFocusOnly(key) },
         );
       },
@@ -688,7 +709,8 @@ function createPointTools(
     return { control: hit.control, summary: hit.summary };
   };
 
-  const focusAt = async (point: ViewportPoint, px: number, py: number, verb: 'type_at' | 'press_at') => {
+  const focusAt = async (point: ViewportPoint, px: number, py: number, verb: 'type_at' | 'press_at', turn: PointFocusTurn | undefined) => {
+    requirePointFocusReview(turn, verb);
     const hit = await context.actions.hitTest(point);
     if (hit.control !== undefined) return { kind: 'control' as const, control: hit.control, summary: hit.summary };
     if (!keyboard) {
@@ -696,10 +718,14 @@ function createPointTools(
     }
     await context.actions.tapAt(point);
     if (reviewPointFocus) {
+      if (turn !== undefined) {
+        turn.tapped = true;
+        turn.deferredInput = verb;
+      }
       const next = verb === 'type_at' ? 'type' : 'press';
       return {
         kind: 'review' as const,
-        lead: `${POINT_FOCUS_REVIEW} Tapped ${at(px, py)} to focus the field. If the intended field has focus, call ${next} without a target in the next turn.`,
+        lead: `${CHECK_POINT_FOCUS} Tapped ${at(px, py)} to focus the field. If the intended field has focus, call ${next} without a target in the next turn.`,
         expectChange: false,
       };
     }
@@ -709,13 +735,20 @@ function createPointTools(
   const tools: ToolSet = {};
   for (const { verb, tool, does, byId } of POINT_TOOLS) {
     if (!verbs.has(POINT_VERBS[verb].node) && !verbs.has(verb)) continue;
+    const reviewTap = reviewPointFocus && verb === 'tapAt';
     tools[tool] = screenTool({
       description:
         does +
         (verbs.has(verb) ? '.' : ', which this engine cannot do: the point must land on a listed control.') +
+        (reviewTap ? ' Check the updated screen before sending input to the focused field in the next turn.' : '') +
         ` Last resort: when the screen lists the target, ${byId}.`,
       inputSchema: z.object({ x, y }),
-      execute: ({ x: px, y: py }) => atPoint(tool, px, py, async (point) => (await context.actions[verb](point)).summary),
+      execute: ({ x: px, y: py }, execution) => atPoint(tool, px, py, async (point) => {
+        const result = await context.actions[verb](point);
+        const turn = execution?.[POINT_FOCUS_TURN];
+        if (reviewTap && turn !== undefined) turn.tapped = true;
+        return result.summary;
+      }),
     });
   }
   const between = (
@@ -772,9 +805,9 @@ function createPointTools(
         value: z.string(),
         ...(keyboard ? { replace: z.boolean().optional().describe('Select all and delete before typing, for a field that visibly holds text you must remove; default false. Leave it off for an empty field.') } : {}),
       }),
-      execute: ({ x: px, y: py, value, ...rest }) =>
+      execute: ({ x: px, y: py, value, ...rest }, execution) =>
         atPoint('type_at', px, py, async (point) => {
-          const found = await focusAt(point, px, py, 'type_at');
+          const found = await focusAt(point, px, py, 'type_at', execution?.[POINT_FOCUS_TURN]);
           if (found.kind === 'review') return found;
           if (found.kind === 'control') {
             const note = await typeIntoNode(context, found.control, value, found.summary);
@@ -796,9 +829,9 @@ function createPointTools(
         (keyboard ? ` A listed control under the point gets the key by id. ${unlistedPress}` : '') +
         ' Last resort: when the screen lists the control, press by id.',
       inputSchema: z.object({ x, y, key: z.string().min(1).max(64) }),
-      execute: ({ x: px, y: py, key }) =>
+      execute: ({ x: px, y: py, key }, execution) =>
         atPoint('press_at', px, py, async (point) => {
-          const found = await focusAt(point, px, py, 'press_at');
+          const found = await focusAt(point, px, py, 'press_at', execution?.[POINT_FOCUS_TURN]);
           if (found.kind === 'review') return found;
           if (found.kind === 'control') await context.actions.press(found.control, key);
           else await context.actions.pressKey(key);

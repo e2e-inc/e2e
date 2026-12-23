@@ -88,8 +88,8 @@ test('types into a drawn field through the keyboard', async ({ agent, screen }) 
   await expect(screen.getByRole('status')).toHaveText('drawn: hi');
 });
 
-for (const action of ['type', 'press']) {
-  test('does not ' + action + ' after a point tap focuses a different field', async ({ agent, screen }) => {
+for (const action of ['type', 'press', 'tap']) {
+  test('checks focus before sending input from a ' + action + ' point action', async ({ agent, screen }) => {
     await screen.navigate('/canvas?move-field');
     await agent.act('try to ' + action + ' at the drawn field and report what took focus');
     await expect(screen.getByRole('textbox', { name: 'Note' })).toBeFocused();
@@ -195,8 +195,13 @@ function actModel(call: LoopCall) {
       const keyboard = call.prompt.includes('try to type')
         ? { toolName: 'type', input: { value: 'hi' } }
         : { toolName: 'press', input: { key: 'Enter' } };
+      const xy = { x: 120, y: 60 };
+      const pointAction = call.prompt.includes('try to tap')
+        ? { toolName: 'tap_at', input: xy }
+        : { toolName: `${keyboard.toolName}_at`, input: { ...xy, ...keyboard.input } };
       return [
-        { toolName: `${keyboard.toolName}_at`, input: { x: 120, y: 60, ...keyboard.input } },
+        pointAction,
+        { toolName: 'select_at', input: {} },
         keyboard,
         { toolName: 'complete_step', input: { status: 'passed', summary: 'sent the input' } },
       ];
@@ -256,6 +261,7 @@ describe('agent.act pixel verbs', () => {
           tests: 'tests/**/*.e2e.ts',
           agents: { default: { model } },
           credentials: { member: { username: 'ada', password: 'hunter2-secret' } },
+          secrets: { probe: 'sending keyboard input' },
         },
       },
     );
@@ -418,13 +424,15 @@ describe('agent.act pixel verbs', () => {
     expect(afterPress?.lastToolResult).toContain('Pressed Enter.');
   });
 
-  it.each(['type', 'press'])('returns focus evidence before %s at a point can send keyboard input', (action) => {
-    const result = resultByTitle(outcome, `does not ${action} after a point tap focuses a different field`);
+  it.each(['type', 'press', 'tap'])('returns focus evidence before a %s point action can send keyboard input', (action) => {
+    const result = resultByTitle(outcome, `checks focus before sending input from a ${action} point action`);
     expect(result.status, result.attempts.at(-1)?.error?.message).toBe('passed');
     const [, , afterTap] = turnsOf(`try to ${action} at the drawn field`);
     expect(afterTap?.toolResults[1]?.includes('"type":"file"')).toBe(true);
-    expect(afterTap?.toolResults[2]).toContain(`${action} did not run`);
-    expect(afterTap?.lastToolResult).toContain(`${action}_at tapped a point and needs a focus check`);
+    const refusal = afterTap?.toolResults.find((output) => output.includes('Check focus on the updated screen') && output.includes('failed'));
+    expect(refusal?.includes('before <secret:probe>')).toBe(true);
+    const deferred = action === 'tap' ? 'press' : `${action}_at`;
+    expect(afterTap?.lastToolResult).toContain(`Rejected: ${deferred} needs a focus check`);
   });
 
   it('offers type and press without a target, typing into the focused drawn field', () => {

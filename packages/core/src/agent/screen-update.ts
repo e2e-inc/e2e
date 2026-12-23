@@ -9,7 +9,6 @@ const MAX_DIFF_LINES = 60;
 const MAX_DIFF_SHARE = 0.5;
 
 export const FULL_SCREEN_PATTERN = /Current screen \(revision /;
-export const POINT_FOCUS_REVIEW = 'Check focus on the updated screen before sending keyboard input.';
 
 interface ShownScreen {
   readonly revision: string;
