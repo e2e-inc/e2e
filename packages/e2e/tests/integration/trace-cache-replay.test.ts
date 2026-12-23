@@ -345,6 +345,8 @@ it('uses the explicit act timeout for a late reply in strict replay without send
   const STEP_TIMEOUT_MS = 30_000;
   const SLOW_READ_MS = 1_200;
   const STALL_AFTER_SEND_MS = 26_500;
+  const SHORT_TIMEOUT_MS = 10_000;
+  const EARLY_STALL_AFTER_SEND_MS = 6_000;
   const STALLED_READ_MS = 5_000;
   const RETRIES = 1;
   const RECORDING_MODEL_CALLS = 2;
@@ -356,17 +358,18 @@ test('chat', async ({ app, agent, screen }) => {
 });`;
   const project = createProject({ [FLOWS_FILE]: chat({ timeout: STEP_TIMEOUT_MS }) });
 
-  const run = async (mode: 'record' | 'replay', reply: string | undefined, read: number | 'stall' | 'withhold' = 0) => {
+  const run = async (mode: 'record' | 'replay', reply: string | undefined, read: number | 'stall' | 'early-stall' | 'withhold' = 0) => {
     const strictCache = mode === 'replay';
+    const stalls = read === 'stall' || read === 'early-stall';
     let stallAt = Number.POSITIVE_INFINITY;
-    const send = vi.fn(() => { stallAt = Date.now() + STALL_AFTER_SEND_MS; });
+    const send = vi.fn(() => { stallAt = Date.now() + (read === 'early-stall' ? EARLY_STALL_AFTER_SEND_MS : STALL_AFTER_SEND_MS); });
     const aborted = vi.fn();
     let withheld: string | undefined;
     const { engine } = createFakeEngine({
       async observe(call) {
         if (withheld !== undefined) throw new ConfigurationError('POLICY_DENIED', withheld);
         let readMs = typeof read === 'number' ? read : 0;
-        if (read === 'stall' && Date.now() >= stallAt) {
+        if (stalls && Date.now() >= stallAt) {
           stallAt = Number.POSITIVE_INFINITY;
           readMs = STALLED_READ_MS;
           call.signal.addEventListener('abort', aborted, { once: true });
@@ -400,7 +403,7 @@ test('chat', async ({ app, agent, screen }) => {
     });
     expect(send).toHaveBeenCalledOnce();
     expect(outcome.results[0]?.attempts).toHaveLength(1);
-    expect(aborted).toHaveBeenCalledTimes(read === 'stall' ? 1 : 0);
+    expect(aborted).toHaveBeenCalledTimes(stalls ? 1 : 0);
     expect(loopCalls).toHaveLength(strictCache ? 0 : RECORDING_MODEL_CALLS);
     return outcome;
   };
@@ -415,9 +418,11 @@ test('chat', async ({ app, agent, screen }) => {
       const stalled = await run('replay', 'Rejected', 'stall');
       const hidden = await run('replay', 'Received', 'withhold');
       const missing = await run('replay', undefined);
+      writeFileSync(path.join(project.dir, FLOWS_FILE), chat({ timeout: SHORT_TIMEOUT_MS }), 'utf8');
+      const early = await run('replay', undefined, 'early-stall');
       writeFileSync(path.join(project.dir, FLOWS_FILE), chat({}), 'utf8');
       const implicit = await run('replay', 'Received');
-      for (const stale of [wrong, stalled, hidden, missing, implicit]) {
+      for (const stale of [wrong, stalled, hidden, missing, early, implicit]) {
         expect(stale.exitCode).toBe(2);
         expect(onlyActStep(stale, 'chat')).toMatchObject({ error: { code: 'REPLAY_STALE' }, cache: { reason: 'end-mismatch' } });
       }

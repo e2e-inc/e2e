@@ -62,7 +62,7 @@ export interface ReplayHost {
   remainingMs(): number;
 }
 
-type ScreenHost = Pick<ReplayHost, 'traceEligible' | 'observe' | 'signal' | 'remainingMs'>;
+export type ScreenHost = Pick<ReplayHost, 'traceEligible' | 'observe' | 'signal' | 'remainingMs'>;
 
 export interface ReplayOutcome {
   readonly completed: boolean;
@@ -371,7 +371,7 @@ export async function verifyEndState(
     );
     if (present === true) return true;
     const deadline = options.useStepTimeout
-      ? Date.now() + host.remainingMs() - END_WAIT_POLL_MS
+      ? Date.now() + host.remainingMs() - END_WAIT_POLL_MS + END_READ_RESERVE_MS
       : startedMs + Math.min(options.waitMs ?? 0, Math.max(0, host.remainingMs() - END_WAIT_RESERVE_MS));
     while (Date.now() < deadline && !host.signal.aborted) {
       await sleep(Math.min(END_WAIT_POLL_MS, deadline - Date.now()), host.signal);
@@ -392,6 +392,24 @@ export async function verifyEndState(
 
 const END_WAIT_POLL_MS = 1_000;
 const END_WAIT_RESERVE_MS = 20_000;
+const END_READ_RESERVE_MS = 250;
+
+export function endReadsBeforeTimeout(host: ScreenHost): ScreenHost {
+  const remainingMs = () => host.remainingMs() - END_READ_RESERVE_MS;
+  const expired = () => new Error('end state read expired');
+  return {
+    get traceEligible() {
+      return host.traceEligible;
+    },
+    signal: host.signal,
+    remainingMs,
+    observe: async (mode, signal = host.signal) => {
+      const leftMs = remainingMs();
+      if (leftMs <= 0) throw expired();
+      return withScopedBudget(leftMs, signal, expired, (scoped) => host.observe(mode, scoped));
+    },
+  };
+}
 
 async function relocate(
   host: ReplayHost,
