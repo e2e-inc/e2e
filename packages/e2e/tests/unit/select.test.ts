@@ -333,7 +333,7 @@ describe('select', () => {
       test.todo('not yet');
     });
     expect(() => select(todoOnly, config())).toThrow(
-      '1 tests were collected but none is runnable: 1 marked todo; pass --pass-with-no-tests to allow this',
+      '1 test was collected but none is runnable: 1 marked todo; pass --pass-with-no-tests to allow this',
     );
   });
 
@@ -502,7 +502,7 @@ describe('select', () => {
       test('plain', noop);
     });
     expect(() => select(untagged, config(), { tags: ['smoke'] })).toThrow(
-      '1 tests were collected but none is runnable: 1 carry none of the tags smoke (no test declares it); pass --pass-with-no-tests to allow this',
+      '1 test was collected but none is runnable: 1 carry none of the tags smoke (no test declares it); pass --pass-with-no-tests to allow this',
     );
   });
 
@@ -815,7 +815,7 @@ describe('select', () => {
       test.skip('skipped', noop);
     });
     expect(() => select(skipped, config())).toThrow(
-      '1 tests were collected but none is runnable: 1 skipped explicitly; pass --pass-with-no-tests to allow this',
+      '1 test was collected but none is runnable: 1 skipped explicitly; pass --pass-with-no-tests to allow this',
     );
     expect(() => select(skipped, config(), {}, { passWithNoTests: true })).not.toThrow();
 
@@ -823,7 +823,7 @@ describe('select', () => {
       test.fixme('not yet', noop);
     });
     expect(() => select(fixme, config())).toThrow(
-      '1 tests were collected but none is runnable: 1 marked fixme; pass --pass-with-no-tests to allow this',
+      '1 test was collected but none is runnable: 1 marked fixme; pass --pass-with-no-tests to allow this',
     );
 
     const mixed = await collection(() => {

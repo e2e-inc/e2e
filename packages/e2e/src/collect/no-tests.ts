@@ -154,7 +154,7 @@ export function describeNoTests(
     if (!paired.has(test.id)) count(`in files outside the tests globs of ${which}`, test);
   }
   const summary = [...reasons].map(([reason, ids]) => `${ids.size} ${reason}`).join(', ');
-  return `${tests.length} tests were collected but none is runnable: ${summary}`;
+  return `${tests.length} ${tests.length === 1 ? 'test was' : 'tests were'} collected but none is runnable: ${summary}`;
 }
 
 function describeShard(shard: Shard, items: number): string {

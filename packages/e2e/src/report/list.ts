@@ -926,7 +926,7 @@ export class ListReporter {
     const ai = usageText(this.runUsage);
     if (ai !== undefined) {
       const models = modelsText(this.runModels) ?? this.models;
-      rows.push(padTitle(pc, 'AI') + `${ai} · ${this.runUsage.calls} model calls${models === undefined ? '' : ` · ${models}`}`);
+      rows.push(padTitle(pc, 'AI') + `${ai} · ${this.runUsage.calls} model call${this.runUsage.calls === 1 ? '' : 's'}${models === undefined ? '' : ` · ${models}`}`);
     }
     const cache = cacheText(pc, this.runCache);
     if (cache !== undefined) rows.push(padTitle(pc, 'Cache') + cache);

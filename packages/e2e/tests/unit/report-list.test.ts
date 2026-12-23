@@ -1128,7 +1128,7 @@ describe('ListReporter', () => {
       ]);
       reporter.handle(runFinished({ status: 'failed', exitCode: 1 }));
       expect(lines).toContain('ASSERTION_FAILED: plan step failed');
-      expect(lines.find((line) => line.trimStart().startsWith('AI'))).toContain('1.0k tokens · 1 model calls · typesafe-ai/jev');
+      expect(lines.find((line) => line.trimStart().startsWith('AI'))).toContain('1.0k tokens · 1 model call · typesafe-ai/jev');
     });
 
     it('tallies the models serial members reported on the AI row beside an ordinary result’s', () => {
