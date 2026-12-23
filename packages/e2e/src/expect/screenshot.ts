@@ -4,7 +4,7 @@ import { types } from 'node:util';
 import { resolveScreenshotTolerance } from '@e2e-dev/core/lib/config/screenshot-tolerance';
 import type { LocatorExpression } from '@e2e-dev/core/lib/engine/surface';
 import { writeFileAtomic } from '@e2e-dev/core/lib/internal/atomic-write';
-import { InfrastructureError, TestError } from '@e2e-dev/core/lib/internal/errors';
+import { errorMessage, InfrastructureError, TestError } from '@e2e-dev/core/lib/internal/errors';
 import { compareImages, decodePng, diffPng, encodePng, equalBytes, requireImageCodec, type ImageComparison, type ImageTolerance, type RgbaImage } from '@e2e-dev/core/lib/internal/image';
 import { pollReads, type Deadline, type ReadWindow } from '@e2e-dev/core/lib/internal/time';
 import { describeExpression } from '@e2e-dev/core/lib/locator/expression';
@@ -34,8 +34,8 @@ interface Run {
 async function suppliedImage(bytes: Uint8Array, side: 'actual' | 'expected'): Promise<RgbaImage> {
   try {
     return await decodePng(bytes);
-  } catch {
-    throw new TestError('INVALID_ARGUMENT', `toHaveScreenshot could not decode the ${side} image as a PNG`);
+  } catch (cause) {
+    throw new TestError('INVALID_ARGUMENT', `toHaveScreenshot could not decode the ${side} image as a PNG: ${errorMessage(cause)}`, { cause });
   }
 }
 

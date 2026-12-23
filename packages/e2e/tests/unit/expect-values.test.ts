@@ -76,6 +76,9 @@ describe('value matchers', () => {
     });
     const truncated = PNG_1X1.subarray(0, 16);
     await vexpect(e2eExpect(truncated).toHaveScreenshot(truncated)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await vexpect(e2eExpect(Buffer.from('menu')).toHaveScreenshot(PNG_1X1)).rejects.toMatchObject({
+      code: 'INVALID_ARGUMENT', message: vexpect.stringMatching(/actual.*PNG: .*unknown image format/), cause: { code: 'ERR_UNSUPPORTED_FORMAT' },
+    });
     await vexpect(e2eExpect(PNG_1X1).not.toHaveScreenshot(truncated)).rejects.toMatchObject({
       code: 'INVALID_ARGUMENT', message: vexpect.stringMatching(/expected.*PNG/),
     });
