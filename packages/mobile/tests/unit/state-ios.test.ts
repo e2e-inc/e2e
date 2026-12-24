@@ -2,7 +2,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync,
 import { devNull } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { EngineStorageData } from '@e2e-dev/core/engine';
 import { packMobileStateBlob, SQLITE_HEADER } from '../../src/state/codec.ts';
 import { parseMobileAppState } from '../../src/state/index.ts';
@@ -183,8 +183,8 @@ describe('iOS simulator state capture and restore', () => {
       const commands = (): [string, unknown][] => h.fake.calls.slice(opened)
         .filter(({ method }) => method === 'command.home' || method === 'apps.open')
         .map(({ method, args }) => [method, args]);
-      const save = async (timeoutMs?: number): Promise<string[]> => {
-        const saved = await h.handle.storage!.get(stateCall(timeoutMs));
+      const save = async (timeoutMs?: number, signal?: AbortSignal): Promise<string[]> => {
+        const saved = await h.handle.storage!.get(stateCall(timeoutMs, signal));
         return listTarPaths(((await parseMobileAppState(saved, 'ios', appId)) as IosAppStateData).containerTar);
       };
       return { h, sim, commands, save };
@@ -205,9 +205,9 @@ describe('iOS simulator state capture and restore', () => {
       expect(commands()).toEqual([]);
     });
 
-    it('saves an app that iOS never suspends once half the timeout has passed', async () => {
+    it('saves an app that iOS never suspends once a third of the timeout has passed', async () => {
       const { commands, save } = await openedApp(['runningForeground', 'runningBackground']);
-      expect(await save(2_000)).not.toContain(cookies);
+      expect(await save(1_500)).not.toContain(cookies);
       expect(commands()).toEqual([home, reopen]);
     });
 
@@ -234,6 +234,42 @@ describe('iOS simulator state capture and restore', () => {
       });
       expect(await save()).toContain(cookies);
       expect(commands()).toEqual([home, reopen]);
+    });
+
+    it('stops waiting after 10 seconds however long the timeout is', async () => {
+      const { commands, save } = await openedApp(['runningForeground', 'runningBackground']);
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      try {
+        const saving = save(120_000);
+        await vi.advanceTimersByTimeAsync(9_000);
+        expect(commands()).toEqual([home]);
+        await vi.advanceTimersByTimeAsync(1_500);
+        vi.useRealTimers();
+        await saving;
+        expect(commands()).toEqual([home, reopen]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('returns the saved state when the app cannot be reopened', async () => {
+      const { h, commands, save } = await openedApp(['runningForeground', 'runningBackgroundSuspended']);
+      h.fake.respond('apps.open', () => {
+        throw new Error('launch failed');
+      });
+      expect(await save()).toContain(cookies);
+      expect(commands()).toEqual([home, reopen]);
+    });
+
+    it('does not reopen the app after a cancelled save', async () => {
+      const { h, commands, save } = await openedApp(['runningForeground', 'runningBackground']);
+      const cancel = new AbortController();
+      const saving = save(undefined, cancel.signal);
+      await vi.waitFor(() => expect(commands()).toEqual([home]));
+      cancel.abort();
+      await expect(saving).rejects.toMatchObject({ code: 'CANCELLED' });
+      await endAttempt(h);
+      expect(commands()).toEqual([home]);
     });
 
     it('asks for no state before the app is opened', async () => {

@@ -2575,44 +2575,27 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   private async whileSuspended<T>({ appId, signal, timeoutMs }: StateBackendCall, capture: () => Promise<T>): Promise<T> {
-    const deadline = new Deadline(Math.min(SUSPEND_WAIT_CAP_MS, timeoutMs / 2));
-    const before = await this.runningState(appId, signal);
-    const wasInFront = before === 'runningForeground';
+    const deadline = new Deadline(Math.min(SUSPEND_WAIT_CAP_MS, timeoutMs / 3));
+    let state = await this.runningState(appId, signal);
+    const wasInFront = state === 'runningForeground';
     if (wasInFront) {
-      await this.appCommand('home', (client) => client.command.home(this.selection()), signal).catch((cause: unknown) => {
-        if (signal.aborted) throw cause;
-      });
+      await this.appCommand('home', (client) => client.command.home(this.selection()), signal).catch(() => undefined);
     }
-    let state = before;
     while ((state === 'runningForeground' || state === 'runningBackground') && !deadline.expired()) {
       await sleep(SUSPEND_POLL_MS, signal);
       state = await this.runningState(appId, signal);
     }
-    if (!wasInFront) return capture();
-    const reopen = async (): Promise<void> => {
-      await this.launchApp(appId, false, undefined, signal);
-      await this.ensureReadable(appId, signal);
-    };
-    let captured: T;
     try {
-      captured = await capture();
-    } catch (cause) {
-      if (!signal.aborted) await reopen().catch(() => undefined);
-      throw cause;
+      return await capture();
+    } finally {
+      if (wasInFront) await this.launchApp(appId, false, undefined, signal).catch(() => undefined);
     }
-    await reopen();
-    return captured;
   }
 
   private async runningState(app: string, signal: AbortSignal): Promise<string | undefined> {
     if (this.handle?.launched.has(app) !== true) return undefined;
-    try {
-      const read = await this.appCommand('app state', (client) => client.command.appState({}), signal);
-      return read.platform === 'ios' && read.appBundleId === app ? read.state : undefined;
-    } catch (cause) {
-      if (signal.aborted) throw cause;
-      return undefined;
-    }
+    const read = await this.appCommand('app state', (client) => client.command.appState({}), signal).catch(() => undefined);
+    return read?.platform === 'ios' && read.appBundleId === app ? read.state : undefined;
   }
 
   private requireStateAppId(label: string): string {

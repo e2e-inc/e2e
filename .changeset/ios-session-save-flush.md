@@ -2,4 +2,4 @@
 '@e2e-dev/mobile': patch
 ---
 
-Fix `session.save()` and `context.storage.get()` on local iOS simulators losing a cookie the app received just before the call, so restored sessions started signed out. The engine now sends the app to the home screen, waits until iOS suspends it, reads its storage, and brings the same process back to the front. A save with the app open takes a few seconds longer.
+Fix `session.save()` and `context.storage.get()` on local iOS simulators losing a cookie the app received just before the call, so restored sessions started signed out. If the app is in front, the engine now sends it to the home screen, waits for iOS to suspend it, reads its storage, and brings it back. That usually takes a few seconds. The wait ends after 10 seconds or a third of the call's timeout, whichever is shorter.

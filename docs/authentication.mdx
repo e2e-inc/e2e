@@ -101,9 +101,10 @@ saved or restored in an attempt is cleared when that attempt ends.
 Restoring a session doesn't open a page or launch the app. Start each test
 with `screen.navigate()` on web or `app.open()` on mobile. On local Android
 devices, `session.save()` stops the app for a consistent snapshot. Save at
-the end of `test.setup` or call `app.open()` again before further assertions. On
-local iOS simulators, `session.save()` sends the app to the home screen until
-iOS suspends it, so cookies still in memory reach the disk, then brings it back.
+the end of `test.setup` or call `app.open()` again before further assertions.
+On local iOS simulators, `session.save()` sends the app to the background so
+iOS writes its cookies to disk, then brings it back. That usually takes a few
+seconds, and at most about 10.
 
 Sessions last one run, are encrypted on disk with a key
 held only in memory, and are deleted at cleanup. See
