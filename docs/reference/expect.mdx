@@ -513,11 +513,10 @@ The options type is `ScreenshotOptions`.
 
 ### Video assertions (experimental)
 
-`await expect(candidate).toHaveVideo({ reference, durationMs, native })` asks a
-model that reads video whether a recorded action meets a prompt. `candidate`
-and `reference` are separate `{ videos, startMs }` objects. `videos` is the
-original array from [`screen.stopRecording()`](/reference/screen#screen-stoprecording)
-in this process, and `startMs` aligns the two actions.
+`await expect(candidate).toHaveVideo({ reference, durationMs, native })` asks an
+OpenAI model that reads video whether a recorded action meets a prompt. It works
+with recordings from the web engine (Chromium, Firefox and WebKit), not with
+Electron, mobile or hosted browser recordings.
 
 ```ts
 import { openai } from '@ai-sdk/openai';
@@ -535,6 +534,15 @@ await expect(candidate).toHaveVideo({
 });
 ```
 
+| Option | Value |
+| --- | --- |
+| `candidate`, `reference` | `{ videos, startMs }`. `videos` is the array [`screen.stopRecording()`](/reference/screen#screen-stoprecording) returned in this process, unchanged. `startMs` is where the action starts in that recording, in whole milliseconds |
+| `durationMs` | How much of both recordings to compare: 200 through 10000 in 40 ms steps |
+| `native.provider` | The provider from `@ai-sdk/openai` |
+| `native.model` | A model that reads video, such as `gpt-6.3-astra` |
+| `native.prompt` | What the candidate must do |
+| `native.allowUnredactedUpload` | Must be `true` |
+
 <Warning>
 The provider receives the prompt and both unmasked windows, and the call may
 incur charges. Use synthetic data only. A recording can show sensitive
@@ -545,55 +553,65 @@ information the runner does not know about. See
 | Verdict | `toHaveVideo` | `not.toHaveVideo` |
 | --- | --- | --- |
 | No defect | Passes | `ASSERTION_FAILED` |
-| Defect | `ASSERTION_FAILED` with the time range inside the window | Passes |
+| Defect | `ASSERTION_FAILED` with the time range after `startMs` | Passes |
 | Uncertain | `ASSERTION_INCONCLUSIVE` | `ASSERTION_INCONCLUSIVE` |
 
-<Fold title="Video assertion setup, limits and errors">
+Each failure includes the model's one-sentence reason.
 
-**Setup**
+Before the first run:
 
+- Install `@ai-sdk/openai` 4.0.134 or newer and `ai` 7.0.89 or newer, and set
+  `OPENAI_API_KEY`.
 - Set `E2E_FFMPEG_PATH` to the absolute path of a trusted `ffmpeg` with
-  `libx264`, and put `ffprobe` in the same directory. On Windows, use
-  `ffmpeg.exe` and `ffprobe.exe`. The matcher never searches `PATH`. Both
-  programs can read the full unmasked recordings, even for short windows.
-- Install `ai` and `@ai-sdk/openai` versions that support video. The SDK must
-  report video input and `video_read` support for the model, or the call is
-  `MODEL_UNAVAILABLE` before upload.
-- Run in a fresh process with no app secrets. Once e2e learns an app secret,
-  it refuses uploads for the rest of the process with `POLICY_DENIED`, even
-  after the session closes. A static `secrets` value counts whether or not
-  the test uses it.
+  `libx264` and `libvpx-vp9`, since the recorder uses it too. Put `ffprobe` in
+  the same directory. The matcher never searches `PATH`. Both programs read the
+  full unmasked recordings.
+- Run the test in its own process, with a config that has no `secrets` or app
+  password: `e2e run --config video.config.ts tests/motion.e2e.ts`. Once e2e
+  learns an app secret, used or not, it refuses uploads until the process ends.
+
+<Fold title="Video assertion limits, errors and cleanup">
 
 **Limits**
 
-- `durationMs` is 200 through 10000 in 40 ms steps, and `startMs` is a
-  nonnegative integer. Each window must end by the time you call
-  `screen.stopRecording()`.
-- Each recording is one unchanged local WebM from an HTTP or HTTPS app, up to
-  1280 by 720, 500 frames and 32 MiB. Both recordings need equal dimensions.
+- Each window must end by the time you call `screen.stopRecording()`.
+- Each recording is one local WebM of an HTTP or HTTPS app, up to 1280 by 720
+  and 32 MiB. For a larger or taller viewport, record a smaller size with
+  `web({ screencast: { size } })`. Both recordings need equal dimensions.
+- Each recording holds up to 500 frames, about 19 seconds, including time
+  outside the window.
 - The matcher cannot tell a recording stall from an app freeze. It manages no
-  baselines and compares only recordings from the same process.
+  baselines.
 - A verdict counts only when the model read an uncropped frame every 40 ms
-  across the window. Otherwise the call is `MODEL_OUTPUT_INVALID`.
+  across the window.
+
+| Throws | When |
+| --- | --- |
+| `INVALID_ARGUMENT` | An option or recording is outside the limits, or the call is inside a `toPass` or `expect.poll` callback, which stops the retries |
+| `UNSUPPORTED_CAPABILITY` | `E2E_FFMPEG_PATH` or `ffprobe` is missing |
+| `ACTION_FAILED` | `ffmpeg` or `ffprobe` failed or ran for more than 15 seconds |
+| `POLICY_DENIED` | e2e knows an app secret |
+| `MODEL_UNAVAILABLE` | The SDK or model does not support video, or the API key is not set |
+| `MODEL_PROVIDER_FAILED` | The upload or review failed, or the provider did not confirm the deletion |
+| `MODEL_OUTPUT_INVALID`, `MODEL_REFUSED` | The model skipped frames, gave no valid verdict, or refused |
+
+`expect.soft` holds only an `ASSERTION_FAILED` until the test ends.
 
 **Running**
 
-- The matcher runs one review and never polls. Inside a `toPass` or
-  `expect.poll` callback it is `INVALID_ARGUMENT` before upload.
-- Retrying the test can repeat the upload and the charge. Set `--retries 0` to
-  prevent that.
-- `expect.soft` holds an `ASSERTION_FAILED` until the test ends. Every other
-  error is thrown.
 - Allow time in the test for media preparation, plus up to 15 seconds for the
   upload, 60 for the review, and 15 for the deletion.
+- Retrying the test can repeat the upload and the charge. Set `--retries 0` to
+  prevent that.
 
 **Cleanup**
 
-- The matcher deletes the upload after the review, including when the test is
-  cancelled. It throws `MODEL_PROVIDER_FAILED` when the provider does not
-  confirm the deletion.
-- A failed upload names the submitted file. Check the provider's file store in
-  case it saved the clip before the connection failed.
+- The matcher deletes the upload after the review. When the test times out or
+  is cancelled, the runner waits for the deletion and reports a failed one next
+  to the test's error. A killed process cannot delete it. The upload asks to
+  expire after an hour.
+- An upload that failed without an answer names the submitted file, in case the
+  provider saved it.
 - An unconfirmed deletion also gives the SHA-256 hash of the uploaded file ID.
   Providers can rename files, so hash each candidate file ID as UTF-8 with no
   trailing newline to find the clip.
@@ -1143,8 +1161,6 @@ Every value matcher is available, returning a promise.
   `read` that throws is one failing sample unless `read` calls `test.skip()`
   or `test.fixme()`; a `read` that hangs is cut at the deadline. Either call
   ends the poll and marks the test skipped.
-- Calling `toHaveVideo` in the callback throws
-  `INVALID_ARGUMENT` and stops retries, including under `.not`.
 - `toMatchSchema` resolves to the schema's output for the passing read.
 - When the attempt is cancelled, the loop stops with `CANCELLED`. At the
   attempt's deadline the test fails with `TEST_TIMEOUT`.
@@ -1219,8 +1235,6 @@ Each try calls the block and awaits it.
   calls `test.skip()` or `test.fixme()`. Either call ends the retry and marks
   the test skipped. The block is called again after the next pause if the
   try fails.
-- Calling `toHaveVideo` in the callback throws
-  `INVALID_ARGUMENT` and stops retries, including under `.not`.
 - `.not.toPass()` passes on the first try that fails. It fails at the
   deadline when every try passed.
 - `expect.soft(fn).toPass()` keeps a timeout as a soft failure, and the test

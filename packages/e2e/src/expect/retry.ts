@@ -3,8 +3,8 @@ import { ConfigurationError, errorMessage, TestError } from '@e2e-dev/core/lib/i
 import { isPlainObject, rejectUnknownKeys } from '@e2e-dev/core/lib/internal/options';
 import { abortError, cancelledError, Deadline, MAX_TIMER_MS, sleep, withAbort, withTimeout } from '@e2e-dev/core/lib/internal/time';
 import type { PublishedAttempt } from './attempt.ts';
-import { isForbiddenRead, readSignal as pollReadSignal } from '@e2e-dev/core/lib/run/operation-scope';
-import { currentPollScope, pollRead } from './poll-scope.ts';
+import { readSignal as pollReadSignal } from '@e2e-dev/core/lib/run/operation-scope';
+import { currentPollScope, isForbiddenRead, pollRead } from './poll-scope.ts';
 import { isRuntimeSkip } from '../internal/skip.ts';
 
 const CALL_STACK_FRAMES = 20;

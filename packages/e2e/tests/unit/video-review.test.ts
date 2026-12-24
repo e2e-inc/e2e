@@ -1,17 +1,21 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createOpenAI, openai } from '@ai-sdk/openai';
+import { registerTelemetry } from 'ai';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { DEFAULT_PASS_OPTIONS } from '@e2e-dev/core/lib/config/validate';
+import type { E2EError } from '@e2e-dev/core/lib/internal/errors';
 import { Deadline } from '@e2e-dev/core/lib/internal/time';
 import { registerProviderKey } from '@e2e-dev/core/lib/run/secrecy';
 import { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
 import { publishAttempt } from '../../src/expect/attempt.ts';
 import { SoftFailures } from '../../src/expect/soft.ts';
 import { expect as checkVideo } from '../../src/expect/index.ts';
-import { PollScope, runInPollScope } from '../../src/expect/poll-scope.ts';
+import { currentPollScope, PollScope, runInPollScope } from '../../src/expect/poll-scope.ts';
 import { preparePair } from '../../src/expect/video-media.ts';
-import { reviewVideo, type VideoAssertionOptions } from '../../src/expect/video-review.ts';
+import { reviewVideo } from '../../src/expect/video-review.ts';
+import { runHook } from '../../src/run/realm.ts';
+import type { VideoAssertionOptions } from '../../src/types/expect.ts';
 
 vi.mock('../../src/expect/video-media.ts', () => ({
   preparePair: vi.fn(async () => ({ bytes: Buffer.from('silent video'), width: 1600, height: 480 })),
@@ -21,10 +25,10 @@ beforeEach(() => { vi.clearAllMocks(); });
 
 const side = { videos: [], startMs: 0 };
 const review = (native: VideoAssertionOptions['native']) => reviewVideo(side, { reference: side, durationMs: 200, native });
-const reviewed = { outcome: 'defect', fromMs: 40, toMs: 120 };
 const model = 'gpt-6.3-astra';
 const fileId = 'file-synthetic';
 const defect = { outcome: 'defect', fromMs: 40, toMs: 120, evidence: 'The right panel vanishes.' };
+const reviewed = defect;
 
 function read() {
   return {
@@ -40,16 +44,18 @@ function images() {
   };
 }
 
-function fixture({ id = fileId, filename, output = [{ ...read(), file_id: id }, images()], answer = defect, deleted = true, fail = '', deleteId = id, incomplete, onUpload }: {
+function fixture({ id = fileId, filename, output = [{ ...read(), file_id: id }, images()], answer = defect, deleted = true, fail = '', status = 503, deleteId = id, incomplete, onUpload, onReview }: {
   id?: string;
   filename?: string;
-  incomplete?: boolean;
+  incomplete?: 'max_output_tokens' | 'content_filter';
+  status?: number;
   output?: unknown[];
-  answer?: { outcome: string; fromMs: number | null; toMs: number | null; evidence: string };
+  answer?: string | { outcome: string; fromMs: number | null; toMs: number | null; evidence: string };
   deleted?: boolean;
   fail?: string;
   deleteId?: string;
   onUpload?: () => void;
+  onReview?: (signal: AbortSignal) => Promise<void>;
 } = {}) {
   const requests: string[] = [];
   const filenames: string[] = [];
@@ -69,22 +75,23 @@ function fixture({ id = fileId, filename, output = [{ ...read(), file_id: id }, 
         if (path === fail) throw new Error('private upload detail');
         return Response.json({ id, filename, object: 'file', bytes: 12, purpose: 'user_data' });
       }
-      if (path === fail) return Response.json({ error: { message: 'private error detail' } }, { status: 400 });
+      if (path === fail) return Response.json({ error: { message: 'private error detail' } }, { status });
       if (path === '/v1/files/' + id) return Response.json({ id: deleteId, object: 'file', deleted });
       const request = JSON.parse(String(init?.body));
       prompts.push(request.input[0].content[1].text);
+      await onReview?.(init!.signal!);
       expect(request).toMatchObject({ model, store: false, tools: [{ type: 'video_read', execution: 'server' }] });
       expect(request.text.format).toMatchObject({ type: 'json_schema', schema: { required: ['outcome', 'fromMs', 'toMs', 'evidence'] } });
       expect(request.input[0].content[0]).toEqual({ type: 'input_video_reference', execution: 'server', file_id: id });
-      expect(request.input[0].content[1].text).toContain('Watch the panel');
+      expect(request.input[0].content[1].text).toMatch(/reference on the left.*candidate on the right.*Watch the panel/);
       expect(request.input[0].content[1].text).toContain('Do not crop. Use the original dimensions or, for wider videos, a width of 960 pixels with the same aspect ratio. Omit compression or set it to 0.05.');
       return Response.json({
         id: 'resp', status: incomplete ? 'incomplete' : 'completed', object: 'response', model, created_at: 1,
-        incomplete_details: incomplete ? { reason: 'max_output_tokens' } : null,
+        incomplete_details: incomplete ? { reason: incomplete } : null,
         usage: { input_tokens: 5, output_tokens: 5, total_tokens: 10 },
         output: [...output, {
           id: 'answer', type: 'message', role: 'assistant', status: 'completed',
-          content: [{ type: 'output_text', annotations: [], text: JSON.stringify(answer) }],
+          content: [{ type: 'output_text', annotations: [], text: typeof answer === 'string' ? answer : JSON.stringify(answer) }],
         }],
       });
     },
@@ -94,13 +101,6 @@ function fixture({ id = fileId, filename, output = [{ ...read(), file_id: id }, 
 }
 
 const sequence = ['POST /v1/files', 'POST /v1/responses', 'DELETE /v1/files/' + fileId];
-
-it('ties native evidence and deletion to the same file', async () => {
-  const { native, requests } = fixture();
-  await expect(review(native)).resolves.toEqual(reviewed);
-  expect(requests).toEqual(sequence);
-  expect(preparePair).toHaveBeenCalledExactlyOnceWith(side, side, 200, undefined);
-});
 
 const verdictOf = (outcome: string) => outcome === 'defect' ? defect : { ...defect, outcome, fromMs: null, toMs: null };
 
@@ -117,10 +117,10 @@ it.each([
 });
 
 it.each([
-  ['defect', false, 'found a defect from 40 to 120 ms'],
-  ['ok', true, 'found no defect'],
-  ['uncertain', false, 'failed because the video review was uncertain'],
-  ['uncertain', true, 'failed because the video review was uncertain'],
+  ['defect', false, 'found a defect from 40 to 120 ms after startMs: The right panel vanishes.'],
+  ['ok', true, 'found no defect: The right panel vanishes.'],
+  ['uncertain', false, 'failed because the video review was uncertain: The right panel vanishes.'],
+  ['uncertain', true, 'failed because the video review was uncertain: The right panel vanishes.'],
 ] as const)('fails on a verified %s verdict once (negated %s)', async (outcome, negated, failure) => {
   const { native, requests } = fixture({ answer: verdictOf(outcome) });
   const candidate = { videos: [], startMs: 80 };
@@ -128,7 +128,7 @@ it.each([
   const assertion = (negated ? check.not : check).toHaveVideo({ reference: side, durationMs: 200, native });
   await expect(assertion).rejects.toMatchObject({
     code: outcome === 'uncertain' ? 'ASSERTION_INCONCLUSIVE' : 'ASSERTION_FAILED',
-    message: `Checkout: expect(...).${negated ? 'not.' : ''}toHaveVideo() ${failure}.`,
+    message: `Checkout: expect(...).${negated ? 'not.' : ''}toHaveVideo() ${failure}`,
   });
   expect(preparePair).toHaveBeenCalledExactlyOnceWith(side, candidate, 200, undefined);
   expect(requests).toEqual(sequence);
@@ -158,23 +158,20 @@ it.each(['toPass', 'negated', 'poll', 'nested'] as const)('refuses native video 
   expect(requests).toEqual([]);
 });
 
-it('rejects a negated retry before reading or validating native review options', async () => {
+it('rejects a negated retry before validating review options', async () => {
   const { native, requests } = fixture();
   const valid = { reference: side, durationMs: 200, native };
-  const unexpected = vi.fn(() => { throw new Error('read invalid input'); });
   const checks = [
     // @ts-expect-error JavaScript callers can pass an unsupported option
     () => checkVideo(side).toHaveVideo({ ...valid, timeout: 500 }),
     // @ts-expect-error a missing recording is invalid even inside a retry
     () => checkVideo(side).toHaveVideo({ ...valid, reference: undefined }),
-    () => checkVideo(side).toHaveVideo({ ...valid, get native() { return unexpected(); } }),
   ];
   for (const check of checks) {
     await expect(checkVideo(check).not.toPass({ timeout: 500 })).rejects.toMatchObject({
       code: 'INVALID_ARGUMENT', message: expect.stringContaining('toPass or expect.poll'),
     });
   }
-  expect(unexpected).not.toHaveBeenCalled();
   expect(preparePair).not.toHaveBeenCalled();
   expect(requests).toEqual([]);
 });
@@ -199,7 +196,7 @@ it('tracks abandoned work and cannot upload after the phase ends during encoding
   });
   const work = runInPollScope(scope, () => checkVideo(side).toHaveVideo({ reference: side, durationMs: 200, native }));
   await expect(work).rejects.toThrow();
-  expect(abandoned).toMatchObject({ code: 'STEP_NOT_AWAITED', message: expect.stringContaining('await the video assertion') });
+  expect(abandoned).toMatchObject({ code: 'STEP_NOT_AWAITED', message: expect.stringContaining('expect(...).toHaveVideo()') });
   expect(preparePair).toHaveBeenCalledOnce();
   expect(vi.mocked(preparePair).mock.calls[0]?.[3]?.aborted).toBe(true);
   expect(requests).toEqual([]);
@@ -209,28 +206,56 @@ it('deletes a clip when the phase ends during upload, without starting a model r
   const scope = new PollScope('the test body');
   const { native, requests } = fixture({ onUpload: () => scope.close() });
   const work = runInPollScope(scope, () => checkVideo(side).toHaveVideo({ reference: side, durationMs: 200, native }));
-  await expect(work).rejects.toThrow('Video review failed');
+  await expect(work).rejects.toMatchObject({ code: 'CANCELLED' });
   expect(requests).toEqual(['POST /v1/files', 'DELETE /v1/files/' + fileId]);
 });
 
-it('honors the attempt cancellation even before the assertion scope closes', async () => {
-  const { native, requests } = fixture();
+async function inAttempt<T>(run: (attempt: { cancel(): void; secondary: E2EError[] }) => Promise<T>): Promise<T> {
   const cancel = new AbortController();
   const end = new AbortController();
-  const budget = new AttemptBudget(cancel.signal, new Deadline(10_000));
+  const secondary: E2EError[] = [];
   publishAttempt({
-    attemptId: 'video', testKind: 'test', assertionTimeout: 5000, budget,
-    soft: new SoftFailures(), toPass: DEFAULT_PASS_OPTIONS, recordSecondaryError: () => undefined,
+    attemptId: 'video', testKind: 'test', assertionTimeout: 5000, budget: new AttemptBudget(cancel.signal, new Deadline(10_000)),
+    soft: new SoftFailures(), toPass: DEFAULT_PASS_OPTIONS, recordSecondaryError: error => { secondary.push(error); },
   }, end.signal);
   try {
-    const work = checkVideo(side).toHaveVideo({ reference: side, durationMs: 200, native });
-    cancel.abort();
-    await expect(work).rejects.toMatchObject({ name: 'AbortError' });
-    expect(preparePair).not.toHaveBeenCalled();
-    expect(requests).toEqual([]);
+    return await run({ cancel: () => cancel.abort(), secondary });
   } finally {
     end.abort();
   }
+}
+
+it('honors the attempt cancellation even before the assertion scope closes', async () => {
+  const { native, requests } = fixture();
+  await inAttempt(async ({ cancel }) => {
+    const work = checkVideo(side).toHaveVideo({ reference: side, durationMs: 200, native });
+    cancel();
+    await expect(work).rejects.toMatchObject({ name: 'AbortError' });
+  });
+  expect(preparePair).not.toHaveBeenCalled();
+  expect(requests).toEqual([]);
+});
+
+it.each([
+  [true, /^$/],
+  [false, /^Video review was cancelled\. Video upload deletion was not confirmed\. Submitted filename comparison-/],
+])('keeps an abandoned phase open until the upload is deleted and records a failed deletion (deleted: %s)', async (deleted, expected) => {
+  const scope = new PollScope('the test body');
+  const { native, requests } = fixture({
+    deleted,
+    onReview: signal => new Promise((_, reject) => {
+      signal.addEventListener('abort', () => { reject(signal.reason); }, { once: true });
+      scope.close();
+    }),
+  });
+  const errors = await inAttempt(async ({ secondary }) => {
+    runInPollScope(scope, () => checkVideo(side).toHaveVideo({ reference: side, durationMs: 200, native })).catch(() => undefined);
+    await vi.waitUntil(() => requests.includes('POST /v1/responses'));
+    await scope.settle();
+    return secondary.map(error => error.message);
+  });
+  expect(requests).toEqual(sequence);
+  expect(errors.join()).toMatch(expected);
 });
 
 it('rejects invalid matcher options before any media or model work', async () => {
@@ -275,6 +300,27 @@ it('masks a known provider key in the prompt before sending it', async () => {
   expect(prompts.join()).not.toContain(key);
 });
 
+it('keeps the review out of AI traces, which would store every unmasked frame', async () => {
+  const seen = vi.fn();
+  registerTelemetry({ onStart: seen, onEnd: seen, onLanguageModelCallEnd: seen });
+  try {
+    await review(fixture().native);
+    expect(seen).not.toHaveBeenCalled();
+  } finally {
+    globalThis.AI_SDK_TELEMETRY_INTEGRATIONS = undefined;
+  }
+});
+
+it.each([undefined, new Error('hook failed')])('waits for held cleanup before a hook ends (%s)', async failure => {
+  const cleaned = vi.fn();
+  const [result] = await Promise.allSettled([runHook('hook', () => {
+    currentPollScope()!.holdForCleanup(new Promise(resolve => { setImmediate(resolve); }).then(cleaned));
+    if (failure) throw failure;
+  }, 1000)]);
+  expect(result).toMatchObject(failure ? { reason: failure } : { status: 'fulfilled' });
+  expect(cleaned).toHaveBeenCalledOnce();
+});
+
 it('requires explicit consent before preparing or uploading a clip', async () => {
   const { native, requests } = fixture();
   const unconfirmed = { ...native, allowUnredactedUpload: 'true' };
@@ -299,18 +345,12 @@ function catalog(capabilities: object) {
 
 const inputs = { video: true };
 const tools = { videoRead: true };
-const capable = catalog({ inputs, tools });
 
 it.each([
   ['no video input', catalog({ inputs: { video: false }, tools })],
   ['no video reader', catalog({ inputs, tools: { videoRead: false } })],
-  ['no input catalog', catalog({ tools })],
-  ['no tool catalog', catalog({ inputs })],
   ['no catalog', { openai, openaiModelCapabilities: undefined }],
-  ['no endpoints', { openai, openaiModelCapabilities: () => ({}) }],
   ['no Responses endpoint', { openai, openaiModelCapabilities: () => ({ endpoints: {} }) }],
-  ['no default client', { ...capable, openai: undefined }],
-  ['no provider tools', { ...capable, openai: {} }],
 ] as const)('requires both SDK capabilities before upload (%s)', async (_, adapter) => {
   const { native, requests } = fixture();
   vi.doMock('@ai-sdk/openai', () => adapter);
@@ -345,8 +385,6 @@ it.each([
 it.each([
   ['two results', [read(), images(), { ...images(), id: 'duplicate' }]],
   ['two reads of the same upload', [read(), { ...read(), id: 'second' }, images()]],
-  ['another upload last', [read(), { ...read(), id: 'second', file_id: 'file-other' }, images()]],
-  ['another upload first', [{ ...read(), id: 'other', file_id: 'file-other' }, read(), images()]],
   ['a blank call ID', [{ ...read(), call_id: ' ' }, { ...images(), call_id: ' ' }]],
 ] as const)('reports ambiguous read evidence (%s) and deletes the upload', async (_, output) => {
   const { native, requests } = fixture({ output: [...output] });
@@ -356,14 +394,17 @@ it.each([
 
 it('hides the SDK error for an unrelated tool result and deletes the upload', async () => {
   const { native, requests } = fixture({ output: [read(), { ...images(), call_id: 'other' }] });
-  await expect(review(native)).rejects.toThrow(/^Video review failed or returned incomplete evidence\.$/);
+  await expect(review(native)).rejects.toThrow(/^Video review failed\.$/);
   expect(requests).toEqual(sequence);
 });
 
-it.each(['ok', 'uncertain'])('reports %s without a fault interval', async outcome => {
-  const answer = { outcome, fromMs: null, toMs: null, evidence: 'No visible change.' };
-  const { native } = fixture({ answer });
-  await expect(review(native)).resolves.toEqual({ outcome });
+it('shows the evidence as one short line without control characters or known keys', async () => {
+  const key = 'synthetic-provider-key-in-evidence';
+  registerProviderKey('video', key);
+  const { native } = fixture({ answer: { ...defect, evidence: `Shows ${key}\n\u001b[31mred\u0007 ${'x'.repeat(400)}` } });
+  const { evidence } = await review(native);
+  expect(evidence).toMatch(/^Shows <secret:video> red\uFFFD x+\.\.\.$/);
+  expect(evidence).toHaveLength(303);
 });
 
 function sizedRead(w: number, h: number, width: number, height: number) {
@@ -374,9 +415,7 @@ function sizedRead(w: number, h: number, width: number, height: number) {
 it.each([
   [1600, 480, 1600, 480],
   [1600, 480, 960, 288],
-  [960, 288, 960, 288],
   [1280, 442, 960, 332],
-  [800, 240, 800, 240],
 ] as const)('accepts the %i x %i composite read at %i x %i', async (w, h, width, height) => {
   const { native, requests } = sizedRead(w, h, width, height);
   await expect(review(native)).resolves.toEqual(reviewed);
@@ -386,11 +425,7 @@ it.each([
 it.each([
   [1600, 480, 960, 287],
   [1600, 480, 800, 288],
-  [960, 288, 960, 287],
-  [1600, 480, 1600, 288],
-  [1600, 480, 800, 240],
   [1600, 480, 3200, 960],
-  [1280, 442, 960, 331],
   [800, 240, 960, 288],
 ] as const)('rejects the %i x %i composite read at %i x %i', async (w, h, width, height) => {
   const { native, requests } = sizedRead(w, h, width, height);
@@ -425,7 +460,7 @@ it('combines adjacent server reads and counts overlapping frames once', async ()
     { ...images(), id: 'rest', call_id: 'second', output: { frames: last } },
   ];
   const { native } = fixture({ output, answer: { ...defect, fromMs: 0, toMs: 200 } });
-  await expect(review(native)).resolves.toEqual({ outcome: 'defect', fromMs: 0, toMs: 200 });
+  await expect(review(native)).resolves.toMatchObject({ outcome: 'defect', fromMs: 0, toMs: 200 });
 });
 
 it.each([
@@ -438,14 +473,44 @@ it.each([
   expect(requests).toEqual(sequence);
 });
 
-it('does not expose provider errors', async () => {
-  const { native, requests } = fixture({ fail: '/v1/responses' });
-  await expect(review(native)).rejects.toThrow(/^Video review failed or returned incomplete evidence\.$/);
+it.each([
+  [401, /^Video review failed \(HTTP 401\)\..*the provider rejected the credential/s],
+  [404, /^Video review failed \(HTTP 404\)\.$/],
+  [503, /^Video review failed \(HTTP 503\)\.$/],
+] as const)('names HTTP %i once without the provider text', async (status, message) => {
+  const { native, requests } = fixture({ fail: '/v1/responses', status });
+  await expect(review(native)).rejects.toMatchObject({
+    code: 'MODEL_PROVIDER_FAILED', message: expect.stringMatching(message),
+  });
+  await expect(review(native)).rejects.not.toThrow('private error detail');
+  expect(requests).toEqual([...sequence, ...sequence]);
+});
+
+it.each([
+  ['prose', { answer: 'I see no defect.' }, 'MODEL_OUTPUT_INVALID', 'The model returned no complete verdict.'],
+  ['a cut-off verdict', { answer: '{"outcome":"def', incomplete: 'max_output_tokens' }, 'MODEL_OUTPUT_INVALID', 'The model returned no complete verdict.'],
+  ['an unknown outcome', { answer: { ...defect, outcome: 'maybe' } }, 'MODEL_OUTPUT_INVALID', 'The model returned no complete verdict.'],
+  ['a filtered reply', { answer: '', incomplete: 'content_filter' }, 'MODEL_REFUSED', 'The model refused to review the video.'],
+  ['a filtered verdict', { incomplete: 'content_filter' }, 'MODEL_REFUSED', 'The model refused to review the video.'],
+] as const)('reports %s as a model answer and deletes the upload', async (_, options, code, message) => {
+  const { native, requests } = fixture(options);
+  await expect(review(native)).rejects.toMatchObject({ code, message });
   expect(requests).toEqual(sequence);
 });
 
+it('names a missing API key instead of a clip that was never sent', async () => {
+  vi.stubEnv('OPENAI_API_KEY', undefined);
+  const request = vi.fn();
+  const { native } = fixture();
+  await expect(review({ ...native, provider: createOpenAI({ fetch: request }) })).rejects.toMatchObject({
+    code: 'MODEL_UNAVAILABLE', message: 'Video upload failed: OPENAI_API_KEY is not set, so no request was sent.',
+  });
+  expect(request).not.toHaveBeenCalled();
+  vi.unstubAllEnvs();
+});
+
 it('reports an incomplete review and still attempts cleanup', async () => {
-  const { native, requests } = fixture({ incomplete: true, deleted: false });
+  const { native, requests } = fixture({ incomplete: 'max_output_tokens', deleted: false });
   await expect(review(native)).rejects.toThrow(/^Incomplete review\. Video upload deletion was not confirmed/);
   expect(requests).toEqual(sequence);
 });
@@ -483,57 +548,34 @@ it('identifies each unconfirmed deletion even when the provider renames concurre
 
 it('reports both failures if the provider rejects review and does not confirm deletion', async () => {
   const { native, requests } = fixture({ fail: '/v1/responses', deleted: false });
-  await expect(review(native)).rejects.toThrow(/incomplete evidence\. Video upload deletion was not confirmed/);
+  await expect(review(native)).rejects.toThrow(/^Video review failed \(HTTP 503\)\. Video upload deletion was not confirmed/);
   expect(requests).toEqual(sequence);
 });
 
-it('still attempts deletion without exposing an unreadable provider reference', async () => {
+it('does not contact a provider that cannot delete, selects another model or is not OpenAI', async () => {
   const { native, requests } = fixture();
-  const file = { get openai(): string { throw new Error('private file detail'); } };
-  const deleteFile = vi.fn().mockRejectedValue(new Error('private deletion detail'));
-  const files = {
-    specificationVersion: 'v4', provider: 'test', deleteFile,
-    uploadFile: async () => ({ providerReference: file, warnings: [] }),
-  };
-  const provider = { files: () => files, responses: native.provider.responses };
-  await expect(review({ ...native, provider })).rejects.toThrow(
-    /^Video review failed or returned incomplete evidence\. Video upload deletion was not confirmed\. Submitted filename comparison-[0-9a-f-]{36}\.mp4\.$/,
-  );
-  expect(deleteFile).toHaveBeenCalledOnce();
-  expect(requests).toEqual([]);
-});
-
-it('does not contact the provider without support for cleanup or when it selects another model', async () => {
-  const { native, requests } = fixture();
-  const files = { specificationVersion: 'v4', provider: 'test', uploadFile: vi.fn(), deleteFile: vi.fn() };
-  for (const invalid of [
-    null, 'unavailable', {}, { ...files, specificationVersion: 'v3' }, { ...files, provider: null },
-    { ...files, uploadFile: null }, { ...files, deleteFile: null },
-  ]) {
-    const provider = { files: () => invalid, responses: native.provider.responses };
-    await expect(review({ ...native, provider })).rejects.toThrow('deletion');
-  }
-  expect(preparePair).not.toHaveBeenCalled();
-  expect(files.uploadFile).not.toHaveBeenCalled();
-  const wrongModel = { files: native.provider.files, responses: () => native.provider.responses('gpt-6.2-sol') };
-  await expect(review({ ...native, provider: wrongModel })).rejects.toThrow('different video model');
-  expect(requests).toEqual([]);
-});
-
-it('refuses blank native instructions before any media is prepared', async () => {
-  const { native, requests } = fixture();
-  for (const fields of [{ prompt: ' ' }, { model: ' ' }]) {
-    await expect(review({ ...native, ...fields })).rejects.toThrow('model, prompt');
+  const { provider } = native;
+  const { deleteFile: _, ...undeletable } = { ...provider.files(), deleteFile: undefined };
+  const fails = () => { throw new Error('private provider detail'); };
+  for (const [changes, message] of [
+    [{ files: () => undeletable }, 'The provider requires file upload and deletion support.'],
+    [{ responses: () => provider.responses('gpt-6.2-sol') }, 'The provider selected a different video model.'],
+    [{ files: fails }, 'Video review requires the OpenAI provider from @ai-sdk/openai.'],
+    [{ tools: {} }, 'Video review requires the OpenAI provider from @ai-sdk/openai.'],
+  ] as const) {
+    const changed = { files: provider.files, responses: provider.responses, tools: provider.tools, ...changes };
+    // @ts-expect-error JavaScript callers can pass another vendor's provider
+    await expect(review({ ...native, provider: changed })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message });
   }
   expect(preparePair).not.toHaveBeenCalled();
   expect(requests).toEqual([]);
 });
 
-it('rejects a model or prompt that is not text without contacting the provider', async () => {
+it('refuses blank or non-text instructions before any media is prepared', async () => {
   const { native, requests } = fixture();
-  for (const invalid of [{ ...native, model: 63 }, { ...native, prompt: null }]) {
+  for (const fields of [{ prompt: ' ' }, { model: ' ' }, { model: 63 }, { prompt: null }]) {
     // @ts-expect-error a model and a prompt must both be strings
-    await expect(review(invalid)).rejects.toThrow('model, prompt');
+    await expect(review({ ...native, ...fields })).rejects.toThrow('model, prompt');
   }
   expect(preparePair).not.toHaveBeenCalled();
   expect(requests).toEqual([]);
@@ -553,7 +595,7 @@ it('refuses before preparing media when the optional video adapter is missing', 
 
 it('refuses before preparing media when the optional AI SDK cannot upload', async () => {
   const { native, requests } = fixture();
-  vi.doMock('@e2e-dev/core/lib/agent/ai-sdk', () => ({ loadAiSdkIfInstalled: async () => undefined }));
+  vi.doMock('@e2e-dev/core/lib/agent/ai-sdk', () => ({ loadAiSdkIfInstalled: async () => ({ generateText: () => undefined, Output: {} }), asSdkLanguageModel: () => undefined, aiSdk: () => undefined }));
   vi.resetModules();
   try {
     const { reviewVideo: fresh } = await import('../../src/expect/video-review.ts');

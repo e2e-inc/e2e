@@ -74,7 +74,7 @@ const RULES: readonly Rule[] = [
     paths: ['.github/workflows/spec.yml', '.github/actions/**', '.github/scripts/agent-device.cjs', 'scripts/stamp-dist.ts', 'scripts/compact-in-page.ts', 'scripts/ci-plan/**'],
     full: true,
   },
-  { paths: ['packages/e2e/src/expect/video*.ts', 'packages/e2e/tests/**/video*.test.ts'], owner: true, jobs: ['video'] },
+  { paths: ['packages/e2e/src/expect/video-media.ts', 'packages/e2e/tests/unit/video-encoding.test.ts'], owner: true, jobs: ['video'] },
   { paths: ['crates/**', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'rustfmt.toml'], jobs: ['crates', 'native', 'native-windows'] },
   { paths: ['scripts/native/**'], jobs: ['native', 'native-windows'] },
   { paths: ['scripts/install-smoke.ts', 'scripts/public-packages.ts'], jobs: ['install'] },

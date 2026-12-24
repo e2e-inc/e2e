@@ -1,8 +1,4 @@
-import type { VideoWindow } from '../expect/video-media.ts';
-import type { VideoAssertionOptions } from '../expect/video-review.ts';
-import type { ScreenScreenshotOptions, Locator, PassOptions, Role, RoleAlias, Screen, ScreenshotOptions, StandardSchemaV1, TextMatch, WebResponse, WindowScreen } from '@e2e-dev/core/lib/types';
-
-export type { VideoWindow, VideoAssertionOptions };
+import type { ScreenScreenshotOptions, Locator, ModelInstance, PassOptions, RecordedVideo, Role, RoleAlias, Screen, ScreenshotOptions, StandardSchemaV1, TextMatch, WebResponse, WindowScreen } from '@e2e-dev/core/lib/types';
 
 /**
  * The locator matchers. An option a matcher does not take, or a flag that is
@@ -258,6 +254,34 @@ export interface PollOptions {
   intervals?: readonly number[];
   /** Extra line in the timeout error, after the matcher line. */
   message?: string;
+}
+
+export interface VideoWindow {
+  /** The array `screen.stopRecording()` returned, unchanged, with one local WebM. */
+  readonly videos: readonly RecordedVideo[];
+  /** Start of the aligned action on this recording's own clock. */
+  readonly startMs: number;
+}
+
+export interface VideoAssertionOptions {
+  /** The recording that shows the expected behavior, from the same process. */
+  readonly reference: VideoWindow;
+  /** Common action length, from 200 to 10000 ms in 40 ms steps. */
+  readonly durationMs: number;
+  readonly native: {
+    /** The OpenAI client from `@ai-sdk/openai`, for the upload, the review and the deletion. */
+    readonly provider: {
+      files(): unknown;
+      responses(modelId: string): ModelInstance;
+      readonly tools: { videoRead(options: { execution: 'server' }): unknown };
+    };
+    /** A model that reads video, such as `gpt-6.3-astra`. */
+    readonly model: string;
+    /** What the candidate must do, judged against the reference. */
+    readonly prompt: string;
+    /** Send both recordings, unmasked, to this provider in one silent, side-by-side MP4. */
+    readonly allowUnredactedUpload: true;
+  };
 }
 
 type VideoMatcher = {

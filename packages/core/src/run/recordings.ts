@@ -13,7 +13,6 @@ interface RecordingFacts {
   readonly file: string;
   readonly stamp: string;
   readonly capturedMs: number;
-  readonly http: boolean;
 }
 
 const recordingsSlot = realmSlot<WeakMap<readonly RecordedVideo[], RecordingFacts>>('e2e.recordingFacts.v1');
@@ -42,7 +41,7 @@ export function recordedVideoInfo(videos: readonly RecordedVideo[]) {
   const [video] = videos;
   if (video === undefined || !('path' in video) || video.path !== saved.file) return undefined;
   if (recordingStamp(saved.file) !== saved.stamp) return undefined;
-  return { file: saved.file, capturedMs: saved.capturedMs, http: saved.http, hasAppSecrets: processHasSeenAppSecret() };
+  return { file: saved.file, capturedMs: saved.capturedMs, hasAppSecrets: processHasSeenAppSecret() };
 }
 
 interface Span {
@@ -145,13 +144,11 @@ class SessionRecordings {
 
   private rememberSpan(videos: readonly [RecordedVideo, ...RecordedVideo[]], stopRequestedAt: number): void {
     const [video, ...others] = videos;
-    if (others.length > 0 || !('path' in video)) return;
+    if (others.length > 0 || !('path' in video) || !/^https?:/.test(this.session.baseUrl?.href ?? '')) return;
     const stamp = recordingStamp(video.path);
     if (stamp === undefined) return;
     const capturedMs = stopRequestedAt - Date.parse(video.startedAt);
-    const { baseUrl } = this.session;
-    const http = baseUrl !== undefined && /^https?:/.test(baseUrl.href);
-    recordingFacts().set(videos, { file: video.path, stamp, capturedMs, http });
+    recordingFacts().set(videos, { file: video.path, stamp, capturedMs });
   }
 }
 

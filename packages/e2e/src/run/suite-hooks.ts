@@ -62,10 +62,8 @@ export class SuiteHooks implements SuiteHookRunner {
     try {
       await inSuiteHook(hook, () => runHook(label, () => body(builtIns, timeout), timeout, () => hookAbort.abort()));
     } catch (cause) {
-      if (cause instanceof TestTimeoutError && hookAbort.signal.aborted) {
-        await new Promise<void>((resolve) => setImmediate(resolve));
-        if (retryMessages.length > 0) cause.message += `\n${retryMessages.join('\n')}`;
-      }
+      if (cause instanceof TestTimeoutError && hookAbort.signal.aborted) await new Promise<void>((resolve) => setImmediate(resolve));
+      if (cause instanceof Error && retryMessages.length > 0) cause.message += `\n${retryMessages.join('\n')}`;
       throw cause;
     }
   }

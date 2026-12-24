@@ -1,6 +1,8 @@
+import { chmodSync, readFileSync } from 'node:fs';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { createFakeEngine } from '../helpers/fake-engine.ts';
 import { engineConfig } from '../helpers/fixture-config.ts';
 import { createProject, resultByTitle, runExisting, runProject, runProjectWithConfigFile } from '../helpers/run-project.ts';
@@ -27,7 +29,7 @@ const suite = `${recording}
     const side = { videos: items, startMs };
     return expect(side).toHaveVideo({ reference: side, durationMs, native });
   };
-  const denied = /original single local WebM/;
+  const denied = /unchanged array screen.stopRecording\\(\\) returned/;
   if (videos.length > 1) {
     assert.ok('url' in videos[0]);
     await assert.rejects(compare(videos), denied);
@@ -40,7 +42,6 @@ const suite = `${recording}
   const copy = await import(import.meta.resolve('@e2e-dev/core/lib/run/recordings') + '?second');
   assert.notEqual(copy.recordedVideoInfo, recordedVideoInfo);
   assert.equal(copy.recordedVideoInfo(videos)?.file, original);
-  assert.equal(copy.recordedVideoInfo(videos)?.http, true);
   assert.equal(copy.recordedVideoInfo([...videos]), undefined);
   await assert.rejects(compare(videos, 199), /durationMs/);
   await assert.rejects(compare(videos, 201), /durationMs/);
@@ -72,10 +73,10 @@ const denyReview = `
   await assert.rejects(expect(side).toHaveVideo({ reference: side, durationMs: 200, native }), reason);
   assert.equal(calls, 0);`;
 
-it.each(['static', 'before', 'overlap', 'during', 'after', 'late'])('denies uploads after a launch with an app secret closes (%s)', async when => {
+it.each(['static', 'prepared', 'after', 'late'])('denies uploads after a launch with an app secret closes (%s)', async when => {
   const test = `import { expect, secrets, test } from 'e2e';
 import { createOpenAI } from '@ai-sdk/openai';
-import { launch } from '@e2e-dev/core';
+import { launch, prepare } from '@e2e-dev/core';
 import { recordedVideoInfo } from '@e2e-dev/core/lib/run/recordings';
 import { createFakeEngine } from '../../../helpers/fake-engine.ts';
 import assert from 'node:assert/strict';
@@ -97,25 +98,24 @@ test('closed launch', { video: 'off' }, async ({ app, screen }) => {
     if (when === 'late') await release.promise;
     return 'fixture-only-code';
   };
-  await using other = await launch(peer.engine, { secrets: { CODE: code } });
-  await other.app.open();
-  if (when === 'during') await screen.startRecording();
-  const fill = () => other.screen.getByLabel('Code').fill(secrets.get('CODE'));
-  if (when === 'late') {
-    const pending = fill().catch(() => undefined);
-    await started.promise;
-    await other.dispose();
-    release.resolve();
-    await pending;
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(secrecy.processSecrets.redact('fixture-only-code'), '<secret:CODE>');
+  if (when === 'prepared') {
+    await using owner = prepare({ ...peer.engine, redactions: () => [{ name: 'app-password', values: ['fixture-only-password'] }] });
   } else {
-    if (when !== 'static') await fill();
-    if (when === 'overlap') await screen.startRecording();
-    await other.dispose();
-    if (when === 'before' || when === 'static') await screen.startRecording();
+    await using other = await launch(peer.engine, { secrets: { CODE: code } });
+    await other.app.open();
+    const filled = when === 'static' ? undefined : other.screen.getByLabel('Code').fill(secrets.get('CODE'));
+    if (when === 'late') {
+      await started.promise;
+      const settled = filled.catch(() => undefined);
+      await other.dispose();
+      release.resolve();
+      await settled;
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(secrecy.processSecrets.redact('fixture-only-code'), '<secret:CODE>');
+    }
+    await filled?.catch(() => undefined);
   }
-  const videos = when === 'after' || when === 'late' ? clean : await screen.stopRecording();
+  const videos = clean;
   const side = { videos, startMs: 0 };
   const reason = /known app secrets/;
   ${denyReview}
@@ -158,10 +158,9 @@ it('denies native video review for a file app without any secrets', async () => 
     'tests/video.e2e.ts': `${recording}
   assert.equal(videos.length, 1);
   assert.ok(videos[0].path.endsWith('.webm'));
-  assert.equal(recordedVideoInfo(videos)?.file, videos[0].path);
-  assert.equal(recordedVideoInfo(videos)?.http, false);
+  assert.equal(recordedVideoInfo(videos), undefined);
   const side = { videos, startMs: 0 };
-  const reason = /original single local WebM/;
+  const reason = /one WebM the web engine recorded from an HTTP/;
   ${denyReview}
 });`,
   });
@@ -176,28 +175,75 @@ it('denies native video review for a file app without any secrets', async () => 
   }
 });
 
-it('denies upload if a secret becomes known after recording', async () => {
-  const fake = createFakeEngine({
-    video: true,
-    scene: () => [{ id: 'code', role: 'textbox', name: 'Code', value: '' }],
-  });
-  const test = `${recording}
-  const { secrets } = await import('e2e');
-  assert.equal(recordedVideoInfo(videos)?.hasAppSecrets, false);
-  await screen.getByLabel('Code').fill(secrets.get('CODE'));
-  assert.equal(recordedVideoInfo(videos)?.file, videos[0].path);
-  assert.equal(recordedVideoInfo(videos)?.hasAppSecrets, true);
+it.each([
+  [0, 200, /set E2E_FFMPEG_PATH/],
+  [1500, 1200, /continuous coverage up to the end/],
+])('checks a clean recording against the time stop was requested (recorder takes %i ms to stop)', async (stopMs, durationMs, reason) => {
+  // oxlint-disable-next-line e2e/no-test-sleep -- models a recorder that is slow to flush
+  const fake = createFakeEngine({ video: true, onStopVideo: () => delay(stopMs) });
+  const test = `${recording.replace('await screen.startRecording();', 'await screen.startRecording();\n  await new Promise(resolve => setTimeout(resolve, 300));')}
+  delete process.env.E2E_FFMPEG_PATH;
+  ${nativeReview}
   const side = { videos, startMs: 0 };
-  const reason = /process with known app secrets/;
-  ${denyReview}
+  await assert.rejects(expect(side).toHaveVideo({ reference: side, durationMs: ${durationMs}, native }), ${String(reason)});
+  assert.equal(calls, 0);
 });`;
-  const { project, outcome } = await runProject({ 'tests/video.e2e.ts': test }, {
-    config: engineConfig(fake.engine, { secrets: { CODE: () => 'only-in-this-fixture' } }),
-  });
+  const { project, outcome } = await runProject({ 'tests/video.e2e.ts': test }, { config: engineConfig(fake.engine) });
   try {
     const attempt = resultByTitle(outcome, 'check recording').attempts[0]!;
     expect(attempt.status, JSON.stringify(attempt.error)).toBe('passed');
   } finally {
+    project.cleanup();
+  }
+});
+
+const mediaTool = `#!${process.execPath}
+const frames = Array.from({ length: 20 }, (_, i) => ({ best_effort_timestamp_time: String(i / 25) }));
+process.stdout.write(process.argv[1].endsWith('ffprobe') ? JSON.stringify({ streams: [{ width: 800, height: 480 }], frames }) : 'clip');
+`;
+
+it.skipIf(process.platform === 'win32').each(['timeout', 'not awaited'])('waits for the upload to be deleted and reports a failed deletion (%s)', async when => {
+  const project = createProject({
+    ffmpeg: mediaTool,
+    ffprobe: mediaTool,
+    'tests/video.e2e.ts': `import { expect, test } from 'e2e';
+import { createOpenAI } from '@ai-sdk/openai';
+import { appendFileSync } from 'node:fs';
+import path from 'node:path';
+
+const log = path.join(import.meta.dirname, '../requests.txt');
+const reviewing = Promise.withResolvers();
+const provider = createOpenAI({ apiKey: 'offline-only', fetch: async (url, init) => {
+  if (init.method === 'DELETE') {
+    await new Promise(resolve => setTimeout(resolve, 300));
+    appendFileSync(log, 'deleted');
+    return Response.json({ id: 'file-1', object: 'file', deleted: false });
+  }
+  if (String(url).endsWith('/files')) return Response.json({ id: 'file-1', object: 'file', bytes: 4, purpose: 'user_data' });
+  reviewing.resolve();
+  return new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true }));
+} });
+test('review', { video: 'off', timeout: 2500 }, async ({ app, screen }) => {
+  await app.open();
+  await screen.startRecording();
+  await new Promise(resolve => setTimeout(resolve, 300));
+  const side = { videos: await screen.stopRecording(), startMs: 0 };
+  const native = { provider, model: 'gpt-6.3-astra', prompt: 'Check movement.', allowUnredactedUpload: true };
+  const pending = expect(side).toHaveVideo({ reference: side, durationMs: 200, native });
+  if (${when === 'not awaited'}) await reviewing.promise;
+  else await pending;
+});`,
+  });
+  try {
+    for (const tool of ['ffmpeg', 'ffprobe']) chmodSync(path.join(project.dir, tool), 0o755);
+    vi.stubEnv('E2E_FFMPEG_PATH', path.join(project.dir, 'ffmpeg'));
+    const outcome = await runExisting(project, { config: engineConfig(createFakeEngine({ video: true }).engine) });
+    const attempt = resultByTitle(outcome, 'review').attempts[0]!;
+    expect(attempt.error?.code).toBe(when === 'timeout' ? 'TEST_TIMEOUT' : 'STEP_NOT_AWAITED');
+    expect(readFileSync(path.join(project.dir, 'requests.txt'), 'utf8')).toBe('deleted');
+    expect(attempt.secondaryErrors.map(error => error.message)).toEqual([expect.stringMatching(/deletion was not confirmed\. Submitted filename comparison-/)]);
+  } finally {
+    vi.unstubAllEnvs();
     project.cleanup();
   }
 });

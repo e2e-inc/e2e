@@ -368,13 +368,13 @@ jobs:
 
       # Run this file explicitly on one leg. Its Vitest shard can change when other tests move.
       - name: Test video encoding
-        if: ${{ matrix.node == 26 && needs.changes.outputs.video == 'true' && (matrix.suite == 'runner unit' || startsWith(matrix.suite, 'runner 1/')) }}
+        if: ${{ matrix.node == 26 && needs.changes.outputs.video == 'true' && startsWith(matrix.suite, 'runner 1/') }}
         env:
           E2E_FFMPEG_PATH: /usr/bin/ffmpeg
           E2E_REQUIRE_VIDEO_TOOLS: '1'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends ffmpeg
           pnpm --filter e2e exec vitest run tests/unit/video-encoding.test.ts --reporter=verbose
 
   # The built CLI on Bun's newest release with no Node.js on its PATH

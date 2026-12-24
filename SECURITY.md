@@ -227,10 +227,9 @@ full list, integrations and reporters included, is under
   `allowUnredactedUpload: true` and native video support. It refuses uploads
   from file apps, hosted links, edited recordings, and any process where e2e
   has learned an app secret, even after the session closes. It requests
-  deletion after review and throws if the provider does not confirm deletion.
-  Use synthetic footage only. `ffmpeg` and `ffprobe` can read the full unmasked
-  recordings, so use a trusted installation. The matcher requires an absolute
-  `E2E_FFMPEG_PATH` and looks for `ffprobe` only in the same directory
+  deletion after review, including when the test times out, and reports a
+  deletion the provider does not confirm. Use synthetic footage only, and a
+  trusted `ffmpeg` and `ffprobe`: they read the full unmasked recordings
 - readiness probes against the `server()` services the runner starts
 - Chrome for Testing at `storage.googleapis.com` for missing Chromium builds
 - `downloads.e2e.com` for missing standalone Firefox and WebKit `e2e-browser`

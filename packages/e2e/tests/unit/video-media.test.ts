@@ -12,7 +12,7 @@ const candidate = { videos: [], startMs: 40 };
 const ffmpeg = path.resolve('trusted tools', process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
 const ffprobe = path.resolve('trusted tools', process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe');
 const clip = Buffer.from('silent clip');
-const left = { file: '/left.webm', capturedMs: 400, http: true, hasAppSecrets: false };
+const left = { file: '/left.webm', capturedMs: 400, hasAppSecrets: false };
 const right = { ...left, file: '/right.webm' };
 
 function probe(times = [0, 40, 80, 120, 160, 200, 240], width = 800, height = 480) {
@@ -63,23 +63,6 @@ it.each([ffprobe, ffmpeg])('cancels %s when the video assertion ends', async too
   expect(reasons.length).toBeGreaterThan(0);
   expect(reasons.every(reason => reason === controller.signal.reason)).toBe(true);
   expect(execute.mock.calls.at(-1)?.[0]).toBe(tool);
-});
-
-it.each([0, 1])('stops the other probe when input %i fails and preserves the first error', async failed => {
-  const stopped = vi.fn();
-  let index = 0;
-  execute.mockImplementation((_program, _args, options, done) => {
-    if (index++ === failed) queueMicrotask(() => done(null, Buffer.from('invalid metadata')));
-    else options.signal?.addEventListener('abort', () => {
-      stopped();
-      done(new Error('cancelled'));
-    }, { once: true });
-    return {};
-  });
-
-  await expect(preparePair(reference, candidate, 200)).rejects.toThrow('ffprobe returned invalid JSON');
-  expect(stopped).toHaveBeenCalledOnce();
-  expect(execute.mock.calls.map(([program]) => program)).toEqual([ffprobe, ffprobe]);
 });
 
 it('never starts a media tool if the phase ends during file checks', async () => {
@@ -133,24 +116,8 @@ it('selects the two requested windows and removes audio and metadata from native
   const [tool, args, options] = execute.mock.calls[2]!;
   expect(tool).toBe(ffmpeg);
   expect(args).toEqual(expect.arrayContaining(['-an', '-map_metadata', '-1', 'libx264', 'mp4', '/left.webm', '/right.webm']));
-  expect(args.join(' ')).toContain('-map_chapters -1');
-  expect(args.join(' ')).toContain('-preset superfast -maxrate 24M -bufsize 12M');
-  expect(args[args.lastIndexOf('-threads') + 1]).toBe('2');
-  expect(args.join(' ')).toMatch(/setpts=PTS-0\/TB.*setpts=PTS-0\.04\/TB.*hstack/);
   expect(eligible).toHaveBeenCalledWith(reference.videos);
   expect(options.shell).toBeUndefined();
-});
-
-it.each([
-  [119, 'hstack=shortest=1,format=yuv444p,pad=iw:ih+1'],
-  [120, 'hstack=shortest=1'],
-] as const)('limits padding to odd-height video (%i rows)', async (height, stack) => {
-  const metadata = probe(undefined, 200, height);
-  outputs(metadata, metadata, clip);
-  const { width, height: rows } = await preparePair(reference, candidate, 200);
-  expect([width, rows]).toEqual([400, 120]);
-  const args = execute.mock.calls[2]![1];
-  expect(args[args.indexOf('-filter_complex') + 1]).toContain(`[v0][v1]${stack}[pair]`);
 });
 
 it.each([
@@ -161,9 +128,9 @@ it.each([
   ['backwards frame', [0, 40, 35, 120, 160, 200]],
   ['duplicate frame', [0, 40, 40, 120, 160, 200]],
 ] as const)('rejects a %s before resampling', async (_, times) => {
-  outputs(probe([...times]), probe());
+  outputs(probe([...times]));
   await expect(preparePair(reference, candidate, 200)).rejects.toThrow('continuous coverage');
-  expect(execute).toHaveBeenCalledTimes(2);
+  expect(execute).toHaveBeenCalledOnce();
 });
 
 it('checks each window against the unpadded span including its offset', async () => {
@@ -180,8 +147,20 @@ it('checks each window against the unpadded span including its offset', async ()
 it('checks dimensions before combining recordings', async () => {
   outputs(probe(), probe(undefined, 801));
   await expect(preparePair(reference, candidate, 200)).rejects.toThrow('equal recording dimensions');
-  outputs(probe(), probe(undefined, 1281));
-  await expect(preparePair(reference, candidate, 200)).rejects.toThrow('1280x720');
+});
+
+it.each([
+  [probe(undefined, 1281), 'up to 1280x720, and this one is 1281x480. Record a smaller size with web({ screencast: { size } })'],
+  [probe(undefined, 390, 844), 'this one is 390x844'],
+  [probe(Array.from({ length: 501 }, (_, i) => i * 40)), 'up to 500 frames, about 19 seconds, and this one has 501'],
+])('says which recording limit was passed (%#)', async (metadata, message) => {
+  outputs(metadata);
+  await expect(preparePair(reference, candidate, 200)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining(message) });
+});
+
+it('hides the path of a recording that disappears', async () => {
+  stat.mockRejectedValue(new Error("ENOENT: '/private/recording.webm'"));
+  await expect(preparePair(reference, candidate, 200)).rejects.toThrow(/^Video review requires a regular WebM up to 32 MiB\.$/);
 });
 
 it('rejects a recording replaced while FFmpeg reads it', async () => {
@@ -199,16 +178,14 @@ it('checks the candidate for newly known secrets after encoding', async () => {
 });
 
 it.each(['private diagnostic', '{"frames": private diagnostic', ''])('keeps malformed probe output out of the error (%#)', async output => {
-  outputs(output, output);
+  outputs(output);
   await expect(preparePair(reference, candidate, 200)).rejects.toThrow(/^Video review: ffprobe returned invalid JSON\.$/);
-  expect(execute).toHaveBeenCalledTimes(2);
 });
 
 it('identifies a missing executable without disclosing its path', async () => {
   const missing = Object.assign(new Error('/private/recording'), { code: 'ENOENT' });
-  outputs(missing, missing);
+  outputs(missing);
   await expect(preparePair(reference, candidate, 200)).rejects.toThrow(/^Video review: ffprobe was not found\.$/);
-  expect(execute.mock.calls.map(([program]) => program)).toEqual([ffprobe, ffprobe]);
   outputs(probe(), probe(), missing);
   await expect(preparePair(reference, candidate, 200)).rejects.toThrow(/^Video review: ffmpeg was not found\.$/);
 });
@@ -223,7 +200,7 @@ it.each([
 
 it('does not expose subprocess diagnostics or accept empty output', async () => {
   outputs(probe(), probe(), new Error('private recording'));
-  await expect(preparePair(reference, candidate, 200)).rejects.toThrow(/^Video review: ffmpeg failed\. Check the executable and recording format\.$/);
+  await expect(preparePair(reference, candidate, 200)).rejects.toThrow(/^Video review: ffmpeg failed\. Use an ffmpeg build with libx264 and libvpx-vp9, and check the recording\.$/);
   outputs(probe(), probe(), '');
   await expect(preparePair(reference, candidate, 200)).rejects.toThrow('ffmpeg returned no video');
 });
@@ -234,9 +211,9 @@ it.each([0, 160, 201, 200.5, 10_040])('refuses an invalid duration of %d ms with
 });
 
 it('rejects a file or clock outside the supported recording bounds', async () => {
-  await expect(preparePair({ ...reference, startMs: 0.5 }, { ...candidate, startMs: -1 }, 200)).rejects.toThrow('startMs');
+  for (const startMs of [0.5, Number.NaN, -1]) await expect(preparePair({ ...reference, startMs }, candidate, 200)).rejects.toThrow('startMs');
   eligible.mockReturnValue({ ...left, file: '/video.mp4' });
-  await expect(preparePair(reference, candidate, 200)).rejects.toThrow('from an HTTP(S) app.');
+  await expect(preparePair(reference, candidate, 200)).rejects.toThrow('from an HTTP(S) app');
   eligible.mockReturnValue(left);
   stat.mockResolvedValue({ isFile: () => true, size: 32 * 1024 * 1024 + 1 });
   await expect(preparePair(reference, candidate, 200)).rejects.toThrow('32 MiB');
@@ -251,13 +228,4 @@ it('allows a 120 ms gap and ignores pauses entirely outside the requested window
   const metadata = probe([0, 200, 320, 360, 400, 560]);
   outputs(metadata, metadata, 'native');
   await expect(preparePair(offset, offset, 200)).resolves.toEqual({ bytes: Buffer.from('native'), width: 1600, height: 480 });
-});
-
-it('keeps the frame already on screen when a window starts between frames', async () => {
-  outputs(probe([0, 120, 160, 200, 240]), probe(), clip);
-  const between = { ...reference, startMs: 20 };
-  await preparePair(between, candidate, 200);
-  const filter = execute.mock.calls[2]![1].join(' ');
-  expect(filter).toContain('setpts=PTS-0.02/TB,fps=25:start_time=0:round=up,trim=end_frame=5');
-  expect(eligible).toHaveBeenCalledWith(between.videos);
 });

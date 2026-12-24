@@ -1,35 +1,17 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { asSdkLanguageModel, loadAiSdkIfInstalled } from '@e2e-dev/core/lib/agent/ai-sdk';
 import { AgentError } from '@e2e-dev/core/lib/agent/error';
-import { TestError } from '@e2e-dev/core/lib/internal/errors';
+import { unsetKeyVariable } from '@e2e-dev/core/lib/agent/model/missing-credential';
+import { failureHint, isAbort, isModelRefusal } from '@e2e-dev/core/lib/agent/model/sdk';
+import { sanitizeText, TestError, withHint } from '@e2e-dev/core/lib/internal/errors';
 import { redactError } from '@e2e-dev/core/lib/run/secrecy';
-import type { ModelInstance } from '@e2e-dev/core/lib/types';
 import type { FilesV4 } from '@ai-sdk/provider';
 import type { ToolSet } from 'ai';
 import { z } from 'zod';
-import { preparePair, type VideoWindow } from './video-media.ts';
+import type { VideoAssertionOptions, VideoWindow } from '../types/expect.ts';
+import { preparePair } from './video-media.ts';
 
-interface NativeReview {
-  /** OpenAI client for both the file lifecycle and the Responses request. */
-  readonly provider: {
-    files(): unknown;
-    responses(modelId: string): ModelInstance;
-  };
-  /** A model that reads video, such as `gpt-6.3-astra`. */
-  readonly model: string;
-  /** What the candidate must do, judged against the reference. */
-  readonly prompt: string;
-  /** Send both recordings, unmasked, to this provider in one silent, side-by-side MP4. */
-  readonly allowUnredactedUpload: true;
-}
-
-export interface VideoAssertionOptions {
-  /** The recording that shows the expected behavior, from the same process. */
-  readonly reference: VideoWindow;
-  /** Common action length, from 200 to 10000 ms in 40 ms steps. */
-  readonly durationMs: number;
-  readonly native: NativeReview;
-}
+type NativeReview = VideoAssertionOptions['native'];
 
 const answer = z.object({
   outcome: z.enum(['ok', 'defect', 'uncertain']),
@@ -38,9 +20,10 @@ const answer = z.object({
   evidence: z.string(),
 });
 
-type VideoVerdict =
+type VideoVerdict = { readonly evidence: string } & (
   | { readonly outcome: 'defect'; readonly fromMs: number; readonly toMs: number }
-  | { readonly outcome: 'ok' | 'uncertain' };
+  | { readonly outcome: 'ok' | 'uncertain' }
+);
 
 type FileStore = FilesV4 & Required<Pick<FilesV4, 'deleteFile'>>;
 
@@ -61,25 +44,30 @@ function requireConsent({ allowUnredactedUpload, model, prompt }: NativeReview):
 
 async function loadVideoSdk(model: string) {
   const adapter = await import('@ai-sdk/openai').catch(() => undefined);
-  const capabilities = adapter?.openaiModelCapabilities?.(model)?.endpoints?.responses?.capabilities;
-  const videoRead = adapter?.openai?.tools?.videoRead;
-  const reads = capabilities?.inputs?.video === true && capabilities.tools?.videoRead === true;
-  const sdk = reads && videoRead ? await loadAiSdkIfInstalled() : undefined;
-  if (!sdk?.uploadFile || !videoRead) {
-    throw new AgentError('MODEL_UNAVAILABLE', 'No native video support. Check the model and ai and @ai-sdk/openai versions.');
+  const capabilities = adapter?.openaiModelCapabilities?.(model)?.endpoints.responses?.capabilities;
+  const readsVideo = capabilities?.inputs.video === true && capabilities.tools?.videoRead === true;
+  const sdk = readsVideo ? await loadAiSdkIfInstalled() : undefined;
+  if (!sdk?.uploadFile) {
+    throw new AgentError('MODEL_UNAVAILABLE', 'No native video support. Use a model that reads video, such as gpt-6.3-astra, with ai 7.0.89 and @ai-sdk/openai 4.0.134 or newer.');
   }
-  return { generateText: sdk.generateText, Output: sdk.Output, uploadFile: sdk.uploadFile, videoRead };
+  return { generateText: sdk.generateText, Output: sdk.Output, uploadFile: sdk.uploadFile };
 }
 
-function videoClient({ provider, model }: NativeReview) {
-  if (typeof provider?.files !== 'function' || typeof provider.responses !== 'function') {
-    throw new TestError('INVALID_ARGUMENT', 'Video review requires a provider with file support.');
+function providerParts({ provider, model }: NativeReview) {
+  try {
+    return { files: provider.files(), client: provider.responses(model), videoRead: provider.tools.videoRead({ execution: 'server' }) };
+  } catch {
+    throw new TestError('INVALID_ARGUMENT', 'Video review requires the OpenAI provider from @ai-sdk/openai.');
   }
-  const files = provider.files();
-  if (!isFileStore(files)) throw new TestError('INVALID_ARGUMENT', 'The provider requires file deletion and video_read support.');
-  const client = asSdkLanguageModel(provider.responses(model));
-  if (client.modelId !== model) throw new TestError('INVALID_ARGUMENT', 'The provider selected a different video model.');
-  return { files, client };
+}
+
+function videoClient(native: NativeReview) {
+  const { files, client: instance, videoRead } = providerParts(native);
+  if (!isFileStore(files)) throw new TestError('INVALID_ARGUMENT', 'The provider requires file upload and deletion support.');
+  const client = asSdkLanguageModel(instance);
+  if (client.modelId !== native.model) throw new TestError('INVALID_ARGUMENT', 'The provider selected a different video model.');
+  const tools: ToolSet = { video_read: videoRead as ToolSet[string] };
+  return { files, client, tools };
 }
 
 function reviewPrompt(prompt: string, durationMs: number): string {
@@ -90,15 +78,56 @@ function outputInvalid(message: string): AgentError {
   return new AgentError('MODEL_OUTPUT_INVALID', message);
 }
 
-function verdict({ evidence, fromMs, outcome, toMs }: z.infer<typeof answer>, durationMs: number): VideoVerdict {
-  if (!evidence.trim()) throw outputInvalid('Empty video evidence.');
+function refused(): AgentError {
+  return new AgentError('MODEL_REFUSED', 'The model refused to review the video.');
+}
+
+function httpStatus(cause: unknown): number | undefined {
+  const status = cause instanceof Error && 'statusCode' in cause ? cause.statusCode : undefined;
+  return typeof status === 'number' ? status : undefined;
+}
+
+function providerFailure(what: string, cause: unknown): AgentError {
+  const variable = unsetKeyVariable(cause);
+  if (variable !== undefined) return new AgentError('MODEL_UNAVAILABLE', `${what}: ${variable} is not set, so no request was sent.`);
+  const status = httpStatus(cause);
+  const reason = isAbort(cause) ? ' (timed out)' : '';
+  return new AgentError('MODEL_PROVIDER_FAILED', withHint(`${what}${status === undefined ? reason : ` (HTTP ${status})`}.`, failureHint(cause)));
+}
+
+function uploadFailure(cause: unknown, filename: string): AgentError {
+  const failure = providerFailure('Video upload failed', cause);
+  const status = httpStatus(cause) ?? 500;
+  if (failure.code === 'MODEL_UNAVAILABLE' || status < 500) return failure;
+  return new AgentError(failure.code, `${failure.message} Submitted filename ${filename}.`);
+}
+
+function reviewFailure(cause: unknown, signal: AbortSignal | undefined): AgentError {
+  if (cause instanceof AgentError) return cause;
+  if (signal?.aborted) return new AgentError('CANCELLED', 'Video review was cancelled.');
+  if (isModelRefusal(cause)) return refused();
+  const name = cause instanceof Error ? cause.name : '';
+  if (name === 'AI_NoObjectGeneratedError' || name === 'AI_NoOutputGeneratedError') return outputInvalid('The model returned no complete verdict.');
+  return providerFailure('Video review failed', cause);
+}
+
+const MAX_EVIDENCE = 300;
+
+function shownEvidence(evidence: string): string {
+  const text = sanitizeText(redactError(evidence.replaceAll(/\s+/g, ' ').trim()));
+  return text.length > MAX_EVIDENCE ? `${text.slice(0, MAX_EVIDENCE)}...` : text;
+}
+
+function verdict({ evidence: said, fromMs, outcome, toMs }: z.infer<typeof answer>, durationMs: number): VideoVerdict {
+  const evidence = shownEvidence(said);
+  if (!evidence) throw outputInvalid('Empty video evidence.');
   if (outcome !== 'defect') {
     if (fromMs !== null || toMs !== null) throw outputInvalid('Invalid defect interval.');
-    return { outcome };
+    return { outcome, evidence };
   }
   if (fromMs === null || toMs === null) throw outputInvalid('Invalid defect interval.');
   if (fromMs < 0 || fromMs >= toMs || toMs > durationMs) throw outputInvalid('Invalid defect interval.');
-  return { outcome, fromMs, toMs };
+  return { outcome, fromMs, toMs, evidence };
 }
 
 async function deleteUpload(files: FileStore, file: Record<string, string>, fileId: string | undefined): Promise<boolean> {
@@ -119,9 +148,8 @@ function deletionFailure(filename: string, fileId: string | undefined, failure: 
 export async function reviewVideo(candidate: VideoWindow, options: VideoAssertionOptions, signal?: AbortSignal): Promise<VideoVerdict> {
   const { reference, durationMs, native } = options;
   requireConsent(native);
-  const { generateText, Output, uploadFile, videoRead } = await loadVideoSdk(native.model);
-  const tools: ToolSet = { video_read: videoRead({ execution: 'server' }) as ToolSet[string] };
-  const { client, files } = videoClient(native);
+  const { generateText, Output, uploadFile } = await loadVideoSdk(native.model);
+  const { client, files, tools } = videoClient(native);
   signal?.throwIfAborted();
   const video = await preparePair(reference, candidate, durationMs, signal);
   signal?.throwIfAborted();
@@ -130,7 +158,7 @@ export async function reviewVideo(candidate: VideoWindow, options: VideoAssertio
     api: files, data: video.bytes, filename, mediaType: 'video/mp4',
     providerOptions: { openai: { purpose: 'user_data', expiresAfter: 3600 } },
     abortSignal: AbortSignal.timeout(15_000),
-  }).catch(() => { throw new AgentError('MODEL_PROVIDER_FAILED', `Video upload failed. Submitted filename ${filename}.`); });
+  }).catch((cause: unknown) => { throw uploadFailure(cause, filename); });
   const file = uploaded.providerReference;
   let fileId: string | undefined;
 
@@ -148,16 +176,16 @@ export async function reviewVideo(candidate: VideoWindow, options: VideoAssertio
       ] }],
       output: Output.object({ schema: answer }),
       maxRetries: 0, maxOutputTokens: 3000,
+      telemetry: { isEnabled: false },
       abortSignal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     });
+    if (reply.finishReason === 'content-filter') throw refused();
     if (reply.finishReason !== 'stop') throw outputInvalid('Incomplete review.');
     verifyReads(reply.toolCalls, reply.toolResults, fileId, durationMs, video);
     return verdict(reply.output, durationMs);
   }
 
-  const result = await assess().catch((error: unknown) => error instanceof AgentError
-    ? error
-    : new AgentError('MODEL_PROVIDER_FAILED', 'Video review failed or returned incomplete evidence.'));
+  const result = await assess().catch((error: unknown) => reviewFailure(error, signal));
   const failure = result instanceof AgentError ? result : undefined;
   if (!await deleteUpload(files, file, fileId)) throw deletionFailure(filename, fileId, failure);
   if (result instanceof AgentError) throw result;

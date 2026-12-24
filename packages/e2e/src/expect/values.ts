@@ -1,7 +1,7 @@
 import { types } from 'node:util';
 import { DEFAULT_PASS_OPTIONS } from '@e2e-dev/core/lib/config/validate';
-import { requireOutsideRead } from '@e2e-dev/core/lib/run/operation-scope';
 import { currentAttempt } from './attempt.ts';
+import { currentPollScope, requireOutsideRead } from './poll-scope.ts';
 import { AgentError } from '@e2e-dev/core/lib/agent/error';
 import { errorMessage, hasCallerCause, TestError } from '@e2e-dev/core/lib/internal/errors';
 import { rejectUnknownOptions } from '@e2e-dev/core/lib/internal/options';
@@ -12,9 +12,7 @@ import { runningSuiteHook } from '../internal/test-timeout.ts';
 import { toTextPattern } from '@e2e-dev/core/lib/internal/text';
 import { printableUrl } from '@e2e-dev/core/lib/internal/urls';
 import type { PassOptions, StandardSchemaV1, WebResponse } from '@e2e-dev/core/lib/types';
-import type { Class, NegatedPromisedValueExpectation, NegatedValueExpectation, PromisedValueExpectation, PropertyPath, ThrowExpectation, ValueExpectation, ValueMatcherName } from '../types/expect.ts';
-import type { VideoWindow } from './video-media.ts';
-import type { VideoAssertionOptions } from './video-review.ts';
+import type { Class, NegatedPromisedValueExpectation, NegatedValueExpectation, PromisedValueExpectation, PropertyPath, ThrowExpectation, ValueExpectation, ValueMatcherName, VideoAssertionOptions, VideoWindow } from '../types/expect.ts';
 import { isRuntimeSkip } from '../internal/skip.ts';
 import { format, formatStrict, isError } from './format.ts';
 import { isCloseTo, validDigits } from './close-to.ts';
@@ -72,7 +70,8 @@ class ValueExpectationImpl<T> implements ValueExpectation<T>, NegatedValueExpect
     const label = `expect(...).${this.negated ? 'not.' : ''}toHaveVideo()`;
     return track(label, async (trackSignal) => {
       requireOutsideRead(label);
-      const signal = anySignal([trackSignal, (currentAttempt() ?? runningSuiteHook())?.budget.signal]);
+      const context = currentAttempt() ?? runningSuiteHook();
+      const signal = anySignal([trackSignal, context?.budget.signal]);
       rejectUnknownOptions(label, options, ['reference', 'durationMs', 'native']);
       if (!options?.native) throw new TestError('INVALID_ARGUMENT', `${label} requires native video review.`);
       rejectUnknownOptions(`${label} native`, options.native, ['provider', 'model', 'prompt', 'allowUnredactedUpload']);
@@ -80,13 +79,17 @@ class ValueExpectationImpl<T> implements ValueExpectation<T>, NegatedValueExpect
       const candidate = { ...this.actual };
       const request = { ...options, reference: { ...options.reference }, native: { ...options.native } };
       const { reviewVideo } = await import('./video-review.ts');
-      signal?.throwIfAborted();
-      const result = await reviewVideo(candidate, request, signal);
-      if (result.outcome === 'uncertain') throw new AgentError('ASSERTION_INCONCLUSIVE', withMessage(this.message, `${label} failed because the video review was uncertain.`));
+      const review = reviewVideo(candidate, request, signal).catch((error: unknown) => {
+        if (signal?.aborted && error instanceof AgentError && error.code !== 'CANCELLED') context?.recordSecondaryError(error);
+        throw error;
+      });
+      currentPollScope()?.holdForCleanup(review);
+      const result = await review;
+      if (result.outcome === 'uncertain') throw new AgentError('ASSERTION_INCONCLUSIVE', withMessage(this.message, `${label} failed because the video review was uncertain: ${result.evidence}`));
       if (result.outcome === 'defect') {
-        if (!this.negated) this.fail(`${label} found a defect from ${result.fromMs} to ${result.toMs} ms.`);
+        if (!this.negated) this.fail(`${label} found a defect from ${result.fromMs} to ${result.toMs} ms after startMs: ${result.evidence}`);
       } else if (this.negated) {
-        this.fail(`${label} found no defect.`);
+        this.fail(`${label} found no defect: ${result.evidence}`);
       }
     });
   }

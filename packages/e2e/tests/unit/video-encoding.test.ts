@@ -7,7 +7,7 @@ import { preparePair } from '../../src/expect/video-media.ts';
 
 vi.mock('@e2e-dev/core/lib/run/recordings', () => ({
   recordedVideoInfo: ([video]: [{ path: string }]) => ({
-    file: video.path, capturedMs: 1000, http: true, hasAppSecrets: false,
+    file: video.path, capturedMs: 1000, hasAppSecrets: false,
   }),
 }));
 
@@ -50,6 +50,28 @@ it.skipIf(!supported).each([120, 119])('omits out-of-window chapters and encodes
     expect(gray).toHaveLength(400 * 120);
     expect(gray.subarray(0, 400 * height).every(pixel => pixel > 220)).toBe(true);
     expect(gray.subarray(400 * height).every(pixel => pixel < 30)).toBe(true);
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it.skipIf(!supported)('puts the reference on the left and starts each side at its own time', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'e2e-encode-'));
+  try {
+    vi.stubEnv('E2E_FFMPEG_PATH', ffmpeg);
+    const turnsBlackAt = (seconds: number, startMs: number) => {
+      const file = path.join(dir, `${startMs}.webm`);
+      execFileSync(ffmpeg, [
+        '-v', 'error', '-f', 'lavfi', '-i', `color=white:size=200x120:rate=25:duration=1,drawbox=color=black:t=fill:enable='gte(t,${seconds})'`,
+        '-c:v', 'libvpx-vp9', '-speed', '8', '-threads', '1', file,
+      ]);
+      return { videos: [{ path: file, startedAt: new Date(0).toISOString() }] as const, startMs };
+    };
+    const { bytes } = await preparePair(turnsBlackAt(0.4, 320), turnsBlackAt(0.6, 480), 200);
+    const gray = execFileSync(ffmpeg, ['-v', 'error', '-i', 'pipe:0', '-pix_fmt', 'gray', '-f', 'rawvideo', 'pipe:1'], { input: bytes });
+    const shade = (frame: number, x: number) => gray[frame * 400 * 120 + 60 * 400 + x]! > 128 ? 'W' : 'b';
+    expect(Array.from({ length: 5 }, (_, frame) => shade(frame, 100) + shade(frame, 300))).toEqual(['WW', 'WW', 'bW', 'bb', 'bb']);
   } finally {
     vi.unstubAllEnvs();
     rmSync(dir, { recursive: true, force: true });

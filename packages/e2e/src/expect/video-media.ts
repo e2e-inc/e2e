@@ -6,18 +6,14 @@ import { ConfigurationError, TestError } from '@e2e-dev/core/lib/internal/errors
 import { recordedVideoInfo } from '@e2e-dev/core/lib/run/recordings';
 import type { RecordedVideo } from '@e2e-dev/core/lib/types';
 import { z } from 'zod';
-
-export interface VideoWindow {
-  /** The original array from screen.stopRecording(), with one local WebM. */
-  readonly videos: readonly RecordedVideo[];
-  /** Start of the aligned action on this recording's own clock. */
-  readonly startMs: number;
-}
+import type { VideoWindow } from '../types/expect.ts';
 
 const metadata = z.object({
-  streams: z.tuple([z.object({ width: z.number().int().positive().max(1280), height: z.number().int().positive().max(720) })]),
-  frames: z.array(z.object({ best_effort_timestamp_time: z.string().trim().min(1).transform(Number).pipe(z.number().nonnegative()) })).min(2).max(500),
+  streams: z.tuple([z.object({ width: z.number().int().positive(), height: z.number().int().positive() })]),
+  frames: z.array(z.object({ best_effort_timestamp_time: z.string().trim().min(1).transform(Number).pipe(z.number().nonnegative()) })).min(2),
 });
+
+const MAX_FRAMES = 500;
 
 const TOOL_TIMEOUT_MS = 15_000;
 
@@ -29,7 +25,7 @@ function toolFailure(tool: string, error: { readonly code?: unknown; readonly ki
   if (error.code === 'ENOENT') return new ConfigurationError('UNSUPPORTED_CAPABILITY', `Video review: ${tool} was not found.`);
   if (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return new TestError('ACTION_FAILED', `Video review: ${tool} exceeded the output limit.`);
   if (error.killed) return new TestError('ACTION_FAILED', `Video review: ${tool} timed out after ${TOOL_TIMEOUT_MS / 1000} seconds.`);
-  return new TestError('ACTION_FAILED', `Video review: ${tool} failed. Check the executable and recording format.`);
+  return new TestError('ACTION_FAILED', `Video review: ${tool} failed. Use an ffmpeg build with libx264 and libvpx-vp9, and check the recording.`);
 }
 
 function run(tool: string, program: string, args: string[], signal?: AbortSignal): Promise<Buffer> {
@@ -53,9 +49,8 @@ function input(file: string): string[] {
 
 function uploadableRecording(videos: readonly RecordedVideo[]) {
   const recording = recordedVideoInfo(videos);
-  if (!recording?.http) return undefined;
-  if (recording.hasAppSecrets !== false) {
-    throw new AgentError('POLICY_DENIED', 'Video review cannot upload video from a process with known app secrets.');
+  if (recording?.hasAppSecrets) {
+    throw new AgentError('POLICY_DENIED', 'Video review cannot upload video from a process with known app secrets. Run this test on its own, with a config that has no secrets or app password.');
   }
   return recording;
 }
@@ -63,7 +58,7 @@ function uploadableRecording(videos: readonly RecordedVideo[]) {
 function sourceWindow({ videos, startMs: start }: VideoWindow, durationMs: number) {
   if (!Number.isSafeInteger(start) || start < 0) throw invalid('needs a nonnegative integer startMs.');
   const recording = uploadableRecording(videos);
-  if (!recording?.file.endsWith('.webm')) throw invalid('requires an original single local WebM from an HTTP(S) app.');
+  if (!recording?.file.endsWith('.webm')) throw invalid('requires the unchanged array screen.stopRecording() returned, with one WebM the web engine recorded from an HTTP(S) app.');
   const { file, capturedMs } = recording;
   const end = start + durationMs;
   if (!Number.isFinite(capturedMs) || end > capturedMs) {
@@ -75,8 +70,8 @@ function sourceWindow({ videos, startMs: start }: VideoWindow, durationMs: numbe
 type SourceWindow = ReturnType<typeof sourceWindow>;
 
 async function inspect({ videos, file, start, end }: SourceWindow, ffprobe: string, signal?: AbortSignal) {
-  const info = await lstat(file);
-  if (!info.isFile() || info.size > 32 * 1024 * 1024) throw invalid('requires a regular WebM up to 32 MiB.');
+  const info = await lstat(file).catch(() => undefined);
+  if (!info?.isFile() || info.size > 32 * 1024 * 1024) throw invalid('requires a regular WebM up to 32 MiB.');
   const bytes = await run('ffprobe', ffprobe, [
     '-v', 'error', '-select_streams', 'v', '-show_entries', 'frame=best_effort_timestamp_time:stream=width,height',
     '-of', 'json', ...input(file),
@@ -88,8 +83,14 @@ async function inspect({ videos, file, start, end }: SourceWindow, ffprobe: stri
     throw new TestError('ACTION_FAILED', 'Video review: ffprobe returned invalid JSON.');
   }
   const parsed = metadata.safeParse(data);
-  if (!parsed.success) throw invalid('requires one video stream up to 1280x720 and at most 500 frames.');
+  if (!parsed.success) throw invalid('requires one readable video stream with at least two frames.');
   const { streams: [stream], frames } = parsed.data;
+  if (stream.width > 1280 || stream.height > 720) {
+    throw invalid(`accepts recordings up to 1280x720, and this one is ${stream.width}x${stream.height}. Record a smaller size with web({ screencast: { size } }).`);
+  }
+  if (frames.length > MAX_FRAMES) {
+    throw invalid(`accepts recordings up to ${MAX_FRAMES} frames, about 19 seconds, and this one has ${frames.length}. Start recording just before the action.`);
+  }
   const times = frames.map(frame => Math.round(frame.best_effort_timestamp_time * 1000));
   if (
     times[0]! > start || times.at(-1)! < end - 40 ||
@@ -111,17 +112,6 @@ async function encoderTools() {
   return { ffmpeg, ffprobe };
 }
 
-async function inspectBoth(before: SourceWindow, after: SourceWindow, ffprobe: string, signal?: AbortSignal) {
-  const probes = new AbortController();
-  const probeSignal = signal ? AbortSignal.any([signal, probes.signal]) : probes.signal;
-  try {
-    return await Promise.all([inspect(before, ffprobe, probeSignal), inspect(after, ffprobe, probeSignal)]);
-  } catch (error) {
-    probes.abort();
-    throw error;
-  }
-}
-
 export async function preparePair(reference: VideoWindow, candidate: VideoWindow, durationMs: number, signal?: AbortSignal) {
   if (!Number.isInteger(durationMs) || durationMs < 200 || durationMs > 10_000 || durationMs % 40 !== 0) {
     throw invalid('needs a durationMs of 200 to 10000 in 40 ms steps.');
@@ -129,7 +119,8 @@ export async function preparePair(reference: VideoWindow, candidate: VideoWindow
   const before = sourceWindow(reference, durationMs);
   const after = sourceWindow(candidate, durationMs);
   const { ffmpeg, ffprobe } = await encoderTools();
-  const [left, right] = await inspectBoth(before, after, ffprobe, signal);
+  const left = await inspect(before, ffprobe, signal);
+  const right = await inspect(after, ffprobe, signal);
   if (left.width !== right.width || left.height !== right.height) throw invalid('requires equal recording dimensions.');
   const count = durationMs / 40;
   const filter = [left, right].map((side, i) =>
