@@ -2577,20 +2577,20 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   private async whileSuspended<T>({ appId, signal, timeoutMs }: StateBackendCall, capture: () => Promise<T>): Promise<T> {
     const budget = waitDeadline(timeoutMs);
     const wait = new Deadline(Math.min(SUSPEND_WAIT_CAP_MS, timeoutMs / 3));
-    const attempt = <R>(label: string, until: Deadline, run: (client: AgentDeviceClient) => Promise<R>): Promise<R | undefined> => {
+    const attempt = <R>(label: string, until: Deadline, run: (client: AgentDeviceClient, cutoff: AbortSignal) => Promise<R>): Promise<R | undefined> => {
       if (until.expired()) return Promise.resolve(undefined);
       const cutoff = AbortSignal.any([signal, AbortSignal.timeout(Math.ceil(until.remaining()))]);
-      return raceAbort(() => this.appCommand(label, run, cutoff), cutoff, label).catch(() => undefined);
+      return raceAbort(() => this.appCommand(label, (client) => run(client, cutoff), cutoff), cutoff, label).catch(() => undefined);
     };
     const runningState = async (): Promise<string | undefined> => {
       if (this.handle?.launched.has(appId) !== true) return 'notRunning';
-      const read = await attempt('app state', wait, (client) => client.command.appState({}));
+      const read = await attempt('app state', wait, (client, cutoff) => client.command.appState({ signal: cutoff }));
       if (read === undefined) return undefined;
       return read.platform === 'ios' && read.appBundleId === appId ? read.state : 'notRunning';
     };
     let state = await runningState();
     if (state !== 'runningForeground') return capture();
-    await attempt('home', wait, (client) => client.command.home(this.selection()));
+    await attempt('home', wait, (client, cutoff) => client.command.home({ ...this.selection(), signal: cutoff }));
     const mayStillBeRunning = (read: string | undefined): boolean =>
       read === undefined || read === 'runningForeground' || read === 'runningBackground';
     while (!signal.aborted && mayStillBeRunning(state) && !wait.expired()) {
@@ -2600,7 +2600,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     try {
       return await capture();
     } finally {
-      await attempt(`open ${appId}`, budget, (client) => client.apps.open({ app: appId, ...this.selection(), snapshot: false }));
+      await attempt(`open ${appId}`, budget, (client, cutoff) => client.apps.open({ app: appId, ...this.selection(), snapshot: false, signal: cutoff }));
     }
   }
 

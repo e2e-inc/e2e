@@ -196,7 +196,7 @@ describe('iOS simulator state capture and restore', () => {
       const opened = h.fake.calls.length;
       const commands = (): [string, unknown][] => h.fake.calls.slice(opened)
         .filter(({ method }) => method === 'command.home' || method === 'apps.open')
-        .map(({ method, args }) => [method, args]);
+        .map(({ method, args }) => [method, withoutSignal(args)]);
       const save = async (timeoutMs?: number, signal?: AbortSignal): Promise<string[]> => {
         const saved = await h.handle.storage!.get(stateCall(timeoutMs, signal));
         return listTarPaths(((await parseMobileAppState(saved, 'ios', appId)) as IosAppStateData).containerTar);
@@ -208,6 +208,9 @@ describe('iOS simulator state capture and restore', () => {
     const slow = (ms: number): Promise<void> => new Promise((resolve) => {
       setTimeout(resolve, ms);
     });
+
+    const withoutSignal = (args: unknown): unknown =>
+      Object.fromEntries(Object.entries(args as object).filter(([key]) => key !== 'signal'));
 
     const home = ['command.home', { platform: 'ios' }];
     const reopen = ['apps.open', { app: appId, platform: 'ios', snapshot: false }];
@@ -351,6 +354,39 @@ describe('iOS simulator state capture and restore', () => {
       await h.handle.closeApp!(stateCall());
       expect(commands()).toEqual([home]);
     }, 5_000);
+
+    it('stops waiting once iOS says the app is not running', async () => {
+      const { commands, save } = await openedApp(['runningForeground', 'notRunning']);
+      await save(30_000);
+      expect(commands()).toEqual([home, reopen]);
+    }, 5_000);
+
+    it('stops waiting once the handle closes', async () => {
+      const { h, commands, save } = await openedApp(['runningForeground', 'runningBackground']);
+      const saving = save(30_000).catch(() => undefined);
+      await vi.waitFor(() => expect(commands()).toEqual([home]));
+      await h.surface.close({ signal: new AbortController().signal, timeoutMs: 5_000 });
+      await saving;
+    }, 5_000);
+
+    it('cancels in agent-device a reopen that the save stops waiting for', async () => {
+      const { h, save } = await openedApp(['runningForeground', 'runningBackgroundSuspended']);
+      let sent: AbortSignal | undefined;
+      let release = (): void => undefined;
+      const stuck = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      h.fake.respond('apps.open', (options) => {
+        sent = (options as { signal?: AbortSignal }).signal;
+        return stuck;
+      });
+      try {
+        await save(1_500);
+        await vi.waitFor(() => expect(sent?.aborted).toBe(true));
+      } finally {
+        release();
+      }
+    });
 
     it('asks for no state before the app is opened', async () => {
       const sim = makeSimulatorLayout('UDID-1', 'APP-1');

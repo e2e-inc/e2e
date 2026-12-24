@@ -607,12 +607,13 @@ because cleanup would wipe data on a device you already have open.
   task. The wait counts toward the call's timeout, so a capture that no
   longer fits fails with `ACTION_FAILED` (`operation timed out`) and can
   leave the app on the home screen. If the app can't be brought back, or no
-  time is left to try, the capture still succeeds and the app stays there.
-  Capture reads the app container, App Groups and preferences, using
-  `sqlite3 .backup` for databases. Restore replaces the **whole simulator
-  keychain** and cleanup resets it. Keep the app installed until cleanup
-  finishes. If you uninstall it, the worker can't verify App Group cleanup
-  and blocks reuse. Reinstall the same build before retrying cleanup.
+  time is left to try, the capture still succeeds, and the app can stay
+  there or come back a moment later. Capture reads the app container, App
+  Groups and preferences, using `sqlite3 .backup` for databases. Restore
+  replaces the **whole simulator keychain** and cleanup resets it. Keep the
+  app installed until cleanup finishes. If you uninstall it, the worker
+  can't verify App Group cleanup and blocks reuse. Reinstall the same build
+  before retrying cleanup.
 - **Android:** User 0 must be active. Capture stops the app and reads
   `/data/data/<package>` through `run-as` or root, excluding `cache`,
   `code_cache`, and `lib`. Save last or call `app.open()` again. Restore and
