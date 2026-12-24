@@ -392,6 +392,10 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
                     record('back', handle, call);
                     calls.push({ kind: 'session', handle: index, method: 'back' });
                   },
+                  async closeApp(call: EngineCall) {
+                    record('closeApp', handle, call);
+                    sceneOf(handle, call)?.close();
+                  },
                   async reset(call: EngineCall) {
                     record('reset', handle, call);
                     calls.push({ kind: 'session', handle: index, method: 'reset' });

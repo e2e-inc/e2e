@@ -121,7 +121,7 @@ export function prepare<E extends LaunchEngine>(engine: E, options: PrepareOptio
   checkEngine(engine, 'prepare', options.services);
   registerEngineRedactions([engine]);
   rejectUnknownOptions('prepare', options, RUNTIME_KEYS);
-  if (Object.values(options.secrets ?? {}).some((value) => typeof value !== 'function')) noteAppSecret();
+  if (Object.keys(options.secrets ?? {}).length > 0) noteAppSecret();
   const startup = new AbortController();
   const startupCleanup: ClosingFailure[] = [];
   const opening = new Map<Promise<Context>, AbortController>();

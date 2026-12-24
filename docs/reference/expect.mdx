@@ -568,16 +568,17 @@ Before the first run:
   the same directory. The matcher never searches `PATH`. Both programs read the
   full unmasked recordings.
 - Run the test in its own process, with a config that has no `secrets` or app
-  password: `e2e run --config video.config.ts tests/motion.e2e.ts`. Once e2e
-  learns an app secret, used or not, it refuses uploads until the process ends.
-  A value passed only through a `server()` `env` does not count as an app
-  secret. Declare it under `secrets` too.
+  password: `e2e run --config video.config.ts tests/motion.e2e.ts`. Once a
+  config declares an app secret or e2e learns one, used or not, e2e refuses
+  uploads until the process ends. A value passed only through a `server()`
+  `env` does not count as an app secret. Declare it under `secrets` too.
 
-<Fold title="Video assertion limits, errors and cleanup">
+<Accordion title="Video assertion limits, errors and cleanup">
 
 **Limits**
 
-- Each window must end by the time you call `screen.stopRecording()`.
+- Each window must end by the time you call `screen.stopRecording()` or close
+  the recorded page. The matcher does not notice a page that closes itself.
 - Each recording is one local WebM of an HTTP or HTTPS app, up to 1280 by 720
   and 32 MiB. For a larger or taller viewport, record a smaller size with
   `web({ screencast: { size } })`. Both recordings need equal dimensions.
@@ -593,7 +594,7 @@ Before the first run:
 | `INVALID_ARGUMENT` | An option or recording is outside the limits, or the call is inside a `toPass` or `expect.poll` callback, which stops the retries |
 | `UNSUPPORTED_CAPABILITY` | `E2E_FFMPEG_PATH` or `ffprobe` is missing |
 | `ACTION_FAILED` | `ffmpeg` or `ffprobe` failed or ran for more than 15 seconds |
-| `POLICY_DENIED` | e2e knows an app secret |
+| `POLICY_DENIED` | The process has declared or learned an app secret |
 | `MODEL_UNAVAILABLE` | The SDK or model does not support video, or the API key is not set |
 | `MODEL_PROVIDER_FAILED` | The upload or review failed, or the provider did not confirm the deletion |
 | `MODEL_OUTPUT_INVALID`, `MODEL_REFUSED` | The model skipped frames, gave no valid verdict, or refused |
@@ -620,7 +621,7 @@ Before the first run:
   uploaded file ID. Providers can rename files, so hash each possible file ID
   as UTF-8 with no trailing newline to find the clip.
 
-</Fold>
+</Accordion>
 
 ### browser matchers
 

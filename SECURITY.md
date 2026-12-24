@@ -225,11 +225,11 @@ full list, integrations and reporters included, is under
 - Experimental `expect(candidate).toHaveVideo()` sends your prompt and both
   unmasked windows to the provider you supply. It requires
   `allowUnredactedUpload: true` and native video support. It refuses uploads
-  from file apps, hosted links, edited recordings, and any process where e2e
-  has learned an app secret, even after the session closes. It requests
-  deletion after review, including when the test times out, and records in
-  the report a deletion the provider does not confirm. Use synthetic footage only, and a
-  trusted `ffmpeg` and `ffprobe`: they read the full unmasked recordings
+  from file apps, hosted links, edited recordings, and any process that has
+  declared or learned an app secret, even after the session closes. It requests
+  deletion after review, including when the test times out, and records in the
+  report a deletion the provider does not confirm. Use synthetic footage only,
+  and a trusted `ffmpeg` and `ffprobe`: they read the full unmasked recordings
 - readiness probes against the `server()` services the runner starts
 - Chrome for Testing at `storage.googleapis.com` for missing Chromium builds
 - `downloads.e2e.com` for missing standalone Firefox and WebKit `e2e-browser`
@@ -240,8 +240,8 @@ full list, integrations and reporters included, is under
   the archive against a pinned SHA-256 hash before installing it
 - the app under test, and whatever that app itself loads
 
-`e2e run --ai-trace` writes every model call to a local file. Nothing uploads
-it.
+`e2e run --ai-trace` writes every model call, except a `toHaveVideo` review, to
+a local file. Nothing uploads it.
 
 ## Known non-goals
 

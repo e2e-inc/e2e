@@ -47,6 +47,7 @@ export function recordedVideoInfo(videos: readonly RecordedVideo[]) {
 interface Span {
   readonly index: number;
   readonly stem: string;
+  endedAt?: number;
 }
 
 class SessionRecordings {
@@ -60,6 +61,10 @@ class SessionRecordings {
 
   get spanRunning(): boolean {
     return typeof this.holder === 'object';
+  }
+
+  pageEnding(): void {
+    if (typeof this.holder === 'object') this.holder.endedAt ??= Date.now();
   }
 
   async startAttemptVideo(operation: EngineCall): Promise<void> {
@@ -138,16 +143,16 @@ class SessionRecordings {
       throw new TestError('ACTION_FAILED', 'nothing was shown while recording');
     }
     const result: readonly [RecordedVideo, ...RecordedVideo[]] = [first, ...rest];
-    this.rememberSpan(result, stopRequestedAt);
+    this.rememberSpan(result, span.endedAt ?? stopRequestedAt);
     return { ids, videos: result };
   }
 
-  private rememberSpan(videos: readonly [RecordedVideo, ...RecordedVideo[]], stopRequestedAt: number): void {
+  private rememberSpan(videos: readonly [RecordedVideo, ...RecordedVideo[]], endedAt: number): void {
     const [video, ...others] = videos;
     if (others.length > 0 || !('path' in video) || !/^https?:/.test(this.session.baseUrl?.href ?? '')) return;
     const stamp = recordingStamp(video.path);
     if (stamp === undefined) return;
-    const capturedMs = stopRequestedAt - Date.parse(video.startedAt);
+    const capturedMs = endedAt - Date.parse(video.startedAt);
     recordingFacts().set(videos, { file: video.path, stamp, capturedMs });
   }
 }
@@ -161,6 +166,10 @@ export function sessionRecordings(session: TargetSession, targetName: string): S
     recordingsBySession.set(session, recordings);
   }
   return recordings;
+}
+
+export function recordedPageEnding(session: TargetSession): void {
+  recordingsBySession.get(session)?.pageEnding();
 }
 
 function fileStem(name: string | undefined): string {

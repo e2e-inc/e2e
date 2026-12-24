@@ -69,8 +69,8 @@ const denyReview = `
   await assert.rejects(expect(side).toHaveVideo({ reference: side, durationMs: 200, native }), reason);
   assert.equal(calls, 0);`;
 
-it.each(['static', 'prepared password', 'prepared secret', 'after', 'late'])('denies uploads after a launch with an app secret closes (%s)', async when => {
-  const test = `import { expect, secrets, test } from 'e2e';
+it.each(['static', 'unused provider', 'prepared password', 'prepared provider', 'restored'])('denies uploads after a launch with an app secret closes (%s)', async when => {
+  const test = `import { expect, test } from 'e2e';
 import { createOpenAI } from '@ai-sdk/openai';
 import { launch, prepare } from '@e2e-dev/core';
 import { recordedVideoInfo } from '@e2e-dev/core/lib/run/recordings';
@@ -86,32 +86,16 @@ test('closed launch', { video: 'off' }, async ({ app, screen }) => {
   secrecy.registerProviderKey('video', 'synthetic-model-provider-key');
   assert.equal(recordedVideoInfo(clean)?.hasAppSecrets, false);
 
-  const peer = createFakeEngine({ scene: () => [{ id: 'code', role: 'textbox', name: 'Code', value: '' }] });
-  const started = Promise.withResolvers();
-  const release = Promise.withResolvers();
-  const code = when === 'static' ? 'fixture-only-code' : async () => {
-    started.resolve();
-    if (when === 'late') await release.promise;
-    return 'fixture-only-code';
-  };
+  const peer = createFakeEngine({ scene: () => [] });
+  const never = () => assert.fail('the secret was read');
   if (when === 'prepared password') {
     await using owner = prepare({ ...peer.engine, redactions: () => [{ name: 'app-password', values: ['fixture-only-password'] }] });
-  } else if (when === 'prepared secret') {
-    await using owner = prepare(peer.engine, { secrets: { CODE: 'fixture-only-code' } });
+  } else if (when === 'prepared provider') {
+    await using owner = prepare(peer.engine, { secrets: { CODE: never } });
+  } else if (when === 'restored') {
+    secrecy.adoptSecrets(secrecy.sessionLedger({}, new Map()), [['CODE', 'fixture-only-code']]);
   } else {
-    await using other = await launch(peer.engine, { secrets: { CODE: code } });
-    await other.app.open();
-    const filled = when === 'static' ? undefined : other.screen.getByLabel('Code').fill(secrets.get('CODE'));
-    if (when === 'late') {
-      await started.promise;
-      const settled = filled.catch(() => undefined);
-      await other.dispose();
-      release.resolve();
-      await settled;
-      await new Promise(resolve => setImmediate(resolve));
-      assert.equal(secrecy.processSecrets.redact('fixture-only-code'), '<secret:CODE>');
-    }
-    await filled?.catch(() => undefined);
+    await using other = await launch(peer.engine, { secrets: { CODE: when === 'static' ? 'fixture-only-code' : never } });
   }
   const videos = clean;
   const side = { videos, startMs: 0 };
@@ -184,6 +168,35 @@ it.each([
   ${nativeReview}
   const side = { videos, startMs: 0 };
   await assert.rejects(expect(side).toHaveVideo({ reference: side, durationMs: ${durationMs}, native }), ${String(reason)});
+  assert.equal(calls, 0);
+});`;
+  const { project, outcome } = await runProject({ 'tests/video.e2e.ts': test }, { config: engineConfig(fake.engine) });
+  try {
+    const attempt = resultByTitle(outcome, 'check recording').attempts[0]!;
+    expect(attempt.status, JSON.stringify(attempt.error)).toBe('passed');
+  } finally {
+    project.cleanup();
+  }
+});
+
+it.each([
+  ['app.close()', /continuous coverage up to the end/],
+  ['context.storage.clear()', /continuous coverage up to the end/],
+  ['context.storage.set(await context.storage.get())', /continuous coverage up to the end/],
+  ['screen.close()', /continuous coverage up to the end/],
+  ['(await context.newScreen()).close()', /set E2E_FFMPEG_PATH/],
+])('ends coverage only when %s closes the recorded page', async (close, reason) => {
+  const fake = createFakeEngine({ video: true, screens: { open: true }, navigation: true, storage: true });
+  const test = `${recording.replace('async ({ app, screen })', 'async ({ app, context, screen })').replace('await screen.startRecording();', `await screen.startRecording();
+  await new Promise(resolve => setTimeout(resolve, 300));
+  await ${close};
+  await new Promise(resolve => setTimeout(resolve, 700));`)}
+  delete process.env.E2E_FFMPEG_PATH;
+  ${nativeReview}
+  const side = { videos, startMs: 0 };
+  const compare = durationMs => expect(side).toHaveVideo({ reference: side, durationMs, native });
+  await assert.rejects(compare(200), /set E2E_FFMPEG_PATH/);
+  await assert.rejects(compare(800), ${String(reason)});
   assert.equal(calls, 0);
 });`;
   const { project, outcome } = await runProject({ 'tests/video.e2e.ts': test }, { config: engineConfig(fake.engine) });

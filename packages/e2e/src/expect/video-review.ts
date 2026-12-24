@@ -145,10 +145,12 @@ async function deleteUpload(files: FileStore, file: Record<string, string>, file
   }
 }
 
-function deletionFailure(filename: string, fileId: string | undefined, failure: AgentError | undefined): AgentError {
+function deletionFailure(filename: string, fileId: string | undefined, result: VideoVerdict | AgentError): AgentError {
   const fingerprint = typeof fileId === 'string' && fileId ? ` File ID SHA-256 ${createHash('sha256').update(fileId).digest('hex')}.` : '';
-  const reason = failure === undefined ? '' : `${failure.message} `;
-  return new AgentError('MODEL_PROVIDER_FAILED', `${reason}Video upload deletion was not confirmed. Submitted filename ${filename}.${fingerprint}`);
+  const reason = result instanceof AgentError ? `${result.message} ` : '';
+  const range = 'fromMs' in result ? ` from ${result.fromMs} to ${result.toMs} ms` : '';
+  const answered = result instanceof AgentError ? '' : ` The review answered ${result.outcome}${range}: ${result.evidence}`;
+  return new AgentError('MODEL_PROVIDER_FAILED', `${reason}Video upload deletion was not confirmed. Submitted filename ${filename}.${fingerprint}${answered}`);
 }
 
 export async function reviewVideo(candidate: VideoWindow, options: VideoAssertionOptions, signal?: AbortSignal): Promise<VideoVerdict> {
@@ -188,8 +190,7 @@ export async function reviewVideo(candidate: VideoWindow, options: VideoAssertio
   }
 
   const result = await assess().catch((error: unknown) => reviewFailure(error, signal));
-  const failure = result instanceof AgentError ? result : undefined;
-  if (!await deleteUpload(files, file, fileId)) throw deletionFailure(filename, fileId, failure);
+  if (!await deleteUpload(files, file, fileId)) throw deletionFailure(filename, fileId, result);
   if (result instanceof AgentError) throw result;
   return result;
 }
@@ -211,7 +212,7 @@ function matchesFrameSize(video: Dimensions, size: Dimensions | null | undefined
   if (!size) return true;
   if (size.width === video.width) return size.height === video.height;
   const width = Math.min(video.width, 960);
-  return size.width === width && size.height === Math.round(video.height * width / video.width);
+  return size.width === width && Math.abs(size.height - video.height * width / video.width) < 1;
 }
 
 function verifyReads(
@@ -233,7 +234,7 @@ function verifyReads(
     const matches = results.filter(r => r.toolName === call.toolName && r.toolCallId === call.toolCallId);
     if (matches.length !== 1) throw outputInvalid(ambiguous);
     const result = readOutput.safeParse(matches[0]!.output);
-    if (!result.success) throw outputInvalid('did not read every frame, so its verdict was not used');
+    if (!result.success) continue;
     for (const frame of result.data.output.frames) {
       const ms = Math.round(frame.timestampSeconds * 1000);
       if (ms < durationMs && ms % 40 === 0) times.add(ms);

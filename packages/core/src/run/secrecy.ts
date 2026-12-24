@@ -294,8 +294,9 @@ export function registerEngineRedactions(engines: Iterable<Pick<Engine, 'redacti
 function seedProcess(secrets: ResolvedConfig['allSecrets']): SecretList {
   setErrorRedactor(redactError);
   registerProviderKeys(process.env);
+  if (secrets.size > 0) noteAppSecret();
   const entries = staticSecretLedger(secrets).entries();
-  for (const [name, value] of entries) registerAppSecret(name, value);
+  for (const [name, value] of entries) processSecrets.register(name, value);
   return entries;
 }
 

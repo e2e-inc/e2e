@@ -445,6 +445,7 @@ function sizedRead(w: number, h: number, width: number, height: number) {
 it.each([
   [1600, 480, 1600, 480],
   [1600, 480, 960, 288],
+  [1280, 442, 960, 331],
   [1280, 442, 960, 332],
 ] as const)('accepts the %i x %i composite read at %i x %i', async (w, h, width, height) => {
   const { native, requests } = sizedRead(w, h, width, height);
@@ -469,6 +470,13 @@ it('counts the original frames when a separate thumbnail read is also present', 
     { ...read(), id: 'full', call_id: 'full', frames: { fps: 25, size: null, crop: null }, compression: null },
     { ...images(), id: 'original', call_id: 'full' },
   ];
+  const { native, requests } = fixture({ output });
+  await expect(review(native)).resolves.toEqual(reviewed);
+  expect(requests).toEqual(sequence);
+});
+
+it('uses a full read that follows a failed one', async () => {
+  const output = [read(), { ...images(), output: 'The read failed.' }, { ...read(), id: 'again', call_id: 'again' }, { ...images(), id: 'read', call_id: 'again' }];
   const { native, requests } = fixture({ output });
   await expect(review(native)).resolves.toEqual(reviewed);
   expect(requests).toEqual(sequence);
@@ -579,7 +587,7 @@ it('identifies each unconfirmed deletion even when the provider renames concurre
       status: 'rejected',
       reason: expect.objectContaining({
         code: 'MODEL_PROVIDER_FAILED',
-        message: `Video upload deletion was not confirmed. Submitted filename ${filenames[0]}. File ID SHA-256 ${digest}.`,
+        message: `Video upload deletion was not confirmed. Submitted filename ${filenames[0]}. File ID SHA-256 ${digest}. The review answered defect from 40 to 120 ms: The right panel vanishes.`,
       }),
     });
   }
