@@ -71,14 +71,19 @@ export function droppedStepValue(
   instruction: string,
   params: Readonly<Record<string, JsonValue>> | undefined,
 ): string | undefined {
+  const shown = normalizeReading(before);
   const kept = normalizeReading(after);
-  const step = [instruction, ...paramStrings(params)].map(normalizeReading);
-  const named = (word: string) => isDataShaped(word) && step.some((text) => hasWord(text, word));
-  return normalizeReading(before)
-    .split(' ')
-    .map((chunk) => chunk.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ''))
-    .flatMap((chunk) => (named(chunk) ? [chunk] : chunk.split(/[^\p{L}\p{N}]+/u).filter(named)))
-    .find((value) => !hasWord(kept, value));
+  return [instruction, ...paramStrings(params)]
+    .flatMap((text) => normalizeReading(text).split(' '))
+    .map((word) => word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ''))
+    .flatMap((word) => [word, ...word.split(/[^\p{L}\p{N}]+/u)])
+    .filter(isDataShaped)
+    .find((value) => hasWord(shown, value) && !hasWord(kept, value));
+}
+
+export function sameWording(left: string, right: string): boolean {
+  const words = (text: string) => normalizeReading(text).split(' ').filter((word) => !isDataShaped(word)).join(' ');
+  return words(left) !== '' && words(left) === words(right);
 }
 
 const DATE_OR_TIME = new RegExp(
