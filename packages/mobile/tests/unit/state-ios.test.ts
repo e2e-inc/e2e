@@ -261,7 +261,7 @@ describe('iOS simulator state capture and restore', () => {
       expect(commands()).toEqual([]);
     });
 
-    it('saves without going home when another app is in front', async () => {
+    it('saves without going home when the state read is for another app', async () => {
       const { h, commands, save } = await openedApp(['runningForeground']);
       h.fake.respond('command.appState', () => ({ platform: 'ios', appName: 'Settings', appBundleId: 'com.apple.Preferences', source: 'runner', state: 'runningForeground', surface: 'app' }));
       await save();
