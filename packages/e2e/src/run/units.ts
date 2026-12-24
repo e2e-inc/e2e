@@ -154,7 +154,7 @@ function evenBatches<Item>(items: readonly Item[], count: number): Item[][] {
 
 export interface WorkOrder {
   readonly relevanceOf: (testId: string) => number;
-  readonly durationOf: (targetName: string, file: string) => number | undefined;
+  readonly durationOf?: (targetName: string, file: string) => number | undefined;
 }
 
 const RELEVANCE_EDGES: readonly number[] = [0.25, 0.5, 0.75];
@@ -166,14 +166,20 @@ export function relevanceBand(score: number): number {
 export function orderWorkPlans(plans: readonly TargetWorkPlan[], { relevanceOf, durationOf }: WorkOrder): TargetWorkPlan[] {
   const ranked = plans.map((plan) => {
     const units = plan.fileUnits
-      .map((unit) => ({
-        unit,
-        band: unit.pairs.reduce((best, pair) => Math.max(best, relevanceBand(relevanceOf(pair.test.id))), 0),
-        duration: (durationOf(unit.targetName, unit.file) ?? Number.POSITIVE_INFINITY) * unit.share,
-      }))
+      .map((unit) => {
+        const duration = durationOf?.(unit.targetName, unit.file);
+        const untimed = durationOf !== undefined && duration === undefined && plan.workers !== 1;
+        return {
+          unit,
+          band: unit.pairs.reduce((best, pair) => Math.max(best, relevanceBand(relevanceOf(pair.test.id))), 0),
+          duration: (duration ?? Number.POSITIVE_INFINITY) * unit.share,
+          timeout: untimed ? unit.pairs.reduce((max, pair) => Math.max(max, pair.options.timeout), 0) : 0,
+        };
+      })
       .toSorted((a, b) => {
-        const longer = b.duration - a.duration;
-        return b.band - a.band || (Number.isNaN(longer) ? 0 : longer);
+        if (a.band !== b.band) return b.band - a.band;
+        if (a.duration !== b.duration) return b.duration - a.duration;
+        return b.timeout - a.timeout;
       });
     return { plan: { ...plan, fileUnits: units.map(({ unit }) => unit) }, band: units[0]?.band ?? 0 };
   });

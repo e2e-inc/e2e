@@ -293,13 +293,15 @@ describe('buildWorkPlans with parallel scopes', () => {
     expect(one.fileUnits.map((unit) => [unit.id, unit.share])).toEqual([[`file::web::${FILE}`, 1], [`file::web::${other}`, 0.5], [`file::web::${other}::1`, 0.5]]);
   });
 
-  it('ranks a unit that holds part of a file by that part of the time the file took', () => {
+  it('ranks parallel units by their own timeout until their share of a file timing is available', () => {
     const other = 'tests/b.e2e.ts';
     const tests = [
       ...Array.from({ length: 3 }, (_, index) => makeTest(FILE, `part ${index}`, index, { parallel: inParallel })),
       makeTest(other, 'whole', 0),
     ];
-    const pairs = tests.map((test) => makePair(test));
+    const pairs = tests.map((test) => makePair(test, {
+      options: test.title === 'part 2' ? { ...defaultOptions, timeout: 90_000 } : defaultOptions,
+    }));
     const collection: Collection = {
       files: [makeFile(FILE, tests.slice(0, 3)), makeFile(other, tests.slice(3))],
       tests,
@@ -308,9 +310,14 @@ describe('buildWorkPlans with parallel scopes', () => {
       uncollected: [],
     };
     const plans = buildWorkPlans({ pairs, perTarget: [{ target, pairs }] }, collection, '/project', 4);
+    const untimed = { relevanceOf: () => 0, durationOf: () => undefined };
+    const titles = (plan: TargetWorkPlan): string[] => plan.fileUnits.map((unit) => unit.pairs[0]!.test.title);
+    expect(titles(orderWorkPlans(plans, untimed)[0]!)).toEqual(['part 2', 'part 0', 'part 1', 'whole']);
+    expect(titles(orderWorkPlans([withWorkerCap(plans[0]!, 1)], untimed)[0]!)).toEqual(['part 0', 'part 1', 'part 2', 'whole']);
+
     const durations = new Map([[FILE, 9_000], [other, 5_000]]);
     const [ordered] = orderWorkPlans(plans, { relevanceOf: () => 0, durationOf: (_, file) => durations.get(file) });
-    expect(ordered!.fileUnits.map((unit) => unit.pairs[0]!.test.title)).toEqual(['whole', 'part 0', 'part 1', 'part 2']);
+    expect(titles(ordered!)).toEqual(['whole', 'part 0', 'part 1', 'part 2']);
   });
 
   it('keeps the file of tests registered in memory whole, since nothing can import it again', () => {

@@ -914,9 +914,9 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     const previous = runWorkers > 1 ? await loadTimings(timingsPath(config), outputLayout(config.output).report) : undefined;
     const order: WorkOrder = {
       relevanceOf: (testId) => relevance.get(testId) ?? 0,
-      durationOf: (targetName, file) => previous?.get(fileDurationKey(targetName, file)),
+      ...(previous === undefined ? {} : { durationOf: (targetName, file) => previous.get(fileDurationKey(targetName, file)) }),
     };
-    plans = orderWorkPlans(plans, order);
+    if (relevance.size > 0) plans = orderWorkPlans(plans, { relevanceOf: order.relevanceOf });
     const maxDuration = options.maxDuration ?? config.maxDuration;
     const source = options.maxDuration === undefined ? 'maxDuration' : '--max-duration';
     const timeLimit: TimeLimit | undefined = maxDuration === undefined ? undefined : { ms: maxDuration, source };
