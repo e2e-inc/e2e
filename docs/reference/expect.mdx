@@ -516,7 +516,8 @@ The options type is `ScreenshotOptions`.
 `await expect(candidate).toHaveVideo({ reference, durationMs, native })` asks an
 OpenAI model that reads video whether a recorded action meets a prompt. It works
 with recordings from the web engine (Chromium, Firefox and WebKit), not with
-Electron, mobile or hosted browser recordings.
+Electron or mobile recordings, or with a hosted browser recording that is only a
+link.
 
 ```ts
 import { openai } from '@ai-sdk/openai';
@@ -607,8 +608,8 @@ Before the first run:
 **Cleanup**
 
 - The matcher deletes the upload after the review. When the test times out or
-  is cancelled, the runner waits for the deletion and reports a failed one next
-  to the test's error. A killed process cannot delete it. The upload asks to
+  is cancelled, the runner waits for the deletion and adds a failed one to the
+  test's errors in the report. A killed process cannot delete it. The upload asks to
   expire after an hour.
 - An upload that failed without an answer names the submitted file, in case the
   provider saved it.

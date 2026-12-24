@@ -165,10 +165,9 @@ export async function reviewVideo(candidate: VideoWindow, options: VideoAssertio
     providerOptions: { openai: { purpose: 'user_data', expiresAfter: 3600 } }, abortSignal,
   })).catch((cause: unknown) => { throw uploadFailure(cause, filename); });
   const file = uploaded.providerReference;
-  let fileId: string | undefined;
+  const fileId = file.openai;
 
   async function assess(): Promise<VideoVerdict> {
-    fileId = file.openai;
     const reply = await within(60_000, abortSignal => generateText({
       model: client,
       providerOptions: { openai: { store: false } },

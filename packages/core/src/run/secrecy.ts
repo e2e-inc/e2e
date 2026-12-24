@@ -21,6 +21,7 @@ export function redactsDownloads(ledger: SecretLedger): boolean {
 interface SharedSecrets {
   readonly values: Map<string, { readonly entry: readonly [string, string]; owners: number }>;
   revision: number;
+  appSecretSeen?: true;
 }
 
 const sharedSlot = realmSlot<SharedSecrets>(sharedSecretsBrand);
@@ -206,15 +207,16 @@ const besideStatic: SecretsBeside = {
 export const processSecrets = new SecretLedger([], processSecretsBeside);
 
 function registerAppSecret(name: string, value: string): void {
-  if (processSecrets.register(name, value)) noteAppSecret();
+  processSecrets.register(name, value);
+  noteAppSecret();
 }
 
 export function noteAppSecret(): void {
-  shared().revision += 1;
+  shared().appSecretSeen = true;
 }
 
 export function processHasSeenAppSecret(): boolean {
-  return shared().revision !== 0;
+  return shared().appSecretSeen === true;
 }
 
 export function redactError(text: string): string {

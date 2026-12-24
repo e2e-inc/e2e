@@ -227,8 +227,8 @@ full list, integrations and reporters included, is under
   `allowUnredactedUpload: true` and native video support. It refuses uploads
   from file apps, hosted links, edited recordings, and any process where e2e
   has learned an app secret, even after the session closes. It requests
-  deletion after review, including when the test times out, and reports a
-  deletion the provider does not confirm. Use synthetic footage only, and a
+  deletion after review, including when the test times out, and records in
+  the report a deletion the provider does not confirm. Use synthetic footage only, and a
   trusted `ffmpeg` and `ffprobe`: they read the full unmasked recordings
 - readiness probes against the `server()` services the runner starts
 - Chrome for Testing at `storage.googleapis.com` for missing Chromium builds

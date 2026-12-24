@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { createOpenAI, openai } from '@ai-sdk/openai';
 import { registerTelemetry } from 'ai';
 import { beforeEach, expect, it, vi } from 'vitest';
+import { AgentError } from '@e2e-dev/core/lib/agent/error';
 import { DEFAULT_PASS_OPTIONS } from '@e2e-dev/core/lib/config/validate';
 import type { E2EError } from '@e2e-dev/core/lib/internal/errors';
 import { Deadline } from '@e2e-dev/core/lib/internal/time';
@@ -14,7 +15,9 @@ import { expect as checkVideo } from '../../src/expect/index.ts';
 import { currentPollScope, PollScope, runInPollScope } from '../../src/expect/poll-scope.ts';
 import { preparePair } from '../../src/expect/video-media.ts';
 import { reviewVideo } from '../../src/expect/video-review.ts';
+import { runningSuiteHook } from '../../src/internal/test-timeout.ts';
 import { runHook } from '../../src/run/realm.ts';
+import { SuiteHooks, type SuiteHooksContext } from '../../src/run/suite-hooks.ts';
 import type { VideoAssertionOptions } from '../../src/types/expect.ts';
 
 vi.mock('../../src/expect/video-media.ts', () => ({
@@ -300,6 +303,19 @@ it('rejects invalid matcher options before any media or model work', async () =>
   expect(requests).toEqual([]);
 });
 
+it('reviews what each call was given when overlapping calls share the same objects', async () => {
+  const { native, prompts } = fixture();
+  const candidate = { videos: [], startMs: 0 };
+  const settings = { ...native, prompt: 'Watch the panel first' };
+  const options = { reference: side, durationMs: 200, native: settings };
+  const first = checkVideo(candidate).not.toHaveVideo(options);
+  candidate.startMs = 600;
+  settings.prompt = 'Watch the panel second';
+  await Promise.all([first, checkVideo(candidate).not.toHaveVideo(options)]);
+  expect(vi.mocked(preparePair).mock.calls.map(([, { startMs }]) => startMs)).toEqual([0, 600]);
+  expect(new Set(prompts.map(text => /panel (first|second)/.exec(text)?.[1]))).toEqual(new Set(['first', 'second']));
+});
+
 it('masks a known provider key in the prompt before sending it', async () => {
   const key = 'synthetic-provider-key-for-the-prompt';
   registerProviderKey('video', key);
@@ -328,6 +344,16 @@ it.each([undefined, new Error('hook failed')])('waits for held cleanup before a 
   }, 1000)]);
   expect(result).toMatchObject(failure ? { reason: failure } : { status: 'fulfilled' });
   expect(cleaned).toHaveBeenCalledOnce();
+});
+
+it('adds a failed deletion to a hook error whose message is read-only', async () => {
+  const context = { config: { assertionTimeout: 1000, toPass: DEFAULT_PASS_OPTIONS }, interruptSignal: new AbortController().signal, services: {}, target: {} };
+  const hooks = new SuiteHooks(context as unknown as SuiteHooksContext);
+  const failed = hooks.within('hook', 1000, { name: 'a hook', settable: false }, async () => {
+    runningSuiteHook()!.recordSecondaryError(new AgentError('MODEL_PROVIDER_FAILED', 'deletion was not confirmed'));
+    throw AbortSignal.abort().reason;
+  });
+  await expect(failed).rejects.toThrow(/aborted\ndeletion was not confirmed$/);
 });
 
 it('requires explicit consent before preparing or uploading a clip', async () => {

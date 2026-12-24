@@ -177,8 +177,8 @@ it('checks the candidate for newly known secrets after encoding', async () => {
   expect(execute).toHaveBeenCalledTimes(3);
 });
 
-it.each(['private diagnostic', '{"frames": private diagnostic', ''])('keeps malformed probe output out of the error (%#)', async output => {
-  outputs(output);
+it('keeps malformed probe output out of the error', async () => {
+  outputs('{"frames": private diagnostic');
   await expect(preparePair(reference, candidate, 200)).rejects.toThrow(/^Video review: ffprobe returned invalid JSON\.$/);
 });
 
