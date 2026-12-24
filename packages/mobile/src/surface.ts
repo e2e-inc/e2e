@@ -2587,8 +2587,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       return read?.platform === 'ios' && read.appBundleId === appId ? read.state : undefined;
     };
     let state = await runningState();
-    const wasInFront = state === 'runningForeground';
-    if (wasInFront) await attempt('home', wait, (client) => client.command.home(this.selection()));
+    if (state !== 'runningForeground') return capture();
+    await attempt('home', wait, (client) => client.command.home(this.selection()));
     while ((state === 'runningForeground' || state === 'runningBackground') && !wait.expired()) {
       await sleep(SUSPEND_POLL_MS, signal);
       state = await runningState();
@@ -2596,7 +2596,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     try {
       return await capture();
     } finally {
-      if (wasInFront) await attempt(`open ${appId}`, budget, (client) => client.apps.open({ app: appId, ...this.selection(), snapshot: false }));
+      await attempt(`open ${appId}`, budget, (client) => client.apps.open({ app: appId, ...this.selection(), snapshot: false }));
     }
   }
 

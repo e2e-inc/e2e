@@ -214,10 +214,11 @@ describe('iOS simulator state capture and restore', () => {
       expect(commands()).toEqual([home, reopen]);
     });
 
-    it('leaves an app in the background there', async () => {
-      const { commands, save } = await openedApp(['runningBackground', 'runningBackgroundSuspended']);
-      expect(await save()).toContain(cookies);
+    it('saves an app already in the background at once and leaves it there', async () => {
+      const { h, commands, save } = await openedApp(['runningBackground', 'runningBackgroundSuspended']);
+      expect(await save()).not.toContain(cookies);
       expect(commands()).toEqual([]);
+      expect(h.fake.methods().filter((method) => method === 'command.appState')).toHaveLength(1);
     });
 
     it('saves an app that iOS never suspends once a third of the timeout has passed', async () => {
