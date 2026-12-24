@@ -513,11 +513,11 @@ The options type is `ScreenshotOptions`.
 
 ### Video assertions (experimental)
 
-`await expect(candidate).toHaveVideo({ reference, durationMs, native })` asks an
-OpenAI model that reads video whether a recorded action meets a prompt. It works
-with recordings from the web engine (Chromium, Firefox and WebKit), not with
-Electron or mobile recordings, or with a hosted browser recording that is only a
-link.
+`await expect(candidate).toHaveVideo({ reference, durationMs, native })` asks
+an OpenAI model that reads video whether a recorded action meets a prompt. It
+works with recordings from the web engine (Chromium, Firefox and WebKit). It
+does not work with Electron or mobile recordings, or with a hosted browser
+recording that is only a link.
 
 ```ts
 import { openai } from '@ai-sdk/openai';
@@ -570,8 +570,8 @@ Before the first run:
 - Run the test in its own process, with a config that has no `secrets` or app
   password: `e2e run --config video.config.ts tests/motion.e2e.ts`. Once e2e
   learns an app secret, used or not, it refuses uploads until the process ends.
-  A value passed only through a `server()` `env` does not count: declare it under
-  `secrets` too.
+  A value passed only through a `server()` `env` does not count as an app
+  secret. Declare it under `secrets` too.
 
 <Fold title="Video assertion limits, errors and cleanup">
 
@@ -610,14 +610,15 @@ Before the first run:
 **Cleanup**
 
 - The matcher deletes the upload after the review. When the test times out or
-  is cancelled, the runner waits for the deletion and adds a failed one to the
-  test's errors in the report. A killed process cannot delete it. The upload asks to
-  expire after an hour.
-- An upload that failed without an answer names the submitted file, in case the
-  provider saved it.
-- An unconfirmed deletion also gives the SHA-256 hash of the uploaded file ID.
-  Providers can rename files, so hash each candidate file ID as UTF-8 with no
-  trailing newline to find the clip.
+  is cancelled, the runner waits for the deletion. If the deletion fails, the
+  runner adds the failure to the test's errors in the report. A killed process
+  cannot delete it. The matcher asks the provider to expire the upload after an
+  hour.
+- If an upload fails without a response, the error names the submitted file in
+  case the provider saved it.
+- If a deletion is not confirmed, the error also gives the SHA-256 hash of the
+  uploaded file ID. Providers can rename files, so hash each possible file ID
+  as UTF-8 with no trailing newline to find the clip.
 
 </Fold>
 
