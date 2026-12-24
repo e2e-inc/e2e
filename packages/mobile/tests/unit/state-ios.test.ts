@@ -196,7 +196,7 @@ describe('iOS simulator state capture and restore', () => {
       const opened = h.fake.calls.length;
       const commands = (): [string, unknown][] => h.fake.calls.slice(opened)
         .filter(({ method }) => method === 'command.home' || method === 'apps.open')
-        .map(({ method, args }) => [method, withoutSignal(args)]);
+        .map(({ method, args }) => [method, args]);
       const save = async (timeoutMs?: number, signal?: AbortSignal): Promise<string[]> => {
         const saved = await h.handle.storage!.get(stateCall(timeoutMs, signal));
         return listTarPaths(((await parseMobileAppState(saved, 'ios', appId)) as IosAppStateData).containerTar);
@@ -208,9 +208,6 @@ describe('iOS simulator state capture and restore', () => {
     const slow = (ms: number): Promise<void> => new Promise((resolve) => {
       setTimeout(resolve, ms);
     });
-
-    const withoutSignal = (args: unknown): unknown =>
-      Object.fromEntries(Object.entries(args as object).filter(([key]) => key !== 'signal'));
 
     const home = ['command.home', { platform: 'ios' }];
     const reopen = ['apps.open', { app: appId, platform: 'ios', snapshot: false }];
@@ -262,11 +259,7 @@ describe('iOS simulator state capture and restore', () => {
       }
     });
 
-    it.each([
-      ['iOS never suspends the app', undefined],
-      ['the home press hangs', 'command.home'],
-      ['the state read hangs', 'command.appState'],
-    ])('leaves two thirds of the timeout to the capture when %s', async (_case, hanging) => {
+    async function saveUnderShortTimeout(hanging?: string) {
       const { h, save } = await openedApp(['runningForeground', 'runningBackground'], { captureMs: 1_600 });
       let release = (): void => undefined;
       const stuck = new Promise<void>((resolve) => {
@@ -278,6 +271,19 @@ describe('iOS simulator state capture and restore', () => {
       } finally {
         release();
       }
+      return h;
+    }
+
+    it('leaves two thirds of the timeout to the capture when iOS never suspends the app', async () => {
+      await saveUnderShortTimeout();
+    });
+
+    it.each([
+      ['the home press hangs', 'command.home'],
+      ['the state read hangs', 'command.appState'],
+    ])('cancels the call and leaves two thirds of the timeout to the capture when %s', async (_case, hanging) => {
+      const h = await saveUnderShortTimeout(hanging);
+      expect(h.fake.calls.findLast(({ method }) => method === hanging)?.signal?.aborted).toBe(true);
     });
 
     it.each([
