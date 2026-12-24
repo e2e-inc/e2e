@@ -4,6 +4,7 @@ import { createOpenAI, openai } from '@ai-sdk/openai';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { DEFAULT_PASS_OPTIONS } from '@e2e-dev/core/lib/config/validate';
 import { Deadline } from '@e2e-dev/core/lib/internal/time';
+import { registerProviderKey } from '@e2e-dev/core/lib/run/secrecy';
 import { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
 import { publishAttempt } from '../../src/expect/attempt.ts';
 import { SoftFailures } from '../../src/expect/soft.ts';
@@ -52,6 +53,7 @@ function fixture({ id = fileId, filename, output = [{ ...read(), file_id: id }, 
 } = {}) {
   const requests: string[] = [];
   const filenames: string[] = [];
+  const prompts: string[] = [];
   const provider = createOpenAI({
     name: 'offline-openai', apiKey: 'offline-only', baseURL: 'https://video.invalid/v1',
     fetch: async (url, init) => {
@@ -70,6 +72,7 @@ function fixture({ id = fileId, filename, output = [{ ...read(), file_id: id }, 
       if (path === fail) return Response.json({ error: { message: 'private error detail' } }, { status: 400 });
       if (path === '/v1/files/' + id) return Response.json({ id: deleteId, object: 'file', deleted });
       const request = JSON.parse(String(init?.body));
+      prompts.push(request.input[0].content[1].text);
       expect(request).toMatchObject({ model, store: false, tools: [{ type: 'video_read', execution: 'server' }] });
       expect(request.text.format).toMatchObject({ type: 'json_schema', schema: { required: ['outcome', 'fromMs', 'toMs', 'evidence'] } });
       expect(request.input[0].content[0]).toEqual({ type: 'input_video_reference', execution: 'server', file_id: id });
@@ -87,7 +90,7 @@ function fixture({ id = fileId, filename, output = [{ ...read(), file_id: id }, 
     },
   });
   const native = { provider, model, prompt: 'Watch the panel', allowUnredactedUpload: true } as const;
-  return { native, requests, filenames, id };
+  return { native, requests, filenames, prompts, id };
 }
 
 const sequence = ['POST /v1/files', 'POST /v1/responses', 'DELETE /v1/files/' + fileId];
@@ -247,6 +250,29 @@ it('rejects invalid matcher options before any media or model work', async () =>
   await expect(checkVideo(null).toHaveVideo(valid)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
   expect(preparePair).not.toHaveBeenCalled();
   expect(requests).toEqual([]);
+});
+
+it('reviews the windows and prompt given at the call even if the caller changes them later', async () => {
+  const { native, requests } = fixture();
+  const candidate = { videos: [], startMs: 80 };
+  const reference = { videos: [], startMs: 40 };
+  const settings = { ...native, prompt: 'Watch the panel closely' };
+  const pending = checkVideo(candidate).not.toHaveVideo({ reference, durationMs: 200, native: settings });
+  candidate.startMs = 4000;
+  reference.startMs = 4000;
+  settings.prompt = 'Changed';
+  await expect(pending).resolves.toBeUndefined();
+  expect(preparePair).toHaveBeenCalledExactlyOnceWith({ videos: [], startMs: 40 }, { videos: [], startMs: 80 }, 200, undefined);
+  expect(requests).toEqual(sequence);
+});
+
+it('masks a known provider key in the prompt before sending it', async () => {
+  const key = 'synthetic-provider-key-for-the-prompt';
+  registerProviderKey('video', key);
+  const { native, prompts } = fixture();
+  await review({ ...native, prompt: `Watch the panel ${key}` });
+  expect(prompts).toEqual([expect.stringContaining('Watch the panel <secret:video>')]);
+  expect(prompts.join()).not.toContain(key);
 });
 
 it('requires explicit consent before preparing or uploading a clip', async () => {
