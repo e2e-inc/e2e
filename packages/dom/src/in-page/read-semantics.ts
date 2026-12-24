@@ -2893,7 +2893,6 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       }
       if (remaining === 0) return observation() as SemanticResult<Mode, Registry>;
       const walkFiltered = (el: Element, parent: number, aboveUnread: boolean, aboveAriaHidden: boolean): void => {
-        if (truncated || remaining === 0) return;
         const tag = tagOf(el).toLowerCase();
         const unread = aboveUnread || SKIP_TAGS.indexOf(tag) !== -1;
         const ariaHidden = aboveAriaHidden || (getAttr(el, 'aria-hidden') ?? '').toLowerCase() === 'true' || slotAriaHiddenOf(el);
@@ -2918,16 +2917,22 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
         if (tag === 'iframe' && listed) return;
         if (truncated || remaining === 0) return;
         const innerUnread = unread || (OPAQUE_TAGS.indexOf(tag) !== -1 && tag !== 'svg' && tag !== 'math');
-        const kids = childrenOf(el);
-        for (let i = 0; i < kids.length; i += 1) walkFiltered(kids[i]!, index, innerUnread, ariaHidden);
+        for (let child = firstElChild(el); child !== null; child = nextElSibling(child)) {
+          walkFiltered(child, index, innerUnread, ariaHidden);
+          if (truncated || remaining === 0) return;
+        }
         const shadow = shadowRootOf(el);
         if (shadow !== null) {
-          const skids = childrenOf(shadow);
-          for (let i = 0; i < skids.length; i += 1) walkFiltered(skids[i]!, index, innerUnread, ariaHidden);
+          for (let child = shadow.firstElementChild; child !== null; child = nextElSibling(child)) {
+            walkFiltered(child, index, innerUnread, ariaHidden);
+            if (truncated || remaining === 0) return;
+          }
         }
       };
-      const rootKids = childrenOf(element);
-      for (let i = 0; i < rootKids.length; i += 1) walkFiltered(rootKids[i]!, 0, false, rootAriaHidden);
+      for (let child = firstElChild(element); child !== null; child = nextElSibling(child)) {
+        walkFiltered(child, 0, false, rootAriaHidden);
+        if (truncated || remaining === 0) break;
+      }
       return observation() as SemanticResult<Mode, Registry>;
     }
     interface Above {

@@ -490,8 +490,8 @@ A secret param reaches the agent by name only. When the target's engine can
 fill secrets, the agent calls `type_secret` and the runner types the value,
 as for the built-in agent.
 
-The agent's process gets your environment without the `E2E_SECRET_*` and
-`E2E_USER_*` variables.
+The agent's process gets your environment without the `E2E_SECRET_*`,
+`E2E_USER_*`, and `E2E_OAUTH_CREDENTIALS` variables.
 
 <Warning>
 A secret in any other variable reaches the agent. Examples are `API_KEY`
