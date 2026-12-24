@@ -2578,6 +2578,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const budget = waitDeadline(timeoutMs);
     const wait = new Deadline(Math.min(SUSPEND_WAIT_CAP_MS, timeoutMs / 3));
     const attempt = <R>(label: string, until: Deadline, run: (client: AgentDeviceClient) => Promise<R>): Promise<R | undefined> => {
+      if (until.expired()) return Promise.resolve(undefined);
       const cutoff = AbortSignal.any([signal, AbortSignal.timeout(Math.ceil(until.remaining()))]);
       return raceAbort(() => this.appCommand(label, run, cutoff), cutoff, label).catch(() => undefined);
     };
@@ -2589,7 +2590,9 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     let state = await runningState();
     if (state !== 'runningForeground') return capture();
     await attempt('home', wait, (client) => client.command.home(this.selection()));
-    while ((state === 'runningForeground' || state === 'runningBackground') && !wait.expired()) {
+    const mayStillBeRunning = (read: string | undefined): boolean =>
+      read === undefined || read === 'runningForeground' || read === 'runningBackground';
+    while (mayStillBeRunning(state) && !wait.expired()) {
       await sleep(SUSPEND_POLL_MS, signal);
       state = await runningState();
     }

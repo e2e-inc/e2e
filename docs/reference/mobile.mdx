@@ -600,12 +600,15 @@ because cleanup would wipe data on a device you already have open.
   the app is in front, capture sends it to the home screen, waits for iOS to
   suspend it, and brings it back afterwards. iOS writes `URLSession` cookies
   to disk late, and going to the background makes it write them. If the app
-  is already in the background, capture doesn't wait, so a cookie from the
+  is already in the background, or its state can't be read, capture doesn't
+  wait, so a cookie from the
   last few seconds can be missing. The wait is usually a few seconds. It
   ends after 10 seconds or a third of the call's timeout, whichever is
   shorter, for example when the app runs a background task. The wait counts
   toward the call's timeout, so a capture that no longer fits fails with
-  `OPERATION_TIMEOUT` and can leave the app on the home screen. Capture
+  `ACTION_FAILED` (`operation timed out`) and can leave the app on the home
+  screen. If the app can't be brought back, or no time is left to try, the
+  capture still succeeds and the app stays there. Capture
   reads the app container, App Groups and preferences, using `sqlite3
   .backup` for databases. Restore replaces the **whole simulator keychain**
   and cleanup resets it. Keep the app installed until cleanup finishes. If

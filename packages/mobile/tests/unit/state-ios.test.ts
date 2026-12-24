@@ -165,14 +165,18 @@ describe('iOS simulator state capture and restore', () => {
 
     async function openedApp(
       states: readonly (string | Error)[],
-      { captureMs = 0, ...runnerOptions }: Parameters<typeof createIosRunner>[1] & { captureMs?: number } = {},
+      { captureMs = 0, onCapture, ...runnerOptions }: Parameters<typeof createIosRunner>[1]
+        & { captureMs?: number; onCapture?: () => void } = {},
     ) {
       const sim = makeSimulatorLayout('UDID-1', 'APP-1');
       const fake = createIosRunner(new Map([['UDID-1', sim]]), runnerOptions).runner;
       const runner = {
         ...fake,
         execText: async (...call: Parameters<typeof fake.execText>) => {
-          if (captureMs > 0 && call[1].at(-1) === 'data') await slow(captureMs);
+          if (call[1].at(-1) === 'data') {
+            onCapture?.();
+            if (captureMs > 0) await slow(captureMs);
+          }
           return fake.execText(...call);
         },
       };
@@ -232,6 +236,27 @@ describe('iOS simulator state capture and restore', () => {
       expect(await save(1_500)).not.toContain(cookies);
       expect(commands()).toEqual([home, reopen]);
       expect(back).toBe(true);
+    });
+
+    it('keeps waiting when a state read fails after the app went home', async () => {
+      const { commands, save } = await openedApp(['runningForeground', new Error('runner is busy'), 'runningBackgroundSuspended']);
+      expect(await save()).toContain(cookies);
+      expect(commands()).toEqual([home, reopen]);
+    });
+
+    it('sends no reopen once the call has no time left for it', async () => {
+      let clock: { mockRestore(): void } | undefined;
+      const { commands, save } = await openedApp(['runningForeground', 'runningBackgroundSuspended'], {
+        onCapture: () => {
+          clock ??= vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2_800);
+        },
+      });
+      try {
+        expect(await save(3_000)).toContain(cookies);
+        expect(commands()).toEqual([home]);
+      } finally {
+        clock?.mockRestore();
+      }
     });
 
     it.each([
