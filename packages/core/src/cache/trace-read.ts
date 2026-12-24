@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { canVerify, readChecks } from './checks.ts';
+import { readChecks, unprovenResult } from './checks.ts';
 import { isKeyModifier, KEY_MODIFIERS, type KeyModifier } from '../engine/contract.ts';
 import type { ScrollDirection } from '../types.ts';
 import { VIEWPORT_LIMITS } from '../internal/geometry.ts';
@@ -119,16 +119,13 @@ function readActionTrace(document: unknown, invalid: (path: string) => undefined
   const last = actions.at(-1);
   const prefix = truncated.truncated || last?.name === 'tool';
   const checks = raw['verify'];
-  const verify = prefix && Array.isArray(checks) && !checks.length ? [] : readChecks(checks);
-  if (!verify) {
-    if (!Array.isArray(checks)) return invalid('verify');
-    const index = checks.findIndex((check: unknown) => readChecks([check]) === undefined);
-    if (index < 0) return invalid('verify');
-    const expected = readObject(checks[index])?.['expected'];
-    return invalid(`verify[${index}]${expected !== undefined && typeof expected !== 'string' ? '.expected' : ''}`);
+  const verify = prefix && Array.isArray(checks) && !checks.length ? [] : readChecks(checks, { invalid: (problem) => invalid(`verify${problem}`) });
+  if (!verify) return undefined;
+  const unproven = assertion || prefix ? undefined : unprovenResult(verify, actions);
+  if (unproven !== undefined) return invalid(`verify: ${unproven}`);
+  if (assertion && verify.some(({ check }) => check !== 'exact' && check !== 'checked' && check !== 'unchecked')) {
+    return invalid('verify: an assertion recording takes only exact, checked and unchecked');
   }
-  if (!assertion && !prefix && !canVerify(verify, actions)) return invalid('verify');
-  if (assertion && verify.some(({ check }) => check !== 'exact' && check !== 'checked' && check !== 'unchecked')) return invalid('verify');
   const keyedBy = readKeyContext(raw['keyedBy']);
 
   return {
