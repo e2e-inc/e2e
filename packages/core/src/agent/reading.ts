@@ -54,11 +54,11 @@ export interface PageReading {
   readonly lines: readonly PageLine[];
 }
 
-export function readPage(observation: Pick<SemanticAgentObservation, 'nodes'>): PageReading {
+export function readPage(observation: Pick<SemanticAgentObservation, 'nodes'>, placed = true): PageReading {
   const lines: PageLine[] = [];
   for (const node of observation.nodes.values()) {
     if (node.name === undefined && node.text === undefined) continue;
-    const at = node.rect === undefined ? '' : `${String(Math.round(node.rect.x))},${String(Math.round(node.rect.y))}`;
+    const at = !placed || node.rect === undefined ? '' : `${String(Math.round(node.rect.x))},${String(Math.round(node.rect.y))}`;
     const exact = `${node.name ?? ''}|${node.text ?? ''}@${at}`;
     lines.push({ masked: maskClocks(exact), exact });
   }

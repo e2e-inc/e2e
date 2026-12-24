@@ -32,7 +32,7 @@ import type { OperationQueue } from '../internal/operation-queue.ts';
 import { instrumentPhase, recordPolicyEvent } from './phases.ts';
 import { describePointAction, describePointDrag, describePointHit, hitTest, POINT_VERBS, type PointProse } from './point-tap.ts';
 import { nodeReading, normalizeReading, pageLanded, pageMoved, readPage, type PageReading } from './reading.ts';
-import { SETTLE_POLL_MS, type AgentObservation, type RedactedNode, type SemanticAgentObservation } from './observation.ts';
+import { changeShape, SETTLE_POLL_MS, type AgentObservation, type RedactedNode, type SemanticAgentObservation } from './observation.ts';
 import { fillWithKeyboardRecovery } from './fill.ts';
 import { authorizeSecretFill } from './secrets.ts';
 import { changeWaitAfter, HELD_STILL_MS, SETTLE_AFTER, type SettleMode } from './settle-policy.ts';
@@ -708,6 +708,7 @@ export class ActionDispatcher {
     this.assertAllowed(name);
     this.options.trace()?.beforeDispatch();
     const redaction = { redact: this.runtime.redact, redactCut: this.runtime.redactCut };
+    const from = this.feed.latest;
     let action: RecordableAction;
     try {
       action = await this.inFlight(() =>
@@ -720,7 +721,9 @@ export class ActionDispatcher {
       );
     } catch (cause) {
       if (hasCause(cause, ({ code }) => code === 'ACTION_MAY_HAVE_COMMITTED' || code === 'ENGINE_FAILURE')) {
-        this.options.trace()?.markUnconfirmedAction();
+        this.options.trace()?.markIncomplete('the engine could not confirm an action');
+      } else if (name === 'scrollUntil' && listsOtherContent(from, this.feed.latest)) {
+        this.options.trace()?.markIncomplete('a scroll to a text failed after it changed the screen');
       }
       this.accounting.checkpoint(cause);
       throw cause;
@@ -914,3 +917,8 @@ function isInViewport(rect: SemanticNode['rect'], viewport: { readonly width: nu
   return rect.x < viewport.width && rect.y < viewport.height && rect.x + rect.width > 0 && rect.y + rect.height > 0;
 }
 
+function listsOtherContent(from: AgentObservation | undefined, to: AgentObservation | undefined): boolean {
+  if (from === to) return false;
+  if (from?.kind !== 'semantic' || to?.kind !== 'semantic') return true;
+  return changeShape(from) !== changeShape(to) || pageMoved(readPage(from, false), readPage(to, false));
+}

@@ -122,7 +122,7 @@ export class StepTraceSession {
   private actionsCompleted = false;
   private unreadableScreen = false;
   private settledScreen: SemanticScreen | undefined;
-  private unconfirmedAction = false;
+  private incomplete: string | undefined;
   private toolStop: ReplayOutcome['toolStop'];
   private calledStopTool = false;
   private consumedReplay = false;
@@ -181,8 +181,8 @@ export class StepTraceSession {
     return this.prefix;
   }
 
-  markUnconfirmedAction(): void {
-    this.unconfirmedAction = true;
+  markIncomplete(why: string): void {
+    this.incomplete ??= why;
   }
 
   beforeDispatch(): void {
@@ -667,7 +667,7 @@ export class StepTraceSession {
       if (this.info && !this.info.detail) this.info = { ...this.info, detail: this.reportable(reason) };
       return 'no-change';
     };
-    if (this.unconfirmedAction) return noChange('the engine could not confirm an action, so the recording may be incomplete');
+    if (this.incomplete !== undefined) return noChange(`${this.incomplete}, so the recording may be incomplete`);
     if (!verify?.length) return noChange('the agent returned no valid replay checks');
     const latest = this.host.latest?.();
     const observation = await probeScreen(this.host, 'held-still');
