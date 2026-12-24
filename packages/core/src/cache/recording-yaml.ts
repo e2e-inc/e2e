@@ -15,7 +15,7 @@ const EDIT_HEADER = '# Edit checks and steps here. Delete this file to record ag
 const REVIEW_HEADER = '# Review only. Delete this file to record again.';
 const WINDOWS_DEVICE_SLUG = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/iu;
 const CHECKSUM_PREFIX = '# e2e-checksum: ';
-const CHECKSUM_LINE = /(?:^|\n)# e2e-checksum: ([a-f0-9]{64})[ \t]*(?:\n[ \t]*)*$/u;
+const CHECKSUM_LINE = /(?:^|\n)# e2e-checksum: ([a-f0-9]{64})[ \t]*(?:\n[ \t]*(?:#(?! e2e-checksum: )[^\n]*)?)*$/u;
 
 const SECTION_STARTS = new Set(['prompt', 'startPath', 'verify', 'steps', 'metadata']);
 const FIELDS = new Set(['format', 'test', 'target', 'actor', 'prompt', 'summary', 'startPath', 'endPath', 'truncated', 'steps', 'verify', 'metadata']);

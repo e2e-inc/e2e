@@ -581,7 +581,7 @@ export class StepRecorder {
         const cache = step.record.cache;
         if (cache !== undefined) {
           const message = this.redactText(detail);
-          cache.detail = bound(cache.detail === undefined ? message : `${message}. ${cache.detail}`, 600);
+          cache.detail = bound(cache.detail === undefined ? message : `${message.replace(/\.$/u, '')}. ${cache.detail}`, 600);
         }
       },
     };
