@@ -163,9 +163,19 @@ describe('iOS simulator state capture and restore', () => {
     const appId = 'com.example.app';
     const cookies = 'Library/Cookies/com.example.app.binarycookies';
 
-    async function openedApp(states: readonly (string | Error)[], runnerOptions: Parameters<typeof createIosRunner>[1] = {}) {
+    async function openedApp(
+      states: readonly (string | Error)[],
+      { captureMs = 0, ...runnerOptions }: Parameters<typeof createIosRunner>[1] & { captureMs?: number } = {},
+    ) {
       const sim = makeSimulatorLayout('UDID-1', 'APP-1');
-      const { runner } = createIosRunner(new Map([['UDID-1', sim]]), runnerOptions);
+      const fake = createIosRunner(new Map([['UDID-1', sim]]), runnerOptions).runner;
+      const runner = {
+        ...fake,
+        execText: async (...call: Parameters<typeof fake.execText>) => {
+          if (captureMs > 0 && call[1].at(-1) === 'data') await slow(captureMs);
+          return fake.execText(...call);
+        },
+      };
       const h = await bootStateHarness({ platform: 'ios', bundleId: appId, runner });
       h.fake.respond('apps.open', () => ({ session: 's', appName: 'Example', appBundleId: appId, identifiers: {} }));
       await h.handle.openApp!(undefined, stateCall());
@@ -190,6 +200,11 @@ describe('iOS simulator state capture and restore', () => {
       return { h, sim, commands, save };
     }
 
+    // oxlint-disable-next-line e2e/no-test-sleep -- a fake modeling a slow device
+    const slow = (ms: number): Promise<void> => new Promise((resolve) => {
+      setTimeout(resolve, ms);
+    });
+
     const home = ['command.home', { platform: 'ios' }];
     const reopen = ['apps.open', { app: appId, platform: 'ios', snapshot: false }];
 
@@ -206,9 +221,34 @@ describe('iOS simulator state capture and restore', () => {
     });
 
     it('saves an app that iOS never suspends once a third of the timeout has passed', async () => {
-      const { commands, save } = await openedApp(['runningForeground', 'runningBackground']);
+      const { h, commands, save } = await openedApp(['runningForeground', 'runningBackground']);
+      let back = false;
+      h.fake.respond('apps.open', async () => {
+        await slow(200);
+        back = true;
+        return {};
+      });
       expect(await save(1_500)).not.toContain(cookies);
       expect(commands()).toEqual([home, reopen]);
+      expect(back).toBe(true);
+    });
+
+    it.each([
+      ['iOS never suspends the app', undefined],
+      ['the home press hangs', 'command.home'],
+      ['the state read hangs', 'command.appState'],
+    ])('leaves two thirds of the timeout to the capture when %s', async (_case, hanging) => {
+      const { h, save } = await openedApp(['runningForeground', 'runningBackground'], { captureMs: 1_600 });
+      let release = (): void => undefined;
+      const stuck = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      if (hanging !== undefined) h.fake.respond(hanging, () => stuck);
+      try {
+        expect(await save(3_000)).toContain('Documents');
+      } finally {
+        release();
+      }
     });
 
     it.each([
@@ -261,17 +301,13 @@ describe('iOS simulator state capture and restore', () => {
       expect(commands()).toEqual([home, reopen]);
     });
 
-    it.each([
-      ['the app is slow to come back', 'apps.open'],
-      ['the home press hangs', 'command.home'],
-      ['the state read hangs', 'command.appState'],
-    ])('returns the saved state within the timeout when %s', async (_case, method) => {
+    it('returns the saved state within the timeout when the app does not come back', async () => {
       const { h, save } = await openedApp(['runningForeground', 'runningBackgroundSuspended']);
       let release = (): void => undefined;
       const stuck = new Promise<void>((resolve) => {
         release = resolve;
       });
-      h.fake.respond(method, () => stuck);
+      h.fake.respond('apps.open', () => stuck);
       try {
         expect(await save(1_500)).toContain('Documents');
       } finally {
@@ -282,11 +318,11 @@ describe('iOS simulator state capture and restore', () => {
     it('does not reopen the app after a cancelled save', async () => {
       const { h, commands, save } = await openedApp(['runningForeground', 'runningBackground']);
       const cancel = new AbortController();
-      const saving = save(undefined, cancel.signal);
+      const saving = save(1_500, cancel.signal);
       await vi.waitFor(() => expect(commands()).toEqual([home]));
       cancel.abort();
       await expect(saving).rejects.toMatchObject({ code: 'CANCELLED' });
-      await endAttempt(h);
+      await h.handle.closeApp!(stateCall());
       expect(commands()).toEqual([home]);
     });
 

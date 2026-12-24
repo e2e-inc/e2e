@@ -389,7 +389,6 @@ const LAUNCH_READ_RETRY_MS = 200;
 const LAUNCH_READ_RETRY_CAP_MS = 10_000;
 const SUSPEND_WAIT_CAP_MS = 10_000;
 const SUSPEND_POLL_MS = 100;
-const SAVE_RETURN_MARGIN_MS = 250;
 
 function isTransientLaunchRead(error: unknown): error is Error {
   return error instanceof Error && (
@@ -2576,7 +2575,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   private async whileSuspended<T>({ appId, signal, timeoutMs }: StateBackendCall, capture: () => Promise<T>): Promise<T> {
-    const budget = new Deadline(timeoutMs - SAVE_RETURN_MARGIN_MS);
+    const budget = waitDeadline(timeoutMs);
     const wait = new Deadline(Math.min(SUSPEND_WAIT_CAP_MS, timeoutMs / 3));
     const attempt = <R>(label: string, until: Deadline, run: (client: AgentDeviceClient) => Promise<R>): Promise<R | undefined> => {
       const cutoff = AbortSignal.any([signal, AbortSignal.timeout(Math.ceil(until.remaining()))]);
