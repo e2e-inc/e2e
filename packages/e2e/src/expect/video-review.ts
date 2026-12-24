@@ -4,6 +4,7 @@ import { AgentError } from '@e2e-dev/core/lib/agent/error';
 import { unsetKeyVariable } from '@e2e-dev/core/lib/agent/model/missing-credential';
 import { failureHint, isAbort, isModelRefusal } from '@e2e-dev/core/lib/agent/model/sdk';
 import { sanitizeText, TestError, withHint } from '@e2e-dev/core/lib/internal/errors';
+import { withAbort } from '@e2e-dev/core/lib/internal/time';
 import { redactError } from '@e2e-dev/core/lib/run/secrecy';
 import type { FilesV4 } from '@ai-sdk/provider';
 import type { ToolSet } from 'ai';
@@ -75,11 +76,11 @@ function reviewPrompt(prompt: string, durationMs: number): string {
 }
 
 function outputInvalid(message: string): AgentError {
-  return new AgentError('MODEL_OUTPUT_INVALID', message);
+  return new AgentError('MODEL_OUTPUT_INVALID', `Video review: the model ${message}.`);
 }
 
 function refused(): AgentError {
-  return new AgentError('MODEL_REFUSED', 'The model refused to review the video.');
+  return new AgentError('MODEL_REFUSED', 'Video review: the model refused the request.');
 }
 
 function httpStatus(cause: unknown): number | undefined {
@@ -92,7 +93,7 @@ function providerFailure(what: string, cause: unknown): AgentError {
   if (variable !== undefined) return new AgentError('MODEL_UNAVAILABLE', `${what}: ${variable} is not set, so no request was sent.`);
   const status = httpStatus(cause);
   const reason = isAbort(cause) ? ' (timed out)' : '';
-  return new AgentError('MODEL_PROVIDER_FAILED', withHint(`${what}${status === undefined ? reason : ` (HTTP ${status})`}.`, failureHint(cause)));
+  return new AgentError('MODEL_PROVIDER_FAILED', `${withHint(`${what}${status === undefined ? reason : ` (HTTP ${status})`}`, failureHint(cause))}.`);
 }
 
 function uploadFailure(cause: unknown, filename: string): AgentError {
@@ -107,32 +108,38 @@ function reviewFailure(cause: unknown, signal: AbortSignal | undefined): AgentEr
   if (signal?.aborted) return new AgentError('CANCELLED', 'Video review was cancelled.');
   if (isModelRefusal(cause)) return refused();
   const name = cause instanceof Error ? cause.name : '';
-  if (name === 'AI_NoObjectGeneratedError' || name === 'AI_NoOutputGeneratedError') return outputInvalid('The model returned no complete verdict.');
+  if (name === 'AI_NoObjectGeneratedError' || name === 'AI_NoOutputGeneratedError') return outputInvalid('returned no complete verdict');
   return providerFailure('Video review failed', cause);
 }
 
 const MAX_EVIDENCE = 300;
 
-function shownEvidence(evidence: string): string {
-  const text = sanitizeText(redactError(evidence.replaceAll(/\s+/g, ' ').trim()));
+function shownEvidence(evidence: string, fileId: string): string {
+  const text = sanitizeText(redactError(evidence.replaceAll(fileId, '[file]').replaceAll(/\s+/g, ' ').trim()));
   return text.length > MAX_EVIDENCE ? `${text.slice(0, MAX_EVIDENCE)}...` : text;
 }
 
-function verdict({ evidence: said, fromMs, outcome, toMs }: z.infer<typeof answer>, durationMs: number): VideoVerdict {
-  const evidence = shownEvidence(said);
-  if (!evidence) throw outputInvalid('Empty video evidence.');
+function verdict({ evidence: said, fromMs, outcome, toMs }: z.infer<typeof answer>, durationMs: number, fileId: string): VideoVerdict {
+  const evidence = shownEvidence(said, fileId);
+  if (!evidence) throw outputInvalid('gave no reason for its verdict');
   if (outcome !== 'defect') {
-    if (fromMs !== null || toMs !== null) throw outputInvalid('Invalid defect interval.');
+    if (fromMs !== null || toMs !== null) throw outputInvalid('gave an invalid defect time range');
     return { outcome, evidence };
   }
-  if (fromMs === null || toMs === null) throw outputInvalid('Invalid defect interval.');
-  if (fromMs < 0 || fromMs >= toMs || toMs > durationMs) throw outputInvalid('Invalid defect interval.');
+  if (fromMs === null || toMs === null) throw outputInvalid('gave an invalid defect time range');
+  if (fromMs < 0 || fromMs >= toMs || toMs > durationMs) throw outputInvalid('gave an invalid defect time range');
   return { outcome, fromMs, toMs, evidence };
+}
+
+function within<T>(ms: number, work: (signal: AbortSignal) => PromiseLike<T>, signal?: AbortSignal): Promise<T> {
+  const timeout = AbortSignal.timeout(ms);
+  const limit = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  return withAbort(async () => work(limit), limit, () => limit.reason);
 }
 
 async function deleteUpload(files: FileStore, file: Record<string, string>, fileId: string | undefined): Promise<boolean> {
   try {
-    const { deleted, providerReference } = await files.deleteFile({ file, abortSignal: AbortSignal.timeout(15_000) });
+    const { deleted, providerReference } = await within(15_000, abortSignal => files.deleteFile({ file, abortSignal }));
     return deleted === true && !!fileId && providerReference.openai === fileId;
   } catch {
     return false;
@@ -154,19 +161,17 @@ export async function reviewVideo(candidate: VideoWindow, options: VideoAssertio
   const video = await preparePair(reference, candidate, durationMs, signal);
   signal?.throwIfAborted();
   const filename = `comparison-${randomUUID()}.mp4`;
-  const uploaded = await uploadFile({
+  const uploaded = await within(15_000, abortSignal => uploadFile({
     api: files, data: video.bytes, filename, mediaType: 'video/mp4',
-    providerOptions: { openai: { purpose: 'user_data', expiresAfter: 3600 } },
-    abortSignal: AbortSignal.timeout(15_000),
-  }).catch((cause: unknown) => { throw uploadFailure(cause, filename); });
+    providerOptions: { openai: { purpose: 'user_data', expiresAfter: 3600 } }, abortSignal,
+  })).catch((cause: unknown) => { throw uploadFailure(cause, filename); });
   const file = uploaded.providerReference;
   let fileId: string | undefined;
 
   async function assess(): Promise<VideoVerdict> {
     fileId = file.openai;
     signal?.throwIfAborted();
-    const timeout = AbortSignal.timeout(60_000);
-    const reply = await generateText({
+    const reply = await within(60_000, abortSignal => generateText({
       model: client,
       providerOptions: { openai: { store: false } },
       tools,
@@ -177,12 +182,12 @@ export async function reviewVideo(candidate: VideoWindow, options: VideoAssertio
       output: Output.object({ schema: answer }),
       maxRetries: 0, maxOutputTokens: 3000,
       telemetry: { isEnabled: false },
-      abortSignal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-    });
+      abortSignal,
+    }), signal);
     if (reply.finishReason === 'content-filter') throw refused();
-    if (reply.finishReason !== 'stop') throw outputInvalid('Incomplete review.');
+    if (reply.finishReason !== 'stop') throw outputInvalid('stopped before finishing');
     verifyReads(reply.toolCalls, reply.toolResults, fileId, durationMs, video);
-    return verdict(reply.output, durationMs);
+    return verdict(reply.output, durationMs, fileId!);
   }
 
   const result = await assess().catch((error: unknown) => reviewFailure(error, signal));
@@ -221,7 +226,7 @@ function verifyReads(
 ): void {
   const times = new Set<number>();
   const readIds = new Set<string>();
-  const ambiguous = 'Missing or ambiguous native read result.';
+  const ambiguous = 'returned frame reads that do not match their results';
   for (const call of calls) {
     if (call.toolName !== 'video_read') continue;
     if (!call.toolCallId.trim() || readIds.has(call.toolCallId)) throw outputInvalid(ambiguous);
@@ -232,11 +237,11 @@ function verifyReads(
     const matches = results.filter(r => r.toolName === call.toolName && r.toolCallId === call.toolCallId);
     if (matches.length !== 1) throw outputInvalid(ambiguous);
     const result = readOutput.safeParse(matches[0]!.output);
-    if (!result.success) throw outputInvalid('Incomplete native video coverage.');
+    if (!result.success) throw outputInvalid('did not read every frame, so its verdict was not used');
     for (const frame of result.data.output.frames) {
       const ms = Math.round(frame.timestampSeconds * 1000);
       if (ms < durationMs && ms % 40 === 0) times.add(ms);
     }
   }
-  if (times.size !== durationMs / 40) throw outputInvalid('Incomplete native video coverage.');
+  if (times.size !== durationMs / 40) throw outputInvalid('did not read every frame, so its verdict was not used');
 }

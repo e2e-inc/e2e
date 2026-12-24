@@ -206,7 +206,11 @@ const besideStatic: SecretsBeside = {
 export const processSecrets = new SecretLedger([], processSecretsBeside);
 
 function registerAppSecret(name: string, value: string): void {
-  if (processSecrets.register(name, value)) shared().revision += 1;
+  if (processSecrets.register(name, value)) noteAppSecret();
+}
+
+export function noteAppSecret(): void {
+  shared().revision += 1;
 }
 
 export function processHasSeenAppSecret(): boolean {

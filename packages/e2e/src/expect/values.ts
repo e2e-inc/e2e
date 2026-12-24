@@ -69,6 +69,7 @@ class ValueExpectationImpl<T> implements ValueExpectation<T>, NegatedValueExpect
   toHaveVideo(this: ValueExpectationImpl<VideoWindow>, options: VideoAssertionOptions): Promise<void> {
     const label = `expect(...).${this.negated ? 'not.' : ''}toHaveVideo()`;
     return track(label, async (trackSignal) => {
+      trackSignal?.throwIfAborted();
       requireOutsideRead(label);
       const context = currentAttempt() ?? runningSuiteHook();
       const signal = anySignal([trackSignal, context?.budget.signal]);
@@ -76,11 +77,9 @@ class ValueExpectationImpl<T> implements ValueExpectation<T>, NegatedValueExpect
       if (!options?.native) throw new TestError('INVALID_ARGUMENT', `${label} requires native video review.`);
       rejectUnknownOptions(`${label} native`, options.native, ['provider', 'model', 'prompt', 'allowUnredactedUpload']);
       if (!this.actual?.videos || !options.reference?.videos) throw new TestError('INVALID_ARGUMENT', `${label} requires candidate and reference recordings.`);
-      const candidate = { ...this.actual };
-      const request = { ...options, reference: { ...options.reference }, native: { ...options.native } };
       const { reviewVideo } = await import('./video-review.ts');
-      const review = reviewVideo(candidate, request, signal).catch((error: unknown) => {
-        if (signal?.aborted && error instanceof AgentError && error.code !== 'CANCELLED') context?.recordSecondaryError(error);
+      const review = reviewVideo(this.actual, options, signal).catch((error: unknown) => {
+        if (trackSignal?.aborted && error instanceof AgentError && error.code !== 'CANCELLED') context?.recordSecondaryError(error);
         throw error;
       });
       currentPollScope()?.holdForCleanup(review);

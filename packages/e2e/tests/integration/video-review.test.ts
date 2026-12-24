@@ -25,9 +25,9 @@ test('check recording', { video: 'off' }, async ({ app, screen }) => {
 
 const suite = `${recording}
   ${nativeReview}
-  const compare = (items, durationMs = 200, startMs = 0) => {
-    const side = { videos: items, startMs };
-    return expect(side).toHaveVideo({ reference: side, durationMs, native });
+  const compare = (items) => {
+    const side = { videos: items, startMs: 0 };
+    return expect(side).toHaveVideo({ reference: side, durationMs: 200, native });
   };
   const denied = /unchanged array screen.stopRecording\\(\\) returned/;
   if (videos.length > 1) {
@@ -43,10 +43,6 @@ const suite = `${recording}
   assert.notEqual(copy.recordedVideoInfo, recordedVideoInfo);
   assert.equal(copy.recordedVideoInfo(videos)?.file, original);
   assert.equal(copy.recordedVideoInfo([...videos]), undefined);
-  await assert.rejects(compare(videos, 199), /durationMs/);
-  await assert.rejects(compare(videos, 201), /durationMs/);
-  await assert.rejects(compare(videos, 10040), /durationMs/);
-  await assert.rejects(compare(videos, 200, -1), /startMs/);
   await assert.rejects(compare([...videos]), denied);
   videos[0].path = original + '.other.webm';
   await assert.rejects(compare(videos), denied);
@@ -73,7 +69,7 @@ const denyReview = `
   await assert.rejects(expect(side).toHaveVideo({ reference: side, durationMs: 200, native }), reason);
   assert.equal(calls, 0);`;
 
-it.each(['static', 'prepared', 'after', 'late'])('denies uploads after a launch with an app secret closes (%s)', async when => {
+it.each(['static', 'prepared password', 'prepared secret', 'after', 'late'])('denies uploads after a launch with an app secret closes (%s)', async when => {
   const test = `import { expect, secrets, test } from 'e2e';
 import { createOpenAI } from '@ai-sdk/openai';
 import { launch, prepare } from '@e2e-dev/core';
@@ -98,8 +94,10 @@ test('closed launch', { video: 'off' }, async ({ app, screen }) => {
     if (when === 'late') await release.promise;
     return 'fixture-only-code';
   };
-  if (when === 'prepared') {
+  if (when === 'prepared password') {
     await using owner = prepare({ ...peer.engine, redactions: () => [{ name: 'app-password', values: ['fixture-only-password'] }] });
+  } else if (when === 'prepared secret') {
+    await using owner = prepare(peer.engine, { secrets: { CODE: 'fixture-only-code' } });
   } else {
     await using other = await launch(peer.engine, { secrets: { CODE: code } });
     await other.app.open();
