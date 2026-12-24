@@ -65,6 +65,22 @@ function isDataShaped(needle: string): boolean {
   return !/\s/u.test(needle) && /\p{N}/u.test(needle);
 }
 
+export function droppedStepValue(
+  before: string,
+  after: string,
+  instruction: string,
+  params: Readonly<Record<string, JsonValue>> | undefined,
+): string | undefined {
+  const kept = normalizeReading(after);
+  const step = [instruction, ...paramStrings(params)].map(normalizeReading);
+  const named = (word: string) => isDataShaped(word) && step.some((text) => hasWord(text, word));
+  return normalizeReading(before)
+    .split(' ')
+    .map((chunk) => chunk.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ''))
+    .flatMap((chunk) => (named(chunk) ? [chunk] : chunk.split(/[^\p{L}\p{N}]+/u).filter(named)))
+    .find((value) => !hasWord(kept, value));
+}
+
 const DATE_OR_TIME = new RegExp(
   [
     ISO_DATE.source,
