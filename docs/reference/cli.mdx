@@ -945,10 +945,12 @@ or the config's [`output`](/reference/config#output)):
   file, on that target; for a setup, the tests that consume its session. A
   rerun that runs the hook again reports it again if it still fails. A rerun
   that runs any test of its scope without it failing resolves it.
+- Every test the run selected, when it reported `UNHANDLED_REJECTION`: no
+  single test can be blamed for certain.
 - A test another filter (`--grep`, `--tag`, `--target`, `--agent`, a
   positional) leaves out of the rerun stays owed. The rerun's report carries
-  its last result, and the hook failure whose scope holds it, under
-  `run.carried`. The next `--last-failed` selects it again, and the
+  its last result, and the hook failure whose scope holds it or the
+  `UNHANDLED_REJECTION`, under `run.carried`. The next `--last-failed` selects it again, and the
   [`@e2e-dev/github`](/github) page stays red until it passes. The rerun's
   own exit code and summary count only what it ran.
 - The rerun keeps the artifacts the runs before it name and writes its own
