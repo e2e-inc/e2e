@@ -441,7 +441,13 @@ describe('acp', () => {
   });
 
   it("keeps e2e's secret and credential variables from the agent", async () => {
-    for (const [name, value] of [['E2E_SECRET_STRIPE_KEY', 'sk_test_value'], ['E2E_USER_ADMIN_PASSWORD', 'hunter2'], ['e2e_secret_lower', 'lower']] as const) {
+    for (const [name, value] of [
+      ['E2E_SECRET_STRIPE_KEY', 'sk_test_value'],
+      ['E2E_USER_ADMIN_PASSWORD', 'hunter2'],
+      ['e2e_secret_lower', 'lower'],
+      ['E2E_OAUTH_CREDENTIALS', '{"openai":{"access":"oauth-access-token","refresh":"oauth-refresh-token","expires":0}}'],
+      ['e2e_oauth_credentials', '{"openai":{"access":"lower","refresh":"lower","expires":0}}'],
+    ] as const) {
       const before = process.env[name];
       process.env[name] = value;
       cleanups.push(() => {
@@ -449,13 +455,18 @@ describe('acp', () => {
         else process.env[name] = before;
       });
     }
-    const { executor, log } = scripted([[pass]], { env: { E2E_SECRET_OTHER: 'also-secret' } });
+    const { executor, log } = scripted([[pass]], {
+      env: {
+        E2E_SECRET_OTHER: 'also-secret',
+        E2E_OAUTH_CREDENTIALS: '{"openai":{"access":"override"}}',
+      },
+    });
     const step = context();
     cleanups.push(step.end);
     await executor.runStep(step.ctx);
     const env = log().find((entry) => 'env' in entry)?.['env'] as string[];
     expect(env).toContain('E2E_TELEMETRY_DISABLED');
-    expect(env.filter((name) => /^E2E_(?:SECRET|USER)_/i.test(name))).toEqual([]);
+    expect(env.filter((name) => /^E2E_(?:(?:SECRET|USER)_|OAUTH_CREDENTIALS$)/i.test(name))).toEqual([]);
   });
 
   it('fails with STEP_NO_CONCLUSION when the turn ends without complete_step', async () => {

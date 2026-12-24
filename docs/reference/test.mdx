@@ -327,6 +327,13 @@ To mark every test in a group, use [`describe.fail`](#describe-fail).
   API misuse such as `INVALID_ARGUMENT` still fail the test.
 - An expected failure is not retried. An unexpected pass is.
 - A skip wins over the mark.
+- When the test fails as expected, a read-write run keeps no recording of an
+  `agent.act` step after the last passing check. It
+  [saves none and evicts the one it had](/cache#when-a-recording-is-written),
+  so under [`--strict-cache`](/cache#fail-on-a-stale-recording) that step
+  fails the test with `REPLAY_MISSING`. Put a passing check between the step
+  and the expected failure. If the step itself is the expected failure, leave
+  the test out of the strict run.
 
 | Throws | When |
 | --- | --- |

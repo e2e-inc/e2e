@@ -2138,6 +2138,14 @@ cache: { store: createStore(cacheUrl) },
 - Each worker constructs its own.
 - Exempt from the CI demotion: it states its own trust through `writable`.
 - `--cache-dir` beside it is `INVALID_CONFIG`, and `E2E_CACHE_DIR` is ignored.
+- `read` returns `{ status: 'miss' }` for a key it doesn't hold, or
+  `{ status: 'hit', entry, bytes }`. `entry` wraps the trace that `write`
+  received as `{ schemaVersion: 'trace-2', createdAt, payload }`, where
+  `createdAt` is a UTC timestamp like `2026-01-01T00:00:00.000Z`. Return
+  `{ status: 'invalid', reason }` for an entry the store can't decode. e2e
+  validates each hit before replay. A step whose entry fails that check runs
+  live. Under `--strict-cache`, an `agent.act` step fails with `REPLAY_STALE`
+  instead.
 - `write` persists one trace and returns `{ bytes: number }`, or `undefined`
   when not written.
 - `delete` is optional and evicts one entry, best-effort. The runner calls it
