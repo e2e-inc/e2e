@@ -2583,16 +2583,17 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       return raceAbort(() => this.appCommand(label, run, cutoff), cutoff, label).catch(() => undefined);
     };
     const runningState = async (): Promise<string | undefined> => {
-      if (this.handle?.launched.has(appId) !== true) return undefined;
+      if (this.handle?.launched.has(appId) !== true) return 'notRunning';
       const read = await attempt('app state', wait, (client) => client.command.appState({}));
-      return read?.platform === 'ios' && read.appBundleId === appId ? read.state : undefined;
+      if (read === undefined) return undefined;
+      return read.platform === 'ios' && read.appBundleId === appId ? read.state : 'notRunning';
     };
     let state = await runningState();
     if (state !== 'runningForeground') return capture();
     await attempt('home', wait, (client) => client.command.home(this.selection()));
     const mayStillBeRunning = (read: string | undefined): boolean =>
       read === undefined || read === 'runningForeground' || read === 'runningBackground';
-    while (mayStillBeRunning(state) && !wait.expired()) {
+    while (!signal.aborted && mayStillBeRunning(state) && !wait.expired()) {
       await sleep(SUSPEND_POLL_MS, signal);
       state = await runningState();
     }

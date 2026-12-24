@@ -344,13 +344,13 @@ describe('iOS simulator state capture and restore', () => {
     it('does not reopen the app after a cancelled save', async () => {
       const { h, commands, save } = await openedApp(['runningForeground', 'runningBackground']);
       const cancel = new AbortController();
-      const saving = save(1_500, cancel.signal);
+      const saving = save(30_000, cancel.signal);
       await vi.waitFor(() => expect(commands()).toEqual([home]));
       cancel.abort();
       await expect(saving).rejects.toMatchObject({ code: 'CANCELLED' });
       await h.handle.closeApp!(stateCall());
       expect(commands()).toEqual([home]);
-    });
+    }, 5_000);
 
     it('asks for no state before the app is opened', async () => {
       const sim = makeSimulatorLayout('UDID-1', 'APP-1');

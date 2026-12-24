@@ -601,19 +601,18 @@ because cleanup would wipe data on a device you already have open.
   suspend it, and brings it back afterwards. iOS writes `URLSession` cookies
   to disk late, and going to the background makes it write them. If the app
   is already in the background, or its state can't be read, capture doesn't
-  wait, so a cookie from the
-  last few seconds can be missing. The wait is usually a few seconds. It
-  ends after 10 seconds or a third of the call's timeout, whichever is
-  shorter, for example when the app runs a background task. The wait counts
-  toward the call's timeout, so a capture that no longer fits fails with
-  `ACTION_FAILED` (`operation timed out`) and can leave the app on the home
-  screen. If the app can't be brought back, or no time is left to try, the
-  capture still succeeds and the app stays there. Capture
-  reads the app container, App Groups and preferences, using `sqlite3
-  .backup` for databases. Restore replaces the **whole simulator keychain**
-  and cleanup resets it. Keep the app installed until cleanup finishes. If
-  you uninstall it, the worker can't verify App Group cleanup and blocks
-  reuse. Reinstall the same build before retrying cleanup.
+  wait, so a cookie from the last few seconds can be missing. The wait is
+  usually a few seconds. It ends after 10 seconds or a third of the call's
+  timeout, whichever is shorter, for example when the app runs a background
+  task. The wait counts toward the call's timeout, so a capture that no
+  longer fits fails with `ACTION_FAILED` (`operation timed out`) and can
+  leave the app on the home screen. If the app can't be brought back, or no
+  time is left to try, the capture still succeeds and the app stays there.
+  Capture reads the app container, App Groups and preferences, using
+  `sqlite3 .backup` for databases. Restore replaces the **whole simulator
+  keychain** and cleanup resets it. Keep the app installed until cleanup
+  finishes. If you uninstall it, the worker can't verify App Group cleanup
+  and blocks reuse. Reinstall the same build before retrying cleanup.
 - **Android:** User 0 must be active. Capture stops the app and reads
   `/data/data/<package>` through `run-as` or root, excluding `cache`,
   `code_cache`, and `lib`. Save last or call `app.open()` again. Restore and
