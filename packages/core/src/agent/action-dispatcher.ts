@@ -601,8 +601,10 @@ export class ActionDispatcher {
           within = undefined;
           still = 0;
         }
+        const continuation = this.accounting.replayingTrace && list === undefined && found === undefined &&
+          observation.kind === 'semantic' && !observation.truncated && previous !== undefined && reading !== undefined && pageLanded(previous, reading);
         previous = reading;
-        const turned = await this.page(direction, within);
+        const turned = await this.page(direction, within, continuation);
         paged = turned.paged;
         within = turned.within;
         observation = await this.readScrolledPage(previous);
@@ -636,14 +638,16 @@ export class ActionDispatcher {
   private async page(
     direction: ScrollDirection,
     list: ExecutorTarget | undefined,
+    continuation: boolean,
   ): Promise<{ paged: Pick<Extract<RecordableAction, { name: 'scrollUntil' }>, 'node' | 'spans'>; within: ExecutorTarget | undefined }> {
     const resolved = list === undefined ? undefined : this.scrollTargetOrLost(list);
+    const swipe = { kind: 'swipe', direction, ...SCROLL_STEP } as const;
     if (resolved === undefined) {
-      await this.session.swipe({ kind: 'swipe', direction, ...SCROLL_STEP }, this.accounting.actionOperation());
+      await this.session.swipe(continuation ? { ...swipe, continuation: true } : swipe, this.accounting.actionOperation());
       return { paged: {}, within: undefined };
     }
     const { node, observation } = resolved;
-    await this.session.perform(node.ref, { kind: 'swipe', direction, ...SCROLL_STEP }, this.accounting.actionOperation());
+    await this.session.perform(node.ref, swipe, this.accounting.actionOperation());
     return { paged: { node, ...(node.rect === undefined ? {} : { spans: viewportShare(node.rect, observation.viewport) }) }, within: list };
   }
 

@@ -364,11 +364,12 @@ not turn off the 2-second checks after Android launch or gestures below.
   `click({ position })`, or locator screenshots when they scrolled the target
   into view. `screen.scrollTo()` and `locator.scrollTo()` don't trigger this
   check.
-- Agent steps such as `agent.act()` skip `transition` waits and use
-  [`settle`](#settle) instead.
-- A screen swipe in a test waits out the remaining budget. Inside
-  `screen.scrollUntilVisible()`, repeat swipes cap that wait at 500 ms. Later
-  taps still use `transition`.
+- Live agent steps use [`settle`](#settle). Replayed actions use the same
+  `transition` waits as test actions.
+- A screen swipe in a test waits out the remaining budget. Repeat swipes in
+  `screen.scrollUntilVisible()` cap that wait at 500 ms. A replayed
+  `scroll_to({ text })` uses the same cap when the screen shows a new page
+  of content. Swipes on a specific list and later taps still use `transition`.
 - A test's action at a screen point (`screen.tapAt`, `screen.doubleTapAt`,
   `screen.swipe({ from, to })`) also waits out the remaining budget when
   nothing read the screen since the last action: the test chose the point
