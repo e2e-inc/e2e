@@ -199,25 +199,30 @@ function stats(contents: CacheContents): number {
 }
 
 async function clear(contents: CacheContents): Promise<number> {
-  let removed = 0;
+  const removed = new Set<string>();
+  const kept: string[] = [];
   for (const name of contents.removable) {
     try {
       await unlink(path.join(contents.directory, name));
-      removed += 1;
+      removed.add(name);
     } catch (cause) {
-      if ((cause as NodeJS.ErrnoException).code !== 'ENOENT') throw cause;
+      const { code } = cause as NodeJS.ErrnoException;
+      if (code !== 'ENOENT') kept.push(`${name} (${code ?? errorMessage(cause)})`);
     }
   }
-  if (contents.foreign.length === 0 && contents.backups.length === 0) await rmdir(contents.directory).catch(() => undefined);
-  const edited = contents.entries.filter((entry) => entry.edited).length;
+  if (kept.length === 0 && contents.foreign.length === 0 && contents.backups.length === 0) await rmdir(contents.directory).catch(() => undefined);
+  const edited = contents.entries.filter((entry) => entry.edited && removed.has(entry.name)).length;
   process.stdout.write(
-    removed === 0
+    removed.size === 0 && kept.length === 0
       ? `no replay cache entries to clear in ${contents.directory}\n`
-      : `cleared ${removed} file(s)${edited > 0 ? `, ${edited} of them edited by hand,` : ''} from ${contents.directory}\n`,
+      : `cleared ${removed.size} file(s)${edited > 0 ? `, ${edited} of them edited by hand,` : ''} from ${contents.directory}\n`,
   );
+  if (kept.length > 0) {
+    process.stderr.write(`${kept.length} file(s) in ${contents.directory} could not be deleted and were left in place: ${kept.join(', ')}\n`);
+  }
   if (contents.foreign.length > 0) warnAboutForeign(contents);
   warnAboutBackups(contents);
-  return 0;
+  return kept.length > 0 ? 2 : 0;
 }
 
 function warnAboutSkipped(contents: CacheContents): void {
