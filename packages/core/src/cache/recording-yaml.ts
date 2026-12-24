@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { Document, isMap, isScalar, isSeq, LineCounter, parseDocument } from 'yaml';
+import { Document, isMap, isScalar, isSeq, LineCounter, parseDocument, Scalar, visit } from 'yaml';
 import { canonicalDigest } from '../internal/ids.ts';
 import { callDigest, contextFingerprint } from './identity.ts';
 import { readRecordedModel } from './trace-fields.ts';
@@ -16,6 +16,8 @@ const REVIEW_HEADER = '# Review only. Delete this file to record again.';
 const WINDOWS_DEVICE_SLUG = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/iu;
 const CHECKSUM_PREFIX = '# e2e-checksum: ';
 const CHECKSUM_LINE = /(?:^|\n)# e2e-checksum: ([a-f0-9]{64})[ \t]*(?:\n[ \t]*(?:#(?! e2e-checksum: )[^\n]*)?)*$/u;
+
+const LINE_ENDS_IN_WHITESPACE = /[ \t]$/mu;
 
 const SECTION_STARTS = new Set(['prompt', 'startPath', 'verify', 'steps', 'metadata']);
 const FIELDS = new Set(['format', 'test', 'target', 'actor', 'prompt', 'summary', 'startPath', 'endPath', 'truncated', 'steps', 'verify', 'metadata']);
@@ -66,8 +68,14 @@ export function serializeRecording(keyHash: string, entry: TraceEntry, prompt?: 
       }
     }
   }
+  visit(yaml, {
+    Scalar(_key, scalar) {
+      const { value } = scalar;
+      if (typeof value === 'string' && value.includes('\n') && LINE_ENDS_IN_WHITESPACE.test(value)) scalar.type = Scalar.QUOTE_DOUBLE;
+    },
+  });
   const header = assertion || verify.length === 0 || actions.some((action) => 'derived' in action) ? REVIEW_HEADER : EDIT_HEADER;
-  const body = `${header}\n\n${yaml.toString({ lineWidth: 0, minContentWidth: 0 })}\n`;
+  const body = `${header}\n\n${yaml.toString({ lineWidth: 0, minContentWidth: 0, doubleQuotedMinMultiLineLength: Infinity })}\n`;
   const text = `${body}${CHECKSUM_PREFIX}${canonicalDigest(plain)}\n`;
   const parsed = parseYaml(text);
   if ('reason' in parsed || isEdited(text, parsed.value) || !isDeepStrictEqual(parsed.value, plain)) return undefined;

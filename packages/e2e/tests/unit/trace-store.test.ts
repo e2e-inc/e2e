@@ -348,6 +348,18 @@ steps:
     expect(await store.write(KEY, payload)).toBeDefined();
   });
 
+  it('writes no line that ends in whitespace, so a tool that trims them leaves the recording unedited', async () => {
+    const { directory, store } = await makeStore();
+    const note = 'Dear team, \n\t\nthanks for the long and detailed review ';
+    const typed: ActionTrace = {
+      ...payload,
+      actions: [{ name: 'type', summary: 'type into textbox "Note"', target: { role: 'textbox', name: 'Note' }, value: note }],
+    };
+    await store.write(KEY, typed, 'Fill in the form with these values: \n- name: Ada\n  ');
+    expect(await readFile(path.join(directory, FILE), 'utf8')).not.toMatch(/[ \t]$/mu);
+    expect(await store.read(KEY)).toMatchObject({ status: 'hit', entry: { payload: { actions: [{ value: note }] } } });
+  });
+
   it('refuses to write an entry over its byte cap', async () => {
     const { store } = await makeStore({ maxBytes: 64 });
     expect(await store.write(KEY, payload)).toBeUndefined();
