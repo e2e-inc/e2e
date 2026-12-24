@@ -1199,6 +1199,27 @@ describe('StepTraceSession', () => {
     expect(session.verifyOnly).toBe(true);
   });
 
+  it.each([
+    { handsOver: 'for verification only', rest: 'ends the step', confirms: false, shown: [], verifyOnly: true },
+    { handsOver: 'the rest of the step', rest: 'another action follows', confirms: true, shown: [], verifyOnly: false },
+    { handsOver: 'for verification only', rest: 'another action follows once the outcome shows', confirms: true, shown: [savedMarker], verifyOnly: true },
+  ])('hands over $handsOver when a new alert shows before a tool call that $rest', async ({ confirms, shown, verifyOnly }) => {
+    const button = (name: string): SemanticNode => ({ ref: { id: name, revision: 'r1' }, role: 'button', name });
+    const tap = (name: string) => ({ name: 'tap', summary: `tap ${name}`, target: { role: 'button', name } }) as const;
+    const alert: SemanticNode = { ref: { id: 'toast', revision: 'r1' }, role: 'alert', text: 'Card declined' };
+    const read = { name: 'callTool', summary: 'tool read_receipt', tool: 'read_receipt', input: {}, outputDigest: canonicalDigest({ ok: true }) } as const;
+    let paid = false;
+    const session = makeSession(entryContext({ startPath: '/cart', endPath: '/cart', actions: [tap('Pay'), read, ...(confirms ? [tap('Confirm')] : [])] }), {
+      ...makeHost([]),
+      observe: async () => ({ kind: 'semantic', nodes: nodeMap(paid ? [alert, button('Confirm'), ...shown] : [button('Pay')]), viewport: { width: 1280, height: 720 }, path: '/cart' }),
+      actions: { tap: async () => { paid = true; } } as unknown as ExecutorActions,
+      callTool: async () => ({ status: 'ok', output: { ok: true } }),
+    });
+    expect(await session.begin()).toBeUndefined();
+    expect(session.cacheInfo).toMatchObject({ reason: 'end-mismatch', replayedActions: 1 });
+    expect(session.verifyOnly).toBe(verifyOnly);
+  });
+
   it('measures evidence from the page a recorded navigate opened, for both targeted and free follow-up actions', async () => {
     const home: SemanticNode = { ref: { id: 'h', revision: 'r1' }, role: 'heading', name: 'Home' };
     const off: SemanticNode = { ref: { id: 's', revision: 'r1' }, role: 'switch', name: 'Email alerts' };

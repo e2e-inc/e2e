@@ -549,7 +549,7 @@ export class StepTraceSession {
         const screen = await host.observe(mode);
         const live = host.traceEligible && screen.kind === 'semantic' ? screen : undefined;
         if ([shown, live].some((seen) => seen && newAlert(seen))) {
-          alertBetweenActions = true;
+          if (nextAction && ![shown, live].some((seen) => seen && alreadyShowing(seen))) alertBetweenActions = true;
           throw new ReplayGuardError('unexpected alert before the next tool');
         }
       },
