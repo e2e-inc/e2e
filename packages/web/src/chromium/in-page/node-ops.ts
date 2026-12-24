@@ -293,7 +293,9 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   const isTextArea = (el: Element): el is HTMLTextAreaElement => isHtmlEl(el) && tagOf(el).toLowerCase() === 'textarea';
   const isSelect = (el: Element): el is HTMLSelectElement => isHtmlEl(el) && tagOf(el).toLowerCase() === 'select';
   const isLabel = (el: Element): el is HTMLLabelElement => isHtmlEl(el) && tagOf(el).toLowerCase() === 'label';
-  const isEditableEl = (el: Element): el is HTMLElement => isHtmlEl(el) && el.isContentEditable;
+  const rawIsContentEditable: ((this: HTMLElement) => boolean) | undefined = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'isContentEditable')?.get;
+  const isEditableEl = (el: Element): el is HTMLElement =>
+    isHtmlEl(el) && (rawIsContentEditable !== undefined ? rawIsContentEditable.call(el) : el.isContentEditable);
   const typeOf = (target: Element): string => {
     if (!isInput(target)) return (elGetAttr(target, 'type') ?? '').toLowerCase();
     return rawInputType !== undefined ? rawInputType.call(target) : target.type;
@@ -712,7 +714,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     let host = target;
     if (isEditableEl(target)) {
       const root = ownerDocOf(target).documentElement;
-      for (let parent = parentElOf(host); parent?.isContentEditable === true && parent !== root; parent = parentElOf(host)) host = parent;
+      for (let parent = parentElOf(host); parent !== null && isEditableEl(parent) && parent !== root; parent = parentElOf(host)) host = parent;
     }
     return host;
   };
