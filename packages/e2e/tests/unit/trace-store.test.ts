@@ -223,11 +223,13 @@ steps:
     await store.write(KEY, payload);
     const file = path.join(directory, FILE);
     const original = await readFile(file, 'utf8');
+    const first = original.replace('summary: upgraded the plan', 'summary: first edit');
+    const second = original.replace('summary: upgraded the plan', 'summary: second edit');
     const move = fs.rename;
     const rename = vi.spyOn(fs, 'rename').mockImplementationOnce(async (source, destination) => {
-      await writeFile(source, `${original}# first edit\n`);
+      await writeFile(source, first);
       await move(source, destination);
-      await writeFile(source, `${original}# second edit\n`);
+      await writeFile(source, second);
     });
     syncBuiltinESMExports();
     try {
@@ -238,8 +240,8 @@ steps:
     }
     const backup = (await readdir(directory)).find((name) => storeFileKind(name) === 'backup');
     expect(backup).toMatch(/\.replay\.yaml\.[0-9a-f]{16}\.bak$/u);
-    expect(await readFile(path.join(directory, backup!), 'utf8')).toBe(`${original}# first edit\n`);
-    expect(await readFile(file, 'utf8')).toBe(`${original}# second edit\n`);
+    expect(await readFile(path.join(directory, backup!), 'utf8')).toBe(first);
+    expect(await readFile(file, 'utf8')).toBe(second);
     expect((await store.recordings()).map(({ name }) => name)).toEqual([FILE]);
   });
 
@@ -339,7 +341,7 @@ steps:
     const reformatted = (await readFile(file, 'utf8'))
       .replace('expected: Paid', 'expected: "Paid" # formatted')
       .replace('startPath: /billing', 'startPath: "/billing"\n')
-      .replaceAll('\n', '\r\n') + '\r\n';
+      .replaceAll('\n', '\r\n') + '\r\n# reviewed\r\n';
     await writeFile(file, reformatted, 'utf8');
     const read = await store.read(KEY);
     expect(read.status === 'hit' && read.edited).toBeUndefined();
