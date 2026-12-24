@@ -29,6 +29,8 @@ See [Migrating from 0.26](#migration) for the removed methods.
 
 ## Reference
 
+<Fold>
+
 | Member | Returns |
 | --- | --- |
 | [`open`](#open) | `Promise<void>` |
@@ -228,12 +230,14 @@ What the target's engine adds to `app`:
 | `mobile()` | `install`, `uninstall`, `isInstalled` | [mobile](/reference/mobile#app) |
 | `electron()` | `userDataDir`, `evaluate`, `menu` | [Electron](/reference/electron#app) |
 
-`app.baseUrl` is the target's `app.url` with the run's port and no trailing
-slash, for requests beside the browser:
+`app.baseUrl` is the resolved app URL (from `app.url` or `app.service`) with
+no trailing slash, for requests beside the browser:
 
 ```ts
 const health = await request.get(`${app.baseUrl}/api/health`);
 ```
+
+</Fold>
 
 ## When the app isn't open
 
@@ -277,51 +281,3 @@ or `context.newScreen()`, or pick one from `context.screens()`.
 | `app.startRecording()` | [`screen.startRecording()`](/reference/screen#screen-startrecording) |
 | `app.stopRecording()` | [`screen.stopRecording()`](/reference/screen#screen-stoprecording) |
 | `app.baseUrl` | Only on `WebApp`. Import `test` from `@e2e-dev/web` or use `createTest(config)`. |
-
-## Types
-
-```ts
-export interface AppOpenOptions {
-  readonly restart?: boolean;
-  readonly timeout?: number;
-}
-
-export interface App<OpenOptions extends AppOpenOptions = AppOpenOptions> {
-  open(options?: OpenOptions): Promise<void>;
-  close(options?: ActionOptions): Promise<void>;
-  readonly logs: LogStream<LogEntry>;
-  readonly errors: LogStream<AppError>;
-}
-
-export type LogLevel = 'error' | 'warning' | 'info' | 'debug';
-
-export interface LogLocation {
-  readonly url: string;
-  readonly line?: number;
-  readonly column?: number;
-}
-
-export interface LogEntry {
-  readonly at: string;
-  readonly level: LogLevel;
-  readonly text: string;
-  readonly location?: LogLocation;
-}
-
-export interface AppError {
-  readonly at: string;
-  readonly name: string;
-  readonly message: string;
-  readonly stack: string;
-}
-
-export interface LogStream<T> {
-  snapshot(): Promise<readonly T[]>;
-  watch(): LogStream<T>;
-  subscribe(listener: (entry: T) => void, options?: { readonly signal?: AbortSignal }): () => void;
-}
-```
-
-The engine packages export `WebApp`, `MobileApp`, `ElectronApp`, and
-`DesktopApp`. Mobile and Electron also export `MobileAppOpenOptions` and
-`ElectronAppOpenOptions`.

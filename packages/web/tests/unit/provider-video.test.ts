@@ -1,15 +1,10 @@
-/** `ProviderVideo`: the attempt's video as the browser provider records it, through starts that outlive their budget and stops that fail. */
-
 import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import type { Page } from 'playwright-core';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ProviderRecording } from '../../src/provider-recording.ts';
 import { ProviderVideo } from '../../src/provider-video.ts';
 import type { LeaseRecording } from '../../src/provider.ts';
-
-const PAGE = {} as Page;
 
 describe('ProviderVideo', () => {
   const dirs: string[] = [];
@@ -22,7 +17,6 @@ describe('ProviderVideo', () => {
     return dir;
   };
 
-  /** A recording named `name` whose stop writes `<name>.mp4`, failing the first `failures` stops. */
   const recording = (name: string, stopped: string[], failures = 0): LeaseRecording => {
     let left = failures;
     const provided: ProviderRecording = {
@@ -47,14 +41,14 @@ describe('ProviderVideo', () => {
     const dir = videoDir();
     const video = new ProviderVideo(async () => starts.shift()!(), dir);
     const timedOut = new AbortController();
-    const first = video.arm(PAGE, timedOut.signal);
+    const first = video.arm(timedOut.signal);
     timedOut.abort();
-    await video.arm(PAGE, new AbortController().signal);
+    await video.arm(new AbortController().signal);
     land(recording('first', stopped));
     await expect(first).rejects.toMatchObject({ code: 'CANCELLED' });
     expect(stopped).toEqual(['first']);
     const segments = await video.stop(new AbortController().signal);
-    expect(await Promise.all(segments.map((segment) => ('data' in segment ? segment.data.text() : segment.url)))).toEqual(['second.mp4']);
+    expect(await Promise.all(segments.map(async (segment) => 'data' in segment ? segment.data.text() : segment.url))).toEqual(['second.mp4']);
   });
 
   it('leaves no file of a start that outlived its budget', async () => {
@@ -63,7 +57,7 @@ describe('ProviderVideo', () => {
     const video = new ProviderVideo(async () => recording('late', stopped), dir);
     const timedOut = new AbortController();
     timedOut.abort();
-    await expect(video.arm(PAGE, timedOut.signal)).rejects.toMatchObject({ code: 'CANCELLED' });
+    await expect(video.arm(timedOut.signal)).rejects.toMatchObject({ code: 'CANCELLED' });
     expect(stopped).toEqual(['late']);
     expect(readdirSync(dir)).toEqual([]);
   });
@@ -73,9 +67,8 @@ describe('ProviderVideo', () => {
     let land!: (started: LeaseRecording) => void;
     const dir = videoDir();
     const video = new ProviderVideo(() => new Promise<LeaseRecording>((resolve) => { land = resolve; }), dir);
-    const arming = video.arm(PAGE, new AbortController().signal);
+    const arming = video.arm(new AbortController().signal);
     await video.abandon(new AbortController().signal);
-    // The handle's dispose removes its directory after the session closed.
     rmSync(dir, { recursive: true, force: true });
     land(recording('late', stopped));
     await expect(arming).rejects.toMatchObject({ code: 'INVALID_STATE' });
@@ -87,7 +80,7 @@ describe('ProviderVideo', () => {
   it('keeps the handle of a recording whose stop failed on abandon, so a later stop still ends it', async () => {
     const stopped: string[] = [];
     const video = new ProviderVideo(async () => recording('clip', stopped, 1), videoDir());
-    await video.arm(PAGE, new AbortController().signal);
+    await video.arm(new AbortController().signal);
     await video.abandon(new AbortController().signal);
     expect(stopped).toEqual(['clip']);
     expect(await video.stop(new AbortController().signal)).toHaveLength(1);
@@ -96,7 +89,6 @@ describe('ProviderVideo', () => {
 
   it('keeps each recording\'s file in a directory of its own, so a second recording.mp4 never overwrites the first', async () => {
     let stops = 0;
-    // Every stop writes the same file name, as a provider does.
     const named = async (): Promise<LeaseRecording> => ({
       recording: {
         startedAt: '2026-09-28T10:00:00.000Z',
@@ -110,11 +102,11 @@ describe('ProviderVideo', () => {
       leaseId: 'lease-0',
     });
     const video = new ProviderVideo(named, videoDir());
-    await video.arm(PAGE, new AbortController().signal);
+    await video.arm(new AbortController().signal);
     const [first] = await video.stop(new AbortController().signal);
-    await video.arm(PAGE, new AbortController().signal);
+    await video.arm(new AbortController().signal);
     const [second] = await video.stop(new AbortController().signal);
-    const texts = await Promise.all([first, second].map((segment) => (segment !== undefined && 'data' in segment ? segment.data.text() : undefined)));
+    const texts = await Promise.all([first, second].map(async (segment) => segment !== undefined && 'data' in segment ? segment.data.text() : undefined));
     expect(texts).toEqual(['take 1', 'take 2']);
   });
 });

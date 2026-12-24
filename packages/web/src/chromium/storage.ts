@@ -10,33 +10,32 @@ type Database = NonNullable<Origin['indexedDB']>[number];
 type Store = Database['stores'][number];
 type KeyPath = Pick<Store, 'keyPath' | 'keyPathArray'>;
 
-/** The v1 wire tags for IndexedDB keys and values that cannot travel as plain JSON. */
 interface Encoded {
   id?: number;
   ref?: number;
   v?: string;
   bi?: string;
-  d?: string;
+  d?: string | null;
   u?: string;
   e?: { n: string; m: string; s: string };
   r?: { p: string; f: string };
   ab?: { b: string };
   blob?: { b: string; type: string; file?: { name: string; lastModified: number } };
-  ta?: { k: string; b: string };
+  ta?: { k: string; b?: string; buf?: unknown; o?: number; l?: number };
   a?: unknown[];
   o?: { k: string; v: unknown }[];
   s?: unknown[];
   m?: { k: unknown; v: unknown }[];
 }
 
-/** Runs entirely in an isolated world. CDP's own by-value JSON would lose typed arrays and dates. */
 async function originStorage(origin: string, seed?: Origin): Promise<Origin | undefined> {
   if (location.origin !== origin) throw new Error('storage origin changed');
-  const arrays = new Map<string, new (buffer: ArrayBuffer) => ArrayBufferView>([
+  type ViewCtor = (new (buffer: ArrayBuffer, byteOffset?: number, length?: number) => ArrayBufferView) & { readonly BYTES_PER_ELEMENT?: number };
+  const arrays = new Map<string, ViewCtor>([
     ['i8', Int8Array], ['ui8', Uint8Array], ['ui8c', Uint8ClampedArray], ['i16', Int16Array], ['ui16', Uint16Array],
     ['i32', Int32Array], ['ui32', Uint32Array], ['f32', Float32Array], ['f64', Float64Array], ['bi64', BigInt64Array], ['bui64', BigUint64Array],
     ['dv', DataView],
-    ...(typeof Float16Array === 'function' ? [['f16', Float16Array] as [string, new (buffer: ArrayBuffer) => ArrayBufferView]] : []),
+    ...(typeof Float16Array === 'function' ? [['f16', Float16Array] as [string, ViewCtor]] : []),
   ]);
   const base64 = (bytes: Uint8Array): string => {
     let text = '';
@@ -46,6 +45,31 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
   const buffer = (encoded: string) => Uint8Array.from(atob(encoded), (char) => char.charCodeAt(0)).buffer;
   const readBlobs: (() => Promise<void>)[] = [];
   const pack = (name: 'key' | 'value', data: unknown) => {
+    const uses = new Map<object, number>();
+    const walked = new Set<object>();
+    const countUses = (item: unknown): void => {
+      if (typeof item !== 'object' || item === null) return;
+      if (item instanceof ArrayBuffer || item instanceof Date) {
+        uses.set(item, (uses.get(item) ?? 0) + 1);
+        return;
+      }
+      if (ArrayBuffer.isView(item)) {
+        uses.set(item.buffer, (uses.get(item.buffer) ?? 0) + 1);
+        return;
+      }
+      if (walked.has(item)) return;
+      walked.add(item);
+      if (Array.isArray(item)) {
+        for (let i = 0; i < item.length; i += 1) if (i in item) countUses(item[i]);
+      } else if (item instanceof Map) {
+        for (const [k, v] of item) { countUses(k); countUses(v); }
+      } else if (item instanceof Set) {
+        for (const v of item) countUses(v);
+      } else if (Object.getPrototypeOf(item) === Object.prototype) {
+        for (const v of Object.values(item)) countUses(v);
+      }
+    };
+    countUses(data);
     const refs = new Map<object, number>();
     let plain = true;
     const encode = (item: unknown): unknown => {
@@ -55,12 +79,37 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
       if (typeof item === 'object') {
         const object = Object.getPrototypeOf(item) === Object.prototype;
         if (!object && !Array.isArray(item)) plain = false;
-        if (item instanceof Date) return { d: item.toJSON() };
+        if (item instanceof Date) {
+          const ref = refs.get(item);
+          if (ref !== undefined) return { ref };
+          if ((uses.get(item) ?? 0) <= 1) return { d: item.toJSON() };
+          const id = refs.size + 1;
+          refs.set(item, id);
+          return { id, d: item.toJSON() };
+        }
         if (item instanceof RegExp) return { r: { p: item.source, f: item.flags } };
         if (item instanceof Error) return { e: { n: item.name, m: item.message, s: item.stack ?? '' } };
-        if (item instanceof ArrayBuffer) return { ab: { b: base64(new Uint8Array(item)) } };
+        if (item instanceof ArrayBuffer) {
+          const ref = refs.get(item);
+          if (ref !== undefined) return { ref };
+          const b = base64(new Uint8Array(item));
+          if ((uses.get(item) ?? 0) <= 1) return { ab: { b } };
+          const id = refs.size + 1;
+          refs.set(item, id);
+          return { id, ab: { b } };
+        }
         for (const [k, ArrayType] of arrays) {
-          if (item instanceof ArrayType) return { ta: { k, b: base64(new Uint8Array(item.buffer, item.byteOffset, item.byteLength)) } };
+          if (item instanceof ArrayType) {
+            const ref = refs.get(item);
+            if (ref !== undefined) return { ref };
+            const shared = (uses.get(item.buffer) ?? 0) > 1;
+            if (!shared && item.byteOffset === 0 && item.byteLength === item.buffer.byteLength) {
+              return { ta: { k, b: base64(new Uint8Array(item.buffer, item.byteOffset, item.byteLength)) } };
+            }
+            const id = refs.size + 1;
+            refs.set(item, id);
+            return { id, ta: { k, buf: encode(item.buffer), o: item.byteOffset, l: item.byteLength } };
+          }
         }
         const ref = refs.get(item);
         if (ref !== undefined) {
@@ -74,15 +123,18 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
             b: '', type: item.type,
             ...(item instanceof File ? { file: { name: item.name, lastModified: item.lastModified } } : {}),
           };
-          // Assign reference ids synchronously, then read the bytes after walking the records.
           readBlobs.push(async () => { blob.b = base64(new Uint8Array(await item.arrayBuffer())); });
           return { id, blob };
         }
         if (Array.isArray(item)) {
           const out: unknown[] = [];
           for (let i = 0; i < item.length; i += 1) {
-            if (!(i in item)) plain = false;
-            out.push(encode(item[i]));
+            if (!(i in item)) {
+              plain = false;
+              out.push({ v: 'hole' });
+            } else {
+              out.push(encode(item[i]));
+            }
           }
           return { id, a: out };
         }
@@ -91,7 +143,6 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
         }
         if (item instanceof Map) return { id, m: [...item].map(([key, value]) => ({ k: encode(key), v: encode(value) })) };
         if (item instanceof Set) return { id, s: [...item].map(encode) };
-        // Fallback for structured-cloneable platform objects (e.g. DOMPoint, DOMRect): serialize enumerable properties as a plain object so cookies and other storage stay exportable.
         const entries: { k: string; v: unknown }[] = [];
         for (const key in item as Record<string, unknown>) {
           const val = (item as Record<string, unknown>)[key];
@@ -100,7 +151,10 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
         return { id, o: entries };
       }
       plain = false;
-      return typeof item === 'bigint' ? { bi: String(item) } : { v: Object.is(item, -0) ? '-0' : String(item) };
+      if (typeof item === 'bigint') return { bi: String(item) };
+      if (typeof item === 'number') return { v: Object.is(item, -0) ? '-0' : String(item) };
+      if (typeof item === 'function' || typeof item === 'symbol') return { v: String(item) };
+      return { v: 'undefined' };
     };
     const encoded = encode(data);
     return plain ? { [name]: data } : { [`${name}Encoded`]: encoded };
@@ -115,15 +169,46 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
       if (tag.v === 'undefined') return undefined;
       if (tag.v !== undefined) return Number(tag.v);
       if (tag.bi !== undefined) return BigInt(tag.bi);
-      if (tag.d !== undefined) return new Date(tag.d);
+      if (tag.d !== undefined) {
+        const date = new Date(tag.d === null ? Number.NaN : tag.d);
+        if (tag.id !== undefined) refs.set(tag.id, date);
+        return date;
+      }
       if (tag.u !== undefined) return new URL(tag.u);
       if (tag.r) return new RegExp(tag.r.p, tag.r.f);
       if (tag.e) return Object.assign(new Error(tag.e.m), { name: tag.e.n, stack: tag.e.s });
-      if (tag.ab) return buffer(tag.ab.b);
+      if (tag.ab) {
+        if (typeof tag.ab.b !== 'string') throw new Error('invalid array buffer bytes');
+        const ab = buffer(tag.ab.b);
+        if (tag.id !== undefined) refs.set(tag.id, ab);
+        return ab;
+      }
       if (tag.ta) {
         const ArrayType = arrays.get(tag.ta.k);
         if (!ArrayType) throw new Error('invalid typed array');
-        return new ArrayType(buffer(tag.ta.b));
+        const bpe = ArrayType.BYTES_PER_ELEMENT ?? 1;
+        let view: ArrayBufferView;
+        if (tag.ta.buf !== undefined) {
+          const ab = decode(tag.ta.buf);
+          if (!(ab instanceof ArrayBuffer)) throw new Error('invalid typed array buffer');
+          const offset = tag.ta.o === undefined ? 0 : tag.ta.o;
+          if (typeof offset !== 'number' || !Number.isInteger(offset)) throw new Error('invalid typed array bounds');
+          const byteLength = tag.ta.l === undefined ? ab.byteLength - offset : tag.ta.l;
+          if (typeof byteLength !== 'number' || !Number.isInteger(byteLength)) throw new Error('invalid typed array bounds');
+          const inBounds = offset >= 0 && byteLength >= 0 && offset + byteLength <= ab.byteLength;
+          const aligned = offset % bpe === 0 && byteLength % bpe === 0;
+          if (!inBounds || !aligned) {
+            throw new Error('invalid typed array bounds');
+          }
+          view = new ArrayType(ab, offset, ArrayType.BYTES_PER_ELEMENT === undefined ? byteLength : byteLength / bpe);
+        } else {
+          if (typeof tag.ta.b !== 'string') throw new Error('invalid typed array bytes');
+          const ab = buffer(tag.ta.b);
+          if (ab.byteLength % bpe !== 0) throw new Error('invalid typed array alignment');
+          view = new ArrayType(ab);
+        }
+        if (tag.id !== undefined) refs.set(tag.id, view);
+        return view;
       }
       const id = tag.id ?? 0;
       if (tag.blob) {
@@ -135,8 +220,13 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
       }
       if (tag.a) {
         const array: unknown[] = [];
+        array.length = tag.a.length;
         refs.set(id, array);
-        for (const value of tag.a) array.push(decode(value));
+        for (let i = 0; i < tag.a.length; i += 1) {
+          const entry = tag.a[i];
+          if (typeof entry === 'object' && entry !== null && (entry as Encoded).v === 'hole') continue;
+          array[i] = decode(entry);
+        }
         return array;
       }
       if (tag.s) {
@@ -165,8 +255,10 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
     req.addEventListener('success', () => resolve(req.result));
     req.addEventListener('error', () => reject(req.error));
   });
-  const key = (keyPath: string | string[] | null): KeyPath =>
-    keyPath === null ? {} : Array.isArray(keyPath) ? { keyPathArray: keyPath } : { keyPath };
+  const key = (keyPath: string | string[] | null): KeyPath => {
+    if (keyPath === null) return {};
+    return Array.isArray(keyPath) ? { keyPathArray: keyPath } : { keyPath };
+  };
   if (seed !== undefined) {
     localStorage.clear();
     for (const { name, value } of seed.localStorage) localStorage.setItem(name, value);
@@ -235,7 +327,6 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
 
 const worlds = new WeakMap<Session, Map<string, Promise<Protocol.Page.CreateIsolatedWorldResponse>>>();
 
-/** A frame keeps its world until the document changes or the frame leaves. */
 function storageWorld(session: Session, frameId: string): Promise<Protocol.Page.CreateIsolatedWorldResponse> {
   let frames = worlds.get(session);
   if (!frames) {
@@ -262,7 +353,8 @@ function storageWorld(session: Session, frameId: string): Promise<Protocol.Page.
   return world;
 }
 
-/** Passes saved data as protocol arguments so no saved string becomes JavaScript source. */
+class StorageOriginChanged extends Error {}
+
 async function storageForFrame(session: Session, frameId: string, origin: string, seed?: Origin): Promise<unknown> {
   const { executionContextId } = await storageWorld(session, frameId);
   const { result, exceptionDetails } = await session.send('Runtime.callFunctionOn', {
@@ -270,11 +362,15 @@ async function storageForFrame(session: Session, frameId: string, origin: string
     arguments: [{ value: origin }, ...(seed === undefined ? [] : [{ value: seed }])],
     awaitPromise: true, returnByValue: true,
   });
-  if (exceptionDetails) throw new Error('the browser could not access origin storage');
+  if (exceptionDetails) {
+    if ((exceptionDetails.exception?.description ?? exceptionDetails.text).includes('storage origin changed')) {
+      throw new StorageOriginChanged('the frame left the origin before its storage was read');
+    }
+    throw new Error('the browser could not access origin storage');
+  }
   return result.value;
 }
 
-/** Prefer live frames and read closed origins in a background target of the same context. */
 export async function exportStorageState(
   connection: Connection, browserContextId: string | undefined, openSessions: readonly Session[],
   knownOrigins: ReadonlySet<string> = new Set(), router?: TargetRouter, signal = new AbortController().signal,
@@ -292,7 +388,7 @@ export async function exportStorageState(
     for (const child of childFrames ?? []) await visit(session, child);
   };
   const ignoreClosedFrame = (cause: unknown) => {
-    if (connection.isClosed() || (!isDisconnectedError(cause) && !isNavigationRaceError(cause))) throw cause;
+    if (connection.isClosed() || (!isDisconnectedError(cause) && !isNavigationRaceError(cause) && !(cause instanceof StorageOriginChanged))) throw cause;
   };
   for (const session of openSessions) {
     await session.send('Page.getFrameTree').then(({ frameTree }) => visit(session, frameTree)).catch(ignoreClosedFrame);
@@ -315,7 +411,6 @@ export async function exportStorageState(
   };
 }
 
-/** Loads a synthetic same-origin document without contacting the app or running its service workers. */
 async function backgroundStorage(
   connection: Connection, browserContextId: string | undefined, origin: string, router: TargetRouter | undefined, signal: AbortSignal, seed?: Origin,
 ): Promise<unknown> {
@@ -329,7 +424,6 @@ async function backgroundStorage(
   const active = AbortSignal.any([signal, disconnected.signal]);
   const wait = <T>(work: Promise<T>) => raceAbort(work, active, 'browser storage');
   let release: (() => void) | undefined;
-  // Register the claim before CDP can report the target, even on a synchronous transport.
   const created = Promise.resolve().then(() => {
     active.throwIfAborted();
     return root.send('Target.createTarget', {
@@ -366,13 +460,12 @@ async function backgroundStorage(
     off();
     release?.();
     const closed = created.then(({ targetId }) => withTimeout(root.send('Target.closeTarget', { targetId }), 5_000,
-      () => new Error('Chromium did not close the storage target in time')));
+      () => new Error('the browser did not close the storage target in time')));
     if (active.aborted) void closed.catch(() => undefined);
     else await wait(closed);
   }
 }
 
-/** Seeds a new, unpublished browser context without leaking rejected credentials through errors. */
 export async function importStorageState(
   connection: Connection, browserContextId: string | undefined, state: StorageSnapshot, router?: TargetRouter, signal = new AbortController().signal,
 ): Promise<void> {

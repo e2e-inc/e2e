@@ -89,9 +89,9 @@ muda e uma gravação não corresponde mais, o agente
 Comece com uma chamada para o comportamento em teste e use os nomes mostrados
 na tela. Quando o próximo passo precisar de um estado conhecido,
 [divida o fluxo](/agent-steps#split-a-long-flow-into-goals).
-Passe os dados de teste em `params`: um [`Secret`](/authentication) mantém
-uma senha longe do modelo, e [`unique()`](/cache#what-must-match) permite que
-um valor que muda a cada execução ainda seja reproduzido.
+Passe os dados de teste em `params`: um [`Secret`](/authentication) mantém uma
+senha longe do modelo, e [`unique()`](/cache#what-must-match) permite que um
+campo use um valor novo no replay.
 
 ## Asserções
 
@@ -142,8 +142,20 @@ ação ou asserção em um único elemento falha quando o localizador correspond
 vários, então restrinja-o com `.filter()`, `.first()` ou `.nth()`. `expect`
 tenta novamente até passar ou atingir o tempo limite. Veja a [referência de
 screen](/reference/screen) e a [referência de
-expect](/reference/expect#locator-matchers), e a [referência da engine
-web](/reference/web) para rotas, cookies, diálogos e downloads.
+expect](/reference/expect#locator-matchers), e a [referência da engine web](/reference/web) para rotas, cookies, diálogos e
+downloads.
+
+Um botão de envio pode continuar habilitado enquanto o formulário carrega. Se
+escolher um contato desbloquear o horário do agendamento, espere por esse campo
+antes de enviar.
+
+```ts
+await screen.getByRole('option', 'Ada Lovelace').tap();
+const time = screen.getByLabel('Appointment time');
+await expect(time).toBeEnabled();
+await expect(time).not.toHaveAttribute('readonly');
+await screen.getByRole('button', 'Submit').tap();
+```
 
 ## Combine-os
 

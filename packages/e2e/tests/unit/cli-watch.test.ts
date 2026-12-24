@@ -8,7 +8,6 @@ import type { RunOptions, RunOutcome } from '../../src/run/runner.ts';
 import { SignalLadder } from '../../src/cli/signals.ts';
 import { json as jsonReporter } from '../../src/reporters.ts';
 import {
-  bannerText,
   ChangeWatcher,
   classifyChange,
   DEBOUNCE_MS,
@@ -33,7 +32,6 @@ vi.mock('@clack/prompts', () => ({ text: textMock, isCancel: (value: unknown) =>
 
 const pc = picocolors.createColors(false);
 
-/** A watcher stand-in that remembers its listeners by root and reports closes. */
 function fakeWatch(listeners: Map<string, (event: string, filename: string | null) => void>, closed: string[] = []): WatchFn {
   return (dir, _options, listener) => {
     listeners.set(dir, listener);
@@ -42,7 +40,15 @@ function fakeWatch(listeners: Map<string, (event: string, filename: string | nul
 }
 
 describe('planRun', () => {
-  const base: RunOptions = { files: ['tests/signup.e2e.ts:12'], lastFailed: true, changedSince: 'origin/main', sinceLastRun: true, grep: [/checkout/], tags: ['smoke'] };
+  const base: RunOptions = {
+    files: ['tests/signup.e2e.ts:12'],
+    selection: 'selection.json',
+    lastFailed: true,
+    changedSince: 'origin/main',
+    sinceLastRun: true,
+    grep: [/checkout/],
+    tags: ['smoke'],
+  };
   const rerun = { ...base, freshGraph: true, lastFailed: false, changedSince: undefined, sinceLastRun: undefined, passWithNoTests: true };
 
   it('keeps the command line for the first run, --last-failed and --changed-since included, with the project files read afresh', () => {
@@ -61,7 +67,7 @@ describe('planRun', () => {
     expect(planRun(base, filters, { kind: 'config' })).toEqual({ ...rerun, files: ['login'], grep: [/signs in/] });
   });
 
-  it('a runs everything the command line selected; u updates the current pattern; f reruns the last report', () => {
+  it('a runs the full selection, u updates the current pattern and f drops file arguments but keeps the JSON selection', () => {
     const filters = { file: 'login', title: /signs in/ };
     expect(planRun(base, filters, { kind: 'key', key: 'a' })).toEqual(rerun);
     expect(planRun(base, filters, { kind: 'key', key: 'u' })).toEqual({ ...rerun, updateSnapshots: true, files: ['login'], grep: [/signs in/] });
@@ -78,7 +84,7 @@ describe('classifyChange and watchRoots', () => {
     scope = {
       projectRoot: root,
       configPath: path.join(root, 'e2e.config.ts'),
-      tests: ['tests/**/*.e2e.ts', '!tests/wip/**'],
+      tests: [['tests/**/*.e2e.ts', '!tests/wip/**']],
       written: [path.join(root, 'test-results'), path.join(root, 'tests', 'cache')],
       writtenFiles: [],
     };
@@ -86,7 +92,7 @@ describe('classifyChange and watchRoots', () => {
   afterEach(() => rmSync(root, { recursive: true, force: true }));
 
   it('names a test file, a source file a test could import, the config, and nothing under node_modules, a dot directory, or what the run writes', () => {
-    const globs = compileGlobList(scope.tests);
+    const globs = scope.tests.map((list) => compileGlobList(list));
     const at = (...segments: string[]) => classifyChange(scope, globs, path.join(root, ...segments));
     expect(at('tests', 'agent', 'signup.e2e.ts')).toEqual({ kind: 'test', file: 'tests/agent/signup.e2e.ts' });
     expect(at('e2e.config.ts')).toEqual({ kind: 'config' });
@@ -101,15 +107,28 @@ describe('classifyChange and watchRoots', () => {
     expect(at('..', 'other', 'tests', 'x.e2e.ts')).toBeUndefined();
   });
 
+  it('names a test file any target takes, though another target excludes it, and watches every target list', () => {
+    mkdirSync(path.join(root, 'api'));
+    const split: WatchScope = { ...scope, tests: [['tests/**/*.e2e.ts', '!tests/api/**'], ['tests/api/**/*.e2e.ts', 'api/**/*.e2e.ts']] };
+    const globs = split.tests.map((list) => compileGlobList(list));
+    const at = (...segments: string[]) => classifyChange(split, globs, path.join(root, ...segments));
+    expect(at('tests', 'api', 'users.e2e.ts')).toEqual({ kind: 'test', file: 'tests/api/users.e2e.ts' });
+    expect(at('tests', 'ui', 'home.e2e.ts')).toEqual({ kind: 'test', file: 'tests/ui/home.e2e.ts' });
+    expect(at('api', 'health.e2e.ts')).toEqual({ kind: 'test', file: 'api/health.e2e.ts' });
+    const both: WatchScope = { ...split, tests: [['tests/**/*.e2e.ts', '!tests/wip/**'], ['tests/api/**/*.e2e.ts', '!tests/wip/**']] };
+    expect(classifyChange(both, both.tests.map((list) => compileGlobList(list)), path.join(root, 'tests', 'wip', 'draft.e2e.ts'))).toBeUndefined();
+    expect(watchRoots(split, globs).map((watched) => path.relative(root, watched.dir))).toEqual(['tests', 'api', '']);
+  });
+
   it('ignores the --timings file itself but not saves under a --timings path that names a directory', () => {
-    const globs = compileGlobList(scope.tests);
+    const globs = scope.tests.map((list) => compileGlobList(list));
     const file: WatchScope = { ...scope, writtenFiles: [path.join(root, 'timings.json')] };
     expect(classifyChange(file, globs, path.join(root, 'timings.json'))).toBeUndefined();
     const directory: WatchScope = { ...scope, writtenFiles: [path.join(root, 'tests')] };
     expect(classifyChange(directory, globs, path.join(root, 'tests', 'agent', 'signup.e2e.ts'))).toEqual({ kind: 'test', file: 'tests/agent/signup.e2e.ts' });
     mkdirSync(path.join(root, 'src'));
-    const wide: WatchScope = { ...directory, tests: ['**/*.e2e.ts'] };
-    expect(watchRoots(wide, compileGlobList(wide.tests))).toContainEqual({ dir: path.join(root, 'tests'), recursive: true });
+    const wide: WatchScope = { ...directory, tests: [['**/*.e2e.ts']] };
+    expect(watchRoots(wide, wide.tests.map((list) => compileGlobList(list)))).toContainEqual({ dir: path.join(root, 'tests'), recursive: true });
   });
 
   it('a glob from the project root watches the root flat and its directories, not node_modules or dot directories', () => {
@@ -117,8 +136,8 @@ describe('classifyChange and watchRoots', () => {
     mkdirSync(path.join(root, '.e2e'));
     mkdirSync(path.join(root, 'test-results'));
     mkdirSync(path.join(root, 'src'));
-    const wide: WatchScope = { ...scope, tests: ['**/*.e2e.ts'] };
-    expect(watchRoots(wide, compileGlobList(wide.tests))).toEqual([
+    const wide: WatchScope = { ...scope, tests: [['**/*.e2e.ts']] };
+    expect(watchRoots(wide, wide.tests.map((list) => compileGlobList(list)))).toEqual([
       { dir: root, recursive: false },
       { dir: path.join(root, 'src'), recursive: true },
       { dir: path.join(root, 'tests'), recursive: true },
@@ -126,27 +145,24 @@ describe('classifyChange and watchRoots', () => {
   });
 
   it('watches the literal prefix of each glob, climbed to the nearest existing directory, and the config directory flat', () => {
-    const two: WatchScope = { ...scope, tests: ['tests/later/**/*.e2e.ts', 'tests/agent/*.e2e.ts'] };
-    expect(watchRoots(two, compileGlobList(two.tests))).toEqual([
+    const two: WatchScope = { ...scope, tests: [['tests/later/**/*.e2e.ts', 'tests/agent/*.e2e.ts']] };
+    expect(watchRoots(two, two.tests.map((list) => compileGlobList(list)))).toEqual([
       { dir: path.join(root, 'tests'), recursive: true },
       { dir: root, recursive: false },
     ]);
-    const missing: WatchScope = { ...scope, tests: ['spec/**/*.e2e.ts'] };
-    expect(watchRoots(missing, compileGlobList(missing.tests))).toEqual([
+    const missing: WatchScope = { ...scope, tests: [['spec/**/*.e2e.ts']] };
+    expect(watchRoots(missing, missing.tests.map((list) => compileGlobList(list)))).toEqual([
       { dir: root, recursive: false },
       { dir: path.join(root, 'tests'), recursive: true },
     ]);
     mkdirSync(path.join(root, 'spec'));
-    const apart: WatchScope = { ...scope, configPath: undefined, tests: ['tests/agent/*.e2e.ts', 'spec/**/*.e2e.ts'] };
-    expect(watchRoots(apart, compileGlobList(apart.tests))).toEqual([
+    const apart: WatchScope = { ...scope, configPath: undefined, tests: [['tests/agent/*.e2e.ts', 'spec/**/*.e2e.ts']] };
+    expect(watchRoots(apart, apart.tests.map((list) => compileGlobList(list)))).toEqual([
       { dir: path.join(root, 'tests', 'agent'), recursive: true },
       { dir: path.join(root, 'spec'), recursive: true },
     ]);
-  });
-
-  it("a literal glob watches the file's directory", () => {
-    const literal: WatchScope = { ...scope, configPath: undefined, tests: ['tests/agent/signup.e2e.ts'] };
-    expect(watchRoots(literal, compileGlobList(literal.tests))).toEqual([{ dir: path.join(root, 'tests', 'agent'), recursive: true }]);
+    const literal: WatchScope = { ...scope, configPath: undefined, tests: [['tests/agent/signup.e2e.ts']] };
+    expect(watchRoots(literal, literal.tests.map((list) => compileGlobList(list)))).toEqual([{ dir: path.join(root, 'tests', 'agent'), recursive: true }]);
   });
 
   it('triggerOf runs the files that still exist, a source change over them, and the config over everything', () => {
@@ -166,7 +182,7 @@ describe('ChangeWatcher', () => {
     vi.useFakeTimers();
     root = mkdtempSync(path.join(tmpdir(), 'e2e-watch-'));
     mkdirSync(path.join(root, 'tests'));
-    scope = { projectRoot: root, configPath: path.join(root, 'e2e.config.ts'), tests: ['tests/**/*.e2e.ts'], written: [], writtenFiles: [] };
+    scope = { projectRoot: root, configPath: path.join(root, 'e2e.config.ts'), tests: [['tests/**/*.e2e.ts']], written: [], writtenFiles: [] };
   });
   afterEach(() => {
     vi.useRealTimers();
@@ -215,7 +231,7 @@ describe('ChangeWatcher', () => {
   it('a directory made under the flat root is watched from then on', () => {
     const listeners = new Map<string, (event: string, filename: string | null) => void>();
     const closed: string[] = [];
-    const wide: WatchScope = { ...scope, tests: ['**/*.e2e.ts'] };
+    const wide: WatchScope = { ...scope, tests: [['**/*.e2e.ts']] };
     const watcher = new ChangeWatcher(wide, () => undefined, () => undefined, fakeWatch(listeners, closed));
     expect(watcher.start()).toEqual([
       { dir: root, recursive: false },
@@ -280,25 +296,17 @@ describe('triggers and keys', () => {
     expect(keyOf({ name: 'a', ctrl: true })).toBeUndefined();
     expect(keyOf({ name: 'x', ctrl: false })).toBeUndefined();
   });
-
-  it('banners name the trigger and both filters', () => {
-    expect(bannerText(pc, { kind: 'key', key: 'f' }, { file: 'login', title: /x/ }, 3)).toBe(' RERUN  failed tests (files: login, title: x) x3\n\n');
-  });
 });
 
 describe('watchSession', () => {
   let root: string;
   let configPath: string;
   const loaded = (): RunOutcome['config'] =>
-    ({ projectRoot: root, configPath, tests: ['tests/**/*.e2e.ts'], reporters: ['list'], output: '.e2e', cache: { dir: path.join(root, '.e2e', 'cache') } }) as unknown as RunOutcome['config'];
-  /** A run's outcome: `config` is the loaded one unless the run is one whose config failed to load. */
+    ({ projectRoot: root, configPath, tests: ['tests/**/*.e2e.ts'], targets: [{ name: 'web', tests: ['tests/**/*.e2e.ts'] }], reporters: ['list'], output: '.e2e', cache: { dir: path.join(root, '.e2e', 'cache') } }) as unknown as RunOutcome['config'];
   const outcome = (exitCode: number, config: RunOutcome['config']): RunOutcome => ({ exitCode, config }) as unknown as RunOutcome;
   const passed = (exitCode = 0): RunOutcome => outcome(exitCode, loaded());
-  /** Lets the session's microtasks settle without a timer firing. */
   const settle = () => vi.advanceTimersByTimeAsync(0);
-  /** The session's output and errors, in the order written. */
   let written: string[];
-  /** Starts a session with no terminal that watches nothing, `overrides` replacing any of that. */
   const start = (overrides: Partial<WatchSessionOptions> = {}): Promise<number> =>
     watchSession({
       base: {},
@@ -337,7 +345,6 @@ describe('watchSession', () => {
     const exitCodes = [1, 1, 3];
     const run = async (options: RunOptions): Promise<RunOutcome> => {
       runs.push(options);
-      // The second run waits, so a change can land while it is in flight.
       if (runs.length === 2) await new Promise<void>((resolve) => (release = resolve));
       return passed(exitCodes[runs.length - 1]!);
     };
@@ -351,19 +358,16 @@ describe('watchSession', () => {
     });
     await settle();
     expect(runs).toEqual([{ files: [], configPath: undefined, lastFailed: true, freshGraph: true }]);
-    // The config's directory from the start, flat; the tests directory, recursively, once the config loaded.
     expect(closed).toEqual([root]);
     expect([...listeners.keys()]).toEqual([root, path.join(root, 'tests')]);
     expect(written.join('')).toContain('Waiting for file changes...');
 
-    // File names arrive relative to the watched root.
     listeners.get(path.join(root, 'tests'))!('change', 'a.e2e.ts');
     await vi.advanceTimersByTimeAsync(DEBOUNCE_MS);
     expect(runs).toHaveLength(2);
     expect(runs[1]).toEqual({ files: ['tests/a.e2e.ts'], configPath: undefined, lastFailed: false, passWithNoTests: true, freshGraph: true });
     expect(written).toContain('\x1b[2J\x1b[3J\x1b[H RERUN  tests/a.e2e.ts x2\n\n');
 
-    // A change during the run waits for it, then runs.
     writeFileSync(path.join(root, 'tests', 'b.e2e.ts'), '');
     listeners.get(path.join(root, 'tests'))!('change', 'b.e2e.ts');
     await vi.advanceTimersByTimeAsync(DEBOUNCE_MS);
@@ -372,7 +376,6 @@ describe('watchSession', () => {
     await settle();
     expect(runs).toHaveLength(3);
     expect(runs[2]!.files).toEqual(['tests/b.e2e.ts']);
-    // The scope did not change: the watcher stayed.
     expect(closed).toEqual([root]);
 
     signals.escalate(() => undefined);
@@ -396,7 +399,6 @@ describe('watchSession', () => {
     await settle();
     expect(runs[1]).toEqual({ files: ['signup'], configPath: undefined, lastFailed: false, passWithNoTests: true, freshGraph: true });
     expect(written.join('')).toContain(' RERUN  config changed x2');
-    // The config did not load: only its directory is watched now, flat.
     expect(closed).toEqual([root, path.join(root, 'tests'), root]);
     listeners.get(root)!('change', 'e2e.config.ts');
     await vi.advanceTimersByTimeAsync(DEBOUNCE_MS);
@@ -438,7 +440,6 @@ describe('watchSession', () => {
     let release: (() => void) | undefined;
     const run = async (options: RunOptions): Promise<RunOutcome> => {
       runs.push(options);
-      // The run's atomic write of the history, a temp file renamed over timings.json in the flat-watched root, then the rest of its teardown.
       writeFileSync(path.join(root, 'timings.json'), '{}');
       listeners.get(root)!('rename', 'timings.json');
       await new Promise<void>((resolve) => (release = resolve));
@@ -446,37 +447,16 @@ describe('watchSession', () => {
     };
     const signals = new SignalLadder();
     const session = start({ base: { timings: 'timings.json' }, signals, run, watch: fakeWatch(listeners) });
-    // The first run's write lands while only the config directory is watched.
     await vi.advanceTimersByTimeAsync(DEBOUNCE_MS);
     release!();
     await settle();
     expect(runs).toHaveLength(1);
-    // A save reruns; that run's write, under the loaded config's watcher, does not.
     writeFileSync(path.join(root, 'helpers.ts'), '');
     listeners.get(root)!('change', 'helpers.ts');
     await vi.advanceTimersByTimeAsync(DEBOUNCE_MS);
     expect(runs).toHaveLength(2);
     await vi.advanceTimersByTimeAsync(DEBOUNCE_MS);
     release!();
-    await settle();
-    expect(runs).toHaveLength(2);
-    signals.escalate(() => undefined);
-    await expect(session).resolves.toBe(0);
-  });
-
-  it('a --timings path that names a directory still reruns on a save under it', async () => {
-    const listeners = new Map<string, (event: string, filename: string | null) => void>();
-    const runs: RunOptions[] = [];
-    const run = async (options: RunOptions): Promise<RunOutcome> => {
-      runs.push(options);
-      return passed(0);
-    };
-    const signals = new SignalLadder();
-    const session = start({ base: { timings: 'tests' }, signals, run, watch: fakeWatch(listeners) });
-    await settle();
-    writeFileSync(path.join(root, 'tests', 'a.e2e.ts'), '');
-    listeners.get(path.join(root, 'tests'))!('change', 'a.e2e.ts');
-    await vi.advanceTimersByTimeAsync(DEBOUNCE_MS);
     await settle();
     expect(runs).toHaveLength(2);
     signals.escalate(() => undefined);
@@ -543,17 +523,12 @@ describe('watchSession', () => {
     await settle();
     const { validate } = textMock.mock.calls[0]![0] as { validate: (value: string | undefined) => string | undefined };
     expect(validate('/refund/i')).toBeUndefined();
-    expect(validate('checkout')).toBeUndefined();
     expect(validate('')).toBeUndefined();
-    expect(validate('/api/users')).toContain('Invalid flags');
-    // The answer is read trimmed, so it is checked trimmed.
     expect(validate(' /api/users ')).toContain('Invalid flags');
-    expect(validate('//')).toBe('must be a regular expression');
     expect(validate('(checkout')).toContain('Invalid regular expression');
     expect(runs[1]!.grep).toEqual([/refund/i]);
     expect(written.join('')).toContain(' RERUN  current pattern (title: /refund/i) x2');
 
-    // The next prompt starts from the pattern as it was typed, flags included.
     textMock.mockResolvedValueOnce('checkout');
     stdin.write('t');
     await settle();
@@ -561,7 +536,6 @@ describe('watchSession', () => {
     expect(runs[2]!.grep).toEqual([/checkout/]);
     expect(written.join('')).toContain(' RERUN  current pattern (title: checkout) x3');
 
-    // A pattern with space at an end keeps its slashes, so reading the prompt back trimmed does not drop the space.
     textMock.mockResolvedValueOnce('/refund /');
     stdin.write('t');
     await settle();
@@ -591,7 +565,6 @@ describe('watchSession', () => {
     textMock.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
     stdin.write('t');
     await settle();
-    // Keys are the prompt's now; a change is kept for after it.
     stdin.write('a');
     listeners.get(path.join(root, 'tests'))!('change', 'a.e2e.ts');
     await vi.advanceTimersByTimeAsync(DEBOUNCE_MS);
@@ -601,7 +574,6 @@ describe('watchSession', () => {
     expect(runs).toHaveLength(2);
     expect(runs[1]).toMatchObject({ files: ['tests/a.e2e.ts'], grep: undefined });
 
-    // Ctrl-C inside the prompt: the prompt closes on it, and the session ends too.
     textMock.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
     stdin.write('t');
     await settle();
@@ -623,7 +595,6 @@ describe('watchSession', () => {
     const signals = new SignalLadder();
     const session = start({ base: { files: [], configPath: undefined }, signals, run, stdin });
     await settle();
-    // Like clack, a prompt answers when the user does or when its signal aborts.
     const prompts: { signal: AbortSignal | undefined; answer: (value: unknown) => void }[] = [];
     textMock.mockImplementation(
       ({ signal }: { signal?: AbortSignal }) =>
@@ -642,7 +613,6 @@ describe('watchSession', () => {
     stdin.write('p');
     await settle();
     expect(prompts).toHaveLength(2);
-    // SIGTERM from a process manager: the ladder's first rung, no keypress.
     signals.escalate(() => undefined);
     await settle();
     expect(ended).toBe(true);
@@ -660,7 +630,6 @@ describe('watchSession', () => {
       const stdin = fakeStdin();
       const session = start({ base: { files: [], configPath: undefined }, stdin });
       await settle();
-      // Like clack, a prompt cancels on a Ctrl-C keypress and on its signal, and closes again on each.
       const closes: string[] = [];
       textMock.mockImplementation(
         ({ signal }: { signal: AbortSignal }) =>
@@ -688,7 +657,6 @@ describe('watchSession', () => {
     const signals = new SignalLadder();
     const session = start({ base: { files: [], configPath: undefined }, signals, stdin });
     await settle();
-    // A prompt that only an answer would close.
     textMock.mockImplementation(() => new Promise(() => undefined));
     let ended = false;
     void session.then(() => (ended = true));

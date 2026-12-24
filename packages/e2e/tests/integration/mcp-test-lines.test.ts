@@ -1,13 +1,3 @@
-/**
- * Test lines end to end: the built `e2e mcp` server on a fixture page, driven
- * by a real MCP client. Every action answers with the line that repeats it,
- * a password by its credential and never its value, a button repeated per
- * row scoped under its row, twins in plain divs by their order, a shadow
- * root's twin by the box it never left, an icon button by its test id, and a
- * bare tap at a point as screen.tapAt;
- * `test_lines` returns them in order. Pasted into a test file, that draft passes a run.
- */
-
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/client';
@@ -26,7 +16,7 @@ const CONFIG = `import type { E2EConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
 export default {
-  targets: [{ name: 'web', engine: web(), app: { url: process.env.APP_URL! } }],
+  targets: [{ name: 'web', engine: web({ app: { url: process.env.APP_URL! } }) }],
   credentials: { admin: { username: ${JSON.stringify(USERNAME)}, password: ${JSON.stringify(PASSWORD)} } },
 } satisfies E2EConfig;
 `;
@@ -51,11 +41,6 @@ describe('e2e mcp test lines', { timeout: 120_000 }, () => {
     return match[1]!;
   };
 
-  /**
-   * Taps a checkbox at its point in the screenshot with `tap_at`, as the bare
-   * point it is on the web, and returns the lines that printed: a probe at the
-   * screenshot's corner first, whose landing point gives the image's scale.
-   */
   const tapAtPoint = async (name: string): Promise<string[]> => {
     const box = JSON.parse(/Returned: (.*)/.exec((await call('run_code', { code: `return await screen.getByRole('checkbox', ${JSON.stringify(name)}).boundingBox();` })).text)![1]!) as {
       x: number; y: number; width: number; height: number;
@@ -81,7 +66,7 @@ describe('e2e mcp test lines', { timeout: 120_000 }, () => {
     project = createProject({
       'e2e.config.ts': CONFIG,
       'fixtures/report.txt': 'A test attachment',
-      'file.config.ts': "import { web } from '@e2e-dev/web';\n\nexport default { targets: [{ name: 'web', engine: web(), app: { url: new URL('./site/index.html', import.meta.url).href } }] };\n",
+      'file.config.ts': "import { web } from '@e2e-dev/web';\n\nexport default { targets: [{ name: 'web', engine: web({ app: { url: new URL('./site/index.html', import.meta.url).href } }) }] };\n",
       'site/index.html': '<!doctype html><title>Report</title><h1>Report</h1>',
     });
     const transport = new StdioClientTransport({
@@ -115,7 +100,6 @@ describe('e2e mcp test lines', { timeout: 120_000 }, () => {
       ['type_secret', { target: nodeId(screen, /textbox "Password"/), name: 'admin.password' }, 'await screen.getByRole("textbox", "Password").fill(credentials.user("admin").password);'],
       ['select', { target: nodeId(screen, /combobox "Plan"/), value: 'Pro' }, 'await screen.getByRole("combobox", "Plan").selectOption("Pro");'],
       ['check', { target: nodeId(screen, /checkbox "Accept terms"/) }, 'await screen.getByRole("checkbox", "Accept terms").check();'],
-      // Tapped twice more at its point with tap_at, a bare point on the web, which prints screen.tapAt: off, then on.
       ['tap_at', { name: 'Accept terms' }, ''],
       ['tap_at', { name: 'Accept terms' }, ''],
       [
@@ -158,7 +142,6 @@ describe('e2e mcp test lines', { timeout: 120_000 }, () => {
     expect(body).toEqual(lines);
     await client.callTool({ name: 'close_session', arguments: {} });
 
-    // The real proof: the draft, pasted as is, replays the flow in a run.
     const run = await runProject(
       {
         'tests/draft.e2e.ts': [
@@ -176,6 +159,65 @@ describe('e2e mcp test lines', { timeout: 120_000 }, () => {
     replay = run.project;
     const result = resultByTitle(run.outcome, 'replays the drafted lines');
     expect(result.status, JSON.stringify(result.attempts.at(-1)?.error)).toBe('passed');
+  });
+
+  it('records a navigation that reopens the only tab', async () => {
+    const opened = await client.callTool({ name: 'open_session', arguments: {} });
+    expect(opened.isError).not.toBe(true);
+    try {
+      const closed = await call('run_code', { code: 'await screen.close();' });
+      expect(closed.isError, closed.text).toBe(false);
+      const denied = await call('navigate', { url: 'about:srcdoc' });
+      expect(denied.isError, denied.text).toBe(true);
+      expect(denied.text).not.toContain('Test line:');
+
+      const navigated = await call('navigate', { url: `${app.url}/test-lines` });
+      expect(navigated.isError, navigated.text).toBe(false);
+      const line = 'await screen.navigate("/test-lines");';
+      expect.soft(navigated.text).toContain(`Test line: ${line}`);
+      const tap = await call('tap', { target: nodeId((await call('observe')).text, /button "Sign in"/) });
+      expect(tap.text).toContain('Test line: await screen.getByRole("button", "Sign in").tap();');
+      const draft = await call('test_lines');
+      expect(draft.text).not.toContain('about:srcdoc');
+      expect(draft.text.split('\n')).toContain(line);
+    } finally {
+      await client.callTool({ name: 'close_session', arguments: {} });
+    }
+  });
+
+  it('keeps test lines on the pinned screen when it closes and reopens behind a surviving tab', async () => {
+    const opened = await client.callTool({ name: 'open_session', arguments: {} });
+    expect(opened.isError).not.toBe(true);
+    const act = async (tool: string, args: Record<string, unknown> = {}): Promise<string> => {
+      const result = await call(tool, args);
+      expect(result.isError, result.text).toBe(false);
+      return result.text;
+    };
+    const tap = async (): Promise<string> => act('tap', { target: nodeId(await act('observe'), /button "Sign in"/) });
+    const line = 'await screen.getByRole("button", "Sign in").tap();';
+    try {
+      await act('run_code', { code: "await context.newScreen('/test-lines');" });
+      await act('switch_tab', { tab: 2 });
+      expect(await tap()).toContain('No test line: it ran on tab 2');
+
+      await act('close_tab', { tab: 1 });
+      const elsewhere = "it ran on another screen, not the test's pinned screen";
+      expect(await act('navigate', { url: `${app.url}/test-lines` })).toContain(`No test line: ${elsewhere}`);
+      expect.soft(await tap()).toMatch(/No test line: .*context\.screens\(\)/);
+      const draft = await act('test_lines');
+      expect.soft(draft).not.toContain(line);
+      expect.soft(draft).toContain(`// tap: no test line: ${elsewhere}`);
+
+      await act('run_code', { code: "await screen.navigate('/test-lines');" });
+      expect.soft(await tap()).toContain(`Test line: ${line}`);
+      await act('switch_tab', { tab: 1 });
+      expect.soft(await tap()).toContain('No test line: it ran on tab 1');
+      await act('run_code', { code: 'await screen.close();' });
+      expect.soft(await tap()).toContain(`No test line: ${elsewhere}`);
+      expect((await act('test_lines')).split('\n').filter((entry) => entry === line)).toEqual([line]);
+    } finally {
+      await client.callTool({ name: 'close_session', arguments: {} });
+    }
   });
 
   it('attaches a project file in a named iframe without drafting a future upload', async () => {

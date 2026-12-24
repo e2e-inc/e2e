@@ -1,21 +1,16 @@
-/**
- * The adaptive trace cache end to end: a first run records
- * the step's action trace, the second replays it zero-turn without invoking
- * the executor, a diverged trace hands the step over mid-step with the
- * replayedPrefix notice, and a passing step rewrites its entry. The counter
- * suites run on the fake engine's counter scene; the suites about what a
- * page shows use real Playwright observations and actions.
- */
-
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { afterAll, aroundAll, beforeAll, describe, expect, it } from 'vitest';
+import { parseDocument } from 'yaml';
+import { afterAll, aroundAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { EngineError } from '@e2e-dev/core/lib/engine/index';
 import { withAcceleratedClock } from '../helpers/accelerated-clock.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
-import { nodeIdFor } from '../helpers/fake-loop-model.ts';
+import { installFakeLoopModel, loopCalls, nodeIdFor } from '../helpers/fake-loop-model.ts';
+import { installFakeModel, judgment } from '../helpers/fake-model.ts';
 import { createScriptedInstance } from '../helpers/scripted-model.ts';
 import { createFakeEngine, FAKE_APP_URL } from '../helpers/fake-engine.ts';
+import { TINY_PIXELS } from '../helpers/snapshot.ts';
 import {
   counterTarget,
   createProject,
@@ -25,7 +20,7 @@ import {
   type FixtureProject,
   type RunOutcome,
 } from '../helpers/run-project.ts';
-import { readEntries } from '../helpers/trace-cache.ts';
+import { readEntries, replaceRecording } from '../helpers/trace-cache.ts';
 import { findNode } from '../helpers/executor-tree.ts';
 import type {
   ExecutorNode,
@@ -34,7 +29,7 @@ import type {
   StepExecutor,
   StepExecutorContext,
 } from '@e2e-dev/core/lib/agent/executor';
-import type { ActionTrace, TraceEntry } from '@e2e-dev/core/lib/cache/trace';
+import type { ActionTrace } from '@e2e-dev/core/lib/cache/trace';
 
 const SUITE = `import { test, expect } from 'e2e';
 
@@ -50,10 +45,6 @@ interface ExecutorRecord {
   prefixes: (ReplayedPrefix | undefined)[];
 }
 
-/**
- * Taps Increment until the counter reads 2, resuming after any replayed
- * prefix rather than redoing it. No AI SDK, no model.
- */
 function twoTapExecutor(record: ExecutorRecord): StepExecutor {
   return {
     name: 'two-tap-executor',
@@ -71,7 +62,7 @@ function twoTapExecutor(record: ExecutorRecord): StepExecutor {
       if (!/"Counter"[^\n]*(text|value)="2"|status[^\n]*"2"/.test(observation.text)) {
         return { status: 'failed' as const, summary: 'the counter did not reach 2' };
       }
-      return { status: 'passed' as const, summary: 'the counter shows 2' };
+      return { status: 'passed' as const, summary: 'the counter shows 2', verify: [{ role: 'status', name: 'Counter', check: 'exact', expected: '2' }] };
     },
   };
 }
@@ -87,24 +78,185 @@ function cacheDir(project: FixtureProject): string {
   return path.join(project.dir, '.e2e', 'cache');
 }
 
-/** The single entry the suite wrote, as (path, parsed entry). */
-function readOnlyEntry(project: FixtureProject): { file: string; entry: TraceEntry } {
-  const entries = readEntries(project);
+async function readOnlyEntry(project: FixtureProject) {
+  const entries = await readEntries(project);
   expect(entries).toHaveLength(1);
   return entries[0]!;
 }
 
-/** Rewrites the single entry's payload in place: the shape of a store holding a stale or damaged recording. */
-function rewriteOnlyEntry(project: FixtureProject, edit: (payload: ActionTrace) => ActionTrace): void {
-  const { file, entry } = readOnlyEntry(project);
-  writeFileSync(file, JSON.stringify({ ...entry, payload: edit(entry.payload) }, null, 2), 'utf8');
+async function rewriteOnlyEntry(project: FixtureProject, edit: (payload: ActionTrace) => ActionTrace): Promise<void> {
+  const recording = await readOnlyEntry(project);
+  await replaceRecording(recording, edit(recording.entry.payload));
 }
 
-/** The one entry file's bytes and modification time, to prove a replay left it alone. */
-function entryFileState(project: FixtureProject): { bytes: string; mtimeMs: number } {
-  const { file } = readOnlyEntry(project);
+async function entryFileState(project: FixtureProject): Promise<{ bytes: string; mtimeMs: number }> {
+  const { file } = await readOnlyEntry(project);
   return { bytes: readFileSync(file, 'utf8'), mtimeMs: statSync(file).mtimeMs };
 }
+
+it('keeps unique values and registered secrets out of assertion recordings', async () => {
+  const project = createProject({ 'tests/counter.e2e.ts': `import { test, expect, unique } from 'e2e';
+    test('counter', async ({ app, agent, screen }) => {
+      await app.open();
+      await agent.assert('The Increment button is visible for account private-token-987');
+      await agent.assert('The Increment button is visible', { agent: 'account' });
+      await agent.assert('The {control} button is visible', { params: { control: unique('Increment') } });
+      await expect(screen.getByRole('button', { name: 'Increment' })).toBeVisible();
+    });` });
+  const model = installFakeModel(({ observation }) => ({
+    protocolVersion: 'agent-judgment-2', verdict: 'holds', explanation: 'Increment is visible',
+    verify: [{ node: nodeIdFor(observation, /button "Increment"/), check: 'exact' }],
+  }));
+  try {
+    const result = await runExisting(project, {
+      config: { targets: [counterTarget('counter')], secrets: { account: 'private-token-987' }, agents: { default: { model }, account: { model, context: 'Account private-token-987' } }, cache: 'read-write' },
+    });
+    expect(result.exitCode).toBe(0);
+    expect(await readEntries(project)).toHaveLength(0);
+  } finally {
+    project.cleanup();
+  }
+});
+
+it('leaves the judge time to verify an assertion when the cache store stalls', async () => {
+  const project = createProject({ 'tests/counter.e2e.ts': `import { test, expect } from 'e2e';
+    test('counter', async ({ app, agent, screen }) => {
+      await app.open();
+      await agent.assert('The counter is zero', { timeout: 4000 });
+      await expect(screen.getByRole('status')).toHaveText('0');
+    });` });
+  const read = vi.fn(() => new Promise<never>(() => {}));
+  const model = installFakeModel(() => judgment(true, 'The counter shows 0'));
+  try {
+    const result = await runExisting(project, {
+      config: {
+        targets: [counterTarget('counter')], agents: { default: { model } },
+        cache: { mode: 'read-write', store: { writable: true, read, write: async () => undefined } },
+      },
+    });
+    expect(read).toHaveBeenCalledOnce();
+    expect(result.exitCode).toBe(0);
+  } finally {
+    project.cleanup();
+  }
+});
+
+it('rechecks a cached assertion when an unselected part of the evidence changes', async () => {
+  const suite = `import { test, expect } from 'e2e';
+    test('counter', async ({ app, agent, screen }) => {
+      await app.open();
+      await agent.assert('Increment is visible and the counter is zero');
+      await expect(screen.getByRole('status')).toHaveText('0');
+    });`;
+  const project = createProject({ 'tests/counter.e2e.ts': suite });
+  let calls = 0;
+  const model = installFakeModel(({ observation }) => {
+    calls++;
+    if (calls === 2) return judgment(false, 'The counter has changed');
+    return {
+      protocolVersion: 'agent-judgment-2', verdict: 'holds', explanation: 'Increment is visible with a zero count',
+      verify: [{ node: nodeIdFor(observation, /button "Increment"/), check: 'exact' }],
+    };
+  });
+  const run = (strict: boolean) => runExisting(project, {
+    config: {
+      tests: 'tests/**/*.e2e.ts', targets: [counterTarget('counter')], agents: { default: { model } },
+      cache: { mode: 'read-write', strict },
+    },
+  });
+  try {
+    expect((await run(false)).exitCode).toBe(0);
+    const recorded = await entryFileState(project);
+    const yaml = recorded.bytes;
+    expect(yaml).toContain('prompt: Increment is visible and the counter is zero');
+    expect(yaml).toContain('  evidence: ');
+    expect(yaml).not.toMatch(/^(?:steps|summary|executor|recordedFor|keyedBy|  call|  context):/mu);
+    const hit = await run(true);
+    expect(hit.exitCode).toBe(0);
+    assertValidReport(hit.report);
+    expect(calls).toBe(1);
+    writeFileSync(path.join(project.dir, 'tests/counter.e2e.ts'), suite.replace('await app.open();',
+      'await app.open(); await screen.getByRole("button", { name: "Increment" }).tap();'));
+    const changed = await run(true);
+    expect(resultByTitle(changed, 'counter').attempts[0]?.error?.message).toContain('The counter has changed');
+    expect(calls).toBe(2);
+    expect(await entryFileState(project)).toEqual(recorded);
+
+    const file = path.join(project.dir, 'tests/counter.e2e.ts');
+    writeFileSync(file, readFileSync(file, 'utf8').replace("toHaveText('0')", "toHaveText('1')"));
+    const varied = await run(false);
+    expect(varied.exitCode).toBe(0);
+    expect(calls).toBe(3);
+    const cached = resultByTitle(varied, 'counter').attempts[0]?.steps.find((step) => step.api === 'agent.assert')?.cache;
+    expect(cached).toMatchObject({ mode: 'missed', reason: 'end-mismatch', detail: expect.stringContaining('Delete the recording') });
+    expect(await entryFileState(project)).toEqual(recorded);
+
+    let failedOnce = false;
+    const retryModel = installFakeModel(({ observation }) => {
+      calls++;
+      if (!failedOnce) {
+        failedOnce = true;
+        return judgment(false, 'transient mismatch');
+      }
+      return {
+        protocolVersion: 'agent-judgment-2', verdict: 'holds', explanation: 'Increment is visible',
+        verify: [{ node: nodeIdFor(observation, /button "Increment"/), check: 'exact' }],
+      };
+    });
+    const retried = await runExisting(project, {
+      config: {
+        tests: 'tests/**/*.e2e.ts', targets: [counterTarget('counter')], agents: { default: { model: retryModel } },
+        cache: { mode: 'read-write' }, retries: 1,
+      },
+    });
+    expect(retried.exitCode).toBe(0);
+    expect(resultByTitle(retried, 'counter').attempts).toHaveLength(2);
+    expect(await entryFileState(project)).toEqual(recorded);
+  } finally {
+    project.cleanup();
+  }
+});
+
+it('writes an assertion recording only for a passing judgment in read-write mode, and judges a screenshot-only assertion live', async () => {
+  const suite = (options = '') => `import { test, expect } from 'e2e';
+    test('counter', async ({ app, agent, screen }) => {
+      await app.open();
+      await agent.assert('The Increment button is visible'${options});
+      await expect(screen.getByRole('status')).toHaveText('0');
+    });`;
+  const project = createProject({ 'tests/counter.e2e.ts': suite() });
+  let holds = false;
+  let calls = 0;
+  const model = installFakeModel(({ observation }) => {
+    calls += 1;
+    if (observation === '') return judgment(true, 'The screenshot shows Increment');
+    return {
+      protocolVersion: 'agent-judgment-2', verdict: holds ? 'holds' : 'fails', explanation: 'Looked for Increment',
+      verify: [{ node: nodeIdFor(observation, /button "Increment"/), check: 'exact' }],
+    };
+  });
+  const run = async (mode: 'read-only' | 'read-write') => {
+    calls = 0;
+    const { exitCode } = await runExisting(project, {
+      config: { targets: [counterTarget('counter', { pixels: () => ({ pixels: TINY_PIXELS }) })], agents: { default: { model } }, cache: mode },
+    });
+    return { exitCode, calls, recordings: (await readEntries(project)).length };
+  };
+  try {
+    expect(await run('read-write')).toEqual({ exitCode: 1, calls: 1, recordings: 0 });
+    holds = true;
+    expect(await run('read-only')).toEqual({ exitCode: 0, calls: 1, recordings: 0 });
+    expect(await run('read-write')).toEqual({ exitCode: 0, calls: 1, recordings: 1 });
+    expect(await run('read-only')).toEqual({ exitCode: 0, calls: 0, recordings: 1 });
+
+    const recorded = await entryFileState(project);
+    writeFileSync(path.join(project.dir, 'tests/counter.e2e.ts'), suite(", { vision: 'only' }"));
+    expect(await run('read-write')).toEqual({ exitCode: 0, calls: 1, recordings: 1 });
+    expect(await entryFileState(project)).toEqual(recorded);
+  } finally {
+    project.cleanup();
+  }
+}, 60_000);
 
 describe('trace cache: divergence hands the step over mid-step', () => {
   aroundAll(withAcceleratedClock);
@@ -125,9 +277,7 @@ describe('trace cache: divergence hands the step over mid-step', () => {
       },
     });
     await runExisting(project, options(first));
-    // Sabotage the second recorded action's descriptor: relocation must fail
-    // there, after the first action already replayed against the live page.
-    rewriteOnlyEntry(project, (payload) => {
+    await rewriteOnlyEntry(project, (payload) => {
       const [firstTap, secondTap] = payload.actions;
       if (firstTap === undefined || secondTap?.name !== 'tap') throw new Error(`expected two taps, got ${JSON.stringify(payload.actions)}`);
       return { ...payload, actions: [firstTap, { ...secondTap, target: { ...secondTap.target, name: 'No Such Button' } }] };
@@ -158,10 +308,141 @@ describe('trace cache: divergence hands the step over mid-step', () => {
     });
   });
 
-  it('rewrites the entry on pass, healing the sabotaged descriptor', () => {
-    const { entry } = readOnlyEntry(project);
+  it('rewrites the entry on pass, healing the sabotaged descriptor', async () => {
+    const { entry } = await readOnlyEntry(project);
     expect(entry.payload.actions[1]).toMatchObject({ name: 'tap', target: { name: 'Increment' } });
   });
+});
+
+it('does not save a partial trace when the engine lost the first tap acknowledgement', async () => {
+  const project = createProject({ 'tests/act.e2e.ts': SUITE });
+  let taps = 0;
+  const target = counterTarget('counter', {
+    perform() {
+      if (++taps === 1) throw new EngineError('ENGINE_FAILURE', 'Lost acknowledgement', { retryable: false });
+    },
+  });
+  const executor: StepExecutor = {
+    name: 'recover-counter',
+    async runStep(context) {
+      const tap = async () => context.actions.tap({ id: nodeIdFor((await context.observe()).text, /button "Increment"/u) });
+      await expect(tap()).rejects.toThrow();
+      await tap();
+      return { status: 'passed', summary: 'Counter reached two', verify: [{ role: 'status', name: 'Counter', check: 'exact', expected: '2' }] };
+    },
+  };
+  try {
+    const result = await runExisting(project, {
+      config: { targets: [target], agents: { default: { executor } }, cache: 'read-write' },
+    });
+    expect(result.exitCode).toBe(0);
+    expect(actStep(result).cache?.detail).toContain('could not confirm an action');
+    expect(await readEntries(project)).toHaveLength(0);
+  } finally {
+    project.cleanup();
+  }
+}, 60_000);
+
+describe('trace cache: edited checks guard the original actions', () => {
+  aroundAll(withAcceleratedClock);
+
+  it.each([
+    { expected: '0', taps: 0 },
+    { expected: '3', taps: 2 },
+  ])('prevents another tap when a check for $expected disagrees with the flow', async ({ expected, taps }) => {
+    const project = createProject({ 'tests/act.e2e.ts': SUITE });
+    let dispatched = 0;
+    const target = counterTarget('counter', { perform: () => { dispatched += 1; } });
+    const run = (executor: StepExecutor, strictCache = false) => runExisting(project, {
+      config: { targets: [target], agents: { default: { executor } }, cache: 'read-write' },
+      runOptions: { strictCache },
+    });
+    try {
+      const original = twoTapExecutor({ calls: 0, prefixes: [] });
+      expect((await run(original)).exitCode).toBe(0);
+      const { file } = await readOnlyEntry(project);
+      const document = parseDocument(readFileSync(file, 'utf8'));
+      expect(document.get('prompt')).toBe('increment the counter twice');
+      document.set('prompt', 'increment the counter ten times');
+      document.setIn(['verify', 0, 'expected'], expected);
+      const edited = document.toString();
+      writeFileSync(file, edited);
+
+      dispatched = 0;
+      const strict = await run(original, true);
+      expect(actStep(strict).error?.code).toBe('REPLAY_STALE');
+      expect(actStep(strict).cache).toMatchObject({ reason: 'end-mismatch', replayedActions: taps });
+      expect(dispatched).toBe(taps);
+
+      dispatched = 0;
+      const outcome = await run({
+        ...original,
+        async runStep(context) {
+          expect(context.step.instruction).toBe('increment the counter twice');
+          expect(context.recordChecks).toBeUndefined();
+          const screen = await context.observe();
+          await context.actions.tap({ id: nodeIdFor(screen.text, /button "Increment"/u) });
+          return { status: 'passed', summary: 'tapped again' };
+        },
+      });
+      expect(actStep(outcome).error?.code).toBe('POLICY_DENIED');
+      expect(actStep(outcome).cache?.detail).toContain('Edited recording preserved.');
+      expect(dispatched).toBe(taps);
+      expect(readFileSync(file, 'utf8')).toBe(edited);
+    } finally {
+      project.cleanup();
+    }
+  }, 60_000);
+
+  it('asks to fix or delete an edited recording that is no longer valid, and leaves it in place', async () => {
+    const project = createProject({ 'tests/act.e2e.ts': SUITE });
+    const run = (strictCache: boolean) => runExisting(project, {
+      config: { targets: [counterTarget('counter')], agents: { default: { executor: twoTapExecutor({ calls: 0, prefixes: [] }) } }, cache: 'read-write' },
+      runOptions: { strictCache },
+    });
+    try {
+      expect((await run(false)).exitCode).toBe(0);
+      const { file } = await readOnlyEntry(project);
+      const document = parseDocument(readFileSync(file, 'utf8'));
+      document.setIn(['verify', 0, 'check'], 'looks-right');
+      const edited = document.toString();
+      writeFileSync(file, edited);
+
+      const step = actStep(await run(true));
+      expect(step.error).toMatchObject({ code: 'REPLAY_STALE', message: expect.stringContaining('fix or delete the edited recording') });
+      expect(step.cache).toMatchObject({ mode: 'missed', reason: 'invalid-entry', detail: expect.stringContaining('Edited recording preserved.') });
+
+      expect((await run(false)).exitCode).toBe(0);
+      expect(readFileSync(file, 'utf8')).toBe(edited);
+    } finally {
+      project.cleanup();
+    }
+  }, 60_000);
+
+  it('lets the built-in agent only inspect the screen after a full replay misses its end state', async () => {
+    const project = createProject({ 'tests/act.e2e.ts': SUITE });
+    let dispatched = 0;
+    const target = counterTarget('counter', { perform: () => { dispatched += 1; } });
+    const run = (agent: { executor: StepExecutor } | { model: ReturnType<typeof installFakeLoopModel> }) => runExisting(project, {
+      config: { targets: [target], agents: { default: agent }, cache: 'read-write' },
+    });
+    try {
+      expect((await run({ executor: twoTapExecutor({ calls: 0, prefixes: [] }) })).exitCode).toBe(0);
+      await rewriteOnlyEntry(project, (payload) => ({ ...payload, verify: payload.verify.map((check) => ({ ...check, expected: '3' })) }));
+
+      dispatched = 0;
+      const model = installFakeLoopModel(() => [{ toolName: 'complete_step', input: { status: 'passed', summary: 'the counter shows 2' } }]);
+      const outcome = await run({ model });
+      expect(actStep(outcome).cache).toMatchObject({ mode: 'agent-concluded', reason: 'end-mismatch', replayedActions: 2, totalActions: 2 });
+      expect(dispatched).toBe(2);
+      expect(loopCalls[0]?.toolNames).toContain('complete_step');
+      expect(loopCalls[0]?.toolNames).not.toContain('tap');
+      expect(loopCalls[0]?.prompt).toContain('Every recorded action ran');
+      expect(loopCalls[0]?.prompt).toContain('without acting');
+    } finally {
+      project.cleanup();
+    }
+  }, 60_000);
 });
 
 const WRONG_EXPECT_SUITE = `import { test, expect } from 'e2e';
@@ -183,6 +464,36 @@ test('cached step increments twice', async ({ app, agent, screen }) => {
   await app.open();
   await agent.act('increment the counter twice');
   await expect(screen.getByRole('status')).toHaveText('3', { timeout: 500 });
+});
+`;
+
+const SOFT_WRONG_EXPECT_THEN_PASSING_SUITE = `import { test, expect } from 'e2e';
+
+test('cached step increments twice', async ({ app, agent, screen }) => {
+  await app.open();
+  await agent.act('increment the counter twice');
+  await expect.soft(screen.getByRole('status')).toHaveText('3', { timeout: 500 });
+  await expect(screen.getByRole('status')).toBeVisible();
+});
+`;
+
+const SOFT_FAILURE_BEFORE_ACT_SUITE = `import { test, expect } from 'e2e';
+
+test('cached step increments twice', async ({ app, agent, screen }) => {
+  await app.open();
+  await expect.soft(screen.getByRole('status')).toHaveText('9', { timeout: 500 });
+  await agent.act('increment the counter twice');
+  await expect(screen.getByRole('status')).toHaveText('2');
+});
+`;
+
+const CHECKED_ACT_BEFORE_SOFT_FAILURE_SUITE = `import { test, expect } from 'e2e';
+
+test('cached step increments twice', async ({ app, agent, screen }) => {
+  await app.open();
+  await agent.act('increment the counter twice');
+  await expect(screen.getByRole('status')).toHaveText('2');
+  await expect.soft(screen.getByRole('status')).toHaveText('9', { timeout: 500 });
 });
 `;
 
@@ -219,8 +530,6 @@ describe('trace cache: unconfirmed traces are withheld and poisoned entries evic
     project = createProject({ 'tests/act.e2e.ts': WRONG_EXPECT_WITH_TEARDOWN_SUITE });
     const outcome = await runExisting(project, options());
     expect(outcome.exitCode).not.toBe(0);
-    // The afterEach hook's app.open passes with a higher step index than the
-    // failed assertion; confirmation must stop at the failure, not at it.
     expect(existsSync(cacheDir(project))).toBe(false);
     project.cleanup();
   }, 120_000);
@@ -228,15 +537,34 @@ describe('trace cache: unconfirmed traces are withheld and poisoned entries evic
   it('evicts a previously good entry once its flow is implicated in a failure', async () => {
     project = createProject({ 'tests/act.e2e.ts': SUITE });
     await runExisting(project, options());
-    expect(readdirSync(cacheDir(project))).toHaveLength(1);
-    // Same instruction, stricter assertion: the replay self-finalizes, the
-    // assertion fails, and the entry must be evicted rather than kept.
+    expect(await readEntries(project)).toHaveLength(1);
     writeFileSync(path.join(project.dir, 'tests', 'act.e2e.ts'), WRONG_EXPECT_SUITE, 'utf8');
     const outcome = await runExisting(project, options());
     expect(outcome.exitCode).not.toBe(0);
     expect(records.at(-1)!.calls).toBe(0);
-    expect(readdirSync(cacheDir(project))).toHaveLength(0);
+    expect(await readEntries(project)).toHaveLength(0);
   }, 240_000);
+
+  it('evicts an entry a soft check failed on, although a later check passed', async () => {
+    project?.cleanup();
+    project = createProject({ 'tests/act.e2e.ts': SUITE });
+    await runExisting(project, options());
+    writeFileSync(path.join(project.dir, 'tests', 'act.e2e.ts'), SOFT_WRONG_EXPECT_THEN_PASSING_SUITE, 'utf8');
+    const outcome = await runExisting(project, options());
+    expect(actStep(outcome).cache?.write).toBe('evicted');
+    expect(await readEntries(project)).toHaveLength(0);
+  }, 240_000);
+
+  it.each([
+    ['ran after a soft failure and was checked afterwards', SOFT_FAILURE_BEFORE_ACT_SUITE],
+    ['was checked before a soft failure', CHECKED_ACT_BEFORE_SOFT_FAILURE_SUITE],
+  ])('saves a step that %s', async (_when, suite) => {
+    project?.cleanup();
+    project = createProject({ 'tests/act.e2e.ts': suite });
+    const outcome = await runExisting(project, options());
+    expect(outcome.exitCode).toBe(1);
+    expect(actStep(outcome).cache?.write).toBe('saved');
+  }, 120_000);
 
   it('keeps a recording whose only check is a screenshot comparison the run ignores', async () => {
     project?.cleanup();
@@ -256,7 +584,6 @@ test('checked by a screenshot alone', async ({ app, agent, screen }) => {
     };
     expect((await runExisting(project, ignoring())).exitCode).toBe(0);
     expect(readdirSync(cacheDir(project))).toHaveLength(1);
-    // The replay is still checked by nothing else, and its entry stays.
     expect((await runExisting(project, ignoring())).exitCode).toBe(0);
     expect(records.at(-1)!.calls).toBe(0);
     expect(readdirSync(cacheDir(project))).toHaveLength(1);
@@ -285,12 +612,10 @@ test('cached step increments twice', async ({ app, agent }) => {
 });
 `;
 
-/** A model whose provider never answers: every request fails, as with a missing key or an outage. */
 const unreachableModel = createScriptedInstance('fake', 'unreachable', async () => {
   throw new Error('401 Unauthorized: no API key was provided');
 });
 
-/** The code the named step of the only test failed with. */
 function stepErrorCode(outcome: RunOutcome, api: string): string | undefined {
   const attempt = resultByTitle(outcome, 'cached step increments twice').attempts.at(-1)!;
   return attempt.steps.find((candidate) => candidate.api === api)?.error?.code;
@@ -320,7 +645,7 @@ describe('trace cache: a model that never answered implicates nothing', () => {
 
   it('keeps an entry replayed whole when a later judgment finds no model', async () => {
     await recordEntry();
-    const recorded = entryFileState(project);
+    const recorded = await entryFileState(project);
     writeFileSync(path.join(project.dir, 'tests', 'act.e2e.ts'), PROVIDER_DOWN_ASSERT_SUITE, 'utf8');
     const outcome = await runExisting(project, {
       config: {
@@ -333,18 +658,18 @@ describe('trace cache: a model that never answered implicates nothing', () => {
     expect(outcome.exitCode).not.toBe(0);
     expect(actStep(outcome).cache?.mode).toBe('self-finalized');
     expect(stepErrorCode(outcome, 'agent.assert')).toBe('MODEL_PROVIDER_FAILED');
-    expect(entryFileState(project)).toEqual(recorded);
+    expect(await entryFileState(project)).toEqual(recorded);
     project.cleanup();
   }, 240_000);
 
   it('keeps an entry whose replay handed off to a model that never answered', async () => {
     await recordEntry();
-    rewriteOnlyEntry(project, (payload) => {
+    await rewriteOnlyEntry(project, (payload) => {
       const [firstTap, secondTap] = payload.actions;
       if (firstTap === undefined || secondTap?.name !== 'tap') throw new Error(`expected two taps, got ${JSON.stringify(payload.actions)}`);
       return { ...payload, actions: [firstTap, { ...secondTap, target: { ...secondTap.target, name: 'No Such Button' } }] };
     });
-    const handedOff = entryFileState(project);
+    const handedOff = await entryFileState(project);
     const outcome = await runExisting(project, {
       config: {
         tests: 'tests/**/*.e2e.ts',
@@ -356,7 +681,7 @@ describe('trace cache: a model that never answered implicates nothing', () => {
     expect(outcome.exitCode).not.toBe(0);
     expect(actStep(outcome).cache).toMatchObject({ mode: 'agent-concluded', reason: 'target-not-found', replayedActions: 1 });
     expect(stepErrorCode(outcome, 'agent.act')).toBe('MODEL_PROVIDER_FAILED');
-    expect(entryFileState(project)).toEqual(handedOff);
+    expect(await entryFileState(project)).toEqual(handedOff);
     project.cleanup();
   }, 240_000);
 
@@ -374,7 +699,7 @@ describe('trace cache: a model that never answered implicates nothing', () => {
     expect(outcome.exitCode).not.toBe(0);
     expect(actStep(outcome).cache?.mode).toBe('self-finalized');
     expect(stepErrorCode(outcome, 'agent.assert')).toBe('MODEL_PROVIDER_FAILED');
-    expect(readEntries(project)).toHaveLength(0);
+    expect(await readEntries(project)).toHaveLength(0);
     project.cleanup();
   }, 240_000);
 });
@@ -388,7 +713,6 @@ test('saves the marker', async ({ agent, screen }) => {
 });
 `;
 
-/** Taps "Save marker" once (unless a replayed prefix already did) and checks the marker. */
 function saveMarkerExecutor(record: ExecutorRecord): StepExecutor {
   return {
     name: 'save-marker-executor',
@@ -404,7 +728,7 @@ function saveMarkerExecutor(record: ExecutorRecord): StepExecutor {
       if (!/"Marker"[^\n]*text="saved"/.test(observation.text)) {
         return { status: 'failed' as const, summary: 'the marker was not saved' };
       }
-      return { status: 'passed' as const, summary: 'the marker reads saved' };
+      return { status: 'passed' as const, summary: 'the marker reads saved', verify: [{ role: 'status', name: 'Marker', check: 'exact', expected: 'saved' }] };
     },
   };
 }
@@ -438,13 +762,13 @@ describe('trace cache: the recorded end state gates self-finalization', () => {
     await app?.close();
   });
 
-  it('records the effect of a same-path mutation as end anchors and replays on them', async () => {
+  it('checks the visible effect of a same-path mutation on replay', async () => {
     const first = await runExisting(project, options());
     expect(first.exitCode).toBe(0);
-    const { entry } = readOnlyEntry(project);
+    const { entry } = await readOnlyEntry(project);
     expect(entry.payload.startPath).toBe('/storage');
     expect(entry.payload.endPath).toBe('/storage');
-    expect(entry.payload.endAnchors).toContainEqual({ role: 'status', name: 'Marker', text: 'saved' });
+    expect(entry.payload.verify).toContainEqual({ role: 'status', name: 'Marker', check: 'exact', expected: 'saved' });
 
     const second = await runExisting(project, options());
     expect(second.exitCode).toBe(0);
@@ -527,15 +851,14 @@ describe('trace cache: modes', () => {
 
       const second = await runExisting(project, options({ calls: 0, prefixes: [] }, false));
       expect(second.exitCode).toBe(0);
-      const recorded = entryFileState(project);
+      const recorded = await entryFileState(project);
 
-      // Neither replayed nor rewritten: the entry keeps its bytes and its mtime.
       const again: ExecutorRecord = { calls: 0, prefixes: [] };
       const third = await runExisting(project, options(again, true));
       expect(third.exitCode).toBe(0);
       expect(again.calls).toBe(1);
       expect(actStep(third).cache).toBeUndefined();
-      expect(entryFileState(project)).toEqual(recorded);
+      expect(await entryFileState(project)).toEqual(recorded);
     } finally {
       project.cleanup();
     }
@@ -556,17 +879,17 @@ describe('trace cache: modes', () => {
       expect(first.exitCode).toBe(0);
       expect(readdirSync(cacheDir(project))).toHaveLength(1);
 
-      // An entry from before the occurrence fields: a read-write replay would complete and rewrite it.
-      const { file, entry } = readOnlyEntry(project);
-      const { testId, targetId, instructionDigest } = entry.payload.recordedFor!;
-      writeFileSync(file, JSON.stringify({ ...entry, payload: { ...entry.payload, recordedFor: { testId, targetId, instructionDigest } } }), 'utf8');
-      const legacy = entryFileState(project);
+      await rewriteOnlyEntry(project, (payload) => {
+        const { testId, targetId } = payload.recordedFor!;
+        return { ...payload, recordedFor: { testId, targetId, callDigest: null } };
+      });
+      const legacy = await entryFileState(project);
       const inCi: ExecutorRecord = { calls: 0, prefixes: [] };
       const second = await runExisting(project, options(inCi, { ...process.env, CI: '1' }));
       expect(second.exitCode).toBe(0);
       expect(inCi.calls).toBe(0);
       expect(actStep(second).cache).toEqual({ mode: 'self-finalized', replayedActions: 2, totalActions: 2, entry: expect.stringMatching(/^[0-9a-f]{64}$/u) });
-      expect(entryFileState(project)).toEqual(legacy);
+      expect(await entryFileState(project)).toEqual(legacy);
     } finally {
       project.cleanup();
     }
@@ -608,8 +931,8 @@ describe('trace cache: --strict-cache never writes the cache', () => {
     try {
       const recording = await runExisting(project, options({ calls: 0, prefixes: [] }, false));
       expect(recording.exitCode).toBe(0);
-      const recorded = entryFileState(project);
-      const entry = path.basename(readOnlyEntry(project).file, '.json');
+      const recorded = await entryFileState(project);
+      const entry = (await readOnlyEntry(project)).keyHash;
 
       writeFileSync(path.join(project.dir, 'fail-once'), '', 'utf8');
       const strict: ExecutorRecord = { calls: 0, prefixes: [] };
@@ -626,7 +949,7 @@ describe('trace cache: --strict-cache never writes the cache', () => {
           entry,
         });
       }
-      expect(entryFileState(project)).toEqual(recorded);
+      expect(await entryFileState(project)).toEqual(recorded);
     } finally {
       project.cleanup();
     }
@@ -640,7 +963,6 @@ describe('trace cache: --strict-cache never writes the cache', () => {
       expect(outcome.exitCode).toBe(2);
       expect(strict.calls).toBe(0);
       const { attempts } = resultByTitle(outcome, 'cached step increments twice');
-      // A configuration failure: no retry can record what is missing.
       expect(attempts).toHaveLength(1);
       const step = attempts[0]!.steps.find((s) => s.api === 'agent.act')!;
       expect(step.error?.code).toBe('REPLAY_MISSING');
@@ -679,7 +1001,6 @@ test('picks the red pin', async ({ agent, screen }) => {
 });
 `;
 
-/** Taps the red pin, drawn at CSS (300, 60) on a canvas the tree does not list. No model. */
 function pinExecutor(record: ExecutorRecord): StepExecutor {
   return {
     name: 'pin-executor',
@@ -689,7 +1010,7 @@ function pinExecutor(record: ExecutorRecord): StepExecutor {
       record.prefixes.push(context.replayedPrefix);
       await context.observe();
       const tapped = await context.actions.tapAt({ x: 300, y: 60 });
-      return { status: 'passed', summary: tapped.summary };
+      return { status: 'passed', summary: tapped.summary, verify: [{ role: 'status', name: 'Hit', check: 'exact', expected: 'red' }] };
     },
   };
 }
@@ -726,11 +1047,11 @@ describe('trace cache: a bare-point tap replays like a coordinate-driven tool', 
   it('records the point with its viewport and replays it zero-turn on the same-sized viewport', async () => {
     const first = await runExisting(project, options());
     expect(first.exitCode).toBe(0);
-    const { entry } = readOnlyEntry(project);
+    const { entry } = await readOnlyEntry(project);
     expect(entry.payload.actions).toEqual([
       { name: 'tapAt', summary: 'tap the point (300, 60)', point: { x: 300, y: 60 }, viewport: { width: 1280, height: 720 } },
     ]);
-    expect(entry.payload.endAnchors).toContainEqual({ role: 'status', name: 'Hit', text: 'red' });
+    expect(entry.payload.verify).toContainEqual({ role: 'status', name: 'Hit', check: 'exact', expected: 'red' });
 
     const second = await runExisting(project, options());
     expect(second.exitCode).toBe(0);
@@ -750,7 +1071,6 @@ test('reserves offer A at a point', async ({ agent, screen }) => {
 });
 `;
 
-/** Taps the center of the "Reserve now" button in the Offer A row, found in the tree, as a bare point. No model. */
 function offerPointExecutor(record: ExecutorRecord, results: PointTapResult[]): StepExecutor {
   return {
     name: 'offer-point-executor',
@@ -765,7 +1085,7 @@ function offerPointExecutor(record: ExecutorRecord, results: PointTapResult[]): 
       const { rect } = nodes.slice(row + 1).find((node) => node.role === 'button' && node.name === 'Reserve now')!;
       const tapped = await context.actions.tapAt({ x: rect!.x + rect!.width / 2, y: rect!.y + rect!.height / 2 });
       results.push(tapped);
-      return { status: 'passed', summary: tapped.summary };
+      return { status: 'passed', summary: tapped.summary, verify: [{ role: 'status', name: 'Picked', check: 'exact', expected: 'A' }] };
     },
   };
 }
@@ -804,10 +1124,9 @@ describe('trace cache: a point tap on a repeated control replays in its row', ()
     const first = await runExisting(project, options());
     expect(first.exitCode).toBe(0);
     expect(results[0]?.target).toBeDefined();
-    const { entry } = readOnlyEntry(project);
+    const { entry } = await readOnlyEntry(project);
     expect(entry.payload.actions[0]).toMatchObject({ name: 'tapAt', within: { target: { role: 'button', name: 'Reserve now', within: 'Offer A' } } });
 
-    // The `b` variant lists the offers C, B, A: the recorded point now sits in Offer C's row.
     app.setVariant('b');
     const second = await runExisting(project, options());
     app.setVariant(null);
@@ -827,11 +1146,6 @@ test('adds a todo', async ({ agent, screen }) => {
 });
 `;
 
-/**
- * Types a todo it composes itself, "Buy milk", then taps Add: the shape of a
- * model that made up the flow's data. The value is in neither the instruction
- * nor the params, so only the screen could make it look derived.
- */
 function todoExecutor(record: ExecutorRecord): StepExecutor {
   return {
     name: 'todo-executor',
@@ -846,7 +1160,7 @@ function todoExecutor(record: ExecutorRecord): StepExecutor {
       if (!/status "Result"[^\n]*text="added"/.test(observation.text)) {
         return { status: 'failed' as const, summary: 'the todo was not added' };
       }
-      return { status: 'passed' as const, summary: 'the list shows Buy milk' };
+      return { status: 'passed' as const, summary: 'the list shows Buy milk', verify: [{ role: 'status', name: 'Result', check: 'exact', expected: 'added' }] };
     },
   };
 }
@@ -886,13 +1200,10 @@ describe('trace cache: a replayed typed value is the flow\'s data on an app that
   it('replays the typed value on the second and third run although the first run left it on screen', async () => {
     const first = await runExisting(project, options());
     expect(first.exitCode).toBe(0);
-    const recorded = readOnlyEntry(project).entry.payload.actions;
+    const recorded = (await readOnlyEntry(project)).entry.payload.actions;
     expect(recorded.map((action) => action.name)).toEqual(['type', 'tap']);
     expect(recorded[0]).toMatchObject({ name: 'type', value: 'Buy milk' });
 
-    // The list now shows "Buy milk" before the step starts: the start-path
-    // probe puts it among the texts the screen showed, where a live type of
-    // the same value would count as read off the screen.
     for (const run of [2, 3]) {
       const outcome = await runExisting(project, options());
       expect(outcome.exitCode).toBe(0);
@@ -900,20 +1211,18 @@ describe('trace cache: a replayed typed value is the flow\'s data on an app that
       const step = cacheOf(outcome);
       expect(step.cache, `run ${String(run)}`).toMatchObject({ mode: 'self-finalized', replayedActions: 2, totalActions: 2 });
       expect(step.metrics!.modelCalls).toBe(0);
-      const restaged = readOnlyEntry(project).entry.payload.actions;
+      const restaged = (await readOnlyEntry(project)).entry.payload.actions;
       expect(restaged, `run ${String(run)}`).toEqual(recorded);
     }
   }, 360_000);
 
   it('still records a gap when the executor itself types a value the screen shows', async () => {
-    // A fresh project against the same app: no entry, so the executor runs
-    // live and types "Buy milk" while the list already shows it.
     const fresh = createProject({ 'tests/todos.e2e.ts': TODOS_SUITE });
     try {
       const first = await runExisting(fresh, options());
       expect(first.exitCode).toBe(0);
       expect(records.at(-1)!.calls).toBe(1);
-      const actions = readOnlyEntry(fresh).entry.payload.actions;
+      const actions = (await readOnlyEntry(fresh)).entry.payload.actions;
       expect(actions.map((action) => action.name)).toEqual(['tool']);
       expect(actions[0]).toEqual({ name: 'tool', summary: 'tool type (run-time value)', derived: 'whole-node' });
 
@@ -936,7 +1245,6 @@ test('fills both row fields', async ({ agent, screen }) => {
 });
 `;
 
-/** Every node id whose observation line matches, in document order. */
 function nodeIdsFor(observedText: string, pattern: RegExp): string[] {
   return observedText
     .split('\n')
@@ -945,11 +1253,6 @@ function nodeIdsFor(observedText: string, pattern: RegExp): string[] {
     .filter((id): id is string => id !== undefined);
 }
 
-/**
- * Types "one" and "two" into the two unnamed textboxes: words the model
- * composed, which happen to appear inside the row labels beside the fields.
- * No model.
- */
 function rowWordsExecutor(record: ExecutorRecord): StepExecutor {
   return {
     name: 'row-words-executor',
@@ -961,7 +1264,7 @@ function rowWordsExecutor(record: ExecutorRecord): StepExecutor {
       const [first, second] = nodeIdsFor(observation.text, /^\s*#\S+ textbox\b/);
       await context.actions.type({ id: first! }, 'one');
       await context.actions.type({ id: second! }, 'two');
-      return { status: 'passed' as const, summary: 'filled both fields' };
+      return { status: 'passed' as const, summary: 'filled both fields', verify: [{ role: 'status', name: 'Filled', check: 'exact', expected: 'one+two' }] };
     },
   };
 }
@@ -998,12 +1301,10 @@ describe('trace cache: a composed word that appears on screen is not a run-time 
   it('records both fills verbatim and replays the whole step on the second run', async () => {
     const first = await runExisting(project, options());
     expect(first.exitCode).toBe(0);
-    const { entry } = readOnlyEntry(project);
-    // "one" sits inside "Row one" on screen, and is still the model's own
-    // word: neither fill is recorded as a run-time value gap.
+    const { entry } = await readOnlyEntry(project);
     expect(entry.payload.actions.map((action) => action.name)).toEqual(['type', 'type']);
     expect(entry.payload.actions.map((action) => ('value' in action ? action.value : undefined))).toEqual(['one', 'two']);
-    expect(entry.payload.endAnchors).toContainEqual({ role: 'status', name: 'Filled', text: 'one+two' });
+    expect(entry.payload.verify).toContainEqual({ role: 'status', name: 'Filled', check: 'exact', expected: 'one+two' });
 
     const second = await runExisting(project, options());
     expect(second.exitCode).toBe(0);
@@ -1022,7 +1323,6 @@ test('opens the about page', async ({ app, agent, screen }) => {
 });
 `;
 
-/** Navigates to the About link's href from the node tree, an absolute URL on the app. */
 function aboutLinkExecutor(record: ExecutorRecord): StepExecutor {
   return {
     name: 'about-link-executor',
@@ -1033,7 +1333,7 @@ function aboutLinkExecutor(record: ExecutorRecord): StepExecutor {
       const href = findNode(tree, (node) => node.role === 'link' && node.name === 'About')?.attributes?.['href'];
       if (href === undefined) return { status: 'failed' as const, summary: 'no About link' };
       await context.actions.navigate(href);
-      return { status: 'passed' as const, summary: `opened ${href}` };
+      return { status: 'passed' as const, verify: [{ role: 'heading', name: 'About', check: 'visible' }], summary: `opened ${href}` };
     },
   };
 }
@@ -1046,7 +1346,7 @@ describe('trace cache: a navigate on the app replays where the app runs now', ()
   const options = (app: FixtureApp, record: ExecutorRecord, strictCache: boolean) => ({
     config: {
       tests: 'tests/**/*.e2e.ts',
-      targets: [{ ...webTarget('web', app.url), app: { url: app.url, identity: 'fixture-app' } }],
+      targets: [{ ...webTarget('web', app.url), appIdentity: 'fixture-app' }],
       agents: { default: { executor: aboutLinkExecutor(record) } },
       cache: 'read-write' as const,
     },
@@ -1070,7 +1370,7 @@ describe('trace cache: a navigate on the app replays where the app runs now', ()
     const first = await runExisting(project, options(recordedOn!, recording, false));
     expect(first.exitCode).toBe(0);
     expect(recording.calls).toBe(1);
-    const { entry } = readOnlyEntry(project);
+    const { entry } = await readOnlyEntry(project);
     expect(entry.payload.actions).toEqual([{ name: 'navigate', summary: 'navigate to "/about"', url: '/about' }]);
     expect(entry.payload).toMatchObject({ startPath: '/', endPath: '/about' });
 

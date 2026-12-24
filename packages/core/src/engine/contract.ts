@@ -1,15 +1,4 @@
-/**
- * The engine contract vocabulary: the platform-neutral types every
- * engine speaks and the harness consumes. An engine imports these from
- * `e2e/engine`; core never imports anything from an engine.
- *
- * Everything here is capability vocabulary - semantic nodes, locator
- * expressions, action kinds, the error contract - never a platform noun. A
- * document platform, a simulator, and a desktop shell describe themselves with the same
- * words, which is what lets `screen`, `expect`, and the agent work identically
- * on all of them.
- */
-
+import { captureFailureStack } from '../internal/error-classes.ts';
 import type { JsonValue } from '../types.ts';
 
 /** A swipe or scroll direction. */
@@ -61,10 +50,10 @@ export interface EngineCall {
   readonly timeoutMs: number;
   /**
    * Who asked: a test's own deterministic step, or the agent acting on a
-   * screen it observed. A deterministic step verifies its outcome with
-   * `expect`, so an engine may act as soon as the target holds still; an
-   * agent reads the screen right after acting, so an engine may wait for the
-   * transition to end first.
+   * screen it observed or trying a locator with a session's `locate` tool. A
+   * deterministic step verifies its outcome with `expect`, so an engine may
+   * act as soon as the target holds still; an agent reads the screen right
+   * after acting, so an engine may wait for the transition to end first.
    */
   readonly origin: 'test' | 'agent';
   /**
@@ -376,12 +365,24 @@ export interface ObservationPixels {
  */
 export type LocatorAction =
   | {
-      readonly kind: 'tap' | 'doubleTap' | 'secondaryTap';
+      readonly kind: 'tap' | 'doubleTap';
       /**
        * Keys held for the click, as a Shift-click extends a selection. Only
        * an engine that declares `actions.modifiers` receives it; the harness
        * refuses it for any other before dispatch.
        */
+      readonly modifiers?: readonly KeyModifier[];
+      /**
+       * Set to `'mouse'` when the test called `click()` or `dblclick()` rather
+       * than `tap()` or `doubleTap()`. An engine that emulates a touchscreen
+       * sends a mouse click for it instead of a touch. Any other engine reads
+       * it as a tap.
+       */
+      readonly pointer?: 'mouse';
+    }
+  | {
+      readonly kind: 'secondaryTap';
+      /** As on `tap`: only an engine that declares `actions.modifiers` receives it. */
       readonly modifiers?: readonly KeyModifier[];
     }
   | {
@@ -396,6 +397,8 @@ export type LocatorAction =
       readonly count: number;
       /** As on `tap`: only an engine that declares `actions.modifiers` receives it. */
       readonly modifiers?: readonly KeyModifier[];
+      /** As on `tap`: set to `'mouse'` when the test called `click({ count })`. */
+      readonly pointer?: 'mouse';
     }
   | {
       readonly kind:
@@ -485,7 +488,6 @@ export const LOCATOR_ACTION_KINDS = [
   'swipe',
 ] as const satisfies readonly LocatorActionKind[];
 
-/** Every action kind understood by this version of core. */
 export const KNOWN_LOCATOR_ACTION_KINDS = [...LOCATOR_ACTION_KINDS, 'blur', 'setInputFilePayloads', 'multiTap', 'scrollTo'] as const satisfies readonly LocatorActionKind[];
 
 /**
@@ -502,7 +504,17 @@ export const KNOWN_LOCATOR_ACTION_KINDS = [...LOCATOR_ACTION_KINDS, 'blur', 'set
  * before it drags.
  */
 export type PointerAction =
-  | { readonly kind: 'tap' | 'doubleTap' | 'secondaryTap' | 'hover' }
+  | {
+      readonly kind: 'tap';
+      /**
+       * Set to `'mouse'` when the test called `click({ position })` rather
+       * than `tap({ position })` or `screen.tapAt()`. An engine that emulates
+       * a touchscreen sends a mouse click for it instead of a touch. Any
+       * other engine reads it as a tap.
+       */
+      readonly pointer?: 'mouse';
+    }
+  | { readonly kind: 'doubleTap' | 'secondaryTap' | 'hover' }
   | { readonly kind: 'longPress'; readonly durationMs?: number }
   | { readonly kind: 'dragTo'; readonly target: ViewportPoint }
   | Omit<SwipeAction, 'continuation'>
@@ -588,12 +600,10 @@ export interface ParsedKey {
 
 const MODIFIER_SET: ReadonlySet<unknown> = new Set(KEY_MODIFIERS);
 
-/** Whether a value is one of the key grammar's modifier names. */
 export function isKeyModifier(value: unknown): value is KeyModifier {
   return MODIFIER_SET.has(value);
 }
 
-/** Control, format, surrogate, private-use, unassigned, and line or paragraph separators: never a printable key. */
 const NON_PRINTABLE = /[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}\p{Zl}\p{Zp}]/u;
 const NAME_SET: ReadonlySet<string> = new Set(KEY_NAMES);
 
@@ -606,8 +616,6 @@ const NAME_SET: ReadonlySet<string> = new Set(KEY_NAMES);
 export function parseKey(key: string): ParsedKey | undefined {
   if (key === '') return undefined;
   if (key === '+') return { modifiers: [], key: { kind: 'char', char: '+' } };
-  // A trailing `+` is the key itself, so the separator before it (the last
-  // two characters, `<sep>+`) is cut and `+` appended as the final part.
   const parts = key.endsWith('+') && key.length > 1 ? [...key.slice(0, -2).split('+'), '+'] : key.split('+');
   const last = parts.pop();
   if (last === undefined || last === '') return undefined;
@@ -639,11 +647,6 @@ export const ENGINE_ERROR_CODES = [
 /** One of `ENGINE_ERROR_CODES`. */
 export type EngineErrorCode = (typeof ENGINE_ERROR_CODES)[number];
 
-/**
- * The only codes that may be retryable: both describe a repeatable read. Any
- * other retryable claim, from this module's class or a foreign copy of it, is
- * coerced to a non-retryable `ENGINE_FAILURE`.
- */
 export const RETRYABLE_ENGINE_ERROR_CODES: ReadonlySet<EngineErrorCode> = new Set([
   'NODE_STALE',
   'FRAME_NOT_FOUND',
@@ -667,6 +670,7 @@ export class EngineError extends Error {
     options: { retryable: boolean; cause?: unknown },
   ) {
     super(message, options.cause === undefined ? undefined : { cause: options.cause });
+    captureFailureStack(this, new.target);
     this.name = 'EngineError';
     if (options.retryable && !RETRYABLE_ENGINE_ERROR_CODES.has(code)) {
       this.code = 'ENGINE_FAILURE';

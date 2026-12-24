@@ -108,7 +108,9 @@ a few lines per section, the PR is probably too big.
 
 Maintainers review PRs that carry the `Ready for Human Review` label. It says
 that everything a machine can check is done, so a person only spends time on
-judgment. Whether you or a coding agent drives the PR, the steps are the same.
+judgment. Same-repo team `risk:low` PRs targeting `main` with no `public-api`
+change and `e2e bot approved` skip the label because they do not need human
+review. Whether you or a coding agent drives the PR, the steps are the same.
 
 Contributors cannot add labels. When the PR is ready, its author comments
 exactly `/ready`, alone in the comment. A workflow adds the label, or replies
@@ -124,11 +126,12 @@ with what is missing, when all of these hold:
   or reply with why it does not apply, then resolve it. A thread someone else
   opened does not count if you resolved it without replying.
 
-The label vouches for one commit. A push, a merge conflict, a maintainer's
-review that requests changes, a move back to draft, or the
-`needs:maintainer-decision` label removes it; comment `/ready` again
-once the PR is back in shape. Do not ask for the label while review feedback
-is still open.
+A merge conflict, a failing CI check, a maintainer's review that requests
+changes, a move back to draft, the `needs:compliance` or
+`needs:maintainer-decision` label, or qualifying for low-risk self-merge
+removes it; plain comments and pushes do not remove it unless CI fails or a
+conflict appears. Comment `/ready` again once the PR is back in shape. Do not
+ask for the label while review feedback is still open.
 
 ## The contract
 
@@ -189,7 +192,7 @@ pnpm build
 Before sending a pull request, make sure the full gate passes:
 
 ```sh
-pnpm check   # lint -> check:dead-code -> typecheck -> docs:check
+pnpm check   # typecheck -> lint -> check:dead-code -> docs:check
 pnpm test    # unit + integration
 ```
 
@@ -202,7 +205,7 @@ Set `VITEST_MAX_WORKERS` to limit workers inside the Vitest suites.
 Integration tests need Chromium:
 
 ```sh
-pnpm --filter @e2e-dev/web exec playwright-core install chromium
+node packages/web/dist/bin.js install chromium
 ```
 
 Docs are part of the change, not a follow-up. A user-facing behavior change
@@ -266,7 +269,8 @@ squash-merged, so the PR title is the commit; the
 [`writing-pr`](./.dev/skills/writing-pr/SKILL.md) skill describes the body,
 including the `## Verified` section every PR carries. Coding agents open PRs
 through the [`ship-pr`](./.dev/skills/ship-pr/SKILL.md) skill and babysit
-them until the [`Ready for Human Review`](#ready-for-human-review) label is
+them until either merged (for eligible team `risk:low` PRs with no public API
+change) or the [`Ready for Human Review`](#ready-for-human-review) label is
 on.
 
 ### Changesets
@@ -365,9 +369,11 @@ rerun `pnpm check:peer-ranges` before retrying the release.
   `@next`.
 - `nightly`: a snapshot of `main` published by the release workflow every
   night at 03:00 UTC, and on demand by running the workflow by hand from the
-  Actions tab. A night with nothing new on `main` publishes nothing, and a
-  commit whose `spec gate` is not green fails the run instead of shipping.
-  Install with `@nightly`.
+  Actions tab. It ships the newest commit on `main` whose `spec.yml` push run
+  passed (waiting briefly if `HEAD` is still running, and falling back to an
+  earlier passing commit when `HEAD` failed). A night with nothing new on
+  `main` publishes nothing, and a night where no commit since the last nightly
+  passed fails the run instead of shipping. Install with `@nightly`.
 - `canary`: a build of `main` cut by hand ahead of the next versioned release.
   Install with `@canary`. The quickstart installs `latest`.
 

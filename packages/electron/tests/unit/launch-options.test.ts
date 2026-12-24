@@ -1,14 +1,14 @@
 import type { Screen } from '@e2e-dev/core/engine';
 import { describe, expect, it, vi } from 'vitest';
-import type { AppProcess, LaunchExtra, LaunchSetup } from '../../src/app-process.ts';
+import type { AppProcess, LaunchSetup } from '../../src/app-process.ts';
 import { electronExtension } from '../../src/electron.ts';
 import { createKeyboard } from '../../src/input-members.ts';
 import { createScreenMembers } from '../../src/screen-members.ts';
+import type { LaunchExtra } from '../../src/options.ts';
 import type { ElectronSurface } from '../../src/surface.ts';
 import { testSurface } from './helpers/surface.ts';
 import { testSteps } from './helpers/steps.ts';
 
-/** A surface whose app launches nothing, recording what each launch was given on top of the target's, and running from a launch until a quit. */
 function launching(): { readonly surface: ElectronSurface; readonly extras: (LaunchExtra | undefined)[] } {
   const surface = testSurface();
   const app = Reflect.get(surface, 'app') as AppProcess;

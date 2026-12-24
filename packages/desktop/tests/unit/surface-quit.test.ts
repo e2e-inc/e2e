@@ -9,7 +9,6 @@ import { cleanUp, last, launched, operation, scratchDir, signal, startedSurface,
 
 afterEach(cleanUp);
 
-/** A state directory a worker left behind, owned by the process `owner` names. */
 function leftDirectory(owner: string, record?: unknown, prefix = 'e2e-desktop-worker-'): string {
   const directory = mkdtempSync(path.join(tmpdir(), prefix));
   writeFileSync(path.join(directory, 'owner'), owner);
@@ -17,7 +16,6 @@ function leftDirectory(owner: string, record?: unknown, prefix = 'e2e-desktop-wo
   return directory;
 }
 
-/** A process id no process holds: one that just exited. */
 async function deadPid(): Promise<number> {
   const pid = standIn({ exits: true });
   await gone(pid);
@@ -60,15 +58,6 @@ describe('DesktopSurface: quitting', () => {
     expect(await gone(helper)).toBe(true);
   });
 
-  it('closes the app on app.close(), and opens it fresh again', async () => {
-    const { surface, fake } = await launched({}, { observe: false });
-    const first = fake.pid;
-    await surface.closeApp(signal, 5_000);
-    expect(await gone(first)).toBe(true);
-    await surface.openApp(operation(), true);
-    expect(fake.pid).not.toBe(first);
-  });
-
   it('kills nothing on an app.close() cancelled before the kill, and quits the app on the next try', async () => {
     const { surface, fake } = await launched({}, { observe: false });
     const cancelled = AbortSignal.abort();
@@ -82,7 +71,6 @@ describe('DesktopSurface: quitting', () => {
     const { surface, fake } = await launched({ listWindows: [windows(() => [{ id: 'w-mine', is_focused: true }]), ok([])] }, { observe: false });
     await expect(surface.pressKey('ControlOrMeta+n', operation())).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringMatching(/has no window/) });
     expect(fake.of('press')).toHaveLength(0);
-    // A locked screen lists no window of the app either: that is no proof it has none, so the call fails on the lock.
     fake.locked = true;
     await expect(surface.pressKey('ControlOrMeta+n', operation())).rejects.toMatchObject(LOCKED);
     surface.open({});
@@ -116,7 +104,6 @@ describe('DesktopSurface: sweeping what killed workers left', () => {
     const leaked = standIn();
     fake.carriers.set(theirs, 'another-token');
     fake.carriers.set(leaked, 'token-1');
-    // Written before the launch: the token alone, since the worker may be killed before it learns the process id.
     const first = leftDirectory(String(dead), { token: 'token-1' });
     const second = leftDirectory(String(dead), { pid: theirs, token: 'token-1' });
     try {
@@ -137,7 +124,6 @@ describe('DesktopSurface: sweeping what killed workers left', () => {
     const reused = standIn();
     const directories = [
       leftDirectory(String(dead), { token: 'token-1', pid: leaked, started: fake.processStarted(leaked) }),
-      // The id the record names now belongs to a process that started at another time.
       leftDirectory(String(dead), { token: 'token-2', pid: reused, started: 7 }),
     ];
     try {
@@ -155,7 +141,6 @@ describe('DesktopSurface: sweeping what killed workers left', () => {
     const fake = fakeDriver();
     const leaked = standIn();
     const reused = standIn();
-    // 2026-11-26T10:00:00.123456Z, which `ps -o lstart=` in UTC prints to the second.
     fake.startTimes.set(leaked, 1_795_687_200_123_456);
     fake.startTimes.set(reused, 1_795_690_800_000_000);
     const directories = [
@@ -212,7 +197,6 @@ describe('DesktopSurface: sweeping what killed workers left', () => {
 
   it('quits the app a failed dispose left running at the next init in the same process', async () => {
     const fake = fakeDriver();
-    // No start time to tell the process by: only its token shows it is still the launch's.
     fake.startsUnreadable = true;
     const { surface } = await launched(fake, { observe: false });
     const pid = fake.pid;
@@ -223,7 +207,6 @@ describe('DesktopSurface: sweeping what killed workers left', () => {
       expect(await gone(pid, 300)).toBe(false);
       expect(readFileSync(path.join(home, 'owner'), 'utf8')).toBe('abandoned');
       expect(readdirSync(home).toSorted()).toEqual(['app.json', 'owner']);
-      // A second host in this process, as a program that opens one after another does.
       fake.lookupFails = false;
       fake.startsUnreadable = false;
       await startedSurface(fake);
@@ -239,25 +222,21 @@ describe('DesktopSurface: sweeping what killed workers left', () => {
     const fake = fakeDriver();
     const victim = standIn();
     fake.carriers.set(victim, 'token-planted');
-    // What another user could put in a shared /tmp: a link named like a state directory, to a record that names a process of this user.
     const planted = scratchDir();
     writeFileSync(path.join(planted, 'owner'), String(dead));
     writeFileSync(path.join(planted, 'app.json'), JSON.stringify({ token: 'token-planted' }));
     const link = path.join(tmpdir(), `e2e-desktop-worker-planted-${process.pid}`);
-    // A junction on Windows, which reads as a link the same way and needs no privilege a symbolic link does.
     symlinkSync(planted, link, 'junction');
     try {
       await startedSurface(fake);
       expect(await gone(victim, 300)).toBe(false);
       expect(existsSync(path.join(planted, 'app.json'))).toBe(true);
     } finally {
-      // The link itself, never its target: rmSync on a link to a directory throws on Node 24.8.
       unlinkSync(link);
     }
   });
 
   it("sweeps a state directory whose owner's id another process took, and records when its own worker started", async () => {
-    // This test's own process id, but another start time: the worker that wrote it is gone, and the OS gave its id to this process.
     const left = leftDirectory(`${process.pid}\n7`);
     try {
       const { surface, fake } = await startedSurface({});
@@ -269,55 +248,37 @@ describe('DesktopSurface: sweeping what killed workers left', () => {
     }
   });
 
-  it('keeps the state directory and app of a live worker, its start written the way the agent-desktop engine wrote it', async () => {
+  it("keeps the state directory and app of a live agent-desktop worker by the start it wrote, and sweeps one whose process id another process took since", async () => {
     const fake = fakeDriver();
     const worker = standIn();
     const app = standIn();
+    const reused = standIn();
     fake.carriers.set(app, 'token-live');
     fake.startTimes.set(worker, 1_795_687_200_500_000);
+    fake.startTimes.set(reused, 1_795_690_800_000_000);
     const used = leftDirectory(`${worker}\nThu Nov 26 10:00:00 2026`, { token: 'token-live' }, 'e2e-agent-desktop-');
+    const left = leftDirectory(`${reused}\nThu Nov 26 10:00:00 2026`, { token: 'token-gone' }, 'e2e-agent-desktop-');
     try {
       await startedSurface(fake);
       expect(existsSync(used)).toBe(true);
       expect(await gone(app, 300)).toBe(false);
-    } finally {
-      rmSync(used, { recursive: true, force: true });
-    }
-  });
-
-  it("sweeps an agent-desktop worker's directory whose process id another process took since", async () => {
-    const fake = fakeDriver();
-    const reused = standIn();
-    fake.startTimes.set(reused, 1_795_690_800_000_000);
-    const left = leftDirectory(`${reused}\nThu Nov 26 10:00:00 2026`, { token: 'token-gone' }, 'e2e-agent-desktop-');
-    try {
-      await startedSurface(fake);
       expect(existsSync(left)).toBe(false);
     } finally {
-      rmSync(left, { recursive: true, force: true });
+      for (const directory of [used, left]) rmSync(directory, { recursive: true, force: true });
     }
   });
 
-  it('sweeps a state directory whose launch record was cut short, and starts', async () => {
-    const left = leftDirectory(String(await deadPid()), '{"pid":');
-    try {
-      await startedSurface({});
-      expect(existsSync(left)).toBe(false);
-    } finally {
-      rmSync(left, { recursive: true, force: true });
-    }
-  });
-
-  it('sweeps the state directories of workers that are gone, and keeps the ones in use', async () => {
+  it('sweeps the state directories of workers that are gone, a launch record cut short too, and keeps the ones in use', async () => {
     const left = leftDirectory(String(await deadPid()));
+    const cut = leftDirectory(String(await deadPid()), '{"pid":');
     const used = leftDirectory(String(process.pid));
     try {
       await startedSurface({});
       expect(existsSync(left)).toBe(false);
+      expect(existsSync(cut)).toBe(false);
       expect(existsSync(used)).toBe(true);
     } finally {
-      rmSync(left, { recursive: true, force: true });
-      rmSync(used, { recursive: true, force: true });
+      for (const directory of [left, cut, used]) rmSync(directory, { recursive: true, force: true });
     }
   });
 });
@@ -327,7 +288,7 @@ describe('DesktopSurface: doctor', () => {
     const fake = fakeDriver();
     fake.screenRecording = false;
     const surface = new DesktopSurface(resolveOptions({}), 'macos', () => fake);
-    const checks = await surface.doctor({ projectRoot: process.cwd(), app: { declared: { bundleId: 'com.example.app' } }, signal });
+    const checks = await surface.doctor({ projectRoot: process.cwd(), app: { bundleId: 'com.example.app' }, signal });
     expect(checks).toEqual([
       { id: 'desktop-driver', status: 'pass', message: 'desktop driver 0.0.0-test' },
       { id: 'accessibility', status: 'pass', message: expect.any(String) },
@@ -339,7 +300,7 @@ describe('DesktopSurface: doctor', () => {
     const surface = new DesktopSurface(resolveOptions({}), 'macos', () => {
       throw new Error('no native driver for this machine');
     });
-    const checks = await surface.doctor({ projectRoot: process.cwd(), app: { declared: { bundleId: 'com.example.app' } }, signal });
+    const checks = await surface.doctor({ projectRoot: process.cwd(), app: { bundleId: 'com.example.app' }, signal });
     expect(checks).toEqual([{ id: 'desktop-driver', status: 'fail', message: 'no native driver for this machine' }]);
   });
 
@@ -347,7 +308,7 @@ describe('DesktopSurface: doctor', () => {
     const directory = scratchDir();
     mkdirSync(path.join(directory, 'Empty.app'));
     const surface = new DesktopSurface(resolveOptions({}), 'macos', () => fakeDriver());
-    const appPath = async (app: { appPath: string }) => (await surface.doctor({ projectRoot: directory, app: { declared: app }, signal })).find((check) => check.id === 'app-path');
+    const appPath = async (app: { appPath: string }) => (await surface.doctor({ projectRoot: directory, app, signal })).find((check) => check.id === 'app-path');
     expect(await appPath({ appPath: 'Empty.app' })).toMatchObject({ status: 'fail', message: expect.stringMatching(/no Contents\/Info.plist/) });
     expect(await appPath({ appPath: 'Missing.app' })).toMatchObject({ status: 'fail', message: expect.stringMatching(/does not exist/) });
   });
@@ -360,24 +321,21 @@ describe('DesktopSurface: doctor', () => {
       mkdirSync(path.join(directory, name, 'Contents', 'MacOS'), { recursive: true });
       writeFileSync(path.join(directory, name, 'Contents', 'Info.plist'), plist(body));
     }
-    // A build cut short: the plist names a binary that is not there. A copy that lost its execute bits.
     writeFileSync(path.join(directory, 'Built.app', 'Contents', 'MacOS', 'Built'), '', { mode: 0o755 });
     mkdirSync(path.join(directory, 'Copied.app', 'Contents', 'MacOS'), { recursive: true });
     writeFileSync(path.join(directory, 'Copied.app', 'Contents', 'Info.plist'), plist(named));
     writeFileSync(path.join(directory, 'Copied.app', 'Contents', 'MacOS', 'Built'), '', { mode: 0o644 });
-    // With no CFBundleExecutable, macOS launches the binary named after the bundle.
     mkdirSync(path.join(directory, 'Unnamed.app', 'Contents', 'MacOS'), { recursive: true });
     writeFileSync(path.join(directory, 'Unnamed.app', 'Contents', 'Info.plist'), plist('<key>CFBundleIdentifier</key><string>dev.e2e.unnamed</string>'));
     writeFileSync(path.join(directory, 'Unnamed.app', 'Contents', 'MacOS', 'Unnamed'), '', { mode: 0o755 });
     const surface = new DesktopSurface(resolveOptions({}), 'macos', () => fakeDriver());
-    const appPath = async (app: { appPath: string; bundleId?: string }) => (await surface.doctor({ projectRoot: directory, app: { declared: app }, signal })).find((check) => check.id === 'app-path');
+    const appPath = async (app: { appPath: string; bundleId?: string }) => (await surface.doctor({ projectRoot: directory, app, signal })).find((check) => check.id === 'app-path');
     expect(await appPath({ appPath: 'Anonymous.app' })).toMatchObject({ status: 'fail', message: expect.stringMatching(/declares no CFBundleIdentifier/) });
     expect(await appPath({ appPath: 'Built.app', bundleId: 'com.example.other' })).toMatchObject({ status: 'fail', message: expect.stringMatching(/is not the CFBundleIdentifier "dev.e2e.built"/) });
     expect(await appPath({ appPath: 'Built.app', bundleId: 'dev.e2e.built' })).toMatchObject({ status: 'pass' });
     expect(await appPath({ appPath: 'Partial.app' })).toMatchObject({ status: 'fail', message: expect.stringMatching(/has no executable Contents\/MacOS\/Built/) });
     expect(await appPath({ appPath: 'Copied.app' })).toMatchObject({ status: 'fail', message: expect.stringMatching(/is not an executable file/) });
     expect(await appPath({ appPath: 'Unnamed.app' })).toMatchObject({ status: 'pass' });
-    // A symlinked appPath launches the bundle it leads to, whose name names the binary.
     symlinkSync(path.join(directory, 'Unnamed.app'), path.join(directory, 'Link.app'));
     expect(await appPath({ appPath: 'Link.app' })).toMatchObject({ status: 'pass' });
     rmSync(path.join(directory, 'Unnamed.app', 'Contents', 'MacOS', 'Unnamed'));

@@ -1,6 +1,6 @@
 ---
 title: Início rápido
-description: "Instale o e2e e rode seu primeiro teste end-to-end em minutos, com um prompt para um agente de código como o Claude Code ou o Cursor, ou passo a passo com npx e2e init."
+description: "Configure o e2e com um agente de código ou com npx e2e init. Escolha uma assinatura existente, outro provedor ou só localizadores antes de escrever seu primeiro teste."
 "og:image": "https://e2e.com/docs/images/og/quickstart.png?v=4a3569d569"
 "twitter:image": "https://e2e.com/docs/images/og/quickstart.png?v=4a3569d569"
 ---
@@ -12,11 +12,8 @@ import { VideoCard } from '../snippets/video-card.jsx';
 
 export const setupPrompt = `Configure testes end-to-end com o e2e neste projeto. Documentação: \`https://e2e.com/docs/quickstart.md\`
 
-1. Se eu escolhi só localizadores, pule a configuração do agente. Caso contrário, mantenha meu provedor ou pergunte sobre Claude Code, Codex, GitHub Copilot ou outra assinatura antes de oferecer um modelo local, acesso por API ou só localizadores.
-2. Para uma configuração nova, rode \`npx e2e init --yes\` (ou o equivalente em
-   pnpm ou bun). Escolha um \`--gateway <id>\` entre os listados em
-   \`e2e init --help\`, ou \`--gateway none\` para usar só localizadores.
-   Adicione \`--engine mobile\` para iOS ou Android.
+1. Mantenha o provedor que eu escolhi ou que já está configurado. Se eu não escolhi, pergunte qual login usar (Claude Code, Codex, GitHub Copilot ou outra assinatura) antes de oferecer um modelo local ou acesso por API. Pare e espere minha resposta antes de configurar ou de escrever testes. Use só localizadores quando eu pedir explicitamente, mesmo sem uma chave de API.
+2. Para uma configuração nova, rode \`npx e2e init --yes --gateway <id>\` (ou o equivalente em pnpm ou bun). Escolha o \`<id>\` entre os listados em \`e2e init --help\`, ou \`--gateway none\` para usar só localizadores. Adicione \`--engine mobile\` para iOS ou Android.
 3. Siga a skill do e2e (\`.agents/skills/e2e/SKILL.md\`, \`.claude/skills/e2e/SKILL.md\` ou \`node_modules/e2e/skills/e2e/SKILL.md\`). Configure o provedor, se necessário, e instale as dependências que faltarem. Se eu precisar fazer login, mostre o comando e espere por mim.
 4. Aponte o alvo para este app. Para web, defina a URL e o comando do servidor de desenvolvimento. Para mobile, adapte o exemplo do app Settings para este app.
 5. Rode o exemplo e corrija os erros de configuração até ele passar.
@@ -91,7 +88,7 @@ import { gateway } from 'ai';
 
 export default defineConfig({
   agents: { default: { model: gateway('openai/gpt-6-luna-fast') } },
-  targets: [{ engine: web(), app: { url: 'http://localhost:3000' } }],
+  targets: [{ engine: web({ app: { url: 'http://localhost:3000' } }) }],
 });
 ```
 
@@ -120,7 +117,7 @@ test('app opens', async ({ screen }) => {
 
     <Accordion title="Exemplo de configuração e teste iOS">
     Esta configuração usa o Vercel AI Gateway. Para Android, o assistente define
-    `platform: 'android'` e `app: { bundleId: 'com.android.settings' }`.
+    `mobile({ platform: 'android', app: { bundleId: 'com.android.settings' } })`.
 
 ```ts title="e2e.config.ts"
 import { defineConfig } from 'e2e';
@@ -129,7 +126,7 @@ import { gateway } from 'ai';
 
 export default defineConfig({
   agents: { default: { model: gateway('openai/gpt-6-luna-fast') } },
-  targets: [{ name: 'ios', engine: mobile({ platform: 'ios' }), app: { bundleId: 'Settings' } }],
+  targets: [{ name: 'ios', engine: mobile({ platform: 'ios', app: { bundleId: 'Settings' } }) }],
   workers: 1,
 });
 ```
@@ -292,8 +289,8 @@ projetos muda estas configurações depois do `init`:
 
 | Para | Defina |
 | --- | --- |
-| apontar para seu app | [`app.url`](/reference/config#the-app-under-test), ou `app.bundleId` no mobile |
-| iniciar o app junto com a execução | [`app.command`](/web#starting-your-app) |
+| apontar para seu app | [`web({ app: { url } })`](/reference/config#the-app-under-test), ou `mobile({ app: { bundleId } })` |
+| iniciar o app junto com a execução | um serviço [`server()`](/web#let-the-runner-start-it) |
 | usar um modelo | [`agents.default.model`](/models) |
 | testar vários navegadores ou dispositivos | uma entrada em [`targets`](/reference/config#targets) para cada um |
 
@@ -302,20 +299,17 @@ tempos limite, novas tentativas, workers, gravação e reporters.
 
 <Accordion title="Exemplo de configuração com opções comuns">
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { server, type E2EConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 import { gateway } from 'ai';
 
-const app = {
-  url: process.env.APP_URL ?? 'http://localhost:3000',
-  command: { executable: 'npm', args: ['run', 'dev'], reuseExisting: true },
-};
-
 export default {
   agents: { default: { model: gateway('openai/gpt-6-luna-fast') } },
+  // One dev server for both browsers, reused when one already runs on the port.
+  services: { app: server({ executable: 'npm', args: ['run', 'dev'], port: 3000, host: 'localhost', reuseExisting: true }) },
   targets: [
-    { name: 'chromium', engine: web({ viewport: { width: 1440, height: 900 } }), app },
-    { name: 'firefox', engine: web({ browser: 'firefox' }), app },
+    { name: 'chromium', engine: web({ app: { service: 'app' }, viewport: { width: 1440, height: 900 } }) },
+    { name: 'firefox', engine: web({ app: { service: 'app' }, browser: 'firefox' }) },
   ],
   timeout: 180_000,
   workers: 4,
@@ -324,8 +318,8 @@ export default {
 } satisfies E2EConfig;
 ```
 
-`--target firefox` roda um único alvo. Alvos que compartilham o mesmo
-`command` compartilham um único processo de servidor.
+`--target firefox` roda um único alvo. Os dois alvos abrem o mesmo serviço
+`app`, então compartilham um único processo de servidor.
 </Accordion>
 
 ## Próximos passos

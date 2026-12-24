@@ -157,7 +157,8 @@ await expect(screen).toHaveScreenshot('dashboard.png', {
 | `maxDiffPixelRatio` | `0` | What share of the pixels can differ, 0 to 1 |
 | `scale` | `'css'` | `'css'` captures one image pixel per CSS pixel or logical point; `'device'` keeps native device pixels without downscaling |
 | `mask` | none | Locators painted over before the comparison, for content that changes between runs |
-| `maskColor` | `#ff00ff` | Color of the mask boxes |
+| `maskRegions` | none | Rectangles painted over, measured like `clip`, for content no locator reaches |
+| `maskColor` | `#ff00ff` | Color of the `mask` boxes and `maskRegions` |
 | `timeout` | `expect.timeout` | Assertion budget in milliseconds |
 
 To set defaults for every call, put them in the config. An option a call sets wins over it:
@@ -167,7 +168,7 @@ import type { E2EConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
 export default {
-  targets: [{ engine: web(), app: { url: 'http://localhost:3000' } }],
+  targets: [{ engine: web({ app: { url: 'http://localhost:3000' } }) }],
   expect: { toHaveScreenshot: { maxDiffPixelRatio: 0.01 } },
 } satisfies E2EConfig;
 ```
@@ -183,20 +184,18 @@ instead of saving an unmasked image.
 ## Compare motion (experimental)
 
 A screenshot can miss a panel that disappears during a transition. Record the
-same action on two versions of your app with
-[screen.startRecording](/reference/screen#screen-startrecording).
-Set `E2E_FFMPEG_PATH` to the absolute path of a trusted `ffmpeg` executable
-and place `ffprobe` in the same directory.
+same action on two versions of your app and ask a model that reads video
+whether the candidate still does what you expect.
 
-Set `video: 'off'` on the test. Keep the arrays that `screen.stopRecording()`
-returns. Give each recording its own start time in milliseconds to align the
-actions. The example uses two synthetic pages with a three-second animation.
+Set `E2E_FFMPEG_PATH` to the absolute path of a trusted `ffmpeg` and put
+`ffprobe` in the same directory. Set `video: 'off'` on the test, and give each
+recording its own start time in milliseconds to align the actions.
 
 ```ts
+import { openai } from '@ai-sdk/openai';
 import { expect, test } from 'e2e';
-import { compareVideos } from 'e2e/experimental/video';
 
-test('compare the checkout animation', { video: 'off' }, async ({ screen }) => {
+test('the checkout panel stays visible', { video: 'off' }, async ({ screen }) => {
   async function record(route: string) {
     await screen.navigate(route);
     const checkout = screen.getByRole('button', 'Check out');
@@ -211,50 +210,26 @@ test('compare the checkout animation', { video: 'off' }, async ({ screen }) => {
 
   const reference = await record('/reference');
   const candidate = await record('/candidate');
-  const result = await test.step('Compare motion', () =>
-    compareVideos({
-      reference,
-      candidate,
-      durationMs: 2800,
-      pixels: { binary: '/absolute/path/to/e2e-video-pixels', mode: 'motion' },
-    }),
-  );
-  if (result.outcome === 'different') {
-    console.log(result.fromMs, result.toMs);
-  }
+  await expect(candidate).toHaveVideo({
+    reference,
+    durationMs: 2800,
+    native: {
+      provider: openai,
+      model: 'gpt-6.3-astra',
+      prompt: 'The checkout panel stays visible throughout the transition.',
+      allowUnredactedUpload: true,
+    },
+  });
 });
 ```
 
-Review the result alongside your usual assertions. A `same` pixel result can
-miss small or brief changes. Use `pixels.mode: 'motion'` when only a small
-part of the scene moves. See [comparison options and
-limits](/reference/screen#comparevideos-experimental).
+This sends the prompt and both unmasked video windows to the provider and may
+incur charges, so record synthetic data only. The example records three-second
+animations. Each window must end before you stop recording.
 
-### Check the animation against a prompt
-
-In the example above, replace the `Compare motion` step and the `if` block
-with `toHaveVideo` and keep the locator check for `Complete` on both pages.
-Run it in a fresh process. This call sends the prompt and both unmasked video
-windows to the provider and may incur charges.
-
-```ts
-const { openai } = await import('@ai-sdk/openai');
-
-await expect(candidate).toHaveVideo({
-  reference,
-  durationMs: 2800,
-  native: {
-    provider: openai,
-    model: 'gpt-6.3-astra',
-    prompt: 'The checkout panel stays visible throughout the transition.',
-    allowUnredactedUpload: true,
-  },
-});
-```
-
-Only a confirmed `ok` passes. Models without native video support cannot run
-this assertion. See
-[video assertions](/reference/expect#video-assertions-experimental).
+Keep the locator checks: a model can miss a defect or report one that isn't
+there. See [video assertions](/reference/expect#video-assertions-experimental)
+for setup, limits, and errors.
 
 ## Next
 

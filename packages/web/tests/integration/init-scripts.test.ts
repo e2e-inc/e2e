@@ -1,10 +1,3 @@
-/**
- * Init scripts: the configured `initScripts` and `context.addInitScript` run
- * in every document before its own scripts, in order, in new tabs and
- * frames, and again on each context the handle replaces. Each page here
- * records, from its first inline script, the trail the init scripts left.
- */
-
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -14,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { secrets } from 'e2e';
 import { web } from '../../src/engine.ts';
 import type { WebOptions } from '../../src/options.ts';
-import { appAt, driverOf, call, openHandle, startWorker, type Driver, type AnySurface, focusOpened } from '../helpers/harness.ts';
+import { driverOf, call, openHandle, startWorker, type Driver, type AnySurface, focusOpened } from '../helpers/harness.ts';
 
 declare global {
   interface Window {
@@ -37,7 +30,7 @@ describe('init scripts', () => {
   let url: string;
 
   beforeAll(async () => {
-    writeFileSync(path.join(projectRoot, 'from-file.js'), "(window.trail ??= []).push('file');\n");
+    writeFileSync(path.join(projectRoot, 'from-file.js'), "const step = 'file';\nif (window.trail?.includes(step)) return;\n(window.trail ??= []).push(step);\n");
     server = createServer((request, response) => {
       const body = PAGES[request.url ?? ''];
       response.writeHead(body === undefined ? 404 : 200, { 'content-type': 'text/html' });
@@ -52,9 +45,8 @@ describe('init scripts', () => {
     rmSync(projectRoot, { recursive: true, force: true });
   });
 
-  /** Starts one worker of `web(options)` and runs `body` on one handle with its web context. */
-  async function attempt(options: WebOptions, body: (browser: Driver, surface: AnySurface) => Promise<void>): Promise<void> {
-    const { worker } = await startWorker(options, { projectRoot, app: appAt(`${url}/`) });
+  async function attempt(options: Omit<WebOptions, 'app'>, body: (browser: Driver, surface: AnySurface) => Promise<void>): Promise<void> {
+    const { worker } = await startWorker({ app: { url: `${url}/` }, ...options }, { projectRoot });
     try {
       const opened = await openHandle(worker);
       try {
@@ -71,13 +63,13 @@ describe('init scripts', () => {
 
   it('runs the configured scripts in order before the page, in frames, new tabs, and replaced contexts', async () => {
     const initScripts: WebOptions['initScripts'] = [
-      "(window.trail ??= []).push('source');",
+      "const step = 'source'; (window.trail ??= []).push(step);",
       { path: 'from-file.js' },
-      () => { (window.trail ??= []).push('function'); },
+      (...args: unknown[]) => { (window.trail ??= []).push(`function:${args.length} ${navigator.language} ${matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'}`); },
       { method() { (window.trail ??= []).push('method'); } }.method,
     ];
-    await attempt({ initScripts }, async (browser, surface) => {
-      const expected = ['source', 'file', 'function', 'method'];
+    await attempt({ initScripts, locale: 'de-DE', colorScheme: 'dark' }, async (browser, surface) => {
+      const expected = ['source', 'file', 'function:1 de-DE dark', 'method'];
       await browser.shown.navigate('/framed');
       expect(await seenAtBoot(browser)).toEqual(expected);
       expect(await browser.shown.evaluate(() => window.frames[0]!.seenAtBoot ?? null)).toEqual(expected);
@@ -101,19 +93,21 @@ describe('init scripts', () => {
   it('adds a test script after the configured ones, from the next document on, for the rest of the attempt', async () => {
     await attempt({ initScripts: ["(window.trail ??= []).push('config');"] }, async (browser, surface) => {
       await browser.shown.navigate('/');
-      await browser.addInitScript((wallet) => { (window.trail ??= []).push(`wallet:${wallet.address}`); }, { address: '0xabc' });
+      let issued = 0;
+      await browser.addInitScript((wallet) => { (window.trail ??= []).push(`wallet:${wallet.address}`); }, { get address() { issued += 1; return `0xab${issued}`; } });
       expect(await seenAtBoot(browser)).toEqual(['config']);
       await browser.shown.reload();
-      expect(await seenAtBoot(browser)).toEqual(['config', 'wallet:0xabc']);
+      expect(await seenAtBoot(browser)).toEqual(['config', 'wallet:0xab1']);
 
       const arg = JSON.parse('{"__proto__":{"own":true}}') as { __proto__: { own: boolean } };
+      await browser.addInitScript(() => { JSON.parse = () => ({}); });
       await browser.addInitScript((value) => {
         (window.trail ??= []).push(`own __proto__:${String(Object.hasOwn(value, '__proto__'))}`);
       }, arg);
       await browser.addInitScript({ path: 'from-file.js' });
       await surface.reset(operation());
       await browser.shown.navigate('/');
-      expect(await seenAtBoot(browser)).toEqual(['config', 'wallet:0xabc', 'own __proto__:true', 'file']);
+      expect(await seenAtBoot(browser)).toEqual(['config', 'wallet:0xab1', 'own __proto__:true', 'file']);
     });
     await attempt({}, async (browser) => {
       await browser.shown.navigate('/');
@@ -133,8 +127,8 @@ describe('init scripts', () => {
   });
 
   it('fails the run, and a worker, with INVALID_CONFIG when a configured file cannot be read', async () => {
-    const engine = web({ initScripts: [{ path: 'nope.js' }] });
-    await expect(engine.provision!({ runId: 'init-scripts', targetName: 'web', projectRoot, app: appAt(undefined), demand: 1,
+    const engine = web({ app: { url: 'http://localhost/' }, initScripts: [{ path: 'nope.js' }] });
+    await expect(engine.provision!({ runId: 'init-scripts', targetName: 'web', projectRoot, demand: 1,
       signal: new AbortController().signal, headed: false, onEvent: () => undefined })).rejects.toMatchObject({
       code: 'INVALID_CONFIG',
       message: expect.stringMatching(/nope\.js \(ENOENT\)/),

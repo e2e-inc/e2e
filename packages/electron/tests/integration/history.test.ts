@@ -1,18 +1,9 @@
-/**
- * Going back in a window's history with `screen.back()`: it returns once
- * the window shows the entry before, whichever document or frame made it.
- */
-
 import { describe, it } from 'vitest';
 import { expect } from 'e2e';
 import type { Context } from '@e2e-dev/core';
 import type { ElectronEngine } from '@e2e-dev/electron/engine';
 import { launchApp, oneWindow } from './app.ts';
 
-/**
- * An app with a server for `/a` and `/b`, where `/a` holds its load on an
- * image the server answers `imageMs` late, every time it is asked.
- */
 function slowFirstPage(imageMs: number): string {
   return `const server = require('node:http').createServer((request, response) => {
     if (request.url === '/slow.svg') {
@@ -25,11 +16,6 @@ function slowFirstPage(imageMs: number): string {
   server.listen(0, '127.0.0.1', () => app.whenReady().then(() => new BrowserWindow({ show: false }).loadURL('http://127.0.0.1:' + server.address().port + '/a')));`;
 }
 
-/**
- * An app with a server on 127.0.0.1 for each page, where `{port}` is the
- * port of the next page's server and `{path}` the path asked for, whose
- * window opens the first page.
- */
 function servers(pages: readonly string[]): string {
   return `const http = require('node:http');
   const pages = ${JSON.stringify(pages)};
@@ -44,24 +30,25 @@ function servers(pages: readonly string[]): string {
   start(pages.length - 1, 0);`;
 }
 
-/** The URLs of the frames inside the app's first window, read in the main process, where a cross-site frame's own renderer is no matter. */
 async function frameUrls(context: Context<ElectronEngine>): Promise<string[]> {
   return await context.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.webContents.mainFrame.framesInSubtree.slice(1).map((frame) => frame.url) ?? []);
 }
 
-/** Runs `script` in the frame of the app's first window whose URL ends with `suffix`. */
-async function inFrame(context: Context<ElectronEngine>, suffix: string, script: string): Promise<void> {
-  await context.app.evaluate(async ({ BrowserWindow }, arg) => {
-    await BrowserWindow.getAllWindows()[0]?.webContents.mainFrame.framesInSubtree.find((frame) => frame.url.endsWith(arg.suffix))?.executeJavaScript(arg.script);
+async function inFrame(context: Context<ElectronEngine>, suffix: string, script: string): Promise<unknown> {
+  return await context.app.evaluate(async ({ BrowserWindow }, arg) => {
+    return await BrowserWindow.getAllWindows()[0]?.webContents.mainFrame.framesInSubtree.find((frame) => frame.url.endsWith(arg.suffix))?.executeJavaScript(arg.script);
   }, { suffix, script });
+}
+
+async function frameLoaded(context: Context<ElectronEngine>, urls: RegExp, suffix: string): Promise<void> {
+  await expect.poll(async () => ({ urls: (await frameUrls(context)).join(' '), state: await inFrame(context, suffix, 'document.readyState') }), { timeout: 15_000 })
+    .toEqual({ urls: expect.stringMatching(urls), state: 'complete' });
 }
 
 describe('screen.back()', () => {
   it('goes back and waits for the previous page to finish loading before back() returns', async () => {
     await using context = await launchApp(slowFirstPage(1500));
     await context.app.open();
-    // FIXME: The page goes to `/b` itself rather than through a tap on a link: Electron drops a tap that arrives before
-    // the window's first paint (ENG-1877), and the tap here is only setup for back().
     await context.screen.evaluate(() => {
       location.assign('/b');
     });
@@ -79,8 +66,6 @@ describe('screen.back()', () => {
 
     await expect(context.screen.back({ timeout: 1500 })).rejects.toThrow('the window has no page to go back to');
 
-    // FIXME: The page goes to `/b` itself rather than through a tap on a link: Electron drops a tap that arrives before
-    // the window's first paint (ENG-1877), and the tap here is only setup for back().
     await context.screen.evaluate(() => {
       location.assign('/b');
     });
@@ -91,8 +76,6 @@ describe('screen.back()', () => {
   });
 
   it('goes back to the previous page while a frame of the current page keeps navigating', async () => {
-    // The previous page answers late, and the current one holds a frame that keeps going to another fragment in place.
-    // The main process logs each place the page and its frames go to.
     await using context = await launchApp(`app.on('web-contents-created', (_event, contents) => {
       contents.on('did-navigate', (_navigation, url) => console.log('page went to ' + url));
       contents.on('did-navigate-in-page', (_navigation, url, isMainFrame) => {
@@ -107,8 +90,6 @@ describe('screen.back()', () => {
     });
     server.listen(0, '127.0.0.1', () => app.whenReady().then(() => new BrowserWindow({ show: false }).loadURL('http://127.0.0.1:' + server.address().port + '/a')));`);
     await context.app.open();
-    // FIXME: The page goes to `/b` itself rather than through a tap on a link: Electron drops a tap that arrives before
-    // the window's first paint (ENG-1877), and the tap here is only setup for back().
     await context.screen.evaluate(() => {
       location.assign('/b');
     });
@@ -125,7 +106,6 @@ describe('screen.back()', () => {
     const lines = (await during.snapshot()).map(({ text }) => text);
     const arrived = lines.findIndex((text) => /page went to .*\/a$/.test(text));
 
-    // The frame went on navigating while the previous page loaded, and none of that ended the back early.
     expect(lines.slice(0, arrived)).toContainEqual(expect.stringMatching(/frame went to .*\/frame#\d+$/));
   });
 
@@ -138,7 +118,6 @@ describe('screen.back()', () => {
     await using context = await launchApp(oneWindow(page));
     await context.app.open();
 
-    // The page is busy as the back starts, so it goes back well after it was told to.
     void context.screen.evaluate(() => {
       const until = Date.now() + 300;
       while (Date.now() < until);
@@ -153,9 +132,8 @@ describe('screen.back()', () => {
       files: { 'outer.html': '<title>Outer</title><iframe src="inner.html"></iframe>', 'inner.html': '<title>Inner</title><h1>Inner</h1>' },
     });
     await context.app.open();
-    await expect.poll(async () => (await frameUrls(context)).join()).toMatch(/inner\.html$/);
+    await frameLoaded(context, /inner\.html$/, 'inner.html');
 
-    // A fragment the frame goes to is an entry of the window's history the page's own document never sees.
     await inFrame(context, 'inner.html', 'location.hash = "two"');
     await expect.poll(async () => (await frameUrls(context)).join()).toMatch(/inner\.html#two$/);
 
@@ -164,11 +142,10 @@ describe('screen.back()', () => {
     expect((await frameUrls(context)).join()).toMatch(/inner\.html$/);
   });
 
-  // The page is on 127.0.0.1 and its frame on localhost: another site, which Chromium puts in another renderer.
   it('goes back through a history entry that a cross-site frame made', async () => {
     await using context = await launchApp(servers(['<title>Outer</title><iframe src="http://localhost:{port}/inner"></iframe>', '<title>Inner</title><h1>Inner</h1>']));
     await context.app.open();
-    await expect.poll(async () => (await frameUrls(context)).join()).toMatch(/^http:\/\/localhost:\d+\/inner$/);
+    await frameLoaded(context, /^http:\/\/localhost:\d+\/inner$/, '/inner');
 
     await inFrame(context, '/inner', 'location.hash = "two"');
     await expect.poll(async () => (await frameUrls(context)).join()).toMatch(/\/inner#two$/);
@@ -177,12 +154,17 @@ describe('screen.back()', () => {
 
     expect((await frameUrls(context)).join()).toMatch(/\/inner$/);
     expect(await context.screen.title()).toBe('Outer');
+
+    await inFrame(context, '/inner', 'document.title = "Renamed"; history.pushState({ step: "two" }, ""); history.state.step');
+    await context.screen.back();
+
+    expect(await inFrame(context, '/inner', 'history.state')).toBeNull();
   });
 
   it('goes back to the document a cross-site frame showed before', async () => {
     await using context = await launchApp(servers(['<title>Outer</title><iframe src="http://localhost:{port}/inner"></iframe>', '<title>{path}</title><h1>{path}</h1>']));
     await context.app.open();
-    await expect.poll(async () => (await frameUrls(context)).join()).toMatch(/^http:\/\/localhost:\d+\/inner$/);
+    await frameLoaded(context, /^http:\/\/localhost:\d+\/inner$/, '/inner');
 
     await context.screen.evaluate(() => {
       const frame = document.querySelector('iframe');
@@ -199,7 +181,6 @@ describe('screen.back()', () => {
     expect(await context.screen.title()).toBe('Outer');
   });
 
-  // The page and the innermost frame are on 127.0.0.1, the frame between them on localhost, so the innermost frame's parent is in another renderer.
   it('goes back through a history entry that a cross-site frame inside another frame made', async () => {
     await using context = await launchApp(servers([
       '<title>Outer</title><iframe src="http://localhost:{port}/middle"></iframe>',
@@ -207,7 +188,7 @@ describe('screen.back()', () => {
       '<title>Deep</title><h1>Deep</h1>',
     ]));
     await context.app.open();
-    await expect.poll(async () => (await frameUrls(context)).join(' ')).toMatch(/\/deep$/);
+    await frameLoaded(context, /\/deep$/, '/deep');
 
     await inFrame(context, '/deep', 'location.hash = "two"');
     await expect.poll(async () => (await frameUrls(context)).join(' ')).toMatch(/\/deep#two$/);
@@ -215,6 +196,28 @@ describe('screen.back()', () => {
     await context.screen.back();
 
     expect((await frameUrls(context)).join(' ')).toMatch(/\/middle http:\/\/127\.0\.0\.1:\d+\/deep$/);
+    expect(await context.screen.title()).toBe('Outer');
+  });
+
+  it('goes back through the entries that a same-site frame inside a cross-site frame made', async () => {
+    await using context = await launchApp(servers([
+      '<title>Outer</title><iframe src="http://localhost:{port}/middle"></iframe>',
+      '<title>Middle</title><iframe src="http://localhost:{port}/deep"></iframe>',
+      '<title>{path}</title><h1>{path}</h1>',
+    ]));
+    await context.app.open();
+    await frameLoaded(context, /\/deep$/, '/deep');
+
+    await inFrame(context, '/middle', 'document.querySelector("iframe").src += "2"');
+    await frameLoaded(context, /\/deep2$/, '/deep2');
+    await inFrame(context, '/deep2', 'location.hash = "two"');
+    await expect.poll(async () => (await frameUrls(context)).join(' ')).toMatch(/\/deep2#two$/);
+
+    await context.screen.back();
+    expect((await frameUrls(context)).join(' ')).toMatch(/\/middle http:\/\/localhost:\d+\/deep2$/);
+
+    await context.screen.back();
+    expect((await frameUrls(context)).join(' ')).toMatch(/\/middle http:\/\/localhost:\d+\/deep$/);
     expect(await context.screen.title()).toBe('Outer');
   });
 });

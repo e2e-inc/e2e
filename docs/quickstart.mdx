@@ -88,7 +88,7 @@ import { gateway } from 'ai';
 
 export default defineConfig({
   agents: { default: { model: gateway('openai/gpt-6-luna-fast') } },
-  targets: [{ engine: web(), app: { url: 'http://localhost:3000' } }],
+  targets: [{ engine: web({ app: { url: 'http://localhost:3000' } }) }],
 });
 ```
 
@@ -117,7 +117,7 @@ test('app opens', async ({ screen }) => {
 
     <Accordion title="Example iOS config and test">
     This config uses Vercel AI Gateway. For Android, the wizard sets
-    `platform: 'android'` and `app: { bundleId: 'com.android.settings' }`.
+    `mobile({ platform: 'android', app: { bundleId: 'com.android.settings' } })`.
 
 ```ts title="e2e.config.ts"
 import { defineConfig } from 'e2e';
@@ -126,7 +126,7 @@ import { gateway } from 'ai';
 
 export default defineConfig({
   agents: { default: { model: gateway('openai/gpt-6-luna-fast') } },
-  targets: [{ name: 'ios', engine: mobile({ platform: 'ios' }), app: { bundleId: 'Settings' } }],
+  targets: [{ name: 'ios', engine: mobile({ platform: 'ios', app: { bundleId: 'Settings' } }) }],
   workers: 1,
 });
 ```
@@ -279,7 +279,7 @@ bunx e2e run tests/agent.e2e.ts
 </CodeGroup>
 
 If you picked **Skip for now** in the wizard, [add a model](/models) first.
-Pass `--headed` to watch a web test run, or `--no-cache` to call the model
+Pass `--headed` to watch a Chromium test run, or `--no-cache` to call the model
 instead of replaying cached actions.
 
 ### Configure the project
@@ -289,30 +289,27 @@ after `init`:
 
 | To | Set |
 | --- | --- |
-| point at your app | [`app.url`](/reference/config#the-app-under-test), or `app.bundleId` on mobile |
-| start the app with the run | [`app.command`](/web#starting-your-app) |
+| point at your app | [`web({ app: { url } })`](/reference/config#the-app-under-test), or `mobile({ app: { bundleId } })` |
+| start the app with the run | a [`server()`](/web#let-the-runner-start-it) service |
 | use a model | [`agents.default.model`](/models) |
-| test several browsers or devices | one [`targets`](/reference/config#targets) entry each |
+| test several browsers, screen sizes, or devices | one [`targets`](/reference/config#targets) entry each |
 
 The [config reference](/reference/config) lists every key, such as timeouts,
 retries, workers, recording, and reporters.
 
 <Accordion title="Example config with common options">
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { server, type E2EConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 import { gateway } from 'ai';
 
-const app = {
-  url: process.env.APP_URL ?? 'http://localhost:3000',
-  command: { executable: 'npm', args: ['run', 'dev'], reuseExisting: true },
-};
-
 export default {
   agents: { default: { model: gateway('openai/gpt-6-luna-fast') } },
+  // One dev server for both targets, reused when one already runs on the port.
+  services: { app: server({ executable: 'npm', args: ['run', 'dev'], port: 3000, host: 'localhost', reuseExisting: true }) },
   targets: [
-    { name: 'chromium', engine: web({ viewport: { width: 1440, height: 900 } }), app },
-    { name: 'firefox', engine: web({ browser: 'firefox' }), app },
+    { name: 'desktop', engine: web({ app: { service: 'app' }, viewport: { width: 1440, height: 900 } }) },
+    { name: 'phone', engine: web({ app: { service: 'app' }, viewport: { width: 390, height: 844 } }) },
   ],
   timeout: 180_000,
   workers: 4,
@@ -321,8 +318,9 @@ export default {
 } satisfies E2EConfig;
 ```
 
-`--target firefox` runs one target. Targets that share one `command` share
-one server process.
+`--target phone` runs one target. Both targets open the same `app` service,
+so they share one server process. To run Firefox or WebKit, set
+[`web({ browser })`](/reference/web#browser) on a target.
 </Accordion>
 
 ## Next

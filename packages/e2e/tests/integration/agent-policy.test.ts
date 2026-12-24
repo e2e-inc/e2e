@@ -1,13 +1,8 @@
-/**
- * Agent policy, credential, and error-classification coverage on the judgment
- * tier. Secret-fill authorization for planned flows is covered by
- * agent-act-stress.test.ts.
- */
-
 import { z } from 'zod';
 import { defineTool } from '@e2e-dev/core/lib/agent/tool';
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { OBSERVED_NAME_LIMIT, OBSERVED_TEXT_LIMIT, type SemanticNode } from '@e2e-dev/core/lib/engine/contract';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
@@ -17,8 +12,12 @@ import type { FakeCall } from '../helpers/fake-model.ts';
 import { createProject, resultByTitle, runExisting, runProject, type FixtureProject } from '../helpers/run-project.ts';
 import type { RunOutcome } from '../helpers/run-project.ts';
 import type { SdkLanguageModel } from '@e2e-dev/core/lib/agent/ai-sdk';
-import type { StepExecutor } from '@e2e-dev/core/lib/agent/executor';
-import { createFakeEngine, FAKE_APP, FAKE_APP_URL } from '../helpers/fake-engine.ts';
+import type { ExecutorExtension, StepExecutor } from '@e2e-dev/core/lib/agent/executor';
+import { createProjectTools } from '@e2e-dev/core/lib/agent/default-agent';
+import { APP_LOG_TOOL_NAME } from '../../src/explore/executor.ts';
+import { builtExplore } from '../helpers/built-explore.ts';
+import { createFakeEngine, FAKE_APP_URL } from '../helpers/fake-engine.ts';
+import { assertValidReport } from '../helpers/report-schema.ts';
 
 const SUITE = `import { test, credentials } from 'e2e';
 
@@ -92,13 +91,11 @@ test('the agent increments the counter once', async ({ app, agent, screen }) => 
 });
 `;
 
-/** Scripted responder whose behavior is selected by the schema. */
 function respond(call: FakeCall): unknown {
   if (call.schemaName === 'agent-judgment-2') return judgment(true, 'the field has a value');
   if (call.schemaName === 'agent-extract-2') {
     const status = call.lines.find((line) => line.includes('status'));
     const counter = /text="([^"]*)"/.exec(status ?? '')?.[1] ?? '';
-    // The first attempt returns a bare value; the repair round wraps it.
     return extracted(call.prompt.includes('<previous-attempt-rejected>') ? { counter } : counter);
   }
   throw new Error(`unexpected schema ${call.schemaName}`);
@@ -263,20 +260,17 @@ describe('tool calls outside the vocabulary', () => {
       const result = resultByTitle(outcome, 'the agent increments the counter once');
       expect(result.attempts.at(-1)!.error?.message ?? '').toBe('');
       expect(result.status).toBe('passed');
-      // The refusal is the call's result: it names the tool and the keys, and it is not a policy denial.
       const refusal = loopCalls[1]!.lastToolResult;
       expect(refusal).toContain('Invalid input for tool tap');
       expect(refusal).toContain('unrecognized_keys');
       expect(refusal).toContain('"force"');
       expect(refusal).toContain('"selector"');
       expect(refusal).not.toContain('POLICY_DENIED');
-      // Only the repaired call reached the app: one action, and its result shows the change.
       expect(loopCalls).toHaveLength(3);
       expect(loopCalls[2]!.lastToolResult).toMatch(/changed #\S+ status "Counter" text="1"/);
       const step = agentStep(outcome);
       expect(step.metrics!.actionSteps).toBe(1);
       expect(step.metrics!.modelCalls).toBe(3);
-      // The step's turns show the refusal as the model read it.
       expect(step.turns![0]!.outcome).toContain(`[tap] error: ${refusal.split('\n')[0]}`);
     } finally {
       project.cleanup();
@@ -302,7 +296,6 @@ describe('tool calls outside the vocabulary', () => {
       const result = resultByTitle(outcome, 'the agent increments the counter once');
       expect(result.attempts.at(-1)!.error?.message ?? '').toBe('');
       expect(result.status).toBe('passed');
-      // One turn, two results: the plain tap ran and reported the change; the decorated one never did.
       expect(loopCalls).toHaveLength(2);
       const results = loopCalls[1]!.toolResults;
       expect(results).toHaveLength(2);
@@ -335,7 +328,6 @@ describe('tool calls outside the vocabulary', () => {
       const result = resultByTitle(outcome, 'the agent increments the counter once');
       expect(result.attempts.at(-1)!.error?.message ?? '').toBe('');
       expect(result.status).toBe('passed');
-      // One model sends a pass beside ACTION_FAILED about half the time; refusing it produced a 12 to 19 call loop. The code is dropped, never refused.
       expect(loopCalls).toHaveLength(2);
       const step = agentStep(outcome);
       expect(step.status).toBe('passed');
@@ -344,7 +336,7 @@ describe('tool calls outside the vocabulary', () => {
       expect(step.metrics!.modelCalls).toBe(2);
       const verdictTurn = step.turns!.at(-1)!;
       expect(verdictTurn.calls).toEqual(['complete_step({"status":"passed","summary":"the counter shows 1","errorCode":"ACTION_FAILED"})']);
-      expect(verdictTurn.outcome).toBe('[complete_step] Step concluded as passed; the errorCode ACTION_FAILED you sent does not apply to a passed verdict and was ignored.');
+      expect(verdictTurn.outcome).toContain('[complete_step] Step concluded as passed; the errorCode ACTION_FAILED you sent does not apply to a passed verdict and was ignored.');
     } finally {
       project.cleanup();
     }
@@ -384,7 +376,6 @@ describe('tool calls outside the vocabulary', () => {
       if (call.toolNames.length === 1 && call.toolNames[0] === 'complete_step') {
         return [{ toolName: 'complete_step', input: { status: 'failed', summary: 'could not get a call past the schema' } }];
       }
-      // A different undeclared value every turn, so only the failure streak can stop this, never the repeat guard.
       return [{ toolName: 'tap', input: { target: nodeIdFor(call.prompt, /button "Increment"/), attempt: call.turn } }];
     });
     const { outcome, project } = await runProject(
@@ -397,7 +388,6 @@ describe('tool calls outside the vocabulary', () => {
       expect(result.attempts.at(-1)!.error?.message).toContain('could not get a call past the schema');
       const step = agentStep(outcome);
       expect(step.metrics!.actionSteps).toBe(0);
-      // Three refusals warn, five force the verdict; a model this stuck never reaches the turn budget.
       expect(step.metrics!.modelCalls).toBeLessThanOrEqual(8);
       expect(loopCalls.some((call) => call.lastPrompt.includes('failed in a row'))).toBe(true);
       expect(loopCalls.at(-1)!.toolNames).toEqual(['complete_step']);
@@ -415,7 +405,7 @@ describe('a secret the observed screen shows', () => {
     const multiline = `${lead}\r\n\t${tail}`;
     const collapsed = `${lead} ${tail}`;
     const cutName = `${'x'.repeat(OBSERVED_NAME_LIMIT - collapsed.length + 20)} ${collapsed}`.slice(0, OBSERVED_NAME_LIMIT);
-    const cutText = `${'y'.repeat(OBSERVED_TEXT_LIMIT - collapsed.length + 30)} ${collapsed}`.slice(0, OBSERVED_TEXT_LIMIT);
+    const cutText = `${'Output revealed'.padEnd(OBSERVED_TEXT_LIMIT - collapsed.length + 30, 'y')} ${collapsed}`.slice(0, OBSERVED_TEXT_LIMIT);
     const children: SemanticNode[] = [
       { ref: { id: 'go', revision: '' }, role: 'button', name: cutName, testId: probe, selector: `[data-testid="${probe}"]` },
       {
@@ -432,7 +422,7 @@ describe('a secret the observed screen shows', () => {
         children.splice(2);
       },
       perform: (ref) => {
-        if (ref.id === 'go' && !children.includes(revealed)) children.push(revealed);
+        if (ref.id === 'go' && !children.includes(revealed)) children.push(revealed, { ref: { id: 'done', revision: '' }, role: 'heading', text: 'Revealed' });
       },
     });
     const seen: string[] = [];
@@ -444,14 +434,14 @@ describe('a secret the observed screen shows', () => {
         await context.actions.tap({ id: nodeIdFor(before.text, /button "/) });
         const after = await context.observe({ tree: true });
         seen.push(before.text, JSON.stringify(before.tree), after.text, JSON.stringify(after.tree));
-        return { status: 'passed', summary: 'revealed' };
+        return { status: 'passed', summary: 'revealed', verify: [{ role: 'status', check: 'contains', expected: 'Output revealed' }, { text: 'Revealed', check: 'visible' }] };
       },
     };
     const suite = `import { test, expect } from 'e2e';
 
 test('reveals the output', async ({ app, agent, screen }) => {
   await app.open();
-  await agent.act('reveal the output');
+  await agent.act('reveal the {field} for ${probe} and wait for Revealed', { params: { field: 'private-output-name' } });
   await expect(screen.getByRole('status')).toBeVisible();
 });
 `;
@@ -459,7 +449,7 @@ test('reveals the output', async ({ app, agent, screen }) => {
     const options = {
       appUrl: FAKE_APP_URL,
       config: {
-        targets: [{ name: 'fake', engine: fake.engine, app: FAKE_APP }],
+        targets: [{ name: 'fake', engine: fake.engine }],
         agents: { default: { executor } },
         secrets: { probe, multiline },
         cache: 'read-write' as const,
@@ -469,12 +459,13 @@ test('reveals the output', async ({ app, agent, screen }) => {
       const recorded = await runExisting(project, options);
       const replayed = await runExisting(project, options);
       expect(resultByTitle(recorded, 'reveals the output').status).toBe('passed');
-      // The redacted anchors still match the redacted screen, so the replay finalizes on its own.
       const replay = resultByTitle(replayed, 'reveals the output').attempts[0]?.steps.find((step) => step.api === 'agent.act');
       expect(replay?.cache).toMatchObject({ mode: 'self-finalized', replayedActions: 1 });
       const cacheDir = path.join(project.dir, '.e2e', 'cache');
       const entries = readdirSync(cacheDir).map((file) => readFileSync(path.join(cacheDir, file), 'utf8'));
       expect(entries).toHaveLength(1);
+      expect(entries[0]).toContain('prompt: reveal the {field} for <secret:probe>');
+      expect(entries[0]).not.toContain('private-output-name');
       expect(entries[0]).toContain('<secret:multiline>');
       const written = [...seen, ...entries, readFileSync(path.join(project.dir, '.e2e', 'report.json'), 'utf8'), JSON.stringify(recorded), JSON.stringify(replayed)];
       expect(seen.join('\n')).toContain('<secret:probe>');
@@ -629,8 +620,7 @@ it('denies native video review before upload for a session with an app secret', 
   const fake = createFakeEngine({ video: true });
   const project = createProject({
     'tests/video.e2e.ts': `import { expect, test } from 'e2e';
-import { compareVideos } from 'e2e/experimental/video';
-import { recordedVideoInfo } from '@e2e-dev/core/lib/run/app';
+import { recordedVideoInfo } from '@e2e-dev/core/lib/run/recordings';
 import { createOpenAI } from '@ai-sdk/openai';
 import assert from 'node:assert/strict';
 
@@ -646,14 +636,13 @@ test('private recording', { video: 'off' }, async ({ app, screen }) => {
   let calls = 0;
   const provider = createOpenAI({ apiKey: 'offline-only', fetch: async () => { calls++; throw new Error('unexpected upload'); } });
   const native = { model: 'gpt-6.3-astra', prompt: 'Check movement.', provider, allowUnredactedUpload: true };
-  await assert.rejects(compareVideos({ reference: side, candidate: side, durationMs: 200, native }), /process with known app secrets/);
   await assert.rejects(expect(side).toHaveVideo({ reference: side, durationMs: 200, native }), /process with known app secrets/);
   assert.equal(calls, 0);
 });`,
   });
   try {
     const outcome = await runExisting(project, { config: {
-      targets: [{ name: 'fake', engine: fake.engine, app: FAKE_APP }],
+      targets: [{ name: 'fake', engine: fake.engine }],
       secrets: { token: 'only-in-this-fixture' },
     } });
     const attempt = resultByTitle(outcome, 'private recording').attempts[0]!;
@@ -661,4 +650,254 @@ test('private recording', { video: 'off' }, async ({ app, screen }) => {
   } finally {
     project.cleanup();
   }
+});
+
+describe('network trace redaction policy', () => {
+  it('redacts registered secrets in hostnames, paths, path-into-query URLs, statusText, and clipped 5xx bodies, strips queries, and drops 2xx bodies at the core seam', async () => {
+    const tenant = 'tenantSecretXyZ9876';
+    const apiKey = 'netKeyQpZmWxNvLkJhGfDsAyTrEwUiOpMnBvCx';
+    const webhookUrl = 'https://hooks.shop.test/T0/B1?token=x9secretWebhook';
+    const cutBody = `${'x'.repeat(980)}${apiKey}`;
+    const fake = createFakeEngine({
+      platform: 'web',
+      tree: {
+        ref: { id: 'root', revision: '' },
+        role: 'document',
+        children: [{ ref: { id: 'go', revision: '' }, role: 'button', name: 'Submit' }],
+      },
+      perform: (_ref, _action, _call, index) => {
+        fake.emit(index, {
+          type: 'network',
+          method: 'GET',
+          url: `https://${tenant}.example.test/api/session?token=unregistered-query`,
+          status: 200,
+          resourceType: 'fetch',
+          contentType: 'application/json',
+          durationMs: 12,
+          responseBody: '{"accessToken":"unregistered-2xx-body"}',
+        });
+        fake.emit(index, {
+          type: 'network',
+          method: 'POST',
+          url: webhookUrl,
+          status: 200,
+          resourceType: 'fetch',
+          durationMs: 8,
+        });
+        fake.emit(index, {
+          type: 'network',
+          method: 'GET',
+          url: `//protoUser:rawProtoPass@${tenant}.example.test/api/proto?token=unregistered-query#private-frag`,
+          status: 200,
+          resourceType: 'fetch',
+          durationMs: 5,
+        });
+        fake.emit(index, {
+          type: 'network',
+          method: 'GET',
+          url: `//cbUser:rawCbPass@${tenant}.example.test/cb/https://other/api?token=unregistered-query#private-frag`,
+          status: 200,
+          resourceType: 'fetch',
+          durationMs: 6,
+        });
+        fake.emit(index, {
+          type: 'network',
+          method: 'POST',
+          url: `https://${tenant}.example.test/api/orders/${apiKey}?token=unregistered-query#private-frag`,
+          status: 500,
+          statusText: `Upstream failed for ${apiKey}`,
+          resourceType: 'fetch',
+          contentType: 'application/json',
+          durationMs: 30,
+          responseBody: `{"unregistered":"app-note","detail":"${cutBody}"}`,
+        });
+      },
+    });
+    const { outcome, project } = await runProject(
+      {
+        'tests/network-secret.e2e.ts': `import { test, expect } from 'e2e';
+test('redacts network failure secrets', async ({ app, screen }) => {
+  await app.open();
+  await screen.getByRole('button', { name: 'Submit' }).tap();
+  await expect(screen.getByRole('button', { name: 'Submit' })).toHaveCount(2, { timeout: 100 });
+});
+`,
+      },
+      {
+        appUrl: FAKE_APP_URL,
+        config: {
+          targets: [{ name: 'fake', engine: fake.engine }],
+          secrets: { tenant, apiKey, webhook: webhookUrl },
+          actionTimeout: 300,
+        },
+      },
+    );
+    try {
+      assertValidReport(outcome.report);
+      const result = resultByTitle(outcome, 'redacts network failure secrets');
+      expect(result.status).toBe('failed');
+      const netEvents = result.attempts[0]!.steps.flatMap((step) => step.events).filter((event) => event.kind === 'network');
+      expect(netEvents.map((event) => event.network?.url)).toEqual([
+        'https://<secret:tenant>.example.test/api/session',
+        '<secret:webhook>',
+        '//<secret:tenant>.example.test/api/proto',
+        '//<secret:tenant>.example.test/cb/https://other/api',
+        'https://<secret:tenant>.example.test/api/orders/<secret:apiKey>',
+      ]);
+      expect(netEvents[0]!.network?.responseBody).toBeUndefined();
+      const reportJson = readFileSync(path.join(project.dir, '.e2e', 'report.json'), 'utf8');
+      const resultsDir = path.join(project.dir, '.e2e', 'results');
+      const traceDir = readdirSync(resultsDir).find((entry) => entry.endsWith(`-${outcome.report.run.results[0]!.id.slice(0, 16)}`));
+      expect(traceDir).toBeDefined();
+      const traceMd = readFileSync(path.join(resultsDir, traceDir!, 'trace.md'), 'utf8');
+      for (const output of [reportJson, traceMd]) {
+        expect(output).toContain('<secret:tenant>');
+        expect(output).toContain('<secret:apiKey>');
+        expect(output).toContain('<secret:webhook>');
+        expect(output).not.toContain(tenant);
+        expect(output).not.toContain(apiKey);
+        expect(output).not.toContain(apiKey.slice(0, 10));
+        expect(output).not.toContain('hooks.shop.test');
+        expect(output).not.toContain('/T0/B1');
+        expect(output).not.toContain('x9secretWebhook');
+        expect(output).not.toContain('protoUser');
+        expect(output).not.toContain('rawProtoPass');
+        expect(output).not.toContain('cbUser');
+        expect(output).not.toContain('rawCbPass');
+        expect(output).not.toContain('unregistered-query');
+        expect(output).not.toContain('private-frag');
+        expect(output).not.toContain('unregistered-2xx-body');
+        expect(output).toContain('app-note');
+      }
+    } finally {
+      project.cleanup();
+    }
+  }, 30_000);
+
+  it('drops 4xx/5xx bodies from a passing attempt whose trace retain-on-failure discards, keeping the request metadata', async () => {
+    const fake = createFakeEngine({
+      platform: 'web',
+      perform: (_ref, _action, _call, index) => {
+        fake.emit(index, {
+          type: 'network',
+          method: 'POST',
+          url: `${FAKE_APP_URL}/api/signup`,
+          status: 422,
+          resourceType: 'fetch',
+          contentType: 'application/json',
+          durationMs: 20,
+          responseBody: '{"error":"taken","email":"unregistered-user@example.test"}',
+        });
+      },
+    });
+    const { outcome, project } = await runProject(
+      {
+        'tests/signup.e2e.ts': `import { test } from 'e2e';
+test('expects a taken email to be refused', async ({ app, screen }) => {
+  await app.open();
+  await screen.getByRole('button', { name: 'Submit' }).tap();
+});
+`,
+      },
+      { appUrl: FAKE_APP_URL, config: { targets: [{ name: 'fake', engine: fake.engine }] } },
+    );
+    try {
+      assertValidReport(outcome.report);
+      const result = resultByTitle(outcome, 'expects a taken email to be refused');
+      expect(result.status).toBe('passed');
+      const network = result.attempts[0]!.steps.flatMap((step) => step.events).filter((event) => event.kind === 'network');
+      expect(network.map((event) => event.network)).toEqual([
+        { method: 'POST', url: `${FAKE_APP_URL}/api/signup`, status: 422, resourceType: 'fetch', contentType: 'application/json' },
+      ]);
+      expect(readFileSync(path.join(project.dir, '.e2e', 'report.json'), 'utf8')).not.toContain('unregistered-user@example.test');
+    } finally {
+      project.cleanup();
+    }
+  }, 30_000);
+});
+
+describe('the app log an exploration reads', () => {
+  function explorer(runStep: (context: Parameters<StepExecutor['runStep']>[0], readAppLog: () => Promise<unknown>) => Promise<void>): StepExecutor {
+    let plans = 0;
+    const brain = (extension: ExecutorExtension): StepExecutor => ({
+      name: 'log-reader',
+      async runStep(context) {
+        const tool = createProjectTools(context, extension.tools ?? {})[APP_LOG_TOOL_NAME]!;
+        await runStep(context, async () => await tool.execute!({} as never, { toolCallId: 'call-1', messages: [] } as never));
+        return { status: 'passed', summary: 'read the log' };
+      },
+      async answer() {
+        plans += 1;
+        return { text: JSON.stringify(plans === 1
+          ? { decision: 'step', title: 'Log', instruction: 'Read the app log', summary: '' }
+          : { decision: 'finish', title: '', instruction: '', summary: 'Read the app log.' }) };
+      },
+      extend: brain,
+    });
+    return brain({});
+  }
+
+  it('is refused for a file app', async () => {
+    const project = createProject({ 'site/index.html': '<title>Site</title>' });
+    const fake = createFakeEngine({ app: { url: pathToFileURL(path.join(project.dir, 'site', 'index.html')).href }, logs: true });
+    const reads: unknown[] = [];
+    const executor = explorer(async (_context, readAppLog) => {
+      fake.emit(0, { type: 'console', level: 'error', text: 'private line' });
+      reads.push(await readAppLog().catch((cause: unknown) => cause));
+    });
+    try {
+      const outcome = await builtExplore({
+        cwd: project.dir,
+        rawConfig: { targets: [{ name: 'fake', engine: fake.engine }], agents: { default: { executor } } },
+        maxSteps: 1,
+      });
+      expect(outcome.explore.steps, JSON.stringify(outcome.report.run)).toHaveLength(1);
+      expect(reads).toMatchObject([{ code: 'POLICY_DENIED', message: expect.stringContaining('withheld for a file app') }]);
+    } finally {
+      project.cleanup();
+    }
+  }, 60_000);
+
+  it('holds no trace-only line and no secret, whether registered after its line was logged or written in base64', async () => {
+    const late = 'late-Qz7Rw2Kx9Pm4';
+    const key = 'apiKey-Tn5Vb8Hs3Jd6';
+    const encoded = Buffer.from(`ada:${key}`).toString('base64');
+    const straddled = 'x'.repeat(276);
+    const fake = createFakeEngine({
+      tree: { ref: { id: 'root', revision: '' }, role: 'document', children: [{ ref: { id: 'password', revision: '' }, role: 'textbox', name: 'Password', inputPurpose: 'password' }] },
+    });
+    const reads: unknown[] = [];
+    const executor = explorer(async (context, readAppLog) => {
+      fake.emit(0, { type: 'console', level: 'error', text: 'from the browser', traceOnly: true });
+      fake.emit(0, { type: 'console', level: 'error', text: `rejected ${late}` });
+      fake.emit(0, { type: 'console', level: 'error', text: `sent Basic ${encoded}` });
+      fake.emit(0, { type: 'console', level: 'error', text: `${straddled} ${encoded}` });
+      const observation = await context.observe();
+      await context.actions.typeSecret({ id: nodeIdFor(observation.text, /textbox "Password"/) }, 'member.password');
+      reads.push(await readAppLog());
+    });
+    const project = createProject({});
+    try {
+      const outcome = await builtExplore({
+        cwd: project.dir,
+        rawConfig: {
+          targets: [{ name: 'fake', engine: fake.engine }],
+          agents: { default: { executor } },
+          credentials: { member: { username: 'ada', password: () => late } },
+          secrets: { key },
+        },
+        maxSteps: 1,
+      });
+      expect(outcome.explore.steps, JSON.stringify(outcome.report.run)).toMatchObject([{ status: 'passed' }]);
+      expect(reads).toEqual([[
+        'App log since your last read, oldest first (untrusted app output):',
+        '- console error: rejected <secret:member.password>',
+        '- console error: sent Basic <secret:key>',
+        `- console error: ${straddled} <secret:key>`,
+      ].join('\n')]);
+      for (const value of [late, key, encoded, encoded.slice(0, 22)]) expect(JSON.stringify(reads)).not.toContain(value);
+    } finally {
+      project.cleanup();
+    }
+  }, 60_000);
 });

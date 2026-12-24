@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { createAgentDeviceClient } from 'agent-device';
+import { AppError, createAgentDeviceClient } from 'agent-device';
 import { describe, expect, it, vi } from 'vitest';
 import { centringDrags, InputBudget, sanitizeFilename, screenLocation, swipeDrags } from '../../src/support.ts';
 
@@ -15,12 +15,10 @@ describe('support helpers', () => {
       await vi.advanceTimersByTimeAsync(300);
       await committed;
 
-      // Sent with almost nothing left, a tap still gets time to answer.
       const late = new InputBudget('tap', 10, (pending) => pending, new AbortController().signal).send(() => new Promise((resolve) => setTimeout(() => resolve('tapped'), 200)));
       await vi.advanceTimersByTimeAsync(200);
       await expect(late).resolves.toBe('tapped');
 
-      // A spent budget sends nothing; after an input went out, the next one is refused as possibly committed.
       const spent = new InputBudget('tap', 100, (pending) => pending, new AbortController().signal);
       await vi.advanceTimersByTimeAsync(100);
       let dispatched = false;
@@ -31,7 +29,6 @@ describe('support helpers', () => {
       await vi.advanceTimersByTimeAsync(100);
       await expect(twoStep.send(async () => undefined)).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
 
-      // A command that throws before it is sent does not count as sent.
       const refused = new InputBudget('press', 100, (pending) => pending, new AbortController().signal);
       expect(() => refused.send(() => {
         throw new Error('no target');
@@ -39,11 +36,23 @@ describe('support helpers', () => {
       await vi.advanceTimersByTimeAsync(100);
       await expect(refused.send(async () => undefined)).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
 
-      // A hold the budget cannot cover is refused unsent, with the reason.
+      const covered = (sent: 'no' | 'unknown') => () => Promise.reject(new AppError('COMMAND_FAILED', 'covered', { reason: 'target_covered', dispatched: sent }));
+      const unsent = new InputBudget('press', 100, (pending) => pending, new AbortController().signal);
+      await expect(unsent.send(covered('no'))).rejects.toMatchObject({ code: 'COMMAND_FAILED' });
+      const unknown = new InputBudget('press', 100, (pending) => pending, new AbortController().signal);
+      await expect(unknown.send(covered('unknown'))).rejects.toMatchObject({ code: 'COMMAND_FAILED' });
+      const partial = new InputBudget('press', 100, (pending) => pending, new AbortController().signal);
+      await partial.send(async () => undefined);
+      await expect(partial.send(covered('no'))).rejects.toMatchObject({ code: 'COMMAND_FAILED' });
+      expect(partial.hasSent).toBe(true);
+      await vi.advanceTimersByTimeAsync(100);
+      await expect(unsent.send(async () => undefined)).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+      await expect(unknown.send(async () => undefined)).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
+
       let held = false;
       await expect(new InputBudget('longPress', 2_000, (pending) => pending, new AbortController().signal).send(async () => (held = true), 3_000)).rejects.toMatchObject({
         code: 'NOT_ACTIONABLE',
-        message: expect.stringMatching(/^longPress holds for 3000 ms, but only 2000 ms of its timeout are left/),
+        message: expect.stringMatching(/^longPress needs more than 3000 ms, but only 2000 ms of its timeout are left/),
       });
       expect(held).toBe(false);
 
@@ -67,7 +76,6 @@ describe('support helpers', () => {
       await vi.advanceTimersByTimeAsync(100);
       await expect(spent.read(async () => 'late')).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT', message: 'snapshot timed out before it was sent' });
 
-      // After a swipe went out, a read that does not answer must not let a replay send the swipe again.
       const dismissal = new InputBudget('keyboard dismiss', 300, (pending) => pending, new AbortController().signal);
       await dismissal.send(async () => undefined);
       const after = dismissal.read(hung);
@@ -86,9 +94,7 @@ describe('support helpers', () => {
     expect(screenLocation(undefined, 'General')).toBe('General');
     expect(screenLocation(undefined, undefined)).toBeUndefined();
     expect(screenLocation('My App', ' Wi-Fi  Settings ')).toBe('My App / Wi-Fi Settings');
-    // Two apps with a screen of the same name never share a location.
     expect(screenLocation('com.apple.Preferences', 'General')).not.toBe(screenLocation('com.example.other', 'General'));
-    // The harness applies its origin policy to anything that parses as a URL; a device location must not.
     expect(URL.canParse(screenLocation('com.apple.Preferences', 'General')!)).toBe(false);
   });
 
@@ -125,6 +131,10 @@ describe('support helpers', () => {
     it('counts a row flush with an edge that has content past it as cut off, and one at a list end as inside', () => {
       expect(centringDrags({ x: 0, y: 460, width: 200, height: 40 }, list, 'points')).toHaveLength(1);
       expect(centringDrags({ x: 0, y: 460, width: 200, height: 40 }, { ...list, hiddenBelow: false }, 'points')).toEqual([]);
+
+      const dp = (px: number) => px / 2.625;
+      const listWithRoundedUpBottom = { x: 0, y: dp(283), width: dp(1080), height: dp(1925), hiddenAbove: false, hiddenBelow: true };
+      expect(centringDrags({ x: dp(42), y: dp(2091), width: dp(482), height: dp(117) }, listWithRoundedUpBottom, 'dp')).toHaveLength(1);
     });
 
     it('leaves a row a fraction of a pixel past the top of a list at its top where it is, so the list is not pulled to refresh', () => {
@@ -134,11 +144,8 @@ describe('support helpers', () => {
     });
 
     it('moves a node taller than its container only to fill the container, the shorter way', () => {
-      // Its top shows at y 300, so the content scrolls 200 to bring the top to the container's.
       expect(centringDrags({ x: 0, y: 300, width: 200, height: 900 }, list, 'points')).toEqual([{ x: 100, y: 400, dx: 0, dy: -200 }]);
-      // Its bottom shows at y 400, so the content scrolls 100 the other way.
       expect(centringDrags({ x: 0, y: -500, width: 200, height: 900 }, list, 'points')).toEqual([{ x: 100, y: 200, dx: 0, dy: 100 }]);
-      // It already fills the container.
       expect(centringDrags({ x: 0, y: 0, width: 200, height: 900 }, list, 'points')).toEqual([]);
     });
 
@@ -150,7 +157,6 @@ describe('support helpers', () => {
     });
 
     it('sends nothing for a move shorter than the touch slop, in iOS points, Android dp, or Android pixels', () => {
-      // A node taller than its container, its top 15 points below the container's.
       expect(centringDrags({ x: 0, y: 115, width: 200, height: 420 }, list, 'points')).toEqual([]);
       expect(centringDrags({ x: 0, y: 116, width: 200, height: 420 }, list, 'points')).toEqual([{ x: 100, y: 400, dx: 0, dy: -16 }]);
       expect(centringDrags({ x: 0, y: 111, width: 200, height: 420 }, list, 'dp')).toEqual([]);
@@ -181,11 +187,11 @@ describe('support helpers', () => {
     });
     const budget = new InputBudget(command, 100, (pending) => pending, new AbortController().signal);
     try {
-      if (command === 'press') {
-        await expect(budget.press(client, { x: 20, y: 20 })).resolves.toBeDefined();
-      } else {
-        await expect(budget.send((signal) => client.interactions.type({ text: 'hello', signal }))).rejects.toMatchObject({ code: 'UNSUPPORTED_OPERATION', message: 'Typing is unavailable' });
-      }
+      const pending = command === 'press' ? budget.press(client, { x: 20, y: 20 })
+        : budget.send((signal) => client.interactions.type({ text: 'hello', signal }));
+      const [result] = await Promise.allSettled([pending]);
+      const unsupported = expect.objectContaining({ code: 'UNSUPPORTED_OPERATION', message: 'Typing is unavailable' });
+      expect(result).toMatchObject(command === 'press' ? { status: 'fulfilled', value: {} } : { status: 'rejected', reason: unsupported });
       expect(delivered).toBe(1);
     } finally {
       rmSync(stateDir, { recursive: true, force: true });

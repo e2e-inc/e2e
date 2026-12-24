@@ -1,8 +1,3 @@
-/**
- * `doctor()` in process: what the built CLI cannot show without waiting out
- * the engine budget.
- */
-
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -18,17 +13,16 @@ afterEach(() => {
   for (const project of projects.splice(0)) project.cleanup();
 });
 
-/** A project whose one target's engine checks until aborted, then settles 200 ms later, marking `closed`. */
 function slowProject(): FixtureProject {
   const project = createProject({
     'e2e.config.ts': `import { writeFileSync } from 'node:fs';
 import { defineEngine } from '../../../src/engine/index.ts';
-import { FAKE_APP } from '../../helpers/fake-engine.ts';
 
 const slow = defineEngine({
   name: 'slow',
   version: '1.0.0',
   platform: 'fake',
+  appIdentity: () => 'slow',
   start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }),
   doctor: (options) =>
     new Promise((resolve) =>
@@ -41,14 +35,13 @@ const slow = defineEngine({
     ),
 });
 
-export default { tests: 'tests/**/*.e2e.ts', targets: [{ name: 'slow', engine: slow, app: FAKE_APP }] };
+export default { tests: 'tests/**/*.e2e.ts', targets: [{ name: 'slow', engine: slow }] };
 `,
   });
   projects.push(project);
   return project;
 }
 
-/** Runs `doctor` on `project` with `signal` and any other options. */
 function run(project: FixtureProject, signal: AbortSignal, extra: Partial<DoctorOptions> = {}): Promise<DoctorReport> {
   return withProcessOutput(processSecrets, (output) =>
     doctor({ version: '0.0.0', cwd: project.dir, env: process.env, headed: false, checkModel: false, signal, output, notice: () => {}, ...extra }),

@@ -1,17 +1,4 @@
-/**
- * `e2e cache`: what is in the replay cache, and how to get rid of it.
- *
- * The store is a directory of digest-named files, so a committed cache is
- * unreadable without a reader: `ls` prints each entry's provenance — the test,
- * the target, the instruction digest, its age, and how many actions it would
- * replay — `stats` sizes the store, and `clear` empties it.
- *
- * Every command works on files only. A project that configures `cache.store`
- * replaced the filesystem with its own store, and this CLI has no way to
- * enumerate it, so it says so instead of listing an empty directory.
- */
-
-import { readdir, rm, rmdir } from 'node:fs/promises';
+import { readdir, rmdir, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import picocolors from 'picocolors';
 import { discoverConfig, loadConfigModule, missingConfigError } from '../config/load.ts';
@@ -22,47 +9,33 @@ import type { CacheCommand } from './cache-command.ts';
 import { formatBytes } from './format-bytes.ts';
 
 interface CacheOptions {
-  /** Explicit config path; the nearest config file when absent. */
   readonly config?: string;
-  /** `--cache-dir`: the store directory, over `E2E_CACHE_DIR` and `cache.dir`. */
   readonly cacheDir?: string;
   readonly cwd?: string;
 }
 
-/** One entry as `ls` prints it, or a file that is not a readable entry. */
 interface CacheEntrySummary {
-  readonly keyHash: string;
+  readonly name: string;
   readonly bytes: number;
   readonly createdAt: string;
   readonly actions: number;
   readonly truncated: boolean;
+  readonly edited: boolean;
   readonly testId: string | undefined;
   readonly targetId: string | undefined;
-  readonly instructionDigest: string | undefined;
 }
 
 interface CacheContents {
   readonly directory: string;
   readonly entries: readonly CacheEntrySummary[];
-  /** Digest-named files the store could not read: a miss to the runner too. */
-  readonly unreadable: readonly { readonly name: string; readonly bytes: number }[];
-  /** Files in the directory that are not cache-shaped; never touched. */
+  readonly unreadable: readonly string[];
+  readonly legacy: readonly string[];
+  readonly backups: readonly string[];
+  readonly replacing: readonly string[];
   readonly foreign: readonly string[];
+  readonly removable: readonly string[];
 }
 
-/** Store file names: the key digest, as `FileCacheStore` writes them. */
-const ENTRY_FILE = /^([a-f0-9]{64})\.json$/u;
-/** A crashed writer's leftover; a store file for cleanup purposes. */
-const TEMPORARY_FILE = /^[a-f0-9]{64}\.json\.[a-f0-9]{16}\.tmp$/u;
-
-/** Digest prefix printed instead of the full 64 hex characters. */
-const DIGEST_PREFIX_CHARS = 12;
-
-/**
- * Runs one `e2e cache` command against the configured store directory.
- * Returns the process exit code: 2 for a config or filesystem error, 0
- * otherwise — an empty or absent cache is a fact, not a failure.
- */
 export async function runCacheCommand(command: CacheCommand, options: CacheOptions = {}): Promise<number> {
   let directory: string;
   try {
@@ -88,10 +61,6 @@ export async function runCacheCommand(command: CacheCommand, options: CacheOptio
   }
 }
 
-/**
- * The store directory from the project's resolved config, so `--cache-dir`,
- * `E2E_CACHE_DIR`, `cache.dir`, and `--config` mean here what they mean to a run.
- */
 async function resolveCacheDirectory(options: CacheOptions): Promise<string> {
   const cwd = options.cwd ?? process.cwd();
   const discovered = discoverConfig(cwd, options.config);
@@ -101,6 +70,7 @@ async function resolveCacheDirectory(options: CacheOptions): Promise<string> {
   const config = resolveConfig(raw, {
     projectRoot: discovered.projectRoot,
     configPath: discovered.configPath,
+    outputMode: 'inspect',
     env: process.env,
     cli: options.cacheDir === undefined ? {} : { cacheDir: options.cacheDir },
   });
@@ -112,60 +82,66 @@ async function resolveCacheDirectory(options: CacheOptions): Promise<string> {
   return config.cache.dir;
 }
 
-/**
- * Every file in the store directory, classified. Reads go through the store
- * itself, so a file this CLI calls an entry is exactly one a run would
- * replay: an oversized or unparseable file is unreadable here and a miss
- * there. A directory that does not exist is an empty store.
- */
 async function readContents(directory: string): Promise<CacheContents> {
-  const { FileCacheStore, MAX_CACHE_WIRE_BYTES } = await import('@e2e-dev/core/lib/cache/store');
+  const { FileCacheStore, MAX_CACHE_WIRE_BYTES, storeFileKind } = await import('@e2e-dev/core/lib/cache/store');
+  const { recordingTitle } = await import('@e2e-dev/core/lib/cache/recording-yaml');
   const store = new FileCacheStore({ directory, maxBytes: MAX_CACHE_WIRE_BYTES, writable: false });
   const entries: CacheEntrySummary[] = [];
-  const unreadable: { name: string; bytes: number }[] = [];
+  const unreadable: string[] = [];
+  const legacy: string[] = [];
+  const backups: string[] = [];
+  const replacing: string[] = [];
   const foreign: string[] = [];
+  const removable: string[] = [];
 
   let names: string[];
   try {
     names = await readdir(directory);
   } catch (cause) {
     if ((cause as NodeJS.ErrnoException).code === 'ENOENT') {
-      return { directory, entries, unreadable, foreign };
+      return { directory, entries, unreadable, legacy, backups, replacing, foreign, removable };
     }
     throw cause;
   }
-
   for (const name of names.toSorted()) {
-    const keyHash = ENTRY_FILE.exec(name)?.[1];
-    if (keyHash === undefined) {
-      if (!TEMPORARY_FILE.test(name)) foreign.push(name);
+    const kind = storeFileKind(name);
+    if (kind === undefined) {
+      if (/^\.[a-f0-9]{16}\.lock$/u.test(name)) {
+        process.stderr.write(`Cache writer lock ${name} in ${directory} blocks writes for this key. Remove it only after all writers exit.\n`);
+      } else {
+        foreign.push(name);
+      }
       continue;
     }
-    const read = await store.read(keyHash);
+    if (kind === 'backup') {
+      backups.push(name);
+      continue;
+    }
+    removable.push(name);
+    if (kind === 'legacy') legacy.push(name);
+    if (kind === 'replacing') replacing.push(name);
+  }
+
+  for (const { name, read } of await store.recordings()) {
     if (read.status !== 'hit') {
-      unreadable.push({ name, bytes: read.status === 'invalid' ? (read.bytes ?? 0) : 0 });
+      unreadable.push(read.reason);
       continue;
     }
     const trace = read.entry.payload;
     entries.push({
-      keyHash,
+      name,
       bytes: read.bytes,
       createdAt: read.entry.createdAt,
       actions: trace.actions.length,
       truncated: trace.truncated === true,
-      testId: trace.recordedFor?.testId,
+      edited: read.edited === true,
+      testId: recordingTitle(trace.recordedFor),
       targetId: trace.recordedFor?.targetId,
-      instructionDigest: trace.recordedFor?.instructionDigest,
     });
   }
-  return { directory, entries, unreadable, foreign };
+  return { directory, entries, unreadable, legacy, backups, replacing, foreign, removable };
 }
 
-/**
- * Prints one row per entry, newest last within a test, so a reviewer reads a
- * committed cache test by test. Provenance an entry does not carry — one
- * recorded before entries described themselves — prints as `-`.
- */
 function list(contents: CacheContents): number {
   if (contents.entries.length === 0) {
     process.stdout.write(`no replay cache entries in ${contents.directory}\n`);
@@ -183,11 +159,11 @@ function list(contents: CacheContents): number {
     .map((entry) => [
       entry.testId ?? '-',
       entry.targetId ?? '-',
-      entry.instructionDigest?.slice(0, DIGEST_PREFIX_CHARS) ?? '-',
       formatAge(entry.createdAt, now),
       `${entry.actions}${entry.truncated ? ' (truncated)' : ''}`,
+      `${entry.name}${entry.edited ? ' (edited)' : ''}`,
     ]);
-  const header = ['TEST', 'TARGET', 'INSTRUCTION', 'AGE', 'ACTIONS'];
+  const header = ['TEST', 'TARGET', 'AGE', 'STEPS', 'FILE'];
   const widths = header.map((title, column) =>
     Math.max(visibleWidth(title), ...rows.map((row) => visibleWidth(row[column]!))),
   );
@@ -202,7 +178,6 @@ function list(contents: CacheContents): number {
   return 0;
 }
 
-/** Prints the store's size: where it is, how many entries, how many bytes. */
 function stats(contents: CacheContents): number {
   const bytes = contents.entries.reduce((total, entry) => total + entry.bytes, 0);
   const rows: [string, string][] = [
@@ -210,7 +185,11 @@ function stats(contents: CacheContents): number {
     ['entries', String(contents.entries.length)],
     ['size', formatBytes(bytes)],
   ];
+  const edited = contents.entries.filter((entry) => entry.edited).length;
+  if (edited > 0) rows.push(['edited', String(edited)]);
   if (contents.unreadable.length > 0) rows.push(['unreadable', String(contents.unreadable.length)]);
+  if (contents.legacy.length > 0) rows.push(['legacy', String(contents.legacy.length)]);
+  if (contents.backups.length > 0) rows.push(['backups', String(contents.backups.length)]);
   const width = Math.max(...rows.map(([label]) => label.length));
   for (const [label, value] of rows) {
     process.stdout.write(`${label.padEnd(width)}  ${value}\n`);
@@ -219,67 +198,64 @@ function stats(contents: CacheContents): number {
   return 0;
 }
 
-/**
- * Deletes the store's own files and the directory when nothing else is left
- * in it. Files the store never wrote stay: `cache.dir` can point anywhere,
- * and a mistyped one must not take a project's files with it.
- */
 async function clear(contents: CacheContents): Promise<number> {
-  const removable = [
-    ...contents.entries.map((entry) => `${entry.keyHash}.json`),
-    ...contents.unreadable.map((file) => file.name),
-  ];
-  for (const name of removable) {
-    await rm(path.join(contents.directory, name), { force: true });
+  let removed = 0;
+  for (const name of contents.removable) {
+    try {
+      await unlink(path.join(contents.directory, name));
+      removed += 1;
+    } catch (cause) {
+      if ((cause as NodeJS.ErrnoException).code !== 'ENOENT') throw cause;
+    }
   }
-  // Leftover temporaries are neither entries nor foreign files; they go too.
-  const temporaries = await removeTemporaries(contents.directory);
-  const removed = removable.length + temporaries;
-  if (contents.foreign.length === 0) await rmdir(contents.directory).catch(() => undefined);
+  if (contents.foreign.length === 0 && contents.backups.length === 0) await rmdir(contents.directory).catch(() => undefined);
+  const edited = contents.entries.filter((entry) => entry.edited).length;
   process.stdout.write(
     removed === 0
       ? `no replay cache entries to clear in ${contents.directory}\n`
-      : `cleared ${removed} file(s) from ${contents.directory}\n`,
+      : `cleared ${removed} file(s)${edited > 0 ? `, ${edited} of them edited by hand,` : ''} from ${contents.directory}\n`,
   );
-  warnAboutSkipped(contents);
+  if (contents.foreign.length > 0) warnAboutForeign(contents);
+  warnAboutBackups(contents);
   return 0;
 }
 
-async function removeTemporaries(directory: string): Promise<number> {
-  let names: string[];
-  try {
-    names = await readdir(directory);
-  } catch {
-    return 0;
-  }
-  let removed = 0;
-  for (const name of names) {
-    if (!TEMPORARY_FILE.test(name)) continue;
-    await rm(path.join(directory, name), { force: true });
-    removed += 1;
-  }
-  return removed;
-}
-
-/** Names what was left alone, so a surprising count has an explanation. */
 function warnAboutSkipped(contents: CacheContents): void {
   if (contents.unreadable.length > 0) {
     process.stderr.write(
-      `${contents.unreadable.length} file(s) in ${contents.directory} are not readable trace-1 entries; a run treats each as a miss\n`,
+      `${contents.unreadable.length} recording(s) in ${contents.directory} cannot be replayed. Fix or delete the affected files.\n${contents.unreadable.map((reason) => `  ${reason}`).join('\n')}\n`,
     );
   }
-  if (contents.foreign.length > 0) {
+  if (contents.legacy.length > 0) {
     process.stderr.write(
-      `${contents.foreign.length} file(s) in ${contents.directory} are not cache files and were left alone: ${contents.foreign.join(', ')}\n`,
+      `${contents.legacy.length} JSON entr${contents.legacy.length === 1 ? 'y' : 'ies'} in ${contents.directory} came from an earlier release and no longer replay. Record those steps again and remove only the old JSON files\n`,
     );
   }
+  if (contents.replacing.length > 0) {
+    process.stderr.write(
+      `Interrupted replacements in ${contents.directory} can block writes: ${contents.replacing.join(', ')}. After all writers exit, recover any edits and remove the leftover .replacing files to resume writes.\n`,
+    );
+  }
+  if (contents.foreign.length > 0) warnAboutForeign(contents);
+  warnAboutBackups(contents);
 }
 
-/** Coarse age of one entry: the unit a reviewer cares about, nothing finer. */
+function warnAboutBackups(contents: CacheContents): void {
+  if (contents.backups.length === 0) return;
+  process.stderr.write(
+    `Recovery backups in ${contents.directory} were left in place: ${contents.backups.join(', ')}. Review or recover their recording data, then delete the .bak files manually.\n`,
+  );
+}
+
+function warnAboutForeign(contents: CacheContents): void {
+  process.stderr.write(
+    `${contents.foreign.length} file(s) in ${contents.directory} are not cache files and were left alone: ${contents.foreign.join(', ')}\n`,
+  );
+}
+
 function formatAge(createdAt: string, now: number): string {
   const ms = now - Date.parse(createdAt);
   if (!Number.isFinite(ms)) return '-';
-  // A future timestamp is a clock difference between two machines, not an age.
   if (ms < 60_000) return ms < 0 ? '0m' : '<1m';
   const minutes = Math.floor(ms / 60_000);
   if (minutes < 60) return `${minutes}m`;

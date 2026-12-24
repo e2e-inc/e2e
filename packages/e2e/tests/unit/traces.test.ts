@@ -1,10 +1,3 @@
-/**
- * The trace pages a run writes, `trace.md` in each test's directory under
- * `<output>/results/`: one per result that kept a trace, in a directory named
- * so a reader can find it, and each step told with what it did: the cache's
- * decision, the actions, the polls, and what the app logged.
- */
-
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -76,7 +69,7 @@ describe('writeTracePages', () => {
     expect(readdirSync(path.join(dir, 'checkout-applies-the-coupon-1a2b3c4d5e6f7a8b')).toSorted()).toEqual(['attempt-1', 'trace.md']);
     expect([...pages]).toEqual([[failing.id, '.e2e/results/checkout-applies-the-coupon-1a2b3c4d5e6f7a8b/trace.md']]);
     const text = readFileSync(path.join(dir, 'checkout-applies-the-coupon-1a2b3c4d5e6f7a8b', 'trace.md'), 'utf8');
-    expect(text).toContain(`(\`.e2e/cache/${ENTRY}.json\`)`);
+    expect(text).toContain(`(\`.e2e/cache/*.eeeeeeeeeeeeeeee.replay.yaml\`)`);
     expect(text).toContain('## Also failed');
     expect(text).toContain('**ENGINE_FAILURE** in cleanup: the browser closed early');
   });
@@ -87,7 +80,7 @@ describe('writeTracePages', () => {
     const shared = path.join(project(), 'shared');
     await writeTracePages(reportDocument({ status: 'failed', results: [failing] }), new Set([failing.id]), { projectRoot: root, resultsRoot: dir, cacheDir: shared });
     const text = readFileSync(path.join(dir, 'checkout-applies-the-coupon-1a2b3c4d5e6f7a8b', 'trace.md'), 'utf8');
-    expect(text).toContain(`(\`${shared.split(path.sep).join('/')}/${ENTRY}.json\`)`);
+    expect(text).toContain(`(\`${shared.split(path.sep).join('/')}/*.eeeeeeeeeeeeeeee.replay.yaml\`)`);
   });
 
   it('tells a traced passing result as its steps, with no failure to look at', async () => {
@@ -102,7 +95,6 @@ describe('writeTracePages', () => {
   });
 });
 
-/** Writes the pages of `results` into a fresh project and returns each page's directory name and text. */
 async function pagesOf(...results: ReportResult[]): Promise<{ name: string; text: string }[]> {
   const root = project();
   const dir = path.join(root, '.e2e', 'results');
@@ -110,7 +102,6 @@ async function pagesOf(...results: ReportResult[]): Promise<{ name: string; text
   return readdirSync(dir).map((name) => ({ name, text: readFileSync(path.join(dir, name, 'trace.md'), 'utf8') }));
 }
 
-/** The lines a page lists under its step `index`, without their list markers. */
 function stepLines(text: string, index: number): string[] {
   const lines = text.split('\n');
   const start = lines.findIndex((line) => line.startsWith(`${index}. `));
@@ -138,7 +129,7 @@ describe('the steps on a trace page', () => {
   it("tell the cache's decision first, then the actions, polls, and app log in the order they happened", async () => {
     const [page] = await pagesOf(failing);
     expect(stepLines(page!.text, 1)).toEqual([
-      `cache: replayed 1 of 3 recorded actions, then the agent took over: a recorded target is not on the screen; at action 2 of 3, tap button "Apply"; recording saved (\`.e2e/cache/${ENTRY}.json\`)`,
+      `cache: replayed 1 of 3 recorded actions, then the agent took over: a recorded target is not on the screen; at action 2 of 3, tap button "Apply"; recording saved (\`.e2e/cache/*.eeeeeeeeeeeeeeee.replay.yaml\`)`,
       'tap button "Coupon" (12ms)',
       '✗ network error: `POST /api/coupon 500 Internal Server Error`',
     ]);
@@ -160,7 +151,7 @@ describe('the steps on a trace page', () => {
     const [cache] = stepLines(page!.text, 1);
     expect(cache).toMatch(/^cache: .*\b1 of 2\b/u);
     expect(cache).toContain('no hand-off');
-    expect(cache).toContain(`\`.e2e/cache/${ENTRY}.json\``);
+    expect(cache).toContain(`\`.e2e/cache/*.eeeeeeeeeeeeeeee.replay.yaml\``);
   });
 
   it('leave out a poll that passed on its first read, and name a failed action with its code', async () => {

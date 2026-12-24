@@ -1,15 +1,10 @@
-/**
- * The app log: what `app.logs`, `app.errors`, and each screen's own keep of
- * the app's console and its uncaught errors, from the main process and its
- * windows, while the app opens and after.
- */
-
+import { writeFileSync } from 'node:fs';
+import path from 'node:path';
 import { describe, it } from 'vitest';
 import { expect } from 'e2e';
 import type { SessionEvent } from '@e2e-dev/core';
-import { launchApp, oneWindow } from './app.ts';
+import { launchApp, oneWindow, tempFolder } from './app.ts';
 
-/** What `launchSlowPage` takes beside the window's script. */
 type SlowPageOptions = {
   readonly mainLogs?: boolean;
   readonly onEvent?: (event: SessionEvent) => void;
@@ -17,19 +12,12 @@ type SlowPageOptions = {
 
 const LOADED = oneWindow('<title>Loaded</title>');
 
-/** An app whose window loads `index.html`, which runs `page.js`. */
 async function launchPage(script: string) {
   return await launchApp(`app.whenReady().then(() => new BrowserWindow({ show: false }).loadFile(require('node:path').join(__dirname, 'index.html')));`, {}, {
     files: { 'index.html': '<title>Page</title><script src="page.js"></script>', 'page.js': script },
   });
 }
 
-/**
- * An app whose window runs `script` and then loads a script the main
- * process holds back for a second, and logs a line of its own while it
- * holds it with `mainLogs`, so these lines come while the app is still
- * opening.
- */
 async function launchSlowPage(script: string, { mainLogs = false, onEvent }: SlowPageOptions = {}) {
   return await launchApp(`app.whenReady().then(() => {
     require('electron').session.defaultSession.webRequest.onBeforeRequest((details, callback) => {
@@ -67,8 +55,6 @@ describe('the app log', () => {
     ]);
   });
 
-  // FIXME: The name "HTTP Error" can be read only from V8's preview of the error. This sometimes fails with an empty
-  // name, likely because an error thrown while the app opens can come without a preview (ENG-1907).
   it('keeps an error\'s full name separate from its message even when the name is not an identifier', async () => {
     await using context = await launchPage("class Blocked extends Error {\n  name = 'HTTP Error';\n}\nsetTimeout(() => {\n  throw new Blocked('blocked: by policy');\n});");
     await context.app.open();
@@ -86,7 +72,6 @@ describe('the app log', () => {
       {
         name: 'Error',
         message: 'private-prefix\n    at private-suffix',
-        // V8 itself describes this error with the message's frame-like line twice, so the stack is checked only around it.
         stack: expect.stringMatching(/^Error: private-prefix\n {4}at private-suffix\n[^]* {4}at .*page\.js:2:/),
       },
     ]);
@@ -126,7 +111,6 @@ describe('the app log', () => {
       },
     });
     await context.onDialog('accept');
-    // FIXME: Under load, app.open() sometimes times out when a dialog opens while the first window loads (ENG-1893).
     await context.app.open();
 
     await expect.poll(() => dialogs.length).toBe(5);
@@ -155,12 +139,67 @@ describe('the app log', () => {
     await context.onDialog('accept');
     await context.app.open();
 
-    await expect.poll(() => events.map((event) => event.type === 'console' ? `console ${event.traceOnly === true ? 'trace only' : 'kept'}: ${event.text.split(':')[0]}` : event.type === 'system' ? `system: ${event.text}` : event.type)).toEqual(expect.arrayContaining([
+    await expect.poll(() => events.map((event) => {
+      if (event.type === 'console') return `console ${event.traceOnly === true ? 'trace only' : 'kept'}: ${event.text.split(':')[0]}`;
+      if (event.type === 'system') return `system: ${event.text}`;
+      return event.type;
+    })).toEqual(expect.arrayContaining([
       'console trace only: Failed to load resource',
       expect.stringMatching(/^system: alert dialog opened/),
     ]));
     expect(await context.app.logs.snapshot()).toEqual([]);
     expect(await context.screen.logs.snapshot()).toEqual([]);
+  });
+
+  it('lets the app collect an object it logged, in a window or the main process, once the console history drops it', async () => {
+    await using context = await launchApp(`app.commandLine.appendSwitch('js-flags', '--expose-gc');
+      require('node:v8').setFlagsFromString('--expose-gc');
+      globalThis.collect = require('node:vm').runInNewContext('gc');
+      ${LOADED}`);
+    await context.app.open();
+    const logRecord = (): void => {
+      const record = { id: 1 };
+      console.log('record', record);
+      Reflect.set(globalThis, 'logged', new WeakRef(record));
+      for (let line = 0; line < 1000; line += 1) console.log('filler');
+      console.log('logged');
+    };
+    const collected = (): boolean => (Reflect.get(globalThis, 'logged') as WeakRef<object>).deref() === undefined;
+
+    await context.screen.evaluate(logRecord);
+    await expect.poll(async () => (await context.screen.logs.snapshot()).map(({ text }) => text)).toContain('logged');
+    await context.screen.evaluate(() => (Reflect.get(globalThis, 'gc') as () => void)());
+    expect(await context.screen.evaluate(collected)).toBe(true);
+
+    await context.app.evaluate(logRecord);
+    await expect.poll(async () => (await context.app.logs.snapshot()).map(({ text }) => text)).toContain('[main] logged');
+    await context.app.evaluate(() => (Reflect.get(globalThis, 'collect') as () => void)());
+    expect(await context.app.evaluate(collected)).toBe(true);
+  });
+
+  it('leaves out what a window logs while it shows a file outside the app, and keeps the app\'s own lines', async () => {
+    const outside = path.join(tempFolder(), 'outside.html');
+    writeFileSync(outside, '<title>Outside</title><script>console.error("private line"); setTimeout(() => { throw new Error("private error"); });</script>');
+    await using context = await launchApp(`app.whenReady().then(async () => {
+  const window = new BrowserWindow({ show: false });
+  await window.loadFile(require('node:path').join(__dirname, 'index.html'));
+  const other = new BrowserWindow({ show: false });
+  await other.loadFile(${JSON.stringify(outside)});
+  await other.webContents.executeJavaScript('new Promise((resolve) => setTimeout(resolve))');
+  await other.loadFile(require('node:path').join(__dirname, 'back.html'));
+});`, {}, { files: { 'index.html': '<title>App</title><script>console.error("app line")</script>', 'back.html': '<title>Back</title><script>console.error("back in the app")</script>' } });
+    await context.app.open();
+
+    await expect.poll(async () => (await context.app.logs.snapshot()).map(({ text }) => text)).toContain('back in the app');
+    expect((await context.app.logs.snapshot()).map(({ text }) => text)).toEqual(['app line', 'back in the app']);
+    expect(await context.app.errors.snapshot()).toEqual([]);
+
+    await context.app.evaluate(async ({ BrowserWindow }, file) => {
+      const other = BrowserWindow.getAllWindows().find((window) => window.getTitle() === 'Back')!;
+      await other.loadFile(file);
+      other.webContents.forcefullyCrashRenderer();
+    }, outside);
+    await expect.poll(async () => (await context.app.errors.snapshot()).map(({ name }) => name)).toEqual(['Crash']);
   });
 
   it('reports a crashed window as an error in app.errors', async () => {

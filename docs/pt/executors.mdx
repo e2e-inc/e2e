@@ -33,7 +33,7 @@ import { gateway, tool } from 'ai';
 import { z } from 'zod';
 
 export default {
-  targets: [{ engine: web(), app: { url: 'http://localhost:3000' } }],
+  targets: [{ engine: web({ app: { url: 'http://localhost:3000' } }) }],
   agents: {
     default: {
       model: gateway('openai/gpt-6-luna-fast'),
@@ -142,7 +142,7 @@ const scripted: StepExecutor = {
 };
 
 export default {
-  targets: [{ engine: web(), app: { url: 'http://localhost:3000' } }],
+  targets: [{ engine: web({ app: { url: 'http://localhost:3000' } }) }],
   agents: { default: { executor: scripted } },
 } satisfies E2EConfig;
 ```
@@ -165,6 +165,14 @@ export default {
 | `ctx.attachTranscript(text)` | Com `--debug`, anexa a transcrição do modelo como um artefato `log`. Chame uma vez, no fim |
 | `ctx.attachTurns(turns)` | Guarda no passo um registro truncado dos turnos do modelo (`{ index, calls, outcome }`). O relatório mostra os últimos sob um passo que falhou |
 | `ctx.attachScreenshot(pixels, label)` | Guarda os pixels observados como um artefato `screenshot` do passo e resolve com o id do artefato no relatório |
+
+Para um [valor de entrada novo](/reference/agent#unique), passe o JSON Pointer
+dele, vindo de `ctx.step.inputParams`, para
+`ctx.actions.typeParam({ id }, '/owner/name')`. Essa chamada usa o mesmo verbo
+`type` de um preenchimento literal. Ela retorna `'filled'` em um preenchimento
+direto ou `'keyboard'` se o passo ao vivo precisou de entrada pelo teclado.
+Tanto o fallback para o teclado quanto copiar a string para `actions.type()`
+impedem o replay.
 
 `tapAt(point)` e `hoverAt(point)` chamam a ação por coordenadas da engine ou,
 quando a engine não tem uma, agem sobre o controle listado no ponto.
@@ -290,11 +298,12 @@ entradas desse agente.
 Use `ctx.actions` em um executor personalizado. O `ctx` dele descreve o passo
 do agente e não expõe uma página do Playwright.
 
-Para acessar o Playwright diretamente em um teste, passe o `context` do teste
-para [`surfaceOf(context)`](/reference/web#surfaceof). Uma engine pode atender
-vários contextos ao mesmo tempo, então a engine sozinha não consegue
-identificar a página certa. Chamadas diretas ao Playwright pulam a autorização
-de ações e o replay.
+Para acessar o Playwright diretamente em um teste no Firefox ou no WebKit,
+passe o `context` do teste para [`surfaceOf(context)`](/reference/web#surfaceof)
+(retorna `undefined` no Chromium, que a engine controla diretamente por CDP).
+Uma engine pode atender vários contextos ao mesmo tempo, então a engine
+sozinha não consegue identificar a página certa. Chamadas diretas ao
+Playwright pulam a autorização de ações e o replay.
 
 ## Chaves de provedor
 

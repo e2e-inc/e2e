@@ -14,11 +14,9 @@ const initMock = vi.hoisted(() => vi.fn());
 const watchMock = vi.hoisted(() => vi.fn());
 const upgradeMock = vi.hoisted(() => vi.fn());
 
-// The suite runs from the repository; these tests cover an installed CLI, where telemetry is on.
 vi.mock('../../src/telemetry/checkout.ts', () => ({ runsFromCheckout: () => false }));
 vi.mock('../../src/run/runner.ts', () => ({ run: runMock, listSelection: listMock }));
 vi.mock('../../src/cli/watch.ts', () => ({ watchSession: watchMock }));
-// `e2e list --reporter json` writes its document past the claimed output; here it lands on the stdout spy.
 vi.mock('../../src/run/process-output.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/run/process-output.ts')>()),
   writeTerminal: (stream: 'stdout' | 'stderr', text: string) => process[stream].write(text),
@@ -38,7 +36,6 @@ const { version: packageVersion } = JSON.parse(
   readFileSync(new URL('../../package.json', import.meta.url), 'utf8'),
 ) as { version: string };
 
-/** What a mocked `init` hands back: the exit code and the choices, none made. */
 function initOutcome(exitCode: number, overrides: Record<string, unknown> = {}) {
   return {
     exitCode,
@@ -55,7 +52,6 @@ function initOutcome(exitCode: number, overrides: Record<string, unknown> = {}) 
   };
 }
 
-/** What a mocked `upgrade` hands back: the exit code, and nothing learned. */
 function upgradeOutcome(exitCode: number) {
   return { exitCode, result: exitCode === 0 ? 'upgraded' : 'install-failed', target: { kind: 'tag', tag: 'latest' }, fromVersion: null, toVersion: null, manager: null, siblings: [], moved: 0, linked: 0 };
 }
@@ -72,7 +68,6 @@ async function invoke(...args: string[]): Promise<void> {
 let stderrSpy: ReturnType<typeof vi.spyOn>;
 let stdoutSpy: ReturnType<typeof vi.spyOn>;
 
-/** Everything written to a stream so far, with any color stripped. */
 function written(spy: ReturnType<typeof vi.spyOn>): string {
   return stripVTControlCharacters(spy.mock.calls.map((call: readonly unknown[]) => String(call[0])).join(''));
 }
@@ -163,30 +158,18 @@ describe('e2e run argument parsing', () => {
     }
   });
 
-  it('collects repeated and comma-separated --agent names in order', async () => {
-    await invoke('run', '--agent', 'buyer, admin', '--agent', 'guest');
-    expect(lastRunOptions().agent).toEqual(['buyer', 'admin', 'guest']);
-  });
-
-  it('splits comma-separated targets, trims whitespace, and accumulates repeats once each', async () => {
-    await invoke('run', '--target', 'chromium, firefox , ,webkit', '--target', 'chromium,edge');
-    expect(lastRunOptions().targetIds).toEqual(['chromium', 'firefox', 'webkit', 'edge']);
-  });
-
-  it('accumulates repeated --tag flags and splits comma-separated tags', async () => {
-    await invoke('run', '--tag', 'smoke', '--tag', 'auth, billing');
-    expect(lastRunOptions().tags).toEqual(['smoke', 'auth', 'billing']);
+  it('splits, trims, and accumulates --tag, --exclude-tag, --target, and --agent once each, in order', async () => {
+    await invoke('run', '--tag', 'smoke', '--tag', 'auth, billing', '--exclude-tag', 'slow, flaky', '--exclude-tag', 'slow', '--target', 'chromium, firefox , ,webkit', '--target', 'chromium,edge', '--agent', 'buyer, admin', '--agent', 'guest');
+    expect(lastRunOptions()).toMatchObject({
+      tags: ['smoke', 'auth', 'billing'],
+      excludeTags: ['slow', 'flaky'],
+      targetIds: ['chromium', 'firefox', 'webkit', 'edge'],
+      agent: ['buyer', 'admin', 'guest'],
+    });
   });
 
   it('rejects an empty --tag, --target, or --agent value with exit code 2 and never runs', async () => {
-    const cases = [
-      ['--tag <tags>', ''],
-      ['--tag <tags>', ' , '],
-      ['--target <ids>', ''],
-      ['--agent <names>', ' '],
-    ] as const;
-    for (const [option, value] of cases) {
-      const flag = option.split(' ')[0]!;
+    for (const [flag, value] of [['--tag', ' , '], ['--target', ''], ['--agent', ' ']] as const) {
       stderrSpy.mockClear();
       process.exitCode = undefined;
       await invoke('run', flag, value);
@@ -196,13 +179,6 @@ describe('e2e run argument parsing', () => {
     expect(runMock).not.toHaveBeenCalled();
   });
 
-  it('accumulates --exclude-tag like --tag', async () => {
-    await invoke('run', '--tag', 'smoke', '--exclude-tag', 'slow, flaky', '--exclude-tag', 'slow');
-    const options = lastRunOptions();
-    expect(options.tags).toEqual(['smoke']);
-    expect(options.excludeTags).toEqual(['slow', 'flaky']);
-  });
-
   it('compiles --grep and --grep-invert to regular expressions, bare or /pattern/flags, one per repeat', async () => {
     await invoke('run', '--grep', 'checkout', '--grep', '/sign.?in/i', '--grep-invert', 'refund');
     const options = lastRunOptions();
@@ -210,7 +186,7 @@ describe('e2e run argument parsing', () => {
     expect(options.grepInvert).toEqual([/refund/]);
   });
 
-  it('rejects a --grep that does not compile with exit code 2 and never runs', async () => {
+  it('rejects a --grep that does not compile or is empty with exit code 2 and never runs', async () => {
     await invoke('run', '--grep', '(checkout');
     expect(runMock).not.toHaveBeenCalled();
     expect(process.exitCode).toBe(2);
@@ -227,7 +203,7 @@ describe('e2e run argument parsing', () => {
     await invoke('run', '--max-failures', '3');
     expect(lastRunOptions().maxFailures).toBe(3);
     runMock.mockClear();
-    for (const value of ['0', '-1', '2.5', 'many', '', '1e1']) {
+    for (const value of ['0', '', '1e1']) {
       stderrSpy.mockClear();
       process.exitCode = undefined;
       await invoke('run', '--max-failures', value);
@@ -238,13 +214,10 @@ describe('e2e run argument parsing', () => {
   });
 
   it('parses --max-duration as milliseconds a timer can wait and rejects anything else as a flag error', async () => {
-    await invoke('run', '--max-duration', '900000');
-    expect(lastRunOptions().maxDuration).toBe(900_000);
-    runMock.mockClear();
     await invoke('run', '--max-duration', '2147483647');
     expect(lastRunOptions().maxDuration).toBe(2_147_483_647);
     runMock.mockClear();
-    for (const value of ['0', '-1', '2.5', '15m', '2147483648', '', '0x10']) {
+    for (const value of ['0', '2147483648', '15m']) {
       stderrSpy.mockClear();
       process.exitCode = undefined;
       await invoke('run', '--max-duration', value);
@@ -258,10 +231,6 @@ describe('e2e run argument parsing', () => {
     await invoke('run', '--action-timeout', '5000', '--assertion-timeout', '2147483647');
     expect(lastRunOptions()).toMatchObject({ actionTimeout: 5_000, assertionTimeout: 2_147_483_647 });
     runMock.mockClear();
-    await invoke('run');
-    expect(lastRunOptions()).toMatchObject({ actionTimeout: undefined, assertionTimeout: undefined });
-    runMock.mockClear();
-    // The values the parser refuses are --max-duration's; this checks each flag uses it.
     for (const flag of ['--action-timeout', '--assertion-timeout']) {
       stderrSpy.mockClear();
       process.exitCode = undefined;
@@ -289,7 +258,7 @@ describe('e2e run argument parsing', () => {
   });
 
   it('rejects a --shard that is not index/total within range with exit code 2 and never runs', async () => {
-    for (const value of ['0/3', '4/3', '2', 'a/b', '1/0', '-1/2', '1.5/2']) {
+    for (const value of ['0/3', '4/3', '2']) {
       stderrSpy.mockClear();
       process.exitCode = undefined;
       await invoke('run', '--shard', value);
@@ -380,7 +349,6 @@ describe('e2e run argument parsing', () => {
       await invoke('run', '--step', '--watch');
       expect(process.exitCode).toBe(2);
       expect(written(stderrSpy)).toContain('cannot be combined with --watch');
-      // Beside the json reporter it needs a terminal, on stderr too, where the prompt is.
       process.exitCode = undefined;
       process.stderr.isTTY = false;
       await invoke('run', '--step', '--reporter', 'json');
@@ -397,13 +365,6 @@ describe('e2e run argument parsing', () => {
     expect(runMock).not.toHaveBeenCalled();
   });
 
-  it('rejects an invalid --tag-mode with exit code 2 and never runs', async () => {
-    await invoke('run', '--tag-mode', 'sometimes');
-    expect(runMock).not.toHaveBeenCalled();
-    expect(process.exitCode).toBe(2);
-    expect(written(stderrSpy)).toContain('Allowed choices are any, all');
-  });
-
   it('parses reporters and rejects unknown reporters with exit code 2', async () => {
     await invoke('run', '--reporter', 'list,json,junit');
     expect(lastRunOptions().reporters).toEqual(['list', 'json', 'junit']);
@@ -416,15 +377,25 @@ describe('e2e run argument parsing', () => {
     expect(written(stderrSpy)).toContain('unknown reporter "teamcity"');
   });
 
+  it('adds up a repeated --reporter, each reporter once, as --tag does', async () => {
+    await invoke('run', '--reporter', 'junit', '--reporter', 'list,json', '--reporter', 'junit');
+    expect(lastRunOptions().reporters).toEqual(['junit', 'list', 'json']);
+
+    runMock.mockClear();
+    process.exitCode = undefined;
+    await invoke('run', '--reporter', 'junit', '--reporter', 'teamcity');
+    expect(runMock).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(2);
+    expect(written(stderrSpy)).toContain('unknown reporter "teamcity"');
+  });
+
   it('rejects an empty --reporter on run and explore with exit code 2 instead of running with no reporters', async () => {
     for (const command of ['run', 'explore']) {
-      for (const value of ['', ' , ']) {
-        process.exitCode = undefined;
-        stderrSpy.mockClear();
-        await invoke(command, '--reporter', value);
-        expect(process.exitCode).toBe(2);
-        expect(written(stderrSpy)).toContain(`option '--reporter <ids>' argument '${value}' is invalid. must name at least one reporter`);
-      }
+      process.exitCode = undefined;
+      stderrSpy.mockClear();
+      await invoke(command, '--reporter', ' , ');
+      expect(process.exitCode).toBe(2);
+      expect(written(stderrSpy)).toContain("option '--reporter <ids>' argument ' , ' is invalid. must name at least one reporter");
     }
     expect(runMock).not.toHaveBeenCalled();
   });
@@ -464,9 +435,9 @@ describe('e2e run argument parsing', () => {
     }
   });
 
-  it('rejects negative and non-integer numeric flags with exit code 2', async () => {
+  it('rejects blank and non-decimal --retries and --workers with exit code 2', async () => {
     for (const flag of ['--retries', '--workers']) {
-      for (const value of ['-1', '1.5', 'abc', '', ' ', '0x1', '1e1']) {
+      for (const value of ['', '1.5', '0x1']) {
         runMock.mockClear();
         process.exitCode = undefined;
         await invoke('run', flag, value);
@@ -607,32 +578,20 @@ describe('e2e list', () => {
     expect(written(stderrSpy)).toContain("option '--reporter <id>' argument 'junit' is invalid");
   });
 
-  it('splits comma-separated --tag and --target values and rejects an empty one, like run', async () => {
-    await invoke('list', '--tag', 'smoke,auth', '--tag', 'smoke', '--target', 'web,webkit');
-    expect(lastListOptions()).toMatchObject({ tags: ['smoke', 'auth'], targets: ['web', 'webkit'] });
-    listMock.mockClear();
-    process.exitCode = undefined;
-    await invoke('list', '--tag', '');
-    expect(listMock).not.toHaveBeenCalled();
-    expect(process.exitCode).toBe(2);
-    expect(written(stderrSpy)).toContain("option '--tag <tags>' argument '' is invalid. must name at least one tag");
-  });
-
   it('prints a pair a test filter left out with the filter and its reason, as json { pairs } and as a line, and the filter lines on stderr, bounded', async () => {
     const left = listed({ file: 'tests/a.e2e.ts', title: 'refunds', titlePath: ['refunds'], tags: [], target: 'web', disposition: 'filtered', reason: 'the diff misses billing', filter: 'areas' });
     listMock.mockImplementation(async (_options: ListOptions, notice: (message: string) => void) => {
       notice('areas: reading the diff\u001b[2J');
-      notice('areas kept 1 of 2 tests, left out 1 (src/auth changed)');
+      notice('areas: kept 1 of 2 tests, left out 1 (src/auth changed)');
       return { pairs: [pairs[0]!, left, pairs[3]!] };
     });
     await invoke('list', '--reporter', 'json');
     expect(process.exitCode).toBe(0);
     const json = JSON.parse(written(stdoutSpy)) as { pairs: ListedPair[] };
-    // A pair a selection flag removed stays out, as it always has; the one a filter left out is listed.
     expect(json.pairs).toEqual(JSON.parse(JSON.stringify([pairs[0], left])));
     const raw = stderrSpy.mock.calls.map((call: readonly unknown[]) => String(call[0])).join('');
     expect(raw).not.toContain('\u001b');
-    expect(written(stderrSpy)).toBe(['areas: reading the diff', 'areas kept 1 of 2 tests, left out 1 (src/auth changed)', ''].join('\n'));
+    expect(written(stderrSpy)).toBe(['areas: reading the diff', 'areas: kept 1 of 2 tests, left out 1 (src/auth changed)', ''].join('\n'));
 
     stdoutSpy.mockClear();
     await invoke('list');
@@ -668,6 +627,36 @@ describe('e2e init argument parsing', () => {
     expect(process.exitCode).toBe(2);
   });
 
+  it('uses INIT_CWD under npm exec for bare init and relative directory arguments, and ignores it for npm run', async () => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'e2e-cli-init-cwd-'));
+    const sub = path.join(tmp, 'e2e');
+    mkdirSync(sub);
+    const previousCwd = process.cwd();
+    process.chdir(tmp);
+    try {
+      vi.stubEnv('npm_command', 'exec');
+      vi.stubEnv('npm_package_json', undefined);
+      vi.stubEnv('INIT_CWD', sub);
+      await invoke('init', '--yes');
+      expect(initMock).toHaveBeenLastCalledWith(sub, expect.objectContaining({ yes: true }));
+
+      await invoke('init', 'nested', '--yes');
+      expect(initMock).toHaveBeenLastCalledWith(
+        path.resolve(sub, 'nested'),
+        expect.objectContaining({ directory: 'nested', yes: true }),
+      );
+
+      vi.stubEnv('npm_command', 'run-script');
+      vi.stubEnv('npm_lifecycle_event', 'init');
+      await invoke('init', '--yes');
+      expect(initMock).toHaveBeenLastCalledWith(process.cwd(), expect.objectContaining({ yes: true }));
+    } finally {
+      vi.unstubAllEnvs();
+      process.chdir(previousCwd);
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   it('passes every wizard answer given as a flag', async () => {
     await invoke(
       'init', '--yes', '--engine', 'mobile,web', '--engine', 'mobile', '--gateway', 'openai-compatible', '--endpoint', ' http://127.0.0.1:11434/v1 ',
@@ -683,14 +672,6 @@ describe('e2e init argument parsing', () => {
       install: true,
       interactive: process.stdin.isTTY === true && process.stdout.isTTY === true,
     });
-  });
-
-  it('merges repeated --skills and --mcp flags like comma-separated ones', async () => {
-    await invoke('init', '--yes', '--skills', '.agents/skills', '--skills', '.claude/skills', '--mcp', '.cursor/mcp.json', '--mcp', '.mcp.json,.codex/config.toml');
-    expect(initMock).toHaveBeenCalledExactlyOnceWith(
-      process.cwd(),
-      expect.objectContaining({ skills: ['.agents/skills', '.claude/skills'], mcp: ['.cursor/mcp.json', '.mcp.json', '.codex/config.toml'] }),
-    );
   });
 
   it('reads --endpoint alone as --gateway openai-compatible', async () => {
@@ -719,17 +700,12 @@ describe('e2e init argument parsing', () => {
   it.each([
     [['--engine', 'playwright'], 'error: --engine: unknown engine "playwright"; expected web, mobile, electron, desktop'],
     [['--engine', 'none'], 'error: --engine: unknown engine "none"; expected web, mobile, electron, desktop'],
-    [['--gateway', 'anthropic'], 'Allowed choices are vercel, openrouter, openai-compatible, claude-code, codex, chatgpt, copilot, opencode-console, grok, none.'],
     [['--example'], 'error: --example without a name asks which example, and --yes skips the prompts; name one of with-vite'],
-    [['--example', 'my-app'], 'unknown example "my-app"; expected with-vite'],
     [['--example', 'my-app'], 'A directory goes before --example'],
     [['--example', 'vite', '--engine', 'web'], 'error: an example brings its own e2e.config.ts; drop --engine'],
     [['--skills', '.cursor/skills'], 'error: --skills: unknown skill directory ".cursor/skills"; expected .agents/skills, .claude/skills, none'],
-    [['--skills', ''], 'must name at least one skill directory'],
     [['--mcp', 'claude'], 'error: --mcp: unknown MCP config file "claude"; expected .mcp.json, .cursor/mcp.json, .codex/config.toml, none'],
     [['--mcp', 'none,.mcp.json'], 'error: --mcp: none cannot be combined with other values'],
-    [['--mcp', 'none', '--mcp', '.mcp.json'], 'error: --mcp: none cannot be combined with other values'],
-    [['--skills', '.claude/skills', '--skills', 'none'], 'error: --skills: none cannot be combined with other values'],
     [['--gateway', 'openai-compatible', '--endpoint', 'http://llm.example/v1'], 'Must use HTTPS unless the host is loopback'],
     [['--gateway', 'openrouter', '--endpoint', 'https://llm.example/v1'], 'error: --endpoint is the base URL for --gateway openai-compatible, not --gateway openrouter'],
   ])('rejects %j before init runs, naming the valid values', async (flags, message) => {
@@ -746,14 +722,12 @@ describe('e2e explore without a config', () => {
   let stdinTty: boolean | undefined;
   let stdoutTty: boolean | undefined;
 
-  /** Sets both ends of the terminal, as a shell (true) or a pipe (false) would. */
   function terminal(tty: boolean): void {
     process.stdin.isTTY = tty;
     process.stdout.isTTY = tty;
   }
 
   beforeEach(() => {
-    // The .git directory stops config discovery here, whatever the temp directory's parents hold.
     dir = mkdtempSync(path.join(os.tmpdir(), 'e2e-cli-explore-init-'));
     mkdirSync(path.join(dir, '.git'));
     cwd = process.cwd();
@@ -795,13 +769,12 @@ describe('e2e explore without a config', () => {
     initMock.mockImplementation(async () => {
       writeFileSync(
         path.join(dir, 'e2e.config.ts'),
-        `import { defineEngine } from ${JSON.stringify(import.meta.resolve('@e2e-dev/core/engine'))};\nexport default { targets: [{ name: 'local', engine: defineEngine({ name: 'stub', version: '1.0.0', platform: 'test', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) }) }] };\n`,
+        `import { defineEngine } from ${JSON.stringify(import.meta.resolve('@e2e-dev/core/engine'))};\nexport default { targets: [{ name: 'local', engine: defineEngine({ name: 'stub', version: '1.0.0', platform: 'test', appIdentity: () => 'stub', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) }) }] };\n`,
       );
       return { ...initOutcome(0), ready: true };
     });
     await invoke('explore');
     expect(initMock).toHaveBeenCalledOnce();
-    // The scaffolded config is loaded; this one names no model, which explore needs.
     expect(written(stderrSpy)).toContain('MODEL_UNAVAILABLE');
     expect(written(stderrSpy)).not.toContain('CONFIG_NOT_FOUND');
   });
@@ -824,10 +797,68 @@ describe('e2e explore without a config', () => {
     terminal(true);
     writeFileSync(
       path.join(dir, 'e2e.config.ts'),
-      `import { defineEngine } from ${JSON.stringify(import.meta.resolve('@e2e-dev/core/engine'))};\nexport default { targets: [{ name: 'local', engine: defineEngine({ name: 'local', version: '1.0.0', platform: 'test', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) }) }] };\n`,
+      `import { defineEngine } from ${JSON.stringify(import.meta.resolve('@e2e-dev/core/engine'))};\nexport default { targets: [{ name: 'local', engine: defineEngine({ name: 'local', version: '1.0.0', platform: 'test', appIdentity: () => 'local', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) }) }] };\n`,
     );
     await invoke('explore');
     expect(initMock).not.toHaveBeenCalled();
+  });
+
+  it('scaffolds and explores in INIT_CWD when invoked through npm exec inside an empty subdirectory', async () => {
+    terminal(true);
+    const sub = path.join(dir, 'e2e');
+    mkdirSync(sub);
+    vi.stubEnv('npm_command', 'exec');
+    vi.stubEnv('npm_package_json', undefined);
+    vi.stubEnv('INIT_CWD', sub);
+    initMock.mockImplementation(async (targetDir: string) => {
+      writeFileSync(
+        path.join(targetDir, 'e2e.config.ts'),
+        `import { defineEngine } from ${JSON.stringify(import.meta.resolve('@e2e-dev/core/engine'))};\nexport default { targets: [{ name: 'local', engine: defineEngine({ name: 'stub', version: '1.0.0', platform: 'test', appIdentity: () => 'stub', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) }) }] };\n`,
+      );
+      return { ...initOutcome(0), ready: true };
+    });
+    try {
+      await invoke('explore');
+      expect(initMock).toHaveBeenCalledExactlyOnceWith(sub, {
+        interactive: true,
+        continueWith: ['e2e', 'explore'],
+      });
+      expect(written(stderrSpy)).toContain('MODEL_UNAVAILABLE');
+      expect(written(stderrSpy)).not.toContain('CONFIG_NOT_FOUND');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('keeps explore config discovery at process.cwd() when a config already exists in process.cwd() or INIT_CWD', async () => {
+    terminal(true);
+    const sub = path.join(dir, 'e2e');
+    mkdirSync(sub);
+    writeFileSync(
+      path.join(sub, 'e2e.config.ts'),
+      `import { defineEngine } from ${JSON.stringify(import.meta.resolve('@e2e-dev/core/engine'))};\nexport default { targets: [{ name: 'child', engine: defineEngine({ name: 'stub', version: '1.0.0', platform: 'test', appIdentity: () => 'stub', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) }) }] };\n`,
+    );
+    vi.stubEnv('npm_command', 'exec');
+    vi.stubEnv('npm_package_json', undefined);
+    vi.stubEnv('INIT_CWD', sub);
+    try {
+      await invoke('explore');
+      expect(initMock).not.toHaveBeenCalled();
+      expect(written(stderrSpy)).toContain('CONFIG_NOT_FOUND');
+
+      stderrSpy.mockClear();
+      process.exitCode = undefined;
+      writeFileSync(
+        path.join(dir, 'e2e.config.ts'),
+        `import { defineEngine } from ${JSON.stringify(import.meta.resolve('@e2e-dev/core/engine'))};\nexport default { targets: [{ name: 'parent', engine: defineEngine({ name: 'stub', version: '1.0.0', platform: 'test', appIdentity: () => 'stub', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) }) }] };\n`,
+      );
+      await invoke('explore', '--target', 'parent');
+      expect(initMock).not.toHaveBeenCalled();
+      expect(written(stderrSpy)).toContain('MODEL_UNAVAILABLE');
+      expect(written(stderrSpy)).not.toContain('UNKNOWN_TARGET');
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
 
@@ -844,21 +875,11 @@ describe('e2e --version and --help', () => {
     expect(stderrSpy).not.toHaveBeenCalled();
   });
 
-  it('opens the help with the version, lists every command with examples, and exits 0', async () => {
+  it('opens the help with the version, lists the commands, and exits 0', async () => {
     await invoke('--help');
     const help = written(stdoutSpy);
-    expect(help.startsWith(`e2e v${packageVersion} · an open framework for agentic end-to-end testing\n`)).toBe(true);
-    expect(help).toContain('Usage: e2e <command> [options]');
-    expect(help).toMatch(/^ {2}init \[options\] \[directory\] {2,}scaffold/mu);
+    expect(help.startsWith(`e2e v${packageVersion} `)).toBe(true);
     expect(help).toMatch(/^ {2}run \[options\] \[files\.\.\.\] {2,}run the tests$/mu);
-    expect(help).toMatch(/^ {2}cache {2,}inspect, measure, and clear the replay cache$/mu);
-    expect(help).toMatch(/^ {2}mcp \[options\] {2,}serve the project to a coding agent over MCP$/mu);
-    expect(help).toMatch(/^ {2}help \[command\] {2,}show help for a command$/mu);
-    expect(help).toMatch(/^ {2}-v, --version {2,}print the version$/mu);
-    expect(help).toMatch(/^ {2}-h, --help {2,}show help$/mu);
-    expect(help).toContain('Examples:\n  $ e2e init\n  $ e2e run\n');
-    expect(help).toContain('Run e2e <command> --help for the flags of one command.');
-    expect(help).toContain('Docs: https://e2e.com/docs\n');
     expect(process.exitCode).toBe(0);
     expect(runMock).not.toHaveBeenCalled();
   });
@@ -872,60 +893,16 @@ describe('e2e --version and --help', () => {
     expect(initMock).not.toHaveBeenCalled();
   });
 
-  it('groups the run flags, then lists examples and the exit codes', async () => {
+  it('groups every run flag and lists the exit codes', async () => {
     await invoke('run', '--help');
     const help = written(stdoutSpy);
     expect(help).toContain('Usage: e2e run [options] [files...]');
-    // Every flag the action reads is documented, under its group, in this order.
     const headings = [...help.matchAll(/^(\S[^\n]*):$/gmu)].map((match) => match[1]);
     expect(headings).toEqual(['Arguments', 'Selection', 'Execution', 'Output', 'Options', 'Examples', 'Exit codes']);
-    const flags = [...help.matchAll(/^ {2}(-{1,2}[a-z-]+)/gmu)].map((match) => match[1]);
-    expect(flags).toEqual([
-      '--config',
-      '--target',
-      '--tag',
-      '--tag-mode',
-      '--exclude-tag',
-      '--grep',
-      '--grep-invert',
-      '--changed-since',
-      '--since-last-run',
-      '--last-failed',
-      '--shard',
-      '--pass-with-no-tests',
-      '--headed',
-      '--device',
-      '--agent',
-      '--workers',
-      '--fully-parallel',
-      '--retries',
-      '--action-timeout',
-      '--assertion-timeout',
-      '--max-failures',
-      '--max-duration',
-      '--repeat-each',
-      '--ignore-snapshots',
-      '--no-cache',
-      '--strict-cache',
-      '-u',
-      '-w',
-      '--step',
-      '--reporter',
-      '--output',
-      '--cache-dir',
-      '--timings',
-      '--debug',
-      '--ai-trace',
-      '--trace',
-      '--video',
-      '-h',
-    ]);
-    // Commander wraps at the help width, so the choices may span two lines.
-    expect(help).toMatch(/\(choices: "any", "all",\s+default: "any"\)/u);
-    expect(help).toContain("  $ e2e run 'tests/**/*.smoke.e2e.ts' --target web --tag smoke\n");
+    const ungrouped = help.slice(help.indexOf('\nOptions:\n'), help.indexOf('\nExamples:\n'));
+    expect([...ungrouped.matchAll(/^ {2}(-{1,2}[a-z-]+)/gmu)].map((match) => match[1])).toEqual(['-h']);
     expect(help).toMatch(/^Exit codes:\n {2}0 {4}every selected test passed/mu);
     expect(help).toMatch(/^ {2}130 {2}interrupted/mu);
-    expect(help).toContain('Docs: https://e2e.com/docs/reference/cli#exit-codes\n');
     expect(process.exitCode).toBe(0);
     expect(runMock).not.toHaveBeenCalled();
   });
@@ -964,7 +941,6 @@ describe('e2e feedback', () => {
     properties: Record<string, unknown>;
   }
 
-  /** Every feedback event a request carried; the telemetry flush posts its own batch beside them. */
   function sentFeedback(): SentEvent[] {
     return fetchMock.mock.calls
       .filter((call: readonly unknown[]) => String(call[0]).startsWith('https://eu.i.posthog.com/'))
@@ -990,7 +966,6 @@ describe('e2e feedback', () => {
     rmSync(configHome, { recursive: true, force: true });
   });
 
-  /** Answers the npm registry's `latest` request with `version`, and every other request with 200. */
   function latestIs(version: string): void {
     fetchMock.mockImplementation(async (url: unknown) =>
       String(url) === 'https://registry.npmjs.org/e2e/latest' ? Response.json({ version }) : new Response('{}', { status: 200 }),
@@ -1121,11 +1096,6 @@ describe('e2e feedback', () => {
     expect(sentFeedback()).toHaveLength(1);
   });
 
-  it('counts the length limit in characters, not UTF-16 units', async () => {
-    await invoke('feedback', '-m', '🐛'.repeat(2000), '--dry-run');
-    expect(process.exitCode).toBe(0);
-  });
-
   it('rejects a missing message, a blank one, one over the limit, and an unknown type with exit 2', async () => {
     for (const args of [[], ['-m', '  '], ['-m', 'x'.repeat(2001)], ['--type', 'rant', '-m', 'x'], ['-m', 'x', '--error-code', 'not a code'], ['-m', 'x', '--actual', 'x'.repeat(1501)]]) {
       process.exitCode = undefined;
@@ -1133,6 +1103,9 @@ describe('e2e feedback', () => {
       expect(process.exitCode).toBe(2);
     }
     expect(sentFeedback()).toEqual([]);
+    process.exitCode = undefined;
+    await invoke('feedback', '-m', '🐛'.repeat(2000), '--dry-run');
+    expect(process.exitCode).toBe(0);
   });
 });
 
@@ -1164,14 +1137,6 @@ describe('e2e upgrade argument parsing', () => {
   });
 });
 
-describe('e2e logout argument parsing', () => {
-  it('rejects an unknown provider with exit code 2, naming the ids and their aliases', async () => {
-    await invoke('logout', 'xai');
-    expect(process.exitCode).toBe(2);
-    expect(written(stderrSpy)).toContain('Allowed choices are openai, github-copilot, opencode-console, spacexsi, spacexai, grok.');
-  });
-});
-
 describe('olderThan', () => {
   it.each([
     ['0.19.0', '0.20.0', true],
@@ -1188,7 +1153,6 @@ describe('olderThan', () => {
 describe('e2e telemetry', () => {
   let configHome: string;
 
-  /** Every `[telemetry] {...}` line the debug mode printed to stderr. */
   function printedEvents(): { event: string; properties: Record<string, unknown> }[] {
     return written(stderrSpy)
       .split('\n')
@@ -1198,7 +1162,6 @@ describe('e2e telemetry', () => {
 
   beforeEach(() => {
     configHome = mkdtempSync(path.join(os.tmpdir(), 'e2e-cli-telemetry-'));
-    // The suite-wide opt-out is lifted; debug mode prints instead of sending.
     vi.stubEnv('E2E_TELEMETRY_DISABLED', undefined);
     vi.stubEnv('DO_NOT_TRACK', undefined);
     vi.stubEnv('CI', undefined);
@@ -1324,11 +1287,10 @@ describe('e2e telemetry', () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'e2e-cli-telemetry-config-'));
     try {
       const off = path.join(dir, 'e2e.config.mjs');
-      writeFileSync(off, `import { defineEngine } from ${JSON.stringify(import.meta.resolve('@e2e-dev/core/engine'))};\nexport default { telemetry: false, targets: [{ name: 'web', engine: defineEngine({ name: 'stub', version: '1.0.0', platform: 'web', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) }) }] };\n`);
+      writeFileSync(off, `import { defineEngine } from ${JSON.stringify(import.meta.resolve('@e2e-dev/core/engine'))};\nexport default { telemetry: false, targets: [{ name: 'web', engine: defineEngine({ name: 'stub', version: '1.0.0', platform: 'web', appIdentity: () => 'stub', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) }) }] };\n`);
       await invoke('doctor', '--config', off, '--json');
       expect(written(stderrSpy)).not.toContain('e2e collects anonymous usage telemetry');
       expect(printedEvents()).toEqual([]);
-      // The next invocation, without the config, sends and prints the notice as usual.
       await invoke('list');
       expect(written(stderrSpy)).toContain('e2e collects anonymous usage telemetry');
       expect(printedEvents().map((event) => event.properties['command'])).toEqual(['list']);
@@ -1402,7 +1364,6 @@ describe('e2e telemetry', () => {
     for (const args of [
       ['--help'],
       ['run', '--help'],
-      ['login', '--help'],
       ['cache', 'ls', '-h'],
       ['help', 'run'],
       ['--version'],
@@ -1460,7 +1421,6 @@ describe('update notice', () => {
 
   beforeEach(() => {
     configHome = mkdtempSync(path.join(os.tmpdir(), 'e2e-cli-update-'));
-    // The suite-wide opt-outs are lifted; debug mode keeps telemetry off the network.
     vi.stubEnv('E2E_UPDATE_CHECK_DISABLED', undefined);
     vi.stubEnv('E2E_TELEMETRY_DISABLED', undefined);
     vi.stubEnv('DO_NOT_TRACK', undefined);

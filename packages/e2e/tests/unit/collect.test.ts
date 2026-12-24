@@ -3,11 +3,12 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { collect, excludingEntry, relativeToRoot, selectPositionals } from '../../src/collect/collect.ts';
+import { collectFile } from '../../src/collect/collect-file.ts';
 import { resolveConfig } from '../../src/config/resolve-run.ts';
 import { stubEngine } from '../helpers/fake-engine.ts';
+import { gate } from '../helpers/gate.ts';
+import { createProject } from '../helpers/run-project.ts';
 
-// What the config globs discovered, in discovery order. `tests/agent/notes.md`
-// exists on disk but is not in this list: positionals only narrow it.
 const DISCOVERED = [
   'tests/a.e2e.ts',
   'tests/agent/b.e2e.ts',
@@ -17,8 +18,6 @@ const DISCOVERED = [
 ];
 
 let root: string;
-// Windows and default macOS volumes resolve `tests/Agent` to `tests/agent`;
-// Linux does not. The casing tests assert the behavior the host actually has.
 let caseInsensitiveFs = false;
 
 beforeAll(() => {
@@ -69,7 +68,6 @@ describe('selectPositionals', () => {
   it('matches a file name with every extension dropped', () => {
     expect(selectPositionals(root, DISCOVERED, ['b']).files).toEqual(['tests/agent/b.e2e.ts']);
     expect(selectPositionals(root, DISCOVERED, ['d']).files).toEqual(['tests/other/d.e2e.ts']);
-    // With a dot the positional is a file name, so its extensions have to be spelled out.
     expect(selectPositionals(root, DISCOVERED, ['b.e2e']).unmatched).toEqual(['b.e2e']);
   });
 
@@ -154,7 +152,6 @@ describe('selectPositionals', () => {
 
   it('selects an existing file by its path whatever its name is spelled with', () => {
     expect(selectPositionals(root, DISCOVERED, ['tests/lit{x}.e2e.ts']).files).toEqual(['tests/lit{x}.e2e.ts']);
-    // The same spelling for a file that does not exist is read as a glob, and told why it cannot be one.
     expect(() => selectPositionals(root, DISCOVERED, ['tests/lit{y}.e2e.ts'])).toThrow(/brace expansion/);
   });
 
@@ -176,6 +173,64 @@ describe('selectPositionals', () => {
 });
 
 describe('collect', () => {
+  const gateKey = 'e2e.test.abortedLoadGate';
+
+  it.each([
+    {
+      resumes: 'from an import',
+      helper: `await globalThis['${gateKey}'].opened;`,
+      declares: `await import('./helper.ts');
+test('opens', () => {});`,
+    },
+    {
+      resumes: 'in a callback a helper runs',
+      helper: `export async function whenOpened(declare) {
+  await globalThis['${gateKey}'].opened;
+  declare();
+}`,
+      declares: `const { whenOpened } = await import('./helper.ts');
+await whenOpened(() => test('opens', () => {}));`,
+    },
+    {
+      resumes: 'in a helper that declares the test itself',
+      helper: `import { test } from 'e2e';
+export async function declareWhenOpened() {
+  await globalThis['${gateKey}'].opened;
+  test('opens', () => {});
+}`,
+      declares: `const { declareWhenOpened } = await import('./helper.ts');
+await declareWhenOpened();`,
+    },
+  ])('keeps a file whose load was aborted out of the collection that is running when it resumes $resumes', async ({ helper: helperSource, declares }) => {
+    const helper = gate();
+    let started = gate();
+    Object.assign(globalThis, { [gateKey]: { opened: helper.promise, evaluating: () => started.open() } });
+    const project = createProject({
+      'tests/helper.ts': helperSource,
+      'tests/slow.e2e.ts': `import { test } from 'e2e';
+globalThis['${gateKey}'].evaluating();
+${declares}
+`,
+    });
+    try {
+      const file = path.join(project.dir, 'tests', 'slow.e2e.ts');
+      const abort = new AbortController();
+      const aborted = collectFile(file, 'collect', (title) => title, undefined, undefined, abort.signal);
+      await started.promise;
+      abort.abort();
+      await expect(aborted).rejects.toMatchObject({ code: 'CANCELLED' });
+
+      started = gate();
+      const next = collectFile(file, 'collect', (title) => title);
+      await started.promise;
+      helper.open();
+      expect((await next).tests.map(({ title }) => title)).toEqual(['opens']);
+    } finally {
+      Reflect.deleteProperty(globalThis, gateKey);
+      project.cleanup();
+    }
+  });
+
   it('names look-alike files under the directory a ./-prefixed glob starts in', async () => {
     const projectRoot = mkdtempSync(path.join(tmpdir(), 'e2e-near-miss-'));
     try {
@@ -217,7 +272,6 @@ describe('collect', () => {
 });
 
 describe('relativeToRoot', () => {
-  // Simulated with path.win32 so the drive and UNC rules run on every host.
   it('normalizes Windows paths inside the root with / separators', () => {
     const win = path.win32;
     expect(relativeToRoot('C:\\proj', 'C:\\proj\\tests\\a.e2e.ts', win)).toBe('tests/a.e2e.ts');

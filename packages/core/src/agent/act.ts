@@ -1,26 +1,7 @@
-/**
- * Harness-owned dispatch of one `agent.act()` step.
- *
- * The harness opens the step and hands only the thinking to the configured
- * executor. `createStepExecution` in `step-execution.ts` builds three
- * collaborators, each owning one concern of the step:
- *
- * - `StepAccounting`: the clock, the budgets, the hard stop, the metrics.
- * - `ObservationFeed`: every capture, the settle, the id ring, the pixel decision.
- * - `ActionDispatcher`: the verb table, target resolution, recording.
- *
- * This file adds `StepTraceSession` for replay, live recording, and the
- * stage-or-evict decision. It assembles the executor's context and maps the
- * executor's verdict onto the runner's error taxonomy.
- *
- * Capabilities beyond the grammar (secret fills, the trace cache) are modules
- * over those collaborators, borrowed through a small host each.
- */
-
 import type { ToolExecutionOptions } from 'ai';
-import { isFileApp } from '../config/app.ts';
 import { diagnosticCall } from '../engine/surface.ts';
 import { plainToolOutput } from '../cache/tool-call.ts';
+import { appLogReaders, createAgentAppLogReader } from './app-log.ts';
 import { executorRedactors } from './redaction.ts';
 import { executeProjectTool, replayCheck, toolAppliesTo } from './tool.ts';
 import type { StepTurn } from '../run/steps.ts';
@@ -35,7 +16,7 @@ import { AgentError, isAgentErrorCode, toAgentError } from './error.ts';
 import { redactParams, validateActOptions, validateInstruction, validateParams, validateVerdict } from './act-validation.ts';
 import { resolveBoundedBudget, resolveTimeout } from './call-options.ts';
 import { RUNTIME_CODES, type StepExecutorContext, type StepVerdict } from './executor.ts';
-import type { AgentContext, AgentSelection } from './invocation.ts';
+import { requireLiveModel, type AgentContext, type AgentSelection } from './invocation.ts';
 import { projectPriorSteps, serializeLedger } from './ledger.ts';
 import { instantiateLanguageModel, isUnservedModelError, unservedModelError } from './model/sdk.ts';
 import type { AgentObservation } from './observation.ts';
@@ -45,40 +26,29 @@ import { appLocation } from '../cache/route.ts';
 import type { StepAccounting } from './step-accounting.ts';
 import { createStepExecution, type StepExecutionBindings } from './step-execution.ts';
 import { failedStepOutcome, StepTraceSession, type StepCacheHost, type StepOutcome } from './step-cache.ts';
-import type { ParamTemplate } from '../cache/template.ts';
+import { templateParams, type ParamTemplate } from '../cache/template.ts';
 
-/** Default exploration ceilings, capped by the configured agent limits. */
 const EXPLORATION_MAX_ACTIONS = 10;
 const EXPLORATION_MAX_MODEL_CALLS = 6;
 
-/** Everything one dispatched step is, resolved before the step opens. */
 interface DispatchSpec {
   readonly api: 'agent.act' | 'agent.assert';
   readonly kind: 'act' | 'assert';
   readonly instruction: string;
   readonly params: Readonly<Record<string, JsonValue>> | undefined;
-  /** Secrets declared in the params, by stable name. */
   readonly secrets: ReadonlyMap<string, Secret>;
-  /** The `unique()` values in the params, by JSON Pointer; the trace cache templates them. */
   readonly templates: readonly ParamTemplate[];
-  /** The code a code-less non-passing verdict maps to. */
   readonly defaultFailureCode: AgentErrorCode;
   readonly timeout: number | undefined;
   readonly maxSteps: number | undefined;
   readonly maxModelCalls: number | undefined;
-  /** Assert only: whether the harness keeps a redacted screenshot after the verdict; `false` opts out. */
   readonly screenshot?: boolean;
-  /** Assert only: the `vision` the call asked for; the executor must declare `vision: true` to receive it. */
   readonly vision?: VisionMode;
-  /** Act only: the tools the call passed; the executor must declare `tools: true` to receive them. */
   readonly tools?: Readonly<Record<string, AgentTool>>;
-  /** Act only: the test's hook for each completed action. */
   readonly onAction?: ActionHook | undefined;
-  /** Act only: the test's hook before each action. */
   readonly onBeforeAction?: BeforeActionHook | undefined;
 }
 
-/** Runs one `agent.act()` call as a harness-dispatched executor step. */
 export async function runActStep(
   runtime: AgentContext,
   instruction: string,
@@ -113,22 +83,12 @@ export async function runActStep(
   }, agent);
 }
 
-/**
- * Runs one `agent.assert()` call through the executor socket. Used when a
- * custom executor is configured or exploration is requested. The brain that
- * plans flows also judges assertions, so swapping brains swaps all the thinking. The built-in
- * single-judgment tier remains the default-path implementation. `screenshot`
- * is harness evidence taken after the verdict, so it is honored here as on
- * the default path; `vision` is what the executor's model sees, so it reaches
- * only an executor that declares `vision: true`.
- */
 export async function runAssertStep(
   runtime: AgentContext,
   assertion: string,
   options: AssertOptions | undefined,
 ): Promise<void> {
   const normalized = validateInstruction(assertion, 'agent.assert');
-  // Assertions may scroll, but their secrets are never fillable.
   const { projected, templates } = validateParams(options?.params, 'agent.assert', runtime.config);
   const agent = runtime.select(options?.agent);
   const vision = resolveVision(options?.vision);
@@ -148,12 +108,10 @@ export async function runAssertStep(
     defaultFailureCode: 'ASSERTION_FAILED',
     ...assertionLimits(options, agent.config),
     ...(options?.screenshot === undefined ? {} : { screenshot: options.screenshot }),
-    // Custom executors own their default evidence policy; the built-in loop enforces tree-only mode.
     ...(vision === false && agent.customExecutor ? {} : { vision }),
   }, agent);
 }
 
-/** Resolves exploration defaults without changing ordinary assertion limits. */
 function assertionLimits(options: AssertOptions | undefined, config: AgentSelection['config']): Pick<DispatchSpec, 'timeout' | 'maxSteps' | 'maxModelCalls'> {
   if (options?.explore !== true) return { timeout: options?.timeout, maxSteps: undefined, maxModelCalls: undefined };
   return {
@@ -163,24 +121,12 @@ function assertionLimits(options: AssertOptions | undefined, config: AgentSelect
   };
 }
 
-/**
- * Opens the step, tries a cached replay, delegates to the executor when the
- * cache misses or diverges, settles the verdict, and hands the outcome to the
- * cache session, which owns the stage-or-evict decision
- * (`StepTraceSession.conclude`). An assert is a verification step: its
- * passing is what confirms the traces staged before it at attempt end
- * (cache/context.ts).
- */
 async function dispatchAgentStep(
   runtime: AgentContext,
   raw: DispatchSpec,
-  // Resolved before the step opens, so an unknown name fails the call, not a
-  // recorded step, and the step carries the agent it ran with.
   agent: AgentSelection,
 ): Promise<ActResult> {
   const spec = redactSpec(raw, runtime.redact);
-  // Redacted per step, not once per agent: the ledger is live, so a value
-  // resolved since the agent was selected is covered too.
   const context = agent.agentContext === undefined ? undefined : runtime.redact(agent.agentContext);
   return runtime.steps.run('agent', spec.api, spec.instruction, async () => {
     const dispatch = new ActDispatch(runtime, spec, { ...agent, agentContext: context });
@@ -194,7 +140,7 @@ async function dispatchAgentStep(
         throw dispatch.settleThrown(error);
       }
       const evidence = await dispatch.captureEvidence();
-      dispatch.settle(validateVerdict(verdict, agent.executor.name, runtime.redact), evidence);
+      dispatch.settle(validateVerdict(verdict, agent.executor.name, runtime.redact, spec.templates.map(({ value }) => value)), evidence);
       await dispatch.conclude('passed');
       return dispatch.result();
     } catch (cause) {
@@ -206,31 +152,21 @@ async function dispatchAgentStep(
   }, { verifies: spec.kind === 'assert', agent: agent.name });
 }
 
-/**
- * The spec with every registered secret value the test spelled into the
- * instruction or a param string (a key or a leaf) rewritten to its marker,
- * before anything reads it: the executor, its model, the step label, the
- * trace cache, and the prior-step ledger all see the same redacted step. A
- * `Secret` handle is already a placeholder here and stays fillable through
- * `typeSecret`.
- */
 function redactSpec(spec: DispatchSpec, redact: (text: string) => string): DispatchSpec {
   const instruction = redact(spec.instruction);
   if (spec.params === undefined) return { ...spec, instruction };
   return { ...spec, instruction, ...redactParams(spec.params, spec.templates, redact, spec.api) };
 }
 
-/** One step's wiring: the collaborators, the executor's context, and the verdict mapping. */
 class ActDispatch {
   private readonly accounting: StepAccounting;
   private readonly feed: ObservationFeed;
   private readonly bindings: StepExecutionBindings;
   private readonly cutToolCalls: () => void;
-  /** The step's trace-cache session; undefined when caching is off or the kind is not cacheable. */
   private readonly stepCache: StepTraceSession | undefined;
-  /** Timeline index of the step being dispatched. */
   private readonly stepIndex: number;
   private explanation: string | undefined;
+  private verify: StepVerdict['verify'];
   private transcript: string | undefined;
   private turns: StepTurn[] | undefined;
   private sdkModel: ModelInstance | undefined;
@@ -239,7 +175,6 @@ class ActDispatch {
   constructor(
     private readonly runtime: AgentContext,
     private readonly spec: DispatchSpec,
-    /** The agent this step runs with. */
     private readonly agent: AgentSelection,
   ) {
     const { accounting, feed, bindings, cutToolCalls } = createStepExecution(runtime, {
@@ -251,8 +186,7 @@ class ActDispatch {
         contextBytes: new TextEncoder().encode(agent.agentContext ?? '').byteLength,
       },
       observation: {
-        // A file app's pixels can show a frame of another local file, which no tree lists and no rule can place.
-        pixelsAllowed: spec.vision !== false && !isFileApp(runtime.app),
+        pixelsAllowed: spec.vision !== false && !runtime.engine.session.fileApp,
         maxObservationBytes: agent.config.maxObservationBytes,
         maxInputTokens: agent.config.maxInputTokens,
       },
@@ -261,6 +195,7 @@ class ActDispatch {
         instruction: spec.instruction,
         params: spec.params,
         secrets: spec.secrets,
+        templates: spec.templates,
         trace: () => this.stepCache,
         onAction: spec.onAction,
         onBeforeAction: spec.onBeforeAction,
@@ -270,20 +205,21 @@ class ActDispatch {
     this.accounting = accounting;
     this.feed = feed;
     this.bindings = bindings;
+    appLogReaders.set(this.bindings.budgets, createAgentAppLogReader(runtime));
     this.cutToolCalls = cutToolCalls;
-    // The dispatch always runs inside a recorded step (`dispatchAgentStep`
-    // opens one); the index names the step to the executor and to the trace cache.
     const step = runtime.steps.trackCompletion();
     if (step === undefined) throw new Error('agent step dispatched outside a recorded step');
     this.stepIndex = step.index;
-    // Only act steps are cacheable: assertions explore live on every run. An
-    // executor that declared `cache: 'off'` sees every step itself.
     const cache = spec.kind === 'act' && agent.executor.cache !== 'off' ? runtime.cache : undefined;
+    if (spec.kind === 'act' && agent.executor.cache === 'off') {
+      runtime.cache?.claimKey('act', spec.instruction, templateParams(spec.params, spec.templates), { name: agent.name, context: agent.agentContext });
+    }
     this.stepCache =
       cache === undefined
         ? undefined
         : new StepTraceSession(this.cacheHost(), {
             cache,
+            assertionTimeout: runtime.config.assertionTimeout,
             instruction: spec.instruction,
             params: spec.params,
             templates: spec.templates,
@@ -291,7 +227,6 @@ class ActDispatch {
               name: agent.executor.name,
               ...(agent.executor.version === undefined ? {} : { version: agent.executor.version }),
             },
-            // Redacted already (`dispatchAgentStep`): the key digests the context the executor reads.
             agent: { name: agent.name, context: agent.agentContext },
             redact: runtime.redact,
             redactCut: runtime.redactCut,
@@ -300,10 +235,8 @@ class ActDispatch {
           });
   }
 
-  /** Builds the executor-facing context. */
   context(): StepExecutorContext {
-    // The `model` getter below runs with the context object as `this`.
-    // oxlint-disable-next-line typescript/no-this-alias
+    // oxlint-disable-next-line typescript/no-this-alias -- the model getter receives the context object as this
     const dispatch = this;
     const ledger = serializeLedger(
       projectPriorSteps(this.runtime.priorSteps()),
@@ -317,6 +250,9 @@ class ActDispatch {
         index: this.stepIndex,
         instruction: this.spec.instruction,
         params: this.spec.params,
+        ...(this.spec.kind === 'act' && this.spec.templates.length > 0
+          ? { inputParams: this.spec.templates.map(({ pointer }) => pointer) }
+          : {}),
         secrets: [...this.spec.secrets.values()].map((secret) => ({
           name: secret.name,
           purpose: secret.purpose,
@@ -325,12 +261,9 @@ class ActDispatch {
         ...(this.spec.tools === undefined ? {} : { tools: this.spec.tools }),
       },
       target: this.runtime.target,
-      // Redacted per step like the context: a secret resolved since collection is covered too.
       attempt: { ...this.runtime.attempt, titlePath: this.runtime.attempt.titlePath.map((part) => this.runtime.redact(part)) },
       ...(replayedPrefix === undefined ? {} : { replayedPrefix }),
       signal: this.accounting.signal,
-      // Resolved on first read, so executors that bring their own model (or
-      // none) never pay for — or fail on — config model resolution.
       get model() {
         return dispatch.resolveModel();
       },
@@ -338,15 +271,16 @@ class ActDispatch {
       ledger: ledger.text,
       agentContext: this.agent.agentContext,
       ...this.bindings,
+      ...(this.stepCache?.recording ? { recordChecks: this.stepCache.recordChecks.bind(this.stepCache) } : {}),
+      get verifyOnly() {
+        return dispatch.stepCache?.verifyOnly ?? false;
+      },
       attachTranscript: (text) => {
-        // Debug detail only: transcripts are model prose and can be large.
         if (this.runtime.debug?.enabled === true && typeof text === 'string' && text !== '') {
           this.transcript = text;
         }
       },
       attachTurns: (turns) => {
-        // Model prose and tool output are not model input, but they are a
-        // record: the redactor that guards the tree guards the turns.
         this.turns = turns.map((turn) => ({
           index: turn.index,
           calls: turn.calls.map((call) => this.runtime.redact(call)),
@@ -358,13 +292,6 @@ class ActDispatch {
     return context;
   }
 
-  /**
-   * Races the step body — cached replay first, then the executor on a miss or
-   * divergence — against the step deadline. An executor that ignores every
-   * context call still cannot outlive the clock: the timer records the
-   * timeout as the hard stop, aborts the step signal, and settles the step —
-   * the promise is abandoned, never awaited past the deadline.
-   */
   async run(): Promise<StepVerdict> {
     const { accounting } = this;
     const timer = setTimeout(() => {
@@ -389,28 +316,15 @@ class ActDispatch {
     }
   }
 
-  /** Hands the settled outcome to the cache session, which stages, evicts, or does nothing. */
   async conclude(outcome: StepOutcome): Promise<void> {
-    // A read the verdict did not wait for still ran before it: the recording ends at its gap.
     this.cutToolCalls();
     const model = this.agent.config.model;
-    await this.stepCache?.conclude(outcome, this.explanation, model === undefined ? undefined : { provider: model.provider, model: model.id });
+    await this.stepCache?.conclude(outcome, this.explanation, model === undefined ? undefined : { provider: model.provider, model: model.id }, this.verify);
   }
 
-  /**
-   * Keeps a redacted screenshot as an assert step's evidence once the
-   * executor has judged, on a passing verdict too, as the built-in judgment
-   * does. `screenshot: false` opts out. Best-effort: a failed capture never fails the step, and neither does
-   * one that never settles. The capture runs after `run()` cleared the step
-   * timer, and an engine may ignore the cancellation its operation carries,
-   * so the wait is bounded by that operation's own budget (`actionTimeout`
-   * capped by the step clock) and by the step signal; past either the
-   * capture is abandoned and the verdict stands without evidence. Returns
-   * the artifact's report-relative path.
-   */
   async captureEvidence(): Promise<string | undefined> {
     const { screenshot } = this.runtime.engine.session.artifacts;
-    if (this.spec.kind !== 'assert' || this.spec.screenshot === false || isFileApp(this.runtime.app) || screenshot === undefined) return undefined;
+    if (this.spec.kind !== 'assert' || this.spec.screenshot === false || this.runtime.engine.session.fileApp || screenshot === undefined) return undefined;
     const { signal } = this.accounting;
     if (signal.aborted) return undefined;
     try {
@@ -429,19 +343,14 @@ class ActDispatch {
     }
   }
 
-  /** Maps the executor's verdict onto the runner outcome, carrying the evidence on a failure. Fail-closed on hard stops. */
   settle(verdict: StepVerdict, screenshot?: string): void {
     let settled = verdict;
     const hardStop = this.accounting.hardStop;
     if (hardStop !== undefined) {
       if (hardStop.code === 'CANCELLED') throw hardStop;
       if (settled.status === 'passed') {
-        // The step ran out of budget or time mid-flight; an executor cannot
-        // declare success over the runtime's own accounting.
         settled = { status: 'blocked', summary: hardStop.message, errorCode: hardStop.code };
       } else if (settled.errorCode === undefined) {
-        // The executor's analysis stands, but runtime exhaustion is never
-        // hidden from the report: a code-less failure inherits the hard stop.
         settled = { ...settled, errorCode: hardStop.code };
       }
     }
@@ -453,7 +362,10 @@ class ActDispatch {
       throw this.invented(settled.errorCode);
     }
     this.explanation = settled.summary;
-    if (settled.status === 'passed') return;
+    if (settled.status === 'passed') {
+      this.verify = settled.verify;
+      return;
+    }
     const code =
       isAgentErrorCode(settled.errorCode)
         ? settled.errorCode
@@ -465,11 +377,6 @@ class ActDispatch {
     });
   }
 
-  /**
-   * Classifies an executor throw. The recorded hard stop wins over any
-   * derived failure, and a runtime code the runtime cannot corroborate is an
-   * invalid verdict, not a runtime failure.
-   */
   settleThrown(error: AgentError): AgentError {
     if (!RUNTIME_CODES.has(error.code)) return error;
     const hardStop = this.accounting.hardStop;
@@ -478,19 +385,16 @@ class ActDispatch {
     return this.invented(error.code, error);
   }
 
-  /** The error with its assertion code, wrapping it only when the code changes. */
   private asAssertionError(error: AgentError): AgentError {
     const code = this.assertionCode(error.code);
     return code === error.code ? error : new AgentError(code, error.message, { cause: error });
   }
 
-  /** Exhausted exploration cannot establish a product verdict. */
   private assertionCode(code: AgentErrorCode): AgentErrorCode {
     return this.spec.kind === 'assert' && (code === 'STEP_BUDGET_EXHAUSTED' || code === 'STEP_TIMEOUT' || code === 'STEP_NO_CONCLUSION')
       ? 'ASSERTION_INCONCLUSIVE' : code;
   }
 
-  /** What the settled step did, for the caller of `agent.act()`. */
   result(): ActResult {
     const cache = this.stepCache?.cacheInfo;
     return {
@@ -501,7 +405,6 @@ class ActDispatch {
     };
   }
 
-  /** Closes the books and attaches metrics, model provenance, and the verdict explanation to the step. */
   finish(): void {
     this.accounting.close();
     const { metrics } = this.accounting;
@@ -524,22 +427,22 @@ class ActDispatch {
   private async dispatchStep(): Promise<StepVerdict> {
     const replayed = await this.stepCache?.begin();
     if (replayed !== undefined) return replayed;
-    // Reached under `cache.strict` only by a step with no cache session: the session fails every step it does not finish.
     if (this.spec.kind === 'act' && this.runtime.cache !== undefined && this.runtime.cache.strict !== false) {
       throw new AgentError(
         'REPLAY_MISSING',
         `executor "${this.agent.executor.name}" declares cache: 'off', so this step has no recording, and cache.strict hands no step to the agent; run this executor without cache.strict, or use one that records`,
       );
     }
+    requireLiveModel(this.agent, this.spec.api);
     return this.agent.executor.runStep(this.context());
   }
 
-  /** The cache session's narrow view of this step. */
   private cacheHost(): StepCacheHost {
     const feed = this.feed;
     return {
       get traceEligible() { return feed.traceEligible; },
-      observe: async (mode) => screenOf(await this.feed.probe(mode), this.runtime.app.base?.origin),
+      latest: () => feed.latest && screenOf(feed.latest, this.runtime.engine.session.baseUrl?.origin),
+      observe: async (mode, _target, clock) => screenOf(await this.feed.probe(mode, clock), this.runtime.engine.session.baseUrl?.origin),
       actions: this.bindings.actions,
       callTool: (call: ReplayToolCall) => this.replayTool(call),
       signal: this.accounting.signal,
@@ -551,23 +454,10 @@ class ActDispatch {
     };
   }
 
-  /**
-   * The project tools a trace replay can run again: the agent's configured
-   * tools, and the ones this `agent.act` call passed, which replace a
-   * configured one of the same name as they do in the built-in agent's loop.
-   * A custom executor has no configured tools, so only the call's are here.
-   */
   private stepTools(): Readonly<Record<string, AgentTool>> {
     return { ...this.agent.tools?.(), ...this.spec.tools };
   }
 
-  /**
-   * Runs one recorded project-tool call again for a trace replay, under the
-   * step's accounting: the tool as this call resolves it now, if it still
-   * replays, on a copy of the recorded input when its schema accepts it. A
-   * tool that no longer runs as recorded fails the replay there; a throw
-   * reaches it.
-   */
   private async replayTool(call: ReplayToolCall): Promise<ReplayToolResult> {
     const tools = this.stepTools();
     const defined = Object.hasOwn(tools, call.name) ? tools[call.name] : undefined;
@@ -597,22 +487,17 @@ class ActDispatch {
     );
   }
 
-  /** Persists the executor transcript as a step-attributed `log` artifact. */
   private writeTranscript(): void {
     if (this.transcript === undefined) return;
     const stepId = this.runtime.steps.currentStepId ?? 'act';
     const name = `transcript-${stepId.replace(/[^A-Za-z0-9_-]+/g, '-')}.txt`;
     try {
-      // Model prose and project-tool output are not model input, but they
-      // are a log: the same redactor that guards the tree guards the file.
       writeFileSync(join(this.runtime.artifacts.dir, name), this.runtime.redact(this.transcript), 'utf8');
       this.runtime.steps.attachArtifact(this.runtime.artifacts.register('log', name));
     } catch {
-      // The transcript is best-effort debug detail; never fail the step for it.
     }
   }
 
-  /** Resolves the configured model once; executors that never read it never pay. */
   private resolveModel(): ModelInstance | undefined {
     if (!this.sdkModelResolved) {
       const resolved = this.agent.config.model;
@@ -623,7 +508,6 @@ class ActDispatch {
   }
 }
 
-/** The replay engine's view of a capture: the nodes, and the viewport a recorded point is checked against. */
 function screenOf(observation: AgentObservation, appOrigin: string | undefined): ObservedScreen {
   const metadata = {
     viewport: { width: observation.viewport.width, height: observation.viewport.height },

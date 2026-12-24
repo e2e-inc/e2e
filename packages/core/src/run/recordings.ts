@@ -1,31 +1,57 @@
-/**
- * The engine's one video recorder, shared by the attempt's `video` and the
- * spans a test records with `screen.startRecording()` / `screen.stopRecording()`.
- * Both ride the engine's `startVideo` / `stopVideo`, so only one may hold the
- * recorder at a time: a span refuses to start while the attempt's video
- * records, and the attempt's video never collects a span's segments. A span
- * is moved out of the engine's `video/` directory into `recordings/` as soon
- * as it stops, so the next span or the attempt's video never overwrites it.
- */
-
-import { mkdirSync, renameSync } from 'node:fs';
+import { lstatSync, mkdirSync, renameSync } from 'node:fs';
 import path from 'node:path';
 import { hostedVideoUrl } from '../internal/urls.ts';
 import { diagnosticCall, EngineError, type EngineCall, type SessionVideoSegment, type TargetSession } from '../engine/surface.ts';
 import { ConfigurationError, TestError } from '../internal/errors.ts';
+import { realmSlot } from '../internal/realm-slot.ts';
 import type { RecordedVideo } from '../types.ts';
 import { artifactFile } from './artifacts.ts';
 import type { ArtifactSink } from './client.ts';
+import { processHasSeenAppSecret } from './secrecy.ts';
 
-/** A span `screen.startRecording` started: its number in the attempt and its file name stem. */
+interface RecordingFacts {
+  readonly file: string;
+  readonly stamp: string;
+  readonly capturedMs: number;
+  readonly http: boolean;
+}
+
+const recordingsSlot = realmSlot<WeakMap<readonly RecordedVideo[], RecordingFacts>>('e2e.recordingFacts.v1');
+
+function recordingFacts(): WeakMap<readonly RecordedVideo[], RecordingFacts> {
+  let facts = recordingsSlot.get(globalThis);
+  if (facts === undefined) {
+    facts = new WeakMap();
+    recordingsSlot.set(globalThis, facts);
+  }
+  return facts;
+}
+
+function recordingStamp(file: string): string | undefined {
+  try {
+    const stat = lstatSync(file, { bigint: true });
+    return stat.isFile() ? [stat.dev, stat.ino, stat.size, stat.ctimeNs].join('/') : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function recordedVideoInfo(videos: readonly RecordedVideo[]) {
+  const saved = recordingFacts().get(videos);
+  if (saved === undefined || videos.length !== 1) return undefined;
+  const [video] = videos;
+  if (video === undefined || !('path' in video) || video.path !== saved.file) return undefined;
+  if (recordingStamp(saved.file) !== saved.stamp) return undefined;
+  return { file: saved.file, capturedMs: saved.capturedMs, http: saved.http, hasAppSecrets: processHasSeenAppSecret() };
+}
+
 interface Span {
   readonly index: number;
   readonly stem: string;
 }
 
-/** Who holds the session's recorder, and how many spans it recorded. */
 class SessionRecordings {
-  private holder: 'attempt' | Span | undefined;
+  private holder: 'attempt' | 'stopping' | Span | undefined;
   private spans = 0;
 
   constructor(
@@ -33,33 +59,20 @@ class SessionRecordings {
     private readonly targetName: string,
   ) {}
 
-  /** True while a span records, so the attempt's end can stop it. */
   get spanRunning(): boolean {
-    return this.holder !== undefined && this.holder !== 'attempt';
+    return typeof this.holder === 'object';
   }
 
-  /**
-   * Starts the attempt's video. The recorder counts as held from the call
-   * on, even when the start fails: the engine may still be recording, and
-   * the attempt's close stops it either way. The harness's own call, not a
-   * step, so a failure the engine reported on open stays for the first step.
-   */
   async startAttemptVideo(operation: EngineCall): Promise<void> {
     this.holder = 'attempt';
     await this.session.artifacts.startVideo!(diagnosticCall(operation));
   }
 
-  /** Stops the attempt's video and returns its segments; with `discard`, a recording handed over as data is never written. */
   async stopAttemptVideo(operation: EngineCall, options?: { readonly discard?: boolean }): Promise<readonly SessionVideoSegment[]> {
     if (this.holder === 'attempt') this.holder = undefined;
     return this.session.artifacts.stopVideo!(operation, options);
   }
 
-  /**
-   * Starts a span. Refused when the engine records no video, while the
-   * attempt's video records, and while another span records. A start that
-   * fails is stopped, so the next one begins from nothing.
-   */
   async startSpan(name: string | undefined, operation: EngineCall): Promise<void> {
     const { startVideo, stopVideo } = this.session.artifacts;
     if (startVideo === undefined || stopVideo === undefined) {
@@ -87,19 +100,19 @@ class SessionRecordings {
     this.spans = index;
   }
 
-  /**
-   * Stops the running span, moves its files into `recordings/`, and
-   * registers each file or link as a video artifact; returns their artifact
-   * ids and what the test sees, absolute paths and links in play order.
-   */
   async stopSpan(operation: EngineCall, sink: ArtifactSink): Promise<{ readonly ids: readonly string[]; readonly videos: readonly [RecordedVideo, ...RecordedVideo[]] }> {
     const span = this.holder;
-    if (span === undefined || span === 'attempt') {
+    if (typeof span !== 'object') {
       throw new TestError('INVALID_ARGUMENT', 'screen.stopRecording(): no recording is running; call screen.startRecording() first');
     }
-    this.holder = undefined;
-    const segments = await this.session.artifacts.stopVideo!(operation);
-    // Every file is checked before the first one moves, so a refused path leaves none half-moved.
+    this.holder = 'stopping';
+    const stopRequestedAt = Date.now();
+    let segments: readonly SessionVideoSegment[];
+    try {
+      segments = await this.session.artifacts.stopVideo!(operation);
+    } finally {
+      if (this.holder === 'stopping') this.holder = undefined;
+    }
     for (const segment of segments) if ('path' in segment) artifactFile(sink.dir, segment.path);
     const ids: string[] = [];
     const videos: RecordedVideo[] = [];
@@ -125,16 +138,25 @@ class SessionRecordings {
     if (first === undefined) {
       throw new TestError('ACTION_FAILED', 'nothing was shown while recording');
     }
-    return { ids, videos: [first, ...rest] };
+    const result: readonly [RecordedVideo, ...RecordedVideo[]] = [first, ...rest];
+    this.rememberSpan(result, stopRequestedAt);
+    return { ids, videos: result };
+  }
+
+  private rememberSpan(videos: readonly [RecordedVideo, ...RecordedVideo[]], stopRequestedAt: number): void {
+    const [video, ...others] = videos;
+    if (others.length > 0 || !('path' in video)) return;
+    const stamp = recordingStamp(video.path);
+    if (stamp === undefined) return;
+    const capturedMs = stopRequestedAt - Date.parse(video.startedAt);
+    const { baseUrl } = this.session;
+    const http = baseUrl !== undefined && /^https?:/.test(baseUrl.href);
+    recordingFacts().set(videos, { file: video.path, stamp, capturedMs, http });
   }
 }
 
 const recordingsBySession = new WeakMap<TargetSession, SessionRecordings>();
 
-/**
- * The recorder state of one session, created on first use and shared by
- * every attempt that borrows the session (a serial group's members).
- */
 export function sessionRecordings(session: TargetSession, targetName: string): SessionRecordings {
   let recordings = recordingsBySession.get(session);
   if (recordings === undefined) {
@@ -144,7 +166,6 @@ export function sessionRecordings(session: TargetSession, targetName: string): S
   return recordings;
 }
 
-/** A recording name as a file name stem: letters, digits, `-`, and `_`, at most 64 characters. */
 function fileStem(name: string | undefined): string {
   if (name !== undefined && typeof name !== 'string') {
     throw new TestError('INVALID_ARGUMENT', 'screen.startRecording(): name must be a string');

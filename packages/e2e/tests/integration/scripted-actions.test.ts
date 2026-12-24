@@ -1,9 +1,3 @@
-/**
- * Node actions, the keyboard, and the app hooks through the real runner
- * against the scripted engine: every action kind reaches the engine with the
- * ref and payload the test named, and navigation, restart, and storage clearing reach the session hooks.
- */
-
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { FAKE_APP_URL, type RecordedSessionCall } from '../helpers/fake-engine.ts';
@@ -76,10 +70,6 @@ test('app hooks reach the session', async ({ app, screen, context }) => {
 });
 `;
 
-/**
- * The fake's handle each test ran on: the file's two tests run in order on
- * one worker, and each opens one handle when it passes on its first attempt.
- */
 const ACTIONS_HANDLE = 0;
 const HOOKS_HANDLE = 1;
 
@@ -94,9 +84,9 @@ describe('scripted engine: actions and app hooks', () => {
     const fixtureOne = path.join(run.project.dir, 'fixtures', 'one.txt');
     expect(performs).toEqual([
       ['submit', { kind: 'tap' }],
-      ['submit', { kind: 'tap' }],
+      ['submit', { kind: 'tap', pointer: 'mouse' }],
       ['submit', { kind: 'doubleTap' }],
-      ['submit', { kind: 'doubleTap' }],
+      ['submit', { kind: 'doubleTap', pointer: 'mouse' }],
       ['submit', { kind: 'secondaryTap' }],
       ['submit', { kind: 'longPress' }],
       ['submit', { kind: 'longPress', durationMs: 800 }],

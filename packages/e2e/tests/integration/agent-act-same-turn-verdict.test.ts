@@ -1,20 +1,12 @@
-/**
- * A `complete_step` the model sends in the same turn as the step's last
- * action: it waits for that action instead of skipping it, ends the step
- * without a turn spent reading the result, and is refused when the action
- * failed or had no visible effect. A call after it in the turn never runs.
- * Real Playwright observations and actions on the fixture app.
- */
-
 import { tool, type ToolSet } from 'ai';
 import { z } from 'zod';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createToolLoopExecutor } from '@e2e-dev/core/lib/agent/tool-loop';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { installFakeLoopModel, loopCalls, nodeIdFor } from '../helpers/fake-loop-model.ts';
+import { cacheConfig, readEntries } from '../helpers/trace-cache.ts';
 import { resultByTitle, runProject } from '../helpers/run-project.ts';
 
-/** The counter suite, checking the count the step leaves behind. */
 function counterSuite(count: number): string {
   return `import { test, expect } from 'e2e';
 
@@ -55,12 +47,10 @@ test('runs the check', async ({ app, agent }) => {
 });
 `;
 
-/** A tool-loop executor whose only tool is `check`, as the project wrote it. */
 function checkExecutor(check: ToolSet[string]) {
   return createToolLoopExecutor({ name: 'check-only', buildPrompt: (ctx) => ctx.step.instruction, tools: () => ({ check }) });
 }
 
-/** An async iterable of `values`, then `error` thrown when one is given. */
 async function* outputs(values: readonly string[], error?: Error): AsyncGenerator<string> {
   for (const value of values) yield value;
   if (error !== undefined) throw error;
@@ -87,7 +77,7 @@ describe('a verdict sent in the same turn as the last action', () => {
     });
     const { outcome, project } = await runProject(
       { 'tests/counter.e2e.ts': COUNTER_SUITE },
-      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', agents: { default: { model } } } },
+      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', cache: 'off', agents: { default: { model } } } },
     );
     try {
       const result = resultByTitle(outcome, 'increments the counter');
@@ -98,8 +88,52 @@ describe('a verdict sent in the same turn as the last action', () => {
       expect(step.metrics!.actionSteps).toBe(1);
       expect(step.metrics!.modelCalls).toBe(1);
       expect(loopCalls).toHaveLength(1);
-      // The rule that tells the model it may do this goes out with every step.
       expect(loopCalls[0]!.system).toContain('send that action and then complete_step with status "passed" in one reply');
+    } finally {
+      project.cleanup();
+    }
+  }, 120_000);
+
+  it('rejects a wrong result and records a corrected node check without repeating the tap', async () => {
+    let node = '';
+    const model = installFakeLoopModel((call) => {
+      if (call.turn === 1) return [{ toolName: 'tap', input: { target: nodeIdFor(call.prompt, /button "Increment"/) } }];
+      if (call.turn === 2) node = nodeIdFor(call.lastToolResult, /status/);
+      const expected = call.turn === 2 ? '2' : '1';
+      return [{ toolName: 'complete_step', input: { ...PASSED, verify: [{ node, check: 'exact', expected }] } }];
+    });
+    const { outcome, project } = await runProject(
+      { 'tests/counter.e2e.ts': COUNTER_SUITE },
+      { appUrl: app.url, config: cacheConfig(model) },
+    );
+    try {
+      const result = resultByTitle(outcome, 'increments the counter');
+      expect(result.attempts.at(-1)!.error?.message ?? '').toBe('');
+      expect(loopCalls[2]?.lastToolResult).toContain('Rejected: check 1 (exact) failed');
+      expect(loopCalls[2]?.toolNames).toEqual(['complete_step', 'observe', 'screenshot']);
+      expect(loopCalls).toHaveLength(3);
+      const [recording] = await readEntries(project);
+      expect(recording?.entry.payload.actions).toHaveLength(1);
+      expect(recording?.entry.payload.verify).toMatchObject([{ check: 'exact', expected: '1' }]);
+      expect(recording?.entry.payload.verify[0]).not.toHaveProperty('node');
+    } finally {
+      project.cleanup();
+    }
+  }, 120_000);
+
+  it('does not cache a guessed result even when the guess happens to match', async () => {
+    const model = installFakeLoopModel((call) => [
+      { toolName: 'tap', input: { target: nodeIdFor(call.prompt, /button "Increment"/) } },
+      { toolName: 'complete_step', input: { ...PASSED, verify: [{ role: 'status', check: 'exact', expected: '1' }] } },
+    ]);
+    const { outcome, project } = await runProject(
+      { 'tests/counter.e2e.ts': COUNTER_SUITE },
+      { appUrl: app.url, config: cacheConfig(model) },
+    );
+    try {
+      expect(resultByTitle(outcome, 'increments the counter').status).toBe('passed');
+      expect(loopCalls).toHaveLength(1);
+      expect(await readEntries(project)).toEqual([]);
     } finally {
       project.cleanup();
     }
@@ -117,7 +151,7 @@ describe('a verdict sent in the same turn as the last action', () => {
     });
     const { outcome, project } = await runProject(
       { 'tests/dead-end.e2e.ts': DEAD_END_SUITE },
-      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', agents: { default: { model } } } },
+      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', cache: 'off', agents: { default: { model } } } },
     );
     try {
       const result = resultByTitle(outcome, 'taps the dead end button');
@@ -144,7 +178,7 @@ describe('a verdict sent in the same turn as the last action', () => {
     });
     const { outcome, project } = await runProject(
       { 'tests/continue.e2e.ts': CONTINUE_SUITE },
-      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', agents: { default: { model } } } },
+      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', cache: 'off', agents: { default: { model } } } },
     );
     try {
       const result = resultByTitle(outcome, 'taps through to the second view');
@@ -173,7 +207,7 @@ describe('a verdict sent in the same turn as the last action', () => {
     });
     const { outcome, project } = await runProject(
       { 'tests/counter.e2e.ts': COUNTER_SUITE },
-      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', agents: { default: { model } } } },
+      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', cache: 'off', agents: { default: { model } } } },
     );
     try {
       const result = resultByTitle(outcome, 'increments the counter');
@@ -204,7 +238,7 @@ describe('a verdict sent in the same turn as the last action', () => {
     });
     const { outcome, project } = await runProject(
       { 'tests/counter.e2e.ts': COUNTER_SUITE },
-      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', agents: { default: { model } } } },
+      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', cache: 'off', agents: { default: { model } } } },
     );
     try {
       const result = resultByTitle(outcome, 'increments the counter');
@@ -229,7 +263,7 @@ describe('a verdict sent in the same turn as the last action', () => {
     });
     const { outcome, project } = await runProject(
       { 'tests/counter.e2e.ts': counterSuite(0) },
-      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', agents: { default: { model } } } },
+      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', cache: 'off', agents: { default: { model } } } },
     );
     try {
       const result = resultByTitle(outcome, 'increments the counter');
@@ -259,7 +293,7 @@ describe('a verdict sent in the same turn as the last action', () => {
       const executor = checkExecutor(tool({ description: 'Run the check', inputSchema: z.object({}), execute }));
       const { outcome, project } = await runProject(
         { 'tests/check.e2e.ts': TOOL_SUITE },
-        { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', agents: { default: { model, executor } } } },
+        { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', cache: 'off', agents: { default: { model, executor } } } },
       );
       try {
         const result = resultByTitle(outcome, 'runs the check');
@@ -271,15 +305,27 @@ describe('a verdict sent in the same turn as the last action', () => {
       }
     }, 120_000);
 
-    it('takes the verdict after an iterable that ends well, and the model reads its last output', async () => {
+    it.each([
+      ['an iterable that ends well', tool({
+        description: 'Run the check',
+        inputSchema: z.object({}),
+        execute: () => outputs(['checking', 'all rows present']),
+      })],
+      ['an image result with no text', tool({
+        description: 'Check the screenshot',
+        inputSchema: z.object({}),
+        execute: () => ({ text: undefined, pixels: { data: new Uint8Array([0]) } }),
+        toModelOutput: () => ({ type: 'text', value: '1 image' }),
+      })],
+    ] as const)('takes the verdict after %s without another model call', async (_, check) => {
       const model = installFakeLoopModel((call) => {
         if (call.turn > 1) throw new Error(`unexpected turn ${String(call.turn)}: ${call.lastToolResult}`);
         return [{ toolName: 'check', input: {} }, { toolName: 'complete_step', input: PASSED }];
       });
-      const executor = checkExecutor(tool({ description: 'Run the check', inputSchema: z.object({}), execute: () => outputs(['checking', 'all rows present']) }));
+      const executor = checkExecutor(check);
       const { outcome, project } = await runProject(
         { 'tests/check.e2e.ts': TOOL_SUITE },
-        { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', agents: { default: { model, executor } } } },
+        { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', cache: 'off', agents: { default: { model, executor } } } },
       );
       try {
         const result = resultByTitle(outcome, 'runs the check');

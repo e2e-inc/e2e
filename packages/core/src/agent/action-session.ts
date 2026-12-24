@@ -1,4 +1,3 @@
-import { isFileApp } from '../config/app.ts';
 import type { AgentParams } from '../types.ts';
 import { redactParams, validateParams } from './act-validation.ts';
 import type { ActionContext } from './executor.ts';
@@ -13,7 +12,6 @@ interface ActionSessionOptions {
   readonly attachScreenshot?: ActionContext['attachScreenshot'];
 }
 
-/** Bind the action grammar and its observation history directly to the open app. */
 export function createActionSession(runtime: AgentContext, options: ActionSessionOptions) {
   const { projected, secrets, templates } = validateParams(options.params, 'session', runtime.config);
   const params = projected === undefined ? undefined : redactParams(projected, templates, runtime.redact, 'session').params;
@@ -27,7 +25,7 @@ export function createActionSession(runtime: AgentContext, options: ActionSessio
       ...(options.callSignal === undefined ? {} : { callSignal: options.callSignal }),
     },
     observation: {
-      pixelsAllowed: !isFileApp(runtime.app),
+      pixelsAllowed: !runtime.engine.session.fileApp,
       maxObservationBytes: runtime.config.agent.maxObservationBytes,
       maxInputTokens: runtime.config.agent.maxInputTokens,
     },

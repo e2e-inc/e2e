@@ -1,23 +1,16 @@
-/**
- * CSS generated content names a control as the browser names it, and an
- * icon font's private-use glyph never does: the tree and the role locator
- * agree on `button "Sign in"` for Font Awesome's `<i class="fa-sign-in">`, on
- * `button "→ Next"` for a real character, and on a glyph between two words
- * as a space. A glyph-only link reads as its title, the word a person
- * hovering it sees, though the browser names it by the glyph.
- */
-
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { EngineCall, LocatorExpression, SemanticNode } from '@e2e-dev/core/engine';
 import { web } from '../../src/index.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
-import { testPage, appAt, call, openHandle, startWorker, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
+import { testPage, call, openHandle, startWorker, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
 const PAGE = `
   <style>
     .next::before { content: "\\2192"; }
     .glyph::before { content: "\\f090"; }
     .badge::after { content: attr(data-count) " new"; }
+    .close { content: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16'/%3E") / "Dismiss"; }
+    .unread::after { content: radial-gradient(circle, red 50%, transparent 55%) / "unread"; display: inline-block; width: 10px; height: 10px; }
   </style>
   <button><i class="next"> Next</i></button>
   <button><i class="glyph"> Sign in</i></button>
@@ -25,6 +18,11 @@ const PAGE = `
   <a href="/leave" title="Sign out"><i class="glyph"></i></a>
   <a href="/bare"><i class="glyph"></i></a>
   <button>Log<i class="glyph"></i>out</button>
+  <a href="/de" lang="de">Straße ändern</a>
+  <a href="/tr" lang="tr">ışık ayarları</a>
+  <button>비밀&#x200b;번호</button>
+  <button><span class="close">Hidden</span></button>
+  <button class="unread">Support</button>
   <label class="next">Email <input></label>
   <label><i class="glyph"></i> Phone <input></label>
   <h2 data-testid="don't">Don't "quote" a &gt;&gt; b</h2>
@@ -34,7 +32,6 @@ function operation(): EngineCall {
   return call({ timeoutMs: 30_000 });
 }
 
-/** A role query, with a string name when one is given. */
 function byRole(role: string, name?: string, exact = true): LocatorExpression {
   return {
     kind: 'query',
@@ -54,7 +51,7 @@ function flatten(node: SemanticNode, out: SemanticNode[] = []): SemanticNode[] {
 
 describe('names with CSS generated content', () => {
   let app: FixtureApp;
-  const engine = web();
+  const engine = web({ app: { url: 'http://127.0.0.1/' } });
   let worker: AnyWorker | undefined;
   let opened: OpenedHandle | undefined;
   let handle: AnySurface;
@@ -63,7 +60,7 @@ describe('names with CSS generated content', () => {
 
   beforeAll(async () => {
     app = await startFixtureApp();
-    ({ worker } = await startWorker(engine, { app: appAt(undefined, { site: new URL(app.url).hostname }) }));
+    ({ worker } = await startWorker(engine));
     opened = await openHandle(worker);
     handle = opened.handle;
     await handle.navigate({ url: `${app.url}/login` }, op);
@@ -86,6 +83,11 @@ describe('names with CSS generated content', () => {
       ['link', 'Sign out'],
       ['link', undefined],
       ['button', 'Log out'],
+      ['link', 'Straße ändern'],
+      ['link', 'ışık ayarları'],
+      ['button', '비밀\u200b번호'],
+      ['button', 'Dismiss'],
+      ['button', 'Support unread'],
     ]);
   });
 
@@ -94,6 +96,8 @@ describe('names with CSS generated content', () => {
     expect(await names(byRole('button', 'Sign in'))).toEqual(['Sign in']);
     expect(await names(byRole('link', 'Inbox3 new'))).toEqual(['Inbox3 new']);
     expect(await names(byRole('button', 'Log out'))).toEqual(['Log out']);
+    expect(await names(byRole('button', 'Dismiss'))).toEqual(['Dismiss']);
+    expect(await names(byRole('button', 'Support unread'))).toEqual(['Support unread']);
   });
 
   it('matches a substring across a glyph and stays exact where asked', async () => {
@@ -101,6 +105,14 @@ describe('names with CSS generated content', () => {
     expect(await names(byRole('button', 'Sign'))).toEqual([]);
     expect(await names(byRole('button', 'Next'))).toEqual([]);
     expect(await names(byRole('link', 'new', false))).toEqual(['Inbox3 new']);
+    expect(await names(byRole('link', 'STRASSE', false))).toEqual(['Straße ändern']);
+    expect(await names(byRole('link', 'IŞIK', false))).toEqual(['ışık ayarları']);
+  });
+
+  it('drops a zero-width space or soft hyphen from the query name, as from the name it matches', async () => {
+    expect(await names(byRole('button', '비밀\u200b번호'))).toEqual(['비밀\u200b번호']);
+    expect(await names(byRole('button', '비밀\u200b번', false))).toEqual(['비밀\u200b번호']);
+    expect(await names(byRole('button', '비\u00ad밀번호'))).toEqual(['비밀\u200b번호']);
   });
 
   it('matches a name with quotes and >> however the query is chained', async () => {

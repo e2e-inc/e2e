@@ -1,10 +1,5 @@
-/**
- * `browserstack()` against a stubbed `@e2e-dev/mobile/lease`: the options it
- * refuses, the selectors and credentials it leases with, and the app upload.
- * The lease lifecycle is `@e2e-dev/mobile`'s, tested there.
- * `recording.test.ts` covers `record`.
- */
-
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import type { DeviceLease, DeviceReleaseContext, DeviceRequest } from '@e2e-dev/mobile';
 import type { AgentDeviceLeaseOptions, AgentDeviceLeaseRequest } from '@e2e-dev/mobile/lease';
@@ -36,7 +31,6 @@ beforeEach(() => {
   vi.clearAllMocks();
   let leases = 0;
   mocks.acquire.mockImplementation(async (_request: DeviceRequest, { selectors }: AgentDeviceLeaseRequest): Promise<DeviceLease> => ({ id: `lease-${++leases}`, client: { ...selectors } }));
-  // A test that fails before using its queued answers must not hand them to the next one.
   mocks.upload.mockReset().mockResolvedValue('bs://UPLOADED');
 });
 
@@ -84,7 +78,7 @@ describe('browserstack()', () => {
     expect(leased()).toEqual({
       env: { BROWSERSTACK_USERNAME: 'ada', BROWSERSTACK_ACCESS_KEY: 'bs-key' },
       summary: 'Google Pixel 9, android 16.0; session e2e-run-1-android-2 reserved',
-      prepareHome: mocks.install,
+      prepareHome: expect.any(Function),
       selectors: {
         device: 'Google Pixel 9',
         providerOsVersion: '16.0',
@@ -94,6 +88,8 @@ describe('browserstack()', () => {
         providerSessionName: 'e2e-run-1-android-2',
       },
     });
+    await leased().prepareHome?.('/home');
+    expect(mocks.install).toHaveBeenCalledWith('/home');
     await provider.release(lease, context);
     expect(mocks.release).toHaveBeenCalledWith(lease, context);
   });
@@ -151,8 +147,8 @@ describe('browserstack()', () => {
     expect(mocks.acquire).not.toHaveBeenCalled();
   });
 
-  it("refuses the target's app.appPath, since BrowserStack installs `app`", async () => {
-    await expect(browserstack(options).acquire(request({ appPath: join(ROOT, 'build', 'app.apk') }))).rejects.toThrow("BrowserStack installs the app from `app`; leave the target's `app.appPath` out");
+  it("refuses the engine's app.appPath, since BrowserStack installs `app`", async () => {
+    await expect(browserstack(options).acquire(request({ appPath: join(ROOT, 'build', 'app.apk') }))).rejects.toThrow("BrowserStack installs the app from `app`; leave the engine's `app.appPath` out");
     expect(mocks.acquire).not.toHaveBeenCalled();
   });
 
@@ -276,5 +272,119 @@ describe('browserstack()', () => {
     await browserstack(options).acquire(request());
     await browserstack({ ...options, app: 'build/app.apk' }).acquire(request());
     expect(mocks.upload).not.toHaveBeenCalled();
+  });
+
+  it('refuses localIdentifier without local: true with INVALID_CONFIG', () => {
+    expect(() => browserstack({ ...options, localIdentifier: 'ci-1' })).toThrow(
+      expect.objectContaining({ code: 'INVALID_CONFIG', message: 'browserstack: `localIdentifier` requires `local: true`' }),
+    );
+    expect(() => browserstack({ ...options, local: false, localIdentifier: 'ci-1' })).toThrow(
+      expect.objectContaining({ code: 'INVALID_CONFIG', message: 'browserstack: `localIdentifier` requires `local: true`' }),
+    );
+  });
+
+  it('injects bstack:options.local and localIdentifier through a loopback WebDriver proxy and closes it after release', async () => {
+    const received: { method: string; url: string; auth: string | undefined; body: unknown }[] = [];
+    const upstream = createServer((req: IncomingMessage, res: ServerResponse) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (chunk: Buffer) => chunks.push(chunk));
+      req.on('end', () => {
+        const raw = Buffer.concat(chunks).toString('utf8');
+        received.push({
+          method: req.method ?? '',
+          url: req.url ?? '',
+          auth: req.headers.authorization,
+          body: raw === '' ? undefined : (JSON.parse(raw) as unknown),
+        });
+        const payload = JSON.stringify({ value: { sessionId: 'bs-sess-1', capabilities: {} } });
+        res.writeHead(200, { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(payload)) });
+        res.end(payload);
+      });
+    });
+    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+    const upstreamPort = (upstream.address() as AddressInfo).port;
+    const upstreamEndpoint = `http://127.0.0.1:${upstreamPort}/wd/hub/`;
+
+    try {
+      const provider = browserstack({ ...options, local: true, localIdentifier: 'ci-runner-1' });
+      const lease = await provider.acquire(request({ env: { ...env, BROWSERSTACK_WEBDRIVER_ENDPOINT: upstreamEndpoint } }));
+      const proxyEndpoint = leased().env['BROWSERSTACK_WEBDRIVER_ENDPOINT'];
+      expect(proxyEndpoint).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/$/);
+
+      const auth = `Basic ${Buffer.from('ada:bs-key').toString('base64')}`;
+      const sessionRes = await fetch(new URL('session', proxyEndpoint), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: auth },
+        body: JSON.stringify({
+          capabilities: {
+            alwaysMatch: {
+              platformName: 'Android',
+              'appium:deviceName': 'Google Pixel 9',
+              'bstack:options': { projectName: 'e2e', buildName: 'run-1', sessionName: 'e2e-run-1-android-1' },
+            },
+          },
+        }),
+      });
+      expect(sessionRes.status).toBe(200);
+      expect(received[0]).toEqual({
+        method: 'POST',
+        url: '/wd/hub/session',
+        auth,
+        body: {
+          capabilities: {
+            alwaysMatch: {
+              platformName: 'Android',
+              'appium:deviceName': 'Google Pixel 9',
+              'bstack:options': {
+                projectName: 'e2e',
+                buildName: 'run-1',
+                sessionName: 'e2e-run-1-android-1',
+                local: true,
+                localIdentifier: 'ci-runner-1',
+              },
+            },
+          },
+        },
+      });
+
+      const shotRes = await fetch(new URL('session/bs-sess-1/screenshot', proxyEndpoint));
+      expect(shotRes.status).toBe(200);
+      expect(received[1]).toEqual({ method: 'GET', url: '/wd/hub/session/bs-sess-1/screenshot', auth: undefined, body: undefined });
+
+      const ssrfOriginRes = await fetch(`${proxyEndpoint}https:attacker.example/wd/hub/session`);
+      expect(ssrfOriginRes.status).toBe(502);
+      expect(await ssrfOriginRes.text()).toContain('outside the BrowserStack endpoint');
+      const ssrfPathRes = await fetch(`${proxyEndpoint}http://127.0.0.1:${upstreamPort}/other`);
+      expect(ssrfPathRes.status).toBe(502);
+      expect(await ssrfPathRes.text()).toContain('outside the BrowserStack endpoint');
+      expect(received).toHaveLength(2);
+
+      let releaseDeleteStatus: number | undefined;
+      mocks.release.mockImplementationOnce(async () => {
+        const delRes = await fetch(new URL('session/bs-sess-1', proxyEndpoint), { method: 'DELETE' });
+        releaseDeleteStatus = delRes.status;
+      });
+      await provider.release(lease, context);
+      expect(releaseDeleteStatus).toBe(200);
+      expect(received[2]).toEqual({ method: 'DELETE', url: '/wd/hub/session/bs-sess-1', auth: undefined, body: undefined });
+      await expect(fetch(new URL('session/bs-sess-1', proxyEndpoint))).rejects.toThrow();
+    } finally {
+      await new Promise<void>((resolve) => {
+        upstream.close(() => resolve());
+        upstream.closeAllConnections();
+      });
+    }
+  });
+
+  it('closes the local proxy when lease allocation fails and refuses cleartext remote WebDriver endpoints', async () => {
+    mocks.acquire.mockRejectedValueOnce(new Error('lease failed'));
+    await expect(browserstack({ ...options, local: true }).acquire(request())).rejects.toThrow('lease failed');
+    const proxyEndpoint = leased().env['BROWSERSTACK_WEBDRIVER_ENDPOINT'];
+    expect(proxyEndpoint).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/$/);
+    await expect(fetch(new URL('session', proxyEndpoint))).rejects.toThrow();
+
+    await expect(
+      browserstack({ ...options, local: true }).acquire(request({ env: { ...env, BROWSERSTACK_WEBDRIVER_ENDPOINT: 'http://hub.example.com/wd/hub/' } })),
+    ).rejects.toThrow(expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringContaining('cleartext http') }));
   });
 });

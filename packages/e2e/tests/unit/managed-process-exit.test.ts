@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
 import { ManagedProcess } from '../../src/run/managed-process.ts';
 
-/** Whether the operating system still sees the managed child. */
 function processRunning(pid: number): boolean {
   try {
     process.kill(pid, 0);
@@ -22,7 +21,6 @@ describe('ManagedProcess exit during readiness', () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'e2e-readiness-exit-'));
     const pidFile = path.join(dir, 'pid');
     const unexpectedExit = vi.fn();
-    const ready = vi.fn();
     let probes = 0;
     vi.stubGlobal('fetch', vi.fn(async () => {
       probes += 1;
@@ -33,17 +31,16 @@ describe('ManagedProcess exit during readiness', () => {
       await expect.poll(() => processRunning(pid)).toBe(false);
       return new Response('ready');
     }));
-    const app = new ManagedProcess('app.command', {
+    const app = new ManagedProcess('command', {
       executable: process.execPath,
       args: ['-e', "require('node:fs').writeFileSync('pid', String(process.pid)); setInterval(() => {}, 1000);"],
       startupTimeout: 5000,
       shutdownTimeout: 1000,
-    }, dir, { readyUrl: 'http://127.0.0.1:1/' }, { ready, unexpectedExit });
+    }, dir, 'http://127.0.0.1:1/', { unexpectedExit });
     try {
       const failure: unknown = await app.start().catch((error: unknown) => error);
       expect(failure).toBeInstanceOf(InfrastructureError);
       expect(failure).toMatchObject({ code: 'APP_UNREACHABLE', message: expect.stringContaining('before becoming ready') });
-      expect(ready).not.toHaveBeenCalled();
       expect(unexpectedExit).not.toHaveBeenCalled();
     } finally {
       await app.stop();

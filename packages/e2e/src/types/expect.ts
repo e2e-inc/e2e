@@ -1,10 +1,5 @@
-/**
- * The types of `expect`: the locator, screen, value, poll, and `toPass`
- * matchers. Re-exported from the package entry.
- */
-
-import type { VideoWindow } from '../experimental/video-media.ts';
-import type { VideoAssertionOptions } from '../experimental/video-review.ts';
+import type { VideoWindow } from '../expect/video-media.ts';
+import type { VideoAssertionOptions } from '../expect/video-review.ts';
 import type { ScreenScreenshotOptions, Locator, PassOptions, Role, RoleAlias, Screen, ScreenshotOptions, StandardSchemaV1, TextMatch, WebResponse, WindowScreen } from '@e2e-dev/core/lib/types';
 
 export type { VideoWindow, VideoAssertionOptions };
@@ -207,12 +202,13 @@ export interface ValueExpectation<T> {
    */
   toMatchSchema<Schema extends StandardSchemaV1>(schema: Schema): StandardSchemaV1.InferOutput<Schema>;
   /**
-   * Requires a `WebResponse` whose status is 2xx (200 to 299), as `request`,
-   * `waitForResponse`, and `route.fetch()` return it. The failure names the
-   * status and the URL's origin and path; the body is never read. A value
-   * typed `unknown`, a rejection among them, is checked when the test runs.
+   * Requires a response whose status is 2xx (200 to 299): the Fetch
+   * `Response` `request` returns, or the `WebResponse` `waitForResponse` and
+   * `route.fetch()` return. The failure names the status and the URL's origin
+   * and path; the body is never read. A value typed `unknown`, a rejection
+   * among them, is checked when the test runs.
    */
-  toBeOK(...valueIsNotAResponse: [unknown] extends [T] ? [] : [T] extends [WebResponse] ? [] : [never]): void;
+  toBeOK(...valueIsNotAResponse: [unknown] extends [T] ? [] : [T] extends [Response | WebResponse] ? [] : [never]): void;
 }
 
 /** The names of the value matchers, every key of `ValueExpectation` but `not`, `resolves`, and `rejects`. */
@@ -265,7 +261,7 @@ export interface PollOptions {
 }
 
 type VideoMatcher = {
-  /** Experimental. Check the recorded action once using native video review with explicit upload consent. */
+  /** Experimental. Reviews the recorded action once against a reference, using native video with explicit upload consent. */
   toHaveVideo(options: VideoAssertionOptions): Promise<void>;
 };
 

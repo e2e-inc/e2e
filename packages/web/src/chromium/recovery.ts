@@ -1,12 +1,15 @@
-import { callAborted, EngineError } from '@e2e-dev/core/engine';
+import { callAborted, EngineError, sleep } from '@e2e-dev/core/engine';
 import { CLOSED_SHADOW_ROOTS_KEY, REGISTRY_KEY } from '@e2e-dev/dom';
 import type { Protocol } from 'devtools-protocol';
-import type { CdpTarget } from '../browser-connection.ts';
+import type { CdpEndpointResolver } from '../browser-connection.ts';
 import { withConnectionBudget, type ConnectionBudget } from '../operation-budget.ts';
 import type { Connection, Session } from './cdp/connection.ts';
+import { closedWhileAttaching, isDisconnectedError, isNavigationRaceError } from './errors.ts';
 import { connectChromium, type LaunchedChromium } from './launch.ts';
+import { withOwnBuiltins } from './own-builtins.ts';
+import { addReaderScripts, paintsWithoutWorld, usesIsolatedEngine, WORLD_NAME, type CdpPage } from './page.ts';
 
-export type CdpEndpointResolver = (signal: AbortSignal) => string | CdpTarget | Promise<string | CdpTarget>;
+const FRAME_RETRY_MS = 10;
 
 export interface CdpTargetIdentity {
   readonly targetId: string;
@@ -27,12 +30,14 @@ export interface CdpSessionBinding {
   readonly identity: CdpPersistentIdentity;
 }
 
-/** Never substitute a new context or document when recovery cannot prove its identity. */
-function recoveryFailed(detail: string): EngineError {
+export function recoveryFailed(detail: string): EngineError {
   return new EngineError('ENGINE_FAILURE', `CDP recovery failed: ${detail}`, { retryable: false });
 }
 
-/** A surviving document would otherwise hand out the previous connection's node ids on its next read. */
+function trackingLost(): EngineError {
+  return recoveryFailed('closed shadow root tracking is unavailable after a document changed while disconnected; locators and secure-field masks need it');
+}
+
 function recoverDocument(shadowKey: string, registryKey: string): boolean {
   if (!(Symbol.for(shadowKey) in globalThis)) return false;
   const refs = Reflect.get(globalThis, Symbol.for(registryKey)) as Map<string, WeakRef<Element>> | undefined;
@@ -46,18 +51,22 @@ function recoverDocument(shadowKey: string, registryKey: string): boolean {
   return true;
 }
 
-/** Checks each document's main world, including frames running in other renderer processes. */
-async function verifyFrames(connection: Connection, session: Session): Promise<void> {
+async function verifyFrames(connection: Connection, session: Session, isolatedEngine: boolean): Promise<void> {
   const worlds = new Map<string, string>();
+  const defaultWorlds = new Set<string>();
   const children: Session[] = [];
   session.on('Target.attachedToTarget', ({ sessionId, targetInfo }) => {
     if (targetInfo.type === 'iframe') children.push(connection.session(sessionId));
   });
   session.on('Runtime.executionContextCreated', ({ context }) => {
     const data = context.auxData as { isDefault?: boolean; frameId?: string } | undefined;
-    if (data?.isDefault && data.frameId !== undefined) worlds.set(data.frameId, context.uniqueId);
+    const matches = isolatedEngine ? context.name === WORLD_NAME : data?.isDefault === true;
+    if (matches && data?.frameId !== undefined) worlds.set(data.frameId, context.uniqueId);
+    if (data?.isDefault === true && data.frameId !== undefined) defaultWorlds.add(data.frameId);
   });
   await Promise.all([
+    session.send('Page.enable'),
+    ...addReaderScripts(session, isolatedEngine, true),
     session.send('Runtime.enable'),
     session.send('Target.setAutoAttach', {
       autoAttach: true, flatten: true, waitForDebuggerOnStart: false, filter: [{ type: 'iframe' }],
@@ -65,20 +74,41 @@ async function verifyFrames(connection: Connection, session: Session): Promise<v
   ]);
   const { frameTree } = await session.send('Page.getFrameTree');
   const check = async ({ frame, childFrames }: Protocol.Page.FrameTree): Promise<void> => {
-    const uniqueContextId = worlds.get(frame.id);
-    const tracked = uniqueContextId !== undefined && await session.send('Runtime.evaluate', {
-      uniqueContextId, expression: `(${recoverDocument.toString()})(${JSON.stringify(CLOSED_SHADOW_ROOTS_KEY)}, ${JSON.stringify(REGISTRY_KEY)})`,
-    });
-    if (tracked && tracked.exceptionDetails) throw recoveryFailed('the document could not clear stale node references');
-    if (!tracked || tracked.result.value !== true) {
-      throw recoveryFailed('closed shadow root tracking is unavailable after a document changed while disconnected; locators and secure-field masks need it');
+    if (defaultWorlds.has(frame.id) || paintsWithoutWorld({ mainWorldId: undefined, url: frame.url })) {
+      const uniqueContextId = worlds.get(frame.id);
+      const tracked = uniqueContextId !== undefined && await session.send('Runtime.evaluate', {
+        uniqueContextId, expression: withOwnBuiltins(`(${recoverDocument.toString()})(${JSON.stringify(CLOSED_SHADOW_ROOTS_KEY)}, ${JSON.stringify(REGISTRY_KEY)})`),
+      });
+      if (tracked && tracked.exceptionDetails) throw recoveryFailed('the document could not clear stale node references');
+      if (!tracked || tracked.result.value !== true) {
+        throw trackingLost();
+      }
     }
     await Promise.all((childFrames ?? []).map(check));
   };
-  await Promise.all([check(frameTree), ...children.map((child) => verifyFrames(connection, child))]);
+  await Promise.all([check(frameTree), ...children.map((child) => verifyFrames(connection, child, isolatedEngine))]);
 }
 
-/** Resolves and verifies the dedicated browser before transferring ownership of the socket. */
+export async function verifyRecoveredPage(page: CdpPage, signal: AbortSignal): Promise<void> {
+  const verify = async (frameId: string): Promise<void> => {
+    for (;;) {
+      if (page.isClosed()) throw closedWhileAttaching();
+      const frame = page.frame(frameId);
+      if (frame === undefined || (frame.mainWorldId === undefined && !paintsWithoutWorld(frame))) return;
+      try {
+        const tracked = await page.evaluateEngineWorld<boolean>(frameId, (key: string) => Symbol.for(key) in globalThis, [CLOSED_SHADOW_ROOTS_KEY]);
+        if (tracked) return;
+      } catch (cause) {
+        if (!isNavigationRaceError(cause) && !isDisconnectedError(cause)) throw cause;
+        await sleep(FRAME_RETRY_MS, signal);
+        continue;
+      }
+      throw trackingLost();
+    }
+  };
+  await Promise.all(page.frames().map(({ frameId }) => verify(frameId)));
+}
+
 export function attachPersistentChromium(
   resolve: CdpEndpointResolver,
   budget: ConnectionBudget,
@@ -108,18 +138,33 @@ export function attachPersistentChromium(
       if (browserContextId !== previous.target.browserContextId || (browserContextId !== undefined && browserContextId !== contextId)) {
         throw recoveryFailed('the original page belongs to a different context');
       }
-      // A background tab may have closed. Never inspect a page another client opened in its place.
       const owned = new Set([targetId, ...previous.otherTargetIds ?? []]);
       const pages = targetInfos.filter((info) => info.type === 'page' && owned.has(info.targetId));
+      const isolatedEngine = usesIsolatedEngine(await root.send('Browser.getVersion').catch(() => ({})));
+      const detachedIds = new Set<string>();
+      const offDetached = root.on('Target.detachedFromTarget', ({ sessionId }) => detachedIds.add(sessionId));
       await Promise.all(pages.map(async (page) => {
         if (page.browserContextId !== browserContextId) throw recoveryFailed('a page belongs to a different context');
-        const { sessionId } = await root.send('Target.attachToTarget', { targetId: page.targetId, flatten: true });
+        const gone = (cause: unknown): void => {
+          if (connection.isClosed()) throw cause;
+          if (page.targetId === targetId) throw recoveryFailed('the original page no longer exists');
+        };
+        let sessionId: string;
         try {
-          await verifyFrames(connection, connection.session(sessionId));
+          ({ sessionId } = await root.send('Target.attachToTarget', { targetId: page.targetId, flatten: true }));
+        } catch (cause) {
+          if (!isDisconnectedError(cause)) throw cause;
+          return gone(cause);
+        }
+        try {
+          await verifyFrames(connection, connection.session(sessionId), isolatedEngine);
+        } catch (cause) {
+          if (!detachedIds.has(sessionId)) throw cause;
+          gone(cause);
         } finally {
           await root.send('Target.detachFromTarget', { sessionId }).catch(() => undefined);
         }
-      }));
+      })).finally(offDetached);
       remaining();
       const target = {
         targetId, ...(browserContextId === undefined ? {} : { browserContextId }), ...(openerId === undefined ? {} : { openerId }),

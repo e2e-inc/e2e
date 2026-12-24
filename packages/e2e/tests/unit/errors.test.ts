@@ -62,6 +62,15 @@ describe('translateEngineError', () => {
     expect(translated).toBeInstanceOf(E2EError);
     expect(translated).toMatchObject({ category: 'test', code: 'INVALID_LOCATOR', message: 'bad selector' });
   });
+
+  it('says why an engine kept asking to read again, only for a wait that ran out on that', () => {
+    const reason = 'the window was read only in part';
+    const locator = ': getByRole("button")';
+    const stale = (message: string, waited: boolean) => translateEngineError(new EngineError('NODE_STALE', message, { retryable: true }), locator, waited);
+    expect(stale(reason, true)).toMatchObject({ category: 'test', code: 'LOCATOR_NOT_FOUND', message: `node became stale (${reason})${locator}` });
+    expect(stale(reason, false).message).toBe(`node became stale${locator}`);
+    expect(stale('', true).message).toBe(`node became stale${locator}`);
+  });
 });
 
 describe('exit code mapping', () => {
@@ -88,15 +97,18 @@ describe('classifyError', () => {
     expect(classifyError('string failure').category).toBe('test');
   });
 
-  it('appends the cause chain to a plain error, the way fetch reports a refused connection', () => {
+  it('keeps refused-connection details in direct aggregates and the fetch cause chain', () => {
     const refused = Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:3000'), { code: 'ECONNREFUSED' });
     expect(classifyError(new TypeError('fetch failed', { cause: refused })).message).toBe(
       'fetch failed: connect ECONNREFUSED 127.0.0.1:3000',
     );
-    // Node reports a dual-stack failure as an aggregate whose members carry the detail.
     const aggregate = new AggregateError(
       [Object.assign(new Error(''), { code: 'ECONNREFUSED' }), new Error('connect ECONNREFUSED ::1:3000')],
       '',
+    );
+    expect(classifyError(aggregate).message).toBe('ECONNREFUSED; connect ECONNREFUSED ::1:3000');
+    expect(classifyError(new AggregateError(aggregate.errors, 'All promises were rejected')).message).toBe(
+      'All promises were rejected: ECONNREFUSED; connect ECONNREFUSED ::1:3000',
     );
     expect(classifyError(new TypeError('fetch failed', { cause: aggregate })).message).toBe(
       'fetch failed: ECONNREFUSED; connect ECONNREFUSED ::1:3000',
@@ -105,6 +117,26 @@ describe('classifyError', () => {
     expect(messageWithCauses(new Error('outer', { cause: 'text' }))).toBe('outer: text');
     const deep = new Error('a', { cause: new Error('b', { cause: new Error('c', { cause: new Error('d', { cause: new Error('e') }) }) }) });
     expect(messageWithCauses(deep)).toBe('a: b: c: d');
+  });
+
+  it('keeps member causes and distinct connection details in aggregates', () => {
+    const refused = new Error('connect ECONNREFUSED 127.0.0.1:80');
+    const fetch = new TypeError('fetch failed', { cause: refused });
+    expect(classifyError(new AggregateError([fetch], 'All promises were rejected')).message).toBe(
+      'All promises were rejected: fetch failed: connect ECONNREFUSED 127.0.0.1:80',
+    );
+    expect(classifyError(new AggregateError([refused], 'connect ECONNREFUSED 127.0.0.1:8000')).message).toBe(
+      'connect ECONNREFUSED 127.0.0.1:8000: connect ECONNREFUSED 127.0.0.1:80',
+    );
+  });
+
+  it('still classifies aggregates with cyclic, unprintable or long members', () => {
+    const failure = new AggregateError([Object.create(null), new Error('offline')], 'All promises were rejected');
+    failure.errors.push(failure);
+    expect(classifyError(failure).message).toContain('offline');
+    expect(classifyError(failure).message).toContain('All promises were rejected');
+    const long = 'x'.repeat(100_000);
+    expect(classifyError(new AggregateError([new Error(long)], 'outer')).message).toBe(`outer: ${long}`);
   });
 
   it('applies the canonical driver mapping to EngineErrors from any surface', () => {
@@ -156,7 +188,6 @@ describe('serializeError', () => {
   it('redacts a value the control-character strip would otherwise reassemble', () => {
     const secret = 'SECRET-value-9381';
     const redact = (text: string): string => text.split(secret).join('<secret:api-key>');
-    // A page can put an ANSI escape through the middle of a value; stripping it joins the halves back together.
     const split = 'SECRET-\u001b[31mvalue-9381';
     const error = new TestError('ASSERTION_FAILED', `the page showed ${split}`, { details: { observed: split } });
     const serialized = serializeError(error, { redact });
@@ -202,13 +233,12 @@ describe('sanitizeText', () => {
 
 describe('truncateUtf8', () => {
   it('never splits a four-byte code point and honors a zero budget', () => {
-    expect(truncateUtf8('a😀b', 4)).toBe('a'); // 😀 is 4 bytes; 1 + 4 > 4
+    expect(truncateUtf8('a😀b', 4)).toBe('a');
     expect(truncateUtf8('a😀b', 5)).toBe('a😀');
     expect(truncateUtf8('a😀b', 0)).toBe('');
   });
 });
 
-/** Frames as a stack keeps them when a timer rejected the work: none in the project. */
 const RUNNER_FRAMES = ['    at runNextTicks (node:internal/process/task_queues:65:5)', '    at listOnTimeout (node:internal/timers:644:9)'].join('\n');
 
 describe('error details', () => {
@@ -315,7 +345,6 @@ describe('redacting an error a program catches itself', () => {
   ])('never hands back a stack the redactor has not seen when %s has none', (_, make) => {
     const stackless = make();
     delete stackless.stack;
-    // Any stack captured during the copy has a frame in this file.
     const copy = redactedCopy(stackless, (text) => text.replaceAll(import.meta.filename, '<secret:workspace>'));
     expect(inspect(copy, { showHidden: true })).not.toContain(import.meta.filename);
   });

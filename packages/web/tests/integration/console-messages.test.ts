@@ -1,59 +1,35 @@
-/**
- * Tests the console messages and uncaught errors the web engine reports to
- * core as `console` and `pageError` events in a real browser, which
- * `app.logs`, `app.errors`, and each screen's `logs` and `errors` read.
- *
- * Each event has its level, its text, where it was logged from (1-based),
- * the parts of an error, and the tab it came from, frames and dedicated
- * workers included. On a persistent browser's first tab, events from
- * before the handle opened are not reported. Firefox and WebKit run where
- * Playwright's builds are installed.
- */
-
-import { existsSync } from 'node:fs';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { chromium, firefox, webkit, type Page } from 'playwright-core';
 import type { EngineCall, EngineEvent } from '@e2e-dev/core/engine';
-import { web, type BrowserName, type WebOptions } from '../../src/index.ts';
+import type { WebOptions } from '../../src/index.ts';
+import { connectClient, type ChromeClient, type HostTab } from '../helpers/cdp-client.ts';
 import { closeRemoteChrome, launchRemoteChrome, type RemoteChrome } from '../helpers/cdp-host.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
-import { appAt, call, driverOf, openHandle, startWorker, type Driver, type AnySurface, chromiumOf } from '../helpers/harness.ts';
+import { call, driverOf, openHandle, startWorker, type Driver, type AnySurface, chromiumOf } from '../helpers/harness.ts';
 
 type LogEvent = Extract<EngineEvent, { type: 'console' | 'pageError' }>;
 
 const TIMEOUTS = { action: 30_000, assertion: 5_000, test: 30_000 };
 
-/** A call on the tab shown. */
 function operation(): EngineCall {
   return call({ timeoutMs: 30_000 });
 }
 
-const extraBrowsers: readonly { name: BrowserName; installed: boolean }[] = [
-  { name: 'firefox', installed: existsSync(firefox.executablePath()) },
-  { name: 'webkit', installed: existsSync(webkit.executablePath()) },
-];
-
-/** The console messages and uncaught errors among what a handle reported. */
 function logsOf(events: readonly EngineEvent[]): LogEvent[] {
   return events.filter((event): event is LogEvent => event.type === 'console' || event.type === 'pageError');
 }
 
-/** The console messages among `entries`. */
 function consoleOf(entries: readonly LogEvent[]): Extract<LogEvent, { type: 'console' }>[] {
   return entries.filter((entry): entry is Extract<LogEvent, { type: 'console' }> => entry.type === 'console');
 }
 
-/** The uncaught errors among `entries`. */
 function errorsOf(entries: readonly LogEvent[]): Extract<LogEvent, { type: 'pageError' }>[] {
   return entries.filter((entry): entry is Extract<LogEvent, { type: 'pageError' }> => entry.type === 'pageError');
 }
 
-/** The text of each console message among `entries`, sorted. */
 function texts(entries: readonly LogEvent[]): string[] {
   return consoleOf(entries).map((entry) => entry.text).toSorted();
 }
 
-/** The message of each uncaught error among `entries`, sorted. */
 function messages(entries: readonly LogEvent[]): string[] {
   return errorsOf(entries).map((entry) => entry.error?.message ?? '').toSorted();
 }
@@ -64,7 +40,6 @@ describe('console messages and uncaught errors', () => {
   let screen: Driver['shown'];
   let remote: RemoteChrome | undefined;
   let events: EngineEvent[] = [];
-  /** The console messages and errors the open handle reported so far. */
   const entries = (): LogEvent[] => logsOf(events);
 
   beforeAll(async () => {
@@ -75,9 +50,8 @@ describe('console messages and uncaught errors', () => {
     await app.close();
   });
 
-  /** Starts a worker of `web(options)`, opens a handle that keeps what it reports in `events`, and gets its screen. */
-  async function start(options: WebOptions = {}): Promise<AnySurface> {
-    const { worker } = await startWorker(web(options), { app: appAt(app.url) });
+  async function start(options: Omit<WebOptions, 'app'> = {}): Promise<AnySurface> {
+    const { worker } = await startWorker({ app: { url: app.url }, ...options });
     const opened = await openHandle(worker);
     handle = opened.handle;
     events = opened.events;
@@ -85,17 +59,16 @@ describe('console messages and uncaught errors', () => {
     return opened.handle;
   }
 
-  /** Opens `url` on the screen `id` names, as `screen.navigate()` there does. */
   function navigateOn(opened: AnySurface, id: string, url: string): Promise<void> {
     return opened.navigate({ url }, { ...operation(), screenId: id });
   }
 
-  /** Opens a handle on a remote Chrome whose own tab first ran `prepare`. */
-  async function startPersistent(prepare: (tab: Page) => Promise<void>, options: WebOptions = {}): Promise<AnySurface> {
+  async function startPersistent(prepare: (tab: HostTab, host: ChromeClient) => Promise<void>, options: Omit<WebOptions, 'app'> = {}): Promise<AnySurface> {
     const chrome = await launchRemoteChrome();
     remote = chrome;
-    const host = await chromium.connectOverCDP(chrome.endpoint);
-    await prepare(host.contexts()[0]!.pages()[0]!);
+    const host = await connectClient(chrome.endpoint);
+    const [first] = await host.tabs();
+    await prepare(await host.attach(first!.targetId), host);
     await host.close();
     return await start({ ...options, connect: { cdpEndpoint: () => chrome.endpoint, reconnectEndpoint: () => chrome.endpoint } });
   }
@@ -137,6 +110,22 @@ describe('console messages and uncaught errors', () => {
     ]);
   });
 
+  it('lets the page collect an object it logged once Chromium\'s console history drops it', async () => {
+    const started = await start();
+    await screen.navigate('/console');
+    const { page } = chromiumOf(started).target(undefined);
+    await page.evaluateMainWorld(page.mainFrame, () => {
+      const record = { id: 1 };
+      console.debug('record', record);
+      Reflect.set(window, 'logged', new WeakRef(record));
+      for (let line = 0; line < 1000; line += 1) console.debug('filler');
+    });
+    await expect.poll(() => texts(entries()).filter((text) => text === 'filler')).toHaveLength(1000);
+
+    await page.session.send('HeapProfiler.collectGarbage');
+    expect(await page.evaluateMainWorld(page.mainFrame, () => (Reflect.get(window, 'logged') as WeakRef<object>).deref() === undefined)).toBe(true);
+  });
+
   it('reports thrown errors and unhandled rejections with their name, message, and stack', async () => {
     const started = await start();
     await screen.navigate('/page-errors');
@@ -165,6 +154,39 @@ describe('console messages and uncaught errors', () => {
     ]));
   });
 
+  it('reports a plain object or array by its properties and any other object as the browser describes it', async () => {
+    await start();
+    await screen.navigate('/');
+    const date = await screen.evaluate(() => {
+      const at = new Date(Date.UTC(2026, 0, 2, 3, 4, 5));
+      console.log('plain', { id: 7 }, [1, 'two']);
+      console.info('Filled', { qty: 10, price: 100, get value() { return this.qty * this.price; } });
+      console.log('at', at);
+      console.log('pattern', /^\d+$/g);
+      console.log('cache', new Map([['user', 1]]), new Set(['a', 'b']));
+      console.log('request', new URL('https://api.example.test/v1/orders?id=7'));
+      console.log('clicked', document.body);
+      console.log('pending', Promise.resolve(1));
+      console.log('wide', { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7 }, Array.from({ length: 101 }, () => 0));
+      document.body.className = 'a b';
+      console.log('indexed', '2026-10-03'.match(/(\d+)-(\d+)/), document.body.classList);
+      return String(at);
+    });
+
+    await expect.poll(() => texts(entries())).toEqual([
+      'Filled {qty: 10, price: 100, value: undefined}',
+      `at ${date}`,
+      'cache Map(1) Set(2)',
+      'clicked body',
+      'indexed [2026-10, 2026, 10] [a, b]',
+      'pattern /^\\d+$/g',
+      'pending Promise',
+      'plain {id: 7} [1, two]',
+      'request URL',
+      `wide {a: 1, b: 2, c: 3, d: 4, e: 5} [${Array.from({ length: 100 }, () => '0').join(', ')}]`,
+    ]);
+  });
+
   it('reports an Error with no stack frames in Chromium at once', async () => {
     await start();
     await screen.navigate('/');
@@ -179,6 +201,23 @@ describe('console messages and uncaught errors', () => {
     await expect.poll(() => errorsOf(entries()).map((entry) => entry.error), { timeout: 500 }).toEqual([{ name: 'SyntaxError', message: 'no frames', stack: '' }]);
   });
 
+  it('reports the name an Error inherits from its class apart from its message, and the own name of an error, even an empty one', async () => {
+    await start();
+    await screen.navigate('/');
+    await screen.evaluate((source) => {
+      document.body.append(Object.assign(document.createElement('script'), { textContent: source }));
+      return null;
+    }, "class DeviceError extends Error { get name() { return 'Media Error'; } }\nsetTimeout(() => { throw new DeviceError('Audio disconnected'); });\nsetTimeout(() => { throw new DeviceError('Audio disconnected: '.repeat(6)); });\nclass InvoiceExportError extends Error { name = ''; }\nsetTimeout(() => { throw new InvoiceExportError('Invoice is locked'); });\nfunction AxiosError(message, code, config, request, response) { Error.captureStackTrace(this, AxiosError); this.message = message; this.name = 'AxiosError'; this.code = code; this.config = config; this.request = request; this.response = response; this.status = response.status; }\nObject.setPrototypeOf(AxiosError.prototype, Error.prototype);\nsetTimeout(() => { throw { name: 'NetworkFailure', stack: 'NetworkFailure: remote trace' }; });\nsetTimeout(() => { void Promise.reject(new AxiosError('Request failed with status code 500', 'ERR_BAD_RESPONSE', { url: '/orders' }, {}, { status: 500 })); });");
+
+    await expect.poll(() => errorsOf(entries()).map((entry) => [entry.error?.name, entry.error?.message])).toEqual([
+      ['Media Error', 'Audio disconnected'],
+      ['Media Error', 'Audio disconnected: '.repeat(6)],
+      ['', 'Invoice is locked'],
+      ['', 'Object'],
+      ['AxiosError', 'AxiosError'],
+    ]);
+  });
+
   it('reports the values a worker throws and rejects with in Chromium at once', async () => {
     await start();
     await screen.navigate('/worker-throws');
@@ -190,7 +229,6 @@ describe('console messages and uncaught errors', () => {
   });
 
   it('reports the values a frame in another process throws without splitting strings', async () => {
-    // The remote Chrome puts each site in its own process, where the Chromium Playwright launches here does not.
     await startPersistent(async () => undefined);
     await screen.navigate('/');
     const burst = `${app.url.replace('127.0.0.1', 'localhost')}/thrown-burst`;
@@ -204,7 +242,6 @@ describe('console messages and uncaught errors', () => {
     await expect.poll(() => errorsOf(entries()), { timeout: 500 }).toHaveLength(101);
     expect(errorsOf(entries())[1]?.error).toEqual({ name: '', message: 'burst:1', stack: '' });
   });
-
 
   it('reports an empty rejection with a line of its own and an app\'s own "Failed to load resource" message', async () => {
     await start();
@@ -271,8 +308,8 @@ describe('console messages and uncaught errors', () => {
   it('reports nothing from before the attempt on a persistent browser while reporting init script entries', async () => {
     await startPersistent(async (tab) => {
       await tab.goto(`${app.url}/page-errors`);
-      await tab.evaluate(() => console.log('before the attempt'));
-      await expect.poll(() => tab.pageErrors({ filter: 'all' })).toHaveLength(2);
+      await tab.evaluate("console.log('before the attempt')");
+      await tab.uncaughtError(2);
     }, { initScripts: ["if (location.protocol === 'http:') { console.log('from init script'); throw new Error('from init script'); }"] });
     await screen.navigate('/');
     await screen.evaluate(() => {
@@ -287,7 +324,7 @@ describe('console messages and uncaught errors', () => {
   it('reports nothing the persistent tab\'s document logs or throws until it leaves', async () => {
     await startPersistent(async (tab) => {
       await tab.goto(`${app.url}/console-ticks`);
-      await expect.poll(() => tab.pageErrors({ filter: 'all' })).not.toHaveLength(0);
+      await tab.uncaughtError();
     });
     await screen.navigate('/');
     await screen.evaluate(() => {
@@ -299,7 +336,6 @@ describe('console messages and uncaught errors', () => {
     expect(messages(entries())).toEqual([]);
   });
 
-  /** Includes pages that belong to another CDP client. */
   async function paths(): Promise<string[]> {
     const { root } = chromiumOf(handle!).cookieJar();
     const { targetInfos } = await root.send('Target.getTargets');
@@ -307,12 +343,11 @@ describe('console messages and uncaught errors', () => {
   }
 
   it('reports nothing from another tab the persistent browser had open, across a reconnect too', async () => {
-    // Both tabs tick, since the browser does not say which of them it lists first, the one the attempt takes.
-    await startPersistent(async (tab) => {
-      const other = await tab.context().newPage();
+    await startPersistent(async (tab, host) => {
+      const other = await host.newTab();
       for (const each of [tab, other]) {
         await each.goto(`${app.url}/console-ticks`);
-        await expect.poll(() => each.pageErrors({ filter: 'all' })).not.toHaveLength(0);
+        await each.uncaughtError();
       }
     });
     await screen.navigate('/');
@@ -336,11 +371,11 @@ describe('console messages and uncaught errors', () => {
   it('reports nothing from a tab another client opens in the persistent browser during the attempt', async () => {
     await startPersistent(async () => undefined);
     await screen.navigate('/');
-    const host = await chromium.connectOverCDP(remote!.endpoint);
+    const host = await connectClient(remote!.endpoint);
     try {
-      const other = await host.contexts()[0]!.newPage();
+      const other = await host.newTab();
       await other.goto(`${app.url}/console-ticks`);
-      await expect.poll(() => other.pageErrors({ filter: 'all' })).not.toHaveLength(0);
+      await other.uncaughtError();
     } finally {
       await host.close();
     }
@@ -355,14 +390,13 @@ describe('console messages and uncaught errors', () => {
 
   it('opens a new tab, and reports what it logs, when the persistent browser\'s own tab closed and another client opened one', async () => {
     await startPersistent(async () => undefined);
-    const host = await chromium.connectOverCDP(remote!.endpoint);
+    const host = await connectClient(remote!.endpoint);
     try {
-      const context = host.contexts()[0]!;
-      const [own] = context.pages();
-      const other = await context.newPage();
+      const [own] = await host.tabs();
+      const other = await host.newTab();
       await other.goto(`${app.url}/console-ticks`);
-      await own!.close();
-      await expect.poll(() => other.pageErrors({ filter: 'all' })).not.toHaveLength(0);
+      await (await host.attach(own!.targetId)).close();
+      await other.uncaughtError();
     } finally {
       await host.close();
     }
@@ -382,11 +416,11 @@ describe('console messages and uncaught errors', () => {
     await startPersistent(async () => undefined);
     await screen.navigate('/');
     chromiumOf(handle!).target(undefined).page.connection.close();
-    const host = await chromium.connectOverCDP(remote!.endpoint);
+    const host = await connectClient(remote!.endpoint);
     try {
-      const other = await host.contexts()[0]!.newPage();
+      const other = await host.newTab();
       await other.goto(`${app.url}/console-ticks`);
-      await expect.poll(() => other.pageErrors({ filter: 'all' })).not.toHaveLength(0);
+      await other.uncaughtError();
     } finally {
       await host.close();
     }
@@ -402,16 +436,15 @@ describe('console messages and uncaught errors', () => {
   it('reports nothing from a tab that a tab of another client opens in the persistent browser', async () => {
     await startPersistent(async () => undefined);
     await screen.navigate('/');
-    const host = await chromium.connectOverCDP(remote!.endpoint);
+    const host = await connectClient(remote!.endpoint);
     try {
-      const context = host.contexts()[0]!;
-      const other = await context.newPage();
+      const other = await host.newTab();
       await other.goto(`${app.url}/`);
-      const [popup] = await Promise.all([
-        context.waitForEvent('page'),
-        other.evaluate((url) => { window.open(url); }, `${app.url}/console-ticks`),
-      ]);
-      await expect.poll(() => popup.pageErrors({ filter: 'all' })).not.toHaveLength(0);
+      const before = new Set((await host.tabs()).map(({ targetId }) => targetId));
+      await other.evaluate(`void window.open(${JSON.stringify(`${app.url}/console-ticks`)})`);
+      const opened = async () => (await host.tabs()).find(({ targetId }) => !before.has(targetId));
+      await expect.poll(opened).toBeDefined();
+      await (await host.attach((await opened())!.targetId)).uncaughtError();
     } finally {
       await host.close();
     }
@@ -436,55 +469,5 @@ describe('console messages and uncaught errors', () => {
 
     await expect.poll(() => entries().length).toBeGreaterThan(reconnected + 10);
     expect(entries().filter((entry) => entry.screenId !== primaryId || entry.firstScreen !== true)).toEqual([]);
-  });
-});
-
-describe.each(extraBrowsers)('console messages and uncaught errors in $name', ({ name, installed }) => {
-  let app: FixtureApp;
-  let handle: AnySurface;
-  let screen: Driver['shown'];
-  let events: EngineEvent[];
-
-  beforeAll(async () => {
-    if (!installed) return;
-    app = await startFixtureApp();
-    const { worker } = await startWorker(web({ browser: name }), { app: appAt(app.url) });
-    ({ handle, events } = await openHandle(worker));
-    screen = driverOf(handle, [], TIMEOUTS).shown;
-  });
-
-  afterAll(async () => {
-    if (!installed) return;
-    try {
-      await handle.worker.dispose({ signal: AbortSignal.timeout(30_000) });
-    } finally {
-      await app.close();
-    }
-  });
-
-  it.skipIf(!installed)('reports each console message with its level and location, and each thrown error and rejection', async () => {
-    await screen.navigate('/console');
-    await screen.navigate('/page-errors');
-    const { primaryId } = await handle.screens.list(operation());
-    const entries = (): LogEvent[] => logsOf(events);
-
-    await expect.poll(() => errorsOf(entries())).toHaveLength(2);
-    expect(consoleOf(entries()).map((entry) => [entry.level, entry.text])).toEqual(expect.arrayContaining([
-      ['info', 'ready'],
-      ['warning', 'slow'],
-      ['error', 'broken 42'],
-      ['debug', 'details'],
-    ]));
-    expect(consoleOf(entries()).find((entry) => entry.text === 'ready')?.location).toMatchObject({ url: `${app.url}/console`, line: 5 });
-    expect(errorsOf(entries()).map((entry) => [entry.error?.name, entry.error?.message]).toSorted()).toEqual(name === 'webkit'
-      ? [['TypeError', 'thrown'], ['Unhandled Promise Rejection', 'Error: rejected']]
-      : [['Error', 'rejected'], ['TypeError', 'thrown']]);
-    expect(entries().every((entry) => entry.screenId === primaryId && entry.firstScreen === true)).toBe(true);
-  });
-
-  it.skipIf(!installed)('reports a thrown string with a colon as its whole text', async () => {
-    await screen.navigate('/thrown-values');
-
-    await expect.poll(() => messages(logsOf(events))).toContain('token:hunter2');
   });
 });

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { gate } from '../helpers/gate.ts';
 
 const { killManagedProcessGroups, stopsSettled } = vi.hoisted(() => ({
   killManagedProcessGroups: vi.fn(),
@@ -10,14 +11,12 @@ vi.mock('../../src/run/managed-process.ts', async (importOriginal) => ({
   stopsSettled,
 }));
 
-/** `exitIfStopped`, `exitAfterGrace`, and `leaveWorkBehind` from fresh modules, so work one test leaves behind is not the next one's. */
 async function fresh() {
   vi.resetModules();
   const [{ exitAfterGrace, exitIfStopped }, { leaveWorkBehind }] = await Promise.all([import('../../src/cli/run-output.ts'), import('@e2e-dev/core/lib/internal/abandoned')]);
   return { exitAfterGrace, exitIfStopped, leaveWorkBehind };
 }
 
-/** Stdout and stderr backed up, as a slow pipe is: each write's callback waits in `pending` until the test releases it. */
 function backedUpTerminal(): { stream: 'stdout' | 'stderr'; release: () => void }[] {
   const pending: { stream: 'stdout' | 'stderr'; release: () => void }[] = [];
   for (const stream of ['stdout', 'stderr'] as const) {
@@ -30,7 +29,6 @@ function backedUpTerminal(): { stream: 'stdout' | 'stderr'; release: () => void 
   return pending;
 }
 
-/** Lets every pending callback and timer phase run. */
 async function settle(): Promise<void> {
   await new Promise((resolve) => setImmediate(resolve));
 }
@@ -62,6 +60,23 @@ describe('exitIfStopped', () => {
       expect(exit, `exit code ${code}`).toHaveBeenCalledOnce();
       vi.restoreAllMocks();
     }
+  });
+
+  it('lets a release still in flight finish before it exits after Ctrl-C', async () => {
+    const { exitIfStopped } = await fresh();
+    const pending = backedUpTerminal();
+    const release = gate();
+    stopsSettled.mockReturnValue(release.promise);
+    const exit = vi.fn();
+    process.exitCode = 130;
+    const exited = exitIfStopped(exit);
+    await settle();
+    expect(pending).toEqual([]);
+    release.open();
+    await settle();
+    for (const stream of pending) stream.release();
+    await exited;
+    expect(exit).toHaveBeenCalledOnce();
   });
 
   it('leaves the process to end on its own when nothing stopped it', async () => {

@@ -2,13 +2,13 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { RunEvent } from '../../src/index.ts';
-import { createFakeEngine, FAKE_APP } from '../helpers/fake-engine.ts';
+import { createFakeEngine } from '../helpers/fake-engine.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
 import { createProject, webTarget, workerFakeConfigSource, type FixtureProject } from '../helpers/run-project.ts';
 
 const runnerModule = new URL('../../dist/runner.js', import.meta.url).href;
-const { run } = (await import(runnerModule)) as typeof import('../../src/runner.ts');
+const { list, run } = (await import(runnerModule)) as typeof import('../../src/runner.ts');
 
 describe('public run', () => {
   let app: FixtureApp;
@@ -18,7 +18,6 @@ describe('public run', () => {
   afterAll(async () => { await app.close(); });
   afterEach(() => { for (const fixture of projects.splice(0)) fixture.cleanup(); });
 
-  /** Creates a fixture project retained until the test ends. */
   function project(files: Record<string, string>): FixtureProject {
     const created = createProject(files);
     projects.push(created);
@@ -53,10 +52,55 @@ test('home', async ({ screen }) => {
     assertValidReport(outcome.report);
   });
 
+  it('intersects a JSON selection with file arguments before deciding which tests are focused', async () => {
+    const fixture = project({
+      'tests/cart.e2e.ts': "import { test } from 'e2e'; test('cart', async () => {});",
+      'tests/login.e2e.ts': "import { test } from 'e2e'; test.only('login', async () => {});",
+      'tests/orders.e2e.ts': "import { test } from 'e2e'; test('orders', async () => {});",
+    });
+    const options = {
+      cwd: fixture.dir,
+      config: { targets: [{ engine: createFakeEngine().engine }] },
+      files: ['tests/cart.e2e.ts', 'tests/login.e2e.ts'],
+      selection: { include: ['tests/orders.e2e.ts', 'tests/cart.e2e.ts'] },
+    };
+    const { pairs } = await list(options);
+    expect(pairs.map(({ title, disposition }) => [title, disposition])).toEqual([
+      ['cart', 'run'],
+      ['login', 'filtered'],
+      ['orders', 'filtered'],
+    ]);
+    expect(pairs.find((pair) => pair.title === 'login')?.reason).toContain('selection.include');
+    const ci = { ...options, files: [], env: { CI: '1' } };
+    const listed = await list(ci);
+    expect(listed.pairs.filter((pair) => pair.disposition === 'run').map((pair) => pair.title)).toEqual(['cart', 'orders']);
+    await expect(list({ ...ci, selection: { include: ['tests/login.e2e.ts'] } })).rejects.toMatchObject({ code: 'ONLY_IN_CI' });
+    const { exitCode, report } = await run(options);
+    expect(exitCode).toBe(0);
+    expect(report.run.results.filter((result) => result.attempts.length > 0).map((result) => result.file)).toEqual(['tests/cart.e2e.ts']);
+  });
+
+  it('treats an empty JSON selection as no tests and rejects a stale entry even alongside a match', async () => {
+    const fixture = project({ 'tests/cart.e2e.ts': "import { test } from 'e2e'; test('cart', async () => {});" });
+    const options = { cwd: fixture.dir, config: { targets: [{ engine: createFakeEngine().engine }] } };
+    const empty = { ...options, selection: { include: [] } };
+    await expect(list(empty)).rejects.toMatchObject({ code: 'NO_TESTS' });
+    const result = await run({ ...empty, passWithNoTests: true });
+    expect(result.exitCode).toBe(0);
+    expect(result.report.run.summary.executed).toBe(0);
+    for (const entry of ['cart.e2e.ts', 'tests/*.e2e.ts', 'tests/cart.e2e.ts:1', 'tests', '../cart.e2e.ts']) {
+      const selection = { include: ['tests/cart.e2e.ts', entry] };
+      await expect(list({ ...options, selection, passWithNoTests: true })).rejects.toMatchObject({
+        code: 'INVALID_CONFIG',
+        message: expect.stringContaining('selection.include[1]'),
+      });
+    }
+  });
+
   it('returns failed assertions and completes engine cleanup without exiting the caller', async () => {
     const fake = createFakeEngine({ platform: 'test' });
     const fixture = project({ 'tests/failure.e2e.ts': `import { test, expect } from 'e2e'; test('fails', async () => { expect(1).toBe(2); });` });
-    const outcome = await run({ cwd: fixture.dir, config: { targets: [{ name: 'fake', engine: fake.engine, app: FAKE_APP }] } });
+    const outcome = await run({ cwd: fixture.dir, config: { targets: [{ name: 'fake', engine: fake.engine }] } });
     expect(outcome.exitCode).toBe(1);
     expect(outcome.status).toBe('failed');
     expect(outcome.report.run.summary.failed).toBe(1);
@@ -68,7 +112,7 @@ test('home', async ({ screen }) => {
   it('runs past screen.pause() right away, and fails the test at the pause with PAUSE_UNAVAILABLE when CI is set', async () => {
     const fake = createFakeEngine({ platform: 'test' });
     const fixture = project({ 'tests/pause.e2e.ts': `import { test } from 'e2e';\ntest('pauses', async ({ screen }) => {\n  await screen.navigate('/');\n  await screen.pause();\n});\n` });
-    const targets = [{ name: 'fake', engine: fake.engine, app: FAKE_APP }];
+    const targets = [{ name: 'fake', engine: fake.engine }];
     const ci = process.env['CI'];
 
     try {
@@ -135,7 +179,7 @@ test('waits', async ({ screen }) => {
     const fixture = project({ 'tests/target.e2e.ts': `import { test } from 'e2e'; test('target', async () => {});` });
     const outcome = await run({
       cwd: fixture.dir,
-      config: { targets: [first, second].map((fake, index) => ({ name: `target-${index}`, engine: fake.engine, app: FAKE_APP })) },
+      config: { targets: [first, second].map((fake, index) => ({ name: `target-${index}`, engine: fake.engine })) },
     });
     expect(outcome.exitCode).toBe(0);
     expect(outcome.report.run.summary.passed).toBe(2);
@@ -152,7 +196,7 @@ test('login', { tags: ['smoke'] }, async () => { throw new Error('must not run')
     });
     const outcome = await run({
       cwd: fixture.dir,
-      config: { targets: [createFakeEngine(), createFakeEngine()].map((fake, index) => ({ name: `target-${index}`, engine: fake.engine, app: FAKE_APP })) },
+      config: { targets: [createFakeEngine(), createFakeEngine()].map((fake, index) => ({ name: `target-${index}`, engine: fake.engine })) },
       targets: ['target-1'],
       tags: ['smoke'],
       grep: [/checkout/],
@@ -165,7 +209,7 @@ test('login', { tags: ['smoke'] }, async () => { throw new Error('must not run')
   it('returns configuration failures in the report and releases the run reservation', async () => {
     const fixture = project({ 'tests/empty.e2e.ts': `import { test } from 'e2e'; test('empty', async () => {});` });
     const fake = createFakeEngine({ platform: 'test' });
-    const config = { targets: [{ name: 'fake', engine: fake.engine, app: FAKE_APP }] };
+    const config = { targets: [{ name: 'fake', engine: fake.engine }] };
     const invalid = await run({ cwd: fixture.dir, config: { ...config, timeout: 0 } });
     expect(invalid.status).toBe('error');
     expect(invalid.exitCode).toBe(2);
@@ -176,7 +220,7 @@ test('login', { tags: ['smoke'] }, async () => { throw new Error('must not run')
   it('rejects overlapping calls before they can alter an active run', async () => {
     const fake = createFakeEngine({ platform: 'test' });
     const fixture = project({ 'tests/one.e2e.ts': `import { test } from 'e2e'; test('one', async () => {});` });
-    const config = { targets: [{ name: 'fake', engine: fake.engine, app: FAKE_APP }] };
+    const config = { targets: [{ name: 'fake', engine: fake.engine }] };
     let overlap: Promise<unknown> | undefined;
     const outcome = await run({
       cwd: fixture.dir, config,
@@ -193,7 +237,7 @@ test('login', { tags: ['smoke'] }, async () => { throw new Error('must not run')
     const { runSuite: otherRun } = (await import(copyModule)) as typeof import('../../src/run/public-run.ts');
     const fake = createFakeEngine({ platform: 'test' });
     const fixture = project({ 'tests/one.e2e.ts': `import { test } from 'e2e'; test('one', async () => {});` });
-    const config = { targets: [{ name: 'fake', engine: fake.engine, app: FAKE_APP }] };
+    const config = { targets: [{ name: 'fake', engine: fake.engine }] };
     let refusal: Promise<unknown> | undefined;
     const outcome = await run({
       cwd: fixture.dir, config,

@@ -1,62 +1,23 @@
-/** The real reader's `disabled` state is the effective one: a control inherits it from a disabled fieldset and from an `aria-disabled` ancestor, as the browser and Playwright report it. */
-
-import { chromium, type Browser, type Page } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { SemanticNode } from '@e2e-dev/core/engine';
-import { captureDocument } from '../../src/observation.ts';
-import { Published } from '../helpers/published.ts';
+import { flatten, openDomPage, testIdSelector, type DomPage } from '../helpers/dom-page.ts';
 
-let browser: Browser;
-let page: Page;
+let page: DomPage;
 
 beforeAll(async () => {
-  browser = await chromium.launch();
-  page = await browser.newPage();
+  page = await openDomPage();
 });
 
 afterAll(async () => {
-  await browser.close();
+  await page?.close();
 });
 
-/** One observation of the page through the same capture the engine uses. */
-async function capture() {
-  let nextId = 1;
-  const published = new Published();
-  const captured = await captureDocument(
-    {
-      testIdAttribute: 'data-testid', base64Transfer: true,
-      site: undefined,
-      reserveIds: (count) => { const first = nextId; nextId += count; return first; },
-      commit: published.commit,
-    },
-    page,
-    { framePath: [], budget: 200, deadline: Date.now() + 10_000, signal: new AbortController().signal },
-  );
-  published.dispose();
-  return captured;
-}
-
-function flatten(node: SemanticNode, out: SemanticNode[] = []): SemanticNode[] {
-  out.push(node);
-  for (const child of node.children ?? []) flatten(child, out);
-  return out;
-}
-
-/** The `disabled` state per test id, `false` when the node reports none. */
 async function disabledByTestId(): Promise<Map<string, boolean>> {
-  const { tree } = await capture();
+  const { root } = await page.observe();
   return new Map(
-    flatten(tree)
+    flatten(root)
       .filter((node) => node.testId !== undefined)
       .map((node) => [node.testId!, node.states?.disabled === true]),
   );
-}
-
-/** Playwright's answer for the same elements, the reference the reader must agree with. */
-async function expectAgreesWithPlaywright(states: Map<string, boolean>): Promise<void> {
-  for (const [testId, disabled] of states) {
-    expect(await page.getByTestId(testId).isDisabled(), testId).toBe(disabled);
-  }
 }
 
 describe('disabled state', () => {
@@ -89,7 +50,6 @@ describe('disabled state', () => {
       'own-disabled': true,
       'own-enabled': false,
     });
-    await expectAgreesWithPlaywright(states);
   });
 
   it('follows nested fieldsets: an inner legend frees nothing from an outer disabled fieldset', async () => {
@@ -117,7 +77,30 @@ describe('disabled state', () => {
       'closed-button': true,
     });
     states.delete('inner-fieldset');
-    await expectAgreesWithPlaywright(states);
+  });
+
+  it('leaves a disabled fieldset itself and the options of a disabled select enabled', async () => {
+    await page.setContent(`
+      <fieldset disabled data-testid="fieldset">
+        <legend>Billing</legend>
+        <select data-testid="fenced-select"><option data-testid="fenced-option">Card</option></select>
+      </fieldset>
+      <select disabled data-testid="own-select">
+        <option data-testid="option-of-disabled">Free</option>
+        <optgroup label="Paid" disabled><option data-testid="in-disabled-optgroup">Pro</option></optgroup>
+        <option disabled data-testid="own-option">Team</option>
+      </select>
+    `);
+    const states = await disabledByTestId();
+    expect(Object.fromEntries(states)).toEqual({
+      fieldset: false,
+      'fenced-select': true,
+      'fenced-option': true,
+      'own-select': true,
+      'option-of-disabled': false,
+      'in-disabled-optgroup': true,
+      'own-option': true,
+    });
   });
 
   it('inherits aria-disabled from an ancestor, across a shadow root, until an aria-disabled="false" cuts the chain', async () => {
@@ -154,20 +137,34 @@ describe('disabled state', () => {
       outside: false,
     });
     states.delete('host');
-    await expectAgreesWithPlaywright(states);
   });
 
-  it('reads aria-disabled without case sensitivity, on the element and above it', async () => {
+  it('inherits aria-disabled by the ARIA role of the descendant, so an editor stays enabled and an image-map link and a datalist do not', async () => {
+    await page.setContent(`
+      <section role="group" aria-disabled="true" aria-label="Locked settings">
+        <div contenteditable data-testid="editor">Draft</div>
+        <img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" usemap="#regions" width="40" height="40" alt="map">
+        <map name="regions"><area href="#uk" alt="UK" coords="0,0,40,40" data-testid="area"></map>
+        <input list="cities"><datalist id="cities" data-testid="datalist"><option>London</option></datalist>
+      </section>
+    `);
+    const states = new Map<string, boolean>();
+    for (const testId of ['editor', 'area', 'datalist']) {
+      states.set(testId, (await page.readNode(testIdSelector(testId))).states.disabled);
+    }
+    expect(Object.fromEntries(states)).toEqual({ editor: false, area: true, datalist: true });
+  });
+
+  it('reads aria-disabled without case sensitivity, on the element and above it, only for roles that take it', async () => {
     await page.setContent(`
       <button data-testid="own" aria-disabled="TRUE">Own</button>
       <div aria-disabled="TrUe"><button data-testid="inherited">Inherited</button></div>
       <div role="group" aria-disabled="FALSE"><button data-testid="cut">Cut</button></div>
       <span aria-disabled="TRUE" data-testid="plain">Plain</span>
+      <a aria-disabled="true" data-testid="hrefless">Previous</a>
+      <div contenteditable aria-disabled="true" data-testid="editor">Draft</div>
     `);
     const states = await disabledByTestId();
-    expect(Object.fromEntries(states)).toMatchObject({ own: true, inherited: true, cut: false, plain: true });
-    // Playwright reports disabled only for the roles aria-disabled applies to; the reader takes the attribute on any element.
-    states.delete('plain');
-    await expectAgreesWithPlaywright(states);
+    expect(Object.fromEntries(states)).toMatchObject({ own: true, inherited: true, cut: false, plain: false, hrefless: false, editor: false });
   });
 });

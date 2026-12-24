@@ -38,6 +38,8 @@ bunx e2e mcp [--config <path>] [--target <name>] [--headed] [--max-sessions <n>]
 ```
 </CodeGroup>
 
+<Fold>
+
 | Flag | Default |
 | --- | --- |
 | [`--config <path>`](#config) | discovered like `e2e run` |
@@ -76,7 +78,14 @@ How many sessions may be open at once, 1 through 16. On
 e2e mcp --max-sessions 8 # default: 4
 ```
 
+</Fold>
+
 ### Tools
+
+`session` may be left out while exactly one session is open. See
+[Several sessions](#several-sessions).
+
+<Fold>
 
 | Tool | Description |
 | --- | --- |
@@ -85,13 +94,10 @@ e2e mcp --max-sessions 8 # default: 4
 | [`call`](#call) | Runs one catalog tool |
 | [`close_session`](#close_session) | Ends the session and its engine |
 
-`session` may be left out while exactly one session is open. See
-[Several sessions](#several-sessions).
-
 #### `open_session`
 
-Without `attach`, starts a new attempt using the config, engine, and app
-command for the target. The app opens at its URL or starts fresh on a
+Without `attach`, starts a new attempt using the target's config, engine,
+and configured services. The app opens at its URL or starts fresh on a
 device from the [pinned app](/mobile#point-at-your-app). It installs
 no build, so a local device target needs `app.bundleId`. Returns the session
 id, the catalog, and one line that names the first screen: its revision, path,
@@ -100,15 +106,12 @@ report changes against that screen. The catalog in the reply gives the single
 actions by name and arguments only; [`tools`](#tools-2) describes each. The summary tells the agent to read the e2e skill (`e2e://guide` or `.agents/skills/e2e/SKILL.md`) before it
 writes or edits a test.
 
-The summary names the app's URL, with the port a free-port `url` was
-assigned, and the app command: its executable, readiness URL, `env` and
-`inheritEnv` names, and log file. It prints no `args`, no `env` values, and
-no URL userinfo or query. e2e starts no other app process, so a database the
-app uses runs outside it.
+The summary names the app's URL (without userinfo or query) and the running
+services available to the session.
 
 ```text wrap
-App: http://127.0.0.1:57162/ (port 57162, assigned for the declared port 0).
-Process: app.command "node" (ready at http://127.0.0.1:57162/; env PORT, DATABASE_URL; log .e2e/app.log). e2e starts no other app process for this session; a database or other service the app uses runs outside e2e.
+App: http://127.0.0.1:53187/ (served by service "app").
+Services: app. Every session open on this config file that uses one of them shares it.
 ```
 
 ```txt
@@ -122,8 +125,7 @@ open_session {target: "web", headed: true}
 | `headed` | boolean | no | `true` shows this session's browser or simulator, `false` hides it. Without it the session follows `--headed`. |
 | `path` | string | no | Where to open instead of the app's root, such as `/settings/members`: on the app URL, or on a device under [`app.linkBase`](/reference/config#linkbase). The session opens on that page. Not with `test`. |
 | `test` | string | no | One test to run first, named like an `e2e run` positional. The session stops where the test stopped. See [Running a test](#running-a-test). |
-| `engine` | string or object | no | The session's engine in a directory with no config file, as a package name or `{package, export, options}`. See [Without a config](#without-a-config). |
-| `app` | object | no | The app under test for an `engine` session, written as a target's [`app`](/reference/config#the-app-under-test). |
+| `engine` | string or object | no | The session's engine in a directory with no config file, as a package name or `{package, export, options}`, with the app under test in `options.app`. See [Without a config](#without-a-config). |
 | `attach` | string | no | ID from the pause header of a [held test](#attaching-to-a-held-test). Pass only this field. |
 
 #### `tools`
@@ -169,7 +171,7 @@ call {tool: "tap", args: {target: "n42"}, session: "<id>"}
 #### `close_session`
 
 Saves a recording still running, ends the attempt, and disposes the engine.
-It stops app processes and services when the session is their last user.
+It stops services when the session is their last user.
 Use it on an attachment to detach and leave the test held.
 
 ```txt
@@ -180,9 +182,13 @@ close_session {session: "<id>"}
 | --- | --- | --- | --- |
 | `session` | string | while several are open | The session id. |
 
+</Fold>
+
 ### The catalog
 
 What `call` can run depends on the session's target.
+
+<Fold>
 
 | Catalog tool | Description |
 | --- | --- |
@@ -325,19 +331,33 @@ Test lines: 2, 1 failed.
 - `expect.soft` keeps its failures for the end of the call, which then fails
   with them.
 - The result lists the lines that ran. A read shows its value there when the
-  code returns nothing and logs nothing. Otherwise `return` the value.
+  code returns nothing and logs nothing. For `reader.read()` and
+  `iterator.next()` on a response body, the result shows the chunk and byte
+  counts for the stream. To see specific values, `return` them.
 - The lines that pass, except reads, join the [`test_lines`](#test_lines)
   draft in the order they ran. A read is a call on `screen` or a locator
   that resolves with a value, or `snapshot()` on `app.logs`, `app.errors`,
   a screen's `logs` or `errors`, or a stream from `watch()`. Every other call on `app` or an engine member
-  of `context` joins the draft regardless of what it returns. A call that
-  returns without a promise, such as `app.logs.subscribe()`, leaves no line, so
-  add it to the test yourself. A subscription the code makes ends when the
-  call returns. An object a call
-  resolves with, such as a new tab or a `request` call's response, gets a
-  `const` line that names it, and that response's `json()`, `text()`, and
-  `body()` are reads. An argument a line can't write, such as a `FormData`,
-  bytes, a `Map`, or a one-shot header iterator, is drafted as an expression
+  of `context` joins the draft regardless of what it returns. Calls that return
+  without a promise, such as `app.logs.subscribe()`, usually leave no line.
+  Add those calls to the test yourself. Any subscription the code creates ends
+  when the call returns. An object a call resolves with, such as a new tab or
+  a `request` response, gets a `const` line that names it.
+- The request step ends at headers unless you set `integrity`. The draft keeps calls such as `json()`
+  and `text()` so the test fails if the transfer stops early. If you read
+  chunks with `getReader()` or `for await`, restore the loop where the draft
+  leaves a comment. Before the first call on `response.body`, the draft
+  checks that the body is present, as strict TypeScript requires.
+- To read a body twice, call `response.clone()` before reading. The draft
+  names the clone or the pair of streams from `body.tee()` so it can reuse
+  them. When you cancel both branches, directly or through readers, the draft
+  awaits both with `Promise.all`. If other lines run between the calls, the
+  draft starts the first cancellation in place and awaits both at the second
+  call. Read or cancel unfinished bodies to free connections before the
+  session closes. You can forward a response body, a clone, or a branch from
+  `tee()` as an upload with `duplex: 'half'`.
+- An argument a line can't write, such as a `FormData`,
+  bytes, a custom upload stream, a `Map`, or a one-shot header iterator, is drafted as an expression
   that throws when the test runs and names what to build. A line that
   passes a function the server calls, such as a route handler, is drafted with
   the function's text and a comment: declare the variables it
@@ -416,6 +436,10 @@ Test line: await screen.getByRole("button", "Sign in").tap();
   and why. A line that would fail is never printed.
 - A failed action prints and records no line. The draft shows an action
   without a line as a `//` comment.
+- A test's `screen` stays on the [first tab](/reference/context#which-screen-a-call-goes-to).
+  For an action on another tab, the draft points you to `context.screens()`,
+  even if that tab is the only one left. On web, `screen.navigate()` or
+  `app.open()` can reopen the first tab and its actions get lines again.
 
 | Action | Line |
 | --- | --- |
@@ -530,6 +554,8 @@ passes `foldTools(...)` gets `fold` for a foldable device.
 | `INVALID_CONFIG` | A project tool named like a built-in, at config load. |
 | `UNKNOWN_TOOL` | A name not in the catalog. The message lists the names. |
 
+</Fold>
+
 ## Setup
 
 The server ships with `e2e`. `e2e init` offers to register it in
@@ -607,10 +633,12 @@ writes your package manager's command: `npx e2e mcp`, `pnpm exec e2e mcp`,
   another package manager. Register that manager's command, such as
   `pnpm exec e2e mcp`.
 - **Services.** A [service](/services) starts when the first session on a config
-  file that uses it opens, and stops once every session and app command using it
-  have stopped. A session uses the services its target sees and any services
-  they [need](/reference/config#services). A service keeps running while another
+  file that uses it opens, and stops once every session using it has closed. A
+  session uses the services its target sees and any services they
+  [need](/reference/config#services). A service keeps running while another
   running service needs it, so every service stops before the services it needs.
+  A running service keeps the config it started with, so close every session
+  that uses it to apply a config edit to that service.
 
 The server is also listed in the
 [MCP Registry](https://registry.modelcontextprotocol.io) as
@@ -632,25 +660,26 @@ session has one target on that engine. Every other setting is at its
 default, so the session has no credentials, secrets, or project tools.
 
 ```txt
-open_session {engine: "@e2e-dev/web", app: {url: "http://localhost:3000"}}
-open_session {engine: {package: "@e2e-dev/mobile", options: {platform: "ios"}}, app: {bundleId: "com.example.app"}}
-open_session {engine: "@e2e-dev/desktop", app: {bundleId: "com.apple.calculator"}}
+open_session {engine: {package: "@e2e-dev/web", options: {app: {url: "http://localhost:3000"}}}}
+open_session {engine: {package: "@e2e-dev/mobile", options: {platform: "ios", app: {bundleId: "com.example.app"}}}}
+open_session {engine: {package: "@e2e-dev/desktop", options: {app: {bundleId: "com.apple.calculator"}}}}
 ```
 
 The server's instructions tell the agent it can open a
 desktop app this way, so a request such as "open the calculator" reaches `e2e mcp` directly
 (see [Use a desktop app](/coding-agents#use-a-desktop-app)).
 
-To pass options, or to name an export, write `engine` as an object:
+Write `engine` as an object to pass the factory its options, the app among
+them, or to name an export:
 
 | Field | Type | Does |
 | --- | --- | --- |
 | `package` | string | The package to load. It can carry a subpath, such as `@e2e-dev/testmu/web`. |
 | `export` | string | The export to call. Default: the default export. |
-| `options` | object | The options the factory takes, as in an `e2e.config.ts`. |
+| `options` | object | The options the factory takes, as in an `e2e.config.ts`, with the app under test in `app`. |
 
 - **A package name alone** calls the package's default export with no
-  options. `@e2e-dev/web`, `@e2e-dev/mobile`, `@e2e-dev/desktop`, and
+  options. The built-in engines need an app, so pass them `options`. `@e2e-dev/web`, `@e2e-dev/mobile`, `@e2e-dev/desktop`, and
   `@e2e-dev/electron` export their factory this way. [Your own engine](/writing-an-engine#open-it-by-name) can do the same.
 - **An option can be another factory call.** The server reads an option
   value as a call when it has `package` and no key other than `export` and
@@ -661,14 +690,14 @@ To pass options, or to name an export, write `engine` as an object:
   open_session {
     engine: {package: "@e2e-dev/mobile", options: {
       platform: "ios",
+      app: {bundleId: "com.example.app"},
       device: {package: "@e2e-dev/limrun", export: "limrun", options: {region: "eu"}}
-    }},
-    app: {bundleId: "com.example.app"}
+    }}
   }
   ```
 
   The call above builds
-  `mobile({ platform: 'ios', device: limrun({ region: 'eu' }) })`. The
+  `mobile({ platform: 'ios', app: { bundleId: 'com.example.app' }, device: limrun({ region: 'eu' }) })`. The
   provider reads its API key from the server's environment.
 - **Lookup.** The server looks for each package in the project, then beside
   the running `e2e`, then in `~/.e2e/engines`. If the package is missing,
@@ -677,14 +706,14 @@ To pass options, or to name an export, write `engine` as an object:
   `npm install --prefix ~/.e2e/engines @e2e-dev/web e2e@<version> @e2e-dev/core@<version>`.
   A failed import from `~/.e2e/engines` gives you the same command to refresh
   the installation. Restart the server after running it.
-- **`app`** takes every key a target's
+- **`options.app`** takes the keys the engine factory's
   [`app`](/reference/config#the-app-under-test) does, such as
-  [`launchArguments`](/reference/config#launcharguments),
-  [`permissions`](/reference/config#permissions), and
-  [`command`](/reference/config#command), and is checked the same way.
-  `@e2e-dev/web` needs `url`. `@e2e-dev/mobile` and `@e2e-dev/desktop` need
-  `bundleId` or `appPath`. `@e2e-dev/electron` needs `appPath`, or none for a
-  packaged app named by `options: {executablePath}`.
+  [`launchArguments`](/reference/config#launcharguments) and
+  [`permissions`](/reference/config#permissions), and is checked the same
+  way. `@e2e-dev/web` needs `url`. `@e2e-dev/mobile` and `@e2e-dev/desktop`
+  need `bundleId` or `appPath`. `@e2e-dev/electron` needs `appPath`, or none
+  for a packaged app named by `executablePath`. A session without a config
+  starts no service: start the app yourself.
 - **Files.** The project root is the server's working directory, and the
   session writes `.e2e/` there.
 - **Tests.** `e2e run` and `open_session {test}` need a config. To keep
@@ -698,8 +727,8 @@ To pass options, or to name an export, write `engine` as an object:
 | --- | --- |
 | `CONFIG_NOT_FOUND` | `open_session` without `engine`, and the directory has no config. |
 | `ENGINE_NOT_INSTALLED` | A package that `engine` names is in none of the three lookup places. |
-| `INVALID_ARGUMENT` | `package` is not a package name, `export` is not an export name, `engine` comes with `target`, `config`, or `test`, or the directory has a config. Also `app` without `engine`. |
-| `INVALID_CONFIG` | The named export is not a function, a factory refused its `options`, the engine's factory returned no engine, or the engine refused `app`. For an export that is not a function, the message lists the package's functions. |
+| `INVALID_ARGUMENT` | `package` is not a package name, `export` is not an export name, `engine` comes with `target`, `config`, or `test`, or the directory has a config. |
+| `INVALID_CONFIG` | The named export is not a function, a factory refused its `options`, the engine's factory returned no engine, or the factory refused `options.app`. For an export that is not a function, the message lists the package's functions. |
 
 ## Output
 
@@ -732,12 +761,12 @@ A session closes:
 - after 30 idle minutes,
 - after 4 hours,
 - when the client disconnects,
-- on SIGINT or SIGTERM.
+- on SIGINT, SIGTERM, or SIGHUP.
 
 The idle and lifetime limits apply to sessions that open their own attempt.
 
 The client disconnects when it closes the server's stdin or dies. Then every
-session closes, the app commands the sessions started stop, and the server
+session closes, the services the sessions started stop, and the server
 exits.
 
 Sessions enforce what tests enforce:
@@ -843,7 +872,7 @@ On screen, closest to what the locator asked for:
 - **Rerun.** `close_session`, then `open_session {test}` again. Each session
   loads the config and the test files fresh, files they import included.
 - **Replay cache.** The test reads and writes the cache as a run's first
-  attempt: steps replay, and a new recording is saved once a later check
+  attempt: steps replay, and a new recording is saved once the test body
   passes. A failure evicts the entries no check confirmed. The cache settles
   when the body ends, so an `afterEach` check confirms nothing.
   [`cache.strict`](/reference/config#cache) holds as in a run.
@@ -877,14 +906,14 @@ On screen, closest to what the locator asked for:
 
 A session can stay open while `e2e run` runs the suite, so the agent can go
 to a failing screen afterward. On web, whether the two can run at once
-depends on the target's `app`:
+depends on the app's [`server()`](/reference/config#server) service:
 
-| Target's `app` | `e2e run` while a session is open |
+| App | `e2e run` while a session is open |
 | --- | --- |
-| No `command` | Both share the server you started yourself. |
-| `url` on port [`0`](/web#let-the-runner-pick-the-port) | Each starts its own server. Servers like `next dev` don't allow two instances in the same directory. |
-| `command` with [`reuseExisting: true`](/web#starting-your-app) | The run reuses the session's server. Closing the session stops that server. |
-| `command` on a fixed port without `reuseExisting` | Fails because the port is already in use. |
+| No `server()` | Both share the server you started yourself. |
+| `server()` without `port` | Each starts its own server on its own port. |
+| `server()` on a fixed `port` with [`reuseExisting: true`](/web#starting-your-app) | The run reuses the session's server. Closing the session stops that server. |
+| `server()` on a fixed `port` without `reuseExisting` | Fails with `APP_ALREADY_RUNNING`. |
 
 - In CI, e2e ignores `reuseExisting`, so a fixed port behaves like the last
   row.
@@ -914,21 +943,21 @@ and passes its id to every `tools`, `call`, and `close_session`.
   path, such as a base config it spreads, so each gets engine instances of
   its own. A session that runs a test loads the test files the same way. An engine created inside a package is one instance every session
   shares.
-- Sessions on one app command share its process: the first session starts
-  it, and it stops when the last of them closes. A URL declared with port
-  `0` gets its own port in each session, and so its own process.
-- When a shared app command exits on its own (exit code `0` included, as in
+- Sessions on one config file share each service they need: the first
+  session that needs it starts it, and it stops when the last of them closes.
+  A session starts only the services its target needs.
+- When a shared `server()` exits on its own (exit code `0` included, as in
   `e2e run`), the server stops what is left of its process group (on macOS and
-  Linux), logs the exit as a warning (with the command's recent output when the
-  command sets [`log`](/web#let-the-runner-start-it)), and starts the command
-  again for the next session. Sessions that were already open are not restarted;
-  on a fixed port their next page load reaches the restarted app only while a
-  session opened after the exit stays open, because closing the last newer
-  session stops the restarted command. Close and reopen older sessions to
-  hold the restarted command and start clean.
+  Linux), logs the exit as a warning (with the process's recent output when it
+  sets [`log`](/web#let-the-runner-start-it)), and starts it again for the
+  next session that needs it. Sessions that were already open are not
+  restarted. Without a fixed `port`, the restarted server listens on a new
+  port, so close and reopen older sessions to reach it.
 - On mobile, each session needs its own simulator or emulator: declare one
   target per device, each naming its `device`, and open each session on its
-  own target.
+  own target. To drive a device an agent-device session already holds, set
+  `AGENT_DEVICE_SESSION` or the engine's
+  [`session`](/reference/mobile#session) to that session.
 
 ## Resources
 
@@ -943,7 +972,7 @@ and passes its id to every `tools`, `call`, and `close_session`.
 | `0` | The client disconnects, with or without a session open, or a first signal shuts it down cleanly. |
 | `1` | An uncaught error shuts the server down. |
 | `2` | The command line is invalid. |
-| `130` | A second `SIGINT` or `SIGTERM` interrupts shutdown after killing managed app process groups. |
+| `130` | After an earlier `SIGINT`, `SIGTERM`, or `SIGHUP`, a `SIGINT` or `SIGTERM` kills managed server process groups and interrupts shutdown. |
 | The error's [category code](/reference/cli#exit-codes) | A startup failure. |
 
 Config and engine failures come back as tool errors with the same codes the

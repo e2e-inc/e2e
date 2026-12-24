@@ -2,13 +2,11 @@ import { WebSocket } from 'ws';
 import type { CdpTarget } from '../../browser-connection.ts';
 import { Connection, type Transport } from './connection.ts';
 
-/** One budget covers discovery and the WebSocket handshake. */
 export interface ConnectOptions {
   readonly timeoutMs: number;
   readonly signal?: AbortSignal | undefined;
 }
 
-/** A server can echo arbitrary parts of a handshake, including transformed credentials. */
 export function connectionFailure(target: CdpTarget, cause: unknown): unknown {
   if (target.headers === undefined) return cause;
   const error = new Error('CDP connection failed; check the endpoint, handshake headers, and connection timeout');
@@ -16,7 +14,6 @@ export function connectionFailure(target: CdpTarget, cause: unknown): unknown {
   return error;
 }
 
-/** Fetches a CDP discovery URL; follows up to 5 same-origin redirects only when no custom handshake headers are configured. */
 async function fetchDiscovery(target: URL, headers: CdpTarget['headers'], signal: AbortSignal): Promise<Response> {
   if (headers !== undefined) return fetch(target, { signal, headers: { ...headers }, redirect: 'error' });
   let current = target;
@@ -36,7 +33,6 @@ async function fetchDiscovery(target: URL, headers: CdpTarget['headers'], signal
   throw new Error('CDP discovery exceeded maximum redirects');
 }
 
-/** Discovers the browser endpoint, preserving a provider's path prefix and query string. */
 async function debuggerUrl({ endpoint, headers }: CdpTarget, signal: AbortSignal): Promise<URL> {
   const url = new URL(endpoint);
   if (url.protocol === 'ws:' || url.protocol === 'wss:') return url;
@@ -65,7 +61,6 @@ async function debuggerUrl({ endpoint, headers }: CdpTarget, signal: AbortSignal
   return socket;
 }
 
-/** Disables compression because a single screenshot can exceed the browser's decompression limit. */
 function handshake(url: URL, headers: CdpTarget['headers'], signal: AbortSignal): Promise<Connection> {
   return new Promise((resolve, reject) => {
     signal.throwIfAborted();
@@ -75,7 +70,6 @@ function handshake(url: URL, headers: CdpTarget['headers'], signal: AbortSignal)
       socket.terminate();
     };
     signal.addEventListener('abort', abort, { once: true });
-    // A terminated handshake emits an error. After open, close carries any failure to the connection.
     socket.on('error', (error) => {
       signal.removeEventListener('abort', abort);
       reject(error);
@@ -83,10 +77,18 @@ function handshake(url: URL, headers: CdpTarget['headers'], signal: AbortSignal)
     socket.once('open', () => {
       signal.removeEventListener('abort', abort);
       const transport: Transport = {
-        send: (message) => socket.send(message),
+        send: (message) => socket.send(JSON.stringify(message)),
         onMessage: (handler) => socket.on('message', (data) => {
-          const bytes = Array.isArray(data) ? Buffer.concat(data) : Buffer.isBuffer(data) ? data : Buffer.from(data);
-          handler(bytes.toString('utf8'));
+          const message = Array.isArray(data) ? Buffer.concat(data) : data;
+          const bytes = Buffer.isBuffer(message) ? message : Buffer.from(message);
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(bytes.toString('utf8'));
+          } catch {
+            socket.terminate();
+            return;
+          }
+          handler(parsed);
         }),
         onClose: (handler) => socket.once('close', handler),
         close: () => socket.terminate(),
@@ -96,7 +98,19 @@ function handshake(url: URL, headers: CdpTarget['headers'], signal: AbortSignal)
   });
 }
 
-/** Opens one flat CDP connection. Closing it leaves the remote browser running. */
+function unwrapFetchFailure(cause: unknown): unknown {
+  if (!(cause instanceof TypeError) || cause.message !== 'fetch failed' || !(cause.cause instanceof Error)) return cause;
+  const inner = cause.cause;
+  if (inner.message !== '') return inner;
+  if (inner instanceof AggregateError) {
+    const nested = inner.errors.filter((entry): entry is Error => entry instanceof Error && entry.message !== '');
+    const messages = [...new Set(nested.map((entry) => entry.message))];
+    if (messages.length === 1) return nested[0];
+    if (messages.length > 1) return new Error(messages.join('; '));
+  }
+  return cause;
+}
+
 export async function openCdpSocket(target: CdpTarget, options: ConnectOptions): Promise<{ connection: Connection; close(): void }> {
   const timeout = AbortSignal.timeout(options.timeoutMs);
   const signal = options.signal === undefined ? timeout : AbortSignal.any([options.signal, timeout]);
@@ -106,6 +120,6 @@ export async function openCdpSocket(target: CdpTarget, options: ConnectOptions):
     const connection = await handshake(url, target.headers, signal);
     return { connection, close: () => connection.close() };
   } catch (cause) {
-    throw connectionFailure(target, cause);
+    throw connectionFailure(target, unwrapFetchFailure(cause));
   }
 }

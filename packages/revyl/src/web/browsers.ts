@@ -1,8 +1,3 @@
-/**
- * Revyl's hosted Chrome as a `BrowserProvider` for the web engine: each test
- * attempt starts a Revyl web session and attaches to its browser over CDP.
- */
-
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { releaseEach, type BrowserLease, type BrowserProvider, type BrowserReleaseContext, type BrowserRequest, type ProviderRecordContext, type ProviderRecording } from '@e2e-dev/web';
@@ -14,7 +9,6 @@ import { forget, prune, remember, remembered } from './ledger.ts';
 const APP_URL = 'https://app.revyl.ai';
 const RECORDING_FILE = 'recording.mp4';
 
-/** Every option `revylBrowsers()` takes, kept equal to `RevylBrowsersOptions` by the compiler. */
 const OPTION_KEYS: readonly string[] = Object.keys({
   app: true,
   url: true,
@@ -28,13 +22,21 @@ export interface RevylBrowsersOptions {
   /**
    * `http(s)` URL each session opens on, registered as a build of `app`.
    * Revyl checks it loads before the session is ready, and the test then
-   * goes to the target's `app.url` as on any browser.
+   * goes to the engine's `app.url` as on any browser.
    */
   readonly url: string;
   /** CSS viewport each session opens with, 1280 by 800 (Revyl's default) when absent. The browser keeps it for the session. */
   readonly viewport?: WebViewport | undefined;
   /** Seconds without activity before Revyl ends a session the run left open; 600 when absent. */
   readonly idleTimeoutSeconds?: number | undefined;
+}
+
+function validViewport(viewport: WebViewport): boolean {
+  if (typeof viewport !== 'object' || viewport === null) return false;
+  const { width, height } = viewport;
+  const validWidth = Number.isInteger(width) && width >= 320 && width <= 3840;
+  const validHeight = Number.isInteger(height) && height >= 240 && height <= 2160;
+  return validWidth && validHeight;
 }
 
 /**
@@ -61,10 +63,7 @@ export function revylBrowsers(options: RevylBrowsersOptions): BrowserProvider {
     throw new ConfigurationError('INVALID_CONFIG', 'revylBrowsers: `url` must be an http(s) URL, without credentials, that Revyl can open');
   }
   const { viewport } = options;
-  if (
-    viewport !== undefined &&
-    !(typeof viewport === 'object' && viewport !== null && Number.isInteger(viewport.width) && Number.isInteger(viewport.height) && viewport.width >= 320 && viewport.width <= 3840 && viewport.height >= 240 && viewport.height <= 2160)
-  ) {
+  if (viewport !== undefined && !validViewport(viewport)) {
     throw new ConfigurationError('INVALID_CONFIG', 'revylBrowsers: `viewport` must be whole CSS pixels, width 320 to 3840 and height 240 to 2160');
   }
   const idleTimeoutSeconds = options.idleTimeoutSeconds ?? 600;
@@ -81,7 +80,6 @@ export function revylBrowsers(options: RevylBrowsersOptions): BrowserProvider {
       const client = new RevylWebClient(credentials);
       const buildId = await client.registerUrlBuild(app, options.url, request.signal);
       const sessionId = randomUUID();
-      // Recorded before Revyl hears of the session, so a worker that dies from here on leaves it to the sweep.
       await remember(request.runId, request.targetName, sessionId);
       let cdpEndpoint: string;
       try {
@@ -89,7 +87,6 @@ export function revylBrowsers(options: RevylBrowsersOptions): BrowserProvider {
         cdpEndpoint = await client.cdpUrl(workflowRunId, request.signal);
         request.signal.throwIfAborted();
       } catch (cause) {
-        // The session id was ours from the start, so a start that failed at any point leaves nothing running.
         const outcome = await client.stopSession(sessionId, AbortSignal.timeout(10_000)).then(
           async () => {
             await forget(request.runId, request.targetName, sessionId);
@@ -99,7 +96,6 @@ export function revylBrowsers(options: RevylBrowsersOptions): BrowserProvider {
         );
         throw new Error(`Revyl web session ${sessionId} did not start (${outcome})`, { cause });
       }
-      // The viewer needs a Revyl sign-in, so it is safe in a public CI log; another backend's viewer is unknown.
       request.log((credentials.apiUrl ?? DEFAULT_API_URL) === DEFAULT_API_URL ? `session ${sessionId}, watch at ${APP_URL}/sessions/${sessionId}` : `session ${sessionId}`);
       return { id: sessionId, cdpEndpoint };
     },
@@ -116,7 +112,6 @@ export function revylBrowsers(options: RevylBrowsersOptions): BrowserProvider {
       const client = new RevylWebClient(revylCredentials(context.env));
       const { released, failed } = await releaseEach(open, (id) => client.stopSession(id, context.signal));
       const unstopped = new Set(failed.map(({ id }) => id));
-      // A marker goes only once Revyl confirmed the stop; the marker of a failed stop stays.
       await Promise.all(open.filter((id) => !unstopped.has(id)).map((id) => forget(context.runId, context.targetName, id)));
       await prune(context.runId, context.targetName);
       if (failed.length > 0) {
@@ -125,11 +120,6 @@ export function revylBrowsers(options: RevylBrowsersOptions): BrowserProvider {
       }
       return released;
     },
-    /**
-     * Revyl records every web session from its start. Stopping the recording
-     * stops the session, since Revyl publishes the recording only then, and
-     * saves it as the attempt's `recording.mp4`.
-     */
     async record(lease: BrowserLease, context: ProviderRecordContext): Promise<ProviderRecording> {
       const client = new RevylWebClient(revylCredentials(context.env));
       return {
@@ -144,7 +134,6 @@ export function revylBrowsers(options: RevylBrowsersOptions): BrowserProvider {
   };
 }
 
-/** An `http(s)` URL without credentials in it. */
 function isHttpUrl(value: unknown): value is string {
   if (typeof value !== 'string') return false;
   let url: URL;

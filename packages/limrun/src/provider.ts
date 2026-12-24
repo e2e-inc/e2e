@@ -5,11 +5,12 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import type Limrun from '@limrun/api';
 import type { AndroidInstance } from '@limrun/api/resources/android-instances';
 import type { IosInstance } from '@limrun/api/resources/ios-instances';
+import { ensureDaemon, isAgentDeviceError } from 'agent-device';
 import type { DeviceProvider, DeviceRequest } from '@e2e-dev/mobile';
 import { agentDevicePlugin } from '@e2e-dev/mobile/lease';
-import { ConfigurationError, rejectUnknownKeys } from 'e2e/engine';
+import { ConfigurationError, EngineError, raceAbort, rejectUnknownKeys } from 'e2e/engine';
 import { startHeartbeat } from './heartbeat.ts';
-import { assertAndroidTools, assertDriverVersion, startDriver, stopDriver } from './daemon.ts';
+import { assertAndroidTools, assertDriverVersion, attach, messageOf, stopStartedDaemon, type AgentDeviceHost, type StartedDaemon } from './daemon.ts';
 
 export interface LimrunOptions {
   /** Region preference, such as `eu` or `us-east1`. Limrun may overflow to another region. */
@@ -22,19 +23,15 @@ export interface LimrunOptions {
 
 type Instance = IosInstance | AndroidInstance;
 
-/** agent-device's Limrun provider, which each instance's daemon loads from a home of its own. */
 const plugin = agentDevicePlugin(import.meta.resolve('@agent-device/limrun'));
 
-/** The SDK client with the error class its not-found checks compare against, which only the loaded SDK has. */
 type LimrunApi = { readonly client: Limrun; readonly NotFoundError: typeof Limrun.NotFoundError };
-type Held = { dir: string; stateDir: string; env: NodeJS.ProcessEnv; api: LimrunApi; platform: 'ios' | 'android'; stopHeartbeat?: () => Promise<void> };
+type Held = { dir: string; stateDir: string; api: LimrunApi; platform: 'ios' | 'android'; daemon?: StartedDaemon; stopHeartbeat?: () => Promise<void> };
 
-/** A client for the run's API key. The SDK loads here, with the first device a worker leases, not with the config. */
 async function api(env: DeviceRequest['env']): Promise<LimrunApi> {
   const apiKey = env.LIMRUN_API_KEY?.trim();
   if (!apiKey) throw new ConfigurationError('INVALID_CONFIG', '@e2e-dev/limrun requires LIMRUN_API_KEY in the run environment');
   const { default: Sdk } = await import('@limrun/api');
-  // Retrying a create after an ambiguous response could allocate a second device.
   return { client: new Sdk({ apiKey, baseURL: env.LIMRUN_BASE_URL?.trim() || 'https://api.limrun.com', maxRetries: 0, timeout: 60_000, defaultHeaders: { 'X-Limrun-Client': 'e2e' } }), NotFoundError: Sdk.NotFoundError };
 }
 
@@ -54,7 +51,6 @@ async function ready({ client, NotFoundError }: LimrunApi, platform: 'ios' | 'an
     try {
       current = await (platform === 'ios' ? client.iosInstances : client.androidInstances).get(instance.metadata.id, { signal });
     } catch (cause) {
-      // The regional create can precede the backend read model. The caller's budget bounds readiness.
       if (!(cause instanceof NotFoundError)) throw cause;
     }
   }
@@ -64,16 +60,13 @@ async function deleteInstance({ client, NotFoundError }: LimrunApi, platform: 'i
   try {
     await (platform === 'ios' ? client.iosInstances : client.androidInstances).delete(id, { signal });
   } catch (cause) {
-    // An expired or already deleted instance needs no further cleanup.
     if (!(cause instanceof NotFoundError)) throw cause;
   }
 }
 
-function driverEnv(env: DeviceRequest['env'], instance: Instance, platform: 'ios' | 'android', home: string): NodeJS.ProcessEnv {
+function localHost(env: DeviceRequest['env'], instance: Instance, platform: 'ios' | 'android', home: string): AgentDeviceHost {
   const result = { ...env };
-  // A user's attached instance and daemon settings must not select a different device.
   for (const key of Object.keys(result)) {
-    // Keep the user's security policy on both the daemon and its clients.
     if (key === 'AGENT_DEVICE_DAEMON_POLICY') continue;
     if (key.startsWith('LIM_IOS_INSTANCE_') || key.startsWith('LIM_ANDROID_INSTANCE_') || key.startsWith('AGENT_DEVICE_')) delete result[key];
   }
@@ -82,13 +75,32 @@ function driverEnv(env: DeviceRequest['env'], instance: Instance, platform: 'ios
   result[`${prefix}_URL`] = apiUrl;
   result[`${prefix}_TOKEN`] = token;
   if (platform === 'android') {
-    const adbUrl = (instance as AndroidInstance).status.adbWebSocketUrl;
+    const adbUrl = 'adbWebSocketUrl' in instance.status ? instance.status.adbWebSocketUrl : undefined;
     if (!adbUrl) throw new Error(`Limrun instance ${instance.metadata.id} has no ADB endpoint`);
     result.LIM_ANDROID_INSTANCE_ADB_URL = adbUrl;
   }
   result.LIMRUN_KEEP_ALIVE = 'true';
   result.AGENT_DEVICE_HOME = home;
-  return result;
+  return { env: result, cwd: process.cwd() };
+}
+
+function isCancellation(cause: unknown): boolean {
+  if (isAgentDeviceError(cause)) return cause.details?.['reason'] === 'request_canceled';
+  return cause instanceof EngineError && cause.code === 'CANCELLED';
+}
+
+async function rejectWithAbortReason<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  try {
+    return await work;
+  } catch (cause) {
+    if (isCancellation(cause)) signal.throwIfAborted();
+    throw cause;
+  }
+}
+
+async function removeDaemon({ dir, stateDir, daemon }: Held, signal: AbortSignal): Promise<void> {
+  if (daemon) await stopStartedDaemon(stateDir, daemon, signal);
+  await rm(dir, { recursive: true, force: true });
 }
 
 /** One Limrun instance and isolated agent-device daemon per worker slot. */
@@ -101,11 +113,11 @@ export function limrun(options: LimrunOptions = {}): DeviceProvider {
   async function release(id: string, resource: Held, signal: AbortSignal): Promise<void> {
     await resource.stopHeartbeat?.();
     const results = await Promise.allSettled([
-      stopDriver(resource.stateDir, resource.env, signal).then(() => rm(resource.dir, { recursive: true, force: true })),
+      removeDaemon(resource, signal),
       deleteInstance(resource.api, resource.platform, id, signal),
     ]);
-    const errors = results.flatMap((result) => result.status === 'rejected' ? [result.reason] : []);
-    if (errors.length) throw new AggregateError(errors, `Could not fully release Limrun instance ${id}: ${errors.map((error: unknown) => error instanceof Error ? error.message : String(error)).join('; ')}`);
+    const errors = results.flatMap((result): unknown[] => result.status === 'rejected' ? [result.reason] : []);
+    if (errors.length) throw new AggregateError(errors, `Could not fully release Limrun instance ${id}: ${errors.map(messageOf).join('; ')}`);
     held.delete(id);
   }
 
@@ -116,13 +128,11 @@ export function limrun(options: LimrunOptions = {}): DeviceProvider {
       plugin.assertVersion(request.agentDeviceVersion);
       request.signal.throwIfAborted();
       const sdk = await api(request.env);
-      // The import is the first await, so an interrupt during it must not go on to create a device.
       request.signal.throwIfAborted();
       const { client } = sdk;
       if (request.platform === 'android') await assertAndroidTools({ ...request.env }, request.signal);
       const spec = { hardTimeout: options.hardTimeout ?? '1h', ...(options.region === undefined ? {} : { region: options.region }) };
       const metadata = { displayName: `e2e ${request.targetName} worker ${request.slot + 1}`, labels: { source: 'e2e', run: request.runId, target: request.targetName, slot: String(request.slot) } };
-      // Receive the id even if the run is interrupted during create, so cleanup can delete it.
       const created = request.platform === 'ios'
         ? await client.iosInstances.create({ metadata, spec: { ...spec, ...options.ios } })
         : await client.androidInstances.create({ metadata, spec: { ...spec, ...(options.android?.model === undefined ? {} : { model: options.android.model }), clues: [{ kind: 'OSVersion', osVersion: options.android?.osVersion ?? '15' }] } });
@@ -132,15 +142,19 @@ export function limrun(options: LimrunOptions = {}): DeviceProvider {
         const dir = await mkdtemp(path.join(tmpdir(), 'e2e-limrun-'));
         const stateDir = path.join(dir, 'state');
         const home = path.join(dir, 'home');
-        resource = { dir, stateDir, env: { ...request.env }, api: sdk, platform: request.platform };
+        resource = { dir, stateDir, api: sdk, platform: request.platform };
         held.set(id, resource);
         request.log(`created ${id}`);
         const signal = AbortSignal.any([request.signal, AbortSignal.timeout(300_000)]);
         const instance = await ready(sdk, request.platform, created, signal);
         await plugin.prepareHome(home);
-        resource.env = driverEnv(request.env, instance, request.platform, home);
-        const binding = await startDriver({ stateDir, runId: request.runId, slot: request.slot, platform: request.platform, app: request.app, appPath: request.appPath }, resource.env, signal);
-        resource.stopHeartbeat = await startHeartbeat(binding, request.log);
+        const host = localHost(request.env, instance, request.platform, home);
+        signal.throwIfAborted();
+        resource.daemon = { startup: ensureDaemon({ stateDir, host }), host };
+        const daemon = await rejectWithAbortReason(raceAbort(resource.daemon.startup, signal, 'starting the Limrun daemon'), signal);
+        resource.daemon.daemon = daemon;
+        const binding = await rejectWithAbortReason(attach(daemon, host, { runId: request.runId, slot: request.slot, platform: request.platform, app: request.app, appPath: request.appPath }, signal), signal);
+        resource.stopHeartbeat = await startHeartbeat(binding, host, request.log);
         return { id, ...binding };
       } catch (cause) {
         const signal = AbortSignal.timeout(30_000);
@@ -148,7 +162,7 @@ export function limrun(options: LimrunOptions = {}): DeviceProvider {
           if (resource) await release(id, resource, signal);
           else await deleteInstance(sdk, request.platform, id, signal);
         } catch (cleanup) {
-          throw new AggregateError([cause, cleanup], `Limrun acquisition failed; cleanup also failed for ${id}`, { cause: cleanup });
+          throw new AggregateError([cause, cleanup], `Limrun acquisition failed: ${messageOf(cause)}; cleanup also failed for ${id}: ${messageOf(cleanup)}`, { cause: cleanup });
         }
         throw cause;
       }

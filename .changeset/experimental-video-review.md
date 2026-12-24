@@ -2,17 +2,18 @@
 "e2e": patch
 ---
 
-Add experimental `expect(candidate).toHaveVideo()` for prompt-based checks with native video models, plus `compareVideos` for native review or a separate local pixel comparison.
+Add the experimental `expect(candidate).toHaveVideo()` matcher, which asks a model that reads video whether a recorded action still meets a prompt next to a reference recording.
 
 ```ts
-import { compareVideos } from 'e2e/experimental/video';
-
-// Set E2E_FFMPEG_PATH to an absolute ffmpeg path with ffprobe in the same directory.
-const result = await compareVideos({
-  reference: { videos: before, startMs: 120 },
-  candidate: { videos: after, startMs: 120 },
+await expect(candidate).toHaveVideo({
+  reference,
   durationMs: 2800,
-  pixels: { binary: '/absolute/path/to/e2e-video-pixels' },
+  native: {
+    provider: openai,
+    model: 'gpt-6.3-astra',
+    prompt: 'The checkout panel stays visible throughout the transition.',
+    allowUnredactedUpload: true,
+  },
 });
 ```
 

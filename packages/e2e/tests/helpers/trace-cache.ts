@@ -1,14 +1,7 @@
-/**
- * What the trace-cache suites share: the flows a scripted model records and
- * replays through the real browser engine, the model that acts them out, the
- * config they run under, and the readers of what a run reported and what the
- * store holds.
- */
-
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { expect } from 'vitest';
-import type { TraceEntry } from '@e2e-dev/core/lib/cache/trace';
+import { FileCacheStore, MAX_CACHE_WIRE_BYTES } from '@e2e-dev/core/lib/cache/store';
+import type { ActionTrace, TraceEntry } from '@e2e-dev/core/lib/cache/trace';
 import type { E2EConfig, ModelInstance } from '../../src/index.ts';
 import type { StepCacheInfo, StepRecord } from '@e2e-dev/core/lib/run/steps';
 import { installFakeLoopModel, nodeIdFor, type LoopCall, type LoopToolCall } from './fake-loop-model.ts';
@@ -16,41 +9,32 @@ import { resultByTitle, type FixtureProject, type RunOutcome } from './run-proje
 
 export type Variant = 'record' | 'replay';
 
-/** How the scripted model acts on a flow's opening screen, and what the screen shows once the flow is done. */
 export interface ScriptedFlow {
   readonly act: (call: LoopCall) => LoopToolCall[];
   readonly done: RegExp;
+  readonly verify: (call: LoopCall) => ActionTrace['verify'];
 }
 
-/** What a test file needs of a flow: its title, where it opens, and what it does there. */
 export interface FlowSource {
   readonly title: string;
-  /** The path the test opens under each variant; undefined opens the app's root. */
   readonly open: (variant: Variant) => string | undefined;
-  /** The test body after `app.open`: its act steps and the assertions that confirm them. */
   readonly body: string;
 }
 
-/** One flow: its test source, the model's part of every act step it makes, and what each step records. */
 export interface Flow extends FlowSource {
-  /** The model's script for each act step the body makes, keyed by the step's instruction. */
   readonly script: Readonly<Record<string, ScriptedFlow>>;
-  /** The actions each act step records, in the body's order. */
   readonly actions: readonly number[];
 }
 
-/** The parameters of the step the prompt carries, as the model reads them. */
 function paramsOf(call: LoopCall): Record<string, string> {
   const json = /^Step parameters:\n(.*)$/mu.exec(call.prompt)?.[1];
   return json === undefined ? {} : (JSON.parse(json) as Record<string, string>);
 }
 
-/** The instruction the prompt opens with. */
 function instructionOf(call: LoopCall): string {
   return /^Execute this test step: (.*)$/mu.exec(call.prompt)?.[1] ?? '';
 }
 
-/** Node ids of every line matching the pattern, in document order. */
 function nodeIdsFor(prompt: string, pattern: RegExp): string[] {
   return prompt
     .split('\n')
@@ -58,7 +42,6 @@ function nodeIdsFor(prompt: string, pattern: RegExp): string[] {
     .map((line) => /#(\S+)/u.exec(line)![1]!);
 }
 
-/** The "Reserve now" button in the row whose label is `offer`. */
 function reserveButtonFor(prompt: string, offer: string): string {
   const lines = prompt.split('\n');
   const row = lines.findIndex((line) => line.includes(`text="Offer ${offer}"`));
@@ -66,10 +49,6 @@ function reserveButtonFor(prompt: string, offer: string): string {
   return /#(\S+)/u.exec(button!)![1]!;
 }
 
-/**
- * The hand-off notice a partial replay puts in the model's prompt, from the
- * first call that carried one.
- */
 export function handedOffNotice(calls: readonly LoopCall[]): string {
   for (const call of calls) {
     const notice = /^Replay stopped .*$/mu.exec(call.prompt)?.[0];
@@ -80,6 +59,10 @@ export function handedOffNotice(calls: readonly LoopCall[]): string {
 
 const tap = (target: string): LoopToolCall => ({ toolName: 'tap', input: { target } });
 const type = (target: string, value: string): LoopToolCall => ({ toolName: 'type', input: { target, value } });
+const typeParam = (target: string, param: string): LoopToolCall => ({ toolName: 'type_param', input: { target, param } });
+
+const statusCheck = (name: string, expected: string): ScriptedFlow['verify'] =>
+  () => [{ role: 'status', name, check: 'exact', expected }];
 
 const incrementTwice: ScriptedFlow = {
   act: (call) => {
@@ -87,21 +70,15 @@ const incrementTwice: ScriptedFlow = {
     return [tap(id), tap(id)];
   },
   done: /"Counter" text="2"/u,
+  verify: statusCheck('Counter', '2'),
 };
 
 const archive: ScriptedFlow = {
   act: (call) => [tap(nodeIdFor(call.prompt, /button "(Archive|Retire)"/u))],
   done: /"Record state" text="archived"/u,
+  verify: statusCheck('Record state', 'archived'),
 };
 
-/**
- * The flows the suites record on a first run and replay on a second. Every
- * flow acts in one batched turn and concludes on the next, once its end state
- * is on screen. The replay variant opens the same screens under the shapes a
- * second visit takes: a fresh record id, reordered rows, a banner pushed in
- * above the form. After a partial replay the prompt carries the hand-off
- * notice, and the company flow resumes after the typing the replay already did.
- */
 export const FLOWS: readonly Flow[] = [
   {
     title: 'increments the counter',
@@ -115,16 +92,17 @@ export const FLOWS: readonly Flow[] = [
     title: 'creates a company',
     open: () => '/companies/new',
     body: `  const name = 'E2E ' + String(Date.now()) + ' Company';
-  await agent.act('create a company named {name}', { params: { name: unique(name) } });
+  await agent.act('create and save a company named {name}', { params: { name: unique(name) } });
   await expect(screen.getByRole('heading', { name })).toBeVisible();`,
     script: {
-      'create a company named {name}': {
+      'create and save a company named {name}': {
         act: (call) => {
           const submit = tap(nodeIdFor(call.prompt, /button "(Create|Save)"/u));
           if (call.prompt.includes('Replay stopped')) return [submit];
-          return [type(nodeIdFor(call.prompt, /textbox "Company name"/u), paramsOf(call)['name']!), submit];
+          return [typeParam(nodeIdFor(call.prompt, /textbox "Company name"/u), '/name'), submit];
         },
         done: /"Company state" text="created"/u,
+        verify: (call) => [{ role: 'heading', name: paramsOf(call)['name']!, check: 'visible' }],
       },
     },
     actions: [2],
@@ -137,8 +115,12 @@ export const FLOWS: readonly Flow[] = [
   await expect(screen.getByRole('heading', { name: 'Results for ' + q })).toBeVisible();`,
     script: {
       'search for {q}': {
-        act: (call) => [type(nodeIdFor(call.prompt, /textbox "Query"/u), paramsOf(call)['q']!), tap(nodeIdFor(call.prompt, /button "Search"/u))],
+        act: (call) => [typeParam(nodeIdFor(call.prompt, /textbox "Query"/u), '/q'), tap(nodeIdFor(call.prompt, /button "Search"/u))],
         done: /"Search state" text="done"/u,
+        verify: (call) => [
+          { role: 'heading', name: 'Results for ' + paramsOf(call)['q']!, check: 'visible' },
+          { role: 'status', name: 'Search state', check: 'exact', expected: 'done' },
+        ],
       },
     },
     actions: [2],
@@ -160,13 +142,13 @@ export const FLOWS: readonly Flow[] = [
       'refresh the feed': {
         act: (call) => [tap(nodeIdFor(call.prompt, /button "Refresh feed"/u))],
         done: /"Marker" text="refreshed"/u,
+        verify: statusCheck('Marker', 'refreshed'),
       },
     },
     actions: [1],
   },
   {
     title: 'fills the twins form',
-    // The replay run renders the `b` variant (`FixtureApp.setVariant`) under the recorded URL.
     open: () => '/twins-form',
     body: `  await agent.act('fill in the twins form');
   await expect(screen.getByRole('status', { name: 'Summary' })).toHaveText('nickname=ada motto=carpe diem first=quill second=ember picked=2');`,
@@ -185,15 +167,14 @@ export const FLOWS: readonly Flow[] = [
           ];
         },
         done: /"Summary" text="nickname=ada/u,
+        verify: statusCheck('Summary', 'nickname=ada motto=carpe diem first=quill second=ember picked=2'),
       },
     },
     actions: [6],
   },
   {
     title: 'reserves offer B',
-    // The replay run renders the `b` variant, the offers reversed, under the recorded URL.
     open: () => '/repeats',
-    // The chat widget shifts the rows. Let it arrive before the agent observes the button.
     body: `  await expect(screen.getByText('Chat with us')).toBeVisible();
   await agent.act('reserve offer B');
   await expect(screen.getByRole('status', { name: 'Picked' })).toHaveText('B');`,
@@ -201,6 +182,7 @@ export const FLOWS: readonly Flow[] = [
       'reserve offer B': {
         act: (call) => [tap(reserveButtonFor(call.prompt, 'B'))],
         done: /"Picked" text="B"/u,
+        verify: statusCheck('Picked', 'B'),
       },
     },
     actions: [1],
@@ -217,6 +199,7 @@ export const FLOWS: readonly Flow[] = [
           return [type(draft, 'draft'), type(draft, '')];
         },
         done: /"Draft state" text="cleared"/u,
+        verify: statusCheck('Draft state', 'cleared'),
       },
     },
     actions: [2],
@@ -234,24 +217,24 @@ export const FLOWS: readonly Flow[] = [
       'increment the counter once': {
         act: (call) => [tap(nodeIdFor(call.prompt, /button "Increment"/u))],
         done: /"Counter" text="1"/u,
+        verify: statusCheck('Counter', '1'),
       },
       'increment the counter one more time': {
         act: (call) => [tap(nodeIdFor(call.prompt, /button "Increment"/u))],
         done: /"Counter" text="3"/u,
+        verify: statusCheck('Counter', '3'),
       },
     },
     actions: [1, 1],
   },
 ];
 
-/** The flow with this title, failing when the table has none. */
 export function flowByTitle(title: string): Flow {
   const flow = FLOWS.find((candidate) => candidate.title === title);
   if (flow === undefined) throw new Error(`no flow titled "${title}"`);
   return flow;
 }
 
-/** The source of a test file with one test per flow, each opened under `variant`. */
 export function flowsSuite(flows: readonly FlowSource[], variant: Variant): string {
   const tests = flows.map((flow) => {
     const open = flow.open(variant);
@@ -263,64 +246,62 @@ ${flow.body}
   return `import { test, expect, unique } from 'e2e';\n\n${tests.join('\n\n')}\n`;
 }
 
-/**
- * The scripted model behind the flows: it acts once its screen is the flow's
- * opening one, concludes once the flow's end state is on screen, and fails the
- * step loudly on an instruction no flow scripted or a screen no flow reached.
- */
 export function flowsModel(flows: readonly Flow[] = FLOWS): ModelInstance {
   const scripts = new Map(flows.flatMap((flow) => Object.entries(flow.script)));
   return installFakeLoopModel((call) => {
     const instruction = instructionOf(call);
     const flow = scripts.get(instruction);
     if (flow === undefined) throw new Error(`unscripted instruction: ${instruction}`);
-    if (flow.done.test(call.lastToolResult)) return [{ toolName: 'complete_step', input: { status: 'passed', summary: `done: ${instruction}` } }];
+    if (flow.done.test(call.lastToolResult)) return [{ toolName: 'complete_step', input: { status: 'passed', verify: flow.verify(call), summary: `done: ${instruction}` } }];
     if (call.lastToolResult !== '') throw new Error(`"${instruction}" did not reach its end state:\n${call.lastToolResult}`);
     return flow.act(call);
   });
 }
 
-/** The config the suites run with: one agent on `model`, a read-write cache, and the target `runExisting` supplies. */
 export function cacheConfig(model: ModelInstance): Omit<E2EConfig, 'targets'> {
   return { tests: 'tests/**/*.e2e.ts', agents: { default: { model } }, cache: 'read-write' };
 }
 
-/** The entry files under the project's store, parsed, in file order. */
-export function readEntries(project: FixtureProject): { readonly file: string; readonly entry: TraceEntry }[] {
-  const dir = path.join(project.dir, '.e2e', 'cache');
-  if (!existsSync(dir)) return [];
-  return readdirSync(dir)
-    .filter((name) => name.endsWith('.json'))
-    .toSorted()
-    .map((name) => {
-      const file = path.join(dir, name);
-      return { file, entry: JSON.parse(readFileSync(file, 'utf8')) as TraceEntry };
-    });
+interface StoredEntry {
+  readonly file: string;
+  readonly keyHash: string;
+  readonly entry: TraceEntry;
 }
 
-/** The entries recorded for one test, by the title its id carries, in file order. */
-export function entriesFor(project: FixtureProject, title: string): TraceEntry[] {
-  return readEntries(project)
+export async function readEntries(project: FixtureProject | string): Promise<StoredEntry[]> {
+  const directory = typeof project === 'string' ? project : path.join(project.dir, '.e2e', 'cache');
+  const store = new FileCacheStore({ directory, maxBytes: MAX_CACHE_WIRE_BYTES, writable: false });
+  return (await store.recordings()).map(({ name, keyHash, read }) => {
+    if (read.status !== 'hit' || keyHash === undefined) throw new Error('Cannot read ' + name + ': ' + JSON.stringify(read));
+    return { file: path.join(directory, name), keyHash, entry: read.entry };
+  });
+}
+
+export async function replaceRecording(recording: StoredEntry, payload: ActionTrace): Promise<void> {
+  const directory = path.dirname(recording.file);
+  const store = new FileCacheStore({ directory, maxBytes: MAX_CACHE_WIRE_BYTES, writable: true });
+  if (!await store.write(recording.keyHash, payload)) throw new Error('Cannot replace ' + recording.file);
+}
+
+export async function entriesFor(project: FixtureProject, title: string): Promise<TraceEntry[]> {
+  return (await readEntries(project))
     .map(({ entry }) => entry)
     .filter((entry) => {
       const testId = entry.payload.recordedFor?.testId ?? '';
-      return decodeURIComponent(testId.slice(testId.indexOf('::') + 2)) === title;
+      return testId.slice(testId.indexOf('::') + 2) === title;
     });
 }
 
-/** The agent steps of one test's last attempt, in order. */
 export function actSteps(outcome: RunOutcome, title: string, repeat = 0): StepRecord[] {
   return resultByTitle(outcome, title, repeat).attempts.at(-1)!.steps.filter((step) => step.api === 'agent.act');
 }
 
-/** The one agent step of a test, failing when the test has another number of them. */
 export function onlyActStep(outcome: RunOutcome, title: string, repeat = 0): StepRecord {
   const steps = actSteps(outcome, title, repeat);
   expect(steps).toHaveLength(1);
   return steps[0]!;
 }
 
-/** Fails with the attempt errors when a run did not pass, so a broken flow names itself. */
 export function expectPassed(outcome: RunOutcome): void {
   const failures = outcome.results.flatMap((result) =>
     result.attempts.flatMap((attempt) => (attempt.error === undefined ? [] : [`${result.test.title}: ${attempt.error.message}`])),
@@ -329,7 +310,6 @@ export function expectPassed(outcome: RunOutcome): void {
   expect(outcome.exitCode).toBe(0);
 }
 
-/** A step the cache served whole: no model turn, the recorded verdict as its explanation. */
 export function expectReplayed(step: StepRecord, actions: number): void {
   expect(step.status).toBe('passed');
   expect(step.cache).toMatchObject({ mode: 'self-finalized', replayedActions: actions, totalActions: actions });
@@ -337,7 +317,6 @@ export function expectReplayed(step: StepRecord, actions: number): void {
   expect(step.explanation).toContain('zero-turn');
 }
 
-/** A step the executor ran from the top, with the reason the report gives. */
 export function expectMissed(step: StepRecord, reason: NonNullable<StepCacheInfo['reason']>, totalActions: number): void {
   expect(step.cache).toMatchObject({ mode: 'missed', reason, replayedActions: 0, totalActions });
 }

@@ -1,8 +1,3 @@
-/**
- * What a serial group attempt records about its retry: the decision to cut it
- * is on the record before it streams, and the report reads it back.
- */
-
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,6 +6,7 @@ import type { CollectedTest } from '../../src/collect/collect.ts';
 import type { ResolvedTestOptions, TestTargetPair } from '../../src/collect/select.ts';
 import type { ResolvedTarget } from '../../src/config/project.ts';
 import { classifyError, serializeError } from '@e2e-dev/core/lib/internal/errors';
+import { testId } from '@e2e-dev/core/lib/internal/ids';
 import { buildReport } from '../../src/report/build.ts';
 import { outcome } from '../../src/report/outcome.ts';
 import { RealmManager } from '../../src/run/realm.ts';
@@ -55,37 +51,19 @@ function makeTarget(name: string, index: number): ResolvedTarget {
     index,
     platform: 'web',
     engine: stubEngine('web'),
-    app: {
-      base: undefined,
-      portRequest: undefined,
-      site: undefined,
-      environment: 'test',
-      identity: undefined,
-      basicAuth: undefined,
-      appIdentity: undefined,
-      declared: {},
-      command: undefined,
-      readyUrl: undefined,
-    },
-    declaredApp: {
-      url: undefined,
-      basicAuth: undefined,
-      identity: undefined,
-      environment: undefined,
-      command: undefined,
-      readyUrl: undefined,
-      appIdentity: undefined,
-      declared: {},
-    },
+    appIdentity: 'stub',
+    environment: 'test',
     needs: [],
     trace: { mode: 'off', source: 'default' },
     video: { mode: 'off', source: 'default' },
     fullyParallel: false,
     failOnAppError: false,
+    tests: ['tests/**/*.e2e.ts'],
+    grep: undefined,
+    grepInvert: undefined,
   };
 }
 
-/** Two members of one serial group in `tests/a.e2e.ts`. */
 function serialPairs(target: ResolvedTarget): TestTargetPair[] {
   return ['step 1', 'step 2'].map((title, declarationIndex) => {
     const file = 'tests/a.e2e.ts';
@@ -104,12 +82,11 @@ function serialPairs(target: ResolvedTarget): TestTargetPair[] {
       mode: 'normal',
       source: undefined,
       file,
-      id: `${file}::${title}`,
+      id: testId(file, [title]),
       serialRoot: undefined,
       parallel: { declared: false, ordered: undefined, suiteHooks: false },
       serialId: `${file}::wizard`,
       selected: true,
-      focused: false,
     };
     return { test, target, agent: 'default', repeat: 0, options: OPTIONS, disposition: 'run', skip: undefined };
   });
