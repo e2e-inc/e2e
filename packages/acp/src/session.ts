@@ -27,7 +27,7 @@ type AcpMethods = typeof import('@agentclientprotocol/sdk/unstable').methods;
 
 const AUTH_REQUIRED = -32000;
 
-const SECRET_VARIABLE = /^E2E_(?:SECRET|USER)_/i;
+const SECRET_VARIABLE = /^E2E_(?:(?:SECRET|USER)_|OAUTH_CREDENTIALS$)/i;
 
 const STDERR_KEPT = 65_536;
 const EXIT_GRACE_MS = 1_000;

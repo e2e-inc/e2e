@@ -1,4 +1,6 @@
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import fs from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
@@ -257,6 +259,30 @@ describe('e2e cache clear', () => {
     expect(written(stderrSpy)).toContain('notes.md');
     expect(written(stderrSpy)).toContain(`Cache writer lock ${lock}`);
     expect(readdirSync(directory).toSorted()).toEqual([lock, 'notes.md']);
+  });
+
+  it('clears the rest and exits 2 when a file cannot be deleted', async () => {
+    await seed([
+      { keyHash: 'a'.repeat(64), trace: trace(undefined, 1) },
+      { keyHash: 'b'.repeat(64), trace: trace(undefined, 1) },
+    ]);
+    const stuck = recordingName('step', 'a'.repeat(64));
+    const unlink = fs.unlink;
+    const denied = vi.spyOn(fs, 'unlink').mockImplementation(async (file) => {
+      if (String(file).endsWith(stuck)) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+      await unlink(file);
+    });
+    syncBuiltinESMExports();
+    try {
+      await invoke('cache', 'clear');
+    } finally {
+      denied.mockRestore();
+      syncBuiltinESMExports();
+    }
+    expect(written(stdoutSpy)).toContain('cleared 1 file(s)');
+    expect(written(stderrSpy)).toContain(`could not be deleted and were left in place: ${stuck} (EACCES)`);
+    expect(readdirSync(path.join(root, CACHE_DIR))).toEqual([stuck]);
+    expect(process.exitCode).toBe(2);
   });
 
   it('has nothing to clear when the store was never written', async () => {

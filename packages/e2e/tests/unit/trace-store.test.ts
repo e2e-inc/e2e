@@ -90,6 +90,13 @@ steps:
     }
   });
 
+  it('spells letters that have no accent to strip, such as ł, ø and ß, in the filename', async () => {
+    const { directory, store } = await makeStore();
+    const title = encodeURIComponent('Zażółć gęślą jaźń: Straße, Køb æbler');
+    await store.write(KEY, { ...payload, recordedFor: { testId: `tests/koszyk.e2e.ts::${title}`, targetId: 'web', instructionDigest: 'd'.repeat(64) } });
+    expect(await readdir(directory)).toEqual([`koszyk-zazolc-gesla-jazn-strasse-kob-aebler.${'a'.repeat(16)}.replay.yaml`]);
+  });
+
   it('misses on an absent entry and rejects a malformed key hash', async () => {
     const { store } = await makeStore();
     expect((await store.read(KEY)).status).toBe('miss');
@@ -223,11 +230,13 @@ steps:
     await store.write(KEY, payload);
     const file = path.join(directory, FILE);
     const original = await readFile(file, 'utf8');
+    const first = original.replace('summary: upgraded the plan', 'summary: first edit');
+    const second = original.replace('summary: upgraded the plan', 'summary: second edit');
     const move = fs.rename;
     const rename = vi.spyOn(fs, 'rename').mockImplementationOnce(async (source, destination) => {
-      await writeFile(source, `${original}# first edit\n`);
+      await writeFile(source, first);
       await move(source, destination);
-      await writeFile(source, `${original}# second edit\n`);
+      await writeFile(source, second);
     });
     syncBuiltinESMExports();
     try {
@@ -238,8 +247,8 @@ steps:
     }
     const backup = (await readdir(directory)).find((name) => storeFileKind(name) === 'backup');
     expect(backup).toMatch(/\.replay\.yaml\.[0-9a-f]{16}\.bak$/u);
-    expect(await readFile(path.join(directory, backup!), 'utf8')).toBe(`${original}# first edit\n`);
-    expect(await readFile(file, 'utf8')).toBe(`${original}# second edit\n`);
+    expect(await readFile(path.join(directory, backup!), 'utf8')).toBe(first);
+    expect(await readFile(file, 'utf8')).toBe(second);
     expect((await store.recordings()).map(({ name }) => name)).toEqual([FILE]);
   });
 
@@ -339,11 +348,23 @@ steps:
     const reformatted = (await readFile(file, 'utf8'))
       .replace('expected: Paid', 'expected: "Paid" # formatted')
       .replace('startPath: /billing', 'startPath: "/billing"\n')
-      .replaceAll('\n', '\r\n') + '\r\n';
+      .replaceAll('\n', '\r\n') + '\r\n# reviewed\r\n';
     await writeFile(file, reformatted, 'utf8');
     const read = await store.read(KEY);
     expect(read.status === 'hit' && read.edited).toBeUndefined();
     expect(await store.write(KEY, payload)).toBeDefined();
+  });
+
+  it('writes no line that ends in whitespace, so a tool that trims them leaves the recording unedited', async () => {
+    const { directory, store } = await makeStore();
+    const note = 'Dear team, \n\t\nthanks for the long and detailed review ';
+    const typed: ActionTrace = {
+      ...payload,
+      actions: [{ name: 'type', summary: 'type into textbox "Note"', target: { role: 'textbox', name: 'Note' }, value: note }],
+    };
+    await store.write(KEY, typed, 'Fill in the form with these values: \n- name: Ada\n  ');
+    expect(await readFile(path.join(directory, FILE), 'utf8')).not.toMatch(/[ \t]$/mu);
+    expect(await store.read(KEY)).toMatchObject({ status: 'hit', entry: { payload: { actions: [{ value: note }] } } });
   });
 
   it('refuses to write an entry over its byte cap', async () => {

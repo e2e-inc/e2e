@@ -645,6 +645,11 @@ A step with a `gap` or `truncated` recording can't run under strict mode
 however often you record it. Pass the value it types through `params`, split
 it into smaller goals, or drive that part with `screen` calls.
 
+The same goes for a step that's never saved: one without valid replay checks,
+or one where the agent takes no action because the screen already shows the
+result. If a step only checks the screen, use `agent.assert` or a locator
+assertion instead.
+
 When a step stops at a read-only tool, the error names the tool and the reason
 (changed output, threw, or uncacheable output) without printing the output or
 error message. Make the tool return the same data on every run, re-record the
