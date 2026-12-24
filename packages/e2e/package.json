@@ -160,11 +160,11 @@
     }
   },
   "devDependencies": {
-    "@ai-sdk/anthropic": "4.0.127",
-    "@ai-sdk/google": "4.0.148",
-    "@ai-sdk/openai": "4.0.143",
-    "@ai-sdk/openai-compatible": "3.0.111",
-    "@ai-sdk/xai": "5.0.69",
+    "@ai-sdk/anthropic": "4.0.128",
+    "@ai-sdk/google": "4.0.149",
+    "@ai-sdk/openai": "4.0.144",
+    "@ai-sdk/openai-compatible": "3.0.112",
+    "@ai-sdk/xai": "5.0.70",
     "@e2e-dev/otel": "workspace:*",
     "@e2e-dev/web": "workspace:*",
     "@modelcontextprotocol/client": "2.6.0",
@@ -175,8 +175,8 @@
     "@opentelemetry/sdk-trace": "3.2.0",
     "@swc/anyfiles-image": "0.4.0",
     "@types/node": "26.6.12",
-    "ai": "7.1.11",
-    "typescript": "7.0.2",
+    "ai": "7.1.15",
+    "typescript": "7.1.2",
     "vitest": "5.1.2"
   },
   "engines": {
