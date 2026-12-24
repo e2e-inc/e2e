@@ -90,6 +90,13 @@ steps:
     }
   });
 
+  it('spells letters that have no accent to strip, such as ł, ø and ß, in the filename', async () => {
+    const { directory, store } = await makeStore();
+    const title = encodeURIComponent('Zażółć gęślą jaźń: Straße, Køb æbler');
+    await store.write(KEY, { ...payload, recordedFor: { testId: `tests/koszyk.e2e.ts::${title}`, targetId: 'web', instructionDigest: 'd'.repeat(64) } });
+    expect(await readdir(directory)).toEqual([`koszyk-zazolc-gesla-jazn-strasse-kob-aebler.${'a'.repeat(16)}.replay.yaml`]);
+  });
+
   it('misses on an absent entry and rejects a malformed key hash', async () => {
     const { store } = await makeStore();
     expect((await store.read(KEY)).status).toBe('miss');
@@ -346,6 +353,18 @@ steps:
     const read = await store.read(KEY);
     expect(read.status === 'hit' && read.edited).toBeUndefined();
     expect(await store.write(KEY, payload)).toBeDefined();
+  });
+
+  it('writes no line that ends in whitespace, so a tool that trims them leaves the recording unedited', async () => {
+    const { directory, store } = await makeStore();
+    const note = 'Dear team, \n\t\nthanks for the long and detailed review ';
+    const typed: ActionTrace = {
+      ...payload,
+      actions: [{ name: 'type', summary: 'type into textbox "Note"', target: { role: 'textbox', name: 'Note' }, value: note }],
+    };
+    await store.write(KEY, typed, 'Fill in the form with these values: \n- name: Ada\n  ');
+    expect(await readFile(path.join(directory, FILE), 'utf8')).not.toMatch(/[ \t]$/mu);
+    expect(await store.read(KEY)).toMatchObject({ status: 'hit', entry: { payload: { actions: [{ value: note }] } } });
   });
 
   it('refuses to write an entry over its byte cap', async () => {
