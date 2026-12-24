@@ -138,9 +138,11 @@ export class StepTraceSession {
   private locked = false;
 
   private correctingVerdict = false;
+  private alertLeftActions = false;
 
   get verifyOnly(): boolean {
-    return this.correctingVerdict || ((this.edited || this.consumedReplay) && this.info?.reason === 'end-mismatch');
+    if (this.correctingVerdict) return true;
+    return (this.edited || this.consumedReplay) && this.info?.reason === 'end-mismatch' && !this.alertLeftActions;
   }
 
   constructor(host: StepCacheHost, options: StepCacheOptions) {
@@ -513,9 +515,11 @@ export class StepTraceSession {
     };
     let recordedAlerts: string | undefined;
     let nextAction: RecordedAction | undefined;
+    let alertBetweenActions = false;
     const guard = (screen: SemanticScreen, target?: TraceTargetDescriptor) => {
       if (alreadyShowing(screen)) throw new ReplayGuardError('the outcome already showed before the next action');
       if (newAlert(screen, targetedAlert(screen, target)) && (!recordedAlerts || this.alertsOn(screen.nodes) !== recordedAlerts)) {
+        alertBetweenActions = true;
         throw new ReplayGuardError('unexpected alert before the next action');
       }
     };
@@ -545,6 +549,7 @@ export class StepTraceSession {
         const screen = await host.observe(mode);
         const live = host.traceEligible && screen.kind === 'semantic' ? screen : undefined;
         if ([shown, live].some((seen) => seen && newAlert(seen))) {
+          alertBetweenActions = true;
           throw new ReplayGuardError('unexpected alert before the next tool');
         }
       },
@@ -572,6 +577,7 @@ export class StepTraceSession {
     this.consumedReplay = outcome.summaries.length > 0 || outcome.uncertainAction !== undefined || outcome.stoppedMidAction === true;
     if (!this.consumedReplay && !this.host.traceEligible) this.unreadableScreen = true;
     this.actionsCompleted = outcome.completed;
+    this.alertLeftActions = alertBetweenActions && outcome.stoppedMidAction !== true && outcome.summaries.length === outcome.executed;
     this.toolStop = outcome.toolStop;
     if (outcome.toolStop?.kind === 'uncacheable') this.recorder?.recordGap(outcome.toolStop.tool);
     const end = outcome.completed && start?.kind === 'semantic' ? await this.endStateMatches(destination, start, this.beforeAction ?? start) : undefined;
