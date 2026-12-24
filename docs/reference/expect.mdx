@@ -570,6 +570,8 @@ Before the first run:
 - Run the test in its own process, with a config that has no `secrets` or app
   password: `e2e run --config video.config.ts tests/motion.e2e.ts`. Once e2e
   learns an app secret, used or not, it refuses uploads until the process ends.
+  A value passed only through a `server()` `env` does not count: declare it under
+  `secrets` too.
 
 <Fold title="Video assertion limits, errors and cleanup">
 
