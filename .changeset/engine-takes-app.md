@@ -15,15 +15,15 @@
 - import type { E2EConfig } from 'e2e';
 + import { defineConfig, server } from 'e2e';
 
++ const app = server({
++   executable: 'pnpm',
++   args: ({ port }) => ['dev', '--port', String(port)],
++   autoStart: false,
++ });
++
 - export default {
 + export default defineConfig({
-+   services: {
-+     app: server({
-+       executable: 'pnpm',
-+       args: ({ port }) => ['dev', '--port', String(port)],
-+       autoStart: false,
-+     }),
-+   },
++   services: { app },
     targets: [{
 -     engine: web({ viewport }),
 -     app: {
