@@ -176,6 +176,7 @@ describe('iOS simulator state capture and restore', () => {
       writeFileSync(cookies, 'cook-ada');
       const { runner } = createIosRunner(new Map());
       vi.stubEnv('HOME', home);
+      vi.stubEnv('USERPROFILE', home);
       try {
         await expect(clearIosState({ platform: 'ios', deviceId: 'UDID-A', appId, env: {} }, runner, new AbortController().signal))
           .rejects.toThrow('reinstall the same build');
