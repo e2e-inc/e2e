@@ -1220,6 +1220,24 @@ describe('StepTraceSession', () => {
     expect(session.verifyOnly).toBe(verifyOnly);
   });
 
+  it('keeps a hand-edited recording to verification when a new alert shows before its first action', async () => {
+    const pay: SemanticNode = { ref: { id: 'pay', revision: 'r1' }, role: 'button', name: 'Pay' };
+    const alert: SemanticNode = { ref: { id: 'toast', revision: 'r1' }, role: 'alert', text: 'Card declined' };
+    const context = entryContext({ startPath: '/cart', endPath: '/cart', actions: [{ name: 'tap', summary: 'tap Pay', target: { role: 'button', name: 'Pay' } }] });
+    const { store } = context;
+    const tap = vi.fn();
+    vi.useFakeTimers();
+    vi.setTimerTickMode('nextTimerAsync');
+    const session = makeSession(
+      { ...context, store: { ...store, read: async (...args) => ({ ...(await store.read(...args)), edited: true }) } },
+      { ...makeHost(Array.from({ length: 8 }, () => '/cart'), [[], [alert, pay]]), actions: { tap } as unknown as ExecutorActions, remainingMs: () => 5000 },
+    );
+    expect(await session.begin()).toBeUndefined();
+    expect(tap).not.toHaveBeenCalled();
+    expect(session.cacheInfo).toMatchObject({ reason: 'end-mismatch', replayedActions: 0 });
+    expect(session.verifyOnly).toBe(true);
+  });
+
   it('measures evidence from the page a recorded navigate opened, for both targeted and free follow-up actions', async () => {
     const home: SemanticNode = { ref: { id: 'h', revision: 'r1' }, role: 'heading', name: 'Home' };
     const off: SemanticNode = { ref: { id: 's', revision: 'r1' }, role: 'switch', name: 'Email alerts' };

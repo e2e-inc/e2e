@@ -577,7 +577,7 @@ export class StepTraceSession {
     this.consumedReplay = outcome.summaries.length > 0 || outcome.uncertainAction !== undefined || outcome.stoppedMidAction === true;
     if (!this.consumedReplay && !this.host.traceEligible) this.unreadableScreen = true;
     this.actionsCompleted = outcome.completed;
-    this.alertLeftActions = alertBetweenActions && outcome.stoppedMidAction !== true && outcome.summaries.length === outcome.executed;
+    this.alertLeftActions = alertBetweenActions && outcome.executed > 0 && outcome.stoppedMidAction !== true && outcome.summaries.length === outcome.executed;
     this.toolStop = outcome.toolStop;
     if (outcome.toolStop?.kind === 'uncacheable') this.recorder?.recordGap(outcome.toolStop.tool);
     const end = outcome.completed && start?.kind === 'semantic' ? await this.endStateMatches(destination, start, this.beforeAction ?? start) : undefined;
