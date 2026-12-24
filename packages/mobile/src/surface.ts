@@ -389,6 +389,7 @@ const LAUNCH_READ_RETRY_MS = 200;
 const LAUNCH_READ_RETRY_CAP_MS = 10_000;
 const SUSPEND_WAIT_CAP_MS = 10_000;
 const SUSPEND_POLL_MS = 100;
+const SAVE_RETURN_MARGIN_MS = 250;
 
 function isTransientLaunchRead(error: unknown): error is Error {
   return error instanceof Error && (
@@ -2575,27 +2576,29 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   private async whileSuspended<T>({ appId, signal, timeoutMs }: StateBackendCall, capture: () => Promise<T>): Promise<T> {
-    const deadline = new Deadline(Math.min(SUSPEND_WAIT_CAP_MS, timeoutMs / 3));
-    let state = await this.runningState(appId, signal);
+    const budget = new Deadline(timeoutMs - SAVE_RETURN_MARGIN_MS);
+    const wait = new Deadline(Math.min(SUSPEND_WAIT_CAP_MS, timeoutMs / 3));
+    const attempt = <R>(label: string, until: Deadline, run: (client: AgentDeviceClient) => Promise<R>): Promise<R | undefined> => {
+      const cutoff = AbortSignal.any([signal, AbortSignal.timeout(Math.ceil(until.remaining()))]);
+      return raceAbort(() => this.appCommand(label, run, cutoff), cutoff, label).catch(() => undefined);
+    };
+    const runningState = async (): Promise<string | undefined> => {
+      if (this.handle?.launched.has(appId) !== true) return undefined;
+      const read = await attempt('app state', wait, (client) => client.command.appState({}));
+      return read?.platform === 'ios' && read.appBundleId === appId ? read.state : undefined;
+    };
+    let state = await runningState();
     const wasInFront = state === 'runningForeground';
-    if (wasInFront) {
-      await this.appCommand('home', (client) => client.command.home(this.selection()), signal).catch(() => undefined);
-    }
-    while ((state === 'runningForeground' || state === 'runningBackground') && !deadline.expired()) {
+    if (wasInFront) await attempt('home', wait, (client) => client.command.home(this.selection()));
+    while ((state === 'runningForeground' || state === 'runningBackground') && !wait.expired()) {
       await sleep(SUSPEND_POLL_MS, signal);
-      state = await this.runningState(appId, signal);
+      state = await runningState();
     }
     try {
       return await capture();
     } finally {
-      if (wasInFront) await this.launchApp(appId, false, undefined, signal).catch(() => undefined);
+      if (wasInFront) await attempt(`open ${appId}`, budget, (client) => client.apps.open({ app: appId, ...this.selection(), snapshot: false }));
     }
-  }
-
-  private async runningState(app: string, signal: AbortSignal): Promise<string | undefined> {
-    if (this.handle?.launched.has(app) !== true) return undefined;
-    const read = await this.appCommand('app state', (client) => client.command.appState({}), signal).catch(() => undefined);
-    return read?.platform === 'ios' && read.appBundleId === app ? read.state : undefined;
   }
 
   private requireStateAppId(label: string): string {

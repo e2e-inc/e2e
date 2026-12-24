@@ -601,7 +601,9 @@ because cleanup would wipe data on a device you already have open.
   afterwards. iOS writes `URLSession` cookies to disk late, and going to the
   background makes it write them. The wait is usually a few seconds. It ends
   after 10 seconds or a third of the call's timeout, whichever is shorter, for
-  example when the app runs a background task. Capture reads the app container,
+  example when the app runs a background task. The wait counts toward the
+  call's timeout, so a capture that no longer fits fails with
+  `OPERATION_TIMEOUT` and can leave the app on the home screen. Capture reads the app container,
   App Groups and preferences, using `sqlite3 .backup` for databases. Restore
   replaces the **whole simulator keychain** and cleanup resets it. Keep the
   app installed until cleanup finishes. If you uninstall it, the worker can't
