@@ -235,6 +235,38 @@ function editorTarget(field: Field) {
 }
 
 describe('the change wait after an agent action', () => {
+  it.each([
+    { initial: false, reports: [false, false] },
+    { initial: true, reports: [false, undefined, false, true, false, false] },
+  ])('waits for two confirmed hidden readings after replaying keyboard dismissal (initially visible: $initial)', async ({ initial, reports }) => {
+    let dismissed = false;
+    let done = false;
+    let captures = 0;
+    const engine = defineEngine({
+      name: 'fake',
+      version: '1',
+      platform: 'custom',
+      appIdentity: () => 'fake',
+      start: startWith({
+        keyboard: {
+          type: async () => undefined,
+          press: async () => undefined,
+          dismiss: async () => { dismissed = true; },
+        },
+        observe: async () => {
+          const visible = dismissed && !done ? reports[captures++] : initial;
+          const nodes: SemanticNode[] = [{ ref: { id: 'save', revision: '' }, role: 'button', name: 'Save' }];
+          if (done) nodes.push({ ref: { id: 'done', revision: '' }, role: 'status', text: 'Done' });
+          return snapshot(nodes, { location: EDITOR_URL, ...(visible === undefined ? {} : { keyboardVisible: visible }) });
+        },
+        actions: { kinds: LOCATOR_ACTION_KINDS },
+        perform: async (ref) => { if (ref.id === 'save') done = true; },
+      }),
+    });
+    await replayAndSave(engine, [{ name: 'dismissKeyboard', summary: 'hide the keyboard' }]);
+    expect(captures).toBe(reports.length);
+  });
+
   it('ends the replay wait after two matching captures on the requested tab despite an unchanged tree', async () => {
     expect(await tabReplay(0, [1])).toBe(2);
   });
