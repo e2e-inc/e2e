@@ -185,6 +185,7 @@ it.each([
   ['context.storage.clear()', /continuous coverage up to the end/],
   ['context.storage.set(await context.storage.get())', /continuous coverage up to the end/],
   ['screen.close()', /continuous coverage up to the end/],
+  ['app.close(); await new Promise(resolve => setTimeout(resolve, 1500)); await context.storage.clear()', /continuous coverage up to the end/],
   ['(await context.newScreen()).close()', /set E2E_FFMPEG_PATH/],
 ])('ends coverage only when %s closes the recorded page', async (close, reason) => {
   const fake = createFakeEngine({ video: true, screens: { open: true }, navigation: true, storage: true });
