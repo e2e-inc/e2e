@@ -11,6 +11,8 @@ export const RECORDING_NAME_HASH_CHARS = 16;
 
 const MAX_SLUG_CHARS = 60;
 
+const ASCII_SPELLING = new Map([['ł', 'l'], ['ø', 'o'], ['đ', 'd'], ['ð', 'd'], ['ħ', 'h'], ['ı', 'i'], ['ß', 'ss'], ['æ', 'ae'], ['œ', 'oe'], ['þ', 'th']]);
+
 const EDIT_HEADER = '# Edit checks and steps here. Delete this file to record again.';
 const REVIEW_HEADER = '# Review only. Delete this file to record again.';
 const WINDOWS_DEVICE_SLUG = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/iu;
@@ -129,6 +131,7 @@ export function recordingSlug(source: ActionTrace['recordedFor']): string {
     .normalize('NFKD')
     .replace(/[\u0300-\u036f]/gu, '')
     .toLowerCase()
+    .replace(/[^a-z0-9]/gu, (letter) => ASCII_SPELLING.get(letter) ?? letter)
     .split(/[^a-z0-9]+/u)
     .filter((word) => word !== '');
   let slug = '';
