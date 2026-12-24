@@ -598,7 +598,11 @@ because cleanup would wipe data on a device you already have open.
 
 - **iOS:** Use dedicated simulators. Capture reads the live app container,
   App Groups and preferences, using `sqlite3 .backup` for databases. Restore
-  replaces the **whole simulator keychain** and cleanup resets it. Keep the
+  replaces the **whole simulator keychain** and cleanup resets it. On iOS 26
+  simulators, the WebViews of all apps share one cookie file outside the app
+  container (`Library/Cookies/Cookies.binarycookies` in the simulator's data
+  directory). Capture includes that file, restore replaces it, and cleanup
+  removes it. `context.storage.clear()` leaves it in place. Keep the
   app installed until cleanup finishes. If you uninstall it, the worker can't
   verify App Group cleanup and blocks reuse. Reinstall the same build before
   retrying cleanup.
