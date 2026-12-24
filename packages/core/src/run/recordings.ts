@@ -153,7 +153,7 @@ class SessionRecordings {
     const stamp = recordingStamp(video.path);
     if (stamp === undefined) return;
     const startedAt = Date.parse(video.startedAt);
-    const endedAt = ends.find((at) => at > startedAt) ?? startedAt;
+    const endedAt = ends.find((at) => at >= startedAt) ?? startedAt;
     recordingFacts().set(videos, { file: video.path, stamp, capturedMs: endedAt - startedAt });
   }
 }

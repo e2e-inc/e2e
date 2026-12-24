@@ -91,6 +91,7 @@ describe('screen recordings', () => {
 
   it.each([
     ['before the video starts', [-200], 2000],
+    ['as the video starts', [0], 0],
     ['before and after the video starts', [-200, 700, 900], 700],
   ])('measures coverage with a page closed %s', async (_, closes, capturedMs) => {
     const startedAt = Date.parse('2026-10-27T10:00:00.000Z');
