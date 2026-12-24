@@ -107,8 +107,7 @@ function reviewFailure(cause: unknown, signal: AbortSignal | undefined): AgentEr
   if (cause instanceof AgentError) return cause;
   if (signal?.aborted) return new AgentError('CANCELLED', 'Video review was cancelled.');
   if (isModelRefusal(cause)) return refused();
-  const name = cause instanceof Error ? cause.name : '';
-  if (name === 'AI_NoObjectGeneratedError' || name === 'AI_NoOutputGeneratedError') return outputInvalid('returned no complete verdict');
+  if (cause instanceof Error && cause.name === 'AI_NoObjectGeneratedError') return outputInvalid('returned no complete verdict');
   return providerFailure('Video review failed', cause);
 }
 
@@ -134,7 +133,7 @@ function verdict({ evidence: said, fromMs, outcome, toMs }: z.infer<typeof answe
 function within<T>(ms: number, work: (signal: AbortSignal) => PromiseLike<T>, signal?: AbortSignal): Promise<T> {
   const timeout = AbortSignal.timeout(ms);
   const limit = signal ? AbortSignal.any([signal, timeout]) : timeout;
-  return withAbort(async () => work(limit), limit, () => limit.reason);
+  return withAbort(async () => work(limit), limit, () => limit.reason as Error);
 }
 
 async function deleteUpload(files: FileStore, file: Record<string, string>, fileId: string | undefined): Promise<boolean> {
@@ -170,7 +169,6 @@ export async function reviewVideo(candidate: VideoWindow, options: VideoAssertio
 
   async function assess(): Promise<VideoVerdict> {
     fileId = file.openai;
-    signal?.throwIfAborted();
     const reply = await within(60_000, abortSignal => generateText({
       model: client,
       providerOptions: { openai: { store: false } },
@@ -218,7 +216,7 @@ function matchesFrameSize(video: Dimensions, size: Dimensions | null | undefined
 }
 
 function verifyReads(
-  calls: readonly { toolName: string; toolCallId: string; providerExecuted?: boolean | undefined; input: unknown }[],
+  calls: readonly { toolName: string; toolCallId: string; input: unknown }[],
   results: readonly { toolName: string; toolCallId: string; output: unknown }[],
   fileId: string | undefined,
   durationMs: number,
@@ -231,7 +229,6 @@ function verifyReads(
     if (call.toolName !== 'video_read') continue;
     if (!call.toolCallId.trim() || readIds.has(call.toolCallId)) throw outputInvalid(ambiguous);
     readIds.add(call.toolCallId);
-    if (!call.providerExecuted) continue;
     const read = readInput.safeParse(call.input);
     if (!read.success || read.data.fileId !== fileId || !matchesFrameSize(video, read.data.frames.size)) continue;
     const matches = results.filter(r => r.toolName === call.toolName && r.toolCallId === call.toolCallId);

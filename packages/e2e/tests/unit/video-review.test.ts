@@ -348,15 +348,10 @@ it.each(['gpt-6.2-sol', 'unrecognized-model'])('refuses %s before preparing medi
   expect(requests).toEqual([]);
 });
 
-function catalog(capabilities: object) {
-  return { openai, openaiModelCapabilities: () => ({ endpoints: { responses: { capabilities } } }) };
-}
-
-const inputs = { video: true };
-const tools = { videoRead: true };
+const cannotRead = { inputs: { video: true }, tools: { videoRead: false } };
 
 it.each([
-  ['no video reader', catalog({ inputs, tools: { videoRead: false } })],
+  ['no video reader', { openai, openaiModelCapabilities: () => ({ endpoints: { responses: { capabilities: cannotRead } } }) }],
   ['no catalog', { openai, openaiModelCapabilities: undefined }],
 ] as const)('requires both SDK capabilities before upload (%s)', async (_, adapter) => {
   const { native, requests } = fixture();
