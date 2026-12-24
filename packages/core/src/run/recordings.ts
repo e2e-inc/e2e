@@ -47,7 +47,7 @@ export function recordedVideoInfo(videos: readonly RecordedVideo[]) {
 interface Span {
   readonly index: number;
   readonly stem: string;
-  endedAt?: number;
+  readonly pageEnds: number[];
 }
 
 class SessionRecordings {
@@ -64,7 +64,7 @@ class SessionRecordings {
   }
 
   pageEnding(): void {
-    if (typeof this.holder === 'object') this.holder.endedAt ??= Date.now();
+    if (typeof this.holder === 'object') this.holder.pageEnds.push(Date.now());
   }
 
   async startAttemptVideo(operation: EngineCall): Promise<void> {
@@ -92,7 +92,7 @@ class SessionRecordings {
       throw new TestError('INVALID_ARGUMENT', 'screen.startRecording(): a recording is already running; await screen.stopRecording() before starting another');
     }
     const index = this.spans + 1;
-    const span: Span = { index, stem: `${String(index).padStart(3, '0')}-${fileStem(name)}` };
+    const span: Span = { index, stem: `${String(index).padStart(3, '0')}-${fileStem(name)}`, pageEnds: [] };
     this.holder = span;
     try {
       await startVideo(operation);
@@ -143,17 +143,18 @@ class SessionRecordings {
       throw new TestError('ACTION_FAILED', 'nothing was shown while recording');
     }
     const result: readonly [RecordedVideo, ...RecordedVideo[]] = [first, ...rest];
-    this.rememberSpan(result, span.endedAt ?? stopRequestedAt);
+    this.rememberSpan(result, [...span.pageEnds, stopRequestedAt]);
     return { ids, videos: result };
   }
 
-  private rememberSpan(videos: readonly [RecordedVideo, ...RecordedVideo[]], endedAt: number): void {
+  private rememberSpan(videos: readonly [RecordedVideo, ...RecordedVideo[]], ends: readonly number[]): void {
     const [video, ...others] = videos;
     if (others.length > 0 || !('path' in video) || !/^https?:/.test(this.session.baseUrl?.href ?? '')) return;
     const stamp = recordingStamp(video.path);
     if (stamp === undefined) return;
-    const capturedMs = endedAt - Date.parse(video.startedAt);
-    recordingFacts().set(videos, { file: video.path, stamp, capturedMs });
+    const startedAt = Date.parse(video.startedAt);
+    const endedAt = ends.find((at) => at > startedAt) ?? startedAt;
+    recordingFacts().set(videos, { file: video.path, stamp, capturedMs: endedAt - startedAt });
   }
 }
 

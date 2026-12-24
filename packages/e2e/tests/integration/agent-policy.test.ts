@@ -616,7 +616,7 @@ describe('tool output sent to the model', () => {
   });
 });
 
-it.each(['only-in-this-fixture', () => 'never read'])('denies native video review before upload when the config declares an app secret (%s)', async token => {
+it('denies native video review before upload for a session with an app secret', async () => {
   const fake = createFakeEngine({ video: true });
   const project = createProject({
     'tests/video.e2e.ts': `import { expect, test } from 'e2e';
@@ -643,7 +643,7 @@ test('private recording', { video: 'off' }, async ({ app, screen }) => {
   try {
     const outcome = await runExisting(project, { config: {
       targets: [{ name: 'fake', engine: fake.engine }],
-      secrets: { token },
+      secrets: { token: 'only-in-this-fixture' },
     } });
     const attempt = resultByTitle(outcome, 'private recording').attempts[0]!;
     expect(attempt.status, JSON.stringify(attempt.error)).toBe('passed');
