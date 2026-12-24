@@ -2591,6 +2591,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     let state = await runningState();
     if (state !== 'runningForeground') return capture();
     await attempt('home', wait, (client, cutoff) => client.command.home({ ...this.selection(), signal: cutoff }));
+    this.screenReplaced();
     const mayStillBeRunning = (read: string | undefined): boolean =>
       read === undefined || read === 'runningForeground' || read === 'runningBackground';
     while (!signal.aborted && mayStillBeRunning(state) && !wait.expired()) {

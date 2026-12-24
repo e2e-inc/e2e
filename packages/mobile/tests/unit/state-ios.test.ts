@@ -8,6 +8,7 @@ import { packMobileStateBlob, SQLITE_HEADER } from '../../src/state/codec.ts';
 import { parseMobileAppState } from '../../src/state/index.ts';
 import { captureIosState, restoreIosState, type IosAppStateData } from '../../src/state/ios.ts';
 import { defaultStateCommandRunner } from '../../src/state/runner.ts';
+import { observed } from '../helpers/engine.ts';
 import {
   bootStateHarness,
   cleanupTempDirs,
@@ -216,6 +217,18 @@ describe('iOS simulator state capture and restore', () => {
       const { commands, save } = await openedApp(['runningForeground', 'runningForeground', 'runningBackground', 'runningBackgroundSuspended']);
       expect(await save()).toContain(cookies);
       expect(commands()).toEqual([home, reopen]);
+    });
+
+    it('rejects a node read before a save that failed after sending the app home', async () => {
+      const { h, save } = await openedApp(['runningForeground', 'runningBackgroundSuspended'], {
+        onCapture: () => {
+          throw new Error('no data container');
+        },
+      });
+      h.fake.respond('capture.snapshot', () => ({ nodes: [{ index: 0, type: 'Button', label: 'Submit', rect: { x: 0, y: 0, width: 10, height: 10 } }] }));
+      const { ref } = await observed(h, 'Submit');
+      await expect(save()).rejects.toThrow('no data container');
+      await expect(h.handle.perform!(ref, { kind: 'tap' }, { ...stateCall(), origin: 'test' })).rejects.toMatchObject({ code: 'NODE_STALE' });
     });
 
     it('saves an app already in the background at once and leaves it there', async () => {
