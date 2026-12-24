@@ -159,6 +159,98 @@ describe('iOS simulator state capture and restore', () => {
     expect(readFileSync(path.join(simR.dataDir, 'Documents', 'keep.txt'), 'utf8')).toBe('precious');
   });
 
+  describe('waits for iOS to suspend the app before it reads the container', () => {
+    const appId = 'com.example.app';
+    const cookies = 'Library/Cookies/com.example.app.binarycookies';
+
+    async function openedApp(states: readonly (string | Error)[], runnerOptions: Parameters<typeof createIosRunner>[1] = {}) {
+      const sim = makeSimulatorLayout('UDID-1', 'APP-1');
+      const { runner } = createIosRunner(new Map([['UDID-1', sim]]), runnerOptions);
+      const h = await bootStateHarness({ platform: 'ios', bundleId: appId, runner });
+      h.fake.respond('apps.open', () => ({ session: 's', appName: 'Example', appBundleId: appId, identifiers: {} }));
+      await h.handle.openApp!(undefined, stateCall());
+      const left = [...states];
+      h.fake.respond('command.appState', () => {
+        const state = left.length > 1 ? left.shift()! : left[0]!;
+        if (state instanceof Error) throw state;
+        if (state === 'runningBackgroundSuspended') {
+          mkdirSync(path.join(sim.dataDir, 'Library', 'Cookies'), { recursive: true });
+          writeFileSync(path.join(sim.dataDir, cookies), 'sid=1');
+        }
+        return { platform: 'ios', appName: 'Example', appBundleId: appId, source: 'runner', state, surface: 'app' };
+      });
+      const opened = h.fake.calls.length;
+      const commands = (): [string, unknown][] => h.fake.calls.slice(opened)
+        .filter(({ method }) => method === 'command.home' || method === 'apps.open')
+        .map(({ method, args }) => [method, args]);
+      const save = async (timeoutMs?: number): Promise<string[]> => {
+        const saved = await h.handle.storage!.get(stateCall(timeoutMs));
+        return listTarPaths(((await parseMobileAppState(saved, 'ios', appId)) as IosAppStateData).containerTar);
+      };
+      return { h, sim, commands, save };
+    }
+
+    const home = ['command.home', { platform: 'ios' }];
+    const reopen = ['apps.open', { app: appId, platform: 'ios', snapshot: false }];
+
+    it('sends an app in front home and reopens it without a relaunch', async () => {
+      const { commands, save } = await openedApp(['runningForeground', 'runningForeground', 'runningBackground', 'runningBackgroundSuspended']);
+      expect(await save()).toContain(cookies);
+      expect(commands()).toEqual([home, reopen]);
+    });
+
+    it('leaves an app in the background there', async () => {
+      const { commands, save } = await openedApp(['runningBackground', 'runningBackgroundSuspended']);
+      expect(await save()).toContain(cookies);
+      expect(commands()).toEqual([]);
+    });
+
+    it('saves an app that iOS never suspends once half the timeout has passed', async () => {
+      const { commands, save } = await openedApp(['runningForeground', 'runningBackground']);
+      expect(await save(2_000)).not.toContain(cookies);
+      expect(commands()).toEqual([home, reopen]);
+    });
+
+    it.each([
+      ['agent-device cannot read the state', new Error('runner is gone')],
+      ['the app is not running', 'notRunning'],
+    ])('saves without going home when %s', async (_case, state) => {
+      const { commands, save } = await openedApp([state]);
+      await save();
+      expect(commands()).toEqual([]);
+    });
+
+    it('saves without going home when another app is in front', async () => {
+      const { h, commands, save } = await openedApp(['runningForeground']);
+      h.fake.respond('command.appState', () => ({ platform: 'ios', appName: 'Settings', appBundleId: 'com.apple.Preferences', source: 'runner', state: 'runningForeground', surface: 'app' }));
+      await save();
+      expect(commands()).toEqual([]);
+    });
+
+    it('still saves when the home press fails', async () => {
+      const { h, commands, save } = await openedApp(['runningForeground', 'runningBackgroundSuspended']);
+      h.fake.respond('command.home', () => {
+        throw new Error('the press timed out');
+      });
+      expect(await save()).toContain(cookies);
+      expect(commands()).toEqual([home, reopen]);
+    });
+
+    it('asks for no state before the app is opened', async () => {
+      const sim = makeSimulatorLayout('UDID-1', 'APP-1');
+      const h = await bootStateHarness({ platform: 'ios', bundleId: appId, runner: createIosRunner(new Map([['UDID-1', sim]])).runner });
+      await h.handle.storage!.get(stateCall());
+      expect(h.fake.methods()).toEqual(['devices.boot']);
+    });
+
+    it('reopens the app and reports the capture error when the capture fails', async () => {
+      const { sim, commands, save } = await openedApp(['runningForeground', 'runningBackgroundSuspended'], { backupReturnsUndefined: true });
+      writeFileSync(sim.keychainPath, makeFakeSqlite('kc'));
+      await expect(save()).rejects.toThrow('could not back up iOS simulator keychain');
+      expect(commands()).toEqual([home, reopen]);
+    });
+  });
+
   it('does not schedule a wipe when termination fails before the first restore write', async () => {
     const sim = makeSimulatorLayout('UDID-1', 'APP-1');
     const keep = path.join(sim.dataDir, 'Documents', 'keep.txt');

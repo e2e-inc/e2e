@@ -596,7 +596,11 @@ limit. Physical iOS devices, non-macOS iOS hosts, remote daemons selected by
 An [attached agent-device session](#session) also omits save and restore
 because cleanup would wipe data on a device you already have open.
 
-- **iOS:** Use dedicated simulators. Capture reads the live app container,
+- **iOS:** Use dedicated simulators. Capture sends an open app to the home
+  screen, waits up to 10 seconds (at most half the call's timeout) for iOS to
+  suspend it, and brings the same process back afterwards. iOS writes cookies
+  from `URLSession` to disk late, and suspending the app makes it write them.
+  This adds a few seconds per save. Capture reads the app container,
   App Groups and preferences, using `sqlite3 .backup` for databases. Restore
   replaces the **whole simulator keychain** and cleanup resets it. Keep the
   app installed until cleanup finishes. If you uninstall it, the worker can't
