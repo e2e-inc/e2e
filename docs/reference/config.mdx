@@ -2143,8 +2143,9 @@ cache: { store: createStore(cacheUrl) },
   received as `{ schemaVersion: 'trace-2', createdAt, payload }`, where
   `createdAt` is a UTC timestamp like `2026-01-01T00:00:00.000Z`. Return
   `{ status: 'invalid', reason }` for an entry the store can't decode. e2e
-  checks every hit again. A step whose entry fails that check runs live, or
-  fails with `REPLAY_STALE` under `--strict-cache`.
+  checks every hit again. A step whose entry fails that check runs live.
+  Under `--strict-cache`, an `agent.act` step fails with `REPLAY_STALE`
+  instead.
 - `write` persists one trace and returns `{ bytes: number }`, or `undefined`
   when not written.
 - `delete` is optional and evicts one entry, best-effort. The runner calls it
