@@ -140,6 +140,7 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
       const { timeout: requested, ...given } = options ?? {};
       const timeout = stepTimeout(requested, 'app.open') ?? lifecycleMs();
       await steps.run('app', 'app.open', options?.restart === true ? '{ restart: true }' : '', async () => {
+        if (options?.restart === true) recordedPageEnding(engine.session);
         try {
           await engine.session.app.open(engine.operation(timeout), options === undefined ? undefined : given);
         } catch (cause) {

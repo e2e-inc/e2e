@@ -181,6 +181,7 @@ it.each([
 
 it.each([
   ['app.close()', /continuous coverage up to the end/],
+  ['app.open({ restart: true })', /continuous coverage up to the end/],
   ['context.storage.clear()', /continuous coverage up to the end/],
   ['context.storage.set(await context.storage.get())', /continuous coverage up to the end/],
   ['screen.close()', /continuous coverage up to the end/],
@@ -190,13 +191,13 @@ it.each([
   const test = `${recording.replace('async ({ app, screen })', 'async ({ app, context, screen })').replace('await screen.startRecording();', `await screen.startRecording();
   await new Promise(resolve => setTimeout(resolve, 300));
   await ${close};
-  await new Promise(resolve => setTimeout(resolve, 700));`)}
+  await new Promise(resolve => setTimeout(resolve, 1500));`)}
   delete process.env.E2E_FFMPEG_PATH;
   ${nativeReview}
   const side = { videos, startMs: 0 };
   const compare = durationMs => expect(side).toHaveVideo({ reference: side, durationMs, native });
   await assert.rejects(compare(200), /set E2E_FFMPEG_PATH/);
-  await assert.rejects(compare(800), ${String(reason)});
+  await assert.rejects(compare(1600), ${String(reason)});
   assert.equal(calls, 0);
 });`;
   const { project, outcome } = await runProject({ 'tests/video.e2e.ts': test }, { config: engineConfig(fake.engine) });

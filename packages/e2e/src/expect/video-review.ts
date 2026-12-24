@@ -114,7 +114,7 @@ function reviewFailure(cause: unknown, signal: AbortSignal | undefined): AgentEr
 const MAX_EVIDENCE = 300;
 
 function shownEvidence(evidence: string, fileId: string): string {
-  const text = sanitizeText(redactError(evidence.replaceAll(fileId, '[file]').replaceAll(/\s+/g, ' ').trim()));
+  const text = redactError(sanitizeText(evidence.replaceAll(/\s+/g, ' ')).trim().replaceAll(fileId, '[file]'));
   return text.length > MAX_EVIDENCE ? `${text.slice(0, MAX_EVIDENCE)}...` : text;
 }
 

@@ -437,6 +437,14 @@ it('shows the evidence as one short line without control characters, known keys 
   expect(evidence).toHaveLength(303);
 });
 
+it('hides a file ID or key that control sequences split', async () => {
+  const key = 'synthetic-provider-key-split-by-escapes';
+  registerProviderKey('video', key);
+  const split = (text: string) => `${text.slice(0, 8)}\u001b[31m${text.slice(8)}`;
+  const { native } = fixture({ answer: { ...defect, evidence: `Shows ${split(key)} in ${split(fileId)}.` } });
+  await expect(review(native)).resolves.toMatchObject({ evidence: 'Shows <secret:video> in [file].' });
+});
+
 function sizedRead(w: number, h: number, width: number, height: number) {
   vi.mocked(preparePair).mockResolvedValueOnce({ bytes: Buffer.from('silent video'), width: w, height: h });
   return fixture({ output: [{ ...read(), frames: { fps: 25, size: { width, height } }, compression: 0.05 }, images()] });

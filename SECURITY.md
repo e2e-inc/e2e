@@ -240,8 +240,8 @@ full list, integrations and reporters included, is under
   the archive against a pinned SHA-256 hash before installing it
 - the app under test, and whatever that app itself loads
 
-`e2e run --ai-trace` writes every model call, except a `toHaveVideo` review, to
-a local file. Nothing uploads it.
+`e2e run --ai-trace` writes every model call, except a test filter's or a
+`toHaveVideo` review's, to a local file. Nothing uploads it.
 
 ## Known non-goals
 
