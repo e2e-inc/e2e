@@ -6,6 +6,8 @@ import { NEVER_ABORTS, type Deadline } from '../internal/time.ts';
 export interface TriggerWait {
   deadline: Deadline | undefined;
   readonly running: Map<Promise<unknown>, string>;
+  readonly stopped: AbortSignal;
+  readonly reading: AbortSignal | undefined;
   readonly outer: TriggerWait | undefined;
 }
 
@@ -61,9 +63,20 @@ export function letGo(work: Promise<unknown>, from: TriggerWait | undefined): vo
   for (let trigger = from; trigger !== undefined; trigger = trigger.outer) trigger.running.delete(work);
 }
 
+function outermostStopped(from: TriggerWait): TriggerWait | undefined {
+  let stopped: TriggerWait | undefined;
+  for (let trigger: TriggerWait | undefined = from; trigger !== undefined; trigger = trigger.outer) {
+    if (trigger.stopped.aborted) stopped = trigger;
+  }
+  return stopped;
+}
+
 export function runCleanup<T>(run: () => T): T {
   const trigger = currentTrigger();
-  return runWithin({ readSignal: NEVER_ABORTS, ...(trigger === undefined ? {} : { trigger: { ...trigger, deadline: undefined } }) }, run);
+  if (trigger === undefined) return run();
+  const stopped = outermostStopped(trigger);
+  if (stopped === undefined && readSignal()?.aborted === true) return run();
+  return runWithin({ readSignal: (stopped ?? trigger).reading ?? NEVER_ABORTS, trigger: { ...trigger, deadline: undefined } }, run);
 }
 
 export function outlivedTest(): boolean {

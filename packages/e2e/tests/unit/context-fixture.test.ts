@@ -453,6 +453,24 @@ describe('context.waitForScreen', () => {
     expect(await context.screens()).toHaveLength(1);
   });
 
+  it.each(['on its own', 'around a wait', 'inside a trigger'])('starts no close that a timed-out toPass() %s would leave behind', async (where) => {
+    const { context, fake, windows } = await windowed({
+      screens: { open: true },
+      navigation: true,
+      // oxlint-disable-next-line e2e/no-test-sleep -- input that outlasts toPass()
+      onNavigate: () => new Promise((resolve) => { setTimeout(resolve, 150); }),
+    });
+    const open = async (): Promise<void> => { await (context as WindowContext & { newScreen(url: string): Promise<WindowScreen> }).newScreen('https://example.test/slow'); };
+    const passes = (act: () => Promise<unknown>): Promise<unknown> => failure(() => check(act).toPass({ timeout: 60 }));
+    if (where === 'on its own') await passes(open);
+    if (where === 'around a wait') await passes(() => context.waitForScreen(open, { timeout: 5_000 }));
+    if (where === 'inside a trigger') await context.waitForScreen(async () => { await passes(open); }, { timeout: 5_000 });
+    // oxlint-disable-next-line e2e/no-test-sleep -- a close would start by now
+    await new Promise((resolve) => { setTimeout(resolve, 200); });
+    expect(screensNamed(fake, 'screens.close')).toEqual([]);
+    expect(windows.list()).toHaveLength(2);
+  });
+
   it('stops at its own timeout while the screens cannot be listed, and names that as the cause', async () => {
     const { context, windows } = await windowed();
     const unreadable = engineFailure('NODE_STALE', 'the screen is locked', true);

@@ -221,7 +221,7 @@ async function withTrigger<T>(trigger: () => Promise<void>, search: () => Promis
   const reading = readSignal();
   const outer = currentTrigger();
   const ends = waitDeadline(own.remaining());
-  const wait: TriggerWait = { deadline: outer?.deadline === undefined ? ends : Deadline.min(ends, outer.deadline), running: new Map(), outer };
+  const wait: TriggerWait = { deadline: outer?.deadline === undefined ? ends : Deadline.min(ends, outer.deadline), running: new Map(), stopped: stop.signal, reading, outer };
   const within = { readSignal: reading === undefined ? stop.signal : AbortSignal.any([reading, stop.signal]), trigger: wait };
   try {
     if (own.expired()) throw TRIGGER_EXPIRED;
