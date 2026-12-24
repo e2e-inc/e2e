@@ -267,8 +267,16 @@ describe('iOS simulator state capture and restore', () => {
       ['the state read hangs', 'command.appState'],
     ])('returns the saved state within the timeout when %s', async (_case, method) => {
       const { h, save } = await openedApp(['runningForeground', 'runningBackgroundSuspended']);
-      h.fake.respond(method, () => new Promise((resolve) => setTimeout(resolve, 3_000)));
-      expect(await save(1_500)).toContain('Documents');
+      let release = (): void => undefined;
+      const stuck = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      h.fake.respond(method, () => stuck);
+      try {
+        expect(await save(1_500)).toContain('Documents');
+      } finally {
+        release();
+      }
     });
 
     it('does not reopen the app after a cancelled save', async () => {
