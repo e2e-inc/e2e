@@ -292,7 +292,8 @@ pass `--last-failed --output` with that directory's path to the run command.
 ## Rerunning failures
 
 `--last-failed` reruns only the tests that failed in the previous run (read
-from `.e2e/report.json`). You can chain it in the same CI step:
+from `.e2e/report.json`), or every test that run selected when it reported
+`UNHANDLED_REJECTION`. You can chain it in the same CI step:
 
 ```yaml
       - run: npx e2e run || npx e2e run --last-failed

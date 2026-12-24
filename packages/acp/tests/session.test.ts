@@ -114,6 +114,18 @@ describe('ACP session errors', () => {
   });
 });
 
+it('drops e2e authentication variables from the agent environment', () => {
+  const env = agentEnvironment({
+    E2E_OAUTH_CREDENTIALS: '{"openai":{"access":"secret"}}',
+    e2e_oauth_credentials: '{"openai":{"access":"lower"}}',
+    E2E_SECRET_KEY: 'secret',
+    E2E_USER_ADMIN_PASSWORD: 'secret',
+    NODE_DEBUG: 'child_process',
+    E2E_PROBE_KEPT: 'kept',
+  });
+  expect(env).toEqual({ E2E_PROBE_KEPT: 'kept' });
+});
+
 it.each(['GEMINI_API_KEY', 'WINDSURF_API_KEY'])('redacts the effective Windows value of %s', (name) => {
   const key = `provider-key-${randomUUID()}`;
   const env = { [name.toLowerCase()]: key };

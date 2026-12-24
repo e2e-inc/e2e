@@ -141,6 +141,11 @@ describe('readLastRun and lastFailedIds', () => {
     expect([...(await readLastFailed(reportFile(report(results, [unscoped]))))]).toEqual(['a', 'b', 'legacy'].map(idOf));
   });
 
+  it('names every selected test after a rejection no test carries, but no setup, which would bring in consumers the run left out', async () => {
+    const results = [{ id: 'sign in', kind: 'setup', status: 'passed' }, { id: 'a', status: 'passed' }, { id: 'b', file: 'tests/b.e2e.ts', status: 'failed' }, leftOut('unselected')];
+    expect([...(await readLastFailed(reportFile(report(results, [{ code: 'UNHANDLED_REJECTION' }]))))]).toEqual(['a', 'b'].map(idOf));
+  });
+
   it('is NO_LAST_RUN when no report exists, with the path and the way out', async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'e2e-last-run-'));
     tempRoots.push(dir);
@@ -238,6 +243,25 @@ describe('carryForward', () => {
     expect(again?.errors).toEqual([]);
     const limited = { id: 'in-scope', titlePath: ['teardown', 'in-scope'], status: 'skipped', skip: { cause: 'failure-limit', reason: 'stopped' } };
     expect(carry(before, document([limited, leftOut('sibling')]))?.errors).toEqual([afterAll]);
+  });
+
+  it('carries a rejection no test carries until every test of its run ran again, and owes none of them twice', () => {
+    const stray = { code: 'UNHANDLED_REJECTION', message: 'order was not saved' };
+    const first = document([passed('a'), passed('b'), failed('c')], [stray]);
+    expect(carry(first, document([passed('a'), passed('b'), passed('c')]))).toBeUndefined();
+
+    const narrowed = carry(first, document([leftOut('a'), leftOut('b'), passed('c')]));
+    expect(carriedIds(narrowed)).toEqual(['a', 'b']);
+    expect(narrowed?.errors).toEqual([stray]);
+
+    const second = document([leftOut('a'), leftOut('b'), passed('c')], [], { carried: narrowed });
+    expect([...lastFailedIds(second)]).toEqual(['a', 'b'].map(idOf));
+    const cameBack = document([leftOut('a'), leftOut('b'), passed('c')], [stray], { carried: narrowed });
+    expect(carry(cameBack, document([passed('a'), leftOut('b'), leftOut('c')]))?.errors).toEqual([stray]);
+    const third = carry(second, document([passed('a'), leftOut('b'), leftOut('c')]));
+    expect(carriedIds(third)).toEqual(['b']);
+    expect(third?.errors).toEqual([stray]);
+    expect(carry(second, document([passed('a'), passed('b'), leftOut('c')]))).toBeUndefined();
   });
 
   it('carries a test on a target or agent the rerun did not select, while the test and the target are still there', () => {
