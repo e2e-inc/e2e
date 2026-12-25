@@ -254,7 +254,9 @@ from `e2e/agent` is the built-in agent's `complete_step`. Give the model its
 A passed `act` verdict can include `verify`, a list of
 [replay checks](/cache#replay-checks) that prove the step worked. e2e tests
 them against the screen before it saves the recording, and a step without
-valid checks isn't cached.
+valid checks isn't cached. A recording that
+[stops early](/cache#limits-and-gaps) keeps no checks, so e2e doesn't test
+them.
 
 With `ctx.recordChecks`, the model can send a check like
 `{ node: "n42", check: "exact", expected: "Order confirmed" }` in
