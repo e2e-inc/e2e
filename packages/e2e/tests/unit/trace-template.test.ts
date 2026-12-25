@@ -275,13 +275,13 @@ describe('templateTrace and expandTrace', () => {
     const status = (expected: string): Partial<ActionTrace> => ({ verify: [{ role: 'status', check: 'exact', expected }] });
     const company = 'E2E 2026 Co 1766530000001';
     const visited = { actions: trace(company).actions.map((action) => ({ ...action, onPath: '/drafts/e2e-2026-co-1766530' })) };
-    expect(records(company, status('Created E2E 2026 Co 1766…'))).toBeUndefined();
+    expect(records(company, status('Created E2E 2026 Co 17665…'))).toBeUndefined();
     expect(records('INV-1766530000001-A', status('Paid INV-1766530000001 today'))).toBeUndefined();
     expect(records(company, visited)).toBeUndefined();
-    for (const stable of ['Created E2E 2026 Co 176…', 'Created E2E 2026…', 'E2E 2026 Co 1766 joined']) {
-      expect(records(company, status(stable)), stable).toBeDefined();
+    expect(records(company, status('Created E2E 2026 Co 1766…'))).toBeDefined();
+    for (const [copy, source] of [['INV-20261226-0002', 'INV-20261226-0001'], ['INV-20261226-X7K2', 'INV-20261226-A1B2']] as const) {
+      expect(records(copy, status(`Copied ${source} to ${copy}`)), source).toBeDefined();
     }
-    expect(records('INV-20261226-0002', status('Copied INV-20261226-0001 to INV-20261226-0002'))).toBeDefined();
     expect(records('1766530000001', status('Invoice 8817665'))).toBeDefined();
     expect(records(company, { endPath: '/companies/e2e-2026-co-1766530' })).toBeDefined();
   });

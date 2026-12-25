@@ -230,24 +230,23 @@ function inputMatcher(templates: readonly ParamTemplate[]): (text: string | unde
   };
 }
 
-const MIN_SHOWN_DIGITS = 4;
+const MIN_SHOWN_DIGITS = 5;
 
 function cutShortMatcher(templates: readonly ParamTemplate[]): (text: string) => boolean {
   const fold = (text: string) => text.normalize('NFC').toLowerCase();
+  const joins = (char: string | undefined) => char !== undefined && /[\p{L}\p{N}]/u.test(char);
   const forms = spellings(templates).flatMap(({ text }) => {
     const form = fold(text);
     const number = /\d{6,}/u.exec(form);
-    return number === null ? [] : [{ form, shown: form.slice(0, number.index + MIN_SHOWN_DIGITS), numberEnd: number.index + number[0].length }];
+    return number === null ? [] : [{ form, shown: form.slice(0, number.index + MIN_SHOWN_DIGITS) }];
   });
   return (text) => {
     const literal = fold(text);
-    return forms.some(({ form, shown, numberEnd }) => {
+    return forms.some(({ form, shown }) => {
       for (let at = literal.indexOf(shown); at !== -1; at = literal.indexOf(shown, at + 1)) {
         let end = shown.length;
         while (end < form.length && literal[at + end] === form[end]) end += 1;
-        const next = literal[at + end] ?? '';
-        const ownNumber = /\d/u.test(next) || (/\s/u.test(next) && end < numberEnd);
-        if (!ownNumber && !/[\p{L}\p{N}]/u.test(literal[at - 1] ?? '')) return true;
+        if (!joins(literal[at - 1]) && !joins(literal[at + end])) return true;
       }
       return false;
     });
