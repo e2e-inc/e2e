@@ -38,7 +38,9 @@ The run summary shows how often e2e reused a recording:
 `not saved` counts steps that passed without writing a recording, usually
 because the agent couldn't name a check that proves the step worked.
 If the engine can't confirm whether an action took effect, e2e also leaves
-the step uncached, even when the agent finishes it successfully.
+the step uncached, even when the agent finishes it successfully. The same
+happens when the agent's `scroll_to` pages the screen without finding its
+text, because replay can't repeat that scroll.
 
 The decision executor can record a step when one visible text proves the
 result: a status, alert, or log message, a heading, or short text on an

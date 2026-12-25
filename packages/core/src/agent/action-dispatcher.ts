@@ -722,7 +722,7 @@ export class ActionDispatcher {
     } catch (cause) {
       if (hasCause(cause, ({ code }) => code === 'ACTION_MAY_HAVE_COMMITTED' || code === 'ENGINE_FAILURE')) {
         this.options.trace()?.markIncomplete('the engine could not confirm an action');
-      } else if (name === 'scrollUntil' && listsOtherContent(from, this.feed.latest)) {
+      } else if (name === 'scrollUntil' && !this.accounting.replayingTrace && listsOtherContent(from, this.feed.latest)) {
         this.options.trace()?.markIncomplete('a scroll to a text failed after it changed the screen');
       }
       this.accounting.checkpoint(cause);
@@ -920,5 +920,6 @@ function isInViewport(rect: SemanticNode['rect'], viewport: { readonly width: nu
 function listsOtherContent(from: AgentObservation | undefined, to: AgentObservation | undefined): boolean {
   if (from === to) return false;
   if (from?.kind !== 'semantic' || to?.kind !== 'semantic') return true;
-  return changeShape(from) !== changeShape(to) || pageMoved(readPage(from, false), readPage(to, false));
+  const read = (seen: SemanticAgentObservation) => readPage(seen, false).lines.map(({ exact }) => exact).join('\n');
+  return changeShape(from) !== changeShape(to) || read(from) !== read(to);
 }

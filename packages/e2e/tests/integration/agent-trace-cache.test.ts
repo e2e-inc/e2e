@@ -344,12 +344,7 @@ it('does not save a partial trace when the engine lost the first tap acknowledge
   }
 }, 60_000);
 
-it.each([
-  { after: 'showed other rows', pages: [['Row 0', 'Row 1'], ['Row 2', 'Row 3']], write: 'no-change', entries: 0 },
-  { after: 'showed other time slots', pages: [['9:00', '9:30'], ['10:00', '10:30']], write: 'no-change', entries: 0 },
-  { after: 'only moved its rows', pages: [['Row 0', 'Row 1'], ['Row 0', 'Row 1']], write: 'saved', entries: 1 },
-])('reports $write for a step after a failed scroll to a text that $after', async ({ pages, write, entries }) => {
-  const project = createProject({ 'tests/act.e2e.ts': SUITE });
+function ledgerTarget(pages: readonly (readonly string[])[]) {
   const rowsOf = (page: number): ScriptedNode[] =>
     pages[page]!.map((text, at) => ({ id: `row-${String(at)}`, role: 'listitem', text, rect: { x: 0, y: (1 - page + at) * 40, width: 100, height: 40 } }));
   const list: ScriptedNode = { id: 'list', role: 'list', name: 'Ledger', children: rowsOf(0) };
@@ -362,6 +357,17 @@ it.each([
     actions: ['tap', 'swipe'],
     scene: () => [{ id: 'increment', role: 'button', name: 'Increment', text: 'Increment' }, counter, list],
   });
+  return { name: 'counter', engine };
+}
+
+const COUNTED_TWO = { status: 'passed', summary: 'Counter reached two', verify: [{ role: 'status', name: 'Counter', check: 'exact', expected: '2' }] } as const;
+
+it.each([
+  { after: 'showed other rows', pages: [['Row 0', 'Row 1'], ['Row 2', 'Row 3']], write: 'no-change', entries: 0 },
+  { after: 'showed another time slot', pages: [['9:00'], ['10:00']], write: 'no-change', entries: 0 },
+  { after: 'only moved its rows', pages: [['Row 0', 'Row 1'], ['Row 0', 'Row 1']], write: 'saved', entries: 1 },
+])('reports $write for a step after a failed scroll to a text that $after', async ({ pages, write, entries }) => {
+  const project = createProject({ 'tests/act.e2e.ts': SUITE });
   const executor: StepExecutor = {
     name: 'scroll-miss-then-tap',
     async runStep(context) {
@@ -370,16 +376,43 @@ it.each([
       for (let taps = 0; taps < 2; taps += 1) {
         await context.actions.tap({ id: nodeIdFor((await context.observe()).text, /button "Increment"/u) });
       }
-      return { status: 'passed', summary: 'Counter reached two', verify: [{ role: 'status', name: 'Counter', check: 'exact', expected: '2' }] };
+      return COUNTED_TWO;
     },
   };
   try {
     const result = await runExisting(project, {
-      config: { targets: [{ name: 'counter', engine }], agents: { default: { executor } }, cache: 'read-write' },
+      config: { targets: [ledgerTarget(pages)], agents: { default: { executor } }, cache: 'read-write' },
     });
     expect(result.exitCode, JSON.stringify(result.report.run.errors)).toBe(0);
     expect(actStep(result).cache).toMatchObject({ write });
     expect(await readEntries(project)).toHaveLength(entries);
+  } finally {
+    project.cleanup();
+  }
+}, 60_000);
+
+it('saves the repair when a replayed scroll to a text misses', async () => {
+  const project = createProject({ 'tests/act.e2e.ts': SUITE });
+  const executor: StepExecutor = {
+    name: 'tap-scroll-tap',
+    async runStep(context) {
+      const tap = async () => context.actions.tap({ id: nodeIdFor((await context.observe()).text, /button "Increment"/u) });
+      if (context.replayedPrefix === undefined) {
+        await tap();
+        await context.actions.scrollUntil('Row 3', 'down');
+      }
+      await tap();
+      return COUNTED_TWO;
+    },
+  };
+  const run = (next: readonly string[]) => runExisting(project, {
+    config: { targets: [ledgerTarget([['Row 0', 'Row 1'], next])], agents: { default: { executor } }, cache: 'read-write' },
+  });
+  try {
+    expect((await run(['Row 2', 'Row 3'])).exitCode).toBe(0);
+    const repaired = await run(['Row 4', 'Row 5']);
+    expect(actStep(repaired).cache).toMatchObject({ mode: 'agent-concluded', reason: 'action-failed', replayedActions: 1, write: 'saved' });
+    expect((await readOnlyEntry(project)).entry.payload.actions.map(({ name }) => name)).toEqual(['tap', 'tap']);
   } finally {
     project.cleanup();
   }
