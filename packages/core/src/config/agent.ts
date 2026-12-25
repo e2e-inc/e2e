@@ -6,7 +6,7 @@ import { INSTRUCTION_RESERVE, MIN_OBSERVATION_BYTES } from '../agent/observation
 import { isDefinedTool } from '../agent/tool.ts';
 import { boundedInt, timerMs } from './validate.ts';
 import { ConfigurationError, errorMessage, TestError } from '../internal/errors.ts';
-import { isRecord } from '../internal/objects.ts';
+import { isRecord, obj } from '../internal/objects.ts';
 import { didYouMean } from '../internal/suggest.ts';
 import type {
   AgentConfig,
@@ -291,7 +291,7 @@ function resolveToolEntries(value: unknown, label: string, invalid: (message: st
   if (!isRecord(value)) {
     throw invalid(`${label}.tools must be an object of tools by name, each from defineTool`);
   }
-  const tools = definedEntries(value);
+  const tools = obj(value);
   for (const [name, entry] of Object.entries(tools)) {
     const key = `${label}.tools.${name}`;
     if (typeof entry !== 'function') checkDefinedTool(entry, key, invalid);
@@ -373,7 +373,7 @@ function resolveProviderOptions(value: unknown, label: string): ProviderOptions 
       `${label}.providerOptions must be an object keyed by provider name`,
     );
   }
-  const providers = definedEntries(value);
+  const providers = obj(value);
   for (const [provider, options] of Object.entries(providers)) {
     if (!isRecord(options)) {
       throw new ConfigurationError(
@@ -383,10 +383,6 @@ function resolveProviderOptions(value: unknown, label: string): ProviderOptions 
     }
   }
   return providers as ProviderOptions;
-}
-
-function definedEntries(record: Record<string, unknown>): Record<string, unknown> {
-  return Object.fromEntries(Object.entries(record).filter(([, entry]) => entry !== undefined));
 }
 
 function isVisionMode(value: unknown): value is VisionMode {

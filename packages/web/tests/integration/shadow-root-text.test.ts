@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { EngineCall, LocatorExpression } from '@e2e-dev/core/engine';
+import type { LocatorExpression } from '@e2e-dev/core/engine';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { testPage, call, openHandle, startWorker, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
@@ -77,10 +77,6 @@ data <x-icon></x-icon></p>
   </script>
 `;
 
-function operation(): EngineCall {
-  return call({ timeoutMs: 30_000 });
-}
-
 function byTestId(value: string, hasText?: string): LocatorExpression {
   const source: LocatorExpression = { kind: 'query', query: { kind: 'testId', value: { kind: 'string', value, exact: true } } };
   return hasText === undefined ? source : { kind: 'filter', source, hasText: { kind: 'string', value: hasText, exact: false } };
@@ -91,7 +87,7 @@ describe('text an open shadow root renders', () => {
   let worker: AnyWorker | undefined;
   let opened: OpenedHandle | undefined;
   let handle: AnySurface;
-  const op = operation();
+  const op = call({ timeoutMs: 30_000 });
   const texts = (expression: LocatorExpression) =>
     handle.locate(expression, op).then((nodes) => nodes.map((node) => (node.text ?? '').replace(/\s+/g, ' ').trim()));
 

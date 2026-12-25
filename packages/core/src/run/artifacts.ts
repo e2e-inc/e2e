@@ -9,7 +9,6 @@ import { writeFileAtomic } from '../internal/atomic-write.ts';
 import { joinInside } from '../internal/paths.ts';
 import type { SecretLedger } from '../internal/redact.ts';
 import type { ArtifactSink } from './client.ts';
-import { redactsDownloads } from './secrecy.ts';
 
 export function localArtifacts(dir: string, id: string, ledger: () => SecretLedger | undefined) {
   mkdirSync(dir, { recursive: true });
@@ -90,7 +89,7 @@ export async function writeScreenshot(dir: string, label: string, bytes: Uint8Ar
 }
 
 export async function redactDownloadBlob(relativePath: string, data: Blob, ledger: SecretLedger | undefined): Promise<{ readonly data: Blob; readonly redaction?: 'complete' | 'incomplete' }> {
-  if (ledger === undefined || !isTextLike(mediaTypeFor(relativePath)) || !redactsDownloads(ledger)) return { data };
+  if (ledger === undefined || !isTextLike(mediaTypeFor(relativePath)) || !ledger.redactsAnything) return { data };
   if (!ledger.hasAppSecrets && data.size > MAX_PROVIDER_KEY_DOWNLOAD_BYTES) return { data, redaction: 'incomplete' };
   const bytes = await data.arrayBuffer();
   let text: string;
@@ -107,7 +106,7 @@ export async function redactDownloadBlob(relativePath: string, data: Blob, ledge
 const MAX_PROVIDER_KEY_DOWNLOAD_BYTES = 16 * 1024 * 1024;
 
 export function scanDownload(file: string, ledger: SecretLedger | undefined) {
-  if (ledger && isTextLike(mediaTypeFor(file)) && redactsDownloads(ledger)) return redactDownload(file, ledger);
+  if (ledger && isTextLike(mediaTypeFor(file)) && ledger.redactsAnything) return redactDownload(file, ledger);
 }
 
 async function redactDownload(absolute: string, ledger: SecretLedger): Promise<'complete' | 'incomplete'> {

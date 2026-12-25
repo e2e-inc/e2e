@@ -11,6 +11,7 @@ export interface Plan {
   readonly suites: readonly string[];
   readonly packages: readonly string[] | 'all';
   readonly testbed: boolean;
+  readonly testbedBrowsers: boolean;
   readonly bun: boolean;
   readonly install: boolean;
   readonly crates: boolean;
@@ -133,7 +134,7 @@ export function ruleFor(file: string): Rule | undefined {
   return RULES.find((rule) => rule.paths.some((glob) => PATTERNS.get(glob)!.test(file)));
 }
 
-const ALL_JOBS = { testbed: true, bun: true, install: true, crates: true, native: true, nativeWindows: true, electron: true } as const;
+const ALL_JOBS = { testbed: true, testbedBrowsers: true, bun: true, install: true, crates: true, native: true, nativeWindows: true, electron: true } as const;
 
 function fullPlan(why: string, workspace: readonly WorkspacePackage[]): Plan {
   return { suites: SUITES, packages: 'all', ...ALL_JOBS, full: why, affected: workspace.map((pkg) => pkg.name).toSorted() };
@@ -226,6 +227,7 @@ export function planPullRequest(files: readonly string[], workspace: readonly Wo
     suites,
     packages,
     testbed: affected.has('@e2e-dev/testbed'),
+    testbedBrowsers: reached.has('@e2e-dev/web') || reached.has('e2e') || changed.has('@e2e-dev/testbed'),
     bun: reached.has('e2e'),
     install: jobs.has('install') || INSTALL_SMOKE.some((name) => reached.has(name)),
     crates: jobs.has('crates'),
@@ -243,6 +245,7 @@ export function planEverything(why: string, workspace: readonly WorkspacePackage
 export function planMergeQueue(plan: Plan): Plan {
   return {
     ...plan,
+    testbedBrowsers: false,
     bun: false,
     install: false,
     crates: false,

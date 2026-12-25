@@ -58,16 +58,20 @@ the model: a recording that no longer replays fails its step as
 `REPLAY_MISSING`. The scenarios tagged `live` type a value read off the
 screen, which records as a gap, so the strict
 pass leaves them out and a second pass runs them with the model.
-iOS replays leniently: three recordings hand off on every run, three more
-on the CI simulator only, and strict mode waits on them.
+iOS replays leniently, and strict mode waits on the scenarios below. Three
+have no iOS recording, so the model runs them on every run, while every
+Android scenario has one. The iOS recordings of the `live` scenarios and of
+Apple Pay Billing Address stop at a gap. Of the other iOS recordings, two
+hand off on every run and three more on the CI simulator only.
 
+- Vision Only and Product Catalog: no iOS recording is committed.
+- Stripe PaymentSheet: no recording is committed. The card form's fields are
+  not in the tree after the Card tab is tapped on the sheet.
 - Debounced Search: the replay looks before the debounced results render,
   and relocation settles on the search field's wrapper, which reads
   "Benchmark Target" too, instead of waiting for the result row.
 - Choice Controls: the keyboard the notes field raises covers the Mushrooms
   checkbox, which iOS then drops from the tree.
-- Stripe PaymentSheet: the card form's fields are not in the tree after the
-  Card tab is tapped on the sheet.
 - Login Form (CI only): the CI simulator reads the screen's route as its
   title, `Login Form`, where a Mac reads the back button's `Benchmark
   Examples`, so the recorded start route does not match.
@@ -75,6 +79,7 @@ on the CI simulator only, and strict mode waits on them.
   names the photo by its capture time, `Photo, October 15, 10:27 AM`.
 - Permission Prompt (CI only): every recorded action replays, but the
   recorded end state, `Microphone enabled`, does not show.
+
 Each job posts its run to the pull request as one comment (`e2e ios:
 44 passed`, `e2e android agent: ...`) through `@e2e-dev/github`, like the web
 benchmark's two. A fork's pull request has a read-only token and manual or

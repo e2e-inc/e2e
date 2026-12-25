@@ -69,6 +69,7 @@ import { ambientDaemonIsLocal, type DevicePool } from './pool.ts';
 import { bootRequest, untilAborted } from './warm.ts';
 import { recordLease, travelledLease, type DeviceLease, type RecordingDeviceProvider } from './provider.ts';
 import { createLeaseStorageBackend, isValidAppId, MobileStateLifecycle, receiptDirectory } from './state/lifecycle.ts';
+import { clearIosAppGroups } from './state/ios.ts';
 import { createLocalStorageBackend, type StateCommandRunner } from './state/index.ts';
 import {
   cancelled,
@@ -488,13 +489,6 @@ function hideTouches(videoTouches: MobileOptions['videoTouches']): boolean {
     throw new ConfigurationError('INVALID_CONFIG', `mobile: \`videoTouches\` must be true or false, got ${JSON.stringify(videoTouches)}`);
   }
   return videoTouches !== true;
-}
-
-function tellHarness(call: () => void): void {
-  try {
-    call();
-  } catch {
-  }
 }
 
 export interface BoundDevice {
@@ -1516,7 +1510,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     let last: Capture = { startedAt: Date.now(), durationMs: 0, action: this.actions };
     for (const backoffMs of SPARSE_RETRY_BACKOFF_MS) {
       if (backoffMs > 0) {
-        if (budget !== undefined && budget.remainingMs() <= backoffMs + last.durationMs) return last;
+        if (budget.remainingMs() <= backoffMs + last.durationMs) return last;
         await sleep(backoffMs, signal);
       }
       if (this.handle !== handle) throw invalidState('the handle has closed');
@@ -1740,7 +1734,10 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       ...(isTruncated(raw) ? { truncated: true } : {}),
       ...(location === undefined ? {} : { location }),
     };
-    tellHarness(() => onEvent({ type: 'snapshot', snapshot }));
+    try {
+      onEvent({ type: 'snapshot', snapshot });
+    } catch {
+    }
   }
 
   async viewportIntersection(ref: NodeRef, operation: EngineCall, budget: InputBudget): Promise<ViewportIntersection> {
@@ -2545,7 +2542,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     return this.lifecycle(operation.signal, async () => {
       const app = this.pinnedApp;
       if (app === undefined) throw unsupported(`context.storage.clear() needs the target's \`app.bundleId\`, or ${UNINSTALLED_BUILD}`);
-      await this.appCommand(
+      const cleared = await this.appCommand(
         'clear app state',
         (client) => client.settings.update({ ...this.selection(), setting: 'clear-app-state', state: 'clear', app }),
         operation.signal,
@@ -2560,6 +2557,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         const unsupportedReset = cause instanceof EngineError && cause.code === 'UNSUPPORTED_CAPABILITY';
         if (!unsupportedReset && !isProviderRefusal(cause)) throw cause;
       }
+      await this.track(clearIosAppGroups(cleared, { env: process.env, signal: operation.signal }, this.stateRunner));
     });
   }
 

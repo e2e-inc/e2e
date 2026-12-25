@@ -1,0 +1,87 @@
+name: e2e-browser
+description: >-
+  Installs pinned e2e-browser builds (Firefox, WebKit) and their Linux system
+  packages, restoring each browser from the Actions cache and saving new
+  versions on pushes to main.
+
+inputs:
+  browsers:
+    description: Space-separated list of e2e-browser names to install (firefox, webkit).
+    default: 'firefox webkit'
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve pinned e2e-browser builds
+      id: plan
+      shell: bash
+      env:
+        BROWSERS: ${{ inputs.browsers }}
+      run: |
+        set -euo pipefail
+        node -e '
+          const fs = require("node:fs");
+          const pinned = require("./packages/web/browsers.json");
+          const host = `${process.platform}-${process.arch}`;
+          const requested = new Set(process.env.BROWSERS.trim().split(/\s+/).filter(Boolean));
+          if (requested.size === 0) process.exit(1);
+          const out = [];
+          for (const name of ["firefox", "webkit"]) {
+            const entry = requested.has(name) ? pinned[name]?.[host] : undefined;
+            out.push(`${name}=${entry ? "true" : "false"}`);
+            if (entry) {
+              out.push(`${name}-version=${entry.version}`);
+              out.push(`${name}-key=e2e-browser-${name}-${host}-${entry.version}-${entry.sha256.slice(0, 12)}`);
+            }
+          }
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `${out.join("\n")}\n`);
+        '
+    - name: Restore Firefox
+      id: firefox-cache
+      if: steps.plan.outputs.firefox == 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/e2e/browsers/firefox-${{ steps.plan.outputs.firefox-version }}
+        key: ${{ steps.plan.outputs.firefox-key }}
+    - name: Restore WebKit
+      id: webkit-cache
+      if: steps.plan.outputs.webkit == 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/e2e/browsers/webkit-${{ steps.plan.outputs.webkit-version }}
+        key: ${{ steps.plan.outputs.webkit-key }}
+    # Ubuntu 24.04 restricts unprivileged user namespaces under AppArmor for
+    # binaries outside /usr/bin/bwrap, which blocks Linux WebKit's bundled bwrap.
+    - name: Allow unprivileged user namespaces for Linux WebKit
+      if: steps.plan.outputs.webkit == 'true' && runner.os == 'Linux'
+      shell: bash
+      run: |
+        set -euo pipefail
+        sysctl_path=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+        if [[ -r "$sysctl_path" && "$(cat "$sysctl_path")" != 0 ]]; then
+          echo "Relaxing AppArmor userns restriction for Linux WebKit bwrap sandbox"
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+        fi
+    - name: Install e2e-browser
+      shell: bash
+      env:
+        BROWSERS: ${{ inputs.browsers }}
+      run: |
+        set -euo pipefail
+        pnpm exec turbo run build --filter=@e2e-dev/web
+        read -ra names <<< "$BROWSERS"
+        node packages/web/dist/bin.js install "${names[@]}" --with-deps
+    # A push to main alone saves, matching .github/actions/chromium so pull
+    # requests do not evict shared cache entries under the 10 GB limit.
+    - name: Save Firefox
+      if: steps.plan.outputs.firefox == 'true' && steps.firefox-cache.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/e2e/browsers/firefox-${{ steps.plan.outputs.firefox-version }}
+        key: ${{ steps.plan.outputs.firefox-key }}
+    - name: Save WebKit
+      if: steps.plan.outputs.webkit == 'true' && steps.webkit-cache.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/e2e/browsers/webkit-${{ steps.plan.outputs.webkit-version }}
+        key: ${{ steps.plan.outputs.webkit-key }}

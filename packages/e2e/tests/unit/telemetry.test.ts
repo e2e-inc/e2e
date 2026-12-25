@@ -115,6 +115,7 @@ describe('Telemetry', () => {
     expect(properties['distinct_id']).toBe(TelemetryStore.open(configDir)!.anonymousId);
     expect(properties['session_id']).toBe(telemetry.sessionId);
     expect(properties['project_id']).toMatch(/^[a-f0-9]{64}$/u);
+    expect(properties['project_id_source']).toBe('root-commit');
     expect(properties['$lib_version']).toBe('1.2.3');
     expect(properties['$process_person_profile']).toBe(false);
     expect(properties['$geoip_disable']).toBe(true);
@@ -286,12 +287,12 @@ describe('Telemetry', () => {
   });
 
   it('drops a batch when a config turns telemetry off while the project lookup runs', async () => {
-    let lookedUp: (id: string) => void = () => undefined;
+    let lookedUp: (project: { readonly id: string; readonly source: 'root-commit' }) => void = () => undefined;
     const { telemetry, sent } = create({ projectId: () => new Promise((resolve) => (lookedUp = resolve)) });
     telemetry.session('run', []);
     const flushed = telemetry.flush();
     telemetry.applyConfig({ telemetry: false });
-    lookedUp('project');
+    lookedUp({ id: 'project', source: 'root-commit' });
     await flushed;
     expect(sent.calls).toEqual([]);
   });
@@ -356,6 +357,13 @@ describe('Telemetry', () => {
     expect(properties['ci']).toBe(true);
     expect(properties['ci_name']).toBe('github-actions');
     expect(properties['project_id']).toBeNull();
+    expect(properties['project_id_source']).toBeNull();
+
+    const withRepo = create({ env: { CI: 'true', GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: 'acme/app' } });
+    withRepo.telemetry.session('run', []);
+    await withRepo.telemetry.flush();
+    expect(withRepo.sent.calls[0]!.body.batch[0]!.properties['project_id']).toMatch(/^[a-f0-9]{64}$/u);
+    expect(withRepo.sent.calls[0]!.body.batch[0]!.properties['project_id_source']).toBe('ci-env');
   });
 
   it('attributes a coding agent shell that sets CI without a vendor to the machine', async () => {
@@ -462,17 +470,18 @@ describe('Telemetry', () => {
   });
 
   it('holds the project lookup to the same deadline as the request', async () => {
-    const stuck = create({ projectId: () => new Promise<string | undefined>(() => undefined) });
+    const stuck = create({ projectId: () => new Promise<undefined>(() => undefined) });
     stuck.telemetry.session('run', []);
     const started = Date.now();
     await stuck.telemetry.flush(50);
     expect(Date.now() - started).toBeLessThan(1_500);
     expect(stuck.sent.calls).toEqual([]);
 
-    const prompt = create({ projectId: async () => 'f'.repeat(64) });
+    const prompt = create({ projectId: async () => ({ id: 'f'.repeat(64), source: 'root-commit' }) });
     prompt.telemetry.session('run', []);
     await prompt.telemetry.flush();
     expect(prompt.sent.calls[0]!.body.batch[0]!.properties['project_id']).toBe('f'.repeat(64));
+    expect(prompt.sent.calls[0]!.body.batch[0]!.properties['project_id_source']).toBe('root-commit');
   });
 });
 

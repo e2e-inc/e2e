@@ -9,7 +9,7 @@ type RunningTreeOptions = {
   readonly footer?: readonly string[];
 };
 
-const F_DOWN_RIGHT = '↳';
+export const F_DOWN_RIGHT = '↳';
 const F_TREE_MIDDLE = '├──';
 const F_TREE_END = '└──';
 const SPINNER_FRAMES = ['·', '✢', '✳', '✶', '✻', '✽', '✻', '✶', '✳', '✢'];
@@ -17,10 +17,10 @@ const SPINNER_HOLD_FRAMES = 2;
 const SHIMMER_REST_FRAMES = 6;
 
 const DETAIL_INDENT = '       ';
-const CHROME_ROWS = 6;
+export const CHROME_ROWS = 6;
 export const FRAME_ROWS = 3;
-const RESERVED_ROWS = 14;
-const MAX_EVENTS = 6;
+export const RESERVED_ROWS = 14;
+export const MAX_EVENTS = 6;
 
 function shimmer(pc: Colors, word: string, frame: number): string {
   const chars = [...word];

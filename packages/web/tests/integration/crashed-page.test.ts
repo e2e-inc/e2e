@@ -55,9 +55,11 @@ describe('a crashed tab', () => {
   }
 
   async function crash(): Promise<void> {
-    const page = chromiumOf(opened.handle).target(undefined).page;
-    const crashed = new Promise<void>((resolve) => page.onCrash(resolve));
-    void page.session.send('Page.crash').catch(() => undefined);
+    const { session } = chromiumOf(opened.handle).target(undefined).page;
+    const crashed = new Promise<void>((resolve) => {
+      session.on('Inspector.targetCrashed', () => resolve());
+    });
+    void session.send('Page.crash').catch(() => undefined);
     await crashed;
   }
 

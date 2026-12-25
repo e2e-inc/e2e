@@ -12,7 +12,7 @@ import type { StepCacheInfo } from '../run/steps.ts';
 import type { JsonValue } from '../types.ts';
 import { enclosingRow } from './container-label.ts';
 import { parentsOf, type RecordableAction } from './actions.ts';
-import { enclosingAlert, relocateDescriptor, resultLocator } from '../cache/relocate.ts';
+import { enclosingAlert, locateResult, relocateDescriptor } from '../cache/relocate.ts';
 import { isPlainObject } from '../internal/options.ts';
 import { ActionHookError, AgentError, isAgentError, isModelUnreachable } from './error.ts';
 import { isRuntimeHardStop, type ReplayedPrefix, type StepVerdict } from './executor.ts';
@@ -164,12 +164,14 @@ export class StepTraceSession {
     const info = this.info;
     if (info === undefined) return undefined;
     const edited = this.edited && info.mode !== 'self-finalized';
-    const detail = [
+    const notices = [
       edited && 'Edited recording preserved.',
+      edited && !info.detail && 'Review the YAML checks.',
       this.locked && lockNotice(this.keyHash),
       !this.host.traceEligible && 'Replay needs a complete accessibility tree. The engine truncated it or returned no tree.',
-      info.detail ?? (edited && 'Review the YAML checks.'),
-    ].filter(Boolean).join(' ');
+    ].filter(Boolean).join(' ').replace(/\.$/u, '');
+    const reason = info.detail && notices ? asSentence(bound(info.detail, MAX_CACHE_DETAIL_CHARS - notices.length - 2)) : info.detail;
+    const detail = [reason, notices].filter(Boolean).join(' ');
     return {
       ...info,
       ...(detail && { detail: this.reportable(detail) }),
@@ -268,17 +270,23 @@ export class StepTraceSession {
     if (!Array.isArray(proposal)) return 'Invalid verify list';
     const nodes = redactNodesAgain(screen.nodes, this.redaction);
     const parents = parentsOf(nodes);
-    const checks = readChecks(proposal.map((item: unknown) => {
+    const problems: string[] = [];
+    const rejected = (index: number, reason: string): undefined => {
+      problems.push(`[${String(index)}] ${reason}`);
+      return undefined;
+    };
+    const checks = readChecks(proposal.map((item: unknown, index) => {
       if (!isPlainObject(item) || !('node' in item)) return item;
       const { node: id, check, expected, ...extra } = item;
-      if (typeof id !== 'string' || Object.keys(extra).length || check === 'count' || check === 'hidden') return undefined;
+      if (typeof id !== 'string' || Object.keys(extra).length) return rejected(index, 'needs node as an observation id, with only check and expected beside it');
+      if (check === 'count' || check === 'hidden') return rejected(index, 'names a node, but hidden and count need a locator: testId, role or text');
       const node = nodes.get(id.replace(/^#/u, ''));
-      if (!node || node.states?.hidden || node.states?.secure) return undefined;
-      if (node.inputPurpose && node.inputPurpose !== 'none') return undefined;
-      const locator = resultLocator(node, check, nodes, parents);
-      return locator && { ...locator, check, ...(expected === undefined ? {} : { expected }) };
-    }), { exempt: this.exempt });
-    if (!checks) return 'Invalid check or missing, ambiguous or sensitive node in verify';
+      if (!node || node.states?.hidden) return rejected(index, 'names a node that is not on the current screen');
+      if (node.states?.secure || (node.inputPurpose && node.inputPurpose !== 'none')) return rejected(index, 'names a password or autofill field, which a recording cannot check');
+      const locator = locateResult(node, check, nodes, parents);
+      return typeof locator === 'string' ? rejected(index, locator) : { ...locator, check, ...(expected === undefined ? {} : { expected }) };
+    }), { exempt: this.exempt, invalid: (problem) => { problems.push(problem); } });
+    if (!checks) return `verify${problems[0] ?? ''}`;
     const verified = this.resultChecks(checks, screen.path, nodes);
     if (typeof verified === 'string') return verified;
     if (!this.recorder?.canVerify(checks)) return 'The checks do not prove the final action';
@@ -635,7 +643,11 @@ export class StepTraceSession {
       totalActions: outcome.total,
       entry: this.keyHash,
     };
-    return { status: 'passed', summary: replaySummary(outcome.executed, trace.summary) };
+    return { status: 'passed', summary: replaySummary(outcome.executed, this.reusableSummary(trace.summary)) };
+  }
+
+  private reusableSummary(summary: string | undefined): string {
+    return (this.options.templates.length === 0 ? summary : undefined) ?? 'step passed';
   }
 
   private handOff(outcome: ReplayOutcome, stopReason: HandOffReason, detail: string | undefined): void {
@@ -682,7 +694,7 @@ export class StepTraceSession {
       executor: this.options.executor,
       recordedFor: this.claim.step,
       ...(recordedBy === undefined ? {} : { recordedBy }),
-      summary: verdictSummary ?? 'step passed',
+      summary: this.reusableSummary(verdictSummary),
       ...(this.startPath === undefined ? {} : { startPath: this.startPath }),
       ...(endPath === undefined ? {} : { endPath }),
       verify: checks,
@@ -731,6 +743,10 @@ export class StepTraceSession {
 interface EndStateCheck {
   readonly matches: boolean;
   readonly failure?: string;
+}
+
+function asSentence(text: string): string {
+  return /[.!?…]$/u.test(text) ? text : `${text}.`;
 }
 
 function stopDetail(outcome: ReplayOutcome, reason: HandOffReason, trace: ActionTrace, failure?: EndStateCheck['failure']): string | undefined {

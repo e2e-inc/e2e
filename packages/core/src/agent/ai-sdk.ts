@@ -23,12 +23,7 @@ export function asSdkLanguageModel(instance: ModelInstance): SdkLanguageModel {
 const cacheSlot = realmSlot<{ loaded?: AiSdk; failure?: Error }>('e2e.ai-sdk.v1');
 
 function cache(): { loaded?: AiSdk; failure?: Error } {
-  let state = cacheSlot.get(globalThis);
-  if (state === undefined) {
-    state = {};
-    cacheSlot.set(globalThis, state);
-  }
-  return state;
+  return cacheSlot.getOrCreate(globalThis, () => ({}));
 }
 
 export async function loadAiSdk(): Promise<AiSdk> {
