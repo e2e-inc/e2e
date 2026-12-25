@@ -278,9 +278,9 @@ function toolSummary(toolName: string, redact: (text: string) => string): string
   return bound(`${TOOL_SUMMARY_START}${redact(toolName)}`, MAX_TRACE_SUMMARY_CHARS);
 }
 
-export function gapTool(action: ToolGapAction): string | undefined {
-  if (action.derived !== undefined || !action.summary.startsWith(TOOL_SUMMARY_START)) return undefined;
-  return action.summary.slice(TOOL_SUMMARY_START.length);
+export function gapTool(action: ToolGapAction): { readonly tool: string; readonly kind: 'gap' | 'derived' } | undefined {
+  if (action.summary === DERIVED_GAP_SUMMARY || !action.summary.startsWith(TOOL_SUMMARY_START)) return undefined;
+  return { tool: action.summary.slice(TOOL_SUMMARY_START.length), kind: action.derived === undefined ? 'gap' : 'derived' };
 }
 
 export function recordedSummary(trace: Pick<ActionTrace, 'actions' | 'summary'>): string {

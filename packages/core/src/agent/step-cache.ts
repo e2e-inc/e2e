@@ -99,7 +99,11 @@ const TOOL_STOPS: Readonly<Record<NonNullable<ReplayOutcome['toolStop']>['kind']
   },
   gap: {
     what: (tool) => `the recording of this step stops at the tool ${tool}, which a replay does not run (gap)`,
-    fix: 'if the tool only reads, mark it mutates: false, keep its input and output plain JSON that holds no secret, and record the step again; if it changes state, leave this test out of the strict run',
+    fix: 'make the tool replayable (see https://e2e.com/docs/tools#cached-runs) and record the step again, or leave this test out of the strict run',
+  },
+  derived: {
+    what: (tool) => `the recording of this step stops at the tool ${tool}, whose input held a value that is not in the instruction or params (gap)`,
+    fix: 'pass that value in the instruction or params and record the step again, or leave this test out of the strict run',
   },
 };
 

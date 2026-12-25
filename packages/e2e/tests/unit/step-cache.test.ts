@@ -1494,6 +1494,13 @@ describe('settleStagedTraces and a re-recorded flow', () => {
     await flush('d'.repeat(64), gapTrace('pixels'));
     await flush('d'.repeat(64), gapTrace('minted-token'));
     expect(await readFile(gapFile, 'utf8')).toBe(gapWritten);
+
+    const toolGap = (derived?: DerivedReason): ActionTrace => ({ ...gapTrace(), actions: [{ name: 'tool', summary: 'tool lookup_code', ...(derived === undefined ? {} : { derived }) }] });
+    await flush('e'.repeat(64), toolGap());
+    await flush('e'.repeat(64), toolGap('whole-node'));
+    expect((await storedTrace(store, 'e'.repeat(64))).actions).toEqual([{ name: 'tool', summary: 'tool lookup_code', derived: 'whole-node' }]);
+    await flush('e'.repeat(64), toolGap('pixels'));
+    expect((await storedTrace(store, 'e'.repeat(64))).actions).toEqual([{ name: 'tool', summary: 'tool lookup_code', derived: 'whole-node' }]);
   });
 
   it('reports not-written when the store refuses an oversized confirmed recording', async () => {
@@ -1569,6 +1576,12 @@ describe('cache.strict', () => {
 
     const typed = makeSession(strict(entryContext({ startPath: '/pricing', actions: [{ name: 'tool', summary: 'tool type (run-time value)', derived: 'minted-token' }] })), makeHost(['/pricing']));
     await expect(typed.begin()).rejects.toThrow('pass the value it types in the instruction or params');
+
+    const fed = makeSession(strict(entryContext({ startPath: '/pricing', actions: [{ name: 'tool', summary: 'tool lookup_code', derived: 'whole-node' }] })), makeHost(['/pricing']));
+    await expect(fed.begin()).rejects.toThrow(/the tool "lookup_code", whose input held a value that is not in the instruction or params.*pass that value in the instruction or params/);
+
+    const called = makeSession(strict(entryContext({ startPath: '/pricing', actions: [{ name: 'tool', summary: 'tool seed_cart' }] })), makeHost(['/pricing']));
+    await expect(called.begin()).rejects.toThrow(/the tool "seed_cart", which a replay does not run.*tools#cached-runs/);
   });
 
   it('names the store, not the recording, when the store read rejects', async () => {
