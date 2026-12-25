@@ -2593,7 +2593,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const mayStillBeRunning = (read: string | undefined): boolean =>
       read === undefined || read === 'runningForeground' || read === 'runningBackground';
     while (!signal.aborted && mayStillBeRunning(state) && !wait.expired()) {
-      await sleep(SUSPEND_POLL_MS, signal);
+      await sleep(Math.min(SUSPEND_POLL_MS, wait.remaining()), signal);
       state = await runningState();
     }
     try {
