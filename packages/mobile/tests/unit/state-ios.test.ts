@@ -228,7 +228,7 @@ describe('iOS simulator state capture and restore', () => {
     expect(calls).toContain('xcrun simctl keychain UDID-B reset');
   });
 
-  describe.skipIf(process.platform === 'win32')('context.storage.clear()', () => {
+  describe('context.storage.clear()', () => {
     const groupId = 'group.com.example.shared';
 
     async function clearOn(containerPath: (dataDir: string) => string | undefined, options: Parameters<typeof createIosRunner>[1] = {}, platform: 'ios' | 'android' = 'ios') {
@@ -250,7 +250,7 @@ describe('iOS simulator state capture and restore', () => {
       return { h, reset, calls, defaults, token, metadata: path.join(sim.groupDir!, '.com.apple.mobile_container_manager.metadata.plist'), set: path.join(sim.simDataRoot, '..', '..') };
     }
 
-    it("empties the app's App Groups in the simulator set agent-device cleared", async () => {
+    it.skipIf(process.platform === 'win32')("empties the app's App Groups in the simulator set agent-device cleared", async () => {
       const { h, reset, calls, defaults, token, metadata, set } = await clearOn((dataDir) => dataDir);
       await reset;
       expect(existsSync(token)).toBe(false);
@@ -278,7 +278,7 @@ describe('iOS simulator state capture and restore', () => {
       expect(calls).toEqual([]);
     });
 
-    it('cancels while a simctl command is still running, and the next attempt waits for it', async () => {
+    it.skipIf(process.platform === 'win32')('cancels while a simctl command is still running, and the next attempt waits for it', async () => {
       const sim = makeSimulatorLayout('UDID-A', 'APP-A', groupId);
       const { runner } = createIosRunner(new Map([['UDID-A', { dataDir: sim.dataDir, groups: new Map([[groupId, sim.groupDir!]]) }]]));
       let started!: (signal: AbortSignal) => void;
@@ -312,9 +312,10 @@ describe('iOS simulator state capture and restore', () => {
       await endAttempt(h);
     });
 
-    it('fails when an App Group cannot be emptied, and leaves the app closed', async () => {
+    it.skipIf(process.platform === 'win32')('fails when an App Group cannot be emptied, and leaves the app closed', async () => {
       const { h, reset } = await clearOn((dataDir) => dataDir, { failPreferenceDeleteOnce: `${groupId}.plist` });
       await expect(reset).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+      expect(h.fake.lastArgs('settings.update')).toMatchObject({ permission: 'all', state: 'reset' });
       await expect(h.handle.observe!({}, stateCall())).rejects.toMatchObject({ code: 'INVALID_STATE' });
     });
   });

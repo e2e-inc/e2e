@@ -2555,13 +2555,13 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       });
       this.forgetRemovedApp(app, app, true);
       if (this.options.platform !== 'ios') return;
-      await this.track(clearIosAppGroups(cleared, { env: process.env, signal: operation.signal }, this.stateRunner));
       try {
         await this.permission('all', 'reset', app, operation.signal);
       } catch (cause) {
         const unsupportedReset = cause instanceof EngineError && cause.code === 'UNSUPPORTED_CAPABILITY';
         if (!unsupportedReset && !isProviderRefusal(cause)) throw cause;
       }
+      await this.track(clearIosAppGroups(cleared, { env: process.env, signal: operation.signal }, this.stateRunner));
     });
   }
 
