@@ -735,6 +735,19 @@ describe('context', () => {
     expect(offered).toHaveLength(1);
     expect(verdict).toEqual({ status: 'passed', summary: acted('the step is done') });
   });
+  it.each([
+    ['the picked text', SHOP, ['3'], '"1 item"'],
+    ['the first text the model was not offered', CART, [], 'the step is done'],
+  ])('ends the result question at %s once the harness keeps no checks', async (_name, before, picks, shows) => {
+    const proposals: unknown[] = [];
+    const { verdict, followUps } = await actThenProve(before, CART, picks, (proposal) => {
+      proposals.push(proposal);
+      return [];
+    });
+    expect(proposals).toHaveLength(1);
+    expect(followUps).toBe(0);
+    expect(verdict).toEqual({ status: 'passed', summary: acted(shows) });
+  });
   it('keeps a confirmed step passed when the second result question fails', async () => {
     const { verdict } = await actThenProve(SHOP, CART, ['3', 'unavailable'], (proposal) => nodeOf(proposal) === 'toast' ? ADDED : REJECTED);
     expect(verdict).toEqual({ status: 'passed', summary: acted('the step is done') });

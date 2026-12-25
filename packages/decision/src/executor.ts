@@ -362,6 +362,7 @@ class Step {
     const accepted = new Map<string, readonly [Proof, ReplayChecks]>();
     for (const proof of candidates.filter((candidate) => !declined.has(candidate)).slice(0, MAX_PROPOSALS)) {
       const checks = proposed(record, proof, 1);
+      if (checks?.length === 0) return this.passed();
       if (checks !== undefined) accepted.set(String(accepted.size + 1), [proof, checks]);
     }
     if (accepted.size === 0) return this.passed();
@@ -387,7 +388,7 @@ class Step {
     return {
       status: 'passed',
       summary: `The screen shows ${shows}${actions.length === 0 ? '' : ` after: ${actions.join('; ')}`}.`,
-      ...(verify === undefined ? {} : { verify }),
+      ...(verify === undefined || verify.length === 0 ? {} : { verify }),
     };
   }
   private rejectClaim(claim: 'done' | 'failed', check: Check): StepVerdict | undefined {
