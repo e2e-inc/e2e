@@ -1,6 +1,13 @@
-import { chmod, copyFile, mkdir, mkdtemp, readdir, rm, stat } from 'node:fs/promises';
+import type { Stats } from 'node:fs';
+import { chmod, copyFile, mkdir, mkdtemp, readdir, rm, stat, utimes } from 'node:fs/promises';
 import path from 'node:path';
 import { invalidState } from '../support.ts';
+
+async function stageFile(source: string, target: string, { atime, mtime }: Stats): Promise<void> {
+  await copyFile(source, target);
+  await chmod(target, 0o600).catch(() => undefined);
+  await utimes(target, atime, mtime);
+}
 
 async function copyDirectory(source: string, target: string): Promise<void> {
   await mkdir(target, { recursive: true, mode: 0o700 });
@@ -13,16 +20,12 @@ async function copyDirectory(source: string, target: string): Promise<void> {
       continue;
     }
     if (entry.isFile()) {
-      await copyFile(childSource, childTarget);
-      await chmod(childTarget, 0o600).catch(() => undefined);
+      await stageFile(childSource, childTarget, await stat(childSource));
       continue;
     }
     if (entry.isSymbolicLink()) {
       const info = await stat(childSource).catch(() => undefined);
-      if (info?.isFile()) {
-        await copyFile(childSource, childTarget);
-        await chmod(childTarget, 0o600).catch(() => undefined);
-      }
+      if (info?.isFile()) await stageFile(childSource, childTarget, info);
     }
   }
 }
@@ -34,8 +37,7 @@ async function stageEntry(source: string, target: string): Promise<void> {
     return;
   }
   await mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
-  await copyFile(source, target);
-  await chmod(target, 0o600).catch(() => undefined);
+  await stageFile(source, target, info);
 }
 
 export class UploadStaging {

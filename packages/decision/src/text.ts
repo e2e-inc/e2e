@@ -102,6 +102,35 @@ export const DRAWN_FIELD: Ask<{ target: string; text: string | null }> = {
   schema: (z) => z.object({ target: z.string().min(1).max(200), text: z.string().max(2000).nullable() }),
   history: 60,
 };
+const ONE_STOP = /[^.\s]\.$/u;
+const NAMES_THE_STOP = /\b(?:full stops?|periods?|dots?|punctuation)\b/giu;
+const ABBREVIATION = /(?:^|\s)(?:Dr|Mr|Mrs|Ms|Prof|Jr|Sr|Inc|Ltd|Co|Corp|St|Ave|Blvd|Rd|Apt|etc|(?:\p{L}\.\s?)+\p{L})$/u;
+const DOTTED_ABBREVIATION = /(?:^|\s)(?=\p{Lu}\.|\S*\.\p{Lu}$)(?:\p{Lu}\p{Ll}{0,3}\.)+\p{Lu}\p{Ll}{0,3}$/u;
+const CLOSING_QUOTE = /^["'`\u201D\u2019\u00BB]/u;
+const SENTENCE_STOP = /^\.(?:\s+[^\p{Ll}\s]|\s*$)/u;
+const OWN_STOP = /^\.(?![\p{L}\p{N}])/u;
+const AFTER_COLON = /:\s+$/u;
+export function withoutSentenceStop({ instruction, params }: Pick<StepExecutorContext['step'], 'instruction' | 'params'>, text: string): string {
+  if (!ONE_STOP.test(text) || holds(params, text)) return text;
+  const value = text.slice(0, -1);
+  if (stopNames(instruction) > stopNames(value)) return text;
+  let quoted = false;
+  let ends = false;
+  for (let at = instruction.indexOf(value); at !== -1; at = instruction.indexOf(value, at + 1)) {
+    const rest = instruction.slice(at + value.length);
+    if (SENTENCE_STOP.test(rest) && !AFTER_COLON.test(instruction.slice(0, at))) ends = true;
+    else if (OWN_STOP.test(rest)) return text;
+    quoted ||= CLOSING_QUOTE.test(rest);
+  }
+  return quoted || (ends && !ABBREVIATION.test(value) && !DOTTED_ABBREVIATION.test(value)) ? value : text;
+}
+function stopNames(text: string): number {
+  return text.match(NAMES_THE_STOP)?.length ?? 0;
+}
+function holds(value: JsonValue | undefined, text: string): boolean {
+  if (typeof value !== 'object' || value === null) return value === text;
+  return Object.values(value).some((item) => holds(item, text));
+}
 export async function askText<T>(ctx: StepExecutorContext, model: Exclude<LanguageModel, string>, spec: Ask<T>, input: FieldInput): Promise<T> {
   const [ai, schema] = await Promise.all([loadAi(), schemaFor(spec)]);
   let output: T | undefined;

@@ -1,6 +1,6 @@
 import { AgentError, type JsonValue, type StepExecutorContext } from 'e2e';
 import { nonSecretParams } from './params.ts';
-import { targetKeyIndex, type ActionSpace, type Control, type Element, type Operation, type Terminal } from './elements.ts';
+import type { ActionSpace, Control, Element, Operation, Terminal } from './elements.ts';
 import type { Grid, Screenshot } from './overlay.ts';
 export const NONE = 'none';
 export interface HistoryEntry {
@@ -99,7 +99,7 @@ export function targetRequest(
         const label = target.optionLabel;
         options[key] = label === undefined || label === '' ? target.description : `option ${JSON.stringify(label)}`;
       } else {
-        const element = space.elements.find((item) => item.index === targetKeyIndex(key));
+        const element = space.element(key);
         options[key] = element === undefined ? target.description : targetCriterion(element);
       }
     }

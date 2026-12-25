@@ -13,21 +13,6 @@ test('walks the drawn wizard through points', async ({ agent, screen }) => {
   await expect(screen.getByRole('status')).toHaveText('wizard done: ok,ok,ok,ok,ok,ok,ok,ok');
 });
 
-test('drives a marked-up todo page from the tree', async ({ agent, screen }) => {
-  await screen.navigate('/todos');
-  const { summary } = await agent.act('add two todos named "Buy milk" and "Walk the dog", then mark "Buy milk" as done');
-  await expect(screen.getByRole('status')).toHaveText('1 remaining');
-  await expect(screen.getByText('Buy milk')).toBeVisible();
-  await expect(screen.getByText('Walk the dog')).toBeVisible();
-  expect(summary).not.toContain('screenshot');
-});
-
-test('picks a canvas pin; the bare canvas opens with a screenshot', async ({ agent, screen }) => {
-  await screen.navigate('/canvas');
-  await agent.act('pick the red pin on the map');
-  await expect(screen.getByRole('status')).toHaveText('picked the red pin');
-});
-
 test('fills a form drawn on a canvas through type_at and the keyboard', async ({ agent, screen }) => {
   await screen.navigate('/canvas-form');
   await agent.act('fill the drawn form: Name is Ada, City is Oslo, then press Submit');

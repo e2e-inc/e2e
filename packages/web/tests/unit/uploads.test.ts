@@ -1,5 +1,5 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { copyFile, mkdir, readdir, rm } from 'node:fs/promises';
+import { copyFile, mkdir, readdir, rm, stat, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -18,6 +18,21 @@ beforeEach(() => {
 afterEach(() => {
   vi.clearAllMocks();
   rmSync(dir, { recursive: true, force: true });
+});
+
+it('preserves File.lastModified for a staged file and a directory upload', async () => {
+  const folder = path.join(dir, 'folder');
+  await mkdir(folder);
+  const source = path.join(folder, 'report.txt');
+  writeFileSync(source, 'report');
+  const modified = new Date('2020-03-02T12:34:56.125Z');
+  await utimes(source, modified, modified);
+
+  const staging = new UploadStaging(shared);
+  const [file, directory] = await staging.stage([source, folder]);
+  expect((await stat(file!)).mtime).toEqual(modified);
+  expect((await stat(path.join(directory!, 'report.txt'))).mtime).toEqual(modified);
+  await staging.dispose();
 });
 
 it('waits for every running copy, one whose sibling failed included, before it empties the shared directory', async () => {

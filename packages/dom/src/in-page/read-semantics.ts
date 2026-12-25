@@ -1,4 +1,4 @@
-import type { AllCandidateFilter, FrameInset, RawNodeData, RawObservation, RawObservedNode, SemanticMode, SemanticResult, TextFilterPattern } from '../read-node.ts';
+import type { AllCandidateFilter, FrameInset, RawNodeData, RawObservation, RawObservedNode, SemanticMode, SemanticResult } from '../read-node.ts';
 
 /**
  * Serialized into the page by the engine. Must stay self-contained: no outer
@@ -1774,7 +1774,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     const caption = localOf(el) === 'table' || labelledByTargetsOf(el) === null ? namingChildOf(el) : undefined;
     if (caption !== undefined) {
       const captionText = readsAccname(caption) ? accnameOf(caption) : nameTextOf(caption, true);
-      if (captionText !== '') return captionText;
+      if (captionText !== '' || (tagOf(el).toLowerCase() === 'table' && !isReferenceHidden(caption))) return captionText;
     } else if (tagOf(el).toLowerCase() === 'table') {
       const summary = getAttr(el, 'summary');
       if (summary !== null && summary !== '') return summary.trim();
@@ -1915,6 +1915,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     if (style.display === 'contents') return !showsAny(el instanceof HTMLSlotElement ? Array.from(childNodesOf(el)) : renderedChildrenOf(el), style);
     if (style.display === 'none' || style.visibility !== 'visible') return true;
     if (isInClosedDetails(el)) return true;
+    if (el instanceof HTMLOptionElement && !checksVisible(el)) return true;
     const rect = rectOf(el);
     return !(rect.width > 0 && rect.height > 0);
   });
@@ -2735,51 +2736,6 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
         }
         return false;
       };
-      const collectTextPatterns = (current: AllCandidateFilter, into: TextFilterPattern[]): void => {
-        if (current.kind === 'text') into.push(current.pattern);
-        else if (current.kind === 'any') for (const sub of current.filters) collectTextPatterns(sub, into);
-      };
-      const textPatterns: TextFilterPattern[] = [];
-      collectTextPatterns(filter, textPatterns);
-      const textKeep = new Set<Element>();
-      if (textPatterns.length > 0) {
-        const normalizeText = (raw: string): string => raw.replace(/[\u200b\u00ad]/g, '').trim().replace(/\s+/g, ' ');
-        for (const pattern of textPatterns) {
-          let test: (full: string) => boolean;
-          if (pattern.kind === 'regexp') {
-            const re = new RegExp(pattern.source, pattern.flags);
-            test = (full) => {
-              re.lastIndex = 0;
-              return re.test(full);
-            };
-          } else if (pattern.exact) {
-            const needle = normalizeText(pattern.value);
-            test = (full) => normalizeText(full) === needle;
-          } else {
-            const needle = normalizeText(pattern.value).toLowerCase();
-            test = (full) => normalizeText(full).toLowerCase().includes(needle);
-          }
-          const walkText = (root: Element): boolean => {
-            let anyChild = false;
-            for (let child = firstElChild(root); child !== null; child = nextElSibling(child)) {
-              if (walkText(child)) anyChild = true;
-            }
-            const open = openShadowOf(root);
-            if (open !== null) {
-              for (let child = open.firstElementChild; child !== null; child = nextElSibling(child)) walkText(child);
-            }
-            const closed = closedShadowRoots?.get(root);
-            if (closed !== undefined) {
-              for (let child = closed.firstElementChild; child !== null; child = nextElSibling(child)) walkText(child);
-            }
-            const matches = test(domTextOf(root));
-            const shadowMatches = open !== null && test(domTextOf(open));
-            if (matches && !anyChild && !shadowMatches && !skipTextEl(root)) textKeep.add(root);
-            return matches;
-          };
-          walkText(element);
-        }
-      }
       const testIdMatchers = new Map<AllCandidateFilter, (raw: string) => boolean>();
       const collectTestIdMatchers = (current: AllCandidateFilter): void => {
         if (current.kind === 'testId' && current.pattern !== undefined) {
@@ -2829,8 +2785,6 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
             if (control === 'input') return (el as HTMLInputElement).type !== 'checkbox' && (el as HTMLInputElement).type !== 'radio';
             return control === 'textarea' || control === 'select';
           }
-          case 'text':
-            return textKeep.has(el);
           case 'keep':
             return keep?.has(el) === true;
           case 'any':
@@ -2887,9 +2841,6 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       if (!countSkipped && filter.kind === 'keep') {
         if (keep === undefined || keep.size === 0) return observation() as SemanticResult<Mode, Registry>;
         remaining = keep.size - (keep.has(element) ? 1 : 0);
-      } else if (!countSkipped && filter.kind === 'text') {
-        if (textKeep.size === 0) return observation() as SemanticResult<Mode, Registry>;
-        remaining = textKeep.size - (textKeep.has(element) ? 1 : 0);
       }
       if (remaining === 0) return observation() as SemanticResult<Mode, Registry>;
       const walkFiltered = (el: Element, parent: number, aboveUnread: boolean, aboveAriaHidden: boolean): void => {

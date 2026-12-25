@@ -7,10 +7,10 @@ import { onConfigLoaded } from '../config/loaded-listeners.ts';
 import { collectEnvironment, statedIdentity } from './environment.ts';
 import { cliSessionEvent, type TelemetryEvent } from './session-event.ts';
 import { postBatch, type PostHogEvent } from './posthog.ts';
-import { anonymousProjectId } from './project.ts';
+import { anonymousProjectId, type ProjectIdentity } from './project.ts';
 import { preferencesPath, TelemetryStore, telemetryConfigDir } from './store.ts';
 
-export const NOTICE_VERSION = 3;
+export const NOTICE_VERSION = 4;
 const DEFAULT_FLUSH_MS = 2_000;
 
 export type TelemetryDisabledBy = 'E2E_TELEMETRY_DISABLED' | 'DO_NOT_TRACK' | 'checkout' | 'config' | 'preference' | 'store';
@@ -56,7 +56,7 @@ export class Telemetry {
   private readonly statedId: string | undefined;
   private opened: { readonly store: TelemetryStore | undefined } | undefined;
   private readonly queue: TelemetryEvent[] = [];
-  private project: Promise<string | undefined> | undefined;
+  private project: Promise<ProjectIdentity | undefined> | undefined;
   private readonly startedAt = Date.now();
   private command: { readonly name: string; readonly flags: readonly string[] } | undefined;
   private failure: string | undefined;
@@ -167,7 +167,7 @@ export class Telemetry {
   }
 
   private lookUpProject(): void {
-    this.project ??= this.projectId(this.cwd);
+    this.project ??= this.projectId(this.cwd, this.env);
   }
 
   private sessionEvent(): TelemetryEvent[] {
@@ -211,7 +211,8 @@ export class Telemetry {
         days_since_first_run: store?.ageDays() ?? null,
         ...event.properties,
         distinct_id: distinctId,
-        project_id: project ?? null,
+        project_id: project?.id ?? null,
+        project_id_source: project?.source ?? null,
         session_id: this.sessionId,
         $lib: 'e2e',
         $lib_version: this.version,

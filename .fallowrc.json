@@ -12,11 +12,9 @@
     "apps/web-benchmark/e2e.config.ts",
     "apps/web-benchmark/e2e.*.config.ts",
     "apps/web-benchmark/tests*/**/*.ts",
-    "apps/web-benchmark/app/src/app/**/*.{ts,tsx}",
     "apps/mobile-benchmark/e2e.config.ts",
     "apps/mobile-benchmark/e2e.*.config.ts",
     "apps/mobile-benchmark/tests*/**/*.ts",
-    "apps/mobile-benchmark/index.ts",
     "apps/desktop-testbed/e2e.config.ts",
     "apps/desktop-testbed/e2e.*.config.ts",
     "apps/desktop-testbed/tests*/**/*.ts",
@@ -73,14 +71,10 @@
     "@e2e-dev/desktop-darwin-arm64",
     "@e2e-dev/desktop-darwin-x64",
     "@e2e-dev/desktop-win32-x64",
-    "e2e",
-    "@e2e-dev/web",
-    "@openrouter/ai-sdk-provider",
     "@expo/fingerprint",
-    "@expo/repack-app",
     "@oxc-project/runtime"
   ],
-  "ignoreBinaries": ["eas", "vhs", "valgrind", "lsappinfo", "adb"],
+  "ignoreBinaries": ["eas", "vhs", "valgrind", "lsappinfo", "adb", "setarch"],
   "ignoreExports": [
     {
       "file": "packages/core/src/types.ts",

@@ -132,6 +132,11 @@ string or point to a [fresh input](/reference/agent#unique) so replay fills
 the field with the current value. If the goal supplies no value, the
 decision model picks again.
 
+The full stop that ends an instruction isn't typed, so
+`Add a todo named Buy coffee.` types `Buy coffee`. To type a value that
+ends with one, quote it, as in `Type "Done." into the note field`, put it
+after a colon, or pass it in `params`.
+
 For `upload`, the text model lists the project-relative paths the goal or
 params name, and the runner authorizes each one. Model output never becomes
 a selector, a URL, or a key.

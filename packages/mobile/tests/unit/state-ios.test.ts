@@ -228,6 +228,98 @@ describe('iOS simulator state capture and restore', () => {
     expect(calls).toContain('xcrun simctl keychain UDID-B reset');
   });
 
+  describe('context.storage.clear()', () => {
+    const groupId = 'group.com.example.shared';
+
+    async function clearOn(containerPath: (dataDir: string) => string | undefined, options: Parameters<typeof createIosRunner>[1] = {}, platform: 'ios' | 'android' = 'ios') {
+      const sim = makeSimulatorLayout('UDID-A', 'APP-A', groupId);
+      const token = path.join(sim.groupDir!, 'token');
+      writeFileSync(token, 'secret');
+      mkdirSync(path.join(sim.groupDir!, 'Library', 'Preferences'));
+      writeFileSync(path.join(sim.groupDir!, 'Library', 'Preferences', `${groupId}.plist`), 'user');
+      const defaults = new Map([[`${groupId}.plist`, 'user']]);
+      const { runner, calls } = createIosRunner(
+        new Map([['UDID-A', { dataDir: sim.dataDir, keychainPath: sim.keychainPath, groups: new Map([[groupId, sim.groupDir!]]), defaults }]]),
+        options,
+      );
+      const h = await bootStateHarness({ platform, bundleId: 'Example App', deviceId: 'UDID-A', runner });
+      h.fake.respond('settings.update', (args) =>
+        (args as { setting: string }).setting === 'clear-app-state' ? { bundleId: 'com.example.app', containerPath: containerPath(sim.dataDir) } : {});
+      await h.handle.openApp!(undefined, stateCall());
+      const reset = h.handle.reset!(stateCall());
+      return { h, reset, calls, defaults, token, metadata: path.join(sim.groupDir!, '.com.apple.mobile_container_manager.metadata.plist'), set: path.join(sim.simDataRoot, '..', '..') };
+    }
+
+    it.skipIf(process.platform === 'win32')("empties the app's App Groups in the simulator set agent-device cleared", async () => {
+      const { h, reset, calls, defaults, token, metadata, set } = await clearOn((dataDir) => dataDir);
+      await reset;
+      expect(existsSync(token)).toBe(false);
+      expect(defaults.size).toBe(0);
+      expect(existsSync(metadata)).toBe(true);
+      expect(calls).toContain(`xcrun simctl --set ${set} get_app_container UDID-A com.example.app groups`);
+      expect(calls.every((call) => call.startsWith(`xcrun simctl --set ${set} `))).toBe(true);
+      expect(h.fake.lastArgs('settings.update')).toMatchObject({ permission: 'all', state: 'reset' });
+    });
+
+    it.each([
+      ['is on another host', () => '/Users/remote/Devices/UDID-A/data/Containers/Data/Application/APP-A'],
+      ['is not reported', () => undefined],
+      ['is not an app data container', (dataDir: string) => path.dirname(dataDir)],
+    ])('runs no simctl command when the container %s', async (_, containerPath) => {
+      const { reset, calls, token } = await clearOn(containerPath);
+      await reset;
+      expect(calls).toEqual([]);
+      expect(existsSync(token)).toBe(true);
+    });
+
+    it('runs no simctl command on Android', async () => {
+      const { reset, calls } = await clearOn((dataDir) => dataDir, {}, 'android');
+      await reset;
+      expect(calls).toEqual([]);
+    });
+
+    it.skipIf(process.platform === 'win32')('cancels while a simctl command is still running, and the next attempt waits for it', async () => {
+      const sim = makeSimulatorLayout('UDID-A', 'APP-A', groupId);
+      const { runner } = createIosRunner(new Map([['UDID-A', { dataDir: sim.dataDir, groups: new Map([[groupId, sim.groupDir!]]) }]]));
+      let started!: (signal: AbortSignal) => void;
+      const running = new Promise<AbortSignal>((resolve) => { started = resolve; });
+      let finish!: () => void;
+      const slow: typeof runner = {
+        ...runner,
+        execText: (_file, _args, { signal }) => {
+          started(signal);
+          return new Promise((_resolve, reject) => {
+            finish = () => reject(signal.reason);
+          });
+        },
+      };
+      const h = await bootStateHarness({ platform: 'ios', bundleId: 'com.example.app', deviceId: 'UDID-A', runner: slow });
+      h.fake.respond('settings.update', () => ({ bundleId: 'com.example.app', containerPath: sim.dataDir }));
+      const abort = new AbortController();
+      const reset = h.handle.reset!(stateCall(10_000, abort.signal));
+      const passed = await running;
+      abort.abort();
+      await expect(reset).rejects.toMatchObject({ code: 'CANCELLED' });
+      expect(passed.aborted).toBe(true);
+      await endAttempt(h);
+      let opened = false;
+      const next = h.open().then(() => { opened = true; });
+      // oxlint-disable-next-line e2e/no-test-sleep -- negative wait: the next attempt must not open yet
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(opened).toBe(false);
+      finish();
+      await next;
+      await endAttempt(h);
+    });
+
+    it.skipIf(process.platform === 'win32')('fails when an App Group cannot be emptied, and leaves the app closed', async () => {
+      const { h, reset } = await clearOn((dataDir) => dataDir, { failPreferenceDeleteOnce: `${groupId}.plist` });
+      await expect(reset).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+      expect(h.fake.lastArgs('settings.update')).toMatchObject({ permission: 'all', state: 'reset' });
+      await expect(h.handle.observe!({}, stateCall())).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    });
+  });
+
   it('fails closed on missing App Group, keychain backup failure, securityd kickstart failure, physical devices, non-macOS, and missing apps', async () => {
     const groupId = 'group.com.example.shared';
     const simA = makeSimulatorLayout('UDID-A', 'APP-A', groupId);

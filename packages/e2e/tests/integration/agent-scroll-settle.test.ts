@@ -15,27 +15,36 @@ test('reaches and taps the row', async ({ app, agent, screen }) => {
 });`;
 
 describe('the look after scrolling to text', () => {
-  it.each([0, 2])('keeps the stability check without another change wait after %i pages', async (pages) => {
+  it.each([0, 3])('keeps the stability check without another change wait after %i pages', async (pages) => {
     let observations = 0;
     let afterScroll = 0;
     let executorCalls = 0;
     let observationsAtLastSwipe: number | undefined;
     const beforeTap: number[] = [];
+    const continuations: boolean[] = [];
     const fake = createFakeEngine({
       platform: 'ios',
       actions: ['tap', 'swipe'],
       observe: () => { observations += 1; },
       perform: (_ref, action) => {
-        if (action.kind === 'swipe') observationsAtLastSwipe = observations;
+        if (action.kind === 'swipe') {
+          observationsAtLastSwipe = observations;
+          continuations.push(action.continuation === true);
+        }
         if (action.kind === 'tap' && observationsAtLastSwipe !== undefined) beforeTap.push(observations - observationsAtLastSwipe);
       },
       scene: () => {
         const result: ScriptedNode = { id: 'result', role: 'status', name: 'Result', text: 'waiting' };
-        return [result, {
-          id: 'row', role: 'button', name: 'Final row', appearsAfterSwipes: pages,
-          rect: { x: 0, y: 20, width: 100, height: 40 },
-          on: (action) => { if (action.kind === 'tap') result.text = 'tapped'; },
-        }];
+        return [
+          result,
+          { id: 'one', role: 'listitem', text: 'First row', appearsAfterSwipes: 2 },
+          { id: 'two', role: 'listitem', text: 'Second row', appearsAfterSwipes: 2 },
+          {
+            id: 'row', role: 'button', name: 'Final row', appearsAfterSwipes: pages,
+            rect: { x: 0, y: 20, width: 100, height: 40 },
+            on: (action) => { if (action.kind === 'tap') result.text = 'tapped'; },
+          },
+        ];
       },
     });
     const executor: StepExecutor = {
@@ -58,6 +67,8 @@ describe('the look after scrolling to text', () => {
     };
     try {
       const recorded = await runExisting(project, options);
+      expect(continuations).not.toContain(true);
+      continuations.length = 0;
       const replayed = await runExisting(project, options);
       expect(recorded.exitCode, JSON.stringify(recorded.report.run.errors)).toBe(0);
       expect(replayed.exitCode).toBe(0);
@@ -66,6 +77,7 @@ describe('the look after scrolling to text', () => {
       expect(replay?.cache).toMatchObject({ mode: 'self-finalized', replayedActions: 2 });
       expect(afterScroll).toBe(2);
       expect(beforeTap).toEqual(pages > 0 ? [4, 4] : []);
+      expect(continuations).toEqual(pages > 0 ? [false, false, true] : []);
     } finally {
       project.cleanup();
     }

@@ -16,6 +16,19 @@ const MACHINE = [
   { id: 'metro', status: 'fail', summary: 'React Native dev server is not reachable.' },
 ];
 
+const DAEMON_VERSION = '0.22.11';
+const CLIENT_VERSION = '0.22.9';
+const STOP_COMMAND = 'agent-device daemon stop';
+
+function versionConflict(): AppError {
+  return new AppError('COMMAND_FAILED', 'The running daemon cannot serve this client.', {
+    reason: 'daemon-incompatible',
+    daemon: { pid: 123, version: DAEMON_VERSION },
+    client: { version: CLIENT_VERSION },
+    hint: `Stop it with ${STOP_COMMAND} --state-dir /shared/agent-device, then retry.`,
+  });
+}
+
 function doctorHarness(options: HarnessOptions, known: readonly string[] = []): Harness {
   const h = harness(options, options.appPath === undefined);
   h.fake.respond('devices.list', () => [{ platform: 'ios', id: SIMULATOR_UDID, name: 'iPhone 17', kind: 'simulator', booted: true }]);
@@ -550,6 +563,19 @@ describe('doctor', () => {
       expect((await pinned.engine.doctor!(info(pinned)))[0]).toMatchObject({ id: 'attach-session', status: 'fail', message: expect.stringContaining('E2E_DEVICE (e2e run --device) names device "iPhone 16e"') });
     });
 
+    it('names both versions and keeps the daemon that holds AGENT_DEVICE_SESSION running when it cannot serve this client', async () => {
+      vi.stubEnv('AGENT_DEVICE_SESSION', 'mine');
+      const h = doctorHarness({});
+      h.fake.respond('sessions.list', () => { throw versionConflict(); });
+      const starts = daemonStarts(h);
+      const checks = await h.engine.doctor!(info(h));
+      expect(checks).toEqual([{ id: 'attach-session', status: 'fail', message: expect.stringContaining('AGENT_DEVICE_STATE_DIR') }]);
+      expect(checks[0]?.message).toContain(`daemon (${DAEMON_VERSION})`);
+      expect(checks[0]?.message).toContain(`client used by e2e (${CLIENT_VERSION})`);
+      expect(checks[0]?.message).not.toContain(STOP_COMMAND);
+      expect(starts).not.toHaveBeenCalled();
+    });
+
     it('checks a device build against the session\'s device kind: a phone takes it, a simulator does not', async () => {
       dir = mkdtempSync(path.join(tmpdir(), 'e2e-mobile-doctor-'));
       const appDir = writeAppBundle(dir, 'Device.app', xmlPlist('com.example.app', ['iPhoneOS']));
@@ -570,6 +596,16 @@ describe('doctor', () => {
         { id: 'app-path', status: 'pass', message: appDir },
       ]);
     });
+  });
+
+  it('still checks the app path when the running daemon cannot serve this client', async () => {
+    const appPath = 'Missing.app';
+    const h = doctorHarness({ appPath });
+    vi.spyOn(h.runtime, 'ensureDaemon').mockRejectedValue(versionConflict());
+    expect(await h.engine.doctor!(info(h))).toMatchObject([
+      { id: 'daemon-version', status: 'fail' },
+      { id: 'app-path', status: 'fail', message: expect.stringContaining(`${appPath} does not exist`) },
+    ]);
   });
 
   it('reads a CDATA section in an XML plist as literal text', () => {

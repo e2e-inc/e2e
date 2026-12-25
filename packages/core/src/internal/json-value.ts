@@ -1,5 +1,6 @@
 import { isSecret } from '../secrets.ts';
 import { ConfigurationError, TestError } from './errors.ts';
+import { isPlainObject } from './options.ts';
 
 export interface JsonValueRules {
   /** Raised on a Secret value; the default denies with POLICY_DENIED. */
@@ -49,11 +50,7 @@ function walkJsonValue(value: unknown, label: string, rules: JsonValueRules, sna
         if (ancestors.has(item)) {
           throw new TestError('INVALID_ARGUMENT', `${label} contains a cycle`);
         }
-        if (
-          !Array.isArray(item) &&
-          Object.getPrototypeOf(item) !== Object.prototype &&
-          Object.getPrototypeOf(item) !== null
-        ) {
+        if (!Array.isArray(item) && !isPlainObject(item)) {
           throw new TestError('INVALID_ARGUMENT', `${label} must be JSON-safe`);
         }
         ancestors.add(item);

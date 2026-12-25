@@ -366,44 +366,22 @@ const PAGE_READ = `function (readSemantics, options, selectors, base64, enterFra
   if (document.documentElement === null) {
     return encodeJsonTransfer({ nodes: [], ids: [], truncated: false, href: location.href, title: '', viewport: { width: innerWidth, height: innerHeight }, scroll: { x: scrollX, y: scrollY }, selected: {}, invalid }, base64);
   }
-  const read = readSemantics(document.documentElement, { ...options, registry: registryKey, keep });
-  const listed = new Set(read.ids);
-  const selected = Object.create(null);
-  for (const selector in matched) selected[selector] = matched[selector].map((element) => element[REF_KEY]).filter((id) => listed.has(id));
-  const registry = globalThis[Symbol.for(registryKey)];
   // Where a locator counts each listed element inside a shadow root, as selectors walk them: a root's own
   // elements first, then each shadow root its elements host, in their order, the same way. A closed root, which
   // selectors never enter, comes after all of those, in the order the read meets them. Only a locator read pays for it.
   const closedRoots = globalThis[Symbol.for(${JSON.stringify(CLOSED_SHADOW_ROOTS_KEY)})];
-  let textMatches;
-  if (Array.isArray(textPatterns) && textPatterns.length > 0) {
-    const tests = textPatterns.map(compilePageText);
+  const textTests = textPatterns.map(compilePageText);
+  const textHits = textPatterns.map(() => []);
+  if (textPatterns.some((pattern) => pattern.innermost)) {
     const skipForText = (element) => {
       const name = nodeNameOf(element);
       const head = ownerDocOf(element).head;
       return name === 'SCRIPT' || name === 'NOSCRIPT' || name === 'STYLE' || (head !== null && head.contains(element));
     };
-    textMatches = textPatterns.map(() => []);
-    if (textPatterns.some((pattern) => !pattern.innermost)) {
-      const visit = (root) => {
-        for (const element of root.querySelectorAll('*')) {
-          const id = element[REF_KEY];
-          if (typeof id === 'string' && listed.has(id)) {
-            const full = domTextOf(element);
-            for (let index = 0; index < tests.length; index += 1) {
-              if (!textPatterns[index].innermost && tests[index](full)) textMatches[index].push(id);
-            }
-          }
-          const shadow = openShadowOf(element) ?? closedRoots?.get(element) ?? null;
-          if (shadow !== null) visit(shadow);
-        }
-      };
-      visit(document);
-    }
     for (let index = 0; index < textPatterns.length; index += 1) {
       if (!textPatterns[index].innermost) continue;
-      const test = tests[index];
-      const results = textMatches[index];
+      const test = textTests[index];
+      const results = textHits[index];
       const walkText = (root) => {
         let anyChild = false;
         for (let child = firstElChild(root); child !== null; child = nextElSibling(child)) {
@@ -424,12 +402,32 @@ const PAGE_READ = `function (readSemantics, options, selectors, base64, enterFra
         const matches = test(domTextOf(root));
         const shadowMatches = Boolean(open) && test(domTextOf(open));
         if (matches && !anyChild && !shadowMatches && !skipForText(root)) {
-          const id = root[REF_KEY];
-          if (typeof id === 'string' && listed.has(id)) results.push(id);
+          results.push(root);
+          if (!enterFrames && options.mode.filter !== undefined) keep.add(root);
         }
         return matches;
       };
       walkText(document.documentElement);
+    }
+  }
+  const read = readSemantics(document.documentElement, { ...options, registry: registryKey, keep });
+  const listed = new Set(read.ids);
+  const selected = Object.create(null);
+  const listedIds = (elements) => elements.map((element) => element[REF_KEY]).filter((id) => listed.has(id));
+  for (const selector in matched) selected[selector] = listedIds(matched[selector]);
+  const registry = globalThis[Symbol.for(registryKey)];
+  let textMatches;
+  if (textPatterns.length > 0) {
+    textMatches = textHits.map(listedIds);
+    if (textPatterns.some((pattern) => !pattern.innermost)) {
+      for (const id of read.ids) {
+        const element = registry?.get(id)?.deref();
+        if (element === undefined || element[REF_KEY] !== id) continue;
+        const full = domTextOf(element);
+        for (let index = 0; index < textTests.length; index += 1) {
+          if (!textPatterns[index].innermost && textTests[index](full)) textMatches[index].push(id);
+        }
+      }
     }
   }
   let labelMatches;
@@ -545,7 +543,6 @@ const PAGE_READ = `function (readSemantics, options, selectors, base64, enterFra
         if (roots === undefined) return [];
         return roots.slice().sort((a, b) => (a.host.compareDocumentPosition(b.host) & 4 ? -1 : 1));
       };
-      // Collect every closed shadow root in host document order (DFS).
       const closedList = [];
       const collectClosed = (above) => {
         for (const root of sortRoots(above)) {
@@ -554,7 +551,6 @@ const PAGE_READ = `function (readSemantics, options, selectors, base64, enterFra
         }
       };
       collectClosed(document);
-      // Rank open roots under document first, then each closed root followed by its own nested open roots.
       const ranks = new Map();
       const rankOpen = (above) => {
         for (const root of sortRoots(above)) {
