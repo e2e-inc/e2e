@@ -191,33 +191,38 @@ it('rechecks a cached assertion when an unselected part of the evidence changes'
     expect(cached).toMatchObject({ mode: 'missed', reason: 'end-mismatch', detail: expect.stringContaining('Delete the recording') });
     expect(await entryFileState(project)).toEqual(recorded);
 
-    let failedOnce = false;
-    const retryModel = installFakeModel(({ observation }) => {
-      calls++;
-      if (!failedOnce) {
-        failedOnce = true;
-        return judgment(false, 'transient mismatch');
-      }
-      return {
-        protocolVersion: 'agent-judgment-2', verdict: 'holds', explanation: 'Increment is visible',
-        verify: [{ node: nodeIdFor(observation, /button "Increment"/), check: 'exact' }],
-      };
-    });
-    const retried = await runExisting(project, {
-      config: {
-        tests: 'tests/**/*.e2e.ts', targets: [counterTarget('counter')], agents: { default: { model: retryModel } },
-        cache: { mode: 'read-write' }, retries: 1,
-      },
-    });
-    expect(retried.exitCode).toBe(0);
-    expect(resultByTitle(retried, 'counter').attempts).toHaveLength(2);
-    expect(await entryFileState(project)).toEqual(recorded);
+    for (const mode of ['read-write', 'read-only'] as const) {
+      let failedOnce = false;
+      const retryModel = installFakeModel(({ observation }) => {
+        calls++;
+        if (!failedOnce) {
+          failedOnce = true;
+          return judgment(false, 'transient mismatch');
+        }
+        return {
+          protocolVersion: 'agent-judgment-2', verdict: 'holds', explanation: 'Increment is visible',
+          verify: [{ node: nodeIdFor(observation, /button "Increment"/), check: 'exact' }],
+        };
+      });
+      const retried = await runExisting(project, {
+        config: {
+          tests: 'tests/**/*.e2e.ts', targets: [counterTarget('counter')], agents: { default: { model: retryModel } },
+          cache: { mode }, retries: 1,
+        },
+      });
+      expect(retried.exitCode).toBe(0);
+      expect(resultByTitle(retried, 'counter').attempts).toHaveLength(2);
+      const onRetry = resultByTitle(retried, 'counter').attempts[1]?.steps.find((step) => step.api === 'agent.assert')?.cache;
+      expect(onRetry).toMatchObject({ mode: 'missed', reason: 'retry' });
+      expect(onRetry?.detail).toBeUndefined();
+      expect(await entryFileState(project)).toEqual(recorded);
+    }
   } finally {
     project.cleanup();
   }
 });
 
-it('writes an assertion recording only for a passing judgment in read-write mode, and judges a screenshot-only assertion live', async () => {
+it('writes an assertion recording only for a passing judgment with checks in read-write mode, and judges a screenshot-only assertion live', async () => {
   const suite = (options = '') => `import { test, expect } from 'e2e';
     test('counter', async ({ app, agent, screen }) => {
       await app.open();
@@ -226,25 +231,32 @@ it('writes an assertion recording only for a passing judgment in read-write mode
     });`;
   const project = createProject({ 'tests/counter.e2e.ts': suite() });
   let holds = false;
+  let picks = false;
   let calls = 0;
+  let cache: unknown;
   const model = installFakeModel(({ observation }) => {
     calls += 1;
     if (observation === '') return judgment(true, 'The screenshot shows Increment');
     return {
       protocolVersion: 'agent-judgment-2', verdict: holds ? 'holds' : 'fails', explanation: 'Looked for Increment',
-      verify: [{ node: nodeIdFor(observation, /button "Increment"/), check: 'exact' }],
+      ...(picks && { verify: [{ node: nodeIdFor(observation, /button "Increment"/), check: 'exact' }] }),
     };
   });
-  const run = async (mode: 'read-only' | 'read-write') => {
+  const judged = async (mode: 'read-only' | 'read-write') => {
     calls = 0;
-    const { exitCode } = await runExisting(project, {
+    const outcome = await runExisting(project, {
       config: { targets: [counterTarget('counter', { pixels: () => ({ pixels: TINY_PIXELS }) })], agents: { default: { model } }, cache: mode },
     });
-    return { exitCode, calls, recordings: (await readEntries(project)).length };
+    cache = resultByTitle(outcome, 'counter').attempts[0]?.steps.find((step) => step.api === 'agent.assert')?.cache;
+    return { exitCode: outcome.exitCode, calls };
   };
+  const run = async (mode: 'read-only' | 'read-write') => ({ ...(await judged(mode)), recordings: (await readEntries(project)).length });
   try {
     expect(await run('read-write')).toEqual({ exitCode: 1, calls: 1, recordings: 0 });
     holds = true;
+    expect(await run('read-write')).toEqual({ exitCode: 0, calls: 1, recordings: 0 });
+    expect(cache).toMatchObject({ mode: 'missed', reason: 'no-entry', detail: expect.any(String), write: 'no-change' });
+    picks = true;
     expect(await run('read-only')).toEqual({ exitCode: 0, calls: 1, recordings: 0 });
     expect(await run('read-write')).toEqual({ exitCode: 0, calls: 1, recordings: 1 });
     expect(await run('read-only')).toEqual({ exitCode: 0, calls: 0, recordings: 1 });
@@ -253,6 +265,15 @@ it('writes an assertion recording only for a passing judgment in read-write mode
     writeFileSync(path.join(project.dir, 'tests/counter.e2e.ts'), suite(", { vision: 'only' }"));
     expect(await run('read-write')).toEqual({ exitCode: 0, calls: 1, recordings: 1 });
     expect(await entryFileState(project)).toEqual(recorded);
+
+    writeFileSync(path.join(project.dir, 'tests/counter.e2e.ts'), suite());
+    const { file } = await readOnlyEntry(project);
+    const document = parseDocument(recorded.bytes);
+    document.setIn(['verify', 0, 'check'], 'looks-right');
+    writeFileSync(file, document.toString());
+    expect(await judged('read-write')).toEqual({ exitCode: 0, calls: 1 });
+    expect(cache).toMatchObject({ mode: 'missed', reason: 'invalid-entry', detail: expect.stringContaining('verify[0].check') });
+    expect(readFileSync(file, 'utf8')).toBe(document.toString());
   } finally {
     project.cleanup();
   }
