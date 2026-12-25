@@ -391,3 +391,95 @@ test('sets up twice', async ({ app, agent, screen }) => {
     }
   }, 240_000);
 });
+
+describe('trace cache: twins the step tells apart by the text beside them', () => {
+  const deleteSuite = (title: string, instruction: string) => `import { test, expect } from 'e2e';
+test(${JSON.stringify(title)}, async ({ app, agent, screen }) => {
+  await app.open();
+  await agent.act(${JSON.stringify(instruction)});
+  await expect(screen.getByRole('status', { name: 'Result' })).toHaveText('Deleted Two');
+});`;
+
+  function deletes(title: string, instruction: string, titles: () => readonly string[], order: readonly string[]) {
+    const project = createProject({ 'tests/delete.e2e.ts': deleteSuite(title, instruction) });
+    const pressed: string[] = [];
+    const fake = createFakeEngine({
+      platform: 'ios',
+      actions: ['tap'],
+      scene: () => {
+        const status: ScriptedNode = { id: 'status', role: 'status', name: 'Result', text: 'Nothing deleted' };
+        const scene: ScriptedNode[] = [{ id: 'heading', role: 'heading', name: 'Cards' }];
+        for (const card of titles()) {
+          const label: ScriptedNode = { id: `title-${card}`, text: card };
+          const press = (action: { kind: string }) => {
+            if (action.kind !== 'tap') return;
+            pressed.push(card);
+            status.text = `Deleted ${card}`;
+            scene.splice(scene.indexOf(label), 2);
+          };
+          scene.push(label, { id: card, role: 'button', name: 'Delete', on: press });
+        }
+        scene.push(status);
+        return scene;
+      },
+    });
+    const executor: StepExecutor = {
+      name: 'delete-cards',
+      version: 'test',
+      async runStep(context: StepExecutorContext) {
+        await context.observe();
+        for (const id of order) await context.actions.tap({ id });
+        return { status: 'passed' as const, summary: 'deleted', verify: [{ role: 'status', name: 'Result', check: 'exact', expected: 'Deleted Two' }] };
+      },
+    };
+    const run = (strictCache: boolean) => withAcceleratedClock(() => runExisting(project, {
+      appUrl: FAKE_APP_URL,
+      config: { tests: 'tests/**/*.e2e.ts', targets: [{ name: 'device', engine: fake.engine }], agents: { default: { executor } }, cache: 'read-write' as const },
+      runOptions: { strictCache },
+    }));
+    const act = async (strictCache: boolean) => {
+      const result = await run(strictCache);
+      return resultByTitle(result, title).attempts.at(-1)!.steps.find((step) => step.api === 'agent.act')!;
+    };
+    const targets = async () => (await readEntries(project))[0]!.entry.payload.actions.map((action) => (action.name === 'tap' ? action.target : undefined));
+    return { project, pressed, act, targets };
+  }
+
+  it('stops before pressing the twin that took the recorded place, then records the new one', async () => {
+    let titles = ['One', 'Two'];
+    const { project, pressed, act, targets } = deletes('deletes card Two', 'delete card Two', () => titles, ['Two']);
+    try {
+      expect((await act(false)).status).toBe('passed');
+      expect(await targets()).toMatchObject([{ position: { index: 1, of: 2 }, after: 'Two' }]);
+      expect((await act(true)).cache).toMatchObject({ mode: 'self-finalized', replayedActions: 1 });
+      expect(pressed.splice(0)).toEqual(['Two', 'Two']);
+
+      titles = ['Two', 'One'];
+      const strict = await act(true);
+      expect(strict.error?.code).toBe('REPLAY_STALE');
+      expect(strict.cache).toMatchObject({ reason: 'target-ambiguous', replayedActions: 0 });
+      expect(pressed).toEqual([]);
+
+      expect((await act(false)).cache).toMatchObject({ mode: 'missed', reason: 'target-ambiguous', replayedActions: 0 });
+      expect(pressed).toEqual(['Two']);
+      expect(await targets()).toMatchObject([{ position: { index: 0, of: 2 }, after: 'Two' }]);
+    } finally {
+      project.cleanup();
+    }
+  }, 240_000);
+
+  it('records no text for a twin counted on a look an earlier press ran from, so both presses replay', async () => {
+    const { project, pressed, act, targets } = deletes('deletes both cards', 'delete cards One and Two', () => ['One', 'Two'], ['One', 'Two']);
+    try {
+      expect((await act(false)).status).toBe('passed');
+      expect(await targets()).toEqual([
+        { role: 'button', name: 'Delete', within: 'Cards', position: { index: 0, of: 2 }, after: 'One', before: 'Two' },
+        { role: 'button', name: 'Delete', within: 'Cards', position: { index: 1, of: 2 }, countedOnEarlierLook: true },
+      ]);
+      expect((await act(true)).cache).toMatchObject({ mode: 'self-finalized', replayedActions: 2 });
+      expect(pressed).toEqual(['One', 'Two', 'One', 'Two']);
+    } finally {
+      project.cleanup();
+    }
+  }, 240_000);
+});

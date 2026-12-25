@@ -11,6 +11,8 @@ import { lockNotice, readRecording } from '../cache/store.ts';
 import type { StepCacheInfo } from '../run/steps.ts';
 import type { JsonValue } from '../types.ts';
 import { enclosingRow } from './container-label.ts';
+import { spellsOutWhole } from './derived.ts';
+import { normalizeReading } from './reading.ts';
 import { parentsOf, type RecordableAction } from './actions.ts';
 import { enclosingAlert, locateResult, relocateDescriptor } from '../cache/relocate.ts';
 import { isPlainObject } from '../internal/options.ts';
@@ -185,6 +187,11 @@ export class StepTraceSession {
 
   markUnconfirmedAction(): void {
     this.unconfirmedAction = true;
+  }
+
+  names(text: string): boolean {
+    const needle = normalizeReading(text);
+    return [...needle].length > 1 && spellsOutWhole(needle, this.options.instruction, this.options.params);
   }
 
   beforeDispatch(): void {

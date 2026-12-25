@@ -103,6 +103,16 @@ export interface TraceTargetDescriptor {
    */
   readonly position?: TracePosition;
   /**
+   * Set with `position` when the step names a text (the "Two" in "delete
+   * card Two") shown between the twin before this one and this one, and
+   * beside no other twin. Replay takes the control at the recorded place
+   * only while that text is still there, so twins that changed places
+   * diverge instead of acting on the other one.
+   */
+  readonly after?: string;
+  /** The same for a text shown between this twin and the next one, such as a title that follows its play button. */
+  readonly before?: string;
+  /**
    * Set only on a target recorded by its test id when its other fields
    * matched other controls too (one "Set up" per integration, each with its
    * own test id). Replay falls back to those fields once the test id is gone
@@ -468,6 +478,8 @@ export const DESCRIPTOR_FIELDS = [
   'inputPurpose',
   'within',
   'withinTestId',
+  'after',
+  'before',
   'actionLabel',
   'actionLabelPattern',
   'alertText',

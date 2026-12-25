@@ -1,7 +1,8 @@
-import { enclosingRow, resultScopeLabel, sectionHeading } from '../agent/container-label.ts';
+import { enclosingRow, ownLabel, resultScopeLabel, sectionHeading } from '../agent/container-label.ts';
 import type { RedactedNode } from '../agent/observation.ts';
 import { containerKey, describeTarget, parentsOf, type Placement } from '../agent/actions.ts';
-import type { TracePosition, TraceTargetDescriptor } from './trace.ts';
+import { collapseText } from '../internal/text.ts';
+import { MAX_TRACE_DESCRIPTOR_CHARS, type TracePosition, type TraceTargetDescriptor } from './trace.ts';
 
 export const REPLAY_POLICY_VERSION = 'conservative/6';
 
@@ -253,6 +254,9 @@ export function relocateDescriptor(
   const alone = matchesByPlace(tier) ? position?.of === 1 : !twinned;
   const positioned = position !== undefined && position.of === matches.length ? matches[position.index] : undefined;
   const id = matches.length === 1 && alone ? matches[0] : positioned;
+  if (id !== undefined && !staysBeside(id, descriptor, matches, nodes)) {
+    return { kind: 'failed', failure: 'target-ambiguous', candidates: matches, twinLeft: true };
+  }
   if (id !== undefined) {
     if (descriptor.alertText !== undefined && !enclosingAlert(id, nodes, descriptor.alertText)) {
       return { kind: 'failed', failure: 'target-not-found' };
@@ -346,20 +350,73 @@ export function hasTwinsWithoutTestId(
 
 const MAX_POSITIONED_TWINS = 1000;
 
+function twinsOf(node: RedactedNode, within: string | undefined, nodes: ReadonlyMap<string, RedactedNode>): readonly string[] {
+  const described = describeTarget(node);
+  if (described === undefined || (described.role === undefined && isAnonymous(described))) return [];
+  const probe = { ...described, ...(within === undefined ? {} : { within }), position: { index: 0, of: 1 } };
+  const tiers = descriptorTiers(probe);
+  const loosest = tiers[tiers.length - 1];
+  if (loosest === undefined) return [];
+  const byPlace = matchesByPlace(loosest);
+  const ids = byPlace ? tierMatches(loosest, nodes, within) : matchingIds(probe, nodes).ids;
+  const fewest = byPlace ? 1 : 2;
+  return ids.length < fewest || ids.length > MAX_POSITIONED_TWINS ? [] : ids;
+}
+
 export function describePosition(
   node: RedactedNode,
   within: string | undefined,
   nodes: ReadonlyMap<string, RedactedNode>,
 ): TracePosition | undefined {
-  const described = describeTarget(node);
-  if (described === undefined || (described.role === undefined && isAnonymous(described))) return undefined;
-  const probe = { ...described, ...(within === undefined ? {} : { within }), position: { index: 0, of: 1 } };
-  const tiers = descriptorTiers(probe);
-  const loosest = tiers[tiers.length - 1];
-  if (loosest === undefined) return undefined;
-  const byPlace = matchesByPlace(loosest);
-  const ids = byPlace ? tierMatches(loosest, nodes, within) : matchingIds(probe, nodes).ids;
-  if (ids.length < (byPlace ? 1 : 2) || ids.length > MAX_POSITIONED_TWINS) return undefined;
+  const ids = twinsOf(node, within, nodes);
   const index = ids.indexOf(node.ref.id);
   return index === -1 ? undefined : { index, of: ids.length };
+}
+
+function textsBetween(ids: readonly string[], nodes: ReadonlyMap<string, RedactedNode>): { readonly order: readonly string[]; readonly gaps: readonly (readonly string[])[] } {
+  const twins = new Set(ids);
+  const order: string[] = [];
+  const gaps: string[][] = [[]];
+  for (const [id, node] of nodes) {
+    if (twins.has(id)) {
+      order.push(id);
+      gaps.push([]);
+      continue;
+    }
+    const text = node.states?.hidden ? '' : collapseText(ownLabel(node) ?? '');
+    if (text !== '' && text.length <= MAX_TRACE_DESCRIPTOR_CHARS) gaps.at(-1)?.push(text);
+  }
+  const [first = [], ...between] = gaps;
+  const last = between.pop() ?? [];
+  const reach = Math.max(0, ...between.map((gap) => gap.length));
+  return { order, gaps: [first.slice(Math.max(0, first.length - reach)), ...between, last.slice(0, reach)] };
+}
+
+function staysBeside(
+  id: string,
+  descriptor: TraceTargetDescriptor,
+  matches: readonly string[],
+  nodes: ReadonlyMap<string, RedactedNode>,
+): boolean {
+  if (descriptor.after === undefined && descriptor.before === undefined) return true;
+  const { order, gaps } = textsBetween(matches, nodes);
+  const at = order.indexOf(id);
+  const shows = (gap: number, text: string | undefined) => text === undefined || gaps[gap]?.includes(text) === true;
+  return at !== -1 && shows(at, descriptor.after) && shows(at + 1, descriptor.before);
+}
+
+export function describeNeighbors(
+  node: RedactedNode,
+  within: string | undefined,
+  nodes: ReadonlyMap<string, RedactedNode>,
+  named: (text: string) => boolean,
+): Pick<Placement, 'after' | 'before'> {
+  const { order, gaps } = textsBetween(twinsOf(node, within, nodes), nodes);
+  const at = order.indexOf(node.ref.id);
+  if (at === -1 || order.length < 2) return {};
+  const label = collapseText(ownLabel(node) ?? '');
+  const tells = (text: string) => text !== label && named(text) && gaps.filter((gap) => gap.includes(text)).length === 1;
+  const after = gaps[at]?.findLast(tells);
+  const before = gaps[at + 1]?.find(tells);
+  return { ...(after === undefined ? {} : { after }), ...(before === undefined ? {} : { before }) };
 }

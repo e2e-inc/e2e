@@ -8,7 +8,7 @@ import { clampToViewport, requireFinitePoint, requireViewportSize, viewportShare
 import type { ActionEvent, ActionHook, BeforeActionHook, ClickOptions, JsonValue, ScrollDirection, Secret } from '../types.ts';
 import { PROJECT_TOOL_EVENT_PREFIX, READ_ONLY_GRAMMAR, type GrammarActionName } from './action-names.ts';
 import { actionEvent, containerKey, describeAction, describeTarget, type FillSource, type PlacedPoint, type Placement, type RecordableAction } from './actions.ts';
-import { describePosition, hasTwinsWithoutTestId, matchedTierRank, recordingIdScope, relocateDescriptor } from '../cache/relocate.ts';
+import { describeNeighbors, describePosition, hasTwinsWithoutTestId, matchedTierRank, recordingIdScope, relocateDescriptor } from '../cache/relocate.ts';
 import type { CompletedToolCall } from '../cache/recorder.ts';
 import { jsonWords, plainToolOutput, sanitizeToolInput } from '../cache/tool-call.ts';
 import type { ParamTemplate } from '../cache/template.ts';
@@ -889,10 +889,13 @@ export class ActionDispatcher {
     const position = describePosition(node, within, observation.nodes);
     const twinned = hasTwinsWithoutTestId(node, within, observation.nodes);
     const earlier = (position !== undefined || twinned) && observation === this.actedFrom;
+    const trace = this.options.trace();
+    const beside = earlier || trace === undefined ? {} : describeNeighbors(node, within, observation.nodes, (text) => trace.names(text));
     return {
       ...(within === undefined ? {} : { within }),
       ...(idScope === undefined ? {} : { idScope }),
       ...(position === undefined ? {} : { position }),
+      ...beside,
       ...(twinned ? { twinsWithoutTestId: true } : {}),
       ...(earlier ? { countedOnEarlierLook: true } : {}),
     };

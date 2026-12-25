@@ -284,7 +284,7 @@ also says so on the step's line, on every run until the step changes:
 | `truncated` | Recording hit a size or action limit ([see below](#limits-and-gaps)). | Split the step into smaller goals, or pass secrets as `Secret` handles. |
 | `wrong-context` | App started on a different route than recorded. | Open the same screen before the step. |
 | `target-not-found` | A recorded control didn't appear within 15 seconds. For a tap, hover, or drag at a recorded point, that includes a control that stayed hidden or outside the viewport. | If the UI changed, the next passing run updates the cache. Give unnamed controls labels or put them in named containers. |
-| `target-ambiguous` | Multiple controls matched where the recording expected one (or the count of matching controls changed). | Give repeated controls distinct names or use unique test data. |
+| `target-ambiguous` | Multiple controls matched where the recording expected one (or the count or order of matching controls changed). | Give repeated controls distinct names or use unique test data. |
 | `gap` | An action can't be replayed safely ([see below](#limits-and-gaps)). | Let the agent handle it live, or pass stable values via `params`. |
 | `action-failed` | An action failed, or replay couldn't read the full screen before the next action. | Check the trace. In a normal run, the agent can finish the remaining actions. |
 | `action-uncertain` | A replayed action failed and may have taken effect; the agent checks the screen before acting. | Check the app. |
@@ -496,6 +496,10 @@ button's label can also cause a miss. For a region or group, replay checks
 the heading or, for a named container without a heading, its first text label.
 This catches a control that keeps its ID when a different document opens.
 Without a stable ID, e2e can use the control's role and name or visible text.
+When every card has a `Delete` button, the target also records its
+`position` among them. If the step names a text next to the button, as in
+`delete card Two`, the target records that text as `after` or `before`.
+Replay then stops when the cards change order instead of deleting another one.
 
 For later actions in a step, `onPath` records where the agent saw the
 control. Replay waits for that location before acting. A return to the

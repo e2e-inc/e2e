@@ -57,7 +57,7 @@ export function isLiteral(value: string, instruction: string, params: Readonly<R
   return normalizeReading(instruction).includes(needle) || paramStrings(params).some((text) => normalizeReading(text).includes(needle));
 }
 
-function spellsOutWhole(needle: string, instruction: string, params: Readonly<Record<string, JsonValue>> | undefined): boolean {
+export function spellsOutWhole(needle: string, instruction: string, params: Readonly<Record<string, JsonValue>> | undefined): boolean {
   return hasWord(normalizeReading(instruction), needle) || paramStrings(params).some((text) => normalizeReading(text) === needle);
 }
 
