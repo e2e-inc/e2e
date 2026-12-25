@@ -73,15 +73,18 @@ provider rejects a request for context length, the loop compacts history and
 retries once before failing (set `inconclusiveOnOverflow: true` for
 assertion loops that should end as inconclusive instead). `guard()` blocks
 new tool calls once the step is wrapping up and surfaces errors back to the
-model as text. Actions run through `ctx.actions` are authorized, budgeted,
-and recorded so they work with the [replay cache](/cache) across any engine
-that supports them.
+model as text. Actions run through `ctx.actions` are authorized and budgeted
+on every engine that supports them. A tool you write yourself ends the
+step's [recording](#replay-cache) at its first call, so this agent's steps
+run live on every run.
 
 To keep the built-in actions beside your own tools, spread
 `createGrammarTools(ctx, { guard })` into the toolset. It returns the
 built-in agent's action tools for the verbs the target's engine supports,
-and each result reports what changed on screen. `BASE_RULES` is the
-built-in agent's guidance for those tools; start your `system` with it.
+and each result reports what changed on screen. The [replay cache](/cache)
+records their calls, so a step replays up to its first call of a tool of
+your own. `BASE_RULES` is the built-in agent's guidance for those tools;
+start your `system` with it.
 
 ```ts
 import { BASE_RULES, createGrammarTools, createToolLoopExecutor } from 'e2e/agent';
@@ -150,7 +153,7 @@ export default {
 | `ctx.target` | The target's `name`, `platform`, and `verbs`, the actions its engine supports. Offer only these to the model. `tapModifiers` is true when `tap`, `doubleTap`, and `secondaryTap` take `{ modifiers }` |
 | `ctx.signal` | Aborts on cancellation, at the step deadline, or on any other hard stop. The deadline can't stop work that ignores it |
 | `ctx.replayedPrefix` | Set when a cache replay ran part of the step first. See [Replay cache](#replay-cache) |
-| `ctx.recordChecks(proposal)` | Set when the step can be recorded. Turns the checks your model proposes into [`verify`](#the-verdict) entries, or returns a string that says why it rejected them |
+| `ctx.recordChecks(proposal)` | Set when the step can be recorded. Turns the checks your model proposes into [`verify`](#the-verdict) entries, or returns a string that says why it rejected them. An empty list means the recording keeps no checks, so there's nothing to correct. A check the screen contradicts is rejected either way, unless the latest observation is `truncated` |
 | `ctx.verifyOnly` | `true` when the step may only read the screen and return [a verdict](#the-verdict). Every action is refused |
 | `ctx.model`, `ctx.providerOptions` | The agent's configured model and `providerOptions`, when set |
 | `ctx.agentContext` | The agent's `context` plus the test's `agentContext` |
@@ -251,7 +254,9 @@ from `e2e/agent` is the built-in agent's `complete_step`. Give the model its
 A passed `act` verdict can include `verify`, a list of
 [replay checks](/cache#replay-checks) that prove the step worked. e2e tests
 them against the screen before it saves the recording, and a step without
-valid checks isn't cached.
+valid checks isn't cached. A recording that
+[stops early](/cache#limits-and-gaps) keeps no checks, so e2e only rejects
+one the screen contradicts.
 
 With `ctx.recordChecks`, the model can send a check like
 `{ node: "n42", check: "exact", expected: "Order confirmed" }` in

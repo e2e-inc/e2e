@@ -134,6 +134,36 @@ describe('agent.act tools', () => {
     } finally { project.cleanup(); }
   }, 120_000);
 
+  it('takes the first verdict of a loop whose own tool ended the recording, with a check it cannot place', async () => {
+    const executor = createToolLoopExecutor({
+      name: 'reads-first',
+      system: 'Read the screen.',
+      buildPrompt: (ctx) => ctx.step.instruction,
+      tools: (ctx, { guard }) => ({
+        read_screen: { description: 'Reads the screen.', inputSchema: z.object({}), execute: () => guard(async () => (await ctx.observe()).text) },
+      }),
+    });
+    const model = installFakeLoopModel(({ toolResults, lastToolResult }) => {
+      if (toolResults.length === 0 || lastToolResult.startsWith('Rejected')) return [{ toolName: 'read_screen', input: {} }];
+      return [{ toolName: 'complete_step', input: { status: 'passed', summary: 'read the field', verify: [{ node: 'n999', check: 'exact', expected: 'Jane' }] } }];
+    });
+    const project = createProject({ 'tests/read.e2e.ts': `
+      import { test } from 'e2e';
+      test('reads the field with a loop tool', async ({ app, agent }) => {
+        await app.open();
+        await agent.act('read the focus target field');
+      });
+    ` });
+    const options = { config: { ...focusApp, tests: 'tests/**/*.e2e.ts', cache: 'read-write' as const, agents: { default: { executor, model } } } };
+    try {
+      expect((await runExisting(project, options)).exitCode).toBe(0);
+      expect(loopCalls.map((call) => call.toolNames.includes('read_screen'))).toEqual([true, true]);
+      const second = await runExisting(project, options);
+      const step = resultByTitle(second, 'reads the field with a loop tool').attempts.at(-1)!.steps.find((entry) => entry.api === 'agent.act')!;
+      expect(step.cache).toMatchObject({ mode: 'missed', reason: 'gap', detail: 'at action 1 of 1, tool read_screen' });
+    } finally { project.cleanup(); }
+  }, 120_000);
+
   it('still replays a composed value after a tool returned a large result', async () => {
     const model = installFakeLoopModel(({ prompt, toolResults }) => {
       if (toolResults.length === 0) return [{ toolName: 'list_rows', input: {} }];

@@ -298,6 +298,16 @@ export function unrelatedHeading(
   });
 }
 
+export type ScopedCheck = readonly [check: ReplayCheck | undefined, on: readonly RedactedNode[]];
+
+export function contradictedCheck(checks: readonly ScopedCheck[]): string | undefined {
+  const index = checks.findIndex(([check, on]) => {
+    if (check?.check === 'visible') return candidates(check, on)?.length === 0;
+    return check !== undefined && evaluate(check, on, true) === false;
+  });
+  return index === -1 ? undefined : `check ${index + 1} (${checks[index]![0]!.check}) failed`;
+}
+
 export function checksHold(checks: readonly ReplayCheck[], nodes: readonly RedactedNode[]): boolean {
   const outcomes = outcomeChecks(checks);
   return outcomes.length > 0 && outcomes.every((check) => evaluate(check, nodes, false, 'before') === true);

@@ -53,7 +53,11 @@ export class TraceRecorder {
   }
 
   canVerify(checks: readonly ReplayCheck[]): boolean {
-    return this.truncated || this.endsAtGap || canVerify(checks, this.actions);
+    return !this.keepsChecks || canVerify(checks, this.actions);
+  }
+
+  get keepsChecks(): boolean {
+    return !this.truncated && !this.endsAtGap;
   }
 
   get recordedCount(): number {
@@ -116,8 +120,7 @@ export class TraceRecorder {
     const summary = omitSummary ? '' : bound(this.redact(conclusion.summary), MAX_TRACE_SUMMARY_CHARS);
     const startPath = this.anchorPath(conclusion.startPath);
     const endPath = this.endsAtGap ? undefined : this.anchorPath(conclusion.endPath);
-    const prefix = this.truncated || this.endsAtGap;
-    const verify = prefix ? [] : readChecks(conclusion.verify, { exempt: conclusion.exempt ?? [] });
+    const verify = this.keepsChecks ? readChecks(conclusion.verify, { exempt: conclusion.exempt ?? [] }) : [];
     if (!verify || !this.canVerify(verify)) return undefined;
     if (verify.some((check) => Object.values({ ...check }).some((value) => this.redact(value) !== value))) return undefined;
     return {

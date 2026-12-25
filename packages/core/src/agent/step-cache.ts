@@ -1,4 +1,4 @@
-import { alertDigest, bindRowChecks, checkFailure, checksHold, matchesPattern, readChecks, type ReplayCheck, type RowTap, unexpectedAlert, unrelatedHeading } from '../cache/checks.ts';
+import { alertDigest, bindRowChecks, checkFailure, checksHold, contradictedCheck, matchesPattern, readChecks, type ReplayCheck, type RowTap, type ScopedCheck, unexpectedAlert, unrelatedHeading } from '../cache/checks.ts';
 import type { AgentCacheContext, ClaimedKey, TraceStep } from '../cache/context.ts';
 import { decideTraceReplay, opensWithNavigate, type TraceReplayMissReason } from '../cache/decide.ts';
 import { sameRoute } from '../cache/route.ts';
@@ -100,6 +100,7 @@ const TOOL_STOPS: Readonly<Record<NonNullable<ReplayOutcome['toolStop']>['kind']
 };
 
 const STRICT_HANDS_OFF_NOTHING = 'cache.strict hands no step to the agent';
+const POINTED_NODE = 'pointed-node';
 
 export class StepTraceSession {
   private readonly host: StepCacheHost;
@@ -138,6 +139,7 @@ export class StepTraceSession {
   private locked = false;
 
   private correctingVerdict = false;
+  private tookChecksAsSent = false;
 
   get verifyOnly(): boolean {
     return this.correctingVerdict || ((this.edited || this.consumedReplay) && this.info?.reason === 'end-mismatch');
@@ -264,20 +266,24 @@ export class StepTraceSession {
   }
 
   recordChecks(proposal: unknown): readonly ReplayCheck[] | string {
-    this.correctingVerdict = true;
+    const sent: readonly unknown[] = Array.isArray(proposal) ? proposal : [];
+    this.tookChecksAsSent = sent.length > 0;
     const screen = this.host.latest?.();
-    if (screen?.kind !== 'semantic' || !this.startNodes || !this.host.traceEligible) return 'No complete screen is available';
-    if (!Array.isArray(proposal)) return 'Invalid verify list';
+    if (screen?.kind !== 'semantic') return [];
     const nodes = redactNodesAgain(screen.nodes, this.redaction);
+    const kept = this.startNodes !== undefined && this.host.traceEligible && !!this.recorder?.recordedCount && this.recorder.keepsChecks;
+    const contradicted = kept || screen.truncated ? undefined : contradictedCheck(this.scopedChecks(sent, nodes));
+    if (!kept && !contradicted) return [];
+    this.tookChecksAsSent = false;
+    this.correctingVerdict = true;
+    if (contradicted) return contradicted;
+    if (!Array.isArray(proposal)) return 'Invalid verify list';
     const parents = parentsOf(nodes);
-    const checks = readChecks(proposal.map((item: unknown) => {
+    const checks = readChecks(sent.map((item: unknown) => {
       if (!isPlainObject(item) || !('node' in item)) return item;
-      const { node: id, check, expected, ...extra } = item;
-      if (typeof id !== 'string' || Object.keys(extra).length || check === 'count' || check === 'hidden') return undefined;
-      const node = nodes.get(id.replace(/^#/u, ''));
-      if (!node || node.states?.hidden || node.states?.secure) return undefined;
-      if (node.inputPurpose && node.inputPurpose !== 'none') return undefined;
-      const locator = resultLocator(node, check, nodes, parents);
+      const { check, expected } = item;
+      const node = pointedNode(item, nodes);
+      const locator = node && resultLocator(node, check, nodes, parents);
       return locator && { ...locator, check, ...(expected === undefined ? {} : { expected }) };
     }), { exempt: this.exempt });
     if (!checks) return 'Invalid check or missing, ambiguous or sensitive node in verify';
@@ -285,6 +291,18 @@ export class StepTraceSession {
     if (typeof verified === 'string') return verified;
     if (!this.recorder?.canVerify(checks)) return 'The checks do not prove the final action';
     return verified;
+  }
+
+  private scopedChecks(sent: readonly unknown[], nodes: ObservedNodes): readonly ScopedCheck[] {
+    const all = [...nodes.values()];
+    const read = (check: unknown): ReplayCheck | undefined => readChecks([check], { exempt: this.exempt })?.[0];
+    return sent.map((item): ScopedCheck => {
+      if (!isPlainObject(item) || !('node' in item)) return [read(item), all];
+      const node = pointedNode(item, nodes);
+      if (!node) return [undefined, all];
+      const { node: _id, ...predicate } = item;
+      return [read({ ...predicate, testId: POINTED_NODE }), [{ ...node, testId: POINTED_NODE }]];
+    });
   }
 
   private baseline(path: string | undefined): ObservedNodes {
@@ -670,15 +688,22 @@ export class StepTraceSession {
       return 'no-change';
     };
     if (this.unconfirmedAction) return noChange('the engine could not confirm an action, so the recording may be incomplete');
-    if (!verify?.length) return noChange('the agent returned no valid replay checks');
+    const { keepsChecks } = recorder;
+    if (!verify?.length && (keepsChecks || !this.tookChecksAsSent)) return noChange('the agent returned no valid replay checks');
+    const kept = keepsChecks ? verify : undefined;
     const latest = this.host.latest?.();
     const observation = await probeScreen(this.host, 'held-still');
     if (!this.host.traceEligible || observation?.kind !== 'semantic') return 'skipped';
     const { nodes: endNodes, path: endPath } = observation;
-    if (latest?.kind === 'semantic' && unexpectedAlert(verify, this.beforeActionNodes(this.startNodes), [...redactNodesAgain(latest.nodes, this.redaction).values()])) {
+    if (kept && latest?.kind === 'semantic' && unexpectedAlert(kept, this.beforeActionNodes(this.startNodes), [...redactNodesAgain(latest.nodes, this.redaction).values()])) {
       return noChange('unexpected-alert on the last observation before settlement');
     }
-    const checks = this.resultChecks(verify, endPath, endNodes);
+    if (!kept && verify?.length && !observation.truncated) {
+      const shown = [...redactNodesAgain(endNodes, this.redaction).values()];
+      const disproved = contradictedCheck(verify.map((check): ScopedCheck => [check, shown]));
+      if (disproved) return noChange(disproved);
+    }
+    const checks = kept ? this.resultChecks(kept, endPath, endNodes) : [];
     if (typeof checks === 'string') return noChange(checks);
     const trace = recorder.finalize({
       executor: this.options.executor,
@@ -737,6 +762,14 @@ interface EndStateCheck {
 
 function asSentence(text: string): string {
   return /[.!?…]$/u.test(text) ? text : `${text}.`;
+}
+
+function pointedNode(item: Readonly<Record<string, unknown>>, nodes: ObservedNodes): RedactedNode | undefined {
+  const { node: id, check, expected: _expected, ...extra } = item;
+  if (typeof id !== 'string' || Object.keys(extra).length || check === 'count' || check === 'hidden') return undefined;
+  const node = nodes.get(id.replace(/^#/u, ''));
+  if (!node || node.states?.hidden || node.states?.secure) return undefined;
+  return node.inputPurpose && node.inputPurpose !== 'none' ? undefined : node;
 }
 
 function stopDetail(outcome: ReplayOutcome, reason: HandOffReason, trace: ActionTrace, failure?: EndStateCheck['failure']): string | undefined {
