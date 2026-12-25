@@ -3,17 +3,19 @@ import { AgentError, isAgentError, type ExecutorObservation, type StepExecutor, 
 import { ConfigurationError } from 'e2e/engine';
 import { decide, type Decision } from './decide.ts';
 import { perform, type Action } from './dispatch.ts';
-import { actionSpace, type ActionSpace, type Control, type Element, type Operation, type Target } from './elements.ts';
+import { actionSpace, type ActionSpace, type Control, type Element, type Operation, type Proof, type Target } from './elements.ts';
 import { PointLocator, type Aim } from './locator.ts';
 import { checkModel, checkProviderOptions } from './model.ts';
 import type { Point, Screenshot } from './overlay.ts';
 import { nonSecretParams } from './params.ts';
 import { describe, gated, invalid, need, pick, verdictOf, type Gates, type Verdict } from './picks.ts';
-import { assertionRequest, completionRequest, operationRequest, targetRequest, type DecisionRequest, type HistoryEntry } from './questions.ts';
+import { assertionRequest, completionRequest, operationRequest, proofRequest, takenLine, targetRequest, type Completion, type DecisionRequest, type HistoryEntry } from './questions.ts';
 import { askText, DRAWN_FIELD, PATHS, TARGET, TEXT, TEXT_WITH_INPUTS, withoutSentenceStop, type Ask, type FieldInput } from './text.ts';
 import type { DecisionExecutorOptions } from './types.ts';
 const RUNTIME_CODES = new Set(['STEP_BUDGET_EXHAUSTED', 'STEP_TIMEOUT', 'CANCELLED']);
 const SECRET_FILL = /^fill secret "(?:[^"\\]|\\.)*"/;
+const MAX_OFFERED_PROOFS = 10;
+const MAX_PROPOSALS = 30;
 /** Builds a step executor that acts through a decision model and an optional text model. */
 export function decisionExecutor(options: DecisionExecutorOptions): StepExecutor {
   if (typeof options !== 'object' || options === null) {
@@ -58,7 +60,8 @@ interface Prepared {
   readonly typed?: string;
 }
 type Next = Prepared | { readonly verdict: StepVerdict } | { readonly skip: string; readonly because: string };
-type Check = Verdict | 'below gate' | 'incomplete observation';
+type Check = Verdict | 'below gate' | 'incomplete observation' | 'empty screen';
+type ReplayChecks = NonNullable<StepVerdict['verify']>;
 class Step {
   private calls = 0;
   private readonly turns: StepTurn[] = [];
@@ -71,6 +74,7 @@ class Step {
   private readonly locator: PointLocator;
   private previousFingerprint: string | undefined;
   private origin: string | undefined;
+  private shownAtStart: ReadonlyMap<string, ReadonlySet<string>> | undefined;
   private pendingTurn: StepTurn | undefined;
   private rejectedTerminals = 0;
   private attached = false;
@@ -158,6 +162,7 @@ class Step {
       const view = await this.view(this.canType);
       this.origin ??= view.path;
       if (view.space === undefined) return blocked('A complete semantic observation is required.');
+      this.shownAtStart ??= new Map(view.space.proofs.map((proof) => [proof.expected, new Set(proof.nodes)]));
       const acting: Acting = { ...view, space: view.space };
       await this.settle(acting);
       if (stalled(this.history)) return blocked('Three actions in a row failed or changed nothing on screen.');
@@ -313,23 +318,77 @@ class Step {
   private async completion(claim?: 'done' | 'failed'): Promise<StepVerdict | Check> {
     const { path, space, screenshot } = await this.view(true);
     if (space === undefined) return 'incomplete observation';
-    const answers = await this.ask(completionRequest(this.ctx, space, this.history, path, screenshot, this.origin));
+    const { added, all } = this.candidates(space.proofs);
+    const offered = added.slice(0, MAX_OFFERED_PROOFS);
+    const completion: Completion = { space, path, origin: this.origin, proofs: new Map(offered.map((proof, index) => [String(index + 1), proof])) };
+    const answers = await this.ask(completionRequest(this.ctx, completion, this.history, screenshot));
     if (answers === undefined) return blocked(this.budgetMessage());
     const evidence = describe(need(answers.verdict, 'verdict'));
     const settled = verdictOf(answers.verdict, this.gates);
     if (claim !== 'failed' && settled === 'holds') {
-      const answer = answers.result;
-      const result = answer?.choice && gated(answer, this.gates) ? space.results.get(answer.choice) : undefined;
-      const checks = result && this.ctx.recordChecks?.([{ ...result, check: 'exact' }]);
-      return {
-        status: 'passed', summary: `The screen shows the step is done (${evidence}).`,
-        ...(checks && typeof checks !== 'string' && { verify: checks }),
-      };
+      if (space.empty && screenshot === undefined) return 'empty screen';
+      return this.proved(completion, answers.result, all);
     }
     if (claim !== 'done' && settled === 'fails') {
       return { status: 'failed', errorCode: 'ACTION_FAILED', summary: `The screen shows the step failed (${evidence}).` };
     }
     return settled;
+  }
+  private candidates(proofs: readonly Proof[]): { added: Proof[]; all: Proof[] } {
+    const added: Proof[] = [];
+    const changed: Proof[] = [];
+    const same: Proof[] = [];
+    for (const { expected, nodes } of proofs) {
+      const seen = this.shownAtStart?.get(expected) ?? new Set<string>();
+      const fresh = nodes.filter((node) => !seen.has(node));
+      const proof = { expected, nodes: [...fresh, ...nodes.filter((node) => seen.has(node))] };
+      if (nodes.length > seen.size) added.push(proof);
+      (fresh.length > 0 ? changed : same).push(proof);
+    }
+    return { added, all: [...changed, ...same] };
+  }
+  private async proved(completion: Completion, first: Decision | undefined, candidates: readonly Proof[]): Promise<StepVerdict> {
+    const record = this.ctx.recordChecks;
+    if (record === undefined) return this.passed();
+    const key = this.chosen(first);
+    const picked = key === undefined ? undefined : completion.proofs.get(key);
+    if (picked !== undefined) {
+      const reasons = new Set<string>();
+      const verify = proposed(record, picked, MAX_PROPOSALS, reasons);
+      if (verify !== undefined) return this.passed(picked, verify);
+      this.transcript.push(JSON.stringify({ rejected: picked.expected, reasons: [...reasons] }));
+    }
+    const declined = new Set(picked === undefined ? completion.proofs.values() : [picked]);
+    const accepted = new Map<string, readonly [Proof, ReplayChecks]>();
+    for (const proof of candidates.filter((candidate) => !declined.has(candidate)).slice(0, MAX_PROPOSALS)) {
+      const checks = proposed(record, proof, 1);
+      if (checks !== undefined) accepted.set(String(accepted.size + 1), [proof, checks]);
+    }
+    if (accepted.size === 0) return this.passed();
+    const proofs = new Map([...accepted].map(([choice, [proof]]) => [choice, proof]));
+    const again = this.chosen(await this.askAgain({ ...completion, proofs }));
+    const second = again === undefined ? undefined : accepted.get(again);
+    return second === undefined ? this.passed() : this.passed(...second);
+  }
+  private chosen(answer: Decision | undefined): string | undefined {
+    return answer !== undefined && gated(answer, this.gates) ? answer.choice : undefined;
+  }
+  private async askAgain(completion: Completion): Promise<Decision | undefined> {
+    try {
+      return (await this.ask(proofRequest(this.ctx, completion)))?.result;
+    } catch (error) {
+      if (!isAgentError(error) || RUNTIME_CODES.has(error.code)) throw error;
+      return undefined;
+    }
+  }
+  private passed(proof?: Proof, verify?: StepVerdict['verify']): StepVerdict {
+    const shows = proof === undefined ? 'the step is done' : JSON.stringify(proof.expected);
+    const actions = this.history.filter((entry) => entry.error === undefined && entry.uncertain !== true).map(takenLine);
+    return {
+      status: 'passed',
+      summary: `The screen shows ${shows}${actions.length === 0 ? '' : ` after: ${actions.join('; ')}`}.`,
+      ...(verify === undefined ? {} : { verify }),
+    };
   }
   private rejectClaim(claim: 'done' | 'failed', check: Check): StepVerdict | undefined {
     this.rejectedTerminals += 1;
@@ -347,6 +406,14 @@ const CONTROL_LABELS: Readonly<Record<Control, string>> = {
   back: 'back one step in history',
   dismiss_keyboard: 'dismiss the keyboard',
 };
+function proposed(record: NonNullable<StepExecutorContext['recordChecks']>, proof: Proof, limit: number, reasons?: Set<string>): ReplayChecks | undefined {
+  for (const node of proof.nodes.slice(0, limit)) {
+    const checks = record([{ node, check: 'exact', expected: proof.expected }]);
+    if (typeof checks !== 'string') return checks;
+    reasons?.add(checks);
+  }
+  return undefined;
+}
 function fieldOf(key: string, element: Element | undefined): NonNullable<FieldInput['field']> {
   if (element === undefined) return { label: key, role: 'textbox' };
   return { label: element.label, role: element.role, ...(element.value === undefined ? {} : { value: element.value }) };

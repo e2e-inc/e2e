@@ -44,6 +44,11 @@ export interface Destination {
   readonly role: string;
 }
 
+export interface Proof {
+  readonly expected: string;
+  readonly nodes: readonly string[];
+}
+
 export interface ActionSpace {
   readonly elements: readonly Element[];
   element(key: string): Element | undefined;
@@ -57,7 +62,8 @@ export interface ActionSpace {
   readonly omitted: number;
   readonly pageText: string;
   readonly statuses: readonly string[];
-  readonly results: ReadonlyMap<string, { node: string; expected: string }>;
+  readonly proofs: readonly Proof[];
+  readonly empty: boolean;
   readonly fingerprint: string;
 }
 
@@ -82,7 +88,6 @@ const liveRegions = new Set(['status', 'alert', 'log']);
 const MAX_STATUSES = 20;
 const MAX_STATUS_LENGTH = 300;
 const MAX_RESULT_LENGTH = 240;
-const MAX_SHOWN_RESULTS = 10;
 const MAX_SHOWN_RESULT_LENGTH = 120;
 const passiveRoles = new Set([
   '',
@@ -122,24 +127,26 @@ export function actionSpace(ctx: StepExecutorContext, observation: SpaceObservat
   const rows: Row[] = [];
   const pageText: string[] = [];
   const statuses: string[] = [];
-  const results = new Map<string, { node: string; expected: string }>();
-  const shown = new Map<string, string>();
+  const reported: [text: string, node: string][] = [];
+  const shown: [text: string, node: string][] = [];
+  let content = false;
   const collectText = (node: ExecutorNode, role: string, checkedRadio: boolean): void => {
     const line = pageLine(node);
-    if (line !== '') pageText.push(checkedRadio ? `${line} (checked)` : line);
+    if (line !== '') {
+      pageText.push(checkedRadio ? `${line} (checked)` : line);
+      content ||= node !== observation.tree || line !== (node.name ?? '').trim();
+    }
     const text = (node.text ?? '').replace(/\s+/g, ' ').trim();
     const recordable = ctx.recordChecks !== undefined && node.states?.secure !== true;
     if (liveRegions.has(role)) {
-      if (text === '' || statuses.length >= MAX_STATUSES) return;
-      statuses.push(clip(`${(node.name ?? '').trim() || role}: ${text}`, MAX_STATUS_LENGTH));
-      if (recordable && text.length <= MAX_RESULT_LENGTH) {
-        results.set(String(statuses.length), { node: node.id, expected: text });
-      }
+      if (text === '') return;
+      if (statuses.length < MAX_STATUSES) statuses.push(clip(`${(node.name ?? '').trim() || role}: ${text}`, MAX_STATUS_LENGTH));
+      if (recordable && text.length <= MAX_RESULT_LENGTH) reported.push([text, node.id]);
       return;
     }
     const label = role === 'heading' && text === '' ? (node.name ?? '').replace(/\s+/g, ' ').trim() : text;
     if (!recordable || (role !== 'heading' && node.testId === undefined)) return;
-    if (/\p{L}/u.test(label) && label.length <= MAX_SHOWN_RESULT_LENGTH && !shown.has(label)) shown.set(label, node.id);
+    if (/\p{L}/u.test(label) && label.length <= MAX_SHOWN_RESULT_LENGTH) shown.push([label, node.id]);
   };
   const visit = (node: ExecutorNode, underNativeSelect: boolean): void => {
     if (node.states?.disabled !== true && node.states?.hidden !== true) {
@@ -184,11 +191,9 @@ export function actionSpace(ctx: StepExecutorContext, observation: SpaceObservat
     for (const child of node.children ?? []) visit(child, underNativeSelect || node.role === 'combobox');
   };
   visit(observation.tree, false);
-  const reportedTexts = new Set([...results.values()].map(({ expected }) => expected));
-  const shownResults = [...shown].filter(([text]) => !reportedTexts.has(text)).slice(0, MAX_SHOWN_RESULTS);
-  for (const [position, [expected, node]] of shownResults.entries()) {
-    results.set(String(statuses.length + position + 1), { node, expected });
-  }
+  const nodesByText = new Map<string, string[]>();
+  for (const [text, id] of [...reported, ...shown]) nodesByText.set(text, [...(nodesByText.get(text) ?? []), id]);
+  const proofs = [...nodesByText].map(([expected, nodes]) => ({ expected, nodes }));
   const ordered = rows.toSorted((a, b) =>
     Number(a.passive) - Number(b.passive) || Number(b.inViewport) - Number(a.inViewport),
   );
@@ -224,7 +229,7 @@ export function actionSpace(ctx: StepExecutorContext, observation: SpaceObservat
       } else {
         group.set(index, {
           id: row.node.id,
-          description: `${VERBS[operation]} ${named(role, label)}`,
+          description: `${operation === 'check' && row.node.states?.checked === true ? 'uncheck' : VERBS[operation]} ${named(role, label)}`,
           ...(row.node.states?.checked === undefined ? {} : { checked: row.node.states.checked }),
         });
       }
@@ -268,7 +273,8 @@ export function actionSpace(ctx: StepExecutorContext, observation: SpaceObservat
     omitted,
     pageText: clip(pageText.join('\n'), 6000),
     statuses,
-    results,
+    proofs,
+    empty: rows.length === 0 && !content,
     fingerprint: fingerprint(observation),
   };
 }
