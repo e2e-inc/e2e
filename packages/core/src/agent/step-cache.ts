@@ -577,7 +577,10 @@ export class StepTraceSession {
     this.consumedReplay = outcome.summaries.length > 0 || outcome.uncertainAction !== undefined || outcome.stoppedMidAction === true;
     if (!this.consumedReplay && !this.host.traceEligible) this.unreadableScreen = true;
     this.actionsCompleted = outcome.completed;
-    this.alertLeftActions = alertBetweenActions && outcome.executed > 0 && outcome.stoppedMidAction !== true && outcome.summaries.length === outcome.executed;
+    const replayed = trace.actions.slice(0, outcome.executed).filter(({ name }) => !this.edited || name !== 'callTool');
+    const betweenActions = alertBetweenActions && replayed.length > 0 && outcome.stoppedMidAction !== true && outcome.summaries.length === outcome.executed;
+    const now = betweenActions ? await probeScreen(this.host, 'held-still') : undefined;
+    this.alertLeftActions = this.host.traceEligible && now?.kind === 'semantic' && !alreadyShowing(now);
     this.toolStop = outcome.toolStop;
     if (outcome.toolStop?.kind === 'uncacheable') this.recorder?.recordGap(outcome.toolStop.tool);
     const end = outcome.completed && start?.kind === 'semantic' ? await this.endStateMatches(destination, start, this.beforeAction ?? start) : undefined;

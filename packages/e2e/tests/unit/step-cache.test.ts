@@ -1057,18 +1057,18 @@ describe('StepTraceSession', () => {
       return { result, contexts, cache };
     }
 
-    it('hands over for verification only when a retried first tap finds a new alert', async () => {
+    it('hands over for verification only when a retried tap finds a new alert', async () => {
       const taps: string[] = [];
       const { result, contexts } = await replayOnEngine({
-        actions: [tap('Pay')],
-        screen: () => taps.length ? [alert, button('Pay')] : [button('Pay')],
+        actions: [tap('Review'), tap('Pay')],
+        screen: () => [[button('Review')], [button('Pay')], [alert, button('Pay')]][taps.length]!,
         perform: (id) => {
           taps.push(id);
-          throw new EngineError('NODE_STALE', 'remounted', { retryable: true });
+          if (id === 'Pay') throw new EngineError('NODE_STALE', 'remounted', { retryable: true });
         },
       });
-      expect(taps).toEqual(['Pay']);
-      expect(contexts).toEqual([{ verifyOnly: true, replayedPrefix: { replayedActions: [], totalActions: 1, stopReason: 'end-mismatch' } }]);
+      expect(taps).toEqual(['Review', 'Pay']);
+      expect(contexts).toEqual([{ verifyOnly: true, replayedPrefix: { replayedActions: ['tap Review'], totalActions: 2, stopReason: 'end-mismatch' } }]);
       expect(result.cache).toMatchObject({ mode: 'agent-concluded', reason: 'end-mismatch', detail: expect.stringContaining('unexpected alert') });
     });
 
@@ -1111,16 +1111,18 @@ describe('StepTraceSession', () => {
     });
 
     it.each([
-      { stage: 'before the next action', actions: [tap('Review'), tap('Pay')], verifyOnly: false },
-      { stage: 'at the end check', actions: [tap('Review')], verifyOnly: true },
-    ])('stops on an alert that only the onAction look saw $stage', async ({ actions, verifyOnly }) => {
+      { stage: 'before the next action', actions: [tap('Review'), tap('Pay')], finishes: false, verifyOnly: false },
+      { stage: 'before the next action, with the outcome showing by then', actions: [tap('Review'), tap('Pay')], finishes: true, verifyOnly: true },
+      { stage: 'at the end check', actions: [tap('Review')], finishes: false, verifyOnly: true },
+    ])('stops on an alert that only the onAction look saw $stage', async ({ actions, finishes, verifyOnly }) => {
       const taps: string[] = [];
       let dismissed = false;
       const { contexts } = await replayOnEngine({
         actions,
         screen: () => {
           if (!taps.length) return [button('Review')];
-          return [...(dismissed ? [] : [alert]), ...(actions.length === 1 || taps.length === 2 ? [savedMarker] : [button('Pay')])];
+          const done = actions.length === 1 || taps.length === 2 || (finishes && dismissed);
+          return [...(dismissed ? [] : [alert]), done ? savedMarker : button('Pay')];
         },
         perform: (id) => { taps.push(id); },
         onAction: () => { dismissed = true; },
@@ -1133,15 +1135,20 @@ describe('StepTraceSession', () => {
   it('does not count a folded scroll stopped between repeats as a completed action', async () => {
     const list: SemanticNode = { ref: { id: 'list', revision: 'r1' }, role: 'list', name: 'Orders' };
     const declined: SemanticNode = { ref: { id: 'd', revision: 'r1' }, role: 'alert', text: 'Card declined' };
+    const open: SemanticNode = { ref: { id: 'open', revision: 'r1' }, role: 'button', name: 'Open' };
     const scroll = vi.fn();
+    const tap = vi.fn();
     const session = makeSession(entryContext({
       startPath: '/orders',
-      actions: [{ name: 'scroll', summary: 'scroll down x2', direction: 'down', times: 2, target: { role: 'list', name: 'Orders' } }],
-    }), { ...makeHost(['/orders', '/orders'], [[list], [list, declined]]), actions: { scroll } as unknown as ExecutorActions });
+      actions: [
+        { name: 'tap', summary: 'tap Open', target: { role: 'button', name: 'Open' } },
+        { name: 'scroll', summary: 'scroll down x2', direction: 'down', times: 2, target: { role: 'list', name: 'Orders' } },
+      ],
+    }), { ...makeHost(['/orders', '/orders', '/orders'], [[open], [list], [list, declined]]), actions: { scroll, tap } as unknown as ExecutorActions });
     expect(await session.begin()).toBeUndefined();
     expect(scroll).toHaveBeenCalledTimes(1);
-    expect(session.replayedPrefix).toEqual({ replayedActions: [], totalActions: 1, stopReason: 'end-mismatch' });
-    expect(session.cacheInfo).toMatchObject({ mode: 'agent-concluded', replayedActions: 0, totalActions: 1 });
+    expect(session.replayedPrefix).toEqual({ replayedActions: ['tap Open'], totalActions: 2, stopReason: 'end-mismatch' });
+    expect(session.cacheInfo).toMatchObject({ mode: 'agent-concluded', replayedActions: 1, totalActions: 2 });
     expect(session.verifyOnly).toBe(true);
   });
 
@@ -1220,22 +1227,36 @@ describe('StepTraceSession', () => {
     expect(session.verifyOnly).toBe(verifyOnly);
   });
 
-  it('keeps a hand-edited recording to verification when a new alert shows before its first action', async () => {
+  it.each([
+    { recording: 'a hand-edited', after: 'nothing', edited: true, tools: 0, verifyOnly: true },
+    { recording: 'a hand-edited', after: 'a tool call', edited: true, tools: 1, verifyOnly: true },
+    { recording: 'an automatic', after: 'a tool call', edited: false, tools: 1, verifyOnly: false },
+  ])('hands $recording recording over with verifyOnly $verifyOnly when a new alert shows before its first action, after $after', async ({ edited, tools, verifyOnly }) => {
     const pay: SemanticNode = { ref: { id: 'pay', revision: 'r1' }, role: 'button', name: 'Pay' };
     const alert: SemanticNode = { ref: { id: 'toast', revision: 'r1' }, role: 'alert', text: 'Card declined' };
-    const context = entryContext({ startPath: '/cart', endPath: '/cart', actions: [{ name: 'tap', summary: 'tap Pay', target: { role: 'button', name: 'Pay' } }] });
+    const read = { name: 'callTool', summary: 'tool read_stock', tool: 'read_stock', input: {}, outputDigest: canonicalDigest({ ok: true }) } as const;
+    const context = entryContext({
+      startPath: '/cart',
+      endPath: '/cart',
+      actions: [...Array.from({ length: tools }, () => read), { name: 'tap', summary: 'tap Pay', target: { role: 'button', name: 'Pay' } }],
+    });
     const { store } = context;
     const tap = vi.fn();
     vi.useFakeTimers();
     vi.setTimerTickMode('nextTimerAsync');
     const session = makeSession(
-      { ...context, store: { ...store, read: async (...args) => ({ ...(await store.read(...args)), edited: true }) } },
-      { ...makeHost(Array.from({ length: 8 }, () => '/cart'), [[], [alert, pay]]), actions: { tap } as unknown as ExecutorActions, remainingMs: () => 5000 },
+      { ...context, store: { ...store, read: async (...args) => ({ ...(await store.read(...args)), edited }) } },
+      {
+        ...makeHost(Array.from({ length: 8 }, () => '/cart'), [[], [alert, pay]]),
+        actions: { tap } as unknown as ExecutorActions,
+        callTool: async () => ({ status: 'ok', output: { ok: true } }),
+        remainingMs: () => 5000,
+      },
     );
     expect(await session.begin()).toBeUndefined();
     expect(tap).not.toHaveBeenCalled();
-    expect(session.cacheInfo).toMatchObject({ reason: 'end-mismatch', replayedActions: 0 });
-    expect(session.verifyOnly).toBe(true);
+    expect(session.cacheInfo).toMatchObject({ reason: 'end-mismatch', replayedActions: tools });
+    expect(session.verifyOnly).toBe(verifyOnly);
   });
 
   it('measures evidence from the page a recorded navigate opened, for both targeted and free follow-up actions', async () => {
@@ -1264,7 +1285,7 @@ describe('StepTraceSession', () => {
     expect(alreadyOn.cacheInfo).toMatchObject({ mode: 'agent-concluded', reason: 'end-mismatch', replayedActions: 1 });
     expect(alreadyOn.verifyOnly).toBe(true);
     const alert: SemanticNode = { ref: { id: 'error', revision: 'r1' }, role: 'alert', text: 'Account locked' };
-    const locked = replayTargeted([[home], [off, alert], [on]]);
+    const locked = replayTargeted([[home], [off, alert]]);
     expect(await locked.begin()).toBeUndefined();
     expect(locked.cacheInfo).toMatchObject({ reason: 'end-mismatch', replayedActions: 1 });
     expect(locked.verifyOnly).toBe(false);
