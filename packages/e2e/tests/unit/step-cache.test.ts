@@ -1566,6 +1566,9 @@ describe('cache.strict', () => {
     await expect(stopped).rejects.toThrow('reaches an action that never replays (gap)');
     await expect(stopped).rejects.not.toThrow('record it');
     expect(gapSession.cacheInfo).toMatchObject({ mode: 'missed', reason: 'gap', replayedActions: 1, totalActions: 2 });
+
+    const typed = makeSession(strict(entryContext({ startPath: '/pricing', actions: [{ name: 'tool', summary: 'tool type (run-time value)', derived: 'minted-token' }] })), makeHost(['/pricing']));
+    await expect(typed.begin()).rejects.toThrow('pass the value it types in the instruction or params');
   });
 
   it('names the store, not the recording, when the store read rejects', async () => {
