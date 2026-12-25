@@ -8,6 +8,7 @@ import { test, type WebRoute } from '@e2e-dev/web';
 import { expect } from 'e2e';
 import { content, CROSS, PREFIX } from './helpers.ts';
 
+const FETCH_ERROR = /Failed to fetch|NetworkError when attempting to fetch resource\.|Load failed/;
 const EMPTY_PAGE = `${PREFIX}/empty.html`;
 
 function deferred<T = void>(): { promise: Promise<T>; resolve: (value: T) => void } {
@@ -391,8 +392,7 @@ test.describe('page route', { platforms: ['web'], tags: ['playwright'] }, () => 
     });
     const resp = await screen.evaluate("async () => (await fetch('https://example.com/cars?allow', { mode: 'cors' })).json()");
     expect(resp).toEqual(['electric', 'gas']);
-    const error = await screen.evaluate("async () => (await fetch('https://example.com/cars?reject', { mode: 'cors' })).json()").catch((caught: Error) => caught);
-    expect((error as Error).message).toContain('Failed');
+    await expect(screen.evaluate("async () => (await fetch('https://example.com/cars?reject', { mode: 'cors' })).json()")).rejects.toThrow(FETCH_ERROR);
   });
 
   test('should add Access-Control-Allow-Origin by default when fulfill', async ({ context, screen }) => {
@@ -436,11 +436,10 @@ test.describe('page route', { platforms: ['web'], tags: ['playwright'] }, () => 
       headers: { 'Access-Control-Allow-Origin': 'http://non-existent' },
       body: 'done',
     }));
-    const error = await screen.evaluate(`async (url) => {
+    await expect(screen.evaluate(`async (url) => {
       const data = await fetch(url, { method: 'GET', headers: { 'X-PINGOTHER': 'pingpong' } });
       return data.text();
-    }`, `${CROSS}/something`).catch((caught: Error) => caught);
-    expect((error as Error).message).toContain('Failed to fetch');
+    }`, `${CROSS}/something`)).rejects.toThrow(FETCH_ERROR);
   });
 
   test('should not auto-intercept non-preflight OPTIONS without network interception', async ({ screen }) => {

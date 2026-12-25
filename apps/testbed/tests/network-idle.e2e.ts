@@ -94,7 +94,8 @@ test.describe('page network idle', { platforms: ['web'], tags: ['playwright'] },
     await networkIdleTest(context, () => screen.navigate('/networkidle-frame.html', { waitUntil: 'networkidle' }));
   });
 
-  test('should wait for networkidle when iframe attaches and detaches', async ({ screen }) => {
+  test('should wait for networkidle when iframe attaches and detaches', async ({ context, screen }) => {
+    const requested = context.waitForRequest(`${PREFIX}/never`);
     let done = false;
     const promise = screen.navigate(content(`
       <body>
@@ -105,7 +106,7 @@ test.describe('page network idle', { platforms: ['web'], tags: ['playwright'] },
         </script>
       </body>
     `), { waitUntil: 'networkidle' }).then(() => (done = true));
-    await new Promise((resolve) => setTimeout(resolve, 600));
+    await requested;
     expect(done).toBe(false);
     await screen.evaluate("() => { document.querySelector('iframe').remove(); }");
     await promise;

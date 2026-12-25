@@ -95,6 +95,15 @@ describe.each(['firefox', 'webkit'] as const)('web({ browser: %j })', (browser) 
     expect((await live.browser().send<{ product: string }>('Browser.getVersion')).product).toContain(client.metadata.version);
     const { targetInfo } = await live.browser().send('Target.getTargetInfo', { targetId: live.targetId() });
     expect(targetInfo).toMatchObject({ type: 'page', targetId: live.targetId(), browserContextId: live.contextId() });
+
+    await screen.evaluate(`() => {
+      document.body.innerHTML = '<select multiple><option>Open</option><optgroup hidden><option>Closed</option></optgroup></select>';
+      window.Map = 1;
+    }`);
+    const options = screen.locator('option');
+    expect(await options.count()).toBe(2);
+    expect(await options.first().isVisible()).toBe(true);
+    expect(await options.last().isHidden()).toBe(true);
   }, 60_000);
 
   it.skipIf(!ready)('presses editing keys that change nothing and the same keys where they edit', async () => {
@@ -182,9 +191,9 @@ describe.each(['firefox', 'webkit'] as const)('web({ browser: %j })', (browser) 
     await new Promise((resolve) => closed.close(resolve));
     try {
       await using down = await launch(web({ browser, app: { url: `http://127.0.0.1:${String(closedPort)}` } }));
-      await expect(down.app.open()).rejects.toMatchObject({ name: 'InfrastructureError', code: 'APP_UNREACHABLE', message: expect.stringContaining('ECONNREFUSED') });
+      await expect(down.app.open()).rejects.toMatchObject({ name: 'InfrastructureError', code: 'APP_UNREACHABLE', message: expect.stringMatching(/ECONNREFUSED|ERR_CONNECTION_REFUSED/) });
       await using untrusted = await launch(web({ browser, app: { url: `https://127.0.0.1:${String(securePort)}` } }));
-      await expect(untrusted.app.open()).rejects.toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('DEPTH_ZERO_SELF_SIGNED_CERT') });
+      await expect(untrusted.app.open()).rejects.toMatchObject({ code: 'ACTION_FAILED', message: expect.stringMatching(/DEPTH_ZERO_SELF_SIGNED_CERT|net::ERR_CERT_AUTHORITY_INVALID/) });
     } finally {
       secure.closeAllConnections();
       await new Promise((resolve) => secure.close(resolve));

@@ -481,8 +481,8 @@ interface BrowserPlatformInfo {
 
 const browserPlatformInfo = new WeakMap<Connection, Promise<BrowserPlatformInfo>>();
 
-export function usesIsolatedEngine(version: { readonly product?: string }): boolean {
-  return !('moliVersion' in version) && !/^webkit\//i.test(version.product ?? '');
+export function usesIsolatedEngine(version: object): boolean {
+  return !('moliVersion' in version);
 }
 
 function browserInfoFor(connection: Connection): Promise<BrowserPlatformInfo> {
@@ -605,7 +605,7 @@ export function addReaderScripts(session: Session, isolatedEngine: boolean, reco
   const inPage = recovered ? {} : { runImmediately: true };
   if (!isolatedEngine) return READER_INIT_SCRIPTS.map((source) => session.send('Page.addScriptToEvaluateOnNewDocument', { source, ...inPage }));
   return [
-    session.send('Page.addScriptToEvaluateOnNewDocument', { source: READER_SCRIPTS.receiver, worldName: WORLD_NAME, runImmediately: true }),
+    session.send('Page.addScriptToEvaluateOnNewDocument', { source: READER_SCRIPTS.receiver + READER_SCRIPTS.replay, worldName: WORLD_NAME, runImmediately: true }),
     session.send('Page.addScriptToEvaluateOnNewDocument', { source: READER_SCRIPTS.hook, ...inPage }),
   ];
 }

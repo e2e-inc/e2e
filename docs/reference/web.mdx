@@ -1893,6 +1893,8 @@ For Chromium, it also installs `xvfb` and extra fonts for screenshots.
 If Chromium is installed without its system libraries,
 [`e2e doctor`](/reference/cli#e2e-doctor) fails its `browser` check and
 launching the browser fails. Both errors name the missing libraries.
+For an installed WebKit build, `e2e doctor` checks whether `bwrap` can
+create an unprivileged user namespace and mount `/proc`.
 
 Browsers go into one directory per user, shared by your projects:
 
