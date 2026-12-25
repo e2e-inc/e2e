@@ -383,7 +383,7 @@ function cacheLine(cache: StepCacheRecord, cacheDir: string | undefined): string
   const parts = [
     `cache: ${replaySummary(cache)}`,
     ...(cache.recordedBy === undefined ? [] : [`recorded with ${code(modelLabel({ provider: cache.recordedBy.provider, id: cache.recordedBy.model }), MAX_DETAIL_CHARS)}`]),
-    ...(cache.detail === undefined ? [] : [cell(cache.detail, MAX_DETAIL_CHARS)]),
+    ...(cache.detail === undefined ? [] : [cell(cache.detail, MAX_DETAIL_CHARS).replace(/\.$/u, '')]),
     ...(cache.write === undefined ? [] : [CACHE_WRITE_TEXT[cache.write]]),
     ...(cache.notRecorded === 'param-collision' ? ['nothing recorded: a fresh param overlaps another value or has no safe fill binding'] : []),
   ];
