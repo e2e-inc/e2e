@@ -1847,13 +1847,17 @@ describe('a step that ends by dismissing a dialog', () => {
     const login = button('login', 'Log in');
     const notNow = button('not-now', 'Not Now');
     const tagged = { ...notNow, testId: 'not-now' };
-    for (const [dialog, dismiss, named, stays, expected] of [
-      [sheet, notNow, 'sheet', false, verify],
-      [sheet, notNow, 'sheet', true, 'check 2 (hidden) failed'],
-      [{ ...sheetWith(tagged), testId: 'sheet' }, tagged, 'not-now', false, [savedCheck, { testId: 'not-now', check: 'hidden' }]],
+    const tagging = { ...sheetWith(tagged), testId: 'sheet' };
+    const twin = { ...button('later', 'Maybe later'), testId: 'not-now' };
+    for (const [dialog, dismiss, named, stays, beside, expected] of [
+      [sheet, notNow, 'sheet', false, [], verify],
+      [sheet, notNow, 'sheet', true, [], 'check 2 (hidden) failed'],
+      [tagging, tagged, 'not-now', false, [], [savedCheck, { testId: 'not-now', check: 'hidden' }]],
+      [tagging, tagged, 'not-now', false, [twin], [savedCheck, { testId: 'sheet', check: 'hidden' }]],
     ] as const) {
-      const open = [login, savedMarker, dialog, dismiss];
-      const host = makeHost(Array<string>(4).fill('/login'), [[login], [login], open, stays ? open : [login, savedMarker]]);
+      const closed = [login, savedMarker, ...beside];
+      const open = [...closed, dialog, dismiss];
+      const host = makeHost(Array<string>(4).fill('/login'), [[login], [login], open, stays ? open : closed]);
       let latest: Awaited<ReturnType<typeof host.observe>> | undefined;
       const session = makeSession(fakeContext(noEntry.store.read), { ...host, latest: () => latest });
       await session.begin();
@@ -1864,7 +1868,7 @@ describe('a step that ends by dismissing a dialog', () => {
       }
       latest = await host.observe('raw');
       const checks = session.recordChecks([{ node: 'm1', check: 'exact', expected: 'saved' }, { node: named, check: 'hidden' }]);
-      expect(checks, `${named} ${stays ? 'stays' : 'left'}`).toEqual(expected);
+      expect(checks, `${named} ${stays ? 'stays' : 'left'} beside ${beside.length}`).toEqual(expected);
     }
   });
 });

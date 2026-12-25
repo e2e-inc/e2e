@@ -316,10 +316,10 @@ export function showsHidden(checks: readonly ReplayCheck[], nodes: readonly Reda
   return checks.some((check) => check.check === 'hidden' && !!candidates(check, nodes)?.length);
 }
 
-export function dropLostScope(check: ReplayCheck, shown: readonly RedactedNode[], after: readonly RedactedNode[]): ReplayCheck {
+export function withoutLostScope(check: ReplayCheck, shown: readonly RedactedNode[], after: readonly RedactedNode[]): ReplayCheck {
   const { withinTestId, withinLabel: _label, ...alone } = check;
   if (withinTestId === undefined || after.some((node) => node.testId === withinTestId && !node.states?.hidden)) return check;
-  return candidates({ ...alone, check: 'visible' }, shown)?.length === 1 ? alone : check;
+  return candidates({ ...alone, check: 'visible' }, shown)?.length === 1 ? alone : { testId: withinTestId, check: check.check };
 }
 
 function alerts(nodes: readonly RedactedNode[]) {
