@@ -160,6 +160,9 @@ describe('replay checks', () => {
     const shared = 'a'.repeat(150);
     const long = node('status', { testId: 'result', text: `${shared} one` });
     expect(checkFailure([{ ...saved, expected: `${shared} two` }], [], [long])).toBe(`check 1 (exact) failed: the element shows "…${'a'.repeat(39)} one", not "…${'a'.repeat(39)} two"`);
+    const edge = 'a'.repeat(118);
+    const emoji = node('status', { testId: 'result', text: `${edge}😀 done` });
+    expect(checkFailure([{ ...saved, expected: `${edge}🦄 done` }], [], [emoji])).toBe(`check 1 (exact) failed: the element shows "…${'a'.repeat(40)}😀 done", not "…${'a'.repeat(40)}🦄 done"`);
   });
 
   it('cannot prove removal from a paged list or a missing scope', () => {

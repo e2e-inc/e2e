@@ -263,7 +263,7 @@ function quoted(text: string): string {
 function contrast(shown: string, expected: string): string {
   let same = 0;
   while (same < shown.length && shown[same] === expected[same]) same += 1;
-  let from = same < MAX_SHOWN_CHARS - 1 ? 0 : same - SHARED_CHARS;
+  let from = same < MAX_SHOWN_CHARS - 2 ? 0 : same - SHARED_CHARS;
   const code = shown.charCodeAt(from);
   if (from > 0 && code >= 0xdc00 && code <= 0xdfff) from -= 1;
   const part = (text: string) => JSON.stringify(`${from ? '…' : ''}${boundText(text.slice(from), MAX_SHOWN_CHARS)}`);
