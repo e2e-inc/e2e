@@ -88,7 +88,7 @@ describe('TraceRecorder', () => {
     expect(rowed.finalize(conclusion)?.truncated).toBeUndefined();
   });
 
-  it('requires the entire row identity to survive redaction and fit the descriptor limit', () => {
+  it('requires the entire row identity to survive redaction and cuts a label over the descriptor limit', () => {
     const token = 'tok_live_9f8e7d6c5b4a3210';
     const icon = redacted({ ref: { id: 'i', revision: 'r1' }, role: 'button', name: 'Delete' });
     const learned = makeRecorder({ secrets: new Map([['deployToken', token]]) });
@@ -106,8 +106,19 @@ describe('TraceRecorder', () => {
     const within = 'Shared group '.repeat(25) + 'Budget';
     const oversized = makeRecorder();
     oversized.record({ name: 'tap', node: icon, within });
-    const truncated = oversized.finalize(conclusion)!;
-    expect(readTraceEntry(buildTraceEntry(truncated))?.payload.truncated).toBe(true);
+    const cut = oversized.finalize(conclusion)!;
+    expect(cut.truncated).toBeUndefined();
+    expect(readTraceEntry(buildTraceEntry(cut))?.payload).toMatchObject({
+      verify: conclusion.verify,
+      actions: [{ target: { within: `${within.slice(0, 299)}…` } }],
+    });
+
+    const straddling = makeRecorder({ secrets: new Map([['deployToken', token]]) });
+    straddling.record({ name: 'tap', node: icon, within: `Deploy key ${'x'.repeat(280)} ${token} rotated` });
+    const masked = straddling.finalize(conclusion);
+    expect(masked?.truncated).toBe(true);
+    expect(JSON.stringify(masked)).toContain(`${'x'.repeat(280)} <secret…`);
+    expect(JSON.stringify(masked)).not.toContain(token.slice(0, 6));
 
     const unique = makeRecorder();
     unique.record({ name: 'tap', node: upgradeButton, within, idScope: {} });

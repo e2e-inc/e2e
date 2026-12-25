@@ -142,11 +142,7 @@ export class TraceRecorder {
   }
 
   private toRecorded(action: RecordableAction, described: DescribedAction): RecordedAction {
-    const bounded = (end: TraceTargetDescriptor | undefined) => end?.within && end.within.length > MAX_TRACE_DESCRIPTOR_CHARS
-      ? { ...end, within: bound(end.within, MAX_TRACE_DESCRIPTOR_CHARS) } : end;
-    const target = bounded(described.target);
-    const destination = bounded(described.destination);
-    const { summary } = described;
+    const { target, destination, summary } = described;
     const require = (descriptor: TraceTargetDescriptor | undefined): TraceTargetDescriptor => {
       if (descriptor !== undefined && isRelocatableDescriptor(descriptor)) return descriptor;
       this.truncated = true;

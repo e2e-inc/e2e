@@ -312,8 +312,8 @@ bunx e2e run --no-cache
 A recording is marked `truncated` if a step took more than 50 actions, typed
 a string longer than 4,096 characters (or a registered secret directly),
 interacted with a control that had no usable description, or acted inside a
-container whose identifying label exceeds 300 characters or includes a
-secret the run learned after reading the screen.
+container whose identifying label includes a secret the run learned after
+reading the screen.
 
 If the engine cuts off the accessibility tree, e2e skips recording the
 step. The missing part could hide a duplicate target or an error alert.

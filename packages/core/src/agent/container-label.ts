@@ -1,4 +1,5 @@
-import { collapseText } from '../internal/text.ts';
+import { MAX_TRACE_DESCRIPTOR_CHARS } from '../cache/trace.ts';
+import { bound, collapseText } from '../internal/text.ts';
 import type { RedactedNode } from './observation.ts';
 
 const MAX_ROW_BUTTONS = 6;
@@ -14,6 +15,19 @@ export function withinParts(within: string): readonly string[] {
   } catch {
     return [within];
   }
+}
+
+export function boundKey(key: string): string {
+  if (key.length <= MAX_TRACE_DESCRIPTOR_CHARS) return key;
+  const parts = withinParts(key);
+  let cap = MAX_TRACE_DESCRIPTOR_CHARS;
+  while (parts.length > 1 && cap > 1) {
+    const joined = JSON.stringify(parts.map((part) => bound(part, cap)));
+    const excess = joined.length - MAX_TRACE_DESCRIPTOR_CHARS;
+    if (excess <= 0) return joined;
+    cap -= Math.ceil(excess / parts.length);
+  }
+  return bound(key, MAX_TRACE_DESCRIPTOR_CHARS);
 }
 
 function firstLeaf(node: RedactedNode, skipButtons: boolean, except?: string): RedactedNode | undefined {

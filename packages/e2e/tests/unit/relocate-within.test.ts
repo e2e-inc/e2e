@@ -224,6 +224,38 @@ describe('container keys', () => {
     const described = describeAction({ name: 'tap', node: nodes.get('d1')!, within: 'Budget draft' }, { redact: identity, redactCut: identity });
     expect(described.target?.within).toBe('Budget draft');
     expect(described.summary).toBe('tap button "Delete" in "Budget draft"');
+    const parted = describeAction({ name: 'tap', node: nodes.get('d1')!, within: '["Share","Budget draft"]' }, { redact: identity, redactCut: identity });
+    expect(parted.target?.within).toBe('["Share","Budget draft"]');
+    expect(parted.summary).toBe('tap button "Delete" in "Budget draft"');
+  });
+
+  it('cuts a label over the descriptor limit the same way when recording and replaying', () => {
+    const terms = 'These terms cover every project in the workspace. '.repeat(7);
+    const page = (plans: readonly string[]) => {
+      const nodes = new Map<string, RedactedNode>();
+      for (const plan of plans) {
+        const text: SemanticNode = { ref: { id: `t-${plan}`, revision: 'r' }, role: 'text', text: `${terms}${plan} plan.` };
+        const share: SemanticNode = { ref: { id: `s-${plan}`, revision: 'r' }, role: 'button', name: 'Share' };
+        const accept: SemanticNode = { ref: { id: `a-${plan}`, revision: 'r' }, role: 'button', name: 'Accept' };
+        const row: SemanticNode = { ref: { id: `r-${plan}`, revision: 'r' }, role: 'listitem', children: [text, share, accept] };
+        for (const node of [text, share, accept, row]) nodes.set(node.ref.id, redacted(node));
+      }
+      return nodes;
+    };
+    const one = page(['Standard']);
+    const within = containerKey('a-Standard', one, parentsOf(one))!;
+    expect(within).toBe(JSON.stringify(['Share', `${terms}Standard plan.`]));
+    const { target, summary, unsafeTarget } = describeAction({ name: 'tap', node: one.get('a-Standard')!, within }, { redact: identity, redactCut: identity });
+    expect(unsafeTarget).toBeUndefined();
+    expect(target?.within).toBe(JSON.stringify(['Share', `${terms.slice(0, 287)}…`]));
+    expect(summary).toBe('tap button "Accept" in "These terms cover every project in the …"');
+    expect(relocateDescriptor(target!, one)).toEqual({ kind: 'found', id: 'a-Standard' });
+
+    const two = page(['Standard', 'Premium']);
+    const position = describePosition(two.get('a-Premium')!, containerKey('a-Premium', two, parentsOf(two)), two);
+    expect(position).toEqual({ index: 1, of: 2 });
+    expect(relocateDescriptor(target!, two)).toMatchObject({ kind: 'failed', failure: 'target-ambiguous' });
+    expect(relocateDescriptor({ ...target!, position: position! }, two)).toEqual({ kind: 'found', id: 'a-Premium' });
   });
 
   it('masks a secret learned after the look and still finds the row by its complete key', () => {
