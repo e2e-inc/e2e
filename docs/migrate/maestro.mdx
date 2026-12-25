@@ -165,7 +165,8 @@ The device calls on `context` run only on a device, so a test that uses them dec
   screen once without waiting for the element and fails on multiple matches,
   so add `{ visible: true }` or `.first()` if a hidden duplicate may exist.
   While the app is still starting and its screen can't be read yet, it waits
-  for the screen instead of answering `false`.
+  for the screen instead of answering `false`. If the screen stays unreadable,
+  it throws `ENGINE_FAILURE`.
 - `below`, `above`, `leftOf`, and `rightOf` have no port, see
   [Not yet](#not-yet). `filter({ has })` and chaining match nothing on a
   plain React Native `View` on iOS, see [Known device limitations](/mobile#known-device-limitations).

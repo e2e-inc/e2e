@@ -1065,7 +1065,7 @@ describe('a screen agent-device cannot read yet', () => {
     await expect(h.handle.locate!(ABOUT, operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
   });
 
-  it('fails a locate on a screen that stays unreadable with the reason, before a capture the budget would cut off', async () => {
+  it('fails a locate on a screen that stays unreadable with the reason after two slow captures', async () => {
     const h = harness({ platform: 'android' });
     await openHandle(h);
     autoAdvanceTimers();
@@ -1078,7 +1078,23 @@ describe('a screen agent-device cannot read yet', () => {
       code: 'ENGINE_FAILURE',
       message: expect.stringContaining('content-poor-app-window'),
     });
-    expect(captures).toBe(1);
+    expect(captures).toBe(2);
+  });
+
+  it('locates after a slow unreadable capture when a quick readable one still fits', async () => {
+    const h = harness({ platform: 'android' });
+    await openHandle(h);
+    autoAdvanceTimers();
+    let captures = 0;
+    h.fake.respond('capture.snapshot', () => {
+      captures += 1;
+      if (captures === 1) {
+        return new Promise((_, reject) => setTimeout(() => reject(insufficientContent()), 510));
+      }
+      return SETTINGS_SNAPSHOT;
+    });
+    await expect(h.handle.locate!(ABOUT, { ...operation(), timeoutMs: 1_050 })).resolves.toHaveLength(1);
+    expect(captures).toBe(2);
   });
 
   it('keeps the reason when the budget runs out under a retry slower than the capture before it', async () => {
