@@ -6,7 +6,7 @@ use super::{AndroidSession, confirm};
 use crate::call::Call;
 use crate::settle::{BoundsTracker, Placement, Reach, Seen, in_place, wait_until_in_place};
 use crate::types::*;
-use crate::typing::{Kept, kept};
+use crate::typing::{Kept, is_form_of, kept};
 use std::time::{Duration, Instant};
 
 /// A screen where nothing was drawn for this long is not in the middle of a move.
@@ -250,9 +250,12 @@ fn took(shown: &str, old: &str, text: &str) -> bool {
     if shown.is_empty() {
         return expected.len() < text.len() || expected.trim().is_empty();
     }
+    if expected.is_empty() {
+        return false;
+    }
     match kept(shown, old, expected) {
         Kept::Whole | Kept::Unsure | Kept::Start(_) => true,
-        Kept::Old => matches!(kept(shown, "", expected), Kept::Whole | Kept::Unsure),
+        Kept::Old => is_form_of(shown, expected) && matches!(kept(shown, "", expected), Kept::Whole | Kept::Unsure),
         Kept::Part => false,
     }
 }
@@ -510,5 +513,12 @@ mod tests {
         assert_eq!(remote.map(remote_code), [23, 4, 82, 3, 126, 127, 85]);
         let media = [RemoteKey::Stop, RemoteKey::Rewind, RemoteKey::FastForward, RemoteKey::Next, RemoteKey::Previous];
         assert_eq!(media.map(remote_code), [86, 89, 90, 87, 88]);
+    }
+
+    #[test]
+    fn keeping_old_text_only_passes_when_it_is_a_form_of_what_was_requested() {
+        assert!(!took("123", "123", ""), "clearing a field that kept its old text must fail");
+        assert!(!took("123", "123", "999"), "reverting a numeric fill to old digits must fail");
+        assert!(took("123-456", "123-456", "123456"), "keeping the same formatted value still passes");
     }
 }

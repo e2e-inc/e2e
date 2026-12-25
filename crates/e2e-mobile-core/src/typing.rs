@@ -101,7 +101,6 @@ fn letters_and_digits(text: &str) -> Vec<char> {
 }
 
 /// Whether a field that shows this can have it from the text: its letters and digits are the text's, in their order.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "only `ios_sim` asks"))]
 pub fn is_form_of(shown: &str, text: &str) -> bool {
     let (shown, text) = (letters_and_digits(shown), letters_and_digits(text));
     let folded = |shown: char, typed: char| shown.to_lowercase().eq(typed.to_lowercase());
