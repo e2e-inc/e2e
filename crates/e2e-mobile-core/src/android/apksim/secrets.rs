@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 /// Compose tells the keyboard of a new focus some frames late, and until then the keyboard still has the last field's type.
 /// An app that answers twice this far apart, with nothing changed, is done with that.
-const LASTS: Duration = Duration::from_millis(100);
+pub const LASTS: Duration = Duration::from_millis(100);
 
 type Key = (String, FieldId);
 
@@ -68,7 +68,7 @@ pub fn kind_in(answer: &str) -> Option<u32> {
 }
 
 /// Whether `InputType` says that others should not read along. A password that its app shows counts too.
-fn is_secret(kind: u32) -> bool {
+pub fn is_secret(kind: u32) -> bool {
     const TEXT: u32 = 1;
     const NUMBER: u32 = 2;
     matches!((kind & 0xf, kind & 0xff0), (TEXT, 0x80 | 0x90 | 0xe0) | (NUMBER, 0x10))
@@ -140,6 +140,10 @@ impl Secrets {
         if kind != 0 {
             *self.known.entry(key.clone()).or_insert(false) |= is_secret(kind);
         }
+    }
+
+    pub fn is_password(&self, field: &Field) -> bool {
+        self.may_show(field) == Some(false)
     }
 
     fn may_show(&self, field: &Field) -> Option<bool> {

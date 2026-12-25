@@ -173,23 +173,25 @@ export class VideoRecorder {
 
   private stopLease(video: LeaseRecording, signal: AbortSignal): Promise<VideoSegment> {
     const { provider, lease } = video.recorder;
-    video.stopping ??= (async () => {
-      const recording = await video.started;
-      try {
-        return await stopProviderRecording({
-          startedAt: recording.startedAt,
-          stop: async (context) => {
-            const result = await recording.stop(context);
-            this.finished(video);
-            return result;
-          },
-        }, { dir: video.dir, provider: `device provider "${provider.name}"`, leaseId: lease.id, signal });
-      } finally {
-        if (video.discarded === true) removeDirectory(path.dirname(video.dir));
-      }
-    })().finally(() => {
-      video.stopping = undefined;
-    });
-    return raceAbort(video.stopping, signal, 'stop video recording');
+    return raceAbort(() => {
+      video.stopping ??= (async () => {
+        const recording = await video.started;
+        try {
+          return await stopProviderRecording({
+            startedAt: recording.startedAt,
+            stop: async (context) => {
+              const result = await recording.stop(context);
+              this.finished(video);
+              return result;
+            },
+          }, { dir: video.dir, provider: `device provider "${provider.name}"`, leaseId: lease.id, signal });
+        } finally {
+          if (video.discarded === true) removeDirectory(path.dirname(video.dir));
+        }
+      })().finally(() => {
+        video.stopping = undefined;
+      });
+      return video.stopping;
+    }, signal, 'stop video recording');
   }
 }

@@ -84,6 +84,17 @@ own UI tests set the second one too. Without it, the switches in Apple's Setting
 have no name and no state. An app that was open before picks it up when it starts
 again.
 
+### Keyboards on a simulator
+
+Text is typed with the keys of a US keyboard. During a session, each keyboard
+under Settings > General > Keyboard gets the US hardware layout, also after
+`setLocale`. The keyboard on the screen stays the one of the language. Japanese,
+Chinese, Korean, Vietnamese, and Thai keyboards change what is typed whatever
+the layout, so a session shows the English one instead.
+
+Closing the session puts the keyboards back. A run that was killed leaves the US
+layout on.
+
 ### Swipes on a simulator
 
 A swipe of 800 ms, the default for scrolling, takes 400 ms on a simulator. It

@@ -351,6 +351,11 @@ fn a_secret_is_bound_to_its_field_and_never_goes_out_key_by_key_unchecked() {
     let (sent, _adb, mut session) = fills(refuses);
     session.fill(&fill(false, None), &call(5000)).unwrap();
     assert_eq!(operations(&sent).last(), Some(&(Operation::Type as u8)), "a text that is no secret is typed");
+
+    let (sent, _adb, mut session) = fills(|_| 0);
+    let failure = session.type_text(&TypeParams { text: "hunter2".into(), sensitive: true, key_delay_ms: None }, &call(5000)).unwrap_err();
+    assert_eq!((failure.code, failure.delivered), (DriverErrorCode::UnsupportedCapability, false));
+    assert!(operations(&sent).is_empty(), "no field was named for it");
 }
 
 #[test]
@@ -509,6 +514,47 @@ fn a_denied_permission_is_denied_for_good_and_a_reset_one_may_be_asked_for() {
     assert_eq!(flags(PermissionState::Deny), "package set-permission-flags --user 0 dev.app android.permission.CAMERA user-set user-fixed");
     assert_eq!(flags(PermissionState::Reset), "package clear-permission-flags --user 0 dev.app android.permission.CAMERA user-set user-fixed");
     assert_eq!(flags(PermissionState::Grant), "package grant --user 0 dev.app android.permission.CAMERA");
+}
+
+/// Each command from the version on that has it, in AOSP's own sources of its shell commands.
+#[test]
+fn an_older_android_gets_only_commands_it_has() {
+    const FLAGS: &str = "permission-flags";
+    let location = |sdk: u32, command: &str| match (sdk, command) {
+        (31.., "location is-location-enabled") => Some("false\n"),
+        (_, "location is-location-enabled") => Some("Unknown command: is-location-enabled"),
+        (29 | 30, "settings get secure location_mode") => Some("0"),
+        (28, "settings get secure location_providers_allowed") => Some("\n"),
+        (30, "window user-rotation lock 0") => Some("Unknown command: user-rotation"),
+        _ => None,
+    };
+    for (sdk, turns_on, turns) in [
+        (28, "settings put secure location_providers_allowed +gps,+network", "settings put system user_rotation 0"),
+        (29, "settings put secure location_mode 3", "settings put system user_rotation 0"),
+        (30, "location set-location-enabled true", "window set-user-rotation lock 0"),
+        (31, "location set-location-enabled true", "window user-rotation lock 0"),
+        (32, "location set-location-enabled true", "window user-rotation lock 0"),
+    ] {
+        let service = move |asked: &str, stream: &mut TcpStream| {
+            let Some(text) = words(asked).and_then(|words| location(sdk, &words)) else { return false };
+            stream.write_all(text.as_bytes()).is_ok()
+        };
+        let serve = |operation, _: &[u8]| match operation {
+            _ if operation == Operation::Permissions as u8 => Wire::default().int(1).text("android.permission.CAMERA").0,
+            _ if operation == Operation::Tree as u8 => screen(420, &[]),
+            _ => Vec::new(),
+        };
+        let (adb, mut session) = device(&foldable(), service, serve);
+        session.hello.sdk = sdk;
+        for state in [PermissionState::Deny, PermissionState::Reset] {
+            session.set_permission(&PermissionParams { bundle_id: "dev.app".into(), permission: Permission::Camera, state }, &call(5000)).unwrap();
+        }
+        session.set_location(&LocationParams { latitude: 1.0, longitude: 2.0 }, &call(5000)).unwrap();
+        session.set_orientation(Orientation::Portrait, &call(5000)).unwrap();
+        let commands = commands(&adb);
+        assert!(!commands.iter().any(|command| command.contains(FLAGS)), "API {sdk}");
+        assert!([turns_on, turns].iter().all(|wanted| commands.iter().any(|command| command == wanted)), "API {sdk}: {commands:?}");
+    }
 }
 
 #[test]

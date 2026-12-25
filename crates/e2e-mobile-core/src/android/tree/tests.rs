@@ -170,6 +170,12 @@ fn an_alert_is_answered_with_the_button_that_means_it() {
     assert_eq!(answered(&prompt, Accept), Some(format!("{ASKS}permission_allow_foreground_only_button")));
     assert_eq!(answered(&prompt, Dismiss), Some(format!("{ASKS}permission_deny_button")));
 
+    // What Android asks of an app that has some photos already, or the location only while it is open.
+    for refuses in ["permission_dont_allow_more_selected_button", "permission_no_upgrade_button", "permission_no_upgrade_and_dont_ask_again_button"] {
+        let only = ids(&["permission_message", refuses]);
+        assert_eq!(answered(&only.iter().map(String::as_str).collect::<Vec<_>>(), Dismiss), Some(format!("{ASKS}{refuses}")));
+    }
+
     let dialog = ["android:id/button2", "android:id/button1"];
     assert_eq!((answered(&dialog, Accept), answered(&dialog, Dismiss)), (Some("android:id/button1".into()), Some("android:id/button2".into())));
     assert_eq!(answered(&["android:id/button1"], Dismiss).as_deref(), Some("android:id/button1"), "a dialog with one button");

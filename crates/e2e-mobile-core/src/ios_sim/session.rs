@@ -129,6 +129,8 @@ struct State {
     detached: Option<Instant>,
     /// The locale the device had before the first change, and the tag that change answered for it.
     first_locale: Option<(Option<String>, LocaleSetting)>,
+    /// The keyboards the device had before this session changed them, for when it ends.
+    first_keyboards: Option<Option<String>>,
     /// The app that was last seen in front.
     app: Option<(i32, ForegroundAppInfo)>,
     link_prompts: Option<Vec<LinkPrompt>>,
@@ -241,6 +243,7 @@ impl State {
             attached: false,
             detached: None,
             first_locale: None,
+            first_keyboards: None,
             app: None,
             link_prompts: None,
             acted: Instant::now(),
@@ -259,8 +262,8 @@ impl State {
             return Err(DriverFailure::engine(format!("{} shut down", self.device.name())).with_hint("boot it, and open the session again"));
         }
         if self.device.boot_id() != self.boot {
-            let first_locale = self.first_locale.take();
-            *self = Self { first_locale, ..Self::connect(self.device.clone(), self.touched.clone(), call)? };
+            let (first_locale, first_keyboards) = (self.first_locale.take(), self.first_keyboards.take());
+            *self = Self { first_locale, first_keyboards, ..Self::connect(self.device.clone(), self.touched.clone(), call)? };
         }
         Ok(())
     }
@@ -295,6 +298,7 @@ impl State {
         if !self.types {
             self.device.set_hardware_keyboard(false)?;
             self.device.set_literal_typing(call)?;
+            self.set_us_keys(call)?;
             self.types = true;
         }
         let outcome = work(self);
@@ -302,6 +306,21 @@ impl State {
         self.seen = None;
         self.rested = None;
         outcome
+    }
+
+    /// Text is typed by the keys of a US keyboard, which mean other characters under another language's layout.
+    fn set_us_keys(&mut self, call: &Call) -> Outcome<()> {
+        if self.first_keyboards.is_none() {
+            self.first_keyboards = Some(self.device.keyboards(call)?);
+        }
+        self.device.set_us_keys(self.first_keyboards.as_ref().and_then(Option::as_deref), call)
+    }
+
+    fn restore_keyboards(&mut self, call: &Call) -> Outcome<()> {
+        match self.first_keyboards.take() {
+            Some(first) if self.device.is_booted() => self.device.set_keyboards(first.as_deref(), call),
+            _ => Ok(()),
+        }
     }
 
     fn settle(&mut self, params: &SettleParams, call: &Call) -> Outcome<SettleResult> {
@@ -1030,7 +1049,13 @@ impl State {
         };
         // A write that fails halfway has still changed something, which only this can put back.
         self.first_locale.get_or_insert_with(|| (previous.clone(), before.clone()));
-        if let Err(failure) = change(&self.touched, call, || self.device.set_locale(&setting, call)) {
+        let touched = self.touched.clone();
+        let set = change(&touched, call, || {
+            self.device.set_locale(&setting, call)?;
+            // The keyboard on the screen follows the language.
+            if self.tv { Ok(()) } else { self.set_us_keys(call) }
+        });
+        if let Err(failure) = set {
             let after = call.cleanup(Duration::from_secs(5));
             let _ = self.device.set_locale(&before, &after);
             return Err(failure);
@@ -1256,7 +1281,10 @@ macro_rules! set {
 impl MobileSession for Session {
     fn close(&mut self, call: &Call) -> Outcome<()> {
         // The recording needs a moment to finish its file.
-        let closed = self.0.read(call, |state, call| if state.video.is_some() { state.stop_video(call).map(drop) } else { Ok(()) });
+        let closed = self.0.read(call, |state, call| {
+            let stopped = if state.video.is_some() { state.stop_video(call).map(drop) } else { Ok(()) };
+            stopped.and(state.restore_keyboards(&call.cleanup(Duration::from_secs(5))))
+        });
         self.0.stop(call.remaining().max(Duration::from_millis(500)));
         closed
     }

@@ -248,12 +248,7 @@ impl Session {
         let mut read = true;
         let rect = wait_until_in_place(screen.viewport, call, || {
             if !std::mem::take(&mut read) {
-                match self.look(&WHOLE, call) {
-                    Ok(now) => screen = now,
-                    // Most of the wait is spent in here, and what was seen last says why the element took no tap.
-                    Err(failure) if failure.code == DriverErrorCode::Timeout => {}
-                    Err(failure) => return Err(failure),
-                }
+                screen = self.look(&WHOLE, call)?;
             }
             Ok(target.find(&screen.nodes).map(Seen::from))
         })?;
@@ -501,7 +496,21 @@ impl Session {
             return Ok(());
         }
         self.enter_text(rest, 0, params.sensitive, params.key_delay_ms, Some(field), call)?;
-        if self.typed(text, "", field, call)? == Typed::Whole { Ok(()) } else { Err(incomplete(call.label())) }
+        let Typed::Unsure(now) = (match self.typed(text, "", field, call)? {
+            Typed::Whole => return Ok(()),
+            typed => typed,
+        }) else {
+            return Err(incomplete(call.label()));
+        };
+        // A key that was lost, or one of a kind that the field drops. All of the text typed anew tells.
+        self.clear_field(field, call)?;
+        let slowly = Some(params.key_delay_ms.unwrap_or_default().max(SLOW_DELAY_MS));
+        self.enter_text(text, 0, params.sensitive, slowly, Some(field), call)?;
+        match self.typed(text, "", field, call)? {
+            Typed::Whole => Ok(()),
+            Typed::Unsure(again) if again == now => Ok(()),
+            _ => Err(incomplete(call.label())),
+        }
     }
 
     /// What became of the text once the app caught up with the keys. An app may well show the new text in a form of its own,

@@ -362,13 +362,7 @@ pub struct Hid {
 impl Hid {
     pub fn connect(device: &Device, touched: Arc<AtomicBool>, call: &Call) -> Outcome<Self> {
         let size = device.screen()?.0;
-        let (port, owner) = loop {
-            if let Some(found) = input_port(device)? {
-                break found;
-            }
-            // A device that just booted publishes the port a moment later.
-            call.wait(Duration::from_millis(50))?;
-        };
+        let (port, owner) = published_port(device, call)?;
         let port = RefCell::new((port, Shared(owner)));
         let mut hid = Self { device: device.clone(), port, size, touched, finger: Arc::default(), suspect: false };
         hid.prime()?;
@@ -383,8 +377,7 @@ impl Hid {
     /// `dtuhidd` is active; input is then dropped with no error. A release with no press before it creates each, and
     /// nothing on the screen reacts.
     fn prime(&mut self) -> Outcome<()> {
-        let primed = marker(&self.device).is_some_and(|marker| marker.exists());
-        self.suspect = !primed && self.device.notify_state(DTUHIDD_ACTIVE).is_ok_and(|state| state != 0);
+        self.suspect = may_be_taken_over(&self.device);
         self.send(Message::touch(Point { x: 0.0, y: 0.0 }, Phase::Up, Edge::None, uptime_ns()), 2)?;
         self.send(Message::key(SHIFT, false, uptime_ns()), 1)?;
         self.send(Message::usage(HOME, false, uptime_ns()), 1)?;
@@ -611,6 +604,17 @@ impl Drop for Finger<'_> {
     }
 }
 
+/// Whether input may go nowhere, on a device that has a port for it. This sends none, which would cut short a gesture of
+/// the session that drives the device.
+pub fn is_suspect(device: &Device, call: &Call) -> Outcome<bool> {
+    published_port(device, call).map(|_| may_be_taken_over(device))
+}
+
+fn may_be_taken_over(device: &Device) -> bool {
+    let primed = marker(device).is_some_and(|marker| marker.exists());
+    !primed && device.notify_state(DTUHIDD_ACTIVE).is_ok_and(|state| state != 0)
+}
+
 /// What is wrong when input goes nowhere, and the way out.
 pub fn taken_over(device: &Device) -> DriverFailure {
     DriverFailure::engine(format!("another tool took over the input of {} (dtuhidd is active), and touches, keys, or buttons no longer arrive", device.name()))
@@ -619,6 +623,16 @@ pub fn taken_over(device: &Device) -> DriverFailure {
 
 fn marker(device: &Device) -> Option<std::path::PathBuf> {
     Some(std::env::temp_dir().join(format!("e2e-ios-sim-input-{}-{}", device.udid(), device.boot_id()?)))
+}
+
+/// A device that just booted publishes the port a moment later.
+fn published_port(device: &Device, call: &Call) -> Outcome<(u32, Id)> {
+    loop {
+        if let Some(found) = input_port(device)? {
+            return Ok(found);
+        }
+        call.wait(Duration::from_millis(50))?;
+    }
 }
 
 fn input_port(device: &Device) -> Outcome<Option<(u32, Id)>> {

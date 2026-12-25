@@ -586,7 +586,8 @@ pub struct FillParams {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TypeParams {
     pub text: String,
-    /// The text is a secret: it never goes through the clipboard, a log, or a failure's message.
+    /// The text is a secret: it never goes through the clipboard, a log, or a failure's message. Android refuses one here, since
+    /// only a fill names the field it is for.
     pub sensitive: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key_delay_ms: Option<u32>,

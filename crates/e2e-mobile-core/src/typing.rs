@@ -80,16 +80,18 @@ pub fn kept<'a>(shown: &str, old: &str, text: &'a str) -> Kept<'a> {
     }
     // A field for digits drops every space and sign, and a lost key is one of a kind that is still there.
     let takes = |char: char| shown.chars().any(|other| kind(other) == kind(char));
+    let mut missing = Vec::new();
     let mut shown = shown.chars().peekable();
     for (at, char) in text.char_indices() {
         match shown.peek() {
             Some(next) if *next == char => drop(shown.next()),
-            _ if !takes(char) => {}
+            _ if !takes(char) => missing.push(char),
             None => return Kept::Start(&text[at..]),
             Some(_) => return Kept::Part,
         }
     }
-    Kept::Whole
+    // One alone, or a letter or digit, can as well be a lost key as something the field drops.
+    if missing.len() == 1 || missing.iter().any(|char| char.is_alphanumeric()) { Kept::Unsure } else { Kept::Whole }
 }
 
 fn letters_and_digits(text: &str) -> Vec<char> {
@@ -141,13 +143,20 @@ mod tests {
 
     #[test]
     fn a_lost_key_is_told_from_a_full_field_and_from_the_form_an_app_gives_the_text() {
-        let whole = [("tester", "tester"), ("(555) 123", "555123"), ("NEW", "new"), ("555123", "(555) 123"), ("123", "abc 1-2-3"), ("anna", "anna  ")];
+        let whole = [("tester", "tester"), ("(555) 123", "555123"), ("NEW", "new"), ("555123", "(555) 123"), ("123", "1-2-3"), ("anna", "anna  ")];
         for (shown, text) in whole {
             assert_eq!(kept(shown, "", text), Kept::Whole, "{shown} of {text}");
         }
         assert_eq!([kept("1234", "", "123456"), kept("555123", "", "(555) 123-45")], [Kept::Start("56"), Kept::Start("45")]);
         for (shown, text) in [("tster", "tester"), ("ester", "tester"), ("tesetr", "tester"), ("124", "1234"), ("ab c", "a b c")] {
             assert_eq!(kept(shown, "", text), Kept::Part, "{shown} of {text}");
+        }
+    }
+
+    #[test]
+    fn the_only_digit_space_or_sign_of_a_text_does_not_go_missing_unseen() {
+        for (shown, text) in [("user@example.com", "user1@example.com"), ("JohnSmith", "John Smith"), ("Hello", "Hello!"), ("123", "abc 1-2-3")] {
+            assert_eq!(kept(shown, "", text), Kept::Unsure, "{shown} of {text}");
         }
     }
 

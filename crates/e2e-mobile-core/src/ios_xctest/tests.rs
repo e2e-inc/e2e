@@ -211,6 +211,34 @@ fn http_carries_the_same_frames_one_to_a_connection() {
 }
 
 #[test]
+fn a_token_that_a_proxy_refuses_is_a_mistake_in_the_config_and_no_lost_connection() {
+    for body in ["Unauthorized: the token expired", r#"{"error":"invalid_token"}"#, "no", ""] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let asked = Arc::new(Mutex::new(0));
+        let count = asked.clone();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                *count.lock().unwrap() += 1;
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    let mut byte = [0];
+                    stream.read_exact(&mut byte).unwrap();
+                    head.push(byte[0]);
+                }
+                let length: usize = String::from_utf8(head).unwrap().split_once("Content-Length: ").unwrap().1.lines().next().unwrap().parse().unwrap();
+                stream.read_exact(&mut vec![0; length]).unwrap();
+                let _ = write!(stream, "HTTP/1.1 401 Unauthorized\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+            }
+        });
+        let mut client = Client::new(Link { route: Route::Http { host: "127.0.0.1".into(), port }, token: TOKEN.into() }, None);
+        let failure = client.send(Effect::Act, tap(), &call(5000)).err().unwrap();
+        assert_eq!((failure.code, failure.delivered, failure.retryable), (DriverErrorCode::InvalidConfig, false, false), "{body}");
+        assert_eq!(*asked.lock().unwrap(), 1, "{body}");
+    }
+}
+
+#[test]
 fn a_runner_of_another_version_is_refused() {
     let runner = Runner::start(|_, _| {
         let mut newer = ping();

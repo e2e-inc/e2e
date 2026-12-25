@@ -114,7 +114,8 @@ pub fn inspect(path: &str, call: &Call) -> Outcome<InstalledAppInfo> {
     let info = if file.is_dir() {
         Value::from_file(file.join("Info.plist")).ok()
     } else {
-        let output = tool::run(Command::new("/usr/bin/unzip").args(["-p", path, "Payload/*.app/Info.plist"]), call)?;
+        // Its `*` matches a `/` too, and so the apps for a watch and the App Clips inside.
+        let output = tool::run(Command::new("/usr/bin/unzip").args(["-p", path, "Payload/*.app/Info.plist", "-x", "Payload/*/*/*"]), call)?;
         Value::from_reader(std::io::Cursor::new(output.stdout)).ok()
     };
     info.and_then(|info| describe(&info, false)).ok_or_else(|| refused("is not an iOS app: it has no Info.plist that names one"))
@@ -297,6 +298,27 @@ mod tests {
         for phone in ["00008150-001A2B3C4D5E6F70", "a1b2c3d4e5f60718293a4b5c6d7e8f9001122334", "my-phone"] {
             assert!(!is_simulator(phone));
         }
+    }
+
+    #[test]
+    fn an_archive_is_the_app_it_installs_and_none_inside_it() {
+        let root = std::env::temp_dir().join(format!("e2e-ipa-{}", std::process::id()));
+        for (app, id) in [
+            ("Payload/Shop [1].app/Watch/W.app", "dev.shop.watch"),
+            ("Payload/Shop [1].app/AppClips/C.app", "dev.shop.clip"),
+            ("Payload/Shop [1].app", "dev.shop"),
+        ] {
+            std::fs::create_dir_all(root.join(app)).unwrap();
+            Value::Dictionary([("CFBundleIdentifier".to_owned(), Value::from(id))].into_iter().collect())
+                .to_file_xml(root.join(app).join("Info.plist"))
+                .unwrap();
+        }
+        let zipped = Command::new("/usr/bin/zip").args(["-qr", "shop.ipa", "Payload"]).current_dir(&root).status().unwrap();
+        let call = Call::new("installApp", std::time::Duration::from_secs(60), crate::call::CancelToken::default());
+        let read = inspect(&root.join("shop.ipa").to_string_lossy(), &call);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(zipped.success());
+        assert_eq!(read.unwrap().bundle_id, "dev.shop");
     }
 
     #[test]

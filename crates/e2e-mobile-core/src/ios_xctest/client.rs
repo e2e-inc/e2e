@@ -135,6 +135,8 @@ struct Broken {
 enum Why {
     /// The call was cancelled or ran out of time.
     Stopped(DriverFailure),
+    /// A proxy turned the request away, so the runner never saw it.
+    Denied,
     Lost(String),
 }
 
@@ -190,6 +192,10 @@ impl Client {
             let delivered = broken.sent && effect == Effect::Act;
             let failure = match broken.why {
                 Why::Stopped(failure) => failure,
+                Why::Denied => {
+                    return Err(DriverFailure::invalid_config(format!("{}: the proxy before the XCTest runner refused the session's token", call.label()))
+                        .with_hint("check that the token is the lease's own and has not expired"));
+                }
                 Why::Lost(_) if !delivered && !retried => {
                     retried = true;
                     continue;
@@ -230,7 +236,7 @@ impl Client {
                         .with_hint("check the token, and that the runner ships with this version of @e2e-dev/mobile-experimental"));
                 }
                 Err(Why::Lost(cause)) => return Err(unreachable(&cause, call)),
-                Err(Why::Stopped(_)) => return Err(unreachable(&"it did not answer", call)),
+                Err(Why::Stopped(_) | Why::Denied) => return Err(unreachable(&"it did not answer", call)),
             }
         }
         self.wire = Some((wire, Instant::now()));
@@ -280,9 +286,14 @@ fn read_http_reply(wire: &mut dyn Wire, call: &Call) -> Result<Reply, Why> {
         received = read_until(wire, received, more, call)?;
         match http_head(&received) {
             Some(HttpHead::Partial) => {}
-            // The runner puts its refusal of a token in the body, as it does every other answer.
-            Some(HttpHead::Complete { status: 200 | 401, body }) => {
-                return read_reply(wire, received.split_off(body), call);
+            Some(HttpHead::Complete { status: 200, body }) => return read_reply(wire, received.split_off(body), call),
+            // The runner puts its refusal of a token in the body, as it does every other answer. A proxy has a body of its own,
+            // or none, and may keep the connection open after it.
+            Some(HttpHead::Complete { status: 401, body }) => {
+                return read_reply(wire, received.split_off(body), &call.capped(CONNECT)).or_else(|_| {
+                    call.check().map_err(Why::Stopped)?;
+                    Err(Why::Denied)
+                });
             }
             Some(HttpHead::Complete { status, .. }) => return Err(Why::Lost(format!("HTTP status {status}"))),
             None => return Err(Why::Lost("something else answers on its port".into())),

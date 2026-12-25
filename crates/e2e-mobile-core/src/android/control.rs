@@ -356,10 +356,11 @@ impl AndroidSession {
         }
         // Android asks again only once it forgot that the user was asked, and stops asking once the user said no for good.
         let verb = match state {
+            // Before Android 13 there is no command that says either.
+            _ if self.hello.sdk < 33 => return Ok(()),
             PermissionState::Reset => "clear-permission-flags",
-            // Before Android 11 there is no way to say so.
-            PermissionState::Deny if self.hello.sdk >= 30 => "set-permission-flags",
-            _ => return Ok(()),
+            PermissionState::Deny => "set-permission-flags",
+            PermissionState::Grant => return Ok(()),
         };
         let command = ["package", verb, "--user", &user, package, permission, "user-set", "user-fixed"];
         self.silent(&command, call).map_err(DriverFailure::delivered)
@@ -439,10 +440,11 @@ impl AndroidSession {
     }
 
     fn enable_location(&mut self, enabled: bool, call: &Call) -> Outcome<()> {
-        if self.hello.sdk >= 30 {
-            self.silent(&["location", "set-location-enabled", if enabled { "true" } else { "false" }], call)
-        } else {
-            self.put_setting("secure", "location_mode", Some(if enabled { "3" } else { "0" }), call)
+        match self.hello.sdk {
+            30.. => self.silent(&["location", "set-location-enabled", if enabled { "true" } else { "false" }], call),
+            29 => self.put_setting("secure", "location_mode", Some(if enabled { "3" } else { "0" }), call),
+            // Android 9 goes by its providers, each of which is added or removed by itself.
+            _ => self.put_setting("secure", "location_providers_allowed", Some(if enabled { "+gps,+network" } else { "-gps,-network" }), call),
         }
     }
 
@@ -494,11 +496,15 @@ impl AndroidSession {
     }
 
     fn location_is_enabled(&mut self, call: &Call) -> Outcome<bool> {
-        Ok(if self.hello.sdk >= 30 {
-            self.device.ask(&["location", "is-location-enabled"], call)? != "false"
-        } else {
-            self.device.ask(&["settings", "get", "secure", "location_mode"], call)? != "0"
-        })
+        if self.hello.sdk < 29 {
+            let allowed = self.device.ask(&["settings", "get", "secure", "location_providers_allowed"], call)?;
+            return Ok(allowed.split(',').any(|provider| matches!(provider, "gps" | "network")));
+        }
+        if self.hello.sdk < 31 {
+            return Ok(!matches!(self.device.ask(&["settings", "get", "secure", "location_mode"], call)?.as_str(), "0" | "null"));
+        }
+        let answer = self.device.ask(&["location", "is-location-enabled"], call)?;
+        answer.parse().map_err(|_| said(call, "Android did not say whether location is on", &answer))
     }
 
     /// Turns location off when a place that could not be set up turned it on.
@@ -561,7 +567,9 @@ impl AndroidSession {
         self.read_tree(call)?;
         let rotation = self.geometry.rotation_for(orientation).to_string();
         if self.hello.sdk >= 30 {
-            self.silent(&["window", "user-rotation", "lock", &rotation], call)?;
+            // Android 12 gave the command its shorter name.
+            let command = if self.hello.sdk >= 31 { "user-rotation" } else { "set-user-rotation" };
+            self.silent(&["window", command, "lock", &rotation], call)?;
         } else {
             self.put_setting("system", "accelerometer_rotation", Some("0"), call)?;
             self.put_setting("system", "user_rotation", Some(&rotation), call)?;

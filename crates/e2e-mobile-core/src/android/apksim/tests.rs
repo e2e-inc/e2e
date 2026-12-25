@@ -563,10 +563,27 @@ fn a_text_shows_only_once_its_field_is_known_to_be_no_password() {
     assert!(screen.warnings.len() == 1 && screen.warnings[0].contains("3 field(s)"), "{:?}", screen.warnings);
 
     session.fill(&fill(0, "grace", false), &call(10_000)).unwrap();
-    session.fill(&fill(1, "hunter2", false), &call(10_000)).unwrap();
+    let refused = session.fill(&fill(1, "hunter2", false), &call(10_000)).unwrap_err();
+    assert_eq!(refused.code, DriverErrorCode::UnsupportedCapability);
     let screen = session.snapshot(&WHOLE, &call(5000)).unwrap();
-    assert!(texts(&screen).contains("grace") && !texts(&screen).contains("hunter2") && !texts(&screen).contains("later"));
+    assert!(texts(&screen).contains("grace") && !texts(&screen).contains("s3cret") && !texts(&screen).contains("later"));
     assert!(screen.warnings.len() == 1 && screen.warnings[0].contains("1 field(s)"), "{:?}", screen.warnings);
+}
+
+#[test]
+fn a_password_that_shows_only_with_the_focus_gets_no_text_and_can_be_cleared() {
+    let engine = form(vec![field("s3cret", SECRET), field("ada", PLAIN)]);
+    let mut session = engine.session();
+    let typed = |text: &str| TypeParams { text: text.into(), sensitive: false, key_delay_ms: None };
+    for failure in [session.fill(&fill(0, "hunter2", false), &call(10_000)).unwrap_err(), session.type_text(&typed("hunter2"), &call(10_000)).unwrap_err()] {
+        assert_eq!(failure.code, DriverErrorCode::UnsupportedCapability);
+        assert!(failure.message.contains("crash reports") && !format!("{failure:?}").contains("hunter2"), "{failure:?}");
+    }
+    assert_eq!(engine.changes(), ["input tap 500 50"]);
+    session.fill(&fill(0, "", true), &call(10_000)).unwrap();
+    assert_eq!(engine.changes(), ["input tap 500 50", "input tap 500 50", "input delete 1000000 1000000"]);
+    session.fill(&fill(1, "grace", false), &call(10_000)).unwrap();
+    session.type_text(&typed("!"), &call(10_000)).unwrap();
 }
 
 #[test]

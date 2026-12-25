@@ -204,9 +204,9 @@ describe('the WebDriver driver', () => {
     expect(await driver.tap!({ point }, call())).toMatchObject({ ok: true });
   });
 
-  it('reports a shown Android keyboard as unknown, since the server gives no bounds, and still dismisses it', async () => {
+  it('reports a shown Android keyboard without the bounds the server does not give, and dismisses it', async () => {
     const { server, driver } = await attached('android', ({ body }) => (body?.script === 'mobile: isKeyboardShown' ? { value: true } : undefined));
-    expect(await driver.snapshot({ interactiveOnly: false }, call())).toMatchObject({ ok: true, value: { keyboard: { state: 'unknown' } } });
+    expect(await driver.snapshot({ interactiveOnly: false }, call())).toMatchObject({ ok: true, value: { keyboard: { state: 'visible', frame: { height: 0 } } } });
     expect(await driver.dismissKeyboard!(call())).toMatchObject({ ok: true });
     expect(server.sent()).toEqual(['POST appium/device/hide_keyboard']);
   });
@@ -246,6 +246,14 @@ describe('the WebDriver driver', () => {
   ])('says the device may have changed after %s', async (name, reply, act) => {
     const { driver } = await attached(name.includes('reinstall') ? 'android' : 'ios', reply);
     expect(await act(driver)).toMatchObject({ ok: false, error: { delivered: true, retryable: false } });
+  });
+
+  it('installs an .ipa as the bundle id its caller names, and refuses one that nobody names', async () => {
+    const { server, driver } = await attached('ios');
+    const install = (bundleId?: string) => driver.installApp!({ path: '/build/app.ipa', reinstall: false, ...(bundleId === undefined ? {} : { bundleId }) }, call());
+    expect(await install()).toMatchObject({ ok: false, error: { code: 'INVALID_ARGUMENT', delivered: false } });
+    expect(await install('com.example.app')).toEqual({ ok: true, value: { bundleId: 'com.example.app', system: false } });
+    expect(server.requests.at(-1)!.body).toMatchObject({ script: 'mobile: installApp', args: [{ app: '/build/app.ipa' }] });
   });
 
   it('keeps the first refusal of an operation as nothing done', async () => {

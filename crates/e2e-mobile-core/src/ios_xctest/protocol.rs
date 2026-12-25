@@ -168,7 +168,7 @@ pub fn http_head(received: &[u8]) -> Option<HttpHead> {
         return (received.len() <= LARGEST_HEAD).then_some(HttpHead::Partial);
     };
     let head = std::str::from_utf8(&received[..end]).ok()?;
-    let status = head.split(' ').nth(1)?.parse().ok()?;
+    let status = head.lines().next()?.split_ascii_whitespace().nth(1)?.parse().ok()?;
     Some(HttpHead::Complete { status, body: end + 4 })
 }
 
@@ -251,6 +251,7 @@ mod tests {
     fn an_http_head_is_read_once_it_is_whole() {
         assert_eq!(http_head(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n"), Some(HttpHead::Partial));
         assert_eq!(http_head(b"HTTP/1.1 401 Unauthorized\r\n\r\nbody"), Some(HttpHead::Complete { status: 401, body: 29 }));
+        assert_eq!(http_head(b"HTTP/1.1 200\r\nContent-Length: 0\r\n\r\n"), Some(HttpHead::Complete { status: 200, body: 35 }), "the reason is optional");
         assert_eq!(http_head(b"\0\0\0\x05"), None);
     }
 }

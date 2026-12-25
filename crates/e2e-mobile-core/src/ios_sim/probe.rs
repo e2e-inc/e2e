@@ -2,7 +2,7 @@
 
 use super::ax::Accessibility;
 use super::device::{Device, Simulators, developer_dir};
-use super::hid::Hid;
+use super::hid::is_suspect;
 use super::objc::*;
 use super::screen::Screen;
 use super::tree;
@@ -127,11 +127,10 @@ fn device_checks(device: &Device, call: &Call, checks: &mut Vec<DoctorCheck>) ->
         let started = Instant::now();
         Screen::connect(device, &step()).and_then(|screen| screen.frame()).map(|frame| format!("{}x{} {}", frame.width, frame.height, timed(started)))
     })?;
-    let input = Hid::connect(device, Default::default(), &step());
-    checks.push(match input {
+    checks.push(match is_suspect(device, &step()) {
         // Only a session tests it, since that shows on the screen.
-        Ok(hid) if hid.is_suspect() => DoctorCheck { status: DoctorStatus::Warn, ..from_failure("Input", super::hid::taken_over(device)) },
-        Ok(_) => check("Input", DoctorStatus::Pass, "ready"),
+        Ok(true) => DoctorCheck { status: DoctorStatus::Warn, ..from_failure("Input", super::hid::taken_over(device)) },
+        Ok(false) => check("Input", DoctorStatus::Pass, "ready"),
         Err(failure) => from_failure("Input", failure),
     });
     Ok(())

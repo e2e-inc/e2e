@@ -19,6 +19,8 @@ interface ScreenPixels {
 
 type ReadScreen = () => Promise<Screen>;
 
+const UNANSWERED: ReadonlySet<string> = new Set(['OPERATION_TIMEOUT', 'CANCELLED', 'INVALID_STATE']);
+
 function withheld(reason: string): EngineError {
   return new EngineError('ENGINE_FAILURE', `${reason}; screenshot withheld`, { retryable: false });
 }
@@ -66,7 +68,8 @@ export class SurfaceScreenshots {
     try {
       shot = await this.capture(first, read, comparable, operation, budget);
     } catch (cause) {
-      if ((cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT') || isDensityUnknown(cause)) throw cause;
+      if (operation.signal.aborted) throw cancelled('screenshot cancelled');
+      if ((cause instanceof EngineError && UNANSWERED.has(cause.code)) || isDensityUnknown(cause)) throw cause;
       return undefined;
     }
     if (operation.signal.aborted) throw cancelled('screenshot cancelled');

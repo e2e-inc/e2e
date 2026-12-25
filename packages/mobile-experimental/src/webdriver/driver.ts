@@ -166,6 +166,7 @@ class AppiumDriver {
 
   private async keyboard(call: Step): Promise<KeyboardInfo> {
     const shown = (await this.optional(this.mobile('isKeyboardShown', call, false))) ?? (await this.optional(this.read('appium/device/is_keyboard_shown', call)));
+    if (shown === true) return { state: 'visible', frame: { x: 0, y: 0, width: 0, height: 0 } };
     return { state: shown === false ? 'absent' : 'unknown' };
   }
 
@@ -406,9 +407,10 @@ class AppiumDriver {
     if (!isLoopback(new URL(this.transport.url).hostname)) {
       throw failed('UNSUPPORTED_CAPABILITY', 'the WebDriver server runs on another machine, which cannot read a build here; the device provider has to install it');
     }
-    const bundleId = this.android ? app : await readIosBundleId(path).catch((cause: unknown) => {
+    const named = this.android ? undefined : await readIosBundleId(path).catch((cause: unknown) => {
       throw failed('INVALID_ARGUMENT', `the build's Info.plist cannot be read: ${(cause as Error).message}`);
     });
+    const bundleId = named ?? app;
     if (bundleId === undefined) throw failed('INVALID_ARGUMENT', 'name the package this build installs as');
     if (reinstall) await this.mobile('removeApp', call, true, this.app(app ?? bundleId));
     await this.mobile('installApp', call, true, this.android ? { appPath: path } : { app: path });

@@ -236,7 +236,7 @@ function blockedAt(point: Point, entry: ProjectedNode, index: readonly Projected
     if (inside.depth <= raw.depth) break;
     if (inside.hittable && contains(inside.rect, point)) return undefined;
   }
-  return !entry.onKeyboard && keyboard.state === 'visible' && contains(keyboard.frame, point) ? 'under the keyboard' : 'covered';
+  return !entry.onKeyboard && keyboard.state === 'visible' && keyboard.frame.height > 0 && contains(keyboard.frame, point) ? 'under the keyboard' : 'covered';
 }
 
 function depthBelow(entry: ProjectedNode, ancestor: ProjectedNode): number {

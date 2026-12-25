@@ -397,10 +397,12 @@ pub trait Keyboard: Sized {
                         } else {
                             self.type_keys(rest, pace.max(SLOW_PACE), call)?;
                         }
-                        let typed = self.wait_for_text(text, "", "", named, call)?;
-                        return if matches!(typed, Typed::Whole | Typed::Left) { Ok(()) } else { Err(incomplete(call.label())) };
-                    }
-                    if slowly {
+                        match self.wait_for_text(text, "", "", named, call)? {
+                            Typed::Whole | Typed::Left => return Ok(()),
+                            Typed::Unsure(now) if !slowly => unsure = Some(now),
+                            _ => return Err(incomplete(call.label())),
+                        }
+                    } else if slowly {
                         return Err(incomplete(call.label()));
                     }
                 }
@@ -824,6 +826,22 @@ mod tests {
         let mut form = Form { loses: Some(1), ..Form::holding("") };
         form.fill("tester").expect("it is typed again");
         assert_eq!(form.values[0], "tester");
+    }
+
+    #[test]
+    fn a_lost_only_space_is_typed_again_and_a_sign_the_field_drops_is_no_failure() {
+        // The last case loses the last key, and the end typed after it leaves the space out.
+        for (text, lost) in [("john smith", 4), ("hello.", 5), ("john smith", 9)] {
+            let mut form = Form { loses: Some(lost), ..Form::holding("") };
+            form.fill(text).expect("it is typed again");
+            assert_eq!(form.values[0], text);
+        }
+        let digits: fn(&str, &str) -> String = |_, next| next.chars().filter(char::is_ascii_digit).collect();
+        for lost in [None, Some(4)] {
+            let mut form = Form { shows: digits, loses: lost, ..Form::holding("") };
+            form.fill("12-34").expect("the field takes digits alone");
+            assert_eq!(form.values[0], "1234");
+        }
     }
 
     #[test]

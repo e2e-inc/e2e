@@ -329,7 +329,8 @@ keyDelayMs?: number, };
  */
 export type TypeParams = { text: string,
 /**
- * The text is a secret: it never goes through the clipboard, a log, or a failure's message.
+ * The text is a secret: it never goes through the clipboard, a log, or a failure's message. Android refuses one here, since
+ * only a fill names the field it is for.
  */
 sensitive: boolean, keyDelayMs?: number, };
 

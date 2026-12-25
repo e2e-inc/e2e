@@ -244,15 +244,16 @@ impl Accessibility {
             Ok(())
         })?;
         // The screen changed in between: the tree without the page is still true.
-        if remotes.len() != elements.list.iter().filter(|element| is_remote(element)).count() {
+        // The first element is `from` itself, whose references are of what is under it alone.
+        if remotes.len() != elements.list.iter().skip(1).filter(|element| is_remote(element)).count() {
             return Ok(Elements { truncated: true, ..elements });
         }
         let mut remotes = remotes.into_iter();
         let mut whole = Elements { list: Vec::with_capacity(elements.list.len() + 128), truncated: elements.truncated };
         let mut web: Option<u32> = None;
-        for element in elements.list {
+        for (at, element) in elements.list.into_iter().enumerate() {
             web = web.filter(|depth| element.depth > *depth).or((element.kind == kind::WEB_VIEW).then_some(element.depth));
-            let (host, is_remote) = (element.frame, is_remote(&element));
+            let (host, is_remote) = (element.frame, at > 0 && is_remote(&element));
             let depth = element.depth;
             whole.list.push(element);
             let Some(reference) = is_remote.then(|| remotes.next()).flatten() else { continue };

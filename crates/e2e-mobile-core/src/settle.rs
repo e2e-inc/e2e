@@ -281,34 +281,46 @@ pub fn in_place(a: &Rect, b: &Rect) -> bool {
 /// not there is `ELEMENT_NOT_FOUND`.
 pub fn wait_until_in_place(viewport: ViewportSize, call: &Call, mut read: impl FnMut() -> Outcome<Option<Seen>>) -> Outcome<Rect> {
     let mut tracker = BoundsTracker::new(viewport);
+    let mut last = None;
     loop {
         let began = Instant::now();
-        let seen = read()?;
+        let seen = match (read(), last) {
+            (Ok(seen), _) => seen,
+            // Most of the wait is spent in here, and what was seen last says why the element took no tap.
+            (Err(failure), Some(seen)) if failure.code == DriverErrorCode::Timeout => {
+                return Err(gave_up(failure, seen, tracker.observe(seen, Instant::now(), true), call));
+            }
+            (Err(failure), _) => return Err(failure),
+        };
+        last = Some(seen);
         let ended = Instant::now();
         let placement = tracker.observe_read(seen, began, ended, false);
         if let Placement::Still(rect) = placement {
             return Ok(rect);
         }
-        call.wait(BOUNDS_GAP.saturating_sub(ended.elapsed())).map_err(|failure| match (failure.code, seen, placement) {
-            (DriverErrorCode::Timeout, None, _) => {
-                DriverFailure::new(DriverErrorCode::ElementNotFound, format!("{}: the element is gone from the screen", call.label()))
-            }
-            (DriverErrorCode::Timeout, _, Placement::OutOfReach(_)) => {
-                DriverFailure::new(DriverErrorCode::ElementNotActionable, format!("{}: the element is off the screen", call.label()))
-            }
-            (DriverErrorCode::Timeout, _, Placement::Blocked(_, Reach::Disabled)) => {
-                DriverFailure::new(DriverErrorCode::ElementNotActionable, format!("{}: the element is disabled", call.label()))
-            }
-            (DriverErrorCode::Timeout, _, Placement::Blocked(..)) => {
-                DriverFailure::new(DriverErrorCode::ElementNotActionable, format!("{}: something covers the element", call.label()))
-                    .with_hint("answer the alert or close what is over it first")
-            }
-            (DriverErrorCode::Timeout, ..) => {
-                DriverFailure::new(DriverErrorCode::ElementNotActionable, format!("{}: the element never stopped moving", call.label()))
-            }
-            _ => failure,
-        })?;
+        call.wait(BOUNDS_GAP.saturating_sub(ended.elapsed())).map_err(|failure| gave_up(failure, seen, placement, call))?;
     }
+}
+
+/// Why an element took no tap by the time the call ran out, from what was seen of it last.
+fn gave_up(failure: DriverFailure, seen: Option<Seen>, placement: Placement, call: &Call) -> DriverFailure {
+    if failure.code != DriverErrorCode::Timeout {
+        return failure;
+    }
+    if seen.is_none() {
+        return DriverFailure::new(DriverErrorCode::ElementNotFound, format!("{}: the element is gone from the screen", call.label()));
+    }
+    let why = match placement {
+        Placement::OutOfReach(_) => "the element is off the screen",
+        Placement::Blocked(_, Reach::Disabled) => "the element is disabled",
+        Placement::Blocked(..) => "something covers the element",
+        Placement::Moving | Placement::Still(_) => "the element never stopped moving",
+    };
+    let failure = DriverFailure::new(DriverErrorCode::ElementNotActionable, format!("{}: {why}", call.label()));
+    if matches!(placement, Placement::Blocked(_, Reach::Covered)) {
+        return failure.with_hint("answer the alert or close what is over it first");
+    }
+    failure
 }
 
 #[cfg(test)]

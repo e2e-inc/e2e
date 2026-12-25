@@ -325,7 +325,14 @@ impl AndroidSession {
     }
 
     pub(super) fn type_into_focus(&mut self, params: &TypeParams, call: &Call) -> Outcome<()> {
-        self.keys(&params.text, params.sensitive, params.key_delay_ms, call)
+        if params.sensitive {
+            return Err(DriverFailure::unsupported(format!(
+                "{}: a secret goes only into a field that is named, and never to whatever has the focus",
+                call.label()
+            ))
+            .with_hint("fill the field instead of typing into it"));
+        }
+        self.keys(&params.text, false, params.key_delay_ms, call)
     }
 
     /// Types with keys, and pastes what no key types. A paste goes over the clipboard, which a secret must not.

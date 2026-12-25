@@ -186,6 +186,21 @@ describe('observation', () => {
     expect(treeOnly.root.children).toHaveLength(1);
   });
 
+  it('fails an observation whose screenshot was cancelled or lost its handle, where a tree alone would hide that', async () => {
+    const h = harness();
+    await openHandle(h);
+    const controller = new AbortController();
+    h.fake.respond('screenshot', () => {
+      controller.abort();
+      throw new Refusal('ENGINE_FAILURE', 'screenshot failed');
+    });
+    await expect(h.handle.observe!({ pixels: true }, operation(controller.signal))).rejects.toMatchObject({ code: 'CANCELLED' });
+    h.fake.respond('screenshot', () => {
+      throw new Refusal('APP_NOT_OPEN', 'the app closed');
+    });
+    await expect(h.handle.observe!({ pixels: true }, operation())).rejects.toMatchObject({ code: 'INVALID_STATE' });
+  });
+
   it('withholds the pixels of a screen with a secure field when the image cannot be read or decoded, or when a secure field has no bounds', async () => {
     const h = harness();
     const headerOnly = encodePng({ width: 195, height: 422, channels: 4, pixels: new Uint8Array(195 * 422 * 4) }).subarray(0, 33);

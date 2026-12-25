@@ -169,6 +169,15 @@ describe('device provider recording', () => {
     expect(cloud.stopped).toHaveLength(1);
   });
 
+  it('leaves the recording to a later stop when the caller of the first one was already cancelled', async () => {
+    const cloud = recordingProvider();
+    const worker = await leasedWorker(cloud.impl);
+    await worker.handle.artifacts!.startVideo!(testCall());
+    await expect(worker.handle.artifacts!.stopVideo!(testCall(AbortSignal.abort()))).rejects.toMatchObject({ code: 'CANCELLED' });
+    expect(cloud.stopped).toEqual([]);
+    expect(await worker.handle.artifacts!.stopVideo!(testCall())).toHaveLength(1);
+  });
+
   it('stops a provider recording when the worker is disposed with its handle open', async () => {
     const cloud = recordingProvider();
     const worker = await leasedWorker(cloud.impl);

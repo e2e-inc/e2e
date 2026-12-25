@@ -346,7 +346,8 @@ pub fn alert_button(nodes: &[RawNode], action: AlertAction) -> Option<&RawNode> 
     // The part of an id in a prompt's own window, after the package that asks.
     let prompt_id =
         |node: &RawNode| node.identifier.as_deref()?.split_once(":id/").filter(|(package, _)| PROMPTS.contains(package)).map(|(_, name)| name.to_owned());
-    if shown().any(|node| prompt_id(node).is_some_and(|name| name.starts_with("permission_allow") || name.starts_with("permission_deny"))) {
+    const ANSWERS: [&str; 4] = ["permission_allow", "permission_deny", "permission_dont_allow", "permission_no_upgrade"];
+    if shown().any(|node| prompt_id(node).is_some_and(|name| ANSWERS.iter().any(|answer| name.starts_with(answer)))) {
         let names: &[&str] = match action {
             AlertAction::Accept => &[
                 "permission_allow_all",
@@ -356,7 +357,16 @@ pub fn alert_button(nodes: &[RawNode], action: AlertAction) -> Option<&RawNode> 
                 "permission_allow_selected",
                 "permission_allow_one_time",
             ],
-            AlertAction::Dismiss => &["permission_deny", "permission_deny_and_dont_ask_again", "permission_deny_dont_ask_again"],
+            AlertAction::Dismiss => &[
+                "permission_deny",
+                "permission_deny_and_dont_ask_again",
+                "permission_deny_dont_ask_again",
+                "permission_dont_allow_more_selected",
+                "permission_no_upgrade",
+                "permission_no_upgrade_and_dont_ask_again",
+                "permission_no_upgrade_one_time",
+                "permission_no_upgrade_one_time_and_dont_ask_again",
+            ],
         };
         return names.iter().find_map(|name| shown().find(|node| prompt_id(node).is_some_and(|id| id == *name || id.strip_suffix("_button") == Some(name))));
     }

@@ -188,7 +188,7 @@ pub fn ensure(cache: &Path, signing: Option<&Signing>, udid: Option<&str>, call:
     let scratch = cache.join(format!("{}.partial", artifact.key));
     // What an earlier build left when its process was killed.
     let _ = std::fs::remove_dir_all(&scratch);
-    let built = build(&artifact, &scratch, signing, call);
+    let built = build(&artifact, &scratch, signing, udid, call);
     let _ = std::fs::remove_dir_all(&scratch);
     built?;
     if !artifact.is_usable(udid) {
@@ -215,13 +215,22 @@ pub fn lock(path: &Path, call: &Call) -> Outcome<File> {
     }
 }
 
-fn arguments(project: &Path, output: &Path, signing: Option<&Signing>) -> Vec<String> {
+fn arguments(project: &Path, output: &Path, signing: Option<&Signing>, udid: Option<&str>) -> Vec<String> {
     let mut arguments: Vec<String> = ["build-for-testing", "-quiet", "-scheme", TARGET, "-project"].map(Into::into).into();
     arguments.extend([project.display().to_string(), "-derivedDataPath".into(), output.display().to_string()]);
     // The user's Xcode may put products in a folder of its own, and then not in the one above.
     arguments.push("-IDEBuildLocationStyle=Unique".into());
-    let platform = if signing.is_some() { "generic/platform=iOS" } else { "generic/platform=iOS Simulator" };
-    arguments.extend(["-destination", platform, "COMPILER_INDEX_STORE_ENABLE=NO", "DEBUG_INFORMATION_FORMAT=dwarf"].map(Into::into));
+    // Xcode registers only the phone it builds for.
+    let registers = udid.filter(|_| signing.is_some_and(|signing| signing.update_profiles));
+    let platform = registers.map_or_else(
+        || if signing.is_some() { "generic/platform=iOS".to_owned() } else { "generic/platform=iOS Simulator".to_owned() },
+        |udid| format!("id={udid}"),
+    );
+    arguments.extend(["-destination".into(), platform]);
+    if registers.is_some() {
+        arguments.extend(["-destination-timeout", "20", "-allowProvisioningDeviceRegistration"].map(Into::into));
+    }
+    arguments.extend(["COMPILER_INDEX_STORE_ENABLE=NO", "DEBUG_INFORMATION_FORMAT=dwarf"].map(Into::into));
     // A simulator runs on this Mac, whose chip may not be an iPhone's.
     let chip = if signing.is_none() && std::env::consts::ARCH == "x86_64" { "x86_64" } else { "arm64" };
     arguments.extend([format!("ARCHS={chip}"), "ONLY_ACTIVE_ARCH=NO".into()]);
@@ -234,7 +243,7 @@ fn arguments(project: &Path, output: &Path, signing: Option<&Signing>) -> Vec<St
     arguments
 }
 
-fn build(artifact: &Artifact, scratch: &Path, signing: Option<&Signing>, call: &Call) -> Outcome<()> {
+fn build(artifact: &Artifact, scratch: &Path, signing: Option<&Signing>, udid: Option<&str>, call: &Call) -> Outcome<()> {
     let project = scratch.join("source");
     for (path, content) in SOURCES {
         let path = project.join(path);
@@ -242,7 +251,7 @@ fn build(artifact: &Artifact, scratch: &Path, signing: Option<&Signing>, call: &
     }
     let output = scratch.join("output");
     let mut xcodebuild: Command = tool::xcode_tool("xcodebuild")?;
-    let ran = tool::run(xcodebuild.args(arguments(&project.join(format!("{TARGET}.xcodeproj")), &output, signing)), call)?;
+    let ran = tool::run(xcodebuild.args(arguments(&project.join(format!("{TARGET}.xcodeproj")), &output, signing, udid)), call)?;
     let products = output.join("Build/Products");
     let plan = std::fs::read_dir(&products)
         .ok()
@@ -333,17 +342,21 @@ mod tests {
     #[test]
     fn xcode_changes_the_apple_account_only_when_told_to() {
         let built = |update_profiles| {
-            arguments(Path::new("/p"), Path::new("/o"), Some(&Signing { team: "AAAAAAAAAA".into(), bundle_prefix: "dev.e2e.a".into(), update_profiles }))
+            let signing = Signing { team: "AAAAAAAAAA".into(), bundle_prefix: "dev.e2e.a".into(), update_profiles };
+            arguments(Path::new("/p"), Path::new("/o"), Some(&signing), Some("00008150-001A2B3C4D5E6F70"))
         };
+        let to = |arguments: &[String]| arguments[arguments.iter().position(|argument| argument == "-destination").unwrap() + 1].clone();
         assert!(!built(false).iter().any(|argument| argument.contains("rovisioning")));
-        assert!(built(true).contains(&"-allowProvisioningUpdates".into()));
+        assert_eq!(to(&built(false)), "generic/platform=iOS");
+        assert!(["-allowProvisioningUpdates", "-allowProvisioningDeviceRegistration"].iter().all(|flag| built(true).iter().any(|argument| argument == flag)));
+        assert_eq!(to(&built(true)), "id=00008150-001A2B3C4D5E6F70", "Xcode registers no phone for a generic build");
         assert!(built(false).contains(&"E2E_BUNDLE_PREFIX=dev.e2e.a".into()));
     }
 
     /// Xcode takes the setting only with its `=`.
     #[test]
     fn the_products_go_where_the_driver_looks_whatever_xcode_is_set_to() {
-        assert!(arguments(Path::new("/p"), Path::new("/o"), None).contains(&"-IDEBuildLocationStyle=Unique".into()));
+        assert!(arguments(Path::new("/p"), Path::new("/o"), None, None).contains(&"-IDEBuildLocationStyle=Unique".into()));
     }
 
     #[test]

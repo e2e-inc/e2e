@@ -38,6 +38,9 @@ const DEFAULTS: &str = "usr/bin/defaults";
 /// The settings all apps share, as `defaults` names them.
 const GLOBAL_DOMAIN: &str = "-g";
 
+const KEYBOARDS: &str = "AppleKeyboards";
+const KEYBOARDS_CHANGED: &str = "AppleKeyboardsPreferencesChangedNotification";
+
 /// The developer directory that `xcrun` uses.
 pub fn developer_dir() -> String {
     let chosen = std::env::var("DEVELOPER_DIR").ok().filter(|path| !path.is_empty());
@@ -91,7 +94,7 @@ pub enum Family {
     Tv,
 }
 
-fn family_of(product_family: i16) -> Option<Family> {
+fn family_of(product_family: i32) -> Option<Family> {
     match product_family {
         1 => Some(Family::Phone),
         2 => Some(Family::Pad),
@@ -224,8 +227,9 @@ impl Device {
     }
 
     /// Boots the device, or waits out a boot that runs. `early` runs as soon as the device takes connections, long before
-    /// the system finished starting.
+    /// the system finished starting, and not for a device that was up already, which another session may drive.
     pub fn boot(&self, call: &Call, early: impl FnOnce(&Self)) -> Outcome<()> {
+        let was_up = self.is_booted();
         // A device that is shutting down boots only once it is down.
         while !matches!(self.state(), SHUTDOWN | 2 | BOOTED) {
             call.wait(TICK)?;
@@ -243,7 +247,9 @@ impl Device {
         while !self.is_booted() {
             call.wait(TICK)?;
         }
-        early(self);
+        if !was_up {
+            early(self);
+        }
         while !self.finished_boot() {
             call.wait(TICK * 4)?;
         }
@@ -527,26 +533,67 @@ impl Device {
 
     /// The device's language and region as `defaults` writes them, or `None` for one that was never set.
     pub fn locale(&self, call: &Call) -> Outcome<LocaleSetting> {
+        Ok(LocaleSetting { languages: self.shared_setting("AppleLanguages", call)?, region: self.shared_setting("AppleLocale", call)? })
+    }
+
+    fn shared_setting(&self, key: &str, call: &Call) -> Outcome<Option<String>> {
         // `defaults` fails for a key that is not there.
-        let read = |key| {
-            let text = self.run_tool(DEFAULTS, &["read", GLOBAL_DOMAIN, key], call).ok();
-            call.check().map(|()| text.map(|text| text.trim().to_owned()).filter(|text| !text.is_empty()))
-        };
-        Ok(LocaleSetting { languages: read("AppleLanguages")?, region: read("AppleLocale")? })
+        let text = self.run_tool(DEFAULTS, &["read", GLOBAL_DOMAIN, key], call).ok();
+        call.check().map(|()| text.map(|text| text.trim().to_owned()).filter(|text| !text.is_empty()))
+    }
+
+    fn set_shared_setting(&self, key: &str, value: Option<&str>, call: &Call) -> Outcome<()> {
+        match value {
+            Some(value) => self.run_tool(DEFAULTS, &["write", GLOBAL_DOMAIN, key, value], call).map(drop),
+            None => {
+                // Refused when the key is not there, which is what was asked for.
+                let _ = self.run_tool(DEFAULTS, &["delete", GLOBAL_DOMAIN, key], call);
+                call.check()
+            }
+        }
     }
 
     pub fn set_locale(&self, setting: &LocaleSetting, call: &Call) -> Outcome<()> {
-        for (key, value) in [("AppleLanguages", &setting.languages), ("AppleLocale", &setting.region)] {
-            match value {
-                Some(value) => self.run_tool(DEFAULTS, &["write", GLOBAL_DOMAIN, key, value], call).map(drop)?,
-                None => {
-                    // Refused when the key is not there, which is what was asked for.
-                    let _ = self.run_tool(DEFAULTS, &["delete", GLOBAL_DOMAIN, key], call);
-                    call.check()?;
-                }
+        self.set_shared_setting("AppleLanguages", setting.languages.as_deref(), call)?;
+        self.set_shared_setting("AppleLocale", setting.region.as_deref(), call)
+    }
+
+    /// The keyboards of Settings > General > Keyboard as `defaults` writes them, or `None` when they follow the language.
+    pub fn keyboards(&self, call: &Call) -> Outcome<Option<String>> {
+        self.shared_setting(KEYBOARDS, call)
+    }
+
+    pub fn set_keyboards(&self, keyboards: Option<&str>, call: &Call) -> Outcome<()> {
+        self.set_shared_setting(KEYBOARDS, keyboards, call)?;
+        self.post(KEYBOARDS_CHANGED)
+    }
+
+    /// Lets a key type what it does on a US keyboard, whatever the language. The keyboard on the screen stays the one of
+    /// `keyboards`, or of the language where that is `None`.
+    pub fn set_us_keys(&self, keyboards: Option<&str>, call: &Call) -> Outcome<()> {
+        let modes = match keyboards {
+            Some(keyboards) => listed(keyboards),
+            None => {
+                let languages = self.shared_setting("AppleLanguages", call)?.unwrap_or_default();
+                let modes = listed(&languages).into_iter().flat_map(|language| self.default_keyboards(&language));
+                modes.chain(["emoji".into()]).collect()
             }
-        }
-        Ok(())
+        };
+        self.set_keyboards(Some(&with_us_keys(&modes)), call)
+    }
+
+    /// The keyboards iOS has for a language such as `de-DE` before the user picks any.
+    fn default_keyboards(&self, language: &str) -> Vec<String> {
+        guarded(|| {
+            let name = language.split('-').next()?;
+            let file = self.runtime_root()?.join(format!("System/Library/TextInput/TextInput_{name}.bundle/InputMode_{name}.plist"));
+            let url = file_url(&file.to_string_lossy());
+            let modes: Option<Id> = unsafe { msg_send![class!(NSDictionary), dictionaryWithContentsOfURL: &*url] };
+            let defaults = entry(as_dict(modes.as_deref()?)?, "UIKeyboardDefaultLanguageInputModes")?;
+            let modes = broader(&language.replace('-', "_")).find_map(|language| entry(as_dict(&defaults)?, language))?;
+            Some(modes.downcast_ref::<NSArray>()?.iter().filter_map(|mode| mode.downcast_ref::<NSString>().map(ToString::to_string)).collect())
+        })
+        .unwrap_or_default()
     }
 
     /// Stops the system from changing what is typed: `"` into a curly quote, `--` into a dash, two spaces into a period,
@@ -569,7 +616,7 @@ impl Device {
         for (key, value) in SWITCHES.map(|key| (key, "NO")).into_iter().chain([(LESSON_SEEN, "YES")]) {
             self.run_tool(DEFAULTS, &["write", DOMAIN, key, "-bool", value], call)?;
         }
-        self.post("AppleKeyboardsPreferencesChangedNotification")?;
+        self.post(KEYBOARDS_CHANGED)?;
         self.post("AppleKeyboardsSettingsChangedNotification")
     }
 
@@ -721,6 +768,41 @@ impl LocaleSetting {
         let region = region.split('@').next().unwrap_or(region);
         Some(region.replace('_', "-")).filter(|tag| !tag.is_empty())
     }
+}
+
+/// The items of a list of strings as `defaults` writes it.
+fn listed(list: &str) -> Vec<String> {
+    let items = list.trim().trim_start_matches('(').trim_end_matches(')').split(',');
+    items.map(|item| item.trim().trim_matches('"').to_owned()).filter(|item| !item.is_empty()).collect()
+}
+
+/// `zh_Hans_CN`, `zh_Hans`, and `zh`.
+fn broader(language: &str) -> impl Iterator<Item = &str> {
+    std::iter::successors(Some(language), |language| language.rsplit_once('_').map(|(broader, _)| broader))
+}
+
+/// These keyboards, each with the keys of a US one. A keyboard that makes one character of several keys, as Pinyin, Kana,
+/// Telex, and Hangul do, would still change what is typed, as would the Thai one, which curls quotes, so English takes its place.
+fn with_us_keys(modes: &[String]) -> String {
+    let mut list: Vec<String> = Vec::new();
+    for mode in modes {
+        let (name, options) = mode.split_once('@').unwrap_or((mode, ""));
+        let mode = match name {
+            "emoji" => mode.clone(),
+            _ if name.contains('-') || matches!(name, "ko_KR" | "th_TH") => "en_US@hw=US".into(),
+            _ => {
+                let options = options.split(';').filter(|option| !option.is_empty() && !option.starts_with("hw="));
+                format!("{name}@{}", options.chain(["hw=US"]).collect::<Vec<_>>().join(";"))
+            }
+        };
+        if !list.contains(&mode) {
+            list.push(mode);
+        }
+    }
+    if list.iter().all(|mode| mode == "emoji") {
+        list.insert(0, "en_US@hw=US".into());
+    }
+    format!("(\"{}\")", list.join("\",\""))
 }
 
 /// The names CoreSimulator knows a permission by. `simctl`'s short ones are refused.
@@ -973,6 +1055,17 @@ mod tests {
         for bad in ["", "fr_FR", "fr-", "\"; rm", "a-b-c-d"] {
             assert_eq!(LocaleSetting::from_tag(bad).expect_err(bad).code, DriverErrorCode::InvalidArgument, "{bad}");
         }
+    }
+
+    #[test]
+    fn every_keyboard_gets_us_keys_and_none_that_composes_stays() {
+        let us = |list: &str| with_us_keys(&listed(list));
+        let set = "(\n    \"de_DE@sw=QWERTZ-German;hw=Automatic\",\n    \"hi_Latn@ml=103\",\n    emoji\n)";
+        assert_eq!(us(set), "(\"de_DE@sw=QWERTZ-German;hw=US\",\"hi_Latn@ml=103;hw=US\",\"emoji\")");
+        assert_eq!(us(&us(set)), us(set));
+        assert_eq!(us("(\"ja_JP-Kana\",\"ko_KR@sw=Korean\",\"th_TH\",emoji,en_US)"), "(\"en_US@hw=US\",\"emoji\")");
+        assert_eq!(us("(emoji)"), "(\"en_US@hw=US\",\"emoji\")", "a language with no keyboard of its own");
+        assert_eq!(broader("zh_Hans_CN").collect::<Vec<_>>(), ["zh_Hans_CN", "zh_Hans", "zh"]);
     }
 
     #[test]

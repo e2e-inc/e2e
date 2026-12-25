@@ -179,6 +179,13 @@ fn an_element_that_is_disabled_or_covered_is_waited_for_and_never_tapped() {
         assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotActionable, false));
         assert!(failure.message.contains(why), "{}", failure.message);
     }
+    // The call runs out inside a read, with one behind it.
+    let mut first = true;
+    let late = || if std::mem::take(&mut first) { Ok(shut(Reach::Covered)) } else { Err(DriverFailure::new(DriverErrorCode::Timeout, "tap: out of time")) };
+    let failure = wait_until_in_place(VIEWPORT, &call(Duration::from_secs(60)), late).expect_err("it is covered");
+    assert_eq!((failure.code, failure.message.as_str()), (DriverErrorCode::ElementNotActionable, "tap: something covers the element"));
+    let unread = || Err(DriverFailure::new(DriverErrorCode::Timeout, "tap: out of time"));
+    assert_eq!(wait_until_in_place(VIEWPORT, &call(Duration::from_secs(60)), unread).expect_err("nothing was seen").code, DriverErrorCode::Timeout);
     // The alert over it closes after a few reads.
     let mut reads = 0;
     let uncovered = || {

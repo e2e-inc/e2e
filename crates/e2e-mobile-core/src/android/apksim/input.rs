@@ -1,6 +1,6 @@
 //! Touches, keys, and text.
 
-use super::secrets::kind_in;
+use super::secrets::{LASTS, is_secret, kind_in};
 use super::session::ApksimSession;
 use super::tree::{Field, Limits, Views};
 use crate::android::CLEANUP;
@@ -157,7 +157,7 @@ impl ApksimSession {
     }
 
     pub(super) fn fill_field(&mut self, params: &FillParams, call: &Call) -> Outcome<()> {
-        refuse_secret(params.sensitive, call)?;
+        refuse_secret(params.sensitive && !params.text.is_empty(), call)?;
         let at = self.aim(params.point, params.target.as_ref(), call)?;
         let before = self.look(Limits::default(), call)?;
         let starts = self.ime(call)?.starts;
@@ -188,6 +188,11 @@ impl ApksimSession {
 
     fn replace_text(&mut self, params: &FillParams, was: Option<Field>, at: Point, starts: u64, call: &Call) -> Outcome<()> {
         let field = self.wait_for_focus(was, at, starts, call)?;
+        let kind = self.ime(call)?.kind;
+        if let Some(key) = field.field.key.as_ref().filter(|_| is_secret(kind)) {
+            self.secrets.learn(key, kind);
+        }
+        refuse_secret(!params.text.is_empty() && (is_secret(kind) || self.secrets.is_password(&field.field)), call)?;
         if !field.text.is_empty() {
             self.control.deliver(&format!("input delete {ALL} {ALL}"), || refused(call), call)?;
             // That spares a selection, which is a word after a second tap, and all of the text in a field that selects it.
@@ -254,9 +259,14 @@ impl ApksimSession {
     }
 
     pub(super) fn type_into_focus(&mut self, params: &TypeParams, call: &Call) -> Outcome<()> {
-        refuse_secret(params.sensitive, call)?;
+        let secret = |is: bool| refuse_secret(is && !params.text.is_empty(), call);
+        secret(params.sensitive)?;
         let before = focused(&self.look(Limits::default(), call)?);
-        if self.ime(call)?.kind == 0 {
+        secret(before.as_ref().is_some_and(|before| self.secrets.is_password(&before.field)))?;
+        // The type may still be the last field's.
+        let kind = call.until(LASTS, POLL, || Ok(Some(self.ime(call)?.kind).filter(|kind| !is_secret(*kind))))?;
+        secret(kind.is_none())?;
+        if kind == Some(0) {
             return Err(refused(call));
         }
         let kind = self.send_text(&params.text, params.key_delay_ms, call)?;
