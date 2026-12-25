@@ -85,6 +85,8 @@ function formatWithin(value: unknown, open: Set<Error>): string {
   }
 }
 
+const CREDENTIAL_HEADERS = new Set(['authorization', 'proxy-authorization', 'cookie', 'set-cookie']);
+
 function inspectsAs(text: () => string): object {
   return { [inspect.custom]: text };
 }
@@ -93,6 +95,11 @@ function forInspect(value: unknown, seen: Map<object, unknown>, open: Set<Error>
   if (typeof value !== 'object' || value === null) return value;
   if (vitestExpect().isAsymmetric(value)) return inspectsAs(() => describeMatcher(value));
   if (isError(value)) return inspectsAs(() => describeError(value, open));
+  if (typeof Headers === 'function' && value instanceof Headers) {
+    const copy = new Headers();
+    value.forEach((nested, name) => copy.append(name, CREDENTIAL_HEADERS.has(name) ? '[redacted]' : nested));
+    return copy;
+  }
   if (types.isDataView(value)) {
     return inspectsAs(() => inspect(new Uint8Array(value.buffer, value.byteOffset, value.byteLength), INSPECT_OPTIONS).replace(/^Uint8Array/, 'DataView'));
   }

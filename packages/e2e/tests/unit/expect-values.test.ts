@@ -224,6 +224,10 @@ describe('value matchers', () => {
     failsWith(() => e2eExpect(new URLSearchParams('page=1')).toEqual(new URLSearchParams('page=2')), /'page' => '1'.*to equal.*'page' => '2'/);
     failsWith(() => e2eExpect({ headers: new Headers({ accept: 'text/html' }) }).toMatchObject({ headers: new Headers({ accept: 'application/json' }) }), /text\/html.*to match object.*application\/json/);
     failsWith(() => e2eExpect({ body: form('A') }).toMatchObject({ body: form('B') }), /sku: 'A'.*to match object.*sku: 'B'/);
+    failsWith(
+      () => e2eExpect(new Headers([['Accept', 'text/html'], ['Authorization', 'Bearer sk-1'], ['Cookie', 'sid=2'], ['Set-Cookie', 'a=1'], ['Set-Cookie', 'b=2']])).toEqual(new Headers({ accept: 'text/plain' })),
+      /^expected Headers \{ accept: 'text\/html', authorization: '\[redacted\]', cookie: '\[redacted\]', 'set-cookie': '\[redacted\], \[redacted\]' \} to equal Headers \{ accept: 'text\/plain' \}$/,
+    );
     failsWith(() => e2eExpect({ path: /cart/g }).toEqual({ path: /cart/i }), /"\/cart\/g".*to equal.*"\/cart\/i"/);
   });
 
