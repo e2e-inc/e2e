@@ -41,9 +41,27 @@ describe('explainModuleError', () => {
     expect(explainModuleError(subpath, importer)).toContain('; add it to the project: bun add -d @e2e-dev/web');
   });
 
-  it('leaves relative and absolute module paths to the loader message', () => {
+  it('leaves relative and absolute module paths to the loader message, and explains path aliases instead of suggesting npm install', () => {
     const cause = nodeError('ERR_MODULE_NOT_FOUND', `Cannot find module '${path.join(dir, 'helpers.js')}' imported from ${importer}`);
     expect(explainModuleError(cause, importer)).toBe(cause.message);
+    for (const alias of ['@/lib/auth', '~/utils']) {
+      const missing = nodeError('ERR_MODULE_NOT_FOUND', `Cannot find package '${alias}' imported from ${importer}`);
+      const explained = explainModuleError(missing, importer);
+      expect(explained).toContain('"compilerOptions.paths" in tsconfig.json');
+      expect(explained).not.toContain('npm install');
+    }
+  });
+
+  it.each([
+    [new ReferenceError('module is not defined in ES module scope'), 'export default'],
+    [new ReferenceError('require is not defined in ES module scope'), 'import ... from'],
+    [new ReferenceError('__dirname is not defined in ES module scope'), 'import.meta.dirname'],
+    [new SyntaxError('Cannot use import statement outside a module'), '"type": "module"'],
+    [nodeError('ERR_IMPORT_ATTRIBUTE_MISSING', 'Module "./data.json" needs an import attribute of "type: json"'), "with { type: 'json' }"],
+    [nodeError('ERR_UNSUPPORTED_DIR_IMPORT', "Directory import './helpers' is not supported"), './dir/index.ts'],
+    [nodeError('ERR_UNSUPPORTED_ESM_URL_SCHEME', 'Only URLs with a scheme in: file, data, and node are supported'), 'pathToFileURL'],
+  ])('adds an actionable ESM fix for %s', (cause, expected) => {
+    expect(explainModuleError(cause, importer)).toContain(expected);
   });
 
   it('lists the subpaths a package exports and suggests the closest one', () => {

@@ -90,7 +90,7 @@ function run(command: string, args: readonly string[], { signal, capture = false
 async function runAsRoot(args: readonly string[], signal: AbortSignal): Promise<void> {
   const [command, ...rest] = process.getuid?.() === 0 ? args : ['sudo', 'env', 'DEBIAN_FRONTEND=noninteractive', ...args];
   const { code } = await run(command!, rest, { signal });
-  if (code !== 0) throw new InfrastructureError('BROWSER_INSTALL_FAILED', `"${args.slice(0, 2).join(' ')}" exited with code ${String(code)} while installing the system libraries the browser needs`);
+  if (code !== 0) throw new InfrastructureError('BROWSER_INSTALL_FAILED', `"${args.slice(0, 2).join(' ')}" exited with code ${String(code)} while installing the system libraries the browser needs; fix the package manager error and re-run "e2e doctor"`);
 }
 
 export async function installLinuxDependencies(names: readonly BrowserName[], log: (line: string) => void, signal: AbortSignal): Promise<void> {
@@ -109,7 +109,7 @@ export async function installLinuxDependencies(names: readonly BrowserName[], lo
     return undefined;
   });
   if (apt?.code !== 0) {
-    throw new InfrastructureError('BROWSER_INSTALL_FAILED', '--with-deps needs apt-get, which this system does not have; install the system libraries the browser needs with the package manager of this system');
+    throw new InfrastructureError('BROWSER_INSTALL_FAILED', '--with-deps needs apt-get, which this system does not have; install the system libraries the browser needs with the package manager of this system, then run "e2e doctor" to verify');
   }
   await runAsRoot(['apt-get', 'update'], signal);
   const { stdout } = await run('apt-cache', ['show', ...required.flat(), ...optional], { signal, capture: true });

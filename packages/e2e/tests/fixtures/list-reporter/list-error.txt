@@ -3,6 +3,7 @@
 
  ERROR  configuration error INVALID_CONFIG (config)
 unknown config key "nope"
+Hint: Run `e2e doctor` to check your config, runtime, and targets.
 
 
  Test Files  no test files

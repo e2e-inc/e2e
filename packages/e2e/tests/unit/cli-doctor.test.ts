@@ -1,7 +1,7 @@
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { doctor, type DoctorOptions, type DoctorReport } from '../../src/cli/doctor.ts';
+import { doctor, formatDoctorReport, type DoctorOptions, type DoctorReport } from '../../src/cli/doctor.ts';
 import { cancelledError } from '@e2e-dev/core/lib/internal/time';
 import { withProcessOutput } from '../../src/run/process-output.ts';
 import { processSecrets } from '@e2e-dev/core/lib/run/secrecy';
@@ -67,6 +67,46 @@ describe('doctor', () => {
       status: 'fail',
       code: 'ENGINE_FAILURE',
       message: 'engine "slow" did not finish its checks within 100ms',
+    });
+    expect(formatDoctorReport(report)).toContain('1 check failed - fix the ✗ items above and re-run e2e doctor');
+  });
+
+  it('uses options.env for gateway keys and includes the login command when a stored OAuth file is unreadable', async () => {
+    const project = createProject({
+      'e2e.config.ts': `import { defineEngine } from '../../../src/engine/index.ts';
+import { createScriptedInstance, scriptedResult } from '../../helpers/scripted-model.ts';
+import { withLogin } from '../../../src/oauth/login-model.ts';
+
+const engine = defineEngine({
+  name: 'plain',
+  version: '1.0.0',
+  platform: 'fake',
+  appIdentity: () => 'plain',
+  start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }),
+});
+const gated = createScriptedInstance('gateway', 'openai/answers', async () => scriptedResult([{ type: 'text', text: 'OK' }], 'stop'));
+const signed = withLogin(createScriptedInstance('openai', 'gpt-5', async () => scriptedResult([{ type: 'text', text: 'OK' }], 'stop')), 'openai');
+
+export default {
+  tests: 'tests/**/*.e2e.ts',
+  targets: [{ name: 'plain', engine }],
+  agents: { default: { model: gated }, oauth: { model: signed } },
+};
+`,
+    });
+    projects.push(project);
+    const configHome = path.join(project.dir, 'cfg');
+    mkdirSync(path.join(configHome, 'e2e'), { recursive: true });
+    writeFileSync(path.join(configHome, 'e2e', 'oauth.json'), '{not-json');
+
+    const report = await run(project, new AbortController().signal, {
+      env: { XDG_CONFIG_HOME: configHome, AI_GATEWAY_API_KEY: 'vck_from_options_env' },
+    });
+    expect(report.checks.find((check) => check.agent === 'default')).toMatchObject({ status: 'unknown' });
+    expect(report.checks.find((check) => check.agent === 'oauth')).toMatchObject({
+      status: 'fail',
+      code: 'MODEL_UNAVAILABLE',
+      message: expect.stringContaining('npx e2e login openai'),
     });
   });
 });

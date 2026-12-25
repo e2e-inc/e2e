@@ -15,17 +15,25 @@ const ownRequire = createRequire(import.meta.url);
 let transform: typeof OxcTransform | undefined;
 let parser: typeof OxcParser | undefined;
 
+function oxcLoadFix(name: 'oxc-transform' | 'oxc-parser', cause: unknown): string {
+  const full = cause instanceof Error ? cause.message : String(cause);
+  const reason = full.split('\n')[0];
+  const platform = `${process.platform}-${process.arch}`;
+  if (/Cannot find native binding/.test(full)) {
+    return `its native binding for ${platform} (@${name}/binding-${platform}*) is not installed. npm skips it with --omit=optional, or when package-lock.json was written on another platform (npm/cli#4828): install again without --omit=optional, or delete package-lock.json and node_modules and run npm install`;
+  }
+  const dllFailed = process.platform === 'win32' && ((cause as { code?: unknown } | undefined)?.code === 'ERR_DLOPEN_FAILED' || /The specified module could not be found/i.test(full));
+  if (dllFailed) {
+    return `its native binding could not load on Windows (${reason}). Install the Microsoft Visual C++ Redistributable (x64) and reinstall dependencies without --omit=optional`;
+  }
+  return `it could not be loaded (${reason})`;
+}
+
 function loadOxc(name: 'oxc-transform' | 'oxc-parser'): unknown {
   try {
     return ownRequire(name);
   } catch (cause) {
-    const reason = (cause instanceof Error ? cause.message : String(cause)).split('\n')[0];
-    const missingBinding = /Cannot find native binding/.test(String((cause as Error | undefined)?.message));
-    const platform = `${process.platform}-${process.arch}`;
-    const fix = missingBinding
-      ? `its native binding for ${platform} (@${name}/binding-${platform}*) is not installed. npm skips it with --omit=optional, or when package-lock.json was written on another platform (npm/cli#4828): install again without --omit=optional, or delete package-lock.json and node_modules and run npm install`
-      : `it could not be loaded (${reason})`;
-    throw new InfrastructureError('TYPESCRIPT_COMPILER_UNAVAILABLE', `e2e compiles TypeScript with oxc, and ${fix}`, { cause });
+    throw new InfrastructureError('TYPESCRIPT_COMPILER_UNAVAILABLE', `e2e compiles TypeScript with oxc, and ${oxcLoadFix(name, cause)}`, { cause });
   }
 }
 

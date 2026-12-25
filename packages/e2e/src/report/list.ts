@@ -1164,6 +1164,8 @@ export class ListReporter {
       );
       for (const line of bounded(error.message).split('\n')) this.print(pc.red(line));
       this.printFailureLocation(error.stack);
+      const hint = runErrorHint(error);
+      if (hint !== undefined) this.print(pc.dim(`Hint: ${hint}`));
       this.print('');
     }
   }
@@ -1259,5 +1261,23 @@ function setupWording(step: SetupStep): { rowSubject: string; verb: string; subj
       };
     case 'service':
       return { rowSubject: bounded(step.name), verb: 'starting', subject: bounded(step.label), done: 'ready' };
+  }
+}
+
+function runErrorHint(error: { readonly code: string; readonly message: string }): string | undefined {
+  if (error.message.includes('e2e doctor')) return undefined;
+  switch (error.code) {
+    case 'INVALID_CONFIG':
+      return 'Run `e2e doctor` to check your config, runtime, and targets.';
+    case 'CONFIG_LOAD_FAILED':
+      return 'Run `e2e doctor` to verify your runtime and config setup.';
+    case 'BROWSER_INSTALL_FAILED':
+      return 'Run `e2e doctor` to check browser installation and system dependencies.';
+    case 'COLLECTION_ERROR':
+      return 'Fix the error above, then run `e2e list` to verify test discovery (or `e2e doctor` to check your setup).';
+    case 'NO_TESTS':
+      return error.message.includes('e2e list') ? undefined : 'Run `e2e list` to inspect discovered test files and selection filters.';
+    default:
+      return undefined;
   }
 }

@@ -1,4 +1,6 @@
 
+import { existsSync } from 'node:fs';
+import path from 'node:path';
 import { suggestionNote } from '@e2e-dev/core/lib/internal/suggest';
 import type { ResolvedConfig, ResolvedTarget } from '../config/project.ts';
 import { sameTests } from '../config/targets.ts';
@@ -25,6 +27,18 @@ export function nameFiles(files: readonly string[]): string {
   const shown = files.slice(0, MAX_NAMED_FILES).join(', ');
   const rest = files.length - MAX_NAMED_FILES;
   return rest > 0 ? `${shown} and ${rest} more` : shown;
+}
+
+function suggestedGlob(files: readonly string[], suffix: string): string {
+  const dirs = new Set(files.map((file) => (file.includes('/') ? file.slice(0, file.indexOf('/')) : '')));
+  const [only] = dirs;
+  return dirs.size === 1 && only !== undefined && only !== '' ? `${only}/**/*${suffix}` : `**/*${suffix}`;
+}
+
+function existingOutsideGlobNote(projectRoot: string, positional: string, globsLabel: string, globs: string): string {
+  const candidate = positional.replace(/:[1-9]\d*$/u, '');
+  if (candidate === '' || !existsSync(path.resolve(projectRoot, candidate))) return '';
+  return ` (exists, but does not match ${globsLabel}: ${globs})`;
 }
 
 function testsSetting(own: readonly string[], targetCount: number): string {
@@ -77,15 +91,23 @@ export function describeNoTests(
       const glob = own.length === 0 ? `a glob such as "tests/**/*${javascript}"` : 'a glob that matches';
       return `${where}; found ${nameFiles(nearMisses)}, which the pattern does not match: set ${setting} to ${glob}`;
     }
+    if (nearMisses.length > 0 && nearMisses.every((file) => file.endsWith('.e2e.ts'))) {
+      const glob = own.length === 0 ? `"${suggestedGlob(nearMisses, '.e2e.ts')}"` : 'a glob that matches';
+      return `${where}; found ${nameFiles(nearMisses)}, which the pattern does not match: set ${setting} to ${glob}`;
+    }
     if (nearMisses.length > 0) {
       return `${where}; found ${nameFiles(nearMisses)}, which the pattern does not match: rename to *.e2e.ts, or set ${setting} to a glob that matches`;
     }
     return `${where}; create a test file such as tests/example.e2e.ts, or set ${setting}`;
   }
   if (!files.some((file) => file.selected) && unmatchedPositionals.length > 0) {
+    const globs = [...new Set(lists.flatMap((list) => list.tests))].map((glob) => `"${glob}"`).join(', ');
     const baseNames = discovered.map((file) => file.slice(file.lastIndexOf('/') + 1));
     const named = unmatchedPositionals
-      .map((positional) => `${positional}${excludedNote(positional) || suggestionNote(positional, discovered) || suggestionNote(positional, baseNames)}`)
+      .map(
+        (positional) =>
+          `${positional}${excludedNote(positional) || existingOutsideGlobNote(config.projectRoot, positional, globsLabel, globs) || suggestionNote(positional, discovered) || suggestionNote(positional, baseNames)}`,
+      )
       .join(', ');
     return `no test file matched ${named}; ${globsLabel} discovered ${nameFiles(discovered)}`;
   }

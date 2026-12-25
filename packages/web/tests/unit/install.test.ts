@@ -201,7 +201,22 @@ describe('installBrowsers', () => {
     expect(message).toContain('fetch failed (getaddrinfo ENOTFOUND)');
     expect(message).toContain('set NODE_USE_ENV_PROXY=1 to download through HTTPS_PROXY');
     expect(message).toContain('run "npx @e2e-dev/web install chromium"');
+    expect(message).toContain('verify with "e2e doctor"');
     expect(readdirSync(cache)).toEqual([]);
+  });
+
+  it.each([
+    ['TLS inspection', Object.assign(new Error('unable to verify the first certificate'), { code: 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' }), 'NODE_USE_SYSTEM_CA=1'],
+    ['disk full', Object.assign(new Error('no space left'), { code: 'ENOSPC' }), 'E2E_BROWSERS_PATH'],
+    ['locked cache', Object.assign(new Error('operation not permitted'), { code: 'EPERM' }), 'check write permissions'],
+    ['network error without proxy', new Error('getaddrinfo ENOTFOUND'), 'E2E_DOWNLOAD_HOST'],
+  ])('adds a targeted fix for %s failures', async (_label, cause, expected) => {
+    retryAtOnce();
+    serve(() => { throw new TypeError('fetch failed', { cause }); });
+    await expect(installBrowsers(['chromium'], context())).rejects.toMatchObject({
+      code: 'BROWSER_INSTALL_FAILED',
+      message: expect.stringContaining(expected),
+    });
   });
 
   it.each([
