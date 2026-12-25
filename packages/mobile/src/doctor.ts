@@ -69,12 +69,12 @@ export async function mobileDoctor(runtime: MobileRuntime, info: DoctorInfo): Pr
       await runtime.ensureDaemon(info.signal);
     } catch (cause) {
       if (info.signal.aborted) throw cause;
-      const build = await buildCheck(options, info, async () => 'unknown');
       const conflict = versionConflict(cause);
       if (conflict !== undefined) {
-        return [{ id: 'daemon-version', status: 'fail', message: `${conflict} Set AGENT_DEVICE_STATE_DIR to a separate directory for e2e doctor and e2e run.` }, ...build];
+        return [{ id: 'daemon-version', status: 'fail', message: `${conflict} Set AGENT_DEVICE_STATE_DIR to a separate directory for e2e doctor and e2e run.` }, ...(await buildCheck(options, info, async () => 'unknown'))];
       }
-      return [{ id: 'agent-device', status: 'fail', message: daemonFailureMessage(options.platform, cause) }, ...build];
+      if (isAgentDeviceError(cause) && cause.details?.reason === 'daemon-incompatible') throw cause;
+      return [{ id: 'agent-device', status: 'fail', message: daemonFailureMessage(options.platform, cause) }, ...(await buildCheck(options, info, async () => 'unknown'))];
     }
   }
   const client = createClient(found !== undefined ? 'e2e-doctor' : options.session ?? 'e2e-doctor');
