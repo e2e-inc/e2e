@@ -557,10 +557,13 @@ describe('StepTraceSession', () => {
   it('takes checks the recording cannot keep as sent unless the screen contradicts one, and only asks for a correction it could save', async () => {
     const pay: SemanticNode = { ref: { id: 'pay', revision: 'r1' }, role: 'button', name: 'Pay invoice', text: 'Pay' };
     const payShown = { role: 'button', name: 'Pay invoice', check: 'visible' };
+    const status: SemanticNode = { ref: { id: 'status', revision: 'r1' }, role: 'cell', text: 'Pending' };
+    const row: SemanticNode = { ref: { id: 'row', revision: 'r1' }, role: 'row', children: [status] };
+    const inRow = (expected: string) => ({ node: 'status', check: 'exact', expected });
     const unknownNode = [{ node: 'gone', check: 'exact', expected: 'saved' }];
     const open = async () => {
       const cache = fakeContext(noEntry.store.read);
-      const host = makeHost(Array<string>(3).fill('/form'), [[pay], [pay, savedMarker]]);
+      const host = makeHost(Array<string>(3).fill('/form'), [[pay], [pay, savedMarker, row, status]]);
       const screen: { latest?: Awaited<ReturnType<typeof host.observe>>; complete: boolean } = { complete: true };
       const session = makeSession(cache, { ...host, latest: () => screen.latest, get traceEligible() { return screen.complete; } });
       await session.begin();
@@ -577,8 +580,9 @@ describe('StepTraceSession', () => {
     const notShown = { ...savedCheck, expected: 'paid' };
     const untouched = await open();
     await untouched.look();
-    expect(untouched.session.recordChecks([...unknownNode, savedCheck, payShown])).toEqual([]);
+    expect(untouched.session.recordChecks([...unknownNode, savedCheck, payShown, inRow('Pending')])).toEqual([]);
     expect(untouched.session.verifyOnly).toBe(false);
+    expect(untouched.session.recordChecks([inRow('Paid')])).toBe('check 1 (exact) failed');
     expect(untouched.session.recordChecks([...unknownNode, notShown])).toBe('check 2 (exact) failed');
     expect(untouched.session.verifyOnly).toBe(true);
 
@@ -614,6 +618,19 @@ describe('StepTraceSession', () => {
     expect(typeof disproved.session.recordChecks([notShown])).toBe('string');
     await disproved.session.conclude('passed', 'paid');
     expect(disproved.cache.staged.some((entry) => entry.kind === 'write')).toBe(false);
+
+    const emptyList = await open();
+    tap(emptyList.session);
+    emptyList.session.recordGap('read_inbox');
+    expect(emptyList.session.recordChecks([])).toEqual([]);
+    await emptyList.session.conclude('passed', 'paid');
+    expect(emptyList.cache.staged.some((entry) => entry.kind === 'write')).toBe(false);
+
+    const returned = await open();
+    tap(returned.session);
+    returned.session.recordGap('read_inbox');
+    await returned.session.conclude('passed', 'paid', undefined, [notShown]);
+    expect(returned.cache.staged.some((entry) => entry.kind === 'write')).toBe(false);
   });
 
   it.each(['/home', '/billing'])('does not save a result already showing before the final action from %s', async (start) => {

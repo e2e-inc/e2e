@@ -1,4 +1,4 @@
-import { alertDigest, bindRowChecks, checkFailure, checksHold, contradictedCheck, matchesPattern, readChecks, type ReplayCheck, type RowTap, unexpectedAlert, unrelatedHeading } from '../cache/checks.ts';
+import { alertDigest, bindRowChecks, checkFailure, checksHold, contradictedCheck, matchesPattern, readChecks, type ReplayCheck, type RowTap, type ScopedCheck, unexpectedAlert, unrelatedHeading } from '../cache/checks.ts';
 import type { AgentCacheContext, ClaimedKey, TraceStep } from '../cache/context.ts';
 import { decideTraceReplay, opensWithNavigate, type TraceReplayMissReason } from '../cache/decide.ts';
 import { sameRoute } from '../cache/route.ts';
@@ -265,36 +265,42 @@ export class StepTraceSession {
   }
 
   recordChecks(proposal: unknown): readonly ReplayCheck[] | string {
-    this.tookChecksAsSent = true;
+    const sent: readonly unknown[] = Array.isArray(proposal) ? proposal : [];
+    this.tookChecksAsSent = sent.length > 0;
     const screen = this.host.latest?.();
     if (screen?.kind !== 'semantic') return [];
     const nodes = redactNodesAgain(screen.nodes, this.redaction);
-    const parents = parentsOf(nodes);
-    const located = Array.isArray(proposal) ? proposal.map((item: unknown) => {
-      if (!isPlainObject(item) || !('node' in item)) return item;
-      const { node: id, check, expected, ...extra } = item;
-      if (typeof id !== 'string' || Object.keys(extra).length || check === 'count' || check === 'hidden') return undefined;
-      const node = nodes.get(id.replace(/^#/u, ''));
-      if (!node || node.states?.hidden || node.states?.secure) return undefined;
-      if (node.inputPurpose && node.inputPurpose !== 'none') return undefined;
-      const locator = resultLocator(node, check, nodes, parents);
-      return locator && { ...locator, check, ...(expected === undefined ? {} : { expected }) };
-    }) : undefined;
     const kept = this.startNodes !== undefined && this.host.traceEligible && !!this.recorder?.recordedCount && this.recorder.keepsChecks;
-    const contradicted = kept || screen.truncated
-      ? undefined
-      : contradictedCheck((located ?? []).map((item) => readChecks([item], { exempt: this.exempt })?.[0]), [...nodes.values()]);
+    const contradicted = kept || screen.truncated ? undefined : contradictedCheck(this.scopedChecks(sent, nodes));
     if (!kept && !contradicted) return [];
     this.tookChecksAsSent = false;
     this.correctingVerdict = true;
     if (contradicted) return contradicted;
-    if (!located) return 'Invalid verify list';
-    const checks = readChecks(located, { exempt: this.exempt });
+    if (!Array.isArray(proposal)) return 'Invalid verify list';
+    const parents = parentsOf(nodes);
+    const checks = readChecks(sent.map((item: unknown) => {
+      if (!isPlainObject(item) || !('node' in item)) return item;
+      const { check, expected } = item;
+      const node = pointedNode(item, nodes);
+      const locator = node && resultLocator(node, check, nodes, parents);
+      return locator && { ...locator, check, ...(expected === undefined ? {} : { expected }) };
+    }), { exempt: this.exempt });
     if (!checks) return 'Invalid check or missing, ambiguous or sensitive node in verify';
     const verified = this.resultChecks(checks, screen.path, nodes);
     if (typeof verified === 'string') return verified;
     if (!this.recorder?.canVerify(checks)) return 'The checks do not prove the final action';
     return verified;
+  }
+
+  private scopedChecks(sent: readonly unknown[], nodes: ObservedNodes): readonly ScopedCheck[] {
+    const all = [...nodes.values()];
+    const read = (check: unknown): ReplayCheck | undefined => readChecks([check], { exempt: this.exempt })?.[0];
+    return sent.map((item): ScopedCheck => {
+      if (!isPlainObject(item) || !('node' in item)) return [read(item), all];
+      const node = pointedNode(item, nodes);
+      const { node: _id, ...predicate } = item;
+      return node ? [read({ role: node.role, ...predicate }), [node]] : [undefined, all];
+    });
   }
 
   private baseline(path: string | undefined): ObservedNodes {
@@ -690,6 +696,11 @@ export class StepTraceSession {
     if (kept && latest?.kind === 'semantic' && unexpectedAlert(kept, this.beforeActionNodes(this.startNodes), [...redactNodesAgain(latest.nodes, this.redaction).values()])) {
       return noChange('unexpected-alert on the last observation before settlement');
     }
+    if (!kept && verify?.length && !observation.truncated) {
+      const shown = [...redactNodesAgain(endNodes, this.redaction).values()];
+      const disproved = contradictedCheck(verify.map((check): ScopedCheck => [check, shown]));
+      if (disproved) return noChange(disproved);
+    }
     const checks = kept ? this.resultChecks(kept, endPath, endNodes) : [];
     if (typeof checks === 'string') return noChange(checks);
     const trace = recorder.finalize({
@@ -749,6 +760,14 @@ interface EndStateCheck {
 
 function asSentence(text: string): string {
   return /[.!?…]$/u.test(text) ? text : `${text}.`;
+}
+
+function pointedNode(item: Readonly<Record<string, unknown>>, nodes: ObservedNodes): RedactedNode | undefined {
+  const { node: id, check, expected: _expected, ...extra } = item;
+  if (typeof id !== 'string' || Object.keys(extra).length || check === 'count' || check === 'hidden') return undefined;
+  const node = nodes.get(id.replace(/^#/u, ''));
+  if (!node || node.states?.hidden || node.states?.secure) return undefined;
+  return node.inputPurpose && node.inputPurpose !== 'none' ? undefined : node;
 }
 
 function stopDetail(outcome: ReplayOutcome, reason: HandOffReason, trace: ActionTrace, failure?: EndStateCheck['failure']): string | undefined {
