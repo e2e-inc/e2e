@@ -125,7 +125,7 @@ type RawSnapshot = Partial<Pick<CaptureSnapshotResult, 'nodes' | 'viewport' | 't
   readonly focusRead?: 'transition' | 'settled';
 };
 
-type Capture = RawSnapshot & { readonly startedAt: number; readonly durationMs: number; readonly action: number };
+type Capture = RawSnapshot & { readonly startedAt: number; readonly durationMs: number; readonly action: number; readonly full: boolean };
 
 const KEYBOARD_DRAG_RATIO = 0.03;
 const KEYBOARD_PAN_MS = 300;
@@ -571,7 +571,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   private screenBeforeAction: ProjectedScreen | undefined;
   private latestScreen: ProjectedScreen | undefined;
   private screenReadAction: number | undefined;
-  private unchangedCapture: { readonly raw: RawSnapshot; readonly projected: ProjectedScreen; readonly at: number } | undefined;
+  private unchangedCapture: { readonly raw: RawSnapshot; readonly projected: ProjectedScreen; readonly at: number; readonly full: boolean } | undefined;
   private readonly transitionMs: number;
   private readonly interactiveSnapshots: boolean;
   private readonly hideTouches: boolean;
@@ -1258,7 +1258,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       if (signal.aborted) throw cancelled(`${label} cancelled`);
       const reads = this.inputBudget(label, { signal, timeoutMs: until.remaining() });
       try {
-        await this.snapshot(signal, true, reads);
+        const raw = await this.snapshot(signal, true, reads);
+        if (raw.viewport !== undefined) this.learnScreen(raw.viewport, true);
         return;
       } catch (cause) {
         if (signal.aborted) throw cause;
@@ -1514,7 +1515,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
 
   private async snapshot(signal: AbortSignal, interactiveOnly: boolean, budget: InputBudget): Promise<Capture> {
     const handle = this.handle;
-    let last: Capture = { startedAt: Date.now(), durationMs: 0, action: this.actions };
+    let last: Capture = { startedAt: Date.now(), durationMs: 0, action: this.actions, full: !interactiveOnly };
     for (const backoffMs of SPARSE_RETRY_BACKOFF_MS) {
       if (backoffMs > 0) {
         if (budget !== undefined && budget.remainingMs() <= backoffMs + last.durationMs) return last;
@@ -1525,7 +1526,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       const startedAt = Date.now();
       const action = this.actions;
       try {
-        last = { ...(await this.capture(signal, interactiveOnly, budget)), startedAt, durationMs: Date.now() - startedAt, action };
+        last = { ...(await this.capture(signal, interactiveOnly, budget)), startedAt, durationMs: Date.now() - startedAt, action, full: !interactiveOnly };
       } catch (cause) {
         if (backoffMs > 0 && !signal.aborted && cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT') {
           if (this.handle !== handle) throw invalidState('the handle has closed');
@@ -1572,7 +1573,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     try {
       return await this.snapshot(operation.signal, interactiveOnly, budget);
     } catch (cause) {
-      if (!this.managesApp && cause instanceof EngineError && cause.code === 'INVALID_STATE') return { nodes: [], startedAt: Date.now(), durationMs: 0, action: this.actions };
+      if (!this.managesApp && cause instanceof EngineError && cause.code === 'INVALID_STATE') return { nodes: [], startedAt: Date.now(), durationMs: 0, action: this.actions, full: !interactiveOnly };
       throw cause;
     }
   }
@@ -1631,7 +1632,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     };
     this.latestScreen = projected;
     if (!keyboardCheck) this.screenReadAction = raw.action;
-    this.unchangedCapture = { raw, projected, at: Date.now() };
+    this.unchangedCapture = { raw, projected, at: Date.now(), full: raw.full };
     return projected;
   }
 
@@ -2298,7 +2299,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         found = findTapped(entry, index, pressed?.index ?? []);
       } catch (cause) {
         if (operation.signal.aborted || (cause instanceof EngineError && cause.code === 'CANCELLED')) throw cause;
-        if (!isUnreadableCapture(cause)) {
+        if (!isUnreadableCapture(cause) && !isIncompleteAndroidCapture(cause)) {
           if (!seenUnchanged) throw unconfirmed(cause);
           if (cause instanceof EngineError && (cause.code === 'ACTION_MAY_HAVE_COMMITTED' || cause.code === 'OPERATION_TIMEOUT')) {
             throw unchanged(' before the device answered the last read', cause);
@@ -2360,7 +2361,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   private async fullCapture(operation: EngineCall, input: InputBudget): Promise<{ raw: RawSnapshot; projected: ProjectedScreen }> {
-    const latest = this.interactiveSnapshots ? undefined : this.unchangedCapture;
+    const latest = this.unchangedCapture?.full === true ? this.unchangedCapture : undefined;
     if (latest !== undefined && Date.now() - latest.at <= CAPTURE_REUSE_MS) return latest;
     const raw = await this.snapshotOrEmpty(operation, false, input);
     return { raw, projected: this.project(raw) };

@@ -71,9 +71,16 @@ describe('error translation', () => {
     expect(translateError(refused, 'observe')).toMatchObject({ code: 'ENGINE_FAILURE' });
   });
 
-  it.each(['no', 'unknown', undefined] as const)('retries a moving target only when no input was dispatched (%s)', (dispatched) => {
+  it.each([
+    ['target_still_moving', 'no'],
+    ['target_still_moving', 'unknown'],
+    ['target_still_moving', undefined],
+    ['android_fill_target_moved', 'no'],
+    ['android_fill_target_moved', 'unknown'],
+    ['android_fill_target_moved', undefined],
+  ] as const)('retries %s only when no input was dispatched (%s)', (reason, dispatched) => {
     const cause = new AppError('COMMAND_FAILED', 'Target position was not confirmed', {
-      reason: 'target_still_moving',
+      reason,
       ...(dispatched === undefined ? {} : { dispatched }),
     });
     expect(staleOr(cause, 'perform tap')).toMatchObject({

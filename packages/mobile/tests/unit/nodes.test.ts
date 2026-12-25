@@ -214,7 +214,10 @@ describe('snapshot projection', () => {
       { ref: 'e5', index: 4, parentIndex: 3, depth: 2, type: 'android.widget.TextView', label: 'Airplane mode', identifier: 'android:id/title' },
       { ref: 'e6', index: 5, parentIndex: 3, depth: 2, type: 'android.widget.EditText', label: 'Search', value: 'wifi' },
       { ref: 'e7', index: 6, parentIndex: 3, depth: 2, type: 'android.widget.ImageButton', label: 'Back' },
-      { ref: 'e8', index: 7, parentIndex: 0, depth: 1, type: 'com.example.CustomWidget' },
+      { ref: 'e8', index: 7, parentIndex: 3, depth: 2, type: 'androidx.appcompat.widget.AppCompatButton', label: 'Save' },
+      { ref: 'e9', index: 8, parentIndex: 3, depth: 2, type: 'com.google.android.material.materialswitch.MaterialSwitch', label: 'Alerts', checked: true },
+      { ref: 'e10', index: 9, parentIndex: 3, depth: 2, type: 'com.google.android.material.floatingactionbutton.FloatingActionButton', label: 'Add' },
+      { ref: 'e11', index: 10, parentIndex: 0, depth: 1, type: 'com.example.CustomWidget' },
     ]);
     expect(projected.index.map((entry) => [entry.kind, entry.node.role])).toEqual([
       ['constraint-layout', 'group'],
@@ -224,6 +227,9 @@ describe('snapshot projection', () => {
       ['text-view', 'text'],
       ['edit-text', 'textbox'],
       ['image-button', 'button'],
+      ['app-compat-button', 'button'],
+      ['material-switch', 'switch'],
+      ['floating-action-button', 'button'],
       ['custom-widget', 'custom-widget'],
     ]);
     expect(projected.index[4]?.node.testId).toBe('android:id/title');

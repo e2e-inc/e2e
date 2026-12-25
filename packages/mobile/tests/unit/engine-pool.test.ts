@@ -27,12 +27,12 @@ describe('prepare', () => {
       { binding: { deviceId: 'U-17', session: `e2e-${OWNER}-run_1-${IOS_TARGET}-0` }, session: `e2e-${OWNER}-run_1-${IOS_TARGET}-0`, runId: 'run-1', targetName: 'ios', receiptDir: expect.any(String) },
       { binding: { deviceId: 'U-17P', session: `e2e-${OWNER}-run_1-${IOS_TARGET}-1` }, session: `e2e-${OWNER}-run_1-${IOS_TARGET}-1`, runId: 'run-1', targetName: 'ios', receiptDir: resources![0]!.receiptDir },
     ]);
-    expect(h.sessions).toEqual(['e2e-inventory', 'e2e-inventory', `e2e-${OWNER}-run_1-${IOS_TARGET}-0`, 'e2e-inventory', `e2e-${OWNER}-run_1-${IOS_TARGET}-1`]);
+    expect(h.sessions).toEqual(['e2e-inventory', `e2e-${OWNER}-run_1-${IOS_TARGET}-0`, `e2e-${OWNER}-run_1-${IOS_TARGET}-1`]);
     expect(h.fake.methods()).toEqual([
-      'devices.list', 'devices.list', 'devices.boot', 'command.prepare', 'devices.list', 'devices.boot', 'command.prepare',
+      'devices.list', 'devices.boot', 'command.prepare', 'devices.boot', 'command.prepare',
     ]);
-    expect(h.fake.calls[2]!.args).toEqual({ platform: 'ios', udid: 'U-17' });
-    expect(h.fake.calls[3]!.args).toEqual({ action: 'ios-runner', platform: 'ios', udid: 'U-17' });
+    expect(h.fake.calls[1]!.args).toEqual({ platform: 'ios', udid: 'U-17' });
+    expect(h.fake.calls[2]!.args).toEqual({ action: 'ios-runner', platform: 'ios', udid: 'U-17' });
     expect(lines).toEqual([
       'booting U-17 (1 of 2)',
       expect.stringMatching(/^U-17: boot \d+\.\ds, iOS runner \d+\.\ds$/),
@@ -47,8 +47,8 @@ describe('prepare', () => {
     const lines: string[] = [];
     const { resources } = await h.prepare({ onEvent: (event) => lines.push(event.message) });
     expect(driven(resources)).toEqual(['U-16E']);
-    expect(h.sessions).toEqual(['e2e-inventory', 'e2e-inventory', expect.stringMatching(new RegExp(`^e2e-${OWNER}-boot-[0-9a-f]{8}$`)), `e2e-${OWNER}-run_1-${IOS_TARGET}-0`]);
-    expect(h.fake.methods()).toEqual(['devices.list', 'devices.list', 'devices.boot', 'sessions.close', 'devices.boot', 'command.prepare']);
+    expect(h.sessions).toEqual(['e2e-inventory', expect.stringMatching(new RegExp(`^e2e-${OWNER}-boot-[0-9a-f]{8}$`)), `e2e-${OWNER}-run_1-${IOS_TARGET}-0`]);
+    expect(h.fake.methods()).toEqual(['devices.list', 'devices.boot', 'sessions.close', 'devices.boot', 'command.prepare']);
     expect(boots(h)).toEqual([{ platform: 'ios', device: 'iPhone 16e' }, { platform: 'ios', udid: 'U-16E' }]);
     expect(lines[0]).toBe('booting iPhone 16e to learn its id');
 

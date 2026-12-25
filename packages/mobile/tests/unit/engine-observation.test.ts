@@ -37,8 +37,17 @@ describe('observation', () => {
 
     const interactive = harness({ snapshot: 'interactive' });
     await openHandle(interactive);
-    await interactive.handle.observe!({}, operation());
+    const observedInteractive = await interactive.handle.observe!({}, operation());
     expect(interactive.fake.lastArgs('capture.snapshot')).toEqual({ interactiveOnly: true });
+    const [located] = await interactive.handle.locate!(testIdQuery('ABOUT'), operation());
+    expect(located).toBeDefined();
+    const snapshotsAfterLocate = interactive.fake.calls.filter((call) => call.method === 'capture.snapshot').length;
+    await interactive.handle.perform!(observedInteractive.root.ref, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400 }, operation());
+    expect(interactive.fake.calls.filter((call) => call.method === 'capture.snapshot')).toHaveLength(snapshotsAfterLocate);
+    await interactive.handle.observe!({}, operation());
+    const snapshotsAfterInteractive = interactive.fake.calls.filter((call) => call.method === 'capture.snapshot').length;
+    await interactive.handle.perform!(observedInteractive.root.ref, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400 }, operation());
+    expect(interactive.fake.calls.filter((call) => call.method === 'capture.snapshot')).toHaveLength(snapshotsAfterInteractive + 1);
   });
 
   it.each(['com.example.app', 'com.example.app.pr123'])('locates a screen of the app under test on `app` when its bundle id is %s, and any other app on its own id', async (bundleId) => {
@@ -123,6 +132,7 @@ describe('observation', () => {
     const published = harness();
     published.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, viewport: { width: 402, height: 874 } }));
     await openHandle(published);
+    published.fake.respond('capture.snapshot', () => ({ nodes: [] }));
     expect((await published.handle.observe!({}, operation())).viewport).toEqual({ width: 402, height: 874 });
     expect(published.fake.methods()).not.toContain('capture.screenshot');
 

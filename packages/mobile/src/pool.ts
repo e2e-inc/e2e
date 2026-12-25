@@ -51,21 +51,46 @@ export async function listDevices(client: AgentDeviceClient, platform: MobilePla
     });
 }
 
+function bindFromInventory(
+  devices: readonly string[],
+  platform: MobilePlatform,
+  listed: readonly ListedDevice[],
+  matchBootedName: boolean,
+): SlotBinding[] {
+  const ids = new Map(
+    listed
+      .filter((device) => device.booted || platform !== 'android')
+      .map((device) => [device.id.toLowerCase(), device.id]),
+  );
+  const bootedByName = new Map<string, ListedDevice[]>();
+  if (matchBootedName) {
+    for (const device of listed) {
+      if (!device.booted) continue;
+      const key = device.name.toLowerCase();
+      const group = bootedByName.get(key);
+      if (group === undefined) bootedByName.set(key, [device]);
+      else group.push(device);
+    }
+  }
+  return devices.map((device) => {
+    const lower = device.toLowerCase();
+    const id = ids.get(lower);
+    if (id !== undefined) return { deviceId: id };
+    if (matchBootedName) {
+      const matches = bootedByName.get(lower);
+      if (matches?.length === 1) return { deviceId: matches[0]!.id };
+    }
+    return { device };
+  });
+}
+
 export async function bindConfiguredDevices(
   devices: readonly string[],
   platform: MobilePlatform,
   list: () => Promise<readonly ListedDevice[]>,
 ): Promise<SlotBinding[]> {
   if (devices.every(readsAsDeviceId)) return devices.map((device) => ({ device }));
-  const ids = new Map(
-    (await list())
-      .filter((device) => device.booted || platform !== 'android')
-      .map((device) => [device.id.toLowerCase(), device.id]),
-  );
-  return devices.map((device) => {
-    const id = ids.get(device.toLowerCase());
-    return id === undefined ? { device } : { deviceId: id };
-  });
+  return bindFromInventory(devices, platform, await list(), false);
 }
 
 function byId(binding: SlotBinding, deviceId: string): SlotBinding {
@@ -84,6 +109,10 @@ function namedDevice(device: unknown): string {
   return device;
 }
 
+function heldDeviceIds(listed: readonly ListedDevice[], own: ReadonlySet<string>): ReadonlySet<string> {
+  return new Set(listed.filter((device) => device.claimedBy !== undefined && !own.has(device.claimedBy)).map((device) => device.id));
+}
+
 function isHeld(binding: SlotBinding, held: ReadonlySet<string>): boolean {
   return binding.deviceId !== undefined && held.has(binding.deviceId);
 }
@@ -95,7 +124,7 @@ export function isLocal(binding: SlotBinding): boolean {
 interface LocalSource {
   readonly size?: number | undefined;
   bind(info: PoolPrepareInfo): Promise<readonly SlotBinding[]>;
-  candidates(signal: AbortSignal, taken: ReadonlySet<string>): Promise<readonly SlotBinding[]>;
+  candidates(signal: AbortSignal, taken: ReadonlySet<string>, listed?: readonly ListedDevice[]): Promise<readonly SlotBinding[]>;
 }
 
 type SessionNamer = (runId: string, slot: number, targetName: string) => string;
@@ -118,11 +147,15 @@ class ConfiguredDevices implements LocalSource {
   }
 
   async bind(info: PoolPrepareInfo): Promise<readonly SlotBinding[]> {
-    return bindConfiguredDevices(this.devices.slice(0, Math.min(info.slots, this.size)), this.platform, () => this.inventory(info.signal));
+    const slice = this.devices.slice(0, Math.min(info.slots, this.size));
+    if (slice.every(readsAsDeviceId)) return slice.map((device) => ({ device }));
+    return bindFromInventory(slice, this.platform, await this.inventory(info.signal), true);
   }
 
-  async candidates(signal: AbortSignal, taken: ReadonlySet<string>): Promise<readonly SlotBinding[]> {
-    const bindings = await bindConfiguredDevices(this.devices, this.platform, () => this.inventory(signal));
+  async candidates(signal: AbortSignal, taken: ReadonlySet<string>, listed?: readonly ListedDevice[]): Promise<readonly SlotBinding[]> {
+    const bindings = this.devices.every(readsAsDeviceId)
+      ? this.devices.map((device) => ({ device }))
+      : bindFromInventory(this.devices, this.platform, listed ?? (await this.inventory(signal)), true);
     return bindings.filter((binding) => !taken.has(deviceKey(binding) ?? ''));
   }
 }
@@ -183,8 +216,8 @@ class BootedDevices implements LocalSource {
     return chosen.map((device) => ({ deviceId: device.id }));
   }
 
-  async candidates(signal: AbortSignal, taken: ReadonlySet<string>): Promise<readonly SlotBinding[]> {
-    const booted = await this.booted(signal);
+  async candidates(signal: AbortSignal, taken: ReadonlySet<string>, listed?: readonly ListedDevice[]): Promise<readonly SlotBinding[]> {
+    const booted = (listed ?? (await this.inventory(signal))).filter((device) => device.booted);
     if (booted.length === 0) return taken.size === 0 ? [{}] : [];
     return booted.filter((device) => !taken.has(device.id)).map((device) => ({ deviceId: device.id }));
   }
@@ -361,8 +394,9 @@ export class DevicePool {
         if (configured !== undefined) taken.add(configured);
         info.log(`${cause.deviceId} is held by ${cause.holder}; trying the next free device`);
         const driven = new Set(bindings.filter((_, other) => other !== slot).map((binding) => deviceKey(binding) ?? ''));
-        const held = await this.heldDevices(info.signal, own);
-        const next = (await source.candidates(info.signal, taken)).find((binding) => {
+        const listed = await this.inventory(info.signal);
+        const held = heldDeviceIds(listed, own);
+        const next = (await source.candidates(info.signal, taken, listed)).find((binding) => {
           const key = deviceKey(binding) ?? '';
           return (
             !driven.has(key) &&
@@ -420,17 +454,8 @@ export class DevicePool {
     return resource;
   }
 
-  private async heldDevices(signal: AbortSignal, own: ReadonlySet<string>): Promise<ReadonlySet<string>> {
-    return new Set((await this.inventory(signal)).filter((device) => device.claimedBy !== undefined && !own.has(device.claimedBy)).map((device) => device.id));
-  }
-
   private async identify(binding: SlotBinding, signal: AbortSignal, log: (line: string) => void, sessions?: WarmedSessions): Promise<SlotBinding> {
     if (binding.device !== undefined && readsAsDeviceId(binding.device)) return byId(binding, binding.device);
-    if (binding.device !== undefined) {
-      const name = binding.device.toLowerCase();
-      const booted = (await this.inventory(signal)).filter((device) => device.booted && device.name.toLowerCase() === name);
-      if (booted.length === 1) return byId(binding, booted[0]!.id);
-    }
     const session = `${this.prefix}-${OWNER}-boot-${randomUUID().slice(0, 8)}`;
     const client = this.createClient(session, binding);
     const label = deviceLabel(binding) ?? `a ${this.options.platform} device`;
@@ -456,9 +481,10 @@ export class DevicePool {
     if (device !== undefined && skip.has(reservationId(this.options.platform, device))) return undefined;
     const source = primary || device !== undefined ? this.runSource(device) : this.local;
     if (source === undefined) return undefined;
-    const held = await this.heldDevices(signal, new Set([session]));
+    const listed = await this.inventory(signal);
+    const held = heldDeviceIds(listed, new Set([session]));
     const reserved = (id: string | undefined): boolean => id === undefined || reserve === undefined || reserve(id);
-    for (const candidate of await source.candidates(signal, skip)) {
+    for (const candidate of await source.candidates(signal, skip, listed)) {
       if (isHeld(candidate, held)) continue;
       const named = deviceKey(candidate);
       if (!reserved(named)) continue;

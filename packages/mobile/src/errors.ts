@@ -334,17 +334,20 @@ export function afterCover(failure: Error, cover: Error): Error {
   return new EngineError(failure.code, `${failure.message}${stop} Earlier tries were refused: ${cover.message}`, { retryable: failure.retryable, cause: failure });
 }
 
+const MOVED_TARGET_REASONS: ReadonlySet<string> = new Set(['target_still_moving', 'android_fill_target_moved']);
+
 export function staleOr(cause: unknown, operation: string, where?: string): Error {
   if (isClassified(cause)) return cause;
   const { reason, dispatched } = details(cause);
-  if ((typeof reason === 'string' && STALE_REF_REASONS.has(reason)) ||
-      (reason === 'target_still_moving' && dispatched === 'no')) {
-    return new EngineError('NODE_STALE', `${operation}: ${message(cause)}`, { retryable: true, cause });
-  }
-  if (typeof reason === 'string' && NOT_ACTIONABLE_REASONS.has(reason) && dispatched === 'no') {
-    const hint = NOT_ACTIONABLE_REASONS.get(reason);
-    const text = hint === undefined ? withHint(cause, message(cause)) : `${message(cause)} Hint: ${hint}`;
-    return new EngineError('NOT_ACTIONABLE', `${operation} failed: ${text}`, { retryable: false, cause });
+  if (typeof reason === 'string') {
+    if (STALE_REF_REASONS.has(reason) || (MOVED_TARGET_REASONS.has(reason) && dispatched === 'no')) {
+      return new EngineError('NODE_STALE', `${operation}: ${message(cause)}`, { retryable: true, cause });
+    }
+    if (NOT_ACTIONABLE_REASONS.has(reason) && dispatched === 'no') {
+      const hint = NOT_ACTIONABLE_REASONS.get(reason);
+      const text = hint === undefined ? withHint(cause, message(cause)) : `${message(cause)} Hint: ${hint}`;
+      return new EngineError('NOT_ACTIONABLE', `${operation} failed: ${text}`, { retryable: false, cause });
+    }
   }
   return translateError(cause, operation, where);
 }

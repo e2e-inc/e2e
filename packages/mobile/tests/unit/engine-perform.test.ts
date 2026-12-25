@@ -818,7 +818,14 @@ describe('perform', () => {
     expect(run.reads()).toBe(2);
   });
 
-  it('keeps reading when the first capture after the tap is still unreadable', async () => {
+  it.each([
+    ['unreadable capture', () => new AppError('COMMAND_FAILED', 'Android snapshot helper returned insufficient foreground app content', {
+      androidSnapshotHelperFailureReason: 'content-poor-app-window',
+    })],
+    ['incomplete Android capture', () => new AppError('COMMAND_FAILED', 'Android accessibility capture remained incomplete after 500 ms', {
+      errorType: 'com.callstack.agentdevice.snapshothelper.AccessibilityCaptureStabilizer$IncompleteCaptureException',
+    })],
+  ] as const)('keeps reading when the first capture after the tap fails with %s', async (_label, failure) => {
     const h = harness();
     const airplane = toggling(SETTINGS_NODES, { '@e6': [6] });
     let pressed = false;
@@ -826,11 +833,7 @@ describe('perform', () => {
     h.fake.respond('capture.snapshot', () => {
       if (!pressed) return { ...SETTINGS_SNAPSHOT, nodes: airplane.nodes() };
       reads += 1;
-      if (reads === 1) {
-        throw new AppError('COMMAND_FAILED', 'Android snapshot helper returned insufficient foreground app content', {
-          androidSnapshotHelperFailureReason: 'content-poor-app-window',
-        });
-      }
+      if (reads === 1) throw failure();
       return { ...SETTINGS_SNAPSHOT, nodes: airplane.nodes() };
     });
     h.fake.respond('interactions.press', (args) => {
