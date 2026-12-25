@@ -1,10 +1,10 @@
 export { readSemanticsFunction } from './in-page/read-semantics.ts';
-export { readDocumentSemanticsFunction, REGISTRY_KEY, SECURE_FIELD_SELECTOR, transferDocumentMetadataFunction } from './read-node.ts';
+export { REGISTRY_KEY, SECURE_FIELD_SELECTOR } from './read-node.ts';
 export type { AllCandidateFilter, FrameInset, HandleObservation, RawNodeData, RawObservation, RawObservedNode, RegistryObservation, SemanticMode, SemanticResult } from './read-node.ts';
-export { decodeJsonTransfer, encodeJsonTransfer, prefersBase64Transfer } from './transfer.ts';
+export { decodeJsonTransfer, encodeJsonTransfer } from './transfer.ts';
 export type { JsonTransfer } from './transfer.ts';
-export { assembleTree, locatedNode } from './project.ts';
-export type { FrameChild, LocatedFrame } from './project.ts';
+export { assembleTree } from './project.ts';
+export type { FrameChild } from './project.ts';
 export { placeMasks, removeMasks } from './in-page/masks.ts';
 export type { MaskState } from './in-page/masks.ts';
 export { CLOSED_SHADOW_ROOTS_INIT_SCRIPT, CLOSED_SHADOW_ROOTS_KEY, MODAL_ORDER_INIT_SCRIPT, READER_INIT_SCRIPTS, isolatedReaderScripts } from './document-scripts.ts';
