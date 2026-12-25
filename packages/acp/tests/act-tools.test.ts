@@ -1,5 +1,5 @@
 import type { ExecutorActions, StepExecutorContext } from 'e2e';
-import { defineTool } from 'e2e/agent';
+import { AgentError, defineTool } from 'e2e/agent';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { activeStep, stepTools, verdictOf, type ExtraTools } from '../src/tools.ts';
@@ -203,6 +203,82 @@ describe('acp tools', () => {
     expect((await Promise.all(queued)).slice(1)).toEqual([ended, ended]);
     expect(step.tap).not.toHaveBeenCalled();
     expect(seeded).not.toHaveBeenCalled();
+  });
+
+  it('refuses a verdict sent with an action that failed, and takes one sent after the result was answered', async () => {
+    const step = context();
+    cleanups.push(step.end);
+    const tapping = gate();
+    step.tap.mockImplementation(async () => {
+      await tapping.opened;
+      throw new Error('the button is covered');
+    });
+    const verify = [{ role: 'button', name: 'Add', check: 'visible' }] as const;
+    const recordChecks = vi.fn(() => {
+      Object.assign(recorded, { verifyOnly: true });
+      return verify;
+    });
+    const recorded = { ...step.ctx, recordChecks } as StepExecutorContext;
+    const { slot, run } = served(recorded);
+    await run('observe', {});
+    const batch = [run('tap', { target: 'n2' }), run('complete_step', { status: 'passed', summary: 'added', verify })];
+    await vi.waitFor(() => expect(step.tap).toHaveBeenCalled());
+    tapping.open();
+    const [failed, refused] = await Promise.all(batch);
+    expect(failed).toEqual({ text: expect.stringMatching(/^tap #n2 failed: the button is covered/) });
+    expect(refused).toEqual({ text: 'Rejected: tap failed, so the verdict sent with it was not taken. Read its result, then act again or call complete_step.' });
+    expect(recordChecks).not.toHaveBeenCalled();
+    await run('tap', { target: 'n2' });
+    expect(step.tap).toHaveBeenCalledTimes(2);
+    await run('complete_step', { status: 'failed', summary: 'Add is covered' });
+    expect(verdictOf(slot.active)).toEqual({ status: 'failed', summary: 'Add is covered' });
+  });
+
+  it("refuses a verdict with the name of the first call that failed, and reads no failure into a project tool's text", async () => {
+    const step = context();
+    cleanups.push(step.end);
+    const report = defineTool({ description: 'Reports', inputSchema: z.object({}), execute: async () => 'sync failed: nothing new' }, { mutates: false });
+    const seed = defineTool({
+      description: 'Seeds',
+      inputSchema: z.object({}),
+      execute: async () => {
+        throw new Error('the database is down');
+      },
+    }, { mutates: true });
+    const { slot, run } = served(step.ctx, { report, seed });
+    await run('observe', {});
+    const [reported, failed, refused] = await Promise.all([run('report', {}), run('seed', {}), run('complete_step', { status: 'passed', summary: 'seeded' })]);
+    expect(reported).toEqual({ text: 'sync failed: nothing new' });
+    expect(failed).toMatchObject({ isError: true, text: expect.stringContaining('the database is down') });
+    expect(refused.text).toContain('Rejected: seed failed, so the verdict sent with it was not taken.');
+    expect(verdictOf(slot.active)).toBeUndefined();
+  });
+
+  it.each([
+    ["fails late with that step's hard stop", new AgentError('STEP_TIMEOUT', 'agent.act exceeded its 1000 ms timeout')],
+    ['finishes late', undefined],
+  ])('leaves the next step running when a call of the step before it %s, and skips the calls queued behind it', async (_how, hardStop) => {
+    const first = context();
+    const next = context();
+    cleanups.push(first.end, next.end);
+    const typing = gate();
+    first.type.mockImplementation(async () => {
+      await typing.opened;
+      if (hardStop !== undefined) throw hardStop;
+    });
+    const { slot, run } = served(first.ctx);
+    const halt = vi.spyOn(slot, 'halt');
+    await run('observe', {});
+    const late = [run('type', { target: 'n1', value: 'Buy milk' }), run('complete_step', { status: 'passed', summary: 'added' }), run('tap', { target: 'n2' })];
+    await vi.waitFor(() => expect(first.type).toHaveBeenCalled());
+    const before = slot.active;
+    slot.active = activeStep(next.ctx, {});
+    typing.open();
+    const ended = { text: 'The step has ended. Wait for the next instruction.' };
+    expect((await Promise.all(late)).slice(1)).toEqual([ended, ended]);
+    expect(first.tap).not.toHaveBeenCalled();
+    expect(verdictOf(before)).toBeUndefined();
+    expect(halt).not.toHaveBeenCalled();
   });
 
   it('lists every action and a complete_step with verify from a verify-only first step, refusing the actions while a step only verifies', async () => {
