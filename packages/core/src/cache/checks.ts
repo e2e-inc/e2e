@@ -22,7 +22,7 @@ export interface ReplayCheck {
   readonly testId?: string;
   /** Role of the element, narrowed by `name` when present. */
   readonly role?: string;
-  /** Accessible name. Only valid with `role`. */
+  /** Accessible name. Only valid with `role`. In a `pattern` check it can hold the slot too. */
   readonly name?: string;
   /** Exact visible text of the element. */
   readonly text?: string;
@@ -43,6 +43,18 @@ function numericSlot(pattern: string): { prefix: string; suffix: string; positiv
   if (prefix === undefined || suffix === undefined || extra !== undefined || !/\p{L}/u.test(prefix + suffix)) return undefined;
   if (/[{}]/u.test((prefix + suffix).replace(/\{\{param:[^{}]+\}\}/gu, ''))) return undefined;
   return { prefix, suffix, positive: slot === 'positive' };
+}
+
+function hasPatternLabel(pattern: string, text: string): boolean {
+  const slot = numericSlot(pattern);
+  const actual = normalizeText(text);
+  return !!slot && actual.startsWith(slot.prefix) && actual.endsWith(slot.suffix);
+}
+
+function hasName(check: ReplayCheck, node: RedactedNode, follows = hasPatternLabel): boolean {
+  if (check.name === undefined) return true;
+  const name = node.name ?? '';
+  return normalizeText(name) === normalizeText(check.name) || (check.check === 'pattern' && follows(check.name, name));
 }
 
 export function matchesPattern(expected: string, text: string): boolean {
@@ -193,7 +205,7 @@ function candidates(check: ReplayCheck, nodes: readonly RedactedNode[], before =
     if (node.states?.hidden) return false;
     if (check.testId !== undefined) return node.testId === check.testId;
     if (check.text !== undefined) return normalizeText(node.text ?? '') === normalizeText(check.text);
-    return node.role === check.role && (check.name === undefined || normalizeText(node.name ?? '') === normalizeText(check.name));
+    return node.role === check.role && hasName(check, node);
   });
   if (check.withinLabel !== undefined) {
     if (!parent) return undefined;
@@ -218,8 +230,11 @@ function incompleteText(node: RedactedNode): boolean {
 }
 
 function evaluate(check: ReplayCheck, nodes: readonly RedactedNode[], supporting = false, phase: 'before' | 'after' = 'after'): boolean | undefined {
-  const matches = candidates(check, nodes, phase === 'before');
+  const { name: _name, ...byRole } = check;
+  const baseline = phase === 'before' && check.check === 'pattern' && numericSlot(check.name ?? '') !== undefined;
+  const matches = candidates(baseline ? byRole : check, nodes, phase === 'before');
   if (!matches || matches.some((node) => node.states?.secure || (node.inputPurpose && node.inputPurpose !== 'none'))) return undefined;
+  if (baseline) return matches.some((node) => matchesPattern(check.expected ?? '', resultText(node))) || (matches.some(incompleteText) ? undefined : false);
   if (check.check === 'hidden') return matches.length === 0;
   if (check.check === 'count') return matches.length === Number(check.expected);
   if (matches.length > 1) return undefined;
@@ -239,7 +254,7 @@ function evaluate(check: ReplayCheck, nodes: readonly RedactedNode[], supporting
     case 'value':
       return node.value === check.expected;
     case 'pattern':
-      return matchesPattern(check.expected ?? '', resultText(node));
+      return hasName(check, node, matchesPattern) && matchesPattern(check.expected ?? '', resultText(node));
     case 'exact':
     case 'contains': {
       const text = normalizeText(resultText(node));

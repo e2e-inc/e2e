@@ -1,6 +1,7 @@
 import { enclosingRow, resultScopeLabel, sectionHeading } from '../agent/container-label.ts';
 import type { RedactedNode } from '../agent/observation.ts';
 import { containerKey, describeTarget, parentsOf, type Placement } from '../agent/actions.ts';
+import { matchesPattern } from './checks.ts';
 import type { TracePosition, TraceTargetDescriptor } from './trace.ts';
 
 export const REPLAY_POLICY_VERSION = 'conservative/6';
@@ -129,7 +130,13 @@ export function resultLocator(node: RedactedNode, check: unknown, nodes: Readonl
   return typeof located === 'string' ? undefined : located;
 }
 
-export function locateResult(node: RedactedNode, check: unknown, nodes: ReadonlyMap<string, RedactedNode>, parents: ReadonlyMap<string, string>) {
+export function locateResult(
+  node: RedactedNode,
+  check: unknown,
+  nodes: ReadonlyMap<string, RedactedNode>,
+  parents: ReadonlyMap<string, string>,
+  pattern?: string,
+) {
   const scope = recordingIdScope(node, undefined, nodes, parents);
   if (scope === 'ambiguous') return 'names a node that shares its test ID with another node on the screen, so a replay cannot tell them apart';
   const testId = stableId(node);
@@ -148,7 +155,9 @@ export function locateResult(node: RedactedNode, check: unknown, nodes: Readonly
   if (testId && scope && !needsLabel) return { ...scoped, testId };
   if (node.role && node.name && check !== 'pattern') return { ...scoped, role: node.role, name: node.name };
   if (node.text && check !== 'pattern') return { ...scoped, text: node.text };
-  return node.role ? { ...scoped, role: node.role } : 'names a node with no stable test ID, role or fixed text to find it by';
+  if (!node.role) return 'names a node with no stable test ID, role or fixed text to find it by';
+  const byRole = { ...scoped, role: node.role };
+  return pattern !== undefined && matchesPattern(pattern, node.name ?? '') ? { ...byRole, name: pattern } : byRole;
 }
 
 function showsMessage(node: RedactedNode, message: string): boolean {
