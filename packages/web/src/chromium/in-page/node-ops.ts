@@ -72,10 +72,6 @@ interface PendingUpload {
 }
 
 export interface NodeOps {
-  isVisible(): boolean;
-  isHidden(): boolean;
-  isEditable(): boolean;
-  activeUnder(): Element | null;
   followLabel(): Element | null;
   checkControlEnabled(): Readiness;
   readCheckedAsLeft(): boolean | null;
@@ -91,7 +87,6 @@ export interface NodeOps {
   blur(): void;
   checkEditable(): Readiness;
   selectContents(allowUnfocusable: boolean): 'held' | 'lostFocus' | 'replaced';
-  insertText(text: string): boolean;
   readChecked(): boolean | null;
   checkSelect(wanted: WantedOption): Readiness;
   selectOption(wanted: WantedOption): Readiness;
@@ -115,7 +110,6 @@ export interface NodeOps {
   stableBox(wait?: boolean): Promise<{ readonly box: { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null; readonly moving: boolean }>;
   scrollIntoViewIfNeeded(label?: boolean): boolean;
   selectAll(): boolean;
-  scrollBy(dx: number, dy: number): { readonly moved: boolean };
   findScrollContainer(edge: 'top' | 'bottom' | 'left' | 'right', fromCenter?: boolean): Element | null;
   scrollToEdge(edge: 'top' | 'bottom' | 'left' | 'right'): Promise<{ readonly state: 'settled' | 'moved' | 'detached'; readonly from: number; readonly extent: number }>;
   probeActionable(enabled: boolean, scrolls: boolean, align?: ScrollAlign): Promise<ActionableProbe>;
@@ -235,7 +229,6 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   const rawId: ((this: Element) => string) | undefined = Object.getOwnPropertyDescriptor(Element.prototype, 'id')?.get;
   const rawShadowRoot: ((this: Element) => ShadowRoot | null) | undefined = Object.getOwnPropertyDescriptor(Element.prototype, 'shadowRoot')?.get;
   const rawAssignedSlot: ((this: Element) => HTMLSlotElement | null) | undefined = Object.getOwnPropertyDescriptor(Element.prototype, 'assignedSlot')?.get;
-  const rawFirstElementChild: ((this: Element) => Element | null) | undefined = Object.getOwnPropertyDescriptor(Element.prototype, 'firstElementChild')?.get;
   const rawChecked: ((this: HTMLInputElement) => boolean) | undefined = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'checked')?.get;
   const rawInputType: ((this: HTMLInputElement) => string) | undefined = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'type')?.get;
   const rawInputReadOnly: ((this: HTMLInputElement) => boolean) | undefined = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'readOnly')?.get;
@@ -246,11 +239,9 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   const rawSetFiles: ((this: HTMLInputElement, files: FileList) => void) | undefined = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'files')?.set;
   const rawSetSelectedIndex: ((this: HTMLSelectElement, index: number) => void) | undefined = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'selectedIndex')?.set;
   const rawSetOptionSelected: ((this: HTMLOptionElement, selected: boolean) => void) | undefined = Object.getOwnPropertyDescriptor(HTMLOptionElement.prototype, 'selected')?.set;
-  const rawExecCommand = typeof Document.prototype.execCommand === 'function' ? Document.prototype.execCommand : undefined;
   const rawParentElement: ((this: Node) => HTMLElement | null) | undefined = nodeProto !== null && typeof nodeProto === 'object' ? Object.getOwnPropertyDescriptor(nodeProto, 'parentElement')?.get : undefined;
   const rawChildNodes: ((this: Node) => NodeListOf<ChildNode>) | undefined = nodeProto !== null && typeof nodeProto === 'object' ? Object.getOwnPropertyDescriptor(nodeProto, 'childNodes')?.get : undefined;
   const rawOwnerDocument: ((this: Node) => Document | null) | undefined = nodeProto !== null && typeof nodeProto === 'object' ? Object.getOwnPropertyDescriptor(nodeProto, 'ownerDocument')?.get : undefined;
-  const rawTextContent: ((this: Node) => string | null) | undefined = nodeProto !== null && typeof nodeProto === 'object' ? Object.getOwnPropertyDescriptor(nodeProto, 'textContent')?.get : undefined;
   const rawGetRootNode = nodeProto !== null && typeof nodeProto === 'object'
     ? (Object.getOwnPropertyDescriptor(nodeProto, 'getRootNode')?.value as ((this: Node) => Node) | undefined)
     : undefined;
@@ -263,11 +254,9 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   const elCheckVisible = (el: Element): boolean => (rawCheckVisibility !== undefined ? rawCheckVisibility.call(el, { visibilityProperty: true }) : el.checkVisibility({ visibilityProperty: true }));
   const tagOf = (el: Element): string => (rawTagName !== undefined ? rawTagName.call(el) : el.tagName);
   const idOf = (el: Element): string => (rawId !== undefined ? rawId.call(el) : el.id);
-  const firstElChild = (el: Element): Element | null => (rawFirstElementChild !== undefined ? rawFirstElementChild.call(el) : el.firstElementChild);
   const parentElOf = (el: Element): HTMLElement | null => (rawParentElement !== undefined ? rawParentElement.call(el) : el.parentElement);
   const childNodesOf = (target: Node): NodeListOf<ChildNode> => (rawChildNodes !== undefined ? rawChildNodes.call(target) : target.childNodes);
   const ownerDocOf = (target: Node): Document => ((rawOwnerDocument !== undefined ? rawOwnerDocument.call(target) : target.ownerDocument) as Document);
-  const textContentOf = (target: Node): string => (rawTextContent !== undefined ? rawTextContent.call(target) : target.textContent) ?? '';
   const rootNodeOf = (el: Element): Node => (typeof rawGetRootNode === 'function' ? rawGetRootNode.call(el) : el.getRootNode());
   const assignedSlotOf = (el: Element): HTMLSlotElement | null => (rawAssignedSlot !== undefined ? rawAssignedSlot.call(el) : el.assignedSlot);
   const checkedOf = (input: HTMLInputElement): boolean => (rawChecked !== undefined ? rawChecked.call(input) : input.checked);
@@ -277,12 +266,6 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   const setFilesOf = (input: HTMLInputElement, files: FileList): void => {
     if (rawSetFiles !== undefined) rawSetFiles.call(input, files);
     else input.files = files;
-  };
-  const execDocCommand = (doc: Document, command: string, value?: string): boolean => {
-    if (rawExecCommand !== undefined) {
-      return value === undefined ? rawExecCommand.call(doc, command, false) : rawExecCommand.call(doc, command, false, value);
-    }
-    return value === undefined ? doc.execCommand(command, false) : doc.execCommand(command, false, value);
   };
   const namespaceOf = (el: Element): string | null => (rawNamespaceURI !== undefined ? rawNamespaceURI.call(el) : el.namespaceURI);
   const isHtmlEl = (el: Element): el is HTMLElement => namespaceOf(el) === 'http://www.w3.org/1999/xhtml';
@@ -1055,24 +1038,6 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     return { ok: true, value: value.trim() };
   };
   const ops: NodeOps = {
-    isVisible() {
-      return owner?.isConnected === true && visible(owner);
-    },
-    isHidden() {
-      return !ops.isVisible();
-    },
-    isEditable() {
-      return owner?.isConnected === true && ops.checkEditable().ok;
-    },
-    activeUnder() {
-      let active = isDocument(node) || isShadowRoot(node) ? node.activeElement : shadowOf(live())?.activeElement ?? null;
-      while (active !== null) {
-        const inner = shadowOf(active)?.activeElement ?? null;
-        if (inner === null) break;
-        active = inner;
-      }
-      return active;
-    },
     followLabel() {
       const control = labelled();
       return control === owner ? null : control;
@@ -1217,16 +1182,6 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       selection?.removeAllRanges();
       selection?.addRange(range);
       return keepsInput(host) ? 'held' : 'lostFocus';
-    },
-    insertText(text) {
-      const target = live();
-      if (!holdsFocus(editingHost(target))) return false;
-      const doc = ownerDocOf(target);
-      const empty = isInput(target) || isTextArea(target)
-        ? target.value === ''
-        : firstElChild(target) === null && textContentOf(target) === '';
-      if (text === '') return empty || execDocCommand(doc, 'delete');
-      return execDocCommand(doc, 'insertText', text);
     },
     readChecked() {
       const target = live();
@@ -1688,13 +1643,6 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       selection?.removeAllRanges();
       selection?.addRange(range);
       return true;
-    },
-    scrollBy(dx, dy) {
-      const target = scrollContainer(live(), dx === 0, isDocument(node));
-      if (target === null) return { moved: false };
-      const before = [target.scrollLeft, target.scrollTop];
-      target.scrollBy({ left: dx, top: dy, behavior: 'instant' });
-      return { moved: target.scrollLeft !== before[0] || target.scrollTop !== before[1] };
     },
     findScrollContainer(edge, fromCenter = isDocument(node)) {
       const horizontal = edge === 'left' || edge === 'right';
