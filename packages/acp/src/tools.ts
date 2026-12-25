@@ -20,6 +20,8 @@ export type ExtraTools = NonNullable<ExecutorExtension['tools']>;
 export interface ActiveStep {
   readonly ctx: StepExecutorContext;
   readonly conclusion: VerdictTool;
+  readonly pending: Set<Promise<unknown>>;
+  verdict: Promise<unknown>;
   halted: AgentError | undefined;
   denied: string | undefined;
   readonly transcript: string[];
@@ -30,6 +32,8 @@ export function activeStep(ctx: StepExecutorContext, extra: ExtraTools): ActiveS
   const active: ActiveStep = {
     ctx,
     conclusion: createVerdictTool(ctx.step.kind, { checks: ctx.recordChecks ?? false }),
+    pending: new Set(),
+    verdict: Promise.resolve(),
     halted: undefined,
     denied: undefined,
     transcript: [],
@@ -73,6 +77,16 @@ function stopped(active: ActiveStep): boolean {
 
 const STEP_ENDED = 'The step has ended. Wait for the next instruction.';
 
+function inArrivalOrder(active: ActiveStep, concludes: boolean, body: () => Promise<ToolResult>): Promise<ToolResult> {
+  const earlier = concludes ? [...active.pending] : [active.verdict];
+  const call = Promise.allSettled(earlier).then(() => (stopped(active) ? { text: STEP_ENDED } : body()));
+  active.pending.add(call);
+  if (concludes) active.verdict = call;
+  const answered = (): void => void active.pending.delete(call);
+  call.then(answered, answered);
+  return call;
+}
+
 async function run(tools: SdkTools, name: string, input: unknown): Promise<unknown> {
   const tool = tools[name];
   if (tool?.execute === undefined) throw new Error(unavailable(name));
@@ -113,7 +127,8 @@ export function stepTools(slot: StepSlot, first: StepExecutorContext, extra: Ext
     let active: ActiveStep | undefined;
     try {
       active = current();
-      return await body(active);
+      const step = active;
+      return await inArrivalOrder(step, name === 'complete_step', () => body(step));
     } catch (error) {
       if (active !== undefined && isRuntimeHardStop(error)) {
         active.halted = error;

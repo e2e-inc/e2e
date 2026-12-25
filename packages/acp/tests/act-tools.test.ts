@@ -2,7 +2,7 @@ import type { ExecutorActions, StepExecutorContext } from 'e2e';
 import { defineTool } from 'e2e/agent';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { activeStep, stepTools, verdictOf } from '../src/tools.ts';
+import { activeStep, stepTools, verdictOf, type ExtraTools } from '../src/tools.ts';
 import { cleanups, context, pass, scripted, withTools } from './scripted.ts';
 
 function callsOf(log: () => Record<string, unknown>[], name: string): string[] {
@@ -24,6 +24,20 @@ function listedInput(name: string, json: Record<string, unknown>): Record<string
   const listed = stepTools({ active: undefined, halt: () => undefined }, step.ctx, { [name]: tool }).find((candidate) => candidate.name === name);
   if (listed === undefined) throw new Error(`missing listed tool ${name}`);
   return listed.inputSchema['~standard'].jsonSchema.input({ target: 'draft-2020-12' });
+}
+
+function served(ctx: StepExecutorContext, extra: ExtraTools = {}) {
+  const slot = { active: activeStep(ctx, extra), halt: () => undefined };
+  const listed = stepTools(slot, ctx, extra);
+  return { slot, run: (name: string, args: Record<string, unknown>) => listed.find((tool) => tool.name === name)!.run(args) };
+}
+
+function gate() {
+  let open = (): void => undefined;
+  const opened = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return { open, opened };
 }
 
 describe('acp tools', () => {
@@ -113,6 +127,82 @@ describe('acp tools', () => {
     await expect(executor.runStep(step.ctx)).resolves.toEqual({ status: 'passed', summary: 'added' });
     const session = log().find((entry) => 'session' in entry)?.['session'] as { schemas: Record<string, { properties: Record<string, { description?: string }> }> };
     expect(session.schemas['complete_step']?.properties['verify']?.description).toContain("Leave out unless the step's message says the step is recorded for replay");
+  });
+
+  it('takes a verdict sent with its actions once they ran, and skips a call sent behind it', async () => {
+    const step = context();
+    cleanups.push(step.end);
+    const events: string[] = [];
+    const typing = gate();
+    step.type.mockImplementation(async () => {
+      events.push('type started');
+      await typing.opened;
+      events.push('typed');
+    });
+    step.tap.mockImplementation(async () => void events.push('tapped'));
+    const verify = [{ role: 'button', name: 'Add', check: 'visible' }] as const;
+    const recordChecks = (): typeof verify => {
+      events.push('verdict');
+      return verify;
+    };
+    const { slot, run } = served({ ...step.ctx, recordChecks } as StepExecutorContext);
+    await run('observe', {});
+    const batch = [
+      run('type', { target: 'n1', value: 'Buy milk' }),
+      run('tap', { target: 'n2' }),
+      run('complete_step', { status: 'passed', summary: 'added', verify }),
+      run('tap', { target: 'n2' }),
+    ];
+    await vi.waitFor(() => expect(events).toContain('type started'));
+    typing.open();
+    const answers = await Promise.all(batch);
+    expect(events).toEqual(['type started', 'typed', 'tapped', 'verdict']);
+    expect(answers[3]).toEqual({ text: 'The step has ended. Wait for the next instruction.' });
+    expect(verdictOf(slot.active)).toEqual({ status: 'passed', summary: 'added', verify });
+  });
+
+  it('refuses an action sent behind a verdict whose verify was rejected, instead of running it', async () => {
+    const step = context();
+    cleanups.push(step.end);
+    const recorded = {
+      ...step.ctx,
+      recordChecks: () => {
+        Object.assign(recorded, { verifyOnly: true });
+        return 'check 1 (visible) failed';
+      },
+    } as StepExecutorContext;
+    const { run } = served(recorded);
+    await run('observe', {});
+    const [rejected, refused] = await Promise.all([
+      run('complete_step', { status: 'passed', summary: 'added', verify: [{ role: 'button', name: 'Added', check: 'visible' }] }),
+      run('tap', { target: 'n2' }),
+    ]);
+    expect(rejected.text).toContain('Rejected: check 1 (visible) failed');
+    expect(refused).toMatchObject({ isError: true, text: expect.stringContaining('only verifies') });
+    expect(step.tap).not.toHaveBeenCalled();
+  });
+
+  it("skips an action and a project tool still queued when the step stops for a tool of the agent's own", async () => {
+    const step = context();
+    cleanups.push(step.end);
+    const typing = gate();
+    step.type.mockReturnValue(typing.opened);
+    const seeded = vi.fn(async () => 'seeded');
+    const seed = defineTool({ description: 'Seeds', inputSchema: z.object({}), execute: seeded }, { mutates: true });
+    step.ctx.budgets.runTool = async (_call, body) => {
+      await typing.opened;
+      return body();
+    };
+    const { slot, run } = served(step.ctx, { seed });
+    await run('observe', {});
+    const queued = [run('type', { target: 'n1', value: 'Buy milk' }), run('tap', { target: 'n2' }), run('seed', {})];
+    await vi.waitFor(() => expect(step.type).toHaveBeenCalled());
+    slot.active.denied = 'Read ~/.env';
+    typing.open();
+    const ended = { text: 'The step has ended. Wait for the next instruction.' };
+    expect((await Promise.all(queued)).slice(1)).toEqual([ended, ended]);
+    expect(step.tap).not.toHaveBeenCalled();
+    expect(seeded).not.toHaveBeenCalled();
   });
 
   it('lists every action and a complete_step with verify from a verify-only first step, refusing the actions while a step only verifies', async () => {

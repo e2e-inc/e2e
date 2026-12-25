@@ -170,14 +170,15 @@ describe('acp', () => {
     expect(log().filter((entry) => 'session' in entry)).toHaveLength(1);
   });
 
-  it('skips actions batched behind the verdict', async () => {
-    const { executor, log } = scripted([[{ batch: [{ call: 'type', args: { target: 'n1', value: 'Buy milk' } }, { call: 'tap', args: { target: 'n2' } }, pass] }]]);
+  it('runs the actions batched ahead of a verdict before it takes the verdict', async () => {
+    const batch = [{ call: 'type', args: { target: 'n1', value: 'Buy milk' } }, { call: 'tap', args: { target: 'n2' } }, pass];
+    const { executor, log } = scripted([[{ batch }]], { env: { ACP_STDIO_ONLY: '1' } });
     const step = context();
     cleanups.push(step.end);
     step.type.mockImplementation(() => new Promise((resolve) => setTimeout(resolve, 200)));
     await expect(executor.runStep(step.ctx)).resolves.toEqual({ status: 'passed', summary: 'added' });
-    expect(step.tap).not.toHaveBeenCalled();
-    expect(JSON.stringify(log().find((entry) => entry['call'] === 'tap'))).toContain('The step has ended.');
+    expect(step.tap).toHaveBeenCalledWith({ id: 'n2' });
+    expect(JSON.stringify(log().find((entry) => entry['call'] === 'tap'))).toContain('Tapped #n2.');
   });
 
   it("rejects the agent's own tools", async () => {
@@ -774,21 +775,6 @@ describe('acp', () => {
     expect(sessions).toHaveLength(2);
     expect(sessions[0]).toContain('complete_step');
     expect(sessions[1]).toEqual([]);
-  });
-
-  it('skips a mutating extension tool whose turn in the queue comes after the verdict', async () => {
-    let ran = false;
-    const seed = defineTool({ description: 'Seeds', inputSchema: z.object({}), execute: async () => ((ran = true), 'seeded') }, { mutates: true });
-    const { executor, log } = scripted([[{ batch: [{ call: 'seed', args: {} }, pass] }]]);
-    const step = context();
-    cleanups.push(step.end);
-    step.ctx.budgets.runTool = async (_call, body) => {
-      await new Promise((resolve) => setTimeout(resolve, 200));
-      return body();
-    };
-    await expect(executor.extend!({ tools: { seed } }).runStep(step.ctx)).resolves.toMatchObject({ status: 'passed' });
-    await eventually(() => expect(JSON.stringify(log().find((entry) => entry['call'] === 'seed'))).toContain('The step has ended'));
-    expect(ran).toBe(false);
   });
 
   it('refuses an extension tool under the name of one of the step tools', async () => {
