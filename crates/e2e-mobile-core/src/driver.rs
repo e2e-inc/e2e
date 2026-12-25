@@ -17,7 +17,8 @@ use std::time::Duration;
 /// Every method runs on a blocking thread, so it blocks freely as long as it keeps to its `Call`. Calls come from several
 /// threads at once.
 pub trait MobileBackend: Send + Sync {
-    fn list_devices(&self, call: &Call) -> Outcome<Vec<DeviceInfo>>;
+    /// What could not be read is a warning as long as there is a device to name.
+    fn list_devices(&self, call: &Call) -> Outcome<DeviceList>;
 
     /// Boots a device and returns once a session can open on it. A booted one is left as it is.
     fn boot(&self, device_id: &str, call: &Call) -> Outcome<DeviceInfo>;
@@ -306,7 +307,10 @@ impl SessionManager {
         for backend in backends_of(platform) {
             ticket.call.check()?;
             match self.backends.get(*backend).list_devices(&ticket.call) {
-                Ok(devices) => list.devices.extend(devices),
+                Ok(more) => {
+                    list.devices.extend(more.devices);
+                    list.warnings.extend(more.warnings);
+                }
                 Err(failure) => {
                     list.warnings.push(failure.message.clone());
                     refused.get_or_insert(failure);

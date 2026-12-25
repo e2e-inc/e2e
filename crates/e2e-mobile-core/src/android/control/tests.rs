@@ -31,6 +31,8 @@ fn the_app_that_opened_is_read_from_what_start_activity_prints() {
                   Activity: com.android.chrome/com.google.android.apps.chrome.Main\nTotalTime: 312\nComplete";
     assert_eq!(started_package(opened), Ok(Some("com.android.chrome")));
     assert_eq!(started_package("Starting: Intent { dat=error://x }\nStatus: ok\nComplete"), Ok(None));
+    let named = "Starting: Intent { cmp=dev.app/.ExceptionListActivity }\nStatus: ok\nActivity: dev.app/.ExceptionListActivity\nComplete";
+    assert_eq!(started_package(named), Ok(Some("dev.app")));
     let refused =
         "Starting: Intent { act=android.intent.action.VIEW }\nError: Activity not started, unable to resolve Intent { act=android.intent.action.VIEW }";
     assert_eq!(started_package(refused), Err("Error: Activity not started, unable to resolve Intent { act=android.intent.action.VIEW }".into()));

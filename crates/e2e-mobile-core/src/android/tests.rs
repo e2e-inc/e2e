@@ -28,6 +28,16 @@ fn a_device_that_cannot_be_asked_keeps_the_name_adb_has() {
     assert_eq!((offline.name.as_str(), offline.os_version, offline.booted), ("sdk gphone64", None, false));
 }
 
+#[test]
+fn virtual_devices_are_listed_with_the_reason_why_no_other_is() {
+    let adb = FakeAdb::refusing(|_| Some("protocol fault"), |_, _| {});
+    let avd = emulator::Avd { name: "Pixel_9".into(), directory: None };
+    let list = list_all(&adb.server, &[avd], &call(5000)).unwrap();
+    assert_eq!(list.devices.iter().map(|device| device.id.as_str()).collect::<Vec<_>>(), ["Pixel_9"]);
+    assert!(matches!(&list.warnings[..], [warning] if warning.contains("protocol fault")), "{:?}", list.warnings);
+    assert_eq!(list_all(&adb.server, &[], &call(5000)).unwrap_err().code, DriverErrorCode::EngineFailure);
+}
+
 fn config(serial: &str) -> DeviceSessionConfig {
     DeviceSessionConfig { platform: Platform::Android, device_id: serial.into(), backend: None, coordinates: None, adb_host: None, adb_port: None }
 }
@@ -105,16 +115,22 @@ fn commands(adb: &FakeAdb) -> Vec<String> {
 
 /// A window of one app: its root, then buttons in it, the later over the earlier.
 fn screen(density: i32, buttons: &[(&str, [i32; 4])]) -> Vec<u8> {
+    let buttons: Vec<_> = buttons.iter().map(|(text, bounds)| (protocol::bits::CLICKABLE, "android.widget.Button", *text, *bounds)).collect();
+    window_of(density, &buttons)
+}
+
+/// The same with the bits and the class of each element.
+fn window_of(density: i32, elements: &[(u32, &str, &str, [i32; 4])]) -> Vec<u8> {
     use protocol::bits;
     let ints = |wire: Wire, values: [i32; 4]| values.into_iter().fold(wire, Wire::int);
     let null = 0xffff;
     let whole = [0, 0, 1080, 2400];
     let mut wire = ints(Wire::default(), [1080, 2400, density, 0]).int(1000).int(-1).byte(0).short(1);
     wire = ints(ints(wire.int(1).byte(1).byte(1).int(1), whole), whole).text("App").byte(1);
-    let node = |wire: Wire, bits: u32, bounds, order: u16| ints(wire.int((bits | bits::VISIBLE | bits::ENABLED) as i32).int(0), bounds).short(order);
-    wire = node(wire, 0, whole, 0).text("android.view.View").text("dev.app").short(null).short(null).short(null).short(null).short(buttons.len() as u16);
-    for (order, (text, bounds)) in buttons.iter().enumerate() {
-        wire = node(wire, bits::CLICKABLE, *bounds, order as u16).text("android.widget.Button").text("dev.app");
+    let node = |wire: Wire, bits: u32, view: u16, bounds| ints(wire.int((bits | bits::VISIBLE | bits::ENABLED) as i32).int(view.into()), bounds).short(view);
+    wire = node(wire, 0, 0, whole).text("android.view.View").text("dev.app").short(null).short(null).short(null).short(null).short(elements.len() as u16);
+    for (view, (bits, class, text, bounds)) in (1..).zip(elements) {
+        wire = node(wire, *bits, view, *bounds).text(class).text("dev.app");
         wire = wire.short(null).text(text).short(null).short(null).short(0);
     }
     wire.0
@@ -324,7 +340,9 @@ fn a_secret_is_bound_to_its_field_and_never_goes_out_key_by_key_unchecked() {
         let sent = sent.lock().unwrap();
         let focuses: Vec<_> = sent.iter().filter(|(operation, _)| *operation == Operation::Focus as u8).collect();
         assert!(focuses.len() == 2 && focuses.iter().all(|(_, arguments)| arguments.len() == 13 && arguments[12] == flag));
-        let texts: Vec<_> = sent.iter().filter(|(operation, _)| *operation != Operation::Focus as u8).cloned().collect();
+        // What a plain field holds is read, and what a secret's does is not.
+        let is_entry = |operation: u8| operation != Operation::Focus as u8 && (sensitive || operation != Operation::Tree as u8);
+        let texts: Vec<_> = sent.iter().filter(|(operation, _)| is_entry(*operation)).cloned().collect();
         let keys = "hunter2".chars().map(|key| (Operation::Type as u8, flagged(flag, &key.to_string())));
         let set = |text| (Operation::SetText as u8, flagged(flag, text));
         assert_eq!(texts, [set("hunter2"), set("")].into_iter().chain(keys).collect::<Vec<_>>());
@@ -345,6 +363,56 @@ fn a_secret_is_bound_to_its_field_and_never_goes_out_key_by_key_unchecked() {
     let failure = session.type_text(&TypeParams { text: "hunter2".into(), sensitive: true, key_delay_ms: None }, &call(5000)).unwrap_err();
     assert_eq!((failure.code, failure.delivered), (DriverErrorCode::UnsupportedCapability, false));
     assert!(operations(&sent).is_empty(), "no field was named for it");
+}
+
+/// A screen with one field in it, which has the focus.
+fn form(bits: u32, text: &str) -> Vec<u8> {
+    let shown = protocol::bits::EDITABLE | protocol::bits::FOCUSED | bits;
+    window_of(420, &[(shown, "android.widget.EditText", text, [0, 200, 1080, 300])])
+}
+
+#[test]
+fn a_text_that_the_app_drops_or_takes_back_is_a_failure() {
+    use protocol::bits::{HINT_SHOWING, PASSWORD};
+    // What the field shows, the text, and what it shows then.
+    let kept = [
+        ((0, ""), "5551234", (0, "555-1234")),
+        ((0, ""), "123456", (0, "1234")),
+        ((0, "ADA"), "ada", (0, "ADA")),
+        ((0, ""), "sent\n", (0, "")),
+        ((0, "old"), "", (HINT_SHOWING, "Name")),
+        ((0, ""), "a password that is not said to be one", (PASSWORD, "")),
+    ];
+    let lost =
+        [((0, ""), "abc", (0, "")), ((HINT_SHOWING, "Name"), "abc", (HINT_SHOWING, "Name")), ((0, "old"), "new", (0, "old")), ((0, "12"), "123", (0, "12"))];
+    let cases = kept.map(|case| (case, true)).into_iter().chain(lost.map(|case| (case, false)));
+    for ((before, text, after), is_kept) in cases {
+        let is_set = AtomicBool::new(false);
+        let (_adb, mut session) = phone(
+            |_, _| false,
+            move |operation, _| {
+                is_set.fetch_or(operation == Operation::SetText as u8, Ordering::SeqCst);
+                let (bits, shown) = if is_set.load(Ordering::SeqCst) { after } else { before };
+                if operation == Operation::Tree as u8 { form(bits, shown) } else { Vec::new() }
+            },
+        );
+        let fill = FillParams { point: Point { x: 100.0, y: 95.0 }, target: None, text: text.into(), sensitive: false, key_delay_ms: None };
+        let failure = session.fill(&fill, &call(5000)).err();
+        assert_eq!(failure.is_none(), is_kept, "{text:?} over {before:?} shows as {after:?}");
+        if let Some(failure) = failure {
+            assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotActionable, true));
+            assert!(!failure.message.contains(text) && !failure.message.contains(before.1) || before.1.is_empty(), "{}", failure.message);
+        }
+    }
+}
+
+#[test]
+fn a_reinstall_from_something_that_is_no_file_removes_nothing() {
+    let (adb, mut session) = printing(|command| command.starts_with("package path").then_some("package:/data/app/base.apk"));
+    let install = AppInstallParams { path: std::env::temp_dir().to_string_lossy().into_owned(), bundle_id: Some("dev.app".into()), reinstall: true };
+    let failure = session.install_app(&install, &call(5000)).unwrap_err();
+    assert_eq!((failure.code, failure.delivered), (DriverErrorCode::InvalidArgument, false));
+    assert!(!commands(&adb).iter().any(|command| command.starts_with("package uninstall")));
 }
 
 #[test]
@@ -872,7 +940,7 @@ fn recorder(asked: &str, stream: &mut TcpStream, interrupted: &AtomicBool, last_
     if asked.contains("exec screenrecord") {
         read_exact(stream, 5);
         interrupted.store(false, Ordering::SeqCst);
-        let _ = stream.write_all(&packet(1, b"e2e-pid=42\n"));
+        let _ = stream.write_all(&packet(1, b"e2e-pid=42:180\n"));
         while !interrupted.load(Ordering::SeqCst) {
             std::thread::yield_now();
         }
@@ -921,6 +989,31 @@ fn a_recording_that_is_lost_fails_once_and_the_next_one_starts() {
         assert_eq!(session.stop_video(&call(5000)).unwrap_err().code, DriverErrorCode::InvalidArgument, "it is over");
         session.start_video(&params, &call(5000)).unwrap();
         drop(session);
+        let _ = std::fs::remove_file(&params.path);
+    }
+}
+
+#[test]
+fn a_recording_that_android_cut_off_is_a_failure() {
+    let index = [&36u32.to_be_bytes()[..], b"moov", &28u32.to_be_bytes(), b"mvhd", &[0; 12], &1000u32.to_be_bytes(), &2500u32.to_be_bytes()].concat();
+    let whole = [&b"DATA"[..], &(index.len() as u32).to_le_bytes(), &index, b"DONE\0\0\0\0"].concat();
+    for (limit, is_whole) in [("180", false), ("0", true)] {
+        let (interrupted, whole) = (AtomicBool::new(true), whole.clone());
+        let ends = move |asked: &str, stream: &mut TcpStream| {
+            if asked.contains("exec screenrecord") {
+                read_exact(stream, 5);
+                return stream.write_all(&[packet(1, format!("e2e-pid=42:{limit}\n").as_bytes()), packet(3, &[0])].concat()).is_ok();
+            }
+            recorder(asked, stream, &interrupted, &[], || whole.clone())
+        };
+        let (_adb, mut session) = phone(ends, |_, _| Vec::new());
+        let params = video(&format!("limit-{limit}"), false);
+        session.start_video(&params, &call(5000)).unwrap();
+        let stopped = session.stop_video(&call(5000));
+        assert_eq!(stopped.as_ref().map(|video| video.duration_ms).ok(), is_whole.then_some(2500.0));
+        if let Err(failure) = stopped {
+            assert!(failure.delivered && failure.message.contains("3 minutes"), "{}", failure.message);
+        }
         let _ = std::fs::remove_file(&params.path);
     }
 }

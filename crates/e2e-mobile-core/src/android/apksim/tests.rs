@@ -39,7 +39,7 @@ fn ok(payload: impl AsRef<[u8]>) -> Vec<u8> {
     [format!("OK {}\n", payload.as_ref().len()).as_bytes(), payload.as_ref()].concat()
 }
 
-/// The instances of a test, in a directory whose path is short enough for a socket.
+/// The instances of a test, in a directory whose path is short enough for a socket, which `TMPDIR` may not be.
 struct Home(PathBuf);
 
 /// One that only its user writes in, whatever this user lets others do by default.
@@ -50,7 +50,7 @@ fn own_directory(path: &Path) {
 impl Home {
     fn new() -> Self {
         static HOMES: AtomicU64 = AtomicU64::new(0);
-        let root = std::env::temp_dir().join(format!("as{}-{}", std::process::id(), HOMES.fetch_add(1, Ordering::Relaxed)));
+        let root = PathBuf::from(format!("/tmp/e2e-as{}-{}", std::process::id(), HOMES.fetch_add(1, Ordering::Relaxed)));
         own_directory(&root.join("run"));
         Self(root)
     }

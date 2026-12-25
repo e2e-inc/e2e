@@ -68,7 +68,7 @@ export class NodeAction {
     if ((kind === 'check' || kind === 'uncheck') && !this.isOutdated && entry.node.states?.checked === (kind === 'check')) return;
     await link.track(this.untilUncovered());
     if (kind === 'check' || kind === 'uncheck' || !input.hasSent) return;
-    const settles = kind === 'scrollIntoView' || (!this.deterministic && kind !== 'hover' && kind !== 'scrollTo');
+    const settles = !this.deterministic && kind !== 'hover' && kind !== 'scrollTo' && kind !== 'scrollIntoView';
     if (settles) await raceAbort(() => rest.settleScreen(input, signal), signal, this.label);
     rest.markAction(this.before);
   }

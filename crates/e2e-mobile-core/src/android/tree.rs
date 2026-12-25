@@ -56,9 +56,11 @@ impl Geometry {
         ViewportSize { width: f64::from(self.display.width) / self.scale(), height: f64::from(self.display.height) / self.scale() }
     }
 
+    /// Android clips the box of a view to its parents, and one that is scrolled out of them ends before it starts.
     fn rect(&self, bounds: Bounds) -> Rect {
         let units = |pixels: i32| f64::from(pixels) / self.scale();
-        Rect { x: units(bounds.left), y: units(bounds.top), width: units(bounds.right - bounds.left), height: units(bounds.bottom - bounds.top) }
+        let size = |start: i32, end: i32| units((end - start).max(0));
+        Rect { x: units(bounds.left), y: units(bounds.top), width: size(bounds.left, bounds.right), height: size(bounds.top, bounds.bottom) }
     }
 
     pub fn pixels(&self, point: Point) -> Point {

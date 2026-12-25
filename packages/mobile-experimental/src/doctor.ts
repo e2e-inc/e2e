@@ -2,6 +2,7 @@ import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { EngineDoctorCheck } from '@e2e-dev/core/engine';
 import type { MobileAppDeclaration } from './app.ts';
+import { isApksimId } from './bindings.ts';
 import type { MobileDriver } from './driver.ts';
 import { answered, message, runCommand } from './errors.ts';
 import type { MobileOptions } from './options.ts';
@@ -25,13 +26,15 @@ export async function mobileDoctor({ options, pool }: MobileRuntime, info: Docto
   const named = [chosenDevice() ?? device ?? []].flat();
   let listed: readonly DeviceInfo[] = [];
   const checks: EngineDoctorCheck[] = [];
-  try {
-    const list = await listDevices(driver, options.platform, info.signal);
-    listed = list.devices;
-    for (const warning of list.warnings) checks.push({ id: 'devices', status: 'warn', message: warning });
-  } catch (cause) {
-    if (info.signal.aborted) throw cause;
-    checks.push({ id: 'devices', status: 'fail', message: message(cause) });
+  if (named.length === 0 || !named.every(isApksimId)) {
+    try {
+      const list = await listDevices(driver, options.platform, info.signal);
+      listed = list.devices;
+      for (const warning of list.warnings) checks.push({ id: 'devices', status: 'warn', message: warning });
+    } catch (cause) {
+      if (info.signal.aborted) throw cause;
+      checks.push({ id: 'devices', status: 'fail', message: message(cause) });
+    }
   }
   checks.push(...(await buildCheck(options, info, targetKinds(named, listed))));
   if (named.length === 0) return [...checks, ...(await driverChecks(driver, options, undefined, info))];

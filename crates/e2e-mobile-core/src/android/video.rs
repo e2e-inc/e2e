@@ -22,6 +22,8 @@ pub struct Recording {
     device: Device,
     recorder: Shell,
     pid: u32,
+    /// Whether the recorder stops after three minutes, whatever it is told.
+    limited: bool,
     remote: String,
     path: PathBuf,
     signalled: bool,
@@ -66,14 +68,14 @@ impl Recording {
             touches.show(device, call)?;
         }
         let remote = format!("/data/local/tmp/e2e-video-{}.mp4", std::process::id());
-        // An older recorder stops after three minutes, whatever it is told.
         let command = format!(
-            "limit=180; screenrecord --help 2>&1 | grep -q 'remove the time limit' && limit=0; rm -f {remote}; echo {PID}$$; exec screenrecord --time-limit $limit {remote} 2>&1"
+            "limit=180; screenrecord --help 2>&1 | grep -q 'remove the time limit' && limit=0; rm -f {remote}; echo {PID}$$:$limit; exec screenrecord --time-limit $limit {remote} 2>&1"
         );
         let mut recorder = device.start(&command, call)?;
-        let pid = recorder.line_after(PID, call)?;
-        let pid = pid.parse().map_err(|_| DriverFailure::engine(format!("{}: the recorder has no process id: {pid}", call.label())))?;
-        let mut recording = Self { device: device.clone(), recorder, pid, remote, path, signalled: false };
+        let line = recorder.line_after(PID, call)?;
+        let (pid, limit) = line.split_once(':').unwrap_or((&line, ""));
+        let pid = pid.parse().map_err(|_| DriverFailure::engine(format!("{}: the recorder has no process id: {line}", call.label())))?;
+        let mut recording = Self { device: device.clone(), recorder, pid, limited: limit != "0", remote, path, signalled: false };
         match recording.wait_for_frames(call) {
             Ok(()) => Ok(recording),
             Err(failure) => {
@@ -90,7 +92,11 @@ impl Recording {
         while files.size(&self.remote, call)?.is_none_or(|size| size == 0) {
             if self.recorder.has_ended() {
                 let output = self.recorder.wait_end(call)?.text();
-                return Err(said(call, "the recorder ended", output.trim_start_matches(PID).trim_start_matches(|char: char| char.is_ascii_digit()).trim()));
+                return Err(said(
+                    call,
+                    "the recorder ended",
+                    output.trim_start_matches(PID).trim_start_matches(|char: char| char.is_ascii_digit() || char == ':').trim(),
+                ));
             }
             if started.elapsed() >= FIRST_FRAME {
                 return Err(DriverFailure::engine(format!("{}: the recorder wrote no frame", call.label())));
@@ -104,6 +110,14 @@ impl Recording {
     /// retryable leaves the file on the device for the next stop.
     pub fn stop(&mut self, call: &Call) -> Outcome<VideoStopResult> {
         if !self.signalled {
+            let is_cut_off = self.limited && self.recorder.has_ended() && self.recorder.has_exited();
+            if is_cut_off {
+                return Err(DriverFailure::engine(format!(
+                    "{}: the recording ended before it was stopped, since screenrecord on this Android stops after 3 minutes",
+                    call.label()
+                ))
+                .with_hint("record less than 3 minutes at a time"));
+            }
             // It may have ended by itself.
             self.device.shell(&format!("kill -INT {} 2>/dev/null", self.pid), call)?;
             self.signalled = true;

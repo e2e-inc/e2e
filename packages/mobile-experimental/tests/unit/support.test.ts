@@ -78,6 +78,14 @@ describe('support helpers', () => {
       await vi.advanceTimersByTimeAsync(300);
       await committed;
       await expect(dismissal.read(async () => ok('late'))).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
+
+      const timedOutCall = async () => refusal('TIMEOUT', false);
+      for (const kind of ['read', 'send'] as const) {
+        const budget = new InputBudget('press', 300, (pending) => pending, new AbortController().signal);
+        await expect(budget[kind](timedOutCall)).rejects.toMatchObject({ failure: { code: 'TIMEOUT' } });
+        await budget.send(async () => ok(null));
+        await expect(budget[kind](timedOutCall)).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED', cause: expect.objectContaining({ code: 'OPERATION_TIMEOUT' }) });
+      }
     } finally {
       vi.useRealTimers();
     }

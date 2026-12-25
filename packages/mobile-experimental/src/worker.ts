@@ -79,10 +79,29 @@ export async function startWorker(runtime: MobileRuntime, options: EngineStartOp
       return new MobileWorkerScope(runtime, primary, resource, settings, notice);
     } catch (cause) {
       await primary.dispose({ signal: AbortSignal.timeout(CLEANUP_MS) }).catch(() => undefined);
-      if (!isHeldElsewhere(cause) || signal.aborted || Date.now() >= giveUpAt) throw cause;
+      if (!isHeldElsewhere(cause) || signal.aborted) throw cause;
+      if (Date.now() >= giveUpAt) return startElsewhere(runtime, options, resource, settings, notice, cause);
       await sleep(HELD_POLL_MS, signal);
     }
   }
+}
+
+async function startElsewhere(
+  runtime: MobileRuntime,
+  { overrides, signal }: EngineStartOptions<MobileResource>,
+  resource: MobileResource,
+  settings: WorkerSettings,
+  notice: (line: string) => void,
+  held: unknown,
+): Promise<MobileWorkerScope> {
+  const { binding, session, receiptDir } = resource;
+  const taken = deviceKey(binding);
+  if (taken === undefined) throw held;
+  notice(`another session drives ${deviceLabel(binding) ?? taken}; trying the next free device`);
+  const start = { ...settings, session, receiptDir, primary: true, device: runtime.pool.launchDevice(overrides) };
+  const primary = await startOnFreeDevice(runtime, start, new Set([taken]), signal, notice);
+  if (primary === undefined) throw held;
+  return new MobileWorkerScope(runtime, primary, { ...resource, binding: {} }, settings, notice);
 }
 
 async function startUnprepared(runtime: MobileRuntime, settings: WorkerSettings, signal: AbortSignal, notice: (line: string) => void): Promise<MobileWorkerScope> {

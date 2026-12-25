@@ -454,6 +454,19 @@ describe('deterministic actions', () => {
     expect(h.fake.calls.filter((call) => call.method === 'tap')).toHaveLength(2);
   });
 
+  it('reports a scroll as possibly committed when the driver runs out of time in the read after its drag', async () => {
+    const h = harness({ transition: 0 });
+    await openHandle(h);
+    const root = await screenRootOf(h);
+    h.fake.respond('swipe', () => {
+      h.fake.respond('snapshot', () => { throw new Refusal('TIMEOUT', 'the device did not answer in time'); });
+    });
+    await expect(h.handle.perform!(root.ref, { kind: 'scrollTo', edge: 'bottom' }, test())).rejects.toMatchObject({
+      code: 'ACTION_MAY_HAVE_COMMITTED',
+      cause: expect.objectContaining({ code: 'OPERATION_TIMEOUT' }),
+    });
+  });
+
   it('waits out the transition before a point when the last scroll of the screen failed after its swipe', async () => {
     const h = harness({ transition: 120 });
     await openHandle(h);
@@ -1454,6 +1467,9 @@ describe('deterministic actions', () => {
 
     const pans = (h: Harness) => h.fake.of('swipe');
 
+    const rowAt = (label: string, rect: { readonly y: number; readonly height?: number }) =>
+      LIST_SNAPSHOT.nodes.map((node) => (node.label === label ? { ...node, rect: { ...node.rect, ...rect } } : node));
+
     it('swipes the scroll container under the screen centre on a screen swipe', async () => {
       const h = await listHarness();
       const root = await screenRootOf(h);
@@ -1605,6 +1621,27 @@ describe('deterministic actions', () => {
       expect(pans(h)).toEqual([{ from: { x: 195, y: 550 }, to: { x: 195, y: 250 }, durationMs: 800 }]);
     });
 
+    it.each([
+      { side: 'above', out: { y: 100, height: 0 }, dy: 300 },
+      { side: 'below', out: { y: 1_200, height: 0 }, dy: -300 },
+    ])('scrolls until a row clipped to nothing $side its container shows, and fails when it never does', async ({ out, dy }) => {
+      const clipped = { ...LIST_SNAPSHOT, nodes: rowAt('Row 5', out).map((node) => (node.role === 'ScrollView' ? { ...node, hiddenAbove: true, hiddenBelow: true } : node)) };
+      const h = await listHarness(clipped);
+      const row = await observed(h, 'Row 5');
+      await expect(h.handle.perform!(row.ref, { kind: 'scrollIntoView' }, operation())).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringContaining('still out of view') });
+
+      const already = pans(h).length;
+      h.fake.respond('snapshot', () => {
+        const passes = pans(h).length - already;
+        const shown = passes < 3 ? clipped.nodes.map((node) => (node.label === 'Row 9' ? { ...node, rect: { ...node.rect, y: 300 + 10 * passes } } : node)) : rowAt('Row 5', { y: 390 });
+        return { ...clipped, nodes: shown };
+      });
+      await h.handle.perform!((await observed(h, 'Row 5')).ref, { kind: 'scrollIntoView' }, operation());
+      const drags = pans(h).slice(already) as { readonly from: { readonly y: number }; readonly to: { readonly y: number } }[];
+      expect(drags.length).toBeGreaterThanOrEqual(3);
+      expect(drags.every(({ from, to }) => Math.sign(to.y - from.y) === Math.sign(dy))).toBe(true);
+    });
+
     it('drags every part of a move longer than one drag', async () => {
       const h = await listHarness();
       await h.handle.perform!((await observed(h, 'Card')).ref, { kind: 'scrollIntoView' }, operation());
@@ -1661,8 +1698,11 @@ describe('deterministic actions', () => {
     });
 
     it('drags a node behind the soft keyboard into the part of its scroll container above the keyboard', async () => {
-      const h = await listHarness({ ...LIST_SNAPSHOT, keyboard: { state: 'visible' as const, frame: { x: 0, y: 500, width: 390, height: 344 } } });
-      await h.handle.perform!((await observed(h, 'Row 9')).ref, { kind: 'scrollIntoView' }, operation());
+      const keyboard = { state: 'visible' as const, frame: { x: 0, y: 500, width: 390, height: 344 } };
+      const h = await listHarness({ ...LIST_SNAPSHOT, keyboard });
+      const row = await observed(h, 'Row 9');
+      h.fake.respond('snapshot', () => ({ ...LIST_SNAPSHOT, keyboard, nodes: rowAt('Row 9', { y: 650 - 185 * pans(h).length }) }));
+      await h.handle.perform!(row.ref, { kind: 'scrollIntoView' }, operation());
       expect(pans(h)).toEqual([
         { from: { x: 195, y: 400 }, to: { x: 195, y: 215 }, durationMs: 800 },
         { from: { x: 195, y: 400 }, to: { x: 195, y: 215 }, durationMs: 800 },

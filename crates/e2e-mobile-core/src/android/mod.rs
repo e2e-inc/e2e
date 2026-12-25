@@ -121,25 +121,29 @@ fn describe_all(server: &Server, listed: &[Listed], call: &Call) -> Vec<DeviceIn
     })
 }
 
+/// The devices of a server, and the virtual ones of this machine that do not run.
+fn list_all(server: &Server, avds: &[emulator::Avd], call: &Call) -> Outcome<DeviceList> {
+    let mut list = match android_devices(server, call) {
+        Ok(listed) => DeviceList::from(describe_all(server, &listed, call)),
+        // The virtual devices of this machine are there to boot although no ADB server is.
+        Err(failure) if avds.is_empty() || failure.code != DriverErrorCode::EngineFailure => return Err(failure),
+        Err(failure) => DeviceList { devices: Vec::new(), warnings: vec![failure.message] },
+    };
+    call.check()?;
+    for avd in avds {
+        let runs = list.devices.iter().any(|device| device.kind != DeviceKind::Device && device.name == avd.name.replace('_', " "));
+        if !runs {
+            list.devices.push(avd.info());
+        }
+    }
+    Ok(list)
+}
+
 impl MobileBackend for Android {
-    fn list_devices(&self, call: &Call) -> Outcome<Vec<DeviceInfo>> {
+    fn list_devices(&self, call: &Call) -> Outcome<DeviceList> {
         let server = Server::new(None, None);
         let avds = if server.is_local() { emulator::avds() } else { Vec::new() };
-        let mut devices = match android_devices(&server, call) {
-            Ok(listed) => describe_all(&server, &listed, call),
-            // The virtual devices of this machine are there to boot although no ADB server is.
-            Err(failure) if avds.is_empty() || failure.code != DriverErrorCode::EngineFailure => return Err(failure),
-            Err(_) => Vec::new(),
-        };
-        call.check()?;
-        for avd in avds {
-            let info = avd.info();
-            let runs = devices.iter().any(|device| device.kind != DeviceKind::Device && device.name == avd.name.replace('_', " "));
-            if !runs {
-                devices.push(info);
-            }
-        }
-        Ok(devices)
+        list_all(&server, &avds, call)
     }
 
     fn boot(&self, device_id: &str, call: &Call) -> Outcome<DeviceInfo> {

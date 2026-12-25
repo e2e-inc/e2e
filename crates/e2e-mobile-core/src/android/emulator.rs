@@ -24,7 +24,7 @@ const LOOK: Duration = Duration::from_secs(1);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Avd {
     pub name: String,
-    directory: Option<PathBuf>,
+    pub directory: Option<PathBuf>,
 }
 
 impl Avd {

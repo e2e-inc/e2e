@@ -18,7 +18,6 @@ mod ios_tree;
 pub mod ios_xctest;
 pub mod settle;
 pub mod types;
-#[cfg(unix)]
 mod typing;
 
 pub use call::{Call, CancelToken};

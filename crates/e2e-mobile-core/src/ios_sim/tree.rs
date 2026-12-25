@@ -159,6 +159,12 @@ impl Element {
         !self.value.is_empty() && !self.shows_hint()
     }
 
+    /// Whether what looks like the placeholder may as well be text, since a field that holds the same words has the same value.
+    /// A password can be taken only for a placeholder of dots.
+    pub fn may_be_filled(&self) -> bool {
+        self.shows_hint() && !self.value.is_empty() && (!self.is_secure() || self.value.chars().all(|char| char == '\u{2022}'))
+    }
+
     /// What React Native spells into the value of its views, which UIKit knows as buttons at most. The value of anything else
     /// is content, such as the row of a wheel that says `Timer`.
     fn spoken(&self) -> Spoken {

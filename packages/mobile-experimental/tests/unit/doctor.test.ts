@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EngineDoctorOptions } from '@e2e-dev/core/engine';
 import { parsePlist, parsePlistDict } from '../../src/plist.ts';
 import type { DoctorCheck } from '../../src/wire.ts';
+import { Refusal } from '../helpers/fake-driver.ts';
 import { harness, PROJECT_ROOT, type Harness, type HarnessOptions } from '../helpers/harness.ts';
 
 const SIMULATOR_UDID = '0F5D8E2A-6B7C-4D3E-9A1B-2C3D4E5F6A7B';
@@ -59,6 +60,15 @@ describe('doctor', () => {
       { id: 'device', status: 'fail', message: '"Gone": No iOS device matches. Start or create a simulator.' },
       { id: 'device', status: 'pass', message: '"iPhone 17": 1 iOS device available; 1 booted.' },
     ]);
+  });
+
+  it('lists no device when each one it names is apksim\'s, which needs no ADB server', async () => {
+    const h = doctorHarness({ platform: 'android', device: ['apksim:demo', 'apksim:other'] });
+    h.fake.respond('listDevices', () => {
+      throw new Refusal('ENGINE_FAILURE', 'no ADB server answers');
+    });
+    h.fake.respond('doctor', () => ({ ok: true, checks: [{ name: 'apksim', status: 'pass', detail: 'apksim answers' }] }));
+    expect(await h.engine.doctor!(info(h))).toEqual([{ id: 'apksim', status: 'pass', message: 'apksim answers' }]);
   });
 
   it('checks a named device under the id it is listed with, and under its name when listing fails', async () => {

@@ -57,10 +57,12 @@ fn picked(shown: impl Iterator<Item = char>, text: impl Iterator<Item = char>, s
     Some(changed)
 }
 
-/// Whether a field still has its old text next to the new one, so that nothing was selected.
+/// Whether a field still has its old text next to the new one or around it, so that nothing was selected.
 fn keeps_old(shown: &str, old: &str, text: &str) -> bool {
     let is_typed = |rest: &str| picked(rest.chars(), text.chars(), |shown, typed| shown == typed || shown == without_shift(typed)).is_some();
-    !old.is_empty() && [shown.strip_prefix(old), shown.strip_suffix(old)].into_iter().flatten().any(is_typed)
+    let is_around = |at: usize| old.strip_prefix(&shown[..at]).is_some_and(|rest| rest == &shown[at + text.len()..]);
+    !old.is_empty()
+        && ([shown.strip_prefix(old), shown.strip_suffix(old)].into_iter().flatten().any(is_typed) || shown.match_indices(text).any(|(at, _)| is_around(at)))
 }
 
 /// `old` is what the field held before, and empty for one that was cleared.
@@ -217,7 +219,7 @@ mod tests {
         assert_eq!([kept("555-123", "", "5551234"), kept("$1,00", "", "1000"), kept("555-1234", "", "5551234")], [Kept::Unsure, Kept::Unsure, Kept::Whole]);
         assert_eq!(kept("Dec 24, 2026", "", "2026-12-24"), Kept::Whole, "a text of the app's own");
         let old = "grace hopper";
-        for shown in ["grace hopperAda", "grace hopperada", "Adagrace hopper"] {
+        for shown in ["grace hopperAda", "grace hopperada", "Adagrace hopper", "grace Adahopper"] {
             assert_eq!(kept(shown, old, "Ada"), Kept::Unsure, "{shown}");
         }
         assert_eq!((kept(old, old, "Ada"), kept("Ada", old, "Ada")), (Kept::Old, Kept::Whole));

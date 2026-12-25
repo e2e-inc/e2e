@@ -409,6 +409,14 @@ describe('observation', () => {
     h.fake.respond('tap', () => new Promise((resolve) => setTimeout(() => resolve({}), 200)));
     await expect(h.handle.perform!(field.ref, { kind: 'press', key: 'a' }, { ...operation(), timeoutMs: 100 })).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED', cause: expect.objectContaining({ code: 'OPERATION_TIMEOUT' }) });
     expect(h.fake.methods()).not.toContain('typeText');
+
+    const again = await observed(h, 'Search');
+    h.fake.respond('tap', () => {
+      const late = () => { throw new Refusal('TIMEOUT', 'the device did not answer in time'); };
+      h.fake.respond('snapshot', late);
+      h.fake.respond('typeText', late);
+    });
+    await expect(h.handle.perform!(again.ref, { kind: 'press', key: 'a' }, operation())).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED', cause: expect.objectContaining({ code: 'OPERATION_TIMEOUT' }) });
   });
 
   it('refuses a long press that holds longer than its timeout leaves, before sending it', async () => {

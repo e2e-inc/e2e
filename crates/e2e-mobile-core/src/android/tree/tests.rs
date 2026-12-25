@@ -32,6 +32,15 @@ fn dp_divide_by_the_density_and_px_stay() {
 }
 
 #[test]
+fn a_row_that_is_scrolled_out_of_its_list_has_no_height_on_either_side() {
+    let px = Geometry::new(PHONE, AndroidCoordinates::Px);
+    let row = |top, bottom| px.rect(Bounds { left: 0, top, right: 1080, bottom });
+    // The list shows from 210 to 1260, and cuts off the end of a row alone.
+    assert_eq!(row(210, 105), Rect { x: 0.0, y: 210.0, width: 1080.0, height: 0.0 }, "above");
+    assert_eq!(row(1500, 1260), Rect { x: 0.0, y: 1500.0, width: 1080.0, height: 0.0 }, "below");
+}
+
+#[test]
 fn a_rotation_and_its_orientation_undo_each_other_on_phones_and_tablets() {
     for (width, height) in [(1080, 2400), (2560, 1600)] {
         for rotation in 0..4 {

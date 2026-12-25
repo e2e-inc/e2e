@@ -52,6 +52,15 @@ fn compare(text: &str, before: &str, old: &str, field: &Element) -> Typed {
     let expected = text.trim_end_matches('\n');
     let sent = expected.len() < text.len();
     if !field.is_filled() {
+        if field.may_be_filled() && !expected.is_empty() {
+            let holds_all = if field.is_secure() { field.value.chars().count() == expected.chars().count() } else { field.value == expected };
+            if holds_all {
+                return Typed::Whole;
+            }
+            if !field.is_secure() && field.value == before {
+                return Typed::Old;
+            }
+        }
         return if expected.is_empty() || sent { Typed::Whole } else { Typed::Nothing };
     }
     let value = field.value.trim_end_matches('\n');
@@ -337,7 +346,10 @@ pub trait Keyboard: Sized {
     /// Replaces what the field holds, which has the focus. `field` is how it looked then, and `newly` whether it just got it.
     fn fill_field(&mut self, text: &str, params: &FillParams, field: Option<&Element>, target: &Target, newly: bool, call: &Call) -> Outcome<()> {
         // A field that is not known to be empty gets all it holds selected, which takes Shift too.
-        let mut filled = field.is_none_or(Element::is_filled);
+        // One that shows the words of its placeholder may hold them. That is seen once text is typed after them, and is taken for
+        // text here only where nothing would show it.
+        let hides_it = |field: &Element| field.is_secure() || text.is_empty() || needs_paste(text, params.sensitive, params.key_delay_ms);
+        let mut filled = field.is_none_or(|field| field.is_filled() || (field.may_be_filled() && hides_it(field)));
         if filled && self.drops_shift() && !needs_shift(text) && field.is_some_and(Element::has_one_line) {
             filled = !self.empties(target, call)?;
         }
@@ -374,7 +386,7 @@ pub trait Keyboard: Sized {
         if text.is_empty() {
             return Ok(());
         }
-        let before = field.map(held_by).unwrap_or_default();
+        let before = field.map(|field| field.value.as_str()).unwrap_or_default();
         let mut old = before.to_owned();
         let mut unsure = None;
         let mut slowly = false;
@@ -495,7 +507,9 @@ pub trait Keyboard: Sized {
             if field.is_none() && focused(&elements).is_some() {
                 return Err(lost_focus(call));
             }
-            Ok(field.is_some_and(|field| fits(held_by(field))).then_some(()))
+            // Dots may be the placeholder or a password, whose length is checked once it is typed.
+            let held = |field: &Element| if field.is_secure() && field.may_be_filled() { field.value.clone() } else { held_by(field).to_owned() };
+            Ok(field.is_some_and(|field| fits(&held(field))).then_some(()))
         })?;
         if has_focus { Ok(shows.is_some()) } else { Err(lost_focus(call)) }
     }
@@ -572,7 +586,8 @@ pub trait Keyboard: Sized {
                 _ => Instant::now(),
             };
             last = Some((field.value.clone(), since));
-            Ok(typed == Typed::Whole || since.elapsed() >= if typed == Typed::Nothing { EMPTY } else { UNCHANGED })
+            let looks_empty = typed == Typed::Nothing || (typed == Typed::Old && !field.is_filled());
+            Ok(typed == Typed::Whole || since.elapsed() >= if looks_empty { EMPTY } else { UNCHANGED })
         })?;
         if typed == Typed::Nothing { Err(DriverFailure::engine("the field did not take the text")) } else { Ok(typed) }
     }
@@ -684,6 +699,8 @@ mod tests {
         loses: Option<usize>,
         /// What the first field adds to its label while it is empty.
         hint: &'static str,
+        /// What the first field shows as its value while it is empty.
+        placeholder: &'static str,
     }
 
     impl Form {
@@ -702,6 +719,7 @@ mod tests {
                 put_back: None,
                 loses: None,
                 hint: "",
+                placeholder: "",
             }
         }
 
@@ -715,7 +733,14 @@ mod tests {
                     label: if at == 0 && self.values[0].is_empty() { self.hint.into() } else { String::new() },
                     address: format!("0x{at}"),
                     frame: Rect { x: 0.0, y: 100.0 * at as f64, width: 200.0, height: 50.0 },
-                    value: if secure { "•".repeat(self.values[at].chars().count()) } else { self.values[at].clone() },
+                    placeholder: if at == 0 { self.placeholder.into() } else { String::new() },
+                    value: if at == 0 && self.values[0].is_empty() {
+                        self.placeholder.into()
+                    } else if secure {
+                        "•".repeat(self.values[at].chars().count())
+                    } else {
+                        self.values[at].clone()
+                    },
                     ..Default::default()
                 }
             };
@@ -865,6 +890,26 @@ mod tests {
         let mut form = Form { full: 4, ..of("") };
         let failure = form.tap_and_fill("secret12", true, taps).expect_err("the app moved on after four keys");
         assert_eq!((failure.code, form.values), (DriverErrorCode::ElementNotActionable, ["secr".to_owned(), String::new()]));
+    }
+
+    #[test]
+    fn text_that_is_the_same_as_the_placeholder_is_replaced_too() {
+        for drops_shift in [true, false] {
+            for text in ["ada", "Ada", "Name", ""] {
+                let mut form = Form { placeholder: "Name", drops_shift, ..Form::holding("Name") };
+                form.fill(text).unwrap_or_else(|failure| panic!("{text}: {}", failure.message));
+                assert_eq!(form.values[0], text);
+            }
+            let mut form = Form { secure: true, placeholder: "•••", drops_shift, ..Form::holding("abc") };
+            form.fill("secret12").expect("dots are no sign of an empty field");
+            assert_eq!(form.values[0], "secret12");
+        }
+        // An empty field gets the text alone, whatever it looks like.
+        for text in ["ada", "tame"] {
+            let mut form = Form { placeholder: "tame", ..Form::holding("") };
+            form.fill(text).expect("it is empty");
+            assert_eq!((form.values[0].as_str(), form.keys, form.switches), (text, text.len(), 0));
+        }
     }
 
     #[test]

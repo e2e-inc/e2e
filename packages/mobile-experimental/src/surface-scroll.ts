@@ -1,8 +1,8 @@
 import { EngineError, SCROLL_STEP, type EngineCall, type LocatorAction, type ScrollEdge, type ViewportSize } from '@e2e-dev/core/engine';
 import { cancelled } from './errors.ts';
-import { scrollBoxAt, scrollBoxOf } from './nodes.ts';
+import { scrollBoxAt, scrollBoxOf, type ProjectedNode } from './nodes.ts';
 import type { MobileOptions } from './options.ts';
-import { aboveKeyboard, bindNode, refind, type NodeBinding, type Screen, type ScreenRead } from './screen.ts';
+import { aboveKeyboard, bindNode, refind, scrolledTo, type NodeBinding, type Screen, type ScreenRead } from './screen.ts';
 import { clipTo, dragToEdge, EDGE_DIRECTION, regionSignature, showsEdge } from './scroll-to.ts';
 import { centringDrags, dragWithin, measuresInDp, notActionable, sameRect, sleep, swipeDrags, type Drag, type InputBudget } from './support.ts';
 import type { SurfaceHost } from './surface-rest.ts';
@@ -45,6 +45,15 @@ function edgeBounds(entry: NodeBinding, { index, read }: Screen, recheck: boolea
   return found.node.rect;
 }
 
+interface Centring {
+  readonly region: Rect;
+  readonly drags: readonly Drag[];
+}
+
+function isInView({ node: { rect } }: ProjectedNode, region: Rect): boolean {
+  return rect !== undefined && rect.y + rect.height > region.y && rect.y < region.y + region.height;
+}
+
 export class SurfaceScroll {
   constructor(private readonly host: SurfaceHost) {}
 
@@ -71,7 +80,7 @@ export class SurfaceScroll {
     const driver = this.host.link.requireDriver();
     const needed = drags.length * durationMs;
     const remaining = input.remainingMs();
-    if (needed >= remaining) {
+    if (!input.hasSent && needed >= remaining) {
       const short = new EngineError('OPERATION_TIMEOUT', `the swipe's drags take ${needed} ms, but only ${Math.max(0, Math.floor(remaining))} ms of its timeout remain`, { retryable: false });
       throw new EngineError('OPERATION_TIMEOUT', `${short.message}. Nothing was sent.`, { retryable: false, cause: short });
     }
@@ -82,15 +91,41 @@ export class SurfaceScroll {
   }
 
   async centre(target: NodeBinding, operation: EngineCall, input: InputBudget): Promise<void> {
-    const { options, rest } = this.host;
-    const screen = await this.fullScreen(operation, input);
-    const found = refind(target, screen.index);
+    const { rest } = this.host;
+    let screen = await this.fullScreen(operation, input);
+    let found = refind(target, screen.index);
     if (found === undefined) throw goneFromScreen(target);
+    const entry = bindNode(found, screen);
+    let centring = this.centring(found, screen);
+    if (centring === undefined) return;
+    if (centring.drags.length === 0 && isInView(found, centring.region)) return;
+    for (;;) {
+      const { region, drags } = centring;
+      const before = regionSignature(screen.index, region);
+      if (drags.length > 0) {
+        await this.pan(drags, SCROLL_STEP.durationMs, input, operation.signal);
+        rest.noteGesture(operation);
+        await rest.settleScreen(input, operation.signal);
+        screen = await this.fullScreen(operation, input);
+      }
+      const places = scrolledTo(entry, screen.index);
+      if (places.some((place) => isInView(place, region))) return;
+      [found] = places;
+      if (found === undefined && !screen.read.complete) return;
+      centring = found === undefined ? undefined : this.centring(found, screen);
+      if (centring === undefined || regionSignature(screen.index, region) === before) {
+        throw notActionable(`node ${target.id} is still out of view after its container was scrolled`);
+      }
+    }
+  }
+
+  private centring(found: ProjectedNode, screen: Screen): Centring | undefined {
+    const { options } = this.host;
     const container = scrollBoxOf(found.parent);
     const { rect } = found.node;
-    if (container === undefined || rect === undefined) return;
+    if (container === undefined || rect === undefined) return undefined;
     const region = aboveKeyboard(clipTo(container, screen.viewport), screen.read);
-    if (region === undefined || region.width < 1 || region.height < 1) return;
+    if (region === undefined || region.width < 1 || region.height < 1) return undefined;
     const visible = {
       ...region,
       hiddenAbove: container.hiddenAbove || region.y > container.y + 1,
@@ -98,10 +133,7 @@ export class SurfaceScroll {
     };
     const androidUnit = measuresInDp(options) ? 'dp' : 'px';
     const covered = container.hittable && bindNode(found, screen).aim?.blocked === 'covered';
-    const drags = centringDrags(rect, visible, options.platform === 'ios' ? 'points' : androidUnit, covered);
-    if (drags.length === 0) return;
-    await this.pan(drags, SCROLL_STEP.durationMs, input, operation.signal);
-    rest.noteGesture(operation);
+    return { region, drags: centringDrags(rect, visible, options.platform === 'ios' ? 'points' : androidUnit, covered) };
   }
 
   async toEdge(entry: NodeBinding | undefined, edge: ScrollEdge, operation: EngineCall, input: InputBudget, recheck = false): Promise<void> {

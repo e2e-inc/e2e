@@ -289,6 +289,33 @@ fn a_fill_replaces_what_the_field_holds() {
 }
 
 #[test]
+fn text_that_is_the_same_as_the_placeholder_is_replaced_too() {
+    const HINT: &str = "you@example.com";
+    let row = |text: &str, focused| field(if text.is_empty() { HINT } else { text }, focused);
+    for caret in [None, Some(3)] {
+        for text in ["ada", HINT, ""] {
+            let (runner, content) = typing_into(row, HINT, false, caret.filter(|_| !text.is_empty()));
+            runner.session().fill(&fill(text), &call(20_000)).unwrap();
+            assert_eq!(*content.lock().unwrap(), text, "the caret at {caret:?}");
+        }
+    }
+    // An empty field looks the same, and an app may leave it on a backspace.
+    let (runner, content) = typing_into(row, "", false, None);
+    runner.session().fill(&fill("ada"), &call(20_000)).unwrap();
+    assert_eq!(*content.lock().unwrap(), "ada");
+    let keys: Vec<Value> = runner.requests().into_iter().filter(|request| request["op"] == "type_text").map(|request| request["text"].clone()).collect();
+    assert_eq!(keys, [json!("ada")]);
+
+    let dots = |text: &str, focused| {
+        let shown = "\u{2022}".repeat(if text.is_empty() { 3 } else { text.len() });
+        json!([2, 50, if focused { 4 } else { 0 }, 20, 100, 360, 40, "password", "", shown, "\u{2022}\u{2022}\u{2022}"])
+    };
+    let (runner, content) = typing_into(dots, "abc", false, None);
+    runner.session().fill(&FillParams { sensitive: true, ..fill("secret") }, &call(20_000)).unwrap();
+    assert_eq!(*content.lock().unwrap(), "secret");
+}
+
+#[test]
 fn a_fill_with_the_caret_inside_the_old_text_leaves_none_of_it() {
     let runner = typing("old text", false, Some(3));
     let mut session = runner.session();
@@ -447,6 +474,14 @@ fn text_that_loses_a_key_twice_is_a_failure_and_not_typed_a_third_time() {
         assert!(failure.delivered && !failure.message.contains("124"), "{}", failure.message);
         assert_eq!(typed_into(&runner).iter().filter(|text| *text == "1234").count(), 2);
     }
+}
+
+#[test]
+fn a_field_that_drops_every_key_is_a_failure() {
+    let (runner, _) = form(49, &[""], |form, keys| form.values[0].extend(keys.chars().filter(char::is_ascii_digit)));
+    let failure = runner.session().fill(&fill("abc"), &call(20_000)).unwrap_err();
+    assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotActionable, true));
+    assert_eq!(typed_into(&runner), ["abc"]);
 }
 
 #[test]
@@ -669,6 +704,24 @@ fn a_secret_never_goes_to_a_field_that_took_the_focus_from_its_own() {
     assert!(runner.ops().contains(&"type_text".into()));
 }
 
+#[test]
+fn a_secret_is_typed_only_while_its_own_field_is_there_and_hides_it() {
+    let password = |kind: u32, identifier: &str| vec![json!([2, kind, 4, 20, 100, 360, 40, identifier, ""])];
+    for (after, is_typed) in [(password(50, "password"), true), (password(49, "password"), false), (password(50, "confirm"), false)] {
+        // The field changes after it was seen to hold still.
+        let runner = Runner::start(move |request, count| match request["op"].as_str() {
+            Some("snapshot") => Answer::Json(screen("com.example.shop", if count < 2 { password(50, "password") } else { after.clone() })),
+            _ => Answer::Json(Value::Null),
+        });
+        let of = target("SecureTextField", "password", Rect { x: 20.0, y: 100.0, width: 360.0, height: 40.0 });
+        let secret = FillParams { target: Some(of), sensitive: true, ..fill("1234") };
+        let outcome = runner.session().fill(&secret, &call(20_000));
+        assert_eq!(runner.ops().contains(&"type_text".into()), is_typed);
+        let failure = outcome.err().map(|failure| (failure.code, failure.delivered));
+        assert_eq!(failure, (!is_typed).then_some((DriverErrorCode::ElementNotActionable, false)));
+    }
+}
+
 /// Counts how often an app was started.
 #[derive(Default)]
 struct Mac(AtomicUsize);
@@ -821,12 +874,14 @@ fn a_home_press_that_a_system_alert_swallows_is_a_failure() {
 
 #[test]
 fn a_field_inside_the_one_with_the_focus_is_filled_without_a_tap() {
-    let runner = Runner::start(|request, _| match request["op"].as_str() {
-        Some("snapshot") => {
-            let fields = vec![json!([2, 49, 4, 20, 100, 360, 40, "outer", "Address"]), json!([3, 49, 0, 20, 100, 360, 40, "inner", "Address"])];
-            Answer::Json(screen("com.apple.mobilesafari", fields))
+    let mut held = String::new();
+    let runner = Runner::start(move |request, _| {
+        if request["op"] == "snapshot" {
+            let fields = vec![json!([2, 49, 4, 20, 100, 360, 40, "outer", "Address", held]), json!([3, 49, 0, 20, 100, 360, 40, "inner", "Address"])];
+            return Answer::Json(screen("com.apple.mobilesafari", fields));
         }
-        _ => Answer::Json(Value::Null),
+        held.push_str(request["text"].as_str().unwrap_or_default());
+        Answer::Json(Value::Null)
     });
     runner.session().fill(&fill("new"), &call(20_000)).unwrap();
     let ops = runner.ops();
@@ -878,6 +933,22 @@ fn an_alert_is_answered_only_once_it_is_gone_or_another_one_is_up() {
     assert_eq!(taps, 2);
     assert_eq!((failure.code, failure.delivered), (DriverErrorCode::EngineFailure, true));
     assert_eq!(failure.message, "tap: the alert stayed after a tap on \"Delete\"");
+}
+
+#[test]
+fn an_alert_that_took_the_place_of_the_one_that_was_read_is_not_answered() {
+    let runner = Runner::start(|_, count| {
+        let message = if count == 0 { "Save the file?" } else { "Delete the file?" };
+        let rows = vec![
+            json!([2, 7, 0, 60, 300, 280, 180, "", "Shop"]),
+            json!([3, 48, 0, 70, 340, 260, 40, "", message]),
+            json!([3, 9, 0, 70, 430, 120, 40, "", "OK"]),
+        ];
+        Answer::Json(screen("com.example.shop", rows))
+    });
+    let failure = runner.session().alert(AlertAction::Accept, &call(20_000)).unwrap_err();
+    assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotFound, false));
+    assert!(!runner.ops().contains(&"tap".into()));
 }
 
 #[test]

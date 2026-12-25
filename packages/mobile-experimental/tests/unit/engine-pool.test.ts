@@ -310,6 +310,29 @@ describe('a device another session holds', () => {
     expect(Date.now() - startedAt).toBeLessThan(6_000);
   });
 
+  it('is left to the run that got it first, and the other run takes the next free one', async () => {
+    autoAdvanceTimers();
+    const locked = new Set<string>();
+    const runs = [0, 1].map(() => {
+      const h = harness({ device: ['A', 'B'] });
+      h.fake.list('A', 'B');
+      h.fake.respond('openSession', ({ deviceId }) => {
+        if (locked.has(deviceId)) throw held(deviceId);
+      });
+      return h;
+    });
+    const [first, second] = runs as [Harness, Harness];
+    const [ours, theirs] = await Promise.all(runs.map(async (h) => (await h.prepare()).resources?.[0]));
+    expect(driven([ours!, theirs!])).toEqual(['A', 'A']);
+    await first.start({ resource: ours! });
+    locked.add('A');
+    const { lines, onEvent } = notices();
+    await second.start({ resource: theirs!, onEvent });
+    expect([first, second].map((h) => h.surface.boundDevice.deviceId)).toEqual(['A', 'B']);
+    expect(lines).toContain('another session drives A; trying the next free device');
+    await second.open();
+  });
+
   it('is passed over by a second context, which says so on its own handle', async () => {
     const h = harness({ device: ['A', 'B', 'C'] });
     h.fake.list('A', 'B', 'C');

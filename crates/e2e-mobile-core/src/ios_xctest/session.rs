@@ -29,6 +29,8 @@ const TYPING_CHUNK: usize = 60;
 const FOCUS: Duration = Duration::from_millis(1500);
 /// How long a field's value holds still once the app has taken every key.
 const CAUGHT_UP: Duration = Duration::from_millis(250);
+/// The same for a field that shows nothing of a text, as one does whose app is slow to take the first key.
+const TAKES_NONE: Duration = Duration::from_secs(1);
 /// How long an app that redraws may have no field in focus.
 const REDRAWS: Duration = Duration::from_millis(300);
 /// How long a field may take to show one more character before it counts as full.
@@ -234,11 +236,11 @@ impl Session {
 
     /// Where to act: the center the element has once it holds still, or the point as given.
     fn aim(&mut self, point: Point, target: Option<&NodeTarget>, call: &Call) -> Outcome<Point> {
-        target.map_or(Ok(point), |target| self.place(target, call).map(|(point, _)| point))
+        target.map_or(Ok(point), |target| self.place(target, call))
     }
 
-    /// The center of an element that holds still and that a tap reaches, and the screen it was last seen on.
-    fn place(&mut self, target: &NodeTarget, call: &Call) -> Outcome<(Point, RawSnapshot)> {
+    /// The center of an element that holds still and that a tap reaches.
+    fn place(&mut self, target: &NodeTarget, call: &Call) -> Outcome<Point> {
         let mut screen = self.look(&WHOLE, call)?;
         let mut read = true;
         let rect = wait_until_in_place(screen.viewport, call, || {
@@ -254,7 +256,7 @@ impl Session {
                 _ => {}
             }
         }
-        Ok((rect.center(), screen))
+        Ok(rect.center())
     }
 
     /// Reads the screen until `found` answers, for `limit` at most.
@@ -421,10 +423,15 @@ impl Session {
         let field = Filled::of(screen, point);
         let found = field.find(screen);
         if let Some(found) = found.filter(|found| found.secure) {
-            return self.replace_secret(&field, !found.hint_showing, params, slowly, call);
+            // Dots may be the placeholder or a password.
+            let shows_dots = found.placeholder.as_deref().is_some_and(|text| text.chars().all(|char| char == '\u{2022}'));
+            return self.replace_secret(&field, !found.hint_showing || shows_dots, params, slowly, call);
         }
-        let old = found.map(shown_text).unwrap_or_default();
-        let erase = old.chars().count();
+        // A field that shows the words of its placeholder may hold them. No key erases them unasked, since an app may leave a
+        // field on a backspace that finds it empty. Text that is typed next to them shows that they were there.
+        let old = found.and_then(|found| found.value.as_deref()).unwrap_or_default();
+        let may_be_empty = found.is_some_and(|found| found.hint_showing) && !text.is_empty();
+        let erase = if may_be_empty { 0 } else { old.chars().count() };
         let mut delay = *key_delay_ms;
         let mut unsure = None;
         if erase <= MOST_BACKSPACES {
@@ -432,6 +439,7 @@ impl Session {
             match after_input(self.typed(text, old, &field, call))? {
                 Typed::Whole => return Ok(()),
                 Typed::Start(held) => return after_input(self.complete(text, &held, &field, params, call)),
+                Typed::Nothing => return Err(takes_none(call).delivered()),
                 Typed::KeptOld => {}
                 Typed::LostKeys => delay = slowly,
                 Typed::Unsure(now) => (unsure, delay) = (Some(now), slowly),
@@ -447,6 +455,7 @@ impl Session {
                     // The app shows the same again, so that is the form it gives the text.
                     Typed::Unsure(now) if unsure.as_ref() == Some(&now) => return Ok(()),
                     Typed::Unsure(now) if unsure.is_none() => (unsure, delay) = (Some(now), slowly),
+                    Typed::Nothing => return Err(takes_none(call)),
                     Typed::KeptOld | Typed::LostKeys if delay != slowly => delay = slowly,
                     Typed::KeptOld | Typed::LostKeys | Typed::Unsure(_) => return Err(incomplete(call.label())),
                 }
@@ -520,18 +529,23 @@ impl Session {
         let settled = |screen: &RawSnapshot| {
             let Some(found) = field.find(screen).filter(|found| !found.secure) else { return Some(Typed::Whole) };
             let now = shown_text(found);
-            if now == text {
+            // The text may be the words of the placeholder.
+            if found.value.as_deref().unwrap_or_default() == text {
                 return Some(Typed::Whole);
             }
             match &last {
-                Some((value, since)) if value == now => (since.elapsed() >= CAUGHT_UP).then(|| compare(now, old, text)),
+                Some((value, since)) if value == now => {
+                    let typed = compare(now, old, text);
+                    let limit = if typed == Typed::Nothing { TAKES_NONE } else { CAUGHT_UP };
+                    (since.elapsed() >= limit).then_some(typed)
+                }
                 _ => {
                     last = Some((now.to_owned(), Instant::now()));
                     None
                 }
             }
         };
-        Ok(self.watch(FOCUS, call, settled)?.unwrap_or(Typed::Whole))
+        Ok(self.watch(FOCUS + TAKES_NONE, call, settled)?.unwrap_or(Typed::Whole))
     }
 
     /// How many characters a password field holds when they are fewer than were typed. An empty one was sent off, or does
@@ -628,6 +642,26 @@ impl Filled {
     }
 }
 
+fn takes_none(call: &Call) -> DriverFailure {
+    DriverFailure::new(DriverErrorCode::ElementNotActionable, format!("{}: the field took none of the text", call.label()))
+        .with_hint("check what the field accepts, and fill it with that")
+}
+
+/// Whether the field at a point is the one a text is for. A secret goes to that alone, and only while it still hides it.
+fn is_meant(screen: &RawSnapshot, point: Point, params: &FillParams) -> bool {
+    let Some(target) = &params.target else { return true };
+    let nodes = &screen.nodes;
+    let Some(found) = target.find(nodes).filter(|found| found.rect.contains(point)) else { return false };
+    if !params.sensitive {
+        return true;
+    }
+    let Some(field) = field_at(screen, point) else { return !tree::takes_text(&target.role) };
+    let ends = subtree_ends(nodes);
+    let holds = |outer: usize, inner: usize| (outer..ends[outer]).contains(&inner);
+    let is_same = nodes.iter().position(|node| std::ptr::eq(node, found)).is_some_and(|at| holds(at, field) || holds(field, at));
+    (is_same || !tree::takes_text(&target.role)) && (nodes[field].secure || target.role != "SecureTextField")
+}
+
 fn lost_focus(call: &Call) -> DriverFailure {
     DriverFailure::new(DriverErrorCode::ElementNotActionable, format!("{}: the field lost the focus while its text was replaced", call.label()))
 }
@@ -663,15 +697,19 @@ enum Typed {
     KeptOld,
     /// Only some of the text, or all of it in another order.
     LostKeys,
+    Nothing,
     /// This, which is either the form the app gives the text or what is left of it.
     Unsure(String),
 }
 
 fn compare(now: &str, old: &str, text: &str) -> Typed {
     // A line break at the end sends the text off, or leaves the field.
-    let text = text.trim_end_matches('\n');
-    if now.is_empty() || now == text {
+    let (typed, text) = (text, text.trim_end_matches('\n'));
+    if now == text {
         return Typed::Whole;
+    }
+    if now.is_empty() {
+        return if text.len() < typed.len() || text.trim().is_empty() { Typed::Whole } else { Typed::Nothing };
     }
     if now.strip_prefix(text).is_some_and(|rest| old.ends_with(rest)) {
         return Typed::KeptOld;
@@ -931,6 +969,10 @@ impl MobileSession for Session {
     fn fill(&mut self, params: &FillParams, call: &Call) -> Outcome<()> {
         let point = self.aim(params.point, params.target.as_ref(), call)?;
         let screen = self.look(&WHOLE, call)?;
+        if !is_meant(&screen, point, params) {
+            let why = format!("{}: another element took the place of the field, or it no longer hides its text", call.label());
+            return Err(DriverFailure::new(DriverErrorCode::ElementNotActionable, why).with_hint("wait until the form is ready before the fill"));
+        }
         if field_at(&screen, point).is_some_and(|at| screen.nodes[at].focused) {
             self.replace_text(&screen, point, params, call)?;
         } else {
@@ -1054,10 +1096,16 @@ impl MobileSession for Session {
             label: buttons[chosen].label.clone(),
             rect: buttons[chosen].rect,
         };
-        // An alert grows as it appears, and a tap on its first frame misses the button.
-        let (point, screen) = self.place(&target, call)?;
-        self.touch(point, call)?;
         let shown = alert_text(&screen);
+        // An alert grows as it appears, and a tap on its first frame misses the button.
+        let point = self.place(&target, call)?;
+        // Another alert may offer the same button for something else.
+        if alert_text(&self.look(&WHOLE, call)?) != shown {
+            let label = target.label.unwrap_or_default();
+            let why = format!("{}: the alert went away before \"{label}\" was tapped", call.label());
+            return Err(DriverFailure::new(DriverErrorCode::ElementNotFound, why).retryable());
+        }
+        self.touch(point, call)?;
         let gone = |screen: &RawSnapshot| (alert_text(screen) != shown).then_some(());
         if after_input(self.watch(CHANGE, call, gone))?.is_some() {
             return Ok(());
@@ -1145,7 +1193,8 @@ mod tests {
     #[test]
     fn a_field_keeps_old_text_only_when_its_end_is_still_there() {
         assert_eq!([compare("newtext", "old text", "new"), compare("old", "old", "new")], [Typed::KeptOld, Typed::KeptOld]);
-        assert_eq!([compare("new", "old", "new"), compare("", "old", "new"), compare("new", "", "new\n")], [Typed::Whole, Typed::Whole, Typed::Whole]);
+        assert_eq!([compare("new", "old", "new"), compare("", "old", "new\n"), compare("new", "", "new\n")], [Typed::Whole, Typed::Whole, Typed::Whole]);
+        assert_eq!([compare("", "old", "new"), compare("", "", "123")], [Typed::Nothing, Typed::Nothing], "the field dropped every key");
         // The app formats what was typed.
         assert_eq!(compare("(555) 123", "777", "555123"), Typed::Whole);
         assert_eq!((compare("tster", "", "tester"), compare("test", "", "tester")), (Typed::LostKeys, Typed::Start("test".into())));

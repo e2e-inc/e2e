@@ -361,6 +361,11 @@ export function focusAfterTap(entry: NodeBinding, index: readonly ProjectedNode[
   return focused.some(isField) ? 'here' : 'elsewhere';
 }
 
+export function scrolledTo(entry: NodeBinding, index: readonly ProjectedNode[]): readonly ProjectedNode[] {
+  const candidates = alike(entry, index);
+  return candidates.length === entry.lookalikes ? candidates.slice(entry.ordinal, entry.ordinal + 1) : candidates;
+}
+
 export function samePlace(entry: NodeBinding, index: readonly ProjectedNode[]): ProjectedNode | undefined {
   const found = refind(entry, index);
   return found !== undefined && sameRect(found.node.rect, entry.node.rect) ? found : undefined;

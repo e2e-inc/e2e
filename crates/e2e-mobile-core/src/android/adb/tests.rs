@@ -118,7 +118,7 @@ fn the_device_list_keeps_devices_that_cannot_be_used() {
 #[test]
 fn only_an_address_nobody_chose_may_have_a_server_started() {
     let choose = |host, port, env_host, env_port| {
-        let server = Server::choose(host, port, env_host, env_port);
+        let server = Server::choose(host, port, None, env_host, env_port);
         (server.address(), server.may_start, server.is_local())
     };
     assert_eq!(choose(None, None, None, None), ("127.0.0.1:5037".into(), true, true));
@@ -129,8 +129,25 @@ fn only_an_address_nobody_chose_may_have_a_server_started() {
 }
 
 #[test]
+fn the_socket_of_adb_goes_before_its_other_variables_and_after_a_named_server() {
+    let choose = |host, port, socket| {
+        let server = Server::choose(host, port, Some(socket), Some("other"), Some("7000"));
+        (server.address(), server.may_start)
+    };
+    assert_eq!(choose(None, None, "tcp:sandbox.example:6000"), ("sandbox.example:6000".into(), false));
+    assert_eq!(choose(None, None, "tcp:[::1]:6000"), ("::1:6000".into(), false));
+    assert_eq!([choose(None, None, "tcp:6000"), choose(None, None, "tcp:5037")], [("127.0.0.1:6000".into(), false), ("127.0.0.1:5037".into(), true)]);
+    assert_eq!(choose(Some("10.1.2.3"), None, "tcp:6000"), ("10.1.2.3:7000".into(), false));
+    assert_eq!(choose(None, Some(5038), "tcp:6000"), ("other:5038".into(), false));
+    for spec in ["localfilesystem:/tmp/adb.sock", "tcp:sandbox.example"] {
+        let (address, may_start) = choose(None, None, spec);
+        assert!(address.starts_with(spec) && !may_start, "{address}: the usual server is not the one that was asked for");
+    }
+}
+
+#[test]
 fn a_server_is_claimed_by_where_it_is_and_not_by_what_named_it() {
-    let qualifiers = |host, port, env_host, env_port| Server::choose(host, port, env_host, env_port).qualifiers();
+    let qualifiers = |host, port, env_host, env_port| Server::choose(host, port, None, env_host, env_port).qualifiers();
     let usual: [String; 0] = [];
     for (host, port) in [(None, None), (Some("localhost"), None), (Some("LOCALHOST"), Some(5037)), (Some("127.0.0.1"), None), (Some("::1"), None)] {
         assert_eq!(qualifiers(host, port, None, None), usual);

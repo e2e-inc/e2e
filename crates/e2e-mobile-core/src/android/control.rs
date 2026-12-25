@@ -215,7 +215,11 @@ impl AndroidSession {
     pub(super) fn install(&mut self, params: &AppInstallParams, call: &Call) -> Outcome<InstalledAppInfo> {
         let unreadable = |error: std::io::Error| DriverFailure::invalid_argument(format!("{}: could not read {}: {error}", call.label(), params.path));
         let file = File::open(&params.path).map_err(unreadable)?;
-        let size = file.metadata().map_err(unreadable)?.len();
+        let metadata = file.metadata().map_err(unreadable)?;
+        if !metadata.is_file() {
+            return Err(DriverFailure::invalid_argument(format!("{}: {} is not an APK file", call.label(), params.path)));
+        }
+        let size = metadata.len();
         let user = self.user(call)?;
         let mut removed = false;
         if params.reinstall {
@@ -904,7 +908,9 @@ fn is_complaint(answer: &str) -> bool {
 /// The package `start-activity` opened, when it names one, or why it opened none.
 fn started_package(answer: &str) -> Result<Option<&str>, String> {
     let lines = || answer.lines().map(str::trim);
-    if let Some(at) = lines().position(|line| line.starts_with("Error") || line.contains("Exception")) {
+    // These repeat the names of the app, which may have any word in them.
+    let has_names = |line: &str| line.starts_with("Starting:") || line.starts_with("Activity:");
+    if let Some(at) = lines().position(|line| line.starts_with("Error") || (line.contains("Exception") && !has_names(line))) {
         // A command's own usage follows some errors.
         return Err(lines().skip(at).take(2).collect::<Vec<_>>().join(" "));
     }

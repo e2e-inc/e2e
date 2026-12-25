@@ -1,11 +1,12 @@
 //! Touches, keys, and text.
 
-use super::protocol::{Arguments, Operation, Reader, Refusal, Tree};
+use super::protocol::{Arguments, Node, Operation, Reader, Refusal, Tree, bits};
 use super::tree::{Geometry, alert_button, nodes};
 use super::{AndroidSession, confirm};
 use crate::call::Call;
 use crate::settle::{BoundsTracker, Placement, Reach, Seen, in_place, wait_until_in_place};
 use crate::types::*;
+use crate::typing::{Kept, kept};
 use std::time::{Duration, Instant};
 
 /// A screen where nothing was drawn for this long is not in the middle of a move.
@@ -38,6 +39,9 @@ pub(super) const REST_BEFORE_DROP_MS: u32 = 100;
 
 /// How long a field may take to get the focus after a tap on it.
 pub(super) const FOCUS: Duration = Duration::from_secs(2);
+
+/// How long a field may take to show the text it was given.
+const SHOWS: Duration = Duration::from_secs(1);
 
 /// The keys sent in one request, so a cancelled call stops inside a long text.
 const KEYS_AT_ONCE: usize = 32;
@@ -224,6 +228,35 @@ pub(super) trait Screen {
     }
 }
 
+/// The field that has the focus, unless it hides its text.
+fn focused_field(tree: &Tree) -> Option<&Node> {
+    let mut nodes = tree.windows.iter().flat_map(|window| &window.nodes);
+    nodes.find(|node| node.has(bits::FOCUSED) && node.has(bits::EDITABLE) && !node.has(bits::PASSWORD))
+}
+
+/// What the field behind a view shows; a hint is nothing. `None` when it is gone, hides its text now, or leaves it to its children.
+fn shown_in(tree: &Tree, view: u32) -> Option<&str> {
+    let nodes = tree.windows.iter().find_map(|window| window.nodes.iter().position(|node| node.view == view).map(|at| &window.nodes[at..]))?;
+    let (field, others) = nodes.split_first()?;
+    let shown = field.text.as_deref().filter(|_| !field.has(bits::HINT_SHOWING)).unwrap_or_default();
+    let is_told_by_children = shown.is_empty() && others.iter().take_while(|node| node.depth > field.depth).any(|node| node.text.is_some());
+    (field.has(bits::EDITABLE) && !field.has(bits::PASSWORD) && !is_told_by_children).then_some(shown)
+}
+
+/// Whether a field that held `old` took the text, in whatever form the app gives it. One that is full keeps its start.
+fn took(shown: &str, old: &str, text: &str) -> bool {
+    // A line break at the end may have sent the text off.
+    let expected = text.trim_end_matches('\n');
+    if shown.is_empty() {
+        return expected.len() < text.len() || expected.trim().is_empty();
+    }
+    match kept(shown, old, expected) {
+        Kept::Whole | Kept::Unsure | Kept::Start(_) => true,
+        Kept::Old => matches!(kept(shown, "", expected), Kept::Whole | Kept::Unsure),
+        Kept::Part => false,
+    }
+}
+
 impl Screen for AndroidSession {
     fn read_tree(&mut self, call: &Call) -> Outcome<Tree> {
         AndroidSession::read_tree(self, call)
@@ -312,8 +345,13 @@ impl AndroidSession {
 
     fn replace_text(&mut self, params: &FillParams, call: &Call) -> Outcome<()> {
         let whole = if params.key_delay_ms.is_none() { params.text.as_str() } else { "" };
+        // A secret is bound to its field by the device, and what it shows is never read.
+        let before = if params.sensitive || params.key_delay_ms.is_some() { None } else { self.read_tree(call).ok() };
+        let before = before.as_ref().and_then(focused_field).map(|field| (field.view, field.text.as_deref().filter(|_| !field.has(bits::HINT_SHOWING))));
         match self.agent.attempt(Operation::SetText, &Arguments::default().flag(params.sensitive).text(whole), call)? {
-            Ok(_) if params.key_delay_ms.is_none() => return Ok(()),
+            Ok(_) if params.key_delay_ms.is_none() => {
+                return before.map_or(Ok(()), |(view, old)| self.confirm_text(view, old.unwrap_or_default(), &params.text, call));
+            }
             Ok(_) => {}
             // Some fields take only what a keyboard sends. The keys that empty one go to whatever has the focus, so a secret stops.
             Err((Refusal::TextRefused, _)) if !params.sensitive => {
@@ -323,6 +361,20 @@ impl AndroidSession {
             Err((_, failure)) => return Err(failure),
         }
         self.keys(&params.text, params.sensitive, params.key_delay_ms, call)
+    }
+
+    /// Android takes the text for the field, and the app's own filter or watcher may still drop it or put the old one back.
+    fn confirm_text(&mut self, view: u32, old: &str, text: &str, call: &Call) -> Outcome<()> {
+        let shows = call.until(SHOWS, POLL, || match self.read_tree(call) {
+            Ok(tree) => Ok(shown_in(&tree, view).is_none_or(|shown| took(shown, old, text)).then_some(())),
+            // The text is in, and a screen that cannot be read says nothing against that.
+            Err(failure) if failure.code == DriverErrorCode::EngineFailure => Ok(Some(())),
+            Err(failure) => Err(failure),
+        })?;
+        shows.ok_or_else(|| {
+            DriverFailure::new(DriverErrorCode::ElementNotActionable, format!("{}: the field did not keep the text it was given", call.label()))
+                .with_hint("check what the field accepts, and fill it with that")
+        })
     }
 
     pub(super) fn type_into_focus(&mut self, params: &TypeParams, call: &Call) -> Outcome<()> {

@@ -125,10 +125,16 @@ mod tests {
     use std::net::{TcpListener, TcpStream};
     use std::os::unix::net::UnixListener;
 
+    /// A path that is short enough for a socket, which one in `TMPDIR` may not be.
+    fn socket_path(name: &str) -> PathBuf {
+        let path = PathBuf::from(format!("/tmp/e2e-mux-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        path
+    }
+
     /// A `usbmuxd` with one phone, whose ports are this machine's.
     fn stand_in(name: &str, connection: &'static str) -> Usbmuxd {
-        let socket = std::env::temp_dir().join(format!("e2e-mux-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_file(&socket);
+        let socket = socket_path(name);
         let listener = UnixListener::bind(&socket).unwrap();
         std::thread::spawn(move || {
             for client in listener.incoming().flatten() {
@@ -189,8 +195,7 @@ mod tests {
 
     #[test]
     fn a_daemon_that_never_answers_takes_no_longer_than_the_call_has() {
-        let socket = std::env::temp_dir().join(format!("e2e-mux-silent-{}", std::process::id()));
-        let _ = std::fs::remove_file(&socket);
+        let socket = socket_path("silent");
         let _listener = UnixListener::bind(&socket).unwrap();
         let failure = Usbmuxd::at(&socket).connect("00008150-00AB12CD", 1, Duration::from_millis(20)).unwrap_err();
         assert!(matches!(failure.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut), "{failure}");

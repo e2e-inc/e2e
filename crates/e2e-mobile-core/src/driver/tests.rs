@@ -32,11 +32,11 @@ fn device(id: &str, backend: DeviceBackend) -> DeviceInfo {
 }
 
 impl MobileBackend for Fake {
-    fn list_devices(&self, _: &Call) -> Outcome<Vec<DeviceInfo>> {
+    fn list_devices(&self, _: &Call) -> Outcome<DeviceList> {
         if self.devices.is_empty() {
             return Err(DriverFailure::engine(format!("{} found no tools", backend_name(self.backend))));
         }
-        Ok(self.devices.iter().map(|id| device(id, self.backend)).collect())
+        Ok(self.devices.iter().map(|id| device(id, self.backend)).collect::<Vec<_>>().into())
     }
 
     fn boot(&self, device_id: &str, _: &Call) -> Outcome<DeviceInfo> {

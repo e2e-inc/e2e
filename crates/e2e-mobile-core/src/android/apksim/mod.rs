@@ -74,10 +74,10 @@ fn info(name: &str, booted: bool) -> DeviceInfo {
 #[cfg(unix)]
 impl MobileBackend for Apksim {
     /// Asks the sockets of the instances on disk. The CLI is never run for this: it creates the instance it is asked about.
-    fn list_devices(&self, call: &Call) -> Outcome<Vec<DeviceInfo>> {
+    fn list_devices(&self, call: &Call) -> Outcome<DeviceList> {
         let instances = instance::Instances::of_user()?.found(call)?;
         call.check()?;
-        Ok(instances.into_iter().map(|(name, runs)| info(&name, runs)).collect())
+        Ok(instances.into_iter().map(|(name, runs)| info(&name, runs)).collect::<Vec<_>>().into())
     }
 
     /// Nothing boots before an app does, so this only finds out whether one could.
@@ -104,8 +104,8 @@ impl MobileBackend for Apksim {
 /// Google ships droidsim for macOS and Linux, and its socket is a Unix one.
 #[cfg(not(unix))]
 impl MobileBackend for Apksim {
-    fn list_devices(&self, _: &Call) -> Outcome<Vec<DeviceInfo>> {
-        Ok(Vec::new())
+    fn list_devices(&self, _: &Call) -> Outcome<DeviceList> {
+        Ok(Vec::new().into())
     }
 
     fn boot(&self, device_id: &str, call: &Call) -> Outcome<DeviceInfo> {

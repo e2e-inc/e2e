@@ -91,7 +91,7 @@ export class InputBudget {
     const pending = this.track(
       dispatch({ signal, timeoutMs }).then(answered).catch((cause: unknown) => {
         if (driverFailure(cause)?.delivered === false) this.sent = sentBefore;
-        throw cause;
+        throw sentBefore ? this.afterInput(cause) : cause;
       }),
       kind,
     );
@@ -107,7 +107,10 @@ export class InputBudget {
     if (remaining <= 0) return Promise.reject(this.spent());
     const deadline = new AbortController();
     const signal = AbortSignal.any([this.signal, deadline.signal]);
-    return withTimeout(this.track(dispatch({ signal, timeoutMs: answerWithin(remaining) }).then(answered), 'read'), remaining, () => {
+    const answer = dispatch({ signal, timeoutMs: answerWithin(remaining) }).then(answered).catch((cause: unknown) => {
+      throw this.sent ? this.afterInput(cause) : cause;
+    });
+    return withTimeout(this.track(answer, 'read'), remaining, () => {
       deadline.abort();
       return this.sent
         ? this.maybeCommitted()
@@ -137,10 +140,14 @@ export class InputBudget {
       : new EngineError('OPERATION_TIMEOUT', `${this.label} timed out before it was sent`, { retryable: false });
   }
 
-  private maybeCommitted(): EngineError {
+  private afterInput(cause: unknown): unknown {
+    return driverFailure(cause)?.code === 'TIMEOUT' ? this.maybeCommitted(cause) : cause;
+  }
+
+  private maybeCommitted(cause?: unknown): EngineError {
     return new EngineError('ACTION_MAY_HAVE_COMMITTED', `${this.label} timed out before the device answered; its input may have been dispatched`, {
       retryable: false,
-      cause: new EngineError('OPERATION_TIMEOUT', `${this.label} timed out`, { retryable: false }),
+      cause: new EngineError('OPERATION_TIMEOUT', `${this.label} timed out`, { retryable: false, cause }),
     });
   }
 }

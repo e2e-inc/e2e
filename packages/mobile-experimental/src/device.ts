@@ -166,12 +166,13 @@ export interface MobileContextMembers {
    * it by hand: use Swipe on Android and no passcode on iOS.
    * `UNSUPPORTED_CAPABILITY` on a device that cannot be locked from here (a
    * physical iPhone or iPad, or a TV), and on an Android device whose screen lock is set
-   * to None, which has no lock screen to show. Android 11 to 15 do not
-   * report that setting, so there the sleep key is sent, the display turns
-   * off, and the lock fails with `ENGINE_FAILURE` after about 5 seconds.
-   * Android 10 and older do not report the lock type either, so a lock or
-   * an unlock that would change the state fails with `ENGINE_FAILURE`
-   * before any key is sent.
+   * to None, which has no lock screen to show. Not every Android version
+   * reports that setting. On one that does not, the sleep key is sent, the
+   * display turns off, and the lock fails with
+   * `ACTION_MAY_HAVE_COMMITTED` once no lock screen came up. That takes 65
+   * seconds, or less when the call's timeout ends first, since a PIN,
+   * pattern, or password can lock up to a minute after the display turns
+   * off.
    */
   lock(): Promise<void>;
   /**

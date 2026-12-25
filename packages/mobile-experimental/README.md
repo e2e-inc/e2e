@@ -162,6 +162,9 @@ These parts differ:
   `{ ok: false, error }`.
 - `device` names local devices only. Hosted device providers and the
   `/lease` entry stay in `@e2e-dev/mobile`.
+- `context.setBiometrics('fingerprint', ...)` works on an Android emulator only.
+  A physical phone refuses it with `UNSUPPORTED_CAPABILITY`, because Android 14
+  and later have no `cmd fingerprint touch`.
 
 ## Entry points
 

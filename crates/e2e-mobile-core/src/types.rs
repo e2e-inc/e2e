@@ -72,6 +72,12 @@ pub struct DeviceList {
     pub warnings: Vec<String>,
 }
 
+impl From<Vec<DeviceInfo>> for DeviceList {
+    fn from(devices: Vec<DeviceInfo>) -> Self {
+        Self { devices, warnings: Vec::new() }
+    }
+}
+
 /// The unit an Android session measures in; iOS always uses points.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(TS))]

@@ -5,7 +5,7 @@
 
 use crate::call::Call;
 use crate::driver::{Claim, MobileBackend, OpenedSession};
-use crate::types::{DeviceInfo, DeviceSessionConfig, DoctorCheck, Outcome};
+use crate::types::{DeviceInfo, DeviceList, DeviceSessionConfig, DoctorCheck, Outcome};
 
 #[cfg(target_os = "macos")]
 mod ax;
@@ -45,8 +45,8 @@ pub fn is_simulator(udid: &str) -> bool {
 
 #[cfg(target_os = "macos")]
 impl MobileBackend for IosSim {
-    fn list_devices(&self, call: &Call) -> Outcome<Vec<DeviceInfo>> {
-        worker::apart(call, |_| Ok(device::Simulators::connect()?.devices()?.iter().map(device::Device::info).collect()))
+    fn list_devices(&self, call: &Call) -> Outcome<DeviceList> {
+        worker::apart(call, |_| Ok(device::Simulators::connect()?.devices()?.iter().map(device::Device::info).collect::<Vec<_>>().into()))
     }
 
     fn boot(&self, device_id: &str, call: &Call) -> Outcome<DeviceInfo> {
@@ -71,7 +71,7 @@ fn elsewhere<T>() -> Outcome<T> {
 
 #[cfg(not(target_os = "macos"))]
 impl MobileBackend for IosSim {
-    fn list_devices(&self, _call: &Call) -> Outcome<Vec<DeviceInfo>> {
+    fn list_devices(&self, _call: &Call) -> Outcome<DeviceList> {
         elsewhere()
     }
 

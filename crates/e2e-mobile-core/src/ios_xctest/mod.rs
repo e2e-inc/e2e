@@ -51,8 +51,8 @@ fn needs_mac<T>() -> Outcome<T> {
 #[cfg(target_os = "macos")]
 impl MobileBackend for IosXctest {
     /// Phones alone: `ios_sim` lists the simulators, which this backend drives when a session names it.
-    fn list_devices(&self, call: &Call) -> Outcome<Vec<DeviceInfo>> {
-        Ok(devicectl::list(call)?.iter().map(devicectl::Phone::info).collect())
+    fn list_devices(&self, call: &Call) -> Outcome<DeviceList> {
+        Ok(devicectl::list(call)?.iter().map(devicectl::Phone::info).collect::<Vec<_>>().into())
     }
 
     fn boot(&self, device_id: &str, call: &Call) -> Outcome<DeviceInfo> {
@@ -81,7 +81,7 @@ impl MobileBackend for IosXctest {
 
 #[cfg(not(target_os = "macos"))]
 impl MobileBackend for IosXctest {
-    fn list_devices(&self, _call: &Call) -> Outcome<Vec<DeviceInfo>> {
+    fn list_devices(&self, _call: &Call) -> Outcome<DeviceList> {
         needs_mac()
     }
 
