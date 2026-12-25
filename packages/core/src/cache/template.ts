@@ -201,7 +201,7 @@ function bindingFailure(trace: ActionTrace, { templates, params, instruction }: 
   for (const action of trace.actions) {
     if (action.name !== 'type' && action.name !== 'typeSecret' && action.name !== 'select' && action.name !== 'tap') return 'Split this step into simple forms. Only fills, fixed selections and a final button tap can replay with unique().';
     const { target } = action;
-    if (target.position !== undefined || target.twinsWithoutTestId) return 'The field needs a distinct label or test ID.';
+    if (target.position !== undefined || target.twinsWithoutTestId) return `The ${action.name === 'tap' ? 'button' : 'field'} needs a distinct label or test ID.`;
     if (target.within !== undefined && !withinParts(target.within).some(namedInStep)) return 'Name the form or group in the instruction or a plain parameter.';
     const { role: _role, ...identity } = target;
     const texts = Object.values(identity).filter((field) => typeof field === 'string').flatMap(withinParts);
@@ -227,6 +227,29 @@ function inputMatcher(templates: readonly ParamTemplate[]): (text: string | unde
     if (text === undefined) return false;
     const literal = fold(text);
     return variants.some((form) => literal.includes(form));
+  };
+}
+
+const MIN_SHOWN_DIGITS = 4;
+
+function cutShortMatcher(templates: readonly ParamTemplate[]): (text: string) => boolean {
+  const fold = (text: string) => text.normalize('NFC').toLowerCase();
+  const forms = spellings(templates).flatMap(({ text }) => {
+    const form = fold(text);
+    const number = /\d{6,}/u.exec(form);
+    return number === null ? [] : [{ form, shown: form.slice(0, number.index + MIN_SHOWN_DIGITS), numberEnd: number.index + number[0].length }];
+  });
+  return (text) => {
+    const literal = fold(text);
+    return forms.some(({ form, shown, numberEnd }) => {
+      for (let at = literal.indexOf(shown); at !== -1; at = literal.indexOf(shown, at + 1)) {
+        let end = shown.length;
+        while (end < form.length && literal[at + end] === form[end]) end += 1;
+        const ownNumber = end < numberEnd && /[\d\s]/u.test(literal[at + end] ?? '');
+        if (!ownNumber && !/[\p{L}\p{N}]/u.test(literal[at - 1] ?? '')) return true;
+      }
+      return false;
+    });
   };
 }
 
@@ -273,12 +296,17 @@ export function templateTrace(trace: ActionTrace, inputs: StepInputs, start: Rea
   });
   const allowed = spellings(echoes);
   const mentionsInput = inputMatcher(templates);
+  const cutsInputShort = cutShortMatcher(templates);
+  let cutShort = false;
   const result = mapResult(trace, (text) => {
     const segments = templateSegments(text, allowed);
-    if (segments.some((segment) => segment.literal && mentionsInput(segment.text))) return undefined;
-    return segments.map((segment) => segment.text).join('');
+    const literals = segments.filter((segment) => segment.literal);
+    if (literals.some((segment) => mentionsInput(segment.text))) return undefined;
+    cutShort ||= literals.some((segment) => cutsInputShort(segment.text));
+    return cutShort ? undefined : segments.map((segment) => segment.text).join('');
   }, true);
-  return result === undefined ? { detail: 'The confirmation is ambiguous or exceeds the recording limits.' } : { trace: result };
+  if (result !== undefined) return { trace: result };
+  return { detail: cutShort ? 'Only part of a unique() input shows after the step. Use a value short enough to show in full.' : 'The confirmation is ambiguous or exceeds the recording limits.' };
 }
 
 export function expandTrace(trace: ActionTrace, inputs: StepInputs): BindingResult {

@@ -569,7 +569,9 @@ the instruction or plain params. Replay checks alerts and status messages
 against the current input. If a confirmation repeats a fresh value that
 also appeared in the instruction or on the starting screen, e2e skips
 recording. For example, if `Daily` is both the reminder name and a fixed
-frequency, `Saved Daily` could refer to either one.
+frequency, `Saved Daily` could refer to either one. e2e also skips
+recording when a confirmation cuts a fresh value short inside its number,
+as in `Created Acme 176653…`, because the next run shows other digits.
 
 Re-record older steps that used `unique()`. Steps that copy inputs, use
 keyboard fallback, press Enter, navigate, upload, check a box, tap more

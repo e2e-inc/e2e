@@ -270,6 +270,18 @@ describe('templateTrace and expandTrace', () => {
     expect(templateTrace(leaked, inputs(first), new Map()).trace).toBeUndefined();
   });
 
+  it('skips a trace whose confirmation shows a fresh value cut short at its number, which the next run would not show', () => {
+    const shows = (value: string, expected: string) =>
+      templateTrace({ ...trace(value), verify: [{ role: 'status', check: 'exact', expected }] }, inputs(value), new Map()).trace;
+    const company = 'E2E 2026 Co 1766530000001';
+    expect(shows(company, 'Created E2E 2026 Co 1766…')).toBeUndefined();
+    expect(shows('INV-1766530000001-A', 'Paid INV-1766530000001 today')).toBeUndefined();
+    for (const stable of ['Created E2E 2026 Co 176…', 'Created E2E 2026…', 'Kept E2E 2026 Co 1766529999990', 'E2E 2026 Co 1766 joined']) {
+      expect(shows(company, stable), stable).toBeDefined();
+    }
+    expect(shows('1766530000001', 'Invoice 8817665')).toBeDefined();
+  });
+
   it('refuses to template a recording whose text already spells a placeholder', () => {
     const odd = { ...trace('Acme Corp'), summary: 'typed {{param:/name}} literally' };
     expect(templateTrace(odd, inputs('Acme Corp'), new Map()).trace).toBeUndefined();
