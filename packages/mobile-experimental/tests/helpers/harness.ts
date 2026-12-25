@@ -140,7 +140,7 @@ export function harness(options: HarnessOptions = {}, pinned = true, stateRunner
     },
     start: async ({ resource: data, getReservedResources = async () => [], signal = new AbortController().signal, onEvent = () => undefined } = {}) => {
       const binding = firstBinding(options);
-      const own = data === null ? undefined : (data ?? { binding, session: runtime.pool.sessionFor('run-1', 0, 'ios'), runId: 'run-1', targetName: 'ios' });
+      const own = data === null ? undefined : (data ?? { binding, session: runtime.pool.sessionFor('run-1', 0, 'ios') });
       worker = track(await engine.start!({ getReservedResources, projectRoot: PROJECT_ROOT, headed: false, signal, onEvent, ...(own === undefined ? {} : { resource: own }) }));
       return worker;
     },

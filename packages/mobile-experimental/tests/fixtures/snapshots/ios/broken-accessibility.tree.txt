@@ -1,6 +1,0 @@
-screen
-  application "e2e Benchmark"
-    navigation #Broken Accessibility
-      button "Benchmark Examples" #BackButton
-      text "Broken Accessibility"
-    other "Tap the green circle to continue"

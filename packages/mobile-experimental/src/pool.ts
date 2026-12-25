@@ -5,7 +5,6 @@ import { withDevice, type DeviceAccess } from './connection.ts';
 import type { MobileDriver } from './driver.ts';
 import { answered, isHeldElsewhere, runCommand } from './errors.ts';
 import type { MobileOptions, MobilePlatform } from './options.ts';
-import { asDeviceProvider, type DeviceProvider } from './provider.ts';
 import type { DeviceInfo, DeviceList } from './wire.ts';
 
 const DEVICE_VARIABLE = 'E2E_DEVICE';
@@ -18,7 +17,7 @@ export function listDevices(driver: MobileDriver, platform: MobilePlatform, sign
   return runCommand('list devices', async () => answered(await driver.listDevices(platform, { signal, timeoutMs: LIST_MS })), signal);
 }
 
-export function isDeviceList(device: unknown): device is readonly string[] {
+function isDeviceList(device: unknown): device is readonly string[] {
   return Array.isArray(device);
 }
 
@@ -136,23 +135,15 @@ interface AcquireOptions {
 }
 
 export class DevicePool {
-  private readonly local: LocalSource | undefined;
-  readonly provider: DeviceProvider | undefined;
+  private readonly local: LocalSource;
   readonly access: DeviceAccess;
 
   constructor(
     private readonly options: MobileOptions,
     driver: MobileDriver,
   ) {
-    const { device } = options;
-    const local = device === undefined || typeof device === 'string' || isDeviceList(device);
-    this.provider = local ? undefined : asDeviceProvider(device);
-    this.access = { options, driver, provider: this.provider };
-    this.local = local ? this.localSource(device) : undefined;
-  }
-
-  get drivesLocalDevices(): boolean {
-    return this.local !== undefined;
+    this.access = { options, driver };
+    this.local = this.localSource(options.device);
   }
 
   reservations(ids: readonly string[] = []): ReadonlySet<string> {
@@ -165,7 +156,6 @@ export class DevicePool {
     if (!('device' in overrides) || typeof overrides.device !== 'string' || overrides.device.trim() === '') {
       throw new TestError('INVALID_ARGUMENT', 'mobile launch needs a non-empty device name or id');
     }
-    if (!this.drivesLocalDevices) throw new ConfigurationError('UNSUPPORTED_CAPABILITY', 'cannot select a local device on a leased target');
     return overrides.device;
   }
 
@@ -182,7 +172,6 @@ export class DevicePool {
 
   async prepareLocal(info: PoolPrepareInfo): Promise<EngineProvisionResult<MobileResource>> {
     const source = this.runSource(info.device);
-    if (source === undefined) throw new EngineError('ENGINE_FAILURE', 'a device provider\'s target prepares through its leases, not the local pool', { retryable: false });
     const slots = Math.min(info.slots, source.size ?? info.slots);
     if (slots <= 0) return {};
     const devices = await source.devices(info.signal);
@@ -198,7 +187,6 @@ export class DevicePool {
     const skipped = (id: string): boolean => skip.has(id) || skip.has(key(id));
     if (device !== undefined && skipped(device)) return undefined;
     const source = primary || device !== undefined ? this.runSource(device) : this.local;
-    if (source === undefined) return undefined;
     for (const candidate of await source.devices(signal)) {
       if (skipped(candidate.id) || !reserve(candidate.id)) continue;
       const ready = candidate.booted ? candidate : await this.boot(candidate, signal, log);
@@ -212,7 +200,7 @@ export class DevicePool {
     const { platform } = this.options;
     const inventory: DeviceInventory = (signal) => listDevices(this.access.driver, platform, signal);
     if (device === undefined) return new BootedDevices(platform, inventory);
-    if (typeof device === 'string') return new ConfiguredDevices([namedDevice(device)], platform, inventory);
+    if (!isDeviceList(device)) return new ConfiguredDevices([namedDevice(device)], platform, inventory);
     if (device.length === 0) {
       throw new ConfigurationError(
         'INVALID_CONFIG',
@@ -222,9 +210,9 @@ export class DevicePool {
     return new ConfiguredDevices(device.map(namedDevice), platform, inventory);
   }
 
-  private runSource(named?: string): LocalSource | undefined {
+  private runSource(named?: string): LocalSource {
     const chosen = chosenDevice(named);
-    return chosen === undefined || this.local === undefined ? this.local : this.localSource(chosen);
+    return chosen === undefined ? this.local : this.localSource(chosen);
   }
 
   private isReserved(id: string, { reservedDevices }: PoolPrepareInfo): boolean {
@@ -271,7 +259,7 @@ export class DevicePool {
         await timed(took, 'driver', () => this.check(ready, info.signal));
         placed.add(ready.id);
         const session = this.sessionFor(info.runId, resources.length, info.targetName);
-        resources.push({ binding: { deviceId: ready.id, device: ready.name }, session, runId: info.runId, targetName: info.targetName });
+        resources.push({ binding: { deviceId: ready.id, device: ready.name }, session });
       } catch (cause) {
         if (!isHeldElsewhere(cause)) throw cause;
         refusal = cause as Error;

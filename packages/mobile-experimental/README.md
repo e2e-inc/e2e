@@ -24,7 +24,7 @@ macOS (arm64 and x64), Linux x64 with glibc, and Windows x64. No Rust
 toolchain is needed.
 
 - **iOS** needs a Mac with Xcode, and a simulator runtime or a paired iPhone
-  or iPad. On Linux and Windows, an iOS target needs a device provider.
+  or iPad.
 - **Android** needs the Android SDK, on any of the three systems. [apksim](#android-apps-without-an-emulator-apksim)
   needs the Android CLI instead.
 
@@ -160,10 +160,8 @@ These parts differ:
 - `context.unstable_raw` and `unstable_deviceSession()` hold a `driver` in
   place of `client`. Its operations answer `{ ok: true, value }` or
   `{ ok: false, error }`.
-- A `DeviceProvider` lease names a `transport`: `adb`, `ios-xctest`,
-  `webdriver`, or `custom`, which the provider opens in its own `connect()`.
-  Providers written for `@e2e-dev/mobile` do not work with this engine.
-- There is no `/lease` entry.
+- `device` names local devices only. Hosted device providers and the
+  `/lease` entry stay in `@e2e-dev/mobile`.
 
 ## Entry points
 
@@ -172,8 +170,6 @@ These parts differ:
 | `@e2e-dev/mobile-experimental` | `mobile()`, its types, and `test` with typed device methods on `context` |
 | `@e2e-dev/mobile-experimental/engine` | `mobile()` and its types without the test runner, for `@e2e-dev/core` programs |
 | `@e2e-dev/mobile-experimental/tools` | `mobileTools()`, `tvTools()`, `foldTools()`, and `unstable_deviceSession()` for agents |
-| `@e2e-dev/mobile-experimental/webdriver` | `createWebDriverSession()` and `deleteWebDriverSession()` for Appium servers |
-| `@e2e-dev/mobile-experimental/provider` | Helpers and driver types for a provider's `connect()` |
 
 ## Building the driver
 

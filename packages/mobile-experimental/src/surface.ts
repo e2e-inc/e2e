@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import {
   EngineError,
   raceAbort,
@@ -30,10 +29,9 @@ import { requireLocale } from './locale.ts';
 import { resolveExpression } from './locate.ts';
 import { ROOT_ID, screenRoot, screenTitle, withEmptyState } from './nodes.ts';
 import type { MobileOptions } from './options.ts';
-import { travelledLease, type StorageDeviceProvider } from './provider.ts';
 import { bindNode, readScreen, type Capture, type NodeBinding, type Screen, wasOn } from './screen.ts';
 import { createLocalStorageBackend, type StateCommandRunner } from './state/index.ts';
-import { createLeaseStorageBackend, isValidAppId, MobileStateLifecycle, receiptDirectory, type StorageBackend } from './state/lifecycle.ts';
+import { isValidAppId, MobileStateLifecycle, receiptDirectory, type StorageBackend } from './state/lifecycle.ts';
 import { invalidState, measuresInDp, screenLocation, shownViewport, sleep, unsupported, type InputBudget, type Operation } from './support.ts';
 import { SurfaceActions } from './surface-actions.ts';
 import { SurfaceApps, type InstalledApp } from './surface-apps.ts';
@@ -41,7 +39,7 @@ import { DriverLink, tellHarness, type Run } from './surface-link.ts';
 import { ScreenRest } from './surface-rest.ts';
 import { rejectPartialScreenshot, SurfaceScreenshots } from './surface-screenshots.ts';
 import { surfaceSettings, type SurfaceSettings } from './surface-settings.ts';
-import { AttemptVideos, leaseRecorder, VideoRecorder } from './video.ts';
+import { AttemptVideos, VideoRecorder } from './video.ts';
 
 export type { AppLaunchOptions, InstallAppOptions, InstalledApp } from './surface-apps.ts';
 
@@ -117,7 +115,6 @@ export class NativeMobileSurface {
       options,
       link,
       rest: this.rest,
-      deviceKind: () => this.device?.transport?.kind,
       readInteractive: (operation, input) => this.snapshot(operation.signal, true, input),
       screenReplaced: () => this.screenReplaced(),
     });
@@ -185,29 +182,16 @@ export class NativeMobileSurface {
     this.link.where = `session ${session}${label === undefined ? '' : ` on ${label}`}`;
     const driver = await openDevice(this.access, binding, { signal, timeoutMs: OPEN_DEVICE_MS });
     this.link.driver = driver;
-    this.videos.attach(leaseRecorder(this.access, resource));
     const { id, name } = driver.session.device;
-    const leased = binding.leaseId !== undefined;
-    this.stateLifecycle.attach(this.storageBackend(resource, driver), {
-      slot: {
-        directory: resource.receiptDir ?? receiptDirectory(),
-        session: leased ? session : `${platform}:${id}`,
-        leaseId: binding.leaseId,
-      },
+    this.stateLifecycle.attach(this.storageBackend(driver), {
+      slot: { directory: resource.receiptDir ?? receiptDirectory(), device: `${platform}:${id}` },
     });
     await this.stateLifecycle.drainAndScrub({ signal });
-    this.bound = { session, deviceId: (leased ? binding.deviceId : undefined) ?? id, deviceName: (leased ? binding.device : undefined) ?? name };
-    this.apps.installedApp = binding.installedApp;
+    this.bound = { session, deviceId: id, deviceName: name };
   }
 
-  private storageBackend({ binding, runId, targetName }: MobileResource, driver: OpenMobileDriver): StorageBackend | undefined {
+  private storageBackend(driver: OpenMobileDriver): StorageBackend | undefined {
     const { platform } = this.options;
-    const { provider } = this.access;
-    const lease = travelledLease(binding);
-    if (lease !== undefined) {
-      if (provider?.storage === undefined) return undefined;
-      return createLeaseStorageBackend({ provider: provider as StorageDeviceProvider, lease, platform, runId, targetName, env: process.env });
-    }
     const { id, kind } = driver.session.device;
     const host = this.stateRunner?.hostPlatform ?? process.platform;
     if (isApksimId(id) || (platform === 'ios' && (host !== 'darwin' || kind === 'device'))) return undefined;
@@ -233,7 +217,7 @@ export class NativeMobileSurface {
       traced: options.traced === true,
       onEvent: options.onEvent,
       onTiming: options.onTiming,
-      videos: new AttemptVideos(options.id ?? randomUUID()),
+      videos: new AttemptVideos(),
     };
     this.apps.openHandle();
     this.forgetNodes();
@@ -265,7 +249,7 @@ export class NativeMobileSurface {
     this.forgetNodes();
     if (this.videos.active) {
       await this.link.settleInflight(signal).catch(() => undefined);
-      await this.videos.abandon({ signal, timeoutMs: options.timeoutMs ?? RESTORE_MS });
+      await this.videos.settle({ signal, timeoutMs: options.timeoutMs ?? RESTORE_MS });
     }
     if (videos !== undefined) await untilAborted(videos.discard(), signal);
     let localeFailure: { readonly cause: unknown } | undefined;
@@ -341,7 +325,7 @@ export class NativeMobileSurface {
     const { driver } = this.link;
     if (this.localeToRestore !== undefined || this.localeChanges.size > 0) await attempt(() => this.restoreLocale(within(half)));
     if (this.bound !== undefined && this.stateLifecycle.needsCleanup) await attempt(() => this.stateLifecycle.drainAndScrub({ signal, timeoutMs }));
-    if (driver !== undefined && this.videos.active) await this.videos.abandon({ signal: within(half), timeoutMs: half });
+    if (driver !== undefined && this.videos.active) await this.videos.settle({ signal: within(half), timeoutMs: half });
     this.link.driver = undefined;
     this.bound = undefined;
     this.device = undefined;

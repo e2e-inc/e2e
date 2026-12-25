@@ -3,7 +3,7 @@ import path from 'node:path';
 import type { LaunchArguments } from '@e2e-dev/core';
 import { ConfigurationError, Deadline, EngineError, OperationQueue, TestError, waitDeadline } from '@e2e-dev/core/engine';
 import type { MobileAppDeclaration } from './app.ts';
-import { pinnedApp, type SlotBinding } from './bindings.ts';
+import { pinnedApp } from './bindings.ts';
 import { answered, appNotInstalled, cancelled, DriverCallError, isAppNotInstalled, isAppNotOpen, isUnreadableScreen, message, runCommand, translateError } from './errors.ts';
 import { launchArgumentList, launchArgumentsForOpen, type ResolvedLaunchArguments } from './launch-arguments.ts';
 import { assertAppId, linkLabel } from './links.ts';
@@ -62,7 +62,6 @@ interface AppsHost {
   readonly options: MobileOptions;
   readonly link: DriverLink;
   readonly rest: ScreenRest;
-  readonly deviceKind: () => NonNullable<SlotBinding['transport']>['kind'] | undefined;
   readonly readInteractive: (operation: Operation, input: InputBudget) => Promise<unknown>;
   readonly screenReplaced: () => void;
 }
@@ -363,9 +362,7 @@ export class SurfaceApps {
     const build = appPath ?? this.declared.appPath;
     if (build === undefined) throw invalidState("app.install() needs a build: pass a path, or name one with the engine's app.appPath");
     const resolved = path.resolve(this.projectRoot, build);
-    const kind = this.host.deviceKind();
-    const mayBeRemote = (kind === 'webdriver' || kind === 'custom') && path.isAbsolute(build);
-    if (appPath !== undefined && (appPath.trim() === '' || (!mayBeRemote && !existsSync(resolved)))) {
+    if (appPath !== undefined && (appPath.trim() === '' || !existsSync(resolved))) {
       throw new TestError('INVALID_ARGUMENT', `app.install(${JSON.stringify(appPath)}): no build at ${resolved}; the path resolves against the project root`);
     }
     const reinstall = options.reinstall === true;

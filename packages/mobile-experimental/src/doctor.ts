@@ -6,7 +6,7 @@ import type { MobileDriver } from './driver.ts';
 import { answered, message, runCommand } from './errors.ts';
 import type { MobileOptions } from './options.ts';
 import { parsePlistDict } from './plist.ts';
-import { chosenDevice, findDevice, isDeviceList, listDevices } from './pool.ts';
+import { chosenDevice, findDevice, listDevices } from './pool.ts';
 import type { DeviceInfo, DoctorCheck } from './wire.ts';
 import type { MobileRuntime } from './worker.ts';
 
@@ -21,9 +21,6 @@ interface DoctorInfo {
 
 export async function mobileDoctor({ options, pool }: MobileRuntime, info: DoctorInfo): Promise<readonly EngineDoctorCheck[]> {
   const { device } = options;
-  if (device !== undefined && typeof device !== 'string' && !isDeviceList(device)) {
-    return [{ id: 'device', status: 'skip', message: `devices and the build come from the "${device.name}" provider` }];
-  }
   const { driver } = pool.access;
   const named = [chosenDevice() ?? device ?? []].flat();
   let listed: readonly DeviceInfo[] = [];

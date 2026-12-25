@@ -180,10 +180,9 @@ export interface DriverSessionInfo {
 }
 
 /**
- * One open device. The native driver, the WebDriver driver, and a provider's
- * own `connect()` all answer with one. An operation it leaves out is refused
- * as `UNSUPPORTED_CAPABILITY`. `close` ends this connection alone: the device
- * and its app stay as they are.
+ * One open device. An operation it leaves out is refused as
+ * `UNSUPPORTED_CAPABILITY`. `close` ends this connection alone: the device and
+ * its app stay as they are.
  */
 export interface MobileDriverAdapter extends Partial<Omit<MobileDriverOperations, 'snapshot'>>, Pick<MobileDriverOperations, 'snapshot'> {
   readonly session: DriverSessionInfo;
@@ -202,12 +201,6 @@ export interface MobileDriver {
 
 export function refused(code: DriverErrorCode, message: string): { readonly ok: false; readonly error: DriverFailure } {
   return { ok: false, error: { code, message, delivered: false, retryable: false } };
-}
-
-export function isDriverAdapter(value: unknown): value is MobileDriverAdapter {
-  if (typeof value !== 'object' || value === null) return false;
-  const { session, snapshot, close } = value as Partial<Record<keyof MobileDriverAdapter, unknown>>;
-  return typeof session === 'object' && session !== null && typeof snapshot === 'function' && typeof close === 'function';
 }
 
 export function withEveryOperation(adapter: MobileDriverAdapter): OpenMobileDriver {

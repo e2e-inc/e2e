@@ -331,7 +331,7 @@ describe('context apps and settings', () => {
   ])('runs device commands on the selected $platform device before the app opens and after it closes, without opening it', async ({ platform, device }) => {
     const h = harness({ platform, device, bundleId: 'com.example.app' });
     h.fake.respond('listDevices', () => ({ devices: [deviceInfo(platform, { id: device })], warnings: [] }));
-    const resource = { binding: { deviceId: device }, runId: 'run-1', targetName: 'ios', session: 's' };
+    const resource = { binding: { deviceId: device }, session: 's' };
     await h.start({ resource });
     await h.open();
     const selected = contextFor(h);

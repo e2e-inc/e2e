@@ -153,9 +153,8 @@ export interface MobileContextMembers {
   /**
    * Shakes the device once: the simulator's shake gesture on an iPhone or
    * iPad simulator, a swing of the accelerometer on an Android phone or
-   * tablet emulator. `UNSUPPORTED_CAPABILITY` on a physical device and on a
-   * device a provider drives through its own backend. It resolves once the
-   * shake is sent, so assert on what the app shows next.
+   * tablet emulator. `UNSUPPORTED_CAPABILITY` on a physical device.
+   * It resolves once the shake is sent, so assert on what the app shows next.
    */
   shake(): Promise<void>;
   /**
@@ -166,8 +165,7 @@ export interface MobileContextMembers {
    * `unlock()` refuses it, so the device stays locked until someone unlocks
    * it by hand: use Swipe on Android and no passcode on iOS.
    * `UNSUPPORTED_CAPABILITY` on a device that cannot be locked from here (a
-   * physical iPhone or iPad, a TV, a device a provider drives through a
-   * backend that has no lock command), and on an Android device whose screen lock is set
+   * physical iPhone or iPad, or a TV), and on an Android device whose screen lock is set
    * to None, which has no lock screen to show. Android 11 to 15 do not
    * report that setting, so there the sleep key is sent, the display turns
    * off, and the lock fails with `ENGINE_FAILURE` after about 5 seconds.
@@ -188,8 +186,7 @@ export interface MobileContextMembers {
    * text a later fill types does not reach the app. It never
    * enters a PIN, pattern, password, or passcode: a lock that asks for one is
    * `UNSUPPORTED_CAPABILITY`, and so is a device that cannot be locked from here (a
-   * physical iPhone or iPad, a TV, a device a provider drives through a
-   * backend that has no lock command).
+   * physical iPhone or iPad, or a TV).
    */
   unlock(): Promise<void>;
   /**
@@ -201,8 +198,7 @@ export interface MobileContextMembers {
    * iOS simulator whose display turned off without locking. Does not count as
    * an action for the `transition` budget.
    * `UNSUPPORTED_CAPABILITY` on a device that cannot be locked from here (a
-   * physical iPhone or iPad, a TV, a device a provider drives through a
-   * backend with no lock-screen status support). `ENGINE_FAILURE` when the
+   * physical iPhone or iPad, or a TV). `ENGINE_FAILURE` when the
    * device cannot report its lock state.
    */
   isLocked(): Promise<boolean>;

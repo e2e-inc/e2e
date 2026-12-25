@@ -65,15 +65,12 @@ export async function bootStateHarness(options: {
   );
   const id = options.deviceId ?? (options.platform === 'ios' ? 'UDID-1' : 'emulator-5554');
   const kind = options.deviceKind ?? (options.platform === 'ios' ? 'simulator' : 'emulator');
-  const runId = randomUUID();
   h.fake.respond('openSession', () => ({ id, name: 'Test Device', kind }));
   await h.start({
     resource: {
       binding: { deviceId: id, device: 'Test Device' },
-      session: h.runtime.pool.sessionFor(runId, options.slot ?? 0, options.platform),
+      session: h.runtime.pool.sessionFor(randomUUID(), options.slot ?? 0, options.platform),
       receiptDir: options.receiptDir ?? makeTempDir(),
-      runId,
-      targetName: options.platform,
     },
   });
   await h.open();

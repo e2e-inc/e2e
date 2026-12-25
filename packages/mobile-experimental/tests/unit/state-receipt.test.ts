@@ -2,34 +2,32 @@ import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ConfigurationError } from '@e2e-dev/core/engine';
-import type { DeviceProviderStorage } from '../../src/provider.ts';
+import { EngineError } from '@e2e-dev/core/engine';
+import type { StorageBackend } from '../../src/state/lifecycle.ts';
 import { deferred, observed } from '../helpers/engine.ts';
-import { harness } from '../helpers/harness.ts';
+import { harness, type HarnessOptions } from '../helpers/harness.ts';
+import { createIosRunner } from '../helpers/state-fixtures.ts';
+
+const local = vi.hoisted((): { backend?: StorageBackend } => ({}));
+
+vi.mock('../../src/state/index.ts', async (original) => ({ ...(await original<object>()), createLocalStorageBackend: () => local.backend }));
 
 const call = { signal: new AbortController().signal, origin: 'test', timeoutMs: 5_000 } as const;
 const snapshot = { data: new Blob(['session']) };
 
-async function slot(set: DeviceProviderStorage['set'], get: DeviceProviderStorage['get'] = async () => snapshot) {
-  const clear = vi.fn(async () => {});
-  const device = {
-    name: 'receipt-test',
-    acquire: async () => ({ id: 'leased', transport: { kind: 'ios-xctest' as const, host: '127.0.0.1', port: 8100, token: 'runner-token' } }),
-    release: async () => {},
-    storage: { get, set, clear },
-  };
-  const options = { device, bundleId: 'com.example.app' };
-  const original = harness(options);
-  const prepared = await original.prepare({ runId: 'storage-receipt' });
+async function slot(set: StorageBackend['set'], get: StorageBackend['get'] = async () => snapshot, options: HarnessOptions = { bundleId: 'com.example.app' }) {
+  const clear = vi.fn<StorageBackend['clear']>(async () => {});
+  local.backend = { get, set, clear };
+  const on = (hostPlatform: NodeJS.Platform) => harness(options, options.bundleId !== undefined, createIosRunner(new Map(), { hostPlatform }).runner);
+  const original = on('darwin');
+  const prepared = await original.prepare();
   const resource = prepared.resources![0]!;
   await original.start({ resource });
   const handle = await original.open();
   return {
     original, handle, clear, receiptDir: resource.receiptDir!,
-    replace: () => harness(options).start({ resource }),
-    replaceWithoutStorage: async () => {
-      await harness({ ...options, device: { ...device, storage: undefined } }).start({ resource });
-    },
+    replace: () => on('darwin').start({ resource }),
+    replaceWithoutStorage: () => on('linux').start({ resource }),
   };
 }
 
@@ -37,27 +35,16 @@ describe('storage receipts', () => {
   afterEach(() => vi.unstubAllEnvs());
 
   it('clears a failed capture before a replacement worker can reuse the signed-in app', async () => {
-    const { handle, clear, replace } = await slot(async () => {}, async () => { throw new Error('capture failed'); });
+    const { handle, clear, replace } = await slot(async () => {}, async ({ onMutate }) => {
+      onMutate?.();
+      throw new EngineError('ENGINE_FAILURE', 'capture failed', { retryable: false });
+    });
     await expect(handle.storage!.get(call)).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
     await replace();
     expect(clear).toHaveBeenCalledTimes(1);
   });
 
-  it('clears a partial restore even when the provider never calls onMutate', async () => {
-    const { handle, clear } = await slot(async () => { throw new Error('failed after writing'); });
-    await expect(handle.storage!.set(snapshot, call)).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
-    await handle.dispose(call);
-    expect(clear).toHaveBeenCalledTimes(1);
-  });
-
-  it('preserves SESSION_INVALID without exposing the rejected session', async () => {
-    const { handle } = await slot(async () => { throw new ConfigurationError('SESSION_INVALID', 'token=secret'); });
-    await expect(handle.storage!.set(snapshot, call)).rejects.toMatchObject({
-      category: 'configuration', code: 'SESSION_INVALID', message: expect.not.stringContaining('token=secret'),
-    });
-  });
-
-  it('revokes a restore queued behind launch before worker cleanup and lease reuse', async () => {
+  it('revokes a restore queued behind launch before worker cleanup and device reuse', async () => {
     const restore = vi.fn(async () => {});
     const { original, handle, clear, replace } = await slot(restore);
     await handle.storage!.get(call);
@@ -77,8 +64,8 @@ describe('storage receipts', () => {
     expect(clear).toHaveBeenCalledTimes(1);
   });
 
-  it('deducts time spent waiting for a launch from the provider restore budget', async () => {
-    const restore = vi.fn<DeviceProviderStorage['set']>(async () => {});
+  it('deducts time spent waiting for a launch from the restore budget', async () => {
+    const restore = vi.fn<StorageBackend['set']>(async () => {});
     const { original, handle } = await slot(restore);
     const launch = deferred<object>();
     original.fake.respond('openApp', () => launch.promise);
@@ -90,7 +77,7 @@ describe('storage receipts', () => {
       vi.setSystemTime(Date.now() + 4_000);
       launch.resolve({ appBundleId: 'com.example.app' });
       await Promise.all([opening, restoring]);
-      expect(restore.mock.calls[0]?.[2].timeoutMs).toBe(1_000);
+      expect(restore.mock.calls[0]?.[1].timeoutMs).toBe(1_000);
     } finally {
       vi.useRealTimers();
       await handle.dispose(call);
@@ -120,6 +107,7 @@ describe('storage receipts', () => {
       await expect(replace()).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('undrained') });
       await expect(replaceWithoutStorage()).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('undrained') });
       await expect(handle.dispose({ ...call, timeoutMs: 10 })).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+      expect(clear).not.toHaveBeenCalled();
     } finally {
       finish.resolve();
       await pending;
@@ -130,10 +118,53 @@ describe('storage receipts', () => {
     expect(clear).toHaveBeenCalledTimes(1);
   });
 
-  it('refuses a replacement without storage until a worker clears the dirty lease', async () => {
+  it('closes the device within the cleanup budget when a restore never settles, and keeps it from the next worker', async () => {
+    const { original, handle, clear, replace } = await slot(() => new Promise(() => undefined));
+    await expect(handle.storage!.set(snapshot, { ...call, timeoutMs: 20 })).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+    const before = original.fake.calls.length;
+    await expect(original.worker.dispose({ ...call, timeoutMs: 30 })).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+    expect(original.fake.methods(before)).toEqual(['close']);
+    await expect(replace()).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('undrained') });
+    expect(clear).not.toHaveBeenCalled();
+  });
+
+  it('drains a device command under way before it clears every app the handle touched', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'mobile-receipt-'));
+    const build = join(root, 'app.app');
+    writeFileSync(build, '');
+    try {
+      const { original, handle, clear } = await slot(async () => {}, undefined, { appPath: build });
+      const events: string[] = [];
+      clear.mockImplementation(async ({ appId }) => { events.push(`clear ${appId}`); });
+      const opened = deferred<object>();
+      original.fake.respond('openApp', () => opened.promise.then((app) => {
+        events.push('opened');
+        return app;
+      }));
+      for (const bundleId of ['com.example.a', 'com.example.b']) {
+        original.fake.respond('installApp', () => ({ bundleId, system: false }));
+        await original.surface.installApp(build, {}, call);
+        await handle.storage!.set(snapshot, call);
+      }
+      const aborted = new AbortController();
+      const opening = original.surface.openApp('com.example.b', {}, { ...call, signal: aborted.signal });
+      await vi.waitFor(() => expect(original.fake.methods()).toContain('openApp'));
+      aborted.abort();
+      await expect(opening).rejects.toMatchObject({ code: 'CANCELLED' });
+      const ending = handle.dispose(call);
+      await new Promise((resolve) => setImmediate(resolve));
+      opened.resolve({ bundleId: 'com.example.b' });
+      await ending;
+      expect(events).toEqual(['opened', 'clear com.example.a', 'clear com.example.b']);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a replacement without storage until a worker clears the dirty device', async () => {
     const { handle, clear, replace, replaceWithoutStorage } = await slot(async () => {});
     await handle.storage!.set(snapshot, call);
-    clear.mockRejectedValueOnce(new Error('cleanup failed'));
+    clear.mockRejectedValueOnce(new EngineError('ENGINE_FAILURE', 'cleanup failed', { retryable: false }));
     await expect(handle.dispose(call)).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
     await expect(replaceWithoutStorage()).rejects.toMatchObject({ code: 'ENGINE_FAILURE', retryable: false });
     await replace();
@@ -143,8 +174,8 @@ describe('storage receipts', () => {
 
   it('invalidates observed nodes when a restore mutates but has not settled by its deadline', async () => {
     const finish = deferred();
-    const { original, handle } = await slot(async (_lease, _state, context) => {
-      context.onMutate?.();
+    const { original, handle } = await slot(async (_state, { onMutate }) => {
+      onMutate?.();
       await finish.promise;
     });
     await handle.openApp!(undefined, call);

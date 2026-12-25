@@ -89,6 +89,12 @@ const RULES: readonly Rule[] = [
   { paths: ['docs/examples/**'], tests: ['@e2e-dev/mobile'] },
   { paths: ['docs/**'] },
   { paths: ['skills/**', 'examples/**'], runnerUnit: true },
+  { paths: ['packages/mobile-experimental/package.json'], owner: true, runnerUnit: true, jobs: ['native', 'native-linux', 'native-windows'] },
+  {
+    paths: ['packages/mobile-experimental/src/addon.ts', 'packages/mobile-experimental/src/native.ts', 'packages/mobile-experimental/npm/**'],
+    owner: true,
+    jobs: ['native', 'native-linux', 'native-windows'],
+  },
   { paths: ['packages/*/package.json'], owner: true, runnerUnit: true },
   { paths: ['packages/**', 'apps/**'], owner: true },
   {
@@ -227,9 +233,7 @@ export function planPullRequest(files: readonly string[], workspace: readonly Wo
   if (runnerUnit && !runner) suites.unshift(RUNNER_UNIT);
 
   const desktopInputs = runtimeInputs('@e2e-dev/desktop', workspace, 'e2e');
-  const mobileInputs = runtimeInputs('@e2e-dev/mobile-experimental', workspace, 'e2e');
-  const mobileNative = [...changed].some((name) => mobileInputs.has(name));
-  const native = jobs.has('native') || mobileNative || [...changed].some((name) => desktopInputs.has(name));
+  const native = jobs.has('native') || [...changed].some((name) => desktopInputs.has(name));
 
   return {
     suites,
@@ -240,7 +244,7 @@ export function planPullRequest(files: readonly string[], workspace: readonly Wo
     install: jobs.has('install') || INSTALL_SMOKE.some((name) => reached.has(name)),
     crates: jobs.has('crates'),
     native,
-    nativeLinux: jobs.has('native-linux') || mobileNative,
+    nativeLinux: jobs.has('native-linux'),
     nativeWindows: native || jobs.has('native-windows') || affected.has('@e2e-dev/desktop-testbed'),
     electron: affected.has('@e2e-dev/electron') || affected.has('@e2e-dev/electron-testbed'),
     affected: [...affected].toSorted(),

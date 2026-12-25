@@ -11,13 +11,6 @@ import { contextOn, operation, PROJECT_ROOT, stepFactory } from '../helpers/harn
 import { deferred, testIdQuery } from '../helpers/engine.ts';
 import { ANDROID_ID_SNAPSHOT, screenOf, SETTINGS_ID, SETTINGS_SNAPSHOT, type ScreenFixture } from '../helpers/screens.ts';
 
-const localBuilds = vi.hoisted(() => new Set<string>());
-
-vi.mock('node:fs', async (original) => {
-  const fs = await original<typeof import('node:fs')>();
-  return { ...fs, existsSync: (file: import('node:fs').PathLike) => localBuilds.has(path.basename(String(file))) || fs.existsSync(file) };
-});
-
 vi.mock('node:module', async (original) => {
   const { createRequire } = await original<typeof import('node:module')>();
   return {
@@ -97,7 +90,7 @@ async function opened(fake: Addon, platform: MobileOptions['platform'] = 'ios'):
   const runtime = mobileRuntime({ platform, transition: 0, settle: false, app: { bundleId: SETTINGS_ID } }, nativeDriver(() => fake.native));
   const worker = await buildEngine(runtime).start!({
     projectRoot: PROJECT_ROOT,
-    resource: { binding: { deviceId: deviceInfo(platform).id }, session: 'cancel', runId: 'run', targetName: platform },
+    resource: { binding: { deviceId: deviceInfo(platform).id }, session: 'cancel' },
     headed: false,
     signal: new AbortController().signal,
     onEvent: () => undefined,
@@ -209,12 +202,6 @@ it.each([
   expect(loadOn(platform, arch, glibc)).toThrow(expect.objectContaining({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining(`no native driver for ${platform} on ${arch}`) }));
 });
 
-it('names the package to install, and never one that is not published', () => {
+it('names the package to install when no build of a supported platform loads', () => {
   expect(loadOn('linux', 'x64', '2.39')).toThrow(expect.objectContaining({ code: 'ENGINE_FAILURE', message: expect.stringContaining('install @e2e-dev/mobile-experimental-linux-x64-gnu') }));
-  localBuilds.add('mobile-experimental.linux-arm64-gnu.node');
-  try {
-    expect(loadOn('linux', 'arm64', '2.39')).toThrow(expect.objectContaining({ code: 'ENGINE_FAILURE', message: expect.stringMatching(/^(?!.*@e2e-dev\/mobile-experimental-linux-arm64).*run build:native/) }));
-  } finally {
-    localBuilds.clear();
-  }
 });

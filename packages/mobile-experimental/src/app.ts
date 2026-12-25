@@ -12,8 +12,8 @@ export interface MobileAppDeclaration extends Omit<MobileAppOptions, 'launchArgu
 export type NamedMobileApp = MobileAppDeclaration & ({ readonly bundleId: string } | { readonly bundleId?: undefined; readonly appPath: string });
 
 const LOOPBACK_NOTES: Readonly<Record<MobilePlatform, string>> = {
-  ios: "a simulator shares this machine's loopback, and a hosted device cannot reach it at all",
-  android: "127.0.0.1 on an Android emulator is the emulator itself (this machine is 10.0.2.2), and a hosted device cannot reach this machine's loopback at all",
+  ios: "a simulator shares this machine's loopback, and an iPhone or iPad cannot reach it at all",
+  android: "127.0.0.1 on an Android emulator is the emulator itself (this machine is 10.0.2.2), and a phone cannot reach this machine's loopback at all",
 };
 
 const APP_KEYS = Object.keys({ bundleId: true, appPath: true, launchArguments: true, permissions: true, linkBase: true } satisfies Record<keyof MobileAppOptions, true>);

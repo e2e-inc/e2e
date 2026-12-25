@@ -336,4 +336,14 @@ describe('video', () => {
     await h.handle.dispose(cleanup());
     expect(stops(h)).toBe(1);
   });
+
+  it('closes the device within the cleanup budget when the recorder never finishes its stop', async () => {
+    const h = harness();
+    h.fake.respond('stopVideo', () => new Promise(() => undefined));
+    await openHandle(h);
+    await h.handle.artifacts!.startVideo!(operation());
+    const before = h.fake.calls.length;
+    await h.worker.dispose({ ...cleanup(), timeoutMs: 20 });
+    expect(h.fake.methods(before)).toEqual(['stopVideo', 'close']);
+  });
 });

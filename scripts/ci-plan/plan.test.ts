@@ -157,18 +157,16 @@ void test("runs the desktop engine and Electron for a platform package of the de
   assert.deepEqual({ ...jobs(planned), suites: [], packages: [] }, { suites: [], packages: [], ...NOTHING, install: true, native: true, nativeWindows: true, electron: true });
 });
 
-void test('runs the packages leg and the native jobs, Linux included, for the experimental mobile engine and its platform packages', () => {
-  for (const file of ['packages/mobile-experimental/src/driver.ts', 'packages/mobile-experimental/npm/linux-x64-gnu/THIRD_PARTY_LICENSES.md']) {
-    assert.deepEqual(jobs(plan(file)), {
-      suites: ['packages'],
-      packages: ['@e2e-dev/mobile-experimental'],
-      ...NOTHING,
-      install: true,
-      native: true,
-      nativeLinux: true,
-      nativeWindows: true,
-    }, file);
+void test('runs the native jobs for the experimental mobile engine only when its addon, its generated types, or what it packages changes', () => {
+  const engine = { suites: ['packages'], packages: ['@e2e-dev/mobile-experimental'], ...NOTHING, install: true };
+  const native = { native: true, nativeLinux: true, nativeWindows: true };
+  for (const file of ['packages/mobile-experimental/src/surface.ts', 'packages/mobile-experimental/tests/unit/driver.test.ts']) {
+    assert.deepEqual(jobs(plan(file)), engine, file);
   }
+  for (const file of ['packages/mobile-experimental/src/addon.ts', 'packages/mobile-experimental/src/native.ts', 'packages/mobile-experimental/npm/linux-x64-gnu/THIRD_PARTY_LICENSES.md']) {
+    assert.deepEqual(jobs(plan(file)), { ...engine, ...native }, file);
+  }
+  assert.deepEqual(jobs(plan('packages/mobile-experimental/package.json')), { ...engine, ...native, suites: [RUNNER_UNIT, 'packages'] });
 });
 
 void test('runs the mobile leg, its providers, and the runner tests that read its source for the mobile engine', () => {
@@ -235,7 +233,7 @@ void test('runs every package except the standalone recorder for core', () => {
     install: true,
     crates: false,
     native: true,
-    nativeLinux: true,
+    nativeLinux: false,
     nativeWindows: true,
     electron: true,
   });

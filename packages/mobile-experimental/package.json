@@ -1,6 +1,6 @@
 {
   "name": "@e2e-dev/mobile-experimental",
-  "version": "0.1.0",
+  "version": "0.0.0",
   "description": "Experimental Rust-native mobile engine (iOS and Android) for e2e agentic end-to-end testing",
   "keywords": [
     "e2e",
@@ -47,14 +47,6 @@
     "./tools": {
       "types": "./dist/tools.d.ts",
       "default": "./dist/tools.js"
-    },
-    "./provider": {
-      "types": "./dist/provider-entry.d.ts",
-      "default": "./dist/provider-entry.js"
-    },
-    "./webdriver": {
-      "types": "./dist/webdriver-entry.d.ts",
-      "default": "./dist/webdriver-entry.js"
     }
   },
   "files": [

@@ -1,5 +1,4 @@
 import type { LaunchArguments } from '@e2e-dev/core';
-import type { DeviceProvider } from './provider.ts';
 import type { PermissionState } from './wire.ts';
 
 export type MobileAppOptions = (
@@ -65,13 +64,9 @@ export interface MobileOptions<Platform extends MobilePlatform = MobilePlatform>
    * iOS an iPhone over an iPad over an Apple TV, on Android a phone or tablet
    * over a TV, then the newest OS, then name order (a stopped Android emulator
    * reports no OS version, so the name decides). With every booted one held,
-   * `provision` fails. A `DeviceProvider` leases hosted devices
-   * instead: one per worker slot at `provision`, each driven through the
-   * transport the lease names. A replacement worker connects to the same
-   * lease again. The provider lease stays held until run end, when the
-   * provider releases it.
+   * `provision` fails.
    */
-  readonly device?: string | readonly string[] | DeviceProvider | undefined;
+  readonly device?: string | readonly string[] | undefined;
   /**
    * Prefix of the session's name, `e2e` by default: worker `n` drives its
    * device under `<session>-<run id>-t<target hash>-<n>`, and a second context
@@ -119,8 +114,7 @@ export interface MobileOptions<Platform extends MobilePlatform = MobilePlatform>
   readonly transition?: number | undefined;
   /**
    * Whether a video the engine records marks where a finger touches the
-   * screen. Default `false`, which records the plain screen. A device
-   * provider's own recording ignores this option.
+   * screen. Default `false`, which records the plain screen.
    */
   readonly videoTouches?: boolean | undefined;
 }

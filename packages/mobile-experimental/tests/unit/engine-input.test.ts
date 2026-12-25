@@ -1,9 +1,7 @@
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { launch } from '@e2e-dev/core';
 import { EngineError, type EngineCall, type LocatorExpression, type SemanticNode } from '@e2e-dev/core/engine';
-import { ANDROID_APP_PACKAGE, ANDROID_ID_NODES, ANDROID_ID_SNAPSHOT, SETTINGS_NODES, SETTINGS_SNAPSHOT, type NodeFixture } from '../helpers/screens.ts';
+import { ANDROID_APP_PACKAGE, ANDROID_ID_NODES, ANDROID_ID_SNAPSHOT, SETTINGS_NODES, SETTINGS_SNAPSHOT, type NodeFixture, type ScreenFixture } from '../helpers/screens.ts';
 import type { Rect } from '../../src/wire.ts';
 import { Refusal, unreadable } from '../helpers/fake-driver.ts';
 import { contextOn, harness, keyboardOn, openHandle, operation, type Harness } from '../helpers/harness.ts';
@@ -13,9 +11,31 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function golden(platform: 'ios' | 'android', scenario: string): unknown {
-  return JSON.parse(readFileSync(path.join(import.meta.dirname, '../fixtures/snapshots', platform, `${scenario}.json`), 'utf8'));
-}
+const HINT = 'Use demo / secret';
+const HINT_RECT = { x: 24, y: 406, width: 342, height: 16 };
+
+const IOS_NESTED_TEXT: ScreenFixture = {
+  nodes: [
+    SETTINGS_NODES[0]!,
+    { depth: 1, role: 'StaticText', subrole: 'RCTParagraphComponentView', label: HINT, rect: HINT_RECT },
+    { depth: 2, role: 'StaticText', subrole: 'RCTAccessibilityElement', label: HINT, rect: HINT_RECT },
+  ],
+};
+
+const SCROLLER_RECT = { x: 0, y: 80, width: 390, height: 764 };
+
+const ANDROID_WRAPPED_SCROLLER: ScreenFixture = {
+  nodes: [
+    ANDROID_ID_NODES[0]!,
+    { depth: 1, role: 'android.view.ViewGroup', rect: SCROLLER_RECT },
+    { depth: 2, role: 'android.view.ViewGroup', rect: SCROLLER_RECT },
+    { depth: 3, role: 'android.widget.ScrollView', rect: SCROLLER_RECT },
+    { depth: 4, role: 'android.widget.RadioButton', label: 'Small', identifier: 'size-small', rect: { x: 24, y: 210, width: 72, height: 38 } },
+    { depth: 4, role: 'android.widget.RadioButton', label: 'Medium', identifier: 'size-medium', rect: { x: 104, y: 210, width: 90, height: 38 } },
+  ],
+};
+
+const isScroller = (node: SemanticNode): boolean => node.attributes?.['class'] === 'android.widget.ScrollView';
 
 describe('input freshness', () => {
   beforeEach(autoAdvanceTimers);
@@ -1167,16 +1187,15 @@ describe('deterministic actions', () => {
 
   it('swipes an Android scroll view when only an unrelated control moved while the screen settled after a launch', async () => {
     const h = harness({ platform: 'android', transition: 0 });
-    const captured = golden('android', 'choice-controls') as { nodes: NodeFixture[] };
     let captures = 0;
     h.fake.respond('snapshot', async () => {
       await sleep(55);
       captures += 1;
-      if (captures < 4) return captured;
-      return { ...captured, nodes: captured.nodes.map((node) => node.identifier === 'size-small' && node.rect !== undefined ? { ...node, rect: { ...node.rect, y: node.rect.y + 12 } } : node) };
+      if (captures < 4) return ANDROID_WRAPPED_SCROLLER;
+      return { nodes: ANDROID_WRAPPED_SCROLLER.nodes.map((node) => node.identifier === 'size-small' && node.rect !== undefined ? { ...node, rect: { ...node.rect, y: node.rect.y + 12 } } : node) };
     });
     await openHandle(h);
-    const scroller = [...walk(await screenRootOf(h))].find((node) => node.attributes?.['class'] === 'android.widget.ScrollView' && node.rect?.y === 80);
+    const scroller = [...walk(await screenRootOf(h))].find(isScroller);
     if (scroller === undefined) throw new Error('scroll view not observed');
 
     await h.handle.perform!(scroller.ref, { kind: 'swipe', direction: 'up', distance: 0.5, durationMs: 50 }, { ...test(), timeoutMs: 430 });
@@ -1186,9 +1205,9 @@ describe('deterministic actions', () => {
 
   it('taps an iOS text listed inside an alike StaticText at the same bounds', async () => {
     const h = harness({ transition: 120 });
-    h.fake.respond('snapshot', () => golden('ios', 'login-form'));
+    h.fake.respond('snapshot', () => IOS_NESTED_TEXT);
     await openHandle(h);
-    const hint = await observed(h, 'Use tester@tester.army / benchmark123');
+    const hint = await observed(h, HINT);
 
     await h.handle.perform!(hint.ref, { kind: 'tap' }, test());
 
@@ -1197,11 +1216,11 @@ describe('deterministic actions', () => {
 
   for (const origin of ['test', 'agent'] as const) {
     it.each([
-      ['an iOS text inside an alike StaticText', 'ios', 'login-form', (node: SemanticNode) => node.name === 'Use tester@tester.army / benchmark123'],
-      ['an Android scroll view inside unnamed wrappers', 'android', 'choice-controls', (node: SemanticNode) => node.attributes?.['class'] === 'android.widget.ScrollView' && node.rect?.y === 80],
-    ] as const)(`swipes %s at the same bounds for ${origin}`, async (_name, platform, scenario, matches) => {
+      ['an iOS text inside an alike StaticText', 'ios', IOS_NESTED_TEXT, (node: SemanticNode) => node.name === HINT],
+      ['an Android scroll view inside unnamed wrappers', 'android', ANDROID_WRAPPED_SCROLLER, isScroller],
+    ] as const)(`swipes %s at the same bounds for ${origin}`, async (_name, platform, screen, matches) => {
       const h = harness({ platform, transition: 0 });
-      h.fake.respond('snapshot', () => golden(platform, scenario));
+      h.fake.respond('snapshot', () => screen);
       await openHandle(h);
       const target = [...walk(await screenRootOf(h))].find(matches);
       if (target === undefined) throw new Error('target not observed');

@@ -9,10 +9,8 @@ export type { MobileEngine, MobileExtension, MobileLaunchOptions } from './engin
 /** The engine factory again, as the default export: what `e2e mcp` calls when `open_session` names this package as its `engine`. */
 export { mobile as default } from './engine.ts';
 export type { DevicePermission, LaunchPermissions, MobileAppOptions, MobileOptions, MobilePlatform } from './options.ts';
-export type { DeviceTransport, JsonObject, JsonValue, WebDriverTransport } from './bindings.ts';
-export type * from './driver-types.ts';
-export type { DeviceConnectContext, DeviceLease, DeviceProvider, DeviceProviderStorage, DeviceReleaseContext, DeviceRequest, DeviceStorageContext } from './provider.ts';
-export type { ProviderRecordContext, ProviderRecording, ProviderRecordingResult, ProviderRecordingStopContext } from './provider-recording.ts';
+export type { DriverCall, OpenMobileDriver } from './driver.ts';
+export type { BiometricSensor, FoldPose, HardwareButton, PermissionState, RemoteKey } from './wire.ts';
 export type { InstallAppOptions, InstalledApp } from './surface.ts';
 export type { ViewportSize } from '@e2e-dev/core/engine';
 export type { DeviceOrientation, DeviceSession, ForegroundApp, MobileContextMembers, MobileMetadata } from './device.ts';

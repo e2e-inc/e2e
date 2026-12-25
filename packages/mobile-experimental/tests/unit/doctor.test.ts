@@ -93,13 +93,6 @@ describe('doctor', () => {
     expect((await missing.engine.doctor!(info(missing, dir)))[0]).toMatchObject({ id: 'app-path', status: 'fail' });
   });
 
-  it("skips the device and the build for a provider's leases without calling the driver", async () => {
-    const provider = { name: 'cloud', acquire: () => Promise.reject(new Error('unused')), release: () => Promise.resolve() };
-    const h = doctorHarness({ device: provider, appPath: 'hosted.app' });
-    expect(await h.engine.doctor!(info(h))).toEqual([{ id: 'device', status: 'skip', message: 'devices and the build come from the "cloud" provider' }]);
-    expect(h.fake.methods()).toEqual([]);
-  });
-
   it('fails when an iOS .app is a device build (iPhoneOS) for a simulator target', async () => {
     dir = mkdtempSync(path.join(tmpdir(), 'e2e-mobile-doctor-'));
     const appDir = writeAppBundle(dir, 'Device.app', xmlPlist('com.example.app', ['iPhoneOS']));

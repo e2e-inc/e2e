@@ -2,7 +2,7 @@ import { held, IPHONE_ID, Refusal, unreadable, type DriverMethod } from '../help
 import { EngineError } from '@e2e-dev/core/engine';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SETTINGS_ID, SETTINGS_SNAPSHOT } from '../helpers/screens.ts';
-import { cleanup, contextOn, harness, openHandle, operation, testCall, IOS_TARGET } from '../helpers/harness.ts';
+import { cleanup, contextOn, harness, openHandle, operation, testCall, IOS_TARGET, type HarnessOptions } from '../helpers/harness.ts';
 import { surfaceOf } from '../../src/handle.ts';
 import { deferred, observed, screenRootOf } from '../helpers/engine.ts';
 
@@ -40,7 +40,7 @@ describe('lifecycle', () => {
     await h.worker.dispose(cleanup());
     expect(h.fake.of('close')).toHaveLength(1);
 
-    await h.start({ resource: { binding: { deviceId: 'B' }, session: 'e2e-second', runId: 'run-1', targetName: 'second' } });
+    await h.start({ resource: { binding: { deviceId: 'B' }, session: 'e2e-second' } });
     expect(h.surface.boundDevice).toMatchObject({ session: 'e2e-second', deviceId: 'B' });
   });
 
@@ -216,15 +216,6 @@ describe('lifecycle', () => {
       code: 'UNSUPPORTED_CAPABILITY',
       message: expect.stringContaining('another context needs another ios device'),
     });
-
-    const transport = { kind: 'ios-xctest', host: '127.0.0.1', port: 8100, token: 'runner-token', udid: 'sim-0' } as const;
-    const leased = harness({ device: { name: 'toy-cloud', acquire: async () => ({ id: 'lease-0', transport }), release: async () => undefined } });
-    await leased.start({
-      resource: { binding: { leaseId: 'lease-0', transport }, session: 'e2e-lease-0', runId: 'run-1', targetName: 'ios' },
-      getReservedResources: async () => { throw new Error('leased devices never query local reservations'); },
-    });
-    await leased.open();
-    await expect(launchOn(leased)).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
   });
 
   it('refuses an open whose signal already aborted, taking neither the worker\'s device nor another one', async () => {
@@ -351,17 +342,13 @@ describe('lifecycle', () => {
     });
   });
 
-  it('lets a replacement worker open the leased device again, since a worker closes its own driver alone', async () => {
-    const transport = { kind: 'ios-xctest', host: '127.0.0.1', port: 8100, token: 'runner-token', udid: 'sim-0' } as const;
-    const release = vi.fn(async () => undefined);
-    const h = harness({ device: { name: 'toy-cloud', acquire: async () => ({ id: 'lease-0', transport }), release } });
-    const resource = { binding: { leaseId: 'lease-0', transport }, session: 'e2e-lease-0', runId: 'run-1', targetName: 'ios' };
+  it('lets a replacement worker open the device again, since a worker closes its own driver alone', async () => {
+    const h = harness();
     for (const reuse of [true, false]) {
-      await h.start({ resource });
+      await h.start();
       await h.worker.dispose(cleanup(reuse));
     }
     expect(h.fake.methods()).toEqual(['openSession', 'close', 'openSession', 'close']);
-    expect(release).not.toHaveBeenCalled();
   });
 
   it('carries the configured settle window on actions, and none when settle is false; both budgets are non-negative integers', async () => {
@@ -398,8 +385,9 @@ describe('lifecycle', () => {
     [{ device: '' }, /must not be blank/],
     [{ device: ['iPhone 17', ' '] }, /must not be blank/],
     [{ device: [] }, /empty pool/],
-  ] as const)('rejects a blank device name or an empty pool at config time: %j', (options, message) => {
-    expect(() => harness(options)).toThrow(message);
+    [{ device: { name: 'cloud' } }, /names a simulator, emulator, or phone/],
+  ] as const)('rejects a blank device name, an empty pool, or a device provider at config time: %j', (options, message) => {
+    expect(() => harness(options as HarnessOptions)).toThrow(message);
   });
 
   it('rejects invalid snapshot and videoTouches values', () => {

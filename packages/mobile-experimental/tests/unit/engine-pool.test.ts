@@ -40,8 +40,8 @@ describe('prepare', () => {
     const { lines, onEvent } = notices();
     const { resources, reservedResources } = await h.prepare({ demand: 2, onEvent });
     expect(resources).toEqual([
-      { binding: { deviceId: 'U-17E', device: 'iPhone 17e' }, session: `e2e-run_1-${IOS_TARGET}-0`, runId: 'run-1', targetName: 'ios', receiptDir: expect.any(String) },
-      { binding: { deviceId: 'U-17P', device: 'iPhone 17 Pro' }, session: `e2e-run_1-${IOS_TARGET}-1`, runId: 'run-1', targetName: 'ios', receiptDir: resources![0]!.receiptDir },
+      { binding: { deviceId: 'U-17E', device: 'iPhone 17e' }, session: `e2e-run_1-${IOS_TARGET}-0`, receiptDir: expect.any(String) },
+      { binding: { deviceId: 'U-17P', device: 'iPhone 17 Pro' }, session: `e2e-run_1-${IOS_TARGET}-1`, receiptDir: resources![0]!.receiptDir },
     ]);
     expect(JSON.parse(JSON.stringify(resources))).toEqual(resources);
     expect(reservedResources).toEqual(['U-17E', 'U-17P']);
@@ -302,7 +302,7 @@ describe('a device another session holds', () => {
     h.fake.list('A', 'B', 'C');
     heldBySomeone(h, 'B');
     const { lines, onEvent } = notices();
-    await h.start({ resource: { binding: { deviceId: 'A' }, session: 'e2e-run-1-0', runId: 'run-1', targetName: 'ios' }, onEvent });
+    await h.start({ resource: { binding: { deviceId: 'A' }, session: 'e2e-run-1-0' }, onEvent });
     await h.open();
     const second = await h.open();
     const message = 'another session drives B; trying the next free device';

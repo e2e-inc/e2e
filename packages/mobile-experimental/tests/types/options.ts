@@ -1,26 +1,11 @@
 import { mobile } from '../../src/index.ts';
-import type { AndroidCoordinates, DeviceLease, DeviceProvider, DeviceRequest, DeviceSession, MobileOptions, MobileAppOpenOptions, OpenMobileDriver, RawSnapshot } from '../../src/index.ts';
+import type { DeviceSession, MobileOptions, MobileAppOpenOptions, OpenMobileDriver } from '../../src/index.ts';
+import type { RawSnapshot } from '../../src/wire.ts';
 
 ({ app: { bundleId: 'Settings' }, platform: 'ios', device: 'iPhone 16' }) satisfies MobileOptions;
 ({ app: { bundleId: 'Settings' }, platform: 'android', device: ['Pixel_8', 'Pixel_9'] }) satisfies MobileOptions;
 ({ app: { bundleId: 'Settings' }, platform: 'ios', settle: 200, transition: 500, snapshot: 'interactive' }) satisfies MobileOptions;
 ({ app: { bundleId: 'Settings' }, platform: 'ios', settle: false, device: process.env['E2E_DEVICE'] }) satisfies MobileOptions;
-
-const farm = {
-  name: 'farm',
-  acquire: async (request: DeviceRequest) => ({
-    id: `${request.runId}-${request.slot}`,
-    transport: { kind: 'webdriver', platform: request.platform, url: 'https://farm.example/wd/hub', sessionId: 's1', headers: { authorization: request.env['FARM_TOKEN'] ?? '' } },
-    device: request.platform === 'ios' ? 'iPhone 16' : 'Pixel_8',
-  }),
-  release: async () => undefined,
-} satisfies DeviceProvider;
-({ app: { bundleId: 'Settings' }, platform: 'ios', device: farm }) satisfies MobileOptions;
-({ id: 'lease-1', transport: { kind: 'adb', serial: 'emulator-5554' } }) satisfies DeviceLease;
-({ id: 'lease-1', transport: { kind: 'ios-xctest', host: '127.0.0.1', port: 8100, token: 'secret' } }) satisfies DeviceLease;
-({ id: 'lease-1', transport: { kind: 'custom', platform: 'ios', data: { session: 's1' } } }) satisfies DeviceLease;
-// @ts-expect-error the target sets the coordinate unit, not the lease.
-({ id: 'lease-1', transport: { kind: 'adb', serial: 'emulator-5554' }, coordinates: 'dp' }) satisfies DeviceLease;
 
 // @ts-expect-error the platform is ios or android.
 ({ app: { bundleId: 'Settings' }, platform: 'web' }) satisfies MobileOptions;
@@ -33,9 +18,6 @@ mobile({ app: { bundleId: 'Settings' }, platform: 'ios', coordinates: 'px' });
 // @ts-expect-error the unit is dp or px.
 ({ app: { bundleId: 'Settings' }, platform: 'android', coordinates: 'pt' }) satisfies MobileOptions;
 mobile({ app: { bundleId: 'Settings' }, platform: 'android', coordinates: 'dp' });
-// @ts-expect-error a runner that already runs has the token it was started with.
-({ id: 'lease-1', transport: { kind: 'ios-xctest', host: '127.0.0.1', port: 8100 } }) satisfies DeviceLease;
-
 function mobileFor<P extends 'ios' | 'android'>(platform: P) {
   return mobile({ app: { bundleId: 'Settings' }, platform });
 }
@@ -50,14 +32,8 @@ interface FarmOptions extends MobileOptions {
 ({ app: { bundleId: 'Settings' }, platform: 'ios', settle: true }) satisfies MobileOptions;
 // @ts-expect-error the transition budget is a number of milliseconds.
 ({ app: { bundleId: 'Settings' }, platform: 'ios', transition: '500ms' }) satisfies MobileOptions;
-// @ts-expect-error a device is a name, a pool of names, or a provider; a lease is none of those.
-({ app: { bundleId: 'Settings' }, platform: 'ios', device: { id: 'lease-1', transport: { kind: 'adb', serial: 'emulator-5554' } } }) satisfies MobileOptions;
-// @ts-expect-error a provider releases what it leased.
-({ name: 'farm', acquire: async () => ({ id: 'lease-1', transport: { kind: 'adb' as const, serial: 'emulator-5554' } }) }) satisfies DeviceProvider;
-// @ts-expect-error a lease carries the id the provider gets back on release.
-({ transport: { kind: 'adb', serial: 'emulator-5554' } }) satisfies DeviceLease;
-// @ts-expect-error a lease says how to reach its device.
-({ id: 'lease-1' }) satisfies DeviceLease;
+// @ts-expect-error a device is a name or a pool of names.
+({ app: { bundleId: 'Settings' }, platform: 'ios', device: { name: 'farm' } }) satisfies MobileOptions;
 
 ({ restart: true, launchArguments: ['-reset', 'YES'] }) satisfies MobileAppOpenOptions;
 ({ restart: true, launchArguments: { AppleLanguages: ['fr'], AppleLocale: 'fr_FR', reset: true, retries: 3, token: process.env['TOKEN'] } }) satisfies MobileAppOpenOptions;
@@ -70,7 +46,7 @@ const raw = {} as DeviceSession;
 const call = { signal: new AbortController().signal, timeoutMs: 1_000 };
 void raw.driver.setWifi(true, call);
 raw.driver satisfies OpenMobileDriver;
-raw.driver.session.unit satisfies AndroidCoordinates | 'pt';
+raw.driver.session.unit satisfies 'dp' | 'px' | 'pt';
 void (raw.driver.snapshot({ interactiveOnly: false }, call) satisfies Promise<{ ok: true; value: RawSnapshot } | { ok: false }>);
 // @ts-expect-error an operation takes its own parameters.
 void raw.driver.setWifi('on', call);

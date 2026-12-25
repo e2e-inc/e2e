@@ -4,7 +4,6 @@ import { validateApp } from './app.ts';
 import type { MobileResource } from './bindings.ts';
 import type { MobileContext } from './fixtures.ts';
 import { mobileDoctor } from './doctor.ts';
-import { prepareLeased } from './leased.ts';
 import { nativeDriver } from './addon.ts';
 import type { MobileDriver } from './driver.ts';
 import type { MobileOptions, MobilePlatform } from './options.ts';
@@ -46,32 +45,22 @@ export function buildEngine<Platform extends MobilePlatform>(runtime: MobileRunt
       log: (message) => options.onEvent({ type: 'notice', message }),
     }),
     provision: async (options) => {
-      const info = {
+      const provisioned = await runtime.pool.prepareLocal({
         runId: options.runId,
         targetName: options.targetName,
-        app,
-        projectRoot: options.projectRoot,
         slots: options.demand,
         device: runtime.pool.launchDevice(options.overrides),
         reservedDevices: runtime.pool.reservations(options.reservedResources),
         env: process.env,
         signal: options.signal,
-        log: (message: string) => options.onEvent({ type: 'notice', message }),
-      };
-      const { provider } = runtime.pool;
-      const provisioned = provider === undefined ? await runtime.pool.prepareLocal(info) : await prepareLeased(runtime, provider, info);
+        log: (message) => options.onEvent({ type: 'notice', message }),
+      });
       if (!provisioned.resources?.length) return provisioned;
       const receiptDir = receiptDirectory();
       return {
         ...provisioned,
         resources: provisioned.resources.map((resource) => ({ ...resource, receiptDir })),
-        dispose: async (call) => {
-          try {
-            await provisioned.dispose?.(call);
-          } finally {
-            pruneDirtySlotLedger(receiptDir);
-          }
-        },
+        dispose: async () => pruneDirtySlotLedger(receiptDir),
       };
     },
     start: (options) => startWorker(runtime, options),

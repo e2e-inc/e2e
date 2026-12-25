@@ -1,8 +1,8 @@
 ---
-'@e2e-dev/mobile-experimental': patch
+'@e2e-dev/mobile-experimental': minor
 ---
 
-Add `@e2e-dev/mobile-experimental`, an experimental iOS and Android engine that drives devices through a native driver in the test process, with no daemon.
+**Release:** Add `@e2e-dev/mobile-experimental`, an experimental iOS and Android engine that drives devices through a native driver in the test process, with no daemon.
 
 ```ts
 import { mobile } from '@e2e-dev/mobile-experimental';

@@ -36,36 +36,7 @@ describe('manifest', () => {
     expect(handle.pointerActions).toEqual({ kinds: ['tap', 'doubleTap', 'longPress', 'swipeTo'] });
   });
 
-  it('declares storage on opened handles only when a DeviceProvider implements storage or a local device supports it', async () => {
-    const stateless = harness({
-      device: {
-        name: 'cloud',
-        acquire: async () => ({ id: 'lease-1', transport: { kind: 'ios-xctest', host: '127.0.0.1', port: 4310, token: 'runner-token' } }),
-        release: async () => undefined,
-      },
-    });
-    const prepStateless = await stateless.prepare();
-    await stateless.start({ resource: prepStateless.resources![0]! });
-    const statelessHandle = await stateless.open();
-    expect(statelessHandle.storage).toBeUndefined();
-
-    const stateful = harness({
-      device: {
-        name: 'cloud-stateful',
-        acquire: async () => ({ id: 'lease-2', transport: { kind: 'ios-xctest', host: '127.0.0.1', port: 4310, token: 'runner-token' } }),
-        release: async () => undefined,
-        storage: {
-          get: async () => ({ data: new Blob(['{}'], { type: 'application/json' }) }),
-          set: async () => undefined,
-          clear: async () => undefined,
-        },
-      },
-    });
-    const prepStateful = await stateful.prepare();
-    await stateful.start({ resource: prepStateful.resources![0]! });
-    const statefulHandle = await stateful.open();
-    expect(Object.keys(statefulHandle.storage!).toSorted()).toEqual(['get', 'set']);
-
+  it('declares storage on opened handles only when the local device supports it', async () => {
     const iosSim = await bootStateHarness({ platform: 'ios', bundleId: 'com.example.app', runner: createIosRunner(new Map()).runner });
     expect(Object.keys(iosSim.handle.storage!).toSorted()).toEqual(['get', 'set']);
 

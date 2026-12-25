@@ -1,23 +1,12 @@
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { MobilePlatform } from '../../src/options.ts';
 import { projectSnapshot, type ProjectedNode } from '../../src/nodes.ts';
 import { compileSelector } from '../../src/selector.ts';
-import type { RawSnapshot } from '../../src/wire.ts';
 import { PHONE, rawNodes, type NodeFixture } from '../helpers/screens.ts';
 
-function project({ nodes, viewport }: Pick<RawSnapshot, 'nodes' | 'viewport'>): readonly ProjectedNode[] {
-  let counter = 0;
-  return projectSnapshot(nodes, { mintId: () => `n${(counter += 1)}`, viewport }).index;
-}
-
 function form(nodes: readonly NodeFixture[]): readonly ProjectedNode[] {
-  return project({ nodes: rawNodes(nodes), viewport: PHONE });
-}
-
-function captured(platform: MobilePlatform, scenario: string): readonly ProjectedNode[] {
-  return project(JSON.parse(readFileSync(path.join(import.meta.dirname, '../fixtures/snapshots', platform, `${scenario}.json`), 'utf8')) as RawSnapshot);
+  let counter = 0;
+  return projectSnapshot(rawNodes(nodes), { mintId: () => `n${(counter += 1)}`, viewport: PHONE }).index;
 }
 
 const rect = { x: 0, y: 100, width: 200, height: 40 };
@@ -30,7 +19,24 @@ const ANDROID_FORM = form([
   { depth: 1, role: 'android.view.View', identifier: 'spacer', rect: { x: 0, y: 0, width: 0, height: 0 } },
 ]);
 
-const ids = (platform: MobilePlatform, selector: string, index = captured(platform, 'text-input-variations')): (string | undefined)[] =>
+const INPUTS = {
+  ios: form([
+    { role: 'StaticText', label: 'Username', rect },
+    { role: 'TextField', identifier: 'username-input', editable: true, rect },
+    { role: 'SecureTextField', identifier: 'pin-input', secure: true, editable: true, rect },
+    { role: 'TextView', identifier: 'notes-input', editable: true, rect },
+    { role: 'Button', label: 'Save', rect },
+  ]),
+  android: form([
+    { role: 'android.widget.TextView', label: 'Username', rect },
+    { role: 'android.widget.EditText', identifier: 'username-input', editable: true, rect },
+    { role: 'android.widget.EditText', identifier: 'pin-input', secure: true, editable: true, rect },
+    { role: 'android.widget.EditText', identifier: 'notes-input', editable: true, rect },
+    { role: 'android.widget.Button', label: 'Save', rect },
+  ]),
+};
+
+const ids = (platform: MobilePlatform, selector: string, index = INPUTS[platform]): (string | undefined)[] =>
   compileSelector(selector, platform)(index).map((entry) => entry.raw.identifier);
 
 describe('term rules', () => {
@@ -59,7 +65,7 @@ describe('term rules', () => {
   });
 });
 
-describe('captured device snapshots', () => {
+describe('a form on each platform', () => {
   for (const platform of ['ios', 'android'] as const) {
     describe(platform, () => {
       it('matches editable by fillable types', () => {

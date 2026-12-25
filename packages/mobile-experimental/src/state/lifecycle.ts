@@ -9,14 +9,6 @@ import {
   type EngineCall,
   type EngineStorageData,
 } from '@e2e-dev/core/engine';
-import type { MobilePlatform } from '../options.ts';
-import {
-  clearLeaseStorage,
-  getLeaseStorage,
-  setLeaseStorage,
-  type DeviceLease,
-  type StorageDeviceProvider,
-} from '../provider.ts';
 import { cancelled } from '../errors.ts';
 import { unsupported } from '../support.ts';
 
@@ -30,8 +22,7 @@ export function isValidAppId(value: string): boolean {
 
 export interface SlotTaintKey {
   readonly directory: string;
-  readonly session: string;
-  readonly leaseId?: string | undefined;
+  readonly device: string;
 }
 
 const receipt = z.object({ appIds: z.array(z.string().refine(isValidAppId)), undrained: z.boolean() });
@@ -41,7 +32,7 @@ export function receiptDirectory(): string {
 }
 
 function taintFilePath(slot: SlotTaintKey): string {
-  const slotHash = createHash('sha256').update(JSON.stringify([slot.session, slot.leaseId ?? null])).digest('hex');
+  const slotHash = createHash('sha256').update(slot.device).digest('hex');
   return path.join(slot.directory, `${slotHash}.json`);
 }
 
@@ -112,22 +103,6 @@ async function withOperationBudget<T>(
   }
 }
 
-export function createLeaseStorageBackend(options: {
-  readonly provider: StorageDeviceProvider;
-  readonly lease: DeviceLease;
-  readonly platform: MobilePlatform;
-  readonly runId: string;
-  readonly targetName: string;
-  readonly env: Readonly<Record<string, string | undefined>>;
-}): StorageBackend {
-  const { provider, lease, ...context } = options;
-  return {
-    get: (call) => getLeaseStorage(provider, lease, { ...context, ...call }),
-    set: (storage, call) => setLeaseStorage(provider, lease, storage, { ...context, ...call }),
-    clear: (call) => clearLeaseStorage(provider, lease, { ...context, ...call }),
-  };
-}
-
 export class MobileStateLifecycle {
   private backend: StorageBackend | undefined;
   private slot: SlotTaintKey | undefined;
@@ -185,7 +160,6 @@ export class MobileStateLifecycle {
     if (backend === undefined) throw unsupported('mobile session storage is unavailable on this device');
     const label = `${action} mobile session state`;
     return withOperationBudget(operation, label, (signal, remainingMs) => this.runAppOperation(signal, label, (appId) => this.trackState(async () => {
-      if (this.slot?.leaseId !== undefined) this.dirtyAppIds.add(appId);
       let mutated = false;
       const onMutate = (): void => {
         if (mutated) return;

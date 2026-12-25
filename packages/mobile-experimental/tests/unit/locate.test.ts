@@ -1,11 +1,8 @@
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { LocatorExpression, SemanticQuery, TextPattern } from '@e2e-dev/core/engine';
 import { resolveExpression } from '../../src/locate.ts';
 import { projectSnapshot } from '../../src/nodes.ts';
 import type { MobilePlatform } from '../../src/options.ts';
-import type { RawSnapshot } from '../../src/wire.ts';
 import { ANDROID_APP_PACKAGE, ANDROID_ID_NODES, PHONE, rawNodes, SETTINGS_NODES, type NodeFixture } from '../helpers/screens.ts';
 
 function project(nodes: readonly NodeFixture[]) {
@@ -21,10 +18,8 @@ function query(kind: 'role' | 'label' | 'placeholder' | 'text' | 'displayValue' 
   return { kind: 'query', query: { kind, value: exact(value), ...extra } };
 }
 
-function captured(platform: MobilePlatform, scenario: string): (kind: Parameters<typeof query>[0], value: string) => (string | undefined)[] {
-  const raw = JSON.parse(readFileSync(path.join(import.meta.dirname, '../fixtures/snapshots', platform, `${scenario}.json`), 'utf8')) as RawSnapshot;
-  let counter = 0;
-  const { index } = projectSnapshot(raw.nodes, { mintId: () => `n${++counter}`, viewport: raw.viewport });
+function finder(platform: MobilePlatform, nodes: readonly NodeFixture[]): (kind: Parameters<typeof query>[0], value: string) => (string | undefined)[] {
+  const { index } = project(nodes);
   return (kind, value) => resolveExpression(query(kind, value), index, platform).map((entry) => entry.node.testId);
 }
 
@@ -94,7 +89,11 @@ describe('locator expressions over a device snapshot', () => {
   });
 
   it('finds a described Android node by the text it shows, and by its description only as a label', () => {
-    const found = captured('android', 'control-inventory');
+    const found = finder('android', [
+      { role: 'android.view.View', identifier: 'inventory-header', label: 'Plain controls, every state exposed', contentDescription: 'Inventory heading', heading: true },
+      { role: 'android.widget.EditText', identifier: 'name-input', label: 'Ada Lovelace', value: 'Ada Lovelace', contentDescription: 'Name field', placeholder: 'Type your name', editable: true },
+      { role: 'android.widget.EditText', identifier: 'key-input', label: 'Key echo', contentDescription: 'Key echo field', placeholder: 'Key echo', editable: true, hintShowing: true },
+    ]);
     expect(found('text', 'Plain controls, every state exposed')).toEqual(['inventory-header']);
     expect(found('text', 'Inventory heading')).toEqual([]);
     expect(found('label', 'Inventory heading')).toEqual(['inventory-header']);
@@ -108,7 +107,7 @@ describe('locator expressions over a device snapshot', () => {
   });
 
   it('finds an iOS node by its one label as text and as label', () => {
-    const found = captured('ios', 'control-inventory');
+    const found = finder('ios', [{ role: 'TextField', identifier: 'name-input', label: 'Name field', value: 'Ada Lovelace', placeholder: 'Type your name', editable: true }]);
     expect(found('text', 'Name field')).toEqual(['name-input']);
     expect(found('label', 'Name field')).toEqual(['name-input']);
     expect(found('text', 'Ada Lovelace')).toEqual([]);

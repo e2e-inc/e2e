@@ -31,8 +31,6 @@ type WorkerSettings = Pick<EngineStartOptions<MobileResource>, 'projectRoot' | '
 
 interface FreeDeviceStart extends WorkerSettings {
   readonly session: string;
-  readonly runId: string;
-  readonly targetName: string;
   readonly receiptDir?: string | undefined;
   readonly primary: boolean;
   readonly device?: string | undefined;
@@ -46,7 +44,6 @@ async function startOnFreeDevice(
   notice: (line: string) => void,
   reserve?: (device: string) => boolean,
 ): Promise<NativeMobileSurface | undefined> {
-  if (!runtime.pool.drivesLocalDevices) return undefined;
   const excluded = new Set(driven);
   for (;;) {
     const reserved = runtime.pool.reservations(await start.getReservedResources?.(signal));
@@ -55,8 +52,8 @@ async function startOnFreeDevice(
     if (binding === undefined) return undefined;
     const surface = new NativeMobileSurface(runtime.pool.access, runtime.settings, runtime.stateRunner);
     try {
-      const { session, runId, targetName, receiptDir } = start;
-      await surface.start({ app: runtime.app, projectRoot: start.projectRoot, resource: { binding, session, runId, targetName, receiptDir }, signal });
+      const { session, receiptDir } = start;
+      await surface.start({ app: runtime.app, projectRoot: start.projectRoot, resource: { binding, session, receiptDir }, signal });
       return surface;
     } catch (cause) {
       await surface.dispose({ signal: AbortSignal.timeout(CLEANUP_MS), timeoutMs: CLEANUP_MS }).catch(() => undefined);
@@ -89,13 +86,12 @@ export async function startWorker(runtime: MobileRuntime, options: EngineStartOp
 }
 
 async function startUnprepared(runtime: MobileRuntime, settings: WorkerSettings, signal: AbortSignal, notice: (line: string) => void): Promise<MobileWorkerScope> {
-  const runId = randomUUID();
-  const own = { session: runtime.pool.sessionFor(runId, 0, 'unprepared'), runId, targetName: 'unprepared', receiptDir: receiptDirectory() };
+  const own = { session: runtime.pool.sessionFor(randomUUID(), 0, 'unprepared'), receiptDir: receiptDirectory() };
   const primary = await startOnFreeDevice(runtime, { ...own, ...settings, primary: true }, new Set(), signal, notice);
   if (primary === undefined) {
     throw new EngineError(
       'ENGINE_FAILURE',
-      `no free ${runtime.options.platform} device for this worker: every device the target may drive is held by another session, or a device provider leases only when the run prepares the target`,
+      `no free ${runtime.options.platform} device for this worker: every device the target may drive is held by another session`,
       { retryable: false },
     );
   }
@@ -172,8 +168,6 @@ export class MobileWorkerScope implements EngineRuntime<MobileExtension> {
     const start = {
       ...this.settings,
       session: this.runtime.pool.contextSessionFor(this.own.session),
-      runId: this.own.runId,
-      targetName: this.own.targetName,
       receiptDir: this.own.receiptDir,
       primary: false,
       device,
