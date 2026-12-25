@@ -256,7 +256,8 @@ valid checks isn't cached.
 With `ctx.recordChecks`, the model can send a check like
 `{ node: "n42", check: "exact", expected: "Order confirmed" }` in
 `complete_step`. The runner resolves the observed node to a locator. A
-`hidden` check can name an element the last action removed by the id it had.
+`hidden` check can name an element the last action removed, such as the
+dialog it closed, by the id it had.
 A rejected check leaves the verdict open for correction. The agent may
 inspect the result again, but cannot repeat the action. Omit `verify`
 to finish a successful step without recording it. Executors returning a
