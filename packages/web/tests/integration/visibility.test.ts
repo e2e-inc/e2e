@@ -179,20 +179,16 @@ describe('the bounding box', () => {
 
   it('of an SVG shape: a stroked line under a preserve-3d parent, in a Chromium without getBoxQuads', async () => {
     await page.setContent('<body style="margin:8px"><div style="transform-style:preserve-3d"><svg width="300" height="200"><line id="box" x1="20" x2="240" y1="70" y2="70" stroke="teal" stroke-width="10"/></svg></div></body>');
-    await page.evaluate(() => {
-      const proto = Element.prototype as { getBoxQuads?: unknown };
-      Object.assign(Element, { savedBoxQuads: Object.getOwnPropertyDescriptor(proto, 'getBoxQuads') });
-      delete proto.getBoxQuads;
-    });
+    const cdp = page.handle.target(undefined).page;
+    const inEngine = async (source: string): Promise<unknown> => (await cdp.callFunction(cdp.mainFrame, source, [])).value;
+    await inEngine('function () { Element.savedBoxQuads = Object.getOwnPropertyDescriptor(Element.prototype, "getBoxQuads"); delete Element.prototype.getBoxQuads; }');
     try {
+      expect(await inEngine('function () { return typeof Element.prototype.getBoxQuads; }')).toBe('undefined');
       const { reader, chrome } = await boxOf('#box');
       expect(reader).toEqual({ x: 23, y: 73, width: 230, height: 10 });
       expect(reader).toEqual(chrome);
     } finally {
-      await page.evaluate(() => {
-        const saved = (Element as { savedBoxQuads?: PropertyDescriptor }).savedBoxQuads;
-        if (saved !== undefined) Object.defineProperty(Element.prototype, 'getBoxQuads', saved);
-      });
+      await inEngine('function () { if (Element.savedBoxQuads !== undefined) Object.defineProperty(Element.prototype, "getBoxQuads", Element.savedBoxQuads); }');
     }
   });
 
