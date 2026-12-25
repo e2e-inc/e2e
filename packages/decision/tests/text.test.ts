@@ -58,6 +58,7 @@ describe('withoutSentenceStop', () => {
     ['the full stop after a domain with a one-letter name', 'Set the website to X.com.', 'X.com.', 'X.com'],
     ['the full stop after a dotted name', 'Log in as John.Doe.', 'John.Doe.', 'John.Doe'],
     ['the full stop after an initial and a five-letter surname', 'Log in as J.Smith.', 'J.Smith.', 'J.Smith'],
+    ['the full stop after a value that contains the word dots', 'Add a todo named Connect the dots.', 'Connect the dots.', 'Connect the dots'],
   ])('drops %s', (_name, instruction, answer, typed) => {
     expect(withoutSentenceStop({ instruction, params: undefined }, answer)).toBe(typed);
   });
@@ -70,6 +71,7 @@ describe('withoutSentenceStop', () => {
     ['a dotted abbreviation that starts with an initial', 'Set the degree field to D.Phil.', undefined, 'D.Phil.'],
     ['a sentence the goal asks to end with one', 'Type this sentence, including the final period: The order shipped.', undefined, 'The order shipped.'],
     ['a domain the goal asks to end with a dot', 'Enter the fully qualified domain name including the trailing dot: example.com.', undefined, 'example.com.'],
+    ['the word period when the goal asks to keep the period', 'Set the answer to period. Keep the period.', undefined, 'period.'],
     ['a value the goal does not spell out', 'Reply with a short greeting.', undefined, 'Hello there.'],
     ['a word the goal uses without a full stop', 'Reply to the Thanks message with a short thank you', undefined, 'Thanks.'],
     ['a value a param supplies', 'Fill the note from {form} and click Done.', { form: { note: 'Done.' } }, 'Done.'],
