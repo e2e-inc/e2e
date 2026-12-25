@@ -2,17 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { EngineError } from '@e2e-dev/core/engine';
-import { OPERATIONS, refused, type DriverCall, type DriverOperation, type MobileDriver, type OpenMobileDriver } from './driver.ts';
+import { OPERATIONS, refused, type DriverCall, type MobileDriver, type MobileDriverOperations, type OpenMobileDriver } from './driver.ts';
 import type * as native from './native.ts';
 import type { Envelope, SessionInfo } from './wire.ts';
 
 export type NativeMobileDriver = typeof native;
-
-type OnSession<Operation> = Operation extends (sessionId: string, ...rest: [...infer Params, native.CallOptions]) => infer Answer
-  ? (...rest: [...Params, call: DriverCall]) => Answer
-  : never;
-
-type NativeOperations = { readonly [Name in DriverOperation]: OnSession<NativeMobileDriver[Name]> };
 
 const NATIVE_PLATFORMS: Readonly<Record<string, string>> = {
   'darwin-arm64': 'darwin-arm64',
@@ -79,7 +73,7 @@ export function nativeDriver(load: () => NativeMobileDriver = loadNativeDriver):
       const operation = addon()[name] as (sessionId: string, ...rest: unknown[]) => Promise<Envelope<unknown>>;
       return [name, (...rest: unknown[]) => cancellable(sessionId, rest.at(-1) as DriverCall, (options) => operation(sessionId, ...rest.slice(0, -1), options))];
     }));
-    return { ...(operations as NativeOperations), session, close: (call) => cancellable(sessionId, call, (options) => addon().closeSession(sessionId, options)) };
+    return { ...(operations as MobileDriverOperations), session, close: (call) => cancellable(sessionId, call, (options) => addon().closeSession(sessionId, options)) };
   }
 
   return {

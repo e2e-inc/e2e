@@ -193,7 +193,7 @@ impl ApksimSession {
 
     /// Waits until the tap gave a field the focus, and the keyboard its side of it. The one that had the focus before keeps it
     /// for some frames.
-    fn wait_for_focus(&mut self, was: Option<Field>, at: Point, starts: u64, call: &Call) -> Outcome<Focused> {
+    fn wait_for_focus(&mut self, was: Option<Field>, at: Point, starts: u64, call: &Call) -> Outcome<(Focused, bool)> {
         let (x, y) = (at.x as i32, at.y as i32);
         let took = call.until(FOCUS, POLL, || {
             let views = self.look(Limits::default(), call)?;
@@ -203,7 +203,7 @@ impl ApksimSession {
                 let is_under = (bounds.left..bounds.right).contains(&x) && (bounds.top..bounds.bottom).contains(&y);
                 let is_same = was.as_ref().is_some_and(|was| was.is_same(&focused.field));
                 if (is_same && is_under) || (!is_same && ime.starts > starts) {
-                    return Ok(Some(focused));
+                    return Ok(Some((focused, ime.starts > starts)));
                 }
             }
             Ok(None)
@@ -212,9 +212,9 @@ impl ApksimSession {
     }
 
     fn replace_text(&mut self, params: &FillParams, was: Option<Field>, at: Point, starts: u64, call: &Call) -> Outcome<()> {
-        let field = self.wait_for_focus(was, at, starts, call)?;
+        let (field, fresh_ime) = self.wait_for_focus(was, at, starts, call)?;
         let kind = self.ime(call)?.kind;
-        if let Some(key) = field.field.key.as_ref().filter(|_| is_secret(kind)) {
+        if let Some(key) = field.field.key.as_ref().filter(|_| fresh_ime && is_secret(kind)) {
             self.secrets.learn(key, kind);
         }
         refuse_secret(!params.text.is_empty() && (is_secret(kind) || self.secrets.is_password(&field.field)), call)?;
