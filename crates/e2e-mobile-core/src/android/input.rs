@@ -251,11 +251,12 @@ fn took(shown: &str, old: &str, text: &str) -> bool {
         return expected.len() < text.len() || expected.trim().is_empty();
     }
     if expected.is_empty() {
-        return false;
+        // A masked field such as currency can render "$0.00" when cleared; only unchanged text means clear was ignored.
+        return !old.is_empty() && shown != old;
     }
     match kept(shown, old, expected) {
         Kept::Whole | Kept::Unsure | Kept::Start(_) => true,
-        Kept::Old => is_form_of(shown, expected) && matches!(kept(shown, "", expected), Kept::Whole | Kept::Unsure),
+        Kept::Old => (is_form_of(shown, expected) && matches!(kept(shown, "", expected), Kept::Whole | Kept::Unsure)) || is_form_of(expected, shown),
         Kept::Part => false,
     }
 }
@@ -518,7 +519,10 @@ mod tests {
     #[test]
     fn keeping_old_text_only_passes_when_it_is_a_form_of_what_was_requested() {
         assert!(!took("123", "123", ""), "clearing a field that kept its old text must fail");
+        assert!(took("$0.00", "$12.50", ""), "clearing a masked currency field that resets to $0.00 passes");
         assert!(!took("123", "123", "999"), "reverting a numeric fill to old digits must fail");
         assert!(took("123-456", "123-456", "123456"), "keeping the same formatted value still passes");
+        assert!(took("5.00", "5.00", "5"), "refilling a field already showing a longer formatted value passes");
+        assert!(took("+1 (555) 123-4567", "+1 (555) 123-4567", "5551234567"), "refilling a formatted phone number passes");
     }
 }

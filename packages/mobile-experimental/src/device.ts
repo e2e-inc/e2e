@@ -103,10 +103,9 @@ export interface MobileContextMembers {
   fold(pose: FoldPose): Promise<void>;
   /**
    * Simulates one biometric attempt on the open app. `faceid` and `touchid`
-   * work on an iOS simulator; `fingerprint` works on an Android emulator and
-   * on a phone that exposes `cmd fingerprint`. Any other pair is
-   * `UNSUPPORTED_CAPABILITY`. An Android app's prompt reads the touch
-   * only once the device has a screen lock and an enrolled fingerprint,
+   * work on an iOS simulator; `fingerprint` works on an Android emulator. Any
+   * other pair is `UNSUPPORTED_CAPABILITY`. An Android app's prompt reads the
+   * touch only once the device has a screen lock and an enrolled fingerprint,
    * which `enrollBiometrics` cannot set up.
    */
   setBiometrics(sensor: BiometricSensor, result: 'match' | 'nonmatch'): Promise<void>;

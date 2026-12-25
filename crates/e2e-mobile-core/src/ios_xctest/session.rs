@@ -429,8 +429,16 @@ impl Session {
         }
         // A field that shows the words of its placeholder may hold them. No key erases them unasked, since an app may leave a
         // field on a backspace that finds it empty. Text that is typed next to them shows that they were there.
+        if let Some(found) = found.filter(|found| found.hint_showing && text.is_empty()) {
+            // Avoid placeholder-length backspace bursts (and single-digit OTP boxes) when clearing a hint-showing field; one
+            // paragraph select+delete still clears a field whose real text equals a multi-character placeholder.
+            if found.value.as_deref().unwrap_or_default().chars().count() > 1 {
+                self.erase_paragraph(overlap_center(found.rect, screen), call)?;
+            }
+            return Ok(());
+        }
         let old = found.and_then(|found| found.value.as_deref()).unwrap_or_default();
-        let may_be_empty = found.is_some_and(|found| found.hint_showing) && !text.is_empty();
+        let may_be_empty = found.is_some_and(|found| found.hint_showing);
         let erase = if may_be_empty { 0 } else { old.chars().count() };
         let mut delay = *key_delay_ms;
         let mut unsure = None;

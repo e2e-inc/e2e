@@ -363,7 +363,8 @@ export function focusAfterTap(entry: NodeBinding, index: readonly ProjectedNode[
 
 export function scrolledTo(entry: NodeBinding, index: readonly ProjectedNode[]): readonly ProjectedNode[] {
   const candidates = alike(entry, index);
-  return candidates.length === entry.lookalikes ? candidates.slice(entry.ordinal, entry.ordinal + 1) : candidates;
+  if (candidates.length === 1) return candidates;
+  return candidates.length === entry.lookalikes ? candidates.slice(entry.ordinal, entry.ordinal + 1) : [];
 }
 
 export function samePlace(entry: NodeBinding, index: readonly ProjectedNode[]): ProjectedNode | undefined {
