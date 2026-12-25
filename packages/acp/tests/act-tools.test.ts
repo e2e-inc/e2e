@@ -106,6 +106,15 @@ describe('acp tools', () => {
     expect(refused).toContain('"isError":true');
   });
 
+  it('lists verify for recorded steps only, and ignores one sent on a step that is not recorded', async () => {
+    const { executor, log } = scripted([[{ call: 'complete_step', args: { status: 'passed', summary: 'added', verify: [{ check: 'nope' }] } }]]);
+    const step = context();
+    cleanups.push(step.end);
+    await expect(executor.runStep(step.ctx)).resolves.toEqual({ status: 'passed', summary: 'added' });
+    const session = log().find((entry) => 'session' in entry)?.['session'] as { schemas: Record<string, { properties: Record<string, { description?: string }> }> };
+    expect(session.schemas['complete_step']?.properties['verify']?.description).toContain("Leave out unless the step's message says the step is recorded for replay");
+  });
+
   it('lists every action and a complete_step with verify from a verify-only first step, refusing the actions while a step only verifies', async () => {
     const step = context({ verbs: ['tap', 'type', 'navigate', 'scroll', 'scrollTo'] });
     cleanups.push(step.end);
