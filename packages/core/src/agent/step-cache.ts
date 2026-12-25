@@ -169,7 +169,7 @@ export class StepTraceSession {
       edited && !info.detail && 'Review the YAML checks.',
       this.locked && lockNotice(this.keyHash),
       !this.host.traceEligible && 'Replay needs a complete accessibility tree. The engine truncated it or returned no tree.',
-    ].filter(Boolean).join(' ');
+    ].filter(Boolean).join(' ').replace(/\.$/u, '');
     const reason = info.detail && notices ? asSentence(bound(info.detail, MAX_CACHE_DETAIL_CHARS - notices.length - 2)) : info.detail;
     const detail = [reason, notices].filter(Boolean).join(' ');
     return {
