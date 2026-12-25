@@ -495,8 +495,8 @@ A button in the same row can carry the title, so a change to a sibling
 button's label can also cause a miss. For a region or group, replay checks
 the heading or, for a named container without a heading, its first text label.
 This catches a control that keeps its ID when a different document opens.
-A label longer than 300 characters is stored as its start and a short hash
-of the whole label, so a change anywhere in it is still a miss.
+A label longer than 300 characters is stored cut, with a short hash of the
+whole label, so a change anywhere in it is still a miss.
 Without a stable ID, e2e can use the control's role and name or visible text.
 
 For later actions in a step, `onPath` records where the agent saw the

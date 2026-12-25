@@ -231,14 +231,14 @@ describe('container keys', () => {
 
   it('acts in a row with a label over the descriptor limit only while its whole label matches', () => {
     const terms = 'These terms cover every project in the workspace. '.repeat(7);
-    const page = (plans: readonly string[]) => {
+    const page = (plans: readonly string[], others: readonly string[] = ['Share']) => {
       const nodes = new Map<string, RedactedNode>();
       for (const plan of plans) {
         const text: SemanticNode = { ref: { id: `t-${plan}`, revision: 'r' }, role: 'text', text: `${terms}${plan} plan.` };
-        const share: SemanticNode = { ref: { id: `s-${plan}`, revision: 'r' }, role: 'button', name: 'Share' };
+        const rest = others.map((name, index): SemanticNode => ({ ref: { id: `s${String(index)}-${plan}`, revision: 'r' }, role: 'button', name }));
         const accept: SemanticNode = { ref: { id: `a-${plan}`, revision: 'r' }, role: 'button', name: 'Accept' };
-        const row: SemanticNode = { ref: { id: `r-${plan}`, revision: 'r' }, role: 'listitem', children: [text, share, accept] };
-        for (const node of [text, share, accept, row]) nodes.set(node.ref.id, redacted(node));
+        const row: SemanticNode = { ref: { id: `r-${plan}`, revision: 'r' }, role: 'listitem', children: [text, ...rest, accept] };
+        for (const node of [text, ...rest, accept, row]) nodes.set(node.ref.id, redacted(node));
       }
       return nodes;
     };
@@ -254,6 +254,25 @@ describe('container keys', () => {
     expect(relocateDescriptor(target!, both)).toEqual({ kind: 'found', id: 'a-Premium' });
     expect(relocateDescriptor(target!, page(['Premium', 'Standard']))).toEqual({ kind: 'found', id: 'a-Premium' });
     expect(relocateDescriptor(target!, page(['Standard']))).toEqual({ kind: 'failed', failure: 'target-not-found' });
+
+    const others = [
+      'Share these terms with the workspace owners',
+      'Download these terms as a signed document',
+      'Compare these terms with the current plan',
+      'Ask the billing team about these terms',
+      'Remind me about these terms next week',
+      'Translate these terms into another language',
+    ];
+    const crowded = page(['Premium'], others);
+    const packed = describeAction(
+      { name: 'tap', node: crowded.get('a-Premium')!, within: containerKey('a-Premium', crowded, parentsOf(crowded))! },
+      { redact: identity, redactCut: identity },
+    );
+    expect(packed.target?.within).toBe(JSON.stringify(['…3af8ba378d94b531', `${terms.slice(0, 259)}…0458a77d525315a6`]));
+    expect(packed.summary).toBe('tap button "Accept" in "These terms cover every project in the …"');
+    expect(relocateDescriptor(packed.target!, crowded)).toEqual({ kind: 'found', id: 'a-Premium' });
+    const renamed = page(['Premium'], [...others.slice(1), 'Print these terms on the office printer']);
+    expect(relocateDescriptor(packed.target!, renamed)).toEqual({ kind: 'failed', failure: 'target-not-found' });
   });
 
   it('masks a secret learned after the look and still finds the row by its complete key', () => {
