@@ -69,6 +69,7 @@ describe('withoutSentenceStop', () => {
     ['a dotted abbreviation that ends in an initial', 'Set the degree field to Ph.D.', undefined, 'Ph.D.'],
     ['a dotted abbreviation that starts with an initial', 'Set the degree field to D.Phil.', undefined, 'D.Phil.'],
     ['a sentence the goal asks to end with one', 'Type this sentence, including the final period: The order shipped.', undefined, 'The order shipped.'],
+    ['a domain the goal asks to end with a dot', 'Enter the fully qualified domain name including the trailing dot: example.com.', undefined, 'example.com.'],
     ['a value the goal does not spell out', 'Reply with a short greeting.', undefined, 'Hello there.'],
     ['a word the goal uses without a full stop', 'Reply to the Thanks message with a short thank you', undefined, 'Thanks.'],
     ['a value a param supplies', 'Fill the note from {form} and click Done.', { form: { note: 'Done.' } }, 'Done.'],

@@ -103,7 +103,7 @@ export const DRAWN_FIELD: Ask<{ target: string; text: string | null }> = {
   history: 60,
 };
 const ONE_STOP = /[^.\s]\.$/u;
-const NAMES_THE_STOP = /\b(?:full stops?|periods?|punctuation)\b/iu;
+const NAMES_THE_STOP = /\b(?:full stops?|periods?|dots?|punctuation)\b/iu;
 const ABBREVIATION = /(?:^|\s)(?:Dr|Mr|Mrs|Ms|Prof|Jr|Sr|Inc|Ltd|Co|Corp|St|Ave|Blvd|Rd|Apt|etc|(?:\p{L}\.\s?)+\p{L})$/u;
 const DOTTED_ABBREVIATION = /(?:^|\s)(?=\p{Lu}\.|\S*\.\p{Lu}$)(?:\p{Lu}\p{Ll}{0,3}\.)+\p{Lu}\p{Ll}{0,3}$/u;
 const CLOSING_QUOTE = /^["'`\u201D\u2019\u00BB]/u;
