@@ -55,6 +55,7 @@ const COVER_REASONS: ReadonlySet<string> = new Set(['target_covered', 'tap_keybo
 
 const NOT_ACTIONABLE_REASONS: ReadonlyMap<string, string | undefined> = new Map([
   ...[...COVER_REASONS].map((reason): [string, string | undefined] => [reason, undefined]),
+  ['target_not_hittable', undefined],
   [
     'window-origin-unknown',
     `Nothing was sent. The ${ORIGIN_UNKNOWN_BOUNDS} For a tap, tap a screen point with screen.tapAt(), not one taken from those bounds.`,

@@ -340,10 +340,10 @@ describe('perform', () => {
   });
 
   it.each([
-    { nested: 'an unnamed button', inner: {}, names: ['Sort', 'Export'], pressed: '@e6' },
-    { nested: 'a named button', inner: { label: 'Clear' }, names: ['Sort', 'Export', 'Clear'], pressed: '@e4' },
-    { nested: 'a button with an identifier', inner: { identifier: 'clear' }, names: ['Sort', 'Export', undefined], pressed: '@e4' },
-    { nested: 'an unnamed button without a ref', inner: { ref: '' }, names: ['Sort', 'Export'], pressed: '@e4' },
+    { nested: 'an unnamed button', inner: {}, names: ['Sort', 'Export', undefined], pressed: '@e6' },
+    { nested: 'a named button', inner: { label: 'Clear' }, names: ['Sort', 'Export', 'Clear', undefined], pressed: '@e4' },
+    { nested: 'a button with an identifier', inner: { identifier: 'clear' }, names: ['Sort', 'Export', undefined, undefined], pressed: '@e4' },
+    { nested: 'an unnamed button without a ref', inner: { ref: '' }, names: ['Sort', 'Export', undefined], pressed: '@e4' },
   ])('taps the second SwiftUI menu on a screen, with $nested inside', async ({ inner, names, pressed }) => {
     const h = harness();
     h.fake.respond('capture.snapshot', () => ({
@@ -354,6 +354,7 @@ describe('perform', () => {
         { ref: 'e4', index: 3, parentIndex: 0, depth: 1, type: 'PopUpButton', label: 'Export', rect: { x: 16, y: 97, width: 370, height: 52 } },
         { ref: 'e5', index: 4, parentIndex: 3, depth: 2, type: 'Image', rect: { x: 340, y: 113, width: 20, height: 20 } },
         { ref: 'e6', index: 5, parentIndex: 3, depth: 2, type: 'Button', rect: { x: 32, y: 113, width: 47, height: 20 }, ...inner },
+        { ref: 'e7', index: 6, parentIndex: 0, depth: 1, type: 'Button', rect: { x: 16, y: 200, width: 40, height: 40 } },
       ],
     }));
     await openHandle(h);

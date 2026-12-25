@@ -4,4 +4,4 @@
 
 Find a SwiftUI `Menu` with `getByRole('button')` on iOS, and press the button inside it on a tap, so a menu in a `List` row opens.
 
-On iOS 26, some menus still refuse the tap. In a list row, that tap used to pass and leave the menu closed. It now fails with `ACTION_FAILED` after the action timeout.
+On iOS 26, some menus still refuse the tap. In a list row, that tap used to pass and leave the menu closed. It now fails with `ACTION_FAILED`, for some menus only after the action timeout.
