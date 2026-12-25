@@ -576,6 +576,14 @@ export function scrollBoxOf(entry: ProjectedNode | undefined): (ScrollBox & { re
   return undefined;
 }
 
+export function isScrolledAway(point: Point, { parent }: ProjectedNode): boolean {
+  for (let current = parent; current !== undefined; current = current.parent) {
+    const box = scrollBox(current);
+    if (box !== undefined && !contains(box, point)) return true;
+  }
+  return false;
+}
+
 const HORIZONTAL_SCROLL_KIND = 'horizontal-scroll-view';
 
 const SCROLL_KINDS: ReadonlySet<string> = new Set([

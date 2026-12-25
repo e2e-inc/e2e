@@ -72,49 +72,83 @@ fn compare(text: &str, before: &str, old: &str, field: &Element) -> Typed {
 }
 
 /// What a field is called, which it keeps while it moves and its text changes.
-#[derive(Debug, PartialEq)]
-pub struct Naming {
+#[derive(Clone, Debug, PartialEq)]
+struct Name {
     kind: u16,
     secure: bool,
     identifier: String,
     label: String,
     placeholder: String,
-    /// Its place among the fields that are called the same.
-    position: usize,
 }
 
-impl Naming {
-    fn called(element: &Element) -> Self {
+impl Name {
+    fn of(element: &Element) -> Self {
         Self {
             kind: element.kind,
             secure: element.is_secure(),
             identifier: element.identifier.clone(),
             label: element.label.clone(),
             placeholder: element.placeholder.clone(),
-            position: 0,
         }
     }
 
+    /// Whether this is the other name, of a field with text, once the field is empty: React Native then adds the placeholder of
+    /// a field with several lines to its label.
+    fn is_emptied(&self, filled: &Self) -> bool {
+        let hint = self.label.strip_prefix(&filled.label);
+        hint.is_some_and(|hint| filled.label.is_empty() || hint.starts_with(' ')) && Self { label: filled.label.clone(), ..self.clone() } == *filled
+    }
+}
+
+/// How a field is known again on a later screen.
+#[derive(Debug)]
+pub struct Naming {
+    name: Name,
+    /// Its place among the fields that are called the same.
+    position: usize,
+    address: String,
+    filled: bool,
+}
+
+impl Naming {
     fn of_focused(elements: &[Element]) -> Option<Self> {
         let at = elements.iter().position(|element| element.is_field() && element.is_focused())?;
-        let named = Self::called(&elements[at]);
-        let position = elements[..at].iter().filter(|element| Self::called(element) == named).count();
-        Some(Self { position, ..named })
+        let (field, name) = (&elements[at], Name::of(&elements[at]));
+        let position = elements[..at].iter().filter(|element| Name::of(element) == name).count();
+        Some(Self { name, position, address: field.address.clone(), filled: field.is_filled() })
     }
 
     /// The field on a later screen, and `None` once another one has the focus, or none, or it hides its text no longer.
     fn find<'a>(&self, elements: &'a [Element]) -> Option<&'a Element> {
-        focused(elements).filter(|_| Self::of_focused(elements).as_ref() == Some(self))
+        let now = Self::of_focused(elements)?;
+        let is_called_the_same = (&self.name, self.position) == (&now.name, now.position);
+        focused(elements).filter(|_| is_called_the_same || (self.differs_by_hint(&now) && self.is_same_control(&now, elements)))
+    }
+
+    fn differs_by_hint(&self, now: &Self) -> bool {
+        match (self.filled, now.filled) {
+            (true, false) => now.name.is_emptied(&self.name),
+            (false, true) => self.name.is_emptied(&now.name),
+            _ => false,
+        }
+    }
+
+    fn is_same_control(&self, now: &Self, elements: &[Element]) -> bool {
+        if !(self.address.is_empty() || now.address.is_empty()) {
+            return self.address == now.address;
+        }
+        let identifier = &self.name.identifier;
+        !identifier.is_empty() && elements.iter().filter(|element| element.is_field() && element.identifier == *identifier).count() == 1
     }
 
     /// The field on another screen, whether it has the focus there or not.
     fn place<'a>(&self, elements: &'a [Element]) -> Option<&'a Element> {
-        elements.iter().filter(|element| Self { position: self.position, ..Self::called(element) } == *self).nth(self.position)
+        elements.iter().filter(|element| Name::of(element) == self.name).nth(self.position)
     }
 }
 
 /// The field a text is for.
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 pub enum Target {
     Named(Naming),
     /// It hides from accessibility. The keyboard alone shows that it has the focus.
@@ -259,7 +293,7 @@ pub trait Keyboard: Sized {
             let has_it = Target::of_focused(&elements);
             if touch.sensitive && !touch.is_for(&has_it) {
                 // The field that had the focus before may only have moved.
-                return if has_it == was { Ok(false) } else { Err(lost_focus(call)) };
+                return if was.has_focus(&elements) { Ok(false) } else { Err(lost_focus(call)) };
             }
             (field, target) = (Some(now.clone()), has_it);
             Ok(true)
@@ -361,12 +395,12 @@ pub trait Keyboard: Sized {
                     let mut rest = rest.chars();
                     match self.takes_more(rest.by_ref().take(1), named, pace, call)? {
                         More::Full => return Ok(()),
-                        More::Left if named.secure || (params.sensitive && !rest.as_str().is_empty()) => return Err(lost_focus(call)),
+                        More::Left if named.name.secure || (params.sensitive && !rest.as_str().is_empty()) => return Err(lost_focus(call)),
                         More::Left => return Ok(()),
                         More::Taken => {}
                     }
                     // It had room for more, so it lost keys. A password does not tell which.
-                    if !named.secure {
+                    if !named.name.secure {
                         if params.sensitive {
                             self.enter_guarded(rest, named, pace.max(SLOW_PACE), call)?;
                         } else {
@@ -407,7 +441,7 @@ pub trait Keyboard: Sized {
     /// focus left earlier, the rest went elsewhere.
     fn enter(&mut self, text: &str, target: &Target, sensitive: bool, busy_until: Instant, pace: Duration, call: &Call) -> Outcome<bool> {
         match target {
-            Target::Named(named) if named.secure => return self.enter_secret(text, named, pace, call),
+            Target::Named(named) if named.name.secure => return self.enter_secret(text, named, pace, call),
             Target::Named(named) if sensitive => return self.enter_guarded(text.chars(), named, pace, call).map(|()| true),
             _ => {}
         }
@@ -516,7 +550,7 @@ pub trait Keyboard: Sized {
             since = if now.is_empty() { since.or_else(|| Some(Instant::now())) } else { None };
             Ok(since.is_some_and(|since| since.elapsed() >= STAYS_EMPTY))
         })?;
-        let changed = !named.secure && now != before;
+        let changed = !named.name.secure && now != before;
         if emptied || changed { Ok(now) } else { Err(refused(call.label())) }
     }
 
@@ -585,6 +619,32 @@ mod tests {
     }
 
     #[test]
+    fn a_field_whose_label_takes_its_placeholder_is_the_same_one_only_while_nothing_else_changed() {
+        let field = |label: &str, value: &str| Element {
+            kind: kind::TEXT_VIEW,
+            traits: EDITING,
+            label: label.into(),
+            value: value.into(),
+            address: "0x1".into(),
+            ..Default::default()
+        };
+        let named = |field: &Element| Naming::of_focused(std::slice::from_ref(field)).expect("it has the focus");
+        let is_same = |before: &Element, now: &Element| named(before).find(std::slice::from_ref(now)).is_some();
+        let (filled, empty) = (field("Bio", "Hi"), field("Bio About you", ""));
+        assert!(is_same(&filled, &empty) && is_same(&empty, &filled));
+        assert!(is_same(&field("", "Hi"), &field("About you", "")), "it has no label of its own");
+        let secure = |element: &Element| Element { traits: element.traits | 1 << 24, ..element.clone() };
+        assert!(!is_same(&secure(&filled), &empty) && !is_same(&filled, &secure(&empty)), "it hides its text no longer, or does now");
+        assert!(!is_same(&filled, &field("Biography", "")) && !is_same(&filled, &field("Bio About you", "Hi")), "a view that shows another field now");
+        assert!(!is_same(&filled, &Element { address: "0x2".into(), ..empty.clone() }), "another field");
+        // Without an address the identifier tells, unless another field has the same.
+        let by = |identifier: &str, element: &Element| Element { address: String::new(), identifier: identifier.into(), ..element.clone() };
+        assert!(is_same(&by("bio", &filled), &by("bio", &empty)));
+        assert!(!is_same(&by("", &filled), &by("", &empty)));
+        assert!(named(&by("bio", &filled)).find(&[by("bio", &empty), Element { traits: 0, ..by("bio", &filled) }]).is_none());
+    }
+
+    #[test]
     fn only_text_that_lost_characters_is_typed_again() {
         let field = |kind, value: &str| Element { kind, value: value.into(), placeholder: "Name".into(), ..Default::default() };
         let read = |text: &str, value: &str| compare(text, "", "", &field(kind::TEXT_FIELD, value));
@@ -622,6 +682,8 @@ mod tests {
         put_back: Option<String>,
         /// Which of all the keys gets lost.
         loses: Option<usize>,
+        /// What the first field adds to its label while it is empty.
+        hint: &'static str,
     }
 
     impl Form {
@@ -639,6 +701,7 @@ mod tests {
                 full: usize::MAX,
                 put_back: None,
                 loses: None,
+                hint: "",
             }
         }
 
@@ -649,6 +712,8 @@ mod tests {
                     kind: if secure { kind::SECURE_TEXT_FIELD } else { kind::TEXT_FIELD },
                     traits: if at == self.focus { EDITING } else { 0 },
                     identifier: at.to_string(),
+                    label: if at == 0 && self.values[0].is_empty() { self.hint.into() } else { String::new() },
+                    address: format!("0x{at}"),
                     frame: Rect { x: 0.0, y: 100.0 * at as f64, width: 200.0, height: 50.0 },
                     value: if secure { "•".repeat(self.values[at].chars().count()) } else { self.values[at].clone() },
                     ..Default::default()
@@ -784,6 +849,22 @@ mod tests {
             form.tap_and_fill("secret12", true, |form| form.focus = 0).expect("the tapped field has the focus");
             assert_eq!(form.values, ["secret12".to_owned(), String::new()]);
         }
+    }
+
+    #[test]
+    fn a_react_native_field_with_several_lines_is_cleared_and_filled_and_its_secret_goes_to_no_other() {
+        let of = |value: &str| Form { hint: "Tell us a bit about yourself", focus: 1, ..Form::holding(value) };
+        let taps: fn(&mut Form) = |form| form.focus = 0;
+        for sensitive in [false, true] {
+            for (old, text) in [("One cool hacker", ""), ("", "secret"), ("old", "secret")] {
+                let mut form = of(old);
+                form.tap_and_fill(text, sensitive, taps).unwrap_or_else(|failure| panic!("{text} over {old}: {}", failure.message));
+                assert_eq!(form.values, [text.to_owned(), String::new()]);
+            }
+        }
+        let mut form = Form { full: 4, ..of("") };
+        let failure = form.tap_and_fill("secret12", true, taps).expect_err("the app moved on after four keys");
+        assert_eq!((failure.code, form.values), (DriverErrorCode::ElementNotActionable, ["secr".to_owned(), String::new()]));
     }
 
     #[test]

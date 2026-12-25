@@ -283,7 +283,8 @@ export class NodeAction {
         if (!gone || filling || aim.blocked !== undefined) throw cause;
       }
     }
-    if (aim.blocked === 'off screen') throw notActionable(`node ${entry.id} is off screen; scroll it into view first. Nothing was sent.`);
+    if (aim.blocked === 'scrolled away') throw notActionable(`node ${entry.id} is off screen; scroll it into view first. Nothing was sent.`);
+    if (aim.blocked === 'off screen') throw coveredRefusal(`node ${entry.id} is off screen, and nothing it is in scrolls it into view. Nothing was sent.`);
     if (aim.blocked === 'under the keyboard') throw coveredRefusal(`node ${entry.id} is under the soft keyboard; dismiss it first with screen.keyboard.dismiss(). Nothing was sent.`);
     if (aim.blocked === 'covered') throw coveredRefusal(`node ${entry.id} is covered where a tap would land, or scrolled out of view. Nothing was sent.`);
     return aim;

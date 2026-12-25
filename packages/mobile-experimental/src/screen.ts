@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { LocatorExpression, SemanticNode, ViewportSize } from '@e2e-dev/core/engine';
 import { keyboardShownIn, typesIntoNode } from './keyboard.ts';
-import { isWithin, keyboardBand, mayTakeText, projectSnapshot, rectOf, type ProjectedNode, type ProjectedSnapshot } from './nodes.ts';
+import { isScrolledAway, isWithin, keyboardBand, mayTakeText, projectSnapshot, rectOf, type ProjectedNode, type ProjectedSnapshot } from './nodes.ts';
 import { obj } from './objects.ts';
 import { above } from './scroll-to.ts';
 import { centreOf, contains, sameRect } from './support.ts';
@@ -173,7 +173,7 @@ function layoutOf(index: readonly ProjectedNode[]): string {
 export interface Aim {
   readonly point: Point;
   readonly target: NodeTarget;
-  readonly blocked: 'covered' | 'off screen' | 'under the keyboard' | undefined;
+  readonly blocked: 'covered' | 'off screen' | 'scrolled away' | 'under the keyboard' | undefined;
 }
 
 export interface NodeBinding {
@@ -227,7 +227,7 @@ function aimAt(entry: ProjectedNode, { index, viewport, capture }: Screen): Aim 
 }
 
 function blockedAt(point: Point, entry: ProjectedNode, index: readonly ProjectedNode[], viewport: ViewportSize, keyboard: KeyboardInfo): Aim['blocked'] {
-  if (!contains({ x: 0, y: 0, ...viewport }, point)) return 'off screen';
+  if (!contains({ x: 0, y: 0, ...viewport }, point)) return isScrolledAway(point, entry) ? 'scrolled away' : 'off screen';
   const { raw } = entry;
   if (raw.hittable || !raw.enabled || raw.invisible) return undefined;
   const position = lookalikesIn(index).places.get(entry)?.position ?? index.length;

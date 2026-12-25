@@ -83,6 +83,7 @@ const PRESENTATION: &str = "UITransitionView";
 const CONTROLLER_HOLDER: &str = "UIViewControllerWrapperView";
 /// What a presentation draws and takes touches on, without the dimmed rest of the screen.
 const PRESENTED: &str = "UIDropShadowView";
+const DIMMING: &str = "UIDimmingView";
 
 /// A bar taller than this share of the screen is a container of floating ones, and hides nothing by itself.
 const TALLEST_BAR: f64 = 0.4;
@@ -469,6 +470,7 @@ fn presentation_ends(elements: &[Element], ends: &[usize]) -> Vec<usize> {
 
 fn covers(elements: &[Element], ends: &[usize], viewport: ViewportSize, keyboard: &KeyboardInfo) -> Vec<Cover> {
     let presentation_ends = presentation_ends(elements, ends);
+    let screen = viewport.rect();
     let mut covers: Vec<Cover> = Vec::new();
     // The position of each open ancestor.
     let mut open: Vec<usize> = Vec::new();
@@ -478,6 +480,8 @@ fn covers(elements: &[Element], ends: &[usize], viewport: ViewportSize, keyboard
         let (kind, over) = match element.kind {
             ALERT => (Some(CoverKind::Alert), 0..at),
             SHEET | POPOVER => (Some(CoverKind::Panel), 0..at),
+            // One without a title and buttons draws nothing and takes no touch. React Native keeps such a bar beside a header of its own.
+            NAVIGATION_BAR if elements[at + 1..end].iter().all(|part| part.frame.is_empty()) => (None, 0..0),
             NAVIGATION_BAR | TAB_BAR | TOOLBAR if rect.height <= viewport.height * TALLEST_BAR => {
                 let above = parent.filter(|_| element.kind == NAVIGATION_BAR).map_or(end, |parent| ends[parent]);
                 (Some(CoverKind::Bar { above }), 0..presentation_ends[at])
@@ -486,6 +490,12 @@ fn covers(elements: &[Element], ends: &[usize], viewport: ViewportSize, keyboard
                 // A page may embed another app's screen, as a contact does its poster. That one covers nothing outside it.
                 let holder = open.iter().rev().nth(1);
                 (holder.map(|_| CoverKind::Presented), holder.copied().unwrap_or(at)..at)
+            }
+            // UIKit has what it presented at the end of its way out at once, and gives the screen behind no touch until this view
+            // is gone as well, about half a second later. By then little moves on the screen.
+            _ if element.class == PRESENTATION && elements[at + 1..end].iter().all(|part| part.class == DIMMING || part.frame.clip(&screen).is_empty()) => {
+                let window = parent.filter(|parent| elements[*parent].kind == WINDOW);
+                (window.map(|_| CoverKind::Presented), window.unwrap_or(at)..at)
             }
             _ => (None, 0..0),
         };
@@ -955,6 +965,45 @@ mod tests {
         // A sheet of half the height leaves what it does not reach, and has its content further down.
         elements[10..].iter_mut().for_each(|element| element.frame.y += 375.0);
         assert!(hittable(&elements).contains(&"Kate Bell".to_owned()));
+    }
+
+    /// Frames and classes of Bluesky on iOS 26.2, whose composer is a sheet that was just closed.
+    #[test]
+    fn a_sheet_that_goes_away_keeps_the_touches_until_its_presentation_is_gone() {
+        let full = [0.0, 0.0, 402.0, 874.0];
+        let of = |class: &str, element: Element| Element { class: class.into(), ..element };
+        let mut elements = app();
+        elements.extend([
+            of(PRESENTATION, el(2, OTHER, "", full)),
+            of(PRESENTED, el(3, OTHER, "", full)),
+            el(4, BUTTON, "Sign out", [380.0, 120.0, 6.0, 6.0]),
+            of(PRESENTATION, el(2, OTHER, "", full)),
+            of(DIMMING, el(3, OTHER, "", [-402.0, -874.0, 1206.0, 2622.0])),
+            of(PRESENTED, el(3, OTHER, "", [0.0, 874.0, 402.0, 812.0])),
+            el(4, BUTTON, "Publish", [310.0, 882.0, 76.0, 34.0]),
+        ]);
+        let hittable = |elements: &[Element]| node(&read(elements, SCREEN, &ALL), "Sign out").hittable;
+        assert!(!hittable(&elements), "the sheet left, and what held it did not");
+        assert!(!hittable(&elements[..6]), "a full screen that dims nothing");
+        assert!(hittable(&elements[..5]));
+        // A tab bar controller holds the screen of its tab in a view of the same class, after the bar.
+        let tabs = [el(2, OTHER, "", full), el(3, BUTTON, "Sign out", [0.0, 791.0, 402.0, 83.0]), of(PRESENTATION, el(3, OTHER, "", full))];
+        assert!(hittable(&[app().as_slice(), &tabs].concat()));
+    }
+
+    /// Frames of the home screen of Bluesky on iOS 26.2, and of General in Settings.
+    #[test]
+    fn a_navigation_bar_covers_the_rows_under_it_only_when_it_shows_something() {
+        let header = [0.0, 62.0, 390.0, 54.0];
+        let mut elements = app();
+        elements.push(el(2, NAVIGATION_BAR, "", header));
+        elements.push(el(3, OTHER, "", [0.0; 4]));
+        elements.push(el(2, BUTTON, "Open drawer menu", [13.0, 67.7, 33.0, 33.0]));
+        assert!(node(&read(&elements, SCREEN, &ALL), "Open drawer menu").hittable);
+        for shown in [el(3, BUTTON, "Settings", [16.0, 62.0, 44.0, 44.0]), el(3, STATIC_TEXT, "General", [170.0, 73.7, 62.0, 20.7])] {
+            elements[3] = shown;
+            assert!(!node(&read(&elements, SCREEN, &ALL), "Open drawer menu").hittable, "{} is on the bar", elements[3].label);
+        }
     }
 
     #[test]

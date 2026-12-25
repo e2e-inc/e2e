@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { launch } from '@e2e-dev/core';
 import { EngineError, type EngineCall, type LocatorExpression, type SemanticNode } from '@e2e-dev/core/engine';
-import { ANDROID_APP_PACKAGE, ANDROID_ID_NODES, ANDROID_ID_SNAPSHOT, SETTINGS_NODES, SETTINGS_SNAPSHOT, type NodeFixture, type ScreenFixture } from '../helpers/screens.ts';
+import { ANDROID_APP_PACKAGE, ANDROID_ID_NODES, ANDROID_ID_SNAPSHOT, PHONE, SETTINGS_NODES, SETTINGS_SNAPSHOT, type NodeFixture, type ScreenFixture } from '../helpers/screens.ts';
 import type { Rect } from '../../src/wire.ts';
 import { Refusal, unreadable } from '../helpers/fake-driver.ts';
 import { contextOn, harness, keyboardOn, openHandle, operation, type Harness } from '../helpers/harness.ts';
@@ -2294,6 +2294,44 @@ describe('a covered target', () => {
     expect(Date.now() - startedAt).toBeGreaterThanOrEqual(900);
     expect(Date.now() - startedAt).toBeLessThanOrEqual(1_000);
     expect(new Set(h.fake.methods(before))).toEqual(new Set(['snapshot']));
+  });
+
+  it('waits for a target that an animation holds off screen, and refuses at once one that a list scrolled away', async () => {
+    const h = harness({ transition: 0 });
+    await openHandle(h);
+    let shownAt = Number.POSITIVE_INFINITY;
+    let list = { x: PHONE.width, y: 0, ...PHONE };
+    h.fake.respond('snapshot', () => {
+      const shift = Date.now() < shownAt ? 0 : -PHONE.width;
+      const at = (rect: Rect): Rect => ({ ...rect, x: rect.x + shift });
+      return {
+        ...SETTINGS_SNAPSHOT,
+        nodes: [
+          SETTINGS_NODES[0]!,
+          { depth: 1, role: 'ScrollView', scrollable: true, rect: at(list) },
+          { depth: 2, role: 'Cell', label: 'About', identifier: 'ABOUT', rect: at({ x: PHONE.width, y: 120, width: PHONE.width, height: 44 }) },
+        ],
+      };
+    });
+    const OFF_SCREEN = { code: 'NOT_ACTIONABLE', retryable: false, message: expect.stringMatching(/is off screen/) };
+    const about = await located(h, ABOUT);
+    const startedAt = Date.now();
+    await expect(h.handle.perform!(about.ref, { kind: 'tap' }, test())).rejects.toMatchObject(OFF_SCREEN);
+    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(900);
+
+    shownAt = Date.now() + 400;
+    await h.handle.perform!((await located(h, ABOUT)).ref, { kind: 'tap' }, test());
+    expect(h.fake.tapped()).toEqual(['About']);
+    expect(Date.now()).toBeGreaterThanOrEqual(shownAt);
+
+    shownAt = Number.POSITIVE_INFINITY;
+    list = { x: 0, y: 0, ...PHONE };
+    await sleep(100);
+    const scrolledAway = await located(h, ABOUT);
+    const refusedFrom = Date.now();
+    await expect(h.handle.perform!(scrolledAway.ref, { kind: 'tap' }, test())).rejects.toMatchObject(OFF_SCREEN);
+    expect(Date.now() - refusedFrom).toBeLessThan(100);
+    expect(h.fake.of('tap')).toHaveLength(1);
   });
 
   it('names the keyboard when it is what covers the target', async () => {
