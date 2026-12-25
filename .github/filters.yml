@@ -64,6 +64,7 @@ mobile:
   - '!**/*.md'
   - '.github/workflows/mobile.yml'
   - '.github/actions/expo-app/**'
+  - '.github/actions/java/**'
   - '.github/filters.yml'
 
 docs:

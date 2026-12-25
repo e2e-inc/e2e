@@ -1,0 +1,32 @@
+name: java
+description: >-
+  Installs a Temurin JDK through actions/setup-java and tries once more after
+  a pause when the first install fails.
+
+# setup-java resolves the newest Temurin build from the Adoptium API. Every
+# example job on one nightly failed in "Installed distributions" with `HTTP 403`
+# while that API was offline, and no step of its own retries.
+inputs:
+  java-version:
+    description: The JDK to install, as setup-java's `java-version` input.
+    default: '17'
+
+runs:
+  using: composite
+  steps:
+    - id: first
+      continue-on-error: true
+      uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+      with:
+        distribution: temurin
+        java-version: ${{ inputs.java-version }}
+    - if: steps.first.outcome == 'failure'
+      shell: bash
+      run: |
+        echo "::warning::setup-java failed; retrying in 90s"
+        sleep 90
+    - if: steps.first.outcome == 'failure'
+      uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+      with:
+        distribution: temurin
+        java-version: ${{ inputs.java-version }}
