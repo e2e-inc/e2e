@@ -229,7 +229,7 @@ describe('container keys', () => {
     expect(parted.summary).toBe('tap button "Delete" in "Budget draft"');
   });
 
-  it('cuts a label over the descriptor limit the same way when recording and replaying', () => {
+  it('acts in a row with a label over the descriptor limit only while its whole label matches', () => {
     const terms = 'These terms cover every project in the workspace. '.repeat(7);
     const page = (plans: readonly string[]) => {
       const nodes = new Map<string, RedactedNode>();
@@ -242,20 +242,18 @@ describe('container keys', () => {
       }
       return nodes;
     };
-    const one = page(['Standard']);
-    const within = containerKey('a-Standard', one, parentsOf(one))!;
-    expect(within).toBe(JSON.stringify(['Share', `${terms}Standard plan.`]));
-    const { target, summary, unsafeTarget } = describeAction({ name: 'tap', node: one.get('a-Standard')!, within }, { redact: identity, redactCut: identity });
+    const both = page(['Standard', 'Premium']);
+    const node = both.get('a-Premium')!;
+    const within = containerKey('a-Premium', both, parentsOf(both))!;
+    expect(within).toBe(JSON.stringify(['Share', `${terms}Premium plan.`]));
+    const position = describePosition(node, within, both);
+    const { target, summary, unsafeTarget } = describeAction({ name: 'tap', node, within, ...(position && { position }) }, { redact: identity, redactCut: identity });
     expect(unsafeTarget).toBeUndefined();
-    expect(target?.within).toBe(JSON.stringify(['Share', `${terms.slice(0, 287)}…`]));
+    expect(target).toEqual({ role: 'button', name: 'Accept', within: JSON.stringify(['Share', `${terms.slice(0, 271)}…0458a77d525315a6`]) });
     expect(summary).toBe('tap button "Accept" in "These terms cover every project in the …"');
-    expect(relocateDescriptor(target!, one)).toEqual({ kind: 'found', id: 'a-Standard' });
-
-    const two = page(['Standard', 'Premium']);
-    const position = describePosition(two.get('a-Premium')!, containerKey('a-Premium', two, parentsOf(two)), two);
-    expect(position).toEqual({ index: 1, of: 2 });
-    expect(relocateDescriptor(target!, two)).toMatchObject({ kind: 'failed', failure: 'target-ambiguous' });
-    expect(relocateDescriptor({ ...target!, position: position! }, two)).toEqual({ kind: 'found', id: 'a-Premium' });
+    expect(relocateDescriptor(target!, both)).toEqual({ kind: 'found', id: 'a-Premium' });
+    expect(relocateDescriptor(target!, page(['Premium', 'Standard']))).toEqual({ kind: 'found', id: 'a-Premium' });
+    expect(relocateDescriptor(target!, page(['Standard']))).toEqual({ kind: 'failed', failure: 'target-not-found' });
   });
 
   it('masks a secret learned after the look and still finds the row by its complete key', () => {

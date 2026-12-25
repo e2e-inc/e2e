@@ -110,14 +110,14 @@ describe('TraceRecorder', () => {
     expect(cut.truncated).toBeUndefined();
     expect(readTraceEntry(buildTraceEntry(cut))?.payload).toMatchObject({
       verify: conclusion.verify,
-      actions: [{ target: { within: `${within.slice(0, 299)}…` } }],
+      actions: [{ target: { within: `${within.slice(0, 283)}…ff75696fc1354bfa` } }],
     });
 
     const straddling = makeRecorder({ secrets: new Map([['deployToken', token]]) });
-    straddling.record({ name: 'tap', node: icon, within: `Deploy key ${'x'.repeat(280)} ${token} rotated` });
+    straddling.record({ name: 'tap', node: icon, within: `Deploy key ${'x'.repeat(264)} ${token} rotated` });
     const masked = straddling.finalize(conclusion);
     expect(masked?.truncated).toBe(true);
-    expect(JSON.stringify(masked)).toContain(`${'x'.repeat(280)} <secret…`);
+    expect(JSON.stringify(masked)).toContain(`${'x'.repeat(264)} <secret…dda12f8cd69d9081`);
     expect(JSON.stringify(masked)).not.toContain(token.slice(0, 6));
 
     const unique = makeRecorder();

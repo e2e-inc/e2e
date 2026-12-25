@@ -1,8 +1,11 @@
 import { MAX_TRACE_DESCRIPTOR_CHARS } from '../cache/trace.ts';
+import { sha256Hex } from '../internal/ids.ts';
 import { bound, collapseText } from '../internal/text.ts';
 import type { RedactedNode } from './observation.ts';
 
 const MAX_ROW_BUTTONS = 6;
+
+const LABEL_DIGEST_CHARS = 16;
 
 const COUNTER =
   /(?<![\p{L}\p{N}])\d+(?:[.,]\d+)?[KMB](?![\p{L}\p{N}])|[([][+-]?\d+(?:[.,]\d+)?[KMB]?[)\]]|^[+-]?\d+(?:[.,]\d+)?[KMB]?\+?$|^\d+(?:[.,]\d+)?[KMB]?\+?\s+\p{L}|\b(?:likes?|unlike|loves?|hearts?|upvotes?|downvotes?|votes?|stars?|unstar|bookmarks?|saves?|shares?|reposts?|retweets?|comments?|replies|views?|watch(?:ers?)?|follow(?:ers?)?|claps?|react(?:ions?)?|show|hide|load|more|unread|notifications?|items?)\s+\d+(?:[.,]\d+)?[KMB]?\+?\b/iu;
@@ -17,17 +20,22 @@ export function withinParts(within: string): readonly string[] {
   }
 }
 
+function cutLabel(label: string, cap: number): string {
+  if (label.length <= cap) return label;
+  return `${bound(label, cap - LABEL_DIGEST_CHARS)}${sha256Hex(label).slice(0, LABEL_DIGEST_CHARS)}`;
+}
+
 export function boundKey(key: string): string {
   if (key.length <= MAX_TRACE_DESCRIPTOR_CHARS) return key;
   const parts = withinParts(key);
   let cap = MAX_TRACE_DESCRIPTOR_CHARS;
-  while (parts.length > 1 && cap > 1) {
-    const joined = JSON.stringify(parts.map((part) => bound(part, cap)));
+  while (parts.length > 1 && cap > LABEL_DIGEST_CHARS) {
+    const joined = JSON.stringify(parts.map((part) => cutLabel(part, cap)));
     const excess = joined.length - MAX_TRACE_DESCRIPTOR_CHARS;
     if (excess <= 0) return joined;
     cap -= Math.ceil(excess / parts.length);
   }
-  return bound(key, MAX_TRACE_DESCRIPTOR_CHARS);
+  return cutLabel(key, MAX_TRACE_DESCRIPTOR_CHARS);
 }
 
 function firstLeaf(node: RedactedNode, skipButtons: boolean, except?: string): RedactedNode | undefined {
