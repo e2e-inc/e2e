@@ -1735,25 +1735,32 @@ describe('a replay that runs a tool after its last action', () => {
 describe('a step that ends by dismissing a dialog', () => {
   const location = 'https://fixture.test/login';
   const button = (id: string, name: string): SemanticNode => ({ ref: { id, revision: '' }, role: 'button', name });
-  const sheet: SemanticNode = { ref: { id: 'sheet', revision: '' }, role: 'dialog', name: 'Save Password?', children: [button('not-now', 'Not Now')] };
+  const sheetWith = (...children: SemanticNode[]): SemanticNode => ({ ref: { id: 'sheet', revision: '' }, role: 'dialog', name: 'Save Password?', children });
+  const sheet = sheetWith(button('not-now', 'Not Now'));
   const verify = [savedCheck, { role: 'dialog', name: 'Save Password?', check: 'hidden' }] as const;
 
   async function act(
     cache: AgentCacheContext,
     looks: readonly (readonly string[])[],
-    app: { readonly loggedIn?: boolean; readonly sheet?: 'stays' | 'never' } = {},
+    app: { readonly loggedIn?: boolean; readonly sheet?: 'stays' | 'never'; readonly button?: 'late' | 'renamed' } = {},
   ) {
     vi.useFakeTimers();
     vi.setTimerTickMode('nextTimerAsync');
     const taps: string[] = [];
+    let looksAtSheet = 0;
     const loggedIn = () => app.loggedIn === true || taps.includes('login');
     const open = () => loggedIn() && app.sheet !== 'never' && (app.sheet === 'stays' || !taps.includes('not-now'));
+    const shownSheet = () => {
+      looksAtSheet += 1;
+      if (app.button === 'renamed') return sheetWith(button('dismiss', 'Dismiss'));
+      return app.button === 'late' && looksAtSheet < 3 ? sheetWith() : sheet;
+    };
     const engine = defineEngine({
       name: 'fake', version: '1', platform: 'custom', appIdentity: () => 'fake',
       start: startWith({
         actions: { kinds: LOCATOR_ACTION_KINDS },
         observe: async () => engineSnapshot(
-          [button('login', 'Log in'), button('details', 'Details'), ...(loggedIn() ? [savedMarker] : []), ...(open() ? [sheet] : [])],
+          [button('login', 'Log in'), button('details', 'Details'), ...(loggedIn() ? [savedMarker] : []), ...(open() ? [shownSheet()] : [])],
           { location },
         ),
         perform: async (ref) => { taps.push(ref.id); },
@@ -1802,13 +1809,14 @@ describe('a step that ends by dismissing a dialog', () => {
     }
   });
 
+  const recording = (...names: string[]) => entryContext({
+    startPath: location,
+    endPath: location,
+    verify,
+    actions: names.map((name) => ({ name: 'tap', summary: `tap button "${name}"`, target: { role: 'button', name } })),
+  });
+
   it('runs the last tap only while the dialog is on screen, and never passes a replay that did not close it', async () => {
-    const recording = (...names: string[]) => entryContext({
-      startPath: location,
-      endPath: location,
-      verify,
-      actions: names.map((name) => ({ name: 'tap', summary: `tap button "${name}"`, target: { role: 'button', name } })),
-    });
     expect(await act(recording('Log in', 'Not Now'), [], { sheet: 'stays' })).toMatchObject({
       taps: ['login', 'not-now'],
       info: { reason: 'end-mismatch', replayedActions: 2, detail: expect.stringContaining('check 2 (hidden) failed') },
@@ -1821,6 +1829,17 @@ describe('a step that ends by dismissing a dialog', () => {
     expect(await act(recording('Not Now'), [], { loggedIn: true, sheet: 'never' })).toMatchObject({
       taps: [],
       info: { reason: 'end-mismatch', replayedActions: 0 },
+    });
+  });
+
+  it('waits for a dismiss button that mounts after its dialog, and stops for a missing target when none does', async () => {
+    expect(await act(recording('Log in', 'Not Now'), [], { button: 'late' })).toMatchObject({
+      taps: ['login', 'not-now'],
+      info: { mode: 'self-finalized', replayedActions: 2 },
+    });
+    expect(await act(recording('Log in', 'Not Now'), [], { button: 'renamed' })).toMatchObject({
+      taps: ['login'],
+      info: { reason: 'target-not-found', replayedActions: 1 },
     });
   });
 

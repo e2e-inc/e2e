@@ -312,6 +312,10 @@ export function actsInHidden(checks: readonly ReplayCheck[], nodes: readonly Red
   return checks.some((check) => check.check === 'hidden' && !!candidates(check, nodes)?.some((element) => encloses(element, acted)));
 }
 
+export function showsHidden(checks: readonly ReplayCheck[], nodes: readonly RedactedNode[]): boolean {
+  return checks.some((check) => check.check === 'hidden' && !!candidates(check, nodes)?.length);
+}
+
 function alerts(nodes: readonly RedactedNode[]) {
   return nodes.filter((node) => !node.states?.hidden && (node.role === 'alert' || node.role === 'alertdialog'));
 }

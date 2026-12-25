@@ -1,4 +1,4 @@
-import { actsInHidden, alertDigest, bindRowChecks, checkFailure, checksHold, matchesPattern, readChecks, type ReplayCheck, type RowTap, unexpectedAlert, unrelatedHeading } from '../cache/checks.ts';
+import { actsInHidden, alertDigest, bindRowChecks, checkFailure, checksHold, matchesPattern, readChecks, type ReplayCheck, type RowTap, showsHidden, unexpectedAlert, unrelatedHeading } from '../cache/checks.ts';
 import type { AgentCacheContext, ClaimedKey, TraceStep } from '../cache/context.ts';
 import { decideTraceReplay, opensWithNavigate, type TraceReplayMissReason } from '../cache/decide.ts';
 import { sameRoute } from '../cache/route.ts';
@@ -507,8 +507,11 @@ export class StepTraceSession {
     const lastAction = trace.actions.findLast(({ name }) => name !== 'callTool');
     const alreadyShowing = (screen: SemanticScreen, next?: RecordedAction) => {
       const nodes = [...screen.nodes.values()];
-      return destinationMatches(destination, screen.path, screen.nodes) && checksHold(trace.verify, nodes) &&
-        !actsInHidden(trace.verify, nodes, next === lastAction ? actedOn(next, screen.nodes) : undefined);
+      if (!destinationMatches(destination, screen.path, screen.nodes) || !checksHold(trace.verify, nodes)) return false;
+      const target = next && next === lastAction ? targetOf(next) : undefined;
+      if (!target) return true;
+      const match = relocateDescriptor(target, screen.nodes);
+      return match.kind === 'found' ? !actsInHidden(trace.verify, nodes, match.id) : !showsHidden(trace.verify, nodes);
     };
     if (start?.kind === 'semantic' && alreadyShowing(start, firstAction)) {
       this.info = this.missed('end-mismatch', trace.actions.length, undefined, 'the recorded outcome already showed before replay, so no actions ran');
