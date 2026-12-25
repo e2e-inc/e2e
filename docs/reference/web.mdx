@@ -363,7 +363,9 @@ Headers declared on `app.headers` and added to every request that starts at
 the app's origin: the scheme, host, and port of `app.url`. A request that
 starts at another port, a subdomain, or any other host gets none, and so does
 a WebSocket handshake, even to the app's origin. A redirect keeps the headers
-its request started with, to any origin.
+its request started with, to any origin. When a redirect changes a POST to
+a GET, the browser may strip body headers such as `Content-Type` even if
+you set them in `app.headers`.
 
 ```ts
 web({

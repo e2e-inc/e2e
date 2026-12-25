@@ -1066,16 +1066,17 @@ export class CdpPage {
     evaluate: () => Promise<{ readonly result: Protocol.Runtime.RemoteObject; readonly exceptionDetails?: Protocol.Runtime.ExceptionDetails }> = () =>
       frame.session.send('Runtime.evaluate', { expression: withOwnBuiltins(source), contextId }),
   ): Promise<string> {
-    const cached = frame.functions.get(source);
+    const key = this.isolatedEngine && contextId === frame.mainWorldId ? `main:${source}` : source;
+    const cached = frame.functions.get(key);
     if (cached !== undefined && cached.contextId === contextId) return cached.handle;
     const handle = evaluate().then(({ result, exceptionDetails }) => {
       if (exceptionDetails !== undefined) throw new PageScriptError(thrown(exceptionDetails));
       if (result.objectId === undefined) throw new PageScriptError('the page could not install the engine function');
       return result.objectId;
     });
-    frame.functions.set(source, { contextId, handle });
+    frame.functions.set(key, { contextId, handle });
     handle.catch(() => {
-      if (frame.functions.get(source)?.handle === handle) frame.functions.delete(source);
+      if (frame.functions.get(key)?.handle === handle) frame.functions.delete(key);
     });
     return handle;
   }
@@ -1107,7 +1108,12 @@ export class CdpPage {
     op: K,
     args: Parameters<NodeOps[K]>,
     dispatch?: <T>(input: () => Promise<T>) => Promise<T>,
+    world?: 'main',
   ): Promise<Awaited<ReturnType<NodeOps[K]>>> {
+    if (world === 'main') {
+      return this.withMainWorldNode(frameId, objectId, (mainNode, contextId) =>
+        this.runNodeOp(frameId, { objectId: mainNode }, op, args, dispatch, contextId));
+    }
     return this.runNodeOp(frameId, { objectId }, op, args, dispatch);
   }
 
@@ -1127,10 +1133,10 @@ export class CdpPage {
     op: K,
     args: Parameters<NodeOps[K]>,
     dispatch: <T>(input: () => Promise<T>) => Promise<T> = (input) => input(),
+    contextId?: number,
   ): Promise<Awaited<ReturnType<NodeOps[K]>>> {
     const frame = this.live(frameId);
-    const contextId = await this.engineWorld(frameId);
-    const objectId = await this.installedNodeOp(frame, contextId);
+    const objectId = await this.installedNodeOp(frame, contextId ?? await this.engineWorld(frameId));
     const { result, exceptionDetails } = await dispatch(() => frame.session.send('Runtime.callFunctionOn', {
       objectId,
       functionDeclaration: node.objectId === undefined ? CALL_REGISTRY_OP : CALL_SELF,
@@ -1226,6 +1232,20 @@ export class CdpPage {
     return object.objectId;
   }
 
+  private async withMainWorldNode<T>(frameId: string, nodeId: string, run: (objectId: string, contextId: number) => Promise<T>): Promise<T> {
+    const { session } = this.live(frameId);
+    const objectGroup = newObjectGroup();
+    try {
+      const { node: { backendNodeId } } = await session.send('DOM.describeNode', { objectId: nodeId });
+      const contextId = await this.mainWorld(frameId);
+      const { object: { objectId } } = await session.send('DOM.resolveNode', { backendNodeId, executionContextId: contextId, objectGroup });
+      if (objectId === undefined) throw stale(`node ${backendNodeId} is no longer in the page`);
+      return await run(objectId, contextId);
+    } finally {
+      this.releaseGroup(frameId, objectGroup);
+    }
+  }
+
   async callOnMainWorldNode<T = void>(
     frameId: string,
     nodeId: string,
@@ -1234,12 +1254,8 @@ export class CdpPage {
     dispatch: <U>(input: () => Promise<U>) => Promise<U>,
     { userGesture = false }: { readonly userGesture?: boolean } = {},
   ): Promise<T> {
-    const { session } = this.live(frameId);
-    const objectGroup = newObjectGroup();
-    try {
-      const { node: { backendNodeId } } = await session.send('DOM.describeNode', { objectId: nodeId });
-      const { object: { objectId } } = await session.send('DOM.resolveNode', { backendNodeId, executionContextId: await this.mainWorld(frameId), objectGroup });
-      if (objectId === undefined) throw stale(`node ${backendNodeId} is no longer in the page`);
+    return this.withMainWorldNode(frameId, nodeId, async (objectId) => {
+      const { session } = this.live(frameId);
       const { result, exceptionDetails } = await dispatch(() => session.send('Runtime.callFunctionOn', {
         objectId,
         functionDeclaration,
@@ -1249,9 +1265,7 @@ export class CdpPage {
       }));
       if (exceptionDetails !== undefined) throw new PageScriptError(thrown(exceptionDetails));
       return result.value as T;
-    } finally {
-      this.releaseGroup(frameId, objectGroup);
-    }
+    });
   }
 
   async resolveRegistryId(frameId: string, registryId: string, objectGroup?: string): Promise<string> {

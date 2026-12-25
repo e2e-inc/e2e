@@ -210,12 +210,12 @@ async function otherFrame(tab: Session) {
   return frameSession;
 }
 
-function network(protectedApp = false) {
+function network(protectedApp = false, headers: Record<string, string> = {}) {
   const errors: unknown[] = [];
   const manager = new CdpNetworkManager({
     handlers: new BackgroundHandlers((error) => errors.push(error)),
     resolveUrl, projectPath: (file) => path.join(dir, file), credentialScope: new Set([app.origin]),
-    ...(protectedApp ? { headers: { 'X-Gate': 'open' }, basicAuth: { username: 'a', password: 'b' } } : {}),
+    ...(protectedApp ? { headers: { 'X-Gate': 'open', ...headers }, basicAuth: { username: 'a', password: 'b' } } : {}),
     step: (_options, run) => (...args) => run(call(), ...args),
     onDisconnect: (handler) => connection.onClose(handler),
   });
@@ -781,7 +781,7 @@ describe('direct Chromium services', () => {
   });
 
   it('recognizes a worker redirect when only the Network ID survives across origins', async () => {
-    const { manager } = network(true);
+    const { manager } = network(true, { 'Content-Language': 'en' });
     const worker = connection.session('redirect-worker');
     await manager.attachSession(session);
     await manager.attachSession(worker, 'worker');
@@ -791,8 +791,8 @@ describe('direct Chromium services', () => {
       return route.continue();
     }, call());
     using send = vi.spyOn(connection, 'send').mockResolvedValue({});
-    const first = { url: resolveUrl('/cross'), method: 'GET', headers: {} };
-    const second = { ...first, url: other.origin + '/echo' };
+    const first = { url: resolveUrl('/cross'), method: 'POST', headers: { 'content-type': 'text/plain' } };
+    const second = { url: other.origin + '/echo', method: 'GET', headers: {} };
     const requestId = 'worker-request';
     const initiator = { type: 'script' };
     worker.emit('Network.requestWillBeSent', { requestId, request: first, initiator });
@@ -804,7 +804,7 @@ describe('direct Chromium services', () => {
     worker.emit('Network.loadingFinished', { requestId });
     expect(routed).toEqual([first.url]);
     expect(send).toHaveBeenCalledWith('Fetch.continueRequest', {
-      requestId: 'second', headers: [{ name: 'x-gate', value: 'open' }],
+      requestId: 'second', headers: [{ name: 'x-gate', value: 'open' }, { name: 'content-language', value: 'en' }],
     }, session.sessionId);
     expect(manager['sessions'].get(session)?.redirects.size).toBe(0);
     connection.detachSession(worker.sessionId);

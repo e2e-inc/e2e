@@ -98,8 +98,11 @@ describe.each(['firefox', 'webkit'] as const)('web({ browser: %j })', (browser) 
 
     await screen.evaluate(`() => {
       document.body.innerHTML = '<select multiple><option>Open</option><optgroup hidden><option>Closed</option></optgroup></select>';
+      const host = document.body.appendChild(document.createElement('div'));
+      host.attachShadow({ mode: 'closed' }).innerHTML = '<button>Inside</button>';
       window.Map = 1;
     }`);
+    expect(await screen.getByRole('button', { name: 'Inside' }).count()).toBe(1);
     const options = screen.locator('option');
     expect(await options.count()).toBe(2);
     expect(await options.first().isVisible()).toBe(true);
@@ -140,7 +143,18 @@ describe.each(['firefox', 'webkit'] as const)('web({ browser: %j })', (browser) 
         await screen.navigate('/');
         await screen.evaluate(() => {
           const input = document.querySelector<HTMLInputElement>('#folder')!;
-          input.addEventListener('change', () => { document.title = Array.from(input.files!, (file) => file.webkitRelativePath).join(' '); });
+          const from = Array.from;
+          Array.from = new Proxy(from, {
+            apply(target, receiver, args) {
+              if (args[0] instanceof FileList) throw new Error('Unexpected FileList');
+              return Reflect.apply(target, receiver, args);
+            },
+          });
+          input.addEventListener('input', () => { document.title = 'input'; });
+          input.addEventListener('change', () => {
+            Array.from = from;
+            document.title += ' ' + Array.from(input.files!, (file) => file.webkitRelativePath).join(' ');
+          });
           return null;
         });
         await control.setInputFiles(folder);
@@ -148,7 +162,7 @@ describe.each(['firefox', 'webkit'] as const)('web({ browser: %j })', (browser) 
         expect(await screen.evaluate(() => Promise.all(Array.from(document.querySelector<HTMLInputElement>('#folder')!.files!, async (file) => (
           [file.webkitRelativePath, [...new Uint8Array(await file.arrayBuffer())]]
         ))))).toEqual([['site/assets/logo.bin', [0, 128, 255]], ['site/index.html', [104, 111, 109, 101]]]);
-        expect(await screen.title()).toBe('site/assets/logo.bin site/index.html');
+        expect(await screen.title()).toBe('input site/assets/logo.bin site/index.html');
       }
     } finally {
       await rm(root, { recursive: true, force: true });

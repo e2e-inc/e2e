@@ -160,7 +160,7 @@ async function withHandle(step: Step, run: (objectId: string) => Promise<void>, 
 
 async function sendOp<K extends keyof NodeOps>(
   budget: CallBudget,
-  target: Pick<NodeTarget, 'page' | 'frameId' | 'registryId'> | { readonly page: CdpPage; readonly frameId: string; readonly objectId: string },
+  target: Pick<NodeTarget, 'page' | 'frameId' | 'registryId'> | { readonly page: CdpPage; readonly frameId: string; readonly objectId: string; readonly world?: 'main' },
   name: K,
   ...args: Parameters<NodeOps[K]>
 ): Promise<Awaited<ReturnType<NodeOps[K]>>> {
@@ -168,7 +168,7 @@ async function sendOp<K extends keyof NodeOps>(
   try {
     const dispatch = <T>(input: () => Promise<T>): Promise<T> => budget.send(input);
     return 'objectId' in target
-      ? await target.page.callNodeOp(target.frameId, target.objectId, name, args, dispatch)
+      ? await target.page.callNodeOp(target.frameId, target.objectId, name, args, dispatch, target.world)
       : await target.page.callRegistryOp(target.frameId, target.registryId, name, args, dispatch);
   } catch (cause) {
     if (!alreadySent && isPreMutationDetached(cause)) budget.withdraw();
@@ -719,7 +719,7 @@ async function setInputFiles(step: Step, upload: Upload): Promise<void> {
   await withHandle(target, (objectId) => attach(step.budget, { page: target.page, frameId: target.frameId, objectId }, upload, true));
 }
 
-const SET_RELATIVE_PATHS = `function (expected, retainFiles) {
+const SET_RELATIVE_PATHS = `function (expected) {
   const { files } = this;
   if (!files || files.length !== expected.length) return false;
   for (let i = 0; i < expected.length; i += 1) {
@@ -735,10 +735,6 @@ const SET_RELATIVE_PATHS = `function (expected, retainFiles) {
     if (file.webkitRelativePath === relativePath) continue;
     try { globalThis.Object?.defineProperty?.(file, 'webkitRelativePath', descriptor); } catch {}
     if (file.webkitRelativePath !== relativePath) return false;
-  }
-  if (retainFiles) {
-    const retained = globalThis[Symbol.for('e2e.retainedUploadFiles')] ??= new WeakMap();
-    retained.set(files, Array.from(files)).set(this, files);
   }
   return true;
 }`;
@@ -762,9 +758,13 @@ async function attach(budget: CallBudget, input: { page: CdpPage; frameId: strin
   const { carried } = upload;
   if (carried !== undefined) {
     const inDirectory = input.page.isolatedEngine && carried.some((file) => file.relativePath !== undefined);
+    if (inDirectory && input.page.browser === 'webkit') {
+      await sendOp(budget, { ...input, world: 'main' }, 'setFiles', carried, inDocument);
+      return;
+    }
     const attached = await sendOp(budget, input, 'setFiles', carried, inDocument, !inDirectory);
     if (attached === undefined) return;
-    const stamped = await input.page.callOnMainWorldNode<boolean>(input.frameId, input.objectId, SET_RELATIVE_PATHS, [attached, input.page.browser === 'webkit'], (send) => budget.send(send));
+    const stamped = await input.page.callOnMainWorldNode<boolean>(input.frameId, input.objectId, SET_RELATIVE_PATHS, [attached], (send) => budget.send(send));
     if (stamped !== true) throw stale('the file input selection changed before relative paths were set');
     if (!(await sendOp(budget, input, 'fireInputEvents', inDocument))) throw stale('the file input selection changed before events were dispatched');
     return;
