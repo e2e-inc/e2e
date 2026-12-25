@@ -245,7 +245,8 @@ function cutShortMatcher(templates: readonly ParamTemplate[]): (text: string) =>
       for (let at = literal.indexOf(shown); at !== -1; at = literal.indexOf(shown, at + 1)) {
         let end = shown.length;
         while (end < form.length && literal[at + end] === form[end]) end += 1;
-        const ownNumber = end < numberEnd && /[\d\s]/u.test(literal[at + end] ?? '');
+        const next = literal[at + end] ?? '';
+        const ownNumber = /\d/u.test(next) || (/\s/u.test(next) && end < numberEnd);
         if (!ownNumber && !/[\p{L}\p{N}]/u.test(literal[at - 1] ?? '')) return true;
       }
       return false;
@@ -253,12 +254,12 @@ function cutShortMatcher(templates: readonly ParamTemplate[]): (text: string) =>
   };
 }
 
-function mapResult(trace: ActionTrace, map: (text: string) => string | undefined, checkCredentials: boolean): ActionTrace | undefined {
-  const mapPath = (path: string) => {
-    const mapped = path === trace.startPath ? path : map(path);
+function mapResult(trace: ActionTrace, map: (text: string, byRoute?: boolean) => string | undefined, checkCredentials: boolean): ActionTrace | undefined {
+  const mapPath = (path: string, byRoute?: boolean) => {
+    const mapped = path === trace.startPath ? path : map(path, byRoute);
     return mapped === undefined || mapped.length > MAX_TRACE_INPUT_CHARS ? undefined : mapped;
   };
-  const endPath = trace.endPath === undefined ? undefined : mapPath(trace.endPath);
+  const endPath = trace.endPath === undefined ? undefined : mapPath(trace.endPath, true);
   if (trace.endPath !== undefined && endPath === undefined) return undefined;
   const actions = each(trace.actions, (action) => {
     if (action.onPath === undefined) return action;
@@ -298,15 +299,15 @@ export function templateTrace(trace: ActionTrace, inputs: StepInputs, start: Rea
   const mentionsInput = inputMatcher(templates);
   const cutsInputShort = cutShortMatcher(templates);
   let cutShort = false;
-  const result = mapResult(trace, (text) => {
+  const result = mapResult(trace, (text, byRoute = false) => {
     const segments = templateSegments(text, allowed);
     const literals = segments.filter((segment) => segment.literal);
     if (literals.some((segment) => mentionsInput(segment.text))) return undefined;
-    cutShort ||= literals.some((segment) => cutsInputShort(segment.text));
+    cutShort ||= !byRoute && literals.some((segment) => cutsInputShort(segment.text));
     return cutShort ? undefined : segments.map((segment) => segment.text).join('');
   }, true);
   if (result !== undefined) return { trace: result };
-  return { detail: cutShort ? 'Only part of a unique() input shows after the step. Use a value short enough to show in full.' : 'The confirmation is ambiguous or exceeds the recording limits.' };
+  return { detail: cutShort ? 'Only part of a unique() input shows after the step. To record the step, the app must show the value in full.' : 'The confirmation is ambiguous or exceeds the recording limits.' };
 }
 
 export function expandTrace(trace: ActionTrace, inputs: StepInputs): BindingResult {

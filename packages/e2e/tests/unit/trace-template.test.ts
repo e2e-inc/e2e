@@ -271,15 +271,19 @@ describe('templateTrace and expandTrace', () => {
   });
 
   it('skips a trace whose confirmation shows a fresh value cut short at its number, which the next run would not show', () => {
-    const shows = (value: string, expected: string) =>
-      templateTrace({ ...trace(value), verify: [{ role: 'status', check: 'exact', expected }] }, inputs(value), new Map()).trace;
+    const records = (value: string, shown: Partial<ActionTrace>) => templateTrace({ ...trace(value), ...shown }, inputs(value), new Map()).trace;
+    const status = (expected: string): Partial<ActionTrace> => ({ verify: [{ role: 'status', check: 'exact', expected }] });
     const company = 'E2E 2026 Co 1766530000001';
-    expect(shows(company, 'Created E2E 2026 Co 1766…')).toBeUndefined();
-    expect(shows('INV-1766530000001-A', 'Paid INV-1766530000001 today')).toBeUndefined();
-    for (const stable of ['Created E2E 2026 Co 176…', 'Created E2E 2026…', 'Kept E2E 2026 Co 1766529999990', 'E2E 2026 Co 1766 joined']) {
-      expect(shows(company, stable), stable).toBeDefined();
+    const visited = { actions: trace(company).actions.map((action) => ({ ...action, onPath: '/drafts/e2e-2026-co-1766530' })) };
+    expect(records(company, status('Created E2E 2026 Co 1766…'))).toBeUndefined();
+    expect(records('INV-1766530000001-A', status('Paid INV-1766530000001 today'))).toBeUndefined();
+    expect(records(company, visited)).toBeUndefined();
+    for (const stable of ['Created E2E 2026 Co 176…', 'Created E2E 2026…', 'E2E 2026 Co 1766 joined']) {
+      expect(records(company, status(stable)), stable).toBeDefined();
     }
-    expect(shows('1766530000001', 'Invoice 8817665')).toBeDefined();
+    expect(records('INV-20261226-0002', status('Copied INV-20261226-0001 to INV-20261226-0002'))).toBeDefined();
+    expect(records('1766530000001', status('Invoice 8817665'))).toBeDefined();
+    expect(records(company, { endPath: '/companies/e2e-2026-co-1766530' })).toBeDefined();
   });
 
   it('refuses to template a recording whose text already spells a placeholder', () => {
