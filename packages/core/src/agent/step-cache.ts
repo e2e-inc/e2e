@@ -267,7 +267,7 @@ export class StepTraceSession {
   recordChecks(proposal: unknown): readonly ReplayCheck[] | string {
     this.tookChecksAsSent = true;
     const screen = this.host.latest?.();
-    if (screen?.kind !== 'semantic' || !this.startNodes || !this.host.traceEligible) return [];
+    if (screen?.kind !== 'semantic') return [];
     const nodes = redactNodesAgain(screen.nodes, this.redaction);
     const parents = parentsOf(nodes);
     const located = Array.isArray(proposal) ? proposal.map((item: unknown) => {
@@ -280,8 +280,8 @@ export class StepTraceSession {
       const locator = resultLocator(node, check, nodes, parents);
       return locator && { ...locator, check, ...(expected === undefined ? {} : { expected }) };
     }) : undefined;
-    const kept = !!this.recorder?.recordedCount && this.recorder.keepsChecks;
-    const contradicted = kept
+    const kept = this.startNodes !== undefined && this.host.traceEligible && !!this.recorder?.recordedCount && this.recorder.keepsChecks;
+    const contradicted = kept || screen.truncated
       ? undefined
       : contradictedCheck((located ?? []).map((item) => readChecks([item], { exempt: this.exempt })?.[0]), [...nodes.values()]);
     if (!kept && !contradicted) return [];

@@ -586,8 +586,11 @@ describe('StepTraceSession', () => {
     tap(cutOff.session);
     cutOff.screen.complete = false;
     await cutOff.look();
-    expect(cutOff.session.recordChecks([notShown])).toEqual([]);
+    expect(cutOff.session.recordChecks(unknownNode)).toEqual([]);
     expect(cutOff.session.verifyOnly).toBe(false);
+    expect(typeof cutOff.session.recordChecks([notShown])).toBe('string');
+    if (cutOff.screen.latest?.kind === 'semantic') cutOff.screen.latest = { ...cutOff.screen.latest, truncated: true };
+    expect(cutOff.session.recordChecks([notShown])).toEqual([]);
 
     const gap = await open();
     tap(gap.session);

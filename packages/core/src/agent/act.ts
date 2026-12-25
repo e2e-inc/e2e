@@ -516,6 +516,6 @@ function screenOf(observation: AgentObservation, appOrigin: string | undefined):
     ...(observation.location === undefined ? {} : { path: appLocation(observation.location, appOrigin) }),
   };
   return observation.kind === 'semantic'
-    ? { ...metadata, kind: 'semantic', nodes: observation.nodes }
+    ? { ...metadata, kind: 'semantic', nodes: observation.nodes, truncated: observation.truncated }
     : { ...metadata, kind: 'pixels' };
 }

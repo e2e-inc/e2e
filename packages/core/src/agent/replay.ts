@@ -37,7 +37,7 @@ export type ObservedScreen = {
   readonly viewport: TraceViewport;
   readonly path?: string;
 } & (
-  | { readonly kind: 'semantic'; readonly nodes: ObservedNodes }
+  | { readonly kind: 'semantic'; readonly nodes: ObservedNodes; readonly truncated?: boolean }
   | { readonly kind: 'pixels' }
 );
 

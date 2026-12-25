@@ -487,8 +487,8 @@ export interface StepExecutorContext {
    * A string explains a rejected proposal so the agent can correct it. An
    * empty list means the recording keeps no checks, because the step cannot
    * be saved or its recording stops early, so there is nothing to correct.
-   * A check the screen contradicts is rejected either way, unless its
-   * accessibility tree is incomplete.
+   * A check the screen contradicts is rejected either way, unless the latest
+   * observation is `truncated`.
    */
   readonly recordChecks?: (proposal: unknown) => readonly ReplayCheck[] | string;
   /**
