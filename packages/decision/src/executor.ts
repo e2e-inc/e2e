@@ -354,22 +354,19 @@ class Step {
     const picked = key === undefined ? undefined : completion.proofs.get(key);
     if (picked !== undefined) {
       const reasons = new Set<string>();
-      const verify = proposed(record, picked, MAX_PROPOSALS, reasons);
+      const verify = accepted(record, [picked], reasons).get(picked);
       if (verify !== undefined) return this.passed(picked, verify);
       this.transcript.push(JSON.stringify({ rejected: picked.expected, reasons: [...reasons] }));
     }
     const declined = new Set(picked === undefined ? completion.proofs.values() : [picked]);
-    const accepted = new Map<string, readonly [Proof, ReplayChecks]>();
-    for (const proof of candidates.filter((candidate) => !declined.has(candidate)).slice(0, MAX_PROPOSALS)) {
-      const checks = proposed(record, proof, 1);
-      if (checks?.length === 0) return this.passed();
-      if (checks !== undefined) accepted.set(String(accepted.size + 1), [proof, checks]);
-    }
-    if (accepted.size === 0) return this.passed();
-    const proofs = new Map([...accepted].map(([choice, [proof]]) => [choice, proof]));
+    const checks = accepted(record, candidates.filter((candidate) => !declined.has(candidate)));
+    const offer = candidates.filter((candidate) => checks.has(candidate));
+    const keepsNone = offer.some((proof) => checks.get(proof)?.length === 0);
+    if (offer.length === 0 || keepsNone) return this.passed();
+    const proofs = new Map(offer.map((proof, index) => [String(index + 1), proof]));
     const again = this.chosen(await this.askAgain({ ...completion, proofs }));
-    const second = again === undefined ? undefined : accepted.get(again);
-    return second === undefined ? this.passed() : this.passed(...second);
+    const second = again === undefined ? undefined : proofs.get(again);
+    return second === undefined ? this.passed() : this.passed(second, checks.get(second));
   }
   private chosen(answer: Decision | undefined): string | undefined {
     return answer !== undefined && gated(answer, this.gates) ? answer.choice : undefined;
@@ -407,13 +404,29 @@ const CONTROL_LABELS: Readonly<Record<Control, string>> = {
   back: 'back one step in history',
   dismiss_keyboard: 'dismiss the keyboard',
 };
-function proposed(record: NonNullable<StepExecutorContext['recordChecks']>, proof: Proof, limit: number, reasons?: Set<string>): ReplayChecks | undefined {
-  for (const node of proof.nodes.slice(0, limit)) {
-    const checks = record([{ node, check: 'exact', expected: proof.expected }]);
-    if (typeof checks !== 'string') return checks;
-    reasons?.add(checks);
+function accepted(record: NonNullable<StepExecutorContext['recordChecks']>, proofs: readonly Proof[], reasons?: Set<string>): ReadonlyMap<Proof, ReplayChecks> {
+  const checks = new Map<Proof, ReplayChecks>();
+  let open = proofs;
+  let left = MAX_PROPOSALS;
+  for (let depth = 0; open.length > 0 && left > 0; depth += 1) {
+    const rejected: Proof[] = [];
+    for (const proof of open) {
+      if (left === 0) break;
+      const node = proof.nodes[depth];
+      if (node === undefined) continue;
+      left -= 1;
+      const answer = record([{ node, check: 'exact', expected: proof.expected }]);
+      if (typeof answer === 'string') {
+        reasons?.add(answer);
+        rejected.push(proof);
+        continue;
+      }
+      checks.set(proof, answer);
+      if (answer.length === 0) return checks;
+    }
+    open = rejected;
   }
-  return undefined;
+  return checks;
 }
 function fieldOf(key: string, element: Element | undefined): NonNullable<FieldInput['field']> {
   if (element === undefined) return { label: key, role: 'textbox' };

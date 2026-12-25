@@ -748,6 +748,31 @@ describe('context', () => {
     expect(followUps).toBe(0);
     expect(verdict).toEqual({ status: 'passed', summary: acted(shows) });
   });
+  const LISTED: ExecutorNode = { id: 'root', children: [
+    { id: 'shop', role: 'heading', name: 'Shop' },
+    { id: 'title', role: 'heading', name: 'Your cart' },
+    { id: 'row', role: 'listitem', children: [{ id: 'row-name', testId: 'name', text: 'Widget' }] },
+    { id: 'summary', testId: 'summary', text: 'Widget' },
+    { id: 'add', role: 'button', name: 'Add to cart' },
+  ] };
+  const COPIES: ExecutorNode = { id: 'root', children: [
+    ...Array.from({ length: 36 }, (_, index) => ({ id: `copy-${index}`, testId: `copy-${index}`, text: `Label ${index % 12}` })),
+    { id: 'add', role: 'button', name: 'Add to cart' },
+  ] };
+  it.each([
+    ['a later element of a text once the harness rejects its first', SHOP, LISTED, ['1', '1'], ['summary', 'shop'], ['title', 'row-name', 'shop', 'summary'], { 1: 'Widget', 2: 'Shop', none: expect.any(String) }],
+    ['30 elements at most, the first of every text before any second', COPIES, COPIES, [], [], Array.from({ length: 30 }, (_, index) => `copy-${index}`), undefined],
+  ])('proposes %s among the texts the model did not pick', async (_name, before, after, picks, kept: readonly string[], proposed, asked) => {
+    const widget = [{ testId: 'summary', check: 'exact', expected: 'Widget' }] as const;
+    const proposals: unknown[] = [];
+    const { verdict, offered } = await actThenProve(before, after, picks, (proposal) => {
+      proposals.push(proposal);
+      return kept.includes(nodeOf(proposal) ?? '') ? widget : REJECTED;
+    });
+    expect(proposals.map(nodeOf)).toEqual(proposed);
+    expect(offered[1]).toEqual(asked);
+    expect(verdict.verify).toEqual(asked === undefined ? undefined : widget);
+  });
   it('keeps a confirmed step passed when the second result question fails', async () => {
     const { verdict } = await actThenProve(SHOP, CART, ['3', 'unavailable'], (proposal) => nodeOf(proposal) === 'toast' ? ADDED : REJECTED);
     expect(verdict).toEqual({ status: 'passed', summary: acted('the step is done') });
