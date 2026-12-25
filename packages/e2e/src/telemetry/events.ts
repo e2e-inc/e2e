@@ -325,10 +325,8 @@ function browsersOf(report: Report1Document, config: ResolvedRunConfig | undefin
   const browsers: string[] = [];
   for (const set of observedByTarget.values()) browsers.push(...set);
   if (config !== undefined) {
-    const preSelectionError = report.run.results.length === 0 && report.run.serialGroups.length === 0 && report.run.errors.length > 0;
-    const fallbackTargets = preSelectionError ? new Set(report.run.targets.map((target) => target.id)) : activeTargets;
     for (const target of config.targets) {
-      if (observedByTarget.has(target.name) || !fallbackTargets.has(target.name)) continue;
+      if (observedByTarget.has(target.name) || !activeTargets.has(target.name)) continue;
       const configured = configuredBrowser(target.engine);
       if (configured !== undefined) browsers.push(configured);
     }

@@ -1,3 +1,4 @@
+import { isCiMode } from '@e2e-dev/core/lib/config/ci';
 import { envValue } from '@e2e-dev/core/lib/internal/env';
 import { sha256Hex } from '@e2e-dev/core/lib/internal/ids';
 import { COMMIT_HASH, git } from '../internal/git.ts';
@@ -10,18 +11,18 @@ export interface ProjectIdentity {
 }
 
 const REMOTE_PROTOCOLS: ReadonlySet<string> = new Set(['https:', 'http:', 'ssh:', 'git:']);
-const DEFAULT_PORTS: Readonly<Record<string, string>> = {
-  'https:': '443',
-  'http:': '80',
-  'ssh:': '22',
-  'git:': '9418',
-};
+const DEFAULT_PORTS: ReadonlyMap<string, string> = new Map([
+  ['https:', '443'],
+  ['http:', '80'],
+  ['ssh:', '22'],
+  ['git:', '9418'],
+]);
 const SCP_REMOTE = /^(?:[^@/\s:]+@)?([a-z0-9](?:[a-z0-9.-]*[a-z0-9])?):(\/?[^/\s\\][^\s\\]*)$/iu;
-const VERCEL_HOSTS: Readonly<Record<string, string>> = {
-  github: 'github.com',
-  gitlab: 'gitlab.com',
-  bitbucket: 'bitbucket.org',
-};
+const VERCEL_HOSTS: ReadonlyMap<string, string> = new Map([
+  ['github', 'github.com'],
+  ['gitlab', 'gitlab.com'],
+  ['bitbucket', 'bitbucket.org'],
+]);
 
 const CI_REMOTE_URL_VARS = [
   'CI_REPOSITORY_URL',
@@ -33,9 +34,9 @@ const CI_REMOTE_URL_VARS = [
   'CI_REPO_CLONE_URL',
   'CODEBUILD_SOURCE_REPO_URL',
   'SEMAPHORE_GIT_URL',
-  'REPOSITORY_URL',
-  'GIT_URL',
 ] as const;
+
+const GENERIC_CI_REMOTE_URL_VARS = ['REPOSITORY_URL', 'GIT_URL'] as const;
 
 function isLoopbackHost(hostname: string): boolean {
   if (hostname === 'localhost' || hostname === '::1' || hostname === '[::1]') return true;
@@ -64,7 +65,7 @@ function parseUrlRemote(value: string): string | undefined {
   if (hostname === '' || isLoopbackHost(hostname)) return undefined;
   const path = cleanRemotePath(parsed.pathname);
   if (path === undefined) return undefined;
-  const defaultPort = DEFAULT_PORTS[parsed.protocol];
+  const defaultPort = DEFAULT_PORTS.get(parsed.protocol);
   const port = parsed.port !== '' && parsed.port !== defaultPort ? `:${parsed.port}` : '';
   return `${hostname}${port}/${path}`;
 }
@@ -111,7 +112,7 @@ function ciRemote(env: NodeJS.ProcessEnv): string | undefined {
   }
   const vercelOwner = envValue(env, 'VERCEL_GIT_REPO_OWNER');
   const vercelSlug = envValue(env, 'VERCEL_GIT_REPO_SLUG');
-  const vercelHost = VERCEL_HOSTS[envValue(env, 'VERCEL_GIT_PROVIDER')?.toLowerCase() ?? ''];
+  const vercelHost = VERCEL_HOSTS.get(envValue(env, 'VERCEL_GIT_PROVIDER')?.toLowerCase() ?? '');
   if (vercelOwner !== undefined && vercelSlug !== undefined && vercelHost !== undefined) {
     const canonical = canonicalSlug(undefined, vercelHost, `${vercelOwner}/${vercelSlug}`);
     if (canonical !== undefined) return canonical;
@@ -119,6 +120,12 @@ function ciRemote(env: NodeJS.ProcessEnv): string | undefined {
   for (const name of CI_REMOTE_URL_VARS) {
     const canonical = canonicalRemote(envValue(env, name));
     if (canonical !== undefined) return canonical;
+  }
+  if (isCiMode(env) || envValue(env, 'JENKINS_URL') !== undefined || envValue(env, 'NETLIFY') !== undefined) {
+    for (const name of GENERIC_CI_REMOTE_URL_VARS) {
+      const canonical = canonicalRemote(envValue(env, name));
+      if (canonical !== undefined) return canonical;
+    }
   }
   return undefined;
 }

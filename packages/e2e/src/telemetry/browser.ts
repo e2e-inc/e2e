@@ -1,15 +1,15 @@
 const KNOWN_BROWSERS: ReadonlySet<string> = new Set(['chromium', 'firefox', 'webkit']);
 
-const BROWSER_ALIASES: Readonly<Record<string, string>> = {
-  chrome: 'chromium',
-  headlesschrome: 'chromium',
-  safari: 'webkit',
-};
+const BROWSER_ALIASES: ReadonlyMap<string, string> = new Map([
+  ['chrome', 'chromium'],
+  ['headlesschrome', 'chromium'],
+  ['safari', 'webkit'],
+]);
 
 export function browserToken(value: string): string {
   const first = value.trim().split(/[\s/]/u, 1)[0]?.toLowerCase() ?? '';
   if (KNOWN_BROWSERS.has(first)) return first;
-  return BROWSER_ALIASES[first] ?? 'other';
+  return BROWSER_ALIASES.get(first) ?? 'other';
 }
 
 export interface BrowserAwareEngine {

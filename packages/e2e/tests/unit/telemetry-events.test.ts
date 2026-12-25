@@ -338,11 +338,25 @@ describe('telemetry events', () => {
     );
     expect(singleTarget.properties['browsers']).toEqual(['chromium']);
 
+    const collectionFailure = runCompletedEvent(
+      reportDocument({
+        targets: report.run.targets,
+        errors: [reportError({ code: 'COLLECTION_ERROR', message: 'syntax error in test file' })],
+        results: [],
+      }),
+      { ...RUN, config },
+    );
+    expect(collectionFailure.properties['browsers']).toEqual([]);
+
     const custom = runCompletedEvent(
       reportDocument({
         results: [
           reportResult({
-            attempts: [reportAttempt({ environment: { browser: 'AcmeBrowser/9.0 (/home/acme)' } })],
+            attempts: [
+              reportAttempt({ environment: { browser: 'AcmeBrowser/9.0 (/home/acme)' } }),
+              reportAttempt({ index: 1, environment: { browser: '__proto__' } }),
+              reportAttempt({ index: 2, environment: { browser: 'constructor' } }),
+            ],
           }),
         ],
       }),
