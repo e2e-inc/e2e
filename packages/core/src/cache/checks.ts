@@ -7,7 +7,7 @@ import { redactNode, type NodeRedaction, type RedactedNode } from '../agent/obse
 import { shownText } from '../engine/resolve.ts';
 import { isPlainObject } from '../internal/options.ts';
 import { CLOCK_TIME, DAY_MONTH_DATE, ISO_DATE, MONTH_DAY_DATE } from '../internal/dates.ts';
-import { normalizeText } from '../internal/text.ts';
+import { bound as boundText, normalizeText } from '../internal/text.ts';
 
 export const REPLAY_PREDICATES = ['visible', 'hidden', 'checked', 'unchecked', 'exact', 'contains', 'pattern', 'value', 'count'] as const;
 export const MAX_VERIFY_CHECKS = 6;
@@ -173,6 +173,14 @@ export function bindRowChecks(
   return bound;
 }
 
+function descendantsOf(parent: RedactedNode): RedactedNode[] {
+  const descendants = [...(parent.children ?? [])];
+  for (const child of descendants) {
+    if (child.children) descendants.push(...child.children);
+  }
+  return descendants;
+}
+
 function candidates(check: ReplayCheck, nodes: readonly RedactedNode[], before = false): RedactedNode[] | undefined {
   let scope = nodes;
   let parent: RedactedNode | undefined;
@@ -182,11 +190,7 @@ function candidates(check: ReplayCheck, nodes: readonly RedactedNode[], before =
     if (parents.length === 0 && !exhaustive) return [];
     if (parents.length !== 1 || (exhaustive && parents[0]?.childrenOutOfView)) return undefined;
     parent = parents[0];
-    const descendants = [...(parent?.children ?? [])];
-    for (const child of descendants) {
-      if (child.children) descendants.push(...child.children);
-    }
-    scope = descendants;
+    scope = parent ? descendantsOf(parent) : [];
   }
   if (exhaustive && scope.some((node) => node.childrenOutOfView)) return undefined;
   const matches = scope.filter((node) => {
@@ -247,6 +251,97 @@ function evaluate(check: ReplayCheck, nodes: readonly RedactedNode[], supporting
       return check.check === 'exact' ? text === expected : text.includes(expected);
     }
   }
+}
+
+const MAX_SHOWN_CHARS = 120;
+const SHARED_CHARS = 40;
+
+function quoted(text: string): string {
+  return JSON.stringify(boundText(normalizeText(text), MAX_SHOWN_CHARS));
+}
+
+function contrast(shown: string, expected: string): string {
+  let same = 0;
+  while (same < shown.length && shown[same] === expected[same]) same += 1;
+  let from = same < MAX_SHOWN_CHARS - 1 ? 0 : same - SHARED_CHARS;
+  const code = shown.charCodeAt(from);
+  if (from > 0 && code >= 0xdc00 && code <= 0xdfff) from -= 1;
+  const part = (text: string) => JSON.stringify(`${from ? '…' : ''}${boundText(text.slice(from), MAX_SHOWN_CHARS)}`);
+  return `${part(shown)}, not ${part(expected)}`;
+}
+
+function locatorText(check: ReplayCheck): string {
+  const scope = check.withinTestId === undefined ? '' : ` inside the container ${quoted(check.withinTestId)}`;
+  if (check.testId !== undefined) return `testId ${quoted(check.testId)}${scope}`;
+  if (check.text !== undefined) return `text ${quoted(check.text)}${scope}`;
+  return `role ${quoted(check.role ?? '')}${check.name === undefined ? '' : ` named ${quoted(check.name)}`}${scope}`;
+}
+
+function whyFailed(check: ReplayCheck, nodes: readonly RedactedNode[]): string {
+  const matches = candidates(check, nodes);
+  const within = check.withinTestId;
+  const containers = within === undefined ? [] : nodes.filter((node) => node.testId === within && !node.states?.hidden);
+  if (within !== undefined && containers.length !== 1) {
+    return containers.length
+      ? `${containers.length} containers with testId ${quoted(within)} are on screen, and the check needs one`
+      : `the container ${quoted(within)} is not on screen`;
+  }
+  if (!matches) {
+    const [container] = containers;
+    if (!container) return 'part of the screen is out of view, so the check cannot be judged';
+    const exhaustive = check.check === 'hidden' || check.check === 'count';
+    if (exhaustive && (container.childrenOutOfView || descendantsOf(container).some((node) => node.childrenOutOfView))) {
+      return `part of the container ${quoted(container.testId ?? '')} is out of view, so the check cannot be judged`;
+    }
+    return `the container ${quoted(container.testId ?? '')} does not show the label ${quoted(check.withinLabel ?? '')}`;
+  }
+  if (matches.some((node) => node.states?.secure || (node.inputPurpose && node.inputPurpose !== 'none'))) {
+    return 'the element is a secure or sensitive field, which a check cannot read';
+  }
+  if (check.check === 'hidden') return `${locatorText(check)} is still on screen`;
+  if (check.check === 'count') return `${matches.length} elements match ${locatorText(check)}, not ${check.expected ?? ''}`;
+  if (matches.length > 1) return `${matches.length} elements match ${locatorText(check)}, and the check needs one`;
+  const node = matches[0];
+  if (!node) return `no element matches ${locatorText(check)}`;
+  const expected = quoted(check.expected ?? '');
+  if (check.check === 'checked' || check.check === 'unchecked') {
+    return node.states?.checked === undefined ? 'the element reports no checked state' : `the element is ${node.states.checked ? 'checked' : 'unchecked'}`;
+  }
+  if (check.check === 'value') return node.value === undefined ? 'the element holds no value' : `the element holds ${contrast(node.value, check.expected ?? '')}`;
+  if (incompleteText(node)) return 'part of the element is out of view, so its text cannot be judged';
+  const text = normalizeText(resultText(node));
+  const shows = text === '' ? 'the element shows no text' : `the element shows ${quoted(text)}`;
+  if (check.check === 'exact') return text === '' ? `${shows}, not ${expected}` : `the element shows ${contrast(text, normalizeText(check.expected ?? ''))}`;
+  if (check.check === 'contains') return `${shows}, which does not contain ${expected}`;
+  if (check.check === 'pattern') return `${shows}, which does not match ${expected}`;
+  if (check.testId === undefined) return `${shows}, which is not its name ${quoted(check.name ?? '')}`;
+  return text === '' ? `the element holds ${quoted(node.value ?? '')}, which value must check` : `${shows}, which exact must check`;
+}
+
+const FAILURE_TEXT: Readonly<Record<string, string>> = {
+  'missing-checks': 'the recording has no checks',
+  'unexpected-alert': 'the screen shows an alert that no check matches',
+  'ambiguous-baseline': 'a check cannot be judged on the screen before the last action, so nothing shows that its result is new',
+  'missing-positive-result': 'no check proves a result alone: hidden, contains, and a count that is zero or has no withinTestId only support another check',
+};
+
+const FAILURE_ADVICE: Readonly<Record<string, string>> = {
+  'unexpected-alert': 'Add an exact check with the text of the alert when the step should raise it',
+  'ambiguous-baseline': 'Use a locator that matches one element before and after the action, such as a testId or a role with its name inside withinTestId',
+  'missing-positive-result': 'Add exact, pattern, value, checked or visible on what the step produced',
+  'already-showing':
+    'Drop a check the step did not change, or replace it with one on what the last action changed: the whole text of the list or region it changed, a count inside withinTestId, or the value of the field it filled',
+};
+
+export function failureText(failure: string, checks: readonly ReplayCheck[]): string {
+  if (failure !== 'already-showing') return FAILURE_TEXT[failure] ?? failure;
+  const stale = outcomeChecks(checks).map((check) => `${checks.indexOf(check) + 1} (${check.check})`);
+  return `${stale.length === 1 ? 'check' : 'checks'} ${stale.join(', ')} already held earlier in the step, so nothing shows what the step changed`;
+}
+
+export function rejectionText(failure: string, checks: readonly ReplayCheck[]): string {
+  const advice = FAILURE_ADVICE[failure];
+  return advice === undefined ? failureText(failure, checks) : `${failureText(failure, checks)}. ${advice}`;
 }
 
 function isInput({ check }: ReplayCheck): boolean {
@@ -360,7 +455,7 @@ export function checkFailure(
   let fresh = false;
   for (const [index, check] of checks.entries()) {
     const supporting = !outcomes.includes(check);
-    if (!evaluate(check, after, supporting)) return `check ${index + 1} (${check.check}) failed`;
+    if (!evaluate(check, after, supporting)) return `check ${index + 1} (${check.check}) failed: ${whyFailed(check, after)}`;
     const prior = evaluate(check, before, supporting, 'before');
     const exhaustive = check.check === 'hidden' || check.check === 'count';
     if (prior === undefined && !exhaustive) return 'ambiguous-baseline';

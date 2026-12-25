@@ -549,7 +549,7 @@ describe('StepTraceSession', () => {
     session.beforeDispatch();
     session.record({ name: 'tap', node: redacted(button('Save')) });
     latest = await host.observe('raw');
-    expect(session.recordChecks([{ node: 'm1', check: 'exact', expected: 'saved' }])).toBe('already-showing');
+    expect(session.recordChecks([{ node: 'm1', check: 'exact', expected: 'saved' }])).toContain('check 1 (exact) already held earlier in the step');
     await session.conclude('passed', 'saved', undefined, [savedCheck]);
     expect(cache.staged.some((entry) => entry.kind === 'write')).toBe(false);
   });
@@ -566,7 +566,7 @@ describe('StepTraceSession', () => {
     session.record({ name: 'tap', node: redacted({ ref: { id: 'b', revision: 'r2' }, role: 'button', name: 'Save' }) });
     await session.conclude('passed', 'saved', undefined, [savedCheck]);
     expect(cache.staged.some((entry) => entry.kind === 'write')).toBe(false);
-    expect(session.cacheInfo?.detail).toContain('already-showing');
+    expect(session.cacheInfo?.detail).toContain('check 1 (exact) already held earlier in the step');
   });
 
   it.each([
@@ -607,7 +607,7 @@ describe('StepTraceSession', () => {
     latest = await host.observe('raw');
     await session.conclude('passed', 'saved', undefined, [savedCheck]);
     expect(cache.staged.some((entry) => entry.kind === 'write')).toBe(false);
-    expect(session.cacheInfo?.detail).toContain('unexpected-alert');
+    expect(session.cacheInfo?.detail).toContain('an alert that no check matches');
   });
 
   it.each([
@@ -649,7 +649,7 @@ describe('StepTraceSession', () => {
     }
     const proposal = [{ node: toggle ? 'action' : 'status', check: 'exact', expected: toggle ? change : 'Paid' }];
     latest = await host.observe('raw');
-    expect(session.recordChecks(proposal)).toBe('ambiguous-baseline');
+    expect(session.recordChecks(proposal)).toContain('cannot be judged on the screen before the last action');
     latest = await host.observe('raw');
     const checks = session.recordChecks(proposal);
     if (typeof checks === 'string') throw new Error(checks);
@@ -753,7 +753,7 @@ describe('StepTraceSession', () => {
       expect(await raised.begin()).toBeUndefined();
       expect(raised.cacheInfo).toMatchObject({
         reason: 'end-mismatch',
-        detail: expect.stringContaining('unexpected-alert'),
+        detail: expect.stringContaining('an alert that no check matches'),
       });
     }
   });
@@ -1527,7 +1527,11 @@ describe('cache.strict', () => {
 
   it('fails diverged, malformed, and wrong-context recordings with REPLAY_STALE and missed cacheInfo', async () => {
     const diverged = makeSession(strict(entryContext({ endPath: '/customers', verify: [savedCheck] })), makeHost(['/pricing', '/customers']));
-    await expect(diverged.begin()).rejects.toMatchObject({ code: 'REPLAY_STALE', category: 'configuration' });
+    await expect(diverged.begin()).rejects.toMatchObject({
+      code: 'REPLAY_STALE',
+      category: 'configuration',
+      message: expect.stringContaining('check 1 (exact) failed: no element matches role "status" named "Marker"'),
+    });
     expect(diverged.cacheInfo).toMatchObject({ mode: 'missed', reason: 'end-mismatch', replayedActions: 1 });
 
     const navigate = vi.fn();

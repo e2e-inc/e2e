@@ -1,4 +1,4 @@
-import { alertDigest, bindRowChecks, checkFailure, checksHold, matchesPattern, readChecks, type ReplayCheck, type RowTap, unexpectedAlert, unrelatedHeading } from '../cache/checks.ts';
+import { alertDigest, bindRowChecks, checkFailure, checksHold, failureText, matchesPattern, readChecks, rejectionText, type ReplayCheck, type RowTap, unexpectedAlert, unrelatedHeading } from '../cache/checks.ts';
 import type { AgentCacheContext, ClaimedKey, TraceStep } from '../cache/context.ts';
 import { decideTraceReplay, opensWithNavigate, type TraceReplayMissReason } from '../cache/decide.ts';
 import { sameRoute } from '../cache/route.ts';
@@ -280,7 +280,7 @@ export class StepTraceSession {
     }), { exempt: this.exempt });
     if (!checks) return 'Invalid check or missing, ambiguous or sensitive node in verify';
     const verified = this.resultChecks(checks, screen.path, nodes);
-    if (typeof verified === 'string') return verified;
+    if (typeof verified === 'string') return rejectionText(verified, checks);
     if (!this.recorder?.canVerify(checks)) return 'The checks do not prove the final action';
     return verified;
   }
@@ -381,9 +381,12 @@ export class StepTraceSession {
       const hint = reason === 'no-entry' ? '. If a live run saved nothing, check its cache detail for an incomplete accessibility tree or missing checks' : '';
       throw new AgentError('REPLAY_MISSING', `${uncovered.what}, and ${STRICT_HANDS_OFF_NOTHING}; ${uncovered.fix ?? strict.recordAdvice}${hint}`);
     }
+    const what = `the recording of this step no longer replays (${reason})`;
+    const advice = this.edited ? 'review the edited YAML recording' : `if the app changed on purpose, ${strict.advice}`;
+    const detail = this.info?.detail;
     throw new AgentError(
       'REPLAY_STALE',
-      `the recording of this step no longer replays (${reason}), and ${STRICT_HANDS_OFF_NOTHING}; ${this.edited ? 'review the edited YAML recording' : strict.advice}`,
+      detail === undefined ? `${what}, and ${STRICT_HANDS_OFF_NOTHING}; ${advice}` : `${what}: ${detail}. ${STRICT_HANDS_OFF_NOTHING}; ${advice}`,
     );
   }
 
@@ -674,10 +677,10 @@ export class StepTraceSession {
     if (!this.host.traceEligible || observation?.kind !== 'semantic') return 'skipped';
     const { nodes: endNodes, path: endPath } = observation;
     if (latest?.kind === 'semantic' && unexpectedAlert(verify, this.beforeActionNodes(this.startNodes), [...redactNodesAgain(latest.nodes, this.redaction).values()])) {
-      return noChange('unexpected-alert on the last observation before settlement');
+      return noChange('an alert that no check matches showed on the last observation before settlement');
     }
     const checks = this.resultChecks(verify, endPath, endNodes);
-    if (typeof checks === 'string') return noChange(checks);
+    if (typeof checks === 'string') return noChange(failureText(checks, verify));
     const trace = recorder.finalize({
       executor: this.options.executor,
       recordedFor: this.claim.step,
@@ -737,8 +740,7 @@ function stopDetail(outcome: ReplayOutcome, reason: HandOffReason, trace: Action
   if (reason === 'end-mismatch' && outcome.completed) {
     const where = trace.endPath === undefined ? '' : ` on ${trace.endPath}`;
     if (failure === 'already-showing') return `every recorded action ran, but the recorded outcome already showed${where} before the replay acted there, so nothing proves the replay produced it`;
-    const what = failure ?? 'destination unavailable';
-    return `every recorded action ran, but the recorded end state did not show${where}${what === '' ? '' : `: ${what}`}`;
+    return `every recorded action ran, but the recorded end state did not show${where}: ${failure === undefined ? 'destination unavailable' : failureText(failure, trace.verify)}`;
   }
   const at = outcome.stoppedAt;
   if (at === undefined) return undefined;

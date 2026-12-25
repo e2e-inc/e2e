@@ -61,7 +61,7 @@ describe('replay checks', () => {
     const plain = { redact: (text: string) => text, redactCut: (text: string) => text };
     const bound = bindRowChecks(checks, taps, plain, '/', after)!;
     expect(checkFailure(bound, before, after)).toBeUndefined();
-    expect(checkFailure(bound, before, card('Restore', 'Like 13', 'Archived', 'Forecast'))).toBe('check 1 (visible) failed');
+    expect(checkFailure(bound, before, card('Restore', 'Like 13', 'Archived', 'Forecast'))).toContain('check 1 (visible) failed');
   });
 
   it.each([true, false])('checks every sibling button when the status changes (stable ID %s)', (stable) => {
@@ -76,7 +76,7 @@ describe('replay checks', () => {
     const locator = resultLocator(paid[1], 'exact', nodes, parentsOf(nodes));
     const checks = [{ ...locator, check: 'exact', expected: 'Paid' }] as const;
     expect(checkFailure(checks, row('Pending', 'Budget'), paid)).toBeUndefined();
-    expect(checkFailure(checks, row('Pending', 'Budget'), row('Paid', 'Forecast'))).toBe('check 1 (exact) failed');
+    expect(checkFailure(checks, row('Pending', 'Budget'), row('Paid', 'Forecast'))).toContain('check 1 (exact) failed');
     expect(checkFailure(checks, row('Pending', 'Forecast'), paid)).toBe('ambiguous-baseline');
   });
 
@@ -96,9 +96,12 @@ describe('replay checks', () => {
     const byText = [{ withinTestId: 'invoice-427', withinLabel: 'invoice-427', text: 'Paid', check: 'visible' }] as const;
     expect(checkFailure(byText, before, [...other, ...paid])).toBeUndefined();
     expect(checkFailure(byText, invoice('invoice-427', 'Pending', 'Other'), paid)).toBe('ambiguous-baseline');
-    expect(checkFailure(checks, before, [...other, ...invoice('invoice-427', 'Declined')])).toBe('check 1 (exact) failed');
-    expect(checkFailure(checks, before, other)).toBe('check 1 (exact) failed');
-    expect(checkFailure(checks, before, invoice('invoice-427', 'Paid', 'Forecast'))).toBe('check 1 (exact) failed');
+    expect(checkFailure(checks, before, [...other, ...invoice('invoice-427', 'Declined')])).toContain('check 1 (exact) failed');
+    expect(checkFailure(checks, before, other)).toBe('check 1 (exact) failed: the container "invoice-427" is not on screen');
+    const title = node('invoice-427-title', { text: 'invoice-427' });
+    const emptied = [node('invoice-427', { role: 'listitem', testId: 'invoice-427', children: [title] }), title];
+    expect(checkFailure(checks, before, [...other, ...emptied])).toBe('check 1 (exact) failed: no element matches testId "result" inside the container "invoice-427"');
+    expect(checkFailure(checks, before, invoice('invoice-427', 'Paid', 'Forecast'))).toContain('check 1 (exact) failed');
     expect(checkFailure(checks, invoice('invoice-427', 'Pending', 'Forecast'), paid)).toBe('ambiguous-baseline');
   });
 
@@ -140,8 +143,8 @@ describe('replay checks', () => {
     const denied = node('status', { testId: 'result', role: 'status', name: 'Saved', text: 'Not Saved' });
     const container = node('wrapper', { testId: 'result', role: 'status', name: 'Saved', children: [denied] });
     for (const message of [denied, container]) {
-      expect(checkFailure([{ testId: 'result', check: 'visible' }], [], [message])).toBe('check 1 (visible) failed');
-      expect(checkFailure([{ role: 'status', name: 'Saved', check: 'visible' }], [], [message])).toBe('check 1 (visible) failed');
+      expect(checkFailure([{ testId: 'result', check: 'visible' }], [], [message])).toContain('check 1 (visible) failed');
+      expect(checkFailure([{ role: 'status', name: 'Saved', check: 'visible' }], [], [message])).toContain('check 1 (visible) failed');
     }
     expect(checkFailure([{ testId: 'result', check: 'contains', expected: 'Saved' }], [], [denied])).toBe('missing-positive-result');
   });
@@ -151,7 +154,12 @@ describe('replay checks', () => {
     const title = node('field', { testId: 'title', value: 'Plan' });
     expect(checkFailure(checks, [result], [title, result])).toBe('already-showing');
     expect(checkFailure(checks, [], [title, result])).toBeUndefined();
-    expect(checkFailure(checks, [], [title, node('status', { testId: 'result', text: 'Not Saved' })])).toBe('check 1 (exact) failed');
+    expect(checkFailure(checks, [], [title, node('status', { testId: 'result', text: 'Not Saved' })])).toBe('check 1 (exact) failed: the element shows "Not Saved", not "Saved"');
+    const padded = node('field', { testId: 'title', value: 'Plan ' });
+    expect(checkFailure(checks, [], [padded, result])).toBe('check 2 (value) failed: the element holds "Plan ", not "Plan"');
+    const shared = 'a'.repeat(150);
+    const long = node('status', { testId: 'result', text: `${shared} one` });
+    expect(checkFailure([{ ...saved, expected: `${shared} two` }], [], [long])).toBe(`check 1 (exact) failed: the element shows "…${'a'.repeat(39)} one", not "…${'a'.repeat(39)} two"`);
   });
 
   it('cannot prove removal from a paged list or a missing scope', () => {
@@ -161,8 +169,9 @@ describe('replay checks', () => {
     const empty = node('list', { testId: 'list' });
     expect(checkFailure(checks, before, [empty])).toBe('missing-positive-result');
     expect(checkFailure([...checks, saved], before, [empty, result])).toBeUndefined();
-    expect(checkFailure(checks, before, [node('list', { testId: 'list', childrenOutOfView: 1 })])).toBe('check 1 (hidden) failed');
-    expect(checkFailure(checks, before, [])).toBe('check 1 (hidden) failed');
+    expect(checkFailure(checks, before, [node('list', { testId: 'list', childrenOutOfView: 1 })])).toBe('check 1 (hidden) failed: part of the container "list" is out of view, so the check cannot be judged');
+    expect(checkFailure(checks, before, [])).toBe('check 1 (hidden) failed: the container "list" is not on screen');
+    expect(checkFailure([...checks, saved], before, [...before, result])).toBe('check 1 (hidden) failed: text "Plan" inside the container "list" is still on screen');
     expect(checkFailure([{ text: 'Plan', check: 'hidden' }], before, [])).toBe('missing-positive-result');
     expect(checkFailure([{ role: 'row', check: 'count', expected: '0' }], [node('r', { role: 'row' })], [])).toBe('missing-positive-result');
   });
