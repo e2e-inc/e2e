@@ -254,7 +254,8 @@ export function relocateDescriptor(
   const alone = matchesByPlace(tier) ? position?.of === 1 : !twinned;
   const positioned = position !== undefined && position.of === matches.length ? matches[position.index] : undefined;
   const id = matches.length === 1 && alone ? matches[0] : positioned;
-  if (id !== undefined && (matches.length === 1 || staysBeside(id, descriptor, matches, nodes))) {
+  const guarded = descriptor.after !== undefined || descriptor.before !== undefined;
+  if (id !== undefined && (matches.length === 1 || !guarded || tellsApart(textsAround(matches, nodes), id, descriptor))) {
     if (descriptor.alertText !== undefined && !enclosingAlert(id, nodes, descriptor.alertText)) {
       return { kind: 'failed', failure: 'target-not-found' };
     }
@@ -268,7 +269,6 @@ export function relocateDescriptor(
     }
     return { kind: 'found', id };
   }
-  const guarded = descriptor.after !== undefined || descriptor.before !== undefined;
   return { kind: 'failed', failure: 'target-ambiguous', candidates: matches, ...(guarded || (matches.length === 1 && twinned) ? { twinLeft: true } : {}) };
 }
 
@@ -399,23 +399,15 @@ function textsAround(ids: readonly string[], nodes: ReadonlyMap<string, Redacted
 type Beside = Pick<Placement, 'after' | 'before'>;
 
 function tellsApart(around: ReadonlyMap<string, Sides>, id: string, beside: Beside): boolean {
-  const holds = (recorded: Beside['after'], labels: readonly string[]) =>
-    recorded === undefined || (labels.length === recorded.length && recorded.every((text, at) => text === null || text === labels[at]));
-  const shows = (sides: Sides | undefined) =>
-    sides !== undefined &&
-    holds(beside.after, sides.after.slice(Math.max(0, sides.after.length - (beside.after?.length ?? 0)))) &&
-    holds(beside.before, sides.before.slice(0, beside.before?.length ?? 0));
-  return shows(around.get(id)) && [...around.values()].filter(shows).length === 1;
-}
-
-function staysBeside(
-  id: string,
-  descriptor: TraceTargetDescriptor,
-  matches: readonly string[],
-  nodes: ReadonlyMap<string, RedactedNode>,
-): boolean {
-  if (descriptor.after === undefined && descriptor.before === undefined) return true;
-  return tellsApart(textsAround(matches, nodes), id, descriptor);
+  const windows = (sides: Sides) => [
+    { recorded: beside.after?.toReversed() ?? [], labels: sides.after.toReversed() },
+    { recorded: beside.before ?? [], labels: sides.before },
+  ];
+  const differs = (sides: Sides) =>
+    windows(sides).some(({ recorded, labels }) => recorded.some((text, at) => text !== null && labels[at] !== undefined && labels[at] !== text));
+  const mine = around.get(id);
+  if (mine === undefined || differs(mine) || windows(mine).some(({ recorded, labels }) => labels.length < recorded.length)) return false;
+  return [...around].every(([twin, sides]) => twin === id || differs(sides));
 }
 
 export function describeNeighbors(
@@ -429,11 +421,13 @@ export function describeNeighbors(
   if (mine === undefined) return {};
   const label = collapseText(ownLabel(node) ?? '');
   const toFarthestNamed = (nearestFirst: readonly string[]) => {
-    const told = nearestFirst.slice(0, MAX_TRACE_NEIGHBOR_TEXTS).map((text) => (text !== label && text.length <= MAX_TRACE_DESCRIPTOR_CHARS && named(text) ? text : null));
+    const told = nearestFirst.map((text) => (text !== label && named(text) ? text : null));
     return told.slice(0, told.findLastIndex((text) => text !== null) + 1);
   };
   const after = toFarthestNamed(mine.after.toReversed()).toReversed();
   const before = toFarthestNamed(mine.before);
+  const fits = [after, before].every((side) => side.length <= MAX_TRACE_NEIGHBOR_TEXTS && side.every((text) => text === null || text.length <= MAX_TRACE_DESCRIPTOR_CHARS));
+  if (!fits) return {};
   const beside = { ...(after.length === 0 ? {} : { after }), ...(before.length === 0 ? {} : { before }) };
   return tellsApart(around, node.ref.id, beside) ? beside : {};
 }

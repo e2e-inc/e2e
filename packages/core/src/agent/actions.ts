@@ -305,13 +305,14 @@ function describePlaced(placement: ActionEnd | undefined, redaction: NodeRedacti
   const { children: _children, ...fields } = node;
   const described = describeTarget(redactNode(fields, redaction));
   if (described === undefined) return undefined;
-  const [after, before] = [placement.after, placement.before].map((texts) => (texts?.every((text) => text === null || redaction.redact(text) === text) ? texts : undefined));
+  const { after, before } = placement;
+  const beside = [after, before].every((texts) => texts === undefined || texts.every((text) => text === null || redaction.redact(text) === text));
   return {
     ...described,
     ...(placement.within === undefined ? {} : { within: redaction.redact(placement.within) }),
     ...(placement.position === undefined ? {} : { position: placement.position }),
-    ...(after === undefined ? {} : { after }),
-    ...(before === undefined ? {} : { before }),
+    ...(beside && after !== undefined ? { after } : {}),
+    ...(beside && before !== undefined ? { before } : {}),
     ...(placement.twinsWithoutTestId === undefined ? {} : { twinsWithoutTestId: placement.twinsWithoutTestId }),
     ...(placement.countedOnEarlierLook === undefined ? {} : { countedOnEarlierLook: placement.countedOnEarlierLook }),
   };

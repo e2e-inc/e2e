@@ -13,7 +13,7 @@ export const MAX_TRACE_ACTIONS = 50;
 
 export const MAX_TRACE_SUMMARY_CHARS = 300;
 export const MAX_TRACE_DESCRIPTOR_CHARS = 300;
-export const MAX_TRACE_NEIGHBOR_TEXTS = 4;
+export const MAX_TRACE_NEIGHBOR_TEXTS = 16;
 
 export const MAX_TRACE_INPUT_CHARS = 4_096;
 
@@ -105,15 +105,15 @@ export interface TraceTargetDescriptor {
   readonly position?: TracePosition;
   /**
    * Set with `position` when the step names a text (the "Two" in "delete
-   * card Two") among the labels shown right before this control: those
-   * labels, from the farthest one the step names up to the control, with
-   * `null` for a label it does not name. Replay takes the control at the
-   * recorded place only while it is the one twin that still shows them
-   * there, and those of `before`, so twins that changed places diverge
-   * instead of acting on the other one.
+   * card Two") among the labels shown before this control: those labels,
+   * from the farthest one the step names up to the control, with `null` for
+   * a label it does not name. Replay takes the control at the recorded
+   * place only while it still shows them there, and those of `before`, and
+   * every other twin shows another label in one of those places, so twins
+   * that changed places diverge instead of acting on the other one.
    */
   readonly after?: readonly (string | null)[];
-  /** The same for the labels shown right after this control, up to the farthest one the step names, such as a title that follows its play button. */
+  /** The same for the labels shown after this control, up to the farthest one the step names, such as a title that follows its play button. */
   readonly before?: readonly (string | null)[];
   /**
    * Set only on a target recorded by its test id when its other fields
