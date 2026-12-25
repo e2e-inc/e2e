@@ -217,7 +217,8 @@ model calls:
 2. **Replay each recorded action** using the target saved in the recording.
    e2e waits for controls to appear and stops if a match is ambiguous.
 3. **Run the replay checks.** If the result already shows before the next
-   action, e2e stops before dispatching it. An alert seen during recording can appear again before the same action. A new or changed alert stops replay. After the final action, every check must pass.
+   action, e2e stops before dispatching it. The last action still runs when
+   it acts inside an element a `hidden` check names that is still on screen. An alert seen during recording can appear again before the same action. A new or changed alert stops replay. After the final action, every check must pass.
 4. **Finish with zero model calls**, or hand off to the live agent with a
    summary of what already ran.
 
@@ -432,6 +433,12 @@ with a positive change, such as a deletion confirmation. An empty screen
 alone cannot prove a deletion. A field value or checkbox state can verify
 the edit itself. If the step also submits the form, check the result of
 submitting it.
+
+A step that ends by closing something needs no new result. If its last
+action acts inside the element a `hidden` check names and that element then
+goes away, as when it taps `Not Now` in a dialog, the `hidden` check is the
+change. Keep one positive check beside it, which can be a result that was
+already on screen.
 
 ### Review and edit recordings
 

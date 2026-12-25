@@ -303,6 +303,25 @@ export function checksHold(checks: readonly ReplayCheck[], nodes: readonly Redac
   return outcomes.length > 0 && outcomes.every((check) => evaluate(check, nodes, false, 'before') === true);
 }
 
+function encloses(element: RedactedNode, id: string): boolean {
+  return element.ref.id === id || !!element.children?.some((child) => encloses(child, id));
+}
+
+export function actsInHidden(checks: readonly ReplayCheck[], nodes: readonly RedactedNode[], acted: string | undefined): boolean {
+  if (acted === undefined) return false;
+  return checks.some((check) => check.check === 'hidden' && !!candidates(check, nodes)?.some((element) => encloses(element, acted)));
+}
+
+export function showsHidden(checks: readonly ReplayCheck[], nodes: readonly RedactedNode[]): boolean {
+  return checks.some((check) => check.check === 'hidden' && !!candidates(check, nodes)?.length);
+}
+
+export function nameLostScope(check: ReplayCheck, after: readonly RedactedNode[]): ReplayCheck {
+  const { withinTestId } = check;
+  if (withinTestId === undefined || after.some((node) => node.testId === withinTestId && !node.states?.hidden)) return check;
+  return { testId: withinTestId, check: check.check };
+}
+
 function alerts(nodes: readonly RedactedNode[]) {
   return nodes.filter((node) => !node.states?.hidden && (node.role === 'alert' || node.role === 'alertdialog'));
 }
@@ -353,11 +372,12 @@ export function checkFailure(
   before: readonly RedactedNode[],
   after: readonly RedactedNode[],
   beforeAction: readonly RedactedNode[] = before,
+  acted?: string,
 ): string | undefined {
   if (checks.length === 0) return 'missing-checks';
   if (unexpectedAlert(checks, beforeAction, after)) return 'unexpected-alert';
   const outcomes = outcomeChecks(checks);
-  let fresh = false;
+  let fresh = actsInHidden(checks, beforeAction, acted);
   for (const [index, check] of checks.entries()) {
     const supporting = !outcomes.includes(check);
     if (!evaluate(check, after, supporting)) return `check ${index + 1} (${check.check}) failed`;
